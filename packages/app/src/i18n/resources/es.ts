@@ -6,6 +6,34 @@ export const es: TranslationResources = {
   previewStatus: previewStatus.es,
   projectFactory: {
     ...en.projectFactory,
+    releases: {
+      ...en.projectFactory.releases,
+      recipeGrant: {
+        title: "Receta de entrega",
+        hint: "Factory solo entrega una receta que el propietario aprobó en un commit exacto.",
+        review: "Revisar la receta de entrega",
+        reading: "Leyendo la receta…",
+        enrollTitle: "Aprobar la receta de entrega",
+        rebaselineTitle: "Aprobar la receta de entrega modificada",
+        replaces: "Sustituye la receta aprobada {{id}}",
+        repository: "{{repository}} en {{branch}}",
+        commit: "Commit {{sha}}",
+        primary: "Entrega desde {{primary}}",
+        recipeDigest: "Resumen de la receta {{digest}}",
+        checkoutDigest: "Resumen del checkout {{digest}}",
+        files: "Archivos protegidos",
+        noFiles:
+          "Esta receta no declara archivos. La aprobación solo cubre la receta en línea de arriba; los scripts que ejecuta no quedan fijados.",
+        file: "{{path}} · modo {{mode}} · {{sha}}",
+        recipe: "Receta ejecutable",
+        approve: "Aprobar esta receta",
+        approving: "Aprobando…",
+        approved: "Receta de entrega aprobada.",
+        expired: "El acceso de propietario caducó. Desbloquea y vuelve a revisar la receta.",
+        unavailable: "Factory no confirmó esta receta. Vuelve a revisarla antes de aprobarla.",
+        unsupported: "Actualiza el coordinador para revisar aquí las recetas de entrega.",
+      },
+    },
     lean: {
       privateFollowUps: {
         title: "Seguimientos privados",

@@ -903,6 +903,13 @@ export async function createPaseoDaemon(
       readShadow: async (projectId) => (await leanFactory?.readShadow(projectId)) ?? null,
       ownerIngressReady: async () => (await leanOwnerBridge?.ready()) === true,
       delivery: (projectId) => leanFactory?.delivery(projectId) ?? null,
+      recipeGrantSupported: () => leanFactory?.recipeGrantSupported === true,
+      inspectRecipeGrant: (projectId) =>
+        leanFactory?.inspectRecipeGrant(projectId) ??
+        Promise.resolve({ refused: "Recipe approval is unavailable." }),
+      approveRecipeGrant: (input, verifyOwner) =>
+        leanFactory?.approveRecipeGrant(input, verifyOwner) ??
+        Promise.resolve({ refused: "Recipe approval is unavailable." }),
       readReleaseRecipe: async (projectId) => leanFactory?.readReleaseRecipe(projectId),
       async readViewDetails(projectId) {
         if (!workspaceRegistry) return null;
@@ -2327,6 +2334,7 @@ export async function createPaseoDaemon(
     logger,
     settings: () => daemonConfigStore.get(),
     readAuthority: () => daemonConfigStore.readInstallationSettingsAuthority(),
+    readRecipeAuthority: () => daemonConfigStore.readInstallationSettingsAuthority(),
     factoryAccounts,
     providerSnapshot: () => providerSnapshotManager.listProviders({ wait: false }),
     ...machineHost,

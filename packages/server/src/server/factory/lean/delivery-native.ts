@@ -2,13 +2,17 @@ import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { lstat, readFile, readlink, realpath } from "node:fs/promises";
 import { devNull, homedir } from "node:os";
-import { dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { dirname, join, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 import { z } from "zod";
 import type { PushPayload } from "../../push/index.js";
 import type { ProjectRegistry } from "../../workspace-registry.js";
 import { ProjectFactoryStateStore, projectFactoryStatePath } from "../project/state.js";
 import { createLeanDeliveryHostGate } from "./delivery-host-gate.js";
+import {
+  deliveryArtifactDirectoryIdentity,
+  readDeliveryCheckoutCustody,
+} from "./delivery-recipe-grant.js";
 import { createDeliveryBranchEvidence, type DeliveryRuntimeProvider } from "./delivery-runtime.js";
 import {
   createDeliveryCheckout,
@@ -272,36 +276,6 @@ async function canonicalPrivate(path: string) {
   return (await realpath(path)) === path && (await owned(path, "directory", true));
 }
 
-/** Directory contents may change during a release. Only custody and directory identities are pinned. */
-async function deliveryArtifactDirectoryIdentity(path: string): Promise<string | null> {
-  const uid = process.getuid?.();
-  if (uid === undefined || !isAbsolute(path) || resolve(path) !== path || dirname(path) === path)
-    return null;
-  const proof = createHash("sha256");
-  try {
-    for (let current = path; ; current = dirname(current)) {
-      const info = await lstat(current, { bigint: true });
-      if (
-        !info.isDirectory() ||
-        (await realpath(current)) !== current ||
-        (current === path
-          ? info.uid !== BigInt(uid) || (info.mode & 0o7777n) !== 0o700n
-          : (info.uid !== 0n && info.uid !== BigInt(uid)) || (info.mode & 0o022n) !== 0n)
-      )
-        return null;
-      proof.update(
-        JSON.stringify([
-          current,
-          ...[info.dev, info.ino, info.uid, info.gid, info.mode, info.birthtimeNs].map(String),
-        ]),
-      );
-      if (dirname(current) === current) return proof.digest("hex");
-    }
-  } catch {
-    return null;
-  }
-}
-
 async function approvedArtifactLink(
   parent: string,
   target: string | undefined,
@@ -500,6 +474,15 @@ export function createNativeDeliveryProvider(
         github,
         state: project.state,
         readPrimary: project.readPrimary,
+        readRecipeGrant: project.readRecipeGrant,
+        async readCheckoutDigest() {
+          if (!(await ready())) return null;
+          const custody = await readDeliveryCheckoutCustody(
+            { name, links },
+            options.authorizeArtifactDirectory,
+          );
+          return custody?.checkoutDigest ?? null;
+        },
         reviewObjects: historicalReviewObjects(git, options.paseoHome, projectId, repository),
       });
       const refused = "The Host delivery checkout or its verified settings changed.";
@@ -548,6 +531,7 @@ export function createNativeDeliveryProvider(
         logDir,
         stepTimeoutMs: 3 * 60 * 60 * 1_000,
         hostGate,
+        ...(project.readRecipeGrant && { readRecipeGrant: project.readRecipeGrant }),
         lifecycle: null,
         checks: exactChecks(project),
         async notify() {

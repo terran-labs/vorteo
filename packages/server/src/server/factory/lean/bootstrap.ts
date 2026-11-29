@@ -1,8 +1,10 @@
+import { isDeepStrictEqual } from "node:util";
 import type { FactoryGitHub } from "../project/claims.js";
 import {
   FACTORY_CONFIG_PATH,
   FactoryConfigV1Schema,
   factoryLeanConfigPropose,
+  type factoryLeanDeliveryRecipeApprove,
 } from "@getpaseo/server/factory-lean";
 import { projectFactoryClaimBranch } from "@getpaseo/server/factory-project";
 import { z } from "zod";
@@ -31,6 +33,15 @@ import {
 import { PROJECT_FACTORY_ROLE_LABEL } from "../project/roles.js";
 import type { MutableDaemonConfig } from "@getpaseo/protocol/messages";
 import { readLeanConversation, type LeanConversationKind } from "./conversation.js";
+import { createDeliveryRecipeApproval } from "./delivery-recipe-approval.js";
+import {
+  createDeliveryRecipeGrantStore,
+  readDeliveryCheckoutCustody,
+} from "./delivery-recipe-grant.js";
+import {
+  readDeliveryRecipeBranch,
+  readDeliveryRecipeIdentity,
+} from "./delivery-recipe-identity.js";
 import { createLeanGateBootstrap } from "./gate-bootstrap.js";
 import {
   createDeliveryRuntimeRegistry,
@@ -180,11 +191,17 @@ export interface LeanBootstrapDependencies {
   gateDocker?: Parameters<typeof createLeanGateBootstrap>[0]["docker"];
   nativeHeavySlot?: Awaited<ReturnType<typeof loadNativeHeavySlot>>;
   authorizeNativeGate?(protectedPaths?: readonly string[]): Promise<boolean>;
+  authorizeArtifactDirectory?(path: string): Promise<boolean>;
   paseoHome: string;
   serverId: string;
   logger: Logger;
   settings(): MutableDaemonConfig;
   readAuthority(): Promise<InstallationAccountsAuthority | null>;
+  readRecipeAuthority?(): Promise<{
+    installationId: string;
+    serverId: string;
+    environment: string;
+  } | null>;
   factoryAccounts: FactoryAccounts;
   providerSnapshot(): Promise<FactoryAccountSnapshot["ready"]>;
   readUsage(options?: { forceRefresh?: boolean }): Promise<UsageList>;
@@ -293,6 +310,111 @@ export function createLeanBootstrap(deps: LeanBootstrapDependencies) {
       throw new InactiveProjectError("Lean Factory requires an enabled project in Lean mode.");
     }
     return record;
+  }
+
+  const authorizeCustody = deps.authorizeArtifactDirectory;
+  const recipeGrantStore = authorizeCustody
+    ? createDeliveryRecipeGrantStore(deps.paseoHome, authorizeCustody)
+    : null;
+
+  async function recipeProject(projectId: string) {
+    if (deps.localEnvironment !== "host" || deps.verifiedMachineHost !== true) return null;
+    const authority = await deps.readRecipeAuthority?.();
+    if (!authority || authority.environment !== "host" || authority.serverId !== deps.serverId)
+      return null;
+    const record = await projectRecord(projectId);
+    if (record.home?.projectId !== projectId) return null;
+    const project = await deps.workspace.projects.get(projectId);
+    if (project?.kind !== "git" || project.archivedAt !== null) return null;
+    const repository = await deps.setupRepository?.(project.rootPath);
+    if (repository?.toLowerCase() !== record.repository.toLowerCase()) return null;
+    return {
+      installationId: authority.installationId,
+      primary: `${deps.serverId}/${projectId}`,
+      repository: record.repository,
+      projectRoot: project.rootPath,
+    };
+  }
+
+  const recipeApproval =
+    recipeGrantStore && authorizeCustody
+      ? createDeliveryRecipeApproval({
+          store: recipeGrantStore,
+          now,
+          async readCurrent(projectId) {
+            const local = await recipeProject(projectId);
+            if (!local) return null;
+            const found = await readDeliveryRecipeIdentity({
+              github,
+              repository: local.repository,
+            });
+            if (!found) return null;
+            const config = configSchema.parse(
+              await readPinnedFactoryConfig(github, found.repository, found.revision),
+            );
+            if (
+              config.mode !== "lean" ||
+              config.shadow === "dry-run" ||
+              config.runners?.placement !== "host" ||
+              configuredPrimary(config) !== local.primary
+            )
+              return null;
+            const custody = await readDeliveryCheckoutCustody(
+              found.recipe.checkout,
+              authorizeCustody,
+            );
+            if (!custody || !isDeepStrictEqual(local, await recipeProject(projectId))) return null;
+            const { recipe, rawRecipe, files, ...source } = found;
+            return {
+              installationId: local.installationId,
+              projectRoot: local.projectRoot,
+              review: {
+                recipe,
+                rawRecipe,
+                files,
+                binding: {
+                  ...source,
+                  primary: local.primary,
+                  checkoutDigest: custody.checkoutDigest,
+                },
+              },
+            };
+          },
+          async stillCurrent(projectId, { installationId, projectRoot, review }) {
+            const { repository, branch, revision, repositoryId, primary, checkoutDigest } =
+              review.binding;
+            const custody = await readDeliveryCheckoutCustody(
+              review.recipe.checkout,
+              authorizeCustody,
+            );
+            if (custody?.checkoutDigest !== checkoutDigest) return false;
+            const head = await readDeliveryRecipeBranch({ github, repository });
+            if (!isDeepStrictEqual(head, { repositoryId, repository, branch, revision }))
+              return false;
+            const local = await recipeProject(projectId);
+            return (
+              local?.installationId === installationId &&
+              local.primary === primary &&
+              local.repository.toLowerCase() === repository &&
+              local.projectRoot === projectRoot
+            );
+          },
+        })
+      : null;
+
+  async function readRecipeGrant(projectId: string) {
+    if (!recipeGrantStore) throw new Error("Native recipe approval storage is unavailable.");
+    const local = await recipeProject(projectId);
+    if (!local) throw new Error("Native recipe approval authority changed.");
+    const stored = await recipeGrantStore.read(projectId);
+    if (!stored) return null;
+    if (
+      stored.installationId !== local.installationId ||
+      stored.grant.primary !== local.primary ||
+      stored.grant.repository !== local.repository.toLowerCase()
+    )
+      throw new Error("The recipe approval belongs to a different Host or repository.");
+    return { ...stored.grant, priorRevisions: stored.priorRevisions };
   }
 
   async function readMachineCount(reader: FactoryGitHub): Promise<number> {
@@ -1599,8 +1721,11 @@ export function createLeanBootstrap(deps: LeanBootstrapDependencies) {
     const options = await boundInitialization(projectOptions(projectId, wake));
     const group = createLeanOperationGroup(options);
     const deliveryServices = { projectId, repository: options.repository, state, github };
-    const deliveryProject: Parameters<DeliveryRuntimeProvider>[0] = {
+    const deliveryProject: Parameters<DeliveryRuntimeProvider>[0] & {
+      readRecipeGrant: () => ReturnType<typeof readRecipeGrant>;
+    } = {
       ...deliveryServices,
+      readRecipeGrant: () => readRecipeGrant(projectId),
       authorizeGitPush,
       async readPrimary() {
         return (await options.deliveryEpoch("delivery")) === null ? null : options.here;
@@ -2050,6 +2175,18 @@ export function createLeanBootstrap(deps: LeanBootstrapDependencies) {
     mode,
     readSetupConfig,
     proposeSetupConfig,
+    recipeGrantSupported: Boolean(
+      recipeApproval && deps.localEnvironment === "host" && deps.verifiedMachineHost,
+    ),
+    inspectRecipeGrant: (projectId: string) =>
+      recipeApproval?.inspect(projectId) ??
+      Promise.resolve({ refused: "Recipe approval is unavailable." }),
+    approveRecipeGrant: (
+      input: ReturnType<typeof factoryLeanDeliveryRecipeApprove.input.parse>,
+      verifyOwner: () => Promise<void>,
+    ) =>
+      recipeApproval?.approve(input, verifyOwner) ??
+      Promise.resolve({ refused: "Recipe approval is unavailable." }),
     runtime: (id: string) => groups.get(id)?.rpc ?? null,
     delivery: (id: string) => deliveries.get(id)?.current()?.owner ?? null,
     async readReleaseRecipe(id: string) {

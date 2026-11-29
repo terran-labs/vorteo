@@ -6,6 +6,33 @@ export const zhCN: TranslationResources = {
   previewStatus: previewStatus["zh-CN"],
   projectFactory: {
     ...en.projectFactory,
+    releases: {
+      ...en.projectFactory.releases,
+      recipeGrant: {
+        title: "交付配方",
+        hint: "Factory 只交付所有者在确切提交上批准的配方。",
+        review: "审查交付配方",
+        reading: "正在读取配方…",
+        enrollTitle: "批准交付配方",
+        rebaselineTitle: "批准已更改的交付配方",
+        replaces: "替换已批准的配方 {{id}}",
+        repository: "{{repository}}，分支 {{branch}}",
+        commit: "提交 {{sha}}",
+        primary: "从 {{primary}} 交付",
+        recipeDigest: "配方摘要 {{digest}}",
+        checkoutDigest: "检出摘要 {{digest}}",
+        files: "受保护的文件",
+        noFiles: "此配方未声明任何文件。批准仅涵盖上方的内联配方，其运行的脚本文件不会被固定。",
+        file: "{{path}} · 模式 {{mode}} · {{sha}}",
+        recipe: "可执行配方",
+        approve: "批准此配方",
+        approving: "正在批准…",
+        approved: "交付配方已批准。",
+        expired: "所有者访问已过期。请解锁并再次审查配方。",
+        unavailable: "Factory 未确认此配方。请在批准前再次审查。",
+        unsupported: "请更新协调器，以便在此审查交付配方。",
+      },
+    },
     lean: {
       privateFollowUps: {
         title: "私密后续事项",

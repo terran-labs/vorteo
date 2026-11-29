@@ -7,6 +7,8 @@ import { promisify } from "node:util";
 import {
   factoryLeanAnswer,
   factoryLeanConfigPropose,
+  factoryLeanDeliveryRecipeInspect,
+  factoryLeanDeliveryRecipeApprove,
   factoryLeanIntentSet,
   factoryLeanPrivateFollowUps,
   factoryLeanRulesAdd,
@@ -31,6 +33,8 @@ const ownerToken = /^[A-Za-z0-9_-]{43}$/u;
 const ownerContracts = [
   factoryLeanAnswer,
   factoryLeanConfigPropose,
+  factoryLeanDeliveryRecipeInspect,
+  factoryLeanDeliveryRecipeApprove,
   factoryLeanIntentSet,
   factoryLeanPrivateFollowUps,
   factoryLeanRulesAdd,
@@ -381,7 +385,9 @@ export async function forwardLeanOwnerAction(
             "Content-Length": Buffer.byteLength(body),
           },
           timeout:
-            action.method === factoryLeanConfigPropose.name
+            action.method === factoryLeanConfigPropose.name ||
+            action.method === factoryLeanDeliveryRecipeInspect.name ||
+            action.method === factoryLeanDeliveryRecipeApprove.name
               ? policyProposalReplyTimeoutMs
               : timeoutMs,
         },

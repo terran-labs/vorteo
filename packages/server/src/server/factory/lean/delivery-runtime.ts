@@ -2,6 +2,8 @@ import { createHash } from "node:crypto";
 import { FactoryConfigV1Schema, ReleaseRecipeV1Schema } from "@getpaseo/server/factory-lean";
 import { z } from "zod";
 import type { FactoryGitHub } from "../project/claims.js";
+import { deliveryCheckpoint } from "./delivery-host-gate.js";
+import type { StoredDeliveryRecipeGrant } from "./delivery-recipe-identity.js";
 import {
   cancelUnstartedBetas,
   createDeliveryExecutor,
@@ -142,10 +144,12 @@ type Ports = Pick<
 type HostDeliveryGate = NonNullable<Awaited<ReturnType<DeliveryExecutorDeps["hostGate"]>>> & {
   reason?: string;
   checkpoint?: string;
+  grantId?: string;
 };
 export type DeliveryRuntimePorts = Ports &
   Pick<DeliveryExecutorDeps, "checks"> & {
     ready?(requirePreparedArtifactLink?: boolean): Promise<boolean>;
+    readRecipeGrant?(): Promise<StoredDeliveryRecipeGrant | null>;
     /** Inject the historical Host gate bound to this project, never a model result or stand-in. */
     hostGate(
       commit: string,
@@ -166,6 +170,7 @@ export type DeliveryRuntimeProvider = (
   project: ProjectDeliveryServices & {
     authorizeGitPush(): Promise<string>;
     readPrimary(): Promise<string | null>;
+    readRecipeGrant?(): Promise<StoredDeliveryRecipeGrant | null>;
     readOwnerDelivery(): Promise<{
       checkout: { name: string; links: readonly { name: string; target: string }[] };
     } | null>;
@@ -351,6 +356,7 @@ async function batchCandidates(
   betas: DeliveryRun[],
   git: ReturnType<typeof projectGitHub>,
   baseline: string,
+  includeBaseline: boolean,
 ) {
   const previous = ledger.releases.filter((event) => event.channel === "beta");
   const history = [...previous, ...betas];
@@ -361,7 +367,8 @@ async function batchCandidates(
     const issue = Number(issueId);
     if (!merge.settled || seen.has(issue) || handled.has(merge.mergeSha)) continue;
     sha.parse(merge.mergeSha);
-    if ((await git.compare(baseline, merge.mergeSha)) !== "ahead") continue;
+    const order = await git.compare(baseline, merge.mergeSha);
+    if (order !== "ahead" && !(includeBaseline && order === "same")) continue;
     const exact = Object.values(ledger.mergeIntents ?? {}).filter(
       (intent) => intent.issue === issue && intent.headSha === merge.head,
     );
@@ -377,18 +384,26 @@ async function nextBatch(
   runs: DeliveryRun[],
   git: ReturnType<typeof projectGitHub>,
   baseline: string,
+  grantRevision?: string,
 ): Promise<BetaInput | null> {
   if (ledger.delivery.lock || runs.some((run) => !["delivered", "failed"].includes(run.state)))
     return null;
   const betas = runs.filter((run) => run.kind === "beta");
   const failed = failedBetaCommit(ledger, betas.at(-1));
   if (failed && (await git.compare(sha.parse(failed), baseline)) === "behind") return null;
-  const candidates = await batchCandidates(ledger, betas, git, baseline);
+  const candidates = await batchCandidates(
+    ledger,
+    betas,
+    git,
+    baseline,
+    baseline === grantRevision,
+  );
   let tip = candidates[0]?.commit;
   if (!tip) return null;
   for (const next of candidates.slice(1)) {
     if ((await git.compare(tip, next.commit)) === "ahead") tip = next.commit;
   }
+  if (grantRevision && (await git.compare(grantRevision, tip)) === "behind") return null;
   if ((await git.compare(tip, await git.defaultHead())) === "behind")
     throw new Error("The accepted delivery batch is no longer on the default branch.");
   const { recipe, error } = await git.recipeAt(tip);
@@ -424,7 +439,34 @@ export function createDeliveryRuntimeRegistry() {
     let stopped = false;
     let resumed = false;
     let passEpoch: number | null = null;
-    let queuingEpoch: number | null = null;
+    let queuing: { epoch: number; commit: string; grantId?: string } | null = null;
+
+    async function readHostGate(commit: string, historicalRecipe?: boolean) {
+      const configured = ports.readRecipeGrant ? null : await options.readBaseline();
+      return ports.hostGate(commit, configured, historicalRecipe);
+    }
+
+    function passedHistory(gate: HostDeliveryGate | null, commit: string): boolean {
+      return (
+        gate?.commit === commit &&
+        [gate.trust, gate.verdict, gate.ownerOnly].every(
+          (check) => check.passed && check.sha === commit,
+        )
+      );
+    }
+
+    async function authorizedRun(run: DeliveryRun | undefined) {
+      if (!run) return false;
+      return (
+        !ports.readRecipeGrant ||
+        passedHistory(await readHostGate(run.commit, run.kind !== "beta"), run.commit)
+      );
+    }
+
+    async function lockedRun() {
+      const saved = await state.read(projectId);
+      return saved.delivery.runs?.[saved.delivery.lock?.job.id ?? ""];
+    }
 
     async function fence(requirePreparedArtifactLink = false): Promise<number | null> {
       if (stopped || (ports.ready && !(await ports.ready(requirePreparedArtifactLink))))
@@ -447,10 +489,20 @@ export function createDeliveryRuntimeRegistry() {
       read: (id) => state.read(id),
       async mutate(id, change, revision) {
         await requireEpoch();
-        if (queuingEpoch !== null && (await options.laneEpoch("releaseBuild")) !== queuingEpoch)
-          throw new DeliveryAuthorityLost(
-            "Factory lost live release-build authority before queuing beta.",
-          );
+        if (queuing) {
+          if (ports.readRecipeGrant) {
+            const gate = await readHostGate(queuing.commit);
+            if (!gate || !passedHistory(gate, queuing.commit) || gate.grantId !== queuing.grantId)
+              throw new DeliveryAuthorityLost(
+                "The owner recipe approval changed before queuing beta.",
+              );
+            await requireEpoch();
+          }
+          if ((await options.laneEpoch("releaseBuild")) !== queuing.epoch)
+            throw new DeliveryAuthorityLost(
+              "Factory lost live release-build authority before queuing beta.",
+            );
+        }
         return state.mutate(
           id,
           (ledger) => {
@@ -473,6 +525,11 @@ export function createDeliveryRuntimeRegistry() {
             async authorizeLaunch() {
               try {
                 await requireEpoch(epoch, where === "host");
+                if (ports.readRecipeGrant) {
+                  const run = await lockedRun();
+                  if (run?.commit !== request.commit || !(await authorizedRun(run))) return false;
+                  await requireEpoch(epoch, where === "host");
+                }
                 return (await request.authorizeLaunch()) && !stopped;
               } catch (error) {
                 if (error instanceof DeliveryAuthorityLost) return false;
@@ -484,9 +541,54 @@ export function createDeliveryRuntimeRegistry() {
       };
     }
     const lifecycle = ports.lifecycle;
+    const deliveryCheckouts = { ...ports.deliveryCheckouts };
+    const host = deliveryCheckouts.host;
+    const grantChanged = "The owner recipe approval changed before the delivery step.";
+    if (ports.readRecipeGrant && host) {
+      deliveryCheckouts.host = {
+        ...host,
+        async prepare(request) {
+          const run = await lockedRun();
+          if (run?.commit !== request.commit || !(await authorizedRun(run)))
+            return { notStarted: grantChanged };
+          await requireEpoch();
+          return host.prepare(request);
+        },
+        async tag(name) {
+          if (!(await authorizedRun(await lockedRun()))) return { notStarted: grantChanged };
+          await requireEpoch();
+          return host.tag(name);
+        },
+      };
+    }
+    const deliveryRunner = options.deliveryRunner;
     const executor = createDeliveryExecutor({
       ...ports,
-      deliveryRunner: options.deliveryRunner,
+      deliveryCheckouts,
+      deliveryRunner:
+        deliveryRunner && ports.readRecipeGrant
+          ? {
+              ...deliveryRunner,
+              async prepare(input) {
+                function withApprovedRecipe(authorize: () => Promise<boolean>) {
+                  return async () => {
+                    const run = await lockedRun();
+                    return (
+                      run?.id === input.binding.runId && (await authorizedRun(run)) && authorize()
+                    );
+                  };
+                }
+                return deliveryRunner.prepare({
+                  ...input,
+                  authorize: withApprovedRecipe(input.authorize),
+                  authorizeOpen: withApprovedRecipe(input.authorizeOpen),
+                  authorizeProviderCreate: withApprovedRecipe(input.authorizeProviderCreate),
+                  authorizeUnstarted: withApprovedRecipe(input.authorizeUnstarted),
+                  authorizeFirstTurn: withApprovedRecipe(input.authorizeFirstTurn),
+                });
+              },
+            }
+          : deliveryRunner,
       projectId,
       installation,
       state: fencedState,
@@ -495,8 +597,9 @@ export function createDeliveryRuntimeRegistry() {
       async authorizeSideEffect({ kind, runId, expectedHead }) {
         try {
           const epoch = await requireEpoch();
+          const run = (await state.read(projectId)).delivery.runs?.[runId];
+          if (ports.readRecipeGrant && !(await authorizedRun(run))) return false;
           if (kind === "tags-push") {
-            const run = (await state.read(projectId)).delivery.runs?.[runId];
             if (
               expectedHead !== null ||
               run?.kind !== "promote" ||
@@ -522,9 +625,7 @@ export function createDeliveryRuntimeRegistry() {
         status: (id) => lifecycle.status(id),
       },
       recipeAt: git.recipeAt,
-      async hostGate(commit, historicalRecipe) {
-        return ports.hostGate(commit, await options.readBaseline(), historicalRecipe);
-      },
+      hostGate: readHostGate,
       fence,
       now,
       async notify(notice) {
@@ -533,11 +634,23 @@ export function createDeliveryRuntimeRegistry() {
       },
     });
 
-    async function baseline(): Promise<string | null> {
+    async function baseline(): Promise<{
+      checkpoint: string;
+      grant?: StoredDeliveryRecipeGrant;
+    } | null> {
       const saved: DeliveryWaitLedger = await state.read(projectId);
       const delivered = deliveredBaseline(saved);
       let checkpoint: string | null;
       try {
+        const grant = await ports.readRecipeGrant?.();
+        if (grant)
+          return {
+            checkpoint:
+              deliveryCheckpoint(saved, undefined, null) ??
+              grant.priorRevisions[0] ??
+              grant.revision,
+            grant,
+          };
         const configured = sha.nullable().parse(await options.readBaseline());
         checkpoint = delivered ?? configured;
         if (delivered && configured && (await git.compare(delivered, configured)) === "ahead")
@@ -547,7 +660,7 @@ export function createDeliveryRuntimeRegistry() {
       }
       if (!checkpoint) await recordWait(missingBaseline);
       else if (saved.delivery.waitingOn === missingBaseline) await recordWait();
-      return checkpoint;
+      return checkpoint ? { checkpoint } : null;
     }
 
     async function recordWait(waiting?: string, commit?: string): Promise<void> {
@@ -584,17 +697,12 @@ export function createDeliveryRuntimeRegistry() {
       if (waiting && waiting !== saved.waitingOn) options.onError(new Error(waiting));
     }
 
-    async function verifyHistory(commit: string): Promise<boolean> {
-      // Both sources must be available before this commit can pass its historical gate.
-      const gate = await options
-        .readBaseline()
-        .then((configured) => ports.hostGate(commit, sha.nullable().parse(configured)))
-        .catch(() => null);
-      const verified =
-        gate?.commit === commit &&
-        [gate.trust, gate.verdict, gate.ownerOnly].every(
-          (check) => check.passed && check.sha === commit,
-        );
+    async function verifyHistory(
+      commit: string,
+      historicalRecipe?: boolean,
+    ): Promise<HostDeliveryGate | null> {
+      const gate = await readHostGate(commit, historicalRecipe).catch(() => null);
+      const verified = passedHistory(gate, commit);
       await recordWait(
         verified
           ? undefined
@@ -602,29 +710,37 @@ export function createDeliveryRuntimeRegistry() {
               `Factory could not verify delivery history for ${commit.slice(0, 12)}.`,
         verified ? undefined : commit,
       );
-      return verified;
+      return verified ? gate : null;
     }
 
     async function queueNext(): Promise<void> {
       const releaseEpoch = await options.laneEpoch("releaseBuild");
       if (stopped || releaseEpoch === null) return;
-      const checkpoint = await baseline();
-      if (!checkpoint) return;
+      const start = await baseline();
+      if (!start) return;
+      const { checkpoint, grant } = start;
       const ledger: DeliveryWaitLedger = await state.read(projectId);
       const blockedCommit = ledger.delivery.waitingForCommit;
-      if (blockedCommit && (await git.compare(checkpoint, blockedCommit)) !== "ahead") {
+      if (!grant && blockedCommit && (await git.compare(checkpoint, blockedCommit)) !== "ahead") {
         if (!(await verifyHistory(checkpoint))) return;
       }
-      const batch = await nextBatch(ledger, await executor.list(), git, checkpoint);
+      const batch = await nextBatch(
+        ledger,
+        await executor.list(),
+        git,
+        checkpoint,
+        grant?.revision,
+      );
       if (!batch || stopped || (await options.laneEpoch("releaseBuild")) !== releaseEpoch) return;
-      if (!(await verifyHistory(batch.commit))) return;
+      const gate = await verifyHistory(batch.commit);
+      if (!gate || gate.grantId !== grant?.id) return;
       await requireEpoch();
-      queuingEpoch = releaseEpoch;
+      queuing = { epoch: releaseEpoch, commit: batch.commit, grantId: gate.grantId };
       try {
         const result = await executor.queueBeta(batch);
         if ("refused" in result) throw new Error(result.refused);
       } finally {
-        queuingEpoch = null;
+        queuing = null;
       }
     }
 
@@ -663,9 +779,13 @@ export function createDeliveryRuntimeRegistry() {
         resumed = true;
       }
       await observeRunnerWait();
-      if (!(await baseline())) return;
-      const pending = (await executor.snapshot()).pendingBeta;
-      if (pending && !(await verifyHistory(pending.commit))) return;
+      const start = await baseline();
+      if (!start) return;
+      const snapshot = await executor.snapshot();
+      const pending = ports.readRecipeGrant
+        ? (snapshot.active ?? snapshot.queued[0])
+        : snapshot.pendingBeta;
+      if (pending && !(await verifyHistory(pending.commit, pending.kind !== "beta"))) return;
       try {
         await executor.advance();
       } catch (error) {
@@ -689,7 +809,35 @@ export function createDeliveryRuntimeRegistry() {
 
     return {
       owner: {
-        executor,
+        executor: {
+          ...executor,
+          async queuePromote(input: Parameters<typeof executor.queuePromote>[0]) {
+            if (ports.readRecipeGrant) {
+              const beta = (await state.read(projectId)).releases.find(
+                (event) => event.kind === "beta" && event.id === input.eventId,
+              );
+              if (beta) {
+                const gate = await readHostGate(beta.commit, true);
+                if (!passedHistory(gate, beta.commit))
+                  return { refused: gate?.reason ?? missingBaseline };
+              }
+            }
+            return executor.queuePromote(input);
+          },
+          async queueRollback(input: Parameters<typeof executor.queueRollback>[0]) {
+            if (ports.readRecipeGrant) {
+              const production = (await state.read(projectId)).releases.findLast(
+                (event) => event.kind === "promote" || event.kind === "rollback",
+              );
+              if (production?.id === input.expectedProduction) {
+                const gate = await readHostGate(production.commit, true);
+                if (!passedHistory(gate, production.commit))
+                  return { refused: gate?.reason ?? missingBaseline };
+              }
+            }
+            return executor.queueRollback(input);
+          },
+        },
         async ready() {
           return (await fence()) !== null;
         },

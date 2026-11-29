@@ -4,7 +4,37 @@ import { pluginSettings } from "./plugin-settings";
 
 export const ptBR: TranslationResources = {
   previewStatus: previewStatus["pt-BR"],
-  projectFactory: en.projectFactory,
+  projectFactory: {
+    ...en.projectFactory,
+    releases: {
+      ...en.projectFactory.releases,
+      recipeGrant: {
+        title: "Receita de entrega",
+        hint: "Factory só entrega uma receita que o proprietário aprovou em um commit exato.",
+        review: "Revisar a receita de entrega",
+        reading: "Lendo a receita…",
+        enrollTitle: "Aprovar a receita de entrega",
+        rebaselineTitle: "Aprovar a receita de entrega alterada",
+        replaces: "Substitui a receita aprovada {{id}}",
+        repository: "{{repository}} em {{branch}}",
+        commit: "Commit {{sha}}",
+        primary: "Entrega a partir de {{primary}}",
+        recipeDigest: "Resumo da receita {{digest}}",
+        checkoutDigest: "Resumo do checkout {{digest}}",
+        files: "Arquivos protegidos",
+        noFiles:
+          "Esta receita não declara arquivos. A aprovação cobre apenas a receita em linha acima; os scripts que ela executa não ficam fixados.",
+        file: "{{path}} · modo {{mode}} · {{sha}}",
+        recipe: "Receita executável",
+        approve: "Aprovar esta receita",
+        approving: "Aprovando…",
+        approved: "Receita de entrega aprovada.",
+        expired: "O acesso de proprietário expirou. Desbloqueie e revise a receita novamente.",
+        unavailable: "Factory não confirmou esta receita. Revise-a novamente antes de aprovar.",
+        unsupported: "Atualize o coordenador para revisar receitas de entrega aqui.",
+      },
+    },
+  },
   factorySetup: en.factorySetup,
   projectHostTarget: en.projectHostTarget,
   vorteoSetup: en.vorteoSetup,

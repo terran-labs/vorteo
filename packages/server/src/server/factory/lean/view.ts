@@ -14,6 +14,7 @@ export interface LeanViewReadiness {
   deliveryActions: boolean;
   ownerAnswerRevision?: boolean;
   ownerPrivateFollowUps?: true;
+  ownerRecipeGrant?: true;
 }
 
 export type LeanViewDetails = Partial<Pick<FactoryLeanView, "machines" | "previews" | "recipe">>;

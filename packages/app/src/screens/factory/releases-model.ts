@@ -3,6 +3,8 @@ import {
   factoryLeanReleasesList,
   factoryLeanReleasesPromote,
   factoryLeanReleasesRollback,
+  factoryLeanDeliveryRecipeApprove,
+  factoryLeanDeliveryRecipeInspect,
   factoryLeanView,
   type FactoryReleaseEvent,
 } from "../../../../../plugins/factory/shared/lean";
@@ -31,6 +33,8 @@ export async function loadLeanReleases(invoke: FactoryInvoke, projectId: string)
       : null,
     actionsReady: view.readiness?.deliveryActions === true,
     failedDelivery: failedDelivery(view.delivery),
+    // COMPAT(factoryLeanRecipeGrant): older Hosts omit owner recipe approval support.
+    recipeGrantReady: view.readiness?.ownerRecipeGrant === true,
   };
 }
 
@@ -79,8 +83,11 @@ export function failedDelivery(
   };
 }
 
-/** The server's refusal, already written for the owner. */
-export class DeliveryResolveRefused extends Error {}
+/** A server refusal of an owner action, already written for the owner. */
+export class OwnerActionRefused extends Error {}
+
+/** The server's refusal of a delivery resolve. */
+export class DeliveryResolveRefused extends OwnerActionRefused {}
 
 /** Settles the pinned run through the verified installation owner channel. */
 export async function resolveLeanDelivery(
@@ -116,7 +123,7 @@ export function afterResolveError(
   error: unknown,
   owner: Pick<OwnerAccess, "expire" | "lock">,
 ): DeliveryResolveFailure {
-  if (error instanceof DeliveryResolveRefused) return { kind: "refused", message: error.message };
+  if (error instanceof OwnerActionRefused) return { kind: "refused", message: error.message };
   if (error instanceof OwnerAccessExpired) {
     expireOwner(owner);
     return { kind: "expired" };
@@ -168,4 +175,95 @@ export async function submitLeanRelease(
   const reply = await requestOwner("factory/lean", "", { method: contract.name, input });
   const { output } = z.object({ output: contract.output }).parse(reply);
   if ("refused" in output) throw new Error(output.refused);
+}
+
+/*
+ * Delivery recipe grant. Before Lean Factory delivers a project for the first time, or after its
+ * recipe changes, the owner reviews the exact recipe the Host resolved at one commit and approves
+ * that review. Both calls use the verified installation owner cookie route; the recipe never
+ * crosses the password WebSocket.
+ */
+const inspectReply = z.strictObject({ output: factoryLeanDeliveryRecipeInspect.output });
+const approveReply = z.strictObject({ output: factoryLeanDeliveryRecipeApprove.output });
+export type RecipePreview = Extract<
+  z.infer<typeof inspectReply>["output"],
+  { preview: unknown }
+>["preview"];
+
+/** The owner session route reports recipe grants only to a client that opts in. */
+const recipeGrantSession = z.strictObject({
+  authenticated: z.boolean(),
+  expiresAt: z.string().nullable(),
+  factoryLeanRecipeGrant: z.literal(true).optional(),
+});
+
+/** The coordinator does not report recipe grant support; it must follow the Host first. */
+export class RecipeGrantUnsupported extends Error {}
+
+/**
+ * Reads the Host's recipe proposal for the project's bound repository. The coordinator must
+ * report support on the owner session first; an older one would refuse the action anyway.
+ */
+export async function inspectRecipeGrant(
+  requestOwner: InstallationClientPorts["request"],
+  projectId: string,
+): Promise<RecipePreview> {
+  const session = recipeGrantSession.parse(
+    await requestOwner("session", "", { factoryLeanRecipeGrant: true }),
+  );
+  if (!session.authenticated) throw new OwnerAccessExpired();
+  if (session.factoryLeanRecipeGrant !== true) throw new RecipeGrantUnsupported();
+  const input = factoryLeanDeliveryRecipeInspect.input.parse({ projectId });
+  const { output } = inspectReply.parse(
+    await requestOwner("factory/lean", "", {
+      method: factoryLeanDeliveryRecipeInspect.name,
+      input,
+    }),
+  );
+  if ("refused" in output) throw new OwnerActionRefused(output.refused);
+  return output.preview;
+}
+
+/**
+ * Approves exactly the proposal the owner viewed: its binding and the grant it replaces. The Host
+ * refuses when anything changed since; a grant for any other binding is not accepted here.
+ */
+export async function approveRecipeGrant(
+  requestOwner: InstallationClientPorts["request"],
+  projectId: string,
+  preview: RecipePreview,
+) {
+  const input = factoryLeanDeliveryRecipeApprove.input.parse({
+    projectId,
+    binding: preview.binding,
+    expectedGrantId: preview.expectedGrantId,
+  });
+  const { output } = approveReply.parse(
+    await requestOwner("factory/lean", "", {
+      method: factoryLeanDeliveryRecipeApprove.name,
+      input,
+    }),
+  );
+  if ("refused" in output) throw new OwnerActionRefused(output.refused);
+  const { id, approvedAt, ...granted } = output.grant;
+  // Both bindings come from the same strict schema, so their keys share one order.
+  if (JSON.stringify(granted) !== JSON.stringify(input.binding))
+    throw new Error("The Host approved a different recipe.");
+  return { id, approvedAt };
+}
+
+/** What the owner sees: the canonical raw recipe when the Host provides it, else the decoded one. */
+export function recipeText(preview: RecipePreview): string {
+  return JSON.stringify(preview.rawRecipe ?? preview.recipe, null, 2);
+}
+
+export type RecipeGrantFailure = DeliveryResolveFailure | { kind: "unsupported" };
+
+/** Classifies a failed inspect or approve, expiring the shared session like a resolve does. */
+export function afterRecipeGrantError(
+  error: unknown,
+  owner: Pick<OwnerAccess, "expire" | "lock">,
+): RecipeGrantFailure {
+  if (error instanceof RecipeGrantUnsupported) return { kind: "unsupported" };
+  return afterResolveError(error, owner);
 }

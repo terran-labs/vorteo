@@ -2,8 +2,13 @@ import { expect, it, vi } from "vitest";
 import type { FactoryReleaseEvent } from "../../../../../plugins/factory/shared/lean";
 import { OwnerAccessExpired } from "@/execution-installation/client";
 import {
+  afterRecipeGrantError,
   afterResolveError,
+  approveRecipeGrant,
   DeliveryResolveRefused,
+  inspectRecipeGrant,
+  OwnerActionRefused,
+  recipeText,
   failedDelivery,
   loadLeanReleases,
   releaseAction,
@@ -251,10 +256,136 @@ it.each([
         recipe: history.recipe,
         health: { alerts: [], deliveryLock: null },
         delivery: { ...stopped, ...(resolve && { resolve }) },
+        // Hosts without recipe grants omit the flag; this case covers both.
+        ...(resolve === undefined
+          ? {}
+          : { readiness: { ownerActions: true, deliveryActions: true, ownerRecipeGrant: true } }),
       };
     });
     const result = await loadLeanReleases(invoke, "project");
+    expect(result.recipeGrantReady).toBe(resolve !== undefined);
     expect(result.failedDelivery?.actions).toEqual(actions);
     expect(result.failedDelivery?.jobId).toBe("run-7");
   },
 );
+
+const recipe = {
+  channels: { beta: { tag: "beta" }, stable: { tag: "stable" } },
+  identity: "commit",
+  steps: {
+    deployBeta: { run: "SENTINEL-deploy-beta" },
+    verifyBeta: { run: "verify beta" },
+    promote: { run: "promote" },
+    verifyStable: { run: "verify stable" },
+    rollback: { kind: "none" },
+  },
+  gates: { beta: [], stable: [] },
+  trigger: { kind: "every-batch" },
+};
+const binding = {
+  repositoryId: "42",
+  repository: "owner/repo",
+  branch: "main",
+  revision: "a".repeat(40),
+  recipeDigest: "b".repeat(64),
+  primary: "srv/project",
+  checkoutDigest: "c".repeat(64),
+};
+const grantId = "00000000-0000-4000-8000-000000000001";
+const proposal = {
+  binding,
+  recipe,
+  files: [{ path: "scripts/release.sh", mode: "100755", sha: "d".repeat(40) }],
+  expectedGrantId: null,
+};
+const session = { authenticated: true, expiresAt: null, factoryLeanRecipeGrant: true };
+
+function ownerRoute(replies: { session?: unknown; inspect?: unknown; approve?: unknown }) {
+  return vi.fn(async (route: string, _password: string, body: unknown) => {
+    if (route === "session") return replies.session ?? session;
+    const { method } = body as { method: string };
+    if (method === "factory.lean.delivery.recipe.inspect")
+      return { output: replies.inspect ?? { preview: proposal } };
+    return { output: replies.approve };
+  });
+}
+
+it("reads the recipe proposal only after the coordinator opts in, and approves that exact proposal", async () => {
+  const request = ownerRoute({
+    approve: { grant: { ...binding, id: grantId, approvedAt: "2026-11-29T20:00:00.000Z" } },
+  });
+  const preview = await inspectRecipeGrant(request, "project");
+  expect(request.mock.calls[0]).toEqual(["session", "", { factoryLeanRecipeGrant: true }]);
+  expect(request.mock.calls[1]).toEqual([
+    "factory/lean",
+    "",
+    { method: "factory.lean.delivery.recipe.inspect", input: { projectId: "project" } },
+  ]);
+  expect(recipeText(preview)).toContain("SENTINEL-deploy-beta");
+  expect(recipeText({ ...preview, rawRecipe: { raw: "SENTINEL-raw" } })).toContain("SENTINEL-raw");
+  await expect(approveRecipeGrant(request, "project", preview)).resolves.toEqual({
+    id: grantId,
+    approvedAt: "2026-11-29T20:00:00.000Z",
+  });
+  expect(request).toHaveBeenLastCalledWith("factory/lean", "", {
+    method: "factory.lean.delivery.recipe.approve",
+    input: { projectId: "project", binding, expectedGrantId: null },
+  });
+});
+
+it("replaces only the grant the owner viewed and refuses a grant for another binding", async () => {
+  const viewed = await inspectRecipeGrant(
+    ownerRoute({ inspect: { preview: { ...proposal, expectedGrantId: grantId } } }),
+    "project",
+  );
+  const other = {
+    ...binding,
+    revision: "e".repeat(40),
+    id: grantId,
+    approvedAt: "2026-11-29T20:00:00.000Z",
+  };
+  const request = ownerRoute({ approve: { grant: other } });
+  await expect(approveRecipeGrant(request, "project", viewed)).rejects.toThrow(
+    "The Host approved a different recipe.",
+  );
+  expect(request).toHaveBeenCalledExactlyOnceWith("factory/lean", "", {
+    method: "factory.lean.delivery.recipe.approve",
+    input: { projectId: "project", binding, expectedGrantId: grantId },
+  });
+  // A failed check never turns into a refusal the owner could mistake for the Host's words.
+  expect(afterRecipeGrantError(new Error("x"), { lock: vi.fn() })).toEqual({ kind: "unavailable" });
+});
+
+it.each([
+  // A coordinator that predates recipe grants omits the session flag: nothing is inspected.
+  {
+    name: "old coordinator",
+    session: { authenticated: true, expiresAt: null },
+    kind: "unsupported",
+  },
+  { name: "signed out", session: { authenticated: false, expiresAt: null }, kind: "expired" },
+  {
+    name: "stale",
+    inspect: { refused: "The default branch moved. Review again." },
+    kind: "refused",
+  },
+])("classifies a failed recipe review: $name", async ({ session: reply, inspect, kind }) => {
+  const request = ownerRoute({ session: reply, inspect });
+  const lock = vi.fn(async () => {});
+  const error = await inspectRecipeGrant(request, "project").catch((cause: unknown) => cause);
+  expect(afterRecipeGrantError(error, { lock }).kind).toBe(kind);
+  expect(lock).toHaveBeenCalledTimes(kind === "expired" ? 1 : 0);
+  if (kind === "refused") expect(error).toBeInstanceOf(OwnerActionRefused);
+  else expect(request).toHaveBeenCalledTimes(1);
+});
+
+it("refuses a stale approval in the Host's words", async () => {
+  const request = ownerRoute({ approve: { refused: "The recipe changed. Review it again." } });
+  const error = await approveRecipeGrant(request, "project", proposal as never).catch(
+    (cause: unknown) => cause,
+  );
+  expect(afterRecipeGrantError(error, { lock: vi.fn() })).toEqual({
+    kind: "refused",
+    message: "The recipe changed. Review it again.",
+  });
+});

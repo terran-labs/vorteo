@@ -2490,6 +2490,7 @@ export function createInstallationServer(
       expiresAt,
       // Opt in because existing interfaces strictly parse the original session response.
       ...(req.body?.factoryLeanAnswerBinding === true && { factoryLeanAnswerBinding: true }),
+      ...(req.body?.factoryLeanRecipeGrant === true && { factoryLeanRecipeGrant: true }),
     });
   });
   app.use("/api/installation/owner", (req, res, next) => {

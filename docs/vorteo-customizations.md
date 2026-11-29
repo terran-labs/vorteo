@@ -3910,7 +3910,9 @@ The Lean Factory overview lists recorded releases, current production, and manag
 
 Linked Delivery requires the exact artifact directory to be private to the Host daemon and outside verified managed Dev binds. Factory retains the directory identity with the run and checks it before preparing the link, launching Host commands, and accepting artifact evidence. An unfinished run with a missing or changed identity holds for owner review.
 
-Host delivery requires a locally trusted checkpoint. A verified historical run can establish one when it records the exact prepared Host checkout. The repository's delivery baseline can guide scheduling but cannot authorize a recipe or skip the history check. Settings-only changes to a release recipe or its list of recipe files wait for owner-local approval. First delivery stays parked without qualifying local evidence. There is no owner enrollment command for new recipes yet.
+Host delivery requires a locally trusted checkpoint. On the installation Host, an unlocked owner can [inspect and approve a recipe](factory.md#approve-a-lean-delivery-recipe) at the repository's current default-branch revision and repeat the review after an intentional recipe change. Approval binds the executable settings and the declared recipe files to the inspected revision. A verified historical run can also establish a checkpoint when it records the exact prepared Host checkout. The repository's baseline remains a scheduling hint. First delivery stays parked without qualifying local evidence.
+
+An owner may inspect and reapprove the recipe at a later default-branch head. An earlier edit to an already declared executable is covered when its path, executable mode and Git blob match the active grant's reviewed revision. Factory still verifies the intervening code merges before admitting that batch.
 
 Recovery recognizes both the configured daemon home and its resolved path before reading the workspace registry. A runner identified by its private checkout stays restricted if that read fails.
 

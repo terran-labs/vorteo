@@ -8,6 +8,12 @@ import {
   type MergeIntent,
 } from "./merge-gate.js";
 import { createLeanDeliveryHostGate } from "./delivery-host-gate.js";
+import {
+  readDeliveryRecipeIdentity,
+  type StoredDeliveryRecipeGrant,
+} from "./delivery-recipe-identity.js";
+import { createDeliveryRuntimeRegistry } from "./delivery-runtime.js";
+import type { FactoryGitHub } from "../project/claims.js";
 import type { IssueLedger } from "./issue-state.js";
 import { emptyLedger } from "./state.js";
 import type { StepReceipt } from "./delivery/executor.js";
@@ -654,7 +660,7 @@ describe("Lean Factory Host delivery checkpoints", () => {
   const settings = ".github/vorteo-factory.json";
   const repository = "owner/repo";
 
-  function history(options: {
+  function historyFixture(options: {
     paths: string[];
     fromIntermediate?: boolean;
     configured?: string;
@@ -663,12 +669,29 @@ describe("Lean Factory Host delivery checkpoints", () => {
     noLocalCheckpoint?: boolean;
     laterDelivery?: boolean;
     intermediateSettings?: boolean;
+    intermediatePaths?: string[];
     unboundReceipt?: "missing" | "different-checkout";
-    recipeAt?(commit: string): { deploy?: string; absent?: boolean; files?: string[] };
+    recipeAt?(commit: string): {
+      deploy?: string;
+      absent?: boolean;
+      files?: string[];
+      inputMode?: string;
+      inputSha?: string;
+      rawTagOption?: string;
+      extraSetting?: boolean;
+    };
+    branchHead?(): string;
+    repositoryId?(): number;
+    readRecipeGrant?(): Promise<StoredDeliveryRecipeGrant | null>;
+    readCheckoutDigest?(): Promise<string | null>;
     merger?: string;
     addedDelegate?: string;
     historyUnavailable?: () => boolean;
-    factoryMerge?: { intent: MergeIntent; readPrimary: () => Promise<string | null> };
+    factoryMerge?: {
+      intent: MergeIntent;
+      readPrimary: () => Promise<string | null>;
+      afterTarget?: { paths: string[] };
+    };
   }) {
     const ledger: IssueLedger & {
       mergeIntents?: Record<string, MergeIntent>;
@@ -688,6 +711,7 @@ describe("Lean Factory Host delivery checkpoints", () => {
         schema: "vorteo-factory",
         version: 1,
         releaseRecipeFiles: recipe?.files,
+        editOutsideRelease: recipe?.extraSetting,
         release: recipe?.absent
           ? undefined
           : {
@@ -695,6 +719,7 @@ describe("Lean Factory Host delivery checkpoints", () => {
               checkout: { name: "delivery" },
               identity: "commit",
               records: [output],
+              tags: recipe?.rawTagOption ? { rawOption: recipe.rawTagOption } : undefined,
               channels: { beta: { tag: "beta" }, stable: { tag: "stable" } },
               steps: {
                 deployBeta: { run: recipe?.deploy ?? "true", where: "host" },
@@ -719,7 +744,19 @@ describe("Lean Factory Host delivery checkpoints", () => {
       bind(`/git/trees/${tree}`, {
         sha: tree,
         truncated: false,
-        tree: [{ path: ".github", mode: "040000", type: "tree", sha: directory }],
+        tree: [
+          { path: ".github", mode: "040000", type: "tree", sha: directory },
+          ...(recipe?.inputMode
+            ? [
+                {
+                  path: "ship.sh",
+                  mode: recipe.inputMode,
+                  type: "blob",
+                  sha: recipe.inputSha ?? "f".repeat(40),
+                },
+              ]
+            : []),
+        ],
       });
       const entries = [{ path: "vorteo-factory.json", mode: "100644", type: "blob", sha: blob }];
       if (sha === target && options.addedDelegate) {
@@ -766,9 +803,11 @@ describe("Lean Factory Host delivery checkpoints", () => {
     diff(
       checkpoint,
       intermediate,
-      options.intermediateSettings ? [settings] : ["src/unattributed.ts"],
+      options.intermediatePaths ??
+        (options.intermediateSettings ? [settings] : ["src/unattributed.ts"]),
     );
     bind("", {
+      id: 123,
       full_name: repository,
       default_branch: "main",
       owner: { login: "owner", type: "User" },
@@ -794,8 +833,9 @@ describe("Lean Factory Host delivery checkpoints", () => {
         base: { ref: "main", repo: { full_name: repository } },
       });
     }
-    if (options.laterDelivery) {
-      commit(newest, target);
+    function bindLater() {
+      if (!(options.laterDelivery || options.branchHead)) return null;
+      const tree = commit(newest, target);
       diff(target, newest, [settings]);
       bind("/git/ref/heads/main", { ref: "refs/heads/main", object: { sha: newest } });
       bind(`/commits/${newest}/pulls?per_page=100`, [{ number: 28, merge_commit_sha: newest }]);
@@ -806,9 +846,19 @@ describe("Lean Factory Host delivery checkpoints", () => {
         merged_by: { login: "owner" },
         base: { ref: "main", repo: { full_name: repository } },
       });
+      return tree;
     }
-    if (options.factoryMerge) {
-      const { intent } = options.factoryMerge;
+    const newestTree = bindLater();
+    function seedFactoryMerge() {
+      if (!options.factoryMerge) return;
+      const { intent, afterTarget } = options.factoryMerge;
+      const landed = afterTarget ? newest : target;
+      const firstParent = afterTarget ? target : parent;
+      const landedPaths = afterTarget?.paths ?? options.paths;
+      if (afterTarget) {
+        diff(target, newest, landedPaths);
+        diff(checkpoint, newest, landedPaths);
+      }
       const { lead, reviewer, verdict, acceptance, acceptanceSession, reviewAccountSelection } =
         intent.approval;
       if (!lead || !reviewer || !verdict || !acceptance || !acceptanceSession)
@@ -825,23 +875,24 @@ describe("Lean Factory Host delivery checkpoints", () => {
       ledger.localVerdicts = { [intent.issue]: verdict };
       ledger.acceptances[intent.issue] = [acceptance];
       ledger.runtimeMerges = {
-        [intent.issue]: { head: intent.headSha, mergeSha: target, settled: true },
+        [intent.issue]: { head: intent.headSha, mergeSha: landed, settled: true },
       };
       ledger.mergeIntents = {
         [JSON.stringify([intent.issue, intent.number, intent.headSha])]: intent,
       };
       bind(`/git/commits/${intent.headSha}`, {
         sha: intent.headSha,
-        tree: { sha: targetTree },
-        parents: [{ sha: parent }],
+        tree: { sha: afterTarget ? newestTree : targetTree },
+        parents: [{ sha: firstParent }],
       });
-      diff(parent, intent.headSha, options.paths);
+      diff(firstParent, intent.headSha, landedPaths);
       bind(`/pulls/${intent.number}`, {
         number: intent.number,
         merged: true,
         merged_at: now,
-        merge_commit_sha: target,
-        changed_files: options.paths.length,
+        merge_commit_sha: landed,
+        changed_files: landedPaths.length,
+        title: "Accepted by Factory",
         head: {
           sha: intent.headSha,
           ref: `factory/issue-${intent.issue}`,
@@ -851,9 +902,10 @@ describe("Lean Factory Host delivery checkpoints", () => {
       });
       bind(
         `/pulls/${intent.number}/files?per_page=100&page=1`,
-        options.paths.map((filename) => ({ filename, status: "modified" })),
+        landedPaths.map((filename) => ({ filename, status: "modified" })),
       );
     }
+    seedFactoryMerge();
     function recordDelivery(receipt: DeliveryReceipt) {
       ledger.delivery.receipts.push(receipt);
       if (options.unboundReceipt === "missing") return;
@@ -916,7 +968,8 @@ describe("Lean Factory Host delivery checkpoints", () => {
         finishedAt: now,
       };
     }
-    if (options.delivered || options.receiptPaths) {
+    function seedDeliveries() {
+      if (!options.delivered && !options.receiptPaths) return;
       recordDelivery({
         jobId: "delivery",
         kind: "cut-beta",
@@ -939,11 +992,30 @@ describe("Lean Factory Host delivery checkpoints", () => {
         });
       }
     }
-    return createLeanDeliveryHostGate({
+    seedDeliveries();
+    const github: FactoryGitHub = {
+      async rest(method, route) {
+        if (method !== "GET") throw new Error("Host gate wrote GitHub");
+        if (route === root + `/git/commits/${target}` && options.historyUnavailable?.())
+          return { status: 503, body: null };
+        if (route === root + "/git/ref/heads/main" && options.branchHead)
+          return {
+            status: 200,
+            body: { ref: "refs/heads/main", object: { sha: options.branchHead() } },
+          };
+        const body = routes.get(route);
+        if (route === root && options.repositoryId)
+          return { status: 200, body: { ...(body as object), id: options.repositoryId() } };
+        return { status: routes.has(route) ? 200 : 404, body };
+      },
+    };
+    const hostGate = createLeanDeliveryHostGate({
       repository,
       projectId: "project",
       initialDeliveredCommit: options.noLocalCheckpoint ? undefined : checkpoint,
-      readPrimary: options.factoryMerge?.readPrimary,
+      readPrimary: options.factoryMerge?.readPrimary ?? (async () => here),
+      readRecipeGrant: options.readRecipeGrant,
+      readCheckoutDigest: options.readCheckoutDigest,
       state: {
         async read() {
           return ledger;
@@ -952,18 +1024,16 @@ describe("Lean Factory Host delivery checkpoints", () => {
           throw new Error("Host gate wrote state");
         },
       },
-      github: {
-        async rest(method, route) {
-          if (method !== "GET") throw new Error("Host gate wrote GitHub");
-          if (route === root + `/git/commits/${target}` && options.historyUnavailable?.())
-            return { status: 503, body: null };
-          return { status: routes.has(route) ? 200 : 404, body: routes.get(route) };
-        },
-      },
+      github,
     });
+    return { ledger, github, hostGate };
   }
 
-  it("checks a recorded merge against the current verified primary and preserves legacy proofs", async () => {
+  function history(options: Parameters<typeof historyFixture>[0]) {
+    return historyFixture(options).hostGate;
+  }
+
+  async function recordedIntent() {
     const open = openEvidence();
     open.reviewer!.providerType = "claude";
     open.reviewAccountSelection = {
@@ -990,6 +1060,11 @@ describe("Lean Factory Host delivery checkpoints", () => {
       mergeSha,
     });
     const intent = state.intent!;
+    return intent;
+  }
+
+  it("checks a recorded merge against the current verified primary and preserves legacy proofs", async () => {
+    const intent = await recordedIntent();
     expect(intent.hostGate?.primary).toBe(here);
     let primary: string | null = here;
     const readPrimary = async () => primary;
@@ -1098,6 +1173,407 @@ describe("Lean Factory Host delivery checkpoints", () => {
       reason: expect.stringContaining("owner-local recipe approval"),
     });
   });
+
+  const checkoutDigest = "e".repeat(64);
+
+  async function grantAt(github: FactoryGitHub, id = "first"): Promise<StoredDeliveryRecipeGrant> {
+    const identity = await readDeliveryRecipeIdentity({ repository, github });
+    if (!identity) throw new Error("The fixture must have a recipe.");
+    const { repositoryId, branch, revision, recipeDigest } = identity;
+    return {
+      id,
+      approvedAt: now,
+      repositoryId,
+      repository,
+      branch,
+      revision,
+      recipeDigest,
+      primary: here,
+      checkoutDigest,
+      priorRevisions: [],
+    };
+  }
+
+  it("verifies raw recipe values and exact input blob modes while ignoring the repository baseline", async () => {
+    const fixtures = [
+      { files: ["ship.sh"], inputMode: "100644", rawTagOption: "first" },
+      { files: ["ship.sh"], inputMode: "100755", rawTagOption: "first" },
+      { files: ["ship.sh"], inputMode: "100644", rawTagOption: "second" },
+      { files: ["ship.sh"], inputMode: "100644", rawTagOption: "first", inputSha: "a".repeat(40) },
+    ];
+    const read = (index: number, configured?: string) =>
+      readDeliveryRecipeIdentity({
+        repository,
+        github: historyFixture({ paths: [settings], configured, recipeAt: () => fixtures[index] })
+          .github,
+      });
+    const first = await read(0);
+    expect(first?.files).toEqual([{ path: "ship.sh", mode: "100644", sha: "f".repeat(40) }]);
+    expect(first?.rawRecipe.tags).toEqual({ rawOption: "first" });
+    expect((await read(0, checkpoint))?.recipeDigest).toBe(first?.recipeDigest);
+    const other = await Promise.all([1, 2, 3].map((index) => read(index)));
+    expect(new Set([first, ...other].map((recipe) => recipe?.recipeDigest))).toHaveProperty(
+      "size",
+      4,
+    );
+  });
+
+  it.each([
+    { files: ["ship.sh"] },
+    { files: ["ship.sh"], inputMode: "120000" },
+    { files: ["../ship.sh"], inputMode: "100644" },
+    { files: ["SHIP.sh", "ship.sh"], inputMode: "100644" },
+  ])("refuses unproved or redirected recipe inputs: %j", async (inputs) => {
+    const { github } = historyFixture({ paths: [settings], recipeAt: () => inputs });
+    await expect(readDeliveryRecipeIdentity({ github, repository })).rejects.toThrow();
+  });
+
+  function grantRuntime(
+    { ledger, github, hostGate }: ReturnType<typeof historyFixture>,
+    readRecipeGrant: () => Promise<StoredDeliveryRecipeGrant | null>,
+    readReleaseEpoch: () => number | null,
+  ) {
+    let effects = 0;
+    const errors: unknown[] = [];
+    const runtime = createDeliveryRuntimeRegistry()({
+      repository,
+      projectId: "project",
+      installation: here,
+      github,
+      state: {
+        async read() {
+          return structuredClone(ledger);
+        },
+        async mutate(_id, change) {
+          return change(ledger);
+        },
+      },
+      laneEpoch: async (lane) => (lane === "delivery" ? 1 : readReleaseEpoch()),
+      readBaseline: async () => null,
+      now: () => new Date(now),
+      ports: {
+        hostGate,
+        readRecipeGrant,
+        logDir: "/tmp",
+        stepTimeoutMs: 1,
+        checks: null,
+        lifecycle: null,
+        deliveryCheckouts: {
+          host: {
+            path: "/tmp/delivery",
+            links: [],
+            async prepare() {
+              throw new Error("A queued beta must not prepare a checkout.");
+            },
+            async artifactEvidence() {
+              throw new Error("No artifact expected.");
+            },
+            async tags() {
+              throw new Error("No tags expected.");
+            },
+            async pushTags() {
+              throw new Error("No push expected.");
+            },
+            async blob() {
+              throw new Error("No blob read expected.");
+            },
+            async tag() {
+              throw new Error("No tag expected.");
+            },
+            async commitRecords() {
+              throw new Error("No records expected.");
+            },
+          },
+        },
+        adapters: {
+          host: {
+            async run() {
+              effects++;
+              return null;
+            },
+          },
+        },
+        async notify() {},
+      },
+      onError: (error) => errors.push(error),
+    });
+    return { runtime, errors, effectCount: () => effects };
+  }
+
+  it("queues the accepted first beta at the exact grant head without a repository baseline", async () => {
+    const intent = await recordedIntent();
+    let head = target;
+    let grant: StoredDeliveryRecipeGrant | null = null;
+    let releaseEpoch: number | null = null;
+    const readRecipeGrant = async () => grant;
+    const testHistory = historyFixture({
+      paths: ["src/accepted.ts"],
+      noLocalCheckpoint: true,
+      branchHead: () => head,
+      recipeAt: (commit) => ({ deploy: commit === newest ? "false" : "true" }),
+      factoryMerge: { intent, readPrimary: async () => here },
+      readRecipeGrant,
+      readCheckoutDigest: async () => checkoutDigest,
+    });
+    const { github, ledger } = testHistory;
+    const { runtime, errors, effectCount } = grantRuntime(
+      testHistory,
+      readRecipeGrant,
+      () => releaseEpoch,
+    );
+    await runtime.tick();
+    expect(await runtime.owner.executor.list()).toEqual([]);
+    grant = await grantAt(github);
+    await runtime.tick();
+    expect(await runtime.owner.executor.list()).toEqual([]);
+    releaseEpoch = 1;
+    ledger.runtimeMerges![7]!.settled = false;
+    await runtime.tick();
+    expect(await runtime.owner.executor.list()).toEqual([]);
+    ledger.runtimeMerges![7]!.settled = true;
+    await runtime.tick();
+    expect(await runtime.owner.executor.list()).toMatchObject([
+      { kind: "beta", commit: target, state: "pending", contents: [{ issue: 7, pr: 19 }] },
+    ]);
+    head = newest;
+    await runtime.tick();
+    const heldId = (await runtime.owner.executor.list())[0]?.id;
+    grant = { ...(await grantAt(github, "replacement")), priorRevisions: [grant.revision] };
+    await runtime.tick();
+    expect(await runtime.owner.executor.list()).toMatchObject([
+      {
+        id: heldId,
+        state: "pending",
+        receipts: {},
+      },
+    ]);
+    expect(errors.map(String)).toEqual([
+      expect.stringContaining("No trusted starting commit"),
+      expect.stringContaining("default branch recipe changed"),
+      expect.stringContaining("selected delivery revision does not match"),
+    ]);
+    expect(effectCount()).toBe(0);
+    runtime.stop();
+  });
+
+  it.each([target, newest])(
+    "queues a verified merge with recipe approval at %s",
+    async (approvedHead) => {
+      let head = checkpoint;
+      let grant: StoredDeliveryRecipeGrant | null = null;
+      const readRecipeGrant = async () => grant;
+      const testHistory = historyFixture({
+        paths: [settings],
+        noLocalCheckpoint: true,
+        delivered: checkpoint,
+        branchHead: () => head,
+        recipeAt: (commit) => ({ deploy: commit === checkpoint ? "true" : "false" }),
+        factoryMerge: {
+          intent: await recordedIntent(),
+          readPrimary: async () => here,
+          afterTarget: { paths: ["src/accepted.ts"] },
+        },
+        readRecipeGrant,
+        readCheckoutDigest: async () => checkoutDigest,
+      });
+      grant = await grantAt(testHistory.github);
+      head = approvedHead;
+      grant = {
+        ...(await grantAt(testHistory.github, "replacement")),
+        priorRevisions: [grant.revision],
+      };
+      head = newest;
+      expect(await testHistory.hostGate(target, null, true)).toMatchObject({
+        trust: { passed: approvedHead === target },
+      });
+      testHistory.ledger.runtimeMerges![7]!.settled = false;
+      expect(await testHistory.hostGate(newest)).toMatchObject({
+        trust: { passed: false },
+        reason: expect.stringContaining(newest.slice(0, 12)),
+      });
+      testHistory.ledger.runtimeMerges![7]!.settled = true;
+      expect(await testHistory.hostGate(newest)).toMatchObject({
+        trust: { passed: true },
+        checkpoint,
+      });
+      const { runtime, errors, effectCount } = grantRuntime(testHistory, readRecipeGrant, () => 1);
+      await runtime.tick();
+      expect(
+        (await runtime.owner.executor.list()).filter((run) => run.state === "pending"),
+      ).toMatchObject([{ kind: "beta", commit: newest, contents: [{ issue: 7, pr: 19 }] }]);
+      expect(errors).toEqual([]);
+      expect(effectCount()).toBe(0);
+      runtime.stop();
+    },
+  );
+
+  it("does not authorize a code edit through an intermediate recipe file declaration", async () => {
+    let head = checkpoint;
+    let grant: StoredDeliveryRecipeGrant | null = null;
+    const { github, hostGate } = historyFixture({
+      paths: [settings],
+      noLocalCheckpoint: true,
+      delivered: checkpoint,
+      fromIntermediate: true,
+      intermediatePaths: [settings, "ship.sh"],
+      branchHead: () => head,
+      recipeAt: (commit) => ({
+        deploy: commit === checkpoint ? "true" : "false",
+        ...(commit === intermediate && { files: ["ship.sh"], inputMode: "100755" }),
+      }),
+      factoryMerge: {
+        intent: await recordedIntent(),
+        readPrimary: async () => here,
+        afterTarget: { paths: ["src/accepted.ts"] },
+      },
+      readRecipeGrant: async () => grant,
+      readCheckoutDigest: async () => checkoutDigest,
+    });
+    grant = await grantAt(github);
+    head = newest;
+    grant = { ...(await grantAt(github, "replacement")), priorRevisions: [grant.revision] };
+    expect(await hostGate(newest)).toMatchObject({
+      trust: { passed: false },
+      reason: expect.stringContaining(intermediate.slice(0, 12)),
+    });
+  });
+
+  it.each([
+    { name: "an exact script approval", exact: true, passed: true },
+    { name: "a later head approving the same script", passed: true },
+    { name: "a later head pinning different bytes", differentBlob: true, passed: false },
+    { name: "a later head pinning a different mode", differentMode: true, passed: false },
+    { name: "a script with an ordinary file edit", extraPath: true, passed: false },
+    {
+      name: "a script first declared in the edit",
+      changepaths: [settings, "ship.sh"],
+      lateDeclaration: true,
+      passed: false,
+    },
+    { name: "a script edit before a different grant", olderInterval: true, passed: false },
+  ])(
+    "checks $name against the reviewed recipe",
+    async ({
+      exact,
+      passed,
+      differentBlob,
+      differentMode,
+      extraPath,
+      lateDeclaration,
+      olderInterval,
+      changepaths,
+    }) => {
+      let head = checkpoint;
+      let grant: StoredDeliveryRecipeGrant | null = null;
+      const readRecipeGrant = async () => grant;
+      const edit = olderInterval ? intermediate : target;
+      const testHistory = historyFixture({
+        paths: changepaths ?? (extraPath ? ["ship.sh", "src/unreviewed.ts"] : ["ship.sh"]),
+        noLocalCheckpoint: true,
+        delivered: checkpoint,
+        fromIntermediate: olderInterval,
+        intermediatePaths: olderInterval ? ["ship.sh"] : undefined,
+        branchHead: () => head,
+        recipeAt: (commit) => ({
+          files: lateDeclaration && commit === checkpoint ? [] : ["ship.sh"],
+          inputMode: differentMode && commit === newest ? "100644" : "100755",
+          inputSha:
+            commit === checkpoint ||
+            (differentBlob && commit === newest) ||
+            (olderInterval && commit === target)
+              ? "a".repeat(40)
+              : "f".repeat(40),
+        }),
+        factoryMerge: {
+          intent: await recordedIntent(),
+          readPrimary: async () => here,
+          afterTarget: { paths: ["src/accepted.ts"] },
+        },
+        readRecipeGrant,
+        readCheckoutDigest: async () => checkoutDigest,
+      });
+      grant = await grantAt(testHistory.github);
+      head = exact ? target : newest;
+      grant = {
+        ...(await grantAt(testHistory.github, "replacement")),
+        priorRevisions: olderInterval ? [grant.revision, target] : [grant.revision],
+      };
+      head = newest;
+      expect(await testHistory.hostGate(edit, null, true)).toMatchObject({
+        trust: { passed: exact === true },
+      });
+      testHistory.ledger.runtimeMerges![7]!.settled = false;
+      expect(await testHistory.hostGate(newest)).toMatchObject({
+        trust: { passed: false },
+        reason: expect.stringContaining(newest.slice(0, 12)),
+      });
+      testHistory.ledger.runtimeMerges![7]!.settled = true;
+      expect(await testHistory.hostGate(newest)).toMatchObject(
+        passed
+          ? { trust: { passed: true }, checkpoint }
+          : { trust: { passed: false }, reason: expect.stringContaining(edit.slice(0, 12)) },
+      );
+      const { runtime } = grantRuntime(testHistory, readRecipeGrant, () => 1);
+      await runtime.tick();
+      const queued = (await runtime.owner.executor.list()).filter((run) => run.state === "pending");
+      expect(queued.map(({ commit }) => commit)).toEqual(passed ? [newest] : []);
+      runtime.stop();
+    },
+  );
+
+  it("requires rebaseline of an edited recipe and never restores a superseded recipe from a receipt", async () => {
+    let head = target;
+    let repoId = 123;
+    let localCheckout = checkoutDigest;
+    let grant: StoredDeliveryRecipeGrant | null = null;
+    const { github, hostGate } = historyFixture({
+      paths: [settings],
+      delivered: target,
+      noLocalCheckpoint: true,
+      branchHead: () => head,
+      repositoryId: () => repoId,
+      recipeAt: (commit) => ({ files: [], deploy: commit === newest ? "false" : "true" }),
+      readRecipeGrant: async () => grant,
+      readCheckoutDigest: async () => localCheckout,
+    });
+    grant = await grantAt(github);
+    expect(await hostGate(target, null, true)).toMatchObject({ trust: { passed: true } });
+    head = newest;
+    expect(await hostGate(newest)).toMatchObject({ trust: { passed: false } });
+    grant = { ...(await grantAt(github, "replacement")), priorRevisions: [target] };
+    expect(await hostGate(newest)).toMatchObject({ trust: { passed: true }, checkpoint: target });
+    expect(await hostGate(target, null, true)).toMatchObject({ trust: { passed: false } });
+    localCheckout = "f".repeat(64);
+    expect(await hostGate(newest)).toMatchObject({ trust: { passed: false } });
+    localCheckout = checkoutDigest;
+    repoId = 456;
+    expect(await hostGate(newest)).toMatchObject({ trust: { passed: false } });
+  });
+
+  it.each([undefined, checkpoint])(
+    "keeps unreviewed ordinary changes fenced on rebaseline with prior receipt %s",
+    async (delivered) => {
+      let grant: StoredDeliveryRecipeGrant | null = null;
+      let head = checkpoint;
+      const { github, hostGate } = historyFixture({
+        paths: [settings],
+        noLocalCheckpoint: true,
+        delivered,
+        branchHead: () => head,
+        fromIntermediate: true,
+        recipeAt: (commit) => ({ files: [], deploy: commit === target ? "false" : "true" }),
+        readRecipeGrant: async () => grant,
+        readCheckoutDigest: async () => checkoutDigest,
+      });
+      grant = await grantAt(github);
+      head = target;
+      grant = { ...(await grantAt(github, "replacement")), priorRevisions: [grant.revision] };
+      expect(await hostGate(target)).toMatchObject({
+        trust: { passed: false },
+        reason: expect.stringContaining(intermediate.slice(0, 12)),
+      });
+    },
+  );
 
   it("preserves exact historical delivery evidence even after a newer delivery", async () => {
     const read = history({

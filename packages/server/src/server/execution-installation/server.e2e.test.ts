@@ -5353,6 +5353,12 @@ test("Lean setup owner route pins approval and preserves release and write-budge
   const unlock = await request("/api/installation/owner/unlock", "owner-test-password", {});
   const cookie = unlock.headers.get("set-cookie")?.split(";")[0];
   if (!cookie) throw new Error("Missing owner cookie");
+  const session = "/api/installation/owner/session";
+  const legacySession = await (await request(session, undefined, {}, undefined, cookie)).json();
+  expect(legacySession).toEqual({ authenticated: true, expiresAt: expect.any(String) });
+  await expect(
+    (await request(session, undefined, { factoryLeanRecipeGrant: true }, undefined, cookie)).json(),
+  ).resolves.toEqual({ ...legacySession, factoryLeanRecipeGrant: true });
   const send = (action: unknown) => request(route, undefined, action, undefined, cookie);
   expect(
     (await request(route, undefined, proposal, "https://foreign.example.test", cookie)).status,

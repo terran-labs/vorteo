@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Text, View } from "react-native";
 import { useMutation } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
@@ -20,13 +20,19 @@ import type { FactoryReleaseEvent } from "../../../../../plugins/factory/shared/
 import { Panel } from "./overview-kit";
 import type { FactoryInvoke } from "./queue";
 import {
+  afterRecipeGrantError,
   afterResolveError,
+  approveRecipeGrant,
+  inspectRecipeGrant,
   loadLeanReleases,
+  recipeText,
   releaseAction,
   resolveLeanDelivery,
   submitLeanRelease,
   type DeliveryResolveAction,
   type DeliveryResolveFailure,
+  type RecipeGrantFailure,
+  type RecipePreview,
   type ReleaseAction,
 } from "./releases-model";
 
@@ -123,6 +129,14 @@ export function LeanReleases({ serverId, projectId, invoke }: LeanReleasesProps)
           canAct={canAct}
           blockedReason={blockedReason}
           onSettled={retry}
+        />
+      ) : null}
+      {ownerHost && history.recipeGrantReady ? (
+        <RecipeGrant
+          key={`${serverId}:${projectId}`}
+          projectId={projectId}
+          canAct={owner.status === "unlocked"}
+          onApproved={retry}
         />
       ) : null}
       <Panel title={t("projectFactory.releases.title")}>
@@ -289,6 +303,206 @@ function StoppedDelivery({
   );
 }
 
+/**
+ * Owner review of the delivery recipe the Host resolved at one commit: first enrollment, or a
+ * fresh approval after the recipe changed. Approve sends exactly the proposal on screen. Any
+ * failure drops the proposal, so a second attempt starts from a fresh review. Mount it keyed by
+ * server and project.
+ */
+function RecipeGrant({
+  projectId,
+  canAct,
+  onApproved,
+}: {
+  projectId: string;
+  canAct: boolean;
+  onApproved: () => void;
+}) {
+  const { t } = useTranslation();
+  const toast = useToast();
+  const owner = useInstallationOwnerAccess();
+  const [preview, setPreview] = useState<RecipePreview | null>(null);
+  const [problem, setProblem] = useState<RecipeGrantFailure | null>(null);
+  const [pending, setPending] = useState<"inspect" | "approve" | null>(null);
+  // Closing, locking or a newer request starts a new generation; older replies are discarded.
+  const generation = useRef(0);
+  const ownerRef = useRef(owner);
+  ownerRef.current = owner;
+
+  const reset = useCallback(() => {
+    generation.current += 1;
+    setPreview(null);
+    setPending(null);
+  }, []);
+  useEffect(() => {
+    if (!canAct) reset();
+  }, [canAct, reset]);
+  useEffect(() => reset, [reset]);
+
+  const fail = useCallback(
+    (current: number, error: unknown) => {
+      if (current !== generation.current) return;
+      reset();
+      setProblem(afterRecipeGrantError(error, ownerRef.current));
+    },
+    [reset],
+  );
+  const inspect = useCallback(async () => {
+    const current = ++generation.current;
+    setProblem(null);
+    setPreview(null);
+    setPending("inspect");
+    try {
+      const next = await inspectRecipeGrant(requestInstallationOwner, projectId);
+      if (current !== generation.current) return;
+      setPreview(next);
+      setPending(null);
+    } catch (error) {
+      fail(current, error);
+    }
+  }, [fail, projectId]);
+  const approve = useCallback(async () => {
+    if (!preview || pending) return;
+    const viewed = preview;
+    const current = ++generation.current;
+    setPending("approve");
+    try {
+      await approveRecipeGrant(requestInstallationOwner, projectId, viewed);
+      if (current !== generation.current) return;
+      reset();
+      toast.show(t("projectFactory.releases.recipeGrant.approved"), { variant: "success" });
+      onApproved();
+    } catch (error) {
+      fail(current, error);
+    }
+  }, [fail, onApproved, pending, preview, projectId, reset, t, toast]);
+  const review = useCallback(() => void inspect(), [inspect]);
+  const confirm = useCallback(() => void approve(), [approve]);
+  const close = useCallback(() => {
+    if (pending !== "approve") reset();
+  }, [pending, reset]);
+
+  let problemText: string | null = null;
+  if (problem?.kind === "refused") problemText = problem.message;
+  else if (problem) problemText = t(`projectFactory.releases.recipeGrant.${problem.kind}`);
+  return (
+    <Panel title={t("projectFactory.releases.recipeGrant.title")}>
+      <View style={styles.sections}>
+        <Text style={styles.text}>{t("projectFactory.releases.recipeGrant.hint")}</Text>
+        {!canAct ? <Text style={styles.text}>{t("projectFactory.releases.unlock")}</Text> : null}
+        {problemText ? (
+          <Text style={styles.text} accessibilityRole="alert">
+            {problemText}
+          </Text>
+        ) : null}
+        <Button variant="outline" disabled={!canAct || pending !== null} onPress={review}>
+          {pending === "inspect"
+            ? t("projectFactory.releases.recipeGrant.reading")
+            : t("projectFactory.releases.recipeGrant.review")}
+        </Button>
+      </View>
+      <RecipeGrantConfirmation
+        preview={preview}
+        disabled={!canAct || pending !== null}
+        approving={pending === "approve"}
+        onClose={close}
+        onConfirm={confirm}
+      />
+    </Panel>
+  );
+}
+
+function RecipeGrantConfirmation({
+  preview,
+  disabled,
+  approving,
+  onClose,
+  onConfirm,
+}: {
+  preview: RecipePreview | null;
+  disabled: boolean;
+  approving: boolean;
+  onClose: () => void;
+  onConfirm: () => void;
+}) {
+  const { t } = useTranslation();
+  const replacing = preview?.expectedGrantId != null;
+  const title = replacing
+    ? t("projectFactory.releases.recipeGrant.rebaselineTitle")
+    : t("projectFactory.releases.recipeGrant.enrollTitle");
+  const header = useMemo(() => ({ title }), [title]);
+  const footer = useMemo(
+    () => (
+      <ActionFooter>
+        <Button variant="secondary" disabled={approving} onPress={onClose}>
+          {t("common.actions.cancel")}
+        </Button>
+        <Button disabled={disabled || !preview} onPress={onConfirm}>
+          {approving
+            ? t("projectFactory.releases.recipeGrant.approving")
+            : t("projectFactory.releases.recipeGrant.approve")}
+        </Button>
+      </ActionFooter>
+    ),
+    [approving, disabled, onClose, onConfirm, preview, t],
+  );
+  return (
+    <AdaptiveModalSheet
+      visible={preview !== null}
+      onClose={onClose}
+      header={header}
+      footer={footer}
+    >
+      {preview ? <RecipePreviewDetail preview={preview} /> : null}
+    </AdaptiveModalSheet>
+  );
+}
+
+function RecipePreviewDetail({ preview }: { preview: RecipePreview }) {
+  const { t } = useTranslation();
+  const { binding } = preview;
+  const key = "projectFactory.releases.recipeGrant";
+  return (
+    <View style={styles.sections} testID="factory-recipe-grant-preview">
+      {preview.expectedGrantId ? (
+        <Text selectable style={styles.text}>
+          {t(`${key}.replaces`, { id: preview.expectedGrantId })}
+        </Text>
+      ) : null}
+      <Text selectable style={styles.text}>
+        {t(`${key}.repository`, { repository: binding.repository, branch: binding.branch })}
+      </Text>
+      <Text selectable style={styles.text}>
+        {t(`${key}.commit`, { sha: binding.revision })}
+      </Text>
+      <Text selectable style={styles.text}>
+        {t(`${key}.primary`, { primary: binding.primary })}
+      </Text>
+      <Text selectable style={styles.text}>
+        {t(`${key}.recipeDigest`, { digest: binding.recipeDigest })}
+      </Text>
+      <Text selectable style={styles.text}>
+        {t(`${key}.checkoutDigest`, { digest: binding.checkoutDigest })}
+      </Text>
+      <Text style={styles.label}>{t(`${key}.recipe`)}</Text>
+      <Text selectable style={styles.code} testID="factory-recipe-grant-recipe">
+        {recipeText(preview)}
+      </Text>
+      <Text style={styles.label}>{t(`${key}.files`)}</Text>
+      {preview.files.length === 0 ? (
+        <Text style={styles.text} accessibilityRole="alert">
+          {t(`${key}.noFiles`)}
+        </Text>
+      ) : null}
+      {preview.files.map((file) => (
+        <Text key={file.path} selectable style={styles.code}>
+          {t(`${key}.file`, { path: file.path, mode: file.mode, sha: file.sha })}
+        </Text>
+      ))}
+    </View>
+  );
+}
+
 function ReleaseHistoryRow({
   event,
   action,
@@ -403,4 +617,10 @@ function ReleaseRow({ event, children }: { event: FactoryReleaseEvent; children?
 const styles = StyleSheet.create((theme) => ({
   sections: { gap: theme.spacing[3] },
   text: { color: theme.colors.foreground, fontSize: theme.fontSize.sm },
+  label: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },
+  code: {
+    color: theme.colors.foreground,
+    fontSize: theme.fontSize.code,
+    fontFamily: theme.fontFamily.mono,
+  },
 }));

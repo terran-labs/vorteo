@@ -93,6 +93,12 @@ After the merge, choose Check merged policy. The confirm button stays off until 
 
 Lean Leads leave merging, labeling, installation and account changes to their owners. On Vorteo's own repository, integrating into `main`, publishing, installing and restarting stay with Vorteo :: Builds; see [task delivery](task-delivery.md).
 
+### Approve a Lean delivery recipe
+
+On the installation Host, open the project's Lean Releases screen and unlock owner controls. Inspect the delivery recipe before approving it. Check the repository, default branch, full commit SHA, commands, declared recipe files and digest. Include the scripts that implement the release steps in `releaseRecipeFiles` so their contents are covered by the approval.
+
+Confirm the inspected revision to record the checkpoint on the primary Host. Factory checks the current repository revision and recipe inputs again when you confirm. If the branch or recipe changed during review, inspect it again. After an intentional recipe change merges, repeat the review to replace the checkpoint. The usual batch, verification and release gates still apply.
+
 ### Private Acceptance follow-ups
 
 When Factory's private Acceptance session accepts a reviewed commit, it can add one short private follow-up about an unrelated finding it noticed: at most 500 characters, and it is told to leave out secrets. The finding stays out of the issue, the pull request and GitHub: it does not widen the issue, and Factory never files it publicly. Public filing is deferred. The daemon keeps findings in its private Factory ledger.

@@ -8,6 +8,8 @@ import {
   factoryLeanConfigPropose,
   factoryLeanDecide,
   factoryLeanDeliveryResolve,
+  factoryLeanDeliveryRecipeInspect,
+  factoryLeanDeliveryRecipeApprove,
   factoryLeanEscalate,
   factoryLeanIntentSet,
   factoryLeanReleasesHold,
@@ -227,6 +229,14 @@ export interface LeanHandlerPorts {
   ): Promise<ReturnType<typeof factoryLeanConfigPropose.output.parse>>;
   /** True only while the daemon's managed owner ingress is accepting verified sessions. */
   ownerIngressReady?(projectId: string): Promise<boolean>;
+  recipeGrantSupported?(): boolean;
+  inspectRecipeGrant?(
+    projectId: string,
+  ): Promise<ReturnType<typeof factoryLeanDeliveryRecipeInspect.output.parse>>;
+  approveRecipeGrant?(
+    input: ReturnType<typeof factoryLeanDeliveryRecipeApprove.input.parse>,
+    verifyOwner: () => Promise<void>,
+  ): Promise<ReturnType<typeof factoryLeanDeliveryRecipeApprove.output.parse>>;
   readViewDetails?(projectId: string): Promise<LeanViewDetails | null>;
   readReleaseRecipe?(projectId: string): Promise<LeanViewDetails["recipe"]>;
   readShadow?(projectId: string): Promise<{
@@ -332,6 +342,39 @@ export function createLeanHandlers(
     }
   }
 
+  async function invokeRecipeGrant(
+    method: string,
+    raw: unknown,
+    verifySession?: () => Promise<boolean>,
+  ) {
+    const contract =
+      method === factoryLeanDeliveryRecipeInspect.name
+        ? factoryLeanDeliveryRecipeInspect
+        : factoryLeanDeliveryRecipeApprove;
+    const { projectId } = contract.input.parse(raw);
+    async function verifyOwner() {
+      await requireOwnerIngress(projectId);
+      if (!(await verifySession?.()))
+        throw new FactoryRefusal(
+          "Unlock installation owner controls to review delivery recipes.",
+          FACTORY_OWNER_ONLY_CODE,
+        );
+    }
+    await verifyOwner();
+    if (!ports.recipeGrantSupported?.()) return { refused: "Recipe approval is unavailable." };
+    if (method === factoryLeanDeliveryRecipeInspect.name) {
+      const result = await ports.inspectRecipeGrant?.(projectId);
+      await verifyOwner();
+      return factoryLeanDeliveryRecipeInspect.output.parse(result);
+    }
+    return factoryLeanDeliveryRecipeApprove.output.parse(
+      await ports.approveRecipeGrant?.(
+        factoryLeanDeliveryRecipeApprove.input.parse(raw),
+        verifyOwner,
+      ),
+    );
+  }
+
   async function deliveryReady(
     delivery: LeanDeliveryConnection | null | undefined,
   ): Promise<boolean> {
@@ -368,6 +411,7 @@ export function createLeanHandlers(
         deliveryActions: deliveryActions && Boolean(snapshot),
         ownerAnswerRevision: ownerActions,
         ...(ingress && { ownerPrivateFollowUps: true }),
+        ...(ingress && ports.recipeGrantSupported?.() && { ownerRecipeGrant: true }),
       },
       details: recipe ? { ...details, recipe } : details,
       deliverySnapshot: snapshot,
@@ -762,6 +806,11 @@ export function createLeanHandlers(
           return factoryLeanConfigRead.output.parse(await ports.readSetupConfig(projectId));
         }
       }
+      if (recipeGrantMethod(method))
+        throw new FactoryRefusal(
+          "Unlock installation owner controls to review delivery recipes.",
+          FACTORY_OWNER_ONLY_CODE,
+        );
       if (method === factoryLeanConfigPropose.name)
         throw new FactoryRefusal(
           "Unlock installation owner controls to propose Factory policy.",
@@ -783,7 +832,7 @@ export function createLeanHandlers(
       return invoke({ kind: "reader" }, method, raw);
     },
     invokeAgent(agentId: string, method: string, raw: unknown): Promise<unknown> {
-      if (deliveryMethods.has(method))
+      if (recipeGrantMethod(method) || deliveryMethods.has(method))
         return Promise.reject(new FactoryRefusal(deliveryUnavailable, FACTORY_OWNER_ONLY_CODE));
       return invoke({ kind: "agent", agentId }, method, raw);
     },
@@ -793,6 +842,7 @@ export function createLeanHandlers(
       raw: unknown,
       verifySession?: () => Promise<boolean>,
     ): Promise<unknown> {
+      if (recipeGrantMethod(method)) return invokeRecipeGrant(method, raw, verifySession);
       if (method === factoryLeanPrivateFollowUps.name) {
         const { projectId, before } = factoryLeanPrivateFollowUps.input.parse(raw);
         await requireOwnerIngress(projectId);
@@ -843,10 +893,18 @@ export function createLeanHandlers(
 
 export type LeanHandlers = ReturnType<typeof createLeanHandlers>;
 
+function recipeGrantMethod(method: string): boolean {
+  return (
+    method === factoryLeanDeliveryRecipeInspect.name ||
+    method === factoryLeanDeliveryRecipeApprove.name
+  );
+}
+
 export function isLeanFactoryMethod(method: string): boolean {
   return (
     method === factoryLeanConfigRead.name ||
     method === factoryLeanConfigPropose.name ||
+    recipeGrantMethod(method) ||
     methods.has(method) ||
     deliveryMethods.has(method)
   );

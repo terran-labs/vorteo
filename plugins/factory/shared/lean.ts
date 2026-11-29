@@ -143,7 +143,7 @@ export const ReleaseRecipeV1Schema = z
       .string()
       .regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/u)
       .optional(),
-    /** Owner-attested production commit used until the daemon has a verified delivery receipt. */
+    /** Repository scheduling hint for the production commit used until the daemon has a verified delivery receipt. */
     baselineCommit: z
       .string()
       .regex(/^[a-f0-9]{40}$/u)
@@ -532,6 +532,8 @@ export const FactoryLeanViewSchema = z.object({
       ownerAnswerRevision: z.boolean().optional(),
       // COMPAT(factoryLeanPrivateFollowUps): older daemons do not advertise the owner-only read.
       ownerPrivateFollowUps: z.literal(true).optional(),
+      // COMPAT(factoryLeanRecipeGrant): older Hosts omit owner recipe approval support.
+      ownerRecipeGrant: z.literal(true).optional(),
     })
     .optional(),
   production: FactoryReleaseEventSchema.nullable(),
@@ -773,6 +775,49 @@ export const factoryLeanDeliveryReport = defineRpc({
   output: z.object({ accepted: z.boolean(), reason: z.string().nullable() }),
 });
 
+const deliveryRecipeDigest = z.string().regex(/^[a-f0-9]{64}$/u);
+export const DeliveryRecipeBindingSchema = z.strictObject({
+  repositoryId: z.string().regex(/^[1-9][0-9]*$/u),
+  repository: z.string().min(1).max(256),
+  branch: z.string().min(1).max(1024),
+  revision: sha,
+  recipeDigest: deliveryRecipeDigest,
+  primary: InstallationSchema,
+  checkoutDigest: deliveryRecipeDigest,
+});
+export const DeliveryRecipeGrantSchema = DeliveryRecipeBindingSchema.extend({
+  id: z.uuid(),
+  approvedAt: z.iso.datetime(),
+});
+export type DeliveryRecipeGrant = z.infer<typeof DeliveryRecipeGrantSchema>;
+
+const recipeGrantRefusal = z.strictObject({ refused: z.string().min(1) });
+const deliveryRecipePreview = z.strictObject({
+  binding: DeliveryRecipeBindingSchema,
+  recipe: ReleaseRecipeV1Schema,
+  rawRecipe: z.record(z.string(), z.json()).optional(),
+  files: z.array(z.strictObject({ path: z.string().min(1), mode: z.string(), sha })),
+  expectedGrantId: z.uuid().nullable(),
+});
+
+/** Verified installation owner ingress only. It is absent from the ordinary plugin RPC list. */
+export const factoryLeanDeliveryRecipeInspect = defineRpc({
+  name: "factory.lean.delivery.recipe.inspect",
+  input: z.strictObject({ projectId }),
+  output: z.union([z.strictObject({ preview: deliveryRecipePreview }), recipeGrantRefusal]),
+});
+
+/** Verified installation owner ingress only. It is absent from the ordinary plugin RPC list. */
+export const factoryLeanDeliveryRecipeApprove = defineRpc({
+  name: "factory.lean.delivery.recipe.approve",
+  input: z.strictObject({
+    projectId,
+    binding: DeliveryRecipeBindingSchema,
+    expectedGrantId: z.uuid().nullable(),
+  }),
+  output: z.union([z.strictObject({ grant: DeliveryRecipeGrantSchema }), recipeGrantRefusal]),
+});
+
 /** Verified installation owner ingress only. It is absent from the ordinary plugin RPC list. */
 export const factoryLeanDeliveryResolve = defineRpc({
   name: "factory.lean.delivery.resolve",
@@ -930,9 +975,11 @@ export const FACTORY_LEAN_RPCS = [
   factoryLeanLocalSet,
 ] as const;
 
-/** Writes only the owner's app may make; the daemon refuses and logs them from other clients. */
+/** Methods reserved for the installation owner app. */
 export const FACTORY_LEAN_OWNER_ONLY = [
   factoryLeanDeliveryResolve.name,
+  factoryLeanDeliveryRecipeInspect.name,
+  factoryLeanDeliveryRecipeApprove.name,
   factoryLeanReleasesHold.name,
   factoryLeanReleasesRelease.name,
   factoryLeanRulesRemove.name,

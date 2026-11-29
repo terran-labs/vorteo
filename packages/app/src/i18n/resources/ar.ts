@@ -4,7 +4,37 @@ import { pluginSettings } from "./plugin-settings";
 
 export const ar: TranslationResources = {
   previewStatus: previewStatus.ar,
-  projectFactory: en.projectFactory,
+  projectFactory: {
+    ...en.projectFactory,
+    releases: {
+      ...en.projectFactory.releases,
+      recipeGrant: {
+        title: "وصفة التسليم",
+        hint: "لا يسلّم Factory إلا وصفة وافق عليها المالك عند إيداع محدد.",
+        review: "مراجعة وصفة التسليم",
+        reading: "جارٍ قراءة الوصفة…",
+        enrollTitle: "الموافقة على وصفة التسليم",
+        rebaselineTitle: "الموافقة على وصفة التسليم المعدلة",
+        replaces: "تحل محل الوصفة المعتمدة {{id}}",
+        repository: "{{repository}} على {{branch}}",
+        commit: "الإيداع {{sha}}",
+        primary: "يسلّم من {{primary}}",
+        recipeDigest: "ملخص الوصفة {{digest}}",
+        checkoutDigest: "ملخص النسخة {{digest}}",
+        files: "الملفات المحمية",
+        noFiles:
+          "لا تعلن هذه الوصفة أي ملفات. تغطي الموافقة الوصفة المضمنة أعلاه فقط، ولا تُثبَّت ملفات البرامج النصية التي تشغّلها.",
+        file: "{{path}} · الوضع {{mode}} · {{sha}}",
+        recipe: "الوصفة القابلة للتنفيذ",
+        approve: "الموافقة على هذه الوصفة",
+        approving: "جارٍ الموافقة…",
+        approved: "تمت الموافقة على وصفة التسليم.",
+        expired: "انتهت صلاحية وصول المالك. افتح القفل وراجع الوصفة مجددًا.",
+        unavailable: "لم يؤكد Factory هذه الوصفة. راجعها مجددًا قبل الموافقة.",
+        unsupported: "حدّث المنسق لمراجعة وصفات التسليم هنا.",
+      },
+    },
+  },
   factorySetup: en.factorySetup,
   projectHostTarget: en.projectHostTarget,
   vorteoSetup: en.vorteoSetup,
