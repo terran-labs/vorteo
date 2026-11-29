@@ -3908,6 +3908,8 @@ During an installation drain, a Lean project that cannot stop or resume stays pa
 
 The Lean Factory overview lists recorded releases, current production, and managed previews for active project workspaces. On the managed Host, owners with an unlocked installation session can confirm promotion of a newer beta or rollback to an earlier accepted production release. The delivery lane checks the exact selection and current production before queuing the action. A rollback records a new event. Its recipe can pass the accepted version, artifact identifier, or recorded release number to the rollback command.
 
+Linked Delivery requires the exact artifact directory to be private to the Host daemon and outside verified managed Dev binds. Factory retains the directory identity with the run and checks it before preparing the link, launching Host commands, and accepting artifact evidence. An unfinished run with a missing or changed identity holds for owner review.
+
 Host delivery requires a locally trusted checkpoint. A verified historical run can establish one when it records the exact prepared Host checkout. The repository's delivery baseline can guide scheduling but cannot authorize a recipe or skip the history check. Settings-only changes to a release recipe or its list of recipe files wait for owner-local approval. First delivery stays parked without qualifying local evidence. There is no owner enrollment command for new recipes yet.
 
 Recovery recognizes both the configured daemon home and its resolved path before reading the workspace registry. A runner identified by its private checkout stays restricted if that read fails.

@@ -903,6 +903,77 @@ describe("delivery executor", () => {
     },
   );
 
+  it("holds an unfinished linked release across restart when directory identity was lost or changed", async () => {
+    const t = await harness();
+    const deps = t.executorDeps();
+    const host = deps.deliveryCheckouts.host;
+    if (!host) throw new Error("Expected the Host checkout fixture.");
+    const linked = (identity: string | undefined, ports = deps) =>
+      createDeliveryExecutor({
+        ...ports,
+        deliveryCheckouts: {
+          ...ports.deliveryCheckouts,
+          host: { ...host, artifactDirectoryIdentity: identity },
+        },
+      });
+    try {
+      const legacy = linked(undefined);
+      await legacy.queueBeta({ commit, number: "7", note: null, contents: [] });
+      const original = linked("original-directory");
+      await original.advance();
+      const old = await only(original);
+      expect(old.waitingOn).toContain("private artifact directory");
+      expect(old.noticeSentAt).toBeNull();
+      expect(await original.hold(old.id, "Fixture held the legacy run")).toEqual({
+        cancelled: true,
+      });
+      await original.queueBeta({ commit, number: "8", note: null, contents: [] });
+      const swapped = linked("replacement-directory");
+      await swapped.advance();
+      const runs = await swapped.list();
+      expect(runs[1]).toMatchObject({
+        artifactDirectoryIdentity: "original-directory",
+        state: "pending",
+        receipts: {},
+        noticeSentAt: null,
+      });
+      expect(runs[1].waitingOn).toContain("private artifact directory");
+      expect(t.h.prepared).toEqual([]);
+      expect(t.h.launches).toEqual([]);
+      await linked("original-directory").advance();
+      expect((await original.list())[1].noticeSentAt).not.toBeNull();
+      t.pastNotice();
+      const adapter = t.adapter();
+      const waiting = t.executorDeps(
+        {},
+        {
+          async run(request) {
+            if (stepNameOf(request.command) !== "deployBeta") return adapter.run(request);
+            return null;
+          },
+        },
+      );
+      await linked("original-directory", waiting).advance();
+      expect((await original.snapshot()).active?.state).toBe("running");
+      await swapped.advance();
+      const blocked = await swapped.snapshot();
+      expect(blocked.needsOwner?.failure).toMatchObject({ kind: "refused" });
+      expect(blocked.needsOwner?.receipts.deploy).toBeUndefined();
+      expect(blocked.resolve).toEqual({ rerun: false, verifyOnly: false, abandon: true });
+      const blockedId = blocked.needsOwner?.id;
+      if (!blockedId) throw new Error("Expected the held run.");
+      expect(
+        await swapped.resolve(blockedId, { action: "rerun", ownerAction: "fixture" }),
+      ).toHaveProperty("refused");
+      expect(
+        await swapped.resolve(blockedId, { action: "abandon", ownerAction: "fixture" }),
+      ).toEqual({ resolved: true });
+      expect((await swapped.snapshot()).needsOwner).toBeNull();
+    } finally {
+      await rm(t.h.home, { recursive: true, force: true });
+    }
+  });
+
   it("retries read-only verification evidence after restart without repeating either command", async () => {
     const recipe = structuredClone(mira);
     recipe.steps.verifyBeta.where = "host";

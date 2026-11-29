@@ -226,6 +226,8 @@ export interface DeliveryRun {
   noticeSentAt: string | null;
   /** The recipe declares release.artifact, so delivery needs artifact evidence. */
   requiresDigest?: boolean;
+  /** Native artifact directory custody retained for the lifetime of this run. */
+  artifactDirectoryIdentity?: string;
   /** The evidence read when this run's verification passed. */
   artifactEvidence?: ArtifactEvidence | null;
   /** Local tags matching the declared publish patterns just before the deploy. */
@@ -423,6 +425,7 @@ export interface DeliveryCheckoutPort {
   readonly path: string;
   /** Must equal the accepted commit's `release.checkout.links` exactly. */
   readonly links: readonly CheckoutLink[];
+  readonly artifactDirectoryIdentity?: string;
   /**
    * Creates the worktree on first use, fetches, and detaches at `commit`. Tags matching
    * `importTags` come from the origin too, never overwriting a local tag that differs.
@@ -1315,6 +1318,7 @@ export function createDeliveryExecutor(deps: DeliveryExecutorDeps) {
   }
 
   function baseRun(kind: DeliveryRunKind, commit: string): Omit<DeliveryRun, "seq" | "id"> {
+    const artifactDirectoryIdentity = deps.deliveryCheckouts.host?.artifactDirectoryIdentity;
     return {
       kind,
       state: "pending",
@@ -1329,6 +1333,7 @@ export function createDeliveryExecutor(deps: DeliveryExecutorDeps) {
       queuedAt: nowIso(),
       notBefore: null,
       noticeSentAt: null,
+      ...(artifactDirectoryIdentity && { artifactDirectoryIdentity }),
       receipts: {},
       history: [],
       acceptUnknownDeploy: false,
@@ -1340,6 +1345,12 @@ export function createDeliveryExecutor(deps: DeliveryExecutorDeps) {
       waitingOn: null,
       finishedAt: null,
     };
+  }
+
+  function artifactDirectoryRefusal(run: DeliveryRun): string | null {
+    return run.artifactDirectoryIdentity !== deps.deliveryCheckouts.host?.artifactDirectoryIdentity
+      ? "The run's private artifact directory could not be verified. Review the saved delivery before proceeding."
+      : null;
   }
 
   async function queueBeta(input: BetaInput): Promise<Queued | Refused> {
@@ -1492,6 +1503,8 @@ export function createDeliveryExecutor(deps: DeliveryExecutorDeps) {
       if (!run) return { refused: "Only a failed delivery can be retried." };
       const refusal = resolutionRefusal(run);
       if (refusal) return { refused: refusal };
+      const artifactRefusal = artifactDirectoryRefusal(run);
+      if (input.action !== "abandon" && artifactRefusal) return { refused: artifactRefusal };
       const at = nowIso();
       const timeoutRefusal = retryTimedOutRollback(run, input.action, ledger);
       if (timeoutRefusal) return { refused: timeoutRefusal };
@@ -2909,6 +2922,20 @@ export function createDeliveryExecutor(deps: DeliveryExecutorDeps) {
     return verify.status === "succeeded" ? finish(run) : false;
   }
 
+  async function holdForArtifactCustody(run: DeliveryRun, reason: string): Promise<boolean> {
+    if (run.kind === "beta" && run.state === "pending" && !Object.keys(run.receipts).length)
+      return run.waitingOn === reason ? false : setWaiting(run.id, reason);
+    return mutate((current) => {
+      const target = current.delivery.runs?.[run.id];
+      if (!target || isFinished(target)) return true;
+      const retainedLock = current.delivery.lock;
+      failRun(current, target, { kind: "refused", reason, at: nowIso() });
+      // Keep any existing execution custody until the owner settles the run.
+      if (retainedLock?.job.id === run.id) current.delivery.lock = retainedLock;
+      return true;
+    });
+  }
+
   async function step(): Promise<boolean> {
     const ledger: DeliveryLedger = await state.read(projectId);
     const lock = ledger.delivery.lock;
@@ -2917,6 +2944,8 @@ export function createDeliveryExecutor(deps: DeliveryExecutorDeps) {
     if (locked?.state === "failed" && lock) return reconcileTimedOutRunner(locked, lock);
     const run = locked && !isFinished(locked) ? locked : unfinished(ledger)[0];
     if (!run) return false;
+    const artifactRefusal = artifactDirectoryRefusal(run);
+    if (artifactRefusal) return holdForArtifactCustody(run, artifactRefusal);
     switch (run.state) {
       case "pending":
         return startRun(run);
@@ -2976,6 +3005,11 @@ export function createDeliveryExecutor(deps: DeliveryExecutorDeps) {
       ) ?? null;
     const active = locked && !isFinished(locked) ? locked : null;
     const needsOwner = locked?.state === "failed" ? locked : null;
+    const available = resolveAvailability(needsOwner, ledger);
+    if (needsOwner && artifactDirectoryRefusal(needsOwner)) {
+      available.rerun = false;
+      available.verifyOnly = false;
+    }
     const runnerRecovery = options?.includeRunnerRecovery
       ? await readRunnerRecovery(active, ledger.delivery.lock)
       : undefined;
@@ -2984,7 +3018,7 @@ export function createDeliveryExecutor(deps: DeliveryExecutorDeps) {
       active,
       ...(runnerRecovery && { runnerRecovery }),
       needsOwner,
-      resolve: resolveAvailability(needsOwner, ledger),
+      resolve: available,
       queued: queue,
     };
   }

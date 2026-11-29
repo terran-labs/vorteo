@@ -145,7 +145,7 @@ type HostDeliveryGate = NonNullable<Awaited<ReturnType<DeliveryExecutorDeps["hos
 };
 export type DeliveryRuntimePorts = Ports &
   Pick<DeliveryExecutorDeps, "checks"> & {
-    ready?(): Promise<boolean>;
+    ready?(requirePreparedArtifactLink?: boolean): Promise<boolean>;
     /** Inject the historical Host gate bound to this project, never a model result or stand-in. */
     hostGate(
       commit: string,
@@ -426,14 +426,18 @@ export function createDeliveryRuntimeRegistry() {
     let passEpoch: number | null = null;
     let queuingEpoch: number | null = null;
 
-    async function fence(): Promise<number | null> {
-      if (stopped || (ports.ready && !(await ports.ready()))) return null;
+    async function fence(requirePreparedArtifactLink = false): Promise<number | null> {
+      if (stopped || (ports.ready && !(await ports.ready(requirePreparedArtifactLink))))
+        return null;
       const epoch = await options.laneEpoch("delivery");
       if (stopped || epoch === null || (passEpoch !== null && epoch !== passEpoch)) return null;
       return epoch;
     }
-    async function requireEpoch(epoch?: number): Promise<number> {
-      const current = await fence();
+    async function requireEpoch(
+      epoch?: number,
+      requirePreparedArtifactLink = false,
+    ): Promise<number> {
+      const current = await fence(requirePreparedArtifactLink);
       if (stopped || current === null || (epoch !== undefined && current !== epoch))
         throw new DeliveryAuthorityLost("Factory lost live primary authority for delivery.");
       return current;
@@ -468,7 +472,7 @@ export function createDeliveryRuntimeRegistry() {
             ...request,
             async authorizeLaunch() {
               try {
-                await requireEpoch(epoch);
+                await requireEpoch(epoch, where === "host");
                 return (await request.authorizeLaunch()) && !stopped;
               } catch (error) {
                 if (error instanceof DeliveryAuthorityLost) return false;

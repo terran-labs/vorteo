@@ -216,6 +216,7 @@ import { pickWorkerAccount } from "./agent/account-pool/worker-account.js";
 import { resolveProviderType } from "@getpaseo/protocol/provider-preferences";
 import {
   loadNativeGateBootstrap,
+  loadNativeArtifactTopology,
   loadNativePrivatePlanPeer,
 } from "./factory/lean/machines/native-gate-bootstrap.js";
 import { profileProvider, resolveDefaultLaunch } from "./system-project/launch-selection.js";
@@ -819,7 +820,17 @@ async function loadFactoryMachineBootstrap(
     loadNativeGateBootstrap(native),
     loadNativePrivatePlanPeer(native),
   ]);
-  return { ...gate, privatePlanPeer };
+  let artifactTopology: ReturnType<typeof loadNativeArtifactTopology> | undefined;
+  return {
+    ...gate,
+    privatePlanPeer,
+    async authorizeArtifactDirectory(directory: string) {
+      const pending = (artifactTopology ??= loadNativeArtifactTopology(native));
+      const verify = await pending.catch(() => undefined);
+      if (!verify && artifactTopology === pending) artifactTopology = undefined;
+      return verify ? verify(directory) : false;
+    },
+  };
 }
 
 export async function createPaseoDaemon(
@@ -2293,6 +2304,7 @@ export async function createPaseoDaemon(
     delivery: createNativeDeliveryProvider({
       paseoHome: config.paseoHome,
       projects: projectRegistry,
+      authorizeArtifactDirectory: machineHost.authorizeArtifactDirectory,
       canRun: () => !agentManager.isRestartDraining(),
       async isManagedHost() {
         if (factoryHome?.environment !== "host") return false;

@@ -89,7 +89,7 @@ export async function loadNativePrivatePlanPeer(
     const host = config.public.environments.find((entry) => entry.kind === "host");
     if (host?.serverId !== serverId) return undefined;
     const hostOnly = !config.container && config.public.environments.length === 1;
-    const proof = hostOnly ? null : await loadPrivatePlanTopology(input, config, root);
+    const proof = hostOnly ? null : await loadPairedMountTopology(input, config, root);
     if (!hostOnly && !proof) return undefined;
 
     const verifyPaths = async (projectId?: string) => {
@@ -120,7 +120,38 @@ export async function loadNativePrivatePlanPeer(
   }
 }
 
-async function loadPrivatePlanTopology(
+/** Linked Host delivery uses the installation observer without requiring a gate queue or peer. */
+export async function loadNativeArtifactTopology(input: NativeGateBootstrapInput) {
+  const root = await verifiedHostRoot(input);
+  const uid = process.getuid?.();
+  if (!root || uid === undefined) return undefined;
+  try {
+    const read = () => readPrivateBootstrapConfigurationBytes(join(root, "coordinator.json"), uid);
+    const saved = read();
+    const config = InstallationConfigSchema.parse(JSON.parse(saved.toString("utf8")));
+    if (config.public.environments.find(({ kind }) => kind === "host")?.serverId !== input.serverId)
+      return undefined;
+    const hostOnly = !config.container && config.public.environments.length === 1;
+    const paired = hostOnly ? null : await loadPairedMountTopology(input, config, root);
+    if (!hostOnly && !paired) return undefined;
+    return async (path: string) => {
+      try {
+        return (
+          (await verifiedHostRoot(input)) === root &&
+          read().equals(saved) &&
+          (!paired || (await paired([path], [path]))) &&
+          read().equals(saved)
+        );
+      } catch {
+        return false;
+      }
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+async function loadPairedMountTopology(
   input: NativeGateBootstrapInput,
   config: ReturnType<typeof InstallationConfigSchema.parse>,
   root: string,
@@ -141,7 +172,7 @@ async function loadPrivatePlanTopology(
   });
   const socket = await fileIdentity(pin.socket);
   const pinFile = join(paseoHome, "factory-gate-executor.json");
-  return async (paths: readonly string[]) => {
+  return async (paths: readonly string[], physicalProtectedDirectories?: readonly string[]) => {
     if ((await realpath(releaseLink)) !== runtime) return false;
     const result = await verifyManagedMountTopology({
       clientConfigFile,
@@ -149,6 +180,7 @@ async function loadPrivatePlanTopology(
       serverId,
       environment: "host",
       protectedPaths: [runtime, pinFile, ...paths],
+      physicalProtectedDirectories,
       observe,
     });
     if (!result) return false;

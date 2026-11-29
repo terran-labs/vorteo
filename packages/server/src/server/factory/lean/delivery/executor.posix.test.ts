@@ -1,12 +1,171 @@
 import { execFileSync } from "node:child_process";
-import { mkdtemp, realpath, symlink, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { chmod, mkdir, mkdtemp, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { createDeliveryCheckout, createGitRunner, type GitRunner } from "./adapters.js";
 import { artifactFixture } from "./test-utils/artifact-fixture.js";
+import { createNativeDeliveryProvider } from "../delivery-native.js";
+import { createLeanStateStore } from "../state.js";
+import { projectFactoryStatePath } from "../../project/state.js";
+import { createPersistedProjectRecord } from "../../../workspace-registry.js";
 
 describe("delivery step adapters", () => {
+  it("requires stable private custody at native checkout admission and on both sides of artifact reads", async () => {
+    const home = await mkdtemp(path.join(await realpath(homedir()), ".delivery-custody-"));
+    try {
+      const repository = "fixture/mira";
+      const projectId = "mira";
+      const target = path.join(home, "artifacts", "Syn3h-stable");
+      await mkdir(target, { recursive: true, mode: 0o700 });
+      await mkdir(path.join(target, "beta"));
+      await mkdir(path.dirname(projectFactoryStatePath(home)), { mode: 0o700 });
+      await writeFile(
+        projectFactoryStatePath(home),
+        JSON.stringify({
+          schemaVersion: 1,
+          projects: {
+            [projectId]: {
+              mode: "lean",
+              repository,
+              enabled: true,
+              paused: false,
+              roles: {},
+              workers: { workerProfileId: null, reviewerProfileId: null },
+              home: { environment: "host", projectId },
+            },
+          },
+        }),
+        { mode: 0o600 },
+      );
+      const record = createPersistedProjectRecord({
+        projectId,
+        rootPath: home,
+        kind: "git",
+        displayName: "Mira",
+        createdAt: new Date(0).toISOString(),
+        updatedAt: new Date(0).toISOString(),
+      });
+      const authorizeArtifactDirectory = vi.fn(async () => true);
+      const native = createNativeDeliveryProvider({
+        paseoHome: home,
+        projects: { get: async () => record },
+        isManagedHost: async () => true,
+        canRun: () => true,
+        authorizeArtifactDirectory,
+        notifyOwner: async () => {},
+        unavailable: () => {},
+      });
+      const project: Parameters<typeof native>[0] = {
+        projectId,
+        repository,
+        state: createLeanStateStore(home),
+        github: {
+          async rest(method, route) {
+            expect(method).toBe("GET");
+            return {
+              status: 200,
+              body:
+                route === "user"
+                  ? { login: "fixture", id: 12 }
+                  : { full_name: repository, default_branch: "main" },
+            };
+          },
+        },
+        authorizeGitPush: async () => {
+          throw new Error("Unexpected Git push");
+        },
+        readPrimary: async () => null,
+        readOwnerDelivery: async () => ({
+          checkout: {
+            name: "Syn3h-factory",
+            links: [{ name: "Syn3h-stable", target }],
+          },
+        }),
+      };
+      const noLinks = await native({
+        ...project,
+        readOwnerDelivery: async () => ({
+          checkout: { name: "Syn3h-factory", links: [] },
+        }),
+      });
+      expect(await noLinks?.ready?.()).toBe(true);
+      expect(authorizeArtifactDirectory).not.toHaveBeenCalled();
+      await chmod(target, 0o750);
+      expect(await native(project)).toBeNull();
+      await chmod(target, 0o700);
+      await chmod(path.dirname(target), 0o770);
+      expect(await native(project)).toBeNull();
+      await chmod(path.dirname(target), 0o700);
+      authorizeArtifactDirectory.mockResolvedValueOnce(false);
+      expect(await native(project)).toBeNull();
+
+      const ports = await native(project);
+      const checkout = ports?.deliveryCheckouts.host;
+      if (!checkout || !ports?.ready) throw new Error("Native fixture needs Delivery ports.");
+      expect(checkout.artifactDirectoryIdentity).toMatch(/^[a-f0-9]{64}$/u);
+      const request = { link: "Syn3h-stable", artifact: "beta", exclude: [], dependencies: null };
+      expect(await checkout.artifactEvidence(request)).toHaveProperty("notStarted");
+      await symlink(target, path.join(path.dirname(checkout.path), "Syn3h-stable"), "dir");
+      await writeFile(path.join(target, "beta", "build"), "synthetic build");
+      expect(await checkout.artifactEvidence(request)).toHaveProperty("digest");
+      authorizeArtifactDirectory.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+      expect(await checkout.artifactEvidence(request)).toHaveProperty("notStarted");
+
+      const host = ports.adapters.host;
+      if (!host) throw new Error("Native fixture needs the Host step adapter.");
+      const pool = path.join(path.dirname(checkout.path), "repo.git");
+      const git = (cwd: string, ...args: string[]) =>
+        execFileSync("/usr/bin/git", ["-C", cwd, ...args], {
+          env: {
+            HOME: home,
+            PATH: "/usr/bin:/bin",
+            GIT_CONFIG_NOSYSTEM: "1",
+            GIT_AUTHOR_NAME: "Fixture",
+            GIT_AUTHOR_EMAIL: "fixture@example.invalid",
+            GIT_COMMITTER_NAME: "Fixture",
+            GIT_COMMITTER_EMAIL: "fixture@example.invalid",
+          },
+          encoding: "utf8",
+          input: "",
+        }).trim();
+      git(home, "init", "--quiet", "--bare", pool);
+      git(pool, "config", "remote.origin.url", "https://github.com/fixture/mira.git");
+      const tree = git(pool, "hash-object", "-w", "-t", "tree", "--stdin");
+      const commit = git(pool, "commit-tree", tree, "-m", "Fixture");
+      git(pool, "worktree", "add", "--quiet", "--detach", checkout.path, commit);
+      authorizeArtifactDirectory.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+      const authorizeLaunch = vi.fn(async () => true);
+      const onSpawned = vi.fn(async () => {});
+      expect(
+        await host.run({
+          commit,
+          records: [],
+          command: "exit 0",
+          env: {},
+          timeoutMs: 1_000,
+          heavy: false,
+          outputPath: path.join(ports.logDir, "blocked.log"),
+          authorizeLaunch,
+          onSpawned,
+        }),
+      ).toBeNull();
+      expect(authorizeLaunch).not.toHaveBeenCalled();
+      expect(onSpawned).not.toHaveBeenCalled();
+
+      await rename(target, target + "-retained");
+      await mkdir(target, { mode: 0o700 });
+      expect(await ports.ready()).toBe(false);
+      expect(await checkout.artifactEvidence(request)).toHaveProperty("notStarted");
+      const reopened = await native(project);
+      expect(reopened?.deliveryCheckouts.host?.artifactDirectoryIdentity).not.toBe(
+        checkout.artifactDirectoryIdentity,
+      );
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
   it("reads frozen artifact evidence without executing anything: a file whose name holds a newline", async () => {
     const { copy, before, deps, read } = await artifactFixture();
     await writeFile(path.join(copy, "dist", "a\nfile b - x"), "");

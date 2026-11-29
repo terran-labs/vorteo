@@ -57,6 +57,8 @@ export interface NativeDeliveryOptions {
   projects: Pick<ProjectRegistry, "get">;
   /** Verified native installation authority, checked again at the execution edge. */
   isManagedHost(): Promise<boolean>;
+  /** Authenticated mount scope for a directory used by a linked delivery. */
+  authorizeArtifactDirectory(path: string): Promise<boolean>;
   canRun(): boolean;
   notifyOwner(payload: PushPayload): Promise<void>;
   unavailable(projectId: string, reason: string): void;
@@ -270,18 +272,47 @@ async function canonicalPrivate(path: string) {
   return (await realpath(path)) === path && (await owned(path, "directory", true));
 }
 
-async function validArtifactTarget(path: string) {
-  return isAbsolute(path) && (await realpath(path)) === path && (await lstat(path)).isDirectory();
+/** Directory contents may change during a release. Only custody and directory identities are pinned. */
+async function deliveryArtifactDirectoryIdentity(path: string): Promise<string | null> {
+  const uid = process.getuid?.();
+  if (uid === undefined || !isAbsolute(path) || resolve(path) !== path || dirname(path) === path)
+    return null;
+  const proof = createHash("sha256");
+  try {
+    for (let current = path; ; current = dirname(current)) {
+      const info = await lstat(current, { bigint: true });
+      if (
+        !info.isDirectory() ||
+        (await realpath(current)) !== current ||
+        (current === path
+          ? info.uid !== BigInt(uid) || (info.mode & 0o7777n) !== 0o700n
+          : (info.uid !== 0n && info.uid !== BigInt(uid)) || (info.mode & 0o022n) !== 0n)
+      )
+        return null;
+      proof.update(
+        JSON.stringify([
+          current,
+          ...[info.dev, info.ino, info.uid, info.gid, info.mode, info.birthtimeNs].map(String),
+        ]),
+      );
+      if (dirname(current) === current) return proof.digest("hex");
+    }
+  } catch {
+    return null;
+  }
 }
 
-async function approvedArtifactLink(parent: string, target?: string) {
+async function approvedArtifactLink(
+  parent: string,
+  target: string | undefined,
+  allowMissing: boolean,
+) {
   const link = join(parent, "Syn3h-stable");
   const found = await entry(link);
   if (!target) return found === null;
-  return (
-    (await validArtifactTarget(target)) &&
-    (found === null || (found.isSymbolicLink() && (await readlink(link)) === target))
-  );
+  return found === null
+    ? allowMissing
+    : found.isSymbolicLink() && (await readlink(link)) === target;
 }
 
 async function privateLocations(home: string, projectId: string, repository: string) {
@@ -394,11 +425,21 @@ export function createNativeDeliveryProvider(
       if (["repo.git", "logs", "syn3h-stable"].includes(name.toLowerCase())) {
         throw new Error("The delivery checkout name is reserved.");
       }
-      for (const { target } of links) {
-        if (!(await validArtifactTarget(target))) {
-          throw new Error("The release artifact directory needs a real absolute path.");
-        }
+      const artifactTarget = links[0]?.target;
+      const artifactDirectoryIdentity = artifactTarget
+        ? await deliveryArtifactDirectoryIdentity(artifactTarget)
+        : undefined;
+      async function artifactAuthorized() {
+        if (artifactTarget === undefined) return true;
+        return (
+          Boolean(artifactDirectoryIdentity) &&
+          (await deliveryArtifactDirectoryIdentity(artifactTarget)) === artifactDirectoryIdentity &&
+          (await options.authorizeArtifactDirectory(artifactTarget)) &&
+          (await deliveryArtifactDirectoryIdentity(artifactTarget)) === artifactDirectoryIdentity
+        );
       }
+      if (!(await artifactAuthorized()))
+        throw new Error("Factory could not verify the private Host artifact directory.");
       const projectRecord = await options.projects.get(projectId);
       if (!projectRecord || projectRecord.kind !== "git" || projectRecord.archivedAt)
         throw new Error("Delivery requires an active registered Git project.");
@@ -438,6 +479,7 @@ export function createNativeDeliveryProvider(
         remoteUrl,
         defaultBranch,
         git,
+        authorizeLink: artifactAuthorized,
         authorizeGitPush: project.authorizeGitPush,
         identity: { name: "Vorteo Factory", email: `${id}+${login}@users.noreply.github.com` },
       });
@@ -462,7 +504,18 @@ export function createNativeDeliveryProvider(
       });
       const refused = "The Host delivery checkout or its verified settings changed.";
 
-      async function ready() {
+      async function artifactReady(allowMissing: boolean) {
+        try {
+          return (
+            (await artifactAuthorized()) &&
+            (await approvedArtifactLink(parent, artifactTarget, allowMissing))
+          );
+        } catch {
+          return false;
+        }
+      }
+
+      async function ready(requireArtifactLink = false) {
         try {
           if (!options.canRun() || !(await options.isManagedHost())) return false;
           const [current, record] = await Promise.all([
@@ -480,10 +533,10 @@ export function createNativeDeliveryProvider(
           )
             return false;
           if (!(await canonicalPrivate(parent)) || !(await canonicalPrivate(logDir))) return false;
-          if (!(await approvedArtifactLink(parent, links[0]?.target))) return false;
           return (
             (await hasRepositoryBinding(projectId, repository)) &&
-            (await verifyGitCustody(git, parent, pool, checkout, remoteUrl))
+            (await verifyGitCustody(git, parent, pool, checkout, remoteUrl)) &&
+            (await artifactReady(!requireArtifactLink))
           );
         } catch {
           return false;
@@ -512,7 +565,7 @@ export function createNativeDeliveryProvider(
                   notStarted: "Use the project's approved heavy scheduler in the release command.",
                 };
               }
-              if (!(await ready())) return { notStarted: refused };
+              if (!(await ready(true))) return { notStarted: refused };
               if (!(await trackedLinksStayPrivate(git, checkout).catch(() => false))) {
                 return {
                   notStarted: "The release checkout has an invalid or external tracked link.",
@@ -521,7 +574,7 @@ export function createNativeDeliveryProvider(
               return host.run({
                 ...request,
                 async authorizeLaunch() {
-                  return (await ready()) && request.authorizeLaunch();
+                  return (await ready(true)) && request.authorizeLaunch();
                 },
               });
             },
@@ -530,11 +583,22 @@ export function createNativeDeliveryProvider(
         deliveryCheckouts: {
           host: {
             ...deliveryCheckout,
+            ...(artifactDirectoryIdentity && { artifactDirectoryIdentity }),
             async prepare(request) {
               if (!(await ready()) || (await metadata())?.default_branch !== defaultBranch) {
                 return { notStarted: refused };
               }
-              return deliveryCheckout.prepare(request);
+              if (artifactTarget !== undefined && !(await artifactReady(true)))
+                return { notStarted: refused };
+              const result = await deliveryCheckout.prepare(request);
+              if (artifactTarget === undefined || "notStarted" in result) return result;
+              return (await artifactReady(false)) ? result : { notStarted: refused };
+            },
+            async artifactEvidence(request) {
+              if (artifactTarget === undefined) return deliveryCheckout.artifactEvidence(request);
+              if (!(await ready(true))) return { notStarted: refused };
+              const evidence = await deliveryCheckout.artifactEvidence(request);
+              return (await artifactReady(false)) ? evidence : { notStarted: refused };
             },
             async tags(patterns) {
               if (!(await ready())) throw new Error(refused);

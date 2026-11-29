@@ -1,4 +1,12 @@
-import { lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { once } from "node:events";
 import { createServer as createEngine } from "node:http";
 import { createServer } from "node:net";
@@ -24,10 +32,16 @@ test("binds fresh topology to the native installation and rejects read-only expo
   const shared = join(dir, "shared");
   const engineSocket = join(dir, "socket");
   const signingKey = join(home, "factory-signing-key");
+  const stable = join(dir, "artifacts", "stable");
+  const nested = join(stable, "beta");
   const exposed = join(shared, "gate-docker");
   const clientConfigFile = join(root, "host-agent.json");
   const topology = join(root, "managed-mount-topology.json");
-  for (const path of [home, shared]) mkdirSync(path, { recursive: true, mode: 0o700 });
+  for (const path of [home, shared, nested]) mkdirSync(path, { recursive: true, mode: 0o700 });
+  const identity = (path: string) => {
+    const info = lstatSync(path, { bigint: true });
+    return `${info.dev}:${info.ino}`;
+  };
   const listener = createServer().listen(engineSocket);
   sockets.push(listener);
   await once(listener, "listening");
@@ -55,7 +69,7 @@ test("binds fresh topology to the native installation and rejects read-only expo
           {
             type: "bind",
             source: shared,
-            sourceIdentity: "1:2",
+            sourceIdentity: identity(shared),
             name: null,
             destination: "/workspace",
             readWrite: false,
@@ -113,9 +127,29 @@ test("binds fresh topology to the native installation and rejects read-only expo
   expect(await verifyManagedMountTopology(input)).toBeNull();
   observe.mockResolvedValueOnce({ ...expected, containers: expected.containers.slice(0, 1) });
   expect(await verifyManagedMountTopology(input)).toBeNull();
+  const delivery = { ...input, protectedPaths: [stable], physicalProtectedDirectories: [stable] };
+  expect(await verifyManagedMountTopology(delivery)).toMatchObject({ guestRoots: [shared] });
+  const ancestor = join(dir, "ancestor-alias");
+  const child = join(dir, "child-alias");
+  symlinkSync(join(dir, "artifacts"), ancestor, "dir");
+  symlinkSync(nested, child, "dir");
+  for (const [source, sourceIdentity] of [
+    [ancestor, identity(join(dir, "artifacts"))],
+    [child, identity(nested)],
+    [join(dir, "unavailable"), identity(nested)],
+  ]) {
+    observe.mockResolvedValueOnce({
+      ...expected,
+      containers: [
+        ...expected.containers,
+        { ...extra, mounts: [{ ...expected.containers[0].mounts[0], source, sourceIdentity }] },
+      ],
+    });
+    expect(await verifyManagedMountTopology(delivery)).toBeNull();
+  }
   write(topology, { ...expected, devServerId: "srv_other" });
   expect(await verifyManagedMountTopology(input)).toBeNull();
-  expect(observe).toHaveBeenCalledTimes(6);
+  expect(observe).toHaveBeenCalledTimes(10);
 });
 
 test("the installed observer rereads the pinned engine using only native GET requests", async () => {

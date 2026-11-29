@@ -237,6 +237,8 @@ export interface ManagedMountTopologyInput {
   environment: "host" | "container";
   /** The caller supplies every native executor, script and signing path it will use. */
   protectedPaths: readonly string[];
+  /** Additional physical overlap proof for selected protected directories. */
+  physicalProtectedDirectories?: readonly string[];
   /** Fresh observation through a separately trusted Host-local engine endpoint. */
   observe(binding: Readonly<Binding>): Promise<unknown>;
 }
@@ -337,6 +339,42 @@ async function pathsArePrivate(paths: readonly string[], roots: readonly string[
   return true;
 }
 
+async function physicalAncestry(path: string) {
+  const named = async (name: string) => {
+    const info = await lstat(name, { bigint: true });
+    if (info.isSymbolicLink()) throw new Error("A mount path changed during inspection.");
+    return `${info.dev}:${info.ino}`;
+  };
+  const canonical = await realpath(path);
+  const identity = await named(canonical);
+  const ancestors = new Set<string>([identity]);
+  for (let current = canonical; dirname(current) !== current; ) {
+    current = dirname(current);
+    ancestors.add(await named(current));
+  }
+  if ((await realpath(path)) !== canonical || (await named(canonical)) !== identity)
+    throw new Error("A mount path changed during inspection.");
+  return { identity, ancestors };
+}
+
+async function physicalDirectoriesArePrivate(paths: readonly string[], observed: Topology) {
+  const protectedTrees = await Promise.all(paths.map(physicalAncestry));
+  for (const { mounts } of observed.containers) {
+    for (const { type, source, sourceIdentity } of mounts) {
+      if (type !== "bind" || !source) continue;
+      const guest = await physicalAncestry(source);
+      if (
+        guest.identity !== sourceIdentity ||
+        protectedTrees.some(
+          (tree) => tree.ancestors.has(guest.identity) || guest.ancestors.has(tree.identity),
+        )
+      )
+        return false;
+    }
+  }
+  return true;
+}
+
 /** A private installation snapshot is accepted only when it agrees with the current engine. */
 export async function verifyManagedMountTopology(input: ManagedMountTopologyInput) {
   const uid = process.getuid?.();
@@ -359,6 +397,11 @@ export async function verifyManagedMountTopology(input: ManagedMountTopologyInpu
     const guestRoots = currentGuestRoots(stored, observed);
     if ([root, home].some((path) => guestRoots.some((guest) => within(path, guest)))) return null;
     if (!(await pathsArePrivate([...files, engineSocket, ...input.protectedPaths], guestRoots)))
+      return null;
+    if (
+      input.physicalProtectedDirectories?.length &&
+      !(await physicalDirectoriesArePrivate(input.physicalProtectedDirectories, observed))
+    )
       return null;
     const retained = await lstat(engineSocket, { bigint: true });
     if (socket.dev !== retained.dev || socket.ino !== retained.ino || !scope.unchanged())

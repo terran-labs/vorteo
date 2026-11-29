@@ -552,6 +552,8 @@ export function createDeliveryCheckout(input: {
   identity: { name: string; email: string };
   exists?: (target: string) => Promise<boolean>;
   readWorking?: (file: string) => Promise<string>;
+  /** Recheck native target custody at the point where the link is used. */
+  authorizeLink?: () => Promise<boolean>;
 }): DeliveryCheckoutPort {
   const { git, pool, remoteUrl, defaultBranch } = input;
   const remote = "origin";
@@ -618,6 +620,8 @@ export function createDeliveryCheckout(input: {
       }
       const beside = path.join(path.dirname(dir), link.name);
       const existing = await lstat(beside).catch(() => null);
+      if (input.authorizeLink && !(await input.authorizeLink()))
+        return { notStarted: "The private delivery artifact directory changed." };
       if (existing === null) {
         await symlink(link.target, beside, "dir");
         continue;

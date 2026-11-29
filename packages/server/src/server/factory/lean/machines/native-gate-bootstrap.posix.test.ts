@@ -10,7 +10,11 @@ import pino from "pino";
 import { expect, it } from "vitest";
 import { installedTopologyObserver } from "../../../execution-installation/managed-mount-topology.js";
 import { createDockerGateBoundary } from "../gate-command-runner.js";
-import { loadNativeGateBootstrap, loadNativePrivatePlanPeer } from "./native-gate-bootstrap.js";
+import {
+  loadNativeArtifactTopology,
+  loadNativeGateBootstrap,
+  loadNativePrivatePlanPeer,
+} from "./native-gate-bootstrap.js";
 
 const installationId = "00000000-0000-4000-8000-000000000001";
 const devId = "a".repeat(64);
@@ -257,7 +261,11 @@ it("admits and refreshes native effects independently in two managed installatio
   const b = await fixture("second");
   try {
     expect(await a.bootstrap()).toEqual({ verifiedMachineHost: true });
+    const delivery = await loadNativeArtifactTopology(a.input);
+    if (!delivery) throw new Error("Expected a pinned native topology observer.");
+    expect(await delivery(a.scratch)).toBe(false);
     await Promise.all([a.publish(), b.publish()]);
+    expect(await delivery(a.scratch)).toBe(true);
     expect(await loadNativeGateBootstrap({ ...a.input, runningRuntime: b.runtime })).toEqual({
       verifiedMachineHost: true,
     });
@@ -300,6 +308,7 @@ it("admits and refreshes native effects independently in two managed installatio
       expect(stale.slice(before.length)).toContain("create\n");
       expect(stale.slice(before.length)).not.toContain("start\n");
       expect(await run()).toBeNull();
+      expect(await delivery(a.scratch)).toBe(false);
       expect(await a.commands()).toBe(stale);
       b.expose(b.key);
       await b.publish();
@@ -332,6 +341,8 @@ it("keeps the independently pinned Host-only gate usable without Dev evidence", 
     await release?.();
     const certificate = await peerCertificate(host.root);
     await rm(join(host.input.paseoHome, "factory-gate-executor.json"));
+    const delivery = await loadNativeArtifactTopology(host.input);
+    expect(await delivery?.(host.scratch)).toBe(true);
     await writeFile(
       join(host.root, "factory-private-plan-peer.json"),
       JSON.stringify({
