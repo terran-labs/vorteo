@@ -17,7 +17,7 @@ import {
   type SecurityReviewBinding,
   type SecurityReviewEvidence,
 } from "./review-evidence.js";
-import type { LeanStateStore, RunnerRef } from "./types.js";
+import type { DeliveryReceipt, LeanStateStore, RunnerRef } from "./types.js";
 
 const oid = z.string().regex(/^[0-9a-f]{40}$/u);
 const object = z.object({ sha: oid });
@@ -101,6 +101,7 @@ export interface DeliveryHostGateRecord extends HostGateRecord {
 
 export type ReadDeliveryHostGate = (
   commit: string,
+  /** Kept for the runtime's repository hint. It cannot authorize a checkpoint. */
   configuredBaseline?: string | null,
   historicalRecipe?: boolean,
 ) => Promise<DeliveryHostGateRecord | null>;
@@ -132,20 +133,54 @@ export interface DeliveryHostGateOptions {
   readPolicy?(commit: string): Promise<DeliveryHostPolicy | null>;
   /** Explicitly trusted installed commit for a project with no successful delivery receipt. */
   initialDeliveredCommit?: string;
-  /** Default candidate from authenticated settings, subject to the same history attestation. */
-  baselineCommit?: string;
   /** Needed for a rebased approval. Use only the daemon's verified object database for this repo. */
   reviewObjects?(proof: CleanRebaseProof): Promise<ReviewGitObjects | null>;
 }
 
-function successfulBaseline(ledger: DeliveryLedger, initial: string | undefined): string | null {
-  const receipt = ledger.delivery.receipts.findLast((entry) => entry.outcome === "delivered");
-  if (!receipt) return oid.safeParse(initial).data ?? null;
-  if (receipt.commits.length !== 1) return null;
-  const [commit] = receipt.commits;
-  return receipt.verification.trim() && Number.isFinite(Date.parse(receipt.verifiedAt))
-    ? (oid.safeParse(commit).data ?? null)
-    : null;
+function verifiedRecipeCommit(ledger: DeliveryLedger, receipt: DeliveryReceipt): string | null {
+  if (
+    receipt.outcome !== "delivered" ||
+    receipt.commits.length !== 1 ||
+    !receipt.verification.trim() ||
+    !Number.isFinite(Date.parse(receipt.verifiedAt))
+  )
+    return null;
+  const commit = oid.safeParse(receipt.commits[0]).data;
+  const run = ledger.delivery.runs?.[receipt.jobId];
+  if (
+    !commit ||
+    run?.id !== receipt.jobId ||
+    run.state !== "delivered" ||
+    run.commit !== commit ||
+    run.receipts.verify?.status !== "succeeded"
+  )
+    return null;
+  // Older receipts can name an accepted commit while the process ran in a newer checkout.
+  const host = run.receipts["prepare:host"];
+  const container = run.receipts["prepare:container"];
+  if (
+    host?.status !== "succeeded" ||
+    host.detail !== commit ||
+    (container?.detail && container.detail !== commit)
+  )
+    return null;
+  return commit;
+}
+
+function deliveryCheckpoint(
+  ledger: DeliveryLedger,
+  installed: string | undefined,
+  historical: string | null,
+): string | undefined {
+  const recipes = ledger.delivery.receipts.map((receipt) => verifiedRecipeCommit(ledger, receipt));
+  if (historical && (installed === historical || recipes.includes(historical))) return historical;
+  return recipes.findLast(Boolean) ?? installed;
+}
+
+function recipeInputs(settings: z.infer<typeof config> | null) {
+  const release = settings?.release ? { ...settings.release } : null;
+  if (release) delete release.baselineCommit;
+  return { release, paths: [...(settings?.releaseRecipeFiles ?? [])].sort() };
 }
 
 function sameRunner(left: RunnerRef, right: RunnerRef): boolean {
@@ -349,9 +384,10 @@ export function createLeanDeliveryHostGate(options: DeliveryHostGateOptions): Re
     throw new Error("Delivery requires a valid GitHub repository.");
   const sameRepository = (name: string) => name.toLowerCase() === repository.toLowerCase();
   class HistoryUnavailable extends Error {}
+  class RecipeApprovalRequired extends Error {}
 
   function evidenceRefused(error: unknown): false {
-    if (error instanceof HistoryUnavailable) throw error;
+    if (error instanceof HistoryUnavailable || error instanceof RecipeApprovalRequired) throw error;
     return false;
   }
 
@@ -545,6 +581,11 @@ export function createLeanDeliveryHostGate(options: DeliveryHostGateOptions): Re
       canonicalSettings(parent),
       canonicalSettings(landed),
     ]);
+    if (!isDeepStrictEqual(recipeInputs(before), recipeInputs(after))) {
+      throw new RecipeApprovalRequired(
+        `Commit ${landed.sha.slice(0, 12)} changes delivery recipe inputs and needs owner-local recipe approval.`,
+      );
+    }
     const recipePaths = new Set([
       ...(before?.releaseRecipeFiles ?? []),
       ...(after?.releaseRecipeFiles ?? []),
@@ -612,52 +653,11 @@ export function createLeanDeliveryHostGate(options: DeliveryHostGateOptions): Re
     return deliveryRecord(ledger, landed, parent, paths);
   }
 
-  async function attestsBaseline(
-    ledger: DeliveryLedger,
-    history: Commit[],
-    baseline: string,
-    baseBranch: string,
-  ) {
-    if (
-      !history.length ||
-      (await canonicalSettings(history[0]))?.release?.baselineCommit !== baseline
-    )
-      return false;
-    for (const [index, child] of history.entries()) {
-      const parent = history[index + 1] ?? (await readCommit(baseline));
-      if ((await canonicalSettings(parent))?.release?.baselineCommit === baseline) continue;
-      const paths = await firstParentPaths(parent.sha, child.sha);
-      return Boolean(
-        paths?.includes(configPath) &&
-        (await ownerSettings(ledger, child, parent, baseBranch, paths)),
-      );
-    }
-    return false;
-  }
-
-  async function deliveryRange(
-    ledger: DeliveryLedger,
-    initial: { name: string; head: string },
-    delivered: string | null,
-    configured: string | null | undefined,
-    recipeCommit: string | null,
-  ) {
+  async function deliveryRange(head: string, checkpoint: string) {
     const history: Commit[] = [];
-    let next = initial.head;
+    let next = head;
     for (let count = 0; count <= historyLimit; count++) {
-      if (
-        next === configured &&
-        (await attestsBaseline(ledger, history, next, initial.name).catch(evidenceRefused))
-      )
-        return { history, checkpoint: next, attested: true };
-      if (
-        next === delivered &&
-        (recipeCommit === null ||
-          next === recipeCommit ||
-          history.some(({ sha }) => sha === recipeCommit))
-      ) {
-        return { history, checkpoint: next, attested: false };
-      }
+      if (next === checkpoint) return history;
       if (count === historyLimit) break;
       const current = await readCommit(next);
       const parent = current.parents[0]?.sha;
@@ -725,7 +725,8 @@ export function createLeanDeliveryHostGate(options: DeliveryHostGateOptions): Re
     return securityPassed(ledger, intent, policy, local, paths, mergedBefore);
   }
 
-  return async (commit, configuredBaseline = options.baselineCommit, historicalRecipe = false) => {
+  const installed = oid.safeParse(options.initialDeliveredCommit).data;
+  return async (commit, _configuredBaseline, historicalRecipe = false) => {
     if (!oid.safeParse(commit).success) return null;
     const park = (reason: string, retryable?: true): DeliveryHostGateRecord => {
       const failed = { passed: false, sha: commit };
@@ -740,29 +741,23 @@ export function createLeanDeliveryHostGate(options: DeliveryHostGateOptions): Re
     };
     try {
       const ledger: DeliveryLedger = await state.read(projectId);
-      const delivered = successfulBaseline(ledger, options.initialDeliveredCommit);
+      const checkpoint = deliveryCheckpoint(ledger, installed, historicalRecipe ? commit : null);
+      if (!checkpoint)
+        return park(
+          "Host delivery needs owner-local recipe approval or a verified recipe checkpoint.",
+        );
       const initial = await defaultBranch();
-      const range = await deliveryRange(
-        ledger,
-        initial,
-        delivered,
-        configuredBaseline,
-        historicalRecipe ? commit : null,
-      );
-      if (!range)
+      const history = await deliveryRange(initial.head, checkpoint);
+      if (!history)
         return park("Factory could not verify a delivery checkpoint on the default branch.");
-      const target = range.history.findIndex(({ sha }) => sha === commit);
-      if (target < 0 && commit !== range.checkpoint)
+      const target = history.findIndex(({ sha }) => sha === commit);
+      if (target < 0 && commit !== checkpoint)
         return park(
           `Commit ${commit.slice(0, 12)} is outside the verified first-parent delivery range.`,
         );
-      const batch = target < 0 ? [] : range.history.slice(target);
-      if (
-        commit === range.checkpoint &&
-        !range.attested &&
-        options.initialDeliveredCommit !== commit
-      ) {
-        // A delivered receipt also exists for container-only execution. Verify this exact revision.
+      const batch = target < 0 ? [] : history.slice(target);
+      if (commit === checkpoint && installed !== commit) {
+        // A prior run binds a recipe, but its exact commit still needs current Host proof.
         batch.push(await readCommit(commit));
       }
       const blocked: string[] = [];
@@ -783,9 +778,10 @@ export function createLeanDeliveryHostGate(options: DeliveryHostGateOptions): Re
         trust: passed,
         verdict: passed,
         ownerOnly: passed,
-        checkpoint: range.checkpoint,
+        checkpoint,
       };
     } catch (error) {
+      if (error instanceof RecipeApprovalRequired) return park(error.message);
       // Failed GitHub reads, malformed ledger evidence, and policy failures all deny execution.
       return park(
         "Factory could not read the trusted first-parent delivery history.",

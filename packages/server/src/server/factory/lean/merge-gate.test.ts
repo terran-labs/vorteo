@@ -10,7 +10,8 @@ import {
 import { createLeanDeliveryHostGate } from "./delivery-host-gate.js";
 import type { IssueLedger } from "./issue-state.js";
 import { emptyLedger } from "./state.js";
-import { LEAN_PROTOCOL_MAJOR, type RunnerRef } from "./types.js";
+import type { StepReceipt } from "./delivery/executor.js";
+import { LEAN_PROTOCOL_MAJOR, type DeliveryReceipt, type RunnerRef } from "./types.js";
 import { hostPlanRevision, type HostSubmissionProof } from "./review-evidence.js";
 
 const headSha = "a".repeat(40);
@@ -648,6 +649,7 @@ describe("Lean Factory Host delivery checkpoints", () => {
   const checkpoint = "1".repeat(40);
   const intermediate = "2".repeat(40);
   const target = "3".repeat(40);
+  const newest = "4".repeat(40);
   const output = "release-notes/betas.tsv";
   const settings = ".github/vorteo-factory.json";
   const repository = "owner/repo";
@@ -658,6 +660,11 @@ describe("Lean Factory Host delivery checkpoints", () => {
     configured?: string;
     delivered?: string;
     receiptPaths?: string[];
+    noLocalCheckpoint?: boolean;
+    laterDelivery?: boolean;
+    intermediateSettings?: boolean;
+    unboundReceipt?: "missing" | "different-checkout";
+    recipeAt?(commit: string): { deploy?: string; absent?: boolean; files?: string[] };
     merger?: string;
     addedDelegate?: string;
     historyUnavailable?: () => boolean;
@@ -676,24 +683,29 @@ describe("Lean Factory Host delivery checkpoints", () => {
     function commit(sha: string, before: string | null, baselineCommit?: string) {
       const tree = createHash("sha1").update(`tree:${sha}`).digest("hex");
       const directory = createHash("sha1").update(`directory:${sha}`).digest("hex");
+      const recipe = options.recipeAt?.(sha);
       const text = JSON.stringify({
         schema: "vorteo-factory",
         version: 1,
-        release: {
-          baselineCommit,
-          identity: "commit",
-          records: [output],
-          channels: { beta: { tag: "beta" }, stable: { tag: "stable" } },
-          steps: {
-            deployBeta: { run: "true" },
-            verifyBeta: { run: "true" },
-            promote: { run: "true" },
-            verifyStable: { run: "true" },
-            rollback: { kind: "none" },
-          },
-          gates: { beta: [], stable: [] },
-          trigger: { kind: "every-batch" },
-        },
+        releaseRecipeFiles: recipe?.files,
+        release: recipe?.absent
+          ? undefined
+          : {
+              baselineCommit,
+              checkout: { name: "delivery" },
+              identity: "commit",
+              records: [output],
+              channels: { beta: { tag: "beta" }, stable: { tag: "stable" } },
+              steps: {
+                deployBeta: { run: recipe?.deploy ?? "true", where: "host" },
+                verifyBeta: { run: "true", where: "host" },
+                promote: { run: "true" },
+                verifyStable: { run: "true" },
+                rollback: { kind: "none" },
+              },
+              gates: { beta: [], stable: [] },
+              trigger: { kind: "every-batch" },
+            },
       });
       const blob = createHash("sha1")
         .update(`blob ${Buffer.byteLength(text)}\0`)
@@ -751,7 +763,11 @@ describe("Lean Factory Host delivery checkpoints", () => {
     commit(intermediate, checkpoint);
     const targetTree = commit(target, parent, options.configured);
     diff(parent, target, options.paths);
-    diff(checkpoint, intermediate, ["src/unattributed.ts"]);
+    diff(
+      checkpoint,
+      intermediate,
+      options.intermediateSettings ? [settings] : ["src/unattributed.ts"],
+    );
     bind("", {
       full_name: repository,
       default_branch: "main",
@@ -766,6 +782,31 @@ describe("Lean Factory Host delivery checkpoints", () => {
       merged_by: { login: options.merger ?? "owner" },
       base: { ref: "main", repo: { full_name: repository } },
     });
+    if (options.intermediateSettings) {
+      bind(`/commits/${intermediate}/pulls?per_page=100`, [
+        { number: 26, merge_commit_sha: intermediate },
+      ]);
+      bind("/pulls/26", {
+        number: 26,
+        merged: true,
+        merge_commit_sha: intermediate,
+        merged_by: { login: "owner" },
+        base: { ref: "main", repo: { full_name: repository } },
+      });
+    }
+    if (options.laterDelivery) {
+      commit(newest, target);
+      diff(target, newest, [settings]);
+      bind("/git/ref/heads/main", { ref: "refs/heads/main", object: { sha: newest } });
+      bind(`/commits/${newest}/pulls?per_page=100`, [{ number: 28, merge_commit_sha: newest }]);
+      bind("/pulls/28", {
+        number: 28,
+        merged: true,
+        merge_commit_sha: newest,
+        merged_by: { login: "owner" },
+        base: { ref: "main", repo: { full_name: repository } },
+      });
+    }
     if (options.factoryMerge) {
       const { intent } = options.factoryMerge;
       const { lead, reviewer, verdict, acceptance, acceptanceSession, reviewAccountSelection } =
@@ -813,8 +854,70 @@ describe("Lean Factory Host delivery checkpoints", () => {
         options.paths.map((filename) => ({ filename, status: "modified" })),
       );
     }
+    function recordDelivery(receipt: DeliveryReceipt) {
+      ledger.delivery.receipts.push(receipt);
+      if (options.unboundReceipt === "missing") return;
+      const [recipeCommit] = receipt.commits;
+      const prepare: StepReceipt = {
+        key: "prepare:host",
+        attempt: 1,
+        where: "git",
+        status: "succeeded",
+        startedAt: now,
+        finishedAt: now,
+        exitCode: null,
+        pid: null,
+        laneEpoch: receipt.laneEpoch,
+        outputDigest: null,
+        log: null,
+        lifecycleRequest: null,
+        detail: options.unboundReceipt === "different-checkout" ? intermediate : recipeCommit,
+      };
+      ledger.delivery.runs ??= {};
+      ledger.delivery.runs[receipt.jobId] = {
+        id: receipt.jobId,
+        seq: ledger.delivery.receipts.length,
+        kind: "beta",
+        state: "delivered",
+        commit: recipeCommit,
+        values: {
+          version: "2026.11.27",
+          commit: recipeCommit,
+          artifact: null,
+          previousVersion: null,
+          targetVersion: null,
+          number: null,
+          note: null,
+          notes: null,
+          target: "beta",
+          approval: null,
+        },
+        contents: [],
+        gates: [],
+        notes: null,
+        releaseEventId: null,
+        approval: null,
+        queuedAt: now,
+        notBefore: null,
+        noticeSentAt: null,
+        receipts: {
+          [prepare.key]: prepare,
+          deploy: { ...prepare, key: "deploy", where: "host", detail: null, exitCode: 0 },
+          verify: { ...prepare, key: "verify", where: "host", detail: null, exitCode: 0 },
+        },
+        history: [],
+        acceptUnknownDeploy: false,
+        branch: null,
+        records: receipt.records ?? null,
+        report: { version: "2026.11.27", commit: recipeCommit, artifact: null },
+        failure: null,
+        resolutions: [],
+        waitingOn: null,
+        finishedAt: now,
+      };
+    }
     if (options.delivered || options.receiptPaths) {
-      ledger.delivery.receipts.push({
+      recordDelivery({
         jobId: "delivery",
         kind: "cut-beta",
         commits: [options.delivered ?? checkpoint],
@@ -828,11 +931,18 @@ describe("Lean Factory Host delivery checkpoints", () => {
           ? { records: { commit: target, parent, paths: options.receiptPaths } }
           : {}),
       });
+      if (options.laterDelivery) {
+        recordDelivery({
+          ...ledger.delivery.receipts[0],
+          jobId: "later-delivery",
+          commits: [newest],
+        });
+      }
     }
     return createLeanDeliveryHostGate({
       repository,
       projectId: "project",
-      initialDeliveredCommit: checkpoint,
+      initialDeliveredCommit: options.noLocalCheckpoint ? undefined : checkpoint,
       readPrimary: options.factoryMerge?.readPrimary,
       state: {
         async read() {
@@ -949,7 +1059,81 @@ describe("Lean Factory Host delivery checkpoints", () => {
     expect(await read(target)).toMatchObject({ trust: { passed: true } });
   });
 
-  it("uses the newer trusted checkpoint and cannot rewind to a stale setting", async () => {
+  it.each([
+    { name: "a deploy command", before: {}, after: { deploy: "false" } },
+    { name: "the protected recipe files", before: { files: ["ship.sh"] }, after: { files: [] } },
+    { name: "a newly configured recipe", before: { absent: true }, after: {} },
+    { name: "a removed recipe", before: {}, after: { absent: true } },
+  ])("refuses settings-only changes to $name", async ({ before, after }) => {
+    const read = history({
+      paths: [settings],
+      recipeAt: (commit) => (commit === target ? after : before),
+    });
+    expect(await read(target)).toMatchObject({
+      trust: { passed: false, sha: target },
+      reason: expect.stringContaining("owner-local recipe approval"),
+    });
+  });
+
+  it("does not let a repository baseline jump over a recipe change", async () => {
+    const read = history({
+      paths: [settings],
+      configured: intermediate,
+      fromIntermediate: true,
+      intermediateSettings: true,
+      recipeAt: (commit) => ({ deploy: commit === checkpoint ? "true" : "false" }),
+    });
+    expect(await read(target, intermediate)).toMatchObject({
+      trust: { passed: false },
+      reason: expect.stringContaining(
+        `Commit ${intermediate.slice(0, 12)} changes delivery recipe`,
+      ),
+    });
+  });
+
+  it("parks first delivery with only a repository baseline", async () => {
+    const read = history({ paths: [settings], configured: checkpoint, noLocalCheckpoint: true });
+    expect(await read(target, checkpoint)).toMatchObject({
+      trust: { passed: false, sha: target },
+      reason: expect.stringContaining("owner-local recipe approval"),
+    });
+  });
+
+  it("preserves exact historical delivery evidence even after a newer delivery", async () => {
+    const read = history({
+      paths: [settings],
+      delivered: target,
+      laterDelivery: true,
+      noLocalCheckpoint: true,
+    });
+    expect(await read(target, newest, true)).toMatchObject({
+      checkpoint: target,
+      trust: { passed: true },
+    });
+    expect(await read(target, newest)).toMatchObject({ trust: { passed: false } });
+    expect(await read(newest, newest)).toMatchObject({
+      checkpoint: newest,
+      trust: { passed: true },
+    });
+  });
+
+  it.each(["missing", "different-checkout"] as const)(
+    "rejects a historical receipt with %s execution evidence",
+    async (unboundReceipt) => {
+      const read = history({
+        paths: [settings],
+        delivered: target,
+        noLocalCheckpoint: true,
+        unboundReceipt,
+      });
+      expect(await read(target, target, true)).toMatchObject({
+        trust: { passed: false },
+        reason: expect.stringContaining("owner-local recipe approval"),
+      });
+    },
+  );
+
+  it("uses the newer verified delivery checkpoint and disregards repository hints", async () => {
     const newerOwner = history({
       paths: [settings],
       fromIntermediate: true,
@@ -957,8 +1141,7 @@ describe("Lean Factory Host delivery checkpoints", () => {
       delivered: checkpoint,
     });
     expect(await newerOwner(target, intermediate)).toMatchObject({
-      checkpoint: intermediate,
-      trust: { passed: true },
+      trust: { passed: false },
     });
     const newerDelivery = history({
       paths: [settings],
