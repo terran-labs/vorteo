@@ -78,6 +78,7 @@ const config: AgentSessionConfig = { provider: "codex", cwd: "/work", model: "gp
 async function codexFixture(
   options: {
     managed?: true;
+    legacyBuilder?: true;
     resolve?: () => Promise<FactoryManagedCodexAccount | null>;
   } = {},
 ) {
@@ -87,47 +88,50 @@ async function codexFixture(
   const token = await rotateSessionHostToken(paths);
   const hosted: ControlledSession[] = [];
   const factoryInputs: Parameters<HostedClientFactory>[0][] = [];
+  const openSession = createProviderSessionFactory({
+    logger,
+    createClient: (input) => {
+      factoryInputs.push(input);
+      return {
+        provider: "codex",
+        capabilities: CONTROLLED_SESSION_CAPABILITIES,
+        async createSession(sessionConfig) {
+          const session = new ControlledSession(sessionConfig, [], {
+            provider: "codex",
+            goals: true,
+          });
+          hosted.push(session);
+          return session;
+        },
+        async resumeSession(_handle, overrides) {
+          const session = new ControlledSession({ provider: "codex", cwd: "/", ...overrides }, [], {
+            provider: "codex",
+            goals: true,
+          });
+          hosted.push(session);
+          return session;
+        },
+        async fetchCatalog() {
+          return { models: [], modes: [] };
+        },
+        async isAvailable() {
+          return true;
+        },
+      };
+    },
+  });
   const host = await startSessionHost({
     socketPath: paths.socketPath,
     token,
     mcpToken: "test-mcp-token",
     factoryManagedCodex: options.managed,
-    openSession: createProviderSessionFactory({
-      logger,
-      createClient: (input) => {
-        factoryInputs.push(input);
-        return {
-          provider: "codex",
-          capabilities: CONTROLLED_SESSION_CAPABILITIES,
-          async createSession(sessionConfig) {
-            const session = new ControlledSession(sessionConfig, [], {
-              provider: "codex",
-              goals: true,
-            });
-            hosted.push(session);
-            return session;
-          },
-          async resumeSession(_handle, overrides) {
-            const session = new ControlledSession(
-              { provider: "codex", cwd: "/", ...overrides },
-              [],
-              {
-                provider: "codex",
-                goals: true,
-              },
-            );
-            hosted.push(session);
-            return session;
-          },
-          async fetchCatalog() {
-            return { models: [], modes: [] };
-          },
-          async isAvailable() {
-            return true;
-          },
-        };
-      },
-    }),
+    openSession: (params) => {
+      const binding = params.factoryManagedCodex;
+      // Seed a resident session whose original transport binding predates Builder isolation.
+      return options.legacyBuilder && binding?.boundary === "checkout-write"
+        ? openSession({ ...params, factoryManagedCodex: { ...binding, builderIsolation: 1 } })
+        : openSession(params);
+    },
   });
   cleanups.push(() => host.close());
   const newConnector = () => {
@@ -269,6 +273,7 @@ test("confined Codex opens and resumes only with the current daemon-resolved acc
   expect(fixture.factoryInputs[0]?.factoryManagedCodex).toEqual({
     ...managedAccount,
     boundary: "checkout-write",
+    builderIsolation: 1,
   });
 
   const transport = await fixture.newConnector().connect();
@@ -312,6 +317,64 @@ test("an older host can open ordinary Codex but cannot open confined Codex", asy
   ).resolves.toBeInstanceOf(HostedAgentSession);
   expect(fixture.factoryInputs[0]?.factoryManagedCodex).toBeUndefined();
 });
+
+test.each(["missing", "legacy resident"] as const)(
+  "a replacement worker cannot drive a Builder with a %s isolation binding",
+  async (kind) => {
+    const fixture = await codexFixture({
+      managed: true,
+      legacyBuilder: kind === "legacy resident" ? true : undefined,
+      resolve: async () => managedAccount,
+    });
+    const agentId = "factory-builder";
+    const transport = (await fixture.connector.connect())!;
+    const open = transport.open({
+      sessionId: agentId,
+      provider: "codex",
+      config: { kind: "create", agentId, config: confined, customProvider: CUSTOM_PROVIDER },
+      factoryManagedCodex: { ...managedAccount, boundary: "checkout-write" },
+    });
+    if (kind === "missing") {
+      await expect(open).rejects.toThrow("binding is invalid");
+      expect(fixture.factoryInputs).toEqual([]);
+    } else {
+      (await open).release();
+      const connector = fixture.newConnector();
+      const adoptions = new Map<string, HostedAdoption>();
+      expect(
+        (
+          await planHostedStartup({
+            routing: {
+              connector,
+              adoptions,
+              applied: createAppliedSeqStore(fixture.paths),
+              isEnabled: () => true,
+              logger,
+              resolveFactoryManagedCodexAccount: async () => managedAccount,
+            },
+            agents: {
+              async get() {
+                return { provider: CUSTOM_PROVIDER.id, config: confined };
+              },
+            },
+            logger,
+          })
+        ).adopted,
+      ).toEqual([]);
+      expect(adoptions.size).toBe(0);
+      const worker = fixture.newWorker(connector);
+      const handle = { provider: "codex", sessionId: "factory-thread", metadata: confined };
+      await expect(worker.resumeSession(handle, {}, { agentId })).rejects.toThrow(
+        "account binding changed",
+      );
+      expect(fixture.hosted).toHaveLength(1);
+      expect(fixture.hosted[0]?.calls).not.toEqual(
+        expect.arrayContaining([expect.stringMatching(/^startTurn:/)]),
+      );
+    }
+    expect(fixture.local).toEqual([]);
+  },
+);
 
 test("startup attaches a confined turn only after verifying the saved provider and current account", async () => {
   const fixture = await codexFixture({ managed: true, resolve: async () => managedAccount });

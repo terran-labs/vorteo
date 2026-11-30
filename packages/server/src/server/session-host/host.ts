@@ -610,7 +610,15 @@ export async function startSessionHost(options: SessionHostOptions): Promise<Ses
     if (hostId !== identity.id)
       throw new HostError("unauthorized", "The Factory close names a different session Host.");
     const state = requireSession(sessionId);
-    if (state.provider !== "codex" || !isDeepStrictEqual(state.factoryManagedCodex, binding))
+    // Orphan disposal already verifies its exact Host and pause authority. Keep its existing
+    // credential binding so that a permission-profile migration does not strand custody.
+    const saved = state.factoryManagedCodex;
+    const cleanupBinding = saved && {
+      ...saved,
+      ...(binding.builderIsolation === undefined ? { builderIsolation: undefined } : {}),
+    };
+    const requested = { ...binding, builderIsolation: binding.builderIsolation };
+    if (state.provider !== "codex" || !isDeepStrictEqual(cleanupBinding, requested))
       throw new HostError("unauthorized", "The hosted Factory account binding changed.");
     if (state.attached || state.closing || state.activeCalls || closing)
       throw new HostError("conflict", "The Factory runner is attached or busy closing.");

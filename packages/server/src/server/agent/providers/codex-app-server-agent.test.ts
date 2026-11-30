@@ -6,11 +6,19 @@ import type { ChildProcessWithoutNullStreams } from "node:child_process";
 
 import { EventEmitter } from "node:events";
 
-import { type Dirent, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  type Dirent,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 
 import { mkdtemp, realpath } from "node:fs/promises";
 
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 
 import path from "node:path";
 
@@ -389,14 +397,17 @@ function createProviderWithFakeAppServer(
   return provider;
 }
 
-test.skipIf(process.platform !== "darwin")(
-  "managed Factory Codex pins the native account on launch and resume",
-  async () => {
-    const root = await realpath(await mkdtemp(path.join(tmpdir(), "factory-managed-codex-")));
+test.skipIf(process.platform !== "darwin").each(["no-tool-effects", "checkout-write"] as const)(
+  "managed Factory Codex pins the native account and %s on launch and resume",
+  async (boundary) => {
+    const isolated = boundary === "checkout-write";
+    const fixtureRoot = isolated ? homedir() : tmpdir();
+    const root = await realpath(await mkdtemp(path.join(fixtureRoot, ".factory-managed-codex-")));
     const cwd = path.join(root, "checkout");
     const codexHome = path.join(root, "managed-home");
     const codexBinary = path.join(root, "installed-codex");
     mkdirSync(cwd);
+    mkdirSync(path.join(cwd, ".git"));
     mkdirSync(codexHome, { mode: 0o700 });
     writeFileSync(codexBinary, "#!/bin/sh\nexit 1\n", { mode: 0o700 });
     const customProvider = { id: "codex-managed-test", label: "Managed", extends: "codex" };
@@ -406,7 +417,6 @@ test.skipIf(process.platform !== "darwin")(
       codexHome,
       codexBinary,
     };
-    const boundary = "no-tool-effects";
     const runtimeSettings = {
       command: { mode: "replace" as const, argv: [codexBinary] },
       env: { CODEX_HOME: codexHome },
@@ -416,20 +426,56 @@ test.skipIf(process.platform !== "darwin")(
     };
     const config = createConfig({ cwd, factoryCodexBoundary: boundary });
     const authority = vi.fn<() => Promise<FactoryManagedCodexAccount | null>>(async () => account);
-    const safeConfig = { ...factoryCodexConfig(boundary), model_provider: "openai" };
+    const name = "vorteo-factory-builder-v1";
+    const filesystem = {
+      ":root": "deny",
+      ":minimal": "read",
+      ":tmpdir": "deny",
+      ":slash_tmp": "deny",
+      "/usr/bin": "read",
+      "/bin": "read",
+      [codexBinary]: "read",
+      [cwd]: { ".": "write", ".git": "read", ".codex": "deny" },
+    };
+    const safeConfig = {
+      ...factoryCodexConfig(boundary),
+      model_provider: "openai",
+      ...(isolated
+        ? {
+            default_permissions: name,
+            permissions: { [name]: { filesystem, network: { enabled: false } } },
+            project_doc_max_bytes: 0,
+          }
+        : {}),
+    };
     const response = {
       cwd,
       runtimeWorkspaceRoots: [cwd],
       thread: { id: "thread-1" },
       approvalPolicy: "never",
       approvalsReviewer: "user",
-      sandbox: { type: "readOnly", networkAccess: false },
+      ...(isolated
+        ? {
+            sandbox: {
+              type: "workspaceWrite",
+              networkAccess: false,
+              writableRoots: [],
+              excludeSlashTmp: true,
+              excludeTmpdirEnvVar: true,
+            },
+            activePermissionProfile: { id: name, extends: null },
+            instructionSources: [],
+          }
+        : { sandbox: { type: "readOnly", networkAccess: false } }),
     };
 
-    function fixture(effectiveConfig: Record<string, unknown> = safeConfig) {
+    function fixture(effectiveConfig: Record<string, unknown> = safeConfig, version = "0.162.1") {
       const rpc = createFakeCodexAppServer({
-        initialize: () => ({ userAgent: "codex/0.162.1" }),
-        "config/read": () => ({ config: effectiveConfig }),
+        initialize: () => ({ userAgent: `codex/${version}` }),
+        "config/read": () => ({
+          config: effectiveConfig,
+          layers: [{ name: { type: "sessionFlags" } }],
+        }),
         "thread/start": () => response,
         "thread/resume": () => response,
       });
@@ -460,7 +506,7 @@ test.skipIf(process.platform !== "darwin")(
           internals.nativeStartCommand(options.factoryBoundary, options.factoryOpening),
         ).resolves.toMatchObject({
           launchPrefix: { command: codexBinary },
-          args: ["app-server", ...factoryCodexArgs(boundary)],
+          args: ["app-server", ...factoryCodexArgs(boundary, options.factoryOpening)],
         });
         return rpc.child;
       });
@@ -470,7 +516,19 @@ test.skipIf(process.platform !== "darwin")(
 
     const first = fixture();
     const resumed = fixture();
-    const unsafe = fixture({ ...safeConfig, notify: ["/usr/bin/false"] });
+    const unsafe = fixture(
+      isolated
+        ? {
+            ...safeConfig,
+            permissions: {
+              [name]: {
+                filesystem: { ...filesystem, ":root": "read" },
+                network: { enabled: false },
+              },
+            },
+          }
+        : { ...safeConfig, notify: ["/usr/bin/false"] },
+    );
     const sessions: AgentSession[] = [];
     try {
       const session = await first.provider.createSession(config, launchContext);
@@ -480,6 +538,17 @@ test.skipIf(process.platform !== "darwin")(
       const saving = waitForNextEvent(session, "thread_started");
       first.rpc.startsTurn({ threadId: "thread-1" });
       await saving;
+      if (isolated) {
+        expect(
+          first.rpc.requests().find(({ method }) => method === "thread/start")?.params,
+        ).toMatchObject({ permissions: name, runtimeWorkspaceRoots: [cwd] });
+        expect(
+          first.rpc.requests().find(({ method }) => method === "thread/start")?.params,
+        ).not.toHaveProperty("sandbox");
+        const turn = first.rpc.requests().find(({ method }) => method === "turn/start")?.params;
+        expect(turn).not.toHaveProperty("permissions");
+        expect(turn).not.toHaveProperty("sandboxPolicy");
+      }
       const handle = session.describePersistence()!;
       expect(handle.metadata).toMatchObject({ factoryCodexBoundary: boundary });
       expect(handle.metadata?.factoryAccountIdentity).toEqual(expect.any(String));
@@ -518,18 +587,44 @@ test.skipIf(process.platform !== "darwin")(
       expect(authority).toHaveBeenCalledTimes(2);
 
       authority.mockResolvedValueOnce({ ...account, accountKey: "different-installation-account" });
-      await expect(resumed.provider.resumeSession(handle)).rejects.toThrow(/account changed/);
+      await expect(resumed.provider.resumeSession(handle)).rejects.toThrow(
+        isolated ? /isolation receipt/ : /account changed/,
+      );
       authority.mockResolvedValueOnce({ ...account, providerId: "codex-different" });
       await expect(resumed.provider.resumeSession(handle)).rejects.toThrow(
         /no verified managed account/,
       );
       await expect(
-        resumed.provider.resumeSession(handle, { factoryCodexBoundary: "checkout-write" }),
+        resumed.provider.resumeSession(handle, {
+          factoryCodexBoundary: isolated ? "no-tool-effects" : "checkout-write",
+        }),
       ).rejects.toThrow(/boundary changed/);
       expect(resumed.spawn).toHaveBeenCalledTimes(1);
 
-      await expect(unsafe.provider.resumeSession(handle)).rejects.toThrow(/verify the Factory/);
+      await expect(unsafe.provider.resumeSession(handle)).rejects.toThrow(
+        isolated ? /broader or different Builder filesystem/ : /verify the Factory/,
+      );
       expect(unsafe.rpc.requests().map(({ method }) => method)).not.toContain("thread/resume");
+      if (isolated) {
+        const legacy = {
+          ...handle,
+          metadata: { ...handle.metadata, factoryAccountIdentity: undefined },
+        };
+        await expect(resumed.provider.resumeSession(legacy)).rejects.toThrow(/isolation receipt/);
+
+        const unsupported = fixture(safeConfig, "0.162.0");
+        await expect(unsupported.provider.createSession(config)).rejects.toThrow(
+          /sandbox contract/,
+        );
+        expect(unsupported.rpc.requests().map(({ method }) => method)).not.toContain("turn/start");
+
+        renameSync(cwd, path.join(root, "original-checkout"));
+        mkdirSync(cwd);
+        mkdirSync(path.join(cwd, ".git"));
+        await expect(resumed.provider.resumeSession(handle)).rejects.toThrow(/isolation receipt/);
+        expect(resumed.spawn).toHaveBeenCalledTimes(1);
+        expect(resumed.rpc.requests().map(({ method }) => method)).not.toContain("turn/start");
+      }
 
       const noBinding = new CodexAppServerAgentClient(createTestLogger(), runtimeSettings, {
         customProvider,

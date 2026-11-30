@@ -177,6 +177,7 @@ export function createHostedAgentClient(input: {
     const parsed = FactoryManagedCodexBindingSchema.safeParse({
       ...account,
       boundary: config.factoryCodexBoundary,
+      ...(config.factoryCodexBoundary === "checkout-write" ? { builderIsolation: 1 } : {}),
     });
     const env = input.runtimeSettings?.env;
     if (

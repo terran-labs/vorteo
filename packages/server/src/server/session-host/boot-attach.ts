@@ -70,6 +70,7 @@ async function startupFactoryBinding(
   const binding = FactoryManagedCodexBindingSchema.safeParse({
     ...account,
     boundary: placement.boundary,
+    ...(placement.boundary === "checkout-write" ? { builderIsolation: 1 } : {}),
   });
   return binding.success && binding.data.providerId === placement.providerId ? binding.data : null;
 }

@@ -3894,6 +3894,8 @@ Vorteo locks the worktrees it creates and cleans up only the requested worktree'
 
 ### Lean Factory
 
+Managed Codex Builders require a named permissions profile bound to their checkout, Git metadata and native executable. Builder turns inherit the verified thread profile. Reattachment requires the same versioned Builder binding, and an older Session Host refuses the request. Native isolation and hosted admission have separate disposable coverage. End-to-end installed Factory validation is pending.
+
 Use `vorteo factory setup [path]` to register a GitHub checkout and see the next step. The owner reviews and merges repository policy, then confirms Turn on Lean Factory in the project menu. A fresh installation offers a policy draft for the owner to propose on GitHub. Rerun setup to read the merged policy and activation state. On the managed Host, pass `--publisher-path` to register a trusted local Codex executable after activation.
 
 Factory and worker teams can omit a Claude weekly limit when the provider identifies a different model family unambiguously. Mixed model and surface limits, and limits with unfamiliar scope fields, keep their own readings and apply to every model. Factory checks the required model after resolving the authoritative launch preset. A changed model requires a new account selection. Crew account recommendations consider every window because the later launch is separate.

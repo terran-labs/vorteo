@@ -145,6 +145,7 @@ function requireManagedCodexBinding(
     (request.customProvider && request.customProvider.extends !== provider) ||
     (request.customProvider?.id ?? provider) !== binding.providerId ||
     binding.boundary !== boundary.data ||
+    (boundary.data === "checkout-write" && binding.builderIsolation !== 1) ||
     declared.some((value) => value !== binding.boundary)
   ) {
     throw new HostedOpenRefusedError("The hosted Factory Codex account binding is invalid.");

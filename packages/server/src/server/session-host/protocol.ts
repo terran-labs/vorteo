@@ -49,6 +49,9 @@ export const FactoryManagedCodexBindingSchema = FactoryCodexPlacementSchema.exte
   accountKey: z.string().min(1).max(500),
   codexHome: z.string().min(1).max(4096),
   codexBinary: z.string().min(1).max(4096),
+  // COMPAT(factoryBuilderIsolation): Older Hosts reject the versioned Builder binding.
+  // Keep the field absent for other roles and management of legacy session custody.
+  builderIsolation: z.literal(1).optional(),
 }).strict();
 export type FactoryManagedCodexBinding = z.infer<typeof FactoryManagedCodexBindingSchema>;
 

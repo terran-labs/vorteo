@@ -3965,8 +3965,9 @@ export class CodexAppServerAgentSession implements AgentSession {
     const cwd = this.config.cwd;
     if (!client || !cwd || !this.deps.factoryOpening)
       throw new Error("The Factory Codex checkout connection is missing.");
-    const result = await client.request("config/read", { cwd, includeLayers: false }, 10_000);
-    await verifyFactoryCodexConfig(boundary, cwd, result);
+    const includeLayers = boundary === "checkout-write";
+    const result = await client.request("config/read", { cwd, includeLayers }, 10_000);
+    await verifyFactoryCodexConfig(boundary, cwd, result, this.deps.factoryOpening);
   }
 
   private async loadResolvedWorkspaceWrite(): Promise<void> {
@@ -4631,8 +4632,10 @@ export class CodexAppServerAgentSession implements AgentSession {
   }
 
   private applyFactoryThreadSettings(params: Record<string, unknown>): void {
-    if (this.config.factoryCodexBoundary)
-      Object.assign(params, factoryCodexThread(this.config.factoryCodexBoundary, this.config.cwd));
+    const boundary = this.config.factoryCodexBoundary;
+    if (!boundary) return;
+    if (boundary === "checkout-write") delete params.sandbox;
+    Object.assign(params, factoryCodexThread(boundary, this.config.cwd));
   }
 
   private loadedThreadVerified(threadId: string): boolean {
@@ -4834,6 +4837,11 @@ export class CodexAppServerAgentSession implements AgentSession {
 
     if (this.config.factoryCodexBoundary) {
       delete params.collaborationMode;
+      if (this.config.factoryCodexBoundary === "checkout-write") {
+        // Builder turns inherit the verified permission profile of the loaded thread.
+        delete params.permissions;
+        delete params.sandboxPolicy;
+      }
       Object.assign(params, factoryCodexTurn(this.config.factoryCodexBoundary, this.config.cwd));
     }
     return {
@@ -8480,6 +8488,7 @@ export class CodexAppServerAgentClient implements AgentClient {
       providerId: custom?.id ?? CODEX_PROVIDER,
       runtime: this.runtimeSettings,
       cwd: config.cwd,
+      boundary: config.factoryCodexBoundary,
       previous,
     });
   }
@@ -8554,7 +8563,7 @@ export class CodexAppServerAgentClient implements AgentClient {
       if (!opening) throw new Error("Factory Codex requires a verified native launch.");
       return {
         launchPrefix: { command: opening.binary, args: [] },
-        args: ["app-server", ...factoryCodexArgs(boundary)],
+        args: ["app-server", ...factoryCodexArgs(boundary, opening)],
       };
     }
     const launchPrefix = await resolveCodexLaunchPrefix(this.runtimeSettings);
