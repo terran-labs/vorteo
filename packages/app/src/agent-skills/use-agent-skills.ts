@@ -31,6 +31,10 @@ export function useAgentSkills(serverId: string) {
     installation?.environments.some((environment) => environment.serverId === serverId),
   );
   const sharedSelection = shared?.settings?.skills?.selection;
+  const settingsSyncPending = Object.values(shared?.sources ?? {}).some(
+    (source) => source.pendingRevision !== null,
+  );
+  const managedPollIntervalMs = settingsSyncPending ? 5_000 : 30_000;
   // Shared skill settings need owner access. Locked is a state to show, not an error.
   const owner = useOwnerAccess();
   const locked = managed && owner.status !== "unlocked";
@@ -71,7 +75,7 @@ export function useAgentSkills(serverId: string) {
       return client.getAgentSkillsStatus();
     },
     enabled: managed ? !locked && Boolean(sharedSelection) : supported && client !== null,
-    refetchInterval: managed ? 5000 : false,
+    refetchInterval: managed ? managedPollIntervalMs : false,
     retry: false,
     dataShape: "value",
     staleTimeMs: 0,

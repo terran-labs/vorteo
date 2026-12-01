@@ -350,7 +350,7 @@ function createServer(options?: {
     undefined,
     undefined,
     undefined,
-    createStub<ScheduleService>({}),
+    createStub<ScheduleService>({ onChange: vi.fn(() => () => {}) }),
     createStub<CheckoutDiffManager>({
       subscribe: vi.fn(),
       scheduleRefreshForCwd: vi.fn(),

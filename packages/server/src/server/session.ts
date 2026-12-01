@@ -2994,6 +2994,20 @@ export class Session {
       case "sidebar.state.read.request": {
         if (!this.sidebarState) throw new Error("Sidebar synchronization is unavailable");
         return this.sidebarState.read().then((snapshot) => {
+          if (
+            msg.ifNoneMatchRevision !== undefined &&
+            snapshot.state !== null &&
+            snapshot.revision === msg.ifNoneMatchRevision
+          ) {
+            return this.emit({
+              type: "sidebar.state.read.response",
+              payload: {
+                requestId: msg.requestId,
+                snapshot: { revision: snapshot.revision, state: null },
+                notModified: true,
+              },
+            });
+          }
           return this.emit({
             type: "sidebar.state.read.response",
             payload: { requestId: msg.requestId, snapshot },
@@ -11321,38 +11335,38 @@ function isValidGitHubRepoSegment(value: string): boolean {
   return /^[A-Za-z0-9._-]+$/u.test(value);
 }
 
+const DIRECT_SESSION_EVENT_CATEGORIES = new Set<SessionEventSubscription>([
+  "project.update",
+  "providers_snapshot_update",
+  "agent_attention_required",
+  "agent_permission_request",
+  "agent_permission_resolved",
+  "checkout_status_update",
+  "script_status_update",
+  "workspace_setup_progress",
+  "agent.provider_subagents.update",
+  "terminal_attention_required",
+  "activity_log",
+  "hub.execution.agent.update",
+  "hub.execution.agent.stream",
+  "sidebar.state.changed",
+  "schedule.changed",
+]);
+
+const STATUS_SESSION_EVENT_CATEGORIES: Readonly<Record<string, SessionEventSubscription>> = {
+  server_info: "status.server_info",
+  daemon_config_changed: "status.daemon_config_changed",
+  plugin_catalog_changed: "status.plugin_catalog_changed",
+  plugin_settings_changed: "status.plugin_settings_changed",
+};
+
 function sessionEventCategory(message: SessionOutboundMessage): SessionEventSubscription | null {
-  switch (message.type) {
-    case "project.update":
-    case "providers_snapshot_update":
-    case "agent_attention_required":
-    case "agent_permission_request":
-    case "agent_permission_resolved":
-    case "checkout_status_update":
-    case "script_status_update":
-    case "workspace_setup_progress":
-    case "agent.provider_subagents.update":
-    case "terminal_attention_required":
-    case "activity_log":
-    case "hub.execution.agent.update":
-    case "hub.execution.agent.stream":
-      return message.type;
-    case "status":
-      switch (message.payload.status) {
-        case "server_info":
-          return "status.server_info";
-        case "daemon_config_changed":
-          return "status.daemon_config_changed";
-        case "plugin_catalog_changed":
-          return "status.plugin_catalog_changed";
-        case "plugin_settings_changed":
-          return "status.plugin_settings_changed";
-        default:
-          return null;
-      }
-    default:
-      return null;
+  if (message.type === "status") {
+    return STATUS_SESSION_EVENT_CATEGORIES[message.payload.status] ?? null;
   }
+  return DIRECT_SESSION_EVENT_CATEGORIES.has(message.type as SessionEventSubscription)
+    ? (message.type as SessionEventSubscription)
+    : null;
 }
 
 // COMPAT(ownedSubscriptions): added in v0.8.0, remove implicit event delivery after 2027-03-09.
@@ -11370,6 +11384,9 @@ function legacyWantsEvent(
       return !capabilities.has(CLIENT_CAPS.explicitEventSubscriptions);
     case "agent.provider_subagents.update":
       return capabilities.has(CLIENT_CAPS.providerSubagents);
+    case "sidebar.state.changed":
+    case "schedule.changed":
+      return false;
     default:
       return true;
   }

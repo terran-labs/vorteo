@@ -117,6 +117,11 @@ function parseStoredSchedule(
   return StoredScheduleSchema.safeParse(json);
 }
 
+export interface ScheduleChangeEvent {
+  scheduleId: string;
+  kind: "upsert" | "delete";
+}
+
 export class ScheduleStore {
   private readonly scheduleMutations = new Map<string, Promise<unknown>>();
   private readonly identityMutations = new Map<string, Promise<unknown>>();
@@ -125,6 +130,7 @@ export class ScheduleStore {
   constructor(
     private readonly dir: string,
     private readonly logger: Logger,
+    private readonly onChanged?: (change: ScheduleChangeEvent) => void,
   ) {}
 
   private filePath(id: string): string {
@@ -241,6 +247,7 @@ export class ScheduleStore {
   private async write(schedule: StoredSchedule): Promise<void> {
     await this.ensureDir();
     await writeJsonFileAtomic(this.filePath(schedule.id), schedule);
+    this.notifyChanged({ scheduleId: schedule.id, kind: "upsert" });
   }
 
   async delete(id: string, assertAllowed?: (schedule: StoredSchedule) => void): Promise<void> {
@@ -249,7 +256,16 @@ export class ScheduleStore {
       if (current) assertAllowed?.(current);
       await this.ensureDir();
       await rm(this.filePath(id), { force: true });
+      if (current) this.notifyChanged({ scheduleId: id, kind: "delete" });
     });
+  }
+
+  private notifyChanged(change: ScheduleChangeEvent): void {
+    try {
+      this.onChanged?.(change);
+    } catch (error) {
+      this.logger.warn({ err: error }, "Schedule change listener failed");
+    }
   }
 
   private async serializeScheduleMutation<T>(

@@ -8,9 +8,10 @@ import {
 } from "@getpaseo/protocol/sidebar-state";
 
 export type SidebarSyncStatus = "loading" | "syncing" | "synced" | "pending";
+export type SidebarSyncReadResult = SidebarStateSnapshot & { notModified?: boolean };
 export interface SidebarSyncPorts {
   pendingKey: string;
-  read(): Promise<SidebarStateSnapshot>;
+  read(ifNoneMatchRevision?: number): Promise<SidebarSyncReadResult>;
   change(change: SidebarStateChange): Promise<SidebarStateSnapshot>;
   readLocal(): SidebarState;
   applyLocal(state: SidebarState): void;
@@ -42,6 +43,7 @@ export class SidebarSync {
   private pending: SidebarStatePatch[] = [];
   private persistence: Promise<void> = Promise.resolve();
   private readonly loaded: Promise<void>;
+  private hasLoaded = false;
   private running: Promise<void> | null = null;
   private stopped = false;
   private dirty = false;
@@ -51,6 +53,7 @@ export class SidebarSync {
     this.loaded = withPendingStorage(ports.pendingKey, () => ports.loadPending()).then(
       (pending) => {
         this.pending = [...pending, ...this.pending];
+        this.hasLoaded = true;
         return undefined;
       },
     );
@@ -92,6 +95,22 @@ export class SidebarSync {
     this.ports.applyLocal(state);
   }
 
+  applyRemoteSnapshot(snapshot: SidebarStateSnapshot): void {
+    if (this.stopped) return;
+    const apply = () => {
+      if (this.stopped) return;
+      this.accept(snapshot);
+      if (this.pending.length === 0 && !this.running) {
+        this.ports.status("synced");
+      }
+    };
+    if (this.hasLoaded) {
+      apply();
+    } else {
+      void this.loaded.then(apply).catch(() => undefined);
+    }
+  }
+
   refresh(): Promise<void> {
     if (this.stopped) return Promise.resolve();
     if (this.running) return this.running;
@@ -115,12 +134,16 @@ export class SidebarSync {
     if (this.dirty) this.persist();
     await this.persistence;
     if (this.stopped) return;
-    let snapshot = await this.ports.read();
+    const ifNoneMatchRevision = this.revision >= 0 ? this.revision : undefined;
+    const readResult = await this.ports.read(ifNoneMatchRevision);
     if (this.stopped) return;
-    if (snapshot.state === null) {
-      snapshot = await this.ports.change({ type: "initialize", state: this.ports.readLocal() });
+    let snapshot: SidebarStateSnapshot = readResult;
+    if (!readResult.notModified) {
+      if (snapshot.state === null) {
+        snapshot = await this.ports.change({ type: "initialize", state: this.ports.readLocal() });
+      }
+      this.accept(snapshot);
     }
-    this.accept(snapshot);
     while (!this.stopped && this.pending.length > 0) {
       this.ports.status("syncing");
       await this.persistence;

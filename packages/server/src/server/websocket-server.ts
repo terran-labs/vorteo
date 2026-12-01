@@ -1,4 +1,4 @@
-import { SidebarStateStore } from "./sidebar-state/store.js";
+import { SidebarStateStore, type SidebarStateChangedSnapshot } from "./sidebar-state/store.js";
 import { bootstrapReviewFeatures } from "./execution-installation/coordinator-bootstrap-session.js";
 import { serializeLegacyChecklistMessage } from "./agent/task-checklist/compatibility.js";
 import { QueueAttachmentStore } from "./message-queue/attachments.js";
@@ -47,6 +47,7 @@ import type pino from "pino";
 import type { ProjectRegistry, WorkspaceRegistry } from "./workspace-registry.js";
 import type { ProjectUpdate } from "./workspace-reconciliation-service.js";
 import type { ScheduleService } from "./schedule/service.js";
+import type { ScheduleChangeEvent } from "./schedule/store.js";
 import type { CheckoutDiffManager, CheckoutDiffMetrics } from "./checkout-diff-manager.js";
 import type { DaemonConfigStore, MutableDaemonConfig } from "./daemon-config-store.js";
 import {
@@ -707,6 +708,7 @@ export class VoiceAssistantWebSocketServer {
   private readonly providerLoginService: ProviderLoginService;
   private readonly providerResetService: ProviderResetService;
   private unsubscribeTerminalActivity: (() => void) | null = null;
+  private unsubscribeScheduleChanges: (() => void) | null = null;
   private readonly browserToolsBroker: BrowserToolsBroker | null;
   private readonly hubRelationships: HubRelationshipManagement | null;
   private connectionLifecycle: "starting" | "accepting" | "stopping" = "accepting";
@@ -857,6 +859,9 @@ export class VoiceAssistantWebSocketServer {
       checkoutDiffManager,
     });
     this.scheduleService = requiredServices.scheduleService;
+    this.unsubscribeScheduleChanges = this.scheduleService.onChange((change) =>
+      this.publishScheduleChanged(change),
+    );
     this.checkoutDiffManager = requiredServices.checkoutDiffManager;
     this.github = github ?? createGitHubService();
     this.workspaceGitService = workspaceGitService ?? createFallbackWorkspaceGitService();
@@ -866,6 +871,7 @@ export class VoiceAssistantWebSocketServer {
     this.sidebarState = new SidebarStateStore(join(paseoHome, "sidebar-state.json"), {
       projectsFolder: daemonRuntimeConfig?.projectsFolder,
       logger: this.logger.child({ module: "sidebar-state" }),
+      onChanged: (snapshot) => this.publishSidebarStateChanged(snapshot),
     });
     this.connectedHosts = new ConnectedHosts(paseoHome, { serverId, label: getHostName() });
     this.servicePrincipals = new ServicePrincipalStore(paseoHome);
@@ -1240,6 +1246,27 @@ export class VoiceAssistantWebSocketServer {
     }
   }
 
+  public publishSidebarStateChanged(snapshot: SidebarStateChangedSnapshot): void {
+    if (!this.supportsSidebarState()) return;
+    const message: SessionOutboundMessage = {
+      type: "sidebar.state.changed",
+      payload: { revision: snapshot.revision, state: snapshot.state },
+    };
+    for (const session of this.listSessions()) {
+      session.emitServerMessage(message);
+    }
+  }
+
+  public publishScheduleChanged(change: ScheduleChangeEvent): void {
+    const message: SessionOutboundMessage = {
+      type: "schedule.changed",
+      payload: { scheduleId: change.scheduleId, kind: change.kind },
+    };
+    for (const session of this.listSessions()) {
+      session.emitServerMessage(message);
+    }
+  }
+
   public publishSpeechReadiness(readiness: SpeechReadinessSnapshot | null): void {
     this.updateServerCapabilities(buildServerCapabilities({ readiness }));
   }
@@ -1426,6 +1453,8 @@ export class VoiceAssistantWebSocketServer {
     this.unsubscribeDaemonConfigChange = null;
     this.unsubscribeTerminalActivity?.();
     this.unsubscribeTerminalActivity = null;
+    this.unsubscribeScheduleChanges?.();
+    this.unsubscribeScheduleChanges = null;
     if (this.runtimeMetricsInterval) {
       clearInterval(this.runtimeMetricsInterval);
       this.runtimeMetricsInterval = null;
@@ -2617,9 +2646,15 @@ export class VoiceAssistantWebSocketServer {
         agentChecklistMutations: true,
         checklistBlockedStatus: true,
         sidebarState: this.supportsSidebarState(),
+        // COMPAT(sidebarStateEvents): added 2026-11-30; retain until the client floor includes it.
+        sidebarStateEvents: this.supportsSidebarState(),
+        // COMPAT(sidebarStateConditionalRead): added 2026-11-30; retain until the client floor includes it.
+        sidebarStateConditionalRead: this.supportsSidebarState(),
         sidebarFolders: this.supportsSidebarState(),
         // COMPAT(sidebarPlacement): added 2026-11-03; retain until the client floor includes it.
         sidebarPlacement: this.supportsSidebarState(),
+        // COMPAT(scheduleEvents): added 2026-11-30; retain until the client floor includes it.
+        scheduleEvents: true,
         checklistReviewStatus: true,
         checklistProgress: true,
         agentJournal: true,

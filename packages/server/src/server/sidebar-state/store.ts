@@ -5,6 +5,7 @@ import {
   applySidebarStatePatch,
   emptySidebarState,
   SidebarStateSchema,
+  type SidebarState,
   type SidebarStateChange,
   type SidebarStateSnapshot,
 } from "@getpaseo/protocol/sidebar-state";
@@ -12,11 +13,17 @@ import { writeJsonFileAtomic } from "../atomic-file.js";
 import { toLogicalProjectKey, type ProjectsFolderConfig } from "../projects-folder.js";
 import { rewriteSidebarStateProjectKeys } from "./projects-folder-keys.js";
 
+export interface SidebarStateChangedSnapshot {
+  revision: number;
+  state: SidebarState;
+}
+
 export interface SidebarStateStoreOptions {
   /** Saved project keys under one of its aliases move to the logical root when the store opens. */
   projectsFolder?: Pick<ProjectsFolderConfig, "root" | "aliases" | "keepPaths">;
   logger?: Pick<Logger, "info" | "warn">;
   now?: () => Date;
+  onChanged?: (snapshot: SidebarStateChangedSnapshot) => void;
 }
 
 /** One daemon-owned writer serializes edits from every authenticated client. */
@@ -70,11 +77,34 @@ export class SidebarStateStore {
     const stamp = (this.options.now?.() ?? new Date()).toISOString().replace(/[:.]/gu, "-");
     const backup = `${this.file}.before-projects-folder-${stamp}`;
     await copyFile(this.file, backup);
-    await writeJsonFileAtomic(this.file, { revision: previous.revision + 1, state });
+    const next = { revision: previous.revision + 1, state };
+    await writeJsonFileAtomic(this.file, next);
+    this.notifyChanged(next);
     this.options.logger?.info(
       { backup, root: folder.root },
       "Moved sidebar project keys into the Projects folder",
     );
+  }
+
+  private notifyChanged(snapshot: SidebarStateChangedSnapshot): void {
+    try {
+      this.options.onChanged?.(snapshot);
+    } catch (error: unknown) {
+      this.options.logger?.warn({ err: error }, "Sidebar state change listener failed");
+    }
+  }
+
+  private async commitRenameProjectKey(from: string, to: string): Promise<SidebarStateSnapshot> {
+    const previous = await this.load();
+    if (!previous.state) return previous;
+    const rewritten = rewriteSidebarStateProjectKeys(previous.state, (key) =>
+      key === from ? to : key,
+    );
+    if (!rewritten) return previous;
+    const next = { revision: previous.revision + 1, state: SidebarStateSchema.parse(rewritten) };
+    await writeJsonFileAtomic(this.file, next);
+    this.notifyChanged(next);
+    return next;
   }
 
   /**
@@ -82,32 +112,25 @@ export class SidebarStateStore {
    * synchronization gave the project a new shared key. The new key's own state wins.
    */
   renameProjectKey(from: string, to: string): Promise<SidebarStateSnapshot> {
-    const operation = this.pending.then(async () => {
-      const previous = await this.load();
-      if (!previous.state) return previous;
-      const rewritten = rewriteSidebarStateProjectKeys(previous.state, (key) =>
-        key === from ? to : key,
-      );
-      if (!rewritten) return previous;
-      const next = { revision: previous.revision + 1, state: SidebarStateSchema.parse(rewritten) };
-      await writeJsonFileAtomic(this.file, next);
-      return next;
-    });
+    const operation = this.pending.then(() => this.commitRenameProjectKey(from, to));
     this.pending = operation.catch(() => undefined);
     return operation;
   }
 
+  private async commitChange(change: SidebarStateChange): Promise<SidebarStateSnapshot> {
+    const previous = await this.load();
+    if (change.type === "initialize" && previous.state !== null) return previous;
+    const patch = change.type === "initialize" ? change.state : change.patch;
+    const state = applySidebarStatePatch(previous.state ?? emptySidebarState(), patch);
+    if (JSON.stringify(state) === JSON.stringify(previous.state)) return previous;
+    const next = { revision: previous.revision + 1, state };
+    await writeJsonFileAtomic(this.file, next);
+    this.notifyChanged(next);
+    return next;
+  }
+
   change(change: SidebarStateChange): Promise<SidebarStateSnapshot> {
-    const operation = this.pending.then(async () => {
-      const previous = await this.load();
-      if (change.type === "initialize" && previous.state !== null) return previous;
-      const patch = change.type === "initialize" ? change.state : change.patch;
-      const state = applySidebarStatePatch(previous.state ?? emptySidebarState(), patch);
-      if (JSON.stringify(state) === JSON.stringify(previous.state)) return previous;
-      const next = { revision: previous.revision + 1, state };
-      await writeJsonFileAtomic(this.file, next);
-      return next;
-    });
+    const operation = this.pending.then(() => this.commitChange(change));
     this.pending = operation.catch(() => undefined);
     return operation;
   }

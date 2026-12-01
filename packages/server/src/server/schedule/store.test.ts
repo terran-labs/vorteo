@@ -363,4 +363,52 @@ describe("ScheduleStore", () => {
     });
     expect(await gatedStore.list()).toHaveLength(2);
   });
+
+  test("onChanged fires on create, update, and delete, skips missing deletes, and isolates listener errors", async () => {
+    const events: Array<{ scheduleId: string; kind: "upsert" | "delete" }> = [];
+    let shouldThrow = false;
+    const observedStore = new ScheduleStore(tempDir, createTestLogger(), (change) => {
+      events.push(change);
+      if (shouldThrow) throw new Error("schedule listener boom");
+    });
+
+    const created = await observedStore.create({
+      name: "observed",
+      prompt: "run",
+      cadence: { type: "every", everyMs: 60_000 },
+      target: {
+        type: "new-agent",
+        config: { provider: "claude", cwd: tempDir },
+      },
+      status: "active",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+      nextRunAt: "2026-01-01T00:01:00.000Z",
+      lastRunAt: null,
+      pausedAt: null,
+      expiresAt: null,
+      maxRuns: null,
+      runs: [],
+    });
+
+    // Throwing listener does not fail persistence.
+    shouldThrow = true;
+    const updated = await observedStore.update(created.id, (current) => ({
+      ...current,
+      status: "paused",
+      pausedAt: "2026-01-01T00:00:30.000Z",
+    }));
+    expect(updated?.status).toBe("paused");
+
+    // Deleting a nonexistent schedule emits nothing.
+    shouldThrow = false;
+    await observedStore.delete("missing-schedule-id");
+    await observedStore.delete(created.id);
+
+    expect(events).toEqual([
+      { scheduleId: created.id, kind: "upsert" },
+      { scheduleId: created.id, kind: "upsert" },
+      { scheduleId: created.id, kind: "delete" },
+    ]);
+  });
 });

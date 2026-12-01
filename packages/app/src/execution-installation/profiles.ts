@@ -40,7 +40,7 @@ export function useInstallationProfiles() {
     queryKey: ["installation-profiles", installation?.installationId],
     queryFn: () => requestProfiles(),
     enabled: installation !== null && owner.status === "unlocked",
-    refetchInterval: 5000,
+    refetchInterval: 30_000,
     retry: false,
     dataShape: "value",
     staleTimeMs: 5000,

@@ -255,3 +255,103 @@ test("edits recorded before hydration survive stop and load into the next instan
   expect(saved).toEqual([retained, early, later]);
   replacement.stop();
 });
+
+test("conditional read passes current revision and handles notModified without clearing local state", async () => {
+  const remoteState = { ...emptySidebarState(), projectOrder: ["alpha", "beta"] };
+  let local = emptySidebarState();
+  let applyCount = 0;
+  let changeCount = 0;
+  const seenRevisions: Array<number | undefined> = [];
+  const statuses: SidebarSyncStatus[] = [];
+  const sync = new SidebarSync({
+    pendingKey: "conditional-read-test",
+    read: async (ifNoneMatchRevision) => {
+      seenRevisions.push(ifNoneMatchRevision);
+      if (ifNoneMatchRevision === 7) {
+        return { revision: 7, state: null, notModified: true };
+      }
+      return { revision: 7, state: remoteState };
+    },
+    change: async () => {
+      changeCount++;
+      return { revision: 8, state: local };
+    },
+    readLocal: () => local,
+    applyLocal: (state) => {
+      applyCount++;
+      local = state;
+    },
+    loadPending: async () => [],
+    savePending: async () => {},
+    status: (value) => {
+      statuses.push(value);
+    },
+  });
+  await sync.refresh();
+  expect(seenRevisions).toEqual([undefined]);
+  expect(local.projectOrder).toEqual(["alpha", "beta"]);
+  expect(applyCount).toBe(1);
+  expect(statuses.at(-1)).toBe("synced");
+
+  await sync.refresh();
+  expect(seenRevisions).toEqual([undefined, 7]);
+  expect(local.projectOrder).toEqual(["alpha", "beta"]);
+  expect(applyCount).toBe(1);
+  expect(changeCount).toBe(0);
+  expect(statuses.at(-1)).toBe("synced");
+  sync.stop();
+});
+
+test("applyRemoteSnapshot updates local state immediately and preserves pending edits", async () => {
+  let local = emptySidebarState();
+  let status: SidebarSyncStatus = "loading";
+  const sync = new SidebarSync({
+    pendingKey: "push-snapshot-test",
+    read: async () => ({
+      revision: 2,
+      state: { ...emptySidebarState(), projectOrder: ["initial"] },
+    }),
+    change: async () => {
+      throw new Error("offline");
+    },
+    readLocal: () => local,
+    applyLocal: (state) => {
+      local = state;
+    },
+    loadPending: async () => [],
+    savePending: async () => {},
+    status: (value) => {
+      status = value;
+    },
+  });
+  await sync.refresh();
+  expect(local.projectOrder).toEqual(["initial"]);
+  expect(status).toBe("synced");
+
+  sync.applyRemoteSnapshot({
+    revision: 3,
+    state: { ...emptySidebarState(), projectOrder: ["pushed", "initial"] },
+  });
+  expect(local.projectOrder).toEqual(["pushed", "initial"]);
+  expect(status).toBe("synced");
+
+  // Stale revision is ignored.
+  sync.applyRemoteSnapshot({
+    revision: 2,
+    state: { ...emptySidebarState(), projectOrder: ["stale"] },
+  });
+  expect(local.projectOrder).toEqual(["pushed", "initial"]);
+
+  // Pending offline edit is reapplied on top of incoming remote snapshot.
+  sync.record({ collapsedPinned: true });
+  await sync.refresh();
+  expect(status).toBe("pending");
+  sync.applyRemoteSnapshot({
+    revision: 4,
+    state: { ...emptySidebarState(), projectOrder: ["newer"] },
+  });
+  expect(local.projectOrder).toEqual(["newer"]);
+  expect(local.collapsedPinned).toBe(true);
+  expect(status).toBe("pending");
+  sync.stop();
+});

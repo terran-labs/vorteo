@@ -358,6 +358,24 @@ update message for older standalone daemons. Sidebar patches merge individual pr
 maps, while concurrent changes to the same field use the last accepted write. Initialization
 only fills an absent shared state; reconnecting never replaces it with an old device cache.
 
+`server_info.features.sidebarStateEvents` advertises explicit `sidebar.state.changed` push
+subscriptions, and `server_info.features.sidebarStateConditionalRead` advertises optional
+`ifNoneMatchRevision` on `sidebar.state.read.request` with optional `notModified: true` on
+the response. Clients omit `ifNoneMatchRevision` and refuse `sidebar.state.changed`
+subscriptions before transmission on older daemons that do not advertise these flags, keeping
+a tagged polling fallback (`COMPAT(sidebarStateEvents)`). Older clients never subscribe to
+`sidebar.state.changed` and never receive it unsolicited because `legacyWantsEvent` returns
+`false`.
+
+## Schedule change events
+
+`server_info.features.scheduleEvents` advertises explicit `schedule.changed` push
+subscriptions emitted on persisted schedule mutations (`upsert` and `delete`). The SDK
+refuses `schedule.changed` subscriptions before transmission when the host does not advertise
+the flag, and the app falls back to 15-second polling (`COMPAT(scheduleEvents)`). Older
+clients never subscribe to `schedule.changed` and never receive it unsolicited because
+`legacyWantsEvent` returns `false`. Outbound delivery stays gated on `automation.manage`.
+
 ## Sidebar folders
 
 `server_info.features.sidebarFolders` advertises that the sidebar authority stores folders. The

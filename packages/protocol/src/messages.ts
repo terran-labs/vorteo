@@ -1,4 +1,8 @@
-import { SidebarStateChangeSchema, SidebarStateSnapshotSchema } from "./sidebar-state.js";
+import {
+  SidebarStateChangeSchema,
+  SidebarStateSchema,
+  SidebarStateSnapshotSchema,
+} from "./sidebar-state.js";
 import { HeldRestartSchema } from "./maintenance-interruption.js";
 import { AccountQuotaPolicyWireSchema } from "./account-quota-policy.js";
 export { HeldRestartSchema } from "./maintenance-interruption.js";
@@ -251,6 +255,7 @@ import {
   ScheduleDeleteResponseSchema,
   ScheduleRunOnceResponseSchema,
   ScheduleUpdateResponseSchema,
+  ScheduleChangedMessageSchema,
 } from "./schedule/rpc-schemas.js";
 import {
   SpeechLocalModelsDeleteRequestSchema,
@@ -2226,6 +2231,7 @@ export const AgentSkillsImportLegacySelectionRequestSchema = z
 export const SidebarStateReadRequestSchema = z.object({
   type: z.literal("sidebar.state.read.request"),
   requestId: z.string(),
+  ifNoneMatchRevision: z.number().int().nonnegative().optional(),
 });
 export const SidebarStateChangeRequestSchema = z.object({
   type: z.literal("sidebar.state.change.request"),
@@ -2234,11 +2240,23 @@ export const SidebarStateChangeRequestSchema = z.object({
 });
 export const SidebarStateReadResponseSchema = z.object({
   type: z.literal("sidebar.state.read.response"),
-  payload: z.object({ requestId: z.string(), snapshot: SidebarStateSnapshotSchema }),
+  payload: z.object({
+    requestId: z.string(),
+    snapshot: SidebarStateSnapshotSchema,
+    notModified: z.boolean().optional(),
+  }),
 });
 export const SidebarStateChangeResponseSchema = z.object({
   type: z.literal("sidebar.state.change.response"),
   payload: z.object({ requestId: z.string(), snapshot: SidebarStateSnapshotSchema }),
+});
+export const SidebarStateChangedMessageSchema = z.object({
+  type: z.literal("sidebar.state.changed"),
+  payload: z.object({
+    subscriptionId: z.string().optional(),
+    revision: z.number().int().nonnegative(),
+    state: SidebarStateSchema,
+  }),
 });
 
 export const GetDaemonConfigRequestMessageSchema = z.object({
@@ -3938,6 +3956,8 @@ export const SessionEventSubscriptionSchema = z.enum([
   "activity_log",
   "hub.execution.agent.update",
   "hub.execution.agent.stream",
+  "sidebar.state.changed",
+  "schedule.changed",
 ]);
 export type SessionEventSubscription = z.infer<typeof SessionEventSubscriptionSchema>;
 export const SessionEventsSetSubscriptionRequestSchema = z.object({
@@ -4686,10 +4706,16 @@ export const ServerInfoStatusPayloadSchema = z
         checklistBlockedStatus: z.boolean().optional(),
         checklistWakeConditions: z.boolean().optional(),
         sidebarState: z.boolean().optional(),
+        // COMPAT(sidebarStateEvents): added 2026-11-30; remove polling fallback after 2027-05-30 once daemon floor includes sidebar push events.
+        sidebarStateEvents: z.boolean().optional(),
+        // COMPAT(sidebarStateConditionalRead): added 2026-11-30; remove gate after 2027-05-30 once daemon floor supports ifNoneMatchRevision.
+        sidebarStateConditionalRead: z.boolean().optional(),
         // COMPAT(sidebarFolders): added 2026-10-22; gate folder writes until the daemon floor includes them.
         sidebarFolders: z.boolean().optional(),
         // COMPAT(sidebarPlacement): added 2026-11-03; gate placeFirst writes until the daemon floor includes them.
         sidebarPlacement: z.boolean().optional(),
+        // COMPAT(scheduleEvents): added 2026-11-30; remove 15s polling fallback after 2027-05-30 once daemon floor includes schedule push events.
+        scheduleEvents: z.boolean().optional(),
         checklistReviewStatus: z.boolean().optional(),
         // COMPAT(checklistProgress): added October 2026; send progress and checks only when advertised.
         checklistProgress: z.boolean().optional(),
@@ -8375,6 +8401,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   DiagnosticsResponseSchema,
   SidebarStateReadResponseSchema,
   SidebarStateChangeResponseSchema,
+  SidebarStateChangedMessageSchema,
   GetDaemonConfigResponseMessageSchema,
   SetDaemonConfigResponseMessageSchema,
   ReadProjectConfigResponseMessageSchema,
@@ -8535,6 +8562,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   ScheduleDeleteResponseSchema,
   ScheduleRunOnceResponseSchema,
   ScheduleUpdateResponseSchema,
+  ScheduleChangedMessageSchema,
   LoopRunResponseSchema,
   LoopListResponseSchema,
   LoopInspectResponseSchema,
@@ -8744,6 +8772,8 @@ export type ScheduleResumeResponse = z.infer<typeof ScheduleResumeResponseSchema
 export type ScheduleDeleteResponse = z.infer<typeof ScheduleDeleteResponseSchema>;
 export type ScheduleRunOnceResponse = z.infer<typeof ScheduleRunOnceResponseSchema>;
 export type ScheduleUpdateResponse = z.infer<typeof ScheduleUpdateResponseSchema>;
+export type ScheduleChangedMessage = z.infer<typeof ScheduleChangedMessageSchema>;
+export type SidebarStateChangedMessage = z.infer<typeof SidebarStateChangedMessageSchema>;
 export type LoopRunResponse = z.infer<typeof LoopRunResponseSchema>;
 export type LoopListResponse = z.infer<typeof LoopListResponseSchema>;
 export type LoopInspectResponse = z.infer<typeof LoopInspectResponseSchema>;

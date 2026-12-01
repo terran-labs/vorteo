@@ -11,6 +11,7 @@ import { installationHostServerId, readExecutionInstallation } from "./policy";
 import {
   InstallationSettingsConflictError,
   requestInstallationSettings,
+  syncInstallationSettingsCache,
   useInstallationSettings,
 } from "./settings";
 
@@ -102,7 +103,7 @@ export function useOwnerTimeZone() {
         override,
         reported: current.reported ?? browserTimeZone(),
       }));
-      if (saved) queryClient.setQueryData(["installation-settings", installationId], saved);
+      if (saved) syncInstallationSettingsCache(queryClient, installationId, saved);
     },
     [queryClient, installationId],
   );
@@ -122,7 +123,9 @@ export function useOwnerTimeZone() {
  */
 export function BrowserTimeZoneReporter() {
   const installation = readExecutionInstallation();
+  const installationId = installation?.installationId;
   const owner = useOwnerAccess();
+  const queryClient = useQueryClient();
   const supported = useHostFeature(installationHostServerId(installation), "timeZoneSetting");
   const reported = useRef(false);
   const ready = installation !== null && owner.status === "unlocked" && supported;
@@ -133,10 +136,17 @@ export function BrowserTimeZoneReporter() {
     reported.current = true;
     void writeTimeZone((current) =>
       current.reported === zone ? null : { override: current.override, reported: zone },
-    ).catch(() => {
-      // A later page load reports again; the setting is advisory, so failures stay quiet.
-      reported.current = false;
-    });
-  }, [ready]);
+    )
+      .then((saved) => {
+        if (saved) {
+          syncInstallationSettingsCache(queryClient, installationId, saved);
+        }
+        return saved;
+      })
+      .catch(() => {
+        // A later page load reports again; the setting is advisory, so failures stay quiet.
+        reported.current = false;
+      });
+  }, [installationId, queryClient, ready]);
   return null;
 }
