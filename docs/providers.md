@@ -22,6 +22,14 @@ provider icon map. You do not need a core manifest entry or provider factory.
 | Antigravity | ACP over the installed `agy acp` CLI       | [Antigravity](../public-docs/supported-providers.md#antigravity) |
 | Muse Code   | MSP over one `muse serve` host per session | [Muse Code](../public-docs/muse-code.md)                         |
 
+## Provider integration MCP verification
+
+Whenever integrating a new agent provider or upgrading a provider's MCP or ACP bridge, verify live end-to-end Vorteo MCP functionality before declaring the integration complete:
+
+- Confirm the provider loads the full `paseo` MCP tool catalog without silently dropping tools or stripping nested object unions (`oneOf` / `anyOf`) into empty parameter objects.
+- Exercise the core thread tools live through the real provider runtime, including `get_questions`, `update_questions` (asking an open question with typed input), `get_checklist`, `update_checklist` (creating and updating a task), and `append_journal`.
+- Confirm the provider surfaces clear in-flight progress (checklist or plan updates and concise phase updates) rather than staying silent across long multi-tool turns.
+
 ## Claude subscription connections
 
 Managed installation connections use the documented `claude setup-token` command. Manage a Claude account in Providers settings through one Connect Claude action, without choosing Host or Dev. The panel reports aggregate readiness and retries pending synchronization automatically. The installation coordinator privately captures the resulting access token and delivers the same credential to Host and Dev. Existing explicit environment exclusions still apply. Existing account bindings with one deterministic Claude account ID are promoted without changing their home. Ambiguous bindings and bare default-provider IDs require an explicit account mapping; they are not merged by name. The browser chooses the subscription account. The command does not expose a verified account UUID or email, so Vorteo does not infer identity from a label or a previous native login.

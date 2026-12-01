@@ -27,6 +27,9 @@ Vorteo shows questions that need the owner in an Open questions card. ${QUESTION
 /** Launch guidance that keeps preview links reachable for the owner on every provider and environment. */
 export const PREVIEW_LINK_GUIDANCE = `Share previews only as verified Tailscale HTTPS links from the managed preview broker; never an IP, localhost or *.localhost address. Before starting or sharing a preview, load the paseo-preview skill or read ~/.agents/skills/paseo-preview/SKILL.md. If the broker fails, report its error instead of offering another link.`;
 
+/** Launch guidance that keeps long multi-step turns visibly moving for the owner. */
+export const PROGRESS_VISIBILITY_GUIDANCE = `During multi-step work that runs several tool calls or long commands, emit a brief one-sentence status update at meaningful phase transitions (after diagnosis, before starting a slow build or test, and once key results arrive) so the owner can see what is happening without waiting in silence. Keep updates factual and avoid narrating every individual tool call.`;
+
 /**
  * The owner's time zone for agent prompts, or undefined when none is known. The abbreviation is
  * computed at launch, so it follows daylight saving.
@@ -49,4 +52,4 @@ export function ownerTimeZoneGuidance(
 }
 
 /** Daemon-owned guidance prepended to every non-internal agent launch. */
-export const AGENT_LAUNCH_GUIDANCE = `${TASK_CHECKLIST_GUIDANCE}\n\n${PREVIEW_LINK_GUIDANCE}`;
+export const AGENT_LAUNCH_GUIDANCE = `${TASK_CHECKLIST_GUIDANCE}\n\n${PROGRESS_VISIBILITY_GUIDANCE}\n\n${PREVIEW_LINK_GUIDANCE}`;

@@ -210,6 +210,51 @@ test("Antigravity receives Vorteo MCP tools over ACP with real agy", async ({ sk
           entry.item.type === "assistant_message" && entry.item.text.includes("MCP_CHECKLIST_OK"),
       ),
     ).toBe(true);
+
+    const questionId = "55555555-5555-4555-8555-555555555555";
+    await client.sendMessage(
+      agent.id,
+      `Call the paseo update_checklist MCP tool to create a pending task with id "verify-agy" and text "Verify Antigravity questions", then call the paseo update_questions MCP tool with operation "ask", id "${questionId}", question "Should Antigravity questions ship?", why "Verifying MCP question tool registration.", recommendedDefault "Yes", blocks ["verify-agy"], input { kind: "confirm" }, recommendedOptionIds ["yes"]. After both tool calls succeed, reply with exactly MCP_QUESTIONS_OK.`,
+    );
+    const questionResult = await client.waitForFinish(agent.id, 90000);
+    expect(questionResult.status).toBe("idle");
+    const updatedSnapshot = await client.waitForAgentUpsert(
+      agent.id,
+      (value) => value.questions?.some((q) => q.id === questionId && q.status === "open") === true,
+    );
+    expect(updatedSnapshot.tasks?.some((t) => t.id === "verify-agy" && t.source === "vorteo")).toBe(
+      true,
+    );
+    expect(updatedSnapshot.questions?.find((q) => q.id === questionId)).toMatchObject({
+      status: "open",
+      question: "Should Antigravity questions ship?",
+      blocks: ["verify-agy"],
+      input: { kind: "confirm" },
+      recommendedOptionIds: ["yes"],
+    });
+    const questionTimeline = await client.fetchAgentTimeline(agent.id, { limit: 100 });
+    expect(
+      questionTimeline.entries.some(
+        (entry) =>
+          entry.item.type === "tool_call" &&
+          entry.item.name.includes("update_checklist") &&
+          entry.item.status === "completed",
+      ),
+    ).toBe(true);
+    expect(
+      questionTimeline.entries.some(
+        (entry) =>
+          entry.item.type === "tool_call" &&
+          entry.item.name.includes("update_questions") &&
+          entry.item.status === "completed",
+      ),
+    ).toBe(true);
+    expect(
+      questionTimeline.entries.some(
+        (entry) =>
+          entry.item.type === "assistant_message" && entry.item.text.includes("MCP_QUESTIONS_OK"),
+      ),
+    ).toBe(true);
   } finally {
     await client.close();
     await daemon.close();
