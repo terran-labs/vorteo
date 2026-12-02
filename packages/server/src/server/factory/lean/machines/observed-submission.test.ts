@@ -10,6 +10,97 @@ import {
   type ObservedPullEvidence,
 } from "./observed-submission.js";
 
+// Disposable CI diagnostic. Observe the real Git adapter without changing its executable or env.
+vi.mock(import("../gate-bootstrap.js"), async (importOriginal) => {
+  const original = await importOriginal();
+  return {
+    ...original,
+    createEvidenceGit(binary?: string) {
+      const git = original.createEvidenceGit(binary);
+      return async (cwd: string, args: readonly string[], limits?: { maxBuffer?: number }) => {
+        const operation = args[0];
+        try {
+          const stdout = await git(cwd, args, limits);
+          if (operation === "merge-base" || operation === "diff-tree")
+            reportGit(operation, { status: 0, ...gitOutputShape(operation, stdout) });
+          return stdout;
+        } catch (error) {
+          if (operation === "merge-base" || operation === "diff-tree")
+            reportGit(operation, gitFailureShape(error));
+          throw error;
+        }
+      };
+    },
+  };
+});
+
+function reportGit(operation: string, result: object) {
+  process.stdout.write(`OBSERVED_SUBMISSION_GIT ${JSON.stringify({ operation, ...result })}\n`);
+}
+
+function gitFailureShape(error: unknown) {
+  const code = error instanceof Error && "code" in error ? error.code : null;
+  const stderr =
+    error instanceof Error && "stderr" in error && typeof error.stderr === "string"
+      ? error.stderr.slice(0, 4096)
+      : "";
+  const stderrLabels = [
+    ["dubious ownership", /dubious ownership|safe\.directory/iu],
+    ["not a git repository", /not a git repository/iu],
+    ["configuration file", /config file|gitconfig|unable to read config/iu],
+    ["permission denied", /permission denied|access is denied/iu],
+    ["file not found", /no such file|file not found|cannot find the (file|path)/iu],
+    ["bad object", /bad object|not a valid object|invalid object|unknown revision/iu],
+    ["unrecognized option", /unknown option|unrecognized option/iu],
+  ] as const;
+  const systemCodes = [
+    "EACCES",
+    "ENOENT",
+    "ENOTDIR",
+    "EPERM",
+    "EINVAL",
+    "UNKNOWN",
+    "ERR_CHILD_PROCESS_STDIO_MAXBUFFER",
+  ];
+  let spawnCode: string | null = null;
+  if (typeof code === "string") spawnCode = systemCodes.includes(code) ? code : "other";
+  return {
+    status: typeof code === "number" ? code : null,
+    spawnCode,
+    stderr: stderrLabels.filter(([, pattern]) => pattern.test(stderr)).map(([label]) => label),
+    stderrPresent: stderr.length > 0,
+  };
+}
+
+function gitOutputShape(operation: "merge-base" | "diff-tree", stdout: string) {
+  if (operation === "merge-base")
+    return { bytes: Buffer.byteLength(stdout), fullSha: /^[a-f0-9]{40}$/u.test(stdout.trim()) };
+  const fields = stdout.split("\0");
+  const endsWithNul = stdout.endsWith("\0");
+  if (endsWithNul) fields.pop();
+  const entries = fields
+    .filter((_, index) => index % 2 === 0)
+    .map((header) => {
+      const match = /^:([0-7]{6}) ([0-7]{6}) ([a-f0-9]+) ([a-f0-9]+) ([A-Z][0-9]{0,3})$/u.exec(
+        header,
+      );
+      if (!match) return null;
+      const [, before, after, oldOid, newOid, status] = match;
+      return { before, after, oldOidLength: oldOid.length, newOidLength: newOid.length, status };
+    });
+  const fixturePaths = new Set(["README.md", "new.md", "alias.md", "module"]);
+  return {
+    bytes: Buffer.byteLength(stdout),
+    endsWithNul,
+    fieldCount: fields.length,
+    entries: entries.slice(0, 8),
+    paths: fields
+      .filter((_, index) => index % 2 === 1)
+      .slice(0, 8)
+      .map((path) => (fixturePaths.has(path) ? path : "other")),
+  };
+}
+
 const repository = "owner/repo";
 const issue = 8;
 const branch = "factory/issue-8";
