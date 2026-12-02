@@ -57,6 +57,11 @@ export const ProviderSecretsReceiptSchema = ScopeSchema.extend({
   conflicts: z.array(NameSchema),
 });
 export type ProviderSecretsReceipt = z.infer<typeof ProviderSecretsReceiptSchema>;
+export interface ProviderSecretsDeliveryResult {
+  receipt: ProviderSecretsReceipt;
+  /** False when the binding and effective local environment did not change. */
+  changed: boolean;
+}
 /** Daemon-local journal. Holds value digests only, never values. */
 export const ProviderSecretsJournalSchema = z.strictObject({
   kind: z.literal("speech").optional(),
@@ -146,6 +151,10 @@ export class ProviderSecretsDeliveryService {
   constructor(private readonly ports: ProviderSecretsDeliveryPorts) {}
 
   apply(input: unknown): Promise<ProviderSecretsReceipt> {
+    return this.applyWithResult(input).then((result) => result.receipt);
+  }
+
+  applyWithResult(input: unknown): Promise<ProviderSecretsDeliveryResult> {
     const parsed = ProviderSecretsDeliverySchema.safeParse(input);
     if (!parsed.success) return Promise.reject(new ProviderSecretsDeliveryError());
     const task = this.queue.then(() => this.deliver(parsed.data));
@@ -162,9 +171,10 @@ export class ProviderSecretsDeliveryService {
   ) {
     const owned = previous?.providerId === delivery.providerId ? previous.managed : {};
     const env = this.ports.readEnv();
-    let result: { managed: Record<string, string>; conflicts: string[] } = {
+    let result: { managed: Record<string, string>; conflicts: string[]; envChanged: boolean } = {
       managed: {},
       conflicts: [],
+      envChanged: false,
     };
     if (env === null) {
       // Nothing local to withdraw from; values need the account binding first.
@@ -173,21 +183,27 @@ export class ProviderSecretsDeliveryService {
       const merged = mergeProviderSecrets(env, owned, delivery);
       const speech = delivery.kind === "speech";
       const empty = Object.keys(delivery.values).length === 0 && delivery.overwrite.length === 0;
+      let envChanged = false;
       if (speech && empty) {
         // An empty record is not authority to persist unrelated local or process values.
-        if (previous && Object.keys(previous.managed).length) this.ports.release?.();
-      } else if (
-        (!speech || merged.conflicts.length === 0) &&
-        (!isDeepStrictEqual(merged.env, env) || speech)
-      ) {
-        await this.ports.writeEnv(speech ? { ...delivery.values } : merged.env);
+        if (previous && Object.keys(previous.managed).length) {
+          this.ports.release?.();
+          envChanged = true;
+        }
+      } else {
+        const nextEnv = speech && merged.conflicts.length === 0 ? delivery.values : merged.env;
+        envChanged = !isDeepStrictEqual(nextEnv, env);
+        if ((!speech || merged.conflicts.length === 0) && (envChanged || speech)) {
+          await this.ports.writeEnv(speech ? { ...delivery.values } : merged.env);
+        }
       }
-      result = speech && empty ? { managed: {}, conflicts: [] } : merged;
+      result =
+        speech && empty ? { managed: {}, conflicts: [], envChanged } : { ...merged, envChanged };
     }
     return result;
   }
 
-  private async deliver(delivery: ProviderSecretsDelivery): Promise<ProviderSecretsReceipt> {
+  private async deliver(delivery: ProviderSecretsDelivery): Promise<ProviderSecretsDeliveryResult> {
     try {
       await this.ports.authorize(delivery);
       const previous = this.ports.read();
@@ -209,10 +225,17 @@ export class ProviderSecretsDeliveryService {
       });
       const { values: _values, overwrite: _overwrite, ...scope } = delivery;
       return {
-        ...scope,
-        digest: providerSecretsDeliveryDigest(delivery),
-        phase: "applied",
-        conflicts: result.conflicts.sort(),
+        receipt: {
+          ...scope,
+          digest: providerSecretsDeliveryDigest(delivery),
+          phase: "applied",
+          conflicts: result.conflicts.sort(),
+        },
+        changed:
+          !previous ||
+          !sameDefinition ||
+          result.envChanged ||
+          !isDeepStrictEqual(previous.managed, result.managed),
       };
     } catch {
       throw new ProviderSecretsDeliveryError();

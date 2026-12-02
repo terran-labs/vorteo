@@ -627,8 +627,11 @@ export function mountCodexSignInConsumer(app: Express, options: ConsumerOptions)
           const { excluded, home } = await authorizeLegacy(delivery);
           if (delivery.access && excluded) throw new CodexSignInDeliveryError();
           const pinned = pinnedHome(delivery.providerId, home, delivery.adoption.target);
-          const receipt = await legacyConsumerFor(delivery.providerId, pinned).apply(delivery);
-          options.onApplied?.(delivery.providerId);
+          const { receipt, changed } = await legacyConsumerFor(
+            delivery.providerId,
+            pinned,
+          ).applyWithResult(delivery);
+          if (changed) options.onApplied?.(delivery.providerId);
           res.json(receipt);
           return;
         }
@@ -646,8 +649,10 @@ export function mountCodexSignInConsumer(app: Express, options: ConsumerOptions)
         await mkdir(home, { recursive: true, mode: 0o700 });
         secureAccountHome(home);
         if (delivery.access) accountHome(delivery.providerId);
-        const receipt = await consumerFor(delivery.providerId, home).apply(delivery);
-        options.onApplied?.(delivery.providerId);
+        const { receipt, changed } = await consumerFor(delivery.providerId, home).applyWithResult(
+          delivery,
+        );
+        if (changed) options.onApplied?.(delivery.providerId);
         res.json(receipt);
       } catch (error) {
         refuse(res, error);

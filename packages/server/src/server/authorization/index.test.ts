@@ -290,4 +290,20 @@ describe("SessionAuthorization", () => {
     expect(parseDaemonPermissions(["hub.execute", "hub.execute"])).toEqual(["hub.execute"]);
     expect(() => parseDaemonPermissions(["hub.execution.*"])).toThrow("Invalid daemon permission");
   });
+
+  test("automation.manage principals can subscribe to schedule.changed without gaining unrelated events", () => {
+    const authorization = new SessionAuthorization(["automation.manage"]);
+
+    expect(
+      authorization.allowsInbound(inboundMessage("session.events.set_subscription.request")),
+    ).toBe(true);
+    expect(
+      authorization.allowsOutbound(outboundMessage("session.events.set_subscription.response")),
+    ).toBe(true);
+    expect(authorization.allowsOutbound(outboundMessage("schedule.changed"))).toBe(true);
+
+    expect(authorization.allowsOutbound(outboundMessage("sidebar.state.changed"))).toBe(false);
+    expect(authorization.allowsOutbound(outboundMessage("project.update"))).toBe(false);
+    expect(authorization.allowsOutbound(outboundMessage("providers_snapshot_update"))).toBe(false);
+  });
 });

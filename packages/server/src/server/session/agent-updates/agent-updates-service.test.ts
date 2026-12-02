@@ -702,3 +702,92 @@ test("an idle session skips agent hydration while preserving workspace updates",
   expect(h.agentUpdates()).toEqual([]);
   expect(h.workspaceUpdates).toEqual([agent.workspaceId]);
 });
+
+test("summary subscriptions emit summary-projected agent upserts while full subscriptions keep full detail", async () => {
+  const h = buildHarness();
+  const summaryMessages: unknown[] = [];
+  const fullMessages: unknown[] = [];
+  h.service.beginSubscription({
+    subscriptionId: "sub-summary",
+    filter: {},
+    projection: "summary",
+    emit: (message) => summaryMessages.push(message),
+  });
+  h.service.beginSubscription({
+    subscriptionId: "sub-full",
+    filter: {},
+    projection: "full",
+    emit: (message) => fullMessages.push(message),
+  });
+  h.service.flushBootstrapped("sub-summary");
+  h.service.flushBootstrapped("sub-full");
+
+  h.register({
+    ...makeAgentPayload({
+      id: "a",
+      workspaceId: "ws-1",
+    }),
+    journal: [
+      {
+        id: "j-1",
+        sequence: 1,
+        timestamp: "2026-11-30T00:00:00.000Z",
+        text: "Journal entry",
+      },
+    ],
+    questions: [
+      {
+        id: "q-open",
+        question: "Open?",
+        why: "Need answer",
+        blocks: [],
+        recommendedDefault: "yes",
+        status: "open",
+        askedAt: "2026-11-30T00:00:00.000Z",
+        askedBy: "a",
+      },
+      {
+        id: "q-closed",
+        question: "Closed?",
+        why: "Done",
+        blocks: [],
+        recommendedDefault: "yes",
+        status: "answered",
+        answer: "yes",
+        answeredAt: "2026-11-30T00:00:05.000Z",
+        askedAt: "2026-11-30T00:00:00.000Z",
+        askedBy: "a",
+      },
+    ],
+    tasks: [
+      {
+        id: "t-1",
+        text: "Task one",
+        completed: false,
+        status: "in_progress",
+        description: "Heavy task description",
+        metadata: { detail: "heavy" },
+      },
+    ],
+  });
+
+  await h.service.forwardLiveAgent(h.managed("a"));
+
+  const summaryUpdate = (
+    summaryMessages[0] as { payload: { kind: string; agent: AgentSnapshotPayload } }
+  ).payload;
+  const fullUpdate = (fullMessages[0] as { payload: { kind: string; agent: AgentSnapshotPayload } })
+    .payload;
+
+  expect(summaryUpdate.kind).toBe("upsert");
+  expect("journal" in summaryUpdate.agent).toBe(false);
+  expect(summaryUpdate.agent.questions?.map((q) => q.id)).toEqual(["q-open"]);
+  expect(summaryUpdate.agent.tasks).toEqual([
+    { id: "t-1", text: "Task one", completed: false, status: "in_progress" },
+  ]);
+
+  expect(fullUpdate.kind).toBe("upsert");
+  expect(fullUpdate.agent.journal).toHaveLength(1);
+  expect(fullUpdate.agent.questions).toHaveLength(2);
+  expect(fullUpdate.agent.tasks?.[0]?.description).toBe("Heavy task description");
+});

@@ -11,8 +11,9 @@ import { shareCheckoutDiff } from "@/git/diff-sharing";
 import { orderCheckoutDiffFiles } from "@/git/diff-order";
 import { daemonConfigQueryKey } from "@/data/daemon-config";
 import { daemonPairingOfferQueryKey } from "@/data/daemon-pairing";
-import { type ProviderSnapshotCache } from "@/data/provider-snapshot-cache";
+import { providerSnapshotCache, type ProviderSnapshotCache } from "@/data/provider-snapshot-cache";
 import {
+  PROVIDERS_SNAPSHOT_QUERY_ROOT,
   normalizeProvidersSnapshotCwd,
   fetchProvidersSnapshot,
   providersSnapshotQueryKey,
@@ -83,6 +84,7 @@ interface PushRouterInput {
   client: ServerDataPushClient;
   queryClient: QueryClient;
   serverId: string;
+  cache?: ProviderSnapshotCache;
 }
 
 interface ActiveServerDataSubscriptions {
@@ -270,7 +272,46 @@ export function mountServerDataPushRouter(input: PushRouterInput): () => void {
     });
   }
 
+  const cache = input.cache ?? providerSnapshotCache;
+  const observerEnabled = new WeakMap<object, boolean>();
+  const workspaceSnapshotSeq = new Map<string, number>();
+
   const unsubscribeQueryCache = input.queryClient.getQueryCache().subscribe((event) => {
+    if (event.type === "observerAdded") {
+      const enabled = isObserverEnabled(event.observer, event.query);
+      observerEnabled.set(event.observer, enabled);
+      if (
+        enabled &&
+        isWorkspaceProvidersSnapshotQueryKey(event.query.queryKey, input.serverId) &&
+        event.query.state.isInvalidated &&
+        event.query.state.fetchStatus !== "fetching"
+      ) {
+        void input.queryClient.refetchQueries({
+          queryKey: event.query.queryKey,
+          exact: true,
+          type: "active",
+        });
+      }
+    } else if (event.type === "observerOptionsUpdated") {
+      const wasEnabled = observerEnabled.get(event.observer) ?? false;
+      const nowEnabled = isObserverEnabled(event.observer, event.query);
+      observerEnabled.set(event.observer, nowEnabled);
+      if (
+        !wasEnabled &&
+        nowEnabled &&
+        isWorkspaceProvidersSnapshotQueryKey(event.query.queryKey, input.serverId) &&
+        event.query.state.isInvalidated &&
+        event.query.state.fetchStatus !== "fetching"
+      ) {
+        void input.queryClient.refetchQueries({
+          queryKey: event.query.queryKey,
+          exact: true,
+          type: "active",
+        });
+      }
+    } else if (event.type === "observerRemoved") {
+      observerEnabled.delete(event.observer);
+    }
     if (
       !shouldReconcileSubscriptionsForCacheEvent(event, input.serverId, {
         checkoutDiff: activeCheckoutDiffSubscriptions,
@@ -289,10 +330,59 @@ export function mountServerDataPushRouter(input: PushRouterInput): () => void {
     snapshot: () => {},
     update: (message) => {
       if (message.type === "providers_snapshot_update") {
+        const cwd = normalizeProvidersSnapshotCwd(message.payload.cwd);
+        const seq = cwd !== null ? (workspaceSnapshotSeq.get(cwd) ?? 0) + 1 : 0;
+        if (cwd !== null) {
+          workspaceSnapshotSeq.set(cwd, seq);
+        }
+        const isHashReference = Boolean(
+          message.payload.snapshotHash && !message.payload.compactSnapshot,
+        );
+        if (cwd !== null && isHashReference) {
+          const queryKey = providersSnapshotQueryKey(input.serverId, cwd);
+          const query = input.queryClient.getQueryCache().find({ queryKey, exact: true });
+          if (!query || !hasEnabledObserver(query)) {
+            if (query) {
+              void input.queryClient.invalidateQueries({
+                queryKey,
+                exact: true,
+                refetchType: "none",
+              });
+            }
+            const snapshotHash = message.payload.snapshotHash;
+            void (async () => {
+              if (disposed || workspaceSnapshotSeq.get(cwd) !== seq) return;
+              const known = snapshotHash
+                ? await cache.readHash(input.serverId, snapshotHash).catch(() => null)
+                : null;
+              if (disposed || workspaceSnapshotSeq.get(cwd) !== seq) return;
+              if (known) {
+                const latestQuery = input.queryClient
+                  .getQueryCache()
+                  .find({ queryKey, exact: true });
+                if (latestQuery?.state.fetchStatus === "fetching") return;
+                await applyProvidersSnapshotUpdate({
+                  client: input.client,
+                  queryClient: input.queryClient,
+                  serverId: input.serverId,
+                  cache,
+                  message: {
+                    ...message,
+                    payload: { ...message.payload, compactSnapshot: known.compactSnapshot },
+                  },
+                });
+              }
+            })().catch(() => {
+              /* Query state owns fetch failures; reconnect/refetch repairs them. */
+            });
+            return;
+          }
+        }
         void applyProvidersSnapshotUpdate({
           client: input.client,
           queryClient: input.queryClient,
           serverId: input.serverId,
+          cache,
           message,
         }).catch(() => {
           /* Query state owns fetch failures; reconnect/refetch repairs them. */
@@ -728,6 +818,25 @@ function workspaceTerminalSubscriptionInput(route: WorkspaceTerminalsRoute): {
 
 function isQueryForServer(queryKey: QueryKey, kind: string, serverId: string): boolean {
   return queryKey.length >= 2 && queryKey[0] === kind && queryKey[1] === serverId;
+}
+
+function isWorkspaceProvidersSnapshotQueryKey(queryKey: QueryKey, serverId: string): boolean {
+  return (
+    queryKey.length >= 4 &&
+    queryKey[0] === PROVIDERS_SNAPSHOT_QUERY_ROOT &&
+    queryKey[1] === serverId &&
+    queryKey[2] === "cwd" &&
+    typeof queryKey[3] === "string"
+  );
+}
+
+function isObserverEnabled(observer: Query["observers"][number], query: Query): boolean {
+  const enabled = observer.options.enabled;
+  return typeof enabled === "function" ? Boolean(enabled(query)) : enabled !== false;
+}
+
+function hasEnabledObserver(query: Query): boolean {
+  return query.observers.some((observer) => isObserverEnabled(observer, query));
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

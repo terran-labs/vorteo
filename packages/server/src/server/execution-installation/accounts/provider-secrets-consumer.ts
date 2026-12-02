@@ -162,8 +162,8 @@ export function mountProviderSecretsConsumer(app: Express, options: ConsumerOpti
           });
           consumers.set(consumerId, consumer);
         }
-        const receipt = await consumer.apply(parsed.data);
-        options.onApplied?.(providerId);
+        const { receipt, changed } = await consumer.applyWithResult(parsed.data);
+        if (changed) options.onApplied?.(providerId);
         res.json(receipt);
       } catch {
         // Never pass secret-bearing validation or I/O errors to the generic logger.

@@ -15,7 +15,7 @@ import { resolveCreateAgentTitles } from "../agent/create-agent-title.js";
 import { type BoundCreateAgentCommand, formatProviderModel } from "../agent/create-agent/create.js";
 import type { PersistedWorkspaceRecord } from "../workspace-registry.js";
 import type { CreatePaseoWorktreeWorkflowResult } from "../worktree-session.js";
-import { ScheduleStore } from "./store.js";
+import { ScheduleStore, type ScheduleChangeEvent } from "./store.js";
 import { computeNextRunAt, validateScheduleCadence } from "./cron.js";
 import type {
   CreateScheduleInput,
@@ -471,6 +471,7 @@ export class ScheduleService {
   private readonly quotaHoldRecheckAt = new Map<string, number>();
   private readonly checkAccountQuota?: ScheduleServiceOptions["checkAccountQuota"];
   private readonly isAgentQueueWaiting?: ScheduleServiceOptions["isAgentQueueWaiting"];
+  private readonly changeListeners = new Set<(change: ScheduleChangeEvent) => void>();
   private tickTimer: ReturnType<typeof setInterval> | null = null;
   private tickInFlight = false;
   private stopped = false;
@@ -484,7 +485,9 @@ export class ScheduleService {
       options.admissionDispatchBoundMs ?? SCHEDULE_ADMISSION_DISPATCH_BOUND_MS;
     this.quotaRunner = options.quotaRunner;
     this.logger = options.logger.child({ module: "schedule-service" });
-    this.store = new ScheduleStore(join(options.paseoHome, "schedules"), this.logger);
+    this.store = new ScheduleStore(join(options.paseoHome, "schedules"), this.logger, (change) =>
+      this.emitChange(change),
+    );
     this.agentManager = options.agentManager;
     this.agentStorage = options.agentStorage;
     this.createAgent = options.createAgent;
@@ -528,6 +531,23 @@ export class ScheduleService {
     if (this.tickTimer) {
       clearInterval(this.tickTimer);
       this.tickTimer = null;
+    }
+  }
+
+  onChange(listener: (change: ScheduleChangeEvent) => void): () => void {
+    this.changeListeners.add(listener);
+    return () => {
+      this.changeListeners.delete(listener);
+    };
+  }
+
+  private emitChange(change: ScheduleChangeEvent): void {
+    for (const listener of this.changeListeners) {
+      try {
+        listener(change);
+      } catch (error) {
+        this.logger.warn({ err: error }, "Schedule change listener failed");
+      }
     }
   }
 

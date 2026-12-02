@@ -182,3 +182,12 @@ export const ScheduleUpdateResponseSchema = z.object({
     error: z.string().nullable(),
   }),
 });
+
+export const ScheduleChangedMessageSchema = z.object({
+  type: z.literal("schedule.changed"),
+  payload: z.object({
+    subscriptionId: z.string().optional(),
+    scheduleId: z.string(),
+    kind: z.enum(["upsert", "delete"]),
+  }),
+});

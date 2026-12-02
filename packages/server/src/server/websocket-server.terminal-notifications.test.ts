@@ -158,7 +158,7 @@ function createServer(terminalManager: TerminalManager, workspaceRegistry?: Work
     undefined,
     undefined,
     workspaceRegistry,
-    createStub<ScheduleService>({}),
+    createStub<ScheduleService>({ onChange: vi.fn(() => () => {}) }),
     createStub<CheckoutDiffManager>({
       subscribe: vi.fn(),
       scheduleRefreshForCwd: vi.fn(),

@@ -107,6 +107,11 @@ test("authenticated consumer writes env secrets, withdraws them and refuses excl
       OPENAI_API_KEY: KEY,
     });
     expect(applied).toEqual(["openai"]);
+    // An idempotent replay returns the same receipt without refiring onApplied.
+    const replay = await request(delivery);
+    expect(replay.status).toBe(200);
+    expect(await replay.json()).toEqual(JSON.parse(body));
+    expect(applied).toEqual(["openai"]);
     const journals = join(home, "provider-secrets");
     expect((await stat(journals)).mode & 0o777).toBe(0o700);
     const [journal] = await readdir(journals);
@@ -119,6 +124,7 @@ test("authenticated consumer writes env secrets, withdraws them and refuses excl
     expect((await request({ ...delivery, revision: 2, values: {}, overwrite: [] })).status).toBe(
       200,
     );
+    expect(applied).toEqual(["openai", "openai"]);
     expect(store.get().providers.openai!.env).toEqual({ OPENAI_BASE_URL: "https://local" });
     expect(loadPersistedConfig(home).agents?.providers?.openai?.env).toEqual({
       OPENAI_BASE_URL: "https://local",

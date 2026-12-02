@@ -1,3 +1,4 @@
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import {
   filterAndRankModelRows,
   getAllProviderModelRows,
@@ -108,4 +109,98 @@ export function resolveInitialModelBrowserView({
   }
 
   return { kind: "all" };
+}
+
+/**
+ * Owns model browser navigation and search state apart from native UI primitives so
+ * cold-open view reconciliation can be tested directly without component mocks.
+ */
+export function useModelBrowserViewState({
+  providers,
+  selectedProvider,
+  selectedModel,
+  hasProfiles,
+}: {
+  providers: ProviderSelectorProvider[];
+  selectedProvider: string;
+  selectedModel: string;
+  hasProfiles: boolean;
+}) {
+  const [view, setView] = useState<ModelBrowserView>({ kind: "all" });
+  const [searchQuery, setSearchQuery] = useState("");
+  const [isSearchFocused, setIsSearchFocused] = useState(false);
+  const [searchResetKey, bumpSearchResetKey] = useReducer((key: number) => key + 1, 0);
+  const awaitingInitialProvidersRef = useRef(false);
+
+  const initialView = useMemo(
+    () =>
+      resolveInitialModelBrowserView({
+        providers,
+        selectedProvider,
+        selectedModel,
+        hasProfiles,
+      }),
+    [hasProfiles, providers, selectedModel, selectedProvider],
+  );
+
+  const prepareToOpen = useCallback(() => {
+    awaitingInitialProvidersRef.current = providers.length === 0;
+    setView(initialView);
+  }, [initialView, providers.length]);
+
+  useEffect(() => {
+    if (!awaitingInitialProvidersRef.current || providers.length === 0) {
+      return;
+    }
+    if (initialView.kind === "provider" || hasProfiles) {
+      awaitingInitialProvidersRef.current = false;
+      setView(initialView);
+      return;
+    }
+    if (selectedProvider.length > 0 && selectedModel.length > 0) {
+      awaitingInitialProvidersRef.current = false;
+    }
+  }, [hasProfiles, initialView, providers.length, selectedModel.length, selectedProvider.length]);
+
+  const reset = useCallback(() => {
+    awaitingInitialProvidersRef.current = false;
+    setSearchQuery("");
+    setIsSearchFocused(false);
+    bumpSearchResetKey();
+  }, []);
+
+  const showAll = useCallback(() => {
+    awaitingInitialProvidersRef.current = false;
+    setView({ kind: "all" });
+    reset();
+  }, [reset]);
+
+  const drillDown = useCallback(
+    (providerId: string, providerLabel: string) => {
+      awaitingInitialProvidersRef.current = false;
+      setView({ kind: "provider", providerId, providerLabel });
+      reset();
+    },
+    [reset],
+  );
+
+  const handleSearchQueryChange = useCallback((value: string) => {
+    if (value.length > 0) {
+      awaitingInitialProvidersRef.current = false;
+    }
+    setSearchQuery(value);
+  }, []);
+
+  return {
+    view,
+    searchQuery,
+    isSearchFocused,
+    setIsSearchFocused,
+    searchResetKey,
+    prepareToOpen,
+    reset,
+    showAll,
+    drillDown,
+    handleSearchQueryChange,
+  };
 }
