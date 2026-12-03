@@ -1,0 +1,59 @@
+name: M5 focused release verification
+on:
+  push:
+    branches: [builds/verify-m5-lockfile-1203]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [server-cli, browser, packaged-desktop]
+    env:
+      PASEO_LOCAL_SPEECH_AUTO_DOWNLOAD: "0"
+      PASEO_DICTATION_ENABLED: "0"
+      PASEO_VOICE_MODE_ENABLED: "0"
+      E2E_WORKERS: "2"
+      E2E_METRO_WARMUP_TIMEOUT_MS: "300000"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 4b837ae78080f9318fe3beb00f129a9c40c0fa59
+          persist-credentials: false
+      - run: test "$(git rev-parse HEAD)" = 4b837ae78080f9318fe3beb00f129a9c40c0fa59
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - run: node scripts/npm-retry.mjs ci
+      - if: matrix.suite != 'packaged-desktop'
+        run: |
+          node scripts/npm-retry.mjs install -g @anthropic-ai/claude-code @openai/codex@0.105.0 opencode-ai@1.19.6
+          npm run build:server
+      - if: matrix.suite == 'server-cli'
+        run: |
+          npm run test:unit --workspace=@getpaseo/server -- src/server/agent/providers/opencode-agent.test.ts src/server/agent/providers/opencode-agent.list-models-timeout.test.ts src/server/agent/providers/opencode-server-manager.test.ts
+          cd packages/cli
+          PASEO_PREBUILT_SERVER_STACK=1 npx tsx tests/15-provider.test.ts
+      - if: matrix.suite == 'server-cli' && !cancelled()
+        env:
+          PASEO_CLI_TEST_SHARD: "3"
+          PASEO_CLI_TEST_SHARD_TOTAL: "3"
+          PASEO_PREBUILT_SERVER_STACK: "1"
+        run: npm run test:local --workspace=@getpaseo/cli
+      - if: matrix.suite != 'server-cli'
+        run: npx playwright install --with-deps chromium
+      - if: matrix.suite == 'browser'
+        run: |
+          npm run build --workspace=@getpaseo/expo-two-way-audio
+          npm run test:e2e --workspace=@getpaseo/app -- e2e/browser/archive-tab.spec.ts e2e/browser/workspace-pane-remount.spec.ts
+      - if: matrix.suite == 'packaged-desktop'
+        run: npm run test:e2e:installation --workspace=@getpaseo/app -- --project=desktop --grep 'personal skill exclusions retain files and recover from expired owner access|provider families share controls and reversible removal at (1280|390)px'
+      - if: failure() && matrix.suite != 'server-cli'
+        uses: actions/upload-artifact@v4
+        with:
+          name: focused-${{ matrix.suite }}-results
+          path: packages/app/test-results/
