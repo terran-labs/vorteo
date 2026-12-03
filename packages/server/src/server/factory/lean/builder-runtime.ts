@@ -26,6 +26,7 @@ import type { LeanLedger, LeanStateStore, RunnerRef } from "./types.js";
 
 const replyHeader = "FACTORY BUILDER READY";
 const planHeader = "FACTORY BUILDER PLAN";
+const structuredHeaders = [planHeader, replyHeader] as const;
 const planLine = z
   .string()
   .trim()
@@ -117,17 +118,17 @@ export function builderReplyInstructions(
   expectedHead: string,
   issue: number,
 ): string {
-  return `When finished, write the exact line ${replyHeader} followed by one JSON object. Use issue ${issue}, planId "${planId}", expectedHead "${expectedHead}", and files (an array of changed paths, each with kind "write" or "delete"). The daemon reads the bytes and writes the commit and pull request with its own metadata.`;
+  return `When finished, end your reply with the exact standalone line ${replyHeader} followed only by one raw JSON object (no code fence or trailing text). Use issue ${issue}, planId "${planId}", expectedHead "${expectedHead}", and files (an array of changed paths, each with kind "write" or "delete"). The daemon reads the bytes and writes the commit and pull request with its own metadata.`;
 }
 
 export function builderPlanInstructions(issue: number): string {
-  return `Finish your planning turn with the exact line ${planHeader} followed by one JSON object with issue ${issue}, approach, tests, risks, outOfScope (each a single line), files (an array of repository-relative paths), and heavy (true or false). The daemon keeps this plan private. Wait for go before editing.`;
+  return `Finish your planning turn with the exact standalone line ${planHeader} followed only by one raw JSON object (no code fence or trailing text) with issue ${issue}, approach, tests, risks, outOfScope (each a single line), files (an array of repository-relative paths), and heavy (true or false). The daemon keeps this plan private. Wait for go before editing.`;
 }
 
 export function readBuilderPlanReply(reply: string, issue: number) {
-  if (!reply.startsWith(planHeader + "\n")) return null;
+  const raw = extractStructuredReply(reply, planHeader);
+  if (raw === null) return null;
   try {
-    const raw = reply.slice(planHeader.length + 1);
     if (Buffer.byteLength(raw) <= 24 * 1024) {
       const parsed = builderPlanReply.parse(JSON.parse(raw));
       if (parsed.issue === issue) return parsed;
@@ -206,13 +207,9 @@ export function createProjectBuilderRuntime(deps: BuilderRuntimeDependencies) {
   });
 
   async function capture(runner: RunnerRef, reply: string | null): Promise<boolean> {
-    if (
-      runner.role !== "lead" ||
-      runner.serverId !== null ||
-      !reply?.startsWith(replyHeader + "\n")
-    )
-      return false;
-    const raw = reply.slice(replyHeader.length + 1);
+    if (runner.role !== "lead" || runner.serverId !== null || !reply) return false;
+    const raw = extractStructuredReply(reply, replyHeader);
+    if (raw === null) return false;
     if (Buffer.byteLength(raw) > 96 * 1024)
       throw new BuilderGitRefusal("The Builder publication reply is too large.");
     const request = parseReply(raw);
@@ -275,6 +272,42 @@ export function createProjectBuilderRuntime(deps: BuilderRuntimeDependencies) {
     capture,
     verifyBuilderPublication: createBuilderPublicationVerifier(state, projectId),
   };
+}
+
+function extractStructuredReply(reply: string, expectedHeader: string): string | null {
+  let matchedHeader: string | null = null;
+  let payloadStart = -1;
+  let lineStart = 0;
+
+  while (lineStart <= reply.length) {
+    const newline = reply.indexOf("\n", lineStart);
+    const hasNewline = newline !== -1;
+    const rawLineEnd = hasNewline ? newline : reply.length;
+    const lineEnd =
+      rawLineEnd > lineStart && reply.charCodeAt(rawLineEnd - 1) === 13
+        ? rawLineEnd - 1
+        : rawLineEnd;
+    const lineLength = lineEnd - lineStart;
+
+    for (const candidate of structuredHeaders) {
+      if (lineLength === candidate.length && reply.startsWith(candidate, lineStart)) {
+        if (matchedHeader !== null) {
+          throw new BuilderGitRefusal(
+            "The Builder reply must not contain multiple structured reply header lines.",
+          );
+        }
+        matchedHeader = candidate;
+        payloadStart = hasNewline ? newline + 1 : reply.length;
+        break;
+      }
+    }
+
+    if (!hasNewline) break;
+    lineStart = newline + 1;
+  }
+
+  if (matchedHeader !== expectedHeader) return null;
+  return reply.slice(payloadStart);
 }
 
 function parseReply(raw: string) {

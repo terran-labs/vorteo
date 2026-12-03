@@ -109,7 +109,10 @@ export interface RunnerDependencies {
   subscribe(
     target: Destination,
     listener: (status: RunnerStatus) => void,
+    options?: { initialOpen?: boolean },
   ): Promise<(() => void) | null>;
+  /** Revoke any Builder ingress binding if persisting a freshly created runner fails. */
+  revokeIngress?(target: Destination): void;
   prompt: RunnerPort["prompt"];
   lastReply: RunnerPort["lastReply"];
   /** Idempotent for already archived agents. Must preserve the workspace and worktree. */
@@ -185,21 +188,25 @@ export function createRunnerPort(deps: RunnerDependencies): LeanRunnerPort {
     unsubscribe?.();
   }
 
-  async function attach(runner: RunnerRef): Promise<boolean> {
+  async function attach(runner: RunnerRef, options?: { initialOpen?: boolean }): Promise<boolean> {
     detach(runner.agentId);
     let detached = false;
-    const unsubscribe = await deps.subscribe(runner, (status) => {
-      if (detached) return;
-      if (status.kind === "detached") {
-        detached = true;
-        detach(runner.agentId);
-      }
-      if (status.kind === "quota") {
-        publish(runner, { ...status, accountDefinition: runner.accountDefinition });
-      } else {
-        publish(runner, status);
-      }
-    });
+    const unsubscribe = await deps.subscribe(
+      runner,
+      (status) => {
+        if (detached) return;
+        if (status.kind === "detached") {
+          detached = true;
+          detach(runner.agentId);
+        }
+        if (status.kind === "quota") {
+          publish(runner, { ...status, accountDefinition: runner.accountDefinition });
+        } else {
+          publish(runner, status);
+        }
+      },
+      options,
+    );
     if (detached) unsubscribe?.();
     else if (unsubscribe) subscriptions.set(runner.agentId, unsubscribe);
     return unsubscribe !== null;
@@ -259,7 +266,7 @@ export function createRunnerPort(deps: RunnerDependencies): LeanRunnerPort {
       attempt: (previous?.attempt ?? 0) + 1,
     };
     await recordOpen(runner, input.issue, launch);
-    if (!(await attach(runner))) publish(runner, { kind: "detached" });
+    if (!(await attach(runner, { initialOpen: true }))) publish(runner, { kind: "detached" });
     return runner;
   }
 
@@ -401,6 +408,7 @@ export function createRunnerPort(deps: RunnerDependencies): LeanRunnerPort {
         if (state.pendingRunnerLaunches) delete state.pendingRunnerLaunches[runner.agentId];
       });
     } catch (error) {
+      deps.revokeIngress?.(runner);
       if (deps.discoverAgent) throw error;
       const failure = await deps.archiveAgent(runner).then(
         () => error,

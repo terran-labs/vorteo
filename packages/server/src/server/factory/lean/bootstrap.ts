@@ -1910,7 +1910,7 @@ export function createLeanBootstrap(deps: LeanBootstrapDependencies) {
           if (ownsPeer) privatePlanHandlers.set(issue, runtime.receivePrivatePlan);
         } catch (error) {
           runtime.detach();
-          throw error;
+          deps.logger.warn({ err: error, projectId, issue }, "Lean Factory issue recovery failed");
         }
       }
       if (children.size === 0) {
