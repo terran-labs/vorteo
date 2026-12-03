@@ -22,6 +22,7 @@ import {
   type OpenCodeCommandPrefixResolver,
   type OpenCodePortAllocator,
   type OpenCodeServerProcessSpawner,
+  type OpenCodeServerManagerOptions,
 } from "./opencode/server-manager.js";
 
 afterEach(() => {
@@ -29,6 +30,186 @@ afterEach(() => {
 });
 
 describe("OpenCodeServerManager generations", () => {
+  test("catalog generations preserve user settings without exposing undecorated servers to sessions", async () => {
+    const config = JSON.stringify({ plugin: ["file:///user-plugin.mjs"], model: "user/model" });
+    const decorated: Record<string, string>[] = [];
+    const { manager, runtime } = createTestManager([4071, 4072, 4073, 4074], {
+      baseEnv: { HOME: "/isolated/home", BASE_SETTING: "base" },
+      runtimeSettings: { env: { OPENCODE_CONFIG_CONTENT: config, USER_SETTING: "user" } },
+      decorateServerEnv: (env) => {
+        decorated.push(env);
+        return { ...env, PASEO_BRIDGE: "enabled" };
+      },
+    });
+    const [first, shared] = await Promise.all([
+      manager.acquireCatalog({ force: false }),
+      manager.acquireCatalog({ force: false }),
+    ]);
+    expect(first.server).toEqual(shared.server);
+    expect(runtime.launchedPorts).toEqual([4071]);
+    expect(first.environment).toEqual({
+      HOME: "/isolated/home",
+      BASE_SETTING: "base",
+      OPENCODE_CONFIG_CONTENT: config,
+      USER_SETTING: "user",
+    });
+    expect(decorated).toEqual([]);
+    expect(manager.acquireExisting(first.server.url)).toBe(null);
+
+    const session = await manager.acquireCurrent();
+    expect(session.server.port).toBe(4072);
+    expect(session.environment.PASEO_BRIDGE).toBe("enabled");
+    expect(decorated).toEqual([{ OPENCODE_CONFIG_CONTENT: config }]);
+
+    const [rotated, sharedRotation] = await Promise.all([
+      manager.acquireCatalog({ force: true }),
+      manager.acquireCatalog({ force: true }),
+    ]);
+    expect(rotated.server.port).toBe(4073);
+    expect(sharedRotation.server).toEqual(rotated.server);
+    expect(manager.acquireExisting(first.server.url)).toBe(null);
+    expect(manager.acquireExisting(rotated.server.url)).toBe(null);
+    await first.release();
+    expect(runtime.terminatedPorts).toEqual([]);
+    await shared.release();
+    expect(runtime.terminatedPorts).toEqual([4071]);
+    await rotated.release();
+    await sharedRotation.release();
+    expect(runtime.terminatedPorts).toEqual([4071, 4073]);
+
+    await manager.acquireCatalog({ force: false });
+    await manager.shutdown();
+    expect(runtime.terminatedPorts).toEqual([4071, 4073, 4072, 4074]);
+    expect(await runtime.managedProcesses.list()).toEqual([]);
+  });
+
+  test("forced catalog refresh retires sessions without eagerly starting a replacement", async () => {
+    const { manager, runtime } = createTestManager([4031, 4032, 4033], {
+      decorateServerEnv: (env) => ({ ...env, PASEO_BRIDGE: "enabled" }),
+    });
+    const session = await manager.acquireCurrent();
+    const catalog = await manager.acquireCatalog({ force: true });
+    expect(runtime.launchedPorts).toEqual([4031, 4032]);
+    expect(runtime.terminatedPorts).toEqual([]);
+    expect(catalog.environment.PASEO_BRIDGE).toBeUndefined();
+
+    const nextSession = await manager.acquireCurrent();
+    expect(nextSession.server.port).toBe(4033);
+    expect(nextSession.environment.PASEO_BRIDGE).toBe("enabled");
+    expect(runtime.terminatedPorts).toEqual([]);
+    await session.release();
+    expect(runtime.terminatedPorts).toEqual([4031]);
+    await catalog.release();
+    await nextSession.release();
+    expect(runtime.terminatedPorts).toEqual([4031, 4032, 4033]);
+  });
+
+  test("session acquisition overlapping forced catalog retirement gets a fresh decorated server", async () => {
+    const { manager, runtime } = createTestManager([4011, 4012, 4013], {
+      decorateServerEnv: (env) => ({ ...env, PASEO_BRIDGE: "enabled" }),
+    });
+    const session = await manager.acquireCurrent();
+    const catalogStart = manager.acquireCatalog({ force: true });
+    const sessionStart = manager.acquireCurrent();
+    const [catalog, nextSession] = await Promise.all([catalogStart, sessionStart]);
+    expect(nextSession.server.port).not.toBe(session.server.port);
+    expect(nextSession.server.port).not.toBe(catalog.server.port);
+    expect(nextSession.environment.PASEO_BRIDGE).toBe("enabled");
+    expect(catalog.environment.PASEO_BRIDGE).toBeUndefined();
+    expect(runtime.launchedPorts).toHaveLength(3);
+    expect(runtime.terminatedPorts).toEqual([]);
+    await session.release();
+    expect(runtime.terminatedPorts).toEqual([4011]);
+    await catalog.release();
+    await nextSession.release();
+    expect(await runtime.managedProcesses.list()).toEqual([]);
+  });
+
+  test("forced catalog refresh survives a pending session launch failure", async () => {
+    let rejectLaunch!: (error: Error) => void;
+    const pendingLaunch = new Promise<{ command: string; args: string[] }>((_resolve, reject) => {
+      rejectLaunch = reject;
+    });
+    let launches = 0;
+    const { manager, runtime } = createTestManager([4021, 4022], {
+      decorateServerEnv: (env) => env,
+      resolveCommandPrefix: () => {
+        launches += 1;
+        return launches === 1 ? pendingLaunch : Promise.resolve({ command: "opencode", args: [] });
+      },
+    });
+    const session = manager.acquireCurrent();
+    const sessionFailure = expect(session).rejects.toThrow("session launch failed");
+    await runtime.settle();
+    const catalog = manager.acquireCatalog({ force: true });
+    await runtime.settle();
+    rejectLaunch(new Error("session launch failed"));
+    await sessionFailure;
+    const acquisition = await catalog;
+    expect(acquisition.server.port).toBe(4022);
+    expect(runtime.launchedPorts).toEqual([4022]);
+    await acquisition.release();
+    expect(runtime.terminatedPorts).toEqual([4022]);
+  });
+
+  test("catalog acquisition without decoration shares and rotates the session lane", async () => {
+    const { manager, runtime } = createTestManager([4061, 4062]);
+    const first = await manager.acquireCurrent();
+    const catalog = await manager.acquireCatalog({ force: false });
+    expect(catalog.server).toEqual(first.server);
+    const rotated = await manager.acquireCatalog({ force: true });
+    const session = await manager.acquireCurrent();
+    expect(session.server).toEqual(rotated.server);
+    expect(runtime.launchedPorts).toEqual([4061, 4062]);
+    await first.release();
+    await catalog.release();
+    await rotated.release();
+    await session.release();
+    expect(runtime.terminatedPorts).toEqual([4061, 4062]);
+  });
+
+  test("aborted catalog startup transfers no reference and remains reusable until cleanup", async () => {
+    const { manager, runtime } = createTestManager([4051], {
+      autoAnnounce: false,
+      decorateServerEnv: (env) => env,
+    });
+    const controller = new AbortController();
+    const starting = manager.acquireCatalog({ force: false, signal: controller.signal });
+    await runtime.settle();
+    controller.abort(new Error("catalog expired"));
+    await expect(starting).rejects.toThrow("catalog expired");
+    runtime.processForPort(4051).announceListening();
+    const next = await manager.acquireCatalog({ force: false });
+    expect(runtime.launchedPorts).toEqual([4051]);
+    await next.release();
+    expect(runtime.terminatedPorts).toEqual([4051]);
+    expect(await runtime.managedProcesses.list()).toEqual([]);
+  });
+
+  test("catalog startup failure cleans its lane and allows a fresh generation", async () => {
+    vi.useFakeTimers();
+    const { manager, runtime } = createTestManager([4041, 4042], {
+      autoAnnounce: false,
+      decorateServerEnv: (env) => env,
+    });
+    const starting = manager.acquireCatalog({ force: false });
+    const failure = expect(starting).rejects.toThrow("OpenCode server startup timeout");
+    await runtime.settle();
+    await vi.advanceTimersByTimeAsync(30_000);
+    await failure;
+    expect(runtime.terminatedPorts).toEqual([4041]);
+    expect(await runtime.managedProcesses.list()).toEqual([]);
+    const retry = manager.acquireCatalog({ force: false });
+    await runtime.settle();
+    const shutdownFailure = expect(retry).rejects.toThrow(
+      "OpenCode server manager is shutting down",
+    );
+    await manager.shutdown();
+    await shutdownFailure;
+    expect(runtime.terminatedPorts).toEqual([4041, 4042]);
+    expect(await runtime.managedProcesses.list()).toEqual([]);
+  });
+
   test("logs generation lifecycle transitions", async () => {
     const { logger, records } = createCapturingLogger();
     const { manager } = createTestManager([4081, 4082], { logger });
@@ -125,7 +306,9 @@ describe("OpenCodeServerManager generations", () => {
   });
 
   test("concurrent new-server acquisitions share one fresh generation", async () => {
-    const { manager, runtime } = createTestManager([4251, 4252, 4253]);
+    const { manager, runtime } = createTestManager([4251, 4252, 4253], {
+      decorateServerEnv: (env) => env,
+    });
 
     const initialAcquisition = await manager.acquireCurrent();
     await initialAcquisition.release();
@@ -141,6 +324,22 @@ describe("OpenCodeServerManager generations", () => {
 
     await modesAcquisition.release();
     await modelsAcquisition.release();
+
+    const controller = new AbortController();
+    const first = manager.acquireCatalog({ force: true, signal: controller.signal });
+    const second = manager.acquireCatalog({ force: true });
+    controller.abort(new Error("first caller cancelled"));
+    const outcomes = await Promise.allSettled([first, second]);
+    expect(outcomes[0]).toMatchObject({
+      status: "rejected",
+      reason: new Error("first caller cancelled"),
+    });
+    expect(outcomes[1].status).toBe("fulfilled");
+    const survivingAcquisition = await second;
+    expect(survivingAcquisition.server.port).toBe(4253);
+    expect(runtime.launchedPorts).toEqual([4251, 4252, 4253]);
+    await survivingAcquisition.release();
+    expect(runtime.terminatedPorts).toEqual([4251, 4252, 4253]);
   });
 
   test("release is idempotent", async () => {
@@ -154,6 +353,59 @@ describe("OpenCodeServerManager generations", () => {
     await oldAcquisition.release();
 
     expect(runtime.terminatedPorts).toEqual([4302, 4301]);
+  });
+
+  test("shutdown invalidates an overlapping current acquisition without spawning replacements", async () => {
+    const { manager, runtime } = createTestManager([4391, 4392, 4393]);
+    await manager.acquireCurrent();
+    const pending = manager.acquireCurrent();
+    const rejected = expect(pending).rejects.toThrow("OpenCode server manager is shutting down");
+    try {
+      await manager.shutdown();
+      await rejected;
+      expect(runtime.launchedPorts).toEqual([4391]);
+      expect(runtime.terminatedPorts).toEqual([4391]);
+      expect(await runtime.managedProcesses.list()).toEqual([]);
+    } finally {
+      await manager.shutdown();
+    }
+  });
+
+  test("acquisition stops after three generations exit immediately after readiness", async () => {
+    const { manager, runtime } = createTestManager([4381, 4382, 4383, 4384], {
+      exitAfterAnnounce: true,
+    });
+    await expect(manager.acquireCurrent()).rejects.toThrow(
+      "OpenCode server did not remain available after 3 acquisition attempts",
+    );
+    expect(runtime.launchedPorts).toEqual([4381, 4382, 4383]);
+    await manager.shutdown();
+    expect(await runtime.managedProcesses.list()).toEqual([]);
+  });
+
+  test("shutdown waits for pending command resolution without allowing a late spawn", async () => {
+    let resolveLaunch!: (prefix: { command: string; args: string[] }) => void;
+    const launch = new Promise<{ command: string; args: string[] }>((resolve) => {
+      resolveLaunch = resolve;
+    });
+    const { manager, runtime } = createTestManager([4371, 4372], {
+      resolveCommandPrefix: () => launch,
+    });
+    const pending = manager.acquireCurrent();
+    const rejected = expect(pending).rejects.toThrow("OpenCode server manager is shutting down");
+    await runtime.settle();
+    const shutdown = manager.shutdown();
+    await expect(manager.acquireCurrent()).rejects.toThrow(
+      "OpenCode server manager is shutting down",
+    );
+    resolveLaunch({ command: "opencode", args: [] });
+    await shutdown;
+    await rejected;
+    expect(runtime.launchedPorts).toEqual([]);
+    expect(await runtime.managedProcesses.list()).toEqual([]);
+    const restarted = await manager.acquireCurrent();
+    expect(runtime.launchedPorts).toEqual([4372]);
+    await restarted.release();
   });
 
   test("shutdown kills current and retired servers", async () => {
@@ -220,7 +472,7 @@ describe("OpenCodeServerManager generations", () => {
 
     await manager.shutdown();
 
-    await expect(acquisition).rejects.toThrow("OpenCode server exited with code null");
+    await expect(acquisition).rejects.toThrow("OpenCode server manager is shutting down");
     expect(runtime.terminatedPorts).toEqual([4472]);
     expect(await runtime.managedProcesses.list()).toEqual([]);
   });
@@ -452,9 +704,13 @@ function createTestManager(
   ports: number[],
   options: {
     autoAnnounce?: boolean;
+    exitAfterAnnounce?: boolean;
     baseEnv?: Record<string, string>;
     opencodeHomeDir?: string;
     logger?: Logger;
+    resolveCommandPrefix?: OpenCodeCommandPrefixResolver;
+    runtimeSettings?: OpenCodeServerManagerOptions["runtimeSettings"];
+    decorateServerEnv?: OpenCodeServerManagerOptions["decorateServerEnv"];
   } = {},
 ): {
   manager: OpenCodeServerManager;
@@ -463,14 +719,17 @@ function createTestManager(
   const { opencodeHomeDir } = options;
   const runtime = new FakeOpenCodeServerRuntime(ports, {
     autoAnnounce: options.autoAnnounce ?? true,
+    exitAfterAnnounce: options.exitAfterAnnounce ?? false,
   });
   return {
     manager: new OpenCodeServerManager({
       logger: options.logger ?? createTestLogger(),
       baseEnv: options.baseEnv,
+      runtimeSettings: options.runtimeSettings,
+      decorateServerEnv: options.decorateServerEnv,
       managedProcesses: runtime.managedProcesses,
       portAllocator: runtime.allocatePort,
-      resolveCommandPrefix: runtime.resolveCommandPrefix,
+      resolveCommandPrefix: options.resolveCommandPrefix ?? runtime.resolveCommandPrefix,
       ...(opencodeHomeDir ? { resolveHomeDir: () => opencodeHomeDir } : {}),
       spawnServerProcess: runtime.spawnServerProcess,
       terminateProcess: runtime.terminateProcess,
@@ -501,12 +760,14 @@ class FakeOpenCodeServerRuntime {
   }> = [];
   private readonly ports: number[];
   private readonly autoAnnounce: boolean;
+  private readonly exitAfterAnnounce: boolean;
   private readonly processesByChild = new Map<ChildProcess, FakeOpenCodeProcess>();
   private readonly processesByPort = new Map<number, FakeOpenCodeProcess>();
 
-  constructor(ports: number[], options: { autoAnnounce: boolean }) {
+  constructor(ports: number[], options: { autoAnnounce: boolean; exitAfterAnnounce: boolean }) {
     this.ports = [...ports];
     this.autoAnnounce = options.autoAnnounce;
+    this.exitAfterAnnounce = options.exitAfterAnnounce;
   }
 
   get launchedPorts(): number[] {
@@ -533,7 +794,10 @@ class FakeOpenCodeServerRuntime {
     this.processesByChild.set(process.child, process);
     this.processesByPort.set(port, process);
     if (this.autoAnnounce) {
-      queueMicrotask(() => process.announceListening());
+      queueMicrotask(() => {
+        process.announceListening();
+        if (this.exitAfterAnnounce) process.exitNormally();
+      });
     }
     return process.child;
   };

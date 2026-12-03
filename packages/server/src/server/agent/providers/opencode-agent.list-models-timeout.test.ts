@@ -1,6 +1,8 @@
 import { afterEach, expect, test, vi } from "vitest";
 
 import { createTestLogger } from "../../../test-utils/test-logger.js";
+import { OpenCodeBridge } from "./opencode/bridge.js";
+import type { OpenCodeServerAcquisition } from "./opencode/server-manager.js";
 import { OpenCodeAgentClient } from "./opencode-agent.js";
 import { runProviderRefreshWithDeadline } from "../provider-refresh-deadline.js";
 import {
@@ -11,6 +13,70 @@ import {
 afterEach(() => {
   vi.useRealTimers();
 });
+
+test.each([false, true])(
+  "catalog refresh force=%s uses the catalog lane only with a bridge",
+  async (force) => {
+    class CatalogHarness extends TestOpenCodeHarness {
+      readonly catalogCalls: Array<{ force: boolean; signal?: AbortSignal }> = [];
+      releaseCount = 0;
+      async acquireCatalog(options: {
+        force: boolean;
+        signal?: AbortSignal;
+      }): Promise<OpenCodeServerAcquisition> {
+        this.catalogCalls.push(options);
+        return {
+          server: this.server,
+          events: this.events,
+          environment: {},
+          release: async () => {
+            this.releaseCount += 1;
+          },
+        };
+      }
+    }
+    const runtime = new CatalogHarness();
+    for (let index = 0; index < 2; index += 1) {
+      const sdk = new TestOpenCodeClient();
+      sdk.providerListResponse = {
+        data: { connected: ["opencode"], all: [{ id: "opencode", name: "OpenCode", models: {} }] },
+      };
+      runtime.enqueueClient(sdk);
+    }
+    const bridge = new OpenCodeBridge({
+      paseoHome: "/tmp/opencode-catalog-bridge",
+      logger: createTestLogger(),
+    });
+    const client = new OpenCodeAgentClient(createTestLogger(), undefined, {
+      bridge,
+      serverManager: runtime,
+      createClient: runtime.createClient,
+    });
+    let refreshSignal: AbortSignal | undefined;
+    await runProviderRefreshWithDeadline({
+      label: "OpenCode",
+      timeoutMs: 1000,
+      operation: (context) => {
+        refreshSignal = context.signal;
+        return client.fetchCatalog(
+          { scope: "workspace", cwd: "/tmp/opencode-models", force },
+          context,
+        );
+      },
+    });
+    expect(runtime.catalogCalls).toEqual([{ force, signal: refreshSignal }]);
+    expect(runtime.acquisitions).toEqual([]);
+    expect(runtime.releaseCount).toBe(1);
+
+    const withoutBridge = new OpenCodeAgentClient(createTestLogger(), undefined, {
+      serverManager: runtime,
+      createClient: runtime.createClient,
+    });
+    await withoutBridge.fetchCatalog({ scope: "workspace", cwd: "/tmp/opencode-models", force });
+    expect(runtime.catalogCalls).toHaveLength(1);
+    expect(runtime.acquisitions).toEqual([{ kind: force ? "new" : "current", releaseCount: 1 }]);
+  },
+);
 
 test("the catalog deadline aborts provider.list and releases the server", async () => {
   vi.useFakeTimers();

@@ -27,7 +27,7 @@ import {
   type RunnerDependencies,
 } from "./runners.js";
 import type { ForeignReviewOpenEvidence } from "./review-evidence.js";
-import { LEAN_PROTOCOL_MAJOR, type RunnerOpenInput } from "./types.js";
+import { LEAN_PROTOCOL_MAJOR, type LeanLedger, type RunnerOpenInput } from "./types.js";
 import type { BuilderIngress } from "./builder-ingress.js";
 import {
   isRunnerRepository,
@@ -50,7 +50,8 @@ interface WorkspaceBinding {
   authorizedBuilderHead?: string;
 }
 
-class IssueAuthorityError extends Error {}
+export class IssueAuthorityError extends Error {}
+export class BuilderContinuityError extends Error {}
 
 export interface LocalRunnerDependencies extends LeanAccountDependencies {
   installation: string;
@@ -74,6 +75,8 @@ export interface LocalRunnerDependencies extends LeanAccountDependencies {
   deliveryCharter?: string;
   builderIngress?: Pick<BuilderIngress, "register" | "revoke">;
   verifyBuilderPublication?(input: BuilderWorkspacePublication): Promise<boolean>;
+  /** Re-verify local Builder continuity immediately before registering ingress on recovery. */
+  verifyBuilderRestore?(runner: LeanLedger["runners"][string]): Promise<void>;
 }
 
 export function createLocalRunnerRuntime(deps: LocalRunnerDependencies) {
@@ -166,7 +169,11 @@ export function createLocalRunnerRuntime(deps: LocalRunnerDependencies) {
     });
   }
 
-  async function restoreBuilder(agentId: string, workspaceId: string | undefined): Promise<void> {
+  async function restoreBuilder(
+    agentId: string,
+    workspaceId: string | undefined,
+    initialOpen = false,
+  ): Promise<void> {
     if (!deps.builderIngress || !workspaceId) return;
     const row = (await deps.state.read(deps.projectId)).runners[agentId];
     if (
@@ -179,6 +186,14 @@ export function createLocalRunnerRuntime(deps: LocalRunnerDependencies) {
       return;
     await authorizeIssue({ projectId: deps.projectId, issue: row.issue, role: row.role });
     const workspace = await activeWorkspace(workspaceId);
+    if (!initialOpen) {
+      try {
+        await deps.verifyBuilderRestore?.(row);
+      } catch (error) {
+        deps.builderIngress.revoke(agentId);
+        throw error;
+      }
+    }
     await registerBuilder(agentId, row.issue, workspaceId, workspace.cwd);
   }
 
@@ -565,7 +580,10 @@ export function createLocalRunnerRuntime(deps: LocalRunnerDependencies) {
         return "The Builder's saved worktree could not be verified for quota recovery.";
       }
     },
-    async subscribe({ agentId, serverId }, listener) {
+    revokeIngress({ agentId }) {
+      deps.builderIngress?.revoke(agentId);
+    },
+    async subscribe({ agentId, serverId }, listener, subscribeOptions) {
       requireLocal(serverId);
       const stored = await agentStorage.get(agentId);
       if (!stored || stored.archivedAt) return null;
@@ -583,7 +601,7 @@ export function createLocalRunnerRuntime(deps: LocalRunnerDependencies) {
       const held = hold && !hold.releasedAt;
       if (!held) {
         await ensureUnarchivedAgentLoaded(agentId, loader);
-        await restoreBuilder(agentId, stored.workspaceId);
+        await restoreBuilder(agentId, stored.workspaceId, subscribeOptions?.initialOpen === true);
       } else {
         deps.builderIngress?.revoke(agentId);
       }

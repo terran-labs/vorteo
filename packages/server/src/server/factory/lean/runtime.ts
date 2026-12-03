@@ -83,7 +83,12 @@ import {
   type SecurityReviewBinding,
   type SecurityReviewEvidence,
 } from "./review-evidence.js";
-import { createLocalRunnerRuntime, type LocalRunnerDependencies } from "./runner-adapters.js";
+import {
+  BuilderContinuityError,
+  createLocalRunnerRuntime,
+  IssueAuthorityError,
+  type LocalRunnerDependencies,
+} from "./runner-adapters.js";
 import {
   createRunnerWorkspaceResolver,
   type RunnerWorkspaceDependencies,
@@ -637,6 +642,17 @@ export function createLeanRuntime(options: LeanRuntimeOptions, shared?: LeanOper
   const attemptedRunnerWaits = new Set<string>();
   const requestedRetries = new Set<string>();
   const quotaResetAttempts = new Set<string>();
+  interface VerifiedLeadContinuity {
+    agentId: string;
+    attemptId: string;
+    baseSha: string;
+    head: string;
+    planRevision: string | null;
+    goPlanRevision: string | null;
+    targetHead: string | null;
+  }
+  const deferredLeadReattach = new Set<string>();
+  const pendingLeadRestore = new Map<string, VerifiedLeadContinuity>();
   const listeners = new Set<() => void>();
   const wake = () => listeners.forEach((listener) => listener());
   const ledger = (): Promise<RuntimeLedger> => state.read(projectId);
@@ -1601,6 +1617,7 @@ export function createLeanRuntime(options: LeanRuntimeOptions, shared?: LeanOper
     builderIngress: publication?.ingress ?? options.runner.builderIngress,
     verifyBuilderPublication:
       publication?.verifyBuilderPublication ?? options.runner.verifyBuilderPublication,
+    verifyBuilderRestore,
     requiredProviderTypes: {
       "foreman-op": "claude",
       ...(adapter.machineLease || options.hostDispatch ? {} : { reviewer: "claude" }),
@@ -1762,6 +1779,21 @@ export function createLeanRuntime(options: LeanRuntimeOptions, shared?: LeanOper
       throw new FactoryGitHubError("GitHub refused to record the Factory activity on the issue.");
   }
 
+  async function openRunnerOrDefer(
+    role: RunnerRef["role"],
+  ): Promise<Awaited<ReturnType<typeof runners.open>> | null> {
+    try {
+      return await runners.open(await runnerInput(role));
+    } catch (error) {
+      if (role === "lead" && error instanceof BuilderContinuityError) {
+        await deferOpenLeadRunners();
+        await reportOwner("paused-builder-continuity", error.message);
+        return null;
+      }
+      throw error;
+    }
+  }
+
   async function enqueueBuilder(
     text: string,
     id: string,
@@ -1782,8 +1814,8 @@ export function createLeanRuntime(options: LeanRuntimeOptions, shared?: LeanOper
     if (expectedAgent && target?.agentId !== expectedAgent) return false;
     if (!target) {
       if (!(await canEnqueueBuilder())) return false;
-      const opened = await runners.open(await runnerInput("lead"));
-      if ("parked" in opened) return false;
+      const opened = await openRunnerOrDefer("lead");
+      if (!opened || "parked" in opened) return false;
       target = opened;
     }
     if (authorization) {
@@ -2869,7 +2901,8 @@ export function createLeanRuntime(options: LeanRuntimeOptions, shared?: LeanOper
       const pull = issuePull(facts);
       if (!pull || !pull.reviewEligible) return;
     }
-    const opened = await runners.open(await runnerInput(action.role));
+    const opened = await openRunnerOrDefer(action.role);
+    if (!opened) return;
     if (!("parked" in opened)) {
       await rememberPark(null, facts);
       return;
@@ -2893,6 +2926,19 @@ export function createLeanRuntime(options: LeanRuntimeOptions, shared?: LeanOper
     if (local && !local.released) await saveLease({ ...local, released: true });
   }
 
+  async function executeClaim(facts: LeanGitHubFacts): Promise<void> {
+    if (!(await claimantAuthority())) return;
+    if (deferredLeadReattach.size > 0 && !(await canReclaimDeferredLeads(facts))) return;
+    const result = await adapter.lease.acquire(issue);
+    if (result.outcome !== "claimed" && result.outcome !== "held") return;
+    await saveLease(result.lease);
+    const leases = facts.leases.filter(
+      (entry) => entry.issue !== issue || entry.installation !== here,
+    );
+    await syncIssueWaits({ ...facts, leases: [...leases, result.lease] });
+    wake();
+  }
+
   async function executePlanned(action: NonMergeAction): Promise<void> {
     const [facts, data, ctx] = await Promise.all([factsForDispatcher(), ledger(), context()]);
     if (options.machineClaims || options.hostDispatch) {
@@ -2909,27 +2955,20 @@ export function createLeanRuntime(options: LeanRuntimeOptions, shared?: LeanOper
     } else if (!ctx.lanesHeld.has("intake")) return;
     if (!freshAction(action, facts, data, ctx)) return;
     switch (action.kind) {
-      case "claim": {
-        if (!(await claimantAuthority())) return;
-        const result = await adapter.lease.acquire(issue);
-        if (result.outcome === "claimed" || result.outcome === "held") {
-          await saveLease(result.lease);
-          const leases = facts.leases.filter(
-            (entry) => entry.issue !== issue || entry.installation !== here,
-          );
-          await syncIssueWaits({ ...facts, leases: [...leases, result.lease] });
-          wake();
-        }
+      case "claim":
+        await executeClaim(facts);
         return;
-      }
       case "open-runner":
+        if (action.role === "lead" && deferredLeadReattach.size > 0) return;
         await openRunner(action, facts);
         await syncIssueWaits(facts);
         return;
       case "send-go":
+        if (deferredLeadReattach.has(action.lead.agentId)) return;
         await sendGo(action, facts);
         return;
       case "send-repair":
+        if (deferredLeadReattach.has(action.lead.agentId)) return;
         await sendRepair(action, facts);
         return;
       case "deliver-send-back":
@@ -2966,7 +3005,9 @@ export function createLeanRuntime(options: LeanRuntimeOptions, shared?: LeanOper
         return;
       case "close-runner": {
         const target = savedRunner(await ledger(), action.runner.agentId, action.runner.role);
-        if (target && (await holds("intake"))) await runners.close(target, action.reason);
+        if (target && !deferredLeadReattach.has(target.agentId) && (await holds("intake"))) {
+          await runners.close(target, action.reason);
+        }
         return;
       }
       case "start-delivery":
@@ -3329,9 +3370,368 @@ export function createLeanRuntime(options: LeanRuntimeOptions, shared?: LeanOper
     if (!claim) return null;
     const head = await branchHead(branch).catch(() => null);
     if (!head) return { kind: "unverified" } as const;
+    if (boundPrivatePlan(await ledger(), planScope, head, await machinePlanClaim())) return null;
     return issuePull(facts) || head !== claim.head
       ? ({ kind: "advanced", attemptId: claim.attemptId } as const)
       : null;
+  }
+
+  function hasSavedBuilderPlan(data: RuntimeLedger): boolean {
+    return Boolean(
+      data.privatePlans?.[issue] || data.runtimeGo?.[issue] || data.runtimeBuilderHead?.[issue],
+    );
+  }
+
+  async function hasVerifiedActiveLease(
+    data: RuntimeLedger,
+    facts: LeanGitHubFacts,
+  ): Promise<boolean> {
+    const savedLease = data.leases[issue];
+    return (
+      Boolean(await verifyLease(facts)) &&
+      savedLease?.released === false &&
+      savedLease.installation === here &&
+      savedLease.branch === branch &&
+      Date.parse(savedLease.expiresAt) > +now()
+    );
+  }
+
+  function hasContinuousHeldClaim(runner: RunnerRecord, data: RuntimeLedger): boolean {
+    const claim = data.runtimeClaims?.[issue];
+    if (claim?.status !== "held" || claim.branch !== branch) return false;
+    const claimStartedAt = Date.parse(claim.startedAt);
+    const runnerOpenedAt = Date.parse(runner.openedAt);
+    return (
+      Number.isFinite(claimStartedAt) &&
+      Number.isFinite(runnerOpenedAt) &&
+      claimStartedAt <= runnerOpenedAt
+    );
+  }
+
+  async function verifyPausedLeaseAndClaim(
+    runner: RunnerRecord,
+    data: RuntimeLedger,
+    facts: LeanGitHubFacts,
+    requireActiveLease: boolean,
+  ): Promise<string | null> {
+    if (requireActiveLease && !(await hasVerifiedActiveLease(data, facts))) {
+      return "Factory does not hold a verified active lease for this issue.";
+    }
+    const openLeads = openLocalRunners(data).filter((entry) => entry.role === "lead");
+    if (openLeads.length !== 1 || openLeads[0].agentId !== runner.agentId) {
+      return "Factory could not verify a single original Builder runner for this paused issue.";
+    }
+    if (!hasContinuousHeldClaim(runner, data)) {
+      return "Factory refused paused Builder recovery because the original issue claim attempt is missing or changed.";
+    }
+    const admission = facts.issues.find((entry) => entry.number === issue);
+    if (!admission?.trust.trusted || admission.labels.includes("factory:blocked")) {
+      return "Factory refused paused Builder recovery because the issue is blocked or untrusted.";
+    }
+    return null;
+  }
+
+  function matchesBuilderHeadTarget(
+    data: RuntimeLedger,
+    planRevision: string,
+    boundHead: string,
+    head: string,
+  ): boolean {
+    const target = data.runtimeBuilderHead?.[issue];
+    if (!target) return true;
+    return (
+      Boolean(data.runtimeGo?.[issue]) &&
+      target.planId === planRevision &&
+      (target.head === boundHead || target.head === head)
+    );
+  }
+
+  function verifyPausedPlanState(
+    runner: RunnerRecord,
+    data: RuntimeLedger,
+    facts: LeanGitHubFacts,
+    head: string,
+  ): string | null {
+    if (!hasSavedBuilderPlan(data)) {
+      const claim = data.runtimeClaims?.[issue];
+      return head === claim?.baseSha && !issuePull(facts)
+        ? null
+        : "Factory refused paused Builder recovery because the claim branch advanced without a recorded private plan.";
+    }
+    const bound = boundPrivatePlan(data, planScope, head);
+    if (!bound || bound.agentId !== runner.agentId) {
+      return "Factory refused paused Builder recovery because the claim branch head or private plan no longer matches the original Builder.";
+    }
+    const go = data.runtimeGo?.[issue];
+    if (go && (!go.plan.revision || !isDeepStrictEqual(go.plan, bound.record))) {
+      return "Factory refused paused Builder recovery because the recorded go approval no longer matches the original plan.";
+    }
+    if (!matchesBuilderHeadTarget(data, bound.record.revision, bound.head, head)) {
+      return "Factory refused paused Builder recovery because the recorded Builder head no longer matches the original approved plan.";
+    }
+    return null;
+  }
+
+  async function verifyPausedLeadContinuity(
+    runner: RunnerRecord,
+    data: RuntimeLedger,
+    facts: LeanGitHubFacts,
+    checkOptions?: { requireActiveLease?: boolean },
+  ): Promise<{ ok: true; identity: VerifiedLeadContinuity } | { ok: false; reason: string }> {
+    const claimFailure = await verifyPausedLeaseAndClaim(
+      runner,
+      data,
+      facts,
+      checkOptions?.requireActiveLease ?? true,
+    );
+    if (claimFailure) return { ok: false, reason: claimFailure };
+    const head = await branchHead(branch).catch(() => null);
+    if (!head) {
+      return {
+        ok: false,
+        reason:
+          "Factory refused paused Builder recovery because the original claim branch is unavailable.",
+      };
+    }
+    const planFailure = verifyPausedPlanState(runner, data, facts, head);
+    if (planFailure) return { ok: false, reason: planFailure };
+    const claim = data.runtimeClaims?.[issue];
+    if (!claim) {
+      return {
+        ok: false,
+        reason:
+          "Factory refused paused Builder recovery because the original issue claim attempt is missing or changed.",
+      };
+    }
+    const bound = hasSavedBuilderPlan(data) ? boundPrivatePlan(data, planScope, head) : null;
+    return {
+      ok: true,
+      identity: {
+        agentId: runner.agentId,
+        attemptId: claim.attemptId,
+        baseSha: claim.baseSha,
+        head,
+        planRevision: bound?.record.revision ?? null,
+        goPlanRevision: data.runtimeGo?.[issue]?.plan.revision ?? null,
+        targetHead: data.runtimeBuilderHead?.[issue]?.head ?? null,
+      },
+    };
+  }
+
+  async function verifyBuilderRestore(runner: RunnerRecord): Promise<void> {
+    if (adapter.machineLease || options.hostDispatch) return;
+    const expected = pendingLeadRestore.get(runner.agentId);
+    const [freshData, freshFacts] = await Promise.all([ledger(), adapter.readFacts([issue])]);
+    const recheck = await verifyPausedLeadContinuity(runner, freshData, freshFacts);
+    if (!recheck.ok) throw new BuilderContinuityError(recheck.reason);
+    if (expected && !isDeepStrictEqual(recheck.identity, expected)) {
+      throw new BuilderContinuityError(
+        "Factory refused paused Builder recovery because the verified claim, branch head, or plan changed before ingress opened.",
+      );
+    }
+  }
+
+  async function reattachVerifiedRunner(
+    runner: RunnerRecord,
+    continuity?: VerifiedLeadContinuity,
+  ): Promise<Awaited<ReturnType<typeof runners.reattach>>> {
+    if (continuity) pendingLeadRestore.set(runner.agentId, continuity);
+    try {
+      return await runners.reattach([runner]);
+    } finally {
+      if (continuity) pendingLeadRestore.delete(runner.agentId);
+    }
+  }
+
+  async function deferOpenLeadRunners(): Promise<void> {
+    for (const runner of await liveRunners()) {
+      if (runner.role === "lead") deferredLeadReattach.add(runner.agentId);
+    }
+  }
+
+  async function selectImmediateRunners(
+    facts: LeanGitHubFacts,
+    localLeadDeferredMode: boolean,
+  ): Promise<Array<{ runner: RunnerRecord; continuity?: VerifiedLeadContinuity }>> {
+    const [open, data] = await Promise.all([liveRunners(), ledger()]);
+    const hasLiveLease = localLeadDeferredMode ? Boolean(await verifyLease(facts)) : true;
+    const immediate: Array<{ runner: RunnerRecord; continuity?: VerifiedLeadContinuity }> = [];
+    for (const runner of open) {
+      if (!localLeadDeferredMode || runner.role !== "lead") {
+        deferredLeadReattach.delete(runner.agentId);
+        immediate.push({ runner });
+        continue;
+      }
+      if (!hasLiveLease) {
+        deferredLeadReattach.add(runner.agentId);
+        continue;
+      }
+      const check = await verifyPausedLeadContinuity(runner, data, facts);
+      if (!check.ok) {
+        deferredLeadReattach.add(runner.agentId);
+        await reportOwner("paused-builder-continuity", check.reason);
+        continue;
+      }
+      deferredLeadReattach.delete(runner.agentId);
+      immediate.push({ runner, continuity: check.identity });
+    }
+    return immediate;
+  }
+
+  async function reattachOneRecoveredRunner(
+    item: { runner: RunnerRecord; continuity?: VerifiedLeadContinuity },
+    localLeadDeferredMode: boolean,
+  ): Promise<RunnerRef[]> {
+    const { runner, continuity } = item;
+    try {
+      const result = await reattachVerifiedRunner(runner, continuity);
+      if (result.attached.length) {
+        const agent = options.runner.agentManager.getAgent(runner.agentId);
+        if (agent) statuses.set(runner.agentId, runnerStatusFromAgent(agent));
+      }
+      return result.gone;
+    } catch (error) {
+      if (localLeadDeferredMode && runner.role === "lead") {
+        if (error instanceof IssueAuthorityError) {
+          deferredLeadReattach.add(runner.agentId);
+          return [];
+        }
+        if (error instanceof BuilderContinuityError) {
+          deferredLeadReattach.add(runner.agentId);
+          await reportOwner("paused-builder-continuity", error.message);
+          return [];
+        }
+      }
+      throw error;
+    }
+  }
+
+  async function reattachRecoveredRunners(facts: LeanGitHubFacts, merged: boolean): Promise<void> {
+    const localLeadDeferredMode = !merged && !adapter.machineLease && !options.hostDispatch;
+    const immediate = await selectImmediateRunners(facts, localLeadDeferredMode);
+    const gone: RunnerRef[] = [];
+    for (const item of immediate) {
+      gone.push(...(await reattachOneRecoveredRunner(item, localLeadDeferredMode)));
+    }
+    for (const runner of gone) {
+      await runners.close(runner, "The saved runner is gone.");
+    }
+  }
+
+  async function handlePlanBlockedRecovery(
+    facts: LeanGitHubFacts,
+    wait: { kind: "unverified" } | { kind: "advanced"; attemptId: string },
+  ): Promise<void> {
+    if (wait.kind === "unverified") {
+      if (!adapter.machineLease && !options.hostDispatch) await deferOpenLeadRunners();
+      privatePlanRecoveryWait =
+        "Factory cannot verify the original claim branch. Go and publication require a private Builder plan.";
+      return;
+    }
+    if (!adapter.machineLease && !options.hostDispatch) {
+      await deferOpenLeadRunners();
+      privatePlanRecoveryWait = hasSavedBuilderPlan(await ledger())
+        ? "Factory refused paused Builder recovery because the claim branch head changed."
+        : "Factory refused paused Builder recovery because the claim branch advanced without a recorded private plan.";
+      await reportOwner("paused-builder-continuity", privatePlanRecoveryWait);
+      return;
+    }
+    const entry = facts.issues.find((item) => item.number === issue);
+    privatePlanRecoveryWait = await reattachPlanBlockedRunners(
+      runners,
+      await liveRunners(),
+      async () => {
+        if (!entry?.trust.trusted || entry.labels.includes("factory:blocked")) return false;
+        if (!(await verifyLease(facts)) || !(await holds("intake"))) return false;
+        await maintainLease(facts);
+        const claim = await planningClaim();
+        return claim?.attemptId === wait.attemptId && (await holds("intake"));
+      },
+    ).catch((error: unknown) => {
+      options.runner.logger.warn({ error, issue }, "Factory could not confirm runner recovery");
+      return "Factory could not confirm the original lease for runner recovery. Go and publication remain blocked.";
+    });
+  }
+
+  async function processActiveRunners(facts: LeanGitHubFacts): Promise<void> {
+    await tryReattachDeferredLeads(facts);
+    for (const runner of await liveRunners()) {
+      if (deferredLeadReattach.has(runner.agentId)) continue;
+      await processRunner(runner);
+    }
+  }
+
+  async function canReclaimDeferredLeads(facts: LeanGitHubFacts): Promise<boolean> {
+    if (adapter.machineLease || options.hostDispatch) return true;
+    const data = await ledger();
+    const pending = openLocalRunners(data).filter(
+      (entry) => entry.role === "lead" && deferredLeadReattach.has(entry.agentId),
+    );
+    if (!pending.length) {
+      deferredLeadReattach.clear();
+      return true;
+    }
+    for (const runner of pending) {
+      const check = await verifyPausedLeadContinuity(runner, data, facts, {
+        requireActiveLease: false,
+      });
+      if (!check.ok) {
+        await reportOwner("paused-builder-continuity", check.reason);
+        return false;
+      }
+    }
+    return true;
+  }
+
+  async function reattachOneDeferredLead(
+    runner: RunnerRecord,
+    data: RuntimeLedger,
+    facts: LeanGitHubFacts,
+  ): Promise<"continue" | "stop"> {
+    const check = await verifyPausedLeadContinuity(runner, data, facts);
+    if (!check.ok) {
+      await reportOwner("paused-builder-continuity", check.reason);
+      return "continue";
+    }
+    let attached: Awaited<ReturnType<typeof runners.reattach>>;
+    try {
+      attached = await reattachVerifiedRunner(runner, check.identity);
+    } catch (error) {
+      if (error instanceof IssueAuthorityError) return "stop";
+      if (error instanceof BuilderContinuityError) {
+        await reportOwner("paused-builder-continuity", error.message);
+        return "continue";
+      }
+      throw error;
+    }
+    if (attached.attached.some((entry) => entry.agentId === runner.agentId)) {
+      deferredLeadReattach.delete(runner.agentId);
+      const agent = options.runner.agentManager.getAgent(runner.agentId);
+      if (agent) statuses.set(runner.agentId, runnerStatusFromAgent(agent));
+      return "continue";
+    }
+    await reportOwner(
+      "paused-builder-continuity",
+      "Factory refused paused Builder recovery because the original Builder session or worktree could not be verified.",
+    );
+    return "continue";
+  }
+
+  async function tryReattachDeferredLeads(facts: LeanGitHubFacts): Promise<void> {
+    if (!deferredLeadReattach.size || adapter.machineLease || options.hostDispatch) return;
+    const data = await ledger();
+    const open = openLocalRunners(data);
+    const openIds = new Set(open.map((entry) => entry.agentId));
+    for (const id of deferredLeadReattach) {
+      if (!openIds.has(id)) deferredLeadReattach.delete(id);
+    }
+    const pending = open.filter(
+      (entry) => entry.role === "lead" && deferredLeadReattach.has(entry.agentId),
+    );
+    if (!pending.length || !(await verifyLease(facts))) return;
+    for (const runner of pending) {
+      if ((await reattachOneDeferredLead(runner, data, facts)) === "stop") return;
+    }
   }
 
   async function recover(): Promise<void> {
@@ -3342,27 +3742,8 @@ export function createLeanRuntime(options: LeanRuntimeOptions, shared?: LeanOper
     await syncIssueWaits(facts, generation);
     if (!merged) {
       const wait = await privatePlanWait(facts);
-      if (wait?.kind === "unverified") {
-        privatePlanRecoveryWait =
-          "Factory cannot verify the original claim branch. Go and publication require a private Builder plan.";
-        return;
-      }
-      if (wait?.kind === "advanced") {
-        const entry = facts.issues.find((item) => item.number === issue);
-        privatePlanRecoveryWait = await reattachPlanBlockedRunners(
-          runners,
-          await liveRunners(),
-          async () => {
-            if (!entry?.trust.trusted || entry.labels.includes("factory:blocked")) return false;
-            if (!(await verifyLease(facts)) || !(await holds("intake"))) return false;
-            await maintainLease(facts);
-            const claim = await planningClaim();
-            return claim?.attemptId === wait.attemptId && (await holds("intake"));
-          },
-        ).catch((error: unknown) => {
-          options.runner.logger.warn({ error, issue }, "Factory could not confirm runner recovery");
-          return "Factory could not confirm the original lease for runner recovery. Go and publication remain blocked.";
-        });
+      if (wait) {
+        await handlePlanBlockedRecovery(facts, wait);
         return;
       }
       await maintainLease(facts);
@@ -3373,10 +3754,7 @@ export function createLeanRuntime(options: LeanRuntimeOptions, shared?: LeanOper
       return;
     }
     // The local adapter reattaches only the issue's daemon-created sessions.
-    const result = await runners.reattach(await liveRunners());
-    for (const runner of result.gone) {
-      await runners.close(runner, "The saved runner is gone.");
-    }
+    await reattachRecoveredRunners(facts, merged);
     wake();
   }
 
@@ -3398,7 +3776,7 @@ export function createLeanRuntime(options: LeanRuntimeOptions, shared?: LeanOper
     if (await privatePlanWait(facts)) return;
     privatePlanRecoveryWait = null;
     await reconcileSecondaryBatches();
-    for (const runner of await liveRunners()) await processRunner(runner);
+    await processActiveRunners(facts);
     if ((await primaryAuthority()) && !(await pendingOwnerDecision())) {
       await routePrivatePeerProposal();
       const checked = await withReviewChecks(facts);
@@ -3509,6 +3887,8 @@ export function createLeanRuntime(options: LeanRuntimeOptions, shared?: LeanOper
 
   function detach(): void {
     stopped = true;
+    deferredLeadReattach.clear();
+    pendingLeadRestore.clear();
     unsubscribeStatus();
     publication?.ingress.close();
     runners.dispose();
@@ -3786,6 +4166,8 @@ export interface LeanOperationGroup {
   tickWatchdog(): Promise<void>;
   syncCapacityWaits(ready: readonly number[]): Promise<void>;
   noteIdlePoll(): Promise<void>;
+  /** Wait for any already-started background operational reconciliation passes to settle. */
+  drain(): Promise<void>;
 }
 
 /** One operational sidecar and question registry per project. Its sessions are keyed by issue. */
@@ -3810,6 +4192,7 @@ export function createLeanOperationGroup(
   const claimReaders = new Map<number, () => Promise<BuilderClaimObservation | null>>();
   const recovered = new Set<number>();
   const advancing = new Set<number>();
+  const inFlightReconciles = new Set<Promise<void>>();
   const { projectId, here, now } = options;
   const state = executionState(options);
   const active = async () => executing(await options.executionMode());
@@ -4071,7 +4454,7 @@ export function createLeanOperationGroup(
         async reconcile() {
           if (advancing.has(issue)) return;
           advancing.add(issue);
-          void operations
+          const run = operations
             .reconcile()
             .catch((error: unknown) => {
               options.runner.logger.warn(
@@ -4079,7 +4462,11 @@ export function createLeanOperationGroup(
                 "Factory operational reconciliation failed",
               );
             })
-            .finally(() => advancing.delete(issue));
+            .finally(() => {
+              advancing.delete(issue);
+              inFlightReconciles.delete(run);
+            });
+          inFlightReconciles.add(run);
         },
       };
     },
@@ -4097,6 +4484,11 @@ export function createLeanOperationGroup(
       inputs.delete(issue);
       recovered.delete(issue);
       claimReaders.delete(issue);
+    },
+    async drain() {
+      while (inFlightReconciles.size > 0) {
+        await Promise.allSettled(inFlightReconciles);
+      }
     },
   };
 }

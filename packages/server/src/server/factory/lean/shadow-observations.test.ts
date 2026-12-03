@@ -554,3 +554,148 @@ it("binds serialized setup validation to the current checkout and reviewed polic
     await rm(home, { recursive: true, force: true });
   }
 });
+
+it("continues recovering and reconciling another issue when one issue fails recovery", async () => {
+  vi.resetAllMocks();
+  configureGitHub("review-rehearsal");
+  const baseRest = ports.rest.getMockImplementation()!;
+  ports.rest.mockImplementation(async (method: string, route: string, body?: unknown) => {
+    if (method === "GET" && route === `repos/${repository}/git/ref/heads/factory/issue-9`) {
+      return { status: 200, body: { object: { sha: head } } };
+    }
+    return baseRest(method, route, body);
+  });
+  const home = await mkdtemp(join(tmpdir(), "factory-recover-isolation-"));
+  const projects = new ProjectFactoryStateStore(projectFactoryStatePath(home));
+  const warn = vi.fn();
+  const baseFacts = fixtureFacts("review-rehearsal");
+  const multiFacts: LeanGitHubFacts = {
+    ...baseFacts,
+    leases: [
+      baseFacts.leases[0]!,
+      { ...baseFacts.leases[0]!, issue: 9, branch: "factory/issue-9" },
+    ],
+    pulls: [baseFacts.pulls[0]!, { ...baseFacts.pulls[0]!, number: 19, branch: "factory/issue-9" }],
+    issues: [
+      baseFacts.issues[0]!,
+      {
+        ...baseFacts.issues[0]!,
+        number: 9,
+        title: "Second healthy issue",
+      },
+    ],
+  };
+  ports.facts.mockImplementation(async (tracked?: readonly number[]) => {
+    if (tracked?.length === 1 && tracked[0] === issue) {
+      throw new Error("Simulated issue #7 recovery failure");
+    }
+    return multiFacts;
+  });
+  try {
+    await projects.mutate((data) => {
+      data.projects[projectId] = {
+        enabled: true,
+        paused: false,
+        mode: "lean",
+        repository,
+        roles: {},
+        workers: {
+          planning: true,
+          workerProfileId: null,
+          reviewerProfileId: null,
+          plannerProfileId: null,
+        },
+        home: { environment: "host", projectId },
+      };
+    });
+    const ledger = createLeanStateStore(home);
+    await ledger.mutate(projectId, (data: IssueLedger) => {
+      data.local.runners = 2;
+      data.leases[issue] = multiFacts.leases[0]!;
+      data.leases[9] = multiFacts.leases[1]!;
+      const reviewer9 = {
+        agentId: "reviewer-9",
+        role: "reviewer" as const,
+        issue: 9,
+        serverId: null,
+        account: null,
+        accountDefinition: null,
+        providerType: "claude",
+        attempt: 1,
+        openedAt: date,
+        closedAt: date,
+        closeReason: "done",
+      };
+      data.runners["reviewer-9"] = reviewer9;
+      data.localVerdicts = {
+        9: {
+          sha: head,
+          approved: true,
+          reviewer: reviewer9,
+          source: "local-runner",
+          findings: null,
+        },
+      };
+    });
+    const publisher = {
+      privateRoot: join(home, "git"),
+      socketRoot: join(home, "socket"),
+      codexPath: "/fixture/bin/codex",
+    };
+    const deps = {
+      paseoHome: home,
+      serverId,
+      localEnvironment: "host",
+      logger: { ...createTestLogger(), warn },
+      settings: () => MutableDaemonConfigSchema.parse({}),
+      managedBuilderPublication: async () => publisher,
+      factoryAccounts: { providerType: ({ provider }: { provider?: string }) => provider ?? null },
+      workspace: {
+        projects: {
+          get: async () =>
+            createPersistedProjectRecord({
+              projectId,
+              kind: "git",
+              rootPath: home,
+              displayName: "Fixture",
+              createdAt: date,
+              updatedAt: date,
+            }),
+        },
+        workspaces: {},
+      },
+      runner: {
+        logger: createTestLogger(),
+        createAgent: vi.fn(async () => {
+          throw new Error("Unexpected fixture runner launch.");
+        }),
+        agentManager: {
+          getAgent: () => null,
+          hasInFlightRun: () => false,
+          subscribe: () => () => {},
+        },
+        agentStorage: { get: async () => null },
+      },
+      delivery: vi.fn(async () => null),
+      ensureConversation: vi.fn(async () => null),
+      operations: { questions: {} },
+    } as unknown as LeanBootstrapDependencies;
+    const bootstrap = createLeanBootstrap(deps);
+    try {
+      bootstrap.activate();
+      await bootstrap.mode.start(projectId);
+      await vi.waitFor(async () => {
+        const read = await bootstrap.readShadow(projectId);
+        expect(read?.entries.some((entry) => entry.issue === 9)).toBe(true);
+      });
+      expect(warn).toHaveBeenCalledWith(
+        expect.objectContaining({ projectId, issue }),
+        "Lean Factory issue recovery failed",
+      );
+    } finally {
+      await bootstrap.shutdown();
+    }
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
