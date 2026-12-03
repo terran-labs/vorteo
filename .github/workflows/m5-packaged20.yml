@@ -1,0 +1,98 @@
+{
+  "name": "M5 packaged verification (20 cases)",
+  "on": {
+    "push": {
+      "branches": [
+        "builds/verify-m5-packaged20-1203"
+      ]
+    }
+  },
+  "permissions": {
+    "contents": "read"
+  },
+  "jobs": {
+    "packaged": {
+      "runs-on": "ubuntu-24.04",
+      "timeout-minutes": 60,
+      "strategy": {
+        "fail-fast": false,
+        "matrix": {
+          "include": [
+            {
+              "label": "desktop1",
+              "project": "desktop",
+              "pattern": "(?:catalog\\ enrollment\\ failure\\ stays\\ visible\\ and\\ does\\ not\\ install\\ an\\ independent\\ runtime|catalog\\ runtime\\ enrollment\\ reuses\\ one\\ disabled\\ shared\\ provider\\ across\\ both\\ environments|shared\\ policy\\ saves\\ preserve\\ drafts\\ and\\ show\\ retryable\\ errors|new\\ tasks\\ switch\\ from\\ container\\ without\\ abandoning\\ the\\ draft\\ or\\ workspace)$"
+            },
+            {
+              "label": "desktop2",
+              "project": "desktop",
+              "pattern": "(?:source\\ batch\\ review\\ for\\ host\\ shows\\ contributions\\ and\\ rejects\\ a\\ changed\\ revision|source\\ batch\\ review\\ for\\ container\\-daemon\\ shows\\ contributions\\ and\\ rejects\\ a\\ changed\\ revision|disabled\\ restart\\ explains\\ the\\ correction\\ on\\ hover,\\ focus\\ and\\ touch\\ without\\ approval|native\\ helper\\ review\\ binds\\ approval\\ and\\ cancellation\\ through\\ real\\ owner\\ routes)$"
+            },
+            {
+              "label": "desktop3",
+              "project": "desktop",
+              "pattern": "(?:native\\ helper\\ recovery\\ remains\\ visible\\ through\\ refresh\\ and\\ locked\\ controls|automatic\\ maintenance\\ shows\\ readiness\\ and\\ preserves\\ owner\\ opt\\-in\\ across\\ reload|degraded\\ recovery\\ exact\\ approval\\ displays\\ verified\\ success\\ without\\ replay|degraded\\ recovery\\ exact\\ approval\\ displays\\ retained\\ failure\\ without\\ replay)$"
+            },
+            {
+              "label": "phone1",
+              "project": "phone",
+              "pattern": "(?:owner\\ maintenance\\ queue\\ shows\\ cancellation\\ failures\\ and\\ cancels\\ the\\ exact\\ request|welcome\\ signs\\ in\\ with\\ the\\ owner\\ password\\ and\\ restores\\ both\\ environments|owner\\ connects\\ two\\ environments,\\ prepares\\ host\\ drafts,\\ and\\ approves\\ a\\ verified\\ container\\ restart|one\\ System\\ notice\\ links\\ pending\\ requests\\ to\\ reviews\\ and\\ queued\\ work\\ stays\\ in\\ System)$"
+            },
+            {
+              "label": "phone2",
+              "project": "phone",
+              "pattern": "(?:force\\ restart\\ requires\\ an\\ approved\\ queue\\ and\\ operator\\ escalation|restart\\ links\\ keep\\ rejected\\ and\\ missing\\ requests\\ separate\\ from\\ a\\ pending\\ approval|shared\\ profile\\ editor\\ renders\\ cross\\-environment\\ model\\ compatibility|profile\\ edits\\ remain\\ shared\\ while\\ environment\\ exclusions\\ change\\ availability)$"
+            }
+          ]
+        }
+      },
+      "env": {
+        "PASEO_LOCAL_SPEECH_AUTO_DOWNLOAD": "0",
+        "PASEO_DICTATION_ENABLED": "0",
+        "PASEO_VOICE_MODE_ENABLED": "0",
+        "E2E_WORKERS": "1"
+      },
+      "steps": [
+        {
+          "uses": "actions/checkout@v4",
+          "with": {
+            "ref": "4b837ae78080f9318fe3beb00f129a9c40c0fa59",
+            "persist-credentials": false
+          }
+        },
+        {
+          "run": "test \"$(git rev-parse HEAD)\" = 4b837ae78080f9318fe3beb00f129a9c40c0fa59"
+        },
+        {
+          "uses": "actions/setup-node@v4",
+          "with": {
+            "node-version": "22",
+            "cache": "npm"
+          }
+        },
+        {
+          "run": "node scripts/npm-retry.mjs ci"
+        },
+        {
+          "run": "npx playwright install --with-deps chromium"
+        },
+        {
+          "run": "npm run test:e2e:installation --workspace=@getpaseo/app -- --project=\"$PROJECT\" --grep \"$PATTERN\" --reporter=list,json",
+          "env": {
+            "PROJECT": "${{ matrix.project }}",
+            "PATTERN": "${{ matrix.pattern }}",
+            "PLAYWRIGHT_JSON_OUTPUT_FILE": "${{ github.workspace }}/case-results.json"
+          }
+        },
+        {
+          "if": "always()",
+          "uses": "actions/upload-artifact@v4",
+          "with": {
+            "name": "packaged-${{ matrix.label }}",
+            "path": "case-results.json\npackages/app/test-results/"
+          }
+        }
+      ]
+    }
+  }
+}
