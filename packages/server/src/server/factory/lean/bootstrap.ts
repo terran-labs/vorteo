@@ -49,7 +49,7 @@ import {
   pauseProjectDelivery,
   type DeliveryRuntimeProvider,
 } from "./delivery-runtime.js";
-import { createRehearsalComments, sendIssueComment } from "./issue-comments.js";
+import { createRehearsalComments, recordLiveIssueComment } from "./issue-comments.js";
 import {
   proposeRepositoryConfig,
   readSetupRegistry,
@@ -2393,7 +2393,7 @@ export function projectGitHub(
       const current = await mode();
       if (current === "review-rehearsal")
         return rehearsal(commentBackend, intent, async () => (await mode()) === "review-rehearsal");
-      if (current === "live") return sendIssueComment(commentBackend, context, intent);
+      if (current === "live") return recordLiveIssueComment(commentBackend, context, intent);
       throw new Error("Factory issue comments are disabled by project configuration.");
     },
     async rest(method, route, body) {

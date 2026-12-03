@@ -115,14 +115,100 @@ interface CommentLedger extends LaunchLedger {
   pausedLeaseReleases?: Record<string, PauseLeaseIntent>;
 }
 
-function pauseLeaseSource(data: CommentLedger, issue: number, here: string, receipt: string) {
+const listedLeaseComment = z.object({
+  id: z.number().int().positive(),
+  node_id: z.string().min(1),
+  issue_url: z.url(),
+  body: z.string(),
+  user: z.object({ id: z.number().int().positive(), login: z.string().min(1) }).nullable(),
+});
+
+const createdLeaseComment = z.object({
+  id: z.number().int().positive(),
+  node_id: z.string().min(1),
+  user: z.object({ id: z.number().int().positive() }),
+  issue_url: z.url(),
+  body: z.string(),
+});
+
+function parseCreatedLeaseIdentity(
+  body: unknown,
+  expectedBody: string,
+  repository: string,
+  issue: number,
+): LeaseCommentIdentity {
+  const saved = createdLeaseComment.parse(body);
+  const issueUrl = `https://api.github.com/repos/${repository}/issues/${issue}`;
+  if (saved.body !== expectedBody || saved.issue_url.toLowerCase() !== issueUrl.toLowerCase()) {
+    throw new Error("GitHub returned a lease comment for a different issue or body.");
+  }
+  return {
+    id: saved.id,
+    nodeId: saved.node_id,
+    issueUrl: saved.issue_url,
+    authorId: saved.user.id,
+  };
+}
+
+export async function recordLiveIssueComment(
+  backend: FactoryGitHub,
+  ctx: CommentContext & { issue: number; state: LeanStateStore },
+  intent: IssueComment,
+): Promise<Written> {
+  const parsed = issueComment.parse(intent);
+  const receipt = JSON.stringify([ctx.repository, ctx.here, ctx.issue]);
+  const branch = projectFactoryClaimBranch(ctx.issue);
+  let expectedAttemptId: string | null = null;
+  let priorHadReceipt = false;
+  let priorReceipt: LeaseCommentIdentity | null | undefined;
+  if (parsed.kind === "lease" && parsed.previous === null) {
+    const before: CommentLedger = await ctx.state.read(ctx.projectId);
+    const claim = before.runtimeClaims?.[ctx.issue];
+    if (claim?.status === "held" && claim.branch === branch) {
+      expectedAttemptId = claim.attemptId;
+    }
+    priorHadReceipt = Object.hasOwn(before.rehearsalLeaseComments ?? {}, receipt);
+    priorReceipt = before.rehearsalLeaseComments?.[receipt];
+  }
+  const result = await sendIssueComment(backend, ctx, parsed);
+  if (
+    parsed.kind === "lease" &&
+    parsed.previous === null &&
+    result.response.status === 201 &&
+    expectedAttemptId !== null &&
+    priorReceipt !== null
+  ) {
+    const identity = parseCreatedLeaseIdentity(
+      result.response.body,
+      result.body,
+      ctx.repository,
+      ctx.issue,
+    );
+    await ctx.state.mutate(ctx.projectId, (data: CommentLedger) => {
+      const claim = data.runtimeClaims?.[ctx.issue];
+      const currentHasReceipt = Object.hasOwn(data.rehearsalLeaseComments ?? {}, receipt);
+      const currentReceipt = data.rehearsalLeaseComments?.[receipt];
+      if (
+        claim?.status !== "held" ||
+        claim.branch !== branch ||
+        claim.attemptId !== expectedAttemptId ||
+        currentReceipt === null ||
+        currentHasReceipt !== priorHadReceipt ||
+        !isDeepStrictEqual(currentReceipt, priorReceipt)
+      )
+        return;
+      (data.rehearsalLeaseComments ??= {})[receipt] = identity;
+    });
+  }
+  return result;
+}
+
+function pauseLeaseClaimAndLease(data: CommentLedger, issue: number, here: string) {
   const claim = data.runtimeClaims?.[issue];
-  const comment = data.rehearsalLeaseComments?.[receipt];
   const lease = data.leases[issue];
   if (
     claim?.status !== "held" ||
     claim.branch !== projectFactoryClaimBranch(issue) ||
-    !comment ||
     lease?.installation !== here ||
     lease.issue !== issue ||
     lease.branch !== claim.branch ||
@@ -130,7 +216,89 @@ function pauseLeaseSource(data: CommentLedger, issue: number, here: string, rece
     lease.released
   )
     throw new Error("Factory pause requires the recorded claim and exact lease comment.");
+  return { claim, lease };
+}
+
+function pauseLeaseSource(data: CommentLedger, issue: number, here: string, receipt: string) {
+  const { claim, lease } = pauseLeaseClaimAndLease(data, issue, here);
+  const comment = data.rehearsalLeaseComments?.[receipt];
+  if (!comment)
+    throw new Error("Factory pause requires the recorded claim and exact lease comment.");
   return { comment, attemptId: claim.attemptId, previous: leaseBody(here, lease.expiresAt, null) };
+}
+
+async function listIssueCommentsStrict(
+  backend: FactoryGitHub,
+  repository: string,
+  issue: number,
+): Promise<Array<z.infer<typeof listedLeaseComment>>> {
+  const byId = new Map<number, z.infer<typeof listedLeaseComment>>();
+  const maxPages = 50;
+  for (let page = 1; page <= maxPages; page += 1) {
+    const response = await backend.rest(
+      "GET",
+      `repos/${repository}/issues/${issue}/comments?per_page=100&page=${page}`,
+    );
+    if (response.status !== 200 || !Array.isArray(response.body))
+      throw new Error("Factory pause could not read issue comments to verify the lease.");
+    for (const raw of response.body) {
+      const parsed = listedLeaseComment.safeParse(raw);
+      if (!parsed.success)
+        throw new Error("Factory pause received an invalid issue comment record.");
+      byId.set(parsed.data.id, parsed.data);
+    }
+    if (response.body.length < 100) return [...byId.values()];
+  }
+  throw new Error("Factory pause could not inspect every issue comment.");
+}
+
+async function resolveUnrecordedPausedLeaseComment(
+  backend: FactoryGitHub,
+  ctx: PausedLeaseRelease,
+  receipt: string,
+): Promise<void> {
+  const { state, projectId, repository, here, issue } = ctx;
+  const before: CommentLedger = await state.read(projectId);
+  if (Object.hasOwn(before.rehearsalLeaseComments ?? {}, receipt)) return;
+  const { claim, lease } = pauseLeaseClaimAndLease(before, issue, here);
+  const [actorResponse, trusted] = await Promise.all([
+    backend.rest("GET", "user"),
+    readTrustedAccounts(backend, repository),
+  ]);
+  const actor = z
+    .object({ id: z.number().int().positive(), login: z.string().min(1) })
+    .safeParse(actorResponse.body);
+  if (actorResponse.status !== 200 || !actor.success || !(await trusted(actor.data.login)))
+    throw new Error("Factory pause could not verify the authenticated lease author.");
+  const comments = await listIssueCommentsStrict(backend, repository, issue);
+  const expectedIssueUrl =
+    `https://api.github.com/repos/${repository}/issues/${issue}`.toLowerCase();
+  const expectedBody = leaseBody(here, lease.expiresAt, null);
+  const ownLeaseComments = comments.filter(
+    (entry) => entry.user?.id === actor.data.id && isLeaseBody(entry.body, here),
+  );
+  const exactMatches = ownLeaseComments.filter(
+    (entry) =>
+      entry.user?.login.toLowerCase() === actor.data.login.toLowerCase() &&
+      entry.issue_url.toLowerCase() === expectedIssueUrl &&
+      entry.body === expectedBody,
+  );
+  if (ownLeaseComments.length !== 1 || exactMatches.length !== 1)
+    throw new Error("Factory pause could not uniquely identify the recorded lease comment.");
+  const match = exactMatches[0];
+  await ctx.requirePaused();
+  await state.mutate(projectId, (current: CommentLedger) => {
+    if (Object.hasOwn(current.rehearsalLeaseComments ?? {}, receipt)) return;
+    const latest = pauseLeaseClaimAndLease(current, issue, here);
+    if (latest.claim.attemptId !== claim.attemptId || latest.lease.expiresAt !== lease.expiresAt)
+      throw new Error("Factory pause lease source changed.");
+    (current.rehearsalLeaseComments ??= {})[receipt] = {
+      id: match.id,
+      nodeId: match.node_id,
+      issueUrl: match.issue_url,
+      authorId: actor.data.id,
+    };
+  });
 }
 
 async function readPausedLease(
@@ -166,6 +334,7 @@ interface PausedLeaseRelease {
 export async function releasePausedLease(backend: FactoryGitHub, ctx: PausedLeaseRelease) {
   const { state, projectId, repository, here, issue } = ctx;
   const receipt = JSON.stringify([repository, here, issue]);
+  await resolveUnrecordedPausedLeaseComment(backend, ctx, receipt);
   const data: CommentLedger = await state.read(projectId);
   const source = pauseLeaseSource(data, issue, here, receipt);
   if (

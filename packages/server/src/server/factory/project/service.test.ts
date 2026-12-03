@@ -1759,6 +1759,168 @@ describe("list, pause_all and resume_all", () => {
     expect(start).not.toHaveBeenCalled();
   });
 
+  test("resuming an already-paused Lean drain releases a pre-existing unrecorded live lease and clears cleanupPending", async () => {
+    const repository = REPO;
+    const serverId = "srv_test";
+    const here = `${serverId}/${PROJECT}`;
+    const issue = 157;
+    const expiresAt = "2026-12-03T01:55:19.475Z";
+    const issueUrl = `https://api.github.com/repos/${repository}/issues/${issue}`;
+    const activeBody = [
+      "(AI Generated)",
+      "",
+      `<!-- factory-lease v1 installation=${here} protocol=1 expires=${expiresAt} -->`,
+      "Factory holds the issue lease.",
+    ].join("\n");
+    let commentBody = activeBody;
+    const leanState = createLeanStateStore(home);
+    await leanState.mutate(PROJECT, (ledger: Record<string, unknown>) => {
+      ledger.runtimeClaims = {
+        [issue]: {
+          branch: `factory/issue-${issue}`,
+          status: "held",
+          baseSha: "9".repeat(40),
+          attemptId: "attempt-157",
+          startedAt: "2026-12-02T22:39:34.154Z",
+          archivesAtClaim: [],
+        },
+      };
+      ledger.leases = {
+        [issue]: {
+          issue,
+          branch: `factory/issue-${issue}`,
+          installation: here,
+          protocol: 1,
+          expiresAt,
+          renewedAt: "2026-12-02T23:55:20Z",
+          seenUnchangedSince: "2026-12-02T23:55:22.232Z",
+          released: false,
+        },
+      };
+    });
+    const fakeGitHub = {
+      async rest(method: string, route: string, body?: unknown) {
+        if (method === "GET" && route === "user")
+          return { status: 200, body: { id: 7, login: "aubrey" } };
+        if (method === "GET" && route === `repos/${repository}`)
+          return { status: 200, body: { owner: { login: "aubrey", type: "User" } } };
+        if (
+          method === "GET" &&
+          route === `repos/${repository}/contents/.github/delivery-approvers.json`
+        )
+          return { status: 404, body: {} };
+        if (
+          method === "GET" &&
+          route === `repos/${repository}/issues/${issue}/comments?per_page=100&page=1`
+        ) {
+          return {
+            status: 200,
+            body: [
+              {
+                id: 7360992340,
+                node_id: "IC_kwDOVuvyG88AAAABtr_UVA",
+                issue_url: issueUrl,
+                user: { id: 7, login: "aubrey" },
+                body: commentBody,
+              },
+            ],
+          };
+        }
+        if (method === "GET" && route === `repos/${repository}/issues/comments/7360992340`) {
+          return {
+            status: 200,
+            body: {
+              id: 7360992340,
+              node_id: "IC_kwDOVuvyG88AAAABtr_UVA",
+              issue_url: issueUrl,
+              user: { id: 7, login: "aubrey" },
+              body: commentBody,
+            },
+          };
+        }
+        if (method === "POST" && route === "graphql") {
+          const vars = (body as { variables: { id: string; body: string } }).variables;
+          commentBody = vars.body;
+          return {
+            status: 200,
+            body: { data: { updateIssueComment: { issueComment: { id: vars.id } } } },
+          };
+        }
+        throw new Error(`unexpected ${method} ${route}`);
+      },
+    };
+    const store = new ProjectFactoryStateStore(projectFactoryStatePath(home));
+    const start = vi.fn(async () => {});
+    const validateRepositoryMode = vi.fn(async () => {});
+    const stop = vi.fn(async (projectId: string) => {
+      await recoverPausedLean({
+        projectId,
+        serverId,
+        environment: "host",
+        readProject: async () => (await store.read()).projects[projectId],
+        workspaces: { get: async () => null },
+        state: leanState,
+        github: fakeGitHub,
+        runner: {
+          agentManager: {
+            getAgent: () => undefined,
+            hasInFlightRun: () => false,
+            cancelAgentRun: async () => ({ status: "ok" as const }),
+            closeAgent: async () => {},
+          },
+          agentStorage: { get: async () => null },
+        },
+        now: () => new Date("2026-12-03T00:10:00.000Z"),
+        claimMode: async () => "legacy",
+        canReleaseLeases: async () => true,
+      });
+    });
+    const factory = service(undefined, { lean: { start, stop, validateRepositoryMode } });
+    await enable(factory);
+    await store.mutate((file) => {
+      file.projects[PROJECT].mode = "lean";
+      file.projects[PROJECT].home = { environment: "host", projectId: PROJECT };
+      file.projects[PROJECT].paused = true;
+      file.projects[PROJECT].cleanupPending = true;
+      file.projects[PROJECT].leanPauseId = "1be23858-60cf-4158-afff-c128eac99e76";
+      file.projects[PROJECT].drain = {
+        id: "drain-5a0942fb-a8cf-4997-adfe-e0a425e3eace",
+        reason: "drain before restart",
+        pausedAt: "2026-12-02T23:59:07.304Z",
+      };
+    });
+
+    const resumed = byId(await factory.invoke("factory.project.resume_all", {}));
+    expect(resumed[PROJECT]).toMatchObject({ state: "on", drain: null });
+    expect(resumed[PROJECT].cleanupPending).toBeUndefined();
+    expect((await leanState.read(PROJECT)).leases[issue].released).toBe(true);
+    expect(commentBody).toContain("Factory released the issue lease.");
+    expect(start).toHaveBeenCalledTimes(1);
+
+    // Subsequent pause_all -> resume_all with a new held lease also drains cleanly with zero cleanupPending.
+    const nextExpires = "2026-12-03T02:15:00.000Z";
+    commentBody = [
+      "(AI Generated)",
+      "",
+      `<!-- factory-lease v1 installation=${here} protocol=1 expires=${nextExpires} -->`,
+      "Factory holds the issue lease.",
+    ].join("\n");
+    await leanState.mutate(PROJECT, (ledger: Record<string, unknown>) => {
+      (ledger.leases as Record<string, Record<string, unknown>>)[issue].expiresAt = nextExpires;
+      (ledger.leases as Record<string, Record<string, unknown>>)[issue].released = false;
+    });
+    const pausedAgain = byId(
+      await factory.invoke("factory.project.pause_all", { reason: "follow-up drain" }),
+    );
+    expect(pausedAgain[PROJECT].state).toBe("paused");
+    expect(pausedAgain[PROJECT].cleanupPending).toBeUndefined();
+    expect((await leanState.read(PROJECT)).leases[issue].released).toBe(true);
+    const resumedAgain = byId(await factory.invoke("factory.project.resume_all", {}));
+    expect(resumedAgain[PROJECT]).toMatchObject({ state: "on", drain: null });
+    expect(resumedAgain[PROJECT].cleanupPending).toBeUndefined();
+    expect(start).toHaveBeenCalledTimes(2);
+  });
+
   test("a manual pause or resume takes a project out of the drain", async () => {
     const factory = service();
     await threeProjects(factory);
