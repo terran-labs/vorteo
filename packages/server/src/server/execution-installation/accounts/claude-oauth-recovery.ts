@@ -9,7 +9,10 @@ export const ClaudeOAuthRecoveryRequestSchema = z.strictObject({
 export type ClaudeOAuthRecoveryRequest = z.infer<typeof ClaudeOAuthRecoveryRequestSchema>;
 
 const Support = z.object({ available: z.boolean() });
-const Reply = z.object({ completed: z.boolean() });
+const Reply = z.object({
+  completed: z.boolean(),
+  hostGrantExpiresAt: z.int().optional(),
+});
 
 interface RecoveryOptions {
   config?: ReturnType<typeof readInstallationClientConfig>;
@@ -20,7 +23,7 @@ interface RecoveryOptions {
 export async function recoverClaudeOAuthGrant(
   configDir: string,
   overrides: RecoveryOptions = {},
-): Promise<void> {
+): Promise<number | void> {
   const config =
     overrides.config === undefined
       ? readInstallationClientConfig(process.env.VORTEO_INSTALLATION_CLIENT_CONFIG)
@@ -41,6 +44,8 @@ export async function recoverClaudeOAuthGrant(
     method: "POST",
     body: JSON.stringify({ providerId: basename(configDir), configDir }),
   });
-  if (!response.ok || !Reply.parse(await response.json()).completed)
-    throw new Error("Account recovery is unavailable.");
+  if (!response.ok) throw new Error("Account recovery is unavailable.");
+  const reply = Reply.parse(await response.json());
+  if (!reply.completed) throw new Error("Account recovery is unavailable.");
+  if (config.kind === "host-agent") return reply.hostGrantExpiresAt;
 }

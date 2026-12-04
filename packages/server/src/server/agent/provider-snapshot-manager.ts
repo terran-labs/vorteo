@@ -310,6 +310,10 @@ export class ProviderSnapshotManager {
     return this.getSnapshotForTarget(target);
   }
 
+  getCachedGlobalSnapshot(): ProviderSnapshot | undefined {
+    return this.targets.get(GLOBAL_PROVIDER_SNAPSHOT_KEY)?.snapshot;
+  }
+
   async refreshSnapshotForCwd(options: ProviderSnapshotRefreshOptions): Promise<void> {
     const snapshotCwd = resolveSnapshotCwd(options.cwd);
     const target = createWorkspaceSnapshotTarget(snapshotCwd);
@@ -1142,11 +1146,14 @@ export class ProviderSnapshotManager {
         fetchedAt: new Date().toISOString(),
       });
     } catch (error) {
+      const hostCredentialUnavailable =
+        error instanceof Error && "code" in error && error.code === "HOST_CREDENTIAL_UNAVAILABLE";
       const emitted = setEntry({
         ...base,
         status: "error",
         enabled: true,
         error: toErrorMessage(error),
+        ...(hostCredentialUnavailable ? { hostCredentialUnavailable: true } : {}),
       });
       if (emitted) {
         this.logger.warn(

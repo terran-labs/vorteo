@@ -372,7 +372,7 @@ export function createClaudeOAuthRuntime(
   async function recover(
     kind: "host" | "container",
     input: ClaudeOAuthRecoveryRequest,
-  ): Promise<void> {
+  ): Promise<number | undefined> {
     const environment = config.public.environments.find((item) => item.kind === kind);
     if (!environment) throw new ClaudeOAuthDeliveryError();
     const snapshot = settings.snapshot();
@@ -408,6 +408,13 @@ export function createClaudeOAuthRuntime(
       throw new ClaudeOAuthDeliveryError();
     await refresher.recover(selected.id, current.revision);
     if (policy(selected.id).revision !== current.revision) throw new ClaudeOAuthDeliveryError();
+    if (kind === "container") return;
+
+    // A completed recovery can leave a cached expiry after a storage failure. Confirm the
+    // credential in the Host's bound account directory before reporting a difference in access.
+    const grant = await readGrant(binding.configDir).catch(() => null);
+    if (policy(selected.id).revision !== current.revision) throw new ClaudeOAuthDeliveryError();
+    if (refresher.status(selected.id).signedIn) return grant?.expiresAt ?? undefined;
   }
 
   const upgrades = new Map<string, PendingUpgrade>();

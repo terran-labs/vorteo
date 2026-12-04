@@ -197,7 +197,12 @@ export interface SignInSource {
   kind: "host" | "container";
   /** The daemon's provider config, which records each account's base provider. */
   providers: MutableDaemonConfig["providers"] | undefined;
-  entries: readonly Pick<ProviderSnapshotEntry, "provider" | "status" | "enabled">[] | undefined;
+  entries:
+    | readonly Pick<
+        ProviderSnapshotEntry,
+        "provider" | "status" | "enabled" | "hostCredentialUnavailable"
+      >[]
+    | undefined;
   usage: readonly ProviderUsage[] | undefined;
 }
 

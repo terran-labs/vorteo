@@ -580,7 +580,19 @@ it("recovers only the current enabled binding in the authenticated environment",
   await expect(h.runtime.recover("host", input)).rejects.toThrow();
   expect(h.cli.refresh).not.toHaveBeenCalled();
   expect(h.readGrant).not.toHaveBeenCalled();
-  await h.runtime.recover("host", input);
+  const expiresAt = h.now() + 3_600_000;
+  h.readGrant.mockResolvedValue({
+    accessToken: "synthetic",
+    hasRefreshToken: true,
+    expiresAt,
+    scopes: [],
+  });
+  await expect(h.runtime.recover("host", input)).resolves.toBe(expiresAt);
+  await expect(h.runtime.recover("container", input)).resolves.toBeUndefined();
+  h.readGrant.mockResolvedValue(null);
+  await expect(h.runtime.recover("host", input)).resolves.toBeUndefined();
+  h.readGrant.mockRejectedValue(new Error("Storage unavailable"));
+  await expect(h.runtime.recover("host", input)).resolves.toBeUndefined();
   expect(h.readGrant).toHaveBeenCalledWith(h.configDir);
   expect(h.authorizations).toContain(
     "http://127.0.0.1:1/api/installation/claude/oauth/binding Bearer synthetic-host-password",

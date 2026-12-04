@@ -1800,8 +1800,8 @@ export function createInstallationServer(
       }
       const kind = z.enum(["host", "container"]).parse(res.locals.recoveryEnvironment);
       void claudeOAuth.recover(kind, input.data).then(
-        () => {
-          return res.json({ completed: true });
+        (hostGrantExpiresAt) => {
+          return res.json({ completed: true, hostGrantExpiresAt });
         },
         () => {
           res.status(409).json({ error: "Account recovery is unavailable." });

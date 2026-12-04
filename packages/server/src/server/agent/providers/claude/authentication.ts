@@ -18,13 +18,21 @@ const AuthStatusSchema = z.object({
 });
 const SignedOutCommandSchema = z.object({ code: z.literal(1), stdout: z.string() });
 
+const authenticationMessages = {
+  SIGN_IN_REQUIRED:
+    "Claude is not connected. Connect your subscription in Providers settings, then refresh the provider.",
+  CHECK_FAILED:
+    "Could not verify Claude authentication. Check the connection in Providers settings, then refresh the provider.",
+  HOST_CREDENTIAL_UNAVAILABLE:
+    "This Claude account is signed in, but the Host cannot load its current credential. " +
+    (process.platform === "darwin"
+      ? "Check the Host LaunchAgent’s HOME and Keychain search list, then refresh the provider."
+      : "Check the Host’s access to the Claude account directory, then refresh the provider."),
+};
+
 export class ClaudeAuthenticationError extends Error {
-  constructor(readonly code: "SIGN_IN_REQUIRED" | "CHECK_FAILED") {
-    super(
-      code === "SIGN_IN_REQUIRED"
-        ? "Claude is not connected. Connect your subscription in Providers settings, then refresh the provider."
-        : "Could not verify Claude authentication. Check the connection in Providers settings, then refresh the provider.",
-    );
+  constructor(readonly code: keyof typeof authenticationMessages) {
+    super(authenticationMessages[code]);
   }
 }
 
@@ -52,18 +60,18 @@ interface AuthenticationCheck {
   now?: () => number;
 }
 
-const recoveries = new Map<string, Promise<void>>();
+const recoveries = new Map<string, ReturnType<typeof recoverClaudeOAuthGrant>>();
 
-async function recoverGrant(
+function recoverGrant(
   configDir: string,
   recover: typeof recoverClaudeOAuthGrant,
-): Promise<void> {
+): ReturnType<typeof recoverClaudeOAuthGrant> {
   let pending = recoveries.get(configDir);
   if (!pending) {
     pending = recover(configDir).finally(() => recoveries.delete(configDir));
     recoveries.set(configDir, pending);
   }
-  await pending;
+  return pending;
 }
 
 async function requireFullSignIn(input: AuthenticationCheck, configDir: string): Promise<void> {
@@ -81,9 +89,10 @@ async function requireFullSignIn(input: AuthenticationCheck, configDir: string):
   // the Host and on Dev, carry no refresh token and still need a live access token.
   if (grant?.hasRefreshToken && grant.expiresAt !== null) return;
   if (!grant || grant.expiresAt === null || grant.expiresAt <= now()) {
+    let hostGrantExpiresAt;
     try {
       // History discovery imports this module but does not need installation recovery dependencies.
-      await recoverGrant(
+      hostGrantExpiresAt = await recoverGrant(
         configDir,
         input.recoverGrant ??
           (async (directory) =>
@@ -99,8 +108,12 @@ async function requireFullSignIn(input: AuthenticationCheck, configDir: string):
     } catch {
       throw new ClaudeAuthenticationError("CHECK_FAILED");
     }
-    if (!grant || grant.expiresAt === null || grant.expiresAt <= now())
+    const checkedAt = now();
+    if (!grant || grant.expiresAt === null || grant.expiresAt <= checkedAt) {
+      if (typeof hostGrantExpiresAt === "number" && hostGrantExpiresAt > checkedAt)
+        throw new ClaudeAuthenticationError("HOST_CREDENTIAL_UNAVAILABLE");
       throw new ClaudeAuthenticationError("SIGN_IN_REQUIRED");
+    }
   }
 }
 

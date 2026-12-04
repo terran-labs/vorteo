@@ -165,7 +165,7 @@ it("asks the Keychain for one exact service and account, never a service-only ma
   expect(value).toEqual(credentials("x"));
 });
 
-it("reports sign-in needed without any lookup outside the account when credentials are missing", async () => {
+it("reports an unreadable sign-in without looking outside the account when credentials are missing", async () => {
   const account = await home();
   const defaultReader = vi.fn();
   const accountReader = vi.fn(async () => null);
@@ -184,7 +184,14 @@ it("reports sign-in needed without any lookup outside the account when credentia
   expect(fetch).not.toHaveBeenCalled();
   expect(defaultReader).not.toHaveBeenCalled();
   expect(usage.status).toBe("unavailable");
-  expect(usage.details?.[0]?.id).toBe("claude-sign-in");
+  expect(usage.details).toEqual([
+    {
+      id: "claude-sign-in",
+      label: "Subscription",
+      value:
+        "The daemon could not read this account’s saved Claude sign-in. Check its connection in Providers settings.",
+    },
+  ]);
   expect(usage.credentialsMissing).toBe(true);
   // No home at all: nothing is read.
   await new ClaudeQuotaProvider({

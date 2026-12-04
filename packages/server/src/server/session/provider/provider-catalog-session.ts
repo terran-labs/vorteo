@@ -642,12 +642,35 @@ export class ProviderCatalogSession {
         userRefresh: msg.forceRefresh === true,
       });
       const automaticPrimary = await this.host.previewAutomaticPrimary?.(usage.providers);
+      // Reuse readiness evidence so a usage poll never starts account recovery or discovery.
+      const snapshot = usage.providers.some((provider) => provider.credentialsMissing)
+        ? this.providerSnapshotManager.getCachedGlobalSnapshot()
+        : undefined;
+      const providers = usage.providers.map((provider): ProviderUsage => {
+        if (!provider.credentialsMissing || provider.authRecovery) return provider;
+        const entry = snapshot?.records.find(
+          (record) => record.entry.provider === provider.providerId,
+        )?.entry;
+        if (!entry?.hostCredentialUnavailable || !entry.error) return provider;
+        return {
+          ...provider,
+          status: "error",
+          credentialsMissing: undefined,
+          details: [
+            {
+              id: "claude-host-credential-unavailable",
+              label: "Subscription",
+              value: entry.error,
+            },
+          ],
+        };
+      });
       this.host.emit({
         type: "provider.usage.list.response",
         payload: {
           requestId: msg.requestId,
           fetchedAt: usage.fetchedAt,
-          providers: usage.providers,
+          providers,
           ...(automaticPrimary === undefined ? {} : { automaticPrimary }),
           ...(this.host.listRunningWorkerCounts
             ? {

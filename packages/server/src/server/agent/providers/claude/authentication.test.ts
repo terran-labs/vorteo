@@ -48,6 +48,27 @@ describe("Claude authentication monitoring", () => {
     ).rejects.toMatchObject({ code: "CHECK_FAILED" });
     expect(input.run).not.toHaveBeenCalled();
   });
+  it.each([
+    [200, "HOST_CREDENTIAL_UNAVAILABLE"],
+    [100, "SIGN_IN_REQUIRED"],
+    [undefined, "SIGN_IN_REQUIRED"],
+  ] as const)("reports a missing local grant given coordinator expiry %s", async (expiry, code) => {
+    const readGrant = vi.fn(async () => null);
+    await expect(
+      requireClaudeAuthentication({
+        executable: "claude",
+        args: [],
+        runtimeSettings: {
+          env: { CLAUDE_CONFIG_DIR: "/managed-account", VORTEO_CLAUDE_SIGN_IN: "full" },
+        },
+        readGrant,
+        recoverGrant: async () => expiry,
+        now: () => 100,
+      }),
+    ).rejects.toMatchObject({ code });
+    expect(readGrant).toHaveBeenCalledTimes(2);
+  });
+
   it("uses the configured CLI, environment and cancellation signal", async () => {
     const signal = new AbortController().signal;
     await requireClaudeAuthentication({

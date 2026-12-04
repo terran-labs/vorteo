@@ -19,6 +19,7 @@ import {
   PreviewBrokerDeploymentJobSchema,
   PreviewBrokerDeploymentPreparationSchema,
 } from "@getpaseo/protocol/preview-broker-deployment";
+import { requireClaudeAuthentication } from "../agent/providers/claude/authentication.js";
 import { recoverClaudeOAuthGrant } from "./accounts/claude-oauth-recovery.js";
 import type { ClaudeOAuthRuntime } from "./accounts/claude-oauth-runtime.js";
 import { retainEnrollmentNativeIdentity } from "./maintenance/native-registration.js";
@@ -495,7 +496,10 @@ test("authenticated account recovery reaches the runtime and propagates rejectio
   function unused(): never {
     throw new Error("Unexpected account operation");
   }
-  const recover = vi.fn(async () => {});
+  const expiry = 2_000_000_000_000;
+  const recover = vi.fn(async (kind: "host" | "container") =>
+    kind === "host" ? expiry : undefined,
+  );
   const runtime: ClaudeOAuthRuntime = {
     recover,
     read: unused,
@@ -526,7 +530,7 @@ test("authenticated account recovery reaches the runtime and propagates rejectio
   const input = { providerId: "fake-account", configDir: "/fake/fake-account" };
   const hostResponse = await f.request(route, "host-agent-test-token", input);
   expect(hostResponse.status).toBe(200);
-  expect(await hostResponse.json()).toEqual({ completed: true });
+  expect(await hostResponse.json()).toEqual({ completed: true, hostGrantExpiresAt: expiry });
   expect(recover).toHaveBeenCalledExactlyOnceWith("host", input);
   const statuses: number[] = [];
   const request: typeof fetch = async (url, options) => {
@@ -545,14 +549,36 @@ test("authenticated account recovery reaches the runtime and propagates rejectio
     config: { origin: f.url, token: "guest-agent-test-token", kind: "container-agent" as const },
     request,
   };
+  const hostClient = {
+    ...client,
+    config: { origin: f.url, kind: "host-agent" as const, token: "host-agent-test-token" },
+  };
+  const checkHost = () =>
+    requireClaudeAuthentication({
+      executable: "claude",
+      args: [],
+      runtimeSettings: {
+        env: { CLAUDE_CONFIG_DIR: input.configDir, VORTEO_CLAUDE_SIGN_IN: "full" },
+      },
+      readGrant: async () => null,
+      recoverGrant: (dir) => recoverClaudeOAuthGrant(dir, hostClient),
+      now: () => expiry - 1,
+    });
+  await expect(checkHost()).rejects.toMatchObject({
+    code: "HOST_CREDENTIAL_UNAVAILABLE",
+    message: expect.stringContaining("Host cannot load its current credential"),
+  });
+  // The original coordinator reply contained only { completed: true }.
+  recover.mockResolvedValueOnce(undefined);
+  await expect(checkHost()).rejects.toMatchObject({ code: "SIGN_IN_REQUIRED" });
   await expect(recoverClaudeOAuthGrant(input.configDir, client)).resolves.toBeUndefined();
   expect(recover).toHaveBeenLastCalledWith("container", input);
   recover.mockRejectedValueOnce(new Error("private runtime detail"));
   await expect(recoverClaudeOAuthGrant(input.configDir, client)).rejects.toThrow(
     "Account recovery is unavailable.",
   );
-  expect(recover).toHaveBeenCalledTimes(3);
-  expect(statuses).toEqual([200, 200, 200, 409]);
+  expect(recover).toHaveBeenCalledTimes(5);
+  expect(statuses).toEqual([200, 200, 200, 200, 200, 200, 200, 409]);
 });
 
 test("enrollment status is owner-only and reading it cannot approve or dispatch maintenance", async () => {

@@ -6,7 +6,10 @@ export function providerConnectionAction(input: {
   providerId: string;
   providers: MutableDaemonConfig["providers"] | undefined;
   usage: ProviderUsage | undefined;
-  snapshot?: Pick<ProviderSnapshotEntry, "provider" | "status" | "enabled">;
+  snapshot?: Pick<
+    ProviderSnapshotEntry,
+    "provider" | "status" | "enabled" | "hostCredentialUnavailable"
+  >;
 }): "Connect" | "Reconnect" | null {
   if (input.usage?.authRecovery) return "Reconnect";
   const provider = input.providers?.[input.providerId];
@@ -15,12 +18,10 @@ export function providerConnectionAction(input: {
     return null;
   // Claude readiness includes the CLI's account-scoped auth status check. Quota
   // access can still be unavailable, notably for credentials kept in macOS Keychain.
-  const claudeAuthenticated =
-    accountProvider === "claude" &&
-    input.snapshot?.provider === input.providerId &&
-    input.snapshot.enabled &&
-    input.snapshot.status === "ready";
-  if (claudeAuthenticated) return null;
+  const snapshot = input.snapshot;
+  if (accountProvider === "claude" && snapshot?.provider === input.providerId && snapshot.enabled) {
+    if (snapshot.status === "ready" || snapshot.hostCredentialUnavailable) return null;
+  }
   return "Connect";
 }
 

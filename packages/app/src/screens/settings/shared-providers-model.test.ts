@@ -331,3 +331,32 @@ test("reconnect walks expired connections on Host and leaves first connections t
   // Without a snapshot yet, a Claude connection is not called signed out.
   expect(awaitingFirstConnection(claude, [{ ...sources[1]!, entries: undefined }])).toBeNull();
 });
+
+test("signed-in accounts with inaccessible Host credentials need attention but skip reconnect", () => {
+  const ids = ["first", "second"];
+  const definitions = ids.map((id) => ({
+    id,
+    accountId: id,
+    providerType: "claude",
+    bindings: { host: id },
+    policy: { enabled: true, label: id },
+  }));
+  const entries = ids.map((provider) => ({
+    provider,
+    enabled: true,
+    status: "error" as const,
+    hostCredentialUnavailable: true as const,
+  }));
+  const families = groupInstallationProviders(definitions);
+  const host: SignInSource = {
+    serverId: "host",
+    kind: "host",
+    providers: { first: { extends: "claude" }, second: { extends: "claude" } },
+    entries,
+    usage: [],
+  };
+  expect(connectionsNeedingSignIn(families, [host])).toEqual([]);
+  expect(
+    providersNeedingAttention({ entries, serverId: "host", definitions, sources: [] }),
+  ).toEqual(entries);
+});

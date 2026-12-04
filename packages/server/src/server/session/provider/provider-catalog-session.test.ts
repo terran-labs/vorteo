@@ -490,6 +490,75 @@ describe("ProviderCatalogSession", () => {
     expect(await list("older")).not.toHaveProperty("automaticPrimary");
   });
 
+  it("reports Host credential access separately from a signed-out account in usage", async () => {
+    const hostError =
+      "This Claude account is signed in, but the Host cannot load its current credential.";
+    const missingSignIn = {
+      status: "unavailable" as const,
+      planLabel: null,
+      windows: [],
+      credentialsMissing: true,
+      details: [{ id: "claude-sign-in", label: "Subscription", value: "Sign in to show usage." }],
+    };
+    const blocked = { ...missingSignIn, providerId: "personal", displayName: "Personal" };
+    const signedOut = { ...missingSignIn, providerId: "work", displayName: "Work" };
+    const healthy = {
+      ...blocked,
+      status: "available" as const,
+      credentialsMissing: undefined,
+      details: [],
+    };
+    const snapshot = createProviderSnapshot([
+      {
+        provider: "personal",
+        status: "error",
+        enabled: true,
+        hostCredentialUnavailable: true,
+        error: hostError,
+      },
+      { provider: "work", status: "error", enabled: true },
+    ]);
+    const getCachedGlobalSnapshot = vi.fn(() => snapshot);
+    const getSnapshot = vi.fn();
+    const listUsage = vi
+      .fn()
+      .mockResolvedValueOnce({ fetchedAt: "2026-11-30T00:00:00Z", providers: [blocked, signedOut] })
+      .mockResolvedValueOnce({ fetchedAt: "2026-11-30T00:00:01Z", providers: [healthy] });
+    const { subsystem, emitted } = makeSubsystem({
+      snapshot: { getCachedGlobalSnapshot, getSnapshot },
+      usage: { listUsage },
+    });
+
+    await subsystem.handleProviderUsageListRequest({
+      type: "provider.usage.list.request",
+      requestId: "blocked",
+    });
+    await subsystem.handleProviderUsageListRequest({
+      type: "provider.usage.list.request",
+      requestId: "recovered",
+    });
+    expect(
+      emitted
+        .filter((item) => item.type === "provider.usage.list.response")
+        .map((item) => item.payload.providers),
+    ).toEqual([
+      [
+        {
+          ...blocked,
+          status: "error",
+          credentialsMissing: undefined,
+          details: [
+            { id: "claude-host-credential-unavailable", label: "Subscription", value: hostError },
+          ],
+        },
+        signedOut,
+      ],
+      [healthy],
+    ]);
+    expect(getCachedGlobalSnapshot).toHaveBeenCalledTimes(1);
+    expect(getSnapshot).not.toHaveBeenCalled();
+  });
+
   it("surfaces a usage-list failure as an rpc_error envelope", async () => {
     const { subsystem, emitted } = makeSubsystem({
       usage: {

@@ -16,6 +16,22 @@ const usage: ProviderUsage = {
 };
 const input = { providerId: "christian", providers, usage };
 
+it("keeps a signed-in Claude account with a Host credential error out of the reconnect list", () => {
+  expect(
+    providerConnectionAction({
+      providerId: "personal",
+      providers: { personal: { extends: "claude" } },
+      usage: undefined,
+      snapshot: {
+        provider: "personal",
+        enabled: true,
+        status: "error",
+        hostCredentialUnavailable: true,
+      },
+    }),
+  ).toBeNull();
+});
+
 it("offers initial connection for a Codex alias without inventing an auth failure", () => {
   expect(providerConnectionAction(input)).toBe("Connect");
   expect(providerConnectionAction({ ...input, usage: undefined })).toBe("Connect");
