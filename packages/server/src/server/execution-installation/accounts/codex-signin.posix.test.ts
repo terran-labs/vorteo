@@ -110,12 +110,14 @@ async function fixture(serverId = "dev") {
   const store = new DaemonConfigStore(paseoHome, initial, undefined, {
     installationSettingsReader: { read: async () => current },
   });
+  const applied: string[] = [];
   const app = express();
   app.use(createRequireBearerMiddleware({ password: await hashDaemonPassword(PASSWORD) }));
   app.use(express.json());
   mountCodexSignInConsumer(app, {
     paseoHome,
     store,
+    onApplied: (id) => applied.push(id),
     codexRefreshLeases: new CodexRefreshLeases({ activity: () => "none" }),
   });
   const server: Server = app.listen(0, "127.0.0.1");
@@ -148,6 +150,7 @@ async function fixture(serverId = "dev") {
     home,
     authFile,
     scope,
+    applied,
     post,
     readAuth: () => JSON.parse(readFileSync(authFile, "utf8")),
     exclude: (excluded: boolean) => {
@@ -369,6 +372,7 @@ async function legacyFixture(
   const store = new DaemonConfigStore(paseoHome, initial, undefined, {
     installationSettingsReader: { read },
   });
+  const applied: string[] = [];
   const inUse = new Set<string>();
   const titles = new Map<string, string[]>();
   const app = express();
@@ -377,6 +381,7 @@ async function legacyFixture(
   mountCodexSignInConsumer(app, {
     paseoHome,
     store,
+    onApplied: (id) => applied.push(id),
     providerInUse: (id) => inUse.has(id),
     providerSessionActivity: (id) => (inUse.has(id) ? "busy" : "none"),
     providerBusyTitles: (id) => titles.get(id) ?? [],
@@ -414,6 +419,7 @@ async function legacyFixture(
     home,
     homeB,
     store,
+    applied,
     inUse,
     titles,
     authFile,
@@ -519,6 +525,7 @@ it("replaces only a same-account sign-in or its own projection in a legacy home"
   const first = await f.project(target, { generation: 1, rotation: 1 }, access("synthetic-a"));
   expect(first).toMatchObject({ status: 200, body: { phase: "applied", active: true } });
   expect(first.body.replacedLocally).toBeUndefined();
+  expect(f.applied).toEqual(["codex-primary"]);
   expect(JSON.parse(f.readAuth()).tokens).toMatchObject({
     access_token: "synthetic-a",
     refresh_token: "",
@@ -528,12 +535,14 @@ it("replaces only a same-account sign-in or its own projection in a legacy home"
   const second = await f.project(target, { generation: 1, rotation: 2 }, access("synthetic-b"));
   expect(second.status).toBe(200);
   expect(second.body.replacedLocally).toBeUndefined();
+  expect(f.applied).toEqual(["codex-primary", "codex-primary"]);
   // Dev Codex refreshed and saved its own grant after the projection: the next reconcile
   // writes the projection back and says so. The newer Dev sign-in becomes the saved copy.
   const refreshed = localSignIn("workspace-1", "synthetic-dev-rotated");
   f.write(refreshed);
   const repaired = await f.project(target, { generation: 1, rotation: 2 }, access("synthetic-b"));
   expect(repaired).toMatchObject({ status: 200, body: { replacedLocally: true } });
+  expect(f.applied).toEqual(["codex-primary", "codex-primary", "codex-primary"]);
   expect(JSON.parse(f.readAuth()).tokens.access_token).toBe("synthetic-b");
   expect(JSON.parse(readFileSync(f.copy(), "utf8"))).toEqual(refreshed);
   // Anything it cannot attribute stays exactly as it is.
@@ -782,4 +791,46 @@ it("leases a Host account unless a session starts or runs a turn on it, for at m
   } finally {
     vi.useRealTimers();
   }
+});
+
+it("fires onApplied on first projection and rotation, not on idempotent replays", async () => {
+  const f = await fixture();
+  const first = await f.project(1, 1, access("synthetic-access-a"));
+  expect(first.status).toBe(200);
+  expect(f.applied).toEqual([f.providerId]);
+
+  rmSync(f.authFile, { force: true });
+  const replay = await f.project(1, 1, access("synthetic-access-a"));
+  expect(replay.status).toBe(200);
+  expect(replay.body).toEqual(first.body);
+  expect(f.readAuth().tokens.access_token).toBe("synthetic-access-a");
+  expect(f.applied).toEqual([f.providerId]);
+
+  const rotated = await f.project(1, 2, access("synthetic-access-b"));
+  expect(rotated.status).toBe(200);
+  expect(f.applied).toEqual([f.providerId, f.providerId]);
+
+  const legacy = await legacyFixture();
+  const target = await legacy.pin();
+  const legacyFirst = await legacy.project(
+    target,
+    { generation: 1, rotation: 1 },
+    access("synthetic-legacy-a"),
+  );
+  expect(legacyFirst.status).toBe(200);
+  expect(legacy.applied).toEqual(["codex-primary"]);
+  const legacyReplay = await legacy.project(
+    target,
+    { generation: 1, rotation: 1 },
+    access("synthetic-legacy-a"),
+  );
+  expect(legacyReplay.status).toBe(200);
+  expect(legacy.applied).toEqual(["codex-primary"]);
+  const legacyRotated = await legacy.project(
+    target,
+    { generation: 1, rotation: 2 },
+    access("synthetic-legacy-b"),
+  );
+  expect(legacyRotated.status).toBe(200);
+  expect(legacy.applied).toEqual(["codex-primary", "codex-primary"]);
 });

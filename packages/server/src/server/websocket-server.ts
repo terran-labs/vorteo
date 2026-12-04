@@ -1079,6 +1079,13 @@ export class VoiceAssistantWebSocketServer {
       server,
       path: "/ws",
       maxPayload: MAX_WEBSOCKET_MESSAGE_BYTES,
+      perMessageDeflate: {
+        threshold: 1024,
+        zlibDeflateOptions: { level: 1 },
+        serverNoContextTakeover: true,
+        clientNoContextTakeover: true,
+        concurrencyLimit: 10,
+      },
       handleProtocols: (protocols) => selectWebSocketProtocol(protocols, password),
       verifyClient: ({ req }, callback) => {
         this.verifyWsUpgrade(

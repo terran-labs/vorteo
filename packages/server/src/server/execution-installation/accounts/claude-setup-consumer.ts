@@ -139,8 +139,8 @@ export function mountClaudeSetupConsumer(app: Express, options: ConsumerOptions)
           });
           consumers.set(delivery.providerId, consumer);
         }
-        const receipt = await consumer.apply(delivery);
-        options.onApplied?.(delivery.providerId);
+        const { receipt, changed } = await consumer.applyWithResult(delivery);
+        if (changed) options.onApplied?.(delivery.providerId);
         res.json(receipt);
       } catch {
         // Never pass credential-bearing validation or I/O errors to the generic logger.

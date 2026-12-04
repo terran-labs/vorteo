@@ -85,6 +85,12 @@ export interface HostProjectionStoreResult {
 
 export type HostProjectionResult = HostProjectionReceipt & { replacedLocally?: true };
 
+export interface HostProjectionApplyResult {
+  receipt: HostProjectionResult;
+  /** False when the delivery replayed an already-applied slot with the same digest and no local sign-in replacement. */
+  changed: boolean;
+}
+
 export interface HostProjectionPorts<
   P,
   D extends HostProjectionDelivery<P> = HostProjectionDelivery<P>,
@@ -117,6 +123,10 @@ export class HostProjectionService<
   ) {}
 
   apply(input: unknown): Promise<HostProjectionResult> {
+    return this.applyWithResult(input).then((result) => result.receipt);
+  }
+
+  applyWithResult(input: unknown): Promise<HostProjectionApplyResult> {
     const parsed = this.format.schema.safeParse(input);
     if (!parsed.success) return Promise.reject(this.format.error());
     const task = this.queue.then(() => this.deliver(parsed.data));
@@ -127,7 +137,7 @@ export class HostProjectionService<
     return task;
   }
 
-  private async deliver(delivery: D): Promise<HostProjectionResult> {
+  private async deliver(delivery: D): Promise<HostProjectionApplyResult> {
     try {
       await this.ports.authorize(delivery);
       const { access } = delivery;
@@ -154,6 +164,7 @@ export class HostProjectionService<
           digest !== previous.digest;
         if (older || conflicting) throw this.format.error();
       }
+      const unchanged = previous !== null && projectionReceiptMatches(previous, delivery, digest);
       const pending: HostProjectionReceipt = {
         ...slot,
         digest,
@@ -167,7 +178,10 @@ export class HostProjectionService<
       await this.ports.authorize(delivery);
       const applied: HostProjectionReceipt = { ...pending, phase: "applied" };
       this.ports.persist(applied);
-      return stored?.replacedLocally ? { ...applied, replacedLocally: true } : applied;
+      const receipt: HostProjectionResult = stored?.replacedLocally
+        ? { ...applied, replacedLocally: true }
+        : applied;
+      return { receipt, changed: !unchanged || stored?.replacedLocally === true };
     } catch (error) {
       if (error instanceof HostProjectionRefusal) throw error;
       throw this.format.error();

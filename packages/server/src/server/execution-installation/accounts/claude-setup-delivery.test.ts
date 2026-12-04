@@ -75,3 +75,38 @@ test("rechecks authority after write and denies wrong binding or extra refresh f
   await expect(f.service.apply({ ...delivery, revision: 2 })).rejects.toThrow();
   expect(f.state.receipt?.phase).toBe("pending");
 });
+
+test("reports changed only on first apply, recovery from pending, or new revisions", async () => {
+  const f = fixture();
+  const first = await f.service.applyWithResult(delivery);
+  expect(first.changed).toBe(true);
+  expect(first.receipt.phase).toBe("applied");
+
+  const replay = await f.service.applyWithResult(delivery);
+  expect(replay.changed).toBe(false);
+  expect(replay.receipt).toEqual(first.receipt);
+
+  // Failing mid-write leaves a pending receipt; retrying that same revision must report changed.
+  f.state.failStore = true;
+  await expect(
+    f.service.applyWithResult({ ...delivery, revision: 2, credential: null }),
+  ).rejects.toThrow("synchronization is pending");
+  expect(f.state.receipt?.phase).toBe("pending");
+  f.state.failStore = false;
+
+  const recovered = await f.service.applyWithResult({
+    ...delivery,
+    revision: 2,
+    credential: null,
+  });
+  expect(recovered.changed).toBe(true);
+  expect(recovered.receipt.phase).toBe("applied");
+  expect(recovered.receipt.active).toBe(false);
+
+  const withdrawnReplay = await f.service.applyWithResult({
+    ...delivery,
+    revision: 2,
+    credential: null,
+  });
+  expect(withdrawnReplay.changed).toBe(false);
+});

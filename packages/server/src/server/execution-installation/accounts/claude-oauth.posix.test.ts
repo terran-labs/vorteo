@@ -101,11 +101,17 @@ async function fixture(
   const store = new DaemonConfigStore(paseoHome, initial, undefined, {
     installationSettingsReader: { read: async () => current },
   });
+  const applied: string[] = [];
   const app = express();
   app.use(createRequireBearerMiddleware({ password: await hashDaemonPassword(PASSWORD) }));
   app.use(express.json());
   mountClaudeSetupConsumer(app, { paseoHome, store });
-  mountClaudeOAuthConsumer(app, { paseoHome, store, platform: options.platform ?? "linux" });
+  mountClaudeOAuthConsumer(app, {
+    paseoHome,
+    store,
+    platform: options.platform ?? "linux",
+    onApplied: (id) => applied.push(id),
+  });
   const server: Server = app.listen(0, "127.0.0.1");
   await new Promise<void>((resolve) => server.once("listening", resolve));
   cleanups.push(() => new Promise<void>((resolve) => server.close(() => resolve())));
@@ -134,6 +140,7 @@ async function fixture(
     providerId,
     home,
     scope,
+    applied,
     post,
     exclude: (excluded: boolean) => {
       current = authority(excluded);
@@ -363,4 +370,25 @@ it("refuses a credentials file that others could write", async () => {
     ClaudeOAuthDeliveryError,
   );
   expect(readFileSync(file, "utf8")).not.toContain("synthetic-a");
+});
+
+it("fires onApplied only when a projection changes state, not on idempotent replays", async () => {
+  const f = await fixture();
+  const first = await f.project(1, 1, access("synthetic-access-a"));
+  expect(first.status).toBe(200);
+  expect(f.applied).toEqual([f.providerId]);
+
+  // Removing the credentials file locally is still repaired on replay without refiring onApplied.
+  await rm(join(f.home, ".credentials.json"), { force: true });
+  const replay = await f.project(1, 1, access("synthetic-access-a"));
+  expect(replay.status).toBe(200);
+  expect(replay.body).toEqual(first.body);
+  expect(
+    JSON.parse(readFileSync(join(f.home, ".credentials.json"), "utf8")).claudeAiOauth.accessToken,
+  ).toBe("synthetic-access-a");
+  expect(f.applied).toEqual([f.providerId]);
+
+  const rotated = await f.project(1, 2, access("synthetic-access-b"));
+  expect(rotated.status).toBe(200);
+  expect(f.applied).toEqual([f.providerId, f.providerId]);
 });
