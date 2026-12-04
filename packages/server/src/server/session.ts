@@ -162,7 +162,11 @@ import {
   CLIENT_SHUTDOWN_RPC_REASON,
   normalizeClientRestartRpcReason,
 } from "./lifecycle-reasons.js";
-import { DirectorySyncService } from "./directory-sync/index.js";
+import {
+  DirectorySyncCursorError,
+  DirectorySyncService,
+  isDirectorySyncPageCursor,
+} from "./directory-sync/index.js";
 import {
   assertWorkspaceAutomationAllowedForWorkspace,
   clearWorkspaceAutomationBlock,
@@ -223,7 +227,11 @@ import {
   setAgentModeCommand,
   updateAgentCommand,
 } from "./agent/lifecycle-command.js";
-import { buildStoredAgentPayload, toAgentPayload } from "./agent/agent-projections.js";
+import {
+  buildStoredAgentPayload,
+  projectAgentSnapshotSummary,
+  toAgentPayload,
+} from "./agent/agent-projections.js";
 import { assertPluginTimelineDataSize } from "./agent/agent-timeline-content.js";
 import { parsePluginClientId } from "./plugins/plugin-session-identity.js";
 import { buildAgentForkContextAttachment } from "./agent/activity-curator.js";
@@ -8534,6 +8542,7 @@ export class Session {
             ...(request.includeBackground ? { includeBackground: true } : {}),
           },
           syncEnabled: Boolean(request.sync),
+          projection: request.projection ?? "full",
           emit: (message) => {
             if (message.type === "agent_update") owner.emit(message);
           },
@@ -8541,9 +8550,20 @@ export class Session {
         this.refreshObservationProducers();
       }
 
-      const payload = request.sync
-        ? await this.readAgentDirectorySync(request)
-        : await this.listFetchAgentsEntries(request);
+      const rawPayload =
+        request.sync || isDirectorySyncPageCursor(request.page?.cursor)
+          ? await this.readAgentDirectorySync(request)
+          : await this.listFetchAgentsEntries(request);
+      const payload =
+        request.projection === "summary"
+          ? {
+              ...rawPayload,
+              entries: rawPayload.entries.map((entry) => ({
+                ...entry,
+                agent: projectAgentSnapshotSummary(entry.agent),
+              })),
+            }
+          : rawPayload;
       const snapshotUpdatedAtByAgentId = new Map<string, number>();
       for (const entry of payload.entries) {
         const parsedUpdatedAt = Date.parse(entry.agent.updatedAt);
@@ -8964,17 +8984,28 @@ export class Session {
       includeBackground: true,
       page: { limit: Number.MAX_SAFE_INTEGER },
     });
-    const result = this.directorySync.synchronizeAgents(
-      snapshot.entries,
-      request.sync ?? {},
-      request.includeBackground,
+    const visibleIds = new Set<string>();
+    await Promise.all(
+      snapshot.entries.map(async (entry) => {
+        if (await this.agentDirectory.includes(entry.agent, request.includeBackground)) {
+          visibleIds.add(entry.agent.id);
+        }
+      }),
     );
-    const entries = await Promise.all(
-      result.entries.map(async (entry) =>
-        (await this.agentDirectory.includes(entry.agent, request.includeBackground)) ? entry : null,
-      ),
-    );
-    return { ...result, entries: entries.filter((entry) => entry !== null) };
+    try {
+      return this.directorySync.synchronizeAgents(
+        snapshot.entries,
+        request.sync,
+        request.includeBackground,
+        request.page,
+        (entry) => visibleIds.has(entry.agent.id),
+      );
+    } catch (error) {
+      if (error instanceof DirectorySyncCursorError) {
+        throw new SessionRequestError("invalid_cursor", error.message);
+      }
+      throw error;
+    }
   }
 
   private async readWorkspaceDirectorySync(
@@ -10254,12 +10285,24 @@ export class Session {
     return PASSIVE_HISTORY_PROVIDER_FAMILIES.has(current);
   }
 
+  private shouldFallbackFromUnreadableSavedTimeline(
+    error: unknown,
+    record: StoredAgentRecord,
+    registeredProviders: readonly AgentSnapshotPayload["provider"][],
+  ): boolean {
+    const unreadable =
+      error instanceof Error && error.message.startsWith(UNREADABLE_TRANSCRIPT_MESSAGE);
+    return unreadable && isStoredAgentProviderAvailable(record, registeredProviders);
+  }
+
   private async fetchControlTimeline(
     agentId: string,
     options: AgentTimelineFetchOptions,
     retryHistory: boolean,
+    includeAgent = true,
   ): Promise<{
-    agentPayload: AgentSnapshotPayload;
+    agentPayload: AgentSnapshotPayload | null;
+    provider: AgentSnapshotPayload["provider"];
     fetchedControlTimeline: AgentTimelineFetchResult;
   }> {
     const { live, record } = await this.readControlTimelineSource(agentId);
@@ -10268,7 +10311,9 @@ export class Session {
     });
     const fetchSaved = async (saved: StoredAgentRecord) => {
       const persistence = saved.persistence?.sessionId ? saved.persistence : null;
-      const agentPayload = this.buildStoredAgentPayload(saved, new Set(registeredProviders));
+      const agentPayload = includeAgent
+        ? this.buildStoredAgentPayload(saved, new Set(registeredProviders))
+        : null;
       const fetchedControlTimeline = await this.agentManager.fetchSavedTimeline(
         agentId,
         options,
@@ -10304,7 +10349,7 @@ export class Session {
             this.agentManager.hasCompleteRetainedTimeline(agentId),
         },
       );
-      return { agentPayload, fetchedControlTimeline };
+      return { agentPayload, provider: saved.provider, fetchedControlTimeline };
     };
     // Reading history never resumes a thread. A resumed thread stays registered with its
     // whole history resident, so a client paging every saved thread could exhaust the heap.
@@ -10322,9 +10367,7 @@ export class Session {
         // A thread created and never prompted, or whose transcript is gone, replays nothing.
         // The saved reader refuses that so an account switch never treats a lost transcript
         // as empty; a timeline read loads such a thread instead, as before 26.11.1600.
-        const unreadable =
-          error instanceof Error && error.message.startsWith(UNREADABLE_TRANSCRIPT_MESSAGE);
-        if (!unreadable || !isStoredAgentProviderAvailable(record, registeredProviders)) {
+        if (!this.shouldFallbackFromUnreadableSavedTimeline(error, record, registeredProviders)) {
           throw error;
         }
       }
@@ -10346,7 +10389,8 @@ export class Session {
       return fetchSaved(latest);
     }
     return {
-      agentPayload: await this.buildAgentPayload(agent),
+      agentPayload: includeAgent ? await this.buildAgentPayload(agent) : null,
+      provider: agent.provider,
       fetchedControlTimeline: this.agentManager.fetchTimeline(agentId, options),
     };
   }
@@ -10375,7 +10419,8 @@ export class Session {
       : undefined;
 
     try {
-      const { agentPayload, fetchedControlTimeline } = await this.fetchControlTimeline(
+      const includeAgent = msg.includeAgent !== false;
+      const { agentPayload, provider, fetchedControlTimeline } = await this.fetchControlTimeline(
         msg.agentId,
         {
           direction,
@@ -10384,6 +10429,7 @@ export class Session {
           wholeTurns: msg.wholeTurns,
         },
         msg.retryHistory === true,
+        includeAgent,
       );
       const selectedTimeline = {
         timeline: fetchedControlTimeline,
@@ -10411,7 +10457,7 @@ export class Session {
           payload: {
             requestId: msg.requestId,
             agentId: msg.agentId,
-            agent: agentPayload,
+            agent: includeAgent ? agentPayload : null,
             direction,
             projection,
             epoch: selectedTimeline.timeline.epoch,
@@ -10426,7 +10472,7 @@ export class Session {
             ...(msg.mergeWindow === true ? { mergeWindow: true } : {}),
             entries: entries.map((entry) => {
               const payloadEntry = {
-                provider: agentPayload.provider,
+                provider,
                 item: entry.item,
                 timestamp: entry.timestamp,
                 seqStart: entry.seqStart,

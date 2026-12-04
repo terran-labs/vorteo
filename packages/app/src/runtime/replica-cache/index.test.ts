@@ -1390,3 +1390,23 @@ it("retains semantic agent messages across disk-cache reconstruction", async () 
   await writer.flush();
   expect(await createCache(storage).readTimeline(SERVER_ID, "agent-1")).toEqual(value);
 });
+
+it("persists and restores isSummary on cached agents so unopened summary threads still hydrate", async () => {
+  const storage = new MemoryStorage();
+  const writer = createCache(storage);
+  const summaryAgent = { ...agent("agent-summary"), isSummary: true };
+  const fullAgent = agent("agent-full");
+  writer.commitDirectoryMutations(SERVER_ID, [
+    { kind: "agent", type: "upsert", id: summaryAgent.id, value: summaryAgent },
+    { kind: "agent", type: "upsert", id: fullAgent.id, value: fullAgent },
+  ]);
+  await writer.flush();
+
+  const reader = createCache(storage);
+  const restoredDirectory = await reader.readDirectory(SERVER_ID);
+  expect(restoredDirectory.agents.get("agent-summary")?.isSummary).toBe(true);
+  expect(restoredDirectory.agents.get("agent-full")?.isSummary).toBeUndefined();
+
+  const restoredSingle = await reader.readAgent(SERVER_ID, "agent-summary");
+  expect(restoredSingle?.isSummary).toBe(true);
+});

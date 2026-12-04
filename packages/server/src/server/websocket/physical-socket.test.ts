@@ -3,8 +3,10 @@ import {
   APPLICATION_SOCKET_LEASE_MS,
   ApplicationSocketLease,
   MAX_PHYSICAL_SOCKET_BUFFERED_BYTES,
+  OutboundFrameQueue,
   sendBoundedPhysicalFrame,
   sendBoundedPhysicalFrameAndWait,
+  sendBoundedPhysicalFrameOrWait,
 } from "./physical-socket.js";
 
 test("sockets remain exempt until they send an application ping", () => {
@@ -349,4 +351,314 @@ test("throwing observers cannot change send success or transport failure", async
   ).rejects.toBe(failure);
   // Vitest reports any observer exception or derived-promise rejection left unhandled here.
   await new Promise<void>((resolve) => setImmediate(resolve));
+});
+
+test("OutboundFrameQueue lets a control frame overtake queued normal bulk frames", async () => {
+  const queue = new OutboundFrameQueue();
+  const order: string[] = [];
+  let releaseInFlight: (() => void) | undefined;
+
+  const first = queue.enqueue({
+    priority: "normal",
+    frameBytes: 100_000,
+    send: () =>
+      new Promise<void>((resolve) => {
+        order.push("normal-1");
+        releaseInFlight = resolve;
+      }),
+  });
+  const second = queue.enqueue({
+    priority: "normal",
+    frameBytes: 100_000,
+    send: () => {
+      order.push("normal-2");
+    },
+  });
+  const third = queue.enqueue({
+    priority: "normal",
+    frameBytes: 100_000,
+    send: () => {
+      order.push("normal-3");
+    },
+  });
+  const pong = queue.enqueue({
+    priority: "control",
+    frameBytes: 15,
+    send: () => {
+      order.push("control-pong");
+    },
+  });
+
+  expect(order).toEqual(["normal-1"]);
+  expect(queue.isDraining).toBe(true);
+  expect(queue.queuedByteLength).toBe(200_015);
+
+  releaseInFlight?.();
+  await Promise.all([first, second, third, pong]);
+
+  expect(order).toEqual(["normal-1", "control-pong", "normal-2", "normal-3"]);
+  expect(queue.isDraining).toBe(false);
+  expect(queue.queuedByteLength).toBe(0);
+});
+
+test("OutboundFrameQueue dispose rejects queued entries and clears queued byte accounting", async () => {
+  const queue = new OutboundFrameQueue();
+  let releaseInFlight: (() => void) | undefined;
+
+  const active = queue.enqueue({
+    priority: "normal",
+    frameBytes: 1024,
+    send: () =>
+      new Promise<void>((resolve) => {
+        releaseInFlight = resolve;
+      }),
+  });
+  const waitingNormal = queue.enqueue({
+    priority: "normal",
+    frameBytes: 2048,
+    send: () => undefined,
+  });
+  const waitingControl = queue.enqueue({
+    priority: "control",
+    frameBytes: 15,
+    send: () => undefined,
+  });
+
+  expect(queue.queuedByteLength).toBe(2063);
+  queue.dispose(new Error("socket closed"));
+  expect(queue.queuedByteLength).toBe(0);
+
+  await expect(waitingNormal).rejects.toThrow("socket closed");
+  await expect(waitingControl).rejects.toThrow("socket closed");
+  await expect(
+    queue.enqueue({ priority: "control", frameBytes: 15, send: () => undefined }),
+  ).rejects.toThrow("socket closed");
+
+  releaseInFlight?.();
+  await active;
+});
+
+test("server control frames (pong) overtake queued normal frames on a backpressured socket", async () => {
+  const { VoiceAssistantWebSocketServer } = await import("../websocket-server.js");
+  const { WebSocketRuntimeMetricsWindow } = await import("./runtime-metrics.js");
+  const metrics = new WebSocketRuntimeMetricsWindow(() => 0);
+  const sent: string[] = [];
+  const callbacks: Array<() => void> = [];
+  const socket = {
+    readyState: 1,
+    bufferedAmount: 0,
+    send: (frame: string | Uint8Array | ArrayBuffer, callback?: (error?: Error) => void) => {
+      sent.push(typeof frame === "string" ? frame : Buffer.from(frame).toString("utf8"));
+      if (callback) {
+        callbacks.push(() => callback());
+      }
+    },
+  };
+  const identities = new Map([[socket, { connectionId: "conn-priority" }]]);
+  metrics.traffic.open({
+    connectionId: "conn-priority",
+    transport: "direct",
+    peer: "external",
+    browserOrigin: true,
+  });
+  metrics.traffic.hello({
+    connectionId: "conn-priority",
+    continuityKey: "conn-priority",
+    clientType: "browser",
+    resumed: false,
+    routed: false,
+  });
+  const server: InstanceType<typeof VoiceAssistantWebSocketServer> = Object.create(
+    VoiceAssistantWebSocketServer.prototype,
+  );
+  Object.assign(server, {
+    runtimeMetrics: metrics,
+    chunkedSockets: new WeakMap(),
+    socketIdentities: identities,
+    sessions: new Map([
+      [
+        socket,
+        {
+          session: {
+            supportsForSource: () => true,
+            delivery: { permits: () => true, permitsBinary: () => true },
+          },
+        },
+      ],
+    ]),
+    logger: { warn: () => undefined },
+  });
+
+  const makeSessionMessage = (id: string) => ({
+    type: "session" as const,
+    message: {
+      type: "rpc_error" as const,
+      payload: { requestId: id, requestType: "test", error: "bulk", code: "test" },
+    },
+  });
+
+  const sendToClient = (
+    server as unknown as {
+      sendToClient(ws: unknown, message: unknown): void;
+    }
+  ).sendToClient.bind(server);
+
+  sendToClient(socket, makeSessionMessage("bulk-1"));
+  sendToClient(socket, makeSessionMessage("bulk-2"));
+  sendToClient(socket, makeSessionMessage("bulk-3"));
+  sendToClient(socket, { type: "pong" });
+  sendToClient(socket, { type: "session", message: { type: "pong", payload: { timestamp: 123 } } });
+
+  // Only the first bulk frame has entered the socket so far; the rest wait in the priority queue.
+  expect(sent).toHaveLength(1);
+  expect(sent[0]).toContain("bulk-1");
+
+  // Flush the in-flight frame and drain subsequent frames.
+  while (callbacks.length > 0) {
+    const next = callbacks.shift();
+    next?.();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  }
+
+  expect(sent).toHaveLength(5);
+  expect(sent[0]).toContain("bulk-1");
+  expect(sent[1]).toBe(JSON.stringify({ type: "pong" }));
+  expect(sent[2]).toBe(
+    JSON.stringify({ type: "session", message: { type: "pong", payload: { timestamp: 123 } } }),
+  );
+  expect(sent[3]).toContain("bulk-2");
+  expect(sent[4]).toContain("bulk-3");
+  metrics.traffic.dispose();
+});
+
+test("sendBoundedPhysicalFrameOrWait completes synchronously for sync sockets and awaits async callbacks", async () => {
+  const { ChunkedTransport } = await import("@getpaseo/protocol/chunked-transport");
+  const syncSent: string[] = [];
+  const oneArgEvents: string[] = [];
+  const oneArgSocket = {
+    readyState: 1,
+    bufferedAmount: 0,
+    send: (frame: string | Uint8Array | ArrayBuffer) => {
+      syncSent.push(String(frame));
+    },
+  };
+  const oneArgResult = sendBoundedPhysicalFrameOrWait({
+    socket: oneArgSocket,
+    frame: "hello",
+    onHighWater: () => undefined,
+    observe: (outcome) => oneArgEvents.push(outcome),
+  });
+  expect(oneArgResult).toBeUndefined();
+  expect(syncSent).toEqual(["hello"]);
+  expect(oneArgEvents).toEqual(["attempted", "accepted", "completionUnknown"]);
+
+  const syncCbEvents: string[] = [];
+  const syncCallbackSocket = {
+    readyState: 1,
+    bufferedAmount: 0,
+    send: (frame: string | Uint8Array | ArrayBuffer, cb?: (error?: Error) => void) => {
+      syncSent.push(String(frame));
+      cb?.();
+    },
+  };
+  const syncCallbackResult = sendBoundedPhysicalFrameOrWait({
+    socket: syncCallbackSocket,
+    frame: "immediate",
+    onHighWater: () => undefined,
+    observe: (outcome) => syncCbEvents.push(outcome),
+  });
+  expect(syncCallbackResult).toBeUndefined();
+  expect(syncSent).toEqual(["hello", "immediate"]);
+  expect(syncCbEvents).toEqual(["attempted", "accepted", "completed"]);
+
+  const syncErrEvents: string[] = [];
+  const syncErr = new Error("sync write failed");
+  const failures: unknown[] = [];
+  const syncErrorSocket = {
+    readyState: 1,
+    bufferedAmount: 0,
+    send: (_frame: string | Uint8Array | ArrayBuffer, cb?: (error?: Error) => void) => {
+      cb?.(syncErr);
+    },
+  };
+  const transport = new ChunkedTransport({
+    frameBytes: 1024,
+    onFailure: (error) => failures.push(error),
+    send: (frame) =>
+      sendBoundedPhysicalFrameOrWait({
+        socket: syncErrorSocket,
+        frame,
+        onHighWater: () => undefined,
+        observe: (outcome) => syncErrEvents.push(outcome),
+      }),
+    deliver: () => undefined,
+  });
+  await expect(transport.send("boom", { waitForDrain: true })).rejects.toThrow("sync write failed");
+  expect(syncErrEvents).toEqual(["attempted", "accepted", "failed"]);
+  expect(failures).toEqual([syncErr]);
+
+  const closedEvents: string[] = [];
+  expect(() =>
+    sendBoundedPhysicalFrameOrWait({
+      socket: { readyState: 3, bufferedAmount: 0, send: () => undefined },
+      frame: "closed",
+      onHighWater: () => undefined,
+      observe: (outcome) => closedEvents.push(outcome),
+    }),
+  ).toThrow("Source is closed");
+  expect(closedEvents).toEqual(["attempted", "rejected"]);
+
+  let highWaterTrips = 0;
+  const highWaterEvents: string[] = [];
+  expect(() =>
+    sendBoundedPhysicalFrameOrWait({
+      socket: {
+        readyState: 1,
+        bufferedAmount: MAX_PHYSICAL_SOCKET_BUFFERED_BYTES,
+        send: () => undefined,
+      },
+      frame: "overflow",
+      onHighWater: () => {
+        highWaterTrips += 1;
+      },
+      observe: (outcome) => highWaterEvents.push(outcome),
+    }),
+  ).toThrow("Source is closed");
+  expect(highWaterTrips).toBe(1);
+  expect(highWaterEvents).toEqual(["attempted", "rejected"]);
+
+  const promiseEvents: string[] = [];
+  const promiseResult = sendBoundedPhysicalFrameOrWait({
+    socket: {
+      readyState: 1,
+      bufferedAmount: 0,
+      send: async () => undefined,
+    },
+    frame: "promise",
+    onHighWater: () => undefined,
+    observe: (outcome) => promiseEvents.push(outcome),
+  });
+  expect(promiseResult).toBeInstanceOf(Promise);
+  await expect(promiseResult).resolves.toBeUndefined();
+  expect(promiseEvents).toEqual(["attempted", "accepted", "completed"]);
+
+  let release: ((error?: Error) => void) | null = null;
+  const asyncEvents: string[] = [];
+  const asyncSocket = {
+    readyState: 1,
+    bufferedAmount: 0,
+    send: (_frame: string | Uint8Array | ArrayBuffer, cb?: (error?: Error) => void) => {
+      release = cb ?? null;
+    },
+  };
+  const pending = sendBoundedPhysicalFrameOrWait({
+    socket: asyncSocket,
+    frame: "async",
+    onHighWater: () => undefined,
+    observe: (outcome) => asyncEvents.push(outcome),
+  });
+  expect(pending).toBeInstanceOf(Promise);
+  release?.();
+  await expect(pending).resolves.toBeUndefined();
+  expect(asyncEvents).toEqual(["attempted", "accepted", "completed"]);
 });

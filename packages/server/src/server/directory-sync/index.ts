@@ -18,6 +18,134 @@ interface DirectorySyncCursor {
   afterSeq?: number;
 }
 
+export interface DirectorySyncPageRequest {
+  limit: number;
+  cursor?: string;
+}
+
+interface DirectorySyncPageCursorPayload {
+  v: 1;
+  mode: "snapshot" | "changes";
+  generation: string;
+  afterSeq?: number;
+  removalsThroughSeq?: number;
+  lastSeq: number;
+  lastId: string;
+}
+
+const DIRECTORY_SYNC_PAGE_CURSOR_PREFIX = "dsync1:";
+
+export class DirectorySyncCursorError extends Error {}
+
+export function isDirectorySyncPageCursor(cursor: string | undefined): boolean {
+  return typeof cursor === "string" && cursor.startsWith(DIRECTORY_SYNC_PAGE_CURSOR_PREFIX);
+}
+
+function encodeDirectorySyncPageCursor(payload: DirectorySyncPageCursorPayload): string {
+  return (
+    DIRECTORY_SYNC_PAGE_CURSOR_PREFIX +
+    Buffer.from(JSON.stringify(payload), "utf8").toString("base64url")
+  );
+}
+
+function isNonNegativeInteger(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0;
+}
+
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0;
+}
+
+function parseOptionalNonNegativeInteger(value: unknown): number | undefined {
+  if (value === undefined) return undefined;
+  if (!isNonNegativeInteger(value)) {
+    throw new DirectorySyncCursorError("Invalid directory sync pagination cursor payload");
+  }
+  return value;
+}
+
+function decodeDirectorySyncPageCursor(token: string): DirectorySyncPageCursorPayload {
+  if (!token.startsWith(DIRECTORY_SYNC_PAGE_CURSOR_PREFIX)) {
+    throw new DirectorySyncCursorError("Invalid directory sync pagination cursor");
+  }
+  const encoded = token.slice(DIRECTORY_SYNC_PAGE_CURSOR_PREFIX.length);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8"));
+  } catch {
+    throw new DirectorySyncCursorError("Malformed directory sync pagination cursor");
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new DirectorySyncCursorError("Malformed directory sync pagination cursor");
+  }
+  const record = parsed as Record<string, unknown>;
+  const mode = record.mode;
+  if (
+    record.v !== 1 ||
+    (mode !== "snapshot" && mode !== "changes") ||
+    !isNonEmptyString(record.generation) ||
+    !isNonNegativeInteger(record.lastSeq) ||
+    !isNonEmptyString(record.lastId)
+  ) {
+    throw new DirectorySyncCursorError("Invalid directory sync pagination cursor payload");
+  }
+  const afterSeq = parseOptionalNonNegativeInteger(record.afterSeq);
+  const removalsThroughSeq = parseOptionalNonNegativeInteger(record.removalsThroughSeq);
+  return {
+    v: 1,
+    mode,
+    generation: record.generation,
+    ...(afterSeq !== undefined ? { afterSeq } : {}),
+    ...(removalsThroughSeq !== undefined ? { removalsThroughSeq } : {}),
+    lastSeq: record.lastSeq,
+    lastId: record.lastId,
+  };
+}
+
+function resolveEffectiveAgentCursor(
+  cursor: DirectorySyncCursor | undefined,
+  decodedCursor: DirectorySyncPageCursorPayload | null,
+): DirectorySyncCursor {
+  if (cursor) return cursor;
+  if (decodedCursor?.mode === "changes" && decodedCursor.afterSeq !== undefined) {
+    return { generation: decodedCursor.generation, afterSeq: decodedCursor.afterSeq };
+  }
+  return {};
+}
+
+function filterAgentsAfterCursor(
+  values: CollectionRead<AgentDirectoryEntry>["values"],
+  decodedCursor: DirectorySyncPageCursorPayload | null,
+): CollectionRead<AgentDirectoryEntry>["values"] {
+  if (!decodedCursor) return values;
+  return values.filter(
+    (item) =>
+      item.seq > decodedCursor.lastSeq ||
+      (item.seq === decodedCursor.lastSeq &&
+        item.value.agent.id.localeCompare(decodedCursor.lastId) > 0),
+  );
+}
+
+function resolvePageRemovals(
+  removals: CollectionRead<AgentDirectoryEntry>["removals"],
+  decodedCursor: DirectorySyncPageCursorPayload | null,
+) {
+  if (!decodedCursor) return removals;
+  if (decodedCursor.removalsThroughSeq === undefined) return [];
+  const floor = decodedCursor.removalsThroughSeq;
+  return removals.filter((removal) => removal.seq > floor);
+}
+
+function toSequencedAgentEntries(
+  values: CollectionRead<AgentDirectoryEntry>["values"],
+): FetchAgentsResponse["entries"] {
+  const entries: FetchAgentsResponse["entries"] = [];
+  for (const item of values) {
+    entries.push({ ...item.value, syncSeq: item.seq });
+  }
+  return entries;
+}
+
 interface DirectoryVersion {
   generation: string;
   seq: number;
@@ -83,15 +211,61 @@ export class DirectorySyncService {
 
   synchronizeAgents(
     snapshot: Iterable<AgentDirectoryEntry>,
-    cursor: DirectorySyncCursor,
+    cursor: DirectorySyncCursor | undefined,
     includeBackground = false,
+    page?: DirectorySyncPageRequest,
+    filter?: (entry: AgentDirectoryEntry) => boolean,
   ): Pick<FetchAgentsResponse, "entries" | "pageInfo" | "sync"> {
     this.agents.replaceAll(snapshot);
-    const read = this.read(this.agents, cursor, includeBackground);
+    const generation = this.generationFor(includeBackground);
+    const decodedCursor = page?.cursor ? decodeDirectorySyncPageCursor(page.cursor) : null;
+    if (decodedCursor && decodedCursor.generation !== generation) {
+      throw new DirectorySyncCursorError("Directory sync pagination cursor generation mismatch");
+    }
+    const effectiveCursor = resolveEffectiveAgentCursor(cursor, decodedCursor);
+    const read = this.read(this.agents, effectiveCursor, includeBackground);
+    if (decodedCursor && decodedCursor.mode !== read.mode) {
+      throw new DirectorySyncCursorError("Directory sync pagination cursor mode mismatch");
+    }
+    const visibleValues = filter ? read.values.filter((item) => filter(item.value)) : read.values;
+    if (!page) {
+      return {
+        entries: toSequencedAgentEntries(visibleValues),
+        pageInfo: { nextCursor: null, prevCursor: null, hasMore: false },
+        sync: this.metadata(read, includeBackground),
+      };
+    }
+    const values = filterAgentsAfterCursor(visibleValues, decodedCursor);
+    const pagedValues = values.slice(0, page.limit);
+    const hasMore = values.length > page.limit;
+    const last = pagedValues[pagedValues.length - 1];
+    const removalsThroughSeq = Math.max(decodedCursor?.removalsThroughSeq ?? 0, read.headSeq);
+    const nextCursor =
+      hasMore && last
+        ? encodeDirectorySyncPageCursor({
+            v: 1,
+            mode: read.mode,
+            generation,
+            ...(read.mode === "changes" && effectiveCursor.afterSeq !== undefined
+              ? { afterSeq: effectiveCursor.afterSeq }
+              : {}),
+            removalsThroughSeq,
+            lastSeq: last.seq,
+            lastId: last.value.agent.id,
+          })
+        : null;
+    const syncMetadata = this.metadata(read, includeBackground);
     return {
-      entries: read.values.map(({ seq, value }) => ({ ...value, syncSeq: seq })),
-      pageInfo: { nextCursor: null, prevCursor: null, hasMore: false },
-      sync: this.metadata(read, includeBackground),
+      entries: toSequencedAgentEntries(pagedValues),
+      pageInfo: {
+        nextCursor,
+        prevCursor: page.cursor ?? null,
+        hasMore,
+      },
+      sync: {
+        ...syncMetadata,
+        removals: resolvePageRemovals(syncMetadata.removals, decodedCursor),
+      },
     };
   }
 

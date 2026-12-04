@@ -19,6 +19,8 @@ interface PendingPermissionEntry {
 export function buildAgentDirectoryState(input: {
   serverId: string;
   entries: AgentDirectoryFetchEntry[];
+  summary?: boolean;
+  summaryAgentIds?: ReadonlySet<string>;
 }): {
   agents: Map<string, Agent>;
   pendingPermissions: Map<string, PendingPermissionEntry>;
@@ -27,7 +29,12 @@ export function buildAgentDirectoryState(input: {
   const pendingPermissions = new Map<string, PendingPermissionEntry>();
 
   for (const entry of input.entries) {
-    const normalized = normalizeAgentSnapshot(entry.agent, input.serverId);
+    const isSummaryEntry =
+      input.summary === true &&
+      (input.summaryAgentIds === undefined || input.summaryAgentIds.has(entry.agent.id));
+    const normalized = normalizeAgentSnapshot(entry.agent, input.serverId, {
+      summary: isSummaryEntry,
+    });
     const projectPlacement = resolveProjectPlacement({
       projectPlacement: entry.project,
       cwd: normalized.cwd,

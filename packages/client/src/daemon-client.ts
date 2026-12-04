@@ -795,6 +795,8 @@ export interface FetchAgentTimelineOptions {
   limit?: number;
   projection?: FetchAgentTimelineProjection;
   mergeWindow?: boolean;
+  /** When false and supported by the host, omit the full agent snapshot from timeline pages. */
+  includeAgent?: boolean;
   requestId?: string;
   timeout?: number;
 }
@@ -1558,6 +1560,7 @@ function buildFetchAgentsRequest(
     ...(options?.page ? { page: options.page } : {}),
     ...(options?.subscribe ? { subscribe: options.subscribe } : {}),
     ...(options?.sync ? { sync: options.sync } : {}),
+    ...(options?.projection ? { projection: options.projection } : {}),
     ...(options?.includeBackground !== undefined
       ? { includeBackground: options.includeBackground }
       : {}),
@@ -2959,10 +2962,17 @@ export class DaemonClient {
   ): OwnedSubscription<FetchAgentsPayload> {
     if (options.includeBackground || options.filter?.includeBackground)
       this.requireBackgroundWorkspaces();
-    const { signal, requestId, timeout, ...query } = options;
+    const { signal, requestId, timeout, projection, ...query } = options;
+    // COMPAT(agentDirectorySummary): added 2026-11-30, remove gate after 2027-05-30.
+    const supportsSummary = this.lastServerInfoMessage?.features?.agentDirectorySummary === true;
     return this.observe(
       "fetch_agents_response",
-      { ...query, type: "fetch_agents_request", subscribe: {} },
+      {
+        ...query,
+        ...(supportsSummary && projection ? { projection } : {}),
+        type: "fetch_agents_request",
+        subscribe: {},
+      },
       { signal, requestId, timeout },
     );
   }
@@ -2996,7 +3006,14 @@ export class DaemonClient {
       return { ...(await subscription.ready), subscription };
     }
     const resolvedRequestId = this.createRequestId(options?.requestId);
-    const message = buildFetchAgentsRequest(options, resolvedRequestId);
+    // COMPAT(agentDirectorySummary): added 2026-11-30, remove gate after 2027-05-30.
+    const supportsSummary = this.lastServerInfoMessage?.features?.agentDirectorySummary === true;
+    const message = buildFetchAgentsRequest(
+      options && !supportsSummary && options.projection
+        ? { ...options, projection: undefined }
+        : options,
+      resolvedRequestId,
+    );
     return this.sendRequest({
       requestId: resolvedRequestId,
       message,
@@ -4024,6 +4041,9 @@ export class DaemonClient {
     // COMPAT(agentTimelineHistoryRetry): added November 2026. Revisit after 2027-05-11.
     const supportsHistoryRetry =
       this.lastServerInfoMessage?.features?.agentTimelineHistoryRetry === true;
+    // COMPAT(timelineOmitAgent): added 2026-11-30, remove gate after 2027-05-30.
+    const supportsTimelineOmitAgent =
+      this.lastServerInfoMessage?.features?.timelineOmitAgent === true;
     const resolvedRequestId = this.createRequestId(options.requestId);
     const message = SessionInboundMessageSchema.parse({
       type: "fetch_agent_timeline_request",
@@ -4038,6 +4058,9 @@ export class DaemonClient {
       ...(typeof options.limit === "number" ? { limit: options.limit } : {}),
       ...(options.projection ? { projection: options.projection } : {}),
       ...(options.mergeWindow === true ? { mergeWindow: true } : {}),
+      ...(supportsTimelineOmitAgent && options.includeAgent !== undefined
+        ? { includeAgent: options.includeAgent }
+        : {}),
     });
 
     const payload = await this.sendRequest({

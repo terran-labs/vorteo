@@ -1748,6 +1748,8 @@ export const FetchAgentsRequestMessageSchema = z.object({
     .optional(),
   // COMPAT(directorySync): added in v0.3.x, remove optional after 2027-02-12.
   sync: DirectorySyncRequestSchema.optional(),
+  // COMPAT(agentDirectorySummary): added 2026-11-30, remove optional gate after 2027-05-30.
+  projection: z.enum(["full", "summary"]).optional(),
 });
 
 const WorkspaceStateBucketSchema = z.enum([
@@ -2633,6 +2635,8 @@ export const FetchAgentTimelineRequestMessageSchema = z.object({
   projection: z.enum(["projected", "canonical"]).optional(),
   // Allow the client to merge this bounded page outside its contiguous loaded range.
   mergeWindow: z.boolean().optional(),
+  // COMPAT(timelineOmitAgent): added 2026-11-30, remove optional gate after 2027-05-30.
+  includeAgent: z.boolean().optional(),
 });
 
 export const AgentTimelineSearchRequestMessageSchema = z.object({
@@ -4547,6 +4551,12 @@ export const ServerInfoStatusPayloadSchema = z
         providersSnapshotCwd: z.boolean().optional(),
         // COMPAT(directorySync): added in v0.3.x, remove gate after 2027-02-12.
         directorySync: z.boolean().optional(),
+        // COMPAT(directorySyncPagination): added 2026-11-30, remove gate after 2027-05-30.
+        directorySyncPagination: z.boolean().optional(),
+        // COMPAT(agentDirectorySummary): added 2026-11-30, remove gate after 2027-05-30.
+        agentDirectorySummary: z.boolean().optional(),
+        // COMPAT(timelineOmitAgent): added 2026-11-30, remove gate after 2027-05-30.
+        timelineOmitAgent: z.boolean().optional(),
         // COMPAT(workspaceLabels): added in v0.5.0, remove after 2027-08-14.
         workspaceLabels: z.boolean().optional(),
         workspaceLabelNeutralColors: z.boolean().optional(),

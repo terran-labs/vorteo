@@ -97,9 +97,9 @@ export class AgentDirectoryReplica {
     return true;
   }
 
-  applyDelta(delta: AgentDirectoryDelta): void {
+  applyDelta(delta: AgentDirectoryDelta, options?: { summary?: boolean }): void {
     const before = this.members.has(delta.kind === "remove" ? delta.agentId : delta.agent.id);
-    const result = this.storeProjection.applyDelta(delta);
+    const result = this.storeProjection.applyDelta(delta, options);
     if (delta.kind === "remove") {
       this.members.delete(delta.agentId);
       this.advance(delta.agentId);
@@ -126,6 +126,7 @@ export class AgentDirectoryReplica {
     entries: FetchAgentsEntry[],
     deltas: readonly AgentDirectoryDelta[],
     persist = true,
+    options?: { summary?: boolean; summaryAgentIds?: ReadonlySet<string> },
   ): Map<string, Agent> {
     const previous = this.storeProjection.snapshot();
     const reconciled = reconcileAgentDirectory({ snapshot: entries, deltas });
@@ -145,7 +146,7 @@ export class AgentDirectoryReplica {
     this.members.clear();
     this.pendingCacheReads.clear();
     for (const agentId of nextIds) this.members.add(agentId);
-    const agents = this.storeProjection.replaceFetched(reconciled);
+    const agents = this.storeProjection.replaceFetched(reconciled, options);
     for (const [agentId, previousAgent] of previous) {
       if (previousAgent.turn.phase === "open" && agents.get(agentId)?.turn.phase === "idle") {
         this.onStoppedRunning(agentId);
@@ -166,6 +167,7 @@ export class AgentDirectoryReplica {
     entries: FetchAgentsEntry[],
     removals: readonly { id: string }[],
     deltas: readonly AgentDirectoryDelta[],
+    options?: { summary?: boolean },
   ): Map<string, Agent> {
     const previous = this.storeProjection.snapshot();
     const merged = new Map<string, FetchAgentsEntry>();
@@ -177,10 +179,17 @@ export class AgentDirectoryReplica {
       kind: "remove",
       agentId: id,
     }));
+    const summaryAgentIds = options?.summary
+      ? new Set([
+          ...entries.map((entry) => entry.agent.id),
+          ...deltas.flatMap((delta) => (delta.kind === "upsert" ? [delta.agent.id] : [])),
+        ])
+      : undefined;
     const agents = this.commitSnapshot(
       Array.from(merged.values()),
       [...removalsAsDeltas, ...deltas],
       false,
+      options?.summary ? { summary: true, summaryAgentIds } : options,
     );
     const touchedIds = new Set([
       ...entries.map((entry) => entry.agent.id),
