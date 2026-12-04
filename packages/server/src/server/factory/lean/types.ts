@@ -381,6 +381,7 @@ export interface LeanStateStore {
     projectId: string,
     change: (ledger: LeanLedger) => T,
     expectedRevision?: number,
+    beforeCommit?: () => Promise<void>,
   ): Promise<T>;
 }
 
@@ -581,6 +582,8 @@ export interface RunnerPort {
   reattach(runners: RunnerRef[]): Promise<{ attached: RunnerRef[]; gone: RunnerRef[] }>;
   /** The agent's own last assistant message, read by the daemon; never from a PR comment. */
   lastReply(runner: RunnerRef): Promise<string | null>;
+  /** Optional turn-bound identity for the latest assistant reply to distinguish repeated turns with identical text. */
+  lastReplyReceipt?(runner: RunnerRef): Promise<{ text: string; id: string } | null>;
   onStatus(listener: (runner: RunnerRef, status: RunnerStatus) => void): () => void;
 }
 

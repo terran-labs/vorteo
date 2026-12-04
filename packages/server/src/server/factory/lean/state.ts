@@ -75,12 +75,13 @@ export function createLeanStateStore(home: string): LeanStateStore {
   }
   return {
     read,
-    async mutate(projectId, change, expectedRevision) {
+    async mutate(projectId, change, expectedRevision, beforeCommit) {
       const result = (writes.get(projectId) ?? Promise.resolve()).then(async () => {
         const ledger = await read(projectId);
         if (expectedRevision !== undefined && expectedRevision !== ledger.revision) {
           throw new RevisionConflictError(expectedRevision, ledger.revision);
         }
+        if (beforeCommit) await beforeCommit();
         const value = change(ledger);
         ledger.revision++;
         await writeJsonFileAtomic(file(projectId), ledger);

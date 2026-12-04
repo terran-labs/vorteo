@@ -4328,6 +4328,12 @@ export function createLeanOperationGroup(
     async lastReply(runner) {
       return (await runnerPort(runner)).lastReply(runner);
     },
+    async lastReplyReceipt(runner) {
+      const port = await runnerPort(runner);
+      if (port.lastReplyReceipt) return port.lastReplyReceipt(runner);
+      const text = await port.lastReply(runner);
+      return text ? { text, id: "" } : null;
+    },
     async close(runner, reason) {
       if (!(await active())) return { refused: "Factory execution is fenced." };
       return (await runnerPort(runner)).close(runner, reason);

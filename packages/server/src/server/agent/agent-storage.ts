@@ -163,6 +163,7 @@ const STORED_AGENT_SCHEMA = z.object({
   factoryRunnerProjectId: z.string().min(1).optional(),
   factoryPrivateAcceptance: z.literal(true).optional(),
   factoryAcceptanceReply: z.string().max(65536).optional(),
+  factoryAcceptanceReplySeq: z.number().int().nonnegative().optional(),
   workerGovernance: WorkerGovernanceSchema.optional(),
   tasks: z.array(AgentTaskItemSchema).optional(),
   checklistWakeGenerations: z.array(ChecklistWakeGenerationSchema).optional(),
@@ -743,8 +744,15 @@ export class AgentStorage {
       (record) => {
         if (!record?.factoryPrivateAcceptance || record.archivedAt)
           throw new Error("Private Acceptance reply has no active sealed registration.");
-        if (record.factoryAcceptanceReply === reply) return null;
-        return { ...record, factoryAcceptanceReply: reply };
+        if (reply === undefined) {
+          if (record.factoryAcceptanceReply === undefined) return null;
+          return { ...record, factoryAcceptanceReply: undefined };
+        }
+        return {
+          ...record,
+          factoryAcceptanceReply: reply,
+          factoryAcceptanceReplySeq: (record.factoryAcceptanceReplySeq ?? 0) + 1,
+        };
       },
       { factoryAcceptanceReplyWrite: true },
     );
@@ -1601,8 +1609,10 @@ function preserveLaunchProvenance({ record, existing, options }: OwnedRecordFiel
     record.factoryRunnerProjectId = existing?.factoryRunnerProjectId;
   if (!options.factoryRunnerWrite || existing?.factoryPrivateAcceptance)
     record.factoryPrivateAcceptance = existing?.factoryPrivateAcceptance;
-  if (!options.factoryAcceptanceReplyWrite)
+  if (!options.factoryAcceptanceReplyWrite) {
     record.factoryAcceptanceReply = existing?.factoryAcceptanceReply;
+    record.factoryAcceptanceReplySeq = existing?.factoryAcceptanceReplySeq;
+  }
   if (!options.workerGovernanceWrite || existing?.workerGovernance)
     record.workerGovernance = existing?.workerGovernance;
 }

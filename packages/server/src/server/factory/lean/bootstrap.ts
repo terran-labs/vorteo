@@ -2143,6 +2143,7 @@ export function createLeanBootstrap(deps: LeanBootstrapDependencies) {
             serverId: deps.serverId,
             environment: deps.localEnvironment,
             readProject: async () => (await projects.read()).projects[projectId],
+            withLifecycleLock: (operation) => projects.withLock(operation),
             runner: deps.runner,
             workspaces: deps.workspace.workspaces,
             state,

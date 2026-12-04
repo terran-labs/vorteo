@@ -115,6 +115,7 @@ export interface RunnerDependencies {
   revokeIngress?(target: Destination): void;
   prompt: RunnerPort["prompt"];
   lastReply: RunnerPort["lastReply"];
+  lastReplyReceipt?: RunnerPort["lastReplyReceipt"];
   /** Idempotent for already archived agents. Must preserve the workspace and worktree. */
   archiveAgent(target: Destination): Promise<void>;
   readUsage?(target: Destination): Promise<AgentUsage | null>;
@@ -607,6 +608,15 @@ export function createRunnerPort(deps: RunnerDependencies): LeanRunnerPort {
       const ledger = await deps.state.read(deps.projectId);
       const record = ledger.runners[runner.agentId];
       return record ? deps.lastReply(runnerRef(record)) : null;
+    },
+    async lastReplyReceipt(runner) {
+      const ledger = await deps.state.read(deps.projectId);
+      const record = ledger.runners[runner.agentId];
+      if (!record) return null;
+      const ref = runnerRef(record);
+      if (deps.lastReplyReceipt) return deps.lastReplyReceipt(ref);
+      const text = await deps.lastReply(ref);
+      return text ? { text, id: "" } : null;
     },
     onStatus(listener) {
       listeners.add(listener);

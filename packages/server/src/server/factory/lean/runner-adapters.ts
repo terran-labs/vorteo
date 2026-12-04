@@ -661,6 +661,20 @@ export function createLocalRunnerRuntime(deps: LocalRunnerDependencies) {
         ? reply.slice(separator.length)
         : reply;
     },
+    async lastReplyReceipt(runner) {
+      requireLocal(runner.serverId);
+      if (!(await verifyPersistedRunner(runner))) return null;
+      const receipt = runner.privateAcceptance
+        ? await agentManager.readFactoryAcceptanceReplyReceipt(runner.agentId)
+        : await agentManager.getLastAssistantMessageReceipt(runner.agentId);
+      if (!receipt) return null;
+      const separator = "\n\n---\n\n";
+      const text =
+        runner.providerType === "codex" && receipt.text.startsWith(separator)
+          ? receipt.text.slice(separator.length)
+          : receipt.text;
+      return { text, id: receipt.id };
+    },
     async readUsage({ serverId, agentId }) {
       requireLocal(serverId);
       const live = agentManager.getAgent(agentId)?.lastUsage;
