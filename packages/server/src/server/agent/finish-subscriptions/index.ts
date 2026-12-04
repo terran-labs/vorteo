@@ -1,5 +1,5 @@
 import { isRestartHoldError } from "../restart-hold.js";
-import { setTimeout as pause } from "node:timers/promises";
+import { setImmediate as yieldTurn, setTimeout as pause } from "node:timers/promises";
 import { HostObservationError } from "../host-operations/index.js";
 import { randomUUID } from "node:crypto";
 import type { Logger } from "pino";
@@ -79,7 +79,7 @@ export interface FinishSubscriptions {
     input: Omit<FinishSubscription, "id">,
     pendingDispatch?: boolean,
   ): Promise<FinishRegistration>;
-  close(): Promise<void>;
+  close(options?: { settleTerminalDeliveries?: boolean }): Promise<void>;
 }
 interface Watch {
   records: FinishSubscription[];
@@ -89,6 +89,8 @@ interface Watch {
   pending: boolean;
   /** A final outcome is held for delivery, so the child's runtime is no longer needed. */
   captured?: boolean;
+  /** Keep the terminal receipt alive through persistence or acknowledged intent removal. */
+  settlingTerminal?: boolean;
   task?: Promise<void>;
 }
 function key(record: FinishSubscription): string {
@@ -208,43 +210,52 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
     for (const id of permissions)
       if (!requests.some((request) => request.id === id)) permissions.delete(id);
     const acknowledgments: Promise<unknown>[] = [];
-    for (const request of reason === "needs permission" ? requests : [undefined]) {
-      if (signal.aborted) return false;
-      if (request && permissions.has(request.id)) continue;
-      const title = result.final?.title ?? record.childAgentId;
-      const receipt = deps.messages().enqueue({
-        recipientId: record.callerAgentId,
-        prompt: formatFinishNotificationBody({
-          childAgentId: record.childAgentId,
-          serverId: record.serverId ?? deps.serverId,
-          title,
-          reason,
-          lastAssistantMessage: result.lastMessage,
-          permissionRequest: request,
-        }),
-        source: {
-          kind: "agent-notification",
-          agentId: record.childAgentId,
-          serverId: record.serverId ?? deps.serverId,
-          title,
-          event: finishNotificationEvents[reason],
-        },
-        activeTurnBehavior: "steer",
-        unarchive: false,
-        // The saved subscription notifies again after a restart.
-        replayedAfterRestart: true,
-      });
-      acknowledgments.push(
-        receipt.dispatched.then(() => {
-          if (request) permissions.add(request.id);
-          return undefined;
-        }),
-      );
-    }
-    await abortable(Promise.all(acknowledgments), signal).catch(async (error: unknown) => {
+    try {
+      for (const request of reason === "needs permission" ? requests : [undefined]) {
+        if (signal.aborted) return false;
+        if (closed) {
+          await persistOutcome(watch, reason, result);
+          return false;
+        }
+        if (request && permissions.has(request.id)) continue;
+        const title = result.final?.title ?? record.childAgentId;
+        watch.settlingTerminal = !isCheckpoint(reason);
+        const receipt = deps.messages().enqueue({
+          recipientId: record.callerAgentId,
+          prompt: formatFinishNotificationBody({
+            childAgentId: record.childAgentId,
+            serverId: record.serverId ?? deps.serverId,
+            title,
+            reason,
+            lastAssistantMessage: result.lastMessage,
+            permissionRequest: request,
+          }),
+          source: {
+            kind: "agent-notification",
+            agentId: record.childAgentId,
+            serverId: record.serverId ?? deps.serverId,
+            title,
+            event: finishNotificationEvents[reason],
+          },
+          activeTurnBehavior: "steer",
+          unarchive: false,
+          // The saved subscription notifies again after a restart.
+          replayedAfterRestart: true,
+        });
+        acknowledgments.push(
+          receipt.dispatched.then(() => {
+            if (request) permissions.add(request.id);
+            return undefined;
+          }),
+        );
+      }
+      await abortable(Promise.all(acknowledgments), signal);
+    } catch (error) {
+      // A later synchronous refusal can leave earlier permission receipts outstanding.
+      void Promise.allSettled(acknowledgments);
       if (!signal.aborted) await persistOutcome(watch, reason, result);
       throw error;
-    });
+    }
     if (signal.aborted) return false;
     if (reason === "is not running") await recordNotRunningReported(watch);
     return !isCheckpoint(reason);
@@ -314,6 +325,7 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
   }
   async function run(watch: Watch, group: Set<Watch>): Promise<void> {
     const signal = watch.controller.signal;
+    const stopped = () => closed || signal.aborted;
     if (!(await watch.decision) || signal.aborted) return;
     const record = {
       ...watch.records[0]!,
@@ -355,7 +367,7 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
       }
     }
     try {
-      while (!signal.aborted) {
+      while (!stopped()) {
         try {
           if (await suppressed(record)) {
             await remove(watch);
@@ -387,12 +399,14 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
           retries = 0;
           warned = false;
         } catch (error) {
-          if (signal.aborted) return;
+          watch.settlingTerminal = false;
+          if (stopped()) return;
           if (isRestartHoldError(error) && deps.waitForRestartHoldRelease) {
             // The caller is idle and a restart holds new turns. Retrying cannot succeed until the
             // hold ends, so wait for it once instead of retrying every few seconds. The durable
             // intent survives the restart itself.
             await deps.waitForRestartHoldRelease(signal);
+            await yieldTurn();
             continue;
           }
           // Delivery and storage failures retain the captured outcome and durable intent.
@@ -408,6 +422,7 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
         }
       }
     } finally {
+      if (closed) watch.controller.abort();
       await observation?.close();
     }
   }
@@ -495,11 +510,12 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
         else registering.delete(input.callerAgentId);
       });
     },
-    async close() {
+    async close(options) {
       closed = true;
       await mutations;
       for (const group of watches.values())
         for (const watch of group) {
+          if (options?.settleTerminalDeliveries && watch.settlingTerminal) continue;
           watch.controller.abort();
           watch.decide(false);
         }

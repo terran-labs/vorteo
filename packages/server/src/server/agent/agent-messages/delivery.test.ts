@@ -459,6 +459,51 @@ test("a deferred message never replaces a long turn and goes at its boundary", a
   expect(delivery.hasPending("coordinator")).toBe(false);
 });
 
+test("shutdown refuses both new replayable messages and an in-flight steer returning deferred", async () => {
+  const clock = createClock();
+  const prompts: string[][] = [];
+  let release!: (value: "deferred") => void;
+  const delivery = createAgentMessageDelivery({
+    schedule: clock.schedule,
+    dispatch: async (batch) => {
+      prompts.push([...batch.messageIds]);
+      if (batch.messageIds.includes("finish"))
+        return new Promise<"deferred">((resolve) => {
+          release = resolve;
+        });
+      return "turn_started";
+    },
+    onError: (error) => {
+      throw error;
+    },
+  });
+  const finish = {
+    recipientId: "parent",
+    messageId: "finish",
+    prompt: "Finished",
+    source: { kind: "agent-notification", agentId: "child", event: "finished" } as const,
+    replayedAfterRestart: true,
+  };
+  const receipt = delivery.enqueue(finish);
+  clock.advance(2000);
+  await settle();
+  const refusal = new Error("shutdown hold");
+  delivery.refuseReplayable(refusal);
+  expect(() => delivery.enqueue(finish)).toThrow(refusal);
+  release("deferred");
+  await expect(receipt.dispatched).rejects.toBe(refusal);
+  await settle();
+  expect(delivery.hasPending("parent")).toBe(false);
+  const ordinary = delivery.enqueue({
+    ...finish,
+    messageId: "ordinary",
+    replayedAfterRestart: false,
+  });
+  clock.advance(2001);
+  await expect(ordinary.dispatched).resolves.toBe("turn_started");
+  expect(prompts).toEqual([["finish"], ["ordinary"]]);
+});
+
 test("shutdown delivers deferred messages once and in order, and refuses replayable ones", async () => {
   const clock = createClock();
   const requests: Array<{ ids: string[]; deferWhenBusy: boolean }> = [];

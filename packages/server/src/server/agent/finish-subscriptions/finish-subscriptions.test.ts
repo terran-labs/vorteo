@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, test } from "vitest";
 import type { WaitForFinishResult } from "@getpaseo/client/internal/daemon-client";
-import type { AgentMessageDelivery } from "../agent-messages/index.js";
+import { createAgentMessageDelivery, type AgentMessageDelivery } from "../agent-messages/index.js";
 import { buildStoredAgentPayload } from "../agent-projections.js";
 import { createTestLogger } from "../../../test-utils/test-logger.js";
 import { AgentManager } from "../agent-manager.js";
@@ -79,6 +79,7 @@ async function scenario(
   removalFailures = 0,
   retryDelayMs = 1,
   waitForRestartHoldRelease?: (signal: AbortSignal) => Promise<void>,
+  lane?: AgentMessageDelivery,
 ) {
   const home = directory ?? (await mkdtemp(join(tmpdir(), "finish-recovery-")));
   if (!directory) homes.push(home);
@@ -99,7 +100,7 @@ async function scenario(
   let held = false;
   const service = createFinishSubscriptions({
     store,
-    messages: () => delivery,
+    messages: () => lane ?? delivery,
     open: observation.open.bind(observation),
     callerIsActive: async () => active,
     callerIsHeld: async () => held,
@@ -168,19 +169,34 @@ test("retains intent until parent dispatch acknowledgment, then restart sends no
 // At shutdown, agent message delivery refuses a notification still waiting for the coordinator's
 // turn as a restart hold. The stored outcome must arrive after restart, not a "not running" notice.
 test("a notification refused at shutdown is delivered once after restart with the child's report", async () => {
-  const first = await scenario(
-    undefined,
-    0,
-    1,
-    (signal) => new Promise((resolve) => signal.addEventListener("abort", resolve, { once: true })),
-  );
+  const first = await scenario(undefined, 0, 1, async () => {});
+  let attempts = 0;
+  first.delivery.enqueue = () => {
+    attempts++;
+    throw new RestartHoldError();
+  };
   await first.service.register(intent);
   await until(() => first.observation.waits.length === 1);
   first.observation.waits[0]!.result.resolve(outcome("idle"));
-  await until(() => first.delivery.prompts.length === 1);
-  first.delivery.acknowledgments[0]!.reject(new RestartHoldError());
+  await until(() => attempts >= 2);
+  const writing = deferred<void>();
+  const release = deferred<void>();
+  const put = first.store.put.bind(first.store);
+  first.store.put = async (record) => {
+    writing.resolve();
+    await release.promise;
+    await put(record);
+  };
+  const registering = first.service.register({ ...intent, childAgentId: "another" }, true);
+  await writing.promise;
+  const closing = first.service.close();
+  const atClose = attempts;
   await new Promise((resolve) => setImmediate(resolve));
-  await first.service.close();
+  expect(attempts).toBe(atClose);
+  release.resolve();
+  const registration = await registering;
+  await registration.reject();
+  await closing;
   const restarted = await scenario(first.home);
   await until(() => restarted.delivery.prompts.length === 1);
   expect(restarted.delivery.prompts[0]).toContain("finished");
@@ -189,6 +205,47 @@ test("a notification refused at shutdown is delivered once after restart with th
   restarted.delivery.acknowledgments[0]!.resolve("steered");
   await expect.poll(async () => (await restarted.store.list()).length).toBe(0);
 });
+
+test.each(["steered", "deferred"] as const)(
+  "shutdown settles an in-flight terminal steer returning %s",
+  async (disposition) => {
+    const started = deferred<void>();
+    const dispatched = deferred<"steered" | "deferred">();
+    const lane = createAgentMessageDelivery({
+      dispatch: async () => {
+        started.resolve();
+        return dispatched.promise;
+      },
+      schedule: (_delay, flush) => {
+        queueMicrotask(flush);
+        return () => {};
+      },
+      onError: (error) => {
+        throw error;
+      },
+    });
+    const first = await scenario(undefined, 0, 1, undefined, lane);
+    await first.service.register(intent);
+    await until(() => first.observation.waits.length === 1);
+    first.observation.waits[0]!.result.resolve(outcome("idle"));
+    await started.promise;
+    lane.refuseReplayable(new RestartHoldError());
+    const closing = first.service.close({ settleTerminalDeliveries: true });
+    await new Promise((resolve) => setImmediate(resolve));
+    dispatched.resolve(disposition);
+    await closing;
+    await lane.close();
+    const restarted = await scenario(first.home);
+    if (disposition === "deferred") {
+      await until(() => restarted.delivery.prompts.length === 1);
+      expect(restarted.delivery.prompts[0]).toContain("Partial work saved");
+      restarted.delivery.acknowledgments[0]!.resolve("steered");
+    }
+    await expect.poll(async () => (await restarted.store.list()).length).toBe(0);
+    expect(restarted.delivery.prompts).toHaveLength(disposition === "deferred" ? 1 : 0);
+    expect(restarted.observation.waits).toHaveLength(0);
+  },
+);
 
 test("restart coalesces predecessor and queued candidate into one settled notification", async () => {
   const first = await scenario();
