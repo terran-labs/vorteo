@@ -23,7 +23,7 @@ Check the advertised local addresses and actual routes first. Devices in the sam
 
 Then inspect both endpoints' UDP reachability, firewall policy, exit-node LAN access policy and, on macOS, Local Network permission for Tailscale or its extension. A [reported macOS permission issue](https://github.com/tailscale/tailscale/issues/21055) can leave the extension named IPNExtension in the permission prompt. This is a diagnostic candidate, not proof of the local cause. See Tailscale's [connection types](https://tailscale.com/docs/reference/connection-types) and [firewall guidance](https://tailscale.com/docs/integrations/firewalls).
 
-Recommend the smallest remedy supported by both peers' evidence. Do not disable security controls, open ports, alter ACLs, change Wi-Fi, reset permissions, disconnect Tailscale or restart services during a maintenance check. Ask for the missing access or operator decision. Route installation changes to Builds and preserve tracked lifecycle approvals. A local relay is a separate fallback design; it does not repair a blocked direct LAN path.
+Recommend the smallest remedy supported by both peers' evidence. Do not disable security controls, open ports, alter ACLs, change Wi-Fi, reset permissions, disconnect Tailscale or restart services during a maintenance check. Ask for the missing access or operator decision. Route installation changes to the build role and preserve tracked lifecycle approvals. A local relay is a separate fallback design; it does not repair a blocked direct LAN path.
 
 ## Acceptance and reporting
 

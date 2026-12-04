@@ -267,8 +267,8 @@ repeat these checks.
 Full maintenance delegation approves attaching either section (owner decision of
 2026-11-03) and, since 2026-11-07, the consumer deployment and channel rebind in
 steps 2 and 4, each after a thirty-second cancellation window. Without the grant
-the owner approves each step in installation controls. Builds submits each
-request below.
+the owner approves each step in installation controls. The build role submits
+each request below.
 
 1. Attach `previewBrokerDeployment` through a renewal. Prepare the protected
    participant scope first. Its `validUntil` must cover the renewal, its approval

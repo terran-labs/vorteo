@@ -6,7 +6,7 @@ user-invocable: true
 
 # Release stable
 
-Follow [Vorteo releases](../../../docs/release.md#vorteo-releases). Stable needs the owner's explicit request and goes only on a commit that already has its beta tag. Only Vorteo :: Builds tags.
+Follow [Vorteo releases](../../../docs/release.md#vorteo-releases). Stable needs the owner's explicit request and goes only on a commit that already has its beta tag. Only the build role tags.
 
 1. Pick the beta tag to promote and confirm the owner asked for that one.
 2. Run `node scripts/vorteo-release.mjs tag --channel stable --commit <beta-tagged commit> --dry-run`, then again without `--dry-run`. Add `--release` to publish the GitHub Release.
