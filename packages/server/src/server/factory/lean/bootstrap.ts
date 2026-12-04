@@ -70,6 +70,9 @@ import {
 } from "./runtime.js";
 import { createSecurityRuntime, readExactReviewEvidence } from "./security-runtime.js";
 import { createLeanStateStore } from "./state.js";
+import { createActivityLog } from "./activity.js";
+import { createLeanTriage } from "./triage.js";
+import { createConfinedTriageEvaluator, createTriageGitHubAdapter } from "./triage-ports.js";
 import { createShadowObservationStore } from "./shadow-observations.js";
 import { localRunnerBinding } from "./runner-provenance.js";
 import { recoverPausedLean, settleLeanStop } from "./pause.js";
@@ -102,6 +105,14 @@ const gitSha = z.string().regex(/^[a-f0-9]{40}$/u);
 const configSchema = FactoryConfigV1Schema.extend({
   version: z.literal(1),
   builder: z.looseObject({ provider: z.string().min(1).optional() }).optional(),
+  triage: z
+    .looseObject({
+      enabled: z.boolean().optional(),
+      intervalMinutes: z.number().min(5).max(1440).optional(),
+      maxAutoReadyPerPass: z.number().int().min(1).max(20).optional(),
+      excludeLabels: z.array(z.string().min(1)).max(50).optional(),
+    })
+    .optional(),
   scratch: z.boolean().optional(),
   runners: z
     .looseObject({
@@ -878,6 +889,7 @@ export function createLeanBootstrap(deps: LeanBootstrapDependencies) {
         })
         .catch((error: unknown) => {
           currentConfig = null;
+          noteIntakeAuthority(false, null);
           throw error;
         })
         .finally(() => {
@@ -964,25 +976,85 @@ export function createLeanBootstrap(deps: LeanBootstrapDependencies) {
     function permitsCoordinatedHost(current: ProjectRecord, latest: Config): boolean {
       return Boolean(hasSharedBudget && nativeHost(current) && roles(latest)?.listsMachine(here));
     }
-    async function executionMode(): Promise<ExecutionMode> {
+    let intakeHeld = false;
+    let intakeGeneration = 0;
+    let intakeAuthorityRevision: string | null = null;
+    function currentIntakeAuthorityRevision(
+      mode: ExecutionMode,
+      pauseId: string | null,
+    ): string | null {
+      if (
+        !allowsIssueEffects(mode) ||
+        !currentConfig ||
+        (usesCoordination && !holdsMachineLane(roles(currentConfig), "intake"))
+      ) {
+        return null;
+      }
+      return [
+        currentConfig.configCommit,
+        mode,
+        configuredPrimary(currentConfig) ?? "local",
+        pauseId ?? "",
+      ].join(":");
+    }
+    function noteIntakeAuthority(held: boolean, revision: string | null): number | null {
+      if (!held || !revision) {
+        if (intakeHeld || intakeAuthorityRevision !== null) {
+          intakeHeld = false;
+          intakeAuthorityRevision = null;
+          intakeGeneration += 1;
+        }
+        return null;
+      }
+      if (!intakeHeld || intakeAuthorityRevision !== revision) {
+        intakeHeld = true;
+        intakeAuthorityRevision = revision;
+        intakeGeneration += 1;
+      }
+      return intakeGeneration;
+    }
+    async function resolveExecutionState(): Promise<{
+      mode: ExecutionMode;
+      pauseId: string | null;
+    }> {
       const current = await projectRecord(projectId).catch((error: unknown) => {
         if (error instanceof InactiveProjectError) return null;
         throw error;
       });
-      if (!current || current.repository !== repository || currentConfig?.mode !== "lean")
-        return "fenced";
-      const primary = configuredPrimary(currentConfig);
-      if (!matchesInitialAuthority(currentConfig, primary)) return "fenced";
-      if (currentConfig?.shadow === "dry-run") return "dry-run";
-      if (placementRefusal(currentConfig)) return "fenced";
-      if (usesHostDispatch && !permitsCoordinatedHost(current, currentConfig)) {
-        return "fenced";
+      if (!current || current.repository !== repository || currentConfig?.mode !== "lean") {
+        return { mode: "fenced", pauseId: null };
       }
-      if (Boolean(currentConfig.scratch) !== Boolean(scratchProvider)) return "fenced";
-      if (!primary && !scratchProvider) return "fenced";
+      const pauseId = current.leanPauseId ?? null;
+      const primary = configuredPrimary(currentConfig);
+      if (!matchesInitialAuthority(currentConfig, primary)) {
+        return { mode: "fenced", pauseId };
+      }
+      if (currentConfig?.shadow === "dry-run") return { mode: "dry-run", pauseId };
+      if (placementRefusal(currentConfig)) return { mode: "fenced", pauseId };
+      if (usesHostDispatch && !permitsCoordinatedHost(current, currentConfig)) {
+        return { mode: "fenced", pauseId };
+      }
+      if (Boolean(currentConfig.scratch) !== Boolean(scratchProvider)) {
+        return { mode: "fenced", pauseId };
+      }
+      if (!primary && !scratchProvider) return { mode: "fenced", pauseId };
       const needsPublisher = !scratchProvider && (!usesHostDispatch || primary === here);
-      if (needsPublisher && !(await currentPublisher(current))) return "fenced";
-      return currentConfig.shadow ?? "live";
+      if (needsPublisher && !(await currentPublisher(current))) {
+        return { mode: "fenced", pauseId };
+      }
+      return { mode: currentConfig.shadow ?? "live", pauseId };
+    }
+    async function observeExecutionMode(): Promise<{
+      mode: ExecutionMode;
+      intakeRevision: string | null;
+    }> {
+      const { mode, pauseId } = await resolveExecutionState();
+      const intakeRevision = currentIntakeAuthorityRevision(mode, pauseId);
+      noteIntakeAuthority(intakeRevision !== null, intakeRevision);
+      return { mode, intakeRevision };
+    }
+    async function executionMode(): Promise<ExecutionMode> {
+      return (await observeExecutionMode()).mode;
     }
     async function requireIssueEffects(): Promise<void> {
       if (!allowsIssueEffects(await executionMode())) {
@@ -1561,6 +1633,12 @@ export function createLeanBootstrap(deps: LeanBootstrapDependencies) {
       };
     }
 
+    async function observeIntakeGeneration(): Promise<number | null> {
+      await refreshAuthority();
+      const { intakeRevision } = await observeExecutionMode();
+      return noteIntakeAuthority(intakeRevision !== null, intakeRevision);
+    }
+
     return {
       projectId,
       repository,
@@ -1691,10 +1769,15 @@ export function createLeanBootstrap(deps: LeanBootstrapDependencies) {
         },
       },
       async laneEpoch(lane) {
+        if (lane === "intake") return observeIntakeGeneration();
         return (await holds(lane)) ? 1 : null;
       },
       async fenceLane(lane, epoch) {
         if (usesCoordination) await refreshAuthority();
+        if (lane === "intake") {
+          const current = await observeIntakeGeneration();
+          return current !== null && current === epoch;
+        }
         return epoch === 1 && (await holds(lane));
       },
       async context() {
@@ -1827,6 +1910,105 @@ export function createLeanBootstrap(deps: LeanBootstrapDependencies) {
     });
     const children = new Map<number, { runtime: Runtime; unsubscribe: () => void }>();
     const ownsPeer = peer?.installation === options.here;
+    let triageStopped = false;
+    let triageEpoch = 0;
+    let triageActive = false;
+    let triageLaneEpoch: number | null = null;
+    let invalidateActiveTriage: (() => void) | null = null;
+    function invalidateTriageEpoch() {
+      if (triageActive || triageLaneEpoch !== null) {
+        triageActive = false;
+        triageLaneEpoch = null;
+        triageEpoch += 1;
+      }
+      invalidateActiveTriage?.();
+    }
+    const triageAccounts = createAccountTable({
+      projectId,
+      state,
+      accounts: options.runner.accounts,
+      roleAccounts: options.runner.roleAccounts,
+      accountDefinitions: options.runner.accountDefinitions,
+      accountPolicy: options.runner.accountPolicy,
+      now,
+    });
+    const triageActivity = createActivityLog(deps.paseoHome, projectId);
+    const triage = createLeanTriage({
+      paseoHome: deps.paseoHome,
+      projectId,
+      repository: options.repository,
+      now,
+      async readAuthority() {
+        if (triageStopped) return null;
+        const config = await options.refreshAuthority();
+        const mode = await options.executionMode();
+        const lane = await options.laneEpoch("intake");
+        if (mode !== "live" || !config?.triage?.enabled || lane === null) {
+          invalidateTriageEpoch();
+          return null;
+        }
+        if (!triageActive || triageLaneEpoch !== lane) {
+          triageActive = true;
+          triageLaneEpoch = lane;
+          triageEpoch += 1;
+        }
+        return { epoch: triageEpoch, policy: config.triage };
+      },
+      async verifyAuthority(pinnedEpoch) {
+        if (
+          triageStopped ||
+          !triageActive ||
+          triageLaneEpoch === null ||
+          pinnedEpoch !== triageEpoch
+        ) {
+          return false;
+        }
+        const config = await options.refreshAuthority();
+        const mode = await options.executionMode();
+        if (mode !== "live" || !config?.triage?.enabled) {
+          invalidateTriageEpoch();
+          return false;
+        }
+        const laneOk = await options.fenceLane("intake", triageLaneEpoch);
+        if (!laneOk) {
+          invalidateTriageEpoch();
+          return false;
+        }
+        return !triageStopped && triageActive && pinnedEpoch === triageEpoch;
+      },
+      github: createTriageGitHubAdapter({
+        github: options.github,
+        repository: options.repository,
+        activeIssues: () => children.keys(),
+      }),
+      ownerThread: options.operations.ownerThread,
+      questions: options.operations.questions,
+      evaluator: createConfinedTriageEvaluator({
+        projectId,
+        installation: options.here,
+        accounts: triageAccounts,
+        projects: deps.workspace.projects,
+        workspaces: deps.workspace.workspaces,
+        agentManager: deps.runner.agentManager,
+        createAgent: deps.runner.createAgent,
+        allowHostCodexNoTools: Boolean(deps.managedBuilderPublication),
+        logger: deps.logger,
+        isStopped: () => triageStopped,
+      }),
+      async logActivity(entry) {
+        await triageActivity.append(entry);
+      },
+      onError(err) {
+        deps.logger.warn({ err, projectId }, "Lean Factory triage pass failed");
+      },
+    });
+    invalidateActiveTriage = () => triage.invalidateAuthority();
+    async function triggerTriage() {
+      const result = await triage.tick();
+      if (result && (result.autoReady.length > 0 || result.reconciledApprovals.length > 0)) {
+        wake();
+      }
+    }
     async function stopChildren(reason?: Parameters<LeanModePort["stop"]>[1]) {
       for (const [issue, child] of children) {
         if (!reason) child.runtime.detach();
@@ -1843,6 +2025,7 @@ export function createLeanBootstrap(deps: LeanBootstrapDependencies) {
       if (mode === "live") {
         delivery?.tick();
         if (config?.release?.checkout && !delivery) void attachDelivery();
+        if (config?.triage?.enabled) void triggerTriage();
       } else if (mode === "review-rehearsal" && config?.release) {
         await options.observeShadow?.(mode, [
           {
@@ -1856,41 +2039,16 @@ export function createLeanBootstrap(deps: LeanBootstrapDependencies) {
       }
     }
 
-    async function reconcile() {
-      if (options.pausedMachineCleanupForIssue && (await options.isOwnerPaused())) return;
-      const config = await options.refreshAuthority();
-      const refusal = placementRefusal(config);
-      if (refusal && refusal !== lastPlacementRefusal && config?.shadow !== "dry-run") {
-        deps.logger.warn({ projectId }, refusal);
-      }
-      lastPlacementRefusal = refusal;
-      const mode = await options.executionMode();
-      if (!allowsIssueEffects(mode)) {
-        if (options.pausedMachineCleanupForIssue && (await options.isOwnerPaused())) return;
-        await stopChildren();
-        if (mode === "dry-run") await discoverLeanIssues(options, mode);
-        return;
-      }
-      await observeOrAdvanceDelivery(mode, config);
-      const publisher = await options.resolveBuilderPublisher();
-      if (publisher !== attachedPublisher) {
-        await stopChildren();
-        attachedPublisher = publisher;
-      }
-      const { discovered, queueReady } = await discoverLeanIssues(options);
-      await group.syncCapacityWaits(queueReady);
-      await options
-        .cleanClosedClaims?.()
-        .catch((error) =>
-          deps.logger.warn(
-            { err: error, projectId },
-            "Factory could not finish cleaning closed issue claims",
-          ),
-        );
+    async function admitDiscoveredIssues(
+      discovered: readonly number[],
+      publisher: Options["builderPublication"],
+      mode: ExecutionMode,
+    ) {
       const slots = Math.max(1, (await state.read(projectId)).local.runners);
       for (const issue of discovered) {
         if (children.has(issue)) continue;
         if (children.size >= slots) break;
+        if (mode === "live" && !(await triage.verifyDispatchSafety(issue))) continue;
         const runtime = createLeanRuntime(
           {
             ...options,
@@ -1898,6 +2056,8 @@ export function createLeanBootstrap(deps: LeanBootstrapDependencies) {
             github: options.githubForIssue(issue),
             builderPublication: publisher,
             pausedMachineCleanup: options.pausedMachineCleanupForIssue?.(issue),
+            verifyTriageApproval: (facts, trusted) =>
+              triage.verifyBriefSnapshot(issue, facts, trusted),
             async executionMode() {
               const current = await options.executionMode();
               if (
@@ -1920,6 +2080,41 @@ export function createLeanBootstrap(deps: LeanBootstrapDependencies) {
           deps.logger.warn({ err: error, projectId, issue }, "Lean Factory issue recovery failed");
         }
       }
+    }
+
+    async function reconcile() {
+      if (options.pausedMachineCleanupForIssue && (await options.isOwnerPaused())) return;
+      const config = await options.refreshAuthority();
+      const refusal = placementRefusal(config);
+      if (refusal && refusal !== lastPlacementRefusal && config?.shadow !== "dry-run") {
+        deps.logger.warn({ projectId }, refusal);
+      }
+      lastPlacementRefusal = refusal;
+      const mode = await options.executionMode();
+      if (!allowsIssueEffects(mode)) {
+        invalidateTriageEpoch();
+        if (options.pausedMachineCleanupForIssue && (await options.isOwnerPaused())) return;
+        await stopChildren();
+        if (mode === "dry-run") await discoverLeanIssues(options, mode);
+        return;
+      }
+      await observeOrAdvanceDelivery(mode, config);
+      const publisher = await options.resolveBuilderPublisher();
+      if (publisher !== attachedPublisher) {
+        await stopChildren();
+        attachedPublisher = publisher;
+      }
+      const { discovered, queueReady } = await discoverLeanIssues(options);
+      await group.syncCapacityWaits(queueReady);
+      await options
+        .cleanClosedClaims?.()
+        .catch((error) =>
+          deps.logger.warn(
+            { err: error, projectId },
+            "Factory could not finish cleaning closed issue claims",
+          ),
+        );
+      await admitDiscoveredIssues(discovered, publisher, mode);
       if (children.size === 0) {
         await group.noteIdlePoll();
         return;
@@ -1952,9 +2147,12 @@ export function createLeanBootstrap(deps: LeanBootstrapDependencies) {
       },
       reconcile,
       async inspectDeadlines() {
-        await options.refreshAuthority();
+        const config = await options.refreshAuthority();
         const mode = await options.executionMode();
-        if (mode === "live") delivery?.tick();
+        if (mode === "live") {
+          delivery?.tick();
+          if (config?.triage?.enabled) void triggerTriage();
+        }
         if (allowsIssueEffects(mode)) await group.tickWatchdog();
       },
       subscribe(listener: () => void) {
@@ -1964,6 +2162,9 @@ export function createLeanBootstrap(deps: LeanBootstrapDependencies) {
         };
       },
       async stop(reason: Parameters<LeanModePort["stop"]>[1]) {
+        triageStopped = true;
+        invalidateTriageEpoch();
+        triage.stop();
         deliveryControl.stop();
         if (deliveries.get(projectId) === deliveryControl) deliveries.delete(projectId);
         groups.delete(projectId);

@@ -93,6 +93,24 @@ After the merge, choose Check merged policy. The confirm button stays off until 
 
 Lean Leads leave merging, labeling, installation and account changes to their owners. On Vorteo's own repository, integrating into `main`, publishing, installing and restarting stay with Vorteo :: Builds; see [task delivery](task-delivery.md).
 
+### Automated Lean triage
+
+Lean Factory still dispatches Builders only for issues carrying `factory:ready`. A repository can opt into automated triage on its primary Host by adding a `triage` section to `.github/vorteo-factory.json`:
+
+```json
+"triage": {
+  "enabled": true,
+  "intervalMinutes": 30,
+  "maxAutoReadyPerPass": 5,
+  "excludeLabels": ["needs-owner", "built-unshipped", "factory:blocked", "later"]
+}
+```
+
+On each scheduled pass, the live primary Host skips issues that already carry `factory:ready`, `factory:blocked`, an active claim branch, or any label in `excludeLabels`, failing closed if claim status cannot be read. For each remaining open issue, the daemon deterministically verifies full authorship and edit history before running a short-lived, zero-tool-effects evaluation session isolated to that single issue:
+
+- **Trusted-author issues only:** When the issue was authored and edited exclusively by trusted repository approvers and its isolated evaluation confirms a clear goal, concrete scope, and actionable acceptance criteria, the daemon checks authority and claim state, records a revision-bound approval fingerprint with provenance, applies the advisory `factory:ready` label (rolling it back on best-effort post-write race detection), and verifies that recorded fingerprint against the exact issue snapshot handed to the Builder (up to `maxAutoReadyPerPass`).
+- **Third-party contributors and ambiguous issues:** Any issue authored, body-edited, or retitled by an outside account never enters auto-ready evaluation and can never be auto-labeled or skipped. Instead, triage runs a separate summary-only evaluation, persists a revision-pinned Open Question batch on the project's Lead thread, and waits for explicit owner approval. When you answer, the daemon records the revision-bound owner approval fingerprint, applies the advisory `factory:ready` label with best-effort post-write rollback on concurrent edits, and verifies the exact Builder input snapshot before dispatch.
+
 ### Approve a Lean delivery recipe
 
 On the installation Host, open the project's Lean Releases screen and unlock owner controls. Inspect the delivery recipe before approving it. Check the repository, default branch, full commit SHA, commands, declared recipe files and digest. Include the scripts that implement the release steps in `releaseRecipeFiles` so their contents are covered by the approval.

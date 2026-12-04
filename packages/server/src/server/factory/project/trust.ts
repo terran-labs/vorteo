@@ -210,6 +210,67 @@ export async function labelApproves(event: LabelEvent, trusted: TrustedAccounts)
 
 export type IssueTrust = { trusted: true } | { trusted: false; reason: string };
 
+export type TriageAuthorTrust =
+  | { trustedAuthorOnly: true; author: string }
+  | { trustedAuthorOnly: false; reason: string; actor: string | null };
+
+/**
+ * Strict authorship check for automated triage: true only when a trusted account authored the
+ * issue, no untrusted account ever edited its body or renamed its title, and the edit history
+ * fits within one GraphQL page. Any third-party contribution fails closed so it requires explicit
+ * owner confirmation before `factory:ready` can be applied.
+ */
+export async function isTrustedAuthorOnly(
+  facts: Pick<IssueFacts, "number" | "author" | "createdAt" | "userContentEdits" | "timelineItems">,
+  trusted: TrustedAccounts,
+): Promise<TriageAuthorTrust> {
+  const n = facts.number;
+  if (facts.userContentEdits.totalCount > facts.userContentEdits.nodes.length) {
+    return {
+      trustedAuthorOnly: false,
+      actor: null,
+      reason: `Issue #${n} has more than ${PAGE} body edits, so automated triage cannot verify every editor.`,
+    };
+  }
+  if (facts.timelineItems.nodes.length >= PAGE) {
+    return {
+      trustedAuthorOnly: false,
+      actor: null,
+      reason: `Issue #${n} reached the ${PAGE}-event timeline limit, so automated triage cannot verify every title edit.`,
+    };
+  }
+  const authorLogin = facts.author?.login ?? null;
+  if (!(await trusted(authorLogin))) {
+    return {
+      trustedAuthorOnly: false,
+      actor: authorLogin,
+      reason: `Issue #${n} was authored by ${authorLogin ? `@${authorLogin}` : "a deleted account"}, which is not a trusted repository approver.`,
+    };
+  }
+  for (const edit of facts.userContentEdits.nodes) {
+    const editor = edit.editor?.login ?? null;
+    if (!(await trusted(editor))) {
+      return {
+        trustedAuthorOnly: false,
+        actor: editor,
+        reason: `Issue #${n} body was edited by ${editor ? `@${editor}` : "a deleted account"} at ${edit.editedAt}.`,
+      };
+    }
+  }
+  for (const item of facts.timelineItems.nodes) {
+    if (item.__typename !== "RenamedTitleEvent") continue;
+    const renameActor = item.actor?.login ?? null;
+    if (!(await trusted(renameActor))) {
+      return {
+        trustedAuthorOnly: false,
+        actor: renameActor,
+        reason: `Issue #${n} title was renamed by ${renameActor ? `@${renameActor}` : "a deleted account"} at ${item.createdAt}.`,
+      };
+    }
+  }
+  return { trustedAuthorOnly: true, author: authorLogin! };
+}
+
 /**
  * Trusted when a trusted account applied factory:ready after the issue was
  * last written by anyone else: its creation by an outside author, an outside edit of its body or

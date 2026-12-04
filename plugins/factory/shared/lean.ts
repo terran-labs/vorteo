@@ -299,6 +299,22 @@ export const FactoryConfigV1Schema = z.looseObject({
       maxSendBacks: z.number().int().nonnegative().optional(),
     })
     .optional(),
+  /**
+   * Automated backlog triage on the primary Host. Opt-in per repository; dispatch still requires
+   * `factory:ready`. Only daemon-verified trusted-author issues with no untrusted edits may be
+   * labeled automatically; third-party or ambiguous issues always require owner confirmation.
+   */
+  triage: z
+    .looseObject({
+      enabled: z.boolean().optional(),
+      /** Minimum minutes between scheduled triage scans. Default 30, minimum 5. */
+      intervalMinutes: z.number().min(5).max(1440).optional(),
+      /** Maximum qualified trusted-author issues labeled `factory:ready` per pass. Default 5. */
+      maxAutoReadyPerPass: z.number().int().min(1).max(20).optional(),
+      /** Labels that keep an issue out of automated triage. */
+      excludeLabels: z.array(z.string().min(1)).max(50).optional(),
+    })
+    .optional(),
   setupChecks: z
     .array(
       z.looseObject({ id: z.string().min(1), enabled: z.boolean(), reason: z.string().optional() }),

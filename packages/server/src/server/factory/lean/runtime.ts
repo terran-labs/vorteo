@@ -3,7 +3,14 @@ import { matchesGlob } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { claimMarker, FactoryGitHubError } from "../project/claims.js";
-import { issueBrief, issueTrust, readIssueFacts, readTrustedAccounts } from "../project/trust.js";
+import {
+  issueBrief,
+  issueTrust,
+  readIssueFacts,
+  readTrustedAccounts,
+  type IssueFacts,
+  type TrustedAccounts,
+} from "../project/trust.js";
 import { BuilderGitRefusal, type BuilderPublishReceipt } from "./builder-git.js";
 import {
   builderPlanInstructions,
@@ -191,6 +198,8 @@ export interface LeanRuntimeOptions extends GitHubOptions {
     readyForAcceptance(issue: number, head: string): Promise<boolean>;
     reconcileSecondary(issue: number): Promise<boolean>;
   };
+  /** Optional revision-bound triage approval check run on the exact facts snapshot passed to the Builder brief. */
+  verifyTriageApproval?: (facts: IssueFacts, trusted: TrustedAccounts) => Promise<void>;
   machineReviewPolicy?(): Promise<MergeReviewPolicy | null>;
   machineRunnerPlacement?(): Promise<{ configCommit: string; placement: "host" } | null>;
   projectId: string;
@@ -1634,6 +1643,7 @@ export function createLeanRuntime(options: LeanRuntimeOptions, shared?: LeanOper
     ]);
     const trust = await issueTrust(facts, trusted);
     if (!trust.trusted) throw new Error(trust.reason);
+    await options.verifyTriageApproval?.(facts, trusted);
     return issueBrief(facts, trusted);
   }
 
