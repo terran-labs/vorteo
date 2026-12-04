@@ -410,7 +410,7 @@ describe("toAgentPayload", () => {
     });
   });
 
-  it("strips MCP metadata from stored wire payloads while preserving private persistence", () => {
+  it("strips MCP and system prompt metadata from stored wire payloads while preserving private persistence", () => {
     const record = toStoredAgentRecord(
       createManagedAgent({
         provider: "codex",
@@ -420,6 +420,8 @@ describe("toAgentPayload", () => {
           sessionId: "persist-stored",
           metadata: {
             conversationId: "conversation-stored",
+            systemPrompt: "Large system prompt retained on disk",
+            daemonAppendSystemPrompt: "Large daemon append prompt retained on disk",
             mcpServers: {
               hub: {
                 type: "http",
@@ -435,6 +437,8 @@ describe("toAgentPayload", () => {
 
     expect(record.persistence?.metadata).toEqual({
       conversationId: "conversation-stored",
+      systemPrompt: "Large system prompt retained on disk",
+      daemonAppendSystemPrompt: "Large daemon append prompt retained on disk",
       mcpServers: {
         hub: {
           type: "http",
@@ -444,6 +448,32 @@ describe("toAgentPayload", () => {
     });
     expect(payload.persistence?.metadata).toEqual({
       conversationId: "conversation-stored",
+    });
+  });
+
+  it("strips system prompts from live wire persistence metadata without mutating the handle", () => {
+    const agent = createManagedAgent({
+      provider: "codex",
+      config: { provider: "codex" },
+      persistence: {
+        provider: "codex",
+        sessionId: "persist-live-prompts",
+        metadata: {
+          systemPrompt: "Large live system prompt",
+          daemonAppendSystemPrompt: "Large live daemon append prompt",
+        },
+      },
+    });
+
+    const payload = toAgentPayload(agent);
+
+    expect(payload.persistence).toEqual({
+      provider: "codex",
+      sessionId: "persist-live-prompts",
+    });
+    expect(agent.persistence?.metadata).toEqual({
+      systemPrompt: "Large live system prompt",
+      daemonAppendSystemPrompt: "Large live daemon append prompt",
     });
   });
 
