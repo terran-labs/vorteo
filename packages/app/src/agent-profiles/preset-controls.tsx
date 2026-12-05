@@ -3,7 +3,7 @@ import { EnvironmentPresetMenu } from "./environment-preset-menu";
 import { AccountDisconnectedIcon } from "@/provider-usage/reconnect-control";
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import type { AgentProfile } from "@getpaseo/protocol/messages";
-import type { ProviderSnapshotEntry } from "@getpaseo/protocol/agent-types";
+import type { AgentFeature, ProviderSnapshotEntry } from "@getpaseo/protocol/agent-types";
 import { Text, View } from "react-native";
 import { useWindowDimensions } from "@/appearance/interface-geometry";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
@@ -22,6 +22,7 @@ import { canonicalProfileId } from "@getpaseo/protocol/provider-preferences";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { selectedPresetPresentation } from "./selected-preset-presentation";
 import { effectiveReasoning } from "./shared-choices";
+import { activeConfiguration } from "./active-configuration";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 
 const PROFILE_SNAP_POINTS = ["90%"];
@@ -64,6 +65,9 @@ interface PresetControlsProps {
   currentProvider?: string;
   currentModel?: string | null;
   currentThinkingOptionId?: string | null;
+  /** A running conversation's permissions and feature values, for its caption without a profile. */
+  currentModeId?: string | null;
+  currentFeatures?: readonly AgentFeature[];
   quotaPausedAt?: string;
   onEdit?: () => void;
   disabled: boolean;
@@ -156,6 +160,8 @@ export function PresetControls({
   currentProvider,
   currentModel,
   currentThinkingOptionId,
+  currentModeId,
+  currentFeatures,
   disabled,
   openRequested = false,
   onOpenRequestHandled,
@@ -233,20 +239,53 @@ export function PresetControls({
     currentModel,
     currentThinkingOptionId,
   });
-  const { triggerLabel, showWarning, showRing, remaining, statusLabel, accessibilityLabel } =
-    selectedPresetPresentation({
-      compactName,
-      selectedProfileId,
-      selectedProfileName,
+  const configuration = useMemo(
+    () =>
+      activeConfiguration({
+        settings: {
+          provider: currentProvider,
+          model: currentModel,
+          thinkingOptionId: currentThinkingOptionId,
+          modeId: currentModeId,
+          features: currentFeatures,
+        },
+        entry: entries?.find((entry) => entry.provider === currentProvider),
+        definitions,
+        providers: config?.providers,
+      }),
+    [
       currentProvider,
-      selected,
-      definitions,
+      currentModel,
+      currentThinkingOptionId,
+      currentModeId,
+      currentFeatures,
       entries,
-      view,
-      now,
-      resetCounts,
-      reasoningLabel: reasoning?.label,
-    });
+      definitions,
+      config?.providers,
+    ],
+  );
+  const {
+    triggerLabel,
+    describesConversation,
+    showWarning,
+    showRing,
+    remaining,
+    statusLabel,
+    accessibilityLabel,
+  } = selectedPresetPresentation({
+    compactName,
+    selectedProfileId,
+    selectedProfileName,
+    currentProvider,
+    selected,
+    definitions,
+    entries,
+    view,
+    now,
+    resetCounts,
+    reasoningLabel: reasoning?.label,
+    configuration,
+  });
   const fit = usePickerFit(desktopPlacement, anchorRef, setOpen);
   const show = fit.show;
   const select = useCallback(
@@ -285,7 +324,11 @@ export function PresetControls({
     );
   return (
     <View ref={controlsRef} style={controlsStyle} testID="preset-controls">
-      <View ref={anchorRef} collapsable={false} style={styles.trigger}>
+      <View
+        ref={anchorRef}
+        collapsable={false}
+        style={describesConversation ? styles.settingsTrigger : styles.trigger}
+      >
         <ComboboxTrigger
           style={styles.toolbarTrigger}
           accessibilityRole="button"
@@ -369,6 +412,8 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.spacing[2],
   },
   trigger: { minWidth: 0, maxWidth: 360, flexShrink: 1 },
+  // Four settings and a matching profile outgrow a profile name's width; narrow composers shrink it.
+  settingsTrigger: { minWidth: 0, maxWidth: 520, flexShrink: 1 },
   toolbarText: {
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.base,

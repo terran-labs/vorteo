@@ -1602,6 +1602,9 @@ export const AgentControls = memo(function AgentControls({
   const quotaPausedAt = useSessionStore(
     (state) => state.sessions[serverId]?.agents.get(agentId)?.quotaPausedAt,
   );
+  const currentModeId = useSessionStore(
+    (state) => state.sessions[serverId]?.agents.get(agentId)?.currentModeId,
+  );
   const pickerRequested = useIsProfilePickerRequested({ serverId, agentId });
   const agent = useSessionStore(
     useShallow((state) => selectAgentControlsSlice(state, serverId, agentId)),
@@ -1869,6 +1872,8 @@ export const AgentControls = memo(function AgentControls({
           currentProvider={agent.provider}
           currentModel={modelSelection.activeModelId}
           currentThinkingOptionId={modelSelection.selectedThinkingId}
+          currentModeId={currentModeId}
+          currentFeatures={agent.features}
           onEdit={handleEditAgentProfiles}
           disabled={!client}
         />
