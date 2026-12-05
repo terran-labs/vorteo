@@ -75,6 +75,7 @@ import {
   type ImportProviderSessionContext,
   type ImportProviderSessionInput,
   type ListImportableSessionsOptions,
+  type NativeSessionLocation,
   type ProviderCatalog,
   type ProviderRefreshContext,
   type ResolveAgentDefaultModeInput,
@@ -153,6 +154,7 @@ import {
   type CodexAppServerTraceContext,
 } from "./codex/app-server-transport.js";
 import { type CodexUserMessageTurnIndex, revertCodexConversation } from "./codex/rewind.js";
+import { carryCodexSession } from "./codex/session-carry.js";
 import {
   type CodexHistoryRow,
   CodexThreadHistoryTooLargeError,
@@ -8990,6 +8992,46 @@ export class CodexAppServerAgentClient implements AgentClient {
     } finally {
       await client.dispose();
     }
+  }
+
+  async locateNativeSession(
+    handle: AgentPersistenceHandle,
+    launchEnv?: Record<string, string>,
+  ): Promise<NativeSessionLocation | null> {
+    if (!(handle.nativeHandle ?? handle.sessionId)) return null;
+    const env = buildCodexAppServerEnv(this.runtimeSettings, launchEnv);
+    return { handle, home: resolveCodexHomeDir(env), backend: this.nativeSessionBackend(env) };
+  }
+
+  /** Copies another Codex account's thread into this account's `CODEX_HOME`. */
+  async carryNativeSession(
+    source: NativeSessionLocation,
+    launchEnv?: Record<string, string>,
+  ): Promise<AgentPersistenceHandle | null> {
+    const threadId = source.handle.nativeHandle ?? source.handle.sessionId;
+    if (!threadId || (await isPrivateAcceptanceNativeSession("codex", threadId))) return null;
+    const env = buildCodexAppServerEnv(this.runtimeSettings, launchEnv);
+    if (source.backend !== this.nativeSessionBackend(env)) return null;
+    const carried = await carryCodexSession({
+      threadId,
+      sourceHome: source.home,
+      targetHome: resolveCodexHomeDir(env),
+    });
+    if (!carried) return null;
+    // The target's own configuration applies; none of the source account's settings ride along.
+    const cwd = source.handle.metadata?.cwd;
+    return {
+      provider: CODEX_PROVIDER,
+      sessionId: threadId,
+      nativeHandle: threadId,
+      metadata: { provider: CODEX_PROVIDER, threadId, ...(typeof cwd === "string" ? { cwd } : {}) },
+    };
+  }
+
+  /** The model provider and endpoint this account's threads were produced by. */
+  private nativeSessionBackend(env: NodeJS.ProcessEnv): string {
+    const provider = this.customProviderConfig()?.model_provider ?? "openai";
+    return [provider, env.OPENAI_BASE_URL?.trim().replace(/\/+$/, "") ?? ""].join(" ").trim();
   }
 
   async importSession(input: ImportProviderSessionInput, context: ImportProviderSessionContext) {

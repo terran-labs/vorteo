@@ -13,7 +13,7 @@ interface ProfileSwitchMarkerProps {
   serverId: string;
 }
 
-/** Divider where a thread moved to another account and started a new native session. */
+/** Divider where a thread moved to another account or profile. */
 export const ProfileSwitchMarker = memo(function ProfileSwitchMarker({
   item,
   serverId,
@@ -71,9 +71,11 @@ function ProfileSwitchDetail({ item }: { item: ProfileSwitchItem }) {
         </Text>
       ) : null}
       <Text style={styles.metadata}>
-        {t("message.profileSwitch.carriedContext", {
-          chars: item.carriedContextChars.toLocaleString(),
-        })}
+        {item.nativeSession
+          ? t("message.profileSwitch.carriedSession")
+          : t("message.profileSwitch.carriedContext", {
+              chars: item.carriedContextChars.toLocaleString(),
+            })}
       </Text>
     </View>
   );

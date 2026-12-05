@@ -728,6 +728,7 @@ export function createHostedAgentClient(input: {
     listFeatures: inner.listFeatures?.bind(inner),
     listImportableSessions: inner.listImportableSessions?.bind(inner),
     importSession: inner.importSession?.bind(inner),
+    ...nativeSessionCarry(inner),
     assertPublicHistory: inner.assertPublicHistory?.bind(inner),
     isAvailable: (signal, options) => inner.isAvailable(signal, options),
     getDiagnostic: inner.getDiagnostic?.bind(inner),
@@ -740,4 +741,14 @@ export function createHostedAgentClient(input: {
     unarchiveNativeSession: inner.unarchiveNativeSession?.bind(inner),
     shutdown: inner.shutdown?.bind(inner),
   } satisfies { [K in keyof Required<AgentClient>]: AgentClient[K] };
+}
+
+/** An account switch carries a native session between account homes, outside the session host. */
+function nativeSessionCarry(inner: AgentClient): {
+  [K in "locateNativeSession" | "carryNativeSession"]: AgentClient[K];
+} {
+  return {
+    locateNativeSession: inner.locateNativeSession?.bind(inner),
+    carryNativeSession: inner.carryNativeSession?.bind(inner),
+  };
 }

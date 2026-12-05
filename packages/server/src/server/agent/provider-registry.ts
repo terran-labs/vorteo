@@ -622,6 +622,19 @@ function wrapClientProvider(
           { ...options, configuredModelIds },
         ),
       ),
+    locateNativeSession: inner.locateNativeSession
+      ? (handle, launchEnv) =>
+          inner.locateNativeSession!({ ...handle, provider: inner.provider }, launchEnv)
+      : undefined,
+    carryNativeSession: inner.carryNativeSession
+      ? async (source, launchEnv) => {
+          const carried = await inner.carryNativeSession!(
+            { ...source, handle: { ...source.handle, provider: inner.provider } },
+            launchEnv,
+          );
+          return carried ? { ...carried, provider } : null;
+        }
+      : undefined,
     fetchCatalog: async (options, context) => {
       const catalog = await inner.fetchCatalog({ ...options, providerOptions }, context);
       return {

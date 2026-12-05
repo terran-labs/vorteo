@@ -377,7 +377,7 @@ export interface ProfileSwitchEndpoint {
   profileName?: string;
 }
 
-/** Marks where a thread moved to another account or profile and started a new native session. */
+/** Marks where a thread moved to another account or profile. */
 export interface ProfileSwitchTimelineItem {
   type: "profile_switch";
   switchId: string;
@@ -386,6 +386,8 @@ export interface ProfileSwitchTimelineItem {
   to: ProfileSwitchEndpoint;
   /** Characters of recorded conversation given to the new session as context. */
   carriedContextChars: number;
+  /** True when the native session itself was carried to the target account and resumed. */
+  nativeSession?: boolean;
 }
 
 export interface PluginTimelineItem {

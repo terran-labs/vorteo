@@ -940,10 +940,11 @@ export const en = {
       fromProfile: "Previous profile: {{name}}",
       toProfile: "New profile: {{name}}",
       carriedContext: "Carried {{chars}} characters of recent conversation as context.",
+      carriedSession: "Carried the whole session, including tool results and earlier context.",
       confirm: {
         title: "Switch to {{name}}",
         warning:
-          "Switching moves this thread to the selected account and starts a new session there. The new model receives up to 30 recent messages as context, which uses extra tokens and loses tool results and other provider-private state, so avoid switching routinely. It is a good option when one of your accounts reaches its limit.",
+          "Switching moves this thread to the selected account or profile. Where the provider allows it, on the same account or between two accounts of the same provider, the whole session moves with it. Otherwise a new session starts there with up to 30 recent messages as context, and loses tool results and other provider-private state. Either way the new account reads the conversation again, which uses extra tokens, so avoid switching routinely. It is a good option when one of your accounts reaches its limit.",
         switch: "Switch in this thread",
         switching: "Switching...",
         stopAndSwitch: "Stop turn and switch",

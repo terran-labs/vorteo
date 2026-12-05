@@ -1037,6 +1037,7 @@ export const ProfileSwitchTimelineItemSchema = z.object({
   from: ProfileSwitchEndpointSchema,
   to: ProfileSwitchEndpointSchema,
   carriedContextChars: z.number().nonnegative(),
+  nativeSession: z.boolean().optional(),
 });
 
 // zod-aot 0.20.4 miscompiles this as a nested discriminated union by omitting

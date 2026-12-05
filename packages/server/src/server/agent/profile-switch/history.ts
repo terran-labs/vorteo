@@ -22,7 +22,9 @@ export type SwitchHistoryEvent = z.infer<typeof SwitchHistoryEventSchema>;
 /**
  * Provider history covers only the current native session, which lives in the current
  * account's home. Everything the thread showed before its latest switch, ending with that
- * switch's marker, is retained and replayed first. Each switch retains only the rows after
+ * switch's marker, is retained and replayed first. A switch that carried the native session
+ * retains nothing: the session still holds that history, and the next retaining switch stores
+ * the rows since the previous retaining one. Each switch retains only the rows after
  * the previous switch's marker; earlier rows already live in that switch's segment.
  */
 export function* selectSwitchSegmentEvents(
@@ -49,6 +51,51 @@ export function* selectSwitchSegmentEvents(
     };
   }
   yield { timestamp: record.switchedAt, item: record.marker };
+}
+
+/**
+ * Splits a thread's switches at its current native session. `carried` is the trailing run of
+ * switches that carried that session: it holds their history itself, so they retain no segment.
+ * `retained` is the switch before them, whose segment chain holds everything older.
+ */
+export function splitCarriedSwitches(records: readonly ProfileSwitchRecord[] | undefined): {
+  retained: ProfileSwitchRecord | undefined;
+  carried: ProfileSwitchRecord[];
+} {
+  const all = records ?? [];
+  let start = all.length;
+  while (start > 0 && all[start - 1].marker.nativeSession) start -= 1;
+  return { retained: all[start - 1], carried: all.slice(start) };
+}
+
+/**
+ * A carried native session replays its whole history but not the markers of the switches that
+ * carried it. Places each marker before the first provider event recorded after its switch, or
+ * at the end. Time only positions markers: no provider event is dropped or repeated.
+ */
+export async function* insertCarriedSwitchMarkers(
+  history: AsyncIterable<AgentStreamEvent> | Iterable<AgentStreamEvent>,
+  provider: AgentProvider,
+  carried: readonly ProfileSwitchRecord[],
+): AsyncGenerator<AgentStreamEvent> {
+  let next = 0;
+  const marker = (record: ProfileSwitchRecord): AgentStreamEvent => ({
+    type: "timeline",
+    provider,
+    timestamp: record.switchedAt,
+    item: record.marker,
+  });
+  for await (const event of history) {
+    if (event.type === "timeline" && event.timestamp) {
+      const at = Date.parse(event.timestamp);
+      while (next < carried.length && at > Date.parse(carried[next].switchedAt)) {
+        yield marker(carried[next]);
+        next += 1;
+      }
+    }
+    yield event;
+  }
+  for (; next < carried.length; next += 1) yield marker(carried[next]);
 }
 
 export async function* prependSwitchHistory(

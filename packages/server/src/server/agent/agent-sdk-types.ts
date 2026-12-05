@@ -214,6 +214,18 @@ export interface AgentPersistenceHandle {
   metadata?: AgentMetadata;
 }
 
+/** Where one account keeps a native session, for another account of its family to carry. */
+export interface NativeSessionLocation {
+  handle: AgentPersistenceHandle;
+  /** The account's own home for native sessions. Provider-defined; never a credential. */
+  home: string;
+  /**
+   * Names the service the account talks to, in a form the provider defines. Another service
+   * may refuse history this one produced, so a target on a different one declines the carry.
+   */
+  backend: string;
+}
+
 export type AgentPromptContentBlock =
   | { type: "text"; text: string }
   | { type: "image"; data: string; mimeType: string }
@@ -1053,6 +1065,23 @@ export interface AgentClient {
     input: ImportProviderSessionInput,
     context: ImportProviderSessionContext,
   ): Promise<ImportedProviderSession>;
+  /**
+   * Account switching. Names where this account keeps a native session. It never opens,
+   * resumes or changes the session. Null when this account cannot locate it.
+   */
+  locateNativeSession?(
+    handle: AgentPersistenceHandle,
+    launchEnv?: Record<string, string>,
+  ): Promise<NativeSessionLocation | null>;
+  /**
+   * Account switching. Makes a session held by another account of this provider's family
+   * resumable by this account, leaving the source untouched, and returns the handle to resume.
+   * Null when it cannot be carried; the switch then starts a new session with recorded context.
+   */
+  carryNativeSession?(
+    source: NativeSessionLocation,
+    launchEnv?: Record<string, string>,
+  ): Promise<AgentPersistenceHandle | null>;
   assertPublicHistory?(
     input: Partial<Pick<ImportProviderSessionInput, "cwd">> &
       Pick<ImportProviderSessionInput, "providerHandleId">,

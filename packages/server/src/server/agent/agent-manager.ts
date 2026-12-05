@@ -127,6 +127,7 @@ import {
   type AgentPermissionResponse,
   type AgentPermissionResult,
   type AgentPersistenceHandle,
+  type NativeSessionLocation,
   type AgentProviderNotice,
   type AgentPromptInput,
   type AgentProvider,
@@ -193,12 +194,14 @@ import {
   waitForAgentRunStartWithTimeout,
 } from "./agent-prompt.js";
 import {
+  insertCarriedSwitchMarkers,
   prependSwitchHistory,
+  splitCarriedSwitches,
   selectSwitchSegmentEvents,
   type ProfileSwitchRecord,
 } from "./profile-switch/history.js";
 import { SwitchHistoryTooLargeError } from "./profile-switch/history-store.js";
-import { readRecordedContext } from "./profile-switch/context.js";
+import { readCarriedInstructions, readRecordedContext } from "./profile-switch/context.js";
 import type {
   AgentToolAccessSetting,
   ProfileSwitchEndpoint,
@@ -310,6 +313,13 @@ const SWITCH_HISTORY_REPLAY_MAX_BYTES = 48 * 1024 * 1024;
 const SWITCH_SEGMENT_MAX_BYTES = 256 * 1024 * 1024;
 /** Saved transcripts read at once; each read holds one thread's history transiently. */
 const SAVED_TIMELINE_CONCURRENT_READS = 2;
+
+/** One way to open the target session of a switch: its configuration and the record it commits. */
+interface ProfileSwitchPlan {
+  storedConfig: AgentSessionConfig;
+  providerLaunchConfig: AgentSessionConfig;
+  record: ProfileSwitchRecord;
+}
 
 export interface AgentProfileSwitchInput {
   /** Fully resolved launch configuration for the target account and profile. */
@@ -5551,18 +5561,13 @@ export class AgentManager {
     const sourceRows = input.storedSource
       ? input.storedSource.rows
       : this.timelineStore.getRows(agentId);
-    let carriedContextChars = input.carriedContextChars;
-    if (input.carryContext) {
-      const context = readRecordedContext(sourceRows.map((row) => row.item));
-      const instructions = input.carryContext(context);
-      storedConfig.systemPrompt = [storedConfig.systemPrompt, instructions]
-        .filter(Boolean)
-        .join("\n\n");
-      launchConfig.systemPrompt = [launchConfig.systemPrompt, instructions]
-        .filter(Boolean)
-        .join("\n\n");
-      carriedContextChars = context.length;
-    }
+    const nativeSource = await this.locateNativeSwitchSession({
+      agentId,
+      sourceProvider: source.config.provider,
+      target: client,
+      persistence: existing ? existing.persistence : input.storedSource?.record.persistence,
+      launchEnv: existing?.launchEnv,
+    });
     const launchContext = await this.buildLaunchContext(
       agentId,
       client,
@@ -5576,47 +5581,134 @@ export class AgentManager {
         toolAccess: factoryOpeningToolAccess(storedConfig),
       },
     );
-    const providerLaunchConfig = this.resolveProviderLaunchConfig(launchConfig, launchContext);
-
-    const record: ProfileSwitchRecord = {
-      switchedAt: new Date().toISOString(),
-      marker: {
-        type: "profile_switch",
-        switchId: randomUUID(),
-        reason: input.reason,
-        from: describeProfileEndpoint(
-          source.config,
-          source.runtimeInfo?.model ?? source.config.model,
+    const switchedAt = new Date().toISOString();
+    // A carried native session keeps its own history, so it needs no recorded context; it keeps
+    // the context an earlier switch recorded, which its native history does not hold.
+    const planSwitch = (nativeSession: boolean): ProfileSwitchPlan => {
+      const context =
+        nativeSession || !input.carryContext
+          ? null
+          : readRecordedContext(sourceRows.map((row) => row.item));
+      let instructions: string | undefined;
+      if (nativeSession) instructions = readCarriedInstructions(source.config.systemPrompt);
+      else if (context !== null) instructions = input.carryContext?.(context);
+      // A worker recovery already keeps the source's whole system prompt.
+      const withInstructions = (config: AgentSessionConfig): AgentSessionConfig =>
+        instructions && !config.systemPrompt?.includes(instructions)
+          ? {
+              ...config,
+              systemPrompt: [config.systemPrompt, instructions].filter(Boolean).join("\n\n"),
+            }
+          : config;
+      const planned = withInstructions(storedConfig);
+      return {
+        storedConfig: planned,
+        providerLaunchConfig: this.resolveProviderLaunchConfig(
+          withInstructions(launchConfig),
+          launchContext,
         ),
-        to: describeProfileEndpoint(storedConfig, storedConfig.model),
-        carriedContextChars,
-      },
+        record: {
+          switchedAt,
+          marker: {
+            type: "profile_switch",
+            switchId: randomUUID(),
+            reason: input.reason,
+            from: describeProfileEndpoint(
+              source.config,
+              source.runtimeInfo?.model ?? source.config.model,
+            ),
+            to: describeProfileEndpoint(planned, planned.model),
+            carriedContextChars: context === null ? input.carriedContextChars : context.length,
+            ...(nativeSession ? { nativeSession: true } : {}),
+          },
+        },
+      };
     };
-    // The record only references this history once registration commits the switch.
-    const previousSwitchId = source.profileSwitches?.at(-1)?.marker.switchId ?? null;
-    await this.writeProfileSwitchSegment(agentId, sourceRows, previousSwitchId, record);
+    const plan = planSwitch(false);
+    // The record only references this history once registration commits the switch. It is
+    // written even when the native session may be carried, so a failed carry can still fall
+    // back after the source closes; a successful carry leaves it an orphan, pruned below.
+    const previousSwitchId =
+      splitCarriedSwitches(source.profileSwitches).retained?.marker.switchId ?? null;
+    await this.writeProfileSwitchSegment(agentId, sourceRows, previousSwitchId, plan.record);
 
     // History and launch preparation yield. Recheck before closing the source; settings
     // setters share this lifecycle lane and resolve their session only after acquiring it.
     await this.checkProfileSwitchScope(input, expectedSource);
     await this.recheckProfileSwitchSource(agentId, input, expectedSource, existing);
 
-    const session = await this.openSwitchedProfileSession({
+    const { record } = await this.openSwitchedProfileSession({
       agentId,
       existing,
       source,
       sourceRows,
-      storedConfig,
-      providerLaunchConfig,
+      plan,
+      native: nativeSource && { source: nativeSource, plan: planSwitch(true) },
       client,
       launchContext,
       paseoToolPolicy,
       includeStoredRows: Boolean(input.storedSource),
-      record,
     });
-    void session;
     await this.finalizeProfileSwitch(agentId, record, source.profileSwitches);
     return this.requireAgent(agentId);
+  }
+
+  /**
+   * The source's native session, when the target can carry it: the same account under another
+   * profile, or another account of the same provider family, where both clients support the
+   * carry. Null starts a new session, as does a session id another thread already holds on the
+   * target account.
+   */
+  private async locateNativeSwitchSession(input: {
+    agentId: string;
+    sourceProvider: AgentProvider;
+    target: AgentClient;
+    persistence: AgentPersistenceHandle | null | undefined;
+    launchEnv: Record<string, string> | undefined;
+  }): Promise<NativeSessionLocation | null> {
+    const { agentId, sourceProvider, target, persistence } = input;
+    if (!persistence || !target.carryNativeSession || this.isPrivateFactoryAcceptance(agentId))
+      return null;
+    const family = this.resolveProviderFamily(sourceProvider);
+    if (sourceProvider !== target.provider) {
+      if (!family || family !== this.resolveProviderFamily(target.provider)) return null;
+    }
+    try {
+      // Two threads on one native session would overwrite each other's history.
+      const sessionIds = new Set([persistence.sessionId, persistence.nativeHandle]);
+      for (const sessionId of sessionIds) {
+        if (!sessionId) continue;
+        const holders = await this.registry?.listByProviderSession(target.provider, sessionId);
+        if (holders?.some((record) => record.id !== agentId)) return null;
+      }
+      const source = this.clients.get(sourceProvider);
+      return (await source?.locateNativeSession?.(persistence, input.launchEnv)) ?? null;
+    } catch (error) {
+      this.logger.warn({ err: error, agentId }, "Could not locate the native session to carry");
+      return null;
+    }
+  }
+
+  /** Carries the source account's native session to the target and resumes it; null falls back. */
+  private async resumeCarriedSession(input: {
+    agentId: string;
+    client: AgentClient;
+    source: NativeSessionLocation;
+    providerLaunchConfig: AgentSessionConfig;
+    launchContext: AgentLaunchContext;
+  }): Promise<AgentSession | null> {
+    const { client, launchContext } = input;
+    try {
+      const handle = await client.carryNativeSession?.(input.source, launchContext.env);
+      if (!handle) return null;
+      return await client.resumeSession(handle, input.providerLaunchConfig, launchContext);
+    } catch (error) {
+      this.logger.warn(
+        { err: error, agentId: input.agentId },
+        "Could not carry the native session; switching with recorded context",
+      );
+      return null;
+    }
   }
 
   private async writeProfileSwitchSegment(
@@ -5645,27 +5737,26 @@ export class AgentManager {
     existing: LiveManagedAgent | undefined;
     source: Awaited<ReturnType<AgentManager["resolveProfileSwitchSource"]>>["source"];
     sourceRows: AgentTimelineRow[];
-    storedConfig: AgentSessionConfig;
-    providerLaunchConfig: AgentSessionConfig;
+    plan: ProfileSwitchPlan;
+    /** Set when the source's native session can be carried; `plan` then replaces the other. */
+    native: { source: NativeSessionLocation; plan: ProfileSwitchPlan } | null;
     client: AgentClient;
     launchContext: AgentLaunchContext;
     paseoToolPolicy: ProviderPaseoToolsPolicy | undefined;
     includeStoredRows: boolean;
-    record: ProfileSwitchRecord;
-  }): Promise<AgentSession> {
+  }): Promise<ProfileSwitchPlan> {
     const {
       agentId,
       existing,
       source,
       sourceRows,
-      storedConfig,
-      providerLaunchConfig,
+      native,
       client,
       launchContext,
       paseoToolPolicy,
       includeStoredRows,
-      record,
     } = params;
+    let plan = params.plan;
     const hadPreviousPaseoToolPolicy = this.paseoToolPolicies.has(agentId);
     const previousPaseoToolPolicy = this.paseoToolPolicies.get(agentId);
     let session: AgentSession | undefined;
@@ -5682,11 +5773,26 @@ export class AgentManager {
       this.assertAcceptingAgentRegistrations();
 
       this.paseoToolPolicies.set(agentId, paseoToolPolicy);
-      await this.awaitProviderStart(storedConfig.provider);
-      session = await client.createSession(providerLaunchConfig, launchContext);
-      await this.requireExternalMcpSupport(session, providerLaunchConfig, launchContext);
+      await this.awaitProviderStart(plan.storedConfig.provider);
+      if (native) {
+        // The source session is closed, so its native history is complete when it is carried.
+        const resumed = await this.resumeCarriedSession({
+          agentId,
+          client,
+          source: native.source,
+          providerLaunchConfig: native.plan.providerLaunchConfig,
+          launchContext,
+        });
+        if (resumed) {
+          session = resumed;
+          plan = native.plan;
+        }
+      }
+      session ??= await client.createSession(plan.providerLaunchConfig, launchContext);
+      await this.requireExternalMcpSupport(session, plan.providerLaunchConfig, launchContext);
       this.assertAcceptingAgentRegistrations();
 
+      const { storedConfig, record } = plan;
       handedToRegistration = true;
       delete storedConfig.usageLimitHold;
       await this.registerSession(session, storedConfig, agentId, {
@@ -5703,7 +5809,7 @@ export class AgentManager {
         restoring: true,
         profileSwitches: [...(source.profileSwitches ?? []), record],
       });
-      return session;
+      return plan;
     } catch (error) {
       if (closedExisting) {
         this.emitClosedAgent(closedExisting, { persist: false });
@@ -5729,11 +5835,14 @@ export class AgentManager {
     previousSwitches: ProfileSwitchRecord[] | undefined,
   ): Promise<void> {
     await this.appendTimelineItem(agentId, record.marker);
+    // Only switches that started a new native session retain a segment.
     await this.requireRegistry()
-      .switchHistory.pruneUnreferenced(agentId, [
-        ...(previousSwitches ?? []).map((entry) => entry.marker.switchId),
-        record.marker.switchId,
-      ])
+      .switchHistory.pruneUnreferenced(
+        agentId,
+        [...(previousSwitches ?? []), record]
+          .filter((entry) => !entry.marker.nativeSession)
+          .map((entry) => entry.marker.switchId),
+      )
       .catch((error: unknown) => {
         this.logger.warn({ err: error, agentId }, "Failed to prune superseded switch history");
       });
@@ -9900,7 +10009,14 @@ export class AgentManager {
     history: AsyncIterable<AgentStreamEvent> | Iterable<AgentStreamEvent>,
     options?: { passive: boolean },
   ): AsyncGenerator<AgentStreamEvent> {
-    history = prependSwitchHistory(await this.readSwitchHistory(agent), agent.provider, history);
+    // The current native session replays everything since it began, across every switch that
+    // carried it; retained segments supply only what is older than that session.
+    const { retained, carried } = splitCarriedSwitches(agent.profileSwitches);
+    history = prependSwitchHistory(
+      await this.readSwitchHistory(agent.id, retained),
+      agent.provider,
+      carried.length > 0 ? insertCarriedSwitchMarkers(history, agent.provider, carried) : history,
+    );
     if (!agent.goalSubmissions?.length && !this.messageQueueControl) {
       yield* history;
       return;
@@ -9913,15 +10029,14 @@ export class AgentManager {
     yield* mergeQueueHistory(withGoals, queued, agent.provider);
   }
 
-  private async readSwitchHistory(agent: Pick<ActiveManagedAgent, "id" | "profileSwitches">) {
-    const latest = agent.profileSwitches?.at(-1);
+  private async readSwitchHistory(agentId: string, latest: ProfileSwitchRecord | undefined) {
     if (!latest || !this.registry) return null;
-    const retained = await this.registry.switchHistory.read(agent.id, latest.marker.switchId, {
+    const retained = await this.registry.switchHistory.read(agentId, latest.marker.switchId, {
       maxBytes: SWITCH_HISTORY_REPLAY_MAX_BYTES,
     });
     if (retained) return retained;
     // Keep the thread loadable and the switch visible when its retained history is unavailable.
-    this.logger.warn({ agentId: agent.id }, "Retained history before a profile switch is missing");
+    this.logger.warn({ agentId }, "Retained history before a profile switch is missing");
     return [{ timestamp: latest.switchedAt, item: latest.marker }];
   }
 

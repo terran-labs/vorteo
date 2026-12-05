@@ -16,6 +16,20 @@ export function readRecordedContext(items: readonly AgentTimelineItem[]): string
   return messages.slice(-MAX_MESSAGES).join("\n\n").slice(-MAX_CHARACTERS);
 }
 
+const INSTRUCTIONS_OPENING = "This thread moved from ";
+
+/**
+ * The instructions an earlier switch left in a system prompt: its last part, from their
+ * opening to the end. A carried native session holds no history from before that switch, so
+ * it keeps them.
+ */
+export function readCarriedInstructions(systemPrompt: string | undefined): string | undefined {
+  if (!systemPrompt) return undefined;
+  if (systemPrompt.startsWith(INSTRUCTIONS_OPENING)) return systemPrompt;
+  const start = systemPrompt.indexOf(`\n\n${INSTRUCTIONS_OPENING}`);
+  return start < 0 ? undefined : systemPrompt.slice(start + 2);
+}
+
 export interface SwitchInstructionsInput {
   from: string;
   to: string;
@@ -28,7 +42,7 @@ export interface SwitchInstructionsInput {
  */
 export function formatSwitchInstructions({ from, to, context }: SwitchInstructionsInput): string {
   const intro =
-    `This thread moved from ${from} to ${to}, and you are continuing it in a new session. ` +
+    `${INSTRUCTIONS_OPENING}${from} to ${to}, and you are continuing it in a new session. ` +
     `Attachments, tool results and provider-private state from the earlier session were not carried over. ` +
     `The thread's goal, checklist, journal and open questions remain available through Vorteo tools. ` +
     `Review the working tree before changing anything, and ask for missing context when necessary.`;
