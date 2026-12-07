@@ -45,22 +45,24 @@ describe("projectTimelineRows", () => {
       {
         seq: 1,
         timestamp: "2026-02-13T00:00:00.000Z",
-        item: { type: "assistant_message", text: "Hel", messageId: "msg-1" },
+        item: { type: "assistant_message", text: "Hel", messageId: "msg-1", model: "opus" },
       },
       {
         seq: 2,
         timestamp: "2026-02-13T00:00:00.100Z",
-        item: { type: "assistant_message", text: "lo", messageId: "msg-1" },
+        item: { type: "assistant_message", text: "lo", messageId: "msg-1", model: "opus" },
       },
     ];
 
     const projected = projectTimelineRows({ rows, mode: "projected" });
 
     expect(projected).toHaveLength(1);
+    // The reply's reported model survives the merge, so history pages show it too.
     expect(projected[0]?.item).toEqual({
       type: "assistant_message",
       text: "Hello",
       messageId: "msg-1",
+      model: "opus",
     });
   });
 
@@ -91,6 +93,26 @@ describe("projectTimelineRows", () => {
       text: "Second answer.",
       messageId: "msg-2",
     });
+  });
+
+  test("keeps adjacent replies apart when they report different models", () => {
+    const rows: AgentTimelineRow[] = [
+      {
+        seq: 1,
+        timestamp: "2026-02-13T00:00:00.000Z",
+        item: { type: "assistant_message", text: "First.", model: "claude-haiku-4-5" },
+      },
+      {
+        seq: 2,
+        timestamp: "2026-02-13T00:00:00.100Z",
+        item: { type: "assistant_message", text: "Second.", model: "claude-sonnet-4-6" },
+      },
+    ];
+
+    expect(projectTimelineRows({ rows, mode: "projected" }).map((entry) => entry.item)).toEqual([
+      { type: "assistant_message", text: "First.", model: "claude-haiku-4-5" },
+      { type: "assistant_message", text: "Second.", model: "claude-sonnet-4-6" },
+    ]);
   });
 
   test("merges adjacent reasoning chunks in projected mode", () => {

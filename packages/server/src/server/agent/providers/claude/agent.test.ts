@@ -4429,6 +4429,106 @@ describe("ClaudeAgentSession context window usage", () => {
     }
   });
 
+  test("each reply carries the model Claude reported for it, not the configured model", async () => {
+    const session = await createSessionForTurns(
+      [
+        [
+          createInitMessage(),
+          {
+            type: "stream_event",
+            event: {
+              type: "message_start",
+              message: { id: "msg-opus", model: "claude-opus-4-7", usage: {} },
+            },
+            session_id: "session-1",
+          },
+          {
+            type: "stream_event",
+            event: {
+              type: "content_block_delta",
+              index: 0,
+              delta: { type: "text_delta", text: "Streamed reply." },
+            },
+            session_id: "session-1",
+          },
+          { type: "stream_event", event: { type: "message_stop" }, session_id: "session-1" },
+          createSuccessResult(),
+        ],
+        [
+          {
+            type: "assistant",
+            message: {
+              id: "msg-haiku",
+              role: "assistant",
+              model: "claude-haiku-4-5",
+              content: [{ type: "text", text: "Whole reply." }],
+            },
+            session_id: "session-1",
+          },
+          {
+            type: "assistant",
+            message: {
+              id: "msg-placeholder",
+              role: "assistant",
+              model: "<synthetic>",
+              content: [{ type: "text", text: "No inference." }],
+            },
+            session_id: "session-1",
+          },
+          createSuccessResult(),
+        ],
+      ],
+      { model: "claude-sonnet-4-6" },
+    );
+
+    try {
+      const replies = (timeline: AgentTimelineItem[]) =>
+        timeline.filter((item) => item.type === "assistant_message");
+      // The model switches between turns; each reply keeps the one Claude reported for it.
+      expect(replies((await session.run("first")).timeline)).toEqual([
+        {
+          type: "assistant_message",
+          text: "Streamed reply.",
+          messageId: "msg-opus",
+          model: "claude-opus-4-7",
+        },
+      ]);
+      expect(replies((await session.run("second")).timeline)).toEqual([
+        {
+          type: "assistant_message",
+          text: "Whole reply.",
+          messageId: "msg-haiku",
+          model: "claude-haiku-4-5",
+        },
+        { type: "assistant_message", text: "No inference.", messageId: "msg-placeholder" },
+      ]);
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("a resumed reply keeps the model its transcript recorded", async () => {
+    const entry = {
+      type: "assistant",
+      uuid: "history-reply",
+      message: {
+        role: "assistant",
+        model: "claude-opus-4-7",
+        content: [{ type: "text", text: "From the transcript." }],
+      },
+    };
+    const mapBlocks = () => [{ type: "assistant_message" as const, text: "From the transcript." }];
+
+    expect(await convertClaudeHistoryEntry(entry, mapBlocks)).toEqual([
+      {
+        type: "assistant_message",
+        text: "From the transcript.",
+        messageId: "history-reply",
+        model: "claude-opus-4-7",
+      },
+    ]);
+  });
+
   test("result.result is surfaced as an assistant message when no model output was produced", async () => {
     const session = await createSessionForTest();
 

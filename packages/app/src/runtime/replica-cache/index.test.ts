@@ -185,6 +185,8 @@ function timelineItem(text = "Cached"): StreamItem {
     text,
     timestamp: new Date("2026-07-18T08:02:00.000Z"),
     timelineCursor: { epoch: "epoch-1", seq: 12 },
+    // A reloaded reply keeps the model its provider reported.
+    model: "claude-opus-4-7",
   };
 }
 

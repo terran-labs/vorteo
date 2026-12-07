@@ -814,6 +814,8 @@ export interface AssistantMessageItem {
   timelineCursor?: TimelinePosition;
   text: string;
   timestamp: Date;
+  /** The model the provider reported for this reply, when the daemon recorded one. */
+  model?: string;
   /** Display-only fields, assigned after source-item plugin transforms. */
 }
 
@@ -1035,6 +1037,36 @@ function appendUserMessage(
   return upsertUserMessage(state, nextItem);
 }
 
+/** Whether a chunk continues this reply: same message, and no conflicting reported model. */
+function continuesAssistantMessage(
+  item: StreamItem | undefined,
+  messageId: string | undefined,
+  model: string | undefined,
+): item is AssistantMessageItem {
+  return (
+    item?.kind === "assistant_message" &&
+    (messageId === undefined || item.messageId === messageId) &&
+    !(model && item.model && item.model !== model)
+  );
+}
+
+/** The reply grown by one streamed chunk, keeping its position and reported model current. */
+function extendAssistantMessage(
+  item: AssistantMessageItem,
+  chunk: string,
+  timestamp: Date,
+  timelineCursor: TimelinePosition | undefined,
+  model: string | undefined,
+): AssistantMessageItem {
+  return {
+    ...item,
+    text: `${item.text}${chunk}`,
+    timestamp,
+    ...(timelineCursor ? { timelineCursor } : {}),
+    ...(model ? { model } : {}),
+  };
+}
+
 function appendAssistantMessage(
   state: StreamItem[],
   text: string,
@@ -1043,6 +1075,7 @@ function appendAssistantMessage(
   messageId?: string,
   reservedItemIds?: ReadonlySet<string>,
   timelineCursor?: TimelinePosition,
+  model?: string,
 ): StreamItem[] {
   const { chunk, hasContent } = normalizeChunk(text);
   if (!chunk) {
@@ -1050,17 +1083,8 @@ function appendAssistantMessage(
   }
 
   const last = state[state.length - 1];
-  const shouldAppendToLast =
-    last &&
-    last.kind === "assistant_message" &&
-    (messageId === undefined || last.messageId === messageId);
-  if (shouldAppendToLast) {
-    const updated: AssistantMessageItem = {
-      ...last,
-      text: `${last.text}${chunk}`,
-      timestamp,
-      ...(timelineCursor ? { timelineCursor } : {}),
-    };
+  if (continuesAssistantMessage(last, messageId, model)) {
+    const updated = extendAssistantMessage(last, chunk, timestamp, timelineCursor, model);
     return [...state.slice(0, -1), updated];
   }
 
@@ -1070,15 +1094,9 @@ function appendAssistantMessage(
   if (
     source === "live" &&
     last?.kind === "user_message" &&
-    secondLast?.kind === "assistant_message" &&
-    (messageId === undefined || secondLast.messageId === messageId)
+    continuesAssistantMessage(secondLast, messageId, model)
   ) {
-    const updated: AssistantMessageItem = {
-      ...secondLast,
-      text: `${secondLast.text}${chunk}`,
-      timestamp,
-      ...(timelineCursor ? { timelineCursor } : {}),
-    };
+    const updated = extendAssistantMessage(secondLast, chunk, timestamp, timelineCursor, model);
     return [...state.slice(0, -2), updated, last];
   }
 
@@ -1095,6 +1113,7 @@ function appendAssistantMessage(
     ...(timelineCursor ? { timelineCursor } : {}),
     text: chunk,
     timestamp,
+    ...(model ? { model } : {}),
   };
   return [...state, item];
 }
@@ -1689,6 +1708,7 @@ function reduceTimelineEvent(
         item.messageId,
         reservedItemIds,
         timelineCursor,
+        item.model,
       );
     case "reasoning":
       return appendThought(state, item.text, timestamp, timelineCursor, event.turnId);

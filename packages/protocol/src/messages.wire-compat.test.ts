@@ -216,6 +216,38 @@ describe("wire schema compatibility", () => {
     });
   });
 
+  test("a reply's reported model is optional and older clients ignore it", () => {
+    const modern = {
+      type: "assistant_message",
+      text: "reply",
+      messageId: "msg-1",
+      model: "claude-opus-4-7",
+    };
+    expect(AgentTimelineItemPayloadSchema.parse(modern)).toEqual(modern);
+    // An older daemon sends no model; this client still parses the reply unchanged.
+    expect(
+      AgentTimelineItemPayloadSchema.parse({ type: "assistant_message", text: "reply" }),
+    ).toEqual({ type: "assistant_message", text: "reply" });
+    // An older client's schema reads the same reply without error.
+    const older = z.object({
+      type: z.literal("assistant_message"),
+      text: z.string(),
+      messageId: z.string().optional(),
+    });
+    expect(older.parse(modern)).toEqual({
+      type: "assistant_message",
+      text: "reply",
+      messageId: "msg-1",
+    });
+    expect(
+      ServerInfoStatusPayloadSchema.parse({
+        status: "server_info",
+        serverId: "server",
+        features: { agentReplyModel: true },
+      }).features,
+    ).toEqual({ agentReplyModel: true });
+  });
+
   test("task progress fields are optional on the wire", () => {
     expect(
       AgentTimelineItemPayloadSchema.parse({

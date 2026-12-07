@@ -48,6 +48,7 @@ export const TurnFooter = memo(function TurnFooter({
   host,
   strategy,
   supportsTimelineCursor,
+  showReplyModel,
   onForkAssistantTurn,
   onForkInFlightTurn,
 }: {
@@ -56,6 +57,8 @@ export const TurnFooter = memo(function TurnFooter({
   host: TurnFooterHost | null;
   strategy: TurnContentStrategy;
   supportsTimelineCursor: boolean;
+  /** Whether the daemon records the model each reply reports (`agentReplyModel`). */
+  showReplyModel: boolean;
   onForkAssistantTurn?: AssistantTurnForkHandler;
   onForkInFlightTurn?: InFlightTurnForkHandler;
 }) {
@@ -79,6 +82,7 @@ export const TurnFooter = memo(function TurnFooter({
       timing={host.timing}
       startIndex={host.startIndex}
       supportsTimelineCursor={supportsTimelineCursor}
+      showReplyModel={showReplyModel}
       onForkAssistantTurn={onForkAssistantTurn}
     />
   );
@@ -90,6 +94,7 @@ export const CompletedTurnFooterRow = memo(function CompletedTurnFooterRow({
   timing,
   startIndex,
   supportsTimelineCursor,
+  showReplyModel,
   onForkAssistantTurn,
 }: {
   strategy: TurnContentStrategy;
@@ -97,6 +102,7 @@ export const CompletedTurnFooterRow = memo(function CompletedTurnFooterRow({
   timing?: TurnTiming;
   startIndex: number;
   supportsTimelineCursor: boolean;
+  showReplyModel: boolean;
   onForkAssistantTurn?: AssistantTurnForkHandler;
 }) {
   return (
@@ -107,6 +113,7 @@ export const CompletedTurnFooterRow = memo(function CompletedTurnFooterRow({
         timing={timing}
         startIndex={startIndex}
         supportsTimelineCursor={supportsTimelineCursor}
+        showReplyModel={showReplyModel}
         onForkAssistantTurn={onForkAssistantTurn}
       />
     </TurnFooterRow>
@@ -163,6 +170,7 @@ function CompletedTurnFooter({
   timing,
   startIndex,
   supportsTimelineCursor,
+  showReplyModel,
   onForkAssistantTurn,
 }: {
   strategy: TurnContentStrategy;
@@ -170,6 +178,7 @@ function CompletedTurnFooter({
   timing?: TurnTiming;
   startIndex: number;
   supportsTimelineCursor: boolean;
+  showReplyModel: boolean;
   onForkAssistantTurn?: AssistantTurnForkHandler;
 }) {
   const getContent = useCallback(
@@ -201,6 +210,7 @@ function CompletedTurnFooter({
         getContent={items[startIndex]?.kind === "assistant_message" ? getContent : undefined}
         completedAt={timing?.completedAt}
         durationMs={timing?.durationMs}
+        model={showReplyModel ? timing?.model : undefined}
         onFork={boundary && onForkAssistantTurn ? handleFork : undefined}
       />
     </View>

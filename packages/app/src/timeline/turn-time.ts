@@ -4,6 +4,8 @@ import { startsNewTurn, isTurnTrigger } from "@/agent-stream/turn-membership";
 export interface TurnTiming {
   completedAt: Date;
   durationMs: number | null;
+  /** The model the provider reported for the turn's latest reply that reported one. */
+  model?: string;
 }
 
 export interface StreamTurnTiming {
@@ -15,6 +17,7 @@ interface OpenTurn {
   userAt: Date | null;
   lastItemAt: Date | null;
   assistantIds: readonly string[];
+  model: string | undefined;
   previousItem: StreamItem | null;
 }
 
@@ -33,6 +36,7 @@ const EMPTY_OPEN_TURN: OpenTurn = {
   userAt: null,
   lastItemAt: null,
   assistantIds: [],
+  model: undefined,
   previousItem: null,
 };
 
@@ -43,6 +47,7 @@ function closeTurn(turn: OpenTurn, into: Map<string, TurnTiming>): void {
   const timing: TurnTiming = {
     completedAt: turn.lastItemAt,
     durationMs: turn.userAt ? Math.max(0, turn.lastItemAt.getTime() - turn.userAt.getTime()) : null,
+    ...(turn.model ? { model: turn.model } : {}),
   };
   let footerIds = turn.assistantIds;
   if (footerIds.length === 0 && turn.previousItem?.kind === "tool_call") {
@@ -61,21 +66,24 @@ function walkTurns(
   let userAt = from.userAt;
   let lastItemAt = from.lastItemAt;
   let assistantIds = [...from.assistantIds];
+  let model = from.model;
   let previousItem = from.previousItem;
   for (const item of items) {
     if (startsNewTurn(item, previousItem)) {
-      closeTurn({ userAt, lastItemAt, assistantIds, previousItem }, into);
+      closeTurn({ userAt, lastItemAt, assistantIds, model, previousItem }, into);
       userAt = isTurnTrigger(item) ? item.timestamp : null;
       lastItemAt = null;
       assistantIds = [];
+      model = undefined;
     }
     lastItemAt = item.timestamp;
     if (item.kind === "assistant_message") {
       assistantIds.push(item.id);
+      model = item.model ?? model;
     }
     previousItem = item;
   }
-  return { userAt, lastItemAt, assistantIds, previousItem };
+  return { userAt, lastItemAt, assistantIds, model, previousItem };
 }
 
 function areTimingsEqual(a: Map<string, TurnTiming>, b: Map<string, TurnTiming>): boolean {
@@ -87,7 +95,8 @@ function areTimingsEqual(a: Map<string, TurnTiming>, b: Map<string, TurnTiming>)
     if (
       !other ||
       other.completedAt.getTime() !== timing.completedAt.getTime() ||
-      other.durationMs !== timing.durationMs
+      other.durationMs !== timing.durationMs ||
+      other.model !== timing.model
     ) {
       return false;
     }

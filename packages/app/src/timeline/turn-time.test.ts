@@ -12,12 +12,13 @@ function user(id: string, timestamp: Date): StreamItem {
   };
 }
 
-function assistant(id: string, timestamp: Date, text = id): StreamItem {
+function assistant(id: string, timestamp: Date, text = id, model?: string): StreamItem {
   return {
     kind: "assistant_message",
     id,
     text,
     timestamp,
+    ...(model ? { model } : {}),
   };
 }
 
@@ -69,9 +70,32 @@ describe("deriveStreamTurnTiming", () => {
       head: [],
     });
 
+    // A reply from a daemon that reports no model gets exactly the timing it had before.
     assert.deepEqual(timing.byItemId.get("a1"), {
       completedAt: assistantAt,
       durationMs: 7000,
+    });
+  });
+
+  it("gives the turn footer the model of the turn's last reply", () => {
+    const userAt = new Date("2026-05-15T00:00:00.000Z");
+    const replyAt = new Date("2026-05-15T00:00:07.000Z");
+
+    const timing = deriveStreamTurnTiming({
+      isTurnActive: false,
+      activeTurnStartedAt: null,
+      tail: [
+        user("u1", userAt),
+        assistant("a1", new Date("2026-05-15T00:00:03.000Z"), "a1", "claude-opus-4-7"),
+        assistant("a2", replyAt, "a2", "claude-haiku-4-5"),
+      ],
+      head: [],
+    });
+
+    assert.deepEqual(timing.byItemId.get("a2"), {
+      completedAt: replyAt,
+      durationMs: 7000,
+      model: "claude-haiku-4-5",
     });
   });
 

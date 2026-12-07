@@ -454,7 +454,13 @@ export type AgentTimelineItem =
       origin?: "agent";
       queue?: import("@getpaseo/protocol/message-queue").QueuePresentation;
     }
-  | { type: "assistant_message"; text: string; messageId?: string }
+  | {
+      type: "assistant_message";
+      text: string;
+      messageId?: string;
+      /** The model the provider reported for this reply; absent when it reported none. */
+      model?: string;
+    }
   | { type: "reasoning"; text: string }
   | ToolCallTimelineItem
   | { type: "todo"; items: AgentTaskItem[] }

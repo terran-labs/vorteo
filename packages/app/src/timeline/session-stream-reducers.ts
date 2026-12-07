@@ -700,13 +700,19 @@ function mergePrependedCanonicalTail(olderTail: StreamItem[], currentTail: Strea
   const identityMerge = mergeTimelineIdentityBoundary(olderTail, currentTail);
   if (identityMerge) return identityMerge;
 
-  if (olderLast?.kind !== "assistant_message" || currentFirst?.kind !== "assistant_message") {
+  if (
+    olderLast?.kind !== "assistant_message" ||
+    currentFirst?.kind !== "assistant_message" ||
+    (olderLast.model && currentFirst.model && olderLast.model !== currentFirst.model)
+  ) {
     return [...olderTail, ...currentTail];
   }
 
+  const model = currentFirst.model ?? olderLast.model;
   const mergedAssistant: AssistantMessageItem = {
     ...currentFirst,
     text: `${olderLast.text}${currentFirst.text}`,
+    ...(model ? { model } : {}),
   };
   if (mergedAssistant.messageId === undefined && olderLast.messageId !== undefined) {
     mergedAssistant.messageId = olderLast.messageId;
@@ -783,6 +789,7 @@ function replaceLiveAssistantWithProjectedText(params: {
     text: event.item.text,
     timestamp,
     timelineCursor,
+    ...(event.item.model ? { model: event.item.model } : {}),
   };
   return next;
 }
@@ -826,10 +833,12 @@ function reconcileOverlappingProjectedAssistant(params: {
   }
 
   const messageId = projectedMessageId ?? match.current.messageId;
+  const model = unit.event.item.model ?? match.current.model;
   const replacement: AssistantMessageItem = {
     kind: "assistant_message",
     id: match.current.id,
     ...(messageId !== undefined ? { messageId } : {}),
+    ...(model !== undefined ? { model } : {}),
     text: projectedText,
     timestamp: unit.timestamp,
     timelineCursor: { epoch: params.epoch, seq: unit.seqEnd },
