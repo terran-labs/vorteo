@@ -1263,7 +1263,8 @@ export const ar: TranslationResources = {
       failed: "فشل",
       readyToReview: "جاهزة للمراجعة",
       working: "قيد العمل",
-      done: "تم",
+      done: "عاطل",
+      waiting: "في الانتظار",
     },
     display: {
       showBackground: "إظهار مساحات العمل في الخلفية",

@@ -1,6 +1,7 @@
 import { createContext, useContext } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
+import { MarkHint, type MarkExplanation } from "@/components/ui/mark-hint";
 
 export const CompactCountBadgeContext = createContext({ compact: false, narrow: false });
 
@@ -11,6 +12,7 @@ export function CountBadge({
   accessibilityLabel,
   testID,
   compact: compactProp,
+  hint,
 }: {
   label: string;
   narrowLabel?: string;
@@ -19,12 +21,14 @@ export function CountBadge({
   accessibilityLabel: string;
   testID?: string;
   compact?: boolean;
+  /** Said on hover: what the number counts. */
+  hint?: MarkExplanation;
 }) {
   const layout = useContext(CompactCountBadgeContext);
   const compact = compactProp ?? layout.compact;
   const visibleLabel = layout.narrow ? (narrowLabel ?? label) : label;
   if (count === 0 || label === "0") return null;
-  return (
+  const badge = (
     <View style={[styles.badge, compact && styles.compact]} testID={testID}>
       <Text
         style={[styles.text, compact && styles.compactText]}
@@ -35,6 +39,13 @@ export function CountBadge({
         {visibleLabel}
       </Text>
     </View>
+  );
+  return hint ? (
+    <MarkHint asChild {...hint}>
+      {badge}
+    </MarkHint>
+  ) : (
+    badge
   );
 }
 const styles = StyleSheet.create((theme) => ({

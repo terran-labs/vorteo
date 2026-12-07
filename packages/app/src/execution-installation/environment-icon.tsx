@@ -4,6 +4,11 @@ import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 import { findInstallationEnvironment, readExecutionInstallation } from "./policy";
 import { useSidebarRowTone } from "@/components/sidebar/row-tone";
+import { MarkHint } from "@/components/ui/mark-hint";
+import {
+  RUNS_IN_CONTAINER_EXPLANATION,
+  RUNS_ON_HOST_EXPLANATION,
+} from "@/components/sidebar/explanations";
 
 const ThemedBox = withUnistyles(Box);
 const ThemedMonitor = withUnistyles(Monitor);
@@ -16,7 +21,10 @@ export function ExecutionEnvironmentIcon({
   hostOnly = false,
   muted = false,
   columnWidth,
+  explain = false,
 }: {
+  /** Say what the icon means on hover. Off inside menus and buttons that already name it. */
+  explain?: boolean;
   serverId: string | null;
   hostOnly?: boolean;
   muted?: boolean;
@@ -30,7 +38,19 @@ export function ExecutionEnvironmentIcon({
     : null;
   if (!environment || (hostOnly && environment.kind !== "host")) return null;
   const size = ICON_SIZE.sm;
-  const icon = environmentGlyph(environment.kind, size, muted || tone === "calm");
+  const glyph = environmentGlyph(environment.kind, size, muted || tone === "calm");
+  const icon = explain ? (
+    <MarkHint
+      asChild
+      {...(environment.kind === "container"
+        ? RUNS_IN_CONTAINER_EXPLANATION
+        : RUNS_ON_HOST_EXPLANATION)}
+    >
+      {glyph}
+    </MarkHint>
+  ) : (
+    glyph
+  );
   return columnWidth ? <View style={[styles.column, { width: columnWidth }]}>{icon}</View> : icon;
 }
 

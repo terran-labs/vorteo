@@ -11,6 +11,7 @@ import {
 } from "lucide-react-native";
 import { CAN_HOVER, groupHoverStyle } from "@/styles/hover";
 import type { Theme } from "@/styles/theme";
+import { MarkHint, type MarkExplanation } from "@/components/ui/mark-hint";
 
 export type SidebarDisclosure = "expand" | "collapse" | null;
 
@@ -47,21 +48,31 @@ export function SidebarLeadingSlot({
   cssHover = false,
   children,
   testID,
+  hint,
 }: {
   chevron: SidebarDisclosure;
   cssHover?: boolean;
   children: ReactNode;
   testID?: string;
+  /** Said when the fold arrow is pointed at: what clicking the row does. */
+  hint?: MarkExplanation;
 }) {
   const hasIcon = children !== null && children !== undefined && children !== false;
   if (chevron !== null && hasIcon && cssHover && CAN_HOVER) {
-    return (
+    const slot = (
       <View style={styles.slot} testID={testID}>
         <View style={styles.iconAtRest}>{children}</View>
         <View style={styles.chevronOnHover}>
           <SidebarDisclosureChevron chevron={chevron} />
         </View>
       </View>
+    );
+    return hint ? (
+      <MarkHint asChild {...hint}>
+        {slot}
+      </MarkHint>
+    ) : (
+      slot
     );
   }
   const showChevron = chevron !== null && !hasIcon;

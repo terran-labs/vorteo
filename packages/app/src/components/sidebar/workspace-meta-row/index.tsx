@@ -1,4 +1,6 @@
 import { Fragment, useCallback, type ReactNode } from "react";
+import { MarkHint } from "@/components/ui/mark-hint";
+import { OPENS_IN_BROWSER_EXPLANATION, serviceExplanation } from "../explanations";
 import { useTranslation } from "react-i18next";
 import { Pressable, Text, View, type GestureResponderEvent } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
@@ -199,34 +201,37 @@ function PullRequestItem({ hint }: { hint: PrHint }) {
   );
   const handlePressIn = useCallback((event: GestureResponderEvent) => event.stopPropagation(), []);
 
+  const label = [
+    t("workspace.git.pr.accessibility.pullRequest", {
+      number: hint.number,
+      context: presentation.changeRequestContext,
+    }),
+    statusLabel,
+  ]
+    .filter(Boolean)
+    .join(", ");
   return (
-    <Pressable
-      accessibilityRole="link"
-      accessibilityLabel={[
-        t("workspace.git.pr.accessibility.pullRequest", {
-          number: hint.number,
-          context: presentation.changeRequestContext,
-        }),
-        statusLabel,
-      ]
-        .filter(Boolean)
-        .join(", ")}
-      hitSlop={4}
-      onPressIn={handlePressIn}
-      onPress={handlePress}
-      style={pullRequestItemStyle}
-    >
-      <View style={styles.prRestIcon}>
-        <PullRequestStateIcon state={hint.state} size={META_ICON_SIZE} />
-      </View>
-      <View style={styles.prHoverIcon}>
-        <ThemedExternalLink size={META_ICON_SIZE} uniProps={foregroundMapping} />
-      </View>
-      <Text style={styles.prText} numberOfLines={1}>
-        {hint.number}
-        {statusLabel ? ` ${statusLabel}` : ""}
-      </Text>
-    </Pressable>
+    <MarkHint asChild label={label} description={OPENS_IN_BROWSER_EXPLANATION}>
+      <Pressable
+        accessibilityRole="link"
+        accessibilityLabel={label}
+        hitSlop={4}
+        onPressIn={handlePressIn}
+        onPress={handlePress}
+        style={pullRequestItemStyle}
+      >
+        <View style={styles.prRestIcon}>
+          <PullRequestStateIcon state={hint.state} size={META_ICON_SIZE} />
+        </View>
+        <View style={styles.prHoverIcon}>
+          <ThemedExternalLink size={META_ICON_SIZE} uniProps={foregroundMapping} />
+        </View>
+        <Text style={styles.prText} numberOfLines={1}>
+          {hint.number}
+          {statusLabel ? ` ${statusLabel}` : ""}
+        </Text>
+      </Pressable>
+    </MarkHint>
   );
 }
 
@@ -246,18 +251,20 @@ function PullRequestItem({ hint }: { hint: PrHint }) {
 function ChecksItem({ summary, label }: { summary: CheckSummary; label: boolean }) {
   const { t } = useTranslation();
   return (
-    <View
-      style={styles.item}
-      accessibilityLabel={t(CHECK_STATE_ACCESSIBLE_KEYS[summary.state])}
-      testID={`sidebar-workspace-checks-${summary.state}`}
-    >
-      <CheckIndicator summary={summary} size={META_ICON_SIZE} />
-      {label ? (
-        <Text style={checksTextStyle(summary.state)} numberOfLines={1}>
-          {t(CHECK_STATE_LABEL_KEYS[summary.state])}
-        </Text>
-      ) : null}
-    </View>
+    <MarkHint asChild label={t(CHECK_STATE_ACCESSIBLE_KEYS[summary.state])}>
+      <View
+        style={styles.item}
+        accessibilityLabel={t(CHECK_STATE_ACCESSIBLE_KEYS[summary.state])}
+        testID={`sidebar-workspace-checks-${summary.state}`}
+      >
+        <CheckIndicator summary={summary} size={META_ICON_SIZE} />
+        {label ? (
+          <Text style={checksTextStyle(summary.state)} numberOfLines={1}>
+            {t(CHECK_STATE_LABEL_KEYS[summary.state])}
+          </Text>
+        ) : null}
+      </View>
+    </MarkHint>
   );
 }
 
@@ -289,7 +296,7 @@ export function ServiceItem({
 }) {
   const { t } = useTranslation();
   const unhealthy = summary.health === "unhealthy";
-  return (
+  const item = (
     <View
       style={[styles.serviceItem, iconOnly && styles.serviceIcon]}
       accessibilityLabel={t(workspaceServiceLabelKey(summary), { name: summary.name })}
@@ -305,6 +312,14 @@ export function ServiceItem({
         </Text>
       )}
     </View>
+  );
+  // With its name hidden, the globe alone says nothing about which service or how it is doing.
+  return iconOnly ? (
+    <MarkHint asChild {...serviceExplanation(summary.name, unhealthy)}>
+      {item}
+    </MarkHint>
+  ) : (
+    item
   );
 }
 

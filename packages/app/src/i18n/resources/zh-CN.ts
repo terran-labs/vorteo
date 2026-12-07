@@ -1319,7 +1319,8 @@ export const zhCN: TranslationResources = {
       failed: "失败",
       readyToReview: "待查看",
       working: "运行中",
-      done: "已完成",
+      done: "空闲",
+      waiting: "等待中",
     },
     display: {
       showBackground: "显示后台工作区",

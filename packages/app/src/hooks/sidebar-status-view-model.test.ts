@@ -61,7 +61,7 @@ describe("buildStatusGroups", () => {
     expect(groups.map((g) => g.bucket)).toEqual(["needs_input", "running", "done"]);
     expect(groups[0]?.label).toBe("Needs input");
     expect(groups[1]?.label).toBe("Working");
-    expect(groups[2]?.label).toBe("Done");
+    expect(groups[2]?.label).toBe("Idle");
   });
 
   it("omits empty buckets", () => {
@@ -241,7 +241,7 @@ describe("getStatusBucketLabel", () => {
         "Échec",
         "À relire",
         "En cours",
-        "Terminé",
+        "Inactif",
       ]);
     } finally {
       await i18n.changeLanguage("en");

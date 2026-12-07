@@ -1377,7 +1377,8 @@ export const es: TranslationResources = {
       failed: "Con error",
       readyToReview: "Para revisar",
       working: "En ejecución",
-      done: "Terminado",
+      done: "Inactivo",
+      waiting: "En espera",
     },
     display: {
       showBackground: "Mostrar espacios en segundo plano",

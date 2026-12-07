@@ -1,4 +1,6 @@
 import { useCallback, useMemo, useState, type Ref } from "react";
+import { Tooltip, TooltipContent, TooltipText, TooltipTrigger } from "@/components/ui/tooltip";
+import { foldExplanation, hiddenItemsExplanation } from "@/components/sidebar/explanations";
 import { Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
@@ -149,14 +151,21 @@ function FolderKebabMenu({
   const style = useMemo(() => [sidebarTrailingActionStyles.kebab, actionSize], [actionSize]);
   return (
     <DropdownMenu compactMode="sheet" open={open} onOpenChange={onOpenChange}>
-      <DropdownMenuTrigger
-        style={style}
-        accessibilityRole="button"
-        accessibilityLabel={t("sidebar.folders.actions.menu")}
-        testID={`sidebar-folder-kebab-${folder.id}`}
-      >
-        {kebabIcon}
-      </DropdownMenuTrigger>
+      <Tooltip enabledOnDesktop enabledOnMobile={false}>
+        <TooltipTrigger asChild>
+          <DropdownMenuTrigger
+            style={style}
+            accessibilityRole="button"
+            accessibilityLabel={t("sidebar.folders.actions.menu")}
+            testID={`sidebar-folder-kebab-${folder.id}`}
+          >
+            {kebabIcon}
+          </DropdownMenuTrigger>
+        </TooltipTrigger>
+        <TooltipContent>
+          <TooltipText label={t("sidebar.folders.actions.menu")} />
+        </TooltipContent>
+      </Tooltip>
       <DropdownMenuContent align="end" width={220} sheetTitle={t("sidebar.folders.actions.menu")}>
         <FolderMenuItems surface="dropdown" folder={folder} scope={scope} />
       </DropdownMenuContent>
@@ -264,6 +273,7 @@ export function SidebarFolderRow({
           <SidebarLeadingSlot
             chevron={folderChevron(rowFocus.isRoot, collapsed)}
             cssHover
+            hint={rowFocus.isRoot ? undefined : foldExplanation(collapsed)}
             testID={`sidebar-folder-leading-${folder.id}`}
           >
             <SidebarFolderIcon calm={!contextMenuOpen} cssHover />
@@ -281,6 +291,7 @@ export function SidebarFolderRow({
             <SidebarCountBadge
               label={countLabel}
               accessibilityLabel={`${folder.name}: ${countLabel}`}
+              hint={hiddenItemsExplanation(itemCount)}
               testID={`sidebar-folder-count-${folder.id}`}
             />
           ) : null}

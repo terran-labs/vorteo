@@ -1254,7 +1254,8 @@ export const ja: TranslationResources = {
       failed: "失敗",
       readyToReview: "レビュー待ち",
       working: "実行中",
-      done: "完了",
+      done: "アイドル",
+      waiting: "待機中",
     },
     display: {
       showBackground: "バックグラウンドを表示",

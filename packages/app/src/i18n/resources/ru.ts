@@ -1256,7 +1256,8 @@ export const ru: TranslationResources = {
       failed: "Ошибка",
       readyToReview: "На проверку",
       working: "В работе",
-      done: "Готово",
+      done: "Простаивает",
+      waiting: "Ждёт других",
     },
     display: {
       showBackground: "Показать фоновые пространства",

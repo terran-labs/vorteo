@@ -3,7 +3,12 @@ import type { AgentUsage } from "@getpaseo/protocol/agent-types";
 import { formatTokenCount } from "@/components/context-window-meter.utils";
 import type { ComposerTrackPillSegment } from "@/composer/tracks";
 import type { SidebarStateBucket } from "@/utils/sidebar-agent-state";
-import { deriveSidebarStateBucket, STATUS_BUCKET_ORDER } from "@/utils/sidebar-agent-state";
+import {
+  agentStateWord,
+  describedAgentState,
+  deriveSidebarStateBucket,
+  STATUS_BUCKET_ORDER,
+} from "@/utils/sidebar-agent-state";
 import type { SubagentRow } from "./select";
 import { isFinishedSubagent } from "./archive-finished";
 import { providerSubagentLifecycleStatus } from "./provider-store";
@@ -57,15 +62,23 @@ export function buildSubagentRowPresentationData(row: SubagentRow): SubagentRowP
 }
 
 /**
+ * The state a worker is described as, in the words every thread uses. A provider's own sub-agent
+ * runs once and ends, so it has no thread state and keeps the provider's status.
+ */
+export function subagentRowState(row: SubagentRow): SidebarStateBucket | null {
+  if (row.kind === "provider") return null;
+  const bucket = buildSubagentRowPresentationData(row).statusBucket;
+  return describedAgentState(bucket, presentationStatus(row));
+}
+
+/**
  * Everything a row no longer prints beside its title: state, worker type, profile, model,
  * effort and usage. The row's tooltip shows these lines in order.
  */
 export function buildSubagentRowDetails(t: TFunction, row: SubagentRow): string[] {
   const data = buildSubagentRowPresentationData(row);
-  const status =
-    row.kind === "provider"
-      ? t(`subagents.providerStatus.${row.status}`)
-      : t(`subagents.rowStatus.${data.statusBucket ?? "done"}`);
+  const state = subagentRowState(row);
+  const status = state ? agentStateWord(state, t) : t(`subagents.providerStatus.${row.status}`);
   // Provider rows are named by their task; the worker type ("Explore") is the other title.
   const workerType = row.kind === "provider" ? resolveRowLabel(row.title) : null;
   const lines = [

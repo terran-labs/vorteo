@@ -26,6 +26,10 @@ import {
   useWorkspaceProjectDrop,
 } from "@/workspace/project-move/drop-context";
 import { SidebarCountBadge } from "@/components/sidebar/sidebar-count-badge";
+import {
+  diffStatExplanation,
+  projectWorkspacesExplanation,
+} from "@/components/sidebar/explanations";
 import { useSidebarRowDensity } from "@/components/sidebar/use-sidebar-row-density";
 
 import { useSidebarActionSize } from "./sidebar/use-sidebar-action-size";
@@ -1176,11 +1180,17 @@ function ProjectTaskSummaryView({
   if (summary.count === 0 && summary.additions === 0 && summary.deletions === 0) return null;
   return (
     <View style={styles.projectTaskSummary} testID={`sidebar-project-summary-${projectViewKey}`}>
-      <DiffStat additions={summary.additions} deletions={summary.deletions} hideZero />
+      <DiffStat
+        additions={summary.additions}
+        deletions={summary.deletions}
+        hideZero
+        hint={diffStatExplanation(summary.additions, summary.deletions, "project")}
+      />
       {summary.count > 0 && (
         <SidebarCountBadge
           label={String(summary.count)}
           accessibilityLabel={`${summary.count} open tasks`}
+          hint={projectWorkspacesExplanation(summary.count)}
         />
       )}
     </View>

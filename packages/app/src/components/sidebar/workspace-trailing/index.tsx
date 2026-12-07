@@ -6,6 +6,9 @@ import type { SidebarWorkspaceEntry } from "@/hooks/use-sidebar-workspaces-list"
 import { useAppSettings } from "@/hooks/use-settings";
 import type { SidebarWorkspaceTrailing } from "@/hooks/use-settings";
 import { useCompactTimeAgo } from "@/hooks/use-time-ago";
+import { MarkHint } from "@/components/ui/mark-hint";
+import { formatCompactTimeAgoAsProse } from "@/utils/time";
+import { diffStatExplanation } from "../explanations";
 
 export type { SidebarWorkspaceTrailing };
 
@@ -51,6 +54,11 @@ export function SidebarWorkspaceTrailingContent({
         additions={workspace.diffStat.additions}
         deletions={workspace.diffStat.deletions}
         hideZero={true}
+        hint={diffStatExplanation(
+          workspace.diffStat.additions,
+          workspace.diffStat.deletions,
+          "workspace",
+        )}
       />
     );
   }
@@ -68,9 +76,11 @@ export function SidebarWorkspaceTrailingContent({
 function WorkspaceTimestamp({ enteredAt }: { enteredAt: Date }) {
   const label = useCompactTimeAgo(enteredAt);
   return (
-    <Text style={styles.timestamp} numberOfLines={1} testID="sidebar-workspace-timestamp">
-      {label}
-    </Text>
+    <MarkHint label="Last activity" description={formatCompactTimeAgoAsProse(label)}>
+      <Text style={styles.timestamp} numberOfLines={1} testID="sidebar-workspace-timestamp">
+        {label}
+      </Text>
+    </MarkHint>
   );
 }
 

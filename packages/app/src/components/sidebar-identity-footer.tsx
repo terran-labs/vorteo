@@ -1,4 +1,6 @@
 import { useCallback, useMemo, useState } from "react";
+import { MarkHint } from "@/components/ui/mark-hint";
+import { CHECK_FOR_UPDATES_EXPLANATION } from "@/components/sidebar/explanations";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Text, View, type LayoutChangeEvent, type PressableStateCallbackType } from "react-native";
 import { PressHighlight } from "@/components/ui/press-highlight";
@@ -81,21 +83,23 @@ export function SidebarIdentityFooter({
     <>
       {rule ? <SidebarSectionRule /> : null}
       <View style={footerStyle} onLayout={measureRow} testID="sidebar-identity-footer">
-        <PressHighlight
-          onPress={openUpdates}
-          accessibilityRole="button"
-          accessibilityLabel={`${name}, ${versionText}. Check for updates`}
-          style={identityStyle}
-          onLayout={measureIdentity}
-          testID={versionTestID}
-        >
-          <Text style={styles.name} numberOfLines={1} testID="sidebar-installation-name">
-            {name}
-          </Text>
-          <Text style={styles.version} numberOfLines={1}>
-            {versionText}
-          </Text>
-        </PressHighlight>
+        <MarkHint asChild {...CHECK_FOR_UPDATES_EXPLANATION}>
+          <PressHighlight
+            onPress={openUpdates}
+            accessibilityRole="button"
+            accessibilityLabel={`${name}, ${versionText}. Check for updates`}
+            style={identityStyle}
+            onLayout={measureIdentity}
+            testID={versionTestID}
+          >
+            <Text style={styles.name} numberOfLines={1} testID="sidebar-installation-name">
+              {name}
+            </Text>
+            <Text style={styles.version} numberOfLines={1}>
+              {versionText}
+            </Text>
+          </PressHighlight>
+        </MarkHint>
         <SidebarFooterQuota rowWidth={rowWidth} identityWidth={identityWidth} />
       </View>
     </>

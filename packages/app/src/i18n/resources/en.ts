@@ -153,13 +153,8 @@ export const en = {
     unknownHost: "Environment",
     turnOnHint: "Open the project menu and choose Turn on Factory to get started.",
     agentStatuses: {
-      initializing: "Starting",
-      running: "Running",
-      idle: "Idle",
-      error: "Error",
       stopped: "Stopped",
       completed: "Completed",
-      failed: "Failed",
       canceled: "Canceled",
       unknown: "Status unavailable",
     },
@@ -1797,7 +1792,8 @@ export const en = {
       failed: "Failed",
       readyToReview: "Ready to review",
       working: "Working",
-      done: "Done",
+      done: "Idle",
+      waiting: "Waiting",
     },
     display: {
       showBackground: "Show background",
@@ -2683,13 +2679,6 @@ export const en = {
       "Created inside the coding provider’s session, outside Vorteo’s worker profile and concurrency controls. Model not reported means model metadata is missing. Dismiss hides finished children until this app reloads; it does not archive their sessions. Clear finished dismisses finished children in this section.",
     dismissAction: "Dismiss {{label}}",
     dismissTooltip: "Dismiss until the app reloads",
-    rowStatus: {
-      running: "Working",
-      needs_input: "Needs input",
-      failed: "Failed",
-      attention: "Ready to review",
-      done: "Idle",
-    },
     providerStatus: {
       running: "Working",
       completed: "Completed",

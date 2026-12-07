@@ -1294,7 +1294,8 @@ export const ptBR: TranslationResources = {
       failed: "Com falha",
       readyToReview: "Para revisar",
       working: "Em execução",
-      done: "Concluído",
+      done: "Ocioso",
+      waiting: "Aguardando",
     },
     display: {
       showBackground: "Mostrar espaços em segundo plano",

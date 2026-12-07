@@ -1,5 +1,6 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import { i18n } from "@/i18n/i18next";
+import { getStatusBucketLabel } from "@/hooks/sidebar-status-view-model";
 import type { PaseoSubagentRow, ProviderSubagentRow, SubagentRow } from "./select";
 import {
   buildSubagentPillPresentation,
@@ -368,6 +369,17 @@ describe("buildSubagentRowDetails", () => {
       "Completed",
       "general-purpose",
       "claude-sonnet-5-5",
+    ]);
+  });
+
+  it("describes a worker in the words the sidebar uses, with starting counted as working", () => {
+    const working = getStatusBucketLabel("running", i18n.t);
+    expect(buildSubagentRowDetails(i18n.t, row({ id: "s", status: "initializing" }))).toEqual([
+      working,
+    ]);
+    expect(buildSubagentRowDetails(i18n.t, row({ id: "r", status: "running" }))).toEqual([working]);
+    expect(buildSubagentRowDetails(i18n.t, row({ id: "i" }))).toEqual([
+      getStatusBucketLabel("done", i18n.t),
     ]);
   });
 

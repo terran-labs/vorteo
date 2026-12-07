@@ -158,16 +158,19 @@ export function GlobalCard({
   const listReaches = useSidebarListReach((state) => state.reaches);
   // The first section's rule is the footer block's top edge, drawn only where the list meets it.
   const leading = GLOBAL_CARD_KINDS.find((candidate) => shown.has(candidate)) === kind;
+  // The count's own description, said on hover as well as to screen readers.
+  const countHint = useMemo(() => ({ label: countLabel }), [countLabel]);
   const badge = useMemo(
     () => (
       <CountBadge
         count={count}
         label={String(count)}
         accessibilityLabel={countLabel}
+        hint={countHint}
         testID={`${testID}-count`}
       />
     ),
-    [count, countLabel, testID],
+    [count, countLabel, countHint, testID],
   );
   const { height: windowHeight } = useWindowDimensions();
   const dragged = useDraggedCardHeight(testID);

@@ -24,6 +24,9 @@ import {
 import { StatusRing } from "@/components/status-ring";
 import { getStatusRingOffset } from "@/components/status-ring/geometry";
 import type { SidebarSurfaceBackdrop } from "@/styles/surface-backdrop";
+import { MarkHint } from "@/components/ui/mark-hint";
+import { StatusHint } from "./status-key";
+import { STATUS_EXPLANATION, foldExplanation } from "./explanations";
 import { followRowSurface } from "@/styles/hover";
 
 // Every surfaced status shares one badge shell, so the badge never changes size or position
@@ -81,8 +84,18 @@ export function ProjectLeadingVisual({
   cssHover?: boolean;
   isArchiving?: boolean;
 }) {
+  const { t } = useTranslation();
+  // Pointing at a folded project hides its status badge behind the arrow, so the arrow says it.
+  const inside =
+    chevron === "expand" && statusBucket && statusBucket !== "done"
+      ? `${getStatusBucketLabel(statusBucket, t)}: a workspace inside.`
+      : undefined;
   return (
-    <SidebarLeadingSlot chevron={chevron} cssHover={cssHover}>
+    <SidebarLeadingSlot
+      chevron={chevron}
+      cssHover={cssHover}
+      hint={chevron ? foldExplanation(chevron === "expand", inside) : undefined}
+    >
       {isArchiving ? (
         <View style={styles.projectLeadingVisualSlot} testID="project-status-indicator-archiving">
           <ThemedActivityIndicator size={8} uniProps={foregroundMutedColorMapping} />
@@ -113,7 +126,10 @@ export function ProjectStatusIndicator({
   backdrop,
   loading = false,
   testID,
+  explain = false,
 }: {
+  /** Name the project and its status on hover. For rows shown outside their project. */
+  explain?: boolean;
   iconDataUri: string | null;
   displayName: string;
   projectViewKey: string;
@@ -131,8 +147,9 @@ export function ProjectStatusIndicator({
   // and they share one badge.
   const badgeBucket = loading ? "running" : statusBucket;
   const badgeContent = getProjectStatusBadgeContent(badgeBucket);
+  const { t } = useTranslation();
 
-  return (
+  const visual = (
     <View
       style={styles.projectLeadingVisualSlot}
       testID={
@@ -157,6 +174,24 @@ export function ProjectStatusIndicator({
         )}
       </View>
     </View>
+  );
+  if (!explain) return visual;
+  if (!badgeBucket) {
+    return (
+      <MarkHint asChild label={displayName}>
+        {visual}
+      </MarkHint>
+    );
+  }
+  return (
+    <StatusHint
+      asChild
+      state={badgeBucket}
+      label={`${getStatusBucketLabel(badgeBucket, t)} · ${displayName}`}
+      description={STATUS_EXPLANATION[badgeBucket]}
+    >
+      {visual}
+    </StatusHint>
   );
 }
 

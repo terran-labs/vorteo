@@ -5,6 +5,8 @@ import { usePendingArchiveAgentIds } from "@/hooks/use-archive-agent";
 import { useSessionStore } from "@/stores/session-store";
 import type { Theme } from "@/styles/theme";
 import { workspaceOpenQuestionCount } from "./model";
+import { MarkHint } from "@/components/ui/mark-hint";
+import { openQuestionsExplanation } from "@/components/sidebar/explanations";
 
 const QuestionIcon = withUnistyles(MessageCircleQuestion);
 const iconColor = (theme: Theme) => ({ color: theme.colors.statusWarning });
@@ -25,15 +27,17 @@ export function WorkspaceOpenQuestionCount({
   });
   if (!count) return null;
   return (
-    <View style={styles.badge} testID={`workspace-open-questions-${serverId}-${workspaceId}`}>
-      <QuestionIcon size={12} uniProps={iconColor} />
-      <Text
-        style={styles.text}
-        accessibilityLabel={`${count} open ${count === 1 ? "question" : "questions"} for you`}
-      >
-        {count}
-      </Text>
-    </View>
+    <MarkHint asChild {...openQuestionsExplanation(count)}>
+      <View style={styles.badge} testID={`workspace-open-questions-${serverId}-${workspaceId}`}>
+        <QuestionIcon size={12} uniProps={iconColor} />
+        <Text
+          style={styles.text}
+          accessibilityLabel={`${count} open ${count === 1 ? "question" : "questions"} for you`}
+        >
+          {count}
+        </Text>
+      </View>
+    </MarkHint>
   );
 }
 

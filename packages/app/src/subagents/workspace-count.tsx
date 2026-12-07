@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import { activeSubagentsExplanation } from "@/components/sidebar/explanations";
 import { useShallow } from "zustand/shallow";
 import { useSessionStore } from "@/stores/session-store";
 import { usePendingArchiveAgentIds } from "@/hooks/use-archive-agent";
@@ -79,6 +80,7 @@ export function WorkspaceSubagentCount({
     <CountBadge
       label={`A${count}`}
       accessibilityLabel={`${count} active subagent${count === 1 ? "" : "s"}`}
+      hint={activeSubagentsExplanation(count)}
       testID={`workspace-subagent-count-${serverId}-${workspaceId}`}
     />
   ) : null;
