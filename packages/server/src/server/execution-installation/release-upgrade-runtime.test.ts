@@ -819,4 +819,6 @@ test("a release check finds the installed commit in the source-update repository
   await expect(provideInstalledCommit(fresh, installed, updates, git)).rejects.toThrow(
     /refs\/vorteo-publications\/.*couldn't find remote ref.*refs\/vorteo-updates\/approved/,
   );
+  // A refused fetch leaves no ref behind that names anything but the installed commit.
+  expect(run(["-C", fresh, "for-each-ref", "refs/vorteo-installed/"])).toBe("");
 });

@@ -1479,14 +1479,20 @@ export function createReleaseUpgradeRuntime(input: {
   };
 }
 
-/** Git's own failure report: its last stderr line, else the error message. */
+/**
+ * Git's own failure report. merge-tree prints conflicts on stdout and exits 1 with empty
+ * stderr, so its last CONFLICT line comes first; then the last stderr line; then the error.
+ */
 function gitFailure(error: unknown): string {
-  const stderr =
-    typeof error === "object" && error !== null && "stderr" in error ? String(error.stderr) : "";
-  const line = stderr
-    .split("\n")
-    .map((item) => item.trim())
-    .findLast((item) => item.length > 0);
+  const stream = (name: "stdout" | "stderr") =>
+    (typeof error === "object" && error !== null && name in error
+      ? String((error as Record<string, unknown>)[name])
+      : ""
+    )
+      .split("\n")
+      .map((item) => item.trim());
+  const conflict = stream("stdout").findLast((item) => item.startsWith("CONFLICT"));
+  const line = conflict ?? stream("stderr").findLast((item) => item.length > 0);
   const detail = line ?? (error instanceof Error ? error.message : String(error));
   return detail.length > 300 ? `${detail.slice(0, 300)}…` : detail;
 }
@@ -1510,34 +1516,44 @@ export async function provideInstalledCommit(
 ): Promise<void> {
   const at = ["-C", source];
   const pin = () => git([...at, "update-ref", INSTALLED_LINEAGE_REF, installed]);
+  let present = true;
   try {
     await git([...at, "cat-file", "-e", `${installed}^{commit}`]);
+  } catch {
+    present = false;
+  }
+  // A pin failure on a present commit is reported as itself, not as a fetch failure.
+  if (present) {
     await pin();
     return;
-  } catch {
-    // Absent from the checkout; fetch it below.
   }
   if (!sourceRepository)
     throw new Error(
       `Installed Host commit ${installed} is not in ${source}, and this installation has no source-update repository to fetch it from.`,
     );
+  // Fetch into a scratch ref so the stable ref only ever names the installed commit.
+  const fetching = "refs/vorteo-installed/fetching";
   const failures: string[] = [];
-  for (const ref of [`refs/vorteo-publications/${installed}`, "refs/vorteo-updates/approved"]) {
-    try {
-      await git([
-        ...at,
-        "fetch",
-        "--quiet",
-        "--no-tags",
-        sourceRepository,
-        `+${ref}:${INSTALLED_LINEAGE_REF}`,
-      ]);
-      await git([...at, "merge-base", "--is-ancestor", installed, INSTALLED_LINEAGE_REF]);
-      await pin();
-      return;
-    } catch (error) {
-      failures.push(`${ref}: ${gitFailure(error)}`);
+  try {
+    for (const ref of [`refs/vorteo-publications/${installed}`, "refs/vorteo-updates/approved"]) {
+      try {
+        await git([
+          ...at,
+          "fetch",
+          "--quiet",
+          "--no-tags",
+          sourceRepository,
+          `+${ref}:${fetching}`,
+        ]);
+        await git([...at, "merge-base", "--is-ancestor", installed, fetching]);
+        await pin();
+        return;
+      } catch (error) {
+        failures.push(`${ref}: ${gitFailure(error)}`);
+      }
     }
+  } finally {
+    await git([...at, "update-ref", "-d", fetching]).catch(() => undefined);
   }
   throw new Error(
     `Installed Host commit ${installed} is not in ${source} and could not be fetched from ${sourceRepository}: ${failures.join("; ")}`,
