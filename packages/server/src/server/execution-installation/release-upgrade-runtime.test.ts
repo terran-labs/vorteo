@@ -21,6 +21,8 @@ import { createInstallationServer } from "./server.js";
 import type { InstallationConfig } from "./config.js";
 import { publishInstalledMountTopology } from "./managed-mount-topology.js";
 import {
+  INSTALLED_LINEAGE_REF,
+  provideInstalledCommit,
   releaseIntegrationCommit,
   adoptionRequired,
   createDevTopologyDeadline,
@@ -764,4 +766,57 @@ test("release integration accepts source batches that differ from the release on
     }
     await expect(integrate(diverged, target), refusal.name).rejects.toThrow(refusal.path);
   }
+});
+
+test("a release check finds the installed commit in the source-update repository", async () => {
+  const run = (args: string[]) =>
+    execFileSync("git", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  const git = async (args: string[]) => run(args);
+  // Source updates build the installed commit in the source-update repository; the release
+  // checkout fetches only tags, so it never sees that commit (job 05df1e0c on M2).
+  const updates = path.join(root, "updates");
+  mkdirSync(updates);
+  run(["-C", updates, "init", "-q"]);
+  run(["-C", updates, "config", "user.name", "Test"]);
+  run(["-C", updates, "config", "user.email", "test@example.com"]);
+  touch(path.join(updates, "app.ts"), "1\n");
+  run(["-C", updates, "add", "-A"]);
+  run(["-C", updates, "commit", "-qm", "initial"]);
+  const initial = run(["-C", updates, "rev-parse", "HEAD"]);
+  touch(path.join(updates, "app.ts"), "2\n");
+  run(["-C", updates, "commit", "-qam", "fix"]);
+  const fix = run(["-C", updates, "rev-parse", "HEAD"]);
+  const tree = run(["-C", updates, "rev-parse", "HEAD^{tree}"]);
+  const installed = run([
+    "-C",
+    updates,
+    "commit-tree",
+    tree,
+    "-p",
+    initial,
+    "-p",
+    fix,
+    "-m",
+    "Combine",
+  ]);
+  run(["-C", updates, "update-ref", `refs/vorteo-publications/${installed}`, installed]);
+  const source = path.join(root, "source");
+  run(["clone", "-q", "--bare", "--no-local", updates, source]);
+  const release = run(["-C", source, "commit-tree", tree, "-p", fix, "-m", "release"]);
+  await expect(releaseIntegrationCommit(source, installed, release, git)).rejects.toThrow(
+    `The installed Host commit ${installed} is not in ${source}`,
+  );
+
+  await provideInstalledCommit(source, installed, updates, git);
+  expect(run(["-C", source, "rev-parse", INSTALLED_LINEAGE_REF])).toBe(installed);
+  const staged = await releaseIntegrationCommit(source, installed, release, git);
+  expect(run(["-C", source, "rev-parse", `${staged}^{tree}`])).toBe(tree);
+
+  // Without either ref there, it refuses and keeps each of Git's errors.
+  const fresh = path.join(root, "fresh");
+  run(["clone", "-q", "--bare", "--no-local", updates, fresh]);
+  run(["-C", updates, "update-ref", "-d", `refs/vorteo-publications/${installed}`]);
+  await expect(provideInstalledCommit(fresh, installed, updates, git)).rejects.toThrow(
+    /refs\/vorteo-publications\/.*couldn't find remote ref.*refs\/vorteo-updates\/approved/,
+  );
 });

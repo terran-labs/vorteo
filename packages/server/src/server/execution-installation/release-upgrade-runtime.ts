@@ -725,6 +725,7 @@ export function createReleaseUpgradeRuntime(input: {
     // Fetch by ref, not by object ID: a local upload-pack may refuse unadvertised objects.
     // Tracked updates can leave an installed merge absent from the release history.
     const temporary = `refs/vorteo-upgrade/${upgrade.id}`;
+    await provideInstalledCommit(source, base, settings.sourceRepository, git);
     await git(["-C", source, "update-ref", temporary, upgrade.sourceCommit]);
     await git(["-C", source, "update-ref", `${temporary}-base`, base]);
     try {
@@ -981,7 +982,15 @@ export function createReleaseUpgradeRuntime(input: {
       // Validate before the safety snapshot, including tracked local merge commits
       // that cannot appear in the release history. This neither stages nor installs.
       const installed = currentCommit();
-      if (installed) await releaseContainedTree(source, installed, commit, git);
+      if (installed) {
+        await provideInstalledCommit(
+          source,
+          installed,
+          config.sourceUpdates?.sourceRepository,
+          git,
+        );
+        await releaseContainedTree(source, installed, commit, git);
+      }
     },
     async requestHostUpdate(upgrade) {
       if (directHostUpgrades(config)) return launchDirectHostRelease(upgrade);
@@ -1470,6 +1479,71 @@ export function createReleaseUpgradeRuntime(input: {
   };
 }
 
+/** Git's own failure report: its last stderr line, else the error message. */
+function gitFailure(error: unknown): string {
+  const stderr =
+    typeof error === "object" && error !== null && "stderr" in error ? String(error.stderr) : "";
+  const line = stderr
+    .split("\n")
+    .map((item) => item.trim())
+    .findLast((item) => item.length > 0);
+  const detail = line ?? (error instanceof Error ? error.message : String(error));
+  return detail.length > 300 ? `${detail.slice(0, 300)}…` : detail;
+}
+
+/** Keeps the installed Host commit reachable in the release source checkout. */
+export const INSTALLED_LINEAGE_REF = "refs/vorteo-installed/current";
+
+/**
+ * Makes the installed Host commit available in the release source checkout. Source updates
+ * build their integration commits in the installation's source-update repository, so the
+ * checkout that fetches release tags may never have seen the installed commit. Fetch it by
+ * ref from that installation-owned repository: its publication pin names the exact commit,
+ * and the approved update ref contains it. One ref keeps it from pruning between the
+ * release check and Host staging. Every attempt's Git error is kept if all fail.
+ */
+export async function provideInstalledCommit(
+  source: string,
+  installed: string,
+  sourceRepository: string | undefined,
+  git: (args: string[]) => Promise<string>,
+): Promise<void> {
+  const at = ["-C", source];
+  const pin = () => git([...at, "update-ref", INSTALLED_LINEAGE_REF, installed]);
+  try {
+    await git([...at, "cat-file", "-e", `${installed}^{commit}`]);
+    await pin();
+    return;
+  } catch {
+    // Absent from the checkout; fetch it below.
+  }
+  if (!sourceRepository)
+    throw new Error(
+      `Installed Host commit ${installed} is not in ${source}, and this installation has no source-update repository to fetch it from.`,
+    );
+  const failures: string[] = [];
+  for (const ref of [`refs/vorteo-publications/${installed}`, "refs/vorteo-updates/approved"]) {
+    try {
+      await git([
+        ...at,
+        "fetch",
+        "--quiet",
+        "--no-tags",
+        sourceRepository,
+        `+${ref}:${INSTALLED_LINEAGE_REF}`,
+      ]);
+      await git([...at, "merge-base", "--is-ancestor", installed, INSTALLED_LINEAGE_REF]);
+      await pin();
+      return;
+    } catch (error) {
+      failures.push(`${ref}: ${gitFailure(error)}`);
+    }
+  }
+  throw new Error(
+    `Installed Host commit ${installed} is not in ${source} and could not be fetched from ${sourceRepository}: ${failures.join("; ")}`,
+  );
+}
+
 /** Return the release tree only when a synthetic integration commit is needed. */
 async function releaseContainedTree(
   repository: string,
@@ -1478,12 +1552,25 @@ async function releaseContainedTree(
   git: (args: string[]) => Promise<string>,
 ): Promise<string | null> {
   const args = ["-C", repository];
+  // A missing object is not a conflict: name it, with Git's own report.
+  for (const [label, commit] of [
+    ["installed Host commit", base],
+    ["release commit", release],
+  ] as const) {
+    try {
+      await git([...args, "cat-file", "-e", `${commit}^{commit}`]);
+    } catch (error) {
+      throw new Error(`The ${label} ${commit} is not in ${repository}: ${gitFailure(error)}`, {
+        cause: error,
+      });
+    }
+  }
   try {
     await git([...args, "merge-base", "--is-ancestor", base, release]);
     return null;
   } catch {
-    // Local integration commits need not occur upstream. Only a clean merge whose tree
-    // equals the release proves that installing it preserves all installed changes.
+    // Exit 1 means not an ancestor; both commits exist. Local integration commits need not
+    // occur upstream. Only proof that the release keeps every installed change admits it.
   }
   const tree = await git([...args, "rev-parse", `${release}^{tree}`]);
   try {
@@ -1502,10 +1589,11 @@ async function releaseContainedTree(
   try {
     ours = await git([...args, "merge-tree", "--write-tree", "-X", "ours", base, release]);
     theirs = await git([...args, "merge-tree", "--write-tree", "-X", "theirs", base, release]);
-  } catch {
+  } catch (error) {
     // Structural conflicts, such as one side deleting a file the other edits.
     throw new Error(
-      `Release ${release} lacks installed changes from ${base}: the histories conflict.`,
+      `Release ${release} lacks installed changes from ${base}: the histories conflict (${gitFailure(error)}).`,
+      { cause: error },
     );
   }
   const changed = async (left: string, right: string) =>

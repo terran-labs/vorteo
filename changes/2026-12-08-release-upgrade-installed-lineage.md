@@ -1,0 +1,7 @@
+### Fixes
+
+- Release updates on a Host installed through source updates no longer stop before the safety snapshot with "the histories conflict". The coordinator now fetches the installed commit from its source-update repository before checking and staging the release, and reports Git's own error if it cannot.
+
+## Maintenance review
+
+The 26.12.701 beta upgrade on M2 (job 05df1e0c) failed before its snapshot. `fetchRelease` and `stageHostUpdate` look up the installed Host commit in `deployment.sourceDirectory`, which fetches only release tags, while source-batch installs create that commit in `sourceUpdates.sourceRepository`. The missing object made `merge-base` and `merge-tree` fail, and the check reported it as a conflict. `provideInstalledCommit` now fetches the commit by ref from the source-update repository, first its exact publication pin, then the approved update ref, verifies it is reachable, and pins it at `refs/vorteo-installed/current`; both call sites run it. `releaseContainedTree` checks that both commits exist and names a missing one, and structural conflicts now carry Git's message. Content verification is unchanged. One test uses separate repositories shaped like M2. The live repositories were reproduced read-only in shared scratch clones: the original failure, provisioning, the check (tree equal to the beta), Host staging and the source updater's bundle checks pass under Homebrew Git 2.55 and Apple Git 2.54. README overview and onboarding are unchanged.
