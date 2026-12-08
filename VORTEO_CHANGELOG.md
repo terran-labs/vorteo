@@ -2,6 +2,31 @@
 
 The initial baseline is cumulative; older entries do not cover every maintenance commit. Historical version labels are preserved. Paseo release history remains in the [upstream changelog](CHANGELOG.md); the [customizations inventory](docs/vorteo-customizations.md) describes current fork capabilities and limitations.
 
+## 26.12.802 - 2026-12-08
+
+Release preparation for 26.12.802: 26.12.801 plus the profile selector, Live Dev button, dictation, card hover, pinned turn work, tool-call scrolling and terminal reconnect fixes. 26.12.801 was not tagged.
+
+### Changed
+
+- Made the floating Live Dev button draggable via mouse and touch with viewport clamping, smart popover orientation, and persisted position across reloads while preserving tap-to-open.
+- Replaced the circled percent donut chart inside the profile selector (`PresetControls`) with clean text and the associated profile's neutrally colored provider icon.
+- Aligned the mobile composer placeholder's left edge with the visual left edge of the `+` button and centered it vertically between the top edge and the bottom action row.
+- Restored the quota donut chart (`RemainingRing`) in the composer profile selector with the associated profile or provider icon centered inside instead of percentage text.
+- Removed the Host/Dev container environment icon from the profile selector trigger so only the clean quota donut and profile label appear.
+- Matched the profile selector title typography (`fontSize.sm`, `foregroundExtraMuted`) to the sidebar relative-time labels.
+- Pinned the active turn's live expandable work/thinking row at the bottom right above the running turn footer while keeping mid-turn progress notes readable above in chronological order; completed turns and Full display mode preserve chronological order and normal turn collapse.
+- Moved the Live previews count tag back to the right side of the header, directly to the left of the filter and cleanup controls (matching Tasks, Queue, and other cards with right-side counts).
+- Extended interactive card header hover highlights across the full header width (including underneath trailing header action buttons) consistently across Tasks, Journal, Queue, Artifacts, Goal, Open questions, Files, Subagents, Context breakdown, and other cards while keeping static headers non-hoverable and sidebar global cards free of double-highlighting.
+
+### Fixed
+
+- Fixed dictation failure messaging clipping at the bottom edge of `DictationOverlay` by using the compact volume meter, `minHeight` sizing, and balanced vertical spacing.
+- Flattened mobile phone dictation mode into a lower, tighter banner with all dictation controls on the bottom horizontal row instead of a tall 162px overlay with vertically stacked buttons.
+- Marked `RunningCommandTicker` decorative (`aria-hidden`) so screen readers do not read live thinking text twice alongside the timeline, and scoped the `inline-thinking` browser test locator to plugin timeline rows (`[data-plugin-row="true"]`).
+- Buffered terminal keystrokes and pastes in FIFO order while the daemon WebSocket is disconnected or reconnecting (`!isConnected || client.isConnected === false`) and flushed them automatically on reconnect so keystrokes typed right after a disconnect are never silently dropped.
+- Fixed `<button> cannot contain a nested <button>` React console errors when opening the profile selector dropdown by moving `ProfileSelectorTile`'s press target to a sibling `PressHighlight` so `AccountUsageDetails`'s reset button no longer nests inside an outer `<button>`.
+- Stopped the expanded tool-call/thinking accordion (`OverviewToolCallGroupView`) and its compact bottom sheet (`OverviewToolCallGroupSheet`) from unconditionally jumping to the bottom on every new row; they now auto-scroll only while the reader is already at the bottom and leave the scroll position untouched while scrolled up reading earlier thinking traces or tool output.
+
 ## 26.12.801 - 2026-12-08
 
 Release preparation for 26.12.801: 26.12.800 plus the sidebar update button and Live previews fixes, turn footer spacing, live thinking in the running turn ticker, and the queued-message drop overlay fix. 26.12.800 was not tagged.

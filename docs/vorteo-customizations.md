@@ -1,5 +1,23 @@
 # Vorteo customizations beyond Paseo
 
+Release preparation review: assembled 26.12.802 from main after pull requests 877 and 879 through 885 and their 8 change fragments, for the owner's production release installed on VortLab. It supersedes the untagged 26.12.801, whose full suite found the regressions 885 fixes. Preparation changes no product behavior, README overview or onboarding.
+
+Maintenance review (2026-12-08): Pure client UI layout and interaction polish; no maintenance, protocol, or migration changes required.
+
+Maintenance review (2026-12-08): Fixes both full-suite browser test regressions (`plugin-timeline.spec.ts:52` and `terminal-protocol-query.spec.ts:314`); no protocol, state, or migration changes required.
+
+Maintenance review (2026-12-08): Matches the existing `PressHighlight` sibling press-target pattern used in `SidebarWorkspaceContextMenu`; preserves outer tile `testID`, layout, hover/press styling, and independent click handlers with unit regression coverage (`profile-selector-tile.test.tsx`). No protocol, state, or migration changes required.
+
+Maintenance review (2026-12-08): Extended `RemainingRing` to render optional `children` centered inside the ring while preserving its fallback label; no protocol, state, or migration changes required.
+
+Maintenance review (2026-12-08): Added a focused pure helper `pinActiveTurnWork` in `packages/app/src/agent-stream/active-turn-work.ts` wired into `createStreamPresentation` with O(1) overlay group lookup wrappers and reading-anchor replacement continuity; no protocol, state, or migration changes required.
+
+Maintenance review (2026-12-08): Pure client scroll-tracking fix; no maintenance, protocol, or migration changes required.
+
+Maintenance review (2026-12-08): Pure client sidebar header layout update; no maintenance, protocol, or migration changes required.
+
+Maintenance review (2026-12-08): Shared full-width hover ownership via `TaskCardHeaderHoverContext` in `task-card-styles.ts` without circular imports; no protocol, state, or migration changes required.
+
 Release preparation review: assembled 26.12.801 from main after pull requests 873 through 876 and their 4 change fragments, for the owner's production release installed on VortLab. It supersedes the untagged 26.12.800. Preparation changes no product behavior, README overview or onboarding.
 
 Maintenance review (2026-12-08): Pure UI layout and styling fix; no maintenance or migration changes required.
