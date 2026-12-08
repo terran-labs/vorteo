@@ -1,4 +1,3 @@
-import { FLOATING_PANEL_RADIUS } from "@/styles/floating-panel";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useVortonTouch } from "@/vorton-touch";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -293,16 +292,16 @@ const styles = StyleSheet.create((theme) => ({
     flexShrink: 0,
   },
   splitButton: {
-    height: 40,
+    height: theme.shape.headerControlHeight,
     flexShrink: 0,
     flexDirection: "row",
     alignItems: "stretch",
-    borderRadius: FLOATING_PANEL_RADIUS,
+    borderRadius: theme.shape.controlRadius,
     overflow: "hidden",
   },
   splitButtonPrimary: {
-    minHeight: 40,
-    borderRadius: FLOATING_PANEL_RADIUS,
+    minHeight: theme.shape.headerControlHeight,
+    borderRadius: theme.shape.controlRadius,
     flexShrink: 0,
     paddingHorizontal: theme.spacing[3],
     justifyContent: "center",
@@ -322,7 +321,7 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     justifyContent: "center",
     gap: theme.spacing[1],
-    borderRadius: FLOATING_PANEL_RADIUS,
+    borderRadius: theme.shape.controlRadius,
     ...hoverStyle({ backgroundColor: theme.colors.surface2 }),
   },
   splitButtonPrimaryDisabled: {
@@ -347,10 +346,10 @@ const styles = StyleSheet.create((theme) => ({
     transform: [{ scale: 0.8 }],
   },
   splitButtonCaret: {
-    width: 40,
+    width: theme.shape.headerControlHeight,
     alignItems: "center",
     justifyContent: "center",
-    borderRadius: FLOATING_PANEL_RADIUS,
+    borderRadius: theme.shape.controlRadius,
     ...hoverStyle({ backgroundColor: theme.colors.surface2 }),
   },
   iconButton: {
@@ -364,7 +363,7 @@ const styles = StyleSheet.create((theme) => ({
     },
     alignItems: "center",
     justifyContent: "center",
-    borderRadius: FLOATING_PANEL_RADIUS,
+    borderRadius: theme.shape.controlRadius,
   },
   overflowMenuButton: {
     marginRight: -theme.spacing[2],

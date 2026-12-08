@@ -8,10 +8,12 @@ export type AppearanceId =
   | "neon"
   | "midas"
   | "ember"
-  | "scriptorium";
+  | "scriptorium"
+  | "paseo-dark"
+  | "paseo-light";
 
 export type AppearanceSurface = "dark" | "light";
-export type AppearanceMode = "freed" | "starship";
+export type AppearanceMode = "freed" | "starship" | "classic";
 export type AppearanceEffects = "dramatic" | "restrained";
 export type AtmosphereChannel = "primary" | "secondary" | "tertiary";
 
@@ -57,6 +59,8 @@ export interface AppearanceBackgroundRecipe {
   overlayEnabled?: boolean;
 }
 
+// On web every string here becomes a CSS custom property in one shared stylesheet, so a stray
+// quote or apostrophe breaks the themes registered after it. Keep quotes balanced.
 export interface AppearanceDefinition {
   id: AppearanceId;
   name: string;
@@ -149,6 +153,12 @@ const SCRIPTORIUM_SHELL_BACKGROUND = `radial-gradient(circle at 16% 13%, rgb(176
 const VORTEO_TYPOGRAPHY = {
   previewDisplayFont: '"Barlow Condensed", sans-serif',
   previewBodyFont: '"Barlow", sans-serif',
+} as const;
+
+// The Classic appearances keep the platform's own interface font.
+const CLASSIC_TYPOGRAPHY = {
+  previewDisplayFont: 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
+  previewBodyFont: 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
 } as const;
 
 export const APPEARANCE_DEFINITIONS: readonly AppearanceDefinition[] = [
@@ -259,6 +269,30 @@ export const APPEARANCE_DEFINITIONS: readonly AppearanceDefinition[] = [
       renderer: "legacy",
       overlayEnabled: false,
     },
+  },
+  {
+    id: "paseo-dark",
+    name: "Classic",
+    tagline: "Stock Paseo, dark",
+    description:
+      "The original Paseo dark palette: a deeper canvas, brighter text, status colors and compact desktop controls.",
+    previewGradient: "linear-gradient(135deg, #141716 0%, #1E2120 55%, #20744A 100%)",
+    ...CLASSIC_TYPOGRAPHY,
+    surface: "dark",
+    mode: "classic",
+    effects: "restrained",
+  },
+  {
+    id: "paseo-light",
+    name: "Classic Light",
+    tagline: "Stock Paseo, light",
+    description:
+      "The original Paseo light palette: white surfaces, dark text, status colors and compact desktop controls.",
+    previewGradient: "linear-gradient(135deg, #ffffff 0%, #f4f4f5 55%, #239956 100%)",
+    ...CLASSIC_TYPOGRAPHY,
+    surface: "light",
+    mode: "classic",
+    effects: "restrained",
   },
 ] as const;
 

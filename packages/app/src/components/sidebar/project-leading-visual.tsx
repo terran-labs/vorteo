@@ -278,7 +278,7 @@ const styles = StyleSheet.create((theme) => {
       height: densityIconBox("md"),
     },
     // Filter only the artwork; the sibling status badge keeps its semantic color.
-    monochromeIcon: { filter: "grayscale(1)" },
+    monochromeIcon: { filter: theme.colors.artworkFilter },
     projectIconFallbackText: {
       fontSize: 9,
     },

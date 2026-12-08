@@ -14,7 +14,6 @@ import { formatLiveVersionSuffix } from "@/utils/live-revision";
 import { buildSettingsSectionRoute } from "@/utils/host-routes";
 import { useVortonUpdate } from "@/vorton-updates/use-update";
 import { SidebarFooterQuota } from "@/provider-usage/footer-quota";
-import { FLOATING_PANEL_CONTROL_HEIGHT, FLOATING_PANEL_RADIUS } from "@/styles/floating-panel";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useVortonTouch } from "@/vorton-touch";
 
@@ -122,9 +121,9 @@ const styles = StyleSheet.create((theme) => ({
   identity: {
     flexShrink: 0,
     maxWidth: "45%",
-    minHeight: FLOATING_PANEL_CONTROL_HEIGHT,
+    minHeight: theme.shape.controlHeight,
     justifyContent: "center",
-    borderRadius: FLOATING_PANEL_RADIUS,
+    borderRadius: theme.shape.controlRadius,
     paddingHorizontal: theme.spacing[3],
     paddingVertical: theme.spacing[1],
   },

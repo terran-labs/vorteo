@@ -20,7 +20,6 @@ import { quotaCellLayout, quotaCellSeries, quotaChartWidth } from "./quota-timel
 import { QuotaCells, quotaCellsLabel } from "./quota-timelines";
 import type { ProviderUsageView } from "./types";
 import { useProviderUsage } from "./use-provider-usage";
-import { FLOATING_PANEL_CONTROL_HEIGHT, FLOATING_PANEL_RADIUS } from "@/styles/floating-panel";
 
 // Hover is browser-owned CSS so it clears when the sidebar reflows under a resting cursor.
 function triggerStyle({ pressed }: PressableStateCallbackType) {
@@ -154,8 +153,8 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: "row",
     alignItems: "center",
     gap: 4,
-    minHeight: FLOATING_PANEL_CONTROL_HEIGHT,
-    borderRadius: FLOATING_PANEL_RADIUS,
+    minHeight: theme.shape.controlHeight,
+    borderRadius: theme.shape.controlRadius,
     paddingHorizontal: TRIGGER_PADDING,
     paddingVertical: theme.spacing[1],
   },

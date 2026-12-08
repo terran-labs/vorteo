@@ -5,6 +5,7 @@ import {
   DEFAULT_MONO_FONT_STACK,
   FONT_SIZE,
   REGISTERED_THEMES,
+  VORTON_SHAPE,
   type Theme,
 } from "@/styles/theme";
 import { applyRootUiFont } from "./apply-root-font";
@@ -28,6 +29,8 @@ export interface AppearanceInput {
   codeFontSize: number; // already clamped
   contentMaxWidth: number; // already clamped, default resolved
   syntaxTheme: SyntaxThemeId;
+  /** Touch and compact layouts keep the Vorton shape, whatever the appearance authors. */
+  touch?: boolean;
 }
 
 /**
@@ -94,12 +97,14 @@ export function applyAppearance(input: AppearanceInput): void {
       mono,
     };
     const fontSize = scaleFontSize(input.uiBaseFontSize, input.contentFontSize, input.codeFontSize);
+    const shape = input.touch ? VORTON_SHAPE : REGISTERED_THEMES[key].shape;
     // Even an unchanged updateTheme emits subscriptions and rebuilds web CSS.
     // Compare the live theme, rather than cached inputs, so plugin replacements
     // still receive the user's typography and syntax preferences.
     if (
       equalValues(current.fontFamily, fontFamily) &&
       equalValues(current.fontSize, fontSize) &&
+      equalValues(current.shape, shape) &&
       current.lineHeight.diff === diffLineHeight &&
       current.contentMaxWidth === input.contentMaxWidth &&
       equalValues(
@@ -118,6 +123,7 @@ export function applyAppearance(input: AppearanceInput): void {
           ...t,
           fontFamily,
           fontSize,
+          shape,
           lineHeight,
           contentMaxWidth: input.contentMaxWidth,
           colors: { ...t.colors, syntax: resolveSyntaxColors(input.syntaxTheme, t.colorScheme) },
@@ -127,6 +133,7 @@ export function applyAppearance(input: AppearanceInput): void {
         ...t,
         fontFamily,
         fontSize,
+        shape,
         lineHeight,
         contentMaxWidth: input.contentMaxWidth,
         colors: { ...t.colors, syntax: resolveSyntaxColors(input.syntaxTheme, t.colorScheme) },

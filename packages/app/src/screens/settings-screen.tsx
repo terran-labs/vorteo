@@ -87,11 +87,7 @@ import { openChangelog } from "@/changelog";
 import { useAppDiagnosticStore } from "@/diagnostics/store";
 import { settingsStyles } from "@/styles/settings";
 import { hoverStyle } from "@/styles/hover";
-import {
-  floatingPanelStyles,
-  FLOATING_PANEL_INSET,
-  FLOATING_PANEL_CONTROL_HEIGHT,
-} from "@/styles/floating-panel";
+import { floatingPanelStyles, FLOATING_PANEL_INSET } from "@/styles/floating-panel";
 import { THINKING_TONE_NATIVE_PCM_BASE64 } from "@/utils/thinking-tone.native-pcm";
 import { toErrorMessage } from "@/utils/error-messages";
 import { useVoiceAudioEngineOptional } from "@/contexts/voice-context";
@@ -105,11 +101,7 @@ import {
 import { PluginSettingsContent } from "@/plugins/settings";
 import { useInstalledPlugins } from "@/plugins/registry";
 import ProjectSettingsScreen from "@/screens/project-settings-screen";
-import {
-  SETTINGS_DESKTOP_SIDEBAR_WIDTH,
-  VORTON_HEADER_HEIGHT,
-  useIsCompactFormFactor,
-} from "@/constants/layout";
+import { SETTINGS_DESKTOP_SIDEBAR_WIDTH, useIsCompactFormFactor } from "@/constants/layout";
 import { useEnableBuiltInDaemonOption } from "@/desktop/hooks/use-enable-built-in-daemon-option";
 import { buildSettingsHostSectionRoute, buildSettingsSectionRoute } from "@/utils/host-routes";
 import { returnFromSettings, type SettingsView } from "@/navigation/settings-navigation";
@@ -1575,7 +1567,7 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.spacing[3],
   },
   headerSearch: {
-    height: FLOATING_PANEL_CONTROL_HEIGHT,
+    height: theme.shape.controlHeight,
     flexDirection: "row",
     justifyContent: "flex-end",
   },
@@ -1646,7 +1638,7 @@ const sidebarStyles = StyleSheet.create((theme) => ({
   },
   ownerSlot: { paddingTop: theme.spacing[1] },
   modeHeader: {
-    height: VORTON_HEADER_HEIGHT,
+    height: theme.shape.headerHeight,
     flexDirection: "row",
     alignItems: "center",
     paddingHorizontal: theme.spacing[2],

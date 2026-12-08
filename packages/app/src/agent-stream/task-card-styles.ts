@@ -1,5 +1,5 @@
 import { StyleSheet } from "react-native-unistyles";
-import { FLOATING_PANEL_RADIUS, FLOATING_PANEL_CONTROL_HEIGHT } from "@/styles/floating-panel";
+import { FLOATING_PANEL_CONTROL_HEIGHT } from "@/styles/floating-panel";
 import {
   LIST_ROW_HEIGHT,
   LIST_ROW_SPACING,
@@ -21,7 +21,7 @@ export const taskCardStyles = StyleSheet.create((theme) => {
     backgroundColor: theme.colors.surfaceSidebar,
     borderColor: theme.colors.border,
     borderWidth: theme.borderWidth[1],
-    borderRadius: FLOATING_PANEL_RADIUS,
+    borderRadius: theme.shape.panelRadius,
   };
   return {
     surface,
@@ -60,7 +60,7 @@ export const taskCardStyles = StyleSheet.create((theme) => {
     rowText: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },
     actions: { flexDirection: "row", alignItems: "center", gap: 0, flexShrink: 0 },
     headingAction: {
-      borderRadius: FLOATING_PANEL_RADIUS,
+      borderRadius: theme.shape.panelRadius,
       height: FLOATING_PANEL_CONTROL_HEIGHT,
       minHeight: FLOATING_PANEL_CONTROL_HEIGHT,
       paddingVertical: 0,
@@ -80,7 +80,7 @@ export const taskCardStyles = StyleSheet.create((theme) => {
       minHeight: FLOATING_PANEL_CONTROL_HEIGHT,
       paddingHorizontal: 0,
       paddingVertical: 0,
-      borderRadius: FLOATING_PANEL_RADIUS,
+      borderRadius: theme.shape.panelRadius,
     },
     touchAction: { width: 44, height: 44, minWidth: 44, minHeight: 44 },
     // A sunken well, so an active mode toggle reads as a button held down.

@@ -1,4 +1,3 @@
-import { FLOATING_PANEL_RADIUS } from "@/styles/floating-panel";
 import { createContext, useCallback, useContext } from "react";
 import type { StyleProp, ViewStyle } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
@@ -146,7 +145,7 @@ const styles = StyleSheet.create((theme) => ({
       md: HEADER_CONTROL_HEIGHT,
     },
     padding: 0,
-    borderRadius: FLOATING_PANEL_RADIUS,
+    borderRadius: theme.shape.controlRadius,
     alignItems: "center",
     justifyContent: "center",
     flexShrink: 0,
@@ -157,7 +156,7 @@ const styles = StyleSheet.create((theme) => ({
     width: SMALL_ICON_BUTTON_SIZE,
     height: SMALL_ICON_BUTTON_SIZE,
     padding: 0,
-    borderRadius: FLOATING_PANEL_RADIUS,
+    borderRadius: theme.shape.controlRadius,
     alignItems: "center",
     justifyContent: "center",
     flexShrink: 0,
@@ -168,7 +167,7 @@ const styles = StyleSheet.create((theme) => ({
     width: COMPACT_SMALL_ICON_BUTTON_SIZE,
     height: COMPACT_SMALL_ICON_BUTTON_SIZE,
     padding: 0,
-    borderRadius: FLOATING_PANEL_RADIUS,
+    borderRadius: theme.shape.controlRadius,
     alignItems: "center",
     justifyContent: "center",
     flexShrink: 0,

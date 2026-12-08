@@ -22,7 +22,6 @@ import { StyleSheet } from "react-native-unistyles";
 import { hoverStyle } from "@/styles/hover";
 import { ScrollView } from "@/components/ui/scroll-view";
 import { HighlightedText } from "@/components/ui/highlighted-text";
-import { FLOATING_PANEL_RADIUS, FLOATING_PANEL_CONTROL_HEIGHT } from "@/styles/floating-panel";
 import { SearchField } from "@/components/ui/search-field";
 import { isWeb } from "@/constants/platform";
 import {
@@ -1049,7 +1048,7 @@ function SearchResultRow({
 }
 
 const styles = StyleSheet.create((theme) => ({
-  searchField: { height: FLOATING_PANEL_CONTROL_HEIGHT, borderRadius: FLOATING_PANEL_RADIUS },
+  searchField: { height: theme.shape.controlHeight, borderRadius: theme.shape.controlRadius },
   compactSearchField: {
     flex: 1,
     height: SIDEBAR_CONTROL_HEIGHT,

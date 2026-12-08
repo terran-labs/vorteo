@@ -12,6 +12,8 @@ const stops: Record<AppearanceId, readonly [string, string, string]> = {
   midas: ["#7c5c38", "#b08a48", "#5f4a32"],
   ember: ["#7a2f1f", "#c15a2e", "#5b1711"],
   neon: ["#3b82f6", "#8b5cf6", "#06b6d4"],
+  "paseo-dark": ["#141716", "#1E2120", "#20744A"],
+  "paseo-light": ["#ffffff", "#f4f4f5", "#239956"],
 };
 
 export function ThemePreviewArtwork({

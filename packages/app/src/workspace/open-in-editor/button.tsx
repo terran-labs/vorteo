@@ -27,7 +27,6 @@ import { planWorkspaceOpenTargets } from "@/workspace/open-in-editor/planner";
 import type { Theme } from "@/styles/theme";
 import { ForgeBrandIcon } from "@/git/forge-icon";
 import { getForgePresentation } from "@/git/forge";
-import { FLOATING_PANEL_RADIUS } from "@/styles/floating-panel";
 import { hoverStyle } from "@/styles/hover";
 import { extraMutedIconColorMapping } from "@/components/ui/icon-button-chrome";
 
@@ -299,14 +298,14 @@ const styles = StyleSheet.create((theme) => ({
     flexShrink: 0,
   },
   splitButton: {
-    height: 40,
+    height: theme.shape.headerControlHeight,
     flexDirection: "row",
     alignItems: "stretch",
-    borderRadius: FLOATING_PANEL_RADIUS,
+    borderRadius: theme.shape.controlRadius,
     overflow: "hidden",
   },
   splitButtonPrimary: {
-    borderRadius: FLOATING_PANEL_RADIUS,
+    borderRadius: theme.shape.controlRadius,
     paddingHorizontal: {
       xs: theme.spacing[3],
       md: theme.spacing[2],
@@ -315,8 +314,8 @@ const styles = StyleSheet.create((theme) => ({
     position: "relative",
   },
   splitButtonPrimaryIconOnly: {
-    borderRadius: FLOATING_PANEL_RADIUS,
-    width: 40,
+    borderRadius: theme.shape.controlRadius,
+    width: theme.shape.headerControlHeight,
     paddingHorizontal: 0,
     justifyContent: "center",
     position: "relative",
@@ -346,10 +345,10 @@ const styles = StyleSheet.create((theme) => ({
     transform: [{ scale: 0.8 }],
   },
   splitButtonCaret: {
-    width: 40,
+    width: theme.shape.headerControlHeight,
     alignItems: "center",
     justifyContent: "center",
-    borderRadius: FLOATING_PANEL_RADIUS,
+    borderRadius: theme.shape.controlRadius,
     ...hoverStyle({ backgroundColor: theme.colors.surface2 }),
   },
   splitButtonCaretHovered: {

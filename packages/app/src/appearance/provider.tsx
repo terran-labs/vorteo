@@ -34,7 +34,9 @@ import {
   PLUGIN_THEME_PREFERENCE,
   THEME_TO_UNISTYLES,
   REGISTERED_THEMES,
+  themeShapeFor,
 } from "@/styles/theme";
+import { ThemeShapeContext } from "./shape";
 import { isWeb } from "@/constants/platform";
 import { useColorScheme } from "react-native";
 import { applyShellAppearance, applyShellTopChrome } from "./apply-shell";
@@ -139,8 +141,9 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
       preference: preview ?? settings.theme,
       contributedTheme: preview ? null : selected,
     });
-    applyAppearance(
-      vortonAppearance(
+    applyAppearance({
+      touch,
+      ...vortonAppearance(
         {
           dataSaver,
           uiFontFamily: settings.uiFontFamily,
@@ -153,7 +156,7 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
         },
         touch,
       ),
-    );
+    });
     applyShellAppearance(
       preview
         ? REGISTERED_THEMES[UnistylesRuntime.themeName ?? "dark"]
@@ -190,6 +193,7 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
     [updateSettings],
   );
   const value = useMemo(() => ({ options, selected, select }), [options, selected, select]);
+  const shape = themeShapeFor(preview ?? settings.theme, touch);
 
   // The first settings load changes appearance keys. Mount screens only after applying it
   // so startup does not destroy and recreate an already-visible workspace.
@@ -199,9 +203,11 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
     <ThemePreviewActiveContext.Provider value={preview !== null || previewApplied}>
       <ThemePreviewContext.Provider value={setPreview}>
         <ContributedThemesContext.Provider value={value}>
-          <AppearanceSystemBars />
-          {children}
-          <BootHandoff />
+          <ThemeShapeContext.Provider value={shape}>
+            <AppearanceSystemBars />
+            {children}
+            <BootHandoff />
+          </ThemeShapeContext.Provider>
         </ContributedThemesContext.Provider>
       </ThemePreviewContext.Provider>
     </ThemePreviewActiveContext.Provider>

@@ -34,11 +34,11 @@ const styles = StyleSheet.create((theme) => ({
   additions: {
     fontSize: theme.fontSize.sm,
     fontWeight: theme.fontWeight.normal,
-    color: theme.colors.foregroundExtraMuted,
+    color: theme.colors.footnoteSuccess,
   },
   deletions: {
     fontSize: theme.fontSize.sm,
     fontWeight: theme.fontWeight.normal,
-    color: theme.colors.foregroundExtraMuted,
+    color: theme.colors.footnoteDanger,
   },
 }));

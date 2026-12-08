@@ -2,7 +2,6 @@ import { PanePortal } from "@/panels/pane-context";
 import { cardGridGroupStyle } from "@/agent-stream/card-grid";
 import { useSidebarSpacing } from "@/styles/sidebar-spacing";
 import { StyleSheet } from "react-native-unistyles";
-import { VORTON_HEADER_HEIGHT } from "@/constants/layout";
 import type { ReactNode } from "react";
 import { View, type StyleProp, type ViewStyle } from "react-native";
 import { PortalHost } from "@gorhom/portal";
@@ -60,9 +59,9 @@ export function SupportingCardGroup({
   );
 }
 
-const styles = StyleSheet.create({
+const styles = StyleSheet.create((theme) => ({
   header: {
-    height: VORTON_HEADER_HEIGHT,
+    height: theme.shape.headerHeight,
     flexDirection: "row",
     alignItems: "center",
     gap: 4,
@@ -70,4 +69,4 @@ const styles = StyleSheet.create({
     flexShrink: 0,
   },
   body: { flex: 1, minHeight: 0 },
-});
+}));

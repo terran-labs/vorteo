@@ -245,6 +245,37 @@ const darkStatusDotColors = {
   statusDotRunning: "#5caaf6",
 };
 
+// Signal tokens — the small status marks beside a title: a diff stat, a CI or service footnote,
+// a merged pull-request glyph, the context meter. Each appearance decides how loudly they speak.
+// The Vorton appearances keep them in the text tones, so a row's marks read as one quiet line;
+// the Classic appearances map them to the status family through `vividSignalColors`.
+// `artworkFilter` is the CSS filter over a project's own icon artwork.
+function quietSignalColors(muted: string, extraMuted: string) {
+  return {
+    footnoteSuccess: extraMuted,
+    footnoteDanger: extraMuted,
+    footnoteWarning: extraMuted,
+    glyphSuccess: muted,
+    glyphDanger: muted,
+    glyphWarning: muted,
+    glyphMerged: muted,
+    artworkFilter: "grayscale(1)",
+  };
+}
+
+function vividSignalColors(colors: typeof lightStatusColors & { destructive: string }) {
+  return {
+    footnoteSuccess: colors.statusSuccess,
+    footnoteDanger: colors.statusDanger,
+    footnoteWarning: colors.statusWarning,
+    glyphSuccess: colors.statusSuccess,
+    glyphDanger: colors.destructive,
+    glyphWarning: colors.statusWarning,
+    glyphMerged: colors.statusMerged,
+    artworkFilter: "none",
+  };
+}
+
 export interface LightThemeConfig {
   surface0: string;
   surface1: string;
@@ -305,6 +336,7 @@ export function buildLightSemanticColors(tint: LightThemeConfig) {
     foreground: tint.foreground,
     foregroundMuted: tint.foregroundMuted,
     foregroundExtraMuted: tint.foregroundExtraMuted,
+    ...quietSignalColors(tint.foregroundMuted, tint.foregroundExtraMuted),
 
     border: tint.border,
     divider: internalDividerColor(tint.border),
@@ -418,6 +450,7 @@ export function buildDarkSemanticColors(tint: DarkThemeConfig) {
     foreground,
     foregroundMuted: tint.foregroundMuted,
     foregroundExtraMuted: tint.foregroundExtraMuted,
+    ...quietSignalColors(tint.foregroundMuted, tint.foregroundExtraMuted),
 
     border: tint.border,
     divider: internalDividerColor(tint.border),
@@ -557,10 +590,57 @@ export const DEFAULT_MONO_FONT_STACK: string = Platform.select({
   web: "SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', 'Courier New', monospace",
 });
 
+// Shape tokens — the sizes and corners of the chrome around content: floating panels, the top
+// toolbar, workspace tabs and the icon and split buttons that sit in them. An appearance authors
+// one set for pointer layouts; the appearance updater substitutes `VORTON_SHAPE` on touch and
+// compact layouts, where every control keeps its 44px target whatever the appearance.
+export interface ThemeShape {
+  /** Corner radius of a floating panel or card. */
+  panelRadius: number;
+  /** Corner radius of an icon, toolbar or split button. */
+  controlRadius: number;
+  /** A toolbar button or compact field. */
+  controlHeight: number;
+  /** The top toolbar shared by every column. */
+  headerHeight: number;
+  /** A split button in the top toolbar. */
+  headerControlHeight: number;
+  /** A workspace tab. */
+  tabHeight: number;
+  tabRadius: number;
+  tabPaddingHorizontal: number;
+  tabGap: number;
+}
+
+export const VORTON_SHAPE: ThemeShape = {
+  panelRadius: 16,
+  controlRadius: 16,
+  controlHeight: 44,
+  headerHeight: 48,
+  headerControlHeight: 40,
+  tabHeight: 44,
+  tabRadius: BORDER_RADIUS.full,
+  tabPaddingHorizontal: 12,
+  tabGap: 10,
+};
+
+// Stock Paseo's pointer sizes: 28px toolbar controls with 6px corners in a 36px header.
+export const CLASSIC_SHAPE: ThemeShape = {
+  panelRadius: BORDER_RADIUS.lg,
+  controlRadius: BORDER_RADIUS.md,
+  controlHeight: 28,
+  headerHeight: 36,
+  headerControlHeight: 26,
+  tabHeight: 28,
+  tabRadius: BORDER_RADIUS.md,
+  tabPaddingHorizontal: 8,
+  tabGap: 4,
+};
+
 // Chat and markdown content column; the appearance updater patches the user's width in.
 export const DEFAULT_CONTENT_MAX_WIDTH = 820;
 
-// `fontSize`, `fontFamily`, `lineHeight`, and `contentMaxWidth` are deliberately widened to plain
+// `fontSize`, `fontFamily`, `lineHeight`, `shape`, and `contentMaxWidth` are deliberately widened to plain
 // `number`/`string` (not narrowed by `as const`) so the appearance updater can patch
 // them at runtime via `UnistylesRuntime.updateTheme`. The remaining tokens keep their
 // literal types.
@@ -569,6 +649,7 @@ interface CommonTheme {
   fontSize: Record<keyof typeof FONT_SIZE, number>;
   fontFamily: { ui: string; mono: string; display: string };
   appearance: AppearanceDefinition | null;
+  shape: ThemeShape;
   lineHeight: Record<keyof typeof LINE_HEIGHT, number>;
   contentMaxWidth: number;
   iconSize: typeof ICON_SIZE;
@@ -587,6 +668,7 @@ const commonTheme: CommonTheme = {
     display: DEFAULT_UI_FONT_STACK,
   },
   appearance: null,
+  shape: VORTON_SHAPE,
   lineHeight: LINE_HEIGHT,
   contentMaxWidth: DEFAULT_CONTENT_MAX_WIDTH,
   iconSize: ICON_SIZE,
@@ -684,7 +766,10 @@ interface AppearancePalette {
   // Focus ring when it differs from bright.
   ring?: string;
 }
-const APPEARANCE_PALETTES: Record<AppearanceId, AppearancePalette> = {
+// The Classic pair is authored separately, in `CLASSIC_PALETTES` below.
+type ClassicAppearanceId = "paseo-dark" | "paseo-light";
+type VortonAppearanceId = Exclude<AppearanceId, ClassicAppearanceId>;
+const APPEARANCE_PALETTES: Record<VortonAppearanceId, AppearancePalette> = {
   "starship-light": {
     root: "#e2e2ee",
     deep: "#e8e8f1",
@@ -782,7 +867,7 @@ function appearanceFont(stack: string): string {
   return resolveAppearanceFont({ stack, platform: Platform.OS, systemFont: DEFAULT_UI_FONT_STACK });
 }
 
-function buildAppearanceTheme(id: AppearanceId) {
+function buildAppearanceTheme(id: VortonAppearanceId) {
   const appearance = getAppearanceDefinition(id);
   const p = APPEARANCE_PALETTES[id];
   const light = appearance.surface === "light";
@@ -829,6 +914,70 @@ function buildAppearanceTheme(id: AppearanceId) {
       ui: appearanceFont(appearance.previewBodyFont),
       display: appearanceFont(appearance.previewDisplayFont),
     },
+  };
+}
+
+// Stock Paseo's palettes: a darker canvas under near-white text, three well-separated text
+// tones, the green accent, the upstream status family and the system font. They carry the
+// Classic shape and speak their signals in status colors. Two values differ from upstream so the
+// palettes meet this app's 4.5:1 floor for muted and status text on raised surfaces: dark
+// `surface3` (upstream #434645, where muted text is 3.83:1) and light `foregroundMuted`
+// (upstream #71717a, 3.81:1 on `surface3`).
+const CLASSIC_PALETTES = {
+  "paseo-dark": {
+    surface0: "#181B1A",
+    surface1: "#1E2120",
+    surface2: "#272A29",
+    surface3: "#303332",
+    surface4: "#595B5B",
+    surfaceDiffEmpty: "#1E2120",
+    surfaceSidebar: "#141716",
+    foregroundMuted: "#A1A5A4",
+    foregroundExtraMuted: "#717574",
+    border: "#252B2A",
+    borderAccent: "#2F3534",
+    accent: "#20744A",
+    accentBright: "#7ccba0",
+    destructive: "#c64f43",
+    terminalBlack: "#141716",
+    terminalBrightBlack: "#434645",
+    ring: "#7ccba0",
+  },
+  "paseo-light": {
+    surface0: "#ffffff",
+    surface1: "#fafafa",
+    surface2: "#f4f4f5",
+    surface3: "#e4e4e7",
+    surface4: "#d4d4d8",
+    surfaceDiffEmpty: "#fafafa",
+    surfaceSidebar: "#f4f4f5",
+    foreground: "#1a1a1e",
+    foregroundMuted: "#65656d",
+    foregroundExtraMuted: "#a1a1aa",
+    border: "#e4e4e7",
+    borderAccent: "#ececf1",
+    accent: "#20744A",
+    accentBright: "#239956",
+    accentForeground: "#ffffff",
+    primary: "#18181b",
+    primaryForeground: "#fafafa",
+    destructive: "#b04138",
+    terminalBlack: "#1a1a1e",
+    terminalBrightBlack: "#3f3f46",
+    ring: "#20744A",
+  },
+} as const satisfies Record<ClassicAppearanceId, DarkThemeConfig | LightThemeConfig>;
+
+function buildClassicTheme(id: ClassicAppearanceId) {
+  const base =
+    id === "paseo-light"
+      ? buildLightTheme(buildLightSemanticColors(CLASSIC_PALETTES[id]))
+      : buildDarkTheme(buildDarkSemanticColors(CLASSIC_PALETTES[id]));
+  return {
+    ...base,
+    colors: { ...base.colors, ...vividSignalColors(base.colors) },
+    appearance: getAppearanceDefinition(id),
+    shape: CLASSIC_SHAPE,
   };
 }
 
@@ -906,6 +1055,20 @@ export const THEME_OPTIONS = [
     theme: buildAppearanceTheme("neon"),
     swatch: "#8b5cf6",
   },
+  {
+    name: "paseo-dark",
+    group: "variant",
+    unistylesName: "paseoDark",
+    theme: buildClassicTheme("paseo-dark"),
+    swatch: "#2D8B62",
+  },
+  {
+    name: "paseo-light",
+    group: "variant",
+    unistylesName: "paseoLight",
+    theme: buildClassicTheme("paseo-light"),
+    swatch: "#ffffff",
+  },
   { name: "auto", group: "primary" },
 ] as const;
 
@@ -960,6 +1123,13 @@ export const REGISTERED_THEMES = {
   [PLUGIN_THEME_NAMES.light]: lightTheme,
   [PLUGIN_THEME_NAMES.dark]: darkTheme,
 } as RegisteredThemes;
+
+/** The shape a preference resolves to; touch and compact layouts always keep the Vorton shape. */
+export function themeShapeFor(preference: string | null | undefined, touch: boolean): ThemeShape {
+  if (touch) return VORTON_SHAPE;
+  const option = CONCRETE_THEME_OPTIONS.find((candidate) => candidate.name === preference);
+  return option?.theme.shape ?? VORTON_SHAPE;
+}
 
 export function getNextThemePreference(current: ThemePreference): ThemePreference {
   const currentIndex = THEME_OPTIONS.findIndex((option) => option.name === current);

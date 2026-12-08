@@ -48,11 +48,17 @@ function clampPercentage(value: number): number {
   return Math.max(0, Math.min(100, value));
 }
 
-function getMeterColors(theme: ReturnType<typeof useUnistyles>["theme"]): {
+function getMeterColors(
+  theme: ReturnType<typeof useUnistyles>["theme"],
+  percentage: number,
+): {
   progress: string;
   track: string;
 } {
-  return { progress: theme.colors.foregroundMuted, track: theme.colors.surface3 };
+  let progress = theme.colors.foregroundMuted;
+  if (percentage > 90) progress = theme.colors.glyphDanger;
+  else if (percentage >= 70) progress = theme.colors.glyphWarning;
+  return { progress, track: theme.colors.surface3 };
 }
 
 function getMeterGeometry(showPercentage: boolean, glyphSize?: number) {
@@ -138,7 +144,7 @@ export function ContextWindowMeter({
   const roundedPercentage = Math.round(percentage);
   const { svgSize, center, radius, strokeWidth, circumference, containerStyle } = geometry;
   const dashOffset = circumference - (clampedPercentage / 100) * circumference;
-  const colors = getMeterColors(theme);
+  const colors = getMeterColors(theme, percentage);
   const formattedSessionCost = resolveSessionCost(totalCostUsd, estimatedCostUsd);
 
   const ring = (

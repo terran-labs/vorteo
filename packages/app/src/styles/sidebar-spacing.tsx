@@ -10,10 +10,11 @@ const SIDEBAR_BORDER_WIDTH = 1;
  * Where the sidebar's toolbar rule falls from the window's top: the floating panel's offset, its
  * border, its animated inset, then the toolbar. Page headers end exactly there.
  */
-function pageHeaderHeightFor(inset: number): number {
-  return FLOATING_PANEL_INSET + SIDEBAR_BORDER_WIDTH + inset + VORTON_HEADER_HEIGHT;
+function pageHeaderHeightFor(inset: number, headerHeight = VORTON_HEADER_HEIGHT): number {
+  return FLOATING_PANEL_INSET + SIDEBAR_BORDER_WIDTH + inset + headerHeight;
 }
 import { panelHeaderInset, usePanelSpacing } from "./use-panel-spacing";
+import { useThemeShape } from "@/appearance/shape";
 
 const SidebarSpacingContext = createContext({
   inset: 2,
@@ -27,15 +28,16 @@ const SidebarSpacingContext = createContext({
 export function SidebarSpacingProvider({ children }: { children: ReactNode }) {
   const { inset, onLayout } = usePanelSpacing();
   const [compact, setCompact] = useState(false);
+  const { headerHeight: toolbarHeight } = useThemeShape();
   const value = useMemo(
     () => ({
       inset,
-      headerHeight: VORTON_HEADER_HEIGHT + (compact ? 0 : panelHeaderInset(inset) * 2),
-      pageHeaderHeight: pageHeaderHeightFor(inset),
+      headerHeight: toolbarHeight + (compact ? 0 : panelHeaderInset(inset) * 2),
+      pageHeaderHeight: pageHeaderHeightFor(inset, toolbarHeight),
       onLayout,
       setCompact,
     }),
-    [inset, onLayout, compact],
+    [inset, onLayout, compact, toolbarHeight],
   );
   return <SidebarSpacingContext.Provider value={value}>{children}</SidebarSpacingContext.Provider>;
 }

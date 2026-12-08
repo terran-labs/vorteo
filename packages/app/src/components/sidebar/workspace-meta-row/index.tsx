@@ -45,6 +45,8 @@ const EMPTY_LABELS: readonly WorkspaceLabelDefinition[] = [];
 
 const foregroundMapping = (theme: Theme) => ({ color: theme.colors.foreground });
 const mutedMapping = (theme: Theme) => ({ color: theme.colors.foregroundExtraMuted });
+const serviceMapping = (theme: Theme) => ({ color: theme.colors.footnoteSuccess });
+const serviceUnhealthyMapping = (theme: Theme) => ({ color: theme.colors.footnoteDanger });
 
 /**
  * The subtitle under a workspace title: which host it lives on, its change request, that
@@ -295,7 +297,10 @@ export function ServiceItem({
       accessibilityLabel={t(workspaceServiceLabelKey(summary), { name: summary.name })}
       testID={unhealthy ? "workspace-service-unhealthy" : "workspace-service"}
     >
-      <ThemedGlobe size={META_ICON_SIZE} uniProps={mutedMapping} />
+      <ThemedGlobe
+        size={META_ICON_SIZE}
+        uniProps={unhealthy ? serviceUnhealthyMapping : serviceMapping}
+      />
       {!iconOnly && (
         <Text
           style={unhealthy ? styles.serviceNameUnhealthy : styles.serviceName}
@@ -388,13 +393,13 @@ const styles = StyleSheet.create((theme) => ({
     flexShrink: 1,
   },
   serviceName: {
-    color: theme.colors.foregroundExtraMuted,
+    color: theme.colors.footnoteSuccess,
     fontSize: theme.fontSize.sm,
     lineHeight: 16,
     flexShrink: 1,
   },
   serviceNameUnhealthy: {
-    color: theme.colors.foregroundExtraMuted,
+    color: theme.colors.footnoteDanger,
     fontSize: theme.fontSize.sm,
     lineHeight: 16,
     flexShrink: 1,
@@ -415,19 +420,19 @@ const styles = StyleSheet.create((theme) => ({
   },
   // Matches the indicator — see COLOR_MAPPINGS in check-indicator.tsx.
   checksTextPassed: {
-    color: theme.colors.foregroundExtraMuted,
+    color: theme.colors.footnoteSuccess,
     fontSize: theme.fontSize.sm,
     lineHeight: 16,
     flexShrink: 0,
   },
   checksTextFailed: {
-    color: theme.colors.foregroundExtraMuted,
+    color: theme.colors.footnoteDanger,
     fontSize: theme.fontSize.sm,
     lineHeight: 16,
     flexShrink: 0,
   },
   checksTextRunning: {
-    color: theme.colors.foregroundExtraMuted,
+    color: theme.colors.footnoteWarning,
     fontSize: theme.fontSize.sm,
     lineHeight: 16,
     flexShrink: 0,

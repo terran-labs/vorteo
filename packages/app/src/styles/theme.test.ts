@@ -1,17 +1,38 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { JSDOM } from "jsdom";
 import { logoPalette } from "../components/icons/vorteo-logo-palette";
 import { describe, expect, it } from "vitest";
 import {
+  CLASSIC_SHAPE,
   darkTheme,
   FONT_SIZE,
   getNextThemePreference,
   lightTheme,
+  REGISTERED_THEMES,
   THEME_OPTIONS,
+  themeShapeFor,
+  VORTON_SHAPE,
   type Theme,
 } from "./theme";
 import { APPEARANCE_DEFINITIONS } from "./appearance-catalog";
 import { resolveAppearanceFont } from "./appearance-font";
+
+// Mirrors how Unistyles on web names a theme's custom properties: nested keys joined by hyphens.
+function customProperties(value: unknown, name: string): [string, string][] {
+  if (typeof value === "string") return [[name, value]];
+  if (typeof value !== "object" || value === null) return [];
+  return Object.entries(value).flatMap(([key, nested]) =>
+    customProperties(
+      nested,
+      `${name}-${key.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)}`,
+    ),
+  );
+}
+
+function themeRule(name: string, tokens: readonly [string, string][]): string {
+  return `:root.${name}{${tokens.map((token) => token.join(":")).join(";")}}`;
+}
 
 describe("Theme catalog", () => {
   it("selects bundled body fonts and native display fonts in authored order", () => {
@@ -160,7 +181,7 @@ describe("Theme catalog", () => {
       }
     }
   });
-  it("offers all six reference themes and system selection without retired choices", () => {
+  it("offers the six reference themes, the Classic pair and system selection", () => {
     expect(THEME_OPTIONS.map((option) => option.name)).toEqual([
       "starship-light",
       "starship-dark",
@@ -168,10 +189,54 @@ describe("Theme catalog", () => {
       "midas",
       "ember",
       "neon",
+      "paseo-dark",
+      "paseo-light",
       "auto",
     ]);
-    expect(getNextThemePreference("neon")).toBe("auto");
+    expect(getNextThemePreference("neon")).toBe("paseo-dark");
+    expect(getNextThemePreference("paseo-light")).toBe("auto");
     expect(getNextThemePreference("auto")).toBe("starship-light");
+  });
+
+  it("gives only the Classic pair its own shape and signals, and never on touch", () => {
+    for (const option of THEME_OPTIONS) {
+      if (!("theme" in option)) continue;
+      const { colors, shape, appearance } = option.theme;
+      const classic = appearance.mode === "classic";
+      expect(shape, option.name).toEqual(classic ? CLASSIC_SHAPE : VORTON_SHAPE);
+      expect(colors.footnoteDanger === colors.foregroundExtraMuted, option.name).toBe(!classic);
+      expect(colors.glyphMerged === colors.foregroundMuted, option.name).toBe(!classic);
+      expect(colors.artworkFilter === "none", option.name).toBe(classic);
+      expect(themeShapeFor(option.name, true), option.name).toBe(VORTON_SHAPE);
+      expect(themeShapeFor(option.name, false), option.name).toBe(shape);
+    }
+    expect(themeShapeFor("auto", false)).toBe(VORTON_SHAPE);
+    expect(themeShapeFor("plugin", false)).toBe(VORTON_SHAPE);
+  });
+
+  // Unistyles on web writes every string in every registered theme into one stylesheet, as a
+  // custom property in that theme's `:root.<name>` rule. A stray quote in any string, such as an
+  // apostrophe in a description, opens a CSS string that swallows the rules after it, and the
+  // themes it swallows then render in another theme's colors.
+  it("gives every registered theme its own tokens in the web stylesheet", () => {
+    const themes = Object.entries(REGISTERED_THEMES).map(
+      ([name, theme]) => [name, customProperties(theme, "-")] as const,
+    );
+    const sheet = themes.map(([name, tokens]) => themeRule(name, tokens)).join("");
+    const { cssRules } = new JSDOM(`<style>${sheet}</style>`).window.document.styleSheets[0];
+    const rules = new Map(
+      Array.from(cssRules, (rule) => [
+        (rule as CSSStyleRule).selectorText,
+        (rule as CSSStyleRule).style,
+      ]),
+    );
+    for (const [name, tokens] of themes) {
+      const applied = rules.get(`:root.${name}`);
+      expect(applied, name).toBeDefined();
+      for (const [property, value] of tokens) {
+        expect(applied?.getPropertyValue(property), `${name} ${property}`).toBe(value.trim());
+      }
+    }
   });
 
   it("maps every appearance to a complete semantic theme and authored typography", () => {
@@ -323,6 +388,8 @@ describe("Vorton theme reference", () => {
     const rev = source.commit.slice(0, 7);
     for (const option of THEME_OPTIONS) {
       if (!("theme" in option)) continue;
+      // The Classic pair is upstream Paseo's palette, not a Vorton theme, so it has no reference.
+      if (option.theme.appearance.mode === "classic") continue;
       const roles = vorton.themes[option.name]?.roles;
       if (!roles) {
         problems.push(`${option.name} is missing from Vorton ${rev}.`);
