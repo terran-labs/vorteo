@@ -802,6 +802,9 @@ test("a release check finds the installed commit in the source-update repository
   run(["-C", updates, "update-ref", `refs/vorteo-publications/${installed}`, installed]);
   const source = path.join(root, "source");
   run(["clone", "-q", "--bare", "--no-local", updates, source]);
+  // CI runners have no global Git identity.
+  run(["-C", source, "config", "user.name", "Test"]);
+  run(["-C", source, "config", "user.email", "test@example.com"]);
   const release = run(["-C", source, "commit-tree", tree, "-p", fix, "-m", "release"]);
   await expect(releaseIntegrationCommit(source, installed, release, git)).rejects.toThrow(
     `The installed Host commit ${installed} is not in ${source}`,
