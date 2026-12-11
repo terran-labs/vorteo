@@ -1,5 +1,17 @@
 # Vorteo customizations beyond Paseo
 
+Release preparation review for 26.12.1001 covered installed source continuity, delegated install cancellation, optional Dev participation, Factory recovery, inline media, the mobile composer and workspace sidebar actions.
+
+Maintenance review (2026-12-10): Release tagging now checks the preservation rule enforced by earlier coordinators. The release regression test covers a divergent installed source and an ordinary upgrade.
+
+Maintenance review (2026-12-10): Reconciled the Lab's product source with main, preserving the installed Host commit as a merge parent. Release validation checks both the installed updater and the current preservation check against this baseline.
+
+Maintenance review (2026-12-10): Live tweak by Vorteo Builds: Double-clicking a workspace title opens Rename in either sidebar grouping. Clicking a nested menu keeps its own action.
+
+Maintenance review (2026-12-10): Live tweak by weekly-media: Audition workspace clips and question options in place, keep a one-line empty composer, and fit the Android standalone shell to the available window.
+
+Maintenance review (2026-12-10): Live tweak by Vorteo Builds folder button: The plus button on a project folder opens New workspace and places the created workspace in that folder.
+
 Release preparation review: assembled 26.12.1000 from main after pull requests 907 and 908 and their change fragments, the owner’s full production release for installation on their other installations. It supersedes the untagged 26.12.901, whose full suite was clean, to add Host agent cancellation of stuck installs. Preparation changes no product behavior, README overview or onboarding.
 
 Maintenance review (2026-12-10): - Scope: `packages/server/src/server/execution-installation/management.ts`, `packages/server/src/server/execution-installation/lab-self-update.ts`, `packages/server/src/server/execution-installation/lab-self-update-runtime.ts`, `packages/server/src/server/execution-installation/server.ts`, and `packages/server/src/server/execution-installation/lab-self-update.test.ts`. - Security/boundaries: Reuses the existing cancellation-only `InstallationManagement` surface (Host-agent only, full maintenance delegation required, exclusive intent/result receipts, exact `authorityRevision` + `revision` + `jobSha256` match); never approves, grants authority, or bypasses owner boundaries. - Verification: `lab-self-update.test.ts`, `server.e2e.test.ts` management cancellation suite, `release-upgrades.test.ts`, all 5 pre-commit hooks, and `security:secrets`.
