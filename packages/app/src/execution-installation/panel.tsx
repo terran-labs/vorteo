@@ -46,8 +46,7 @@ import {
   type HelperReviewAction,
 } from "./helper-review";
 import type { SessionHostJob } from "@getpaseo/protocol/session-host-maintenance";
-import type { InstructionRequestQuery } from "@getpaseo/protocol/instruction-requests";
-import { diffInstructionLines } from "./instruction-diff";
+import { InstructionRequestReview, type InstructionRequest } from "./instruction-request-review";
 import { maintenanceHeadline } from "./maintenance-dashboard-model";
 import {
   instructionOwnerState,
@@ -1833,7 +1832,6 @@ export function RestartRequest({
 // Status badges inside request cards, not settings rows.
 const SUPERSEDED_BADGE = "Superseded";
 const DISMISSED_BADGE = "Dismissed";
-const STALE_BADGE = "Stale";
 
 /** A request's status, or "Superseded" for a failure a later success replaced. */
 function RequestStatusBadge({
@@ -2348,15 +2346,21 @@ function InstructionRequestsCard({
           </Button>
         </>
       ) : null}
-      {ordered.map((request) => (
+      {ordered.map((request, index) => (
         <InstructionRequestReview
           key={request.id}
           request={request}
           current={overview.appendSystemPrompt ?? ""}
           stale={isStale(request)}
-          model={model}
-          busy={state.busy}
-        />
+          divided={index > 0}
+        >
+          <InstructionRequestActions
+            request={request}
+            stale={isStale(request)}
+            model={model}
+            busy={state.busy}
+          />
+        </InstructionRequestReview>
       ))}
       {recent.map((request) => (
         <Text key={request.id} style={styles.text} testID={`instruction-${request.id}-settled`}>
@@ -2367,17 +2371,13 @@ function InstructionRequestsCard({
   );
 }
 
-type InstructionRequest = InstructionRequestQuery["requests"][number];
-
-function InstructionRequestReview({
+function InstructionRequestActions({
   request,
-  current,
   stale,
   model,
   busy,
 }: {
   request: InstructionRequest;
-  current: string;
   /** Written against older instructions: the coordinator would refuse to apply it. */
   stale: boolean;
   model: InstallationPanelModel;
@@ -2390,84 +2390,29 @@ function InstructionRequestReview({
   const reject = useCallback(() => {
     void model.decideInstructionRequest(request, "reject");
   }, [model, request]);
-  const changes = useMemo(
-    () => diffInstructionLines(current, request.appendSystemPrompt),
-    [current, request.appendSystemPrompt],
-  );
-  // The source comes from the submitting credential, never from agent-written text.
-  const fromDev = request.environment === "container";
   return (
-    <View testID={`instruction-${request.id}`} style={styles.historyItem}>
-      <View style={styles.requestHeader}>
-        <StatusBadge
-          label={fromDev ? "From Dev (untrusted)" : "From Host"}
-          variant={fromDev ? "error" : "muted"}
-        />
-        {stale ? <StatusBadge label={STALE_BADGE} variant="muted" /> : null}
-      </View>
-      {stale ? (
-        <Text style={styles.text} testID={`instruction-${request.id}-stale`}>
-          Instructions changed after this request, so it can no longer be applied. Reject it; the
-          agent can send a new one.
-        </Text>
-      ) : null}
-      <Text selectable style={styles.text} numberOfLines={1}>
-        {`Requester (as named by the agent): ${request.requester}`}
-      </Text>
-      <Text selectable style={styles.text}>{`Reason: ${request.reason}`}</Text>
-      <Text style={settingsStyles.rowTitle}>Changes</Text>
-      <View testID={`instruction-${request.id}-changes`}>
-        {changes.map((line, index) => (
-          <Text
-            // Diff lines have no identity beyond position.
-            // eslint-disable-next-line react/no-array-index-key
-            key={index}
-            selectable
-            style={line.kind === "added" ? styles.diffAdded : styles.diffRemoved}
-          >
-            {`${line.kind === "added" ? "+ " : "- "}${line.text}`}
-          </Text>
-        ))}
-      </View>
-      <Text style={settingsStyles.rowTitle}>Full proposed instructions (applied exactly)</Text>
-      <SettingsExpansion testID={`instruction-${request.id}-proposed`}>
-        <Text selectable style={styles.text}>
-          {request.appendSystemPrompt || "(empty)"}
-        </Text>
-      </SettingsExpansion>
-      <Text style={settingsStyles.rowTitle}>Current instructions</Text>
-      <SettingsExpansion>
-        <Text selectable style={styles.text}>
-          {current || "(empty)"}
-        </Text>
-      </SettingsExpansion>
-      <Text style={styles.text}>
-        New agent sessions use the applied text. Running Cursor, Copilot, Kimi and Kiro sessions
-        keep the instructions they started with.
-      </Text>
-      <ActionFooter style={styles.actions}>
+    <ActionFooter style={styles.actions}>
+      <RestartActionButton
+        testID={`instruction-${request.id}-reject`}
+        size={size}
+        variant="outline"
+        disabledReason={busy ? "Another installation action is running" : null}
+        onPress={reject}
+      >
+        Reject
+      </RestartActionButton>
+      {stale ? null : (
         <RestartActionButton
-          testID={`instruction-${request.id}-reject`}
+          testID={`instruction-${request.id}-approve`}
           size={size}
-          variant="outline"
+          variant="destructive"
           disabledReason={busy ? "Another installation action is running" : null}
-          onPress={reject}
+          onPress={approve}
         >
-          Reject
+          Apply to all agents
         </RestartActionButton>
-        {stale ? null : (
-          <RestartActionButton
-            testID={`instruction-${request.id}-approve`}
-            size={size}
-            variant="destructive"
-            disabledReason={busy ? "Another installation action is running" : null}
-            onPress={approve}
-          >
-            Apply to all agents
-          </RestartActionButton>
-        )}
-      </ActionFooter>
-    </View>
+      )}
+    </ActionFooter>
   );
 }
 
@@ -3561,16 +3506,6 @@ const styles = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.surface0,
   },
   text: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },
-  diffAdded: {
-    color: theme.colors.diffAddition,
-    fontSize: theme.fontSize.sm,
-    fontFamily: "monospace",
-  },
-  diffRemoved: {
-    color: theme.colors.diffDeletion,
-    fontSize: theme.fontSize.sm,
-    fontFamily: "monospace",
-  },
   error: { color: theme.colors.destructive, fontSize: theme.fontSize.base },
   actions: { flexDirection: "row", flexWrap: "wrap", gap: theme.spacing[2] },
 }));
