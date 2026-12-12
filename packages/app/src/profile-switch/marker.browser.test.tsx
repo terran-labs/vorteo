@@ -3,6 +3,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { page } from "vitest/browser";
 import { i18n } from "@/i18n/i18next";
+import { useSessionStore } from "@/stores/session-store";
 import type { ProfileSwitchItem } from "@/types/stream";
 import { ProfileSwitchMarker } from "./marker";
 
@@ -34,6 +35,8 @@ const uncataloguedItem: ProfileSwitchItem = {
   from: { provider: "claude" },
   to: { provider: "codex", model: null },
 };
+
+const carried: ProfileSwitchItem = { ...item, reason: "manual", nativeSession: true };
 
 beforeEach(async () => {
   vi.stubGlobal("React", React);
@@ -68,4 +71,53 @@ test("falls back to provider ids for accounts the catalog does not list", async 
   await expect
     .element(page.getByRole("button", { name: "Switched from claude to codex", exact: true }))
     .toBeVisible();
+});
+
+test("a carried switch offers recorded context only while the host reports a failed turn on it", async () => {
+  const switchAgentProfile = vi.fn(async () => undefined);
+  const previous = useSessionStore.getState().sessions;
+  const seed = (failedCarrySwitchId?: string) => {
+    const agent = {
+      provider: "codex-account-2",
+      model: "gpt-5.5",
+      profile: { id: "fast-fixes", name: "Fast fixes" },
+      failedCarrySwitchId,
+    };
+    // Only the fields the offer reads; the rest of a session is irrelevant here.
+    const session = { agents: new Map([["agent-1", agent]]), client: { switchAgentProfile } };
+    act(() =>
+      useSessionStore.setState({
+        sessions: { ...previous, "server-1": session } as unknown as typeof previous,
+      }),
+    );
+  };
+  try {
+    seed();
+    act(() =>
+      root.render(<ProfileSwitchMarker item={carried} serverId="server-1" agentId="agent-1" />),
+    );
+    const offer = () => container.querySelector('[data-testid="continue-with-recorded-context"]');
+    expect(offer()).toBeNull();
+    // Another switch's failure is not this marker's.
+    seed("switch-0");
+    expect(offer()).toBeNull();
+    seed("switch-1");
+    await page.getByTestId("continue-with-recorded-context").click();
+    await vi.waitFor(() =>
+      expect(switchAgentProfile.mock.calls).toEqual([
+        [
+          "agent-1",
+          {
+            provider: "codex-account-2",
+            profileId: "fast-fixes",
+            model: "gpt-5.5",
+            thinkingOptionId: undefined,
+            recordedContext: true,
+          },
+        ],
+      ]),
+    );
+  } finally {
+    act(() => useSessionStore.setState({ sessions: previous }));
+  }
 });

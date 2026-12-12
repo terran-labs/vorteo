@@ -22,10 +22,21 @@ export const ProviderCommandSchema = z.discriminatedUnion("mode", [
   ProviderCommandReplaceSchema,
 ]);
 
+/** A memory pool's name is never a path, so it cannot reach outside the daemon's pools folder. */
+export const MEMORY_POOL_NAME_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
+export const MemoryPoolNameSchema = z
+  .string()
+  .regex(
+    MEMORY_POOL_NAME_PATTERN,
+    "A memory pool name has 1 to 64 letters, digits, hyphens or underscores.",
+  );
+
 export const ProviderRuntimeSettingsSchema = z.object({
   command: ProviderCommandSchema.optional(),
   env: z.record(z.string(), z.string()).optional(),
   disallowedTools: z.array(z.string()).optional(),
+  /** Providers of one family with the same pool share project memory. */
+  memoryPool: MemoryPoolNameSchema.optional(),
 });
 
 export const ProviderPaseoToolsPolicySchema = z.object({
@@ -55,6 +66,11 @@ export const ProviderOverrideSchema = z.object({
   description: z.string().optional(),
   command: z.array(z.string().min(1)).min(1).optional(),
   env: z.record(z.string(), z.string()).optional(),
+  /**
+   * Claude providers with the same pool share project memory; other families accept and ignore it.
+   * Daemons older than the field drop it from config.json on their next settings write.
+   */
+  memoryPool: MemoryPoolNameSchema.optional(),
   options: z.record(z.string(), z.unknown()).optional(),
   // COMPAT(providerParams): added in v0.10.0, remove after 2027-03-30 once configs use options.
   params: z.record(z.string(), z.unknown()).optional(),

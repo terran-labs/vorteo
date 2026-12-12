@@ -161,6 +161,7 @@ export const CODEX_CHILD_MARKER = "app-server";
  */
 async function loadProviderClientFactory(
   children: ProviderChildRegistry,
+  paseoHome: string,
 ): Promise<HostedClientFactory> {
   const [{ ClaudeAgentClient }, { CodexAppServerAgentClient }] = await Promise.all([
     import("../agent/providers/claude/agent.js"),
@@ -188,7 +189,7 @@ async function loadProviderClientFactory(
           });
         },
       });
-    return new ClaudeAgentClient({ logger, runtimeSettings });
+    return new ClaudeAgentClient({ logger, runtimeSettings, paseoHome });
   };
 }
 
@@ -333,7 +334,7 @@ export async function startSessionHostService(
     // A broken install fails here, before it can rotate the token of anything.
     const injectedClient = options.createClient ?? (await loadTestClientFactory(process.env));
     if (shuttingDown) return;
-    const createClient = injectedClient ?? (await loadProviderClientFactory(children));
+    const createClient = injectedClient ?? (await loadProviderClientFactory(children, paseoHome));
     if (shuttingDown) return;
     logger = openPrivateLog(logPath);
     if (!injectedClient) void reportClaudeCliSelection(logger);

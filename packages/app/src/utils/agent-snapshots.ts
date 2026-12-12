@@ -43,6 +43,11 @@ function projectActiveTurn(agent: Agent): Pick<AgentSnapshotPayload, "activeTurn
   };
 }
 
+/** The carried switch the host offers to replace with recorded context, while it does. */
+function failedCarryField(agent: { failedCarrySwitchId?: string }) {
+  return agent.failedCarrySwitchId ? { failedCarrySwitchId: agent.failedCarrySwitchId } : {};
+}
+
 /** The daemon-recorded creator, when the host reports one. */
 function creatorField(agent: {
   createdByAgentId?: string | null;
@@ -102,6 +107,7 @@ export function projectAgentSnapshot(agent: Agent): AgentSnapshotPayload {
     ...(agent.usageLimitHold ? { usageLimitHold: agent.usageLimitHold } : {}),
     ...(agent.hosted ? { hosted: true } : {}),
     ...creatorField(agent),
+    ...failedCarryField(agent),
     title: agent.title,
     labels: agent.labels,
     requiresAttention: agent.requiresAttention ?? false,
@@ -154,6 +160,7 @@ export function normalizeAgentSnapshot(snapshot: AgentSnapshotPayload, serverId:
     profile: snapshot.profile,
     quotaPausedAt: snapshot.quotaPausedAt,
     usageLimitHold: snapshot.usageLimitHold,
+    failedCarrySwitchId: snapshot.failedCarrySwitchId,
     hosted: snapshot.hosted,
     createdByAgentId: snapshot.createdByAgentId,
     permissionWatchedByCreator: snapshot.permissionWatchedByCreator,

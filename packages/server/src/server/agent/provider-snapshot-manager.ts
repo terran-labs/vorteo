@@ -130,6 +130,8 @@ export interface ProviderSnapshotManagerOptions {
   /** Routes eligible sessions through the durable session host. */
   sessionHost?: HostedSessionRouting;
   resolveFactoryManagedCodexAccount?: ResolveFactoryManagedCodexAccount;
+  /** The daemon's home folder, which holds the Claude memory pools. */
+  paseoHome?: string;
 }
 
 interface ProviderSnapshotRefreshOptions {
@@ -257,6 +259,7 @@ export class ProviderSnapshotManager {
   private readonly openCodeBridge?: OpenCodeBridge;
   private readonly sessionHost?: HostedSessionRouting;
   private readonly resolveFactoryManagedCodexAccount?: ResolveFactoryManagedCodexAccount;
+  private readonly paseoHome?: string;
   private readonly isDev: boolean;
   private readonly extraClients: Partial<Record<AgentProvider, AgentClient>>;
   private runtimeSettings: AgentProviderRuntimeSettingsMap | undefined;
@@ -278,6 +281,7 @@ export class ProviderSnapshotManager {
     this.openCodeBridge = options.openCodeBridge;
     this.sessionHost = options.sessionHost;
     this.resolveFactoryManagedCodexAccount = options.resolveFactoryManagedCodexAccount;
+    this.paseoHome = options.paseoHome;
     if (this.sessionHost && this.resolveFactoryManagedCodexAccount) {
       this.sessionHost.resolveFactoryManagedCodexAccount = this.resolveFactoryManagedCodexAccount;
     }
@@ -786,6 +790,7 @@ export class ProviderSnapshotManager {
       openCodeBridge: this.openCodeBridge,
       sessionHost: this.sessionHost,
       resolveFactoryManagedCodexAccount: this.resolveFactoryManagedCodexAccount,
+      paseoHome: this.paseoHome,
       isDev: this.isDev,
     });
 

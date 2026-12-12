@@ -3,8 +3,14 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync 
 import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import pino from "pino";
 import { afterEach, expect, test } from "vitest";
+import type { AgentClient } from "../agent/agent-sdk-types.js";
+import { claudeMemoryPoolDirectory } from "../agent/providers/claude/memory-pool.js";
+import { CONTROLLED_SESSION_CAPABILITIES } from "../test-utils/controlled-provider-session.js";
 import { connectSessionHost, type SessionHostClient } from "./client.js";
+import { createSessionHostConnector } from "./connector.js";
+import { createHostedAgentClient } from "./hosted-agent-client.js";
 import { readSessionHostToken, sessionHostPaths } from "./host-files.js";
 import { SESSION_HOST_PROTOCOL_VERSION } from "./protocol.js";
 import {
@@ -119,12 +125,15 @@ function spawnHost(
 }
 
 /** Starts the real entrypoint in a child on the fake provider and connects a worker client. */
-async function startHost(existingHome?: string): Promise<RunningHost> {
+async function startHost(
+  existingHome?: string,
+  extraEnv: Record<string, string> = {},
+): Promise<RunningHost> {
   // Under /tmp, not the per-user temp directory, so the socket path stays within its limit.
   const home = existingHome ?? mkdtempSync("/tmp/dsh-svc-");
   if (!existingHome) cleanups.push(() => rmSync(home, { recursive: true, force: true }));
   const closeLog = path.join(home, "closed.log");
-  const { child, exited } = spawnHost(home);
+  const { child, exited } = spawnHost(home, extraEnv);
   const paths = sessionHostPaths(home);
   const { client, token } = await waitFor(async () => {
     const current = await readSessionHostToken(paths);
@@ -460,3 +469,65 @@ test("a second host started by mistake does not stop the running host's provider
   ).toHaveLength(1);
   expect(await host.client.list()).toEqual([]);
 }, 30_000);
+
+// The worker sends an account's runtime settings to the host as JSON, and the host builds the
+// real Claude client with its own home, PASEO_HOME, which is the daemon's.
+test("a hosted Claude session launches with its account's memory pool under the host's home", async () => {
+  const home = mkdtempSync("/tmp/dsh-svc-");
+  cleanups.push(() => rmSync(home, { recursive: true, force: true }));
+  const cwd = mkdtempSync(path.join(home, "project-"));
+  // Stands in for Claude Code: answers the version probe and records the arguments of a launch.
+  const argvFile = path.join(home, "argv.json");
+  const claude = path.join(home, "claude.mjs");
+  writeFileSync(
+    claude,
+    [
+      "#!/usr/bin/env node",
+      'import fs from "node:fs";',
+      "const args = process.argv.slice(2);",
+      'if (args.includes("--version")) console.log("2.1.330 (Claude Code)");',
+      `else fs.writeFileSync(${JSON.stringify(argvFile)}, JSON.stringify(args));`,
+    ].join("\n"),
+    { mode: 0o755 },
+  );
+  // An empty test module name makes the host load its production provider clients.
+  await startHost(home, { [SESSION_HOST_TEST_CLIENT_MODULE_ENV]: "" });
+  const logger = pino({ level: "silent" });
+  const connector = createSessionHostConnector({ paths: sessionHostPaths(home), logger });
+  cleanups.push(() => void connector.close());
+  const local: AgentClient = {
+    provider: "claude",
+    capabilities: CONTROLLED_SESSION_CAPABILITIES,
+    async createSession() {
+      throw new Error("The session ran in the worker, not the host.");
+    },
+    async resumeSession() {
+      throw new Error("The session ran in the worker, not the host.");
+    },
+    async fetchCatalog() {
+      return { models: [], modes: [] };
+    },
+    async isAvailable() {
+      return true;
+    },
+  };
+  const client = createHostedAgentClient({
+    inner: local,
+    runtimeSettings: { command: { mode: "replace", argv: [claude] }, memoryPool: "team" },
+    routing: { connector, isEnabled: () => true, logger },
+  });
+  const session = await client.createSession(
+    { provider: "claude", cwd, model: "claude-sonnet-4-6" },
+    { agentId: "pooled-agent" },
+  );
+  try {
+    await session.startTurn("hello");
+    await expect.poll(() => existsSync(argvFile), { timeout: 10_000 }).toBe(true);
+  } finally {
+    await session.close();
+  }
+  const argv: string[] = JSON.parse(readFileSync(argvFile, "utf8"));
+  expect(JSON.parse(argv[argv.indexOf("--settings") + 1]!)).toEqual({
+    autoMemoryDirectory: await claudeMemoryPoolDirectory({ paseoHome: home, pool: "team", cwd }),
+  });
+}, 60_000);

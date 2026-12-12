@@ -1056,6 +1056,26 @@ test("extension inherits base override — override claude command, zai extends 
   ).toBe(true);
 });
 
+test("an account that extends a pooled provider inherits its settings but not its memory pool", () => {
+  buildProviderRegistry(logger, {
+    providerOverrides: {
+      claude: { memoryPool: "team", env: { CLAUDE_CONFIG_DIR: "/tmp/claude" } },
+      "claude-second": { extends: "claude", label: "Second" },
+      "claude-third": { extends: "claude", label: "Third", memoryPool: "other" },
+    },
+  });
+  const settings = mockState.constructorArgs.claude.map((entry) => {
+    const runtime = entry.runtimeSettings as { env?: Record<string, string>; memoryPool?: string };
+    return { home: runtime.env?.CLAUDE_CONFIG_DIR, pool: runtime.memoryPool ?? null };
+  });
+  expect(settings).toHaveLength(3);
+  expect(settings.map((entry) => entry.home)).toEqual(Array(3).fill("/tmp/claude"));
+  // Sharing memory is each account's own choice: only a definition that names a pool has one.
+  expect(settings.map((entry) => entry.pool).toSorted()).toEqual(
+    [null, "other", "team"].toSorted(),
+  );
+});
+
 describe("model merging", () => {
   test("profile models replace runtime models", async () => {
     mockState.runtimeModels.set("codex", [

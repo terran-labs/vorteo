@@ -1032,6 +1032,22 @@ const ProfileSwitchEndpointSchema = z.object({
   profileName: z.string().optional(),
 });
 
+const ProfileSwitchHandoffCountsSchema = z.object({
+  userMessages: z.number().nonnegative(),
+  assistantMessages: z.number().nonnegative(),
+  agentMessages: z.number().nonnegative(),
+  toolCalls: z.number().nonnegative(),
+  compactionSummaries: z.number().nonnegative(),
+});
+
+const ProfileSwitchHandoffReportSchema = z.object({
+  budgetChars: z.number().nonnegative(),
+  usedChars: z.number().nonnegative(),
+  included: ProfileSwitchHandoffCountsSchema,
+  omitted: ProfileSwitchHandoffCountsSchema,
+  shortened: z.number().nonnegative(),
+});
+
 export const ProfileSwitchTimelineItemSchema = z.object({
   type: z.literal("profile_switch"),
   switchId: z.string(),
@@ -1039,6 +1055,10 @@ export const ProfileSwitchTimelineItemSchema = z.object({
   from: ProfileSwitchEndpointSchema,
   to: ProfileSwitchEndpointSchema,
   carriedContextChars: z.number().nonnegative(),
+  nativeSession: z.boolean().optional(),
+  carryAbandoned: z.boolean().optional(),
+  // Optional: older daemons and retained markers have no report.
+  handoff: ProfileSwitchHandoffReportSchema.optional(),
 });
 
 // zod-aot 0.20.4 miscompiles this as a nested discriminated union by omitting
@@ -1208,6 +1228,10 @@ export const AgentSnapshotPayloadSchema = z.object({
   id: z.string(),
   profile: z.object({ id: z.string(), name: z.string() }).optional(),
   quotaPausedAt: z.string().optional(),
+  // COMPAT(agentProfileSwitchRecordedContext): added 2026-12-05; older daemons omit it. Names the
+  // switch whose carried session had a turn fail before any turn completed on it. While it is
+  // set, a switch request with `recordedContext` replaces that session.
+  failedCarrySwitchId: z.string().optional(),
   // COMPAT(usageLimitResume): added 2026-10-22; older daemons omit it.
   usageLimitHold: UsageLimitHoldSchema.optional(),
   provider: AgentProviderSchema,
@@ -2786,6 +2810,11 @@ export const AgentProfileSwitchRequestMessageSchema = z.object({
   model: z.string().nullable().optional(),
   thinkingOptionId: z.string().nullable().optional(),
   reason: z.enum(["manual", "quota"]).optional(),
+  // COMPAT(agentProfileSwitchRecordedContext): added 2026-12-05. Starts a new session with
+  // recorded context where the native session would be carried. Accepted only while the thread's
+  // snapshot names a `failedCarrySwitchId`. An older daemon ignores it and carries the session,
+  // so clients send it only when `server_info.features` advertises it.
+  recordedContext: z.boolean().optional(),
   dryRun: z.boolean().optional(),
   explanation: z.string().optional(),
   sourceScope: z
@@ -4903,6 +4932,8 @@ export const ServerInfoStatusPayloadSchema = z
         agentProfileSwitch: z.boolean().optional(),
         // COMPAT(agentProfileSwitchPreview): added 2026-11-17; retain gate through 2027-05-17.
         agentProfileSwitchPreview: z.boolean().optional(),
+        // COMPAT(agentProfileSwitchRecordedContext): added 2026-12-05.
+        agentProfileSwitchRecordedContext: z.boolean().optional(),
         // COMPAT(workerTeams): gate worker team editing on daemon support.
         workerTeams: z.boolean().optional(),
         // COMPAT(agentProviderRecovery): added in Vorteo 2026-10, remove gate after 2027-04-28.

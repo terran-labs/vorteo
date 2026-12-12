@@ -19,9 +19,13 @@ export async function claudeProjectDir(
   cwd: string,
   options?: ClaudeProjectDirOptions,
 ): Promise<string> {
-  const canonical = await canonicalize(cwd);
   const projectsRoot = join(resolveConfigDir(options), "projects");
-  return join(projectsRoot, encode(canonical));
+  return join(projectsRoot, await claudeProjectDirName(cwd));
+}
+
+/** The folder name Claude Code gives a working folder under `projects/`. */
+export async function claudeProjectDirName(cwd: string): Promise<string> {
+  return encode(await canonicalize(cwd));
 }
 
 export function claudeProjectDirSync(cwd: string, options?: ClaudeProjectDirOptions): string {

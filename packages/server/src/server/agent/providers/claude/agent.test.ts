@@ -27,6 +27,7 @@ import {
 } from "./agent.js";
 import type { AutoAnswerSetting } from "./auto-answer.js";
 import { createImportDescriptorScheduler } from "./import-descriptor-scheduler.js";
+import { claudeMemoryPoolDirectory } from "./memory-pool.js";
 import { claudeProjectDirSync } from "./project-dir.js";
 
 // The Chrome toggle depends on a native host manifest in the owner's home directory. Keep tests
@@ -45,6 +46,7 @@ import type {
 } from "../../agent-sdk-types.js";
 import type { AgentAttachment } from "@getpaseo/protocol/messages";
 import { buildAgentPrompt, renderPromptAttachmentAsText } from "../../prompt-attachments.js";
+import { ProviderOptionsValidationError } from "../../provider-options.js";
 
 interface TestClaudeSession {
   translateMessageToEvents(message: SDKMessage): Promise<AgentStreamEvent[]>;
@@ -1372,6 +1374,180 @@ describe("ClaudeAgentSession features", () => {
 
     await internalSession.close();
     await userSession.close();
+  });
+
+  // Without a pool, every combination is launched exactly as before memory pools existed.
+  test("a memory pool adds its folder to each launch setting combination and changes nothing else", async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "paseo-claude-memory-pool-"));
+    try {
+      const paseoHome = path.join(root, "home");
+      const cwd = path.join(root, "project");
+      await fs.mkdir(cwd);
+      const userSettings = path.join(root, "settings.json");
+      await fs.writeFile(userSettings, JSON.stringify({ env: { ENABLE_TOOL_SEARCH: "false" } }));
+      const ownMemory = path.join(root, "own-memory.json");
+      await fs.writeFile(ownMemory, JSON.stringify({ autoMemoryDirectory: "/owner/notes" }));
+      const pool = await claudeMemoryPoolDirectory({ paseoHome, pool: "team", cwd });
+      const sonnet = "claude-sonnet-4-6";
+      const opus = "claude-opus-4-8";
+      const cases = [
+        {
+          name: "a model without fast mode",
+          config: { model: sonnet },
+          today: { settings: undefined, extraArgs: undefined },
+          pooled: { settings: { autoMemoryDirectory: pool }, extraArgs: undefined },
+        },
+        {
+          name: "fast mode on",
+          config: { model: opus, featureValues: { fast_mode: true } },
+          today: { settings: { fastMode: true }, extraArgs: undefined },
+          pooled: { settings: { fastMode: true, autoMemoryDirectory: pool }, extraArgs: undefined },
+        },
+        {
+          name: "fast mode off",
+          config: { model: opus },
+          today: { settings: { fastMode: false }, extraArgs: undefined },
+          pooled: {
+            settings: { fastMode: false, autoMemoryDirectory: pool },
+            extraArgs: undefined,
+          },
+        },
+        {
+          name: "ultracode",
+          config: { model: opus, thinkingOptionId: "ultracode" },
+          today: { settings: { fastMode: false, ultracode: true }, extraArgs: undefined },
+          pooled: {
+            settings: { fastMode: false, ultracode: true, autoMemoryDirectory: pool },
+            extraArgs: undefined,
+          },
+        },
+        {
+          name: "an internal agent",
+          config: { model: sonnet, internal: true },
+          today: { settings: { disableAllHooks: true }, extraArgs: undefined },
+          pooled: { settings: { disableAllHooks: true }, extraArgs: undefined },
+        },
+        {
+          name: "the user's settings option",
+          config: {
+            model: sonnet,
+            providerOptions: { settings: { permissions: { deny: ["X"] } } },
+          },
+          today: { settings: { permissions: { deny: ["X"] } }, extraArgs: undefined },
+          pooled: {
+            settings: { permissions: { deny: ["X"] }, autoMemoryDirectory: pool },
+            extraArgs: undefined,
+          },
+        },
+        {
+          name: "the user's --settings alone",
+          config: { model: sonnet, providerOptions: { extraArgs: { settings: userSettings } } },
+          today: { settings: undefined, extraArgs: { settings: userSettings } },
+          pooled: {
+            settings: { env: { ENABLE_TOOL_SEARCH: "false" }, autoMemoryDirectory: pool },
+            extraArgs: {},
+          },
+        },
+        {
+          name: "the user's --settings with fast mode",
+          config: { model: opus, providerOptions: { extraArgs: { settings: userSettings } } },
+          today: {
+            settings: { env: { ENABLE_TOOL_SEARCH: "false" }, fastMode: false },
+            extraArgs: {},
+          },
+          pooled: {
+            settings: {
+              env: { ENABLE_TOOL_SEARCH: "false" },
+              fastMode: false,
+              autoMemoryDirectory: pool,
+            },
+            extraArgs: {},
+          },
+        },
+        {
+          name: "the user's own memory folder",
+          config: { model: sonnet, providerOptions: { extraArgs: { settings: ownMemory } } },
+          today: { settings: undefined, extraArgs: { settings: ownMemory } },
+          pooled: { settings: undefined, extraArgs: { settings: ownMemory } },
+        },
+        {
+          name: "the user's own memory folder with fast mode",
+          config: { model: opus, providerOptions: { extraArgs: { settings: ownMemory } } },
+          today: {
+            settings: { autoMemoryDirectory: "/owner/notes", fastMode: false },
+            extraArgs: {},
+          },
+          pooled: {
+            settings: { autoMemoryDirectory: "/owner/notes", fastMode: false },
+            extraArgs: {},
+          },
+        },
+      ];
+      type LaunchConfig = Omit<
+        Parameters<ClaudeAgentClient["createSession"]>[0],
+        "provider" | "cwd"
+      >;
+      async function launch(config: LaunchConfig, memoryPool?: string) {
+        const { queryFactory } = createQueryMock();
+        const session = await new ClaudeAgentClient({
+          logger,
+          queryFactory,
+          resolveBinary: async () => "/test/claude/bin",
+          paseoHome,
+          ...(memoryPool ? { runtimeSettings: { memoryPool } } : {}),
+        }).createSession({ provider: "claude", cwd, ...config });
+        try {
+          await session.startTurn("hello");
+          const { settings, extraArgs } = queryFactory.mock.calls[0]![0].options;
+          return { settings, extraArgs };
+        } finally {
+          await session.close();
+        }
+      }
+
+      for (const { name, config, today } of cases) {
+        expect(await launch(config), name).toEqual(today);
+      }
+      await expect(fs.stat(path.join(paseoHome, "memory-pools"))).rejects.toThrow();
+      // A thread without tools launches with fixed settings that drop a memory folder, so the
+      // pool makes no folder for it and its launch is the same with or without the pool.
+      const toolLess = { model: sonnet, toolAccess: "none" as const };
+      expect(await launch(toolLess, "team")).toEqual(await launch(toolLess));
+      await expect(fs.stat(path.join(paseoHome, "memory-pools"))).rejects.toThrow();
+      for (const { name, config, pooled } of cases) {
+        expect(await launch(config, "team"), name).toEqual(pooled);
+      }
+      expect((await fs.stat(pool)).mode & 0o777).toBe(0o700);
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  // The first return path merges the pool over the settings option. That option accepts only
+  // permissions and sandbox, so no memory folder of the user's can reach it to be overridden.
+  test("a user's settings option cannot name a memory folder for the pool to override", async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "paseo-claude-memory-option-"));
+    try {
+      const paseoHome = path.join(root, "home");
+      const { queryFactory } = createQueryMock();
+      const client = new ClaudeAgentClient({
+        logger,
+        queryFactory,
+        resolveBinary: async () => "/test/claude/bin",
+        paseoHome,
+        runtimeSettings: { memoryPool: "team" },
+      });
+      await expect(
+        client.createSession({
+          provider: "claude",
+          cwd: root,
+          providerOptions: { settings: { autoMemoryDirectory: "/owner/notes" } },
+        }),
+      ).rejects.toThrow(ProviderOptionsValidationError);
+      await expect(fs.stat(path.join(paseoHome, "memory-pools"))).rejects.toThrow();
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
   });
 
   test("checks the session's own Claude config folder before keeping built-in skills", async () => {

@@ -98,6 +98,7 @@ per-agent examples and provider-specific keys.
 - [Alibaba Cloud (Qwen) coding plan](#alibaba-cloud-qwen-coding-plan)
 - [Codex with a custom OpenAI-compatible endpoint](#codex-with-a-custom-openai-compatible-endpoint)
 - [Multiple profiles for the same provider](#multiple-profiles-for-the-same-provider)
+- [Sharing project memory across Claude accounts](#sharing-project-memory-across-claude-accounts)
 - [Custom binary for a provider](#custom-binary-for-a-provider)
 - [Disabling a provider](#disabling-a-provider)
 - [ACP providers](#acp-providers)
@@ -403,6 +404,45 @@ You can also combine profiles with model overrides to pin specific models per pr
   }
 }
 ```
+
+## Sharing project memory across Claude accounts
+
+Claude Code keeps each project's memory inside the account's config directory. Two Claude accounts working in the same project therefore keep separate notes, and a thread switched to the other account no longer sees what it saved. Give the accounts the same `memoryPool` to share one memory folder per project. The example pools two accounts of one person in one organisation, a main account and a second one for when the first reaches its limit:
+
+```json
+{
+  "agents": {
+    "providers": {
+      "claude-main": {
+        "extends": "claude",
+        "label": "Claude (Main)",
+        "env": { "CLAUDE_CONFIG_DIR": "/path/to/claude-main" },
+        "memoryPool": "mine"
+      },
+      "claude-second": {
+        "extends": "claude",
+        "label": "Claude (Second)",
+        "env": { "CLAUDE_CONFIG_DIR": "/path/to/claude-second" },
+        "memoryPool": "mine"
+      }
+    }
+  }
+}
+```
+
+**A pool sends each account's notes to the service under the other accounts.** Claude Code loads a project's memory into every session, so a note saved while one account was running is sent to the service the next time any account in the pool runs in that project, under that account and as that account's data. Between accounts of different organisations this moves one organisation's notes into the other's account. Pool only accounts that may see everything the others save. Do not pool a work account with a personal one. Any provider that extends `claude` can join a pool, including one whose `ANTHROPIC_BASE_URL` names a third-party endpoint, and that endpoint then receives the pool's notes.
+
+- A pool name has 1 to 64 letters, digits, hyphens or underscores. Any other value is a configuration error, and the daemon refuses the config.
+- At every launch the daemon passes Claude Code the `autoMemoryDirectory` setting, pointing at `$PASEO_HOME/memory-pools/claude/<pool>/<project>/`. `<project>` follows Claude Code's own rule for its memory folder, measured on Claude Code 2.1.330: the repository that holds the working folder, which is the nearest folder with a `.git` entry, so every subfolder shares one folder; a linked worktree uses its repository's main checkout, or the repository's own folder when it is bare; outside git it is the working folder itself, after resolving links. A submodule counts as its own repository. A `.git` file is trusted as a worktree's only when it is the folder's own regular file and the repository confirms it: the git folder it names sits directly in that repository's `worktrees` folder and its `gitdir` record points back at the file. Any other `.git` entry, such as a file in an extracted archive that names another repository, a link to another worktree's `.git` file, a broken file, or one whose repository record is stale, keys the folder that holds it and never reaches another project's memory. Every account in the pool reads and writes one folder for a project, and each project has its own folder.
+- The daemon creates the folder before launch, readable only by its own user. It never deletes, moves or copies memory. Notes an account saved before joining a pool stay in its own config directory and are no longer loaded; Vorteo does not yet offer to bring them into the pool. Leaving the pool brings them back.
+- The pool overrides `autoMemoryDirectory` in the account's own `settings.json` and in a project's `.claude/settings.local.json`. A value in the provider's own `--settings` extra argument (`options.extraArgs.settings`) is an explicit choice and wins over the pool. The `settings` provider option cannot carry the key: it accepts only `permissions` and `sandbox`, and Vorteo refuses anything else when the session starts. Claude Code ignores the key in a project's checked-in `.claude/settings.json`.
+- A pool is never inherited. Setting it on the built-in `claude` entry puts only that entry in the pool, not the accounts that extend it.
+- Internal daemon threads, such as branch naming, never use a pool, and neither do the Factory Reviewer and threads without tool access, whose fixed launch settings drop a memory folder; no pool folder is created for them.
+- The pool applies to sessions the daemon launches. The `claude` CLI run by hand with the same config directory keeps the account's own memory. Claude Code ranks an organisation's managed settings above launch settings, so a memory folder set there would win over the pool; that case is not tested.
+- Two sessions can write the pool at once. There is no lock: Claude Code refuses a whole-file overwrite made from a stale read and applies a one-line edit to the current file, so neither loses the other's note (measured with Claude Code 2.1.330).
+- Other provider families accept the field and ignore it. Codex keeps its memories in a database inside `CODEX_HOME`, which is not shared.
+- The pools live in each daemon's home, so a Host and a Dev container never share one. Shared installation provider definitions do not carry the field: set it in each environment's `config.json`, where it is kept as a local runtime setting.
+- A daemon older than this field ignores it and removes it from `config.json` the next time it writes settings. See [protocol compatibility](protocol-compatibility.md#provider-memory-pools).
 
 ---
 
@@ -770,19 +810,20 @@ When an `additionalModels` entry has the same `id` as a discovered model, it upd
 
 Every entry under `agents.providers` accepts these fields:
 
-| Field              | Type                      | Required          | Description                                                        |
-| ------------------ | ------------------------- | ----------------- | ------------------------------------------------------------------ |
-| `extends`          | `string`                  | Yes (custom only) | Built-in provider ID to inherit from, or `"acp"`                   |
-| `label`            | `string`                  | Yes (custom only) | Display name in the UI                                             |
-| `description`      | `string`                  | No                | Short description shown in the UI                                  |
-| `command`          | `string[]`                | Yes (ACP only)    | Command to spawn the agent process                                 |
-| `env`              | `Record<string, string>`  | No                | Environment variables to set for the agent process                 |
-| `options`          | `Record<string, unknown>` | No                | Provider-specific options such as `supportsMcpServers: false`      |
-| `models`           | `ProviderProfileModel[]`  | No                | Static model list (overrides runtime discovery)                    |
-| `additionalModels` | `ProviderProfileModel[]`  | No                | Static model additions (merged with runtime discovery or `models`) |
-| `disallowedTools`  | `string[]`                | No                | Tool names to disable for this provider (e.g. `["WebSearch"]`)     |
-| `enabled`          | `boolean`                 | No                | Set to `false` to hide the provider (default: `true`)              |
-| `order`            | `number`                  | No                | Sort order in the provider list                                    |
+| Field              | Type                      | Required          | Description                                                                                                         |
+| ------------------ | ------------------------- | ----------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `extends`          | `string`                  | Yes (custom only) | Built-in provider ID to inherit from, or `"acp"`                                                                    |
+| `label`            | `string`                  | Yes (custom only) | Display name in the UI                                                                                              |
+| `description`      | `string`                  | No                | Short description shown in the UI                                                                                   |
+| `command`          | `string[]`                | Yes (ACP only)    | Command to spawn the agent process                                                                                  |
+| `env`              | `Record<string, string>`  | No                | Environment variables to set for the agent process                                                                  |
+| `memoryPool`       | `string`                  | No                | Claude accounts with the same pool share project memory ([details](#sharing-project-memory-across-claude-accounts)) |
+| `options`          | `Record<string, unknown>` | No                | Provider-specific options such as `supportsMcpServers: false`                                                       |
+| `models`           | `ProviderProfileModel[]`  | No                | Static model list (overrides runtime discovery)                                                                     |
+| `additionalModels` | `ProviderProfileModel[]`  | No                | Static model additions (merged with runtime discovery or `models`)                                                  |
+| `disallowedTools`  | `string[]`                | No                | Tool names to disable for this provider (e.g. `["WebSearch"]`)                                                      |
+| `enabled`          | `boolean`                 | No                | Set to `false` to hide the provider (default: `true`)                                                               |
+| `order`            | `number`                  | No                | Sort order in the provider list                                                                                     |
 
 ### Model definition
 
