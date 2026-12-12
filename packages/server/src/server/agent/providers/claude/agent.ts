@@ -4770,6 +4770,9 @@ class ClaudeAgentSession implements AgentSession {
     const unproductive =
       message.subtype !== "success" || message.is_error || message.usage?.output_tokens === 0;
     if (!limit.stopped && !unproductive) return false;
+    // The stop reports Claude Code's limit sentence itself. Left held, the sentence would be
+    // shown as an ordinary reply by the next turn Claude starts by itself.
+    this.withheldErrorReply = [];
     const resultText =
       message.subtype === "success" && typeof message.result === "string"
         ? message.result.trim()
