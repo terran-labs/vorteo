@@ -59,6 +59,7 @@ export class OpenCodeRuntimeClient implements AgentClient {
   readonly isCreateConfigUnattended;
   private selected: Promise<OpenCodeAgentClient | OpenCodeV2AgentClient> | null = null;
   private legacySelected = false;
+  private closed = false;
   private readonly legacy: OpenCodeAgentClient;
   constructor(
     private readonly logger: Logger,
@@ -77,6 +78,9 @@ export class OpenCodeRuntimeClient implements AgentClient {
     });
   }
   private client(): Promise<OpenCodeAgentClient | OpenCodeV2AgentClient> {
+    // A caller that outlives shutdown(), such as a provider warm-up, must not start a runtime
+    // that nothing will stop.
+    if (this.closed) return Promise.reject(new Error("OpenCode client is shut down"));
     this.selected ??= (async () => {
       const selection = await this.selectService();
       if (selection.kind !== "owned") {
@@ -184,6 +188,7 @@ export class OpenCodeRuntimeClient implements AgentClient {
     if (client instanceof OpenCodeAgentClient) await client.unarchiveNativeSession(handle);
   }
   async shutdown() {
+    this.closed = true;
     const selected = await this.selected?.catch(() => null);
     if (this.legacySelected) await this.legacy.shutdown();
     if (selected && selected !== this.legacy) await selected.shutdown();

@@ -247,3 +247,37 @@ test("keeps native Paseo tools available when an external server is configured",
     await local.shutdown();
   }
 });
+
+// A provider warm-up can still be waiting on availability when its snapshot manager shuts down.
+// If that late call then started a helper, nothing would ever stop it.
+test("a client shut down before first use never probes or starts OpenCode", async () => {
+  const { existsSync } = await import("node:fs");
+  const { mkdtemp, writeFile, rm } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { OpenCodeRuntimeClient } = await import("./runtime-client.js");
+  const { createTestLogger } = await import("../../../../test-utils/test-logger.js");
+  const root = await mkdtemp(join(tmpdir(), "opencode-shut-down-"));
+  const script = join(root, "opencode.cjs");
+  const launches = join(root, "launches");
+  await writeFile(
+    script,
+    `require("node:fs").appendFileSync(${JSON.stringify(launches)}, process.argv.slice(2).join(" ") + "\\n");
+    if (process.argv.includes("--version")) console.log("opencode v2.0.10");
+    else process.exit(1);`,
+  );
+  const client = new OpenCodeRuntimeClient(createTestLogger(), {
+    command: { mode: "replace", argv: [process.execPath, script] },
+    env: { XDG_STATE_HOME: root },
+  });
+  try {
+    await client.shutdown();
+    await expect(client.fetchCatalog({ scope: "global", force: true })).rejects.toThrow(
+      "OpenCode client is shut down",
+    );
+    expect(existsSync(launches)).toBe(false);
+  } finally {
+    await client.shutdown();
+    await rm(root, { recursive: true, force: true });
+  }
+});

@@ -6,7 +6,11 @@ import { randomBytes } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import type { Logger } from "pino";
 import { spawnProcess } from "../../../../../utils/spawn.js";
-import { terminateWithTreeKill } from "../../../../../utils/tree-kill.js";
+import { terminateWithTreeKill, type ProcessTerminator } from "../../../../../utils/tree-kill.js";
+import {
+  assertHelperStartAllowed,
+  trackHelperProcess,
+} from "../../../../../utils/helper-process-tracker.js";
 import {
   createProviderEnvSpec,
   resolveProviderLaunch,
@@ -50,6 +54,7 @@ export interface V2RuntimeOptions {
   logger: Logger;
   settings?: ProviderRuntimeSettings;
   managedProcesses?: ManagedProcessRegistry;
+  terminateProcess?: ProcessTerminator;
   externalServer?: ExternalOpenCodeServer;
   selection?: OpenCodeServiceSelection;
   bridge?: OpenCodeBridge;
@@ -89,6 +94,8 @@ export class V2Runtime {
     input.signal?.throwIfAborted();
     this.assertBridgePort();
     const selection = await raceProviderRefreshAbort(input.signal, this.selection);
+    // shutdown() can run during that wait; a start after it would never be stopped.
+    if (this.closed) throw new Error("OpenCode runtime is closed");
     let pending: Promise<Generation>;
     if (selection.kind !== "owned") {
       this.assertSharedConfiguration(input, selection);
@@ -259,6 +266,7 @@ export class V2Runtime {
       ? configured
       : decorateOpenCodeV2Env(configured, plugin, bridge ? {} : { mode: "structured-only" });
     const args = [...launch.args, "serve", "--hostname", "127.0.0.1", "--port", "0"];
+    assertHelperStartAllowed();
     const process = spawnProcess(launch.command, args, {
       cwd,
       detached: globalThis.process.platform !== "win32",
@@ -291,12 +299,24 @@ export class V2Runtime {
               return null;
             })
         : Promise.resolve(null);
+    // Test teardown stops a helper whose owner never shut it down.
+    const untrack = trackHelperProcess(() => stop());
     const stop = () => {
       stopped ??= (async () => {
-        await terminateWithTreeKill(process, { gracefulTimeoutMs: 5_000, forceTimeoutMs: 1_000 });
+        const terminate = this.options.terminateProcess ?? terminateWithTreeKill;
+        const result = await terminate(process, {
+          gracefulTimeoutMs: 5_000,
+          forceTimeoutMs: 1_000,
+        });
+        if (result === "kill-timeout") throw new Error("OpenCode helper shutdown timed out");
         const entry = await record;
         if (entry) await managedProcesses?.remove(entry.id);
-      })();
+        untrack();
+      })().catch((error: unknown) => {
+        // A later exit or teardown can retry cleanup after a failed attempt.
+        stopped = undefined;
+        throw error;
+      });
       return stopped;
     };
     const deadline = Date.now() + 30_000;
