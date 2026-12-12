@@ -1,3 +1,4 @@
+import type { FirstThread } from "./workspace-auto-name.js";
 import { slugify, validateBranchSlug } from "@getpaseo/protocol/branch-slug";
 import type { GitSetupOptions, ChangeRequestCheckoutSource } from "./messages.js";
 import type { Logger } from "pino";
@@ -91,6 +92,7 @@ export type CreatePaseoWorktreeWorkflowResult = CreatePaseoWorktreeResult & {
 export type CreatePaseoWorktreeWorkflowFn = (
   input: CreatePaseoWorktreeInput,
   options?: {
+    firstThread?: Promise<FirstThread>;
     deferSetup?: boolean;
     resolveDefaultBranch?: (repoRoot: string) => Promise<string>;
   },

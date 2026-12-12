@@ -1112,6 +1112,47 @@ describe("ClaudeAgentSession features", () => {
     await session.close();
   });
 
+  test("a lean internal call sends only its own system prompt, unless the command adds arguments", async () => {
+    const launch = async (
+      runtimeSettings?: ConstructorParameters<typeof ClaudeAgentClient>[0]["runtimeSettings"],
+      requireNoTools = false,
+    ) => {
+      const { queryFactory } = createQueryMock();
+      const client = new ClaudeAgentClient({
+        logger,
+        queryFactory,
+        resolveBinary: async () => "/test/claude/bin",
+        runtimeSettings,
+      });
+      const session = await client.createSession({
+        provider: "claude",
+        cwd: process.cwd(),
+        internal: true,
+        ...(requireNoTools ? { toolAccess: "none" as const } : { leanMetadata: true }),
+        systemPrompt: requireNoTools ? "Read only." : "Write titles.",
+      });
+      try {
+        await session.startTurn("hello");
+        return queryFactory.mock.calls[0]?.[0].options;
+      } finally {
+        await session.close();
+      }
+    };
+
+    // An explicit restriction must stop the query even for an internal session.
+    await expect(
+      launch({ command: { mode: "append", args: ["--profile", "work"] } }, true),
+    ).resolves.toBeUndefined();
+    expect(await launch()).toMatchObject({
+      systemPrompt: "Write titles.",
+      tools: [],
+      settingSources: [],
+    });
+    const fallback = await launch({ command: { mode: "append", args: ["--profile", "work"] } });
+    expect(fallback?.systemPrompt).toMatchObject({ type: "preset", preset: "claude_code" });
+    expect(fallback?.tools).toBeUndefined();
+  });
+
   test("keeps inline extraArgs settings JSON for internal agents", async () => {
     const { queryFactory } = createQueryMock();
     const client = new ClaudeAgentClient({

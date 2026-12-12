@@ -12,6 +12,14 @@
  * label has no entry.
  */
 
+/**
+ * Maintainer's call: Metadata generation decides who names every thread, so it shows open, last
+ * in Agents, with its description as text as well as in its (i). True puts it back in Agents'
+ * collapsed Advanced group. Changing it also changes the "Open Settings → Agents" sentence in
+ * public-docs/metadata-generation.md, which would need "Show advanced".
+ */
+export const METADATA_SETTING_UNDER_ADVANCED = false;
+
 // Notifications & privacy folded into Interface and Environments into System; their old
 // addresses resolve through the panes' legacy slugs.
 export const SETTINGS_SECTION_IDS = [
@@ -342,7 +350,8 @@ export const SETTINGS_PANES: readonly SettingsPaneDefinition[] = [
     requiresHost: true,
   },
   {
-    // Last in Agents: it renders inside the section's collapsed Advanced group.
+    // Last in Agents; inside the collapsed Advanced group only while
+    // METADATA_SETTING_UNDER_ADVANCED is true.
     id: "agents.metadata",
     section: "agents",
     label: "Metadata generation",
@@ -772,7 +781,15 @@ export const SETTINGS_ENTRIES: readonly SettingsEntryDefinition[] = [
     pane: "agents.metadata",
     label: "Model selection",
     labelKey: "settings.metadataGeneration.selection",
-    keywords: ["titles", "branch names", "commit messages", "pull request drafts"],
+    keywords: [
+      "thread names",
+      "tab names",
+      "rename suggestions",
+      "titles",
+      "branch names",
+      "commit messages",
+      "pull request drafts",
+    ],
     scope: installation,
   },
   {

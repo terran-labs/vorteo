@@ -2492,17 +2492,23 @@ export const ja: TranslationResources = {
     metadataGeneration: {
       title: "メタデータ生成",
       description:
-        "ワークスペースのタイトル、ブランチ名、コミットメッセージ、プルリクエストの下書きに使用するモデルを選択します",
+        "スレッドやタブの名前、ワークスペースのタイトル、ブランチ名、コミットメッセージ、プルリクエストの下書きに使用するモデルを選択します",
       selection: "モデル選択",
       automatic: "自動",
       preferred: "手動",
-      automaticHint: "Vorteo が利用可能な高速モデルを選択します",
-      preferredHint: "Vorteo が使用するモデルを選択します",
+      automaticHint:
+        "Claude のスレッドはそのアカウントの Haiku が名前を付けます。その他のスレッドは最初の行を使います。新しいワークスペースのタイトルとブランチ名には最初のスレッドのアカウントを使います。",
+      preferredHint:
+        "設定したモデルがすべてのアカウントのスレッドの名前とメタデータを作成します。スレッドの自動命名には、ツールを使わずに実行できるモデルのみを使用します。",
       model: "モデル",
       fallbackHint: "利用できない場合、Vorteo は別の利用可能なモデルを使用します",
-      modelHint: "このモデルのみを使用します。失敗しても、Vorteo は別のモデルを試しません",
+      modelHint: "Vorteo はこのモデルを最初に試し、次に他の設定済みモデルを順番に試します。",
       docs: "ドキュメント",
       saveError: "メタデータ生成を更新できません",
+      writtenBy: "{{account}} の {{model}} が作成",
+      writtenByAccount: "{{account}} が作成",
+      namesSource: "名前は「メタデータ生成」で設定したモデルが作成します",
+      change: "変更",
     },
     voice: {
       offline: "音声を設定するには、このホストに接続してください。",

@@ -702,6 +702,8 @@ export interface AgentSessionConfig {
    * creation, and preserved by every later launch and reconfiguration.
    */
   toolAccess?: AgentToolAccessSetting;
+  /** Optional reduced launch for internal metadata. Never overrides toolAccess. */
+  leanMetadata?: boolean;
   /** Daemon-only admission policy for a Factory checkout Reviewer. */
   factoryReviewHead?: string;
   /** Internal macOS Factory policy. No wire input may set it. */

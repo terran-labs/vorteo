@@ -2627,17 +2627,24 @@ export const es: TranslationResources = {
     metadataGeneration: {
       title: "Generación de metadatos",
       description:
-        "Elige el modelo que Vorteo usa para títulos de espacios de trabajo, nombres de ramas, mensajes de commit y borradores de pull requests",
+        "Elige el modelo que usa Vorteo para los nombres de hilos y pestañas, los títulos de espacios de trabajo, los nombres de ramas, los mensajes de commit y los borradores de pull request",
       selection: "Selección de modelo",
       automatic: "Automática",
       preferred: "Manual",
-      automaticHint: "Vorteo elige un modelo rápido disponible",
-      preferredHint: "Elige el modelo que usa Vorteo",
+      automaticHint:
+        "Haiku da nombre a los hilos de Claude con la cuenta del propio hilo. Los demás conservan su primera línea. El título del nuevo espacio de trabajo y el nombre de la rama usan la cuenta del primer hilo.",
+      preferredHint:
+        "Los modelos configurados generan nombres y metadatos para los hilos de todas las cuentas. Los nombres automáticos de los hilos solo usan modelos que pueden funcionar sin herramientas.",
       model: "Modelo",
       fallbackHint: "Si no está disponible, Vorteo usa otro modelo disponible",
-      modelHint: "Solo se usa este modelo. Si falla, Vorteo no prueba otro modelo",
+      modelHint:
+        "Vorteo prueba primero este modelo y luego los demás modelos configurados en orden.",
       docs: "Documentación",
       saveError: "No se pudo actualizar la generación de metadatos",
+      writtenBy: "Escrito por {{model}} en {{account}}",
+      writtenByAccount: "Escrito por {{account}}",
+      namesSource: "Los nombres vienen del modelo elegido en Generación de metadatos",
+      change: "Cambiar",
     },
     voice: {
       offline: "Conéctate a este host para configurar la voz.",

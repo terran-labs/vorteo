@@ -4,7 +4,11 @@ import { getServerId } from "./server-id";
 import { openSettings } from "./app";
 import { expectAppRoute } from "./route-assertions";
 import { buildSettingsRoute } from "@/utils/host-routes";
-import { getSection, resolveSettingsTarget } from "@/settings-catalog/catalog";
+import {
+  getSection,
+  METADATA_SETTING_UNDER_ADVANCED,
+  resolveSettingsTarget,
+} from "@/settings-catalog/catalog";
 
 const DISABLE_DEFAULT_SEED_ONCE_KEY = "@paseo:e2e-disable-default-seed-once";
 const SEED_NONCE_KEY = "@paseo:e2e-seed-nonce";
@@ -70,7 +74,7 @@ export async function openSettingsSection(page: Page, section: SettingsSection):
 const ADVANCED_GROUPS: Record<string, string> = {
   "general.hosts": "settings-system-advanced",
   "maintenance.installation": "settings-system-advanced",
-  "agents.metadata": "settings-agents-advanced",
+  ...(METADATA_SETTING_UNDER_ADVANCED ? { "agents.metadata": "settings-agents-advanced" } : {}),
   "agents.permissions": "settings-interface-advanced",
   "agents.browserData": "settings-interface-advanced",
 };

@@ -296,6 +296,12 @@ type HelloAuth =
 
 export type DaemonAuthFailureReason = "password_required" | "incorrect_password";
 
+/** Suggested names, and the account and model that wrote them when the daemon says. */
+export interface TitleSuggestions {
+  titles: string[];
+  writer: { provider: string; model: string | null } | null;
+}
+
 export class DaemonAuthenticationError extends Error {
   readonly reason: DaemonAuthFailureReason;
 
@@ -3769,13 +3775,32 @@ export class DaemonClient {
   }
 
   async suggestWorkspaceTitles(workspaceId: string, regenerate = false): Promise<string[]> {
+    return (await this.fetchWorkspaceTitleSuggestions(workspaceId, regenerate)).titles;
+  }
+
+  /** Suggested workspace titles and, from newer daemons, the account and model that wrote them. */
+  async fetchWorkspaceTitleSuggestions(
+    workspaceId: string,
+    regenerate = false,
+  ): Promise<TitleSuggestions> {
     const payload = await this.sendCorrelatedSessionRequest({
       message: { type: "workspace.title.suggest.request", workspaceId, regenerate },
       responseType: "workspace.title.suggest.response",
       timeout: 120_000,
     });
     if (payload.error) throw new Error(payload.error);
-    return payload.titles;
+    return { titles: payload.titles, writer: payload.writer ?? null };
+  }
+
+  /** Names for an agent's tab from its first message; requires `agentTitleSuggestions`. */
+  async fetchAgentTitleSuggestions(agentId: string, regenerate = false): Promise<TitleSuggestions> {
+    const payload = await this.sendCorrelatedSessionRequest({
+      message: { type: "agent.title.suggest.request", agentId, regenerate },
+      responseType: "agent.title.suggest.response",
+      timeout: 120_000,
+    });
+    if (payload.error) throw new Error(payload.error);
+    return { titles: payload.titles, writer: payload.writer ?? null };
   }
 
   async setWorkspaceTitle(
