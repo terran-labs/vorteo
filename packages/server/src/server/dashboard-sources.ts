@@ -165,6 +165,32 @@ async function syn3h(input: {
   };
 }
 
+/**
+ * Reads the private source settings. An optional source is the owner's to fix only once the file
+ * names it. An unreadable file names nothing we can check, so every optional source counts.
+ */
+async function readSources(home: string, signal: AbortSignal, unavailable: string[]) {
+  let config: Sources = { repositories: [], factories: [] };
+  let named = (_key: keyof Sources) => true;
+  try {
+    const raw = JSON.parse(
+      await readFile(path.join(home, "dashboard", "sources.json"), { encoding: "utf8", signal }),
+    );
+    if (typeof raw === "object" && raw !== null && !Array.isArray(raw))
+      named = (key) => raw[key] !== undefined;
+    config = configSchema.parse(raw);
+    if (named("newsletter") && !config.newsletter)
+      unavailable.push("Newsletter audience configuration is invalid.");
+    if (named("newsletterCampaign") && !config.newsletterCampaign)
+      unavailable.push("Newsletter campaign configuration is invalid.");
+  } catch (error) {
+    signal.throwIfAborted();
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") named = () => false;
+    else unavailable.push("Dashboard source configuration could not be read.");
+  }
+  return { config, named };
+}
+
 export async function collectDashboardSources(
   home: string,
   now: Date,
@@ -173,22 +199,8 @@ export async function collectDashboardSources(
   projects: readonly { projectId: string; archivedAt: string | null }[] = [],
   audienceCollector = createNewsletterAudienceCollector({ paseoHome: home }),
 ): Promise<string[]> {
-  let config: Sources = { repositories: [], factories: [] };
   const unavailable: string[] = [];
-  try {
-    const raw = JSON.parse(
-      await readFile(path.join(home, "dashboard", "sources.json"), { encoding: "utf8", signal }),
-    );
-    config = configSchema.parse(raw);
-    if (raw.newsletter !== undefined && !config.newsletter)
-      unavailable.push("Newsletter audience configuration is invalid.");
-    if (raw.newsletterCampaign !== undefined && !config.newsletterCampaign)
-      unavailable.push("Newsletter campaign configuration is invalid.");
-  } catch (error) {
-    signal.throwIfAborted();
-    if (!(error instanceof Error && "code" in error && error.code === "ENOENT"))
-      unavailable.push("Dashboard source configuration could not be read.");
-  }
+  const { config, named } = await readSources(home, signal, unavailable);
   async function read(label: string, load: () => Promise<Values>) {
     if (signal.aborted) return;
     try {
@@ -248,8 +260,10 @@ export async function collectDashboardSources(
       }
     }
   }
-  if (!newsletterSettings) unavailable.push("Newsletter read credentials are not configured.");
-  if (!syn3hSettings) unavailable.push("Mira read credentials are not configured.");
+  if (!newsletterSettings && (named("newsletter") || named("newsletterCampaign")))
+    unavailable.push("Newsletter read credentials are not configured.");
+  if (!syn3hSettings && named("syn3h"))
+    unavailable.push("Mira read credentials are not configured.");
   signal.throwIfAborted();
   const miraReader = syn3hSettings && openMiraReader(syn3hSettings, signal);
   const parsedRef = miraCampaignRefSchema.optional().safeParse(syn3hSettings?.campaignRef);
