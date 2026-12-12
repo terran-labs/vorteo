@@ -432,6 +432,8 @@ const styles = StyleSheet.create((theme) => ({
   },
   trigger: { minWidth: 0, maxWidth: 360, flexShrink: 1 },
   toolbarText: {
+    minWidth: 0,
+    flexShrink: 1,
     color: theme.colors.foregroundExtraMuted,
     fontSize: theme.fontSize.sm,
     fontWeight: theme.fontWeight.normal,

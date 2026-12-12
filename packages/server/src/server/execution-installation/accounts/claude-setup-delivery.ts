@@ -25,6 +25,11 @@ export const ClaudeSetupDeliveryReceiptSchema = ScopeSchema.extend({
   active: z.boolean(),
 });
 export type ClaudeSetupDeliveryReceipt = z.infer<typeof ClaudeSetupDeliveryReceiptSchema>;
+export interface ClaudeSetupDeliveryResult {
+  receipt: ClaudeSetupDeliveryReceipt;
+  /** False when the delivery replayed an already-applied revision with the same digest. */
+  changed: boolean;
+}
 export interface ClaudeSetupDeliveryPorts {
   read(): ClaudeSetupDeliveryReceipt | null;
   persist(receipt: ClaudeSetupDeliveryReceipt): void;
@@ -49,6 +54,10 @@ export class ClaudeSetupDeliveryService {
   constructor(private readonly ports: ClaudeSetupDeliveryPorts) {}
 
   apply(input: unknown): Promise<ClaudeSetupDeliveryReceipt> {
+    return this.applyWithResult(input).then((result) => result.receipt);
+  }
+
+  applyWithResult(input: unknown): Promise<ClaudeSetupDeliveryResult> {
     const parsed = ClaudeSetupDeliverySchema.safeParse(input);
     if (!parsed.success) return Promise.reject(new ClaudeSetupDeliveryError());
     const task = this.queue.then(() => this.deliver(parsed.data));
@@ -59,7 +68,7 @@ export class ClaudeSetupDeliveryService {
     return task;
   }
 
-  private async deliver(delivery: ClaudeSetupDelivery): Promise<ClaudeSetupDeliveryReceipt> {
+  private async deliver(delivery: ClaudeSetupDelivery): Promise<ClaudeSetupDeliveryResult> {
     try {
       await this.ports.authorize(delivery);
       const { credential, ...scopeAndRevision } = delivery;
@@ -69,11 +78,18 @@ export class ClaudeSetupDeliveryService {
         for (const key of ScopeSchema.keyof().options)
           if (previous[key] !== delivery[key]) throw new ClaudeSetupDeliveryError();
         const old = delivery.revision < previous.revision;
-        const changed =
+        const conflicting =
           delivery.revision === previous.revision &&
           (digest !== previous.digest || delivery.policyRevision !== previous.policyRevision);
-        if (old || changed) throw new ClaudeSetupDeliveryError();
+        if (old || conflicting) throw new ClaudeSetupDeliveryError();
       }
+      const unchanged =
+        previous !== null &&
+        previous.phase === "applied" &&
+        previous.revision === delivery.revision &&
+        previous.policyRevision === delivery.policyRevision &&
+        previous.digest === digest &&
+        previous.active === (credential !== null);
       const pending: ClaudeSetupDeliveryReceipt = {
         ...scopeAndRevision,
         digest,
@@ -86,7 +102,7 @@ export class ClaudeSetupDeliveryService {
       await this.ports.authorize(delivery);
       const applied: ClaudeSetupDeliveryReceipt = { ...pending, phase: "applied" };
       this.ports.persist(applied);
-      return applied;
+      return { receipt: applied, changed: !unchanged };
     } catch {
       throw new ClaudeSetupDeliveryError();
     }

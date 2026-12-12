@@ -17,6 +17,7 @@ const CACHE_VERSION = 2;
 const CACHE_KEY_PREFIX = "@paseo/provider-snapshot/v2";
 const CACHE_INDEX_KEY = "@paseo/provider-snapshot-index/v2";
 const DEFAULT_MAX_CACHE_BYTES = 4 * 1024 * 1024;
+const MAX_MEMORY_BODIES = 32;
 
 interface ProviderSnapshotStorage {
   getItem(key: string): Promise<string | null>;
@@ -137,6 +138,25 @@ export function createProviderSnapshotCache(
   let index: ProviderSnapshotIndexEntry[] | null = null;
   let operationQueue = Promise.resolve();
   const bodies = new Map<string, CachedProviderSnapshot>();
+
+  function getMemoryBody(key: string): CachedProviderSnapshot | undefined {
+    const resident = bodies.get(key);
+    if (!resident) return undefined;
+    // Refresh insertion order so active snapshot bodies remain resident.
+    bodies.delete(key);
+    bodies.set(key, resident);
+    return resident;
+  }
+
+  function setMemoryBody(key: string, body: CachedProviderSnapshot): void {
+    bodies.delete(key);
+    bodies.set(key, body);
+    while (bodies.size > MAX_MEMORY_BODIES) {
+      const oldest = bodies.keys().next().value;
+      if (oldest === undefined) break;
+      bodies.delete(oldest);
+    }
+  }
 
   async function reconcileCache(): Promise<void> {
     const allKeys = await storage.getAllKeys();
@@ -309,7 +329,7 @@ export function createProviderSnapshotCache(
 
   async function readBody(serverId: string, hash: string): Promise<CachedProviderSnapshot | null> {
     const key = bodyKey(serverId, hash);
-    const resident = bodies.get(key);
+    const resident = getMemoryBody(key);
     if (resident) return resident;
     const stored = await readRecord(key);
     if (!stored?.compactSnapshot) return null;
@@ -319,7 +339,7 @@ export function createProviderSnapshotCache(
         compactSnapshot: stored.compactSnapshot,
         entries: normalizeCatalogs(expandProviderSnapshot(stored.compactSnapshot)),
       };
-      bodies.set(key, body);
+      setMemoryBody(key, body);
       return body;
     } catch (error) {
       if (!(error instanceof RangeError)) throw error;
@@ -334,7 +354,6 @@ export function createProviderSnapshotCache(
       return await runSerialized(operation);
     } catch (error) {
       if (!(error instanceof Error)) throw error;
-      bodies.clear();
       return fallback;
     }
   }
@@ -346,7 +365,7 @@ export function createProviderSnapshotCache(
       let body = await safely(async () => {
         const cached = await readBody(serverId, hash);
         if (cached) return cached;
-        if (!compactSnapshot) throw new ProviderSnapshotCacheMissError();
+        if (!compactSnapshot) return null;
         await writeRecord(bodyKey(serverId, hash), {
           version: CACHE_VERSION,
           hash,
@@ -364,6 +383,7 @@ export function createProviderSnapshotCache(
           compactSnapshot,
           entries: normalizeCatalogs(expandProviderSnapshot(compactSnapshot)),
         };
+        setMemoryBody(bodyKey(serverId, hash), body);
       }
       return {
         ...snapshot,

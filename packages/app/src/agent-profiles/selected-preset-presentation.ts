@@ -26,55 +26,69 @@ export function selectedPresetPresentation(input: SelectionInput) {
   const emptyLabel = "Choose profile";
   const fullName = input.selectedProfileName ?? input.selected?.name ?? emptyLabel;
   const definition = input.definitions?.find((row) => row.id === input.selectedProfileId);
-  const profileLabel =
-    input.compactName !== false && input.selectedProfileId
-      ? presetNickname({ name: fullName, nickname: definition?.nickname })
-      : fullName;
   const providerId = input.currentProvider ?? input.selected?.provider ?? definition?.provider;
   const account = selectedAccountCaption(input, providerId);
   const resetLabel = selectedResetLabel(input, providerId);
   const accountLabel = account?.caption;
+  const settings = input.conversation && conversationLabel(input, accountLabel);
   const triggerLabel = input.conversation
-    ? conversationLabel(input.conversation, accountLabel, input.reasoningLabel)
-    : profileTriggerLabel(input, profileLabel, accountLabel, resetLabel);
+    ? settings || emptyLabel
+    : profileTriggerLabel(input, fullName, definition, accountLabel, resetLabel);
   const reading = quotaReading(input.view, providerId, input.now);
   const { remaining, statusLabel } = reading;
   const showWarning = Boolean(input.selectedProfileId) && Boolean(reading.authRecovery);
   const showRing = Boolean(input.selectedProfileId) && Boolean(reading.window);
-  let accessibilityLabel = captionAccessibility(input, triggerLabel, fullName);
-  if (account) accessibilityLabel += `, account ${account.name}`;
+  let accessibilityLabel = captionAccessibility(input, triggerLabel, fullName, settings, account);
+  if (account && !input.conversation) accessibilityLabel += `, account ${account.name}`;
   if (resetLabel) accessibilityLabel += `, ${resetLabel} available`;
   if (showWarning) accessibilityLabel += ", account disconnected, open profiles to reconnect";
   if (showRing) accessibilityLabel += usageAccessibilityLabel(remaining, statusLabel);
   return { triggerLabel, showWarning, showRing, remaining, statusLabel, accessibilityLabel };
 }
 
-function captionAccessibility(input: SelectionInput, triggerLabel: string, fullName: string) {
-  if (input.conversation) return `Conversation settings (${triggerLabel})`;
+function captionAccessibility(
+  input: SelectionInput,
+  triggerLabel: string,
+  fullName: string,
+  settings: string | undefined,
+  account: ReturnType<typeof selectedAccountCaption>,
+) {
+  if (input.conversation) {
+    if (!settings) return "Choose profile";
+    const detail = account && account.name !== account.caption ? `, account ${account.name}` : "";
+    return `Choose profile, current configuration: ${settings}${detail}`;
+  }
   return input.selectedProfileId ? `Profile (${fullName}, ${triggerLabel})` : "Choose profile";
 }
 
 function profileTriggerLabel(
   input: SelectionInput,
-  name: string,
+  fullName: string,
+  definition: AgentProfile | undefined,
   account?: string,
   reset?: string | null,
 ) {
-  return [account ? `${account} ${name}` : name, selectedReasoningLabel(input), reset]
+  const profileLabel =
+    input.compactName !== false && input.selectedProfileId
+      ? presetNickname({ name: fullName, nickname: definition?.nickname })
+      : fullName;
+  return [
+    account ? `${account} ${profileLabel}` : profileLabel,
+    selectedReasoningLabel(input),
+    reset,
+  ]
     .filter(Boolean)
     .join(" · ");
 }
 
-function conversationLabel(
-  conversation: NonNullable<SelectionInput["conversation"]>,
-  account?: string,
-  reasoning?: string | null,
-) {
-  return (
-    [account ?? conversation.providerLabel, conversation.modelLabel, reasoning]
-      .filter(Boolean)
-      .join(" · ") || "Conversation settings"
-  );
+function conversationLabel(input: SelectionInput, account?: string) {
+  return [
+    account ?? input.currentProvider ?? input.conversation?.providerLabel,
+    input.conversation?.modelLabel,
+    input.reasoningLabel,
+  ]
+    .filter(Boolean)
+    .join(" · ");
 }
 
 function selectedAccountCaption(input: SelectionInput, providerId: string | undefined) {

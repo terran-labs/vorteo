@@ -6,7 +6,7 @@ user-invocable: true
 
 # Release beta
 
-Follow [Vorteo releases](../../../docs/release.md#vorteo-releases). Only Vorteo :: Builds tags; other threads hand the request to Builds.
+Follow [Vorteo releases](../../../docs/release.md#vorteo-releases). Only the build role tags; other threads hand the request to it.
 
 1. Prepare the version: `node scripts/vorteo-release.mjs prepare --channel beta`. It adds the `## <version> - YYYY-MM-DD` changelog entry and folds in every change fragment. Add the release's own notes and inventory review line, commit the manifests, both files and the deleted fragments, deliver it to the beta release branch (`main` until the planned `beta` branch exists) and install it.
 2. Confirm the commit this installation installed is that preparation, is on the release branch and passed its acceptance checks.

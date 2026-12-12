@@ -58,7 +58,7 @@ export function useProviderSecrets(enabled = true, kind?: "speech") {
     queryKey: key,
     queryFn: () => requestProviderSecrets("read", kind ? { kind } : {}),
     enabled: enabled && installation !== null,
-    refetchInterval: 5000,
+    refetchInterval: 30_000,
     retry: false,
     dataShape: "value",
     staleTimeMs: 5000,

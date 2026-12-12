@@ -10,6 +10,7 @@ import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import {
   profileCatalogState,
   profileLaunchSummary,
+  profileModelDiffers,
   sharedChoiceState,
   type LaunchChoices,
 } from "./shared-choices";
@@ -725,6 +726,28 @@ function presetEnvironmentLabel(environments: PresetEnvironment[], serverId: str
   return environments.find((item) => item.serverId === serverId)?.label;
 }
 
+function profileActionState(
+  props: Omit<AccountChoicesProps, "account" | "inspected" | "rows" | "heading">,
+  provider: string,
+  inspected: AgentProfilePickerRow | undefined,
+  definition: AgentProfile | undefined,
+  entry: ProviderSnapshotEntry | undefined,
+) {
+  const isActive =
+    props.serverId === props.activeServerId &&
+    provider === props.currentProvider &&
+    inspected?.id === props.activeProfileId;
+  const hasSelection = Boolean(inspected && inspected.id === props.inspectedId);
+  const current = {
+    model: props.currentModel ?? undefined,
+    thinkingOptionId: props.currentThinkingOptionId ?? undefined,
+  };
+  const differs = isActive && definition && profileModelDiffers(entry, definition, current);
+  const showAction = !props.inline && hasSelection && (!isActive || Boolean(differs));
+  const actionLabel = props.activeProfileId ? "Switch to Profile" : "Activate Profile";
+  return { hasSelection, differs, showAction, actionLabel, current };
+}
+
 function ReadyAccountChoices({ account, inspected, rows, heading, ...props }: AccountChoicesProps) {
   const { width } = useWindowDimensions();
   const [listWidth, setListWidth] = useState(0);
@@ -747,13 +770,13 @@ function ReadyAccountChoices({ account, inspected, rows, heading, ...props }: Ac
   const apply = useCallback(() => {
     if (inspected) onApply(inspected.id, { provider: account.provider });
   }, [onApply, inspected, account.provider]);
-  const isActive =
-    props.serverId === props.activeServerId &&
-    account.provider === props.currentProvider &&
-    inspectedId === props.activeProfileId;
-  const hasSelection = Boolean(inspected && inspected.id === props.inspectedId);
-  const showAction = !props.inline && hasSelection && !isActive;
-  const actionLabel = props.activeProfileId ? "Switch to Profile" : "Activate Profile";
+  const { hasSelection, differs, showAction, actionLabel, current } = profileActionState(
+    props,
+    account.provider,
+    inspected,
+    definition,
+    entry,
+  );
   return (
     <View style={styles.detail} testID={`preset-choices-${account.provider}`}>
       <View
@@ -779,6 +802,11 @@ function ReadyAccountChoices({ account, inspected, rows, heading, ...props }: Ac
               environment={presetEnvironmentLabel(props.environments, props.serverId)}
               embedded
             />
+            {differs ? (
+              <Text style={styles.summary} testID="preset-current-model">
+                {`This conversation uses ${profileLaunchSummary({ entry, profile: current })}. The saved profile uses ${profileLaunchSummary({ entry, profile: definition })}.`}
+              </Text>
+            ) : null}
             {props.compact && inspected ? props.renderRail(inspected) : null}
             <View onLayout={measureList} style={[styles.profileList, grid && styles.profileGrid]}>
               {rows.map((row, index) => (
@@ -813,7 +841,7 @@ function ReadyAccountChoices({ account, inspected, rows, heading, ...props }: Ac
         visible={showAction}
         disabled={props.disabled || inspected?.unavailable}
         onPress={apply}
-        label={actionLabel}
+        label={differs ? "Apply saved model and reasoning" : actionLabel}
       />
     </View>
   );

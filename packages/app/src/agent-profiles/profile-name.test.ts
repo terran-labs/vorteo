@@ -116,6 +116,28 @@ it.each([
       now: 0,
     });
     expect(result.triggerLabel).toBe(caption);
-    expect(result.accessibilityLabel).toContain("Codex 3 (Christian)");
+    expect(result.accessibilityLabel).toBe(
+      caption.includes("Sol")
+        ? `Choose profile, current configuration: ${caption}, account Codex 3 (Christian)`
+        : "Profile (Low, C3 L · Low), account Codex 3 (Christian)",
+    );
+  },
+);
+
+it.each([
+  ["codex-third", "codex", "codex-third", "Choose profile, current configuration: codex-third"],
+  [undefined, undefined, "Choose profile", "Choose profile"],
+])(
+  "keeps the known account or uses the empty caption",
+  (currentProvider, providerLabel, caption, action) => {
+    const result = selectedPresetPresentation({
+      currentProvider,
+      conversation: { providerLabel },
+      definitions: [],
+      view: { kind: "loading" },
+      now: 0,
+    });
+    expect(result.triggerLabel).toBe(caption);
+    expect(result.accessibilityLabel).toBe(action);
   },
 );

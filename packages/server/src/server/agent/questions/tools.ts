@@ -30,7 +30,7 @@ const QuestionOptionToolSchema = z.object({
     .array(QuestionMediaToolSchema)
     .optional()
     .describe(
-      "Optional preview images attached directly to this choice (1 or more image file paths). Stored privately with the question so they never clutter Artifacts.",
+      "Optional images, audio clips or videos for this choice. Use an absolute path on the question’s host for each new file and an optional caption.",
     ),
 });
 

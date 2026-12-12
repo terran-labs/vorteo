@@ -12,6 +12,10 @@ function connection(
     browserHost?: { hostKind: string; supportedCommands: string[] };
     acknowledgeTimelineReads?: boolean;
     factoryLean?: boolean;
+    sidebarState?: boolean;
+    sidebarStateEvents?: boolean;
+    sidebarStateConditionalRead?: boolean;
+    scheduleEvents?: boolean;
   } = {},
 ) {
   const sent: Array<{
@@ -23,6 +27,7 @@ function connection(
       agentIds?: string[];
       events?: string[];
       subscriptionId?: string;
+      ifNoneMatchRevision?: number;
     };
   }> = [];
   let receive = (_data: unknown) => {};
@@ -51,6 +56,12 @@ function connection(
                     : { factoryLean: options.factoryLean }),
                   selectiveAgentTimeline: !options.broadcasts,
                   explicitEventSubscriptions: !options.broadcasts,
+                  ...(options.sidebarState ? { sidebarState: true } : {}),
+                  ...(options.sidebarStateEvents ? { sidebarStateEvents: true } : {}),
+                  ...(options.sidebarStateConditionalRead
+                    ? { sidebarStateConditionalRead: true }
+                    : {}),
+                  ...(options.scheduleEvents ? { scheduleEvents: true } : {}),
                 },
               },
             },
@@ -1078,5 +1089,86 @@ test("subscribeFile returns its initial version without calling the change callb
     await file.unsubscribe();
   } finally {
     await h.client.close();
+  }
+});
+
+test("readSidebarState sends ifNoneMatchRevision only when the daemon advertises sidebarStateConditionalRead", async () => {
+  const capable = connection({ sidebarState: true, sidebarStateConditionalRead: true });
+  const legacy = connection({ sidebarState: true, sidebarStateConditionalRead: false });
+  try {
+    const capableConnect = capable.client.connect();
+    capable.open();
+    await capableConnect;
+    const capableRead = capable.client.readSidebarState({ ifNoneMatchRevision: 4 });
+    const capableRequest = capable.sent.at(-1)!.message!;
+    expect(capableRequest.ifNoneMatchRevision).toBe(4);
+    capable.receive({
+      type: "sidebar.state.read.response",
+      payload: {
+        requestId: capableRequest.requestId,
+        snapshot: { revision: 4, state: null },
+        notModified: true,
+      },
+    });
+    expect(await capableRead).toMatchObject({
+      snapshot: { revision: 4, state: null },
+      notModified: true,
+    });
+
+    const legacyConnect = legacy.client.connect();
+    legacy.open();
+    await legacyConnect;
+    const legacyRead = legacy.client.readSidebarState({ ifNoneMatchRevision: 4 });
+    const legacyRequest = legacy.sent.at(-1)!.message!;
+    expect(legacyRequest.ifNoneMatchRevision).toBeUndefined();
+    legacy.receive({
+      type: "sidebar.state.read.response",
+      payload: {
+        requestId: legacyRequest.requestId,
+        snapshot: { revision: 4, state: null },
+      },
+    });
+    expect(await legacyRead).toMatchObject({
+      snapshot: { revision: 4, state: null },
+    });
+  } finally {
+    await capable.client.close();
+    await legacy.client.close();
+  }
+});
+
+test("observeEvents guards sidebar.state.changed and schedule.changed on daemon capabilities before sending", async () => {
+  const olderOwned = connection({ ownedSubscriptions: true });
+  const capable = connection({
+    ownedSubscriptions: true,
+    sidebarStateEvents: true,
+    scheduleEvents: true,
+  });
+  try {
+    const olderConnect = olderOwned.client.connect();
+    olderOwned.open();
+    await olderConnect;
+
+    const sentBefore = olderOwned.sent.length;
+    const sidebarSub = olderOwned.client.observeEvents(["sidebar.state.changed"]);
+    await expect(sidebarSub.ready).rejects.toThrow(
+      "Update the host to observe sidebar state changes.",
+    );
+    const scheduleSub = olderOwned.client.observeEvents(["schedule.changed"]);
+    await expect(scheduleSub.ready).rejects.toThrow("Update the host to observe schedule changes.");
+    expect(olderOwned.sent.length).toBe(sentBefore);
+
+    const capableConnect = capable.client.connect();
+    capable.open();
+    await capableConnect;
+    const okSidebar = capable.client.observeEvents(["sidebar.state.changed"]);
+    await expect(okSidebar.ready).resolves.toMatchObject({ subscriptionId: expect.any(String) });
+    const okSchedule = capable.client.observeEvents(["schedule.changed"]);
+    await expect(okSchedule.ready).resolves.toMatchObject({ subscriptionId: expect.any(String) });
+    await okSidebar.release();
+    await okSchedule.release();
+  } finally {
+    await olderOwned.client.close();
+    await capable.client.close();
   }
 });

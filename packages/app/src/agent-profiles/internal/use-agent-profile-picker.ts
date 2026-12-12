@@ -1,5 +1,6 @@
 import { isProviderSelectable, isProviderDetecting } from "../provider-availability";
 import {
+  canonicalProfileId,
   resolveProviderType,
   isSharedWorkflowProfile,
 } from "@getpaseo/protocol/provider-preferences";
@@ -431,14 +432,53 @@ export function useAgentProfilePicker(
     [updatePreferences],
   );
 
+  const applyCurrentModel = useCallback(
+    (profile: AgentProfile) => {
+      if (target.kind !== "agent") return false;
+      const thread = useSessionStore
+        .getState()
+        .sessions[serverId ?? ""]?.agents.get(target.agentId);
+      const reference = thread?.profile?.id;
+      const preferences = daemonConfig?.sharedProviderPreferences;
+      const activeId =
+        reference && preferences
+          ? canonicalProfileId(reference, preferences, daemonConfig.providers)
+          : reference;
+      if (client && thread?.provider === profile.provider && activeId === profile.id) {
+        // Refresh only the two choices shown in the chooser. Keep the native session and grants.
+        if (applyingRef.current) return true;
+        applyingRef.current = true;
+        setIsApplying(true);
+        void client
+          .applyAgentConfig(target.agentId, {
+            modelId: profile.model || null,
+            thinkingOptionId: profile.thinkingOptionId || null,
+          })
+          .then((notice) => showProviderNoticeToast(toast, notice))
+          .catch((error) => toast.error(toErrorMessage(error)))
+          .finally(() => {
+            applyingRef.current = false;
+            setIsApplying(false);
+          });
+        return true;
+      }
+      return false;
+    },
+    [target, client, daemonConfig, serverId, toast],
+  );
+
+  const findProfile = useCallback(
+    (id: string) =>
+      applicableProfiles.find((entry) => entry.id === id) ??
+      legacyProfiles.find((entry) => entry.id === id),
+    [applicableProfiles, legacyProfiles],
+  );
   const applyProfile = useCallback(
     (
       profileId: string,
       choices?: Partial<Pick<AgentProfile, "provider" | "model" | "thinkingOptionId">>,
     ) => {
-      const saved =
-        applicableProfiles.find((entry) => entry.id === profileId) ??
-        legacyProfiles.find((entry) => entry.id === profileId);
+      const saved = findProfile(profileId);
       if (!saved) return;
       const compatibleAccounts = availableProviders.filter(
         (candidate) =>
@@ -471,6 +511,7 @@ export function useAgentProfilePicker(
         return;
       }
 
+      if (applyCurrentModel(profile)) return;
       const action = agentProfileApplyAction({
         target: target.kind,
         supportsLaunch,
@@ -502,9 +543,9 @@ export function useAgentProfilePicker(
         });
     },
     [
-      applicableProfiles,
+      findProfile,
+      applyCurrentModel,
       daemonConfig,
-      legacyProfiles,
       availableProviders,
       client,
       persistSelection,

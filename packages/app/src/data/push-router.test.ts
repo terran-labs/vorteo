@@ -1,11 +1,13 @@
 import type { OwnedSubscription, SubscriptionObserver } from "@getpaseo/client";
 import { QueryClient, QueryObserver, skipToken } from "@tanstack/react-query";
 import { describe, expect, it } from "vitest";
+import { compactProviderSnapshot } from "@getpaseo/protocol/provider-snapshot-codec";
 import type { MutableDaemonConfig, SessionOutboundMessage } from "@getpaseo/protocol/messages";
 import { checkoutDiffQueryKey } from "@/git/query-keys";
 import { buildTerminalsQueryKey } from "@/screens/workspace/terminals/state";
 import { daemonConfigQueryKey } from "@/data/daemon-config";
 import { daemonPairingOfferQueryKey } from "@/data/daemon-pairing";
+import type { ProviderSnapshotCache } from "@/data/provider-snapshot-cache";
 import { providersSnapshotQueryKey } from "@/data/providers-snapshot";
 import {
   checkoutDiffPushRoute,
@@ -741,5 +743,399 @@ describe("server data push router", () => {
     expect(queryClient.getQueryState(diffKey)?.isInvalidated).toBe(true);
     expect(queryClient.getQueryState(terminalKey)?.isInvalidated).toBe(true);
     expect(queryClient.getQueryState(otherProviderKey)?.isInvalidated).toBe(false);
+  });
+
+  it("marks unmounted workspace hash announcements stale without fetching, while keeping active and home scopes live", async () => {
+    const queryClient = new QueryClient();
+    const serverId = "server-1";
+    const snapshotCalls: Array<{ cwd?: string }> = [];
+    const fake = createFakeClient();
+    const entries = [{ provider: "codex", status: "ready" as const, enabled: true, models: [] }];
+    const compact = compactProviderSnapshot(entries);
+    fake.client.getProvidersSnapshot = async (input) => {
+      snapshotCalls.push({ cwd: input?.cwd });
+      return {
+        cwd: input?.cwd,
+        entries: [],
+        snapshotHash: "hash-live",
+        compactSnapshot: compact,
+        generatedAt: "2026-01-01T00:00:05.000Z",
+        requestId: "pulled",
+      };
+    };
+
+    const cachedUnmountedKey = providersSnapshotQueryKey(serverId, "/cached-unmounted");
+    const unknownUnmountedKey = providersSnapshotQueryKey(serverId, "/unknown-unmounted");
+    const mountedKey = providersSnapshotQueryKey(serverId, "/mounted");
+    const inlineUnmountedKey = providersSnapshotQueryKey(serverId, "/inline-unmounted");
+    const homeKey = providersSnapshotQueryKey(serverId, null);
+
+    queryClient.setQueryData(cachedUnmountedKey, {
+      cwd: "/cached-unmounted",
+      entries: [],
+      generatedAt: "2026-01-01T00:00:00.000Z",
+      requestId: "seed",
+    });
+    queryClient.setQueryData(mountedKey, {
+      cwd: "/mounted",
+      entries: [],
+      generatedAt: "2026-01-01T00:00:00.000Z",
+      requestId: "seed-mounted",
+    });
+
+    const mountedObserver = new QueryObserver(queryClient, {
+      queryKey: mountedKey,
+      enabled: true,
+      refetchOnMount: false,
+      staleTime: Infinity,
+      gcTime: Infinity,
+      queryFn: async () => ({
+        cwd: "/mounted",
+        entries: [],
+        generatedAt: "2026-01-01T00:00:00.000Z",
+        requestId: "seed-mounted",
+      }),
+    });
+    const unsubscribeMounted = mountedObserver.subscribe(() => undefined);
+    const unmount = mountServerDataPushRouter({ client: fake.client, queryClient, serverId });
+
+    try {
+      // Unmounted cached workspace hash-only announcement: mark stale without pulling.
+      fake.emit({
+        type: "providers_snapshot_update",
+        payload: {
+          cwd: "/cached-unmounted",
+          entries: [],
+          snapshotHash: "hash-unmounted-cached",
+          generatedAt: "2026-01-01T00:00:01.000Z",
+        },
+      });
+      // Unmounted unknown workspace hash-only announcement: skip completely without pulling.
+      fake.emit({
+        type: "providers_snapshot_update",
+        payload: {
+          cwd: "/unknown-unmounted",
+          entries: [],
+          snapshotHash: "hash-unmounted-unknown",
+          generatedAt: "2026-01-01T00:00:02.000Z",
+        },
+      });
+
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(snapshotCalls).toEqual([]);
+      expect(queryClient.getQueryState(cachedUnmountedKey)?.isInvalidated).toBe(true);
+      expect(queryClient.getQueryCache().find({ queryKey: unknownUnmountedKey, exact: true })).toBe(
+        undefined,
+      );
+
+      // Inline workspace snapshot without observers still applies immediately without pulling.
+      fake.emit({
+        type: "providers_snapshot_update",
+        payload: {
+          cwd: "/inline-unmounted",
+          entries: [],
+          snapshotHash: "hash-inline",
+          compactSnapshot: compact,
+          generatedAt: "2026-01-01T00:00:03.000Z",
+        },
+      });
+      await expect
+        .poll(() => queryClient.getQueryData(inlineUnmountedKey))
+        .toMatchObject({ snapshotHash: "hash-inline", entries });
+      expect(snapshotCalls).toEqual([]);
+
+      // Home scope hash-only announcement still fetches even without an active observer.
+      fake.emit({
+        type: "providers_snapshot_update",
+        payload: {
+          entries: [],
+          snapshotHash: "hash-live",
+          generatedAt: "2026-01-01T00:00:04.000Z",
+        },
+      });
+      await expect
+        .poll(() => queryClient.getQueryData(homeKey))
+        .toMatchObject({ snapshotHash: "hash-live", entries });
+      expect(snapshotCalls).toEqual([{ cwd: undefined }]);
+
+      // Mounted workspace hash-only announcement applies immediately.
+      fake.emit({
+        type: "providers_snapshot_update",
+        payload: {
+          cwd: "/mounted",
+          entries: [],
+          snapshotHash: "hash-live-mounted",
+          generatedAt: "2026-01-01T00:00:05.000Z",
+        },
+      });
+      await expect.poll(() => queryClient.getQueryData(mountedKey)).toMatchObject({ entries });
+      expect(snapshotCalls).toEqual([{ cwd: undefined }, { cwd: "/mounted" }]);
+    } finally {
+      unsubscribeMounted();
+      unmount();
+      queryClient.clear();
+    }
+  });
+
+  it("refetches invalidated workspace provider snapshots when remounted or re-enabled under replica query defaults", async () => {
+    const queryClient = new QueryClient();
+    const serverId = "server-1";
+    const fake = createFakeClient();
+    const initialEntries = [{ provider: "codex", status: "ready", enabled: true, models: [] }];
+    const refreshedEntries = [
+      { provider: "codex", status: "ready" as const, enabled: true, models: [] },
+      { provider: "claude", status: "ready" as const, enabled: true, models: [] },
+    ];
+    const refreshedCompact = compactProviderSnapshot(refreshedEntries);
+    const snapshotCalls: Array<{ cwd?: string }> = [];
+    const fetchCalls: string[] = [];
+
+    const makeObserverOptions = (cwd: string, enabled: boolean) => ({
+      queryKey: providersSnapshotQueryKey(serverId, cwd),
+      enabled,
+      refetchOnMount: false as const,
+      staleTime: Infinity,
+      gcTime: Infinity,
+      queryFn: async () => {
+        fetchCalls.push(cwd);
+        return {
+          cwd,
+          entries: refreshedEntries,
+          snapshotHash: `hash-refreshed-${cwd}`,
+          compactSnapshot: refreshedCompact,
+          generatedAt: "2026-01-01T00:01:00.000Z",
+          requestId: `refetch-${cwd}`,
+        };
+      },
+    });
+
+    fake.client.getProvidersSnapshot = async (input) => {
+      snapshotCalls.push({ cwd: input?.cwd });
+      return {
+        cwd: input?.cwd,
+        entries: [],
+        snapshotHash: `hash-pulled-${input?.cwd ?? "home"}`,
+        compactSnapshot: refreshedCompact,
+        generatedAt: "2026-01-01T00:01:00.000Z",
+        requestId: "pulled",
+      };
+    };
+
+    const remountCwd = "/remount-workspace";
+    const retainedCwd = "/retained-panel-workspace";
+    const remountKey = providersSnapshotQueryKey(serverId, remountCwd);
+    const retainedKey = providersSnapshotQueryKey(serverId, retainedCwd);
+
+    queryClient.setQueryData(remountKey, {
+      cwd: remountCwd,
+      entries: initialEntries,
+      generatedAt: "2026-01-01T00:00:00.000Z",
+      requestId: "seed-remount",
+    });
+    queryClient.setQueryData(retainedKey, {
+      cwd: retainedCwd,
+      entries: initialEntries,
+      generatedAt: "2026-01-01T00:00:00.000Z",
+      requestId: "seed-retained",
+    });
+
+    const unmount = mountServerDataPushRouter({ client: fake.client, queryClient, serverId });
+    const firstObserver = new QueryObserver(queryClient, makeObserverOptions(remountCwd, true));
+    const unsubscribeFirst = firstObserver.subscribe(() => undefined);
+    const retainedObserver = new QueryObserver(
+      queryClient,
+      makeObserverOptions(retainedCwd, false),
+    );
+    const unsubscribeRetained = retainedObserver.subscribe(() => undefined);
+    let unsubscribeSecond: (() => void) | undefined;
+
+    try {
+      // Unmount the workspace observer, then receive a hash-only workspace update.
+      unsubscribeFirst();
+      fake.emit({
+        type: "providers_snapshot_update",
+        payload: {
+          cwd: remountCwd,
+          entries: [],
+          snapshotHash: "hash-while-unmounted",
+          generatedAt: "2026-01-01T00:00:30.000Z",
+        },
+      });
+      // Retained hidden panel has a disabled observer: must not fetch while disabled.
+      fake.emit({
+        type: "providers_snapshot_update",
+        payload: {
+          cwd: retainedCwd,
+          entries: [],
+          snapshotHash: "hash-while-hidden",
+          generatedAt: "2026-01-01T00:00:30.000Z",
+        },
+      });
+
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(snapshotCalls).toEqual([]);
+      expect(fetchCalls).toEqual([]);
+      expect(queryClient.getQueryState(remountKey)?.isInvalidated).toBe(true);
+      expect(queryClient.getQueryState(retainedKey)?.isInvalidated).toBe(true);
+
+      // Remounting with refetchOnMount: false must still trigger a refetch for the invalidated query.
+      const secondObserver = new QueryObserver(queryClient, makeObserverOptions(remountCwd, true));
+      unsubscribeSecond = secondObserver.subscribe(() => undefined);
+      await expect
+        .poll(() => queryClient.getQueryData(remountKey))
+        .toMatchObject({ entries: refreshedEntries, requestId: `refetch-${remountCwd}` });
+      expect(fetchCalls).toEqual([remountCwd]);
+
+      // Re-enabling the retained hidden panel observer must trigger its deferred refetch.
+      retainedObserver.setOptions(makeObserverOptions(retainedCwd, true));
+      await expect
+        .poll(() => queryClient.getQueryData(retainedKey))
+        .toMatchObject({ entries: refreshedEntries, requestId: `refetch-${retainedCwd}` });
+      expect(fetchCalls).toEqual([remountCwd, retainedCwd]);
+      expect(snapshotCalls).toEqual([]);
+    } finally {
+      unsubscribeSecond?.();
+      unsubscribeRetained();
+      unmount();
+      queryClient.clear();
+    }
+  });
+
+  it("does not loop refetches when an invalidated workspace refetch fails and observers re-render or mount disabled", async () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const serverId = "server-1";
+    const fake = createFakeClient();
+    const cwd = "/errored-workspace";
+    const queryKey = providersSnapshotQueryKey(serverId, cwd);
+    let fetchCount = 0;
+
+    queryClient.setQueryData(queryKey, {
+      cwd,
+      entries: [{ provider: "codex", status: "ready", enabled: true, models: [] }],
+      generatedAt: "2026-01-01T00:00:00.000Z",
+      requestId: "seed",
+    });
+
+    const makeOptions = (enabled: boolean, renderTag: number) => ({
+      queryKey,
+      enabled,
+      retry: false as const,
+      refetchOnMount: false as const,
+      staleTime: Infinity,
+      gcTime: Infinity,
+      meta: { renderTag },
+      queryFn: async () => {
+        fetchCount += 1;
+        throw new Error(`refetch failed (${renderTag})`);
+      },
+    });
+
+    const unmount = mountServerDataPushRouter({ client: fake.client, queryClient, serverId });
+    let unsubscribeActive: (() => void) | undefined;
+    let unsubscribeDisabled: (() => void) | undefined;
+
+    try {
+      // Invalidate while unmounted.
+      fake.emit({
+        type: "providers_snapshot_update",
+        payload: {
+          cwd,
+          entries: [],
+          snapshotHash: "hash-errored",
+          generatedAt: "2026-01-01T00:00:30.000Z",
+        },
+      });
+      expect(queryClient.getQueryState(queryKey)?.isInvalidated).toBe(true);
+
+      // Remounting triggers one refetch, which rejects while leaving isInvalidated === true.
+      const activeObserver = new QueryObserver(queryClient, makeOptions(true, 1));
+      unsubscribeActive = activeObserver.subscribe(() => undefined);
+      await expect.poll(() => queryClient.getQueryState(queryKey)?.status).toBe("error");
+      expect(fetchCount).toBe(1);
+      expect(queryClient.getQueryState(queryKey)?.isInvalidated).toBe(true);
+
+      // Simulating React re-renders with fresh inline queryFn/meta must NOT re-trigger fetches.
+      activeObserver.setOptions(makeOptions(true, 2));
+      activeObserver.setOptions(makeOptions(true, 3));
+
+      // Mounting an additional disabled observer must NOT re-trigger fetches either.
+      const disabledObserver = new QueryObserver(queryClient, makeOptions(false, 4));
+      unsubscribeDisabled = disabledObserver.subscribe(() => undefined);
+
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(fetchCount).toBe(1);
+    } finally {
+      unsubscribeDisabled?.();
+      unsubscribeActive?.();
+      unmount();
+      queryClient.clear();
+    }
+  });
+
+  it("materializes unmounted workspace hash announcements from local cache with zero network requests", async () => {
+    const queryClient = new QueryClient();
+    const serverId = "server-1";
+    const fake = createFakeClient();
+    const entries = [{ provider: "mock", status: "ready" as const, enabled: true, models: [] }];
+    const compact = compactProviderSnapshot(entries);
+    const snapshotCalls: Array<{ cwd?: string }> = [];
+    fake.client.getProvidersSnapshot = async (input) => {
+      snapshotCalls.push({ cwd: input?.cwd });
+      return {
+        cwd: input?.cwd,
+        entries: [],
+        snapshotHash: "hash-shared",
+        compactSnapshot: compact,
+        generatedAt: "2026-01-01T00:00:05.000Z",
+        requestId: "pulled",
+      };
+    };
+
+    const cachedBody = {
+      version: 2 as const,
+      hash: "hash-shared",
+      generatedAt: "2026-01-01T00:00:05.000Z",
+      compactSnapshot: compact,
+      entries,
+    };
+    const fakeCache: ProviderSnapshotCache = {
+      read: async () => null,
+      readHash: async (_sid, hash) => (hash === "hash-shared" ? cachedBody : null),
+      materialize: async (_sid, snapshot) => ({
+        ...snapshot,
+        entries,
+      }),
+      write: async () => undefined,
+    };
+
+    const workspaceKey = providersSnapshotQueryKey(serverId, "/schedule-target");
+    const unmount = mountServerDataPushRouter({
+      client: fake.client,
+      queryClient,
+      serverId,
+      cache: fakeCache,
+    });
+
+    try {
+      fake.emit({
+        type: "providers_snapshot_update",
+        payload: {
+          cwd: "/schedule-target",
+          entries: [],
+          snapshotHash: "hash-shared",
+          generatedAt: "2026-01-01T00:00:06.000Z",
+        },
+      });
+      await expect
+        .poll(() => queryClient.getQueryData(workspaceKey))
+        .toMatchObject({ snapshotHash: "hash-shared", entries });
+      expect(snapshotCalls).toEqual([]);
+    } finally {
+      unmount();
+      queryClient.clear();
+    }
   });
 });

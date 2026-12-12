@@ -3246,10 +3246,9 @@ export async function createPaseoDaemon(
     wsServer?.prepareForShutdown();
     // A finish notification still waiting for its coordinator's turn is refused as a restart hold
     // while its subscription runs, so the subscription stores the outcome and the restarted daemon
-    // delivers it once. Let the refusals reach their handlers before observers stop.
+    // delivers it once. Settle terminal receipts before cancelling their observers.
     wsServer?.agentMessages.refuseReplayable(new RestartHoldError());
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    await finishSubscriptions.close();
+    await finishSubscriptions.close({ settleTerminalDeliveries: true });
     await wsServer?.agentMessages.close();
     agentManager.prepareForShutdown();
     await restartRecovery.captureRunningAgents();

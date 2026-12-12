@@ -19,6 +19,10 @@ Use that index to select the page that owns the user's question, then fetch the 
 
 Prefer the deployed docs over memory. Answer the user directly, then link the relevant `.md` page as supporting documentation.
 
+## Inline audio and video
+
+A Markdown file link such as `[Play the mix](./media/mix.mp3)` or `[Watch the cut](./media/cut.mp4)` gives the owner playback, seeking and a direct Download control in a supported client. In a question card, attach clips to each choice with `options[].media`; the `/paseo` skill includes a complete `update_questions` example. The attachment path must be absolute on the daemon serving the question. If a clip stops playing after a render is replaced, attach the new file revision. If playback works but a question clip’s filename is missing, check the serving daemon version as well as the client version.
+
 ## Establish the topology first
 
 Identify the daemon involved before diagnosing versions, paths, providers, logs, updates, or connectivity. Do not infer the daemon from the client: Vorteo Desktop can manage its bundled local daemon and connect to other remote daemons at the same time.

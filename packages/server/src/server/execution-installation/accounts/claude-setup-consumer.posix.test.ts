@@ -61,12 +61,17 @@ test("authenticated consumer writes only the policy-bound account and rejects ex
   const store = new DaemonConfigStore(home, initial, undefined, {
     installationSettingsReader: { read: async () => authority },
   });
+  const appliedProviders: string[] = [];
   const app = express();
   app.use(
     createRequireBearerMiddleware({ password: await hashDaemonPassword("synthetic-password") }),
   );
   app.use(express.json());
-  mountClaudeSetupConsumer(app, { paseoHome: home, store });
+  mountClaudeSetupConsumer(app, {
+    paseoHome: home,
+    store,
+    onApplied: (id) => appliedProviders.push(id),
+  });
   const server = app.listen(0, "127.0.0.1");
   await new Promise<void>((resolve) => server.once("listening", resolve));
   const address = server.address();
@@ -118,7 +123,14 @@ test("authenticated consumer writes only the policy-bound account and rejects ex
     await writeFile(join(accountHome, "history-preserved"), "history");
     const applied = await request(delivery);
     expect(applied.status).toBe(200);
-    expect(JSON.stringify(await applied.json())).not.toContain(credential.accessToken);
+    const appliedBody = await applied.json();
+    expect(JSON.stringify(appliedBody)).not.toContain(credential.accessToken);
+    expect(appliedProviders).toEqual([providerId]);
+    // An idempotent replay keeps the receipt schema and repairs local storage without refiring onApplied.
+    const replay = await request(delivery);
+    expect(replay.status).toBe(200);
+    expect(await replay.json()).toEqual(appliedBody);
+    expect(appliedProviders).toEqual([providerId]);
     expect((await lstat(accountHome)).mode & 0o777).toBe(0o700);
     expect(await readFile(join(accountHome, "history-preserved"), "utf8")).toBe("history");
     const artifact = join(accountHome, ".vorteo-auth", "claude-setup-token.json");
@@ -134,6 +146,7 @@ test("authenticated consumer writes only the policy-bound account and rejects ex
     expect(
       (await request({ ...delivery, revision: 2, policyRevision: 2, credential: null })).status,
     ).toBe(200);
+    expect(appliedProviders).toEqual([providerId, providerId]);
     await expect(readFile(artifact)).rejects.toMatchObject({ code: "ENOENT" });
     expect(await readFile(join(accountHome, "history-preserved"), "utf8")).toBe("history");
     expect((await request(delivery)).status).toBe(409);

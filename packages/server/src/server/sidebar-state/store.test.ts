@@ -174,3 +174,60 @@ test("a store without Projects folder aliases leaves saved keys alone", async ()
     "/Users/guest/dev/a",
   ]);
 });
+
+test("onChanged fires on renameProjectKey and alias migration, skips no-op patches, and isolates listener errors", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "sidebar-state-"));
+  directories.push(directory);
+  const file = path.join(directory, "sidebar.json");
+  const events: number[] = [];
+  let shouldThrow = false;
+  const store = new SidebarStateStore(file, {
+    onChanged: (snapshot) => {
+      events.push(snapshot.revision);
+      if (shouldThrow) throw new Error("listener boom");
+    },
+  });
+
+  await store.change({ type: "initialize", state: { projectOrder: ["old-key"] } });
+  // No-op patch does not increment revision or emit onChanged.
+  await store.change({ type: "patch", patch: { projectOrder: ["old-key"] } });
+  expect(events).toEqual([1]);
+
+  // renameProjectKey emits onChanged and a throwing listener does not break persistence.
+  shouldThrow = true;
+  const renamed = await store.renameProjectKey("old-key", "new-key");
+  expect(renamed.revision).toBe(2);
+  expect(renamed.state?.projectOrder).toEqual(["new-key"]);
+  expect(events).toEqual([1, 2]);
+  expect((await store.read()).state?.projectOrder).toEqual(["new-key"]);
+
+  // Opening a store with a Projects folder alias emits onChanged during migration.
+  const migratedEvents: number[] = [];
+  const aliasFile = path.join(directory, "alias-sidebar.json");
+  await writeFile(
+    aliasFile,
+    JSON.stringify({
+      revision: 3,
+      state: {
+        projectOrder: ["host:srv:/Users/guest/dev/app"],
+        pinnedWorkspaceOrder: [],
+        workspaceOrderByProject: {},
+        collapsedProjects: {},
+        collapsedWorkspaceGroups: {},
+        collapsedPinned: false,
+        groupMode: "project",
+        hostFilters: [],
+        projectFilters: [],
+        labelFilters: [],
+      },
+    }),
+  );
+  const migratedStore = new SidebarStateStore(aliasFile, {
+    projectsFolder: { root: "/Users/owner/dev", aliases: ["/Users/guest/dev"], keepPaths: [] },
+    now: () => new Date("2026-11-30T00:00:00.000Z"),
+    onChanged: (snapshot) => migratedEvents.push(snapshot.revision),
+  });
+  const migrated = await migratedStore.read();
+  expect(migrated.revision).toBe(4);
+  expect(migratedEvents).toEqual([4]);
+});

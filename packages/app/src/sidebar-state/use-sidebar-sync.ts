@@ -7,7 +7,13 @@ import { z } from "zod";
 import { create } from "zustand";
 import { SidebarStatePatchSchema } from "@getpaseo/protocol/sidebar-state";
 import { useFetchQuery } from "@/data/query";
-import { getHostRuntimeStore, useHosts, useHostRegistryLoaded } from "@/runtime/host-runtime";
+import {
+  getHostRuntimeStore,
+  useHostRuntimeClient,
+  useHostRuntimeIsConnected,
+  useHosts,
+  useHostRegistryLoaded,
+} from "@/runtime/host-runtime";
 import { readExecutionInstallation } from "@/execution-installation/policy";
 import { useSidebarOrderStore } from "@/stores/sidebar-order-store";
 import { useSidebarViewStore } from "@/stores/sidebar-view-store";
@@ -133,6 +139,14 @@ export function useSidebarSync(): void {
       ? ("supported" as const)
       : ("unsupported" as const);
   });
+  const sidebarStateEventsSupported = useSessionStore(
+    (state) =>
+      !demo &&
+      serverId !== undefined &&
+      state.sessions[serverId]?.serverInfo?.features?.sidebarStateEvents === true,
+  );
+  const runtimeClient = useHostRuntimeClient(serverId ?? "");
+  const isConnected = useHostRuntimeIsConnected(serverId ?? "");
   useEffect(() => {
     useSidebarSyncStatus.setState({ foldersSupported, placementSupport, serverId });
   }, [foldersSupported, placementSupport, serverId]);
@@ -159,7 +173,14 @@ export function useSidebarSync(): void {
       if (cancelled) return undefined;
       current = new SidebarSync({
         pendingKey: storageKey,
-        read: async () => (await client().readSidebarState()).snapshot,
+        read: async (ifNoneMatchRevision) => {
+          const response = await client().readSidebarState(
+            ifNoneMatchRevision !== undefined ? { ifNoneMatchRevision } : undefined,
+          );
+          return response.notModified
+            ? { ...response.snapshot, notModified: true }
+            : response.snapshot;
+        },
         change: async (change) => (await client().changeSidebarState(change)).snapshot,
         readLocal: readLocalSidebar,
         applyLocal: (state) => {
@@ -191,6 +212,52 @@ export function useSidebarSync(): void {
       setSync(null);
     };
   }, [demo, loaded, serverId]);
+  useEffect(() => {
+    if (demo || !sync) return;
+    if (isConnected) {
+      void sync.refresh();
+      return;
+    }
+    let active = true;
+    void (async () => {
+      await sync.refresh();
+      if (!active) return;
+      const snapshot = getHostRuntimeStore().getSnapshot(serverId ?? "");
+      const stillDisconnected = !snapshot?.client || snapshot.connectionStatus !== "online";
+      if (
+        stillDisconnected &&
+        useSidebarSyncStatus.getState().error !== "Sidebar host is disconnected"
+      ) {
+        await sync.refresh();
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [demo, sync, isConnected, serverId]);
+  useEffect(() => {
+    if (demo || !sync || !sidebarStateEventsSupported || !runtimeClient || !isConnected) return;
+    let seenSnapshot = false;
+    const observation = runtimeClient.observeEvents(["sidebar.state.changed"]);
+    const unsubscribe = observation.subscribe({
+      snapshot: () => {
+        if (seenSnapshot) void sync.refresh();
+        seenSnapshot = true;
+      },
+      update: (message) => {
+        if (message.type === "sidebar.state.changed") {
+          sync.applyRemoteSnapshot({
+            revision: message.payload.revision,
+            state: message.payload.state,
+          });
+        }
+      },
+    });
+    return () => {
+      unsubscribe();
+      void observation.release().catch(() => undefined);
+    };
+  }, [demo, sync, sidebarStateEventsSupported, runtimeClient, isConnected]);
   useFetchQuery({
     queryKey: ["sidebar-state", serverId],
     queryFn: async () => {
@@ -198,7 +265,9 @@ export function useSidebarSync(): void {
       return null;
     },
     enabled: !demo && sync !== null,
-    refetchInterval: 1000,
+    // COMPAT(sidebarStateEvents): added 2026-11-30, remove 5s polling fallback after 2027-05-30
+    // once the supported daemon floor advertises sidebarStateEvents.
+    refetchInterval: sidebarStateEventsSupported ? 60_000 : 5_000,
     retry: false,
     dataShape: "value",
     staleTimeMs: 0,

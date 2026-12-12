@@ -195,13 +195,51 @@ class FakeDirectoryClient {
 
   listWorkspaceScriptsCalls = 0;
   workspaceScripts: WorkspaceScriptsResult["scripts"] = [];
+  serverInfoFeatures: Record<string, boolean> | null = null;
+  timelineRequests: Array<{
+    agentId: string;
+    request: Parameters<DaemonClient["fetchAgentTimeline"]>[1];
+  }> = [];
 
   async listWorkspaceScripts(workspaceId: string): Promise<WorkspaceScriptsResult> {
     this.listWorkspaceScriptsCalls += 1;
     return { requestId: "scripts", workspaceId, scripts: this.workspaceScripts, error: null };
   }
 
+  async fetchAgentTimeline(
+    agentId: string,
+    request?: Parameters<DaemonClient["fetchAgentTimeline"]>[1],
+  ): Promise<Awaited<ReturnType<DaemonClient["fetchAgentTimeline"]>>> {
+    this.timelineRequests.push({ agentId, request });
+    return {
+      requestId: "timeline-1",
+      agentId,
+      agent: null,
+      direction: request?.direction ?? "tail",
+      projection: request?.projection ?? "projected",
+      epoch: "epoch-1",
+      reset: false,
+      staleCursor: false,
+      gap: false,
+      window: { minSeq: 1, maxSeq: 1, nextSeq: 2 },
+      startCursor: null,
+      endCursor: null,
+      hasOlder: false,
+      hasNewer: false,
+      entries: [],
+      error: null,
+    };
+  }
+
   getLastServerInfoMessage() {
+    if (this.serverInfoFeatures) {
+      return {
+        features: {
+          ...(this.supportsWorkspaceLabels ? { workspaceLabels: true } : {}),
+          ...this.serverInfoFeatures,
+        },
+      };
+    }
     return this.supportsWorkspaceLabels ? { features: { workspaceLabels: true } } : null;
   }
 }
@@ -2397,4 +2435,473 @@ describe("agent directory pagination and stale cursor recovery", () => {
     expect(client.lastAgentOptions).not.toHaveProperty("sync");
     directory.dispose();
   });
+});
+
+describe("DirectorySync summary projection, pagination, lean timeline, and cold startup", () => {
+  function createDetailedAgentFixture(serverId: string) {
+    return {
+      ...createAgent(serverId, "agent-1"),
+      updatedAt: new Date("2026-11-30T10:00:00.000Z"),
+      journal: [
+        {
+          id: "j-1",
+          sequence: 1,
+          timestamp: "2026-11-30T09:59:00.000Z",
+          text: "Hydrated journal entry.",
+        },
+      ],
+      questions: [
+        {
+          id: "q-open",
+          question: "Open question?",
+          why: "Blocks work",
+          blocks: ["t-1"],
+          recommendedDefault: "yes",
+          status: "open" as const,
+          askedAt: "2026-11-30T09:58:00.000Z",
+          askedBy: "agent-1",
+        },
+        {
+          id: "q-closed",
+          question: "Closed question?",
+          why: "Already answered",
+          blocks: [],
+          recommendedDefault: "no",
+          status: "answered" as const,
+          answer: "no",
+          answeredAt: "2026-11-30T09:57:00.000Z",
+          askedAt: "2026-11-30T09:56:00.000Z",
+          askedBy: "agent-1",
+        },
+      ],
+      tasks: [
+        {
+          id: "t-1",
+          text: "Build summary projection",
+          completed: false,
+          status: "in_progress" as const,
+          description: "Detailed task instructions",
+          activeForm: "Building summary projection",
+          owner: "worker-1",
+          blockedBy: ["t-0"],
+          metadata: { pr: 42 },
+        },
+      ],
+    };
+  }
+
+  function createSummarySnapshotFixture(fullAgent: ReturnType<typeof createDetailedAgentFixture>) {
+    return {
+      ...projectAgentSnapshot(fullAgent),
+      journal: undefined,
+      questions: fullAgent.questions.filter((q) => q.status === "open"),
+      tasks: [
+        {
+          id: "t-1",
+          text: "Build summary projection",
+          completed: false,
+          status: "in_progress" as const,
+          owner: "worker-1",
+        },
+      ],
+    };
+  }
+
+  it("requests projection=summary only when agentDirectorySummary is advertised and preserves hydrated detail on snapshots and deltas", async () => {
+    const serverId = "summary-projection-test";
+    const { client, directory } = createDirectory(serverId);
+    const store = useSessionStore.getState();
+    store.initializeSession(serverId, client as unknown as DaemonClient, 1);
+
+    // Without capability, projection is omitted.
+    store.updateSessionServerInfo(serverId, {
+      serverId,
+      hostname: null,
+      version: "test",
+      features: { directorySync: true },
+    });
+    await directory.refreshAgents({ subscribe: {} });
+    expect(client.lastAgentOptions).not.toHaveProperty("projection");
+
+    // With capability, projection="summary" is sent on directory fetches.
+    store.updateSessionServerInfo(serverId, {
+      serverId,
+      hostname: null,
+      version: "test",
+      features: {
+        directorySync: true,
+        directorySyncPagination: true,
+        agentDirectorySummary: true,
+      },
+    });
+
+    const fullAgent = createDetailedAgentFixture(serverId);
+    const summarySnapshotPayload = createSummarySnapshotFixture(fullAgent);
+    directory.acceptAgent(fullAgent);
+
+    // A same-updatedAt summary snapshot preserves hydrated detail (no flicker) while marking
+    // isSummary=true so open views re-hydrate mutations that do not advance agent.updatedAt.
+    const releaseAgents = client.holdAgentFetch();
+    const refresh = directory.refreshAgents({ subscribe: {} });
+    await expect.poll(() => client.observeAgentsCalls).toBe(2);
+    expect(client.lastAgentOptions).toMatchObject({ projection: "summary" });
+    releaseAgents({
+      requestId: "agents-summary",
+      entries: [
+        {
+          agent: summarySnapshotPayload,
+          project: deriveProjectPlacementFromCwd("/repo"),
+        },
+      ],
+      pageInfo: { hasMore: false, nextCursor: null, prevCursor: null },
+      sync: { generation: "g-1", headSeq: 1, mode: "snapshot", removals: [] },
+    });
+    await refresh;
+
+    const afterSnapshot = useSessionStore.getState().sessions[serverId].agents.get("agent-1")!;
+    expect(afterSnapshot.journal).toEqual(fullAgent.journal);
+    expect(afterSnapshot.questions?.map((q) => q.id)).toEqual(["q-open", "q-closed"]);
+    expect(afterSnapshot.tasks?.[0]?.description).toBe("Detailed task instructions");
+    expect(afterSnapshot.tasks?.[0]?.metadata).toEqual({ pr: 42 });
+    expect(afterSnapshot.isSummary).toBe(true);
+    expect(afterSnapshot.summaryRevision).toBe(1);
+
+    // A live summary agent_update preserves hydrated detail while bumping summaryRevision.
+    client.emit({
+      type: "agent_update",
+      payload: {
+        kind: "upsert",
+        agent: {
+          ...summarySnapshotPayload,
+          updatedAt: "2026-11-30T10:01:00.000Z",
+          tasks: [
+            {
+              id: "t-1",
+              text: "Build summary projection",
+              completed: true,
+              status: "completed" as const,
+              owner: "worker-1",
+            },
+          ],
+        },
+        project: deriveProjectPlacementFromCwd("/repo"),
+        generation: "g-1",
+        seq: 2,
+      },
+    });
+    const afterDelta = useSessionStore.getState().sessions[serverId].agents.get("agent-1")!;
+    expect(afterDelta.journal).toEqual(fullAgent.journal);
+    expect(afterDelta.questions?.map((q) => q.id)).toEqual(["q-open", "q-closed"]);
+    expect(afterDelta.tasks?.[0]?.completed).toBe(true);
+    expect(afterDelta.tasks?.[0]?.description).toBe("Detailed task instructions");
+    expect(afterDelta.isSummary).toBe(true);
+    expect(afterDelta.summaryRevision).toBe(2);
+
+    // Hydrating full detail clears isSummary.
+    directory.acceptAgent({
+      ...fullAgent,
+      updatedAt: new Date("2026-11-30T10:01:00.000Z"),
+      journal: [
+        ...fullAgent.journal,
+        {
+          id: "j-2",
+          sequence: 2,
+          timestamp: "2026-11-30T10:01:00.000Z",
+          text: "Fresh journal entry.",
+        },
+      ],
+    });
+    const afterFull = useSessionStore.getState().sessions[serverId].agents.get("agent-1")!;
+    expect(afterFull.isSummary).toBeUndefined();
+    expect(afterFull.journal).toHaveLength(2);
+    directory.dispose();
+  });
+
+  it("marks changed same-updatedAt entries as summary on incremental catch-up while keeping untouched agents hydrated", async () => {
+    const serverId = "summary-changes-catchup";
+    const { client, directory } = createDirectory(serverId);
+    const store = useSessionStore.getState();
+    store.initializeSession(serverId, client as unknown as DaemonClient, 1);
+    store.updateSessionServerInfo(serverId, {
+      serverId,
+      hostname: null,
+      version: "test",
+      features: {
+        directorySync: true,
+        directorySyncPagination: true,
+        agentDirectorySummary: true,
+      },
+    });
+
+    const fullAgent = createDetailedAgentFixture(serverId);
+    const untouchedAgent = {
+      ...createAgent(serverId, "agent-untouched"),
+      updatedAt: new Date("2026-11-30T09:00:00.000Z"),
+      journal: [
+        {
+          id: "j-untouched",
+          sequence: 1,
+          timestamp: "2026-11-30T09:00:00.000Z",
+          text: "Untouched journal.",
+        },
+      ],
+    };
+    const summarySnapshotPayload = createSummarySnapshotFixture(fullAgent);
+    directory.acceptAgent(fullAgent);
+    directory.acceptAgent(untouchedAgent);
+
+    const releaseChanges = client.holdAgentFetch();
+    const catchUp = directory.refreshAgents({ subscribe: {} });
+    await expect.poll(() => client.observeAgentsCalls).toBe(1);
+    releaseChanges({
+      requestId: "agents-changes",
+      entries: [
+        {
+          agent: summarySnapshotPayload,
+          project: deriveProjectPlacementFromCwd("/repo"),
+        },
+      ],
+      pageInfo: { hasMore: false, nextCursor: null, prevCursor: null },
+      sync: { generation: "g-1", headSeq: 2, mode: "changes", removals: [] },
+    });
+    await catchUp;
+
+    const afterChanges = useSessionStore.getState().sessions[serverId].agents.get("agent-1")!;
+    const afterUntouched = useSessionStore
+      .getState()
+      .sessions[serverId].agents.get("agent-untouched")!;
+    expect(afterChanges.journal).toEqual(fullAgent.journal);
+    expect(afterChanges.isSummary).toBe(true);
+    expect(afterChanges.summaryRevision).toBe(1);
+    expect(afterUntouched.isSummary).toBeUndefined();
+    expect(afterUntouched.journal).toEqual(untouchedAgent.journal);
+    directory.dispose();
+  });
+
+  it("carries the baseline sync cursor across multi-page directory sync snapshots and skips workspace generation wait when directorySyncPagination is advertised", async () => {
+    const serverId = "paginated-directory-sync";
+    const { client, directory } = createDirectory(serverId);
+    const store = useSessionStore.getState();
+    store.initializeSession(serverId, client as unknown as DaemonClient, 1);
+    store.updateSessionServerInfo(serverId, {
+      serverId,
+      hostname: null,
+      version: "test",
+      features: {
+        directorySync: true,
+        directorySyncPagination: true,
+        agentDirectorySummary: true,
+      },
+    });
+
+    const seenQueries: Array<Record<string, unknown>> = [];
+    const originalFetchAgents = client.fetchAgents.bind(client);
+    client.fetchAgents = async (options?: unknown) => {
+      const query = (options ?? {}) as Record<string, unknown>;
+      seenQueries.push(query);
+      const cursor = (query.page as { cursor?: string } | undefined)?.cursor;
+      if (!cursor) {
+        return {
+          requestId: "page-1",
+          entries: [
+            {
+              agent: projectAgentSnapshot(createAgent(serverId, "agent-1")),
+              project: deriveProjectPlacementFromCwd("/repo"),
+            },
+          ],
+          pageInfo: { hasMore: true, nextCursor: "dsync1:page-2", prevCursor: null },
+          sync: { generation: "g-page", headSeq: 2, mode: "snapshot", removals: [] },
+        };
+      }
+      return {
+        requestId: "page-2",
+        entries: [
+          {
+            agent: projectAgentSnapshot(createAgent(serverId, "agent-2")),
+            project: deriveProjectPlacementFromCwd("/repo"),
+          },
+        ],
+        pageInfo: { hasMore: false, nextCursor: null, prevCursor: cursor },
+        sync: { generation: "g-page", headSeq: 2, mode: "snapshot", removals: [] },
+      };
+    };
+
+    try {
+      await directory.refreshAgents({ subscribe: {}, page: { limit: 1 } });
+      expect(seenQueries).toHaveLength(2);
+      expect(seenQueries[0]).toMatchObject({
+        sync: {},
+        projection: "summary",
+        page: { limit: 1 },
+      });
+      expect(seenQueries[1]).toMatchObject({
+        sync: {},
+        projection: "summary",
+        page: { limit: 1, cursor: "dsync1:page-2" },
+      });
+      const agentIds = [...useSessionStore.getState().sessions[serverId].agents.keys()].sort();
+      expect(agentIds).toEqual(["agent-1", "agent-2"]);
+    } finally {
+      client.fetchAgents = originalFetchAgents;
+      directory.dispose();
+    }
+  });
+
+  it("falls back to client.getLastServerInfoMessage features when session store serverInfo is not populated yet", async () => {
+    const serverId = "client-server-info-fallback";
+    const { client, directory } = createDirectory(serverId);
+    client.serverInfoFeatures = {
+      directorySync: true,
+      directorySyncPagination: true,
+      agentDirectorySummary: true,
+      timelineOmitAgent: true,
+    };
+    const store = useSessionStore.getState();
+    store.initializeSession(serverId, client as unknown as DaemonClient, 1);
+    // Intentionally omit updateSessionServerInfo to simulate cold-start race.
+
+    await directory.refreshAgents({ subscribe: {} });
+    expect(client.lastAgentOptions).toMatchObject({
+      projection: "summary",
+      sync: {},
+    });
+
+    directory.acceptAgent(createAgent(serverId, "agent-1"));
+    await directory.fetchTimeline("agent-1", {
+      direction: "before",
+      cursor: { epoch: "epoch-1", seq: 10 },
+      limit: 20,
+      projection: "projected",
+    });
+    expect(client.timelineRequests[0]?.request).toMatchObject({
+      direction: "before",
+      includeAgent: false,
+    });
+    directory.dispose();
+  });
+
+  it("omits the agent payload on older timeline pages when timelineOmitAgent is advertised", async () => {
+    const serverId = "lean-timeline-pagination";
+    const { client, directory } = createDirectory(serverId);
+    const store = useSessionStore.getState();
+    store.initializeSession(serverId, client as unknown as DaemonClient, 1);
+    store.updateSessionServerInfo(serverId, {
+      serverId,
+      hostname: null,
+      version: "test",
+      features: { timelineOmitAgent: true },
+    });
+    directory.acceptAgent(createAgent(serverId, "agent-1"));
+
+    await directory.fetchTimeline("agent-1", {
+      direction: "before",
+      cursor: { epoch: "epoch-1", seq: 20 },
+      limit: 20,
+      projection: "projected",
+    });
+    await directory.fetchTimeline("agent-1", {
+      direction: "tail",
+      limit: 20,
+      projection: "projected",
+    });
+
+    expect(client.timelineRequests[0]?.request).toMatchObject({
+      direction: "before",
+      includeAgent: false,
+    });
+    expect(client.timelineRequests[1]?.request).not.toHaveProperty("includeAgent");
+    directory.dispose();
+  });
+
+  it.each(["agents-first", "projects-first", "workspaces-first"] as const)(
+    "dispatches projects, workspaces, and summary agents concurrently during cold refreshAll (%s)",
+    async (order) => {
+      const serverId = `cold-startup-${order}`;
+      const { client, directory } = createDirectory(serverId);
+      const store = useSessionStore.getState();
+      store.initializeSession(serverId, client as unknown as DaemonClient, 1);
+      store.updateSessionServerInfo(serverId, {
+        serverId,
+        hostname: null,
+        version: "test",
+        features: {
+          workspaceMultiplicity: true,
+          projectList: true,
+          directorySync: true,
+          directorySyncPagination: true,
+          agentDirectorySummary: true,
+        },
+      });
+
+      const releaseAgents = client.holdAgentFetch();
+      const releaseProjects = client.holdProjectFetch();
+      const releaseWorkspaces = client.holdWorkspaceFetch();
+
+      const agentsPayload: AgentFetchResult = {
+        requestId: "agents",
+        entries: [
+          {
+            agent: projectAgentSnapshot(createAgent(serverId, "agent-cold")),
+            project: deriveProjectPlacementFromCwd("/repo/cold"),
+          },
+        ],
+        pageInfo: { hasMore: false, nextCursor: null, prevCursor: null },
+        sync: { generation: "g-cold", headSeq: 1, mode: "snapshot", removals: [] },
+      };
+      const projectsPayload: ProjectListResult = {
+        requestId: "projects",
+        projects: [
+          {
+            projectId: "proj-cold",
+            projectDisplayName: "Cold Project",
+            projectRootPath: "/repo/cold",
+            projectKind: "git",
+          },
+        ],
+        sync: { generation: "g-cold", headSeq: 1, mode: "snapshot", removals: [] },
+      };
+      const workspacesPayload: WorkspaceFetchResult = {
+        requestId: "workspaces",
+        entries: [createWorkspaceEntry("ws-cold")],
+        emptyProjects: [],
+        pageInfo: { hasMore: false, nextCursor: null, prevCursor: null },
+        sync: { generation: "g-cold", headSeq: 1, mode: "snapshot", removals: [] },
+      };
+
+      const refresh = directory.refreshAll();
+      try {
+        // All three cold directory requests are dispatched concurrently before any resolves.
+        await expect.poll(() => client.observeAgentsCalls).toBe(1);
+        await expect.poll(() => client.listProjectsCalls).toBe(1);
+        await expect.poll(() => client.fetchWorkspacesCalls).toBe(1);
+        expect(client.lastAgentOptions).toMatchObject({ projection: "summary", sync: {} });
+
+        if (order === "agents-first") {
+          releaseAgents(agentsPayload);
+          releaseProjects(projectsPayload);
+          releaseWorkspaces(workspacesPayload);
+        } else if (order === "projects-first") {
+          releaseProjects(projectsPayload);
+          releaseWorkspaces(workspacesPayload);
+          releaseAgents(agentsPayload);
+        } else {
+          releaseWorkspaces(workspacesPayload);
+          releaseAgents(agentsPayload);
+          releaseProjects(projectsPayload);
+        }
+
+        await refresh;
+        const session = useSessionStore.getState().sessions[serverId];
+        expect(session.agents.has("agent-cold")).toBe(true);
+        expect(session.projects.has("proj-cold")).toBe(true);
+        expect(session.workspaces.has("ws-cold")).toBe(true);
+      } finally {
+        releaseAgents(agentsPayload);
+        releaseProjects(projectsPayload);
+        releaseWorkspaces(workspacesPayload);
+        await refresh;
+        directory.dispose();
+      }
+    },
+  );
 });

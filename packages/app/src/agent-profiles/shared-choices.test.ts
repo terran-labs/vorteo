@@ -1,8 +1,10 @@
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
+import { applyWorkspaceChanges } from "./workspace-model-upgrades";
 import {
   effectiveReasoning,
   profileCatalogState,
   profileLaunchSummary,
+  profileModelDiffers,
   sharedChoiceState,
 } from "./shared-choices";
 
@@ -328,4 +330,120 @@ test("ignores non-Antigravity alias suffixes when resolving effective reasoning"
     id: "low",
     label: "Low",
   });
+});
+
+test("offers a saved model change on a thread that already uses the same profile", () => {
+  const entry = {
+    models: [{ provider: "codex", id: "next", label: "Next", defaultThinkingOptionId: "high" }],
+  };
+  expect(
+    profileModelDiffers(entry, { model: "next" }, { model: "old", thinkingOptionId: "high" }),
+  ).toBe(true);
+  expect(
+    profileModelDiffers(entry, { model: "next" }, { model: "next", thinkingOptionId: "high" }),
+  ).toBe(false);
+  expect(
+    profileModelDiffers(entry, { model: "next" }, { model: "next", thinkingOptionId: "low" }),
+  ).toBe(true);
+});
+
+import { isSuccessor, newModelIds, recommendedReasoning, upgradeGroup } from "./model-upgrades";
+
+test("detects releases without crossing model families or announcing old models again", () => {
+  const old = "gpt-6.2-astra";
+  const next = "gpt-6.10-astra";
+  expect(isSuccessor(old, next)).toBe(true);
+  expect(isSuccessor(old, "gpt-7-sol")).toBe(false);
+  expect(isSuccessor(next, old)).toBe(false);
+  expect(newModelIds(undefined, [old, next, "other"], [old])).toEqual([next]);
+  expect(newModelIds([old, next], [next, old, "other"], [old])).toEqual(["other"]);
+});
+
+test("limits upgrades to reviewed profiles and supported reasoning while retaining grants", () => {
+  const model = {
+    provider: "codex",
+    id: "next",
+    label: "Next",
+    metadata: { defaultReasoningEffort: "max" },
+    thinkingOptions: [{ id: "medium", label: "Medium", isDefault: true }],
+  };
+  const level = recommendedReasoning(model);
+  expect(level).toBe("medium");
+  const original = {
+    id: "a",
+    name: "A",
+    provider: "codex",
+    model: "old",
+    modeId: "read-only",
+    featureValues: { chrome: false, service_tier: "priority" },
+  };
+  const group = {
+    defaults: {},
+    preferredModels: [],
+    preferredThinkingOptions: [],
+    defaultWorkflowId: "a",
+    workflows: [original, { ...original, id: "b" }],
+  };
+  const updated = upgradeGroup(group, new Set(["a"]), model.id, level, true);
+  expect(updated.workflows[0]).toEqual({
+    ...original,
+    model: "next",
+    thinkingOptionId: "medium",
+    featureValues: { chrome: false, service_tier: "default" },
+  });
+  expect(updated.workflows[1]).toBe(group.workflows[1]);
+});
+
+test("workspace updates recheck drift and isolate a failed conversation", async () => {
+  const source = {
+    model: "gpt-6.2-astra",
+    profile: { id: "astra", name: "Astra" },
+    provider: "codex",
+    updatedAt: "before",
+    title: "Astra",
+    thinkingOptionId: "high",
+  };
+  const threads = ["busy", "ok", "fails"].map((id) => Object.assign({ id }, source));
+  const target = {
+    provider: "codex",
+    model: "gpt-6.3-astra",
+    reasoning: "medium",
+    standardSpeed: false,
+  };
+  const changed = new Set<string>();
+  const applyAgentConfig = vi.fn(async (id: string) => {
+    if (id === "fails") throw new Error("provider unavailable");
+    changed.add(id);
+  });
+  const client = {
+    fetchAgent: async (id: string) => ({
+      agent: {
+        ...source,
+        id,
+        status: id === "busy" ? "running" : "idle",
+        pendingPermissions: [],
+        workspaceId: "ws",
+        ...(changed.has(id) ? { model: target.model, thinkingOptionId: "medium" } : {}),
+      },
+    }),
+    getProvidersSnapshot: async () => ({
+      entries: [
+        {
+          provider: "codex",
+          enabled: true,
+          status: "ready",
+          models: [{ id: target.model, thinkingOptions: [{ id: "medium" }] }],
+        },
+      ],
+    }),
+    applyAgentConfig,
+  };
+  const result = await applyWorkspaceChanges(
+    client as unknown as Parameters<typeof applyWorkspaceChanges>[0],
+    [{ name: "work", id: "ws", threads }],
+    target,
+  );
+  expect(applyAgentConfig.mock.calls.map(([id]) => id)).toEqual(["ok", "fails"]);
+  expect(result).toHaveLength(3);
+  expect(result[2]).toContain("provider unavailable");
 });

@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useMemo, useReducer, useState } from "react";
+import { createContext, useCallback, useContext, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ProviderResetControl } from "@/provider-usage/reset-control";
 import {
@@ -66,8 +66,8 @@ import { CliUpdateWarning } from "@/provider-selection/cli-update-warning";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 import {
   groupProfilesByProviderModel,
-  resolveInitialModelBrowserView,
   resolveModelBrowserAllView,
+  useModelBrowserViewState,
   type ModelBrowserView,
 } from "@/components/model-browser-view";
 
@@ -284,49 +284,24 @@ export function useModelBrowser({
   serverId = null,
 }: ModelBrowserInput): ModelBrowserState {
   const { t } = useTranslation();
-  const [view, setView] = useState<ModelBrowserView>({ kind: "all" });
-  const [searchQuery, setSearchQuery] = useState("");
-  const [isSearchFocused, setIsSearchFocused] = useState(false);
-  const [searchResetKey, bumpSearchResetKey] = useReducer((key: number) => key + 1, 0);
   const hasProfiles = (profiles?.rows.length ?? 0) > 0;
-
-  const initialView = useMemo(
-    () =>
-      resolveInitialModelBrowserView({
-        providers,
-        selectedProvider,
-        selectedModel,
-        hasProfiles,
-      }),
-    [hasProfiles, providers, selectedModel, selectedProvider],
-  );
-
-  const prepareToOpen = useCallback(() => {
-    setView(initialView);
-  }, [initialView]);
-
-  const reset = useCallback(() => {
-    setSearchQuery("");
-    setIsSearchFocused(false);
-    bumpSearchResetKey();
-  }, []);
-
-  const showAll = useCallback(() => {
-    setView({ kind: "all" });
-    reset();
-  }, [reset]);
-
-  const drillDown = useCallback(
-    (providerId: string, providerLabel: string) => {
-      setView({ kind: "provider", providerId, providerLabel });
-      reset();
-    },
-    [reset],
-  );
-
-  const handleSearchQueryChange = useCallback((value: string) => {
-    setSearchQuery(value);
-  }, []);
+  const {
+    view,
+    searchQuery,
+    isSearchFocused,
+    setIsSearchFocused,
+    searchResetKey,
+    prepareToOpen,
+    reset,
+    showAll,
+    drillDown,
+    handleSearchQueryChange,
+  } = useModelBrowserViewState({
+    providers,
+    selectedProvider,
+    selectedModel,
+    hasProfiles,
+  });
 
   const singleProviderView = providers.length === 1;
   const header = useMemo<SheetHeader>(() => {
@@ -381,6 +356,7 @@ export function useModelBrowser({
     handleSearchQueryChange,
     searchResetKey,
     serverId,
+    setIsSearchFocused,
     singleProviderView,
     showAll,
     t,

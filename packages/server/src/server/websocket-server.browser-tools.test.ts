@@ -321,7 +321,7 @@ function createVoiceAssistantWebSocketServer(params: {
     undefined,
     undefined,
     undefined,
-    createStub<ScheduleService>({}),
+    createStub<ScheduleService>({ onChange: vi.fn(() => () => {}) }),
     createStub<CheckoutDiffManager>({
       subscribe: () => {},
       scheduleRefreshForCwd: () => {},

@@ -3,7 +3,11 @@ import type { FetchAgentsEntry } from "@getpaseo/client/internal/daemon-client";
 import { useSessionStore, type Agent } from "@/stores/session-store";
 import { acceptAgentDirectoryUpdate } from "@/utils/agent-directory-update-policy";
 import { buildAgentDirectoryState, type AgentDirectoryDelta } from "@/utils/agent-directory-sync";
-import { derivePendingPermissionKey, normalizeAgentSnapshot } from "@/utils/agent-snapshots";
+import {
+  derivePendingPermissionKey,
+  mergeSummaryAgentDetail,
+  normalizeAgentSnapshot,
+} from "@/utils/agent-snapshots";
 import { resolveProjectPlacement } from "@/utils/project-placement";
 import { clearArchiveAgentPending } from "@/hooks/use-archive-agent";
 import { queryClient } from "@/data/query-client";
@@ -59,7 +63,8 @@ export class AgentStoreProjection {
     let accepted = agent;
     useSessionStore.getState().setAgents(this.serverId, (current) => {
       const previous = current.get(agent.id);
-      accepted = acceptAgentDirectoryUpdate(previous, mergeSnapshotTurn(previous, agent));
+      const merged = mergeSummaryAgentDetail(previous, mergeSnapshotTurn(previous, agent));
+      accepted = acceptAgentDirectoryUpdate(previous, merged);
       if (accepted === previous) return current;
       const next = new Map(current);
       next.set(agent.id, accepted);
@@ -68,7 +73,10 @@ export class AgentStoreProjection {
     return accepted;
   }
 
-  applyDelta(delta: AgentDirectoryDelta): {
+  applyDelta(
+    delta: AgentDirectoryDelta,
+    options?: { summary?: boolean },
+  ): {
     agentId: string;
     stoppedRunning: boolean;
     agent?: Agent;
@@ -77,7 +85,9 @@ export class AgentStoreProjection {
       this.removeFromDirectory(delta.agentId);
       return { agentId: delta.agentId, stoppedRunning: false };
     }
-    const normalized = normalizeAgentSnapshot(delta.agent, this.serverId);
+    const normalized = normalizeAgentSnapshot(delta.agent, this.serverId, {
+      summary: options?.summary,
+    });
     const session = useSessionStore.getState().sessions[this.serverId];
     const previous = session?.agents.get(normalized.id) ?? session?.agentDetails.get(normalized.id);
     const legacyWorkspaceId =
@@ -106,17 +116,35 @@ export class AgentStoreProjection {
     };
   }
 
-  replaceFetched(entries: FetchAgentsEntry[]): Map<string, Agent> {
+  replaceFetched(
+    entries: FetchAgentsEntry[],
+    options?: { summary?: boolean; summaryAgentIds?: ReadonlySet<string> },
+  ): Map<string, Agent> {
     const { agents: fetched, pendingPermissions } = buildAgentDirectoryState({
       serverId: this.serverId,
       entries,
+      summary: options?.summary,
+      summaryAgentIds: options?.summaryAgentIds,
     });
     const store = useSessionStore.getState();
     const current = store.sessions[this.serverId]?.agents ?? new Map<string, Agent>();
     const agents = new Map<string, Agent>();
     for (const [agentId, fetchedAgent] of fetched) {
       const existing = current.get(agentId);
-      const merged = mergeSnapshotTurn(existing, fetchedAgent);
+      const carriedForwardUntouched =
+        options?.summary === true &&
+        options.summaryAgentIds !== undefined &&
+        !options.summaryAgentIds.has(agentId) &&
+        existing !== undefined;
+      const merged = carriedForwardUntouched
+        ? {
+            ...mergeSnapshotTurn(existing, fetchedAgent),
+            ...(existing.isSummary ? { isSummary: true } : {}),
+            ...(existing.summaryRevision !== undefined
+              ? { summaryRevision: existing.summaryRevision }
+              : {}),
+          }
+        : mergeSummaryAgentDetail(existing, mergeSnapshotTurn(existing, fetchedAgent));
       agents.set(agentId, existing && equal(existing, merged) ? existing : merged);
       if (fetchedAgent.archivedAt) {
         clearArchiveAgentPending({ queryClient, serverId: this.serverId, agentId });

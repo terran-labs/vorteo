@@ -376,6 +376,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       return !!current && (current.messages.length > 0 || !!current.worker);
     },
     enqueue(message) {
+      if (replayRefusal && message.replayedAfterRestart) throw replayRefusal;
       if (closed) throw new Error("Agent message delivery is closed");
       if (message.source.kind === "agent-message") dependencies.admit?.(message.recipientId);
       let resolve!: Admitted["resolve"];

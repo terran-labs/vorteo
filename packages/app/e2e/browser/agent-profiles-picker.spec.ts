@@ -12,7 +12,7 @@ import { seedAgentProfiles } from "../support/helpers/agent-profiles";
 import { expectWorkspaceAgentConfiguration } from "../support/helpers/command-center-agent-controls";
 import { expectComposerVisible } from "../support/helpers/composer";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
-import { chooseProfile, openProfilePicker } from "../support/helpers/model-profile";
+import { openProfilePicker } from "../support/helpers/model-profile";
 
 const PROFILE = {
   id: "agent_profile_e2e_ui_work",
@@ -24,13 +24,9 @@ const PROFILE = {
   notes: "Use for UI work.",
 };
 
-// The composer's model picker went with the Paseo mode in 471d7f22a: a running agent's composer
-// offers only Choose profile, and the profile carries the model. Retired with it: the pinned
-// profile rows inside the model picker, the composer naming the model, and the model row's
-// separate create-profile action, which has no equivalent in the profile picker.
 test.describe("Agent profiles in the profile picker", () => {
   // These journeys own the host's profile list, including its empty state.
-  test.use({ defaultMockProfile: false });
+  test.use({ defaultMockProfile: false, hasTouch: true, viewport: { width: 390, height: 844 } });
 
   // Product regression, reported to Builds on 2026-10-25: with no profiles the picker lists no
   // accounts, and Manage profiles does nothing without an account (471d7f22a). Remove the fixme
@@ -71,7 +67,15 @@ test.describe("Agent profiles in the profile picker", () => {
     try {
       await openAgentRoute(page, workspace);
       await expectComposerVisible(page);
-      await chooseProfile(page, { provider: "mock", profileId: PROFILE.id });
+      const trigger = page.getByRole("button", {
+        name: /Choose profile, current configuration: .*Ten second stream/i,
+      });
+      await expect(trigger).toContainText("Ten second stream");
+      await trigger.tap();
+      await page.getByTestId("preset-section-account").tap();
+      await page.getByTestId("preset-account-mock").tap();
+      await page.getByTestId(`preset-row-shared-profile/mock/${PROFILE.id}`).tap();
+      await page.getByTestId("preset-use-profile").tap();
       // A running thread switches profile only after confirming in the switch sheet.
       await page.getByTestId("profile-switch-confirm").click();
       await expect(page.getByTestId("profile-switch-sheet")).toHaveCount(0, { timeout: 30_000 });
@@ -81,6 +85,7 @@ test.describe("Agent profiles in the profile picker", () => {
         model: "one-minute-stream",
         modeId: "approval-test",
       });
+      await expect(page.getByRole("button", { name: /Profile \(UI work,/ })).toBeVisible();
     } finally {
       await workspace.cleanup();
       await seed.restore();

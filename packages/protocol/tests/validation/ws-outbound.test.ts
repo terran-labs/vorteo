@@ -328,6 +328,57 @@ const SourceSchema = z.object({
       });
       expect(result.success).toBe(true);
     }
+    expect(
+      validateWSOutboundMessage({
+        type: "session",
+        message: {
+          type: "sidebar.state.read.response",
+          payload: {
+            requestId: "sidebar-conditional",
+            snapshot: { revision: 3, state: null },
+            notModified: true,
+          },
+        },
+      }).success,
+    ).toBe(true);
+    expect(
+      validateWSOutboundMessage({
+        type: "session",
+        message: {
+          type: "sidebar.state.changed",
+          payload: {
+            subscriptionId: "sub_sidebar",
+            revision: 4,
+            state,
+          },
+        },
+      }).success,
+    ).toBe(true);
+    expect(
+      validateWSOutboundMessage({
+        type: "session",
+        message: {
+          type: "schedule.changed",
+          payload: {
+            subscriptionId: "sub_sched",
+            scheduleId: "sched_123",
+            kind: "upsert",
+          },
+        },
+      }).success,
+    ).toBe(true);
+    expect(
+      validateWSOutboundMessage({
+        type: "session",
+        message: {
+          type: "schedule.changed",
+          payload: {
+            scheduleId: "sched_123",
+            kind: "delete",
+          },
+        },
+      }).success,
+    ).toBe(true);
   });
 
   it("accepts a legacy github_search_response envelope", () => {

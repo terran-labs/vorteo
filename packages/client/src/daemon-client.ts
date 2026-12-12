@@ -464,6 +464,14 @@ export type DaemonEvent =
       type: "providers_snapshot_update";
       payload: Extract<SessionOutboundMessage, { type: "providers_snapshot_update" }>["payload"];
     }
+  | {
+      type: "sidebar.state.changed";
+      payload: Extract<SessionOutboundMessage, { type: "sidebar.state.changed" }>["payload"];
+    }
+  | {
+      type: "schedule.changed";
+      payload: Extract<SessionOutboundMessage, { type: "schedule.changed" }>["payload"];
+    }
   | { type: "error"; message: string };
 
 export type DaemonEventHandler = (event: DaemonEvent) => void;
@@ -795,6 +803,8 @@ export interface FetchAgentTimelineOptions {
   limit?: number;
   projection?: FetchAgentTimelineProjection;
   mergeWindow?: boolean;
+  /** When false and supported by the host, omit the full agent snapshot from timeline pages. */
+  includeAgent?: boolean;
   requestId?: string;
   timeout?: number;
 }
@@ -1558,6 +1568,7 @@ function buildFetchAgentsRequest(
     ...(options?.page ? { page: options.page } : {}),
     ...(options?.subscribe ? { subscribe: options.subscribe } : {}),
     ...(options?.sync ? { sync: options.sync } : {}),
+    ...(options?.projection ? { projection: options.projection } : {}),
     ...(options?.includeBackground !== undefined
       ? { includeBackground: options.includeBackground }
       : {}),
@@ -2888,6 +2899,9 @@ export class DaemonClient {
         if (query.type === "workspace.setup.subscribe.request")
           this.requireWorkspaceSetupObservation();
         if (query.type === "plugin.rpc.subscribe.request") this.requirePluginSubscriptions();
+        if (query.type === "session.events.set_subscription.request") {
+          this.requireEventSubscriptionCapabilities(query.events as SessionEventSubscription[]);
+        }
         const requestId = this.createRequestId(options?.requestId);
         const request = SessionInboundMessageSchema.parse({ ...query, requestId });
         try {
@@ -2959,10 +2973,17 @@ export class DaemonClient {
   ): OwnedSubscription<FetchAgentsPayload> {
     if (options.includeBackground || options.filter?.includeBackground)
       this.requireBackgroundWorkspaces();
-    const { signal, requestId, timeout, ...query } = options;
+    const { signal, requestId, timeout, projection, ...query } = options;
+    // COMPAT(agentDirectorySummary): added 2026-11-30, remove gate after 2027-05-30.
+    const supportsSummary = this.lastServerInfoMessage?.features?.agentDirectorySummary === true;
     return this.observe(
       "fetch_agents_response",
-      { ...query, type: "fetch_agents_request", subscribe: {} },
+      {
+        ...query,
+        ...(supportsSummary && projection ? { projection } : {}),
+        type: "fetch_agents_request",
+        subscribe: {},
+      },
       { signal, requestId, timeout },
     );
   }
@@ -2996,7 +3017,14 @@ export class DaemonClient {
       return { ...(await subscription.ready), subscription };
     }
     const resolvedRequestId = this.createRequestId(options?.requestId);
-    const message = buildFetchAgentsRequest(options, resolvedRequestId);
+    // COMPAT(agentDirectorySummary): added 2026-11-30, remove gate after 2027-05-30.
+    const supportsSummary = this.lastServerInfoMessage?.features?.agentDirectorySummary === true;
+    const message = buildFetchAgentsRequest(
+      options && !supportsSummary && options.projection
+        ? { ...options, projection: undefined }
+        : options,
+      resolvedRequestId,
+    );
     return this.sendRequest({
       requestId: resolvedRequestId,
       message,
@@ -4024,6 +4052,9 @@ export class DaemonClient {
     // COMPAT(agentTimelineHistoryRetry): added November 2026. Revisit after 2027-05-11.
     const supportsHistoryRetry =
       this.lastServerInfoMessage?.features?.agentTimelineHistoryRetry === true;
+    // COMPAT(timelineOmitAgent): added 2026-11-30, remove gate after 2027-05-30.
+    const supportsTimelineOmitAgent =
+      this.lastServerInfoMessage?.features?.timelineOmitAgent === true;
     const resolvedRequestId = this.createRequestId(options.requestId);
     const message = SessionInboundMessageSchema.parse({
       type: "fetch_agent_timeline_request",
@@ -4038,6 +4069,9 @@ export class DaemonClient {
       ...(typeof options.limit === "number" ? { limit: options.limit } : {}),
       ...(options.projection ? { projection: options.projection } : {}),
       ...(options.mergeWindow === true ? { mergeWindow: true } : {}),
+      ...(supportsTimelineOmitAgent && options.includeAgent !== undefined
+        ? { includeAgent: options.includeAgent }
+        : {}),
     });
 
     const payload = await this.sendRequest({
@@ -7007,12 +7041,41 @@ export class DaemonClient {
       throw new Error("Update this environment before saving profile skill policies.");
   }
 
-  async readSidebarState() {
+  async readSidebarState(options?: { ifNoneMatchRevision?: number }) {
     this.requireSidebarState();
+    // COMPAT(sidebarStateConditionalRead): added 2026-11-30, remove gate after 2027-05-30;
+    // omit ifNoneMatchRevision for older daemons that do not advertise sidebarStateConditionalRead.
+    const ifNoneMatchRevision =
+      options?.ifNoneMatchRevision !== undefined &&
+      this.lastServerInfoMessage?.features?.sidebarStateConditionalRead === true
+        ? options.ifNoneMatchRevision
+        : undefined;
     return this.sendCorrelatedSessionRequest({
-      message: { type: "sidebar.state.read.request" },
+      message: {
+        type: "sidebar.state.read.request",
+        ...(ifNoneMatchRevision !== undefined ? { ifNoneMatchRevision } : {}),
+      },
       responseType: "sidebar.state.read.response",
     });
+  }
+
+  private requireEventSubscriptionCapabilities(events: readonly SessionEventSubscription[]): void {
+    // COMPAT(sidebarStateEvents): added 2026-11-30, remove gate after 2027-05-30 once the
+    // supported daemon floor advertises sidebarStateEvents.
+    if (
+      events.includes("sidebar.state.changed") &&
+      this.lastServerInfoMessage?.features?.sidebarStateEvents !== true
+    ) {
+      throw new Error("Update the host to observe sidebar state changes.");
+    }
+    // COMPAT(scheduleEvents): added 2026-11-30, remove gate after 2027-05-30 once the
+    // supported daemon floor advertises scheduleEvents.
+    if (
+      events.includes("schedule.changed") &&
+      this.lastServerInfoMessage?.features?.scheduleEvents !== true
+    ) {
+      throw new Error("Update the host to observe schedule changes.");
+    }
   }
 
   async changeSidebarState(change: SidebarStateChange) {
@@ -9227,6 +9290,16 @@ export class DaemonClient {
       case "providers_snapshot_update":
         return {
           type: "providers_snapshot_update",
+          payload: msg.payload,
+        };
+      case "sidebar.state.changed":
+        return {
+          type: "sidebar.state.changed",
+          payload: msg.payload,
+        };
+      case "schedule.changed":
+        return {
+          type: "schedule.changed",
           payload: msg.payload,
         };
       default:

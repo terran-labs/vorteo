@@ -22,13 +22,13 @@ export function clipMime(path: string): string | undefined {
   return clipMimeTypes[path.match(/\.[a-z0-9]+$/i)?.[0].toLowerCase() ?? ""];
 }
 
-/** Unguessable token for an image attached to a question option. */
+/** Unguessable token for media attached to a question option. */
 export const QuestionMediaIdSchema = z.string().regex(/^[A-Za-z0-9_-]{16,64}$/);
 
 export const QuestionMediaItemSchema = z.object({
   /** Frozen media token served from `/api/previews/question-media/:id`. Present on saved questions. */
   id: QuestionMediaIdSchema.optional(),
-  /** Input only: absolute path to an image file on disk that the daemon freezes privately. Omitted from snapshots. */
+  /** Input only: absolute path to an image, audio or video file on the question’s host. Omitted from snapshots. */
   path: z.string().trim().min(1).max(4000).optional(),
   /** Optional short caption shown in the gallery (for example, "Obsidian day · desktop"). */
   caption: z.string().trim().max(200).optional(),
@@ -51,7 +51,7 @@ export const QuestionOptionSchema = z.object({
     .max(12)
     .optional()
     .describe(
-      "Optional preview images attached to this choice (pass absolute file paths in path).",
+      "Optional images, audio clips or videos attached to this choice (pass absolute file paths in path).",
     ),
 });
 export type QuestionOption = z.infer<typeof QuestionOptionSchema>;

@@ -1,3 +1,4 @@
+import { ModelUpgradeReview } from "../model-upgrade-review";
 import { reportSyncError } from "@/components/settings/sync-error-notification";
 import { SharedProfileDialog } from "./shared-profile-dialog";
 import { useSharedProviderProfiles } from "./use-shared-provider-profiles";
@@ -41,6 +42,7 @@ export function SharedProviderSection({
     installation,
     error: installationError,
   } = useSharedProviderProfiles(serverId, provider);
+  const [reviewing, setReviewing] = useState(false);
   const [editing, setEditing] = useState<string | null>(null);
   const closeEditor = useCallback(() => setEditing(null), []);
   const { entries } = useProvidersSnapshot(serverId, { cwd: null });
@@ -264,9 +266,26 @@ export function SharedProviderSection({
     </View>
   );
 
+  const openReview = useCallback(() => setReviewing(true), []);
+  const closeReview = useCallback(() => setReviewing(false), []);
+  const review = (
+    <View style={settingsStyles.row}>
+      <View style={settingsStyles.rowContent}>
+        <Text style={settingsStyles.rowTitle}>Model upgrades</Text>
+        <Text style={settingsStyles.rowHint}>Compare profiles and existing workspaces</Text>
+      </View>
+      <Button variant="outline" disabled={!shared || pending} onPress={openReview}>
+        Review
+      </Button>
+      {reviewing ? (
+        <ModelUpgradeReview serverId={serverId} provider={provider} onClose={closeReview} />
+      ) : null}
+    </View>
+  );
   if (embedded)
     return (
       <View testID="shared-provider-profiles">
+        {review}
         <SettingsExpansionHeader
           title="Profiles"
           info={profilesInfo}
@@ -294,6 +313,7 @@ export function SharedProviderSection({
         info={profilesInfo}
         testID="shared-provider-profiles"
       >
+        {review}
         {profileGroups.length ? (
           <View style={settingsStyles.card}>
             {renderGroups(inline, false)}

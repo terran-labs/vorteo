@@ -205,3 +205,76 @@ test("empty and withheld speech deliveries never write local values", async () =
   expect(writes).toBe(1);
   expect(released).toBe(true);
 });
+
+test("reports changed only when binding or effective environment changes", async () => {
+  const f = fixture();
+  const first = await f.service.applyWithResult(delivery);
+  expect(first.changed).toBe(true);
+
+  const replay = await f.service.applyWithResult(delivery);
+  expect(replay.changed).toBe(false);
+  expect(replay.receipt).toEqual(first.receipt);
+
+  const rotated = await f.service.applyWithResult({
+    ...delivery,
+    revision: 2,
+    values: { OPENAI_API_KEY: OTHER },
+  });
+  expect(rotated.changed).toBe(true);
+
+  const rotatedReplay = await f.service.applyWithResult({
+    ...delivery,
+    revision: 2,
+    values: { OPENAI_API_KEY: OTHER },
+  });
+  expect(rotatedReplay.changed).toBe(false);
+});
+
+test("speech transition from unmanaged to managed reports changed when dropping an extra existing key", async () => {
+  let env: Record<string, string> = { apiKey: KEY, baseUrl: "https://old.example/v1" };
+  let journal: ProviderSecretsJournal | null = null;
+  const service = new ProviderSecretsDeliveryService({
+    read: () => journal,
+    persist: (value) => {
+      journal = value;
+    },
+    readEnv: () => ({ ...env }),
+    writeEnv: (value) => {
+      env = value;
+    },
+    authorize: async () => {},
+  });
+  const base = {
+    kind: "speech" as const,
+    installationId: "11111111-1111-4111-8111-111111111111",
+    serverId: "dev",
+    definitionId: "dictation.stt",
+    providerId: "dictation.stt",
+    policyRevision: 1,
+    revision: 1,
+    overwrite: [] as string[],
+  };
+  // Initial empty delivery records an unmanaged journal without modifying local env.
+  const empty = await service.applyWithResult({ ...base, values: {} });
+  expect(empty.changed).toBe(true);
+  expect(env).toEqual({ apiKey: KEY, baseUrl: "https://old.example/v1" });
+
+  // Adopting only apiKey replaces speech storage and drops the extra baseUrl key.
+  const adopted = await service.applyWithResult({
+    ...base,
+    policyRevision: 2,
+    revision: 2,
+    values: { apiKey: KEY },
+  });
+  expect(adopted.changed).toBe(true);
+  expect(env).toEqual({ apiKey: KEY });
+
+  // Replaying the same managed speech delivery reports unchanged.
+  const replay = await service.applyWithResult({
+    ...base,
+    policyRevision: 2,
+    revision: 2,
+    values: { apiKey: KEY },
+  });
+  expect(replay.changed).toBe(false);
+});

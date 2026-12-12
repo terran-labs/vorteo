@@ -7,17 +7,23 @@ import type {
 } from "../../messages.js";
 import type { ManagedAgent } from "../../agent/agent-manager.js";
 import type { StoredAgentRecord } from "../../agent/agent-storage.js";
-import { resolveEffectiveThinkingOptionId, toAgentPayload } from "../../agent/agent-projections.js";
+import {
+  projectAgentSnapshotSummary,
+  resolveEffectiveThinkingOptionId,
+  toAgentPayload,
+} from "../../agent/agent-projections.js";
 
 type AgentUpdatePayload = Extract<SessionOutboundMessage, { type: "agent_update" }>["payload"];
 type AgentUpdatesFilter = NonNullable<
   Extract<SessionInboundMessage, { type: "fetch_agents_request" }>["filter"]
 >;
+type AgentDirectoryProjection = "full" | "summary";
 
 interface AgentUpdatesSubscriptionState {
   subscriptionId: string;
   emit: (message: SessionOutboundMessage) => void;
   syncEnabled: boolean;
+  projection: AgentDirectoryProjection;
   filter?: AgentUpdatesFilter;
   isProviderVisible: (provider: string) => boolean;
   isBootstrapping: boolean;
@@ -32,6 +38,7 @@ export interface AgentUpdatesService {
     emit?: (message: SessionOutboundMessage) => void;
     filter?: AgentUpdatesFilter;
     syncEnabled?: boolean;
+    projection?: AgentDirectoryProjection;
   }): void;
   flushBootstrapped(
     subscriptionId: string,
@@ -195,11 +202,13 @@ export function createAgentUpdatesService(deps: AgentUpdatesServiceDeps): AgentU
     emit?: (message: SessionOutboundMessage) => void;
     filter?: AgentUpdatesFilter;
     syncEnabled?: boolean;
+    projection?: AgentDirectoryProjection;
   }): void {
     subscriptions.set(input.subscriptionId, {
       ...input,
       emit: input.emit ?? deps.emit,
       syncEnabled: input.syncEnabled ?? false,
+      projection: input.projection ?? "full",
       isProviderVisible: input.isProviderVisible ?? deps.isProviderVisibleToClient,
       isBootstrapping: true,
       pendingUpdatesByAgentId: new Map(),
@@ -275,12 +284,14 @@ export function createAgentUpdatesService(deps: AgentUpdatesServiceDeps): AgentU
         project &&
         ((await deps.includesWorkspace?.(payload, sub.filter?.includeBackground)) ?? true) &&
         matchesAgentUpdatesFilter({ agent: payload, project, filter: sub.filter });
+      const projectedAgent =
+        matches && sub.projection === "summary" ? projectAgentSnapshotSummary(payload) : payload;
       bufferOrEmit(
         sub,
         sequence(
           sub,
           matches
-            ? { kind: "upsert", agent: payload, project }
+            ? { kind: "upsert", agent: projectedAgent, project }
             : { kind: "remove", agentId: payload.id },
           payload,
           project,

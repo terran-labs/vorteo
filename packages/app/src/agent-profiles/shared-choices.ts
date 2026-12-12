@@ -195,3 +195,18 @@ export function profileLaunchSummary(input: {
     .filter(Boolean)
     .join(" · ");
 }
+
+/** Compare resolved choices, including provider aliases and implicit reasoning defaults. */
+export function profileModelDiffers(
+  entry: Pick<ProviderSnapshotEntry, "models"> | undefined,
+  saved: Pick<AgentProfile, "model" | "thinkingOptionId">,
+  current: { model?: string | null; thinkingOptionId?: string | null },
+) {
+  if (!current.model || !entry?.models?.length) return false;
+  const expected = effectiveModel(entry, saved.model);
+  if (!expected) return false;
+  return (
+    expected.id !== effectiveModel(entry, current.model)?.id ||
+    effectiveReasoning({ entry, ...saved })?.id !== effectiveReasoning({ entry, ...current })?.id
+  );
+}

@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { AGENT_LIFECYCLE_STATUSES } from "./agent-manager.js";
 import {
   buildStoredAgentPayload,
+  projectAgentSnapshotSummary,
   toAgentPayload,
   toRecentProviderSessionDescriptorPayload,
   toStoredAgentRecord,
@@ -410,7 +411,7 @@ describe("toAgentPayload", () => {
     });
   });
 
-  it("strips MCP metadata from stored wire payloads while preserving private persistence", () => {
+  it("strips MCP and system prompt metadata from stored wire payloads while preserving private persistence", () => {
     const record = toStoredAgentRecord(
       createManagedAgent({
         provider: "codex",
@@ -420,6 +421,8 @@ describe("toAgentPayload", () => {
           sessionId: "persist-stored",
           metadata: {
             conversationId: "conversation-stored",
+            systemPrompt: "Large system prompt retained on disk",
+            daemonAppendSystemPrompt: "Large daemon append prompt retained on disk",
             mcpServers: {
               hub: {
                 type: "http",
@@ -435,6 +438,8 @@ describe("toAgentPayload", () => {
 
     expect(record.persistence?.metadata).toEqual({
       conversationId: "conversation-stored",
+      systemPrompt: "Large system prompt retained on disk",
+      daemonAppendSystemPrompt: "Large daemon append prompt retained on disk",
       mcpServers: {
         hub: {
           type: "http",
@@ -444,6 +449,32 @@ describe("toAgentPayload", () => {
     });
     expect(payload.persistence?.metadata).toEqual({
       conversationId: "conversation-stored",
+    });
+  });
+
+  it("strips system prompts from live wire persistence metadata without mutating the handle", () => {
+    const agent = createManagedAgent({
+      provider: "codex",
+      config: { provider: "codex" },
+      persistence: {
+        provider: "codex",
+        sessionId: "persist-live-prompts",
+        metadata: {
+          systemPrompt: "Large live system prompt",
+          daemonAppendSystemPrompt: "Large live daemon append prompt",
+        },
+      },
+    });
+
+    const payload = toAgentPayload(agent);
+
+    expect(payload.persistence).toEqual({
+      provider: "codex",
+      sessionId: "persist-live-prompts",
+    });
+    expect(agent.persistence?.metadata).toEqual({
+      systemPrompt: "Large live system prompt",
+      daemonAppendSystemPrompt: "Large live daemon append prompt",
     });
   });
 
@@ -640,4 +671,133 @@ it("retains a checklist in live, persisted, and closed directory snapshots", () 
   const stored = parseStoredAgentRecord(toStoredAgentRecord(agent));
   expect(stored.tasks).toEqual(tasks);
   expect(buildStoredAgentPayload(stored, ["claude"]).tasks).toEqual(tasks);
+});
+
+describe("projectAgentSnapshotSummary", () => {
+  it("omits journal, closed questions, heavy task fields, and prompt metadata without mutating input", () => {
+    const agent = createManagedAgent({
+      journal: [
+        {
+          id: "j-1",
+          sequence: 1,
+          timestamp: "2026-11-30T00:00:00.000Z",
+          text: "Completed milestone.",
+          machineContext: "commit=abc123",
+        },
+      ],
+      questions: [
+        {
+          id: "q-open",
+          question: "Ship now?",
+          why: "Need owner signoff",
+          blocks: ["t-1"],
+          recommendedDefault: "yes",
+          status: "open",
+          askedAt: "2026-11-30T00:01:00.000Z",
+          askedBy: "agent-1",
+        },
+        {
+          id: "q-answered",
+          question: "Earlier choice?",
+          why: "Resolved",
+          blocks: [],
+          recommendedDefault: "a",
+          status: "answered",
+          answer: "a",
+          answeredAt: "2026-11-30T00:00:30.000Z",
+          askedAt: "2026-11-30T00:00:10.000Z",
+          askedBy: "agent-1",
+        },
+      ],
+      tasks: [
+        {
+          id: "t-1",
+          text: "Ship projection",
+          completed: false,
+          status: "in_progress",
+          progress: 50,
+          source: "vorteo",
+          checks: [{ text: "Tests pass", done: true }],
+          description: "Long description text that directory cards do not display",
+          activeForm: "Working on projection",
+          owner: "worker-1",
+          blockedBy: ["t-0"],
+          metadata: { rawLog: "very large metadata blob" },
+          wakeCondition: { kind: "deadline", at: "2026-12-01T00:00:00.000Z" },
+        },
+      ],
+      persistence: {
+        provider: "claude",
+        sessionId: "sess-1",
+        metadata: {
+          systemPrompt: "Huge system prompt",
+          daemonAppendSystemPrompt: "Huge daemon prompt",
+          model: "claude-opus-4-6",
+        },
+      },
+    });
+    const full = {
+      ...toAgentPayload(agent),
+      persistence: {
+        provider: "claude" as const,
+        sessionId: "sess-1",
+        metadata: {
+          systemPrompt: "Huge system prompt",
+          daemonAppendSystemPrompt: "Huge daemon prompt",
+          model: "claude-opus-4-6",
+        },
+      },
+    };
+    const summary = projectAgentSnapshotSummary(full);
+
+    expect("journal" in summary).toBe(false);
+    expect(summary.questions?.map((q) => q.id)).toEqual(["q-open"]);
+    expect(summary.tasks).toEqual([
+      {
+        id: "t-1",
+        text: "Ship projection",
+        completed: false,
+        status: "in_progress",
+        owner: "worker-1",
+        progress: 50,
+        source: "vorteo",
+        checks: [{ text: "Tests pass", done: true }],
+      },
+    ]);
+    expect(summary.persistence).toEqual({
+      provider: "claude",
+      sessionId: "sess-1",
+      metadata: { model: "claude-opus-4-6" },
+    });
+
+    // Input snapshot remains untouched.
+    expect(full.journal).toHaveLength(1);
+    expect(full.questions).toHaveLength(2);
+    expect(full.tasks?.[0]?.description).toContain("Long description");
+    expect(full.persistence?.metadata).toMatchObject({
+      systemPrompt: "Huge system prompt",
+      daemonAppendSystemPrompt: "Huge daemon prompt",
+    });
+  });
+
+  it("drops persistence.metadata when only prompt fields were present", () => {
+    const full = {
+      ...toAgentPayload(createManagedAgent()),
+      persistence: {
+        provider: "codex" as const,
+        sessionId: "sess-2",
+        metadata: {
+          systemPrompt: "Only prompt",
+          daemonAppendSystemPrompt: "Only append",
+        },
+      },
+    };
+
+    const summary = projectAgentSnapshotSummary(full);
+    expect(summary.persistence).toEqual({
+      provider: "codex",
+      sessionId: "sess-2",
+    });
+    expect("metadata" in (summary.persistence ?? {})).toBe(false);
+  });
 });

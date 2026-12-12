@@ -1,4 +1,4 @@
-import { SidebarStateStore } from "./sidebar-state/store.js";
+import { SidebarStateStore, type SidebarStateChangedSnapshot } from "./sidebar-state/store.js";
 import { dashboardScopedHistoryAvailable } from "./dashboard-scope-history.js";
 import { bootstrapReviewFeatures } from "./execution-installation/coordinator-bootstrap-session.js";
 import { serializeLegacyChecklistMessage } from "./agent/task-checklist/compatibility.js";
@@ -48,6 +48,7 @@ import type pino from "pino";
 import type { ProjectRegistry, WorkspaceRegistry } from "./workspace-registry.js";
 import type { ProjectUpdate } from "./workspace-reconciliation-service.js";
 import type { ScheduleService } from "./schedule/service.js";
+import type { ScheduleChangeEvent } from "./schedule/store.js";
 import type { CheckoutDiffManager, CheckoutDiffMetrics } from "./checkout-diff-manager.js";
 import type { DaemonConfigStore, MutableDaemonConfig } from "./daemon-config-store.js";
 import {
@@ -157,10 +158,12 @@ import {
   APPLICATION_SOCKET_LEASE_CHECK_INTERVAL_MS,
   ApplicationSocketLease,
   MAX_PHYSICAL_SOCKET_BUFFERED_BYTES,
+  OutboundFrameQueue,
   outboundFrameByteLength,
   physicalSocketHasCapacity,
-  sendBoundedPhysicalFrameAndWait,
+  sendBoundedPhysicalFrameOrWait,
   sendBoundedPhysicalFrame,
+  type OutboundFramePriority,
 } from "./websocket/physical-socket.js";
 
 const WS_CLOSE_DAEMON_AUTH_FAILED = 4401;
@@ -708,6 +711,7 @@ export class VoiceAssistantWebSocketServer {
   private readonly providerLoginService: ProviderLoginService;
   private readonly providerResetService: ProviderResetService;
   private unsubscribeTerminalActivity: (() => void) | null = null;
+  private unsubscribeScheduleChanges: (() => void) | null = null;
   private readonly browserToolsBroker: BrowserToolsBroker | null;
   private readonly hubRelationships: HubRelationshipManagement | null;
   private connectionLifecycle: "starting" | "accepting" | "stopping" = "accepting";
@@ -869,6 +873,9 @@ export class VoiceAssistantWebSocketServer {
       checkoutDiffManager,
     });
     this.scheduleService = requiredServices.scheduleService;
+    this.unsubscribeScheduleChanges = this.scheduleService.onChange((change) =>
+      this.publishScheduleChanged(change),
+    );
     this.checkoutDiffManager = requiredServices.checkoutDiffManager;
     this.github = github ?? createGitHubService();
     this.workspaceGitService = workspaceGitService ?? createFallbackWorkspaceGitService();
@@ -878,6 +885,7 @@ export class VoiceAssistantWebSocketServer {
     this.sidebarState = new SidebarStateStore(join(paseoHome, "sidebar-state.json"), {
       projectsFolder: daemonRuntimeConfig?.projectsFolder,
       logger: this.logger.child({ module: "sidebar-state" }),
+      onChanged: (snapshot) => this.publishSidebarStateChanged(snapshot),
     });
     this.connectedHosts = new ConnectedHosts(paseoHome, { serverId, label: getHostName() });
     this.servicePrincipals = new ServicePrincipalStore(paseoHome);
@@ -1079,6 +1087,13 @@ export class VoiceAssistantWebSocketServer {
       server,
       path: "/ws",
       maxPayload: MAX_WEBSOCKET_MESSAGE_BYTES,
+      perMessageDeflate: {
+        threshold: 1024,
+        zlibDeflateOptions: { level: 1 },
+        serverNoContextTakeover: true,
+        clientNoContextTakeover: true,
+        concurrencyLimit: 10,
+      },
       handleProtocols: (protocols) => selectWebSocketProtocol(protocols, password),
       verifyClient: ({ req }, callback) => {
         this.verifyWsUpgrade(
@@ -1247,6 +1262,27 @@ export class VoiceAssistantWebSocketServer {
   }
 
   public publishScriptStatusUpdate(message: ScriptStatusUpdateMessage): void {
+    for (const session of this.listSessions()) {
+      session.emitServerMessage(message);
+    }
+  }
+
+  public publishSidebarStateChanged(snapshot: SidebarStateChangedSnapshot): void {
+    if (!this.supportsSidebarState()) return;
+    const message: SessionOutboundMessage = {
+      type: "sidebar.state.changed",
+      payload: { revision: snapshot.revision, state: snapshot.state },
+    };
+    for (const session of this.listSessions()) {
+      session.emitServerMessage(message);
+    }
+  }
+
+  public publishScheduleChanged(change: ScheduleChangeEvent): void {
+    const message: SessionOutboundMessage = {
+      type: "schedule.changed",
+      payload: { scheduleId: change.scheduleId, kind: change.kind },
+    };
     for (const session of this.listSessions()) {
       session.emitServerMessage(message);
     }
@@ -1454,6 +1490,8 @@ export class VoiceAssistantWebSocketServer {
     this.unsubscribeDaemonConfigChange = null;
     this.unsubscribeTerminalActivity?.();
     this.unsubscribeTerminalActivity = null;
+    this.unsubscribeScheduleChanges?.();
+    this.unsubscribeScheduleChanges = null;
     if (this.runtimeMetricsInterval) {
       clearInterval(this.runtimeMetricsInterval);
       this.runtimeMetricsInterval = null;
@@ -1590,6 +1628,32 @@ export class VoiceAssistantWebSocketServer {
   }
 
   private readonly chunkedSockets = new WeakMap<WebSocketLike, ChunkedTransport>();
+  private outboundQueues?: WeakMap<WebSocketLike, OutboundFrameQueue>;
+
+  private outboundQueue(ws: WebSocketLike): OutboundFrameQueue {
+    const queues = (this.outboundQueues ??= new WeakMap<WebSocketLike, OutboundFrameQueue>());
+    let queue = queues.get(ws);
+    if (!queue) {
+      queue = new OutboundFrameQueue();
+      queues.set(ws, queue);
+    }
+    return queue;
+  }
+
+  private outboundPriorityForMessage(message?: WSOutboundMessage): OutboundFramePriority {
+    if (message?.type === "pong") {
+      return "control";
+    }
+    if (message?.type === "session") {
+      if (message.message.type === "pong") {
+        return "control";
+      }
+      if (message.message.type === "status" && message.message.payload.status === "server_info") {
+        return "control";
+      }
+    }
+    return "normal";
+  }
 
   private chunkedSocket(ws: WebSocketLike): ChunkedTransport {
     let transport = this.chunkedSockets.get(ws);
@@ -1615,11 +1679,7 @@ export class VoiceAssistantWebSocketServer {
                 bytes,
               }),
           };
-          if (waitForDrain)
-            return sendBoundedPhysicalFrameAndWait(params).then((sent) => {
-              if (!sent) throw new Error("Source is closed");
-              return undefined;
-            });
+          if (waitForDrain) return sendBoundedPhysicalFrameOrWait(params);
           if (!sendBoundedPhysicalFrame(params)) throw new Error("Source is closed");
         },
         deliver: (frame) =>
@@ -1631,7 +1691,9 @@ export class VoiceAssistantWebSocketServer {
   }
 
   private socketBufferedAmount(ws: WebSocketLike): number | null {
-    const queued = this.chunkedSockets.get(ws)?.queuedByteLength ?? 0;
+    const queued =
+      (this.chunkedSockets.get(ws)?.queuedByteLength ?? 0) +
+      (this.outboundQueues?.get(ws)?.queuedByteLength ?? 0);
     if (typeof ws.bufferedAmount === "number") return ws.bufferedAmount + queued;
     return queued > 0 ? queued : null;
   }
@@ -1647,16 +1709,30 @@ export class VoiceAssistantWebSocketServer {
     this.runtimeMetrics.traffic.attempt({ connectionId, message, bytes });
     this.runtimeMetrics.traffic.sample({ connectionId, message, frame, bytes });
     const transport = this.chunkedSocket(ws);
-    const admittedBytes = transport.isWriting
-      ? bytes
-      : Math.min(bytes, ws.maxFrameBytes ?? 32 * 1024 * 1024);
+    const queue = this.outboundQueue(ws);
+    const priority = this.outboundPriorityForMessage(message);
+    const admittedBytes =
+      queue.isDraining || transport.isWriting
+        ? bytes
+        : Math.min(bytes, ws.maxFrameBytes ?? 32 * 1024 * 1024);
     if (!this.ensureOutboundCapacity(ws, admittedBytes)) {
       this.runtimeMetrics.traffic.outcome("synchronousRejection", bytes);
       return Promise.reject(new Error("Source is closed"));
     }
+    const waitForPhysicalDrain = waitForDrain || priority === "normal";
     let sending: Promise<void>;
     try {
-      sending = transport.send(frame, { waitForDrain, byteLength: bytes });
+      sending = queue.enqueue({
+        priority,
+        frameBytes: bytes,
+        send: () => {
+          const sent = transport.send(frame, {
+            waitForDrain: waitForPhysicalDrain,
+            byteLength: bytes,
+          });
+          return transport.isWriting ? sent : undefined;
+        },
+      });
     } catch (error) {
       this.runtimeMetrics.traffic.outcome("synchronousRejection", bytes);
       throw error;
@@ -1764,6 +1840,7 @@ export class VoiceAssistantWebSocketServer {
   private closePhysicalSocket(params: ClosePhysicalSocketParams): void {
     const { ws, logMessage, logFields } = params;
     this.applicationSocketLease.release(ws);
+    this.outboundQueues?.get(ws)?.dispose();
     if (ws.readyState !== 1) {
       return;
     }
@@ -2310,7 +2387,12 @@ export class VoiceAssistantWebSocketServer {
     // They never send hello.auth, so avoid sending an unknown envelope to them.
     if (hello.auth || hello.capabilities?.[CLIENT_CAPS.helloRejection] === true) {
       try {
-        await ws.send(JSON.stringify({ type: "hello.rejected", reason, accepts: ["password"] }));
+        const payload = JSON.stringify({ type: "hello.rejected", reason, accepts: ["password"] });
+        await this.outboundQueue(ws).enqueue({
+          priority: "control",
+          frameBytes: outboundFrameByteLength(payload),
+          send: () => ws.send(payload),
+        });
       } catch {
         // The close reason remains the compatibility signal.
       }
@@ -2444,6 +2526,12 @@ export class VoiceAssistantWebSocketServer {
         backgroundWorkspaces: true,
         // COMPAT(directorySync): added in v0.3.x, remove gate after 2027-02-12.
         directorySync: true,
+        // COMPAT(directorySyncPagination): added 2026-11-30, remove gate after 2027-05-30.
+        directorySyncPagination: true,
+        // COMPAT(agentDirectorySummary): added 2026-11-30, remove gate after 2027-05-30.
+        agentDirectorySummary: true,
+        // COMPAT(timelineOmitAgent): added 2026-11-30, remove gate after 2027-05-30.
+        timelineOmitAgent: true,
         // COMPAT(workspaceLabels): added in v0.5.0, remove after 2027-08-14.
         ...(this.workspaceLabelService
           ? { workspaceLabels: true, workspaceLabelNeutralColors: true }
@@ -2647,9 +2735,15 @@ export class VoiceAssistantWebSocketServer {
         agentChecklistMutations: true,
         checklistBlockedStatus: true,
         sidebarState: this.supportsSidebarState(),
+        // COMPAT(sidebarStateEvents): added 2026-11-30; retain until the client floor includes it.
+        sidebarStateEvents: this.supportsSidebarState(),
+        // COMPAT(sidebarStateConditionalRead): added 2026-11-30; retain until the client floor includes it.
+        sidebarStateConditionalRead: this.supportsSidebarState(),
         sidebarFolders: this.supportsSidebarState(),
         // COMPAT(sidebarPlacement): added 2026-11-03; retain until the client floor includes it.
         sidebarPlacement: this.supportsSidebarState(),
+        // COMPAT(scheduleEvents): added 2026-11-30; retain until the client floor includes it.
+        scheduleEvents: true,
         checklistReviewStatus: true,
         checklistProgress: true,
         agentJournal: true,
@@ -2820,6 +2914,7 @@ export class VoiceAssistantWebSocketServer {
     });
 
     ws.on("close", async (...args: unknown[]) => {
+      this.outboundQueues?.get(ws)?.dispose();
       this.chunkedSockets.get(ws)?.close();
       const code = args[0];
       const reason = args[1];
@@ -2856,6 +2951,7 @@ export class VoiceAssistantWebSocketServer {
       error?: Error;
     },
   ): Promise<void> {
+    this.outboundQueues?.get(ws)?.dispose();
     this.hostLinks.get(ws)?.close();
     this.hostLinks.delete(ws);
 

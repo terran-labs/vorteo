@@ -120,7 +120,7 @@ export function PluginDirectoryBinding({
     enabled: Boolean(client && connected && supported),
     dataShape: "list",
     staleTimeMs: 1000,
-    refetchInterval: 5000,
+    refetchInterval: 30_000,
   });
   const local = plugins.data?.find((plugin) => plugin.id === pluginId);
   const open = useCallback(() => {

@@ -620,6 +620,90 @@ describe("provider snapshot cache", () => {
       expectConsistentSnapshots(storage.values);
     },
   );
+
+  it("keeps in-memory bodies across persistent storage quota errors and caches materialized bodies in memory", async () => {
+    const storage = createStorage();
+    const cache = createProviderSnapshotCache(storage);
+
+    const firstCompact = compactProviderSnapshot(snapshotEntries("first"));
+    await cache.materialize("server-1", {
+      requestId: "r1",
+      generatedAt: "2026-09-01T00:00:00.000Z",
+      snapshotHash: "hash-first",
+      compactSnapshot: firstCompact,
+      entries: [],
+    });
+    await expect(cache.readHash("server-1", "hash-first")).resolves.toMatchObject({
+      hash: "hash-first",
+    });
+
+    // Simulate a QuotaExceededError on persistent writes.
+    const secondCompact = compactProviderSnapshot(snapshotEntries("second"));
+    storage.failNext("setItem", "before");
+    const materialized = await cache.materialize("server-1", {
+      requestId: "r2",
+      generatedAt: "2026-09-02T00:00:00.000Z",
+      snapshotHash: "hash-second",
+      compactSnapshot: secondCompact,
+      entries: [],
+    });
+    expect(materialized.entries[0]?.models?.[0]?.id).toBe("second");
+
+    // Both the earlier body and the newly materialized body stay readable in memory.
+    await expect(cache.readHash("server-1", "hash-first")).resolves.toMatchObject({
+      hash: "hash-first",
+    });
+    await expect(cache.readHash("server-1", "hash-second")).resolves.toMatchObject({
+      hash: "hash-second",
+    });
+
+    // A subsequent failing write does not wipe resident in-memory bodies either.
+    storage.failNext("setItem", "before");
+    await cache.write({
+      serverId: "server-1",
+      cwd: "/repo",
+      hash: "hash-second",
+      generatedAt: "2026-09-02T00:00:00.000Z",
+      compactSnapshot: secondCompact,
+    });
+    await expect(cache.readHash("server-1", "hash-first")).resolves.toMatchObject({
+      hash: "hash-first",
+    });
+    await expect(cache.readHash("server-1", "hash-second")).resolves.toMatchObject({
+      hash: "hash-second",
+    });
+  });
+
+  it("caps in-memory materialized bodies with LRU eviction when persistent storage rejects writes", async () => {
+    const storage = createStorage(0);
+    const cache = createProviderSnapshotCache(storage);
+
+    for (let index = 0; index < 32; index += 1) {
+      const label = `body-${index}`;
+      await cache.materialize("server-1", {
+        requestId: `req-${index}`,
+        generatedAt: new Date(Date.UTC(2026, 8, 1, 0, 0, index)).toISOString(),
+        snapshotHash: label,
+        compactSnapshot: compactProviderSnapshot(snapshotEntries(label)),
+        entries: [],
+      });
+    }
+
+    // Touch body-0 so body-1 becomes the least recently used entry.
+    await expect(cache.readHash("server-1", "body-0")).resolves.toMatchObject({ hash: "body-0" });
+
+    await cache.materialize("server-1", {
+      requestId: "req-32",
+      generatedAt: new Date(Date.UTC(2026, 8, 1, 0, 0, 32)).toISOString(),
+      snapshotHash: "body-32",
+      compactSnapshot: compactProviderSnapshot(snapshotEntries("body-32")),
+      entries: [],
+    });
+
+    await expect(cache.readHash("server-1", "body-1")).resolves.toBeNull();
+    await expect(cache.readHash("server-1", "body-0")).resolves.toMatchObject({ hash: "body-0" });
+    await expect(cache.readHash("server-1", "body-32")).resolves.toMatchObject({ hash: "body-32" });
+  });
 });
 
 it("stores and expands identical content once across directory associations", async () => {

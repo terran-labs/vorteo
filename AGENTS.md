@@ -16,7 +16,7 @@ It keeps this Dev environment, its agents and files, and adds the Host that inst
 
 ## Before editing
 
-Check installation type before choosing a checkout. Use [live edits](#builds-coordinator) for Lab interfaces and [tracked Lab self-updates](docs/live-dev-mode.md#fast-track-daemon-restarts) for Lab runtimes.
+Check installation type before choosing a checkout. Use [live edits](#build-role) for Lab interfaces and [tracked Lab self-updates](docs/live-dev-mode.md#fast-track-daemon-restarts) for Lab runtimes.
 
 1. Fetch `origin`. If your checkout is behind `origin/main`, read the current rules with `git show origin/main:AGENTS.md`. Check the working tree and preserve unrelated changes.
 2. Read the relevant rules below and the owning docs. “The docs” means `docs/`, not the web. Use the [docs index](docs/README.md) for other subjects; do not load the whole catalog.
@@ -38,7 +38,7 @@ Settle each task's authorization level before it changes files. Each level inclu
 
 1. **Inspect.** Read, diagnose, reproduce and plan. No edits outside scratch files.
 2. **Build and preview.** Level 1 plus edits in a task worktree, tests, local builds, managed previews and commits on the task branch.
-3. **Ship to `main`.** Level 2 plus handing the task branch to [Vorteo :: Builds](#builds-coordinator) to integrate into `main` and publish interface-only changes, which need no restart.
+3. **Ship to `main`.** Level 2 plus handing the task branch to the [build role](#build-role) to integrate into `main` without installing it.
 4. **Ship and install.** Level 3 plus delivery to the running installation. Host threads deliver Lab interface edits directly. Changes requiring a runtime install follow the tracked installation workflow.
 
 Map the request to a level without asking when it is clear:
@@ -53,7 +53,7 @@ Otherwise ask once through `update_questions`: "What authorization level should 
 
 - The newest explicit level for a task controls. Do not ask again for actions it includes. Clarifying scope is not an authorization question.
 - A level covers its task only. It never carries into a new task.
-- Levels never bypass other gates. Restarts still need an approval decision in installation controls: automatic where the owner's policy allows it, otherwise the owner's, or the installation lead's when the owner has delegated approvals. The installed `installation-maintenance` skill names that lead. Force-pushing `main` stays forbidden, and publication hygiene, wire compatibility and external-post authorization still apply.
+- Levels never bypass other gates. Restarts still need an approval decision in installation controls: automatic where the owner's policy allows it, otherwise the owner's, or the installation lead's when the owner has delegated approvals. The reviewed `installationLead` setting names that lead. Force-pushing `main` stays forbidden, and publication hygiene, wire compatibility and external-post authorization still apply.
 - Archiving belongs to no level. Offer it once delivery is verified, and archive only on request.
 - Record the level in the first journal entry's `machineContext` and carry it into handoffs and subagent prompts. A subagent or handoff never receives a higher level than its coordinator holds.
 - At Level 2 and higher, use a dedicated task checkout or worktree, except for authorized Host edits in the Lab live checkout described below. Reuse it for sequential work; create separate filesystem worktrees when concurrent edits need isolation. Read-only reviewers need no worktree. Never edit the primary checkout or discard another task's changes. See [task delivery](docs/task-delivery.md#start-in-a-task-worktree).
@@ -63,19 +63,21 @@ Otherwise ask once through `update_questions`: "What authorization level should 
 
 Release notes never contain AI-generated prefixes or authorship disclaimers. This exception overrides the general external-post attribution rule for release notes only. Publish one GitHub Release page per calendar version; promote its beta page to stable while preserving assets and both immutable channel tags. Follow the release publisher and [public release summaries](docs/release.md#public-release-summaries).
 
-## Builds coordinator
+<a id="builds-coordinator"></a>
 
-At Level 4 on a Lab, Host threads [claim and edit the live checkout or promote a local branch](docs/task-delivery.md#deliver-in-live-dev-mode) immediately. Coordinate overlapping files and respect snapshot locks. Verify the live interface and self-heal any active browser console errors reported by `node scripts/live-dev.mjs console-errors` ([live console errors and self-healing](docs/live-dev-mode.md#live-console-errors-and-self-healing)). Builds handles GitHub integration separately.
+## Build role
 
-Vorteo :: Builds owns build and release validation, GitHub integration, static publication, installation lifecycle operations and installation recovery. It serializes writes to GitHub `main`, static web publication and installation lifecycle state, including coordinator maintenance and approval decisions within its recorded grant. Published source, served interface and installed daemon can differ; record and verify each separately.
+Each installation assigns the build role to one coordinator. The build role owns build and release validation, GitHub integration, static publication, installation lifecycle operations and installation recovery, serializing writes to `main`, static web publication and installation lifecycle state, including coordinator maintenance and approvals within its recorded grant. See the installed `installation-maintenance` skill for request permissions. Record and verify published source, served interface and installed daemon separately.
 
-Carry the owner's authorization through delivery; routine phase transitions do not require another owner question. Builds owns execution choices within that scope. Follow [Standing delivery authority](docs/task-delivery.md#standing-delivery-authority) to distinguish technical work from decisions that actually need the owner.
+At Level 4 on a Lab, Host threads [claim and edit the live checkout or promote a local branch](docs/task-delivery.md#deliver-in-live-dev-mode) immediately. Coordinate overlapping files and respect snapshot locks. Verify the live interface and self-heal any active browser console errors reported by `node scripts/live-dev.mjs console-errors` ([live console errors and self-healing](docs/live-dev-mode.md#live-console-errors-and-self-healing)). The build role handles GitHub integration separately.
 
-- Read and follow [Builds delivery details](docs/task-delivery.md#builds-delivery-details) and [front doors](docs/task-delivery.md#front-doors) before preparing or handing off delivery. Existing feature and CI owners retain source defects. Use the [handoff contract](docs/task-delivery.md#handoff-contract); batch compatible deliveries and reuse valid evidence without weakening applicable gates.
-- While Builds owns your delivery, keep its step in Review on your checklist; see [waiting on Builds](docs/task-delivery.md#while-builds-owns-delivery).
-- `main` changes only through pull requests, Builds' included; the pre-push hook refuses direct pushes. Do not merge pull requests, create release tags, publish static web assets, submit restart, source update, coordinator or instruction requests, or approve requests outside Builds. `scripts/publish-main.mjs`, `scripts/vorteo-release.mjs tag`, `scripts/build-instance-web.mjs --destination` and the installation client's `request-*` commands refuse unless they run as Builds (`VORTEO_BUILDS=1`). Never set that variable outside the Builds thread. `scripts/publish-instance-web.mjs` has no guard because the coordinator runs it during installs; never run it yourself.
+Carry the owner's authorization through delivery without asking again at each phase; the build role owns execution choices within it ([standing delivery authority](docs/task-delivery.md#standing-delivery-authority)).
+
+- Before preparing or handing off delivery, read and follow [build role duties](docs/task-delivery.md#build-role-duties), [front doors](docs/task-delivery.md#front-doors) and the [handoff contract](docs/task-delivery.md#handoff-contract). Feature and CI owners keep source defects.
+- While the build role owns your delivery, keep its step in Review on your checklist; see [waiting on delivery](docs/task-delivery.md#while-the-build-role-owns-delivery).
+- `main` changes only through pull requests, the build role's included; the pre-push hook refuses direct pushes. Do not merge pull requests, create release tags, publish static web assets, submit restart, source update, coordinator or instruction requests, or approve requests outside the build role. `scripts/publish-main.mjs`, `scripts/vorteo-release.mjs tag`, `scripts/build-instance-web.mjs --destination` and the installation client's `request-*` commands refuse unless they run as the build role (`VORTEO_BUILDS=1`). Never set that variable anywhere else. `scripts/publish-instance-web.mjs` has no guard because the coordinator runs it during installs; never run it yourself.
 - Deliver through a [pull request](docs/task-delivery.md#deliver-to-main-through-a-pull-request) with a merge commit. At Level 4, an installation used to develop Vorteo installs first, through live edits for a Lab interface, guarded static publication for a Reliable interface, or the tracked lifecycle workflow for runtime changes, then merges the same day; Level 3 merges source only. An installation that follows a release channel installs only tagged releases. Required checks are a floor, never a substitute for integration checks, independent review, rollback plans or installation acceptance.
-- [Release tags](docs/release.md#vorteo-releases): an owner installation's Builds may tag beta after its install passes acceptance; stable needs the owner's request and a beta tag on the same commit. Never move, delete or reuse a tag, or create one matching upstream release triggers such as `v*`.
+- [Release tags](docs/release.md#vorteo-releases): an owner installation's build role may tag beta after its install passes acceptance; stable needs the owner's request and a beta tag on the same commit. Never move, delete or reuse a tag, or create one matching upstream release triggers such as `v*`.
 
 ### Bounded delegation and workspace ownership
 
@@ -146,11 +148,11 @@ Use a sealed production build when checking production behavior or when the owne
 
 ### Required restart control path
 
-Only [Builds](#builds-coordinator) submits and follows restart, source-update and coordinator requests, by the [restart control path](docs/task-delivery.md#restart-control-path). Every Host or Dev daemon restart, supervisor replacement and finish-turns hold uses the coordinator's tracked lifecycle workflow, visible in installation controls with live status, cancellation and an approval decision; chat approval never substitutes. Never call daemon drain/restart RPCs directly, use launchctl, supervisorctl, Docker restart, kill or a private polling loop to manage a Host/Dev daemon, or create an invisible hold. If the workflow cannot represent an operation, report the gap and extend the workflow first.
+Only the [build role](#build-role) submits and follows restart, source-update and coordinator requests, by the [restart control path](docs/task-delivery.md#restart-control-path). Every Host or Dev daemon restart, supervisor replacement and finish-turns hold uses the coordinator's tracked lifecycle workflow, visible in installation controls with live status, cancellation and an approval decision; chat approval never substitutes. Never call daemon drain/restart RPCs directly, use launchctl, supervisorctl, Docker restart, kill or a private polling loop to manage a Host/Dev daemon, or create an invisible hold. If the workflow cannot represent an operation, report the gap and extend the workflow first.
 
 - Before handing host work back to the owner, inspect the available skills, tools and installed clients for a supported operation. Use them within the task's authorization. Being in the container or lacking a host shell does not by itself require a continuity prompt.
 - For Host or Dev daemon restart requests and status queries, read the installed `installation-maintenance` skill and use its scoped client. Use `request-restart` only after preparation and validation, and use `restart-status` to inspect an existing request. Follow the installed approval policy: observe automatic approval, route a required decision to the delegated installation lead, or return the exact approval link to the owner when neither applies. Do not ask for an additional owner decision when the recorded policy already covers it. The client cannot grant approval or host-shell access. Do not substitute a host continuity prompt for these supported operations. See [restart routing](docs/host-handoff.md#use-supported-operations-first).
-- For daemon or protocol deployment, Builds follows the [source update route](docs/task-delivery.md#source-updates): guarded static publication for interface-only changes, otherwise the advertised source updater, with a handoff only when both are unavailable or concretely refused. A plain restart does not install code. Preview-only requests still stop at preview delivery.
+- For daemon or protocol deployment, the build role follows the [source update route](docs/task-delivery.md#source-updates): guarded static publication for interface-only changes, otherwise the advertised source updater, with a handoff only when both are unavailable or concretely refused. A plain restart does not install code. Preview-only requests still stop at preview delivery.
 - Use the managed preview helper for authorized preview lifecycle operations. A plain restart does not install source or publish the interface. Source updates require the separate advertised capability.
 - Prepare a self-contained host handoff only for remaining work that available tools cannot perform, or when a concrete access or policy failure blocks the supported route. State what you inspected or attempted and the exact blocker. Complete supported operations and container work first. Do not send the owner individual diagnostic commands to run and relay back.
 - In a handoff, include the objective, verified findings, relevant paths, changes already made, validation evidence, remaining work, acceptance checks and unresolved decisions. Tell the receiving agent to gather its own diagnostics and carry the task through completion.
@@ -187,15 +189,15 @@ Every test costs CI time on every push and maintenance on every change. This bud
 
 ## Finish the task
 
-- “Ship it” grants [Level 4](#authorization-levels). Follow the [Lab, static or runtime delivery route](#builds-coordinator).
-- Builds alone delivers to `main` through a pull request with `node scripts/publish-main.mjs`, tags releases, prepares Host updates with `scripts/prepare-host-delivery.mjs`, and records published source, served interface and installed daemon revisions separately. See [task delivery](docs/task-delivery.md).
+- “Ship it” grants [Level 4](#authorization-levels). Follow the [Lab, static or runtime delivery route](#build-role).
+- The build role alone delivers to `main` through a pull request with `node scripts/publish-main.mjs`, tags releases, prepares Host updates with `scripts/prepare-host-delivery.mjs`, and records published source, served interface and installed daemon revisions separately. See [task delivery](docs/task-delivery.md).
 - Before reporting “shipped”, verify the remote branch contains the task commits and confirm delivery to the running installation. Report each separately, including any blocker.
-- “Push” means [Level 3](#authorization-levels) through Builds unless the owner names another destination. Never force-push `main`.
+- “Push” means [Level 3](#authorization-levels) through the build role unless the owner names another destination. Never force-push `main`.
 
 - Review the README when shipped user-facing behavior changes; update it when the overview or onboarding changes. Keep each Power Tools item to one short paragraph and put detailed behavior in [Vorteo customizations](docs/vorteo-customizations.md). Follow the [writing rules](docs/writing.md); preserve the author's animation and other demos.
 - Report what changed, validation results and remaining limitations. Link the README update or explain why the change does not affect it.
 - Follow the task's authorization level. A request for a preview is Level 2 and stops before integrating or publishing.
-- When the user says a change goes to `next`, preserve that PR destination through delivery. Follow [release branch discipline](docs/release.md#release-branch-discipline).
+- When the user says a change goes to `next`, preserve that PR destination through delivery. Follow [release branch discipline](docs/release.md#release-branches).
 
 ## Find the code
 

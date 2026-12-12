@@ -1,6 +1,6 @@
 ---
 name: paseo
-description: Vorteo reference for managing projects, workspaces, workspace scripts, agents, task checklists, schedules, and heartbeats; prepare implementation plans and carry approved plans into new threads.
+description: Vorteo reference for managing projects, workspaces, workspace scripts, agents, task checklists, schedules, heartbeats, inline media previews and question-card attachments; prepare implementation plans and carry approved plans into new threads.
 ---
 
 Vorteo is a remote daemon that manages coding agents, terminals. Control it through MCP tools or the CLI.
@@ -26,6 +26,45 @@ Vorteo displays the checklist at the bottom of the thread and combines checklist
 Before starting an authorized checklist item, call `update_checklist` with operation update, its returned id, and status `in_progress`. Set `activeForm` to a short description of the current activity. Normally keep one item `in_progress` per agent; multiple active items must reflect work actually running in parallel. Leave future and proposed work pending. Update status at work transitions, not only at the end of the turn: mark completed only after the stated acceptance checks pass, then mark the next item `in_progress` before working on it. Agents may set or clear blocked status on any checklist item at their discretion. Use blocked for work that cannot proceed, describe the blocker, and return it to pending or in_progress when ready. Blocked remains incomplete and does not require a dependency. If you switch away from otherwise actionable work, return it to pending and record what remains; use `blockedBy` for actual prerequisite task IDs. An actively running build or worker may remain `in_progress` while it runs. On continuation or handoff, read the checklist and reconcile stale states with the actual work before proceeding. Use the equivalent native status updates for provider-owned tasks. Do not infer completion from a worker finishing, an agent becoming idle, or a successful tool call alone.
 
 Use checklists for substantial multi-step work. Update the existing items as progress changes; do not append duplicate copies on each turn. Check off an item when its completion criteria hold, retain unfinished or blocked items, and explain material scope changes. Worker completion alone does not complete its parent's integration or acceptance item. Checklist updates do not grant permission to delegate, publish, deploy, or restart services.
+
+## Share media in a conversation or question
+
+For a clip the owner can play in the thread, link its original file with ordinary Markdown. Use a path on the host that owns the workspace. For example, `[Listen to the opening](./media/opening.mp3)` or `[Watch the rough cut](./media/rough-cut.mp4)`. A supported clip opens an inline player with seeking and Download. Videos also have a full-screen control. Keep the source file in place for subsequent playback.
+
+When the owner needs to compare alternatives, call `update_questions` with a `choice` or `multi` input. Put each clip in the corresponding option’s `media` array. Each new item takes an absolute path readable by the question’s daemon and an optional caption. Images use the same field. Audio and video reference a specific file revision. If a render changes, attach the new revision to the choice.
+
+For example, adapt these paths to real files, generate a fresh question UUID, and include the relevant checklist IDs in `blocks` when the decision holds up work.
+
+```json
+{
+  "mutation": {
+    "operation": "ask",
+    "id": "b879ec29-7af8-4d68-a56d-f0cbb6370eb5",
+    "question": "Which opening should we use for the weekly video?",
+    "why": "The editor needs the opening before timing the rest of the cut.",
+    "recommendedDefault": "Use the synth opening.",
+    "recommendedOptionIds": ["synth"],
+    "input": {
+      "kind": "choice",
+      "options": [
+        {
+          "id": "synth",
+          "label": "Synth opening",
+          "media": [
+            { "path": "/workspace/media/synth.mp3", "caption": "Soundtrack" },
+            { "path": "/workspace/media/synth-cut.mp4", "caption": "Cut with soundtrack" }
+          ]
+        },
+        {
+          "id": "chimes",
+          "label": "Chime opening",
+          "media": [{ "path": "/workspace/media/chime-cut.mp4", "caption": "Alternate cut" }]
+        }
+      ]
+    }
+  }
+}
+```
 
 ## Connected hosts
 

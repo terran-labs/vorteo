@@ -1,4 +1,5 @@
 import type { PhysicalTrafficOutcome } from "./runtime-metrics.js";
+export { OutboundFrameQueue, type OutboundFramePriority } from "./outbound-queue.js";
 
 // OOM backstop for a socket whose client stopped draining. A daemon normally has
 // 1-10 physical sockets (tens at the outside), so 64 MiB bounds abandoned queues
@@ -120,6 +121,88 @@ export async function sendBoundedPhysicalFrameAndWait(params: {
     }
   });
   return true;
+}
+
+export function sendBoundedPhysicalFrameOrWait(params: {
+  socket: BoundedPhysicalSocket;
+  frame: string | Uint8Array | ArrayBuffer;
+  frameBytes?: number;
+  onHighWater: () => void;
+  observe?: (outcome: PhysicalTrafficOutcome, bytes: number) => void;
+}): void | Promise<void> {
+  const { socket, frame, frameBytes = outboundFrameByteLength(frame), onHighWater } = params;
+  const observe = safeObserver(params.observe);
+  observe("attempted", frameBytes);
+  if (socket.readyState !== 1) {
+    observe("rejected", frameBytes);
+    throw new Error("Source is closed");
+  }
+  if (!physicalSocketHasCapacity(socket, frameBytes)) {
+    observe("rejected", frameBytes);
+    onHighWater();
+    throw new Error("Source is closed");
+  }
+
+  let completionObserved = false;
+  const complete = (outcome: PhysicalTrafficOutcome) => {
+    if (completionObserved) return;
+    completionObserved = true;
+    observe(outcome, frameBytes);
+  };
+
+  let inSyncSend = true;
+  let syncSettled = false;
+  let syncError: unknown;
+  let hasSyncError = false;
+  let deferredResolve: (() => void) | null = null;
+  let deferredReject: ((error: unknown) => void) | null = null;
+  let result: void | Promise<void>;
+  try {
+    result = socket.send(frame, (error) => {
+      if (inSyncSend) {
+        syncSettled = true;
+        if (error) {
+          hasSyncError = true;
+          syncError = error;
+        }
+        return;
+      }
+      complete(error ? "failed" : "completed");
+      if (error) deferredReject?.(error);
+      else deferredResolve?.();
+    });
+  } catch (error) {
+    observe("rejected", frameBytes);
+    throw error;
+  } finally {
+    inSyncSend = false;
+  }
+  observe("accepted", frameBytes);
+
+  if (syncSettled) {
+    complete(hasSyncError ? "failed" : "completed");
+    return hasSyncError ? Promise.reject(syncError) : undefined;
+  }
+  if (result && typeof result.then === "function") {
+    return result.then(
+      () => {
+        complete("completed");
+        return undefined;
+      },
+      (error) => {
+        complete("failed");
+        throw error;
+      },
+    );
+  }
+  if (socket.send.length < 2) {
+    complete("completionUnknown");
+    return undefined;
+  }
+  return new Promise<void>((resolve, reject) => {
+    deferredResolve = resolve;
+    deferredReject = reject;
+  });
 }
 
 export function physicalSocketHasCapacity(
