@@ -5213,6 +5213,13 @@ export class DaemonClient {
     ) {
       throw new Error("Update the host to preview or audit profile switches.");
     }
+    if (
+      target.recordedContext &&
+      this.lastServerInfoMessage?.features?.agentProfileSwitchRecordedContext !== true
+    ) {
+      // An older host would ignore the field and carry the session again.
+      throw new Error("Update the host to continue a carried thread with recorded context.");
+    }
     const requestId = this.createRequestId();
     const message = SessionInboundMessageSchema.parse({
       type: "agent.profile.switch.request",

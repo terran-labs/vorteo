@@ -377,7 +377,7 @@ export interface ProfileSwitchEndpoint {
   profileName?: string;
 }
 
-/** Marks where a thread moved to another account or profile and started a new native session. */
+/** Marks where a thread moved to another account or profile. */
 export interface ProfileSwitchTimelineItem {
   type: "profile_switch";
   switchId: string;
@@ -386,6 +386,13 @@ export interface ProfileSwitchTimelineItem {
   to: ProfileSwitchEndpoint;
   /** Characters of recorded conversation given to the new session as context. */
   carriedContextChars: number;
+  /** True when the native session itself was carried to the target account and resumed. */
+  nativeSession?: boolean;
+  /**
+   * True when the owner chose recorded context after a turn failed on the session an earlier
+   * switch carried, and the thread continued in a new session. Older clients show a plain switch.
+   */
+  carryAbandoned?: boolean;
 }
 
 export interface PluginTimelineItem {

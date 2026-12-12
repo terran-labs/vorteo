@@ -143,6 +143,7 @@ import {
 } from "./rewind.js";
 import { normalizeProviderReplayTimestamp } from "../../provider-history-timestamps.js";
 import { claudeConfigDir, claudeProjectDirSync, claudeTranscriptPath } from "./project-dir.js";
+import { carryClaudeSession, readClaudeSettingsEnv, sameFile } from "./session-carry.js";
 import {
   acquireClaudeStartSlot,
   claudeDebugLogFile,
@@ -191,6 +192,7 @@ import {
   type ImportProviderSessionContext,
   type ImportProviderSessionInput,
   type ListImportableSessionsOptions,
+  type NativeSessionLocation,
   type McpServerConfig,
   type ProviderCatalog,
   type ProviderRefreshContext,
@@ -1172,6 +1174,36 @@ function isPermissionMode(value: string | undefined): value is PermissionMode {
   return typeof value === "string" && VALID_CLAUDE_MODES.has(value);
 }
 
+/**
+ * The service a Claude Code process launched with `env` talks to. A session's signed thinking
+ * and tool history come from that service, so only an account on the same one resumes it.
+ */
+function claudeBackend(env: NodeJS.ProcessEnv): string {
+  const endpoint =
+    env.ANTHROPIC_BASE_URL?.trim().replace(/\/+$/, "") || "https://api.anthropic.com";
+  const transports = CLAUDE_TRANSPORTS.filter((name) =>
+    isTruthyEnvValue(env[`CLAUDE_CODE_USE_${name}`]),
+  );
+  return [endpoint, ...transports].join(" ");
+}
+
+const CLAUDE_TRANSPORTS = ["BEDROCK", "VERTEX", "FOUNDRY"];
+const CLAUDE_BACKEND_KEYS = [
+  "ANTHROPIC_BASE_URL",
+  ...CLAUDE_TRANSPORTS.map((name) => `CLAUDE_CODE_USE_${name}`),
+];
+
+/**
+ * `claudeBackend` for an account, counting what its own `settings.json` declares: Claude Code
+ * applies that file's `env` over the launch environment. Unsure when the file cannot be read.
+ */
+async function claudeAccountBackend(
+  env: NodeJS.ProcessEnv,
+): Promise<{ backend: string; unsure: boolean }> {
+  const declared = await readClaudeSettingsEnv(claudeConfigDir(env), CLAUDE_BACKEND_KEYS);
+  return { backend: claudeBackend({ ...env, ...declared }), unsure: declared === null };
+}
+
 function isTruthyEnvValue(value: string | undefined): boolean {
   const normalized = value?.trim().toLowerCase();
   return (
@@ -2142,6 +2174,54 @@ export class ClaudeAgentClient implements AgentClient {
       resumeSession: this.resumeSession.bind(this),
       ...(renamedTitle ? { config: { title: renamedTitle } } : {}),
     });
+  }
+
+  async locateNativeSession(
+    handle: AgentPersistenceHandle,
+    launchEnv?: Record<string, string>,
+  ): Promise<NativeSessionLocation | null> {
+    if (!(handle.nativeHandle ?? handle.sessionId)) return null;
+    const env = this.buildProviderEnv(launchEnv);
+    const { backend, unsure } = await claudeAccountBackend(env);
+    return {
+      handle,
+      home: claudeConfigDir(env),
+      backend,
+      ...(unsure ? { backendUnsure: true } : {}),
+    };
+  }
+
+  /** Copies another Claude account's session into this account's config directory. */
+  async carryNativeSession(
+    source: NativeSessionLocation,
+    launchEnv?: Record<string, string>,
+  ): Promise<AgentPersistenceHandle | null> {
+    const sessionId = source.handle.nativeHandle ?? source.handle.sessionId;
+    if (!sessionId || (await isPrivateAcceptanceNativeSession("claude", sessionId))) return null;
+    const env = this.buildProviderEnv(launchEnv);
+    const own = await claudeAccountBackend(env);
+    if (source.backend !== own.backend) return null;
+    // A profile change stays in one config directory, whose settings then cannot differ.
+    if (
+      (source.backendUnsure || own.unsure) &&
+      !(await sameFile(source.home, claudeConfigDir(env)))
+    )
+      return null;
+    const { cwd } = coerceSessionMetadata(source.handle.metadata);
+    const carried = await carryClaudeSession({
+      sessionId,
+      cwd,
+      sourceConfigDir: source.home,
+      targetConfigDir: claudeConfigDir(env),
+    });
+    if (!carried) return null;
+    // The target's own configuration applies; none of the source account's settings ride along.
+    return {
+      provider: "claude",
+      sessionId,
+      nativeHandle: sessionId,
+      metadata: { provider: "claude", ...(cwd ? { cwd } : {}) },
+    };
   }
 
   async assertPublicHistory(

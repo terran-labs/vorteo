@@ -1294,7 +1294,9 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
             return <CompactionMarker item={item} />;
 
           case "profile_switch":
-            return <ProfileSwitchMarker item={item} serverId={resolvedServerId} />;
+            return (
+              <ProfileSwitchMarker item={item} serverId={resolvedServerId} agentId={agentId} />
+            );
 
           case "plugin":
             return (

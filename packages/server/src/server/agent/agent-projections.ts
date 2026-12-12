@@ -165,6 +165,14 @@ function creatorFields(agent: ManagedAgent) {
   };
 }
 
+/** The carried switch whose session failed before any turn completed on it, while that holds. */
+function projectFailedCarry(
+  switches: StoredAgentRecord["profileSwitches"],
+): Pick<AgentSnapshotPayload, "failedCarrySwitchId"> {
+  const latest = switches?.at(-1);
+  return latest?.unconfirmedCarry?.failed ? { failedCarrySwitchId: latest.marker.switchId } : {};
+}
+
 export function toAgentPayload(
   agent: ManagedAgent,
   options?: ProjectionOptions,
@@ -182,6 +190,7 @@ export function toAgentPayload(
     ...(agent.questions === undefined ? {} : { questions: snapshotQuestions(agent.questions) }),
     id: agent.id,
     ...projectLaunchMetadata(agent.config),
+    ...projectFailedCarry(agent.profileSwitches),
     provider: agent.provider,
     cwd: agent.cwd,
     ...(agent.workspaceId ? { workspaceId: agent.workspaceId } : {}),
@@ -305,6 +314,7 @@ export function buildStoredAgentPayload(
     questions: snapshotQuestions(record.questions),
     id: record.id,
     ...projectLaunchMetadata(record.config),
+    ...projectFailedCarry(record.profileSwitches),
     provider: record.provider,
     cwd: record.cwd,
     ...(record.workspaceId ? { workspaceId: record.workspaceId } : {}),
