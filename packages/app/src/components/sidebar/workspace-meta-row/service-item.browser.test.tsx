@@ -41,7 +41,9 @@ it("keeps the preview icon on the title line and restores the named service in P
     act(() => root.render(<ServiceItem summary={summary} iconOnly />));
     expect(container.textContent).toBe("");
     const icon = container.querySelector('[data-testid="workspace-service"]');
-    expect(icon?.getAttribute("aria-label")).toBe("workspace.status.serviceRunning: preview");
+    expect(icon?.getAttribute("aria-label")).toBe(
+      "sidebar.workspace.status.serviceRunning: preview",
+    );
     expect(icon?.getBoundingClientRect().height).toBe(20);
     act(() => root.render(<ServiceItem summary={summary} />));
     expect(container.textContent).toBe("preview");
