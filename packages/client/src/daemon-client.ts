@@ -1662,6 +1662,7 @@ export class DaemonClient {
   private runtimeMetrics: DaemonClientRuntimeMetrics | null = null;
   private pingProbe: PingProbe | null = null;
   private connectionVerification: DaemonTransport | null = null;
+  private inboundFrameCount = 0;
   private livenessHeartbeatTimer: ReturnType<typeof setTimeout> | null = null;
   private lastLivenessRttMs: number | null = null;
   private consecutiveLivenessFailures = 0;
@@ -1925,6 +1926,7 @@ export class DaemonClient {
         }),
         transport.onMessage((data) => {
           if (this.transport !== transport) return;
+          this.inboundFrameCount += 1;
           const bytes = asUint8Array(data);
           try {
             if (typeof data === "string" || bytes)
@@ -2030,11 +2032,15 @@ export class DaemonClient {
     const transport = this.transport;
     if (!transport || this.connectionVerification === transport) return;
     this.connectionVerification = transport;
+    const inboundFramesAtSend = this.inboundFrameCount;
     // A session probe has its own deadline, independent of a heartbeat that the OS
     // may have suspended. A successful response also proves the session can serve RPCs.
     void this.ping({ timeoutMs: 3_000 })
       .catch((error: unknown) => {
         if (this.transport !== transport || this.connectionState.status !== "connected") return;
+        // A busy page can process its pong seconds late. Frames that arrived on this transport
+        // since the probe was sent show the socket is alive, so the check is inconclusive.
+        if (isWaiterTimeoutError(error) && this.inboundFrameCount !== inboundFramesAtSend) return;
         this.disposeTransport(1001, "Connection verification failed");
         this.scheduleReconnect({
           reason: error instanceof Error ? error.message : String(error),

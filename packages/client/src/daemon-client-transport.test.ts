@@ -143,6 +143,34 @@ describe("daemon-client transport helpers", () => {
     expect(() => transport.close(1001, "Connection timed out")).not.toThrow();
   });
 
+  test("createWebSocketTransportFactory still closes a socket that rejects the close code", () => {
+    // Browsers and Node's built-in WebSocket accept only 1000 or 3000-4999.
+    const closeCalls: Array<[number?, string?]> = [];
+    const browserSocket = {
+      readyState: 1,
+      send: vi.fn(),
+      close: (code?: number, reason?: string) => {
+        if (code !== undefined && code !== 1000 && (code < 3000 || code > 4999)) {
+          throw new Error(`The close code must be either 1000, or between 3000 and 4999.`);
+        }
+        closeCalls.push([code, reason]);
+      },
+    };
+    const lenientSocket = { readyState: 1, send: vi.fn(), close: vi.fn() };
+
+    createWebSocketTransportFactory(() => browserSocket)({ url: "ws://example.test" }).close(
+      1001,
+      "Reconnecting",
+    );
+    createWebSocketTransportFactory(() => lenientSocket)({ url: "ws://example.test" }).close(
+      1001,
+      "Reconnecting",
+    );
+
+    expect(closeCalls).toEqual([[undefined, undefined]]);
+    expect(lenientSocket.close.mock.calls).toEqual([[1001, "Reconnecting"]]);
+  });
+
   test("describeTransportClose prefers reason, then message, then code", () => {
     expect(describeTransportClose({ reason: "peer closed" })).toBe("peer closed");
     expect(describeTransportClose({ message: "closed" })).toBe("closed");

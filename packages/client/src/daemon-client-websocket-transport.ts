@@ -83,6 +83,11 @@ export function createWebSocketTransportFactory(factory: WebSocketFactory): Daem
         const suppressEarlyCloseError = bindTemporaryEarlyCloseErrorHandler(ws);
         try {
           ws.close(code, reason);
+        } catch (error) {
+          // Browsers and Node's built-in WebSocket can reject reserved close codes such
+          // as 1001. Retry without a code so the replaced socket still closes.
+          if (code === undefined) throw error;
+          ws.close();
         } finally {
           if (typeof ws.on !== "function" && typeof ws.addEventListener !== "function") {
             suppressEarlyCloseError();

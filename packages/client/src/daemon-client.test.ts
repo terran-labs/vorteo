@@ -832,6 +832,15 @@ class FakeDaemon {
     this.onClose({ reason });
   }
 
+  daemonSendsFrame(): void {
+    this.onMessage(
+      wrapSessionMessage({
+        type: "pong",
+        payload: { requestId: "unrelated", clientSentAt: 0, serverReceivedAt: 0, serverSentAt: 0 },
+      }),
+    );
+  }
+
   triggerError(event?: unknown): void {
     this.onError(event);
   }
@@ -3023,6 +3032,42 @@ test("foreground verification preserves a healthy socket and deduplicates simult
   expect(client.getConnectionState()).toEqual({ status: "connected" });
   expect(daemon.pingTimestamps()).toEqual(["0s"]);
   expect(daemon.closesFromClient()).toEqual([]);
+});
+
+test("foreground verification keeps a socket that delivers frames while its pong is late", async () => {
+  useHeartbeatClock();
+  const daemon = new FakeDaemon();
+  daemon.daemonGoesSilent();
+  let attempts = 0;
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "busy-resume",
+    logger: noopLogger,
+    transportFactory: () => {
+      attempts += 1;
+      return daemon.transport;
+    },
+  });
+  clients.push(client);
+  const connection = client.connect();
+  daemon.openConnection();
+  await connection;
+
+  client.ensureConnected({ verify: true });
+  await vi.advanceTimersByTimeAsync(1_000);
+  daemon.daemonSendsFrame();
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(client.getConnectionState()).toEqual({ status: "connected" });
+  expect(attempts).toBe(1);
+  expect(daemon.closesFromClient()).toEqual([]);
+
+  // The check was inconclusive, so the next one runs, and a silent socket is still replaced.
+  client.ensureConnected({ verify: true });
+  await vi.advanceTimersByTimeAsync(3_000);
+  expect(attempts).toBe(2);
+  expect(daemon.closesFromClient()).toEqual([
+    { code: 1001, reason: "Connection verification failed" },
+  ]);
 });
 
 test("an obsolete foreground probe cannot close a replacement connection", async () => {
