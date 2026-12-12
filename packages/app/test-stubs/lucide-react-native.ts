@@ -125,6 +125,7 @@ export const ShieldQuestionMark = StubIcon;
 export const Smartphone = StubIcon;
 export const Split = StubIcon;
 export const Square = StubIcon;
+export const SquareMinus = StubIcon;
 export const SquarePen = StubIcon;
 export const SquareTerminal = StubIcon;
 export const Star = StubIcon;

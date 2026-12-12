@@ -1,17 +1,21 @@
 import { useCallback, useMemo, useRef, useState } from "react";
-import { Text, View } from "react-native";
+import { Platform, Text, View } from "react-native";
+import { CheckSquare, Info, Square, SquareMinus } from "lucide-react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { resolveProviderType } from "@getpaseo/protocol/provider-preferences";
 import type { AgentModelDefinition } from "@getpaseo/protocol/agent-types";
 import type { SharedProviderPreferences } from "@getpaseo/protocol/messages";
 import { AdaptiveModalSheet } from "@/components/adaptive-modal-sheet";
 import { Button } from "@/components/ui/button";
+import { PressHighlight } from "@/components/ui/press-highlight";
+import { ScrollView } from "@/components/ui/scroll-view";
 import { SelectField } from "@/components/ui/select-field";
 import { readExecutionInstallation } from "@/execution-installation/policy";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
-import { settingsStyles } from "@/styles/settings";
+import { hoverStyle } from "@/styles/hover";
+import { settingsStyles, TOUCH_ROW_MIN_HEIGHT } from "@/styles/settings";
 import { toErrorMessage } from "@/utils/error-messages";
 import {
   useSharedProviderProfiles,
@@ -53,24 +57,133 @@ function profileStatus(
   if (current === id) return "Already on this model";
   return isSuccessor(current, id) ? "Same family upgrade" : "Different model";
 }
-function ToggleChoice({
-  selected,
-  busy,
-  id,
-  onChange,
-}: {
-  selected: boolean;
-  busy: boolean;
-  id: string;
-  onChange: React.Dispatch<React.SetStateAction<Set<string>>>;
-}) {
-  const change = useCallback(() => onChange((previous) => toggle(previous, id)), [id, onChange]);
+type Selection = React.Dispatch<React.SetStateAction<Set<string>>>;
+
+function DetailsButton({ title, info }: { title: string; info: string }) {
+  const [open, setOpen] = useState(false);
+  const show = useCallback(() => setOpen(true), []);
+  const close = useCallback(() => setOpen(false), []);
+  const header = useMemo(() => ({ title }), [title]);
   return (
-    <Button variant={selected ? "default" : "outline"} disabled={busy} onPress={change}>
-      {selected ? "Selected" : "Select"}
-    </Button>
+    <>
+      <Button
+        variant="ghost"
+        size="sm"
+        leftIcon={Info}
+        accessibilityLabel={"Details for " + title}
+        onPress={show}
+      />
+      {open ? (
+        <AdaptiveModalSheet visible header={header} onClose={close}>
+          <Text style={settingsStyles.rowTitle}>{info}</Text>
+          <Button onPress={close}>Done</Button>
+        </AdaptiveModalSheet>
+      ) : null}
+    </>
   );
 }
+
+function CheckRow({
+  label,
+  summary,
+  info,
+  checked,
+  busy,
+  onPress,
+}: {
+  label: string;
+  summary: string;
+  info?: string;
+  checked: boolean | "mixed";
+  busy: boolean;
+  onPress: () => void;
+}) {
+  const iconWhenSelected = checked === "mixed" ? SquareMinus : CheckSquare;
+  const Icon = checked ? iconWhenSelected : Square;
+  const state = useMemo(() => ({ checked, disabled: busy }), [checked, busy]);
+  // React Native Web handles Enter for checkboxes but reserves Space for buttons.
+  const onKeyDown = useCallback(
+    (event: React.KeyboardEvent) => {
+      if (event.key !== " " || busy) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (!event.repeat) onPress();
+    },
+    [busy, onPress],
+  );
+  return (
+    <View style={styles.row}>
+      <PressHighlight
+        accessibilityRole="checkbox"
+        accessibilityLabel={label + ", " + summary}
+        accessibilityState={state}
+        aria-checked={checked}
+        {...(Platform.OS === "web" ? { onKeyDown } : {})}
+        disabled={busy}
+        onPress={onPress}
+        style={styles.choice}
+      >
+        <Icon size={18} color={checked ? styles.checked.color : styles.summary.color} />
+        <Text style={styles.name} numberOfLines={1}>
+          {label}
+        </Text>
+        <Text style={styles.summary} numberOfLines={1}>
+          {summary}
+        </Text>
+      </PressHighlight>
+      {info ? <DetailsButton title={label} info={info} /> : null}
+    </View>
+  );
+}
+
+function Choice({
+  id,
+  onChange,
+  ...props
+}: Omit<React.ComponentProps<typeof CheckRow>, "onPress"> & { id: string; onChange: Selection }) {
+  const change = useCallback(() => onChange((previous) => toggle(previous, id)), [id, onChange]);
+  return <CheckRow {...props} onPress={change} />;
+}
+
+function Checklist({
+  label,
+  ids,
+  selected,
+  onChange,
+  busy,
+  children,
+}: {
+  label?: string;
+  ids: string[];
+  selected: Set<string>;
+  onChange: Selection;
+  busy: boolean;
+  children: React.ReactNode;
+}) {
+  const all = selected.size === ids.length;
+  const selectAll = useCallback(() => onChange(new Set(all ? [] : ids)), [all, ids, onChange]);
+  return (
+    <View style={settingsStyles.card}>
+      {label ? (
+        <CheckRow
+          label={label}
+          summary={selected.size + " / " + ids.length}
+          checked={all || (selected.size ? "mixed" : false)}
+          busy={busy}
+          onPress={selectAll}
+        />
+      ) : null}
+      <ScrollView
+        nestedScrollEnabled
+        style={[styles.list, label ? settingsStyles.rowBorder : null]}
+        keyboardShouldPersistTaps="handled"
+      >
+        {children}
+      </ScrollView>
+    </View>
+  );
+}
+
 export function ModelUpgradeReview(props: Props) {
   const { serverId, provider, onClose } = props;
   const { config } = useDaemonConfig(serverId);
@@ -214,6 +327,7 @@ function ReviewForm({
       setBusy(false);
     }
   }, [resetScope, serverId, group, target]);
+  const showEnvironment = scopes.filter((scope) => scope.plans.length > 0).length > 1;
   const workspaceIds = useMemo(
     () => scopes.flatMap((scope) => scope.plans.map((plan) => scope.serverId + "/" + plan.id)),
     [scopes],
@@ -289,13 +403,6 @@ function ReviewForm({
     ],
     [],
   );
-  const selectAll = useCallback(
-    () =>
-      setWorkspaces(
-        (previous) => new Set(previous.size === workspaceIds.length ? [] : workspaceIds),
-      ),
-    [workspaceIds],
-  );
   const selectedModel = useMemo(() => (model ? { label: model.label } : null), [model]);
   const disabled = useMemo(
     () =>
@@ -305,7 +412,7 @@ function ReviewForm({
       snapshot.revision !== shared.revision,
     [busy, profiles.size, workspaces.size, compatible.length, snapshot.revision, shared.revision],
   );
-  const summary = [model?.label, reasoning, standardSpeed ? "Standard speed" : ""]
+  const targetSummary = [model?.label, reasoning, standardSpeed ? "Standard speed" : ""]
     .filter(Boolean)
     .join(" · ");
   const footer = useMemo(
@@ -314,7 +421,7 @@ function ReviewForm({
         <Button onPress={close}>Done</Button>
       ) : (
         <View style={styles.actions}>
-          <Text style={settingsStyles.rowHint}>{summary}</Text>
+          <Text style={settingsStyles.rowHint}>{targetSummary}</Text>
           <Button disabled={disabled} onPress={apply}>
             {busy
               ? "Working…"
@@ -325,7 +432,7 @@ function ReviewForm({
           </Button>
         </View>
       ),
-    [results, close, disabled, apply, busy, profiles.size, workspaces.size, summary],
+    [results, close, disabled, apply, busy, profiles.size, workspaces.size, targetSummary],
   );
   return (
     <AdaptiveModalSheet
@@ -382,86 +489,103 @@ function ReviewForm({
                 onChange={toggleSpeed}
               />
             ) : null}
-            <Text style={settingsStyles.rowTitle}>Saved profiles</Text>
-            <Text style={settingsStyles.rowHint}>
-              Profile edits apply to future launches across the installation. Permissions,
-              instructions and worker settings stay as saved.
-            </Text>
-            {!group.workflows.length ? (
-              <Text style={settingsStyles.rowHint}>No saved profiles for this provider.</Text>
-            ) : null}
-            {group.workflows.map((profile) => {
-              const current = profile.model ?? group.defaults.model;
-              const level = profile.thinkingOptionId ?? group.defaults.thinkingOptionId;
-              const selected = profiles.has(profile.id);
-              return (
-                <View key={profile.id} style={settingsStyles.row}>
-                  <View style={settingsStyles.rowContent}>
-                    <Text style={settingsStyles.rowTitle}>{profile.name}</Text>
-                    <Text style={settingsStyles.rowHint}>
-                      {[current || "Provider default", level || "Model default"].join(" · ")}
-                    </Text>
-                    <Text style={settingsStyles.rowHint}>
-                      {profileStatus(current, id, level, reasoning)}
-                    </Text>
-                  </View>
-                  <ToggleChoice
-                    selected={selected}
-                    busy={busy}
-                    id={profile.id}
-                    onChange={setProfiles}
-                  />
-                </View>
-              );
-            })}
-            <Text style={settingsStyles.rowTitle}>Existing workspaces</Text>
-            <Text style={settingsStyles.rowHint}>
-              Review idle and closed conversations using an older version in this family. The scan
-              skips modified profiles, workers, active turns and unavailable accounts.
-            </Text>
-            <Button variant="outline" disabled={busy || !compatible.length} onPress={scan}>
-              Scan workspaces
-            </Button>
-            {workspaceIds.length ? (
-              <Button variant="outline" disabled={busy} onPress={selectAll}>
-                {workspaces.size === workspaceIds.length
-                  ? "Clear selection"
-                  : "Select all eligible workspaces"}
-              </Button>
-            ) : null}
-            {scopes.map((scope) => (
-              <View key={scope.serverId}>
-                <Text style={settingsStyles.rowHint}>{scope.label + " · " + scope.message}</Text>
-                {scope.plans.map((plan) => {
-                  const key = scope.serverId + "/" + plan.id;
-                  const selected = workspaces.has(key);
-                  return (
-                    <View key={key} style={settingsStyles.row}>
-                      <View style={settingsStyles.rowContent}>
-                        <Text style={settingsStyles.rowTitle}>{plan.name}</Text>
-                        {plan.threads.map((thread) => (
-                          <Text key={thread.id} style={settingsStyles.rowHint}>
-                            {[
-                              thread.title || thread.profile?.name,
-                              thread.model,
-                              thread.thinkingOptionId,
-                            ]
-                              .filter(Boolean)
-                              .join(" · ")}
-                          </Text>
-                        ))}
-                      </View>
-                      <ToggleChoice
-                        selected={selected}
-                        busy={busy}
-                        id={key}
-                        onChange={setWorkspaces}
-                      />
-                    </View>
-                  );
-                })}
+            <View style={styles.section}>
+              <View style={styles.heading}>
+                <Text style={settingsStyles.rowTitle}>Saved profiles</Text>
+                <DetailsButton
+                  title="Saved profiles"
+                  info="Profile changes apply to future conversations. Permissions, instructions and worker settings stay as saved."
+                />
               </View>
-            ))}
+              {group.workflows.length ? (
+                <Checklist
+                  label={group.workflows.length > 1 ? "Select all profiles" : undefined}
+                  ids={group.workflows.map((profile) => profile.id)}
+                  selected={profiles}
+                  onChange={setProfiles}
+                  busy={busy}
+                >
+                  {group.workflows.map((profile) => {
+                    const current = profile.model ?? group.defaults.model;
+                    const level = profile.thinkingOptionId ?? group.defaults.thinkingOptionId;
+                    const summary = [current || "Provider default", level || "Model default"].join(
+                      " · ",
+                    );
+                    return (
+                      <Choice
+                        key={profile.id}
+                        id={profile.id}
+                        label={profile.name}
+                        summary={summary}
+                        info={[
+                          profile.name,
+                          summary,
+                          profileStatus(current, id, level, reasoning),
+                        ].join("\n")}
+                        checked={profiles.has(profile.id)}
+                        busy={busy}
+                        onChange={setProfiles}
+                      />
+                    );
+                  })}
+                </Checklist>
+              ) : (
+                <Text style={settingsStyles.rowHint}>No saved profiles for this provider.</Text>
+              )}
+            </View>
+            <View style={styles.section}>
+              <View style={styles.heading}>
+                <Text style={settingsStyles.rowTitle}>Existing workspaces</Text>
+                <DetailsButton
+                  title="Existing workspaces"
+                  info="Review idle and closed conversations using older versions in this family. The scan skips modified profiles, workers, active turns and unavailable accounts."
+                />
+              </View>
+              <Button variant="outline" disabled={busy || !compatible.length} onPress={scan}>
+                Scan workspaces
+              </Button>
+              {scopes.map((scope) => (
+                <Text key={scope.serverId} style={settingsStyles.rowHint}>
+                  {scope.label + " · " + scope.message}
+                </Text>
+              ))}
+              {workspaceIds.length ? (
+                <Checklist
+                  label="Select all workspaces"
+                  ids={workspaceIds}
+                  selected={workspaces}
+                  onChange={setWorkspaces}
+                  busy={busy}
+                >
+                  {scopes.map((scope) =>
+                    scope.plans.map((plan) => {
+                      const key = scope.serverId + "/" + plan.id;
+                      const details = plan.threads.map((thread) =>
+                        [
+                          thread.title || thread.profile?.name,
+                          thread.model,
+                          thread.thinkingOptionId,
+                        ]
+                          .filter(Boolean)
+                          .join(" · "),
+                      );
+                      return (
+                        <Choice
+                          key={key}
+                          id={key}
+                          label={showEnvironment ? scope.label + " · " + plan.name : plan.name}
+                          summary={selectionLabel(plan.threads.length, "thread")}
+                          info={[scope.label + " · " + plan.name, ...details].join("\n")}
+                          checked={workspaces.has(key)}
+                          busy={busy}
+                          onChange={setWorkspaces}
+                        />
+                      );
+                    }),
+                  )}
+                </Checklist>
+              ) : null}
+            </View>
             {snapshot.revision !== shared.revision ? (
               <Text style={settingsStyles.rowHint}>
                 Profiles changed. Reopen this review to see the latest settings.
@@ -476,6 +600,27 @@ function ReviewForm({
 }
 
 const styles = StyleSheet.create((theme) => ({
+  section: { gap: theme.spacing[2] },
+  heading: { flexDirection: "row", alignItems: "center", gap: theme.spacing[2] },
+  list: { flexGrow: 0, maxHeight: 264 },
+  row: {
+    flexDirection: "row",
+    alignItems: "center",
+    paddingRight: theme.spacing[1],
+    ...hoverStyle({ backgroundColor: theme.colors.surface2 }),
+  },
+  choice: {
+    flex: 1,
+    minWidth: 0,
+    minHeight: TOUCH_ROW_MIN_HEIGHT,
+    flexDirection: "row",
+    gap: theme.spacing[2],
+    paddingHorizontal: theme.spacing[2],
+    alignItems: "center",
+  },
+  name: { flex: 1, minWidth: 0, color: theme.colors.foreground, fontSize: theme.fontSize.base },
+  summary: { maxWidth: "47%", color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },
+  checked: { color: theme.colors.accentBright },
   body: { gap: theme.spacing[3] },
   actions: { gap: theme.spacing[1], maxWidth: "100%" },
 }));

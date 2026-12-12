@@ -430,9 +430,7 @@ abstract class UpgradePipeline<Ports extends UpgradePorts = UpgradePorts> {
     const expired = action === "expire";
     let detail = "Remaining steps cancelled. Completed steps were kept.";
     if (defer) detail = "Dev deferred. It will update when online and idle.";
-    if (expired)
-      detail =
-        "Installation wait expired. Completed steps were kept. Retry from Installation status.";
+    if (expired) detail = "Installation wait expired. Completed steps were kept.";
     const finishedAt = this.ports.now().toISOString();
     return this.projectJob(
       this.save(record, {
