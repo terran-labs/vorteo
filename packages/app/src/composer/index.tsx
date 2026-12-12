@@ -180,6 +180,13 @@ import { readClipboardImage } from "./clipboard-image";
 import { normalizeNativePastedImages, type NativePastedFile } from "./native-pasted-image";
 import { PluginResourceAttachmentPill, usePluginAttachmentPicker } from "@/plugins";
 import { resolveClientSlashCommand, type ClientSlashCommand } from "@/client-slash-commands";
+import { decideOwnerCommand, ownerCommandSubmission } from "./owner-command";
+import { useOwnerCommandConfirmation } from "./owner-command-confirm";
+import {
+  ComposerOwnerCommandNotice,
+  useOwnerCommandIntent,
+  useOwnerCommandTarget,
+} from "./owner-command-notice";
 import {
   appendWorkspaceFileAttachment,
   getWorkspaceFileAttachmentKey,
@@ -1299,6 +1306,9 @@ function ComposerContentImpl({
   const supportsMessageQueue = useSessionStore(
     (state) => state.sessions[serverId]?.serverInfo?.features?.durableMessageQueue === true,
   );
+  const supportsOwnerCommand = useSessionStore(
+    (state) => state.sessions[serverId]?.serverInfo?.features?.ownerCommand === true,
+  );
   const forgeAutoAttachRef = useRef<ReturnType<typeof useComposerForgeAutoAttach>>(null);
   const [isForgeResolving, setIsForgeResolving] = useState(false);
   const forgeConfiguration = useMemo(
@@ -1352,6 +1362,8 @@ function ComposerContentImpl({
   const clearSendError = useCallback(() => setSendError(null), []);
   useResetOnReconnect(serverId, clearSendError);
   // A host rejection stays visible until the owner edits the draft it describes.
+  const ownerCommandIntent = useOwnerCommandIntent(textSource, agentId);
+  const ownerCommandTarget = useOwnerCommandTarget(serverId);
   const editUserInput = useCallback(
     (text: string) => {
       setSendError(null);
@@ -1435,6 +1447,36 @@ function ComposerContentImpl({
       setSelectedAttachments,
       replaceUserInput,
     ],
+  );
+
+  const runOwnerCommand = useCallback(
+    (command: string, submittedText: string): boolean => {
+      if (!client || !agentId) return false;
+      if (blurOnSubmit) messageInputRef.current?.blur();
+      clearDraft("sent");
+      replaceUserInput("");
+      resetSuppression();
+      setSendError(null);
+      setIsProcessing(true);
+      // A refused command returns to the input, so the owner can send it another way.
+      const refuse = (message: string) => {
+        if (textSource.getSnapshot() === "") replaceUserInput(submittedText);
+        setSendError(message);
+      };
+      const run = async () => {
+        try {
+          const result = await client.runOwnerCommand(agentId, command);
+          if (!result.accepted) refuse(result.error ?? "The command could not be run.");
+        } catch (error) {
+          refuse(error instanceof Error ? toErrorMessage(error) : "The command could not be run.");
+        } finally {
+          setIsProcessing(false);
+        }
+      };
+      void run();
+      return true;
+    },
+    [agentId, blurOnSubmit, clearDraft, client, replaceUserInput, resetSuppression, textSource],
   );
 
   const runPluginClientSlashCommand = useCallback(
@@ -1760,6 +1802,44 @@ function ComposerContentImpl({
     [replaceUserInput, textSource, setSelectedAttachments, clearSentAttachments],
   );
 
+  /** True when the text was a command and is handled: run, or waiting on the owner's answer. */
+  const runConfirmedOwnerCommand = useCallback(
+    (command: string, text: string) => {
+      if (!runOwnerCommand(command, text)) setSendError("The command could not be run.");
+    },
+    [runOwnerCommand],
+  );
+  // The queue gesture clears the box before the question is answered.
+  const restoreDeclinedOwnerCommand = useCallback(
+    (text: string) => {
+      if (textSource.getSnapshot() === "") replaceUserInput(text);
+    },
+    [replaceUserInput, textSource],
+  );
+  const { ask: askBeforeOwnerCommand, sheet: ownerCommandSheet } = useOwnerCommandConfirmation({
+    target: ownerCommandTarget,
+    thread: hasAgent ? agentId : undefined,
+    run: runConfirmedOwnerCommand,
+    declined: restoreDeclinedOwnerCommand,
+  });
+  const submitOwnerCommand = useCallback(
+    (payload: MessagePayload, hasAttachments: boolean, gesture: "send" | "queue"): boolean => {
+      const { text, typed } = ownerCommandSubmission(payload, ownerCommandIntent.typedAsCommand);
+      const decision = decideOwnerCommand({
+        text,
+        hasAttachments,
+        supported: supportsOwnerCommand && hasAgent,
+        typed,
+        gesture,
+      });
+      if (decision.action === "message") return false;
+      if (decision.action === "run") return runOwnerCommand(decision.command, text);
+      askBeforeOwnerCommand(decision.command, text);
+      return true;
+    },
+    [askBeforeOwnerCommand, hasAgent, ownerCommandIntent, runOwnerCommand, supportsOwnerCommand],
+  );
+
   const handleSubmit = useCallback(
     (payload: MessagePayload) => {
       const outgoingAttachments = buildOutgoingAttachments(attachments);
@@ -1776,6 +1856,7 @@ function ComposerContentImpl({
         commands: pluginClientSlashCommands,
       });
       if (pluginSlashCommand && runPluginClientSlashCommand(pluginSlashCommand)) return;
+      if (submitOwnerCommand(payload, outgoingAttachments.length > 0, "send")) return;
 
       if (blurOnSubmit) {
         messageInputRef.current?.blur();
@@ -1790,6 +1871,7 @@ function ComposerContentImpl({
       pluginClientSlashCommands,
       runPluginClientSlashCommand,
       sendMessageWithContent,
+      submitOwnerCommand,
     ],
   );
 
@@ -1996,6 +2078,8 @@ function ComposerContentImpl({
         commands: pluginClientSlashCommands,
       });
       if (pluginSlashCommand && runPluginClientSlashCommand(pluginSlashCommand)) return;
+      // A command cannot wait in the queue. It runs now, and only once the owner confirms it.
+      if (submitOwnerCommand(payload, outgoingAttachments.length > 0, "queue")) return;
       setSendError(null);
       setIsProcessing(true);
       try {
@@ -2015,6 +2099,7 @@ function ComposerContentImpl({
       queueMessage,
       runClientSlashCommand,
       runPluginClientSlashCommand,
+      submitOwnerCommand,
     ],
   );
 
@@ -2432,14 +2517,32 @@ function ComposerContentImpl({
   const messageInputAutoFocus = autoFocus && isDesktopWebBreakpoint && hasFinePointer;
   const submitLoadingPressHandler = isAgentRunning ? handleCancelAgent : undefined;
   const sendErrorNode = useMemo(
-    () =>
-      // Failed, held or queued (#720): each renders differently, never one as another.
-      sendError ? (
-        <ComposerSendError serverId={serverId} message={sendError} style={styles.sendErrorText} />
-      ) : (
-        <ComposerQueuedNotice queuedAt={queuedAt} />
-      ),
-    [queuedAt, sendError, serverId],
+    () => (
+      <>
+        {sendError ? (
+          <ComposerSendError serverId={serverId} message={sendError} style={styles.sendErrorText} />
+        ) : (
+          <ComposerQueuedNotice queuedAt={queuedAt} />
+        )}
+        <ComposerOwnerCommandNotice
+          serverId={serverId}
+          agentId={hasAgent ? agentId : undefined}
+          textSource={textSource}
+          hasAttachments={selectedAttachments.length > 0}
+          intent={ownerCommandIntent}
+        />
+      </>
+    ),
+    [
+      agentId,
+      hasAgent,
+      ownerCommandIntent,
+      queuedAt,
+      selectedAttachments.length,
+      sendError,
+      serverId,
+      textSource,
+    ],
   );
   const githubEmptyText = githubSearchResultsQuery.isFetching
     ? t("composer.github.searching")
@@ -2516,6 +2619,7 @@ function ComposerContentImpl({
                 ref={forgeAutoAttachRef}
                 onResolvingChange={setIsForgeResolving}
               />
+              {ownerCommandSheet}
 
               {/* MessageInput handles everything: text, dictation, attachments, all buttons */}
               <RenderProfile id="MessageInput">
@@ -2529,6 +2633,7 @@ function ComposerContentImpl({
                   submissionError={sendErrorNode}
                   value={textSource.getSnapshot()}
                   onChangeText={editUserInput}
+                  onUserEdit={ownerCommandIntent.noteTyped}
                   onSubmit={handleSubmit}
                   hasExternalContent={hasExternalContent}
                   allowEmptySubmit={allowEmptySubmit}

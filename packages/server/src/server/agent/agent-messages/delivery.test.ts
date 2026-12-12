@@ -81,6 +81,44 @@ test("a queued child report and completion reach the recipient in one steer afte
   ]);
 });
 
+test("a message sent with an empty identifier cannot spoil the batch it shares", async () => {
+  const clock = createClock();
+  const sent: Array<{ prompt: AgentPromptInput; ownerCommandIds: readonly string[] }> = [];
+  const delivery = createAgentMessageDelivery({
+    schedule: clock.schedule,
+    dispatch: async (batch) => {
+      sent.push(batch);
+      return "steered";
+    },
+    onError: (error) => {
+      throw error;
+    },
+  });
+  // An agent chooses its own message's identifier; the owner's command record rides with it.
+  const receipt = delivery.enqueue({
+    recipientId: "parent",
+    messageId: "",
+    prompt: "From a worker",
+    source: { kind: "agent-message", agentId: "worker" },
+  });
+  delivery.enqueue({
+    recipientId: "parent",
+    messageId: "command-1",
+    prompt: "output",
+    source: { kind: "owner-command", command: "ls", outcome: "exited", exitCode: 0 },
+  });
+  clock.advance(2000);
+  await delivery.close();
+  expect(receipt.messageId).not.toBe("");
+  expect(sent).toHaveLength(1);
+  // Every part of the batch is a well-formed envelope, so the record is read as one.
+  expect(parseAgentMessages(String(sent[0]!.prompt))).toMatchObject([
+    { source: { kind: "agent-message" } },
+    { id: "command-1", source: { kind: "owner-command" } },
+  ]);
+  expect(sent[0]!.ownerCommandIds).toEqual(["command-1"]);
+});
+
 test("recipient timers are independent, later messages form another batch, and close flushes pending work", async () => {
   const clock = createClock();
   const sent: string[] = [];

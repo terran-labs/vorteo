@@ -475,6 +475,45 @@ describe("wire schema compatibility", () => {
   });
 });
 
+test("owner commands add only optional fields and reuse the shell tool call", () => {
+  // An older daemon says nothing about owner commands; a newer one adds optional fields.
+  const legacy = { status: "server_info", serverId: "srv" };
+  expect(ServerInfoStatusPayloadSchema.parse(legacy)).not.toHaveProperty("ownerCommandAccount");
+  expect(
+    ServerInfoStatusPayloadSchema.parse({
+      ...legacy,
+      ownerCommandAccount: "sample-operator",
+      features: { ownerCommand: true },
+    }),
+  ).toMatchObject({ ownerCommandAccount: "sample-operator", features: { ownerCommand: true } });
+  // The thread entry is the tool call older clients already parse: no new item type.
+  const entry = {
+    type: "tool_call",
+    callId: "paseo-owner-command:1",
+    name: "owner_command",
+    status: "failed",
+    error: { message: "The command exited with code 1" },
+    detail: { type: "shell", command: "false", cwd: "/work", output: "", exitCode: 1 },
+    metadata: { ownerCommand: true },
+  } as const;
+  expect(AgentTimelineItemPayloadSchema.parse(entry)).toMatchObject(entry);
+  // Requests are new messages, so an older daemon rejects them instead of misreading them.
+  expect(
+    SessionInboundMessageSchema.parse({
+      type: "agent.owner_command.run.request",
+      requestId: "r1",
+      agentId: "a1",
+      command: "echo hi",
+    }),
+  ).toMatchObject({ command: "echo hi" });
+  expect(
+    SessionOutboundMessageSchema.parse({
+      type: "agent.owner_command.run.response",
+      payload: { requestId: "r1", agentId: "a1", accepted: false, commandId: null, error: "no" },
+    }),
+  ).toMatchObject({ payload: { accepted: false } });
+});
+
 test("0.8 timeline and setup capabilities remain optional in the hello", () => {
   const hello = { type: "hello", clientId: "compat", clientType: "mobile", protocolVersion: 1 };
   expect(WSHelloMessageSchema.safeParse(hello).success).toBe(true);

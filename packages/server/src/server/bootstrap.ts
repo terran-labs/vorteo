@@ -202,6 +202,7 @@ import { PreviewsService } from "./previews/service.js";
 import { PreviewStore } from "./previews/store.js";
 import { renderThumbnail } from "./previews/thumbnail.js";
 import { formatSystemNotificationPrompt } from "./agent/agent-messages/index.js";
+import { OwnerCommandLedger } from "./owner-command/owner-command-ledger.js";
 import { startAgentRun } from "./agent/agent-prompt.js";
 import { switchAgentProfileCommand } from "./agent/profile-switch/command.js";
 import { ProjectFactoryService } from "./factory/project/service.js";
@@ -1471,6 +1472,11 @@ export async function createPaseoDaemon(
     agentManager,
     agentStorage,
   );
+  // Loaded before any thread is: a thread rebuilt from its provider's history shows an
+  // owner command only where this record says the daemon ran one.
+  const ownerCommandLedger = new OwnerCommandLedger(config.paseoHome);
+  await ownerCommandLedger.load();
+  agentManager.setOwnerCommandRecords(ownerCommandLedger);
   await agentStorage.initialize();
   const openLeanFactory = await initializeRunnerProvenance(
     config.paseoHome,
@@ -2237,6 +2243,7 @@ export async function createPaseoDaemon(
   await scheduleService.start();
 
   agentManager.setAgentArchivedCallback(async (agentId) => {
+    await wsServer?.ownerCommands.stopThread(agentId, "archive");
     try {
       await scheduleService.completeForAgent(agentId);
     } catch (error) {
@@ -2945,6 +2952,7 @@ export async function createPaseoDaemon(
               mcpBaseUrl,
               {
                 coordinatorBootstrap,
+                ownerCommandLedger,
                 maintenanceRestart: config.maintenanceRestart,
                 getAllowedOrigins: () => allowedOrigins,
                 getHostnames: () => configuredHostnames,
@@ -3249,7 +3257,7 @@ export async function createPaseoDaemon(
     // delivers it once. Settle terminal receipts before cancelling their observers.
     wsServer?.agentMessages.refuseReplayable(new RestartHoldError());
     await finishSubscriptions.close({ settleTerminalDeliveries: true });
-    await wsServer?.agentMessages.close();
+    await wsServer?.closeAgentDeliveries();
     agentManager.prepareForShutdown();
     await restartRecovery.captureRunningAgents();
     await closeAllAgents(logger, agentManager);

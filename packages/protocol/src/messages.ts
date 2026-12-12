@@ -3885,6 +3885,28 @@ export const WorkspaceScriptRestartPreviewRequestSchema = z.object({
   mode: z.enum(["start", "restart", "stop"]).optional(),
 });
 
+/**
+ * Runs a shell command the owner typed in a thread's composer (a leading "!"). The daemon
+ * runs it in the thread's working folder, shows it in the timeline and hands the output to
+ * the thread's agent. Gated by `features.ownerCommand`; only a password-admitted socket is
+ * accepted. The response says whether the command started; output and the result arrive as
+ * timeline items.
+ */
+export const AgentOwnerCommandRunRequestSchema = z.object({
+  type: z.literal("agent.owner_command.run.request"),
+  requestId: z.string(),
+  agentId: z.string(),
+  command: z.string(),
+});
+
+/** Stops a running owner command. The agent is not prompted with a stopped command. */
+export const AgentOwnerCommandCancelRequestSchema = z.object({
+  type: z.literal("agent.owner_command.cancel.request"),
+  requestId: z.string(),
+  agentId: z.string(),
+  commandId: z.string(),
+});
+
 export const SubscribeTerminalRequestSchema = z.object({
   type: z.literal("subscribe_terminal_request"),
   terminalId: z.string(),
@@ -4328,6 +4350,8 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   WorkspaceScriptStartRequestSchema,
   WorkspaceScriptStopRequestSchema,
   WorkspaceScriptRestartPreviewRequestSchema,
+  AgentOwnerCommandRunRequestSchema,
+  AgentOwnerCommandCancelRequestSchema,
   SubscribeTerminalRequestSchema,
   UnsubscribeTerminalRequestSchema,
   TerminalInputSchema,
@@ -4527,6 +4551,10 @@ export const ServerInfoStatusPayloadSchema = z
     desktopManaged: z.boolean().optional(),
     // COMPAT(projectsRoot): added 2026-10-22; absent on daemons without a Projects folder.
     projectsRoot: z.string().optional(),
+    // COMPAT(ownerCommand): added in Vorteo 2026-12. The OS account an owner command runs as on
+    // this daemon, so the composer can name it before the owner sends one. Present with
+    // `features.ownerCommand`.
+    ownerCommandAccount: z.string().optional(),
     capabilities: ServerCapabilitiesFromUnknownSchema.optional(),
     // COMPAT(providersSnapshot): added in v0.1.48, remove gating when all clients use snapshot
     features: z
@@ -4952,6 +4980,10 @@ export const ServerInfoStatusPayloadSchema = z
         // COMPAT(previewRestart): added in Vorteo 2026-11, remove gate after 2027-05-23.
         // The daemon accepts workspace.script.restart_preview.request.
         previewRestart: z.boolean().optional(),
+        // COMPAT(ownerCommand): added in Vorteo 2026-12, remove gate after 2027-06-05.
+        // The daemon accepts agent.owner_command.run.request from password-admitted sockets.
+        // Absent when no daemon password is set.
+        ownerCommand: z.boolean().optional(),
         // COMPAT(previewStop): added in Vorteo 2026-11, remove gate after 2027-05-23.
         // workspace.script.restart_preview.request accepts mode "stop", and script payloads
         // carry `preview.origin`.
@@ -5885,6 +5917,35 @@ export const WorkspaceScriptStartResponseMessageSchema = z.object({
 export const WorkspaceScriptStopResponseMessageSchema = z.object({
   type: z.literal("workspace.script.stop.response"),
   payload: WorkspaceScriptOperationPayloadSchema,
+});
+
+export const AgentOwnerCommandRunResponseMessageSchema = z.object({
+  type: z.literal("agent.owner_command.run.response"),
+  payload: z.object({
+    requestId: z.string(),
+    agentId: z.string(),
+    accepted: z.boolean(),
+    /** Identifies the command for a later cancel; set when accepted. */
+    commandId: z.string().nullable(),
+    /**
+     * Why it was refused, such as "owner_app_only", "busy" (a command is already running in
+     * this thread) or "invalid_command". Clients show the error text for an unknown code.
+     */
+    refusalCode: z.string().nullable().optional(),
+    error: z.string().nullable(),
+  }),
+});
+
+export const AgentOwnerCommandCancelResponseMessageSchema = z.object({
+  type: z.literal("agent.owner_command.cancel.response"),
+  payload: z.object({
+    requestId: z.string(),
+    agentId: z.string(),
+    commandId: z.string(),
+    /** False when no such command was running. */
+    canceled: z.boolean(),
+    error: z.string().nullable(),
+  }),
 });
 
 export const WorkspaceScriptRestartPreviewResponseMessageSchema = z.object({
@@ -8463,6 +8524,8 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   WorkspaceScriptStartResponseMessageSchema,
   WorkspaceScriptStopResponseMessageSchema,
   WorkspaceScriptRestartPreviewResponseMessageSchema,
+  AgentOwnerCommandRunResponseMessageSchema,
+  AgentOwnerCommandCancelResponseMessageSchema,
   LegacyListAvailableEditorsResponseMessageSchema,
   LegacyOpenInEditorResponseMessageSchema,
   ArchiveWorkspaceResponseMessageSchema,
@@ -8740,6 +8803,8 @@ export type WorkspaceScriptStopRequest = z.infer<typeof WorkspaceScriptStopReque
 export type WorkspaceScriptRestartPreviewRequest = z.infer<
   typeof WorkspaceScriptRestartPreviewRequestSchema
 >;
+export type AgentOwnerCommandRunRequest = z.infer<typeof AgentOwnerCommandRunRequestSchema>;
+export type AgentOwnerCommandCancelRequest = z.infer<typeof AgentOwnerCommandCancelRequestSchema>;
 export type WorkspaceScriptPreview = z.infer<typeof WorkspaceScriptPreviewSchema>;
 export type WorkspaceScriptListResponseMessage = z.infer<
   typeof WorkspaceScriptListResponseMessageSchema

@@ -19,7 +19,8 @@ export interface EditingTextInputProps extends Omit<
   "defaultValue" | "onChangeText" | "value"
 > {
   initialValue?: string;
-  onChangeText?: (text: string) => void;
+  /** Only a verified keyboard edit is typed. Native inputs cannot attest to its source. */
+  onChangeText?: (text: string, typed?: boolean) => void;
   /** External dictation/autofill changed the DOM without a normal typing event. */
   onExternalTextChange?: () => void;
   onPasteImages?: (files: readonly NativePastedFile[]) => void;

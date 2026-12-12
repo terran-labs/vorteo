@@ -15,7 +15,9 @@ import { createIdleRuntimeCleanup } from "./idle-runtime-cleanup/index.js";
 import {
   prepareAgentMessage,
   formatAgentMessage,
+  formatOwnerCommandBody,
   formatSystemNotificationPrompt,
+  OwnerCommandDelivery,
 } from "./agent-messages/index.js";
 
 import { expect, test, vi, onTestFinished } from "vitest";
@@ -7274,6 +7276,77 @@ test("retires loaded agents when their plugin provider is replaced", async () =>
     expect(replacement.resumeOverrides).toEqual([
       expect.objectContaining({ cwd: workdir, provider }),
     ]);
+  } finally {
+    await manager.closeAgent(created.id).catch(() => undefined);
+    await manager.flush().catch(() => undefined);
+    await storage.flush().catch(() => undefined);
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test("an owner command delivery retried after a stale session is still the daemon's own", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-stale-owner-command-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const provider = "plugin-provider";
+
+  class StaleSession extends CloseRecordingTestAgentSession {
+    override async startTurn(): Promise<{ turnId: string }> {
+      throw new StaleProviderSessionError("stale-bridge");
+    }
+  }
+  class StaleClient extends TestAgentClient {
+    constructor() {
+      super(provider);
+    }
+    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+      const session = new StaleSession(config);
+      session.describePersistence = () => ({ provider, sessionId: "plugin-session" });
+      return session;
+    }
+  }
+
+  const replacement = new ResumeTrackingTestAgentClient(provider);
+  const manager = new AgentManager({
+    clients: { [provider]: new StaleClient() },
+    providerDefinitions: { [provider]: { enabled: true } },
+    registry: storage,
+    logger,
+  });
+  const created = await manager.createAgent({ provider, cwd: workdir }, undefined, {
+    workspaceId: undefined,
+  });
+  const record = formatAgentMessage({
+    id: "command-1",
+    source: { kind: "owner-command", command: "ls", outcome: "exited", exitCode: 0 },
+    text: formatOwnerCommandBody("notes.txt"),
+  });
+  // The daemon's record: the text counts only with the delivery's permit, once.
+  manager.setOwnerCommandRecords({
+    isIssuedRecord: (_agentId, _id, text) => text === record,
+    takeDelivery: (permit, agentId, id, text) =>
+      permit instanceof OwnerCommandDelivery && text === record && permit.take(agentId, id),
+  });
+
+  try {
+    manager.updateProviderRegistry({
+      providerDefinitions: { [provider]: { enabled: true } },
+      clients: { [provider]: replacement },
+    });
+    await startAgentRun(manager, created.id, record, logger, {
+      runOptions: {
+        clientMessageId: "command-1",
+        ownerCommandDelivery: new OwnerCommandDelivery(created.id, ["command-1"]),
+      },
+    });
+    await replacement.waitForRetryStart();
+    await manager.waitForAgentEvent(created.id);
+    // The first session threw before taking the prompt, so the second still gets the record
+    // as the daemon's own: the thread shows the command, not the record's text as a message.
+    const timeline = manager.getTimeline(created.id);
+    expect(timeline.filter((item) => item.type === "user_message")).toEqual([]);
+    expect(timeline).toContainEqual(
+      expect.objectContaining({ type: "tool_call", name: "owner_command" }),
+    );
   } finally {
     await manager.closeAgent(created.id).catch(() => undefined);
     await manager.flush().catch(() => undefined);

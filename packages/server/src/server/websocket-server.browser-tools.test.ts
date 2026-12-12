@@ -285,6 +285,7 @@ function createVoiceAssistantWebSocketServer(params: {
     supportsRestartContinuation: () => false,
     supportsChecklistWakeConditions: () => false,
     setAgentAttentionCallback() {},
+    setOwnerCommandRecords() {},
     subscribe: () => () => {},
     getMetricsSnapshot: () => ({
       total: 0,

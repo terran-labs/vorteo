@@ -83,7 +83,11 @@ function buildCanonicalDetailDisplay(input: ToolCallDisplayInput): DetailDisplay
   switch (input.detail.type) {
     case "shell":
       return {
-        displayName: "Shell",
+        // The daemon's own record of a command the owner ran from the composer.
+        displayName:
+          input.name === "owner_command" && input.metadata?.ownerCommand === true
+            ? "You ran"
+            : "Shell",
         summary: input.detail.command,
       };
     case "read":

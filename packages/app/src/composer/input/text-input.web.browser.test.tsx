@@ -1,3 +1,5 @@
+import { userEvent } from "vitest/browser";
+import { decideOwnerCommand, trackOwnerCommandIntent } from "../owner-command";
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it } from "vitest";
@@ -19,7 +21,7 @@ interface TextRecorder {
 const mountedInputs: MountedInput[] = [];
 
 function mountInput(
-  onChangeText: (text: string) => void,
+  onChangeText: (text: string, typed?: boolean) => void,
   inputRef: React.MutableRefObject<ComposerTextInputHandle | null> = React.createRef(),
 ): MountedInput {
   const container = document.createElement("div");
@@ -82,6 +84,34 @@ afterEach(() => {
 });
 
 describe("ComposerTextInput web IME composition", () => {
+  it("asks before sending a command with a single pasted character", async () => {
+    let intent = { text: "", typed: false };
+    const { textarea } = mountInput((text, typed) => {
+      intent = trackOwnerCommandIntent(intent, text, typed ? "typed" : "replaced");
+    });
+    const send = () =>
+      decideOwnerCommand({
+        ...intent,
+        hasAttachments: false,
+        supported: true,
+        gesture: "send",
+      });
+    textarea.focus();
+    await userEvent.keyboard("!l");
+    expect(send().action).toBe("run");
+    act(() => {
+      textarea.value = "!ls";
+      textarea.dispatchEvent(
+        new InputEvent("input", {
+          bubbles: true,
+          inputType: "insertFromPaste",
+          data: "s",
+        }),
+      );
+    });
+    expect(send()).toEqual({ action: "confirm", command: "ls" });
+  });
+
   it.each(["insertFromPaste", "insertReplacementText"])(
     "publishes externally populated text on %s without a keyboard event",
     (inputType) => {

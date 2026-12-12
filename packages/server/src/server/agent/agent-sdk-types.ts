@@ -232,6 +232,11 @@ export interface UsageLimitReport {
 export interface AgentRunOptions {
   /** Trusted runtime-only authority, checked immediately before native dispatch. Never wire input. */
   automaticRecoveryPermit?: QuotaAdmissionPermit;
+  /**
+   * Trusted runtime-only: this hand-off is the daemon's own delivery of these finished owner
+   * commands. Checked and removed immediately before native dispatch. Never wire input.
+   */
+  ownerCommandDelivery?: import("./agent-messages/envelope.js").OwnerCommandDelivery;
   origin?: "agent";
   queuedMessage?: import("@getpaseo/protocol/message-queue").QueueItem;
   intent?: "goal";

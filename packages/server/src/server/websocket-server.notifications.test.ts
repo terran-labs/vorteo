@@ -50,7 +50,10 @@ import { VoiceAssistantWebSocketServer } from "./websocket-server.js";
 
 interface WebSocketServerInternals {
   sessions: Map<unknown, unknown>;
-  buildServerInfoStatusPayload(session: unknown): {
+  buildServerInfoStatusPayload(
+    session: unknown,
+    socket: unknown,
+  ): {
     features: { coordinatorBootstrapSourceUpdateTooling: boolean };
   };
   broadcastAgentAttention(params: {
@@ -99,6 +102,7 @@ function createServer(
     supportsChecklistWakeConditions: vi.fn(() => false),
     subscribe: vi.fn(() => () => {}),
     setAgentAttentionCallback: vi.fn(),
+    setOwnerCommandRecords: vi.fn(),
     getAgent: vi.fn(() => ({ workspaceId: WORKSPACE_ID, pendingPermissions: new Map() })),
     getLastAssistantMessage: vi.fn(async () => null),
     getMetricsSnapshot: vi.fn(() => ({
@@ -386,21 +390,21 @@ it.each(["ready", "failed", "absent"] as const)(
     const service = deferBootstrapReview(() => validation.promise);
     const { server } = createServer(undefined, service);
     const internals = asInternals<WebSocketServerInternals>(server);
-    const publish = vi.fn();
+    const publishToSource = vi.fn();
     const session = {
       getPermissions: () => ({}),
       getHostSourceId: () => "owner",
       wantsSourceEvent: () => true,
-      publish,
+      publishToSource,
     };
     const socket = createOpenSocket();
     internals.sessions.set(socket, { session, sockets: new Set([socket]) });
-    expect(internals.buildServerInfoStatusPayload(session).features).toMatchObject({
+    expect(internals.buildServerInfoStatusPayload(session, socket).features).toMatchObject({
       coordinatorBootstrapReview: false,
       coordinatorBootstrapSourceUpdateTooling: false,
       coordinatorBootstrapUnavailableReason: expect.stringContaining("Checking"),
     });
-    expect(publish).not.toHaveBeenCalled();
+    expect(publishToSource).not.toHaveBeenCalled();
     if (outcome === "failed") validation.reject(new Error("private fixture config"));
     else
       validation.resolve(
@@ -412,8 +416,8 @@ it.each(["ready", "failed", "absent"] as const)(
             }
           : undefined,
       );
-    await vi.waitFor(() => expect(publish).toHaveBeenCalledOnce());
-    expect(publish.mock.calls[0]![0]).toMatchObject({
+    await vi.waitFor(() => expect(publishToSource).toHaveBeenCalledOnce());
+    expect(publishToSource.mock.calls[0]![1]).toMatchObject({
       type: "status",
       payload: {
         status: "server_info",
@@ -425,7 +429,7 @@ it.each(["ready", "failed", "absent"] as const)(
         },
       },
     });
-    expect(JSON.stringify(publish.mock.calls)).not.toContain("private fixture config");
+    expect(JSON.stringify(publishToSource.mock.calls)).not.toContain("private fixture config");
     internals.sessions.clear();
     await server.close();
   },

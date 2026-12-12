@@ -24,10 +24,10 @@ export const EditingTextInput = forwardRef<EditingTextInputHandle, EditingTextIn
     const externalChangeRef = useRef(onExternalTextChange);
     externalChangeRef.current = onExternalTextChange;
 
-    const handleChangeText = useCallback((nextText: string) => {
+    const handleChangeText = useCallback((nextText: string, typed = false) => {
       if (isComposingRef.current || nextText === textRef.current) return;
       textRef.current = nextText;
-      onChangeTextRef.current?.(nextText);
+      onChangeTextRef.current?.(nextText, typed);
     }, []);
 
     useEffect(() => {
@@ -37,7 +37,35 @@ export const EditingTextInput = forwardRef<EditingTextInputHandle, EditingTextIn
       const startComposition = () => {
         isComposingRef.current = true;
       };
-      const publishInput = () => handleChangeText(input.value ?? "");
+      // Input alone can come from paste, dictation or composition. Require a matching
+      // trusted key event with the matching kind of edit to the previous value.
+      let key: string | null = null;
+      const keyDown = (event: KeyboardEvent) => {
+        key =
+          event.isTrusted &&
+          !event.isComposing &&
+          !event.ctrlKey &&
+          !event.metaKey &&
+          !event.altKey &&
+          input.value === textRef.current
+            ? event.key
+            : null;
+      };
+      const clearKey = () => {
+        key = null;
+      };
+      const publishInput = (event?: Event) => {
+        const typed =
+          event instanceof InputEvent &&
+          event.isTrusted &&
+          !event.isComposing &&
+          key !== null &&
+          ((event.inputType === "insertText" && event.data === key && key.length === 1) ||
+            (event.inputType === "deleteContentBackward" && key === "Backspace") ||
+            (event.inputType === "deleteContentForward" && key === "Delete"));
+        clearKey();
+        handleChangeText(input.value ?? "", typed);
+      };
       // Assigning .value does not emit input or trigger a MutationObserver.
       // Check only the focused, visible editor, and publish only actual changes.
       const reconcileExternalValue = () => {
@@ -55,12 +83,18 @@ export const EditingTextInput = forwardRef<EditingTextInputHandle, EditingTextIn
       // Injected dictation can assign .value before emitting input. React's
       // value tracker may suppress onChangeText for that already-tracked value.
       // Observe the committed DOM value too, deduplicating both notification paths.
+      input.addEventListener("keydown", keyDown);
+      input.addEventListener("keyup", clearKey);
+      input.addEventListener("blur", clearKey);
       input.addEventListener("input", publishInput);
       input.addEventListener("change", publishInput);
       input.addEventListener("compositionstart", startComposition);
       input.addEventListener("compositionend", endComposition);
       return () => {
         window.clearInterval(reconciliation);
+        input.removeEventListener("keydown", keyDown);
+        input.removeEventListener("keyup", clearKey);
+        input.removeEventListener("blur", clearKey);
         input.removeEventListener("input", publishInput);
         input.removeEventListener("change", publishInput);
         input.removeEventListener("compositionstart", startComposition);

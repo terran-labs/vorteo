@@ -4,6 +4,8 @@ export type ImageAttachment = AttachmentMetadata;
 
 export interface MessagePayload {
   text: string;
+  /** Live editor value before trimming, available for Send and Queue. */
+  rawText?: string;
   goal?: import("@getpaseo/protocol/agent-goals").AgentGoalSetInput;
   attachments: ComposerAttachment[];
   cwd: string;

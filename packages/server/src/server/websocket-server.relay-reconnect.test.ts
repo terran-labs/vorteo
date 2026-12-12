@@ -110,6 +110,13 @@ const sessionMock = vi.hoisted(() => {
     };
     hostLinkFor = (source: object | undefined) =>
       (source ? this.sourceHostLinks.get(source) : null) ?? null;
+    // As the real session decides: only the owner's app, by password, on a direct connection.
+    ownerCommandRefusal = (source: object | undefined) =>
+      this.args.principalId === "owner" &&
+      this.credentialFor(source) === "password" &&
+      this.hostLinkFor(source) === null
+        ? null
+        : { code: "owner_app_only" };
     private routed = false;
     setRouted = (routed: boolean) => {
       this.routed = routed;
@@ -120,11 +127,15 @@ const sessionMock = vi.hoisted(() => {
     };
     getHostSourceId = () => this.args.sourceId as string;
     allowsInbound = vi.fn(() => true);
-    allowsPermission = vi.fn(() => true);
+    allowsPermission = (permission: string) => this.getPermissions().includes(permission);
     publish = vi.fn((message: unknown) => {
       const onMessage = this.args.onMessage as ((message: unknown) => void) | undefined;
       onMessage?.(message);
     });
+    publishToSource = (source: object, message: unknown) => {
+      const send = this.args.onMessageToSource as (source: object, message: unknown) => void;
+      send(source, message);
+    };
     resetPeakInflight = vi.fn(() => {});
     getRuntimeMetrics = vi.fn(() => ({
       checkoutDiffTargetCount: 0,
@@ -311,6 +322,7 @@ function createServer(options?: {
       supportsChecklistWakeConditions: vi.fn(() => false),
       subscribe: vi.fn(() => () => {}),
       setAgentAttentionCallback: vi.fn(),
+      setOwnerCommandRecords: vi.fn(),
       getAgent: vi.fn(() => null),
       getMetricsSnapshot: vi.fn(() => ({
         totalAgents: 0,
@@ -617,6 +629,53 @@ describe("relay external socket reconnect behavior", () => {
         "owner_app_only",
       );
       expect(gateCode(session.credentialFor(app) as SessionCredentialKind | null)).toBeUndefined();
+
+      // A capability refresh must keep the command offer on the password socket.
+      server.publishSpeechReadiness(createReadySpeechReadinessSnapshot());
+      const refreshed = (socket: MockSocket) =>
+        parseServerInfoStatusPayload(sentServerInfoEnvelopes(socket)[1]?.message?.payload);
+      expect(refreshed(app)?.features?.ownerCommand).toBe(true);
+      expect(refreshed(agent)).not.toBeNull();
+      expect(refreshed(agent)?.features?.ownerCommand).toBeUndefined();
+      expect(refreshed(agent)?.ownerCommandAccount).toBeUndefined();
+
+      const readOnly = new MockSocket();
+      await server.attachExternalSocket(readOnly, { transport: "relay" });
+      readOnly.emit(
+        "message",
+        JSON.stringify({
+          ...createHelloMessage("owner-app"),
+          auth: { kind: "password", password: "correct-password" },
+          sessionPermissions: ["daemon.read", "workspace.read"],
+        }),
+      );
+      await vi.waitFor(() => expect(sentServerInfoEnvelopes(readOnly)).toHaveLength(1));
+      const info = parseServerInfoStatusPayload(
+        sentServerInfoEnvelopes(readOnly)[0].message?.payload,
+      );
+      expect(info?.features?.ownerCommand).toBeUndefined();
+      expect(info?.ownerCommandAccount).toBeUndefined();
+      // A restricted hello must not downgrade the app or acquire write on a later resume.
+      server.publishSpeechReadiness(createDownloadInProgressSpeechReadinessSnapshot());
+      const latest = (socket: MockSocket) =>
+        parseServerInfoStatusPayload(sentServerInfoEnvelopes(socket).at(-1)?.message?.payload);
+      expect(latest(app)?.features?.ownerCommand).toBe(true);
+      const resumed = new MockSocket();
+      await server.attachExternalSocket(resumed, { transport: "relay" });
+      resumed.emit(
+        "message",
+        JSON.stringify({
+          ...createHelloMessage("owner-app"),
+          auth: { kind: "password", password: "correct-password" },
+        }),
+      );
+      await vi.waitFor(() => expect(sentServerInfoEnvelopes(resumed)).toHaveLength(1));
+      server.publishSpeechReadiness(createReadySpeechReadinessSnapshot());
+      expect(sentServerInfoEnvelopes(readOnly)).toHaveLength(3);
+      expect(latest(readOnly)?.permissions).not.toContain("workspace.write");
+      expect(latest(readOnly)?.features?.ownerCommand).toBeUndefined();
+      expect(latest(readOnly)?.ownerCommandAccount).toBeUndefined();
+      expect(latest(resumed)?.features?.ownerCommand).toBe(true);
     } finally {
       await server.close();
     }

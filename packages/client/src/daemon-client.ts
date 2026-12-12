@@ -3417,6 +3417,40 @@ export class DaemonClient {
     });
   }
 
+  /**
+   * Runs a shell command the owner typed in a thread's composer. Requires
+   * `server_info.features.ownerCommand` and a password-admitted connection. The response says
+   * only whether the command started; its output and result arrive as timeline items.
+   */
+  async runOwnerCommand(
+    agentId: string,
+    command: string,
+    requestId?: string,
+  ): Promise<
+    Extract<SessionOutboundMessage, { type: "agent.owner_command.run.response" }>["payload"]
+  > {
+    return this.sendCorrelatedSessionRequest({
+      requestId,
+      message: { type: "agent.owner_command.run.request", agentId, command },
+      responseType: "agent.owner_command.run.response",
+    });
+  }
+
+  /** Stops a running owner command. The agent is not prompted with a stopped command. */
+  async cancelOwnerCommand(
+    agentId: string,
+    commandId: string,
+    requestId?: string,
+  ): Promise<
+    Extract<SessionOutboundMessage, { type: "agent.owner_command.cancel.response" }>["payload"]
+  > {
+    return this.sendCorrelatedSessionRequest({
+      requestId,
+      message: { type: "agent.owner_command.cancel.request", agentId, commandId },
+      responseType: "agent.owner_command.cancel.response",
+    });
+  }
+
   async archiveWorkspace(
     workspaceId: string,
     requestId?: string,

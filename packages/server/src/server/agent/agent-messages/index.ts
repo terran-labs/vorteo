@@ -6,6 +6,17 @@ export {
   projectAgentMessages,
   formatSystemNotificationPrompt,
   isSystemInjectedEnvelope,
+  formatOwnerCommandBody,
+  isOwnerCommandCallId,
+  ownerCommandCallId,
+  ownerCommandTimelineItem,
+  OwnerCommandDelivery,
+  quoteUnissuedOwnerCommandRecords,
+  OWNER_COMMAND_NOTE,
   type AgentPromptSource,
+  type AgentTimelineOwnerCommand,
+  type IssuedOwnerCommandRecord,
+  type OwnerCommandRecords,
+  type OwnerCommandSource,
 } from "./envelope.js";
 export { createAgentMessageDelivery, type AgentMessageDelivery } from "./delivery.js";

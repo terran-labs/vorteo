@@ -57,6 +57,11 @@ import type { ProviderLoginService } from "../services/provider-login/service.js
 import { WorkspaceTitleSuggestionError } from "./workspace-title-suggestions.js";
 import { type WorkspaceRuntimeStore } from "./workspace-runtime-store/index.js";
 import type { AgentMessageDelivery } from "./agent/agent-messages/index.js";
+import {
+  admitOwnerCommand,
+  OwnerCommandRefusal,
+  type OwnerCommandService,
+} from "./owner-command/owner-command-service.js";
 import { AgentDirectory } from "./agent/directory.js";
 import { ConnectedHostSession } from "./connected-hosts/index.js";
 import type { ConnectedHosts } from "./connected-hosts/index.js";
@@ -96,6 +101,8 @@ import {
   type WorkspaceScriptStartRequest,
   type WorkspaceScriptStopRequest,
   type WorkspaceScriptRestartPreviewRequest,
+  type AgentOwnerCommandRunRequest,
+  type AgentOwnerCommandCancelRequest,
   type CloseItemsRequest,
   type DirectorySuggestionsRequest,
   type ProjectPlacementPayload,
@@ -626,6 +633,7 @@ export interface SessionOptions {
   agentStorage: AgentStorage;
   messageReceipts: Pick<MessageReceipts, "send">;
   agentMessages: AgentMessageDelivery;
+  ownerCommands?: Pick<OwnerCommandService, "start" | "cancel" | "closeThread" | "forgetThread">;
   creationService: Pick<CreationService, "create" | "subscribe">;
   projectRegistry: ProjectRegistry;
   workspaceRegistry: WorkspaceRegistry;
@@ -1056,6 +1064,9 @@ export class Session {
   private readonly workspaceScripts: WorkspaceScriptsService;
   private readonly messageReceipts: Pick<MessageReceipts, "send">;
   private readonly agentMessages: AgentMessageDelivery;
+  private readonly ownerCommands:
+    | Pick<OwnerCommandService, "start" | "cancel" | "closeThread" | "forgetThread">
+    | undefined;
   private readonly createAgentLifecycleDispatch: CreateAgentLifecycleDispatch;
   private readonly creationService: Pick<CreationService, "create" | "subscribe">;
 
@@ -1163,6 +1174,7 @@ export class Session {
     this.paseoHome = paseoHome;
     this.messageReceipts = options.messageReceipts;
     this.agentMessages = options.agentMessages;
+    this.ownerCommands = options.ownerCommands;
     this.creationService = options.creationService;
     this.projectIcons = new ProjectIconReader(paseoHome);
     this.worktreesRoot = worktreesRoot;
@@ -4156,6 +4168,10 @@ export class Session {
         return this.handleWorkspaceScriptStopRequest(msg);
       case "workspace.script.restart_preview.request":
         return this.handleWorkspaceScriptRestartPreviewRequest(msg, source);
+      case "agent.owner_command.run.request":
+        return this.handleOwnerCommandRunRequest(msg, source);
+      case "agent.owner_command.cancel.request":
+        return this.handleOwnerCommandCancelRequest(msg, source);
       default:
         return this.terminalController.dispatch(msg, this.delivery);
     }
@@ -4524,6 +4540,10 @@ export class Session {
       if (workspace) assertWorkspaceNotSystemManaged(workspace);
     }
 
+    // Closed to new commands, then stopped, before the thread closes: its last entry is
+    // written while the thread exists, and nothing can start in it from here on.
+    await this.ownerCommands?.closeThread(agentId);
+
     // File-backed storage still needs an early delete fence before closeAgent().
     beginAgentDeleteIfSupported(this.agentStorage, agentId);
 
@@ -4543,6 +4563,7 @@ export class Session {
     try {
       await this.agentStorage.remove(agentId);
       await this.agentManager.deleteAgentState(agentId);
+      await this.ownerCommands?.forgetThread(agentId);
       // Directory removal is daemon-wide; agent_deleted below stays a source-scoped RPC reply.
       if (knownAgent) this.agentManager.notifyAgentRemoved(knownAgent);
     } catch (error) {
@@ -9856,6 +9877,99 @@ export class Session {
         error instanceof Error ? error.message : "Failed to restart the preview",
       );
     }
+  }
+
+  /**
+   * Null when this socket may run an owner command. Every input is the socket's own: the
+   * credential its hello proved and whether it is a channel another daemon opened. The
+   * session-wide routed flag comes from a hello, which any socket resuming this client's
+   * session can send, so it is not consulted.
+   */
+  ownerCommandRefusal(source: object | undefined): OwnerCommandRefusal | null {
+    return admitOwnerCommand({
+      principalId: this.principalId,
+      credential: this.credentialFor(source),
+      routed: this.hostLinkFor(source) !== null,
+    });
+  }
+
+  private async handleOwnerCommandRunRequest(
+    request: AgentOwnerCommandRunRequest,
+    source?: object,
+  ): Promise<void> {
+    const { requestId } = request;
+    const respond = (agentId: string, commandId: string | null, refusal?: unknown) => {
+      const failure = refusal instanceof Error ? refusal.message : "Failed to run the command";
+      this.emit({
+        type: "agent.owner_command.run.response",
+        payload: {
+          requestId,
+          agentId,
+          accepted: commandId !== null,
+          commandId,
+          refusalCode: refusal instanceof OwnerCommandRefusal ? refusal.code : null,
+          error: commandId !== null ? null : failure,
+        },
+      });
+    };
+    // Checked before the thread is looked up, so a refused caller learns nothing about it.
+    const refusal = this.ownerCommandRefusal(source);
+    if (refusal || !this.ownerCommands) {
+      respond(request.agentId, null, refusal ?? new Error("Owner commands are not available"));
+      return;
+    }
+    const resolved = await this.resolveAgentIdentifier(request.agentId);
+    if (!resolved.ok) {
+      respond(request.agentId, null, new Error(resolved.error));
+      return;
+    }
+    try {
+      const { commandId } = await this.ownerCommands.start({
+        agentId: resolved.agentId,
+        command: request.command,
+        caller: { clientId: this.clientId, credential: this.credentialFor(source) ?? undefined },
+        // Written before the command starts: the receipt shows the daemon saw this command
+        // from a password-admitted owner session, and a command with no receipt never runs.
+        recordReceipt: (id, command) =>
+          this.ownerEvidence.record({
+            taskId: resolved.agentId,
+            principalId: this.principalId,
+            clientId: this.clientId,
+            messageId: id,
+            text: `! ${command}`,
+          }),
+      });
+      respond(resolved.agentId, commandId);
+    } catch (error) {
+      respond(resolved.agentId, null, error);
+    }
+  }
+
+  private async handleOwnerCommandCancelRequest(
+    request: AgentOwnerCommandCancelRequest,
+    source?: object,
+  ): Promise<void> {
+    const { requestId, commandId } = request;
+    const respond = (agentId: string, canceled: boolean, error: string | null) =>
+      this.emit({
+        type: "agent.owner_command.cancel.response",
+        payload: { requestId, agentId, commandId, canceled, error },
+      });
+    const refusal = this.ownerCommandRefusal(source);
+    if (refusal || !this.ownerCommands) {
+      respond(request.agentId, false, refusal?.message ?? "Owner commands are not available");
+      return;
+    }
+    const resolved = await this.resolveAgentIdentifier(request.agentId);
+    if (!resolved.ok) {
+      respond(request.agentId, false, resolved.error);
+      return;
+    }
+    respond(
+      resolved.agentId,
+      this.ownerCommands.cancel({ agentId: resolved.agentId, commandId }),
+      null,
+    );
   }
 
   // COMPAT(desktopEditorBridge): added in v0.1.88, remove after 2026-12-03 once old clients no longer call daemon editor RPCs.

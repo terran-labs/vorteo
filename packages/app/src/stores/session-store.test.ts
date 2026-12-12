@@ -102,6 +102,11 @@ it("updates account-management permissions even when other server information is
   expect(store.getSession("test-server")?.serverInfo?.permissions).toEqual(["daemon.read"]);
   store.updateSessionServerInfo("test-server", { ...info, permissions: [] });
   expect(store.getSession("test-server")?.serverInfo?.permissions).toEqual([]);
+  // The account owner commands run as arrives the same way, and leaves when it is withdrawn.
+  store.updateSessionServerInfo("test-server", { ...info, ownerCommandAccount: "owner" });
+  expect(store.getSession("test-server")?.serverInfo?.ownerCommandAccount).toBe("owner");
+  store.updateSessionServerInfo("test-server", info);
+  expect(store.getSession("test-server")?.serverInfo?.ownerCommandAccount).toBeUndefined();
 });
 
 function getTestSessionReferences() {
