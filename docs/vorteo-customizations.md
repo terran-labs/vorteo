@@ -1,5 +1,61 @@
 # Vorteo customizations beyond Paseo
 
+Maintenance review: Verified the model discovery, profile review, media guidance and source-upgrade changes included in this production candidate.
+
+Maintenance review (2026-12-11): Live tweak by media-agent-guidance: Teach agents to post playable file links and attach original audio and video to individual question choices. Align the shared skills, question tool and agent guidance.
+
+Maintenance review (2026-12-11): Live tweak by 921ccb96-27c8-440c-922a-a4af403714c2: The profile chooser shows differences from the current conversation and can apply saved model and reasoning settings in place. New model notices open a review of reasoning, speed and optional updates to compatible workspace conversations.
+
+Maintenance review (2026-12-11): Live tweak by Add dynamic model picker discovery: Keep profile sync and installation update tests independent of model upgrade controls.
+
+Maintenance review (2026-12-11): Reconciled the build role guide with current Lab delivery, source upgrade admission and checklist ownership. The installation skill documents request permissions. The model and role guide is available on the main branch. No runtime or onboarding changes.
+
+Maintenance review (2026-12-04): Updated the deferred agent message inventory to describe finish report recovery. The shutdown change uses the existing delivery receipt and subscription store. README onboarding and the wire protocol are unchanged.
+
+Maintenance review (2026-12-04): Updated responsive profile selection in the customizations inventory.
+
+Maintenance review (2026-12-03): One sentence in docs/task-delivery.md, split from the model guide change at the owner's choice so the guide itself stays reference. The guide arrives with its own pull request, which should merge first. README overview and onboarding are unchanged.
+
+Maintenance review (2026-12-03): An independent rule-by-rule comparison of the old and new task delivery guide and agent guide found seven narrowed or dropped rules and several minor ones. This restores them: owner approvals in the owner's own words, implementation within ship authority, the standing delivery duty and verified-delivery reporting, verifying returned fixes, skipped-check handling, revision verification, installation recovery, and the merge-queue, front-door and debt rules. Background explanations stay trimmed. Documentation only. README overview and onboarding are unchanged.
+
+Maintenance review (2026-12-03): Updated the agent guide, delivery instructions, release skills and installation maintenance template. Factory role names, code identifiers, quoted program text and dated maintenance reviews keep their original wording. The README overview and onboarding are unchanged.
+
+Maintenance review (2026-12-02): Reviewed the combined schedule, WebSocket and session handlers for compatibility with older clients.
+
+Maintenance review (2026-12-01): Client-only shared settings cache synchronization; preserves conflict alerts and unsaved drafts while keeping React Query revisions monotonic across all writers.
+
+Maintenance review (2026-11-30): Targeted server and app tests verify idempotent account delivery replays do not trigger `onApplied`, unmounted workspace hash announcements only mark cached queries stale without fetching, in-memory snapshot bodies survive persistent storage failures under a bounded LRU cap, and WebSocket clients negotiate `permessage-deflate` or fall back cleanly without compression.
+
+Maintenance review (2026-11-30): Server-only change in `packages/server/src/server/agent/agent-projections.ts` (`projectPersistenceHandleForWire`) and `packages/server/src/server/agent/agent-projections.test.ts`. No `docs/vorteo-customizations.md` inventory change needed. Verified with focused server unit tests (`agent-projections.test.ts`, 27 passed), `oxlint`, `oxfmt --check`, and `@getpaseo/server` `typecheck`. Requires Host and Dev daemon installation through Builds' tracked source-update workflow.
+
+Maintenance review (2026-11-30): Protocol additions are additive and gated on `server_info.features.sidebarStateEvents`, `sidebarStateConditionalRead`, and `scheduleEvents`. Older clients never receive unsolicited `sidebar.state.changed` or `schedule.changed` frames, and older daemons never receive `ifNoneMatchRevision` or new subscription event names.
+
+Maintenance review (2026-11-30): Test-only update; no runtime, protocol, or compatibility impact.
+
+Maintenance review (2026-11-30): Internal sidebar sync hook fix only; preserves push-driven sidebar updates and avoids extra polling while connected or disconnected.
+
+Maintenance review (2026-11-30): Internal client query cache optimization only; preserves wire protocol, zero eager network fetches for uncached unmounted workspaces, and error-loop prevention.
+
+Maintenance review (2026-11-30): Internal outbound frame scheduling fix only; preserves wire protocol, authorization checks, high-water bounds, and `ChunkedTransport` chunk atomicity.
+
+Maintenance review (2026-11-30): Internal model picker state fix only; preserves user navigation and search precedence when providers load asynchronously.
+
+Maintenance review (2026-11-30): Protocol schemas add only optional fields and capability flags (`agentDirectorySummary`, `directorySyncPagination`, and `timelineOmitAgent`), preserving wire compatibility with older clients and older daemons. Targeted protocol, server, and app tests verify summary projection, hydrated-detail preservation, paginated directory sync, control-frame priority overtaking queued bulk frames, and concurrent cold startup.
+
+Maintenance review (2026-11-30): Test-only fixture update; preserves all summary projection prompt-stripping and non-mutation assertions.
+
+Maintenance review (2026-12-11): Verified the source-upgrade and composer changes included in 26.12.1100.
+
+Maintenance review (2026-12-11): Live tweak by cd060d96-9d2c-4946-8044-ec726866c3fc: The message field gains space above and below its text in taller desktop windows, capped at one line. Phone and tablet spacing stays compact.
+
+Maintenance review (2026-12-10): Live tweak by cd060d96-9d2c-4946-8044-ec726866c3fc: Messages sent during a restart hold wait in the shared queue with their attachments. The composer provider ring and logo take up less space.
+
+Maintenance review (2026-12-10): Live tweak by cd060d96-9d2c-4946-8044-ec726866c3fc: Move the message and focus hint three pixels lower while keeping the composer frame and toolbar in place.
+
+Maintenance review (2026-12-10): Live tweak by cd060d96-9d2c-4946-8044-ec726866c3fc: The desktop message and focus shortcut share a top edge with the same inset as the submit button’s right and bottom edges.
+
+Maintenance review (2026-12-09): Source admission and fetch reuse the release preservation check. Upgrade responses derive the effective commit from installation evidence without writing it to the upgrade journal.
+
 Image galleries and audio and video players use the same preview header and download icon. Pointer hover and keyboard focus identify active controls without leaving a sticky highlight on touch.
 
 Maintenance review (2026-12-10): Live tweak by media-card-headers: Show the same download arrow and filename spacing on video and image previews, and highlight interactive controls when hovered.

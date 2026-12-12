@@ -1,5 +1,52 @@
 # Vorteo changelog
 
+## 26.12.1101 - 2026-12-11
+
+Review newly discovered models, apply selected profile updates, and see the active conversation configuration in the composer.
+
+### Live tweaks
+
+- Teach agents to post playable file links and attach original audio and video to individual question choices. Align the shared skills, question tool and agent guidance.
+- The profile chooser shows differences from the current conversation and can apply saved model and reasoning settings in place. New model notices open a review of reasoning, speed and optional updates to compatible workspace conversations.
+- Keep profile sync and installation update tests independent of model upgrade controls.
+
+### Documentation
+
+- The delivery guide distinguishes source integration from live Lab interface changes and retains browser error checks.
+- The delegation rules tell agents to choose worker models with the model and role guide and to record what they learn there.
+- Restores delivery rules the guide rewrite had dropped or narrowed, and removes an unshipped claim about Factories assigning the build role.
+- Delivery instructions refer to the installation's assigned build role.
+- The task delivery guide consolidates repeated handoff and approval rules.
+
+### Fixes
+
+- Daemon shutdown preserves a child’s finish report when its notification is refused and removes the saved subscription when the coordinator accepts it.
+- Invalidated the cached shared installation settings immediately when a save fails with a revision conflict (`409`), so updated concurrent values appear without waiting for the 60-second background poll.
+- Propagated out-of-band shared settings writes (such as automatic browser time-zone reporting) directly into the React Query cache with a monotonic revision guard, preventing stale revisions from causing spurious `409` conflicts on subsequent saves.
+- Skip no-op provider snapshot refreshes on idempotent installation account sync replays, stop fetching provider snapshots for unmounted workspaces, preserve the in-memory provider snapshot cache across storage errors, and enable WebSocket per-message deflate compression on the daemon server.
+- Agent wire snapshots no longer include unused `systemPrompt` and `daemonAppendSystemPrompt` blobs from `persistence.metadata`, reducing agent-directory and `agent_update` payload sizes while preserving those fields in on-disk persistence for session resume.
+- Stubbed `scheduleService.onChange` in `websocket-server` unit test harnesses so tests pass with schedule push subscriptions enabled.
+- Triggered immediate `SidebarSync` disconnect reconciliation in `useSidebarSync` when host connectivity drops so the sidebar notice switches to Host unavailable right away instead of waiting for the 60-second fallback poll or stalling on an in-flight transport close error.
+- Materialized unmounted workspace `providers_snapshot_update` hash announcements directly from local `providerSnapshotCache` without network fetches so workspace model pickers open warm, and tracked per-observer enabled transitions in `mountServerDataPushRouter` so re-enabled observers refetch invalidated workspace snapshots without looping on error re-renders.
+- Preserved synchronous write completion in `sendBoundedPhysicalFrameOrWait` and `VoiceAssistantWebSocketServer.sendSocketFrame` so `OutboundFrameQueue` does not defer synchronous control or mock-socket sends by a microtask while keeping priority queuing for async drain-backed sockets.
+- Reconciled `useModelBrowser` to its resolved initial view once providers finish loading if the model picker opened before providers arrived, while cancelling deferred resolution if the user searches, navigates, or closes the picker first.
+- Constructed explicit `persistence.metadata` fixtures in `projectAgentSnapshotSummary` unit tests so summary prompt stripping and input non-mutation assertions remain valid both standalone and when combined with full-snapshot prompt stripping.
+
+### Improvements
+
+- The composer shows the active account, model and reasoning when no preset matches. The picker’s accessible name includes the visible configuration caption and the full account name when the caption abbreviates it.
+- Connected schedule and sidebar updates to the installed Lean Factory integration while retaining quota holds and dashboard history access checks.
+- Add optional `projection: "summary"` support to agent directory reads and subscriptions so the app loads lightweight thread metadata in the sidebar while lazily hydrating full journals, closed questions, and task details for the viewed thread.
+- Add optional `includeAgent: false` on older timeline page requests so scrolling back through thread history skips resending the full agent snapshot on every page.
+- Add server-side cursor pagination to sequenced agent directory sync responses and prioritize outbound WebSocket control frames (`pong`, `server_info`, and `hello.rejected`) ahead of queued bulk frames.
+- Keep cold startup directory fetches for projects, workspaces, and lightweight agent summaries concurrent.
+
+### Performance
+
+- Replaced 1-second sidebar state polling with explicit `sidebar.state.changed` push subscriptions, conditional `ifNoneMatchRevision` reads that omit unchanged snapshots, and a 60-second safety-net check on capable daemons (with a 5-second compatibility fallback for older daemons).
+- Replaced 15-second schedule list polling for workspace indicators with explicit `schedule.changed` push subscriptions and a 60-second safety-net check on capable daemons (retaining the 15-second compatibility fallback for older daemons).
+- Reduced steady-state background polling for shared installation settings (to 60 seconds when no environment sync is pending, keeping 5 seconds while applying), managed agent skills, shared profiles, provider secrets, and plugin directory bindings (to 30 seconds).
+
 ## Unreleased - 2026-12-02
 
 ### Maintenance
@@ -7,6 +54,19 @@
 - Integrated the reviewed wire updates with Lean Factory, including schedule notifications for quota-aware schedules.
 
 The initial baseline is cumulative; older entries do not cover every maintenance commit. Historical version labels are preserved. Paseo release history remains in the [upstream changelog](CHANGELOG.md); the [customizations inventory](docs/vorteo-customizations.md) describes current fork capabilities and limitations.
+
+## 26.12.1100 - 2026-12-11
+
+This release preserves reviewed Host changes during source upgrades and keeps submitted messages queued during restart holds.
+
+- Source upgrades can install a reviewed main commit over a tracked Host build when Git verifies preservation of installed changes. Installation status reports both the running and reviewed commits, including when Dev fails after the Host installs successfully. After rollback, status reports public provenance only when an earlier verified upgrade identifies the restored commit.
+
+### Live tweaks
+
+- The message field gains space above and below its text in taller desktop windows, capped at one line. Phone and tablet spacing stays compact.
+- Messages sent during a restart hold wait in the shared queue with their attachments. The composer provider ring and logo take up less space.
+- Move the message and focus hint three pixels lower while keeping the composer frame and toolbar in place.
+- The desktop message and focus shortcut share a top edge with the same inset as the submit button’s right and bottom edges.
 
 ## 26.12.1006 - 2026-12-10
 
