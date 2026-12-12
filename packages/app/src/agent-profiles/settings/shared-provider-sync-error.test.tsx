@@ -6,6 +6,7 @@ import { reportSyncError } from "@/components/settings/sync-error-notification";
 import { SharedProviderSection } from "./shared-provider-section";
 const mocks = vi.hoisted(() => ({ error: null as Error | null, show: vi.fn() }));
 vi.mock("./shared-profile-dialog", () => ({ SharedProfileDialog: () => null }));
+vi.mock("../model-upgrade-review", () => ({ ModelUpgradeReview: () => null }));
 vi.mock("react-native", () => ({
   // The screens read Platform through @/constants/platform.
   Platform: {
