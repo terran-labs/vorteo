@@ -2142,6 +2142,7 @@ export const ja: TranslationResources = {
     pillLabelMany: "サブエージェント {{count}} 件",
     pillLabelWorking: "{{count}} 件実行中",
     pillLabelFailed: "{{count}} 件失敗",
+    finishedCount: "{{count}} 件完了",
     pillLabelNeedsInputOne: "1 件が入力待ち",
     pillLabelNeedsInputMany: "{{count}} 件が入力待ち",
     pillLabelReadyToReview: "{{count}} 件レビュー待ち",

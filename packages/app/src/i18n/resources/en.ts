@@ -2697,6 +2697,7 @@ export const en = {
     pillLabelMany: "{{count}} subagents",
     pillLabelWorking: "{{count}} working",
     pillLabelFailed: "{{count}} failed",
+    finishedCount: "{{count}} finished",
     pillLabelNeedsInputOne: "1 needs input",
     pillLabelNeedsInputMany: "{{count}} need input",
     pillLabelReadyToReview: "{{count}} ready to review",

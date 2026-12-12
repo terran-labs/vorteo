@@ -2170,6 +2170,7 @@ export const fr: TranslationResources = {
     pillLabelMany: "{{count}} sous-agents",
     pillLabelWorking: "{{count}} en cours",
     pillLabelFailed: "{{count}} en échec",
+    finishedCount: "{{count}} terminés",
     pillLabelNeedsInputOne: "1 attend une réponse",
     pillLabelNeedsInputMany: "{{count}} attendent une réponse",
     pillLabelReadyToReview: "{{count}} à relire",

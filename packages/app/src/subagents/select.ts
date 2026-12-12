@@ -24,6 +24,8 @@ export interface PaseoSubagentRow {
   status: Agent["status"];
   turn: Agent["turn"];
   requiresAttention: Agent["requiresAttention"];
+  /** Permission prompts the worker is stopped on; its turn stays open while it waits. */
+  pendingPermissionCount?: number;
   createdAt: Agent["createdAt"];
 }
 
@@ -84,6 +86,7 @@ function toSubagentRow(agent: Agent, profiles: readonly AgentProfile[]): Subagen
     status: agent.status,
     turn: agent.turn,
     requiresAttention: agent.requiresAttention,
+    pendingPermissionCount: agent.pendingPermissions.length,
     createdAt: agent.createdAt,
   };
 }

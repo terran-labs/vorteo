@@ -2279,6 +2279,7 @@ export const es: TranslationResources = {
     pillLabelMany: "{{count}} subagentes",
     pillLabelWorking: "{{count}} en ejecución",
     pillLabelFailed: "{{count}} con error",
+    finishedCount: "{{count}} finalizados",
     pillLabelNeedsInputOne: "1 necesita datos",
     pillLabelNeedsInputMany: "{{count}} necesitan datos",
     pillLabelReadyToReview: "{{count}} para revisar",

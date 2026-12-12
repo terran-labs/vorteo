@@ -400,6 +400,7 @@ describe("selectSubagentsForParent", () => {
         status: "running",
         turn: { phase: "idle", cancellationRequestId: null },
         requiresAttention: true,
+        pendingPermissionCount: 0,
         createdAt,
       },
     ]);
@@ -409,6 +410,7 @@ describe("selectSubagentsForParent", () => {
       "description",
       "id",
       "kind",
+      "pendingPermissionCount",
       "provider",
       "requiresAttention",
       "status",

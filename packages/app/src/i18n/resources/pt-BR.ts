@@ -2180,6 +2180,7 @@ export const ptBR: TranslationResources = {
     pillLabelMany: "{{count}} subagentes",
     pillLabelWorking: "{{count}} em execução",
     pillLabelFailed: "{{count}} com falha",
+    finishedCount: "{{count}} concluídos",
     pillLabelNeedsInputOne: "1 precisa de resposta",
     pillLabelNeedsInputMany: "{{count}} precisam de resposta",
     pillLabelReadyToReview: "{{count}} para revisar",

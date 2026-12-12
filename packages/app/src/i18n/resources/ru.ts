@@ -2157,6 +2157,7 @@ export const ru: TranslationResources = {
     pillLabelMany: "Субагентов: {{count}}",
     pillLabelWorking: "{{count}} в работе",
     pillLabelFailed: "{{count}} с ошибкой",
+    finishedCount: "{{count}} завершено",
     pillLabelNeedsInputOne: "1 ожидает ввода",
     pillLabelNeedsInputMany: "{{count}} ожидают ввода",
     pillLabelReadyToReview: "{{count}} на проверку",

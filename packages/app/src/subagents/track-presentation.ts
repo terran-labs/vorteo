@@ -51,8 +51,70 @@ export function buildSubagentRowPresentationData(row: SubagentRow): SubagentRowP
     titleState: label ? "ready" : "loading",
     statusBucket: deriveSidebarStateBucket({
       status,
+      // A worker stopped on a permission prompt keeps its turn open, so without this it would
+      // read as working. Finishing is not attention here: every child of a fan-out finishes.
+      pendingPermissionCount: row.kind === "paseo" ? row.pendingPermissionCount : 0,
       requiresAttention: false,
     }),
+  };
+}
+
+/** What the reader would do about a row, which is how the list is ordered and coloured. */
+export type SubagentRowGroup = "needsYou" | "working" | "finished";
+
+export function subagentRowGroup(row: SubagentRow): SubagentRowGroup {
+  const bucket = buildSubagentRowPresentationData(row).statusBucket;
+  if (bucket === "needs_input" || bucket === "failed") return "needsYou";
+  if (bucket === "running") return "working";
+  // A worker that has not started its first turn is neither running nor finished.
+  return isFinishedSubagent(row) ? "finished" : "working";
+}
+
+/**
+ * `finished` is the one meaning of "finished" in the card: the heading's count, the fold's label
+ * and the quiet text all read it. A failed row has stopped too, but it is under `needsYou`, so
+ * nothing calls it finished while it still asks for the reader.
+ */
+export type GroupedSubagentRows = Record<SubagentRowGroup, SubagentRow[]>;
+
+/** Splits rows by group. Each group keeps the order it was given, which is creation order. */
+export function groupSubagentRows(rows: readonly SubagentRow[]): GroupedSubagentRows {
+  const groups: GroupedSubagentRows = { needsYou: [], working: [], finished: [] };
+  for (const row of rows) groups[subagentRowGroup(row)].push(row);
+  return groups;
+}
+
+/**
+ * Finished rows fold behind one line once there are more than this many and something is still
+ * live. A few finished rows cost no more room than the line that would hide them.
+ */
+export const FINISHED_FOLD_THRESHOLD = 3;
+
+export function foldsFinishedSubagents(groups: GroupedSubagentRows): boolean {
+  const live = groups.needsYou.length + groups.working.length;
+  return live > 0 && groups.finished.length > FINISHED_FOLD_THRESHOLD;
+}
+
+export function pageSubagentRows(
+  groups: GroupedSubagentRows,
+  visibleCount: number,
+  finishedOpen: boolean,
+) {
+  const live = [...groups.needsYou, ...groups.working];
+  const folds = foldsFinishedSubagents(groups);
+  const showFold = folds && live.length <= visibleCount;
+  const finishedRows = folds && !finishedOpen ? [] : groups.finished;
+  // Opening the fold must reveal finished workers even when live rows fill the page.
+  const minimumFinishedCount = showFold && finishedOpen ? FINISHED_FOLD_THRESHOLD + 1 : 0;
+  const finished = finishedRows.slice(
+    0,
+    Math.max(minimumFinishedCount, visibleCount - live.length),
+  );
+  return {
+    live: live.slice(0, visibleCount),
+    showFold,
+    finished,
+    remaining: Math.max(0, live.length - visibleCount) + finishedRows.length - finished.length,
   };
 }
 
@@ -122,9 +184,9 @@ export interface SubagentPillPresentation {
  * "1 failed" over a child that is still working says the fan-out has stopped. Every state present
  * gets its own mark and its own count, in the order the sidebar's status groups list them.
  *
- * It stays one line because subagent rows only ever reach three states — see
- * `buildSubagentRowPresentationData`, which reports no attention of its own — so the pill is two
- * segments at worst, and falls back to naming what it opens once nothing is happening.
+ * It stays one line because subagent rows never report "ready to review" — see
+ * `buildSubagentRowPresentationData` — so the pill is three short segments at worst, and falls
+ * back to naming what it opens once nothing is happening.
  */
 export function buildSubagentPillPresentation(
   t: TFunction,
