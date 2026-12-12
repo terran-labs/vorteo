@@ -30,9 +30,11 @@ import type {
   ProviderResetSnapshot,
 } from "@getpaseo/protocol/provider-reset";
 import type { AgentMessage } from "@getpaseo/protocol/agent-message";
+import type { AgentBackgroundWorkItem } from "@getpaseo/protocol/agent-background-work";
 import type { PaseoToolCatalog } from "./tools/types.js";
 
 export type {
+  AgentBackgroundWorkItem,
   AgentFeature,
   AgentFeatureSelect,
   AgentFeatureToggle,
@@ -476,6 +478,11 @@ export type AgentStreamEvent =
       provider: AgentProvider;
       state: import("@getpaseo/protocol/agent-goals").AgentGoalState;
     }
+  /**
+   * The provider's complete current list of background work, sent whenever it changes. It
+   * replaces the previous list; a missed event cannot leave a stale row behind.
+   */
+  | { type: "background_work"; provider: AgentProvider; items: AgentBackgroundWorkItem[] }
   | { type: "thread_started"; sessionId: string; provider: AgentProvider }
   | { type: "turn_started"; provider: AgentProvider; turnId?: string }
   | { type: "turn_completed"; provider: AgentProvider; usage?: AgentUsage; turnId?: string }

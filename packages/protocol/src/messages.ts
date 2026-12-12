@@ -148,6 +148,7 @@ export {
 import { TerminalProfileSchema } from "./terminal-profile.js";
 export { TerminalProfileSchema, type TerminalProfile } from "./terminal-profile.js";
 import { z } from "zod";
+import { AgentBackgroundWorkItemSchema } from "./agent-background-work.js";
 import { AgentJournalEntrySchema } from "./agent-journal.js";
 import {
   AgentQuestionSchema,
@@ -1210,6 +1211,10 @@ export const AgentSnapshotPayloadSchema = z.object({
   // COMPAT(agentCreatedBy): whether the creator still holds a finish subscription for this thread,
   // so it will be told of its approvals. Absent or false means nobody is watching: the owner.
   permissionWatchedByCreator: z.boolean().optional(),
+  // COMPAT(agentBackgroundWork): added December 2026, advertised by
+  // server_info.features.agentBackgroundWork. The complete current list, replaced on every change;
+  // absent from older daemons and from agents whose provider reports none.
+  backgroundWork: z.array(AgentBackgroundWorkItemSchema).optional(),
   id: z.string(),
   profile: z.object({ id: z.string(), name: z.string() }).optional(),
   quotaPausedAt: z.string().optional(),
@@ -4824,6 +4829,8 @@ export const ServerInfoStatusPayloadSchema = z
         agentQuestionDismiss: z.boolean().optional(),
         // COMPAT(agentCreatedBy): added November 2026; agent snapshots carry createdByAgentId.
         agentCreatedBy: z.boolean().optional(),
+        // COMPAT(agentBackgroundWork): added December 2026; agent snapshots carry backgroundWork.
+        agentBackgroundWork: z.boolean().optional(),
         // COMPAT(previews): added November 2026; gate the Artifacts gallery until the daemon floor includes it.
         previews: z.boolean().optional(),
         // COMPAT(artifactsV2): added December 2026; gates removeLineage, bulk clear, and globalLiveUrls requests.

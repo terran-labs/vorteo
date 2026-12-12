@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { Logger } from "pino";
 import type {
+  AgentBackgroundWorkItem,
   AgentCapabilityFlags,
   AgentClient,
   AgentFeature,
@@ -263,6 +264,43 @@ interface MockQuestionPromptRequest {
 
 function shouldEmitPlanApprovalPrompt(prompt: AgentPromptInput): boolean {
   return /emit\s+(?:a\s+)?synthetic\s+plan\s+approval/i.test(promptToText(prompt));
+}
+
+/**
+ * One row of every kind and status the Background work card draws, so a browser check can show
+ * the card against a daemon without a real provider account.
+ */
+function syntheticBackgroundWork(prompt: AgentPromptInput): AgentBackgroundWorkItem[] | null {
+  if (!/emit\s+(?:a\s+)?synthetic\s+background\s+work/i.test(promptToText(prompt))) return null;
+  const started = (minutesAgo: number) => new Date(Date.now() - minutesAgo * 60_000).toISOString();
+  const row = (
+    id: string,
+    kind: string,
+    status: string,
+    title: string,
+    detail: string,
+    minutesAgo: number,
+  ): AgentBackgroundWorkItem => ({
+    id,
+    kind,
+    status,
+    title,
+    detail,
+    summary: null,
+    startedAt: started(minutesAgo),
+    // Each ended a minute after it started, so the order they ended in is unambiguous.
+    endedAt: status === "running" ? null : started(minutesAgo - 1),
+    toolCallId: null,
+    ownerSubagentId: null,
+  });
+  return [
+    row("mock-typecheck", "command", "completed", "Typecheck", "npm run typecheck", 9),
+    row("mock-tests", "command", "failed", "Focused tests", "npx vitest run model.test.ts", 8),
+    row("mock-old-watch", "monitor", "stopped", "Watch the old branch", "gh run watch", 7),
+    row("mock-lost", "command", "lost", "Preview server", "npm run preview", 6),
+    row("mock-dev", "command", "running", "Dev server", "npm run dev -- --port 4100", 12),
+    row("mock-ci", "monitor", "running", "Checks on pull request 712", "gh pr checks 712", 4),
+  ];
 }
 
 function shouldEmitTurnFailure(prompt: AgentPromptInput): boolean {
@@ -915,7 +953,11 @@ export class MockLoadTestAgentSession implements AgentSession {
     const structuredBranchName = parseStructuredBranchNamePrompt(prompt);
     const settledAssistantImageMarkdown = parseSettledAssistantImageMarkdown(prompt);
     const steeringReplayShape = parseSteeringReplayShape(prompt);
+    const backgroundWork = syntheticBackgroundWork(prompt);
     const scheduleTurn = () => {
+      if (backgroundWork) {
+        this.emit({ type: "background_work", provider: this.provider, items: backgroundWork });
+      }
       if (shouldEmitTurnFailure(prompt)) {
         this.scheduleFailedTurn(turn);
       } else if (steeringReplayShape) {

@@ -2728,6 +2728,35 @@ export const en = {
     },
     archiveFinishedRetry: "Retry ({{failed}}/{{total}})",
   },
+  backgroundWork: {
+    title: "Background work",
+    runningCount: "{{count}} running",
+    info: "Commands and monitors this agent left running after its turn ended. When one finishes or reports something, the agent is told and this thread wakes by itself. They end if the agent’s runtime restarts.",
+    kind: {
+      command: "Background command",
+      monitor: "Monitor",
+      other: "Background task",
+    },
+    status: {
+      running: "Running",
+      completed: "Finished",
+      failed: "Failed",
+      stopped: "Stopped",
+      lost: "Lost",
+      other: "Unknown",
+    },
+    explain: {
+      commandRunning:
+        "Still running. When it exits, the agent is told and this thread wakes by itself.",
+      monitorRunning: "Watching. Each new report wakes this thread so the agent can react.",
+      otherRunning: "Still running. The agent is told when it ends.",
+      completed: "Ended without an error. The agent has the result.",
+      failed: "Ended with an error. The agent was told.",
+      stopped: "Ended on purpose. This is not an error.",
+      lost: "The agent’s runtime restarted and this ended with it. Ask the agent to start it again if you still need it.",
+      other: "This version of the app does not recognize its state.",
+    },
+  },
   panels: {
     draft: {
       newAgent: "New Agent",

@@ -155,6 +155,7 @@ import {
 import { usageLimitContinuationText } from "./usage-limit/resume-service.js";
 import { buildArchivedAgentRecord, type ArchivedStoredAgentRecord } from "./agent-archive.js";
 import { restoreStoredUsage, toStoredAgentRecord } from "./agent-projections.js";
+import { boundBackgroundWork, loseRunningBackgroundWork } from "./background-work.js";
 import type {
   StoredAgentRecord,
   AgentStorage,
@@ -862,6 +863,8 @@ interface ManagedAgentBase {
   journal?: import("@getpaseo/protocol/agent-journal").AgentJournalEntry[];
   questions?: import("@getpaseo/protocol/agent-questions").AgentQuestion[];
   tasks?: import("./agent-sdk-types.js").AgentTaskItem[];
+  /** Runtime only: what the provider last reported. It ends with the runtime and is not saved. */
+  backgroundWork?: import("./agent-sdk-types.js").AgentBackgroundWorkItem[];
   queueGoalHold?: import("../message-queue/goal-hold.js").QueueGoalHold;
   goalSubmissions?: import("./agent-storage.js").GoalSubmission[];
   profileSwitches?: import("./profile-switch/history.js").ProfileSwitchRecord[];
@@ -5706,7 +5709,7 @@ export class AgentManager {
         owner: source.owner,
         createdByAgentId: source.createdByAgentId,
         createdAt: source.createdAt,
-        updatedAt: source.updatedAt,
+        updatedAt: closedExisting?.updatedAt ?? source.updatedAt,
         lastUserMessageAt: source.lastUserMessageAt,
         historyPrimed: true,
         ...(includeStoredRows ? { timelineRows: sourceRows } : {}),
@@ -9668,8 +9671,15 @@ export class AgentManager {
       turnId,
     }));
     this.runs.clearAgentRun(agent.id);
+    // A replacement runtime clears the retired list, even when shutdown already reported
+    // all rows as ended. Fence full responses captured before that replacement.
+    if (agent.backgroundWork?.length) this.touchUpdatedAt(agent);
     return {
       ...agent,
+      // Background work lives in the provider runtime this closure releases.
+      ...(agent.backgroundWork
+        ? { backgroundWork: loseRunningBackgroundWork(agent.backgroundWork, new Date()) }
+        : {}),
       lifecycle: "closed",
       session: null,
       activeForegroundTurnId: null,
@@ -9943,6 +9953,16 @@ export class AgentManager {
     this.emitState(agent, { persist: false });
   }
 
+  private observeBackgroundWork(
+    agent: ManagedAgent,
+    items: import("./agent-sdk-types.js").AgentBackgroundWorkItem[],
+  ): void {
+    // A timeline fetch started before this update can arrive after its directory summary.
+    this.touchUpdatedAt(agent);
+    agent.backgroundWork = boundBackgroundWork(items);
+    this.emitState(agent, { persist: false });
+  }
+
   private async dispatchSessionEvent(
     agent: ActiveManagedAgent,
     event: AgentStreamEvent,
@@ -9952,6 +9972,10 @@ export class AgentManager {
     }
     if (event.type === "goal_changed") {
       this.observeGoalState(agent, event.state);
+      return;
+    }
+    if (event.type === "background_work") {
+      this.observeBackgroundWork(agent, event.items);
       return;
     }
     if (event.type === "provider_subagent") {

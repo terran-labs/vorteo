@@ -2190,6 +2190,36 @@ export const ptBR: TranslationResources = {
     archiveFinishedAction: "Limpar concluídos",
     archiveFinishedRetry: "Tentar novamente ({{failed}}/{{total}})",
   },
+  backgroundWork: {
+    title: "Trabalho em segundo plano",
+    runningCount: "{{count}} em execução",
+    info: "Comandos e monitores que este agente deixou em execução depois que seu turno terminou. Quando um termina ou relata algo, o agente é avisado e esta conversa acorda sozinha. Eles são encerrados se o ambiente de execução do agente reiniciar.",
+    kind: {
+      command: "Comando em segundo plano",
+      monitor: "Monitor",
+      other: "Tarefa em segundo plano",
+    },
+    status: {
+      running: "Em execução",
+      completed: "Concluído",
+      failed: "Falhou",
+      stopped: "Interrompido",
+      lost: "Perdido",
+      other: "Desconhecido",
+    },
+    explain: {
+      commandRunning:
+        "Ainda em execução. Quando terminar, o agente será avisado e esta conversa acordará sozinha.",
+      monitorRunning:
+        "Monitorando. Cada novo relato acorda esta conversa para que o agente possa reagir.",
+      otherRunning: "Ainda em execução. O agente será avisado quando terminar.",
+      completed: "Terminou sem erro. O agente tem o resultado.",
+      failed: "Terminou com erro. O agente foi avisado.",
+      stopped: "Encerrado de propósito. Não é um erro.",
+      lost: "O ambiente de execução do agente reiniciou e isto terminou junto. Peça ao agente para iniciá-lo de novo se ainda precisar.",
+      other: "Esta versão do aplicativo não reconhece o estado.",
+    },
+  },
   panels: {
     draft: {
       newAgent: "Novo Agente",

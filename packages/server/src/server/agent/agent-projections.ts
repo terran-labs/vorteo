@@ -178,6 +178,7 @@ export function toAgentPayload(
 
   const payload: AgentSnapshotPayload = {
     ...(agent.tasks === undefined ? {} : { tasks: agent.tasks }),
+    ...(agent.backgroundWork === undefined ? {} : { backgroundWork: agent.backgroundWork }),
     ...(agent.journal === undefined ? {} : { journal: agent.journal }),
     ...(agent.questions === undefined ? {} : { questions: snapshotQuestions(agent.questions) }),
     id: agent.id,

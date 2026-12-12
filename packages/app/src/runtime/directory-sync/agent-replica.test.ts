@@ -333,6 +333,53 @@ describe("AgentDirectoryReplica", () => {
     store.clearSession(serverId);
   });
 
+  it("keeps newer background work and clears when a full timeline response arrives late", () => {
+    const serverId = "agent-replica-background";
+    useSessionStore.getState().initializeSession(serverId, null);
+    const replica = new AgentDirectoryReplica(
+      serverId,
+      () => undefined,
+      () => undefined,
+    );
+    const agent = payload("monitor");
+    const running = {
+      id: "watch",
+      kind: "monitor",
+      title: null,
+      startedAt: agent.updatedAt,
+      status: "running",
+    };
+    const full = { ...agent, backgroundWork: [running] };
+    replica.commitSnapshot([entry(full)], []);
+    const pending = replica.captureTimeline(agent.id);
+    const failed = {
+      ...agent,
+      updatedAt: "2026-07-17T00:01:00.001Z",
+      backgroundWork: [{ ...running, status: "failed" }],
+    };
+    replica.applyDelta({ kind: "upsert", ...entry(failed) }, { summary: true });
+    replica.submitTimelineAgent(pending, full);
+    expect(replica.snapshot().get(agent.id)?.backgroundWork).toEqual(failed.backgroundWork);
+
+    const next = replica.captureTimeline(agent.id);
+    const cleared = { ...agent, updatedAt: "2026-07-17T00:01:00.002Z", backgroundWork: [] };
+    replica.applyDelta({ kind: "upsert", ...entry(cleared) }, { summary: true });
+    replica.submitTimelineAgent(next, failed);
+    expect(replica.snapshot().get(agent.id)?.backgroundWork).toEqual([]);
+
+    const retired = {
+      ...agent,
+      updatedAt: "2026-07-17T00:01:00.003Z",
+      backgroundWork: [{ ...running, status: "lost" }],
+    };
+    replica.applyDelta({ kind: "upsert", ...entry(retired) }, { summary: true });
+    const pendingRetired = replica.captureTimeline(agent.id);
+    const replacement = { ...agent, updatedAt: "2026-07-17T00:01:00.004Z" };
+    replica.applyDelta({ kind: "upsert", ...entry(replacement) }, { summary: true });
+    replica.submitTimelineAgent(pendingRetired, retired);
+    expect(replica.snapshot().get(agent.id)?.backgroundWork).toBeUndefined();
+  });
+
   it("keeps membership authoritative across remove, stale timeline, and re-add", () => {
     const serverId = "agent-replica";
     const store = useSessionStore.getState();

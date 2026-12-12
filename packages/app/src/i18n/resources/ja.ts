@@ -2152,6 +2152,36 @@ export const ja: TranslationResources = {
     archiveFinishedAction: "完了済みを片付ける",
     archiveFinishedRetry: "再試行 ({{failed}}/{{total}})",
   },
+  backgroundWork: {
+    title: "バックグラウンド作業",
+    runningCount: "{{count}} 件実行中",
+    info: "このエージェントがターン終了後も実行したままにしているコマンドとモニターです。いずれかが終了または報告すると、エージェントに通知され、このスレッドは自動的に再開します。エージェントのランタイムが再起動すると終了します。",
+    kind: {
+      command: "バックグラウンドコマンド",
+      monitor: "モニター",
+      other: "バックグラウンドタスク",
+    },
+    status: {
+      running: "実行中",
+      completed: "完了",
+      failed: "失敗",
+      stopped: "停止",
+      lost: "消失",
+      other: "不明",
+    },
+    explain: {
+      commandRunning:
+        "実行中です。終了するとエージェントに通知され、このスレッドは自動的に再開します。",
+      monitorRunning:
+        "監視中です。新しい報告があるたびにこのスレッドが再開し、エージェントが対応できます。",
+      otherRunning: "実行中です。終了するとエージェントに通知されます。",
+      completed: "エラーなく終了しました。結果はエージェントに届いています。",
+      failed: "エラーで終了しました。エージェントに通知済みです。",
+      stopped: "意図的に終了しました。エラーではありません。",
+      lost: "エージェントのランタイムが再起動し、これも一緒に終了しました。まだ必要な場合は、エージェントにもう一度開始するよう依頼してください。",
+      other: "このバージョンのアプリでは状態を認識できません。",
+    },
+  },
   panels: {
     draft: {
       newAgent: "新しいエージェント",

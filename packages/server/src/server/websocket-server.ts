@@ -2732,6 +2732,8 @@ export class VoiceAssistantWebSocketServer {
         // COMPAT(providerSubagents): added in v0.1.107, remove gate after 2027-01-12.
         providerSubagents: true,
         agentTaskSnapshots: true,
+        // COMPAT(agentBackgroundWork): added December 2026; agent snapshots carry backgroundWork.
+        agentBackgroundWork: true,
         agentChecklistMutations: true,
         checklistBlockedStatus: true,
         sidebarState: this.supportsSidebarState(),

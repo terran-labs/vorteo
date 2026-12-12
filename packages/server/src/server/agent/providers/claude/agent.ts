@@ -33,6 +33,7 @@ import {
 import { requireClaudeAuthentication } from "./authentication.js";
 import { setImmediate } from "node:timers/promises";
 import { ClaudeRuntimeSafety } from "./runtime-safety.js";
+import { ClaudeBackgroundWork } from "./background-work.js";
 import {
   factoryReviewOptions,
   verifyFactoryReviewCheckout,
@@ -182,6 +183,7 @@ import {
   type AgentSlashCommand,
   type SteerActiveTurnOptions,
   type SteerResult,
+  type AgentBackgroundWorkItem,
   type AgentStreamEvent,
   type AgentTimelineItem,
   type AgentUsage,
@@ -2851,6 +2853,16 @@ class ClaudeAgentSession implements AgentSession {
     getToolInput: (toolUseId) => this.toolUseCache.get(toolUseId)?.input ?? null,
     readWorkflowResult: readClaudeWorkflowResultFile,
   });
+  private readonly backgroundWork = new ClaudeBackgroundWork({
+    getToolCall: (toolUseId) => {
+      const call = this.toolUseCache.get(toolUseId);
+      if (!call) return null;
+      const input = call.input ?? (call.commandText ? { command: call.commandText } : null);
+      return { name: call.name, input };
+    },
+    resolveOwnerSubagentId: (taskId, toolUseId) =>
+      this.taskProtocolSource.resolveTaskOwner(taskId, toolUseId),
+  });
   /**
    * Subagent tool calls Claude has already answered while the child still runs, with the input
    * they were launched with and the turn that answered them. A background child is answered at
@@ -4280,6 +4292,9 @@ class ClaudeAgentSession implements AgentSession {
     this.input = input;
     this.queryCredentialDigest = credentialDigest;
     this.runtimeSafety.reset();
+    // A fresh process owns none of the previous one's background work. The exit handlers say so
+    // only when they saw the old process end, which a query that was never tracked never shows.
+    this.reportLostBackgroundWork();
     // A fresh Claude process has no turn of its own in flight.
     this.mainTurnInFlight = false;
     let startedQuery: Query;
@@ -5030,12 +5045,33 @@ class ClaudeAgentSession implements AgentSession {
     ]);
   }
 
+  /**
+   * The list is for display. Reading it shares the pump that drives the turn, so a failure here
+   * is logged and dropped; it must never surface as a failed stream.
+   */
+  private readBackgroundWork(
+    read: (source: ClaudeBackgroundWork) => AgentBackgroundWorkItem[] | null,
+  ): AgentStreamEvent[] {
+    try {
+      const items = read(this.backgroundWork);
+      return items ? [{ type: "background_work", provider: "claude", items }] : [];
+    } catch (error) {
+      this.logger.warn({ err: error }, "Could not read Claude background work");
+      return [];
+    }
+  }
+
+  private reportLostBackgroundWork(): void {
+    this.dispatchEvents(this.readBackgroundWork((source) => source.loseRunning()));
+  }
+
   private failRunningRuntimeTasks(): void {
     this.dispatchEvents(
       foldSubagentObservations(this.taskProtocolSource.failRunningTasks()).map(
         (event): AgentStreamEvent => ({ type: "provider_subagent", provider: "claude", event }),
       ),
     );
+    this.reportLostBackgroundWork();
   }
 
   private startQueryPump(): void {
@@ -5508,6 +5544,8 @@ class ClaudeAgentSession implements AgentSession {
       events.push({ type: "provider_subagent", provider: "claude", event });
     }
     this.releaseFinishedSubagentToolCalls(subagentObservations);
+    // After the task protocol, which is what knows a subagent started the work.
+    events.push(...this.readBackgroundWork((source) => source.observe(message)));
     for (const observation of subagentObservations) {
       if (observation.kind !== "declared") continue;
       if (!this.taskProtocolSource.needsSyntheticParentToolCard(observation.id)) continue;

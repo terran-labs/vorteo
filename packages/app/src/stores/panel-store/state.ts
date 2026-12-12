@@ -16,6 +16,7 @@ export const SUPPORTING_CARD_DEFAULTS = {
   queue: true,
   subagents: true,
   providerSubagents: true,
+  backgroundWork: true,
   files: false,
   changes: false,
   // Collapsed by default: expanding it reads the provider's context breakdown.
@@ -39,6 +40,7 @@ const SupportingCardStateSchema = z
     queue: z.boolean(),
     subagents: z.boolean(),
     providerSubagents: z.boolean(),
+    backgroundWork: z.boolean(),
     files: z.boolean(),
     changes: z.boolean(),
     context: z.boolean(),

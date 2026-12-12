@@ -2535,8 +2535,16 @@ describe("DirectorySync summary projection, pagination, lean timeline, and cold 
       },
     });
 
-    const fullAgent = createDetailedAgentFixture(serverId);
+    const running = {
+      id: "watch",
+      kind: "monitor",
+      title: "Watch build",
+      status: "running",
+      startedAt: "2026-11-30T10:00:00.000Z",
+    };
+    const fullAgent = { ...createDetailedAgentFixture(serverId), backgroundWork: [running] };
     const summarySnapshotPayload = createSummarySnapshotFixture(fullAgent);
+    expect(summarySnapshotPayload.backgroundWork).toEqual([running]);
     directory.acceptAgent(fullAgent);
 
     // A same-updatedAt summary snapshot preserves hydrated detail (no flicker) while marking
@@ -2549,7 +2557,7 @@ describe("DirectorySync summary projection, pagination, lean timeline, and cold 
       requestId: "agents-summary",
       entries: [
         {
-          agent: summarySnapshotPayload,
+          agent: { ...summarySnapshotPayload, backgroundWork: [] },
           project: deriveProjectPlacementFromCwd("/repo"),
         },
       ],
@@ -2559,6 +2567,8 @@ describe("DirectorySync summary projection, pagination, lean timeline, and cold 
     await refresh;
 
     const afterSnapshot = useSessionStore.getState().sessions[serverId].agents.get("agent-1")!;
+    // Background work is complete even on a summary. Never carry forward stale rows.
+    expect(afterSnapshot.backgroundWork).toEqual([]);
     expect(afterSnapshot.journal).toEqual(fullAgent.journal);
     expect(afterSnapshot.questions?.map((q) => q.id)).toEqual(["q-open", "q-closed"]);
     expect(afterSnapshot.tasks?.[0]?.description).toBe("Detailed task instructions");
@@ -2573,6 +2583,7 @@ describe("DirectorySync summary projection, pagination, lean timeline, and cold 
         kind: "upsert",
         agent: {
           ...summarySnapshotPayload,
+          backgroundWork: [{ ...running, status: "completed" }],
           updatedAt: "2026-11-30T10:01:00.000Z",
           tasks: [
             {
@@ -2590,6 +2601,7 @@ describe("DirectorySync summary projection, pagination, lean timeline, and cold 
       },
     });
     const afterDelta = useSessionStore.getState().sessions[serverId].agents.get("agent-1")!;
+    expect(afterDelta.backgroundWork).toEqual([{ ...running, status: "completed" }]);
     expect(afterDelta.journal).toEqual(fullAgent.journal);
     expect(afterDelta.questions?.map((q) => q.id)).toEqual(["q-open", "q-closed"]);
     expect(afterDelta.tasks?.[0]?.completed).toBe(true);
@@ -2599,7 +2611,7 @@ describe("DirectorySync summary projection, pagination, lean timeline, and cold 
 
     // Hydrating full detail clears isSummary.
     directory.acceptAgent({
-      ...fullAgent,
+      ...createDetailedAgentFixture(serverId),
       updatedAt: new Date("2026-11-30T10:01:00.000Z"),
       journal: [
         ...fullAgent.journal,
@@ -2612,6 +2624,7 @@ describe("DirectorySync summary projection, pagination, lean timeline, and cold 
       ],
     });
     const afterFull = useSessionStore.getState().sessions[serverId].agents.get("agent-1")!;
+    expect(afterFull.backgroundWork).toBeUndefined();
     expect(afterFull.isSummary).toBeUndefined();
     expect(afterFull.journal).toHaveLength(2);
     directory.dispose();

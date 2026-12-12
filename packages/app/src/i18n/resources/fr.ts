@@ -2180,6 +2180,36 @@ export const fr: TranslationResources = {
     archiveFinishedAction: "Archiver les sous-agents terminés",
     archiveFinishedRetry: "Réessayer ({{failed}}/{{total}})",
   },
+  backgroundWork: {
+    title: "Travail en arrière-plan",
+    runningCount: "{{count}} en cours",
+    info: "Commandes et moniteurs que cet agent a laissés tourner après la fin de son tour. Quand l’un d’eux se termine ou signale quelque chose, l’agent est prévenu et ce fil se réveille de lui-même. Ils s’arrêtent si l’environnement d’exécution de l’agent redémarre.",
+    kind: {
+      command: "Commande en arrière-plan",
+      monitor: "Moniteur",
+      other: "Tâche en arrière-plan",
+    },
+    status: {
+      running: "En cours",
+      completed: "Terminé",
+      failed: "Échec",
+      stopped: "Arrêté",
+      lost: "Perdu",
+      other: "Inconnu",
+    },
+    explain: {
+      commandRunning:
+        "Toujours en cours. À sa sortie, l’agent est prévenu et ce fil se réveille de lui-même.",
+      monitorRunning:
+        "En surveillance. Chaque nouveau rapport réveille ce fil pour que l’agent puisse réagir.",
+      otherRunning: "Toujours en cours. L’agent est prévenu quand elle se termine.",
+      completed: "Terminé sans erreur. L’agent a le résultat.",
+      failed: "Terminé avec une erreur. L’agent a été prévenu.",
+      stopped: "Arrêté volontairement. Ce n’est pas une erreur.",
+      lost: "L’environnement d’exécution de l’agent a redémarré et ceci s’est arrêté avec lui. Demandez à l’agent de le relancer si vous en avez encore besoin.",
+      other: "Cette version de l’application ne reconnaît pas son état.",
+    },
+  },
   panels: {
     draft: {
       newAgent: "Nouvel agent",

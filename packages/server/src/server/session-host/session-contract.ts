@@ -253,6 +253,11 @@ const TurnIdSchema = z.string().max(500).optional();
 export const HostedStreamEventSchema = z.discriminatedUnion("type", [
   z.looseObject({ type: z.literal("goal_changed"), provider: ProviderSchema, state: JsonSchema }),
   z.looseObject({
+    type: z.literal("background_work"),
+    provider: ProviderSchema,
+    items: z.array(JsonObjectSchema),
+  }),
+  z.looseObject({
     type: z.literal("thread_started"),
     sessionId: z.string(),
     provider: ProviderSchema,

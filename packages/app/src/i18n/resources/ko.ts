@@ -2138,6 +2138,36 @@ export const ko: TranslationResources = {
     archiveFinishedAction: "완료 항목 정리",
     archiveFinishedRetry: "다시 시도 ({{failed}}/{{total}})",
   },
+  backgroundWork: {
+    title: "백그라운드 작업",
+    runningCount: "{{count}}개 실행 중",
+    info: "이 에이전트가 턴이 끝난 뒤에도 실행 상태로 둔 명령과 모니터입니다. 하나가 끝나거나 무언가를 보고하면 에이전트에 알림이 가고 이 스레드가 스스로 다시 시작됩니다. 에이전트 런타임이 다시 시작되면 종료됩니다.",
+    kind: {
+      command: "백그라운드 명령",
+      monitor: "모니터",
+      other: "백그라운드 작업",
+    },
+    status: {
+      running: "실행 중",
+      completed: "완료",
+      failed: "실패",
+      stopped: "중지됨",
+      lost: "유실됨",
+      other: "알 수 없음",
+    },
+    explain: {
+      commandRunning:
+        "아직 실행 중입니다. 종료되면 에이전트에 알림이 가고 이 스레드가 스스로 다시 시작됩니다.",
+      monitorRunning:
+        "감시 중입니다. 새 보고가 올 때마다 이 스레드가 다시 시작되어 에이전트가 대응할 수 있습니다.",
+      otherRunning: "아직 실행 중입니다. 종료되면 에이전트에 알림이 갑니다.",
+      completed: "오류 없이 종료되었습니다. 결과는 에이전트에 전달되었습니다.",
+      failed: "오류로 종료되었습니다. 에이전트에 알렸습니다.",
+      stopped: "의도적으로 종료되었습니다. 오류가 아닙니다.",
+      lost: "에이전트 런타임이 다시 시작되어 함께 종료되었습니다. 아직 필요하다면 에이전트에게 다시 시작해 달라고 요청하세요.",
+      other: "이 버전의 앱은 상태를 인식하지 못합니다.",
+    },
+  },
   panels: {
     draft: {
       newAgent: "새 에이전트",

@@ -676,6 +676,15 @@ it("retains a checklist in live, persisted, and closed directory snapshots", () 
 describe("projectAgentSnapshotSummary", () => {
   it("omits journal, closed questions, heavy task fields, and prompt metadata without mutating input", () => {
     const agent = createManagedAgent({
+      backgroundWork: [
+        {
+          id: "watch",
+          kind: "monitor",
+          title: "Watch build",
+          status: "running",
+          startedAt: "2026-11-30T10:00:00.000Z",
+        },
+      ],
       journal: [
         {
           id: "j-1",
@@ -750,6 +759,7 @@ describe("projectAgentSnapshotSummary", () => {
     };
     const summary = projectAgentSnapshotSummary(full);
 
+    expect(summary.backgroundWork).toEqual(agent.backgroundWork);
     expect("journal" in summary).toBe(false);
     expect(summary.questions?.map((q) => q.id)).toEqual(["q-open"]);
     expect(summary.tasks).toEqual([

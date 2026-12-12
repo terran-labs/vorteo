@@ -2289,6 +2289,36 @@ export const es: TranslationResources = {
     archiveFinishedAction: "Quitar finalizados",
     archiveFinishedRetry: "Reintentar ({{failed}}/{{total}})",
   },
+  backgroundWork: {
+    title: "Trabajo en segundo plano",
+    runningCount: "{{count}} en ejecución",
+    info: "Comandos y monitores que este agente dejó en ejecución al terminar su turno. Cuando uno termina o informa de algo, se avisa al agente y este hilo se reactiva solo. Se detienen si el entorno de ejecución del agente se reinicia.",
+    kind: {
+      command: "Comando en segundo plano",
+      monitor: "Monitor",
+      other: "Tarea en segundo plano",
+    },
+    status: {
+      running: "En ejecución",
+      completed: "Terminado",
+      failed: "Falló",
+      stopped: "Detenido",
+      lost: "Perdido",
+      other: "Desconocido",
+    },
+    explain: {
+      commandRunning:
+        "Sigue en ejecución. Cuando termine, se avisará al agente y este hilo se reactivará solo.",
+      monitorRunning:
+        "Vigilando. Cada nuevo informe reactiva este hilo para que el agente pueda reaccionar.",
+      otherRunning: "Sigue en ejecución. Se avisará al agente cuando termine.",
+      completed: "Terminó sin errores. El agente tiene el resultado.",
+      failed: "Terminó con un error. Se avisó al agente.",
+      stopped: "Se detuvo a propósito. No es un error.",
+      lost: "El entorno de ejecución del agente se reinició y esto terminó con él. Pide al agente que lo inicie de nuevo si aún lo necesitas.",
+      other: "Esta versión de la aplicación no reconoce su estado.",
+    },
+  },
   panels: {
     draft: {
       newAgent: "Nuevo agente",
