@@ -2,6 +2,19 @@
 
 The initial baseline is cumulative; older entries do not cover every maintenance commit. Historical version labels are preserved. Paseo release history remains in the [upstream changelog](CHANGELOG.md); the [customizations inventory](docs/vorteo-customizations.md) describes current fork capabilities and limitations.
 
+## 26.12.1100 - 2026-12-11
+
+This release preserves reviewed Host changes during source upgrades and keeps submitted messages queued during restart holds.
+
+- Source upgrades can install a reviewed main commit over a tracked Host build when Git verifies preservation of installed changes. Installation status reports both the running and reviewed commits, including when Dev fails after the Host installs successfully. After rollback, status reports public provenance only when an earlier verified upgrade identifies the restored commit.
+
+### Live tweaks
+
+- The message field gains space above and below its text in taller desktop windows, capped at one line. Phone and tablet spacing stays compact.
+- Messages sent during a restart hold wait in the shared queue with their attachments. The composer provider ring and logo take up less space.
+- Move the message and focus hint three pixels lower while keeping the composer frame and toolbar in place.
+- The desktop message and focus shortcut share a top edge with the same inset as the submit button’s right and bottom edges.
+
 ## 26.12.1006 - 2026-12-10
 
 Image, audio and video cards now share a filename and Download header.
