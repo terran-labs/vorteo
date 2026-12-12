@@ -6,6 +6,7 @@ import { CircleAlert } from "lucide-react-native";
 import { SidebarLeadingSlot, type SidebarDisclosure } from "./leading-slot";
 import { useTranslation } from "react-i18next";
 import { ProjectIconView } from "@/components/project-icon-view";
+import { foldExplanation } from "./explanations";
 import { getStatusBucketLabel } from "@/hooks/sidebar-status-view-model";
 import { densityIconBox } from "@/styles/density";
 import type { Theme } from "@/styles/theme";
@@ -81,8 +82,18 @@ export function ProjectLeadingVisual({
   cssHover?: boolean;
   isArchiving?: boolean;
 }) {
+  const { t } = useTranslation();
+  // Pointing at a folded project hides its status badge behind the arrow, so the arrow says it.
+  const inside =
+    chevron === "expand" && statusBucket && statusBucket !== "done"
+      ? `Workspace status: ${getStatusBucketLabel(statusBucket, t)}.`
+      : undefined;
   return (
-    <SidebarLeadingSlot chevron={chevron} cssHover={cssHover}>
+    <SidebarLeadingSlot
+      chevron={chevron}
+      cssHover={cssHover}
+      hint={chevron ? foldExplanation(chevron === "expand", inside) : undefined}
+    >
       {isArchiving ? (
         <View style={styles.projectLeadingVisualSlot} testID="project-status-indicator-archiving">
           <ThemedActivityIndicator size={8} uniProps={foregroundMutedColorMapping} />

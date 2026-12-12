@@ -1,4 +1,6 @@
 import { useCallback, useMemo, useState, type ReactNode, type Ref } from "react";
+import { Tooltip, TooltipContent, TooltipText, TooltipTrigger } from "@/components/ui/tooltip";
+import { foldExplanation, hiddenItemsExplanation } from "@/components/sidebar/explanations";
 import { Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
@@ -139,8 +141,8 @@ function FolderKebabMenu({
 }: {
   folder: SidebarFolder;
   scope: SidebarFolderScope;
-  open?: boolean;
-  onOpenChange?: (open: boolean) => void;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
 }) {
   const { t } = useTranslation();
   // The project rows' kebab contract: a fixed, centered box, 44px on touch, so the glyph sits on
@@ -149,14 +151,21 @@ function FolderKebabMenu({
   const style = useMemo(() => [sidebarTrailingActionStyles.kebab, actionSize], [actionSize]);
   return (
     <DropdownMenu compactMode="sheet" open={open} onOpenChange={onOpenChange}>
-      <DropdownMenuTrigger
-        style={style}
-        accessibilityRole="button"
-        accessibilityLabel={t("sidebar.folders.actions.menu")}
-        testID={`sidebar-folder-kebab-${folder.id}`}
-      >
-        {kebabIcon}
-      </DropdownMenuTrigger>
+      <Tooltip delayDuration={300} enabledOnDesktop={!open}>
+        <TooltipTrigger asChild passive>
+          <DropdownMenuTrigger
+            style={style}
+            accessibilityRole="button"
+            accessibilityLabel={t("sidebar.folders.actions.menu")}
+            testID={`sidebar-folder-kebab-${folder.id}`}
+          >
+            {kebabIcon}
+          </DropdownMenuTrigger>
+        </TooltipTrigger>
+        <TooltipContent>
+          <TooltipText label={t("sidebar.folders.actions.menu")} />
+        </TooltipContent>
+      </Tooltip>
       <DropdownMenuContent align="end" width={220} sheetTitle={t("sidebar.folders.actions.menu")}>
         <FolderMenuItems surface="dropdown" folder={folder} scope={scope} />
       </DropdownMenuContent>
@@ -166,7 +175,10 @@ function FolderKebabMenu({
 
 /** The ⋮ menu of a focused folder, whose own row the focused view hides. */
 export function SidebarFolderMenuButton({ folder }: { folder: SidebarFolder }) {
-  return <FolderKebabMenu folder={folder} scope={folder.scope} />;
+  const [open, setOpen] = useState(false);
+  return (
+    <FolderKebabMenu folder={folder} scope={folder.scope} open={open} onOpenChange={setOpen} />
+  );
 }
 
 /**
@@ -266,6 +278,7 @@ export function SidebarFolderRow({
           <SidebarLeadingSlot
             chevron={folderChevron(rowFocus.isRoot, collapsed)}
             cssHover
+            hint={rowFocus.isRoot ? undefined : foldExplanation(collapsed)}
             testID={`sidebar-folder-leading-${folder.id}`}
           >
             <SidebarFolderIcon calm={!contextMenuOpen} cssHover />
@@ -283,6 +296,7 @@ export function SidebarFolderRow({
             <SidebarCountBadge
               label={countLabel}
               accessibilityLabel={`${folder.name}: ${countLabel}`}
+              hint={hiddenItemsExplanation(itemCount)}
               testID={`sidebar-folder-count-${folder.id}`}
             />
           ) : null}

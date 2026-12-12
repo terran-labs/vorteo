@@ -26,6 +26,10 @@ import {
   useWorkspaceProjectDrop,
 } from "@/workspace/project-move/drop-context";
 import { SidebarCountBadge } from "@/components/sidebar/sidebar-count-badge";
+import {
+  diffStatExplanation,
+  projectWorkspacesExplanation,
+} from "@/components/sidebar/explanations";
 import { useSidebarRowDensity } from "@/components/sidebar/use-sidebar-row-density";
 
 import { useSidebarActionSize } from "./sidebar/use-sidebar-action-size";
@@ -1203,11 +1207,17 @@ function ProjectTaskSummaryView({
   if (summary.count === 0 && summary.additions === 0 && summary.deletions === 0) return null;
   return (
     <View style={styles.projectTaskSummary} testID={`sidebar-project-summary-${projectViewKey}`}>
-      <DiffStat additions={summary.additions} deletions={summary.deletions} hideZero />
+      <DiffStat
+        additions={summary.additions}
+        deletions={summary.deletions}
+        hideZero
+        hint={diffStatExplanation(summary.additions, summary.deletions)}
+      />
       {summary.count > 0 && (
         <SidebarCountBadge
           label={String(summary.count)}
           accessibilityLabel={`${summary.count} open tasks`}
+          hint={projectWorkspacesExplanation(summary.count)}
         />
       )}
     </View>
@@ -4104,7 +4114,10 @@ const styles = StyleSheet.create((theme) => ({
     flexShrink: 0,
   },
   calmTitle: { color: theme.colors.foregroundExtraMuted },
-  calmTrailing: { opacity: SIDEBAR_CALM_OPACITY },
+  calmTrailing: {
+    opacity: SIDEBAR_CALM_OPACITY,
+    _web: { "_has(:focus-visible)": { opacity: 1 } },
+  },
   projectTitle: {
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.base,
