@@ -90,6 +90,7 @@ import type { GitCommandRuntimeMetricsSnapshot } from "../utils/git-command-runt
 import { snapshotGitCommandRuntimeMetrics } from "../utils/run-git-command.js";
 import { createPluginClientId, isPluginClientId } from "./plugins/plugin-session-identity.js";
 import type { WorkspaceAutoName } from "./workspace-auto-name.js";
+import { WorkspaceMatchSuggestions } from "./workspace-match-suggestions.js";
 import { deriveProjectSlug } from "./workspace-git-metadata.js";
 import {
   createPushNotifications,
@@ -396,6 +397,32 @@ function createNoopProjectRegistry(): ProjectRegistry {
   };
 }
 
+/**
+ * Built once per server from dependencies it already holds, so every connection shares one
+ * suggestion cache instead of asking the model again per device.
+ */
+function createWorkspaceMatchSuggestions(deps: {
+  agentManager: AgentManager;
+  agentStorage: AgentStorage;
+  workspaceRegistry: WorkspaceRegistry;
+  projectRegistry: ProjectRegistry;
+  providerSnapshotManager: ProviderSnapshotManager;
+  daemonConfigStore: DaemonConfigStore;
+  logger: pino.Logger;
+}): WorkspaceMatchSuggestions {
+  return new WorkspaceMatchSuggestions({
+    agentManager: deps.agentManager,
+    agentStorage: deps.agentStorage,
+    workspaceRegistry: deps.workspaceRegistry,
+    projectRegistry: deps.projectRegistry,
+    providerSnapshotManager: deps.providerSnapshotManager,
+    readDaemonConfig: () => ({
+      metadataGeneration: deps.daemonConfigStore.get().metadataGeneration,
+    }),
+    logger: deps.logger,
+  });
+}
+
 function createNoopWorkspaceRegistry(): WorkspaceRegistry {
   return {
     initialize: async () => {},
@@ -690,6 +717,8 @@ export class VoiceAssistantWebSocketServer {
   private readonly workspaceSetupObservation = new WorkspaceSetupObservation();
   private readonly workspaceSetupRuntime: WorkspaceSetupRuntime;
   private readonly providerSnapshotManager: ProviderSnapshotManager;
+  /** Related-workspace suggestions, shared by every connection so its cache is daemon-wide. */
+  private workspaceMatchSuggestionsInstance: WorkspaceMatchSuggestions | null = null;
   private onLifecycleIntent!: ((intent: SessionLifecycleIntent) => void) | null;
   private onBranchChanged!:
     | ((workspaceId: string, oldBranch: string | null, newBranch: string | null) => void)
@@ -2070,6 +2099,20 @@ export class VoiceAssistantWebSocketServer {
     );
   }
 
+  /** Built on first use from dependencies this server already holds, then shared by every session. */
+  private getWorkspaceMatchSuggestions(): WorkspaceMatchSuggestions {
+    this.workspaceMatchSuggestionsInstance ??= createWorkspaceMatchSuggestions({
+      agentManager: this.agentManager,
+      agentStorage: this.agentStorage,
+      workspaceRegistry: this.workspaceRegistry,
+      projectRegistry: this.projectRegistry,
+      providerSnapshotManager: this.providerSnapshotManager,
+      daemonConfigStore: this.daemonConfigStore,
+      logger: this.logger,
+    });
+    return this.workspaceMatchSuggestionsInstance;
+  }
+
   private createSocketSession(options: SocketSessionOptions): Session {
     return new Session({
       sidebarState: this.supportsSidebarState() ? this.sidebarState : undefined,
@@ -2132,6 +2175,7 @@ export class VoiceAssistantWebSocketServer {
       workspaceGitService: this.workspaceGitService,
       workspaceRuntimeStore: this.workspaceRuntimeStore,
       workspaceAutoName: this.workspaceAutoName,
+      workspaceMatchSuggestions: this.getWorkspaceMatchSuggestions(),
       daemonConfigStore: this.daemonConfigStore,
       pluginRuntime: this.pluginRuntime,
       orchestrationSkills: this.orchestrationSkills,
@@ -2506,6 +2550,8 @@ export class VoiceAssistantWebSocketServer {
         workspaceTitleSuggestions: true,
         ...(leanAvailable ? { factoryLean: true } : {}),
         ...(this.pluginRuntime?.supportsLeanFactorySetup?.() ? { factoryLeanSetup: true } : {}),
+        // COMPAT(workspaceMatchSuggestions): added in v26.11, remove gate after 2027-06-30.
+        workspaceMatchSuggestions: true,
         connectedHosts: true,
         hostMultiplexing: true,
         // COMPAT(servicePrincipals): added 2026-11-03, remove gate after 2027-05-03.

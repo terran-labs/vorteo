@@ -92,6 +92,11 @@ export interface WorkspaceDefaults {
 
 export interface AppSettings {
   workspaceDefaults: WorkspaceDefaults;
+  /**
+   * Offer an existing workspace already working on a new chat's subject instead of creating
+   * another one. Off means the new workspace screen asks the host nothing.
+   */
+  suggestRelatedWorkspaces: boolean;
   theme: ThemePreference;
   /** Which contributed theme `theme: "plugin"` selects. */
   pluginThemeId: string | null;
@@ -162,6 +167,7 @@ export const DEFAULT_CLIENT_SETTINGS: AppSettings = {
   pluginThemeId: null,
   language: "system",
   workspaceDefaults: { environment: null, account: null, profilesByAccount: {} },
+  suggestRelatedWorkspaces: true,
   sendBehavior: "steer",
   serviceUrlBehavior: "ask",
   terminalScrollbackLines: DEFAULT_TERMINAL_SCROLLBACK_LINES,
@@ -254,6 +260,7 @@ const StoredAppSettingsSchema = z
         profilesByAccount: z.record(z.string(), z.string()).catch({}),
       })
       .catch({ environment: null, account: null, profilesByAccount: {} }),
+    suggestRelatedWorkspaces: z.boolean().catch(true),
     sendBehavior: z.enum(["interrupt", "steer", "queue"]).catch("steer"),
     serviceUrlBehavior: z.enum(["ask", "in-app", "external"]).catch("ask"),
     terminalScrollbackLines: clampedNumber(

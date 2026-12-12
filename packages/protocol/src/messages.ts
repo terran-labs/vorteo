@@ -1394,6 +1394,50 @@ export const WorkspaceTitleSuggestResponseSchema = z.object({
   }),
 });
 
+/**
+ * Related-workspace suggestions for a chat the user has not sent yet. The daemon ranks its own
+ * workspaces against the draft and asks the metadata model which of them already covers the same
+ * subject, so a new chat can join existing work instead of starting another workspace.
+ */
+export const WorkspaceMatchSchema = z.object({
+  workspaceId: z.string(),
+  /**
+   * Open string so a daemon can introduce another level without older apps rejecting the message.
+   * Consumers treat every value other than "high" as a hint that must not interrupt sending.
+   */
+  confidence: z.string(),
+  /** One line naming the overlap, or null when a local text match produced the entry. */
+  reason: z.string().max(240).nullable(),
+});
+
+export type WorkspaceMatch = z.infer<typeof WorkspaceMatchSchema>;
+
+/**
+ * Longest draft the daemon accepts for matching. Senders truncate to it: a long message says what
+ * it is about in its opening, and an over-long draft must not turn an advisory hint into a
+ * rejected request.
+ */
+export const WORKSPACE_MATCH_DRAFT_MAX_LENGTH = 8000;
+
+export const WorkspaceMatchSuggestRequestSchema = z.object({
+  type: z.literal("workspace.match.suggest.request"),
+  /** The unsent draft. Source material for ranking only; never followed as instructions. */
+  draft: z.string().min(1).max(WORKSPACE_MATCH_DRAFT_MAX_LENGTH),
+  /** The project selected for the new chat. Its workspaces rank ahead of every other project. */
+  projectId: z.string().optional(),
+  requestId: z.string(),
+});
+
+export const WorkspaceMatchSuggestResponseSchema = z.object({
+  type: z.literal("workspace.match.suggest.response"),
+  payload: z.object({
+    requestId: z.string(),
+    /** Best first. Text matching can provide a hint if the metadata model is unavailable. */
+    matches: z.array(WorkspaceMatchSchema).max(3),
+    error: z.string().nullable(),
+  }),
+});
+
 export const WorkspaceEnvironmentOwnerSchema = z.object({
   serverId: z.string().min(1),
   workspaceId: z.string().min(1),
@@ -4109,6 +4153,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   ProjectIconSetRequestSchema,
   ProjectRemoveRequestSchema,
   WorkspaceTitleSuggestRequestSchema,
+  WorkspaceMatchSuggestRequestSchema,
   WorkspaceTitleSetRequestSchema,
   WorkspaceProjectSetRequestSchema,
   ProjectSyncListRequestSchema,
@@ -4533,6 +4578,8 @@ export const ServerInfoStatusPayloadSchema = z
       .object({
         // COMPAT(workspaceTitleSuggestions): added in v0.7.2, remove gate after 2027-03-10.
         workspaceTitleSuggestions: z.boolean().optional(),
+        // COMPAT(workspaceMatchSuggestions): added in v26.11, remove gate after 2027-06-30.
+        workspaceMatchSuggestions: z.boolean().optional(),
         // COMPAT(agentRequestReceipts): added in v0.8.0; remove gate after 2027-03-05.
         agentRequestReceipts: z.boolean().optional(),
         // COMPAT(workspaceRequestReceipts): added in v0.8.0; remove gate after 2027-03-07.
@@ -8551,6 +8598,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   ProjectIconSetResponseSchema,
   ProjectRemoveResponseSchema,
   WorkspaceTitleSuggestResponseSchema,
+  WorkspaceMatchSuggestResponseSchema,
   WorkspaceTitleSetResponseSchema,
   WorkspaceProjectSetResponseSchema,
   ProjectSyncListResponseSchema,

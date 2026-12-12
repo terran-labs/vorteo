@@ -55,6 +55,7 @@ import {
 } from "../services/provider-login/create-account.js";
 import type { ProviderLoginService } from "../services/provider-login/service.js";
 import { WorkspaceTitleSuggestionError } from "./workspace-title-suggestions.js";
+import type { WorkspaceMatchSuggestions } from "./workspace-match-suggestions.js";
 import { type WorkspaceRuntimeStore } from "./workspace-runtime-store/index.js";
 import type { AgentMessageDelivery } from "./agent/agent-messages/index.js";
 import { AgentDirectory } from "./agent/directory.js";
@@ -642,6 +643,11 @@ export interface SessionOptions {
   workspaceGitService: WorkspaceGitService;
   workspaceRuntimeStore: WorkspaceRuntimeStore;
   workspaceAutoName: WorkspaceAutoName;
+  /**
+   * Related-workspace suggestions for unsent drafts. WebSocketServer always supplies it; only
+   * tests that do not exercise the suggestion construct a session without one.
+   */
+  workspaceMatchSuggestions?: WorkspaceMatchSuggestions;
   sidebarState?: SidebarStateStore;
   daemonConfigStore: DaemonConfigStore;
   pluginRuntime?: {
@@ -975,6 +981,7 @@ export class Session {
   private readonly workspaceGitService: WorkspaceGitService;
   private readonly workspaceRuntimeStore: WorkspaceRuntimeStore;
   private readonly workspaceAutoName: WorkspaceAutoName;
+  private readonly workspaceMatchSuggestions: WorkspaceMatchSuggestions | undefined;
   private readonly gitMutation: GitMutationService;
   private readonly workspaceProvisioning: WorkspaceProvisioningService;
   private readonly workspaceRecovery: WorkspaceRecoveryService;
@@ -1098,6 +1105,7 @@ export class Session {
       workspaceGitService,
       workspaceRuntimeStore,
       workspaceAutoName,
+      workspaceMatchSuggestions,
       daemonConfigStore,
       pluginRuntime,
       orchestrationSkills,
@@ -1201,6 +1209,7 @@ export class Session {
       logger: this.sessionLogger,
     });
     this.workspaceAutoName = workspaceAutoName;
+    this.workspaceMatchSuggestions = workspaceMatchSuggestions;
     this.workspaceProvisioning = createWorkspaceProvisioningService({
       lifecycle: this.pluginRuntime,
       serverId,
@@ -3948,6 +3957,8 @@ export class Session {
         return this.handleProjectRemoveRequest(msg);
       case "workspace.title.suggest.request":
         return this.handleWorkspaceTitleSuggestRequest(msg);
+      case "workspace.match.suggest.request":
+        return this.handleWorkspaceMatchSuggestRequest(msg);
       case "workspace.title.set.request":
         return this.handleWorkspaceTitleSetRequest(msg.workspaceId, msg.title, msg.requestId);
       case "workspace.project.set.request":
@@ -5053,6 +5064,36 @@ export class Session {
           accepted: false,
           removedWorkspaceIds: [],
           error: getErrorMessageOr(error, "Failed to remove project"),
+        },
+      });
+    }
+  }
+
+  /**
+   * Related-workspace suggestions for a draft the user has not sent. Advisory, so a failure
+   * reports no matches with the reason attached rather than surfacing as a request error.
+   */
+  private async handleWorkspaceMatchSuggestRequest(
+    request: Extract<SessionInboundMessage, { type: "workspace.match.suggest.request" }>,
+  ): Promise<void> {
+    const { requestId } = request;
+    try {
+      const matches =
+        (await this.workspaceMatchSuggestions?.suggest({
+          draft: request.draft,
+          projectId: request.projectId,
+        })) ?? [];
+      this.emit({
+        type: "workspace.match.suggest.response",
+        payload: { requestId, matches, error: null },
+      });
+    } catch (error) {
+      this.emit({
+        type: "workspace.match.suggest.response",
+        payload: {
+          requestId,
+          matches: [],
+          error: getErrorMessageOr(error, "Failed to suggest related workspaces"),
         },
       });
     }

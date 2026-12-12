@@ -1,5 +1,9 @@
 import type { SidebarStateChange } from "@getpaseo/protocol/sidebar-state";
-import type { HeldRestart } from "@getpaseo/protocol/messages";
+import {
+  WORKSPACE_MATCH_DRAFT_MAX_LENGTH,
+  type HeldRestart,
+  type WorkspaceMatch,
+} from "@getpaseo/protocol/messages";
 import type {
   DashboardGetScopedRequest,
   DashboardGetScopedResponse,
@@ -3776,6 +3780,31 @@ export class DaemonClient {
     });
     if (payload.error) throw new Error(payload.error);
     return payload.titles;
+  }
+
+  /**
+   * Existing workspaces already working on the draft's subject, best first, so a new chat can
+   * continue there. Advisory: an empty list is the normal answer and never an error. Requires the
+   * host's `workspaceMatchSuggestions` feature.
+   */
+  async suggestWorkspaceMatches(input: {
+    draft: string;
+    projectId?: string | undefined;
+    requestId?: string;
+  }): Promise<WorkspaceMatch[]> {
+    const payload = await this.sendCorrelatedSessionRequest({
+      ...(input.requestId ? { requestId: input.requestId } : {}),
+      message: {
+        type: "workspace.match.suggest.request",
+        // The daemon bounds the draft it accepts, and a hint must never fail on length.
+        draft: input.draft.slice(0, WORKSPACE_MATCH_DRAFT_MAX_LENGTH),
+        ...(input.projectId ? { projectId: input.projectId } : {}),
+      },
+      responseType: "workspace.match.suggest.response",
+      timeout: 120_000,
+    });
+    if (payload.error) throw new Error(payload.error);
+    return payload.matches;
   }
 
   async setWorkspaceTitle(
