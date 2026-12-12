@@ -10,7 +10,7 @@ interface SelectionInput {
   selectedProfileName?: string;
   currentProvider?: string;
   /** Supplied only for a running conversation without a matching preset. */
-  conversation?: { providerLabel?: string; modelLabel?: string };
+  conversation?: { providerLabel?: string; modelLabel?: string; modeLabel?: string };
   selected?: { name: string; provider: string };
   definitions: AgentProfile[] | null;
   compactName?: boolean;
@@ -31,8 +31,9 @@ export function selectedPresetPresentation(input: SelectionInput) {
   const resetLabel = selectedResetLabel(input, providerId);
   const accountLabel = account?.caption;
   const settings = input.conversation && conversationLabel(input, accountLabel);
+  // The picker caps its width even in wide composers.
   const triggerLabel = input.conversation
-    ? settings || emptyLabel
+    ? [input.conversation.modeLabel, settings].filter(Boolean).join(" · ") || emptyLabel
     : profileTriggerLabel(input, fullName, definition, accountLabel, resetLabel);
   const reading = quotaReading(input.view, providerId, input.now);
   const { remaining, statusLabel } = reading;
@@ -54,9 +55,10 @@ function captionAccessibility(
   account: ReturnType<typeof selectedAccountCaption>,
 ) {
   if (input.conversation) {
-    if (!settings) return "Choose profile";
+    const configuration = [settings, input.conversation.modeLabel].filter(Boolean).join(" · ");
+    if (!configuration) return "Choose profile";
     const detail = account && account.name !== account.caption ? `, account ${account.name}` : "";
-    return `Choose profile, current configuration: ${settings}${detail}`;
+    return `Choose profile, current configuration: ${configuration}${detail}`;
   }
   return input.selectedProfileId ? `Profile (${fullName}, ${triggerLabel})` : "Choose profile";
 }

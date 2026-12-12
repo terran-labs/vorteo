@@ -122,6 +122,7 @@ interface PresetControlsProps {
   activeProfileId?: string;
   existingConversation?: boolean;
   currentProvider?: string;
+  currentModeId?: string | null;
   currentModel?: string | null;
   currentThinkingOptionId?: string | null;
   quotaPausedAt?: string;
@@ -200,6 +201,7 @@ export function PresetControls({
   existingConversation,
   currentProvider,
   currentModel,
+  currentModeId,
   currentThinkingOptionId,
   disabled,
   openRequested = false,
@@ -291,6 +293,7 @@ export function PresetControls({
     entries,
     currentProvider,
     currentModel,
+    currentModeId,
     currentThinkingOptionId,
   });
   const { triggerLabel, showWarning, showRing, remaining, statusLabel, accessibilityLabel } =
