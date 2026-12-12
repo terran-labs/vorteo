@@ -1,5 +1,17 @@
 # Vorteo customizations beyond Paseo
 
+Maintenance review (2026-12-11): Verified the source-upgrade and composer changes included in 26.12.1100.
+
+Maintenance review (2026-12-11): Live tweak by cd060d96-9d2c-4946-8044-ec726866c3fc: The message field gains space above and below its text in taller desktop windows, capped at one line. Phone and tablet spacing stays compact.
+
+Maintenance review (2026-12-10): Live tweak by cd060d96-9d2c-4946-8044-ec726866c3fc: Messages sent during a restart hold wait in the shared queue with their attachments. The composer provider ring and logo take up less space.
+
+Maintenance review (2026-12-10): Live tweak by cd060d96-9d2c-4946-8044-ec726866c3fc: Move the message and focus hint three pixels lower while keeping the composer frame and toolbar in place.
+
+Maintenance review (2026-12-10): Live tweak by cd060d96-9d2c-4946-8044-ec726866c3fc: The desktop message and focus shortcut share a top edge with the same inset as the submit button’s right and bottom edges.
+
+Maintenance review (2026-12-09): Source admission and fetch reuse the release preservation check. Upgrade responses derive the effective commit from installation evidence without writing it to the upgrade journal.
+
 Image galleries and audio and video players use the same preview header and download icon. Pointer hover and keyboard focus identify active controls without leaving a sticky highlight on touch.
 
 Maintenance review (2026-12-10): Live tweak by media-card-headers: Show the same download arrow and filename spacing on video and image previews, and highlight interactive controls when hovered.
