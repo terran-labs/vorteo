@@ -534,12 +534,16 @@ export function applyToolLessClaudeOptions(options: ClaudeOptions): ClaudeOption
 }
 
 /** A provider command that adds CLI arguments could re-enable tools, so a tool-less launch refuses it. */
-function assertToolLessClaudeCommand(runtimeSettings: ProviderRuntimeSettings | undefined): void {
+function claudeCommandAddsArguments(runtimeSettings: ProviderRuntimeSettings | undefined): boolean {
   const command = runtimeSettings?.command;
-  const addsArguments =
+  return (
     (command?.mode === "append" && (command.args?.length ?? 0) > 0) ||
-    (command?.mode === "replace" && command.argv.length > 1);
-  if (addsArguments) {
+    (command?.mode === "replace" && command.argv.length > 1)
+  );
+}
+
+function assertToolLessClaudeCommand(runtimeSettings: ProviderRuntimeSettings | undefined): void {
+  if (claudeCommandAddsArguments(runtimeSettings)) {
     throw new Error(
       "A thread without tools cannot run on a Claude provider whose command adds arguments.",
     );
@@ -4427,6 +4431,50 @@ class ClaudeAgentSession implements AgentSession {
     return { thinking: undefined, effort: undefined, ultracode: false };
   }
 
+  /**
+   * Uses Claude Code's preset system prompt and appends provider-agnostic agent prompts. An
+   * internal tool-less call, such as naming a thread, sends only its own prompt: the preset
+   * describes tools and project instructions it does not have.
+   */
+  private buildSystemPromptOption(appendedSystemPrompt: string): ClaudeOptions["systemPrompt"] {
+    if (this.isLeanInternalLaunch()) return this.config.systemPrompt ?? "";
+    return { type: "preset", preset: "claude_code", append: appendedSystemPrompt };
+  }
+
+  /**
+   * An internal call that asked for a lean launch, such as naming a thread. On a provider whose
+   * command adds arguments it takes the ordinary launch instead, as it did before lean calls.
+   */
+  private isLeanInternalLaunch(): boolean {
+    return (
+      this.config.internal === true &&
+      this.config.leanMetadata === true &&
+      !claudeCommandAddsArguments(this.runtimeSettings)
+    );
+  }
+
+  private applyToolAccess(base: ClaudeOptions): ClaudeOptions {
+    if (this.config.toolAccess === "none") {
+      assertToolLessClaudeCommand(this.runtimeSettings);
+      return applyToolLessClaudeOptions(base);
+    }
+    if (this.isLeanInternalLaunch()) return applyToolLessClaudeOptions(base);
+    if (this.config.internal && this.config.leanMetadata) this.logLeanFallbackOnce();
+    return base;
+  }
+
+  private leanFallbackLogged = false;
+
+  /** A lean call that takes the full launch costs as much as before lean calls; say so once. */
+  private logLeanFallbackOnce(): void {
+    if (this.leanFallbackLogged) return;
+    this.leanFallbackLogged = true;
+    this.logger.info(
+      { title: this.config.title },
+      "Lean metadata call takes the full Claude launch because the provider command adds arguments",
+    );
+  }
+
   private buildAppendedSystemPrompt(): string {
     return (
       composeSystemPromptParts(this.config.systemPrompt, this.config.daemonAppendSystemPrompt) ?? ""
@@ -4526,13 +4574,7 @@ class ClaudeAgentSession implements AgentSession {
       agents: this.defaults?.agents,
       canUseTool: this.handlePermissionRequest,
       pathToClaudeCodeExecutable: claudeBinary,
-      // Use Claude Code preset system prompt and load CLAUDE.md files
-      // Append provider-agnostic system prompts for agents.
-      systemPrompt: {
-        type: "preset",
-        preset: "claude_code",
-        append: appendedSystemPrompt,
-      },
+      systemPrompt: this.buildSystemPromptOption(appendedSystemPrompt),
       settingSources: CLAUDE_SETTING_SOURCES,
       stderr: (data: string) => {
         this.captureStderr(data);
@@ -4592,11 +4634,7 @@ class ClaudeAgentSession implements AgentSession {
       await verifyFactoryReviewCheckout(this.config.cwd, this.config.factoryReviewHead);
       return factoryReviewOptions(base, appendedSystemPrompt);
     }
-    if (this.config.toolAccess === "none") {
-      assertToolLessClaudeCommand(this.runtimeSettings);
-      return applyToolLessClaudeOptions(base);
-    }
-    return base;
+    return this.applyToolAccess(base);
   }
 
   private async buildSettingsOptions(

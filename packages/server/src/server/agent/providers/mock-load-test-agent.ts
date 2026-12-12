@@ -480,6 +480,28 @@ function parseAgentStreamStressPrompt(prompt: AgentPromptInput): AgentStreamStre
   };
 }
 
+/** Answers the thread naming prompt with three names from the message's first words. */
+function parseStructuredThreadNamesPrompt(prompt: AgentPromptInput): { titles: string[] } | null {
+  const text = promptToText(prompt);
+  if (!text.includes("Name a coding chat from the first message") || !text.includes('"titles"')) {
+    return null;
+  }
+  const quoted = text.match(/Message: ("(?:[^"\\]|\\.)*")/)?.[1];
+  let message = "Mock task";
+  try {
+    if (quoted) message = String(JSON.parse(quoted));
+  } catch {
+    // Keep the fallback name.
+  }
+  const words = message
+    .replace(/[^\p{L}\p{N}\s-]/gu, " ")
+    .split(/\s+/)
+    .filter(Boolean);
+  const base = words.slice(0, 4).join(" ") || "Mock task";
+  const name = base.charAt(0).toUpperCase() + base.slice(1);
+  return { titles: [name, `${name} plan`, `${name} review`] };
+}
+
 function parseStructuredBranchNamePrompt(
   prompt: AgentPromptInput,
 ): { title: string; branch: string } | null {
@@ -913,6 +935,7 @@ export class MockLoadTestAgentSession implements AgentSession {
     const stress = parseAgentStreamStressPrompt(prompt);
     const questionPrompt = parseMockQuestionPrompt(prompt);
     const structuredBranchName = parseStructuredBranchNamePrompt(prompt);
+    const structuredThreadNames = parseStructuredThreadNamesPrompt(prompt);
     const settledAssistantImageMarkdown = parseSettledAssistantImageMarkdown(prompt);
     const steeringReplayShape = parseSteeringReplayShape(prompt);
     const scheduleTurn = () => {
@@ -929,6 +952,8 @@ export class MockLoadTestAgentSession implements AgentSession {
         );
       } else if (structuredBranchName) {
         this.scheduleSettledAssistantTurn(turn, JSON.stringify(structuredBranchName));
+      } else if (structuredThreadNames) {
+        this.scheduleSettledAssistantTurn(turn, JSON.stringify(structuredThreadNames));
       } else if (settledAssistantImageMarkdown) {
         this.scheduleSettledAssistantTurn(turn, settledAssistantImageMarkdown);
       } else if (shouldEmitPlanApprovalPrompt(prompt)) {

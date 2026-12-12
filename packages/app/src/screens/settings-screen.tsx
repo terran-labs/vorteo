@@ -118,6 +118,7 @@ import { isNative, isWeb } from "@/constants/platform";
 import { InstallationSettingsContent } from "@/screens/settings/installation-sections";
 import { readExecutionInstallation } from "@/execution-installation/policy";
 import {
+  METADATA_SETTING_UNDER_ADVANCED,
   SETTINGS_ENTRIES,
   SETTINGS_GROUP_LABEL_KEYS,
   SETTINGS_SECTIONS,
@@ -1027,11 +1028,14 @@ const PANE_RENDERERS: Record<string, (context: PaneContext) => ReactNode> = {
   "agents.tools": installationPane("agents"),
   "agents.skills": () => <SkillLibraryContent />,
   "voice.voice": () => <VoicePane />,
-  "agents.metadata": (context) => (
-    <SettingsAdvancedGroup testID="settings-agents-advanced">
-      {installationPane("metadata")(context)}
-    </SettingsAdvancedGroup>
-  ),
+  "agents.metadata": (context) =>
+    METADATA_SETTING_UNDER_ADVANCED ? (
+      <SettingsAdvancedGroup testID="settings-agents-advanced">
+        {installationPane("metadata")(context)}
+      </SettingsAdvancedGroup>
+    ) : (
+      installationPane("metadata")(context)
+    ),
   // Browser data and Permissions are desktop-only and rarely changed, so they share one
   // Advanced group at the end of Interface, rendered from the later of the two panes.
   "agents.browserData": () => null,

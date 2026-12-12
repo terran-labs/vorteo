@@ -2476,17 +2476,23 @@ export const ko: TranslationResources = {
     metadataGeneration: {
       title: "메타데이터 생성",
       description:
-        "워크스페이스 제목, 브랜치 이름, 커밋 메시지 및 풀 리퀘스트 초안에 사용할 모델을 선택하세요",
+        "스레드와 탭 이름, 워크스페이스 제목, 브랜치 이름, 커밋 메시지, 풀 리퀘스트 초안에 Vorteo가 사용할 모델을 선택합니다",
       selection: "모델 선택",
       automatic: "자동",
       preferred: "수동",
-      automaticHint: "Vorteo가 사용 가능한 빠른 모델을 선택합니다",
-      preferredHint: "Vorteo에서 사용할 모델을 선택하세요",
+      automaticHint:
+        "Claude 스레드의 이름은 해당 계정의 Haiku가 지정합니다. 다른 스레드는 첫 줄을 유지합니다. 새 작업 공간의 제목과 브랜치 이름에는 첫 스레드의 계정을 사용합니다.",
+      preferredHint:
+        "설정한 모델이 모든 계정의 스레드 이름과 메타데이터를 생성합니다. 자동 스레드 이름 생성에는 도구 없이 실행할 수 있는 모델만 사용합니다.",
       model: "모델",
       fallbackHint: "사용할 수 없으면 Vorteo가 다른 사용 가능한 모델을 사용합니다",
-      modelHint: "이 모델만 사용합니다. 실패해도 Vorteo는 다른 모델을 시도하지 않습니다",
+      modelHint: "Vorteo는 이 모델을 먼저 시도한 다음 설정된 다른 모델을 순서대로 시도합니다.",
       docs: "문서",
       saveError: "메타데이터 생성을 업데이트할 수 없습니다",
+      writtenBy: "{{account}}의 {{model}}이(가) 작성",
+      writtenByAccount: "{{account}}이(가) 작성",
+      namesSource: "이름은 메타데이터 생성에서 설정한 모델이 작성합니다",
+      change: "변경",
     },
     voice: {
       offline: "음성을 설정하려면 이 호스트에 연결하세요.",

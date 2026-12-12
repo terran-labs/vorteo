@@ -4,6 +4,7 @@ import type { FirstAgentContext } from "@getpaseo/protocol/messages";
 
 import { resolveFirstAgentPromptTitle } from "./agent/create-agent-title.js";
 import type { AgentManager } from "./agent/agent-manager.js";
+import type { AgentProvider } from "./agent/agent-sdk-types.js";
 import type { ProviderSnapshotManager } from "./agent/provider-snapshot-manager.js";
 import type { StructuredGenerationDaemonConfig } from "./agent/structured-generation-providers.js";
 import {
@@ -25,7 +26,7 @@ type CurrentSelection = GenerateBranchNameFromFirstAgentContextOptions["currentS
 
 interface WorkspaceAutoNameOptions {
   agentManager: AgentManager;
-  workspaceRegistry: Pick<WorkspaceRegistry, "update">;
+  workspaceRegistry: Pick<WorkspaceRegistry, "get" | "update">;
   workspaceGitService: WorkspaceGitService;
   providerSnapshotManager: ProviderSnapshotManager;
   readDaemonConfig: () => StructuredGenerationDaemonConfig;
@@ -37,7 +38,23 @@ interface WorkspaceAutoNameOptions {
 }
 
 interface ScheduleContext {
+  firstThread?: Promise<FirstThread>;
   currentSelection?: CurrentSelection;
+}
+
+/** The thread a workspace is created with, which decides who may read its first message. */
+export interface FirstThread {
+  provider: AgentProvider;
+  model?: string | null;
+}
+
+/** Per creation operation. Never use the pre-profile provider from the request. */
+export function pendingFirstThread() {
+  let bind!: (thread: FirstThread) => void;
+  const firstThread = new Promise<FirstThread>((resolve) => {
+    bind = ({ provider, model }) => resolve({ provider, model });
+  });
+  return { firstThread, bind };
 }
 
 export class WorkspaceAutoName {
@@ -76,9 +93,10 @@ export class WorkspaceAutoName {
     context: ScheduleContext = {},
   ): void {
     this.schedule(
-      () =>
+      async () =>
         this.maybeAutoNameWorkspaceBranchForFirstAgent({
           ...input,
+          firstThread: await context.firstThread,
           currentSelection: context.currentSelection ?? null,
         }),
       {
@@ -97,9 +115,10 @@ export class WorkspaceAutoName {
     context: ScheduleContext = {},
   ): void {
     this.schedule(
-      () =>
+      async () =>
         this.maybeAutoNameDirectoryWorkspaceTitle({
           ...input,
+          firstThread: await context.firstThread,
           currentSelection: context.currentSelection ?? null,
         }),
       { cwd: input.cwd, message: "Failed to auto-name directory workspace title" },
@@ -109,6 +128,7 @@ export class WorkspaceAutoName {
   private async maybeAutoNameWorkspaceBranchForFirstAgent(input: {
     workspace: PersistedWorkspaceRecord;
     firstAgentContext: FirstAgentContext;
+    firstThread?: FirstThread;
     currentSelection: CurrentSelection;
   }): Promise<void> {
     const worktreeRoot = input.workspace.worktreeRoot ?? input.workspace.cwd;
@@ -118,6 +138,7 @@ export class WorkspaceAutoName {
       firstAgentContext: input.firstAgentContext,
       generateBranchNameFromContext: ({ firstAgentContext }) => {
         return this.generateFromContext({
+          firstThread: input.firstThread,
           cwd: input.workspace.cwd,
           firstAgentContext,
           currentSelection: input.currentSelection,
@@ -130,6 +151,7 @@ export class WorkspaceAutoName {
 
     if (!generated) {
       generated = await this.generateFromContext({
+        firstThread: input.firstThread,
         cwd: input.workspace.cwd,
         firstAgentContext: input.firstAgentContext,
         currentSelection: input.currentSelection,
@@ -159,9 +181,11 @@ export class WorkspaceAutoName {
     workspaceId: string;
     cwd: string;
     firstAgentContext: FirstAgentContext;
+    firstThread?: FirstThread;
     currentSelection: CurrentSelection;
   }): Promise<void> {
     const generated = await this.generateFromContext({
+      firstThread: input.firstThread,
       cwd: input.cwd,
       firstAgentContext: input.firstAgentContext,
       currentSelection: input.currentSelection,
@@ -197,17 +221,25 @@ export class WorkspaceAutoName {
     });
   }
 
-  private generateFromContext(input: {
+  private async generateFromContext(input: {
     cwd: string;
     firstAgentContext: FirstAgentContext;
+    firstThread?: FirstThread;
     currentSelection: CurrentSelection;
   }): Promise<GeneratedWorkspaceName | null> {
+    const daemonConfig = this.readDaemonConfig();
+    const providers = await this.titleSuggestions.providersForWorkspaceCreation(
+      input.cwd,
+      input.firstThread ?? null,
+      daemonConfig,
+    );
     return this.generateWorkspaceName({
+      ...(providers ? { providers } : {}),
       agentManager: this.agentManager,
       cwd: input.cwd,
       workspaceGitService: this.workspaceGitService,
       providerSnapshotManager: this.providerSnapshotManager,
-      daemonConfig: this.readDaemonConfig(),
+      daemonConfig,
       currentSelection: input.currentSelection ?? undefined,
       firstAgentContext: input.firstAgentContext,
       logger: this.logger,

@@ -8181,6 +8181,64 @@ test("setTitle bumps updatedAt and persists title in the same snapshot write", a
   expect(live!.updatedAt.getTime()).toBeGreaterThan(Date.parse(before!.updatedAt));
 });
 
+test("a generated title replaces only the provisional title, so a rename made meanwhile wins", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-generated-title-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const manager = new AgentManager({
+    clients: { codex: new TestAgentClient() },
+    registry: storage,
+    logger,
+    idFactory: () => "00000000-0000-4000-8000-000000000129",
+  });
+  const snapshot = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    workspaceId: undefined,
+  });
+  // The first message's placeholder title also waits behind a rename queued before it.
+  const typed = manager.updateAgentMetadata(snapshot.id, { title: "typed first" });
+  const placeholder = manager.setTitleIfUnset(snapshot.id, "Please rename the workspaces");
+  await typed;
+  expect(await placeholder).toBe(false);
+  expect((await storage.get(snapshot.id))?.title).toBe("typed first");
+  await manager.setTitle(snapshot.id, "Please rename the workspaces automatically and");
+
+  // A rename and the generated name race; the rename is queued first.
+  const rename = manager.updateAgentMetadata(snapshot.id, { title: "renaming tabs" });
+  const generated = manager.replaceTitleIfUnchanged(
+    snapshot.id,
+    "Please rename the workspaces automatically and",
+    "Workspace auto-naming",
+  );
+  await rename;
+  expect(await generated).toBe(false);
+  expect((await storage.get(snapshot.id))?.title).toBe("renaming tabs");
+
+  expect(
+    await manager.replaceTitleIfUnchanged(snapshot.id, "renaming tabs", "Workspace auto-naming"),
+  ).toBe(true);
+  expect((await storage.get(snapshot.id))?.title).toBe("Workspace auto-naming");
+});
+
+test("a workspace whose only thread was never messaged still holds another thread", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-other-thread-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const manager = new AgentManager({
+    clients: { codex: new TestAgentClient() },
+    registry: storage,
+    logger,
+    idFactory: () => "00000000-0000-4000-8000-000000000130",
+  });
+  // Like an imported thread: stored in the workspace with no message timestamp.
+  const imported = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    workspaceId: "workspace-1",
+  });
+  expect((await storage.get(imported.id))?.lastUserMessageAt ?? null).toBeNull();
+
+  expect(await manager.hasOtherAgentInWorkspace("workspace-1", "new-thread")).toBe(true);
+  expect(await manager.hasOtherAgentInWorkspace("workspace-1", imported.id)).toBe(false);
+  await manager.closeAgent(imported.id);
+  expect(await manager.hasOtherAgentInWorkspace("workspace-1", "new-thread")).toBe(true);
+});
+
 test("updateAgentMetadata bumps updatedAt for stored agents", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-stored-metadata-updated-at-"));
   const storagePath = join(workdir, "agents");

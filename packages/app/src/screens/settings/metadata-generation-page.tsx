@@ -14,6 +14,7 @@ import { SettingsSection } from "@/components/settings/headings/settings-section
 import { settingsStyles } from "@/styles/settings";
 
 import { useReportActionError } from "@/hooks/use-action-error";
+import { METADATA_SETTING_UNDER_ADVANCED } from "@/settings-catalog/catalog";
 
 const METADATA_GENERATION_DOCS_URL = "https://paseo.sh/docs/metadata-generation";
 type SelectionMode = "automatic" | "preferred";
@@ -118,7 +119,8 @@ export function MetadataGenerationPage({ serverId }: { serverId: string }) {
           </View>
         ) : (
           <>
-            <View style={settingsStyles.row}>
+            <DescriptionRow />
+            <View style={selectionRowStyle()}>
               <View style={settingsStyles.rowContent}>
                 <Text style={settingsStyles.rowTitle}>
                   {t("settings.metadataGeneration.selection")}
@@ -167,6 +169,25 @@ export function MetadataGenerationPage({ serverId }: { serverId: string }) {
       </View>
     </SettingsSection>
   );
+}
+
+/** Outside Advanced, the description also shows as text, so nobody has to find the (i). */
+function DescriptionRow() {
+  const { t } = useTranslation();
+  if (METADATA_SETTING_UNDER_ADVANCED) return null;
+  return (
+    <View style={settingsStyles.row}>
+      <Text style={settingsStyles.rowHint} testID="metadata-generation-description">
+        {t("settings.metadataGeneration.description")}
+      </Text>
+    </View>
+  );
+}
+
+function selectionRowStyle() {
+  return METADATA_SETTING_UNDER_ADVANCED
+    ? settingsStyles.row
+    : [settingsStyles.row, settingsStyles.rowBorder];
 }
 
 const styles = StyleSheet.create((theme) => ({

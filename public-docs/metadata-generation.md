@@ -12,24 +12,41 @@ Vorteo asks a language model to write short pieces of text for you so you don't 
 
 Vorteo generates these kinds of metadata:
 
-- **Workspace titles** — a short, task-shaped label for a workspace, shown in the sidebar.
+- **Thread names** — a 2 to 5 word name for a thread you start, made from your first message. Its tab takes the first of three names; Rename offers all three. A workspace with no name and no other thread, such as a new empty workspace, takes the same name.
+- **Workspace titles** — a short, task-shaped label for a workspace created together with its first prompt, shown in the sidebar.
 - **Worktree branch names** — a slug for a new worktree-isolated workspace's branch.
 - **Commit messages** — a concise message for the changes you're committing.
 - **Pull request title and body** — drafted from the diff when you open a PR.
 
 A workspace title and its branch name are produced together from the same prompt, but you configure their wording independently (see below).
 
+## Thread names
+
+Automatic thread naming skips a single line of up to five words and 40 characters. The tab keeps that line. A longer message can also name an untitled workspace that has no other thread. A generated thread name replaces only the provisional title it started with.
+
+Thread and workspace Rename use up to the first 1,500 characters of the message for suggestions. The one-minute deadline includes time spent waiting for a generation slot.
+
+- In **Automatic** mode, suggestions use Haiku on the current Claude account of the thread that received the message. Other threads keep their first-line title.
+- In **Manual** mode, suggestions use the configured models in order, regardless of the thread's account.
+
+Each time you open Rename, the host checks which suggestions it can reuse. When available, the dialog shows the account and model that wrote them. Choose **Change** to open Metadata generation.
+
+A workspace created with a prompt has a separate request for its title and worktree branch name. In Automatic mode the candidates below are limited to the first thread's account, with its selected model as a fallback. Without a known first thread, Automatic skips that request. Manual uses the configured list.
+
+Background thread naming uses only providers that can run without tools. Currently that means Claude accounts whose launch commands do not add arguments. In Manual mode, background naming keeps the configured order among those accounts. If none can run without tools, the thread keeps its provisional title. You can still request suggestions from the configured models in Rename. Claude suggestions use a shorter system prompt when the account supports a lean launch.
+
 ## How a model is chosen
 
 Vorteo has two modes. **Automatic** is the default and needs no configuration. **Manual** uses only the models you choose.
 
-In Automatic mode, Vorteo builds an ordered list of candidates and tries each one until a generation succeeds, so a slow or unavailable model falls through to the next:
+Automatic thread naming and both Rename dialogs use the Haiku rule above. For other metadata, Vorteo tries the following candidates in order. Workspace creation limits this list to the first thread’s account.
 
 1. **Built-in defaults**, matched against the models of the providers you have enabled:
    1. a `haiku` model
-   2. `gpt-5.4-mini` (low reasoning)
-   3. `minimax-m3`
-   4. `nemotron-3-super`
+   2. `gpt-5.6-luna` (low reasoning)
+   3. `gpt-5.4-mini` (low reasoning)
+   4. `minimax-m3`
+   5. `nemotron-3-super`
 2. **The model currently selected** for that agent or draft, as a last resort.
 
 Each default is a match on the model id or name, so the first enabled provider that ships a matching model wins. Defaults with no match are skipped. Duplicates are removed, then generation tries the list top to bottom. The default order prefers small, fast, cheap models for these short tasks before falling back to whatever you have selected.
@@ -40,7 +57,7 @@ Every failure is written to `$PASEO_HOME/daemon.log` (`~/.paseo/daemon.log` by d
 
 ## Choose a model
 
-Open **Settings → Host → Metadata** and select **Automatic** or **Manual**. In Manual mode, pick the model Vorteo uses. Choosing a model replaces the first entry in `agents.metadataGeneration.providers` and preserves the rest of the list. Switching back to Automatic clears the list.
+Open **Settings → Agents** and find **Metadata generation**, or press **Change** under the suggested names in any Rename dialog. Select **Automatic** or **Manual**. In Manual mode, pick the model Vorteo uses. Choosing a model replaces the first entry in `agents.metadataGeneration.providers` and preserves the rest of the list. Switching back to Automatic clears the list.
 
 ## Configure a custom fallback order
 

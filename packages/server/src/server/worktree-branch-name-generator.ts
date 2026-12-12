@@ -5,6 +5,7 @@ import {
   StructuredAgentFallbackError,
   StructuredAgentResponseError,
   generateStructuredAgentResponseWithFallback,
+  type StructuredGenerationProvider,
 } from "./agent/agent-response-loop.js";
 import {
   resolveStructuredGenerationProviders,
@@ -33,6 +34,8 @@ export interface GenerateBranchNameFromFirstAgentContextOptions {
     thinkingOptionId?: string | null;
   };
   firstAgentContext: FirstAgentContext | undefined;
+  /** Replaces the resolved candidates, for example to keep the message on one account. */
+  providers?: StructuredGenerationProvider[];
   logger: BranchNameGeneratorLogger;
   deps?: {
     generateStructuredAgentResponseWithFallback?: typeof generateStructuredAgentResponseWithFallback;
@@ -101,15 +104,20 @@ export async function generateBranchNameFromFirstAgentContext(
     options.deps?.generateStructuredAgentResponseWithFallback ??
     generateStructuredAgentResponseWithFallback;
 
+  // No account may read the message, so nothing is generated.
+  if (options.providers?.length === 0) return null;
+
   try {
-    const providers = options.providerSnapshotManager
-      ? await resolveStructuredGenerationProviders({
-          cwd: options.cwd,
-          providerSnapshotManager: options.providerSnapshotManager,
-          daemonConfig: options.daemonConfig,
-          currentSelection: options.currentSelection,
-        })
-      : [];
+    const providers =
+      options.providers ??
+      (options.providerSnapshotManager
+        ? await resolveStructuredGenerationProviders({
+            cwd: options.cwd,
+            providerSnapshotManager: options.providerSnapshotManager,
+            daemonConfig: options.daemonConfig,
+            currentSelection: options.currentSelection,
+          })
+        : []);
     const result = await generator({
       manager: options.agentManager,
       prompt: await buildPrompt(seed, {

@@ -1,8 +1,11 @@
+import { CreateAgentLifecycleDispatch } from "./agent/create-agent-lifecycle-dispatch.js";
+import type { CreatePaseoWorktreeWorkflowFn } from "./worktree-session.js";
+import { resolveProfileLaunch } from "./agent/create-agent/profile.js";
 import pino from "pino";
 import { expect, test } from "vitest";
 import type { AgentManager } from "./agent/agent-manager.js";
 import type { ProviderSnapshotManager } from "./agent/provider-snapshot-manager.js";
-import { WorkspaceAutoName } from "./workspace-auto-name.js";
+import { WorkspaceAutoName, pendingFirstThread } from "./workspace-auto-name.js";
 import { createPersistedWorkspaceRecord, type WorkspaceRegistry } from "./workspace-registry.js";
 import type { WorkspaceGitService } from "./workspace-git-service.js";
 
@@ -28,13 +31,14 @@ test("auto-name preserves workspace archival that lands during its metadata writ
   const allowMutation = deferred();
   const updateEmitted = deferred();
   const workspaceRegistry = {
+    get: async () => workspace,
     update: async (_workspaceId, updater) => {
       mutationStarted.resolve();
       await allowMutation.promise;
       workspace = updater(workspace);
       return workspace;
     },
-  } satisfies Pick<WorkspaceRegistry, "update">;
+  } satisfies Pick<WorkspaceRegistry, "get" | "update">;
   const autoName = new WorkspaceAutoName({
     agentManager: {} as AgentManager,
     workspaceRegistry,
@@ -63,4 +67,94 @@ test("auto-name preserves workspace archival that lands during its metadata writ
     title: "generated",
     archivedAt,
   });
+});
+
+test("a workspace created with its first message is named only on that thread's own account", async () => {
+  const records = new Map(
+    ["created-with-thread", "created-without-thread", "direct-worktree"].map((workspaceId) => [
+      workspaceId,
+      createPersistedWorkspaceRecord({
+        workspaceId,
+        projectId: "project",
+        cwd: `/${workspaceId}`,
+        kind: "directory",
+        displayName: workspaceId,
+        createdAt: "2026-12-08T00:00:00.000Z",
+        updatedAt: "2026-12-08T00:00:00.000Z",
+      }),
+    ]),
+  );
+  const candidates = new Map<string, unknown>();
+  const emitted = [deferred(), deferred(), deferred()];
+  const autoName = new WorkspaceAutoName({
+    agentManager: { supportsToolLessLaunch: () => true } as unknown as AgentManager,
+    workspaceRegistry: {
+      get: async (workspaceId) => records.get(workspaceId) ?? null,
+      update: async (workspaceId, updater) => updater(records.get(workspaceId)!),
+    },
+    workspaceGitService: {} as WorkspaceGitService,
+    // Two Claude accounts offer Haiku; the Automatic list alone would pick the first.
+    providerSnapshotManager: {
+      listProviders: async () =>
+        ["claude-account-1", "claude-account-2"].map((provider) => ({
+          provider,
+          enabled: true,
+          status: "ready",
+          models: [{ id: "claude-haiku", label: "Haiku" }],
+        })),
+    } as unknown as ProviderSnapshotManager,
+    readDaemonConfig: () => ({}),
+    gitMutation: { notifyGitMutation: async () => {} },
+    emitWorkspaceUpdateForCwd: async () => emitted[2]!.resolve(),
+    emitWorkspaceUpdateForWorkspaceId: async (workspaceId) =>
+      emitted[workspaceId === "created-with-thread" ? 0 : 1]!.resolve(),
+    logger: pino({ level: "silent" }),
+    generateWorkspaceName: async (options) => {
+      candidates.set(options.cwd, options.providers);
+      return { title: "generated", branch: null };
+    },
+  });
+
+  const request = { provider: "claude-account-1", cwd: "/work", profileId: "writing" };
+  const launch = resolveProfileLaunch(request, [
+    { id: "writing", name: "Writing", provider: "claude-account-2", model: "claude-haiku" },
+  ]);
+  const { firstThread, bind } = pendingFirstThread();
+  const workflow: CreatePaseoWorktreeWorkflowFn = async (input, options) => {
+    const workspace = records.get("direct-worktree")!;
+    autoName.scheduleForWorktree(
+      { workspace, firstAgentContext: input.firstAgentContext! },
+      { firstThread: options?.firstThread },
+    );
+    return { workspace } as Awaited<ReturnType<CreatePaseoWorktreeWorkflowFn>>;
+  };
+  const dispatch = new CreateAgentLifecycleDispatch({
+    createPaseoWorktreeWorkflow: workflow,
+    paseoHome: "/work",
+  } as ConstructorParameters<typeof CreateAgentLifecycleDispatch>[0]);
+  await dispatch.createWorktreeForRequest({
+    cwd: request.cwd,
+    target: { mode: "branch-off", base: "main", newBranch: "draft" },
+    firstAgentContext: { prompt: "Name this workspace" },
+    firstThread,
+  });
+  for (const workspaceId of ["created-with-thread", "created-without-thread"]) {
+    autoName.scheduleForDirectory(
+      {
+        workspaceId,
+        cwd: `/${workspaceId}`,
+        firstAgentContext: { prompt: "Name this workspace" },
+      },
+      workspaceId === "created-with-thread" ? { firstThread } : {},
+    );
+  }
+  bind(launch);
+  await Promise.all(emitted.map((signal) => signal.promise));
+
+  const own = candidates.get("/created-with-thread") as Array<{ provider: string; model?: string }>;
+  expect(own[0]).toEqual({ provider: "claude-account-2", model: "claude-haiku" });
+  expect(own.every((candidate) => candidate.provider === "claude-account-2")).toBe(true);
+  expect(candidates.get("/direct-worktree")).toEqual(own);
+  // Without a known thread, no account reads the message.
+  expect(candidates.get("/created-without-thread")).toEqual([]);
 });

@@ -2520,17 +2520,24 @@ export const fr: TranslationResources = {
     metadataGeneration: {
       title: "Génération de métadonnées",
       description:
-        "Choisissez le modèle utilisé par Vorteo pour les titres d’espaces de travail, les noms de branches, les messages de commit et les brouillons de pull request",
+        "Choisissez le modèle utilisé par Vorteo pour les noms de fils et d’onglets, les titres d’espaces de travail, les noms de branches, les messages de commit et les brouillons de pull request",
       selection: "Sélection du modèle",
       automatic: "Automatique",
       preferred: "Manuel",
-      automaticHint: "Vorteo choisit un modèle rapide disponible",
-      preferredHint: "Choisissez le modèle utilisé par Vorteo",
+      automaticHint:
+        "Haiku nomme les fils Claude avec leur propre compte. Les autres fils gardent leur première ligne. Le titre du nouvel espace de travail et le nom de branche utilisent le compte du premier fil.",
+      preferredHint:
+        "Les modèles configurés génèrent les noms et métadonnées des fils de tous les comptes. Le nommage automatique des fils utilise uniquement des modèles qui peuvent fonctionner sans outils.",
       model: "Modèle",
       fallbackHint: "S’il est indisponible, Vorteo utilise un autre modèle disponible",
-      modelHint: "Seul ce modèle est utilisé. S’il échoue, Vorteo n’essaie pas d’autre modèle",
+      modelHint:
+        "Vorteo essaie ce modèle en premier, puis les autres modèles configurés dans l’ordre.",
       docs: "Documentation",
       saveError: "Impossible de mettre à jour la génération de métadonnées",
+      writtenBy: "Rédigé par {{model}} sur {{account}}",
+      writtenByAccount: "Rédigé par {{account}}",
+      namesSource: "Les noms viennent du modèle choisi dans Génération de métadonnées",
+      change: "Modifier",
     },
     voice: {
       offline: "Connectez-vous à cet hôte pour configurer la voix.",

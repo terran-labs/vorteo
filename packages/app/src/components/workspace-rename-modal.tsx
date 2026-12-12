@@ -53,9 +53,14 @@ function WorkspaceRenameDialog({ visible, workspace, onClose, testID }: Workspac
   const [openingTitle] = useState(workspace.title ?? workspace.name);
   const renderSuggestions = useCallback(
     (select: (title: string) => void, disabled: boolean) => (
-      <WorkspaceTitleSuggestions workspace={workspace} onSelect={select} disabled={disabled} />
+      <WorkspaceTitleSuggestions
+        workspace={workspace}
+        onSelect={select}
+        disabled={disabled}
+        onOpenSettings={onClose}
+      />
     ),
-    [workspace],
+    [workspace, onClose],
   );
 
   const renameMutation = useMutation({
