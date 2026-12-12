@@ -377,7 +377,7 @@ export interface ProfileSwitchEndpoint {
   profileName?: string;
 }
 
-/** Marks where a thread moved to another account or profile and started a new native session. */
+/** Marks where a thread moved to another account or profile. */
 export interface ProfileSwitchTimelineItem {
   type: "profile_switch";
   switchId: string;
@@ -386,6 +386,36 @@ export interface ProfileSwitchTimelineItem {
   to: ProfileSwitchEndpoint;
   /** Characters of recorded conversation given to the new session as context. */
   carriedContextChars: number;
+  /** True when the native session itself was carried to the target account and resumed. */
+  nativeSession?: boolean;
+  /**
+   * True when the owner chose recorded context after a turn failed on the session an earlier
+   * switch carried, and the thread continued in a new session. Older clients show a plain switch.
+   */
+  carryAbandoned?: boolean;
+  /** What the recorded context held and left out. Absent when no recorded context was built. */
+  handoff?: ProfileSwitchHandoffReport;
+}
+
+/** Timeline items of each kind a switch handoff can carry. */
+export interface ProfileSwitchHandoffCounts {
+  userMessages: number;
+  assistantMessages: number;
+  /** Messages and notifications delivered from other agents. */
+  agentMessages: number;
+  toolCalls: number;
+  compactionSummaries: number;
+}
+
+export interface ProfileSwitchHandoffReport {
+  /** Characters the recorded context could use. */
+  budgetChars: number;
+  /** Characters the recorded context used. */
+  usedChars: number;
+  included: ProfileSwitchHandoffCounts;
+  omitted: ProfileSwitchHandoffCounts;
+  /** Included items whose text was cut, with the cut marked in the text. */
+  shortened: number;
 }
 
 export interface PluginTimelineItem {

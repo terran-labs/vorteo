@@ -13,7 +13,11 @@ import {
   type CreateAgentCommandDependencies,
 } from "../create-agent/create.js";
 import { ProfileLaunchError } from "../create-agent/profile.js";
-import { formatSwitchInstructions } from "./context.js";
+import {
+  formatSwitchInstructions,
+  newBoundaryToken,
+  type SwitchInstructionsInput,
+} from "./context.js";
 import type { StoredAgentRecord } from "../agent-storage.js";
 import type { PersistedWorkspaceRecord } from "../../workspace-registry.js";
 import { randomUUID } from "node:crypto";
@@ -65,6 +69,7 @@ export type ProfileSwitchTarget = Pick<
   | "model"
   | "thinkingOptionId"
   | "reason"
+  | "recordedContext"
   | "dryRun"
   | "explanation"
 >;
@@ -82,7 +87,7 @@ function describeAccount(
 export type ProfileSwitchDependencies = CreateAgentCommandDependencies & {
   providerSnapshotManager: Pick<
     ProviderSnapshotManager,
-    "resolveCreateConfig" | "readSessionHistory"
+    "resolveCreateConfig" | "readSessionHistory" | "listModels"
   >;
 };
 
@@ -342,33 +347,36 @@ async function prepareCommand(
         rows: await agentManager.readStoredSwitchHistory(record, history),
       };
   const settings = dependencies.getSharedProviderConfig?.();
+  const from = switchOrigin(target, record, live?.runtimeInfo, sourceConfig);
   const config = switchTargetConfig(target, sourceConfig, options);
+  const targetConfig = await resolveProfileSwitchConfig(
+    dependencies,
+    config,
+    preservedSettings
+      ? {
+          sourceProvider: sourceConfig.provider,
+          sourceModel: sourceSwitchModel(expectedSource, record),
+          settings: preservedSettings,
+          frozenWorker,
+        }
+      : undefined,
+  );
   const input = {
     validateScope: options.validateScope,
     expectedSource,
     preservedSettings,
     storedSource,
-    config: await resolveProfileSwitchConfig(
-      dependencies,
-      config,
-      preservedSettings
-        ? {
-            sourceProvider: sourceConfig.provider,
-            sourceModel: sourceSwitchModel(expectedSource, record),
-            settings: preservedSettings,
-            frozenWorker,
-          }
-        : undefined,
+    config: targetConfig,
+    targetContextWindowTokens: await readTargetContextWindow(
+      dependencies.providerSnapshotManager,
+      targetConfig,
     ),
     reason: target.reason ?? ("manual" as const),
     carriedContextChars: 0,
+    recordedContextOnly: target.recordedContext === true,
     carryContext: (context: string) =>
-      formatSwitchInstructions({
-        from: describeAccount(
-          settings,
-          record.provider,
-          live?.runtimeInfo?.model ?? sourceConfig.model,
-        ),
+      formatWithFreshBoundary({
+        from: describeAccount(settings, from.provider, from.model),
         to: describeAccount(settings, target.provider, target.model),
         context,
       }),
@@ -379,6 +387,55 @@ async function prepareCommand(
       "source-changed",
     );
   return { dryRun: false as const, input, record, settings };
+}
+
+/**
+ * The account the new session is told the thread came from. Recorded context in place of a
+ * carried session comes from the account that session was carried from, not the one it stays on.
+ */
+function switchOrigin(
+  target: ProfileSwitchTarget,
+  record: StoredAgentRecord,
+  runtime: AgentRuntimeInfo | undefined,
+  source: AgentSessionConfig,
+): { provider: string; model?: string | null } {
+  const carriedFrom = target.recordedContext
+    ? record.profileSwitches?.at(-1)?.marker.from
+    : undefined;
+  return carriedFrom ?? { provider: record.provider, model: runtime?.model ?? source.model };
+}
+
+/** Bounds the redraws; the context holding even one random 128-bit token is not expected. */
+const BOUNDARY_ATTEMPTS = 4;
+
+/** Switch instructions behind a boundary token that the recorded context does not contain. */
+function formatWithFreshBoundary(input: Omit<SwitchInstructionsInput, "boundary">): string {
+  for (let attempt = 0; attempt < BOUNDARY_ATTEMPTS; attempt += 1) {
+    const instructions = formatSwitchInstructions({ ...input, boundary: newBoundaryToken() });
+    if (instructions !== null) return instructions;
+  }
+  throw new Error("Could not draw a boundary token that the recorded context does not contain");
+}
+
+/**
+ * The target model's context size from the provider snapshot the switch already waited for while
+ * resolving the target, so the catalog is cached and no provider is asked again. Undefined when
+ * the catalog does not list the model or its size.
+ */
+async function readTargetContextWindow(
+  snapshots: ProfileSwitchDependencies["providerSnapshotManager"],
+  config: AgentSessionConfig,
+): Promise<number | undefined> {
+  const models = await snapshots.listModels({
+    cwd: config.cwd,
+    provider: config.provider,
+    wait: true,
+  });
+  const { model: id } = config;
+  const model = id
+    ? models.find((candidate) => candidate.id === id || candidate.aliases?.includes(id))
+    : models.find((candidate) => candidate.isDefault);
+  return model?.contextWindowMaxTokens;
 }
 
 function switchTargetConfig(
