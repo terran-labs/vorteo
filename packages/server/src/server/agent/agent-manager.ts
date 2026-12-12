@@ -10609,7 +10609,7 @@ export class AgentManager {
         this.onStreamTurnStarted({ agent, eventTurnId, isForegroundEvent, flags });
         return undefined;
       case "permission_requested":
-        this.onStreamPermissionRequested(agent, event);
+        this.onStreamPermissionRequested(agent, event, options);
         return undefined;
       case "permission_resolved":
         this.onStreamPermissionResolved({ agent, event, options, flags });
@@ -10876,9 +10876,14 @@ export class AgentManager {
   private onStreamPermissionRequested(
     agent: ActiveManagedAgent,
     event: Extract<AgentStreamEvent, { type: "permission_requested" }>,
+    options: { fromHistory?: boolean } | undefined,
   ): void {
     const hadPendingPermissions = agent.pendingPermissions.size > 0;
-    const request = this.recordPermissionContext(agent, event.request);
+    const request = this.recordPermissionContext(
+      options?.fromHistory ? null : agent,
+      event.request,
+      agent.pendingPermissions.get(event.request.id),
+    );
     agent.pendingPermissions.set(request.id, request);
     this.armPermissionEscalation(agent, request);
     this.refreshSessionPersistence(agent);
@@ -11197,28 +11202,29 @@ export class AgentManager {
    * A position means something only within its timeline epoch, so both are recorded.
    */
   private recordPermissionContext(
-    agent: ManagedAgent,
+    liveAgent: ManagedAgent | null,
     request: AgentPermissionRequest,
     known?: AgentPermissionRequest,
   ): AgentPermissionRequest {
-    const recorded = { ...known?.metadata, ...request.metadata };
-    if (typeof recorded.askedAt === "string") {
-      // Already recorded, by this daemon or by the provider: keep it, never restart the clock.
-      return { ...request, metadata: pickPermissionContext(recorded, request.metadata) };
+    const metadata = pickPermissionContext(
+      { ...request.metadata, ...known?.metadata },
+      request.metadata,
+    );
+    if (typeof metadata.askedAt !== "string") metadata.askedAt = new Date().toISOString();
+    // Restored requests may predate the newest timeline row. Only a live event can
+    // establish a missing position. Keep the provider's original timestamp either way.
+    if (
+      liveAgent &&
+      (typeof metadata.askedSeq !== "number" || typeof metadata.askedEpoch !== "string") &&
+      this.timelineStore.has(liveAgent.id)
+    ) {
+      const askedSeq = this.timelineStore.getLatestSeq(liveAgent.id);
+      if (askedSeq !== null) {
+        metadata.askedSeq = askedSeq;
+        metadata.askedEpoch = this.timelineStore.getEpoch(liveAgent.id);
+      }
     }
-    const askedSeq = this.timelineStore.has(agent.id)
-      ? this.timelineStore.getLatestSeq(agent.id)
-      : null;
-    return {
-      ...request,
-      metadata: {
-        ...request.metadata,
-        askedAt: new Date().toISOString(),
-        ...(askedSeq === null
-          ? {}
-          : { askedSeq, askedEpoch: this.timelineStore.getEpoch(agent.id) }),
-      },
-    };
+    return { ...request, metadata };
   }
 
   /**
@@ -11237,7 +11243,7 @@ export class AgentManager {
         request.id,
         request.kind === "question"
           ? request
-          : this.recordPermissionContext(agent, request, previous.get(request.id)),
+          : this.recordPermissionContext(null, request, previous.get(request.id)),
       ]),
     );
     for (const request of agent.pendingPermissions.values()) {

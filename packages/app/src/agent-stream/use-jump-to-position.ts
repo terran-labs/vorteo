@@ -22,7 +22,7 @@ interface PendingJump {
 }
 
 // What a reader does to take over the scroll; any of them cancels a jump still loading.
-const USER_SCROLL_EVENTS = ["wheel", "touchstart", "pointerdown", "keydown"] as const;
+export const USER_SCROLL_EVENTS = ["wheel", "touchstart", "pointerdown", "keydown"] as const;
 
 /**
  * Scrolls the conversation to a recorded timeline position, loading older history when needed.

@@ -167,6 +167,32 @@ test("opening a question targets that question and where it was asked", async ()
   useConversationTargetStore.getState().clear(second.requestId);
 });
 
+// A thread may have several pending approvals, including ones without recorded positions.
+test("an approval lands at the end of its thread, a question where it was asked", async () => {
+  const { conversationLanding, threadPermissions } = await import("./conversation-target");
+  expect(conversationLanding({ kind: "permission", seq: null, epoch: null })).toEqual({
+    kind: "end",
+  });
+  const requests = ["selected", "later"].map((id) => ({
+    key: id,
+    agentId: "lead",
+    request: { id, provider: "claude" as const, kind: "tool" as const, name: "Read" },
+  }));
+  expect(threadPermissions(requests, "lead", "selected").map((item) => item.key)).toEqual([
+    "later",
+    "selected",
+  ]);
+  expect(conversationLanding({ kind: "permission", seq: 4, epoch: "e1" })).toEqual({ kind: "end" });
+  expect(conversationLanding({ kind: "question", seq: 40, epoch: "e1" })).toEqual({
+    kind: "position",
+    epoch: "e1",
+    seq: 40,
+  });
+  expect(conversationLanding({ kind: "question", seq: null, epoch: null })).toEqual({
+    kind: "missing",
+  });
+});
+
 // #659 part C: a pending approval reaches the owner's card when no supervising thread can answer
 // it. The creator is the daemon-recorded one; the parent label is ignored. A worker's creator is
 // watching it unless the case says otherwise.

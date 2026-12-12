@@ -13532,6 +13532,70 @@ test("an approval escalates even when the wall clock lags its timer", async () =
     rmSync(workdir, { recursive: true, force: true });
   }
 });
+// #660: "Open thread" needs the position. Claude stamps the time on its own requests, and the
+// daemon took that to mean the whole context was recorded, so those approvals had no position.
+test("an approval the provider already timed still records where it was asked", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-approval-position-"));
+  const providerAskedAt = "2026-12-05T05:26:51.681Z";
+  class StampedPermissionSession extends TestAgentSession {
+    override async startTurn(): Promise<{ turnId: string }> {
+      const turnId = "turn-stamped";
+      setTimeout(() => {
+        this.pushEvent({ type: "turn_started", provider: this.provider, turnId });
+        this.pushEvent({
+          type: "timeline",
+          provider: this.provider,
+          item: { type: "assistant_message", text: "About to run a command." },
+          turnId,
+        });
+        this.pushEvent({
+          type: "permission_requested",
+          provider: this.provider,
+          request: {
+            id: "perm-stamped",
+            provider: this.provider,
+            kind: "tool",
+            name: "Bash",
+            metadata: { askedAt: providerAskedAt },
+          },
+          turnId,
+        });
+      }, 0);
+      return { turnId };
+    }
+  }
+  const client = new (class extends TestAgentClient {
+    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+      return new StampedPermissionSession(config);
+    }
+  })();
+  const manager = new AgentManager({ clients: { codex: client }, logger });
+  try {
+    const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    const stream = manager.streamAgent(agent.id, "stamped approval");
+    void (async () => {
+      for await (const _event of stream) {
+      }
+    })();
+    await vi.waitFor(() => expect(manager.getAgent(agent.id)?.pendingPermissions.size).toBe(1), {
+      interval: 5,
+    });
+    const metadata = manager.getAgent(agent.id)?.pendingPermissions.get("perm-stamped")?.metadata;
+    // The provider's time is kept, never restarted.
+    expect(metadata?.askedAt).toBe(providerAskedAt);
+    const row = (await manager.getTimelineRows(agent.id)).find(
+      (entry) => entry.item.type === "assistant_message",
+    );
+    expect(row).toBeDefined();
+    expect(metadata?.askedSeq).toBe(row?.seq);
+    expect(metadata?.askedEpoch).toBe(manager.fetchTimeline(agent.id).epoch);
+  } finally {
+    await manager.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
 
 test("respondToPermission updates currentModeId after plan approval", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-test-"));
