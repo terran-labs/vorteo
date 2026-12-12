@@ -22,8 +22,15 @@ import { LIMIT_OBSERVATION_DETAIL_ID } from "./quota-reading";
 import { ProviderReconnectControl } from "./reconnect-control";
 import { ProviderResetControl } from "./reset-control";
 import { formatCountdown, formatResetMoment, formatUtcMoment } from "./reset-time";
-import { dayTicks, runwayDescription, runwayLabel, runwaySummary } from "./runway";
-import { DayAxis, RunwayLane } from "./runway-lane";
+import {
+  dayTicks,
+  runwayDescription,
+  runwayLabels,
+  runwaySummary,
+  runwayValue,
+  type DayTick,
+} from "./runway";
+import { DayAxis, LaneLabels, RunwayLane } from "./runway-lane";
 import { deriveTone } from "./tone";
 import type { ProviderUsageTone, ProviderUsageView } from "./types";
 
@@ -72,6 +79,7 @@ export function QuotaAccountList({
           serverId={serverId}
           view={view}
           now={now}
+          ticks={ticks}
         />
       ))}
     </View>
@@ -125,6 +133,7 @@ function AccountRow({
   serverId,
   view,
   now,
+  ticks,
 }: {
   row: RankedAccount;
   first: boolean;
@@ -132,6 +141,7 @@ function AccountRow({
   serverId: string | null;
   view: ProviderUsageView;
   now: number;
+  ticks: readonly DayTick[];
 }) {
   const { account, runway } = row;
   const choice = usePanelStore((state) => state.quotaAccountExpanded[account.providerId]);
@@ -149,7 +159,8 @@ function AccountRow({
   const { action, usage } = useConnection(account, serverId, view);
   const bleed = useSectionDividerBleed();
 
-  const label = runwayLabel(account, runway);
+  const value = runwayValue(account, runway);
+  const labels = useMemo(() => runwayLabels(account, runway, now), [account, runway, now]);
   const summary = runwaySummary(account, runway, now);
   const description = `${account.name}, next 7 days: ${runwayDescription(runway, now)}`;
   return (
@@ -175,12 +186,21 @@ function AccountRow({
             {account.name}
           </Text>
           <DisclosureCaret expanded={expanded} />
-          {label ? (
+          {value ? (
             <Text
-              style={[styles.label, label.tone === "danger" && styles.danger]}
-              testID={`global-quota-label-${account.providerId}`}
+              style={[
+                styles.value,
+                value.tone === "warning" && styles.warning,
+                value.tone === "danger" && styles.danger,
+              ]}
+              numberOfLines={1}
+              testID={`global-quota-value-${account.providerId}`}
             >
-              {label.text}
+              {value.before}
+              <Text style={[styles.valueStrong, value.tone === "default" && styles.valueReading]}>
+                {value.strong}
+              </Text>
+              {value.after}
             </Text>
           ) : null}
           {account.running > 0 ? (
@@ -204,16 +224,11 @@ function AccountRow({
       <Pressable onPress={toggle} focusable={false} style={styles.indent}>
         <RunwayLane
           runway={runway}
+          ticks={ticks}
           label={description}
           testID={`global-quota-lane-${account.providerId}`}
         />
-        <Text
-          style={styles.summary}
-          numberOfLines={1}
-          testID={`global-quota-summary-${account.providerId}`}
-        >
-          {summary}
-        </Text>
+        <LaneLabels labels={labels} testID={`global-quota-summary-${account.providerId}`} />
       </Pressable>
       {expanded ? (
         <AccountDetail account={account} now={now} serverId={serverId} canReset={!action} />
@@ -546,11 +561,14 @@ const styles = StyleSheet.create((theme) => ({
     fontSize: theme.fontSize.sm,
     fontWeight: theme.fontWeight.medium,
   },
-  label: {
+  value: {
     flexShrink: 0,
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.sm - 1,
+    fontVariant: ["tabular-nums"],
   },
+  valueStrong: { fontWeight: theme.fontWeight.semibold },
+  valueReading: { color: theme.colors.foreground },
   running: {
     flexShrink: 0,
     marginLeft: theme.spacing[1],
@@ -559,11 +577,6 @@ const styles = StyleSheet.create((theme) => ({
     fontVariant: ["tabular-nums"],
   },
   indent: { marginLeft: INDENT },
-  summary: {
-    color: theme.colors.foregroundMuted,
-    fontSize: theme.fontSize.sm - 1,
-    fontVariant: ["tabular-nums"],
-  },
   detail: { gap: theme.spacing[3], paddingTop: theme.spacing[2] },
   status: { color: theme.colors.statusWarning, fontSize: theme.fontSize.sm - 1 },
   windowTop: { flexDirection: "row", alignItems: "baseline", gap: theme.spacing[1] },

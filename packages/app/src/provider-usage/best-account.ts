@@ -27,6 +27,7 @@ export interface BestChoice {
 const TIER: Record<RunwayState, number> = {
   capacity: 0,
   low: 0,
+  critical: 0,
   credits: 1,
   unknown: 2,
   out: 3,

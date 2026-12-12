@@ -1,36 +1,23 @@
-import type { QuotaAccount, QuotaWindowRow } from "./global-quota";
-
-const HOUR_MS = 60 * 60 * 1000;
-const SESSION_MS = 5 * HOUR_MS;
-const WEEK_MS = 7 * 24 * HOUR_MS;
-/** How much of a window must pass before its pace predicts anything. */
-const MIN_PACE_MS = 24 * HOUR_MS;
+import { bestChoice, rankedRows } from "./best-account";
+import type { QuotaAccount } from "./global-quota";
+import { runwaySummary, type Runway } from "./runway";
 
 /**
- * One account's week: how usage climbed since its long window opened, and where the current
- * pace leads. A pace that reaches 100% before the reset leaves the account without quota from
- * `runsOutAt` until the reset.
+ * One account's week for the sidebar footer: the same lane the quotas card draws, at a size
+ * that only shows its shape. Now is the left edge and every cell covers the same seven days,
+ * so cells compare.
  */
 export interface QuotaCellSeries {
   key: string;
-  /** Two or three characters for the cell's corner, such as "C1". */
+  /** Two or three characters under the cell, such as "C1". */
   label: string;
   name: string;
   family: string;
-  windowLabel: string;
-  /** Percent used now. */
-  used: number;
-  /** Fraction of the window already elapsed, 0 to 1. */
-  elapsed: number;
-  /** Fraction of the window where the pace reaches 100%; null when it lasts to the reset. */
-  runsOutAt: number | null;
-  /** Percent used at the reset at the current pace, capped at 100. */
-  projectedAtReset: number;
-  /** False during the window's first day, when its pace predicts nothing yet. */
-  paceKnown: boolean;
-  /** Recorded readings in this window as [fraction of window, percent used]. */
-  history: [number, number][];
-  state: "ok" | "low" | "capping";
+  runway: Runway;
+  /** The account's line for speech, such as "54% left · resets Thu 6:00 AM". */
+  summary: string;
+  /** The account Best now would name. */
+  best: boolean;
 }
 
 /** A cell as drawn: one account, or a provider family shown by its riskiest account. */
@@ -49,44 +36,12 @@ export interface QuotaCellLayout {
   overflow: number;
 }
 
-export const QUOTA_CELL_GAP = 3;
-/** Below this a cell cannot show its label and cap marks legibly. */
+/** Filled lanes need more air between them than line charts did. */
+export const QUOTA_CELL_GAP = 5;
+/** Below this a cell cannot show its meter, a slope and a mark legibly. */
 export const QUOTA_CELL_MIN_WIDTH = 22;
 /** Room the +N count takes, including its gap. */
 export const QUOTA_OVERFLOW_WIDTH = 24;
-
-/**
- * Codex keeps stable primary/secondary IDs even when their durations change. The installed
- * daemon exposes that duration in its label, so prefer it to the legacy ID fallback.
- */
-export function quotaWindowLengthMs(window: Pick<QuotaWindowRow, "id" | "label">): number {
-  if (window.label === "Weekly") return WEEK_MS;
-  const duration = /^(\d+)-(day|hour|minute|second)$/.exec(window.label);
-  if (duration) {
-    const units: Record<string, number> = {
-      day: 24 * HOUR_MS,
-      hour: HOUR_MS,
-      minute: 60_000,
-      second: 1000,
-    };
-    const length = Number(duration[1]) * units[duration[2]!]!;
-    if (length > 0 && Number.isFinite(length)) return length;
-  }
-  return window.id === "five_hour" || window.id === "session" ? SESSION_MS : WEEK_MS;
-}
-
-/** This view follows the long window: the enforced weekly window with the least left. */
-function weeklyWindow(account: QuotaAccount): QuotaWindowRow | null {
-  const candidates = account.windows.filter(
-    (window) => !window.separate && window.remaining !== null && window.resetsAt !== null,
-  );
-  const weekly = candidates.filter((window) => quotaWindowLengthMs(window) === WEEK_MS);
-  const pool = weekly.length > 0 ? weekly : candidates;
-  if (pool.length === 0) return null;
-  return pool.reduce((least, window) =>
-    (window.remaining ?? 100) < (least.remaining ?? 100) ? window : least,
-  );
-}
 
 /** `claude-account-…` belongs to the Claude family. */
 export function quotaProviderFamily(providerId: string): string {
@@ -104,58 +59,45 @@ function shortLabel(family: string, name: string, index: number): string {
   return `${familyLetter(family)}${number}`;
 }
 
-function cellState(used: number, runsOutAt: number | null): QuotaCellSeries["state"] {
-  if (runsOutAt !== null || used >= 100) return "capping";
-  return used >= 70 ? "low" : "ok";
-}
-
+/** Every signed-in account whose usage is known, in the quotas card's own order. */
 export function quotaCellSeries(accounts: readonly QuotaAccount[], now: number): QuotaCellSeries[] {
+  const rows = rankedRows(accounts, now);
+  const best = bestChoice(rows, now)?.best.account.providerId ?? null;
   const perFamily = new Map<string, number>();
   return accounts.flatMap((account): QuotaCellSeries[] => {
-    if (account.disconnected) return [];
-    const window = weeklyWindow(account);
-    const reset = window?.resetsAt ? Date.parse(window.resetsAt) : NaN;
-    if (!window || !Number.isFinite(reset)) return [];
-    const length = quotaWindowLengthMs(window);
-    const start = reset - length;
-    const elapsed = Math.min(1, Math.max(0, (now - start) / length));
-    const used = Math.min(100, 100 - (window.remaining ?? 100));
-    // A few hours of a week say little about its pace: 5% used two hours in would project far
-    // past 100%. Predict a cap, and draw the pace forward, only after the first day.
-    const settled = now - start >= MIN_PACE_MS && elapsed > 0;
-    const pace = settled ? used / elapsed : 0;
-    const runsOutAt = settled && pace > 100 ? Math.max(elapsed, 100 / pace) : null;
+    const runway = rows.find((row) => row.account === account)?.runway;
+    if (!runway || account.disconnected || runway.state === "unknown") return [];
     const family = quotaProviderFamily(account.providerId);
     const index = perFamily.get(family) ?? 0;
     perFamily.set(family, index + 1);
-    const history = window.history
-      .filter((point) => point.at >= start && point.at <= now)
-      .map((point): [number, number] => [(point.at - start) / length, point.used]);
     return [
       {
         key: account.providerId,
         label: shortLabel(family, account.name, index),
         name: account.name,
         family,
-        windowLabel: window.label,
-        used,
-        elapsed,
-        runsOutAt,
-        projectedAtReset: settled ? Math.min(100, pace) : used,
-        paceKnown: settled,
-        history,
-        state: cellState(used, runsOutAt),
+        runway,
+        summary: runwaySummary(account, runway, now),
+        best: account.providerId === best,
       },
     ];
   });
 }
 
-/** Earliest run-out first, then most used: the order cells give way in when room runs short. */
+const SPENT_NOW = -1;
+
+/** When the account stops being able to work on its plan: now, at a run-out, or never. */
+function spentAt(runway: Runway): number {
+  if (runway.state === "out" || runway.state === "credits") return SPENT_NOW;
+  return runway.events.find((event) => event.kind === "runsOut")?.at ?? Infinity;
+}
+
+/** Soonest out first, then least left: the order cells give way in when room runs short. */
 function riskOrder(left: QuotaCellSeries, right: QuotaCellSeries): number {
-  const leftOut = left.runsOutAt ?? Infinity;
-  const rightOut = right.runsOutAt ?? Infinity;
+  const leftOut = spentAt(left.runway);
+  const rightOut = spentAt(right.runway);
   if (leftOut !== rightOut) return leftOut - rightOut;
-  return right.used - left.used;
+  return (left.runway.segments[0]?.from ?? 0) - (right.runway.segments[0]?.from ?? 0);
 }
 
 function cellsFit(count: number, width: number): boolean {
