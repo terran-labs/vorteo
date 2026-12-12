@@ -28,6 +28,8 @@ import { previewAutomaticPrimary } from "../../system-project/launch-selection.j
 type SnapshotChangeHandler = (transition: ProviderSnapshotTransition) => void;
 
 interface MakeOptions {
+  usage?: Pick<ProviderUsageService, "listUsage">;
+  hostSignedIn?: (providerId: string) => Promise<boolean>;
   quota?: Pick<ProviderQuotaObservationService, "read">;
   reset?: ProviderResetService;
   visibleProviders?: Set<string>;
@@ -77,11 +79,13 @@ function makeSubsystem(options: MakeOptions = {}) {
       changeHandler = handler;
     },
     off: () => {},
+    getCachedGlobalSnapshot: () => undefined,
     ...options.snapshot,
   });
   const subsystem = new ProviderCatalogSession({
     host,
     providerSnapshotManager,
+    hostSignedIn: options.hostSignedIn,
     providerUsageService: createStub<ProviderUsageService>(options.usage ?? {}),
     providerQuotaObservationService: options.quota,
     providerResetService: options.reset,
@@ -488,6 +492,122 @@ describe("ProviderCatalogSession", () => {
       installationPrimaryConnectionSupported: true,
     };
     expect(await list("older")).not.toHaveProperty("automaticPrimary");
+  });
+
+  it("stops masking missing credentials on the same account at Host grant expiry", async ({
+    onTestFinished,
+  }) => {
+    const expiresAt = Date.parse("2026-11-30T00:00:02Z");
+    vi.useFakeTimers({ toFake: ["Date"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    vi.setSystemTime(expiresAt - 2_000);
+    const hostError =
+      "This Claude account is signed in, but the Host cannot load its current credential.";
+    const missingSignIn = {
+      status: "unavailable" as const,
+      planLabel: null,
+      windows: [],
+      credentialsMissing: true,
+      details: [{ id: "claude-sign-in", label: "Subscription", value: "Sign in to show usage." }],
+    };
+    const blocked = { ...missingSignIn, providerId: "personal", displayName: "Personal" };
+    const signedOut = { ...missingSignIn, providerId: "work", displayName: "Work" };
+    const healthy = {
+      ...blocked,
+      status: "available" as const,
+      credentialsMissing: undefined,
+      details: [],
+    };
+    const snapshot = createProviderSnapshot([
+      {
+        provider: "personal",
+        fetchedAt: "2026-11-30T00:00:00Z",
+        status: "error",
+        enabled: true,
+        hostCredentialUnavailable: true,
+        hostGrantExpiresAt: expiresAt,
+        error: hostError,
+      },
+      { provider: "work", status: "error", enabled: true },
+    ]);
+    let current = snapshot;
+    const getCachedGlobalSnapshot = vi.fn(() => current);
+    const hostSignedIn = vi.fn(async (_providerId: string) => true);
+    const getSnapshot = vi.fn();
+    const listUsage = vi
+      .fn()
+      .mockResolvedValueOnce({ fetchedAt: "2026-11-30T00:00:00Z", providers: [blocked, signedOut] })
+      .mockResolvedValueOnce({ fetchedAt: "2026-11-30T00:00:01Z", providers: [healthy] })
+      .mockImplementation(async () => ({
+        fetchedAt: new Date().toISOString(),
+        providers: [blocked],
+      }));
+    const { subsystem, emitted } = makeSubsystem({
+      hostSignedIn,
+      snapshot: { getCachedGlobalSnapshot, getSnapshot },
+      usage: { listUsage },
+    });
+
+    await subsystem.handleProviderUsageListRequest({
+      type: "provider.usage.list.request",
+      requestId: "blocked",
+    });
+    await subsystem.handleProviderUsageListRequest({
+      type: "provider.usage.list.request",
+      requestId: "recovered",
+    });
+    vi.setSystemTime(expiresAt - 500);
+    const poll = async (requestId: string) => {
+      await subsystem.handleProviderUsageListRequest({
+        type: "provider.usage.list.request",
+        requestId,
+        forceRefresh: true,
+      });
+    };
+    await poll("missing-after-success");
+
+    // Another readiness check establishes a new diagnosis, then the owner disconnects.
+    current = structuredClone(snapshot);
+    hostSignedIn.mockResolvedValueOnce(false);
+    await poll("disconnected");
+    await poll("still-missing");
+
+    current = structuredClone(snapshot);
+    vi.setSystemTime(expiresAt);
+    for (const forceRefresh of [false, true]) {
+      await subsystem.handleProviderUsageListRequest({
+        type: "provider.usage.list.request",
+        requestId: forceRefresh ? "forced" : "poll",
+        forceRefresh,
+      });
+    }
+    expect(
+      emitted
+        .filter((item) => item.type === "provider.usage.list.response")
+        .map((item) => item.payload.providers),
+    ).toEqual([
+      [
+        {
+          ...blocked,
+          status: "error",
+          credentialsMissing: undefined,
+          details: [
+            { id: "claude-host-credential-unavailable", label: "Subscription", value: hostError },
+          ],
+        },
+        signedOut,
+      ],
+      [healthy],
+      [blocked],
+      [blocked],
+      [blocked],
+      [blocked],
+      [blocked],
+    ]);
+    expect(hostSignedIn.mock.calls).toEqual([["personal"], ["personal"]]);
+    expect(getSnapshot).not.toHaveBeenCalled();
   });
 
   it("surfaces a usage-list failure as an rpc_error envelope", async () => {

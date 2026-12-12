@@ -673,6 +673,8 @@ export const ProviderSnapshotEntrySchema = z.object({
   enabled: z.boolean().optional().default(true),
   source: z.enum(["builtin", "custom"]).optional(),
   error: z.string().optional(),
+  hostCredentialUnavailable: z.literal(true).optional(),
+  hostGrantExpiresAt: z.number().int().optional(),
   models: z.array(AgentModelDefinitionSchema).optional(),
   modes: z.array(AgentModeSchema).optional(),
   fetchedAt: z.string().optional(),

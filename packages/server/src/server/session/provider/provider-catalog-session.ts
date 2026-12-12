@@ -1,3 +1,4 @@
+import { claudeHostSignedIn } from "../../execution-installation/accounts/claude-oauth-recovery.js";
 import type { ProviderLoginService } from "../../../services/provider-login/service.js";
 import type pino from "pino";
 import { createHash } from "node:crypto";
@@ -67,7 +68,11 @@ export interface ProviderCatalogSessionHost {
   ): Promise<AutomaticPrimary | null | undefined>;
 }
 
+// Entries are shared across sessions and replaced by readiness refreshes.
+const supersededHostErrors = new WeakSet<ProviderSnapshotEntry>();
+
 export interface ProviderCatalogSessionOptions {
+  hostSignedIn?: (providerId: string) => Promise<boolean | undefined>;
   host: ProviderCatalogSessionHost;
   providerSnapshotManager: ProviderSnapshotManager;
   providerUsageService: ProviderUsageService;
@@ -85,6 +90,7 @@ export interface ProviderCatalogSessionOptions {
  * invariant the shell could only enforce by code proximity before this carve.
  */
 export class ProviderCatalogSession {
+  private readonly hostSignedIn: (providerId: string) => Promise<boolean | undefined>;
   private readonly host: ProviderCatalogSessionHost;
   private readonly providerSnapshotManager: ProviderSnapshotManager;
   private readonly providerUsageService: ProviderUsageService;
@@ -97,6 +103,7 @@ export class ProviderCatalogSession {
   private unsubscribeSnapshotEvents: (() => void) | null = null;
 
   constructor(options: ProviderCatalogSessionOptions) {
+    this.hostSignedIn = options.hostSignedIn ?? claudeHostSignedIn;
     this.host = options.host;
     this.providerSnapshotManager = options.providerSnapshotManager;
     this.providerUsageService = options.providerUsageService;
@@ -642,12 +649,56 @@ export class ProviderCatalogSession {
         userRefresh: msg.forceRefresh === true,
       });
       const automaticPrimary = await this.host.previewAutomaticPrimary?.(usage.providers);
+      const snapshot = this.providerSnapshotManager.getCachedGlobalSnapshot();
+      const providers = await Promise.all(
+        usage.providers.map(async (provider): Promise<ProviderUsage> => {
+          const entry = snapshot?.records.find(
+            (record) => record.entry.provider === provider.providerId,
+          )?.entry;
+          if (!entry?.hostCredentialUnavailable || !entry.error || supersededHostErrors.has(entry))
+            return provider;
+          if (provider.status === "available" || provider.authRecovery) {
+            if (
+              !entry.fetchedAt ||
+              Date.parse(provider.fetchedAt ?? usage.fetchedAt) >= Date.parse(entry.fetchedAt)
+            )
+              supersededHostErrors.add(entry);
+            return provider;
+          }
+          if (
+            !provider.credentialsMissing ||
+            entry.hostGrantExpiresAt === undefined ||
+            entry.hostGrantExpiresAt <= Date.now()
+          )
+            return provider;
+          const signedIn = await this.hostSignedIn(provider.providerId);
+          if (signedIn === false) supersededHostErrors.add(entry);
+          if (
+            !signedIn ||
+            supersededHostErrors.has(entry) ||
+            entry.hostGrantExpiresAt <= Date.now()
+          )
+            return provider;
+          return {
+            ...provider,
+            status: "error",
+            credentialsMissing: undefined,
+            details: [
+              {
+                id: "claude-host-credential-unavailable",
+                label: "Subscription",
+                value: entry.error,
+              },
+            ],
+          };
+        }),
+      );
       this.host.emit({
         type: "provider.usage.list.response",
         payload: {
           requestId: msg.requestId,
           fetchedAt: usage.fetchedAt,
-          providers: usage.providers,
+          providers,
           ...(automaticPrimary === undefined ? {} : { automaticPrimary }),
           ...(this.host.listRunningWorkerCounts
             ? {

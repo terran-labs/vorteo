@@ -372,7 +372,7 @@ export function createClaudeOAuthRuntime(
   async function recover(
     kind: "host" | "container",
     input: ClaudeOAuthRecoveryRequest,
-  ): Promise<void> {
+  ): Promise<number | undefined> {
     const environment = config.public.environments.find((item) => item.kind === kind);
     if (!environment) throw new ClaudeOAuthDeliveryError();
     const snapshot = settings.snapshot();
@@ -408,6 +408,13 @@ export function createClaudeOAuthRuntime(
       throw new ClaudeOAuthDeliveryError();
     await refresher.recover(selected.id, current.revision);
     if (policy(selected.id).revision !== current.revision) throw new ClaudeOAuthDeliveryError();
+    if (kind === "container") return;
+
+    // A completed recovery can leave a cached expiry after a storage failure. Confirm the
+    // credential in the Host's bound account directory before reporting a difference in access.
+    const grant = await readGrant(binding.configDir).catch(() => null);
+    if (policy(selected.id).revision !== current.revision) throw new ClaudeOAuthDeliveryError();
+    if (refresher.status(selected.id).signedIn) return grant?.expiresAt ?? undefined;
   }
 
   const upgrades = new Map<string, PendingUpgrade>();
@@ -637,6 +644,24 @@ export function createClaudeOAuthRuntime(
 
   return {
     recover,
+    // Check recorded state only. A usage poll must never initiate recovery or read the Keychain.
+    hostSignedIn(providerId: string): boolean {
+      const definitions = settings
+        .snapshot()
+        .settings?.providerDefinitions?.filter(
+          (item) => item.bindings[host.serverId] === providerId,
+        );
+      if (definitions?.length !== 1) return false;
+      const selected = definitions[0]!;
+      if (
+        selected.providerType !== "claude" ||
+        selected.accountSetup?.signIn !== "full" ||
+        !policy(selected.id).hostEnabled
+      )
+        return false;
+      const status = refresher.status(selected.id);
+      return status.signedIn && !status.needsSignIn;
+    },
     read: (definitionId: string) => {
       definition(definitionId);
       return { login: login.read(definitionId), connection: refresher.status(definitionId) };

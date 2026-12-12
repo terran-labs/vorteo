@@ -2,7 +2,9 @@
  * Combined status for a connection that every environment shares. Pure so the
  * wording can be tested without rendering Settings.
  */
+import type { ProviderSnapshotEntry } from "@getpaseo/protocol/agent-types";
 import type { InstallationEnvironment } from "@getpaseo/protocol/execution-installation";
+import { currentHostCredentialError } from "@/provider-usage/connection-action";
 import type { ProviderUsage } from "@/provider-usage/types";
 
 export function environmentLabel(environment: InstallationEnvironment) {
@@ -33,7 +35,13 @@ export function classifyEnvironment(input: {
   excluded: boolean;
   connected: boolean;
   needsSignIn: boolean;
-  entry: { status: string; enabled?: boolean; error?: string | null } | undefined;
+  credentialsMissing?: boolean;
+  entry:
+    | Pick<
+        ProviderSnapshotEntry,
+        "status" | "enabled" | "error" | "hostCredentialUnavailable" | "hostGrantExpiresAt"
+      >
+    | undefined;
   settled: boolean;
 }): Pick<EnvironmentState, "kind" | "label" | "error"> {
   const { entry } = input;
@@ -51,6 +59,12 @@ export function classifyEnvironment(input: {
   if (entry.enabled === false) return state("attention", "Disabled");
   if (entry.status === "ready") return state("ready", "Ready");
   if (entry.status === "loading") return state("loading", "Checking");
+  if (
+    entry.hostCredentialUnavailable &&
+    !currentHostCredentialError(entry, input.credentialsMissing === true)
+  ) {
+    return state("attention", input.credentialsMissing ? "Needs sign-in" : "Error");
+  }
   return state(
     "attention",
     entry.status === "unavailable" ? "Unavailable" : "Error",

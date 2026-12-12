@@ -1,4 +1,5 @@
 import pino from "pino";
+import { ClaudeAuthenticationError } from "./providers/claude/authentication.js";
 import { homedir } from "node:os";
 import { resolve } from "node:path";
 import { describe, expect, test, vi } from "vitest";
@@ -615,6 +616,28 @@ describe("ProviderSnapshotManager public surface", () => {
       expect(entry.provider).toBe("codex");
       expect(entry.status).toBe("error");
       expect(entry.error).toMatch(/after 1ms/);
+    } finally {
+      manager.destroy();
+    }
+  });
+
+  test("preserves a Host credential access error in the provider snapshot", async () => {
+    const manager = new ProviderSnapshotManager({
+      logger: createTestLogger(),
+      extraClients: {
+        claude: createExtraClient("claude", {
+          isAvailable: async () => {
+            throw new ClaudeAuthenticationError("HOST_CREDENTIAL_UNAVAILABLE", 200);
+          },
+        }),
+      },
+    });
+    try {
+      await expect(manager.getProvider({ provider: "claude", wait: true })).resolves.toMatchObject({
+        status: "error",
+        hostCredentialUnavailable: true,
+        hostGrantExpiresAt: 200,
+      });
     } finally {
       manager.destroy();
     }

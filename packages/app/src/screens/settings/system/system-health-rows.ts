@@ -14,6 +14,7 @@ import {
   type AutomaticPrimaryState,
 } from "@/execution-installation/primary-connection";
 import { useDaemonPrimaryConnection } from "@/hooks/use-daemon-primary-connection";
+import { currentHostCredentialError } from "@/provider-usage/connection-action";
 import { useProviderUsage } from "@/provider-usage/use-provider-usage";
 import { useFactoryServerIds } from "@/screens/factory/overview-sources";
 import { providersNeedingAttention } from "../shared-providers-model";
@@ -60,24 +61,29 @@ function useProviderAttentionItems(locked: boolean): AttentionItem[] | null {
   const hosts = useHosts();
   const serverId = installationDefaultServerId(readExecutionInstallation()) ?? hosts[0]?.serverId;
   const { entries, isLoading, error: providerError } = useProvidersSnapshot(serverId ?? null);
+  const signedOut = useSignedOut(locked ? null : (serverId ?? null));
   const shared = useInstallationSettings();
   const detection = useProviderDetection(shared.installation?.environments ?? NO_ENVIRONMENTS);
   // Null until the first answer; afterwards a refetch keeps the last answer on screen.
   const previous = useRef<AttentionItem[] | null>(null);
   if (!serverId || locked) return [];
   const waitingForSettings = shared.installation && !shared.data && !shared.error;
-  const waitingForProviders = serverId && !entries && isLoading && !providerError;
+  const waitingForProviders = !entries && isLoading && !providerError;
   if (waitingForSettings || waitingForProviders) return previous.current;
 
   const items = providersNeedingAttention({
     entries: entries ?? [],
-    serverId: serverId ?? "",
+    serverId,
     definitions: shared.data?.settings?.providerDefinitions,
     sources: detection,
   }).map((entry) => ({
     id: `account:${entry.provider}`,
     label: `${entry.label ?? entry.provider} account`,
-    hint: entry.error ?? "Cannot start agents.",
+    hint:
+      entry.hostCredentialUnavailable &&
+      !currentHostCredentialError(entry, signedOut.has(entry.provider))
+        ? "Check this account’s sign-in in Providers."
+        : (entry.error ?? "Cannot start agents."),
     pane: "accounts.providers",
   }));
   previous.current = items;
