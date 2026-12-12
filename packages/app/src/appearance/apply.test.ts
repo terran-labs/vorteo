@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { darkHighlightColors, resolveSyntaxColors } from "@getpaseo/highlight";
-import { REGISTERED_THEMES } from "@/styles/theme";
-import { applyAppearance, type AppearanceInput } from "./apply";
+import { REGISTERED_THEMES, type Theme } from "@/styles/theme";
+import { applyAppearance, applyContributedTheme, type AppearanceInput } from "./apply";
 
 // Override the global react-native-unistyles mock (vitest.setup.ts) so that
 // UnistylesRuntime.updateTheme is a spy that records (themeName, updater) calls.
@@ -12,6 +12,8 @@ const { runtime, updateTheme } = vi.hoisted(() => {
       themeName: undefined as string | undefined,
       updateTheme: updateThemeSpy,
       getTheme: vi.fn(),
+      setTheme: vi.fn(),
+      setAdaptiveThemes: vi.fn(),
     },
     updateTheme: updateThemeSpy,
   };
@@ -234,6 +236,40 @@ describe("applyAppearance", () => {
     // makeFakeTheme().colorScheme === "dark" -> github resolves to the dark palette.
     expect(runCapturedUpdater().colors.syntax).toEqual(darkHighlightColors);
     expect(runCapturedUpdater().colors.syntax).toEqual(resolveSyntaxColors("github", "dark"));
+  });
+});
+
+describe("applyContributedTheme", () => {
+  beforeEach(() => {
+    updateTheme.mockReset();
+    runtime.setTheme.mockReset();
+  });
+
+  // A plugin theme arrives with the authored sizes. Writing it raw and patching it after it became
+  // active left mounted text at the authored content size on web.
+  it("writes a plugin theme with the user's sizes before selecting its slot", () => {
+    const themes = new Map<string, Theme>(Object.entries(REGISTERED_THEMES));
+    const activated: Array<{ key: string; contentSize: number; contentWidth: number }> = [];
+    runtime.getTheme.mockImplementation((key: string) => themes.get(key));
+    updateTheme.mockImplementation((key: string, updater: (theme: Theme) => Theme) => {
+      themes.set(key, updater(themes.get(key)!));
+    });
+    runtime.setTheme.mockImplementation((key: string) => {
+      runtime.themeName = key;
+      const theme = themes.get(key)!;
+      activated.push({
+        key,
+        contentSize: theme.fontSize.content,
+        contentWidth: theme.contentMaxWidth,
+      });
+    });
+
+    applyContributedTheme(
+      REGISTERED_THEMES.pluginDark,
+      makeInput({ contentFontSize: 19, contentMaxWidth: 1000 }),
+    );
+
+    expect(activated).toEqual([{ key: "pluginDark", contentSize: 19, contentWidth: 1000 }]);
   });
 });
 

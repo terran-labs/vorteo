@@ -29,17 +29,12 @@ import {
   usePluginThemeCatalog,
   type PluginThemeOption,
 } from "@/plugins/themes";
-import {
-  PLUGIN_THEME_NAMES,
-  PLUGIN_THEME_PREFERENCE,
-  THEME_TO_UNISTYLES,
-  REGISTERED_THEMES,
-} from "@/styles/theme";
+import { PLUGIN_THEME_PREFERENCE, THEME_TO_UNISTYLES, REGISTERED_THEMES } from "@/styles/theme";
 import { isWeb } from "@/constants/platform";
 import { useColorScheme } from "react-native";
 import { applyShellAppearance, applyShellTopChrome } from "./apply-shell";
 import { useIsCompactFormFactor } from "@/constants/layout";
-import { applyAppearance } from "./apply";
+import { applyAppearance, applyContributedTheme } from "./apply";
 import type { AppearanceId } from "@/styles/appearance-catalog";
 import { AppearanceSystemBars } from "./system-bars";
 
@@ -47,11 +42,6 @@ interface ContributedThemes {
   options: PluginThemeOption[];
   selected: PluginThemeOption | null;
   select: (option: PluginThemeOption) => void;
-}
-
-interface ApplyThemeInput {
-  preference: AppSettings["theme"];
-  contributedTheme: PluginThemeOption | null;
 }
 
 const ThemePreviewActiveContext = createContext(false);
@@ -71,15 +61,7 @@ export function useThemePreview() {
 
 const ContributedThemesContext = createContext<ContributedThemes | null>(null);
 
-function applyTheme({ preference, contributedTheme }: ApplyThemeInput): void {
-  if (contributedTheme) {
-    const themeName = PLUGIN_THEME_NAMES[contributedTheme.theme.colorScheme];
-    UnistylesRuntime.updateTheme(themeName, () => contributedTheme.theme);
-    UnistylesRuntime.setAdaptiveThemes(false);
-    UnistylesRuntime.setTheme(themeName);
-    return;
-  }
-
+function applyBuiltInTheme(preference: AppSettings["theme"]): void {
   const builtInPreference =
     preference === PLUGIN_THEME_PREFERENCE ? DEFAULT_THEME_PREFERENCE : preference;
   if (builtInPreference === "auto") {
@@ -135,25 +117,22 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (isLoading) return;
-    applyTheme({
-      preference: preview ?? settings.theme,
-      contributedTheme: preview ? null : selected,
-    });
-    applyAppearance(
-      vortonAppearance(
-        {
-          dataSaver,
-          uiFontFamily: settings.uiFontFamily,
-          monoFontFamily: settings.monoFontFamily,
-          uiBaseFontSize: settings.uiBaseFontSize,
-          contentFontSize: settings.contentFontSize,
-          codeFontSize: settings.codeFontSize,
-          contentMaxWidth: resolveContentMaxWidth({ contentMaxWidth: settings.contentMaxWidth }),
-          syntaxTheme: settings.syntaxTheme,
-        },
-        touch,
-      ),
+    const appearance = vortonAppearance(
+      {
+        dataSaver,
+        uiFontFamily: settings.uiFontFamily,
+        monoFontFamily: settings.monoFontFamily,
+        uiBaseFontSize: settings.uiBaseFontSize,
+        contentFontSize: settings.contentFontSize,
+        codeFontSize: settings.codeFontSize,
+        contentMaxWidth: resolveContentMaxWidth({ contentMaxWidth: settings.contentMaxWidth }),
+        syntaxTheme: settings.syntaxTheme,
+      },
+      touch,
     );
+    if (!preview && selected) applyContributedTheme(selected.theme, appearance);
+    else applyBuiltInTheme(preview ?? settings.theme);
+    applyAppearance(appearance);
     applyShellAppearance(
       preview
         ? REGISTERED_THEMES[UnistylesRuntime.themeName ?? "dark"]
