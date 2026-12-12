@@ -753,6 +753,10 @@ test("saved timeline can be read without loading or starting a provider", async 
     text: "Permanent run history",
   });
   const manager = new AgentManager({ clients: {}, durableTimelineStore: store, logger });
+  const unpaged = await manager.readUnpagedHistory("saved-outbox", async () => {
+    throw new Error("A saved timeline must not require native replay.");
+  });
+  expect(unpaged).toBeNull();
   const result = await manager.fetchSavedTimeline("saved-outbox", { limit: 0 });
   expect(result.rows).toContainEqual(
     expect.objectContaining({

@@ -2655,6 +2655,8 @@ export class VoiceAssistantWebSocketServer {
         // COMPAT(workspaceMultiplicity): added in v0.1.97, drop the gate when floor >= v0.1.97
         workspaceMultiplicity: true,
         workspaceProjectMembership: true,
+        // COMPAT(workspaceSharedFiles): added in v0.15.0, remove gate after 2027-05-18.
+        workspaceSharedFiles: true,
         workspaceProjectPlacement: true,
         projectSync: true,
         workspaceCreateProjectMembership: true,

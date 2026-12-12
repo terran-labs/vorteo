@@ -93,6 +93,7 @@ import {
   type ScriptStatusUpdateMessage,
   type StartWorkspaceScriptRequest,
   type WorkspaceScriptListRequest,
+  type WorkspaceSharedFilesListRequest,
   type WorkspaceScriptStartRequest,
   type WorkspaceScriptStopRequest,
   type WorkspaceScriptRestartPreviewRequest,
@@ -185,6 +186,7 @@ import {
 } from "./agent/agent-manager.js";
 import { isRestartHoldError } from "./agent/restart-hold.js";
 import { buildTimelinePromptIndex } from "./agent/timeline-prompt-index.js";
+import { buildWorkspaceSharedFileIndex, isExistingFile } from "./agent/timeline-shared-files.js";
 import { ProviderSnapshotManager } from "./agent/provider-snapshot-manager.js";
 import type {
   AgentManagerEvent,
@@ -4150,6 +4152,8 @@ export class Session {
         return this.handleStartWorkspaceScriptRequest(msg);
       case "workspace.script.list.request":
         return this.handleWorkspaceScriptListRequest(msg);
+      case "workspace.shared_files.list.request":
+        return this.handleWorkspaceSharedFilesListRequest(msg);
       case "workspace.script.start.request":
         return this.handleWorkspaceScriptStartRequest(msg);
       case "workspace.script.stop.request":
@@ -9729,6 +9733,118 @@ export class Session {
 
   private handleStartWorkspaceScriptRequest(request: StartWorkspaceScriptRequest): Promise<void> {
     return this.workspaceScripts.start(request);
+  }
+
+  private async *sharedFilePages(workspaceId: string, coverage: { incomplete: boolean }) {
+    const records = await this.agentStorage.listByWorkspace(workspaceId);
+    for (const record of records) {
+      if (
+        record.archivedAt ||
+        record.internal ||
+        record.factoryPrivateAcceptance ||
+        isPrivateAcceptanceWorkspace(record.cwd)
+      )
+        continue;
+      try {
+        yield* this.threadFilePages(record);
+      } catch (err) {
+        coverage.incomplete = true;
+        this.sessionLogger.debug(
+          { err, agentId: record.id },
+          "Shared files skipped unavailable history",
+        );
+      }
+    }
+  }
+
+  private async *threadFilePages(record: StoredAgentRecord) {
+    const agentId = record.id;
+    const cwd = record.cwd;
+    const persistence = record.persistence?.sessionId ? record.persistence : null;
+    // Native replay materializes one transcript. Read it once, then discard it before
+    // moving to the next thread. Never resume a provider just to show this panel.
+    const rows = await this.agentManager.readUnpagedHistory(agentId, async () => {
+      if (persistence && !this.readsHistoryPassively(persistence.provider)) {
+        throw new Error("This provider does not support passive history reads.");
+      }
+      return this.agentManager.readStoredSwitchHistory(
+        persistence ? record : { ...record, persistence: null },
+        persistence
+          ? this.providerSnapshotManager.readSessionHistory(persistence, {
+              ...buildConfigOverrides(record),
+              provider: record.provider,
+              cwd,
+            })
+          : (async function* () {})(),
+      );
+    });
+    if (rows) {
+      for (let offset = 0; offset < rows.length; offset += 128) {
+        yield { agentId, cwd, rows: rows.slice(offset, offset + 128) };
+      }
+      return;
+    }
+    let cursor: AgentTimelineCursor | undefined;
+    for (;;) {
+      const page = await this.agentManager.fetchSavedTimeline(
+        agentId,
+        {
+          direction: cursor ? "before" : "tail",
+          cursor,
+          limit: 128,
+        },
+        undefined,
+        { useRetainedTimeline: true },
+      );
+      if (
+        cursor &&
+        (page.epoch !== cursor.epoch || (page.startSeq !== null && page.startSeq >= cursor.seq))
+      ) {
+        throw new Error("Thread history changed. Refresh shared files.");
+      }
+      yield { agentId, cwd, rows: page.rows.map((row) => ({ ...row, seq: row.seqEnd })) };
+      if (!page.hasOlder || page.startSeq === null) break;
+      cursor = { epoch: page.epoch, seq: page.startSeq };
+    }
+  }
+
+  private async handleWorkspaceSharedFilesListRequest(
+    request: WorkspaceSharedFilesListRequest,
+  ): Promise<void> {
+    try {
+      // Workspace-wide service access does not grant access to every thread's timeline.
+      if (this.isServicePrincipal()) throw new Error("Shared files require a user session.");
+      const coverage = { incomplete: false };
+      const index = await buildWorkspaceSharedFileIndex({
+        threads: this.sharedFilePages(request.workspaceId, coverage),
+        isFile: isExistingFile,
+      });
+      this.emit({
+        type: "workspace.shared_files.list.response",
+        payload: {
+          requestId: request.requestId,
+          workspaceId: request.workspaceId,
+          ...index,
+          ...coverage,
+          error: null,
+        },
+      });
+    } catch (error) {
+      this.sessionLogger.error(
+        { err: error, workspaceId: request.workspaceId },
+        "Failed to handle workspace.shared_files.list.request",
+      );
+      this.emit({
+        type: "workspace.shared_files.list.response",
+        payload: {
+          requestId: request.requestId,
+          workspaceId: request.workspaceId,
+          files: [],
+          truncated: false,
+          error: error instanceof Error ? error.message : String(error),
+        },
+      });
+    }
   }
 
   private async handleWorkspaceScriptListRequest(

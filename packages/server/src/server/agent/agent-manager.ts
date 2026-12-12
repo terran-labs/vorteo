@@ -4487,6 +4487,20 @@ export class AgentManager {
     );
   }
 
+  /** Bulk scans replay native history once, only when there is no complete store to page. */
+  async readUnpagedHistory(
+    id: string,
+    loadLegacyRows: () => Promise<AgentTimelineRow[]>,
+  ): Promise<AgentTimelineRow[] | null> {
+    if (
+      this.durableTimelineStore ||
+      this.hasCompleteRetainedTimeline(id) ||
+      (this.agents.has(id) && !this.needsTimelineHydration(id))
+    )
+      return null;
+    return this.savedTimelineReads.run(loadLegacyRows);
+  }
+
   async fetchSavedTimeline(
     id: string,
     options?: AgentTimelineFetchOptions,

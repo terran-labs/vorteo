@@ -3850,6 +3850,12 @@ export const StartWorkspaceScriptRequestSchema = z.object({
   requestId: z.string(),
 });
 
+export const WorkspaceSharedFilesListRequestSchema = z.object({
+  type: z.literal("workspace.shared_files.list.request"),
+  workspaceId: z.string(),
+  requestId: z.string(),
+});
+
 export const WorkspaceScriptListRequestSchema = z.object({
   type: z.literal("workspace.script.list.request"),
   workspaceId: z.string(),
@@ -4324,6 +4330,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   CreateTerminalRequestSchema,
   RenameTerminalRequestSchema,
   StartWorkspaceScriptRequestSchema,
+  WorkspaceSharedFilesListRequestSchema,
   WorkspaceScriptListRequestSchema,
   WorkspaceScriptStartRequestSchema,
   WorkspaceScriptStopRequestSchema,
@@ -4685,6 +4692,8 @@ export const ServerInfoStatusPayloadSchema = z
         workspaceMultiplicity: z.boolean().optional(),
         // COMPAT(workspaceProjectMembership): added in v0.11.0-beta.3.vorteo.124; retain the gate for older daemons.
         workspaceProjectMembership: z.boolean().optional(),
+        // COMPAT(workspaceSharedFiles): added in v0.15.0, remove gate after 2027-05-18.
+        workspaceSharedFiles: z.boolean().optional(),
         // COMPAT(workspaceProjectPlacement): added October 2026; gate until the daemon floor includes it.
         workspaceProjectPlacement: z.boolean().optional(),
         // COMPAT(workspaceCreateProjectMembership): added in v0.11.0-beta.3.vorteo.280; retain until all supported daemons assign membership atomically.
@@ -5870,6 +5879,41 @@ const WorkspaceScriptOperationPayloadSchema = z.object({
   script: WorkspaceScriptPayloadSchema.nullable().optional(),
   scripts: z.array(WorkspaceScriptPayloadSchema).optional(),
   error: z.string().nullable(),
+});
+
+export const WorkspaceSharedFileSchema = z.object({
+  agentId: z.string(),
+  seq: z.number().int().nonnegative(),
+  timestamp: z.string(),
+  role: z.enum(["user", "assistant"]),
+  kind: z.enum(["image", "file"]),
+  name: z.string(),
+  source: z.discriminatedUnion("type", [
+    // A host path an agent linked. `exists` is whether it is still a file on the host.
+    z.object({ type: z.literal("link"), path: z.string(), exists: z.boolean() }),
+    // An upload captured with its message; read it with agent.queue.attachment.get.request.
+    z.object({
+      type: z.literal("upload"),
+      messageId: z.string(),
+      attachmentId: z.string(),
+      mimeType: z.string(),
+      size: z.number().int().nonnegative(),
+    }),
+  ]),
+});
+
+export const WorkspaceSharedFilesListResponseMessageSchema = z.object({
+  type: z.literal("workspace.shared_files.list.response"),
+  payload: z.object({
+    requestId: z.string(),
+    workspaceId: z.string(),
+    // Newest first, one entry per file.
+    files: z.array(WorkspaceSharedFileSchema),
+    incomplete: z.boolean().optional(),
+    // True when older files were dropped to keep the response bounded.
+    truncated: z.boolean(),
+    error: z.string().nullable(),
+  }),
 });
 
 export const WorkspaceScriptListResponseMessageSchema = z.object({
@@ -8459,6 +8503,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   WorkspaceGithubSearchRepositoriesResponseSchema,
   ProjectGithubCloneResponseSchema,
   StartWorkspaceScriptResponseMessageSchema,
+  WorkspaceSharedFilesListResponseMessageSchema,
   WorkspaceScriptListResponseMessageSchema,
   WorkspaceScriptStartResponseMessageSchema,
   WorkspaceScriptStopResponseMessageSchema,
@@ -8734,6 +8779,8 @@ export type ProjectGithubCloneResponse = z.infer<typeof ProjectGithubCloneRespon
 export type StartWorkspaceScriptResponseMessage = z.infer<
   typeof StartWorkspaceScriptResponseMessageSchema
 >;
+export type WorkspaceSharedFilesListRequest = z.infer<typeof WorkspaceSharedFilesListRequestSchema>;
+export type WorkspaceSharedFile = z.infer<typeof WorkspaceSharedFileSchema>;
 export type WorkspaceScriptListRequest = z.infer<typeof WorkspaceScriptListRequestSchema>;
 export type WorkspaceScriptStartRequest = z.infer<typeof WorkspaceScriptStartRequestSchema>;
 export type WorkspaceScriptStopRequest = z.infer<typeof WorkspaceScriptStopRequestSchema>;
