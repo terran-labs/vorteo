@@ -312,6 +312,8 @@ export const ja: TranslationResources = {
     empty: "セッションがまだありません",
     noMatches: "一致するセッションはありません",
     tooManyMatches: "一致が多すぎます — 検索条件を絞ってください",
+    messageSearchPartial_one: "1 件のセッションはメッセージ本文を検索できませんでした",
+    messageSearchPartial_other: "{{count}} 件のセッションはメッセージ本文を検索できませんでした",
     hostLoadFailed: "{{host}}: 履歴を読み込めませんでした",
     searchPlaceholder: "履歴を検索",
     actions: {
@@ -321,6 +323,10 @@ export const ja: TranslationResources = {
   },
   agentList: {
     fallbackTitle: "新しいセッション",
+    messageMatch: {
+      user: "あなた:",
+      assistant: "返信:",
+    },
     dateSections: {
       recent: "最近",
       today: "今日",

@@ -426,6 +426,8 @@ export const es: TranslationResources = {
     empty: "Aún no hay sesiones",
     noMatches: "No hay sesiones que coincidan",
     tooManyMatches: "Demasiadas coincidencias: acota la búsqueda",
+    messageSearchPartial_one: "No se pudo buscar en el texto de 1 sesión",
+    messageSearchPartial_other: "No se pudo buscar en el texto de {{count}} sesiones",
     hostLoadFailed: "{{host}}: No se pudo cargar el historial",
     searchPlaceholder: "Buscar en el historial",
     actions: {
@@ -435,6 +437,10 @@ export const es: TranslationResources = {
   },
   agentList: {
     fallbackTitle: "Nueva sesión",
+    messageMatch: {
+      user: "Tú:",
+      assistant: "Respuesta:",
+    },
     dateSections: {
       recent: "Reciente",
       today: "Hoy",

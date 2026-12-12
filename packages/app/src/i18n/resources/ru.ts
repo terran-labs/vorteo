@@ -310,6 +310,9 @@ export const ru: TranslationResources = {
     empty: "Сессий пока нет",
     noMatches: "Подходящих сессий не найдено",
     tooManyMatches: "Слишком много совпадений — уточните запрос",
+    messageSearchPartial_one: "В 1 сессии не удалось выполнить поиск по тексту сообщений",
+    messageSearchPartial_other:
+      "В {{count}} сессиях не удалось выполнить поиск по тексту сообщений",
     hostLoadFailed: "{{host}}: не удалось загрузить историю",
     searchPlaceholder: "Поиск по истории",
     actions: {
@@ -319,6 +322,10 @@ export const ru: TranslationResources = {
   },
   agentList: {
     fallbackTitle: "Новая сессия",
+    messageMatch: {
+      user: "Вы:",
+      assistant: "Ответ:",
+    },
     dateSections: {
       recent: "Недавние",
       today: "Сегодня",

@@ -117,6 +117,11 @@ import {
 import { CursorError } from "./pagination/cursor.js";
 import { SortablePager, type SortSpec } from "./pagination/sortable-pager.js";
 import { matchesAgentHistoryQuery } from "./agent-history-search.js";
+import { isClaudeFamily } from "./agent/transcript-search/transcript-file-resolver.js";
+import type {
+  TranscriptMatchResult,
+  TranscriptTextIndex,
+} from "./agent/transcript-search/transcript-text-index.js";
 import type { SpeechToTextProvider, TextToSpeechProvider } from "./speech/speech-provider.js";
 import type { TurnDetectionProvider } from "./speech/turn-detection-provider.js";
 import {
@@ -501,6 +506,45 @@ function agentDirectorySearchQuery(request: AgentDirectoryRequestMessage): strin
   if (request.type !== "fetch_agent_history_request") return "";
   return request.search?.trim() ?? "";
 }
+
+/**
+ * Whether this request asked for message text as well as names. Matching entries keep the
+ * requested chronological order either way: the cursor paginates that order, so a relevance
+ * re-rank would make the next page unreachable.
+ */
+function agentDirectorySearchesMessages(request: AgentDirectoryRequestMessage): boolean {
+  return (
+    request.type === "fetch_agent_history_request" && request.searchScope === "names_and_messages"
+  );
+}
+
+/**
+ * How many sessions one request may read message text for. Each read can open a transcript and
+ * parse it, so an unbounded scan would block the daemon on a query that matches few names.
+ */
+const MESSAGE_SEARCH_SESSION_BUDGET = 150;
+/** Stands in for a session the budget stopped us from reading. */
+const UNSEARCHED_SESSION: TranscriptMatchResult = { status: "unavailable" };
+
+/** Reported only when something was actually skipped, and never on a names-only reply. */
+function optionalSkippedCount(count: number): { messageSearchSkipped?: number } {
+  return count > 0 ? { messageSearchSkipped: count } : {};
+}
+
+/** Whether a searched candidate belongs in the page, and whether its text was fully read. */
+function resolveSearchedEntry(
+  row: { entry: FetchAgentsResponseEntry; nameMatch: boolean },
+  messageResult: TranscriptMatchResult | null,
+): { entry: FetchAgentsResponseEntry | null; notFullySearched: boolean } {
+  if (row.nameMatch) return { entry: row.entry, notFullySearched: false };
+  if (!messageResult) return { entry: null, notFullySearched: false };
+  if (messageResult.status === "match") {
+    return { entry: { ...row.entry, messageMatch: messageResult.match }, notFullySearched: false };
+  }
+  // Searched partially, or not at all: either way this session cannot be claimed to hold no
+  // match, so the response counts it as not fully searched.
+  return { entry: null, notFullySearched: messageResult.status !== "none" };
+}
 type FetchAgentsRequestFilter = NonNullable<FetchAgentsRequestMessage["filter"]>;
 type FetchAgentsRequestSort = NonNullable<FetchAgentsRequestMessage["sort"]>[number];
 type FetchAgentsResponsePayload = Extract<
@@ -623,6 +667,8 @@ export interface SessionOptions {
   worktreesRoot?: string;
   projectsFolder?: ProjectsFolderConfig;
   agentManager: AgentManager;
+  /** Shared message-text index. Omitted in tests and by hosts that do not offer the wider scope. */
+  transcriptTextIndex?: TranscriptTextIndex;
   agentStorage: AgentStorage;
   messageReceipts: Pick<MessageReceipts, "send">;
   agentMessages: AgentMessageDelivery;
@@ -964,6 +1010,7 @@ export class Session {
   private readonly rewindInitiators = new Map<string, object | undefined>();
 
   private agentManager: AgentManager;
+  private readonly transcriptTextIndex: TranscriptTextIndex | undefined;
   private readonly agentStorage: AgentStorage;
   private readonly projectRegistry: ProjectRegistry;
   private readonly workspaceRegistry: WorkspaceRegistry;
@@ -1185,6 +1232,7 @@ export class Session {
       logger: this.sessionLogger,
     });
     this.agentManager = agentManager;
+    this.transcriptTextIndex = options.transcriptTextIndex;
     this.agentStorage = agentStorage;
     this.setAgentGrants(options.agentGrants);
     this.projectRegistry = projectRegistry;
@@ -7783,9 +7831,13 @@ export class Session {
     getPlacement: (workspaceId: string | undefined) => Promise<ProjectPlacementPayload | null>;
     filter: AgentUpdatesFilter | undefined;
     search?: string;
-  }): Promise<FetchAgentsResponseEntry[]> {
-    const { candidates, limit, getPlacement, filter, search } = params;
+    messageSearch?: { query: string; index: TranscriptTextIndex };
+  }): Promise<{ entries: FetchAgentsResponseEntry[]; messageSearchSkipped: number }> {
+    const { candidates, limit, getPlacement, filter, search, messageSearch } = params;
     const matchedEntries: FetchAgentsResponseEntry[] = [];
+    let messageSearchSkipped = 0;
+    let skippedAtCursor = 0;
+    let messageSearchExamined = 0;
     const batchSize = 25;
     for (
       let start = 0;
@@ -7799,33 +7851,82 @@ export class Session {
           return project ? { agent, project } : null;
         }),
       );
-      for (const entry of batchEntries) {
-        if (!entry) {
+      const rows = batchEntries.flatMap((entry) =>
+        entry && matchesAgentUpdatesFilter({ agent: entry.agent, project: entry.project, filter })
+          ? [{ entry, nameMatch: !search || matchesAgentHistoryQuery(search, entry) }]
+          : [],
+      );
+      // A query that matches few names would otherwise read every transcript in the history,
+      // on the event loop, for one keystroke. Past the budget the remaining sessions are
+      // reported as not searched, which the client already surfaces.
+      // One pass over the batch's remaining sessions, so reading transcripts overlaps instead
+      // of serializing one file at a time behind the rows ahead of it.
+      const messageResults = messageSearch
+        ? await Promise.all(
+            rows.map((row) => {
+              if (row.nameMatch) return Promise.resolve(null);
+              const { agent } = row.entry;
+              if (
+                messageSearchExamined >= MESSAGE_SEARCH_SESSION_BUDGET ||
+                !agent.persistence?.sessionId ||
+                isPrivateAcceptanceWorkspace(agent.cwd) ||
+                this.agentManager.isPrivateFactoryAcceptance(agent.id) ||
+                !isClaudeFamily(agent.persistence.provider ?? agent.provider, (provider) =>
+                  this.agentManager.providerFamily(provider),
+                )
+              ) {
+                return Promise.resolve(UNSEARCHED_SESSION);
+              }
+              messageSearchExamined += 1;
+              return messageSearch.index.match(row.entry.agent, messageSearch.query);
+            }),
+          )
+        : [];
+      for (const [index, row] of rows.entries()) {
+        const resolved = resolveSearchedEntry(row, messageResults[index] ?? null);
+        if (!resolved.entry) {
+          if (resolved.notFullySearched) messageSearchSkipped += 1;
           continue;
         }
-        if (
-          !matchesAgentUpdatesFilter({
-            agent: entry.agent,
-            project: entry.project,
-            filter,
-          })
-        ) {
-          continue;
-        }
-        if (search && !matchesAgentHistoryQuery(search, entry)) continue;
-        matchedEntries.push(entry);
+        matchedEntries.push(resolved.entry);
+        if (matchedEntries.length === limit) skippedAtCursor = messageSearchSkipped;
         if (matchedEntries.length > limit) {
-          break;
+          // The next page starts at the cursor and counts the skipped rows in this lookahead.
+          return { entries: matchedEntries, messageSearchSkipped: skippedAtCursor };
         }
       }
     }
-    return matchedEntries;
+    return { entries: matchedEntries, messageSearchSkipped };
+  }
+
+  /**
+   * The message-text search this request asked for, when it asked for one and this session may
+   * have it. Absent means names only, which is every `fetch_agents_request`.
+   *
+   * History needs only `workspace.read`, while reading a conversation needs an `agent.read`
+   * grant for that exact agent. Message excerpts are conversation content, so a service session
+   * is refused outright rather than handed name-only results it would report as a text search.
+   */
+  private resolveMessageSearch(
+    request: AgentDirectoryRequestMessage,
+    search: string,
+  ): { query: string; index: TranscriptTextIndex } | undefined {
+    if (!agentDirectorySearchesMessages(request)) return undefined;
+    if (this.isServicePrincipal()) {
+      throw new SessionRequestError(
+        "message_search_forbidden",
+        "Searching message text needs an agent grant, which daemon-wide workspace access is not.",
+      );
+    }
+    if (!search || !this.transcriptTextIndex) return undefined;
+    return { query: search, index: this.transcriptTextIndex };
   }
 
   private async listFetchAgentsEntries(request: AgentDirectoryRequestMessage): Promise<{
     entries: FetchAgentsResponseEntry[];
     pageInfo: FetchAgentsResponsePageInfo;
     searchTruncated?: boolean;
+    messageSearchSkipped?: number;
   }> {
     const filter =
       request.type === "fetch_agent_history_request" &&
@@ -7874,6 +7975,7 @@ export class Session {
     };
 
     const search = agentDirectorySearchQuery(request);
+    const messageSearch = this.resolveMessageSearch(request, search);
     let candidates = [...agents];
     candidates.sort((left, right) => this.agentsPager.compare(left, right, sort));
     const cursorToken = request.page?.cursor;
@@ -7886,12 +7988,13 @@ export class Session {
 
     const limit = request.page?.limit ?? 200;
 
-    const matchedEntries = await this.collectFetchAgentsEntries({
+    const { entries: matchedEntries, messageSearchSkipped } = await this.collectFetchAgentsEntries({
       candidates,
       limit,
       getPlacement,
       filter,
       search,
+      messageSearch,
     });
 
     const pagedEntries = matchedEntries.slice(0, limit);
@@ -7908,6 +8011,7 @@ export class Session {
         prevCursor: request.page?.cursor ?? null,
         hasMore,
       },
+      ...optionalSkippedCount(messageSearchSkipped),
     };
   }
 

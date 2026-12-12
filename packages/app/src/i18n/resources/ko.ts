@@ -307,6 +307,8 @@ export const ko: TranslationResources = {
     empty: "아직 세션이 없습니다",
     noMatches: "일치하는 세션이 없습니다",
     tooManyMatches: "일치 항목이 너무 많습니다 — 검색 범위를 좁히세요",
+    messageSearchPartial_one: "세션 1개는 메시지 본문을 검색할 수 없었습니다",
+    messageSearchPartial_other: "세션 {{count}}개는 메시지 본문을 검색할 수 없었습니다",
     hostLoadFailed: "{{host}}: 기록을 불러오지 못했습니다",
     searchPlaceholder: "기록 검색",
     actions: {
@@ -316,6 +318,10 @@ export const ko: TranslationResources = {
   },
   agentList: {
     fallbackTitle: "새 세션",
+    messageMatch: {
+      user: "나:",
+      assistant: "답변:",
+    },
     dateSections: {
       recent: "최근",
       today: "오늘",

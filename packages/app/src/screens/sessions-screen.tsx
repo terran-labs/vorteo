@@ -50,6 +50,30 @@ function SessionHostErrorsBanner({
   );
 }
 
+/**
+ * Sessions whose message text could not be read are neither matches nor non-matches, so the
+ * list says how many it could not search instead of letting their absence read as an answer.
+ */
+function PartialMessageSearchHint({
+  count,
+  active,
+  inFooter = false,
+}: {
+  count: number;
+  /** False when no query is narrowing the list, where the count means nothing. */
+  active: boolean;
+  inFooter?: boolean;
+}): ReactElement | null {
+  const { t } = useTranslation();
+  if (!active || count <= 0) return null;
+  const hint = (
+    <Text style={styles.footerHint} testID="sessions-message-search-partial">
+      {t("sessions.messageSearchPartial", { count })}
+    </Text>
+  );
+  return inFooter ? <View style={styles.footer}>{hint}</View> : hint;
+}
+
 /** An empty list means something different once a query is narrowing it. */
 function resolveEmptyText(input: {
   t: TFunction;
@@ -88,6 +112,7 @@ function SessionsScreenContent() {
     isError,
     isSearchSupported,
     isSearchTruncated,
+    messageSearchSkipped,
     hostErrors,
     loadMore,
     refreshAll,
@@ -139,17 +164,23 @@ function SessionsScreenContent() {
         </View>
       );
     }
+    const hint = (
+      <PartialMessageSearchHint count={messageSearchSkipped} active={isSearching} inFooter />
+    );
     if (!hasMore) {
-      return null;
+      return hint;
     }
     return (
-      <ActionFooter style={styles.footer}>
-        <Button variant="ghost" onPress={loadMore} disabled={isLoadingMore}>
-          {isLoadingMore ? "Loading..." : t("sessions.actions.loadMore")}
-        </Button>
-      </ActionFooter>
+      <>
+        {hint}
+        <ActionFooter style={styles.footer}>
+          <Button variant="ghost" onPress={loadMore} disabled={isLoadingMore}>
+            {isLoadingMore ? "Loading..." : t("sessions.actions.loadMore")}
+          </Button>
+        </ActionFooter>
+      </>
     );
-  }, [hasMore, isLoadingMore, isSearchTruncated, loadMore, t]);
+  }, [hasMore, isLoadingMore, isSearchTruncated, isSearching, loadMore, messageSearchSkipped, t]);
 
   return (
     <View style={styles.container}>
@@ -194,6 +225,7 @@ function SessionsScreenContent() {
       {!isInitialLoad && !showLoadError && agents.length === 0 ? (
         <View style={styles.emptyContainer} testID="sessions-empty">
           <Text style={styles.emptyText}>{emptyText}</Text>
+          <PartialMessageSearchHint count={messageSearchSkipped} active={isSearching} />
           {isSearching ? (
             <Button variant="ghost" onPress={handleClearSearch}>
               {t("sessions.actions.clearSearch")}

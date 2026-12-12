@@ -410,6 +410,8 @@ export const zhCN: TranslationResources = {
     empty: "还没有会话",
     noMatches: "没有匹配的会话",
     tooManyMatches: "匹配过多 — 请缩小搜索范围",
+    messageSearchPartial_one: "有 1 个会话无法搜索消息内容",
+    messageSearchPartial_other: "有 {{count}} 个会话无法搜索消息内容",
     hostLoadFailed: "{{host}}：无法加载历史",
     searchPlaceholder: "搜索历史",
     actions: {
@@ -419,6 +421,10 @@ export const zhCN: TranslationResources = {
   },
   agentList: {
     fallbackTitle: "新会话",
+    messageMatch: {
+      user: "你：",
+      assistant: "回复：",
+    },
     dateSections: {
       recent: "最近",
       today: "今天",

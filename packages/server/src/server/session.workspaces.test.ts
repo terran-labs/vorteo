@@ -54,6 +54,7 @@ import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
 import { createTestLogger } from "../test-utils/test-logger.js";
 
 import { Session, SessionOptions } from "./session.js";
+import { TranscriptTextIndex } from "./agent/transcript-search/transcript-text-index.js";
 
 import { OWNER_PERMISSIONS } from "./authorization/index.js";
 
@@ -611,6 +612,7 @@ function createSessionForWorkspaceTests(
     workspaceGitService?: ReturnType<typeof createNoopWorkspaceGitService>;
     terminalManager?: TerminalManager | null;
     liveAgentManager?: AgentManager;
+    transcriptTextIndex?: SessionOptions["transcriptTextIndex"];
     providerSnapshotManager?: SessionOptions["providerSnapshotManager"];
     agentManager?: { [K in keyof SessionOptions["agentManager"]]?: unknown };
     agentStorage?: { [K in keyof SessionOptions["agentStorage"]]?: unknown };
@@ -704,6 +706,7 @@ function createSessionForWorkspaceTests(
   const session = asTestSession(
     new Session({
       workspaceRuntimeStore: options.workspaceRuntimeStore ?? createWorkspaceRuntimeStore(),
+      transcriptTextIndex: options.transcriptTextIndex,
       messageReceipts: createMessageReceiptsStub(),
       agentMessages: createAgentMessageDeliveryStub(),
       creationService: createTestCreationService(),
@@ -3943,7 +3946,9 @@ test("fetch_agent_history_request pages archived historical rows separately", as
 
 test("fetch_agent_history_request filters across history and paginates chronologically", async () => {
   const emitted: SessionOutboundMessage[] = [];
-  const session = createSessionForWorkspaceTests();
+  const session = createSessionForWorkspaceTests({
+    transcriptTextIndex: new TranscriptTextIndex({ resolve: async () => null }),
+  });
   const historyCwd = path.resolve("/tmp/history-search");
   const project = createPersistedProjectRecord({
     projectId: "proj-search",
@@ -4007,6 +4012,7 @@ test("fetch_agent_history_request filters across history and paginates chronolog
     type: "fetch_agent_history_request",
     requestId: "req-search-truncated",
     search: "bill",
+    searchScope: "names_and_messages",
     page: { limit: 1 },
   });
 
@@ -4015,15 +4021,18 @@ test("fetch_agent_history_request filters across history and paginates chronolog
   expect(first.payload.entries.map((entry) => entry.agent.id)).toEqual(["weak"]);
   expect(first.payload.pageInfo.hasMore).toBe(true);
   expect(first.payload.entries[0].searchScore).toBeUndefined();
+  expect(first.payload.messageSearchSkipped).toBeUndefined();
   await session.handleMessage({
     type: "fetch_agent_history_request",
     requestId: "req-search-next",
     search: "bill",
+    searchScope: "names_and_messages",
     page: { limit: 1, cursor: first.payload.pageInfo.nextCursor! },
   });
   expect(emitted).toHaveLength(2);
   const second = filterByType(emitted, "fetch_agent_history_response")[1];
   expect(second.payload.entries.map((entry) => entry.agent.id)).toEqual(["strong"]);
+  expect(second.payload.messageSearchSkipped).toBe(1);
   expect(second.payload.pageInfo.hasMore).toBe(false);
 });
 

@@ -335,6 +335,8 @@ export const ar: TranslationResources = {
     empty: "لا توجد جلسات بعد",
     noMatches: "لا توجد جلسات مطابقة",
     tooManyMatches: "نتائج كثيرة جدًا — ضيّق نطاق البحث",
+    messageSearchPartial_one: "تعذّر البحث في نص الرسائل لجلسة واحدة",
+    messageSearchPartial_other: "تعذّر البحث في نص الرسائل لـ {{count}} جلسة",
     hostLoadFailed: "{{host}}: تعذر تحميل السجل",
     searchPlaceholder: "البحث في السجل",
     actions: {
@@ -344,6 +346,10 @@ export const ar: TranslationResources = {
   },
   agentList: {
     fallbackTitle: "جلسة جديدة",
+    messageMatch: {
+      user: "أنت:",
+      assistant: "الرد:",
+    },
     dateSections: {
       recent: "مؤخرًا",
       today: "اليوم",

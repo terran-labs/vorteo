@@ -11814,6 +11814,20 @@ export class AgentManager {
     return record?.config?.toolAccess === "none" ? "none" : undefined;
   }
 
+  /** See `resolveProviderFamily`. Exposed for callers that dispatch on a provider's family. */
+  providerFamily(provider: AgentProvider): AgentProvider | null {
+    return this.resolveProviderFamily(provider);
+  }
+
+  /**
+   * The account environment a provider's sessions launch with, which is where an account's own
+   * home lives. A caller looking for a session's provider files needs the same one the launch
+   * used; the daemon's own environment points at a different account's files.
+   */
+  providerConfiguredEnv(provider: AgentProvider): Record<string, string> {
+    return this.providerDefinitions.get(provider)?.configuredEnv ?? {};
+  }
+
   /**
    * Root provider of a provider's `extends` chain in the registry, such as "claude" for a
    * `claude-account-*` account. Null when the chain is unregistered or cyclic.

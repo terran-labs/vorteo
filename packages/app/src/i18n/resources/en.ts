@@ -764,6 +764,8 @@ export const en = {
     empty: "No sessions yet",
     noMatches: "No sessions match",
     tooManyMatches: "Too many matches — narrow your search",
+    messageSearchPartial_one: "1 session could not be searched by message text",
+    messageSearchPartial_other: "{{count}} sessions could not be searched by message text",
     hostLoadFailed: "{{host}}: Could not load history",
     searchPlaceholder: "Search history",
     actions: {
@@ -773,6 +775,10 @@ export const en = {
   },
   agentList: {
     fallbackTitle: "New session",
+    messageMatch: {
+      user: "You:",
+      assistant: "Reply:",
+    },
     dateSections: {
       recent: "Recent",
       today: "Today",

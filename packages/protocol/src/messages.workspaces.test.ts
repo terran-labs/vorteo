@@ -292,6 +292,36 @@ describe("workspace message schemas", () => {
     expect(response.type).toBe("fetch_agent_history_response");
   });
 
+  // COMPAT(agentHistoryMessageSearch): the wider scope and its reply fields are optional, so a
+  // client that never sends them and a daemon that never answers with them both stay valid.
+  test("parses a message-scoped fetch_agent_history_request and its match reply", () => {
+    const request = SessionInboundMessageSchema.parse({
+      type: "fetch_agent_history_request",
+      requestId: "req-history-messages",
+      search: "quota latch",
+      searchScope: "names_and_messages",
+    });
+    const response = SessionOutboundMessageSchema.parse({
+      type: "fetch_agent_history_response",
+      payload: {
+        requestId: "req-history-messages",
+        entries: [],
+        pageInfo: { nextCursor: null, prevCursor: null, hasMore: false },
+        messageSearchSkipped: 3,
+      },
+    });
+
+    expect(request).toMatchObject({ searchScope: "names_and_messages" });
+    expect(response.payload).toMatchObject({ messageSearchSkipped: 3 });
+    expect(
+      SessionInboundMessageSchema.safeParse({
+        type: "fetch_agent_history_request",
+        requestId: "req-history-bad-scope",
+        searchScope: "messages_only",
+      }).success,
+    ).toBe(false);
+  });
+
   test("parses recent provider session descriptors without legacy handle fields", () => {
     const parsed = RecentProviderSessionDescriptorPayloadSchema.parse({
       providerId: "custom-codex",

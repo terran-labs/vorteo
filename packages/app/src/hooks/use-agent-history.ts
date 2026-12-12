@@ -30,6 +30,14 @@ export interface AgentHistoryResult {
   isSearchSupported: boolean;
   /** More sessions matched than the ranked page holds. Narrow the query. */
   isSearchTruncated: boolean;
+  /** True when every target host can also match message text, not just names. */
+  isMessageSearchSupported: boolean;
+  /**
+   * Sessions the loaded pages could not search by message text, because their provider keeps no
+   * readable transcript or only part of a long one was held. Without this, a short result list
+   * would imply the whole history had been searched.
+   */
+  messageSearchSkipped: number;
   /** Hosts that failed while others succeeded. The list still renders. */
   hostErrors: AgentHistoryHostError[];
   refreshAll: () => Promise<void>;
@@ -41,6 +49,8 @@ export interface AgentHistoryPage {
   pageInfo: FetchAgentHistoryPageInfo;
   /** More matched this host's query than its page could hold. */
   isSearchTruncated: boolean;
+  /** Sessions this host could not search by message text. */
+  messageSearchSkipped: number;
 }
 
 export type AgentHistoryClient = Pick<DaemonClient, "fetchAgentHistory">;
@@ -67,6 +77,8 @@ interface AgentHistoryBatchPage {
   hostErrors: AgentHistoryHostError[];
   /** Set only under a query: more sessions matched than this page can hold. */
   isSearchTruncated?: boolean;
+  /** Set only under a message search: sessions whose text could not be searched. */
+  messageSearchSkipped?: number;
 }
 
 type AgentHistoryCursorByServerId = Record<string, string | null>;
@@ -76,9 +88,11 @@ export async function fetchAgentHistoryPage(input: {
   serverId: string;
   cursor: string | null;
   search?: string;
+  searchMessages?: boolean;
 }): Promise<AgentHistoryPage> {
   const payload = await input.client.fetchAgentHistory({
     ...(input.search ? { search: input.search } : {}),
+    ...(input.search && input.searchMessages ? { searchScope: "names_and_messages" as const } : {}),
     sort: AGENT_HISTORY_SORT,
     page: input.cursor
       ? { limit: AGENT_HISTORY_PAGE_LIMIT, cursor: input.cursor }
@@ -89,8 +103,16 @@ export async function fetchAgentHistoryPage(input: {
     serverId: input.serverId,
     entries: payload.entries,
   });
+  // Why a session matched is not part of the directory projection, so it is carried alongside
+  // and reattached here by agent id.
+  const messageMatchByAgentId = new Map(
+    payload.entries.flatMap((entry) =>
+      entry.messageMatch ? [[entry.agent.id, entry.messageMatch] as const] : [],
+    ),
+  );
   return {
     isSearchTruncated: payload.searchTruncated === true,
+    messageSearchSkipped: payload.messageSearchSkipped ?? 0,
     agents: Array.from(agents.values(), (agent) => ({
       id: agent.id,
       serverId: input.serverId,
@@ -110,6 +132,9 @@ export async function fetchAgentHistoryPage(input: {
       createdAt: agent.createdAt,
       labels: agent.labels,
       projectPlacement: agent.projectPlacement,
+      ...(messageMatchByAgentId.has(agent.id)
+        ? { messageMatch: messageMatchByAgentId.get(agent.id) }
+        : {}),
     })),
     pageInfo: payload.pageInfo,
   };
@@ -161,6 +186,7 @@ export async function fetchAgentHistoryBatch(input: {
   hosts: readonly AgentHistoryHost[];
   cursorByServerId: AgentHistoryCursorByServerId | null;
   search?: string;
+  searchMessages?: boolean;
 }): Promise<AgentHistoryBatchPage> {
   const cursorByServerId = input.cursorByServerId ?? {};
   const hasCursorFilter = Object.keys(cursorByServerId).length > 0;
@@ -175,6 +201,7 @@ export async function fetchAgentHistoryBatch(input: {
         serverId: host.serverId,
         cursor: cursorByServerId[host.serverId] ?? null,
         ...(input.search ? { search: input.search } : {}),
+        ...(input.searchMessages ? { searchMessages: true } : {}),
       });
       return { host, page };
     }),
@@ -210,6 +237,14 @@ export async function fetchAgentHistoryBatch(input: {
     hostErrors,
     ...(input.search
       ? { isSearchTruncated: pages.some(({ page }) => page.isSearchTruncated) }
+      : {}),
+    ...(input.search && input.searchMessages
+      ? {
+          messageSearchSkipped: pages.reduce(
+            (total, { page }) => total + page.messageSearchSkipped,
+            0,
+          ),
+        }
       : {}),
   };
 }
@@ -270,16 +305,31 @@ export function useAgentHistory(options: {
       [targetServerIds],
     ),
   );
+  // COMPAT(agentHistoryMessageSearch): added in v26.12, remove gate after 2027-06-08.
+  // The same all-or-nothing rule as names: one older host in the fleet would answer the wider
+  // scope with name matches only, and the list cannot label results per host.
+  const isMessageSearchSupported = useSessionStore(
+    useCallback(
+      (state) =>
+        targetServerIds.length > 0 &&
+        targetServerIds.every(
+          (id) => state.sessions[id]?.serverInfo?.features?.agentHistoryMessageSearch === true,
+        ),
+      [targetServerIds],
+    ),
+  );
   const search = useMemo(() => {
     const trimmed = options.search?.trim() ?? "";
     return isSearchSupported ? trimmed : "";
   }, [isSearchSupported, options.search]);
+  const searchMessages = isMessageSearchSupported;
   const queryKey = useMemo(
     () => [
       ...(serverId ? agentHistoryQueryKey(serverId) : allAgentHistoryQueryKey(targetServerIds)),
       search,
+      searchMessages ? "names_and_messages" : "names",
     ],
-    [search, serverId, targetServerIds],
+    [search, searchMessages, serverId, targetServerIds],
   );
   const serverLabelById = useMemo(
     () => new Map(daemons.map((daemon) => [daemon.serverId, daemon.label])),
@@ -306,6 +356,7 @@ export function useAgentHistory(options: {
         hosts: targetHosts,
         cursorByServerId: pageParam,
         ...(search ? { search } : {}),
+        ...(searchMessages ? { searchMessages: true } : {}),
       });
     },
   });
@@ -347,6 +398,13 @@ export function useAgentHistory(options: {
   const isInitialLoad = isLoading && agents.length === 0;
   const isRevalidating = isFetching && !isFetchingNextPage && agents.length > 0;
   const isSearchTruncated = Boolean(search && data?.pages.some((page) => page.isSearchTruncated));
+  const messageSearchSkipped = useMemo(
+    () =>
+      search
+        ? (data?.pages ?? []).reduce((total, page) => total + (page.messageSearchSkipped ?? 0), 0)
+        : 0,
+    [data?.pages, search],
+  );
   const hostErrors = useMemo(
     () => collectAgentHistoryHostErrors({ pages: data?.pages ?? [], unreachableHosts }),
     [data?.pages, unreachableHosts],
@@ -362,6 +420,8 @@ export function useAgentHistory(options: {
     isLoadingMore: isFetchingNextPage,
     isSearchSupported,
     isSearchTruncated,
+    isMessageSearchSupported,
+    messageSearchSkipped,
     hostErrors,
     refreshAll,
     loadMore,

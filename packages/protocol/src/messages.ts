@@ -1828,6 +1828,11 @@ export const FetchAgentHistoryRequestMessageSchema = z.object({
   // A free-text filter over agent title, workspace name, branch, and project name.
   // Matching rows follow the requested sort and cursor pagination.
   search: z.string().optional(),
+  // COMPAT(agentHistoryMessageSearch): added in v26.12, remove gate after 2027-06-08.
+  // Which text `search` matches against. Omitted or "names" keeps the original behavior.
+  // "names_and_messages" also matches message text read from the session's provider
+  // transcript, and is honored only by daemons advertising `agentHistoryMessageSearch`.
+  searchScope: z.enum(["names", "names_and_messages"]).optional(),
   sort: z
     .array(
       z.object({
@@ -4679,6 +4684,11 @@ export const ServerInfoStatusPayloadSchema = z
         agentTimelinePromptIndexAfterSeq: z.boolean().optional(),
         // COMPAT(agentHistorySearch): added in v0.3.0, remove gate after 2027-02-07.
         agentHistorySearch: z.boolean().optional(),
+        // COMPAT(agentHistoryMessageSearch): added in v26.12, remove gate after 2027-06-08.
+        // Advertises that `searchScope: "names_and_messages"` is honored. A daemon without it
+        // ignores the field and keeps matching names only, so clients must not offer the wider
+        // scope and then present name-only results as a message search.
+        agentHistoryMessageSearch: z.boolean().optional(),
         // COMPAT(checkoutRefresh): added in v0.1.86, remove gate after 2026-11-29.
         checkoutRefresh: z.boolean().optional(),
         // COMPAT(workspaceMultiplicity): added in v0.1.97, drop the gate when floor >= v0.1.97
@@ -5444,9 +5454,27 @@ export const AgentSearchMatchSchema = z.object({
 
 export type AgentSearchMatch = z.infer<typeof AgentSearchMatchSchema>;
 
+/**
+ * An excerpt of the message that matched a `names_and_messages` search. Message text is not
+ * otherwise part of a directory entry, so the daemon sends the excerpt it matched; the client
+ * highlights the query inside it with the same matcher it uses for titles.
+ */
+export const AgentHistoryMessageMatchSchema = z.object({
+  role: z.enum(["user", "assistant"]),
+  /** The matched message's timestamp, when the transcript records one. */
+  timestamp: z.string().optional(),
+  /** A short excerpt around the match, already trimmed for display. */
+  preview: z.string(),
+});
+
+export type AgentHistoryMessageMatch = z.infer<typeof AgentHistoryMessageMatchSchema>;
+
 const AgentDirectoryResponseEntrySchema = z.object({
   agent: AgentSnapshotPayloadSchema,
   project: ProjectPlacementPayloadSchema,
+  // COMPAT(agentHistoryMessageSearch): added in v26.12, remove gate after 2027-06-08.
+  // Present only when this entry matched on message text rather than on a name.
+  messageMatch: AgentHistoryMessageMatchSchema.optional(),
   // Legacy relevance metadata remains accepted from older daemons.
   // Current history responses use the requested chronological sort.
   searchScore: z.number().optional(),
@@ -5481,6 +5509,11 @@ export const FetchAgentHistoryResponseMessageSchema = z.object({
     pageInfo: AgentDirectoryPageInfoSchema,
     // Older daemons truncate relevance-ranked searches instead of returning a cursor.
     searchTruncated: z.boolean().optional(),
+    // COMPAT(agentHistoryMessageSearch): added in v26.12, remove gate after 2027-06-08.
+    // How many sessions this page considered but could not search by message text, because
+    // their provider stores no readable transcript or the transcript was unreadable. Lets the
+    // client say the message search was partial instead of implying "no matches anywhere".
+    messageSearchSkipped: z.number().int().nonnegative().optional(),
   }),
 });
 

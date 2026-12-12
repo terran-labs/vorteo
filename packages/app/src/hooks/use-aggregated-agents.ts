@@ -2,6 +2,7 @@ import { useMemo, useCallback, useEffect, useRef, useSyncExternalStore } from "r
 import equal from "fast-deep-equal";
 import { useShallow } from "zustand/shallow";
 import { useSessionStore } from "@/stores/session-store";
+import type { AgentHistoryMessageMatch } from "@getpaseo/protocol/messages";
 import type { AgentDirectoryEntry } from "@/types/agent-directory";
 import type { Agent } from "@/stores/session-store";
 import { getHostRuntimeStore, useHosts } from "@/runtime/host-runtime";
@@ -9,6 +10,11 @@ import { getHostRuntimeStore, useHosts } from "@/runtime/host-runtime";
 export interface AggregatedAgent extends AgentDirectoryEntry {
   serverId: string;
   serverLabel: string;
+  /**
+   * Set only by a history search that matched this session's message text rather than any of
+   * its names. The live directory never carries one: it holds no message text.
+   */
+  messageMatch?: AgentHistoryMessageMatch;
 }
 
 export interface AggregatedAgentsResult {
