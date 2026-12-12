@@ -7,16 +7,20 @@ import { Button } from "@/components/ui/button";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import type { ProfileSwitchItem } from "@/types/stream";
 import { profileSwitchEndpointLabel } from "./label";
+import { RecordedContextOffer } from "./recorded-context-offer";
 
 interface ProfileSwitchMarkerProps {
   item: ProfileSwitchItem;
   serverId: string;
+  /** The thread the marker belongs to; with it a carried switch can offer recorded context. */
+  agentId?: string;
 }
 
-/** Divider where a thread moved to another account and started a new native session. */
+/** Divider where a thread moved to another account or profile. */
 export const ProfileSwitchMarker = memo(function ProfileSwitchMarker({
   item,
   serverId,
+  agentId,
 }: ProfileSwitchMarkerProps) {
   const { t } = useTranslation();
   // Account labels come from the host-wide catalog the profile picker reads.
@@ -28,10 +32,9 @@ export const ProfileSwitchMarker = memo(function ProfileSwitchMarker({
     from: profileSwitchEndpointLabel(item.from, entries),
     to: profileSwitchEndpointLabel(item.to, entries),
   };
-  const label =
-    item.reason === "quota"
-      ? t("message.profileSwitch.captionQuota", labels)
-      : t("message.profileSwitch.caption", labels);
+  let label = t("message.profileSwitch.caption", labels);
+  if (item.carryAbandoned) label = t("message.profileSwitch.captionCarryAbandoned", labels);
+  else if (item.reason === "quota") label = t("message.profileSwitch.captionQuota", labels);
   return (
     <View style={styles.container} testID="profile-switch-marker">
       <View style={styles.marker}>
@@ -51,6 +54,9 @@ export const ProfileSwitchMarker = memo(function ProfileSwitchMarker({
         <View style={styles.line} />
       </View>
       {expanded ? <ProfileSwitchDetail item={item} /> : null}
+      {agentId && item.nativeSession ? (
+        <RecordedContextOffer serverId={serverId} agentId={agentId} switchId={item.switchId} />
+      ) : null}
     </View>
   );
 });
@@ -71,9 +77,11 @@ function ProfileSwitchDetail({ item }: { item: ProfileSwitchItem }) {
         </Text>
       ) : null}
       <Text style={styles.metadata}>
-        {t("message.profileSwitch.carriedContext", {
-          chars: item.carriedContextChars.toLocaleString(),
-        })}
+        {item.nativeSession
+          ? t("message.profileSwitch.carriedSession")
+          : t("message.profileSwitch.carriedContext", {
+              chars: item.carriedContextChars.toLocaleString(),
+            })}
       </Text>
     </View>
   );

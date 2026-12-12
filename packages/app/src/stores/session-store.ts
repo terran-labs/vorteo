@@ -77,6 +77,8 @@ export interface Agent {
   profile?: { id: string; name: string };
   quotaPausedAt?: string;
   usageLimitHold?: import("@getpaseo/protocol/usage-limit").UsageLimitHold;
+  /** The carried switch whose session had a turn fail before any turn completed on it. */
+  failedCarrySwitchId?: string;
   /** The provider session runs in the durable session host, so a daemon restart will not cut it. */
   hosted?: boolean;
   /** The agent that created this thread, recorded by the daemon; null for the owner's own. */

@@ -76,6 +76,7 @@ import {
   type ImportProviderSessionContext,
   type ImportProviderSessionInput,
   type ListImportableSessionsOptions,
+  type NativeSessionLocation,
   type ProviderCatalog,
   type ProviderRefreshContext,
   type ResolveAgentDefaultModeInput,
@@ -154,6 +155,7 @@ import {
   type CodexAppServerTraceContext,
 } from "./codex/app-server-transport.js";
 import { type CodexUserMessageTurnIndex, revertCodexConversation } from "./codex/rewind.js";
+import { carryCodexSession, readCodexDeclaredProvider, sameFile } from "./codex/session-carry.js";
 import {
   type CodexHistoryRow,
   CodexThreadHistoryTooLargeError,
@@ -8998,6 +9000,81 @@ export class CodexAppServerAgentClient implements AgentClient {
     } finally {
       await client.dispose();
     }
+  }
+
+  async locateNativeSession(
+    handle: AgentPersistenceHandle,
+    launchEnv?: Record<string, string>,
+  ): Promise<NativeSessionLocation | null> {
+    if (!(handle.nativeHandle ?? handle.sessionId)) return null;
+    const env = buildCodexAppServerEnv(this.runtimeSettings, launchEnv);
+    const { backend, unsure } = await this.nativeSessionBackend(env);
+    return {
+      handle,
+      home: resolveCodexHomeDir(env),
+      backend,
+      ...(unsure ? { backendUnsure: true } : {}),
+    };
+  }
+
+  /** Copies another Codex account's thread into this account's `CODEX_HOME`. */
+  async carryNativeSession(
+    source: NativeSessionLocation,
+    launchEnv?: Record<string, string>,
+  ): Promise<AgentPersistenceHandle | null> {
+    const threadId = source.handle.nativeHandle ?? source.handle.sessionId;
+    if (!threadId || (await isPrivateAcceptanceNativeSession("codex", threadId))) return null;
+    const env = buildCodexAppServerEnv(this.runtimeSettings, launchEnv);
+    const own = await this.nativeSessionBackend(env);
+    if (source.backend !== own.backend) return null;
+    // A profile change stays in one home, whose `config.toml` then cannot differ.
+    if (
+      (source.backendUnsure || own.unsure) &&
+      !(await sameFile(source.home, resolveCodexHomeDir(env)))
+    )
+      return null;
+    const carried = await carryCodexSession({
+      threadId,
+      sourceHome: source.home,
+      targetHome: resolveCodexHomeDir(env),
+    });
+    if (!carried) return null;
+    // The target's own configuration applies; none of the source account's settings ride along.
+    const cwd = source.handle.metadata?.cwd;
+    return {
+      provider: CODEX_PROVIDER,
+      sessionId: threadId,
+      nativeHandle: threadId,
+      metadata: { provider: CODEX_PROVIDER, threadId, ...(typeof cwd === "string" ? { cwd } : {}) },
+    };
+  }
+
+  /**
+   * The model provider and endpoint this account's threads were produced by. Without a Paseo
+   * custom provider, the account's own `config.toml` chooses them. Unsure when that file cannot
+   * be read with certainty; the launch environment alone is then counted.
+   */
+  private async nativeSessionBackend(
+    env: NodeJS.ProcessEnv,
+  ): Promise<{ backend: string; unsure: boolean }> {
+    const endpoint = env.OPENAI_BASE_URL?.trim().replace(/\/+$/, "") ?? "";
+    const custom = this.customProviderConfig();
+    if (custom) {
+      return { backend: [custom.model_provider, endpoint].join(" ").trim(), unsure: false };
+    }
+    const declared = await readCodexDeclaredProvider(resolveCodexHomeDir(env));
+    const declaredEndpoint = declared?.baseUrl?.trim().replace(/\/+$/, "") ?? "";
+    // Each override is named, so one account's value is never read as another's setting.
+    const overrides = (["openaiBaseUrl", "chatgptBaseUrl"] as const).flatMap((name) => {
+      const value = declared?.[name]?.trim().replace(/\/+$/, "");
+      return value ? [`${name}=${value}`] : [];
+    });
+    return {
+      backend: [declared?.provider ?? "openai", endpoint, declaredEndpoint, ...overrides]
+        .join(" ")
+        .trim(),
+      unsure: declared === null,
+    };
   }
 
   async importSession(input: ImportProviderSessionInput, context: ImportProviderSessionContext) {

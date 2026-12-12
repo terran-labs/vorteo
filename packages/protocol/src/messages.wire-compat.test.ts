@@ -533,6 +533,8 @@ test("profile switch markers parse and stay optional in requests and server feat
     carriedContextChars: 1200,
   };
   expect(AgentTimelineItemPayloadSchema.parse(item)).toEqual(item);
+  const abandoned = { ...item, carryAbandoned: true };
+  expect(AgentTimelineItemPayloadSchema.parse(abandoned)).toEqual(abandoned);
   const request = {
     type: "agent.profile.switch.request",
     agentId: "agent",
@@ -540,6 +542,8 @@ test("profile switch markers parse and stay optional in requests and server feat
     requestId: "request",
   };
   expect(SessionInboundMessageSchema.parse(request)).toEqual(request);
+  const withoutCarry = { ...request, recordedContext: true };
+  expect(SessionInboundMessageSchema.parse(withoutCarry)).toEqual(withoutCarry);
   expect(
     WSHelloMessageSchema.parse({
       type: "hello",

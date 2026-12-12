@@ -65,6 +65,7 @@ export type ProfileSwitchTarget = Pick<
   | "model"
   | "thinkingOptionId"
   | "reason"
+  | "recordedContext"
   | "dryRun"
   | "explanation"
 >;
@@ -342,6 +343,7 @@ async function prepareCommand(
         rows: await agentManager.readStoredSwitchHistory(record, history),
       };
   const settings = dependencies.getSharedProviderConfig?.();
+  const from = switchOrigin(target, record, live?.runtimeInfo, sourceConfig);
   const config = switchTargetConfig(target, sourceConfig, options);
   const input = {
     validateScope: options.validateScope,
@@ -362,13 +364,10 @@ async function prepareCommand(
     ),
     reason: target.reason ?? ("manual" as const),
     carriedContextChars: 0,
+    recordedContextOnly: target.recordedContext === true,
     carryContext: (context: string) =>
       formatSwitchInstructions({
-        from: describeAccount(
-          settings,
-          record.provider,
-          live?.runtimeInfo?.model ?? sourceConfig.model,
-        ),
+        from: describeAccount(settings, from.provider, from.model),
         to: describeAccount(settings, target.provider, target.model),
         context,
       }),
@@ -379,6 +378,22 @@ async function prepareCommand(
       "source-changed",
     );
   return { dryRun: false as const, input, record, settings };
+}
+
+/**
+ * The account the new session is told the thread came from. Recorded context in place of a
+ * carried session comes from the account that session was carried from, not the one it stays on.
+ */
+function switchOrigin(
+  target: ProfileSwitchTarget,
+  record: StoredAgentRecord,
+  runtime: AgentRuntimeInfo | undefined,
+  source: AgentSessionConfig,
+): { provider: string; model?: string | null } {
+  const carriedFrom = target.recordedContext
+    ? record.profileSwitches?.at(-1)?.marker.from
+    : undefined;
+  return carriedFrom ?? { provider: record.provider, model: runtime?.model ?? source.model };
 }
 
 function switchTargetConfig(

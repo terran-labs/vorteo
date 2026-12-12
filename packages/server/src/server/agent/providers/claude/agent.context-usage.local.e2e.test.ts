@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import pino from "pino";
 import { expect, test } from "vitest";
+import { startClaudeMessagesFixture } from "../../../test-utils/claude-messages-fixture.js";
 import { collectSessionTurnEvents } from "../test-utils/session-stream-adapter.js";
 import { ClaudeAgentClient } from "./agent.js";
 
@@ -138,3 +139,77 @@ test.each([
   },
   60_000,
 );
+
+// The service is the only witness of what Claude Code carries between turns, so the
+// assertions read what it was sent.
+test("Claude Code sends the earlier turn to the service and fails the turn it refuses", async () => {
+  const cwd = await mkdtemp(path.resolve(".claude-carried-turn-"));
+  const configDir = path.join(cwd, "config");
+  await mkdir(configDir);
+  const service = await startClaudeMessagesFixture({
+    reply: (_request, index) => `reply ${index + 1}: the loaf is still rye-one`,
+  });
+  const client = new ClaudeAgentClient({
+    logger: pino({ level: "silent" }),
+    runtimeSettings: {
+      env: {
+        ANTHROPIC_BASE_URL: service.baseUrl,
+        ANTHROPIC_AUTH_TOKEN: "account-a",
+        ANTHROPIC_API_KEY: "",
+        CLAUDE_CONFIG_DIR: configDir,
+        CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+      },
+    },
+  });
+  const session = await client.createSession(
+    { provider: "claude", cwd, model: "claude-sonnet-4-6" },
+    undefined,
+    { persistSession: false },
+  );
+  const turn = (prompt: string) => collectSessionTurnEvents(session, prompt);
+  try {
+    for (const prompt of ["the loaf is named rye-one", "what is the loaf named?"]) {
+      expect(await turn(prompt)).toContainEqual(
+        expect.objectContaining({ type: "turn_completed" }),
+      );
+    }
+    expect(service.requests.map(({ identity, outcome }) => ({ identity, outcome }))).toEqual([
+      { identity: "account-a", outcome: "replied" },
+      { identity: "account-a", outcome: "replied" },
+    ]);
+    const carried = service.requests[1]?.body.messages;
+    expect(carried).toContainEqual({
+      role: "user",
+      content: expect.arrayContaining([
+        expect.objectContaining({ type: "text", text: "the loaf is named rye-one" }),
+      ]),
+    });
+    expect(carried).toContainEqual({
+      role: "assistant",
+      content: expect.arrayContaining([
+        expect.objectContaining({ type: "text", text: "reply 1: the loaf is still rye-one" }),
+      ]),
+    });
+
+    service.refuse({ message: "This conversation cannot be continued on this account." });
+    expect(await turn("and now?")).toContainEqual(
+      expect.objectContaining({
+        type: "turn_failed",
+        error: expect.stringContaining("This conversation cannot be continued on this account."),
+      }),
+    );
+    // Claude Code re-sends a refused request several times before failing the turn.
+    const afterRefusal = service.requests.slice(2).map(({ outcome }) => outcome);
+    expect(new Set(afterRefusal)).toEqual(new Set(["refused"]));
+  } finally {
+    try {
+      await session.close();
+    } finally {
+      try {
+        await service.close();
+      } finally {
+        await rm(cwd, { recursive: true, force: true });
+      }
+    }
+  }
+}, 90_000);
