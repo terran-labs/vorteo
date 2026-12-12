@@ -33,7 +33,11 @@ interface SeedProjectDescriptor {
  */
 export interface SeedDaemonClient extends Pick<
   DaemonClient,
-  "getProvidersSnapshot" | "setWorkspaceLifecycle" | "readSidebarState" | "fetchAgent"
+  | "getProvidersSnapshot"
+  | "setWorkspaceLifecycle"
+  | "readSidebarState"
+  | "fetchAgent"
+  | "mutateMessageQueue"
 > {
   patchDaemonConfig(
     config: import("@getpaseo/protocol/messages").MutableDaemonConfigPatch,

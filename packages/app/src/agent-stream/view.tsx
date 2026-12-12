@@ -243,8 +243,9 @@ function renderLiveAuxiliaryNode(input: {
       {input.turnFooter}
       <BottomCardStack testID={input.taskCards ? "agent-history-task-cards" : undefined}>
         <CardGrid>{input.taskCards}</CardGrid>
-        {input.pendingPermissions}
         {input.queueCards}
+        {/* A jump to the live end must reach the approval actions even with a full queue. */}
+        {input.pendingPermissions}
       </BottomCardStack>
       {input.bottomOverlayInset > 0 ? (
         <BottomOverlayInset height={input.bottomOverlayInset} />
@@ -1355,28 +1356,6 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         }),
       [client, pendingPermissionItems, resolvedServerId],
     );
-    const pendingQuestionsNode = useMemo(
-      () =>
-        renderPendingPermissionsNode({
-          pendingPermissions: pendingPermissionItems.filter(
-            (item) => item.request.kind === "question",
-          ),
-          client,
-          serverId: resolvedServerId,
-        }),
-      [client, pendingPermissionItems, resolvedServerId],
-    );
-    const pendingActionPermissionsNode = useMemo(
-      () =>
-        renderPendingPermissionsNode({
-          pendingPermissions: pendingPermissionItems.filter(
-            (item) => item.request.kind !== "question",
-          ),
-          client,
-          serverId: resolvedServerId,
-        }),
-      [client, pendingPermissionItems, resolvedServerId],
-    );
     const latestTurnActivity = useMemo(
       () =>
         isTurnActive
@@ -1548,7 +1527,8 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         existingTailSpacing,
       });
       return renderLiveAuxiliaryNode({
-        pendingPermissions: splitColumns ? pendingQuestionsNode : auxiliary.pendingPermissions,
+        // An approval stops the thread, so it stays with the conversation in every layout.
+        pendingPermissions: auxiliary.pendingPermissions,
         turnFooter: auxiliary.turnFooter,
         taskCards: splitColumns ? inlineCards : taskCards,
         queueCards:
@@ -1567,7 +1547,6 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     }, [
       auxiliary.pendingPermissions,
       auxiliary.turnFooter,
-      pendingQuestionsNode,
       bottomOverlayTailClearance,
       columns.split,
       splitColumns,
@@ -1652,7 +1631,6 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         <ToolCallSheetProvider>
           <WorkspaceCardsPortal key={cardsPortalHost} hostName={cardsPortalHost} agentId={agentId}>
             {taskCards}
-            {pendingActionPermissionsNode}
           </WorkspaceCardsPortal>
           <StreamColumns layout={columns} outline={outline} composer={composer}>
             <AssistantSelectionCopySurface style={stylesheet.container}>
@@ -1700,10 +1678,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
                 </View>
               )}
             </AssistantSelectionCopySurface>
-            <>
-              {taskCards}
-              {pendingActionPermissionsNode}
-            </>
+            {taskCards}
           </StreamColumns>
         </ToolCallSheetProvider>
       </ChatFind>
@@ -2174,7 +2149,7 @@ function PermissionRequestCard({
   }
 
   return (
-    <TaskCard testID="permission-request-card">
+    <TaskCard testID="permission-request-card" fixedFooter={footer}>
       <TaskCardHeader>
         <TaskCardIcon kind="permission" />
         <TaskCardTitle>{title}</TaskCardTitle>
@@ -2199,8 +2174,6 @@ function PermissionRequestCard({
       {!isPlanRequest ? (
         <ToolCallDetailsContent detail={resolvedToolCallDetail} maxHeight={200} />
       ) : null}
-
-      {footer}
     </TaskCard>
   );
 }
