@@ -138,6 +138,7 @@ import { createTestLogger } from "../../../test-utils/test-logger.js";
 import { asInternals as castInternals, createStub } from "../../test-utils/class-mocks.js";
 
 import { AgentManager } from "../agent-manager.js";
+import { advertisedConversationSettings } from "../imported-conversation-settings.js";
 
 import { buildProviderRegistry } from "../provider-registry.js";
 
@@ -9657,6 +9658,94 @@ describe("Codex app-server provider", () => {
 });
 
 describe("Codex importable sessions", () => {
+  test("reads the conversation settings from the native rollout and reloads them", async () => {
+    const home = await mkdtemp(path.join(tmpdir(), "codex-settings-"));
+    const threadId = "01a1a25a-7680-7860-b9ee-000000000001";
+    const config = createConfig({ cwd: home, model: "gpt-5.4" });
+    function writeRollout(dir: string, settings: Array<{ model: string; effort?: string }>) {
+      mkdirSync(dir, { recursive: true });
+      const file = path.join(dir, `rollout-2026-11-03T09-00-00-${threadId}.jsonl`);
+      const records = settings.map((payload) => JSON.stringify({ type: "turn_context", payload }));
+      writeFileSync(file, records.join("\n") + "\n");
+      return file;
+    }
+    const decoy = path.join(home, "sessions", "2026", "11", "03");
+    writeRollout(decoy, [{ model: "gpt-5.4", effort: "low" }]);
+    const selected = writeRollout(path.join(home, "archived_sessions"), [
+      { model: "gpt-5.4", effort: "low" },
+      { model: "gpt-5.2", effort: "high" },
+    ]);
+    let nativePath: string | null = selected;
+    const servers: FakeCodexAppServer[] = [];
+    function fakeServer() {
+      const thread = { id: threadId, cwd: home, path: nativePath, turns: [] };
+      const server = createFakeCodexAppServer({
+        "thread/read": () => ({ thread }),
+        "thread/resume": () => ({ thread }),
+      });
+      servers.push(server);
+      return server;
+    }
+    const client = createProviderWithFakeAppServer(fakeServer(), {
+      runtimeSettings: { env: { CODEX_HOME: home } },
+    });
+    const internals = castInternals<{
+      spawnAppServer: () => Promise<FakeCodexAppServer["child"]>;
+    }>(client);
+    internals.spawnAppServer = async () => fakeServer().child;
+    const importThread = () =>
+      client.importSession(
+        { providerHandleId: threadId, cwd: home },
+        {
+          config,
+          storedConfig: config,
+          resolveConversationSettings: (reading) =>
+            advertisedConversationSettings({
+              reading,
+              fallbackModelId: "gpt-5.4",
+              models: [
+                { provider: "codex", id: "gpt-5.4", label: "GPT-5.4" },
+                {
+                  provider: "codex",
+                  id: "gpt-5.2",
+                  label: "GPT-5.2",
+                  thinkingOptions: [{ id: "high", label: "High" }],
+                },
+              ],
+            }),
+        },
+      );
+    try {
+      const imported = await importThread();
+      const recorded = { model: "gpt-5.2", thinkingOptionId: "high" };
+      try {
+        expect(imported.config).toMatchObject(recorded);
+        expect(await imported.session.getRuntimeInfo()).toMatchObject(recorded);
+      } finally {
+        await imported.session.close();
+      }
+      const reloaded = await client.resumeSession(imported.persistence, imported.config);
+      try {
+        expect(await reloaded.getRuntimeInfo()).toMatchObject(recorded);
+      } finally {
+        await reloaded.close();
+      }
+
+      nativePath = null;
+      const ambiguous = await importThread();
+      try {
+        expect(ambiguous.config).toMatchObject({ model: "gpt-5.4", defaultModelId: "gpt-5.4" });
+        expect(ambiguous.config.thinkingOptionId).toBeUndefined();
+      } finally {
+        await ambiguous.session.close();
+      }
+      for (const server of servers) server.assertNoErrors();
+    } finally {
+      for (const server of servers) server.disconnect();
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
   test("reports listing permission failures without exposing a mixed provider payload", async () => {
     const sentinel = "private-acceptance-listing-sentinel";
     async function failure(includePrivatePayload: boolean) {

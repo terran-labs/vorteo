@@ -378,18 +378,15 @@ test.each([
   }
 });
 
-test("failed Claude executable probes are cached until the executable changes", async () => {
+test("a Claude executable probe retries a failure without a change to the wrapper", async () => {
   const f = fixture(1);
   const executable = path.join(f.base, "claude-probe");
-  writeFileSync(executable, '#!/bin/sh\nprintf . >> "$0.calls"\nexit 1\n', { mode: 0o700 });
-  expect(await claudeExecutableVersion(executable)).toBeNull();
-  expect(await claudeExecutableVersion(executable)).toBeNull();
-  expect(readFileSync(`${executable}.calls`, "utf8")).toBe(".");
   writeFileSync(
     executable,
-    '#!/bin/sh\nprintf . >> "$0.calls"\nprintf "2.1.99 (Claude Code)\\n"\n',
+    '#!/bin/sh\n[ -e "$0.calls" ] || { printf . > "$0.calls"; exit 1; }\nprintf . >> "$0.calls"\nprintf "2.1.99 (Claude Code)\\n"\n',
     { mode: 0o700 },
   );
+  expect(await claudeExecutableVersion(executable)).toBeNull();
   expect(await claudeExecutableVersion(executable)).toBe("2.1.99");
   expect(readFileSync(`${executable}.calls`, "utf8")).toBe("..");
 });

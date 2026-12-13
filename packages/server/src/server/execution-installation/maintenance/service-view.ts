@@ -29,6 +29,8 @@ function serviceProgress(job: MaintenanceServiceJob): ServiceProgress {
 export function maintenanceServiceView(
   job: MaintenanceServiceJob,
   operationProgress = false,
+  // COMPAT(serviceRecoveryLink): added 2026-12-07; only for clients that send recoveryLink=1.
+  recoveryLink = false,
 ): MaintenanceServiceView {
   return {
     id: job.id,
@@ -45,5 +47,8 @@ export function maintenanceServiceView(
     outcome: job.observation?.outcome ?? null,
     observedAt: job.observation?.observedAt ?? null,
     ...(operationProgress ? serviceProgress(job) : {}),
+    ...(recoveryLink && job.resolvedBy
+      ? { resolvedBy: { requestId: job.resolvedBy.requestId } }
+      : {}),
   };
 }

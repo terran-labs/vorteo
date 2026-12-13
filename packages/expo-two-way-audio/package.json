@@ -19,7 +19,7 @@
   "types": "build/index.d.ts",
   "scripts": {
     "build": "tsc",
-    "clean": "expo-module clean",
+    "clean": "node ../../scripts/clean-package-dist.mjs build",
     "dev": "expo-module build",
     "lint": "expo-module lint",
     "test": "expo-module test",

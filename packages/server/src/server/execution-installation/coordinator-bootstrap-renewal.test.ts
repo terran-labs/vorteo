@@ -61,10 +61,13 @@ import {
   terminalBootstrapRelease,
   verifyRenewalHostProcess,
   verifyRenewalPlan,
+  RETAINED_VERIFICATION_TIMEOUT_MS,
   verifyRetainedRenewal,
   verifyHistoricalRenewal,
   type BootstrapRenewalPorts,
 } from "./coordinator-bootstrap-renewal.js";
+
+const READER_LIMIT_MS = 3_000;
 
 // These paths read macOS-only Host state and refuse every other platform.
 const nativeHostTest = test.runIf(process.platform === "darwin");
@@ -80,8 +83,8 @@ const runnerRelative =
 const workerRelative = "packages/server/dist/server/server/daemon-worker.js";
 const mainRelative = "packages/server/dist/server/server/execution-installation/main.js";
 
-test.runIf(process.platform === "darwin")(
-  "retained verification kills a SIGTERM-ignoring reader within its existing deadline",
+test.runIf(process.platform !== "win32")(
+  "retained verification kills a SIGTERM-ignoring reader at its limit, not before and not long after",
   async () => {
     const f = await fixture();
     const pidFile = path.join(f.root, "reader-pid");
@@ -98,7 +101,7 @@ setInterval(() => {}, 1000);
 setTimeout(() => {
   writeFileSync(${JSON.stringify(emergencyFile)}, "expired");
   process.exit(17);
-}, 130000);
+}, 30000);
 `,
       true,
     );
@@ -120,7 +123,14 @@ setTimeout(() => {
           "/fixture/setup.json",
           "executor",
         ];
-        return verifyRetainedRenewal({ ...f.original, node: executable });
+        // The product's limit is two minutes; the same path with three seconds proves the kill.
+        return verifyRetainedRenewal(
+          { ...f.original, node: executable },
+          undefined,
+          false,
+          true,
+          READER_LIMIT_MS,
+        );
       } finally {
         process.argv = originalArguments;
       }
@@ -138,12 +148,12 @@ setTimeout(() => {
       const outcome = await Promise.race([
         verification,
         new Promise<string>((resolve) => {
-          deadline = setTimeout(() => resolve("deadline exceeded"), 125000);
+          deadline = setTimeout(() => resolve("deadline exceeded"), READER_LIMIT_MS + 15_000);
         }),
       ]);
       expect(outcome).toBe("refused");
-      expect(performance.now() - started).toBeGreaterThanOrEqual(119000);
-      expect(performance.now() - started).toBeLessThan(125000);
+      expect(performance.now() - started).toBeGreaterThanOrEqual(READER_LIMIT_MS - 100);
+      expect(performance.now() - started).toBeLessThan(READER_LIMIT_MS + 15_000);
       expect(() => process.kill(pid, 0)).toThrow();
       expect(() => readFileSync(emergencyFile)).toThrow();
       expect(readFileSync(path.join(f.state, "coordinator-bootstrap.json"))).toEqual(before);
@@ -153,7 +163,38 @@ setTimeout(() => {
       await verification;
     }
   },
-  145000,
+  40_000,
+);
+
+test.runIf(process.platform !== "win32")(
+  "the retained verification limit is two minutes, and no longer or invalid limit is accepted",
+  async () => {
+    expect(RETAINED_VERIFICATION_TIMEOUT_MS).toBe(120_000);
+    const f = await fixture();
+    const originalArguments = process.argv;
+    const refused = async (limit: number) => {
+      try {
+        process.argv = [
+          process.execPath,
+          fileURLToPath(new URL("./coordinator-bootstrap-runner.js", import.meta.url)),
+          "/fixture/setup.json",
+          "executor",
+        ];
+        await verifyRetainedRenewal(f.original, undefined, false, true, limit);
+        return "accepted";
+      } catch (error) {
+        return error instanceof Error ? error.message : String(error);
+      } finally {
+        process.argv = originalArguments;
+      }
+    };
+    expect(await refused(RETAINED_VERIFICATION_TIMEOUT_MS + 1)).toBe(
+      "Retained verification limit is invalid",
+    );
+    expect(await refused(0)).toBe("Retained verification limit is invalid");
+    expect(await refused(0.5)).toBe("Retained verification limit is invalid");
+    expect(await refused(Number.NaN)).toBe("Retained verification limit is invalid");
+  },
 );
 
 async function fixture() {

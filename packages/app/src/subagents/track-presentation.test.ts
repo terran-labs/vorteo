@@ -1,12 +1,17 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import { i18n } from "@/i18n/i18next";
+import { getStatusBucketLabel } from "@/hooks/sidebar-status-view-model";
 import type { PaseoSubagentRow, ProviderSubagentRow, SubagentRow } from "./select";
 import {
   buildSubagentPillPresentation,
   buildSubagentRowDetails,
   buildSubagentRowPresentationData,
   countFinishedSubagents,
+  foldsFinishedSubagents,
+  groupSubagentRows,
+  pageSubagentRows,
   resolveRowLabel,
+  subagentRowState,
 } from "./track-presentation";
 
 function row(
@@ -28,6 +33,7 @@ function row(
         ? { phase: "open", turnId: null, startedAt: null, cancellationRequestId: null }
         : { phase: "idle", cancellationRequestId: null }),
     requiresAttention: overrides.requiresAttention ?? false,
+    pendingPermissionCount: overrides.pendingPermissionCount,
     createdAt: overrides.createdAt ?? new Date("2026-04-20T00:00:00.000Z"),
   };
 }
@@ -77,6 +83,17 @@ describe("buildSubagentPillPresentation", () => {
       ],
       accessibilityLabel: "2 failed, 1 working",
     });
+  });
+
+  it("reports a child stopped on a permission prompt as needing input, not as working", () => {
+    const waiting = row({ id: "b", status: "running", pendingPermissionCount: 1 });
+    const { segments } = pill([row({ id: "a", status: "running" }), waiting]);
+    expect(segments.map((segment) => segment.bucket)).toEqual(["needs_input", "running"]);
+    expect(buildSubagentRowPresentationData(waiting).statusBucket).toBe("needs_input");
+    expect(subagentRowState(waiting)).toBe("needs_input");
+    expect(buildSubagentRowDetails(i18n.t, waiting)).toEqual([
+      getStatusBucketLabel("needs_input", i18n.t),
+    ]);
   });
 
   it("names what it opens once every child is done", () => {
@@ -147,6 +164,66 @@ describe("countFinishedSubagents", () => {
         row({ id: "finished", status: "idle" }),
       ]),
     ).toBe(1);
+  });
+});
+
+describe("groupSubagentRows", () => {
+  const ids = (rows: SubagentRow[]) => rows.map((item) => item.id);
+  const provider = (id: string, status: ProviderSubagentRow["status"]): ProviderSubagentRow => ({
+    kind: "provider",
+    id,
+    parentAgentId: "parent",
+    provider: "claude",
+    title: "general-purpose",
+    description: id,
+    subtitle: null,
+    status,
+    requiresAttention: status === "failed",
+    createdAt: new Date("2026-04-20T00:00:00.000Z"),
+  });
+
+  it("opens the finished group when 24 live workers fill the page", () => {
+    const live = Array.from({ length: 24 }, (_, index) =>
+      row({ id: `live-${index}`, status: "running" }),
+    );
+    const done = ["d1", "d2", "d3", "d4"].map((id) => row({ id }));
+    const groups = groupSubagentRows([...done, ...live]);
+
+    const closed = pageSubagentRows(groups, 24, false);
+    expect(closed.live).toEqual(live);
+    expect(closed.showFold).toBe(true);
+    expect(closed.finished).toEqual([]);
+    expect(closed.remaining).toBe(0);
+
+    const open = pageSubagentRows(groups, 24, true);
+    expect(open.live).toEqual(live);
+    expect(open.finished).toEqual(done);
+    expect(open.remaining).toBe(0);
+  });
+
+  it("orders rows by what the reader would do, and folds finished ones only behind live work", () => {
+    const done = ["d1", "d2", "d3"].map((id) => row({ id }));
+    const groups = groupSubagentRows([
+      ...done,
+      row({ id: "working", status: "running" }),
+      row({ id: "starting", status: "initializing" }),
+      // Stopped on a permission prompt: its turn is still open, but it is waiting on the reader.
+      row({ id: "asking", status: "running", pendingPermissionCount: 1 }),
+      row({ id: "failed", status: "error" }),
+      provider("native-failed", "failed"),
+      provider("native-canceled", "canceled"),
+    ]);
+
+    expect(ids(groups.needsYou)).toEqual(["asking", "failed", "native-failed"]);
+    expect(ids(groups.working)).toEqual(["working", "starting"]);
+    // The heading's count and the fold's label both read this list, so a failed row, which has
+    // stopped but still asks for the reader, is never called finished. A canceled one is.
+    expect(ids(groups.finished)).toEqual(["d1", "d2", "d3", "native-canceled"]);
+    expect(foldsFinishedSubagents(groups)).toBe(true);
+    // A few finished rows take no more room than the fold, and a finished fan-out has nothing
+    // left to fold behind.
+    expect(foldsFinishedSubagents({ ...groups, finished: done })).toBe(false);
+    expect(foldsFinishedSubagents(groupSubagentRows([...done, ...done]))).toBe(false);
   });
 });
 
@@ -369,6 +446,19 @@ describe("buildSubagentRowDetails", () => {
       "general-purpose",
       "claude-sonnet-5-5",
     ]);
+  });
+
+  it("uses the shared label and key state for the mark shown on a managed worker", () => {
+    const starting = row({ id: "s", status: "initializing" });
+    const startingBucket = buildSubagentRowPresentationData(starting).statusBucket;
+    const idle = getStatusBucketLabel("done", i18n.t);
+    const working = getStatusBucketLabel("running", i18n.t);
+
+    expect(startingBucket).toBe("done");
+    expect(subagentRowState(starting)).toBe(startingBucket);
+    expect(buildSubagentRowDetails(i18n.t, starting)).toEqual([idle]);
+    expect(buildSubagentRowDetails(i18n.t, row({ id: "r", status: "running" }))).toEqual([working]);
+    expect(buildSubagentRowDetails(i18n.t, row({ id: "i" }))).toEqual([idle]);
   });
 
   it("reports an idle worker without usage as idle only", () => {

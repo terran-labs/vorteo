@@ -494,6 +494,13 @@ test("maintenance queue binds installation identity and cancellation uses the re
     outcome: null,
     observedAt: null,
   } as const;
+  const resolved = {
+    ...job,
+    status: "failed" as const,
+    cancelable: false,
+    resolvedBy: { requestId: "00000000-0000-4000-8000-000000000003" },
+  };
+  let understandsRecoveryLink = false;
   let wrongInstallation = false;
   let failCancellation = false;
   const calls: { path: string; body: unknown }[] = [];
@@ -511,13 +518,16 @@ test("maintenance queue binds installation identity and cancellation uses the re
             password: "fixture",
           })),
         };
-      if (path === `maintenance-services/query${OPERATION_PROGRESS ? "?operationProgress=1" : ""}`)
+      if (
+        path ===
+        `maintenance-services/query${OPERATION_PROGRESS ? "?operationProgress=1&" : "?"}recoveryLink=1`
+      )
         return {
           installationId: wrongInstallation
             ? "00000000-0000-4000-8000-000000000099"
             : installation.installationId,
           available: true,
-          jobs: [job],
+          jobs: [understandsRecoveryLink ? resolved : job],
         };
       if (failCancellation) throw new Error("Maintenance changed before cancellation");
       return { ...job, status: "rejected", cancelable: false };
@@ -527,6 +537,8 @@ test("maintenance queue binds installation identity and cancellation uses the re
   await expect(client.maintenanceServices()).rejects.toThrow("Unlock");
   await client.unlock("owner-password");
   expect((await client.maintenanceServices()).jobs).toEqual([job]);
+  understandsRecoveryLink = true;
+  expect((await client.maintenanceServices()).jobs).toEqual([resolved]);
   wrongInstallation = true;
   await expect(client.maintenanceServices()).rejects.toThrow("another installation");
   expect((await client.cancelMaintenanceService(job)).status).toBe("rejected");

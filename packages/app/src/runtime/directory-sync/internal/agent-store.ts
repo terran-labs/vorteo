@@ -13,6 +13,7 @@ import { clearArchiveAgentPending } from "@/hooks/use-archive-agent";
 import { queryClient } from "@/data/query-client";
 import { buildDraftStoreKey } from "@/stores/draft-keys";
 import { useDraftStore } from "@/stores/draft-store";
+import type { PendingPermission } from "@/types/shared";
 import { getInitDeferred, getInitKey, rejectInitDeferred } from "@/utils/agent-initialization";
 import { reduceTurnLiveness, type TurnLivenessTransition } from "@/timeline/turn-liveness";
 
@@ -169,12 +170,34 @@ export class AgentStoreProjection {
   }
 
   replacePendingPermissions(agent: Agent): void {
-    const pending = new Map(useSessionStore.getState().sessions[this.serverId]?.pendingPermissions);
-    for (const [key, entry] of pending) if (entry.agentId === agent.id) pending.delete(key);
+    const current = useSessionStore.getState().sessions[this.serverId]?.pendingPermissions;
+    if (!current || (current.size === 0 && agent.pendingPermissions.length === 0)) return;
+
+    const replacement = new Map<string, PendingPermission>();
     for (const request of agent.pendingPermissions) {
       const key = derivePendingPermissionKey(agent.id, request);
-      pending.set(key, { key, agentId: agent.id, request });
+      replacement.set(key, { key, agentId: agent.id, request });
     }
+    const previous: PendingPermission[] = [];
+    let replacesOtherAgent = false;
+    for (const [key, entry] of current) {
+      if (entry.agentId === agent.id) previous.push(entry);
+      else if (replacement.has(key)) replacesOtherAgent = true;
+    }
+
+    // Wire requests are JSON data, including arbitrary input and metadata keys. Comparing their
+    // serialized entries also preserves order without calling methods defined by request data.
+    if (
+      !replacesOtherAgent &&
+      previous.length === replacement.size &&
+      JSON.stringify(previous) === JSON.stringify([...replacement.values()])
+    ) {
+      return;
+    }
+
+    const pending = new Map(current);
+    for (const entry of previous) pending.delete(entry.key);
+    for (const [key, entry] of replacement) pending.set(key, entry);
     useSessionStore.getState().setPendingPermissions(this.serverId, pending);
   }
 

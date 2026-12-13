@@ -14,7 +14,7 @@ import {
   type WorkspaceDescriptor,
 } from "@/stores/session-store";
 import type { AgentDirectoryDelta } from "@/utils/agent-directory-sync";
-import { AgentDirectoryReplica } from "./agent-replica";
+import { AgentDirectoryReplica, type AgentLifecycleToken } from "./agent-replica";
 import {
   WorkspaceDirectoryReplica,
   type WorkspaceDirectoryDelta,
@@ -145,6 +145,10 @@ export class DirectorySync {
     WorkspaceDirectoryDelta
   >();
   private readonly agents: AgentDirectoryReplica;
+  private readonly timelineTokens = new WeakMap<
+    ReturnType<typeof fetchAgentTimelineOnce>,
+    AgentLifecycleToken
+  >();
   private readonly workspaces: WorkspaceDirectoryReplica;
   private connection: DirectoryConnection = {
     client: null,
@@ -502,8 +506,12 @@ export class DirectorySync {
       hasExistingAgent &&
       this.supportsTimelineOmitAgent(client);
     const effectiveRequest = shouldOmitAgent ? { ...request, includeAgent: false } : request;
-    const page = await fetchAgentTimelineOnce(client, agentId, effectiveRequest);
-    if (page.agent && this.agents.submitTimelineAgent(token, page.agent)) {
+    const pending = fetchAgentTimelineOnce(client, agentId, effectiveRequest);
+    // Callers sharing an in-flight response share the directory state from when it started.
+    const requestToken = this.timelineTokens.get(pending) ?? token;
+    this.timelineTokens.set(pending, requestToken);
+    const page = await pending;
+    if (page.agent && this.agents.submitTimelineAgent(requestToken, page.agent)) {
       this.revision += 1;
       this.persistCheckpoint();
     }

@@ -15,7 +15,8 @@ import { TaskCardIcon } from "@/agent-stream/task-card-icon";
 import { TaskCard, TaskCardHeader, TaskCardTitle } from "./task-card";
 import { CompactionMarker } from "@/compaction/marker";
 import { ProfileSwitchMarker } from "@/profile-switch/marker";
-import { QuotaNotice } from "@/profile-switch/quota-notice";
+import { QuotaNotice, useLegacyQuotaRecovery } from "@/profile-switch/quota-notice";
+import { updateUsageLimitExpansion } from "@/usage-limit/model";
 import { QueueDragScrollContext, useQueueDragScroll } from "@/message-queue/drag-scroll";
 import { AgentTaskCards, AgentQueueCards } from "./task-cards";
 import { JumpToLatest } from "./jump-to-latest";
@@ -75,6 +76,8 @@ import type {
 import type { AgentScreenAgent } from "@/hooks/use-agent-screen-state-machine";
 import { useSessionStore } from "@/stores/session-store";
 import {
+  conversationLanding,
+  threadPermissions,
   useConversationTarget,
   useConversationTargetStore,
 } from "@/open-questions/conversation-target";
@@ -85,6 +88,7 @@ import { useFileExplorerActions } from "@/hooks/use-file-explorer-actions";
 import { useLoadOlderAgentHistory } from "@/hooks/use-load-older-agent-history";
 import { resolveContentMaxWidth, useSettings } from "@/hooks/use-settings";
 import type { ToastApi } from "@/components/toast-host";
+import { useApprovalJump } from "./use-approval-jump";
 import { returnToTimelineTail } from "./timeline-tail-navigation";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { ToolCallDetailsContent } from "@/components/tool-call-details";
@@ -243,8 +247,9 @@ function renderLiveAuxiliaryNode(input: {
       {input.turnFooter}
       <BottomCardStack testID={input.taskCards ? "agent-history-task-cards" : undefined}>
         <CardGrid>{input.taskCards}</CardGrid>
-        {input.pendingPermissions}
         {input.queueCards}
+        {/* A jump to the live end must reach the approval actions even with a full queue. */}
+        {input.pendingPermissions}
       </BottomCardStack>
       {input.bottomOverlayInset > 0 ? (
         <BottomOverlayInset height={input.bottomOverlayInset} />
@@ -527,10 +532,14 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     const [expandedMachineRowIds, setExpandedMachineRowIds] = useState<ReadonlySet<string>>(
       new Set(),
     );
+    const [expandedUsageLimitHostIds, setExpandedUsageLimitHostIds] = useState<ReadonlySet<string>>(
+      new Set(),
+    );
 
     // Get serverId (fallback to agent's serverId if not provided)
     const resolvedServerId = serverId ?? context.serverId ?? "";
     const transformTimelineItem = useInstalledTimelineTransform(resolvedServerId);
+    const recoverLegacyQuota = useLegacyQuotaRecovery(resolvedServerId, agentId);
 
     const client = useSessionStore((state) => state.sessions[resolvedServerId]?.client ?? null);
     const sessionStreamHead = useSessionStore((state) =>
@@ -601,6 +610,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       setIsNearBottom(true);
       setExpandedInlineToolCallIds(new Set());
       setExpandedTurnHostIds(new Set());
+      setExpandedUsageLimitHostIds(new Set());
     }, [agentId]);
 
     const isActive = useRetainedPanelActive();
@@ -699,6 +709,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
           autoExpandReasoning,
           expandedTurnHostIds,
           expandedMachineRowIds,
+          expandedUsageLimitHostIds,
           isTimelineStartLoaded: !remoteHasOlder,
           isTurnActive,
           activeTurnId: effectiveTurnPresentation.turnId,
@@ -712,6 +723,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         autoExpandReasoning,
         expandedTurnHostIds,
         expandedMachineRowIds,
+        expandedUsageLimitHostIds,
         remoteHasOlder,
         isTurnActive,
         effectiveTurnPresentation.turnId,
@@ -801,6 +813,14 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         return next;
       });
     }, []);
+    const setUsageLimitExpanded = useStableEvent((hostId: string, expanded: boolean) => {
+      const run = presentation.usageLimitStops.runsByHostId.get(hostId);
+      if (!run || Boolean(run.expanded) === expanded) return;
+      viewportRef.current?.holdReadingPosition();
+      setExpandedUsageLimitHostIds((previous) =>
+        updateUsageLimitExpansion(previous, { hostId, run, expanded }),
+      );
+    });
     // Find and the outline reach a message behind a closed machine line by opening the line.
     const revealMachineRow = useStableEvent((messageId: string): boolean => {
       const hostId = presentation.machineTurns.hostIdByFoldedMessageId.get(messageId);
@@ -809,8 +829,18 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       setMachineExpanded(group, true);
       return true;
     });
+    // The same for a resume message folded into a usage-limit line.
+    const revealUsageLimitRow = useStableEvent((messageId: string): boolean => {
+      const hostId = presentation.usageLimitStops.hostIdByFoldedMessageId.get(messageId);
+      if (!hostId || presentation.usageLimitStops.runsByHostId.get(hostId)?.expanded) return false;
+      setUsageLimitExpanded(hostId, true);
+      return true;
+    });
     const revealOutlineMessage = useStableEvent(
-      (messageId: string): boolean => revealMachineRow(messageId) || revealLoadedHistory(messageId),
+      (messageId: string): boolean =>
+        revealMachineRow(messageId) ||
+        revealUsageLimitRow(messageId) ||
+        revealLoadedHistory(messageId),
     );
     const chatOutline = useChatOutline({
       agentId,
@@ -866,16 +896,43 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       onOutcome: handleJumpOutcome,
       onError: handleTimelineHistoryLoadError,
     });
+    // Keep the chosen card in place when the one-shot target is consumed. Moving buttons
+    // back under the pointer could answer a different approval.
+    const [lastApprovalId, setLastApprovalId] = useState<string | null>(null);
+    const pendingPermissionItems = useMemo(() => {
+      const selectedId =
+        conversationTarget?.kind === "permission" ? conversationTarget.id : lastApprovalId;
+      return threadPermissions(pendingPermissions.values(), agentId, selectedId);
+    }, [pendingPermissions, agentId, conversationTarget, lastApprovalId]);
+    const cancelApprovalJump = useApprovalJump({
+      target: conversationTarget,
+      active: isActive,
+      detached: isTimelineDetached,
+      lastPermission: pendingPermissionItems.at(-1),
+      viewportRef,
+      onLanded: setLastApprovalId,
+      onError: handleTimelineHistoryLoadError,
+    });
     useEffect(() => {
-      if (!conversationTarget || timelineEpoch === null) return;
+      if (!conversationTarget || conversationTarget.kind === "permission") {
+        cancelJump();
+        return;
+      }
+      if (!isActive || timelineEpoch === null) return;
       if (handledConversationTargetRef.current === conversationTarget.requestId) return;
       handledConversationTargetRef.current = conversationTarget.requestId;
-      if (conversationTarget.seq === null) handleJumpOutcome("missing");
-      else jumpToPosition({ epoch: conversationTarget.epoch, seq: conversationTarget.seq });
-    }, [conversationTarget, handleJumpOutcome, jumpToPosition, timelineEpoch]);
-    useEffect(() => {
-      if (!conversationTarget) cancelJump();
-    }, [cancelJump, conversationTarget]);
+      const landing = conversationLanding(conversationTarget);
+      if (landing.kind === "missing") handleJumpOutcome("missing");
+      else if (landing.kind === "position")
+        jumpToPosition({ epoch: landing.epoch, seq: landing.seq });
+    }, [
+      conversationTarget,
+      cancelJump,
+      handleJumpOutcome,
+      jumpToPosition,
+      timelineEpoch,
+      isActive,
+    ]);
     // A target still unconsumed when it expires, for example because the timeline never loaded,
     // is reported rather than dropped silently.
     useEffect(() => {
@@ -955,7 +1012,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     }, []);
     // Chat find reveals a match inside a collapsed turn by opening the turn first.
     const revealLoadedMessage = useStableEvent((messageId: string): boolean => {
-      if (revealMachineRow(messageId)) return true;
+      if (revealMachineRow(messageId) || revealUsageLimitRow(messageId)) return true;
       const hostId = presentation.turns.hostIdByFoldedMessageId.get(messageId);
       if (hostId && !expandedTurnHostIds.has(hostId)) {
         setTurnExpanded(hostId, true);
@@ -1051,10 +1108,23 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       ],
     );
 
+    // A run's line is revised as a new row when the run grows, so reading it here stays current.
+    const getUsageLimitRun = useStableEvent((hostId: string) =>
+      presentation.usageLimitStops.runsByHostId.get(hostId),
+    );
+
     const renderAssistantMessageItem = useCallback(
       (layoutItem: StreamLayoutItem, item: Extract<StreamItem, { kind: "assistant_message" }>) => {
         if (isQuotaExhaustionMessage(item.text)) {
-          return <QuotaNotice serverId={resolvedServerId} agentId={agentId} />;
+          return (
+            <QuotaNotice
+              hostId={item.id}
+              run={getUsageLimitRun(item.id)}
+              at={item.timestamp}
+              onExpandedChange={setUsageLimitExpanded}
+              onSwitchAccount={recoverLegacyQuota}
+            />
+          );
         }
         return (
           <AssistantFileLinkResolverProvider
@@ -1085,7 +1155,17 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
           </AssistantFileLinkResolverProvider>
         );
       },
-      [agentId, client, handleInlinePathPress, resolvedServerId, toast, workspaceRoot],
+      [
+        agentId,
+        client,
+        getUsageLimitRun,
+        handleInlinePathPress,
+        recoverLegacyQuota,
+        resolvedServerId,
+        setUsageLimitExpanded,
+        toast,
+        workspaceRoot,
+      ],
     );
 
     const renderThoughtItem = useCallback(
@@ -1343,37 +1423,10 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       ],
     );
 
-    const pendingPermissionItems = useMemo(
-      () => Array.from(pendingPermissions.values()).filter((perm) => perm.agentId === agentId),
-      [pendingPermissions, agentId],
-    );
-
     const pendingPermissionsNode = useMemo(
       () =>
         renderPendingPermissionsNode({
           pendingPermissions: pendingPermissionItems,
-          client,
-          serverId: resolvedServerId,
-        }),
-      [client, pendingPermissionItems, resolvedServerId],
-    );
-    const pendingQuestionsNode = useMemo(
-      () =>
-        renderPendingPermissionsNode({
-          pendingPermissions: pendingPermissionItems.filter(
-            (item) => item.request.kind === "question",
-          ),
-          client,
-          serverId: resolvedServerId,
-        }),
-      [client, pendingPermissionItems, resolvedServerId],
-    );
-    const pendingActionPermissionsNode = useMemo(
-      () =>
-        renderPendingPermissionsNode({
-          pendingPermissions: pendingPermissionItems.filter(
-            (item) => item.request.kind !== "question",
-          ),
           client,
           serverId: resolvedServerId,
         }),
@@ -1550,7 +1603,8 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         existingTailSpacing,
       });
       return renderLiveAuxiliaryNode({
-        pendingPermissions: splitColumns ? pendingQuestionsNode : auxiliary.pendingPermissions,
+        // An approval stops the thread, so it stays with the conversation in every layout.
+        pendingPermissions: auxiliary.pendingPermissions,
         turnFooter: auxiliary.turnFooter,
         taskCards: splitColumns ? inlineCards : taskCards,
         queueCards:
@@ -1569,7 +1623,6 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     }, [
       auxiliary.pendingPermissions,
       auxiliary.turnFooter,
-      pendingQuestionsNode,
       bottomOverlayTailClearance,
       columns.split,
       splitColumns,
@@ -1654,7 +1707,6 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         <ToolCallSheetProvider>
           <WorkspaceCardsPortal key={cardsPortalHost} hostName={cardsPortalHost} agentId={agentId}>
             {taskCards}
-            {pendingActionPermissionsNode}
           </WorkspaceCardsPortal>
           <StreamColumns layout={columns} outline={outline} composer={composer}>
             <AssistantSelectionCopySurface style={stylesheet.container}>
@@ -1674,6 +1726,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
                       routeBottomAnchorRequest,
                       isAuthoritativeHistoryReady,
                       onNearBottomChange: setIsNearBottom,
+                      onUserScrollBegin: cancelApprovalJump,
                       onReadingPositionChange: handleReadingPositionChange,
                       onNearHistoryStart: loadOlder,
                       isLoadingOlderHistory: isLoadingOlder,
@@ -1702,10 +1755,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
                 </View>
               )}
             </AssistantSelectionCopySurface>
-            <>
-              {taskCards}
-              {pendingActionPermissionsNode}
-            </>
+            {taskCards}
           </StreamColumns>
         </ToolCallSheetProvider>
       </ChatFind>
@@ -2176,7 +2226,7 @@ function PermissionRequestCard({
   }
 
   return (
-    <TaskCard testID="permission-request-card">
+    <TaskCard testID="permission-request-card" fixedFooter={footer}>
       <TaskCardHeader>
         <TaskCardIcon kind="permission" />
         <TaskCardTitle>{title}</TaskCardTitle>
@@ -2201,8 +2251,6 @@ function PermissionRequestCard({
       {!isPlanRequest ? (
         <ToolCallDetailsContent detail={resolvedToolCallDetail} maxHeight={200} />
       ) : null}
-
-      {footer}
     </TaskCard>
   );
 }

@@ -38,6 +38,7 @@ interface ManagedJob {
   revision: string;
   status: string;
 }
+type UpgradeCancellation = "cancel" | "cancel-remaining";
 /** Coordinator updates and settings changes; both restart the coordinator once approved. */
 export interface CoordinatorRestartQueues {
   follow(): {
@@ -58,20 +59,30 @@ export interface CoordinatorRestartQueues {
     list(): Promise<ManagedJob[]>;
     cancel(id: string, revision: string, actor?: "owner" | "host-agent"): Promise<ManagedJob>;
   } | null;
-  /** Source upgrades awaiting dispatch on a Stable installation. */
+  /** Source upgrades on a Stable installation, awaiting dispatch or paused at a safe wait. */
   sourceUpgrades?: () => {
     list(): ManagedJob[];
-    decide(id: string, revision: string, decision: "cancel"): Promise<ManagedJob>;
+    decide(id: string, revision: string, decision: UpgradeCancellation): Promise<ManagedJob>;
   } | null;
-  /** Release upgrades awaiting dispatch. */
+  /** Release upgrades awaiting dispatch or paused at a safe wait. */
   releaseUpgrades?: () => {
     list(): ManagedJob[];
-    decide(id: string, revision: string, decision: "cancel"): ManagedJob;
+    decide(id: string, revision: string, decision: UpgradeCancellation): ManagedJob;
   } | null;
 }
 interface Queue {
   list(): ManagedJob[] | Promise<ManagedJob[]>;
   cancel(input: Cancellation): ManagedJob | Promise<ManagedJob>;
+}
+/**
+ * An upgrade awaiting dispatch ends by `cancel`. A running one ends only by `cancel-remaining`:
+ * the upgrader accepts it while the upgrade is paused at a safe wait, such as waiting for Dev's
+ * current work, keeps the finished steps and refuses during any other running step.
+ */
+function upgradeCancellation(jobs: ManagedJob[], id: string): UpgradeCancellation {
+  const job = jobs.find((item) => item.id === id);
+  if (!job) throw new RestartRequestError("Installation request is missing");
+  return job.status === "running" ? "cancel-remaining" : "cancel";
 }
 function digest(value: unknown): string {
   return createHash("sha256").update(JSON.stringify(value)).digest("hex");
@@ -214,7 +225,11 @@ export class InstallationManagement {
         cancel: (input) => {
           const sources = this.coordinatorRestarts?.sourceUpgrades?.();
           if (!sources) throw new RestartRequestError("Source upgrades are unavailable");
-          return sources.decide(input.id, input.revision, "cancel");
+          return sources.decide(
+            input.id,
+            input.revision,
+            upgradeCancellation(sources.list(), input.id),
+          );
         },
       },
       "release-upgrade": {
@@ -222,7 +237,11 @@ export class InstallationManagement {
         cancel: (input) => {
           const upgrades = this.coordinatorRestarts?.releaseUpgrades?.();
           if (!upgrades) throw new RestartRequestError("Release upgrades are unavailable");
-          return upgrades.decide(input.id, input.revision, "cancel");
+          return upgrades.decide(
+            input.id,
+            input.revision,
+            upgradeCancellation(upgrades.list(), input.id),
+          );
         },
       },
     };

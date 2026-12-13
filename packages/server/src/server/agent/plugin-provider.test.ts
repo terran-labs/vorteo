@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -19,7 +20,10 @@ import { createTestLogger } from "../../test-utils/test-logger.js";
 import type { AgentClient, AgentStreamEvent } from "./agent-sdk-types.js";
 import { toStoredAgentRecord } from "./agent-projections.js";
 import { AgentManager } from "./agent-manager.js";
-import type { MessageQueueService } from "../message-queue/service.js";
+import { startAgentRun } from "./agent-prompt.js";
+import { QueueAttachmentStore } from "../message-queue/attachments.js";
+import { MessageQueueService } from "../message-queue/service.js";
+import { MessageQueueStore } from "../message-queue/store.js";
 import { buildProviderRegistry } from "./provider-registry.js";
 import { ProviderOverrideSchema } from "@getpaseo/protocol/provider-config";
 import { PluginAgentClientRegistry } from "./plugin-provider.js";
@@ -1614,6 +1618,166 @@ describe("PluginAgentClientRegistry", () => {
     } finally {
       await session.close();
       registry.replace([]);
+    }
+  });
+
+  test("Send reports a follow-up refusal without replacing the turn and Stop still reaches the provider", async () => {
+    const harness = createProviderHarness({
+      capabilities: [...CAPABILITIES, "prompt.steer", "prompt.steer_ambiguous"],
+      handleInput: async (input, emit) => {
+        if (input.type === "session.prompt") {
+          const steering = input.prompt.delivery === "steer";
+          if (input.prompt.clientMessageId.startsWith("during-")) {
+            emit({
+              type: "session.prompt_result",
+              sessionId: input.sessionId,
+              clientMessageId: input.prompt.clientMessageId,
+              result: {
+                type: "failed",
+                error: {
+                  code: "steer_handoff_pending",
+                  message: "The provider is still taking the previous message. Try again shortly.",
+                },
+              },
+            });
+            return true;
+          }
+          emit({
+            type: "session.prompt_result",
+            sessionId: input.sessionId,
+            clientMessageId: input.prompt.clientMessageId,
+            result: { type: steering ? "steer" : "turn", turnId: "waiting-turn" },
+          });
+          if (!steering) {
+            emit({
+              type: "session.turn",
+              sessionId: input.sessionId,
+              turnId: "waiting-turn",
+              state: "started",
+            });
+          } else if (input.prompt.clientMessageId === "refused") {
+            emit({
+              type: "session.notice",
+              sessionId: input.sessionId,
+              notice: {
+                id: "follow-up-refusal",
+                severity: "error",
+                title: "Follow-up prompt failed",
+                description: "Background prompt still busy",
+              },
+            });
+          }
+          return true;
+        }
+        if (input.type === "session.interrupt") {
+          emit({
+            type: "session.turn",
+            sessionId: input.sessionId,
+            turnId: "waiting-turn",
+            state: "canceled",
+          });
+          emit({ type: "request.completed", requestId: input.requestId });
+          return true;
+        }
+        return false;
+      },
+    });
+    const logger = createTestLogger();
+    const registry = new PluginAgentClientRegistry(logger);
+    registry.replace([harness.registration]);
+    const home = await mkdtemp(join(tmpdir(), "plugin-steer-handoff-"));
+    const storage = new AgentStorage(join(home, "agents"), logger);
+    const queuePath = join(home, "queue");
+    const queue = new MessageQueueService(
+      new MessageQueueStore(queuePath),
+      new QueueAttachmentStore(queuePath),
+    );
+    const manager = new AgentManager({
+      registry: storage,
+      clients: registry.clients(),
+      providerDefinitions: registry.definitions(),
+      logger,
+    });
+    manager.setMessageQueueControl(queue);
+    const agent = await manager.createAgent(
+      { provider: harness.registration.id, cwd: home },
+      undefined,
+      { workspaceId: undefined },
+    );
+    try {
+      const questionId = randomUUID();
+      await manager.mutateQuestions(agent.id, {
+        operation: "ask",
+        id: questionId,
+        question: "Which export should I keep?",
+        why: "The background export is still running.",
+        recommendedDefault: "Keep the latest export.",
+      });
+      const initial = manager.runAgent(agent.id, "Start the background export");
+      await expect.poll(() => manager.getAgent(agent.id)?.activeTurnId).toBe("waiting-turn");
+      await expect(
+        manager.steerOrReplaceActiveTurn(agent.id, "How is it going?", {
+          clientMessageId: "refused",
+        }),
+      ).resolves.toEqual({ status: "steered" });
+      expect(manager.getTimeline(agent.id)).toContainEqual(
+        expect.objectContaining({
+          type: "notification",
+          level: "error",
+          message: "Follow-up prompt failed\nBackground prompt still busy",
+        }),
+      );
+      expect(harness.inputs.filter(({ type }) => type === "session.interrupt")).toEqual([]);
+      await expect(
+        manager.steerOrReplaceActiveTurn(agent.id, "Try again", { clientMessageId: "held" }),
+      ).resolves.toEqual({ status: "steered" });
+
+      await expect(
+        startAgentRun(manager, agent.id, "Another Send", logger, {
+          activeTurnBehavior: "steer",
+          replaceRunning: true,
+          runOptions: { clientMessageId: "during-handoff" },
+        }),
+      ).rejects.toThrow("The provider is still taking the previous message");
+      await expect(
+        manager.steerOrReplaceActiveTurn(
+          agent.id,
+          "A child notification",
+          { clientMessageId: "during-handoff-child" },
+          "defer",
+        ),
+      ).resolves.toEqual({ status: "busy" });
+      expect(harness.inputs.filter(({ type }) => type === "session.interrupt")).toEqual([]);
+      expect(manager.getAgent(agent.id)?.activeTurnId).toBe("waiting-turn");
+
+      const answered = await manager.answerQuestion(agent.id, {
+        questionId,
+        answer: "Keep the latest export.",
+        answeredBy: "mobile:owner-app",
+      });
+      expect(answered.find(({ id }) => id === questionId)?.answerDeliveredAt).toBeUndefined();
+      expect((await queue.read(agent.id)).items).toMatchObject([
+        { id: `question-answer-${questionId}`, delivery: { status: "queued" } },
+      ]);
+      expect(await queue.acceptedHistory(agent.id)).toEqual([]);
+      expect(harness.inputs).not.toContainEqual(
+        expect.objectContaining({
+          type: "session.prompt",
+          prompt: expect.objectContaining({ clientMessageId: `question-answer-${questionId}` }),
+        }),
+      );
+
+      await expect(manager.cancelAgentRun(agent.id, { reason: "manual" })).resolves.toMatchObject({
+        status: "settled",
+      });
+      await expect(initial).resolves.toMatchObject({ canceled: true });
+      expect(harness.inputs.filter(({ type }) => type === "session.interrupt")).toHaveLength(1);
+    } finally {
+      await manager.closeAgent(agent.id);
+      queue.close();
+      await registry.shutdown();
+      await manager.flush();
+      await rm(home, { recursive: true, force: true });
     }
   });
 

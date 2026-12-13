@@ -158,6 +158,18 @@ it("reports a failed live interface through Host status and the single notice, e
   ).toBe("healthy");
   expect(systemAttentionCount(state)).toBe(1);
   expect(systemAttentionCount({ ...state, unlocked: false })).toBe(0);
+  // A Lab with no address the dev server admits is a fault too, though nothing ever started.
+  const unavailable = {
+    ...liveDev,
+    available: false,
+    reason: "Live dev mode needs the installation's private .ts.net HTTPS address.",
+    server: { state: "stopped" as const, detail: null },
+  };
+  const stranded = { ...state, liveDev: unavailable };
+  expect(systemAttentionCount(stranded)).toBe(1);
+  expect(systemEnvironmentState({ target: "host", snapshot, installation: stranded }).status).toBe(
+    "attention",
+  );
 });
 
 // #639: a failure counts until a later success on the same target or the owner's dismissal.
@@ -172,6 +184,27 @@ const broker = (status: string, createdAt: string, extra?: Record<string, unknow
   record(status, createdAt, { target: "preview-broker", ...extra });
 const host = (status: string, createdAt: string, extra?: Record<string, unknown>) =>
   record(status, createdAt, { target: "session-host", ...extra });
+/** What the coordinator observed about the session host: installed and answering, or not. */
+const sessionHostStatus = (
+  installed: boolean,
+  plist: "absent" | "matching" | "different",
+  observedAt: string,
+  answeringPid = 4242,
+) => ({
+  supported: true,
+  installed,
+  detail: {
+    label: "fixture.session-host",
+    plist,
+    loaded: installed,
+    pid: installed ? 4242 : null,
+    lastExitStatus: null,
+    runs: null,
+    host: installed ? { pid: answeringPid, sessions: 0 } : null,
+    settingEnabled: true,
+    observedAt,
+  },
+});
 it.each([
   [
     "broker failure superseded by a later success",
@@ -224,6 +257,105 @@ it.each([
     },
     [],
     [],
+  ],
+  // A failure whose cause went away without a new record: the coordinator already holds the
+  // evidence, so it stops counting without a click.
+  [
+    "helper failure the owner verified as recovered",
+    {
+      helperJobs: [
+        record("failed", "1", {
+          target: "native-helper",
+          stage: "recovered",
+          recoveryVerifiedAt: "2026-12-07T00:00:00Z",
+        }),
+      ],
+    },
+    [],
+    [],
+  ],
+  [
+    "helper failure that still needs review",
+    { helperJobs: [record("failed", "1", { target: "native-helper", stage: "prepared" })] },
+    [],
+    ["helper"],
+  ],
+  [
+    "failed session host install, now observed installed and answering",
+    {
+      sessionHost: {
+        jobs: [host("failed", "2026-12-07T00:00:00Z", { operation: "session-host-install" })],
+        status: sessionHostStatus(true, "matching", "2026-12-07T00:05:00Z"),
+      },
+    },
+    [],
+    [],
+  ],
+  [
+    "failed session host install, observed before job creation",
+    {
+      sessionHost: {
+        jobs: [host("failed", "2026-12-07T00:00:00Z", { operation: "session-host-install" })],
+        status: sessionHostStatus(true, "matching", "2026-12-06T23:59:00Z"),
+      },
+    },
+    [],
+    ["session-host"],
+  ],
+  [
+    "failed session host install, latest observation is from the request instant",
+    {
+      sessionHost: {
+        jobs: [host("failed", "2026-12-07T00:00:00Z", { operation: "session-host-install" })],
+        status: sessionHostStatus(true, "matching", "2026-12-07T00:00:00Z"),
+      },
+    },
+    [],
+    ["session-host"],
+  ],
+  [
+    "failed session host install, a different process answers",
+    {
+      sessionHost: {
+        jobs: [host("failed", "2026-12-07T00:00:00Z", { operation: "session-host-install" })],
+        status: sessionHostStatus(true, "matching", "2026-12-07T00:05:00Z", 4343),
+      },
+    },
+    [],
+    ["session-host"],
+  ],
+  [
+    "failed session host install, still not installed",
+    {
+      sessionHost: {
+        jobs: [host("failed", "2026-12-07T00:00:00Z", { operation: "session-host-install" })],
+        status: sessionHostStatus(false, "absent", "2026-12-07T00:05:00Z"),
+      },
+    },
+    [],
+    ["session-host"],
+  ],
+  [
+    "failed session host removal, job absent but cleanup unverified",
+    {
+      sessionHost: {
+        jobs: [host("failed", "2026-12-07T00:00:00Z", { operation: "session-host-remove" })],
+        status: sessionHostStatus(false, "absent", "2026-12-07T00:05:00Z"),
+      },
+    },
+    [],
+    ["session-host"],
+  ],
+  [
+    "failed session host restart, which the live status cannot prove",
+    {
+      sessionHost: {
+        jobs: [host("failed", "2026-12-07T00:00:00Z", { operation: "session-host-restart" })],
+        status: sessionHostStatus(true, "matching", "2026-12-07T00:05:00Z"),
+      },
+    },
+    [],
+    ["session-host"],
   ],
   [
     "broker failure the owner dismissed on the coordinator",
@@ -317,6 +449,31 @@ it.each([
     [],
     ["instructions"],
   ],
+  [
+    // The coordinator judges staleness by the instructions text; another setting moved the revision.
+    "instruction request the coordinator reports current",
+    {
+      instructionRequests: {
+        revision: 3,
+        appendSystemPrompt: "",
+        requests: [record("pending", "1", { baseRevision: 2, stale: false })],
+      },
+    },
+    [],
+    ["instructions"],
+  ],
+  [
+    "instruction request the coordinator reports stale",
+    {
+      instructionRequests: {
+        revision: 2,
+        appendSystemPrompt: "",
+        requests: [record("pending", "1", { baseRevision: 2, stale: true })],
+      },
+    },
+    [],
+    [],
+  ],
 ] as [string, object, object[], string[], string?][])(
   "Health counting: %s",
   (_name, fields, upgrades, rows, hostStatus) => {
@@ -333,3 +490,30 @@ it.each([
       );
   },
 );
+
+it("counts only unresolved service failures after a reviewed recovery", () => {
+  const recoveryId = "00000000-0000-4000-8000-000000000001";
+  const recovery = record("failed", "3", { id: recoveryId, target: "maintenance-controller" });
+  const jobs = [
+    record("failed", "1", {
+      target: "maintenance-controller",
+      resolvedBy: { requestId: recoveryId },
+    }),
+    record("failed", "2", {
+      target: "maintenance-controller",
+      resolvedBy: { requestId: recoveryId },
+    }),
+    recovery,
+  ];
+  const counts = (serviceJobs: typeof jobs) => {
+    const state = {
+      ...empty,
+      unlocked: true,
+      serviceQueue: { jobs: serviceJobs },
+    } as unknown as InstallationSystemState;
+    return systemHealthItems(state).map(({ id, count }) => ({ id, count }));
+  };
+  expect(counts(jobs)).toEqual([{ id: "services", count: 1 }]);
+  const unrelated = record("failed", "4", { target: "recovery-launcher" });
+  expect(counts([...jobs, unrelated])).toEqual([{ id: "services", count: 2 }]);
+});

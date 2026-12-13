@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { AgentContextBreakdownSchema } from "@getpaseo/protocol/agent-context";
+import { AgentBackgroundWorkItemSchema } from "@getpaseo/protocol/agent-background-work";
 
 /**
  * The AgentSession contract carried over the session host protocol. A worker built from a later
@@ -124,6 +125,7 @@ export const SessionCallSchema = z.discriminatedUnion("method", [
    * the runtimeStopCheck capability.
    */
   z.object({ method: z.literal("canStopRuntime") }).strict(),
+  z.object({ method: z.literal("getBackgroundWork") }).strict(),
   z.object({ method: z.literal("close") }).strict(),
   z.object({ method: z.literal("closeIfIdle") }).strict(),
 ]);
@@ -191,6 +193,13 @@ export const SessionCallResultSchemas = {
     })
     .strict(),
   canStopRuntime: z.boolean(),
+  getBackgroundWork: z
+    .object({
+      // The host bounds the list it sends. Readers accept more rows for host compatibility.
+      items: z.array(AgentBackgroundWorkItemSchema.loose()),
+      throughSeq: z.number().int().nonnegative(),
+    })
+    .strict(),
   close: z.null(),
   closeIfIdle: z.null(),
 } satisfies Record<SessionHostMethod, z.ZodType>;
@@ -252,6 +261,11 @@ const TurnIdSchema = z.string().max(500).optional();
  */
 export const HostedStreamEventSchema = z.discriminatedUnion("type", [
   z.looseObject({ type: z.literal("goal_changed"), provider: ProviderSchema, state: JsonSchema }),
+  z.looseObject({
+    type: z.literal("background_work"),
+    provider: ProviderSchema,
+    items: z.array(JsonObjectSchema),
+  }),
   z.looseObject({
     type: z.literal("thread_started"),
     sessionId: z.string(),

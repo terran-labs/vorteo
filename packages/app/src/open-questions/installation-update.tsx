@@ -82,7 +82,7 @@ export function InstallationUpdateItem({
   let notice = `Automatic update to ${version} failed: ${upgradeFailureDetail(upgrade)}`;
   if (upgrade.status === "succeeded") notice = `Vorteo updated to ${version} automatically`;
   if (upgrade.safeWait && upgrade.status === "failed")
-    notice = `Update to ${version} timed out. View status to retry.`;
+    notice = `Update to ${version} timed out. Completed steps were kept.`;
   return (
     <View
       style={[styles.item, taskCardStyles.proseInset]}

@@ -12,6 +12,7 @@ import {
   readDashboardScopeHistory,
   writeDashboardScopeHistory,
 } from "./dashboard-scope-history.js";
+import { collectDashboardSources } from "./dashboard-sources.js";
 import { createDashboardIntervalUsage } from "./dashboard-usage.js";
 import { readNewsletterReport, saveNewsletterReport } from "./dashboard-newsletter-store.js";
 
@@ -76,6 +77,35 @@ async function createDashboardHome() {
   await mkdir(path.join(home, "dashboard"));
   return home;
 }
+
+// Credential files are missing, so configured sources fail before any network request.
+test.each([
+  { setup: "no sources file", sources: undefined, unavailable: [] },
+  { setup: "release repositories only", sources: () => ({ repositories: [] }), unavailable: [] },
+  {
+    setup: "a newsletter campaign without audience settings",
+    sources: (dir: string) => ({ newsletterCampaign: { apiKeyFile: path.join(dir, "key") } }),
+    unavailable: [
+      "Newsletter read credentials are not configured.",
+      "Newsletter campaign discovery or refresh incomplete.",
+    ],
+  },
+  {
+    setup: "Mira with an unreadable token",
+    sources: (dir: string) => ({
+      syn3h: { accountId: "0".repeat(32), tokenFile: path.join(dir, "token") },
+    }),
+    unavailable: ["Mira unavailable at this observation."],
+  },
+])("reports optional sources only once configured: $setup", async ({ sources, unavailable }) => {
+  const home = await createDashboardHome();
+  const dir = path.join(home, "dashboard");
+  if (sources) await writeFile(path.join(dir, "sources.json"), JSON.stringify(sources(dir)));
+  const values: Record<string, number> = {};
+  await expect(
+    collectDashboardSources(home, new Date(), values, new AbortController().signal),
+  ).resolves.toEqual(unavailable);
+});
 
 test("stopping aborts an active source before committing a partial sample", async () => {
   const home = await createDashboardHome();

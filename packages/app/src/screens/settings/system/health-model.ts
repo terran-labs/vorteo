@@ -12,6 +12,7 @@ import {
 import type { HealthDismissalQueue } from "@getpaseo/protocol/health-dismissals";
 import type { HealthCard, HealthCardHost } from "@/execution-installation/health-cards";
 import { restartOwnerState } from "@/execution-installation/owner-waiting";
+import { sessionHostFailureResolved } from "@/execution-installation/session-host-review";
 import { currentSystemRestarts, type InstallationSystemState } from "./system-adapter-model";
 
 /**
@@ -140,7 +141,11 @@ const QUEUES: readonly QueueDefinition[] = [
     id: "session-host",
     dismissalQueue: "session-host",
     noun: "session host request",
-    jobs: (state) => state.sessionHost?.jobs ?? [],
+    // A failure the live status shows was resolved without a new request no longer counts.
+    jobs: (state) =>
+      (state.sessionHost?.jobs ?? []).filter(
+        (job) => !sessionHostFailureResolved(job, state.sessionHost?.status),
+      ),
     targetKey: byTargetAndOperation as TargetKey<ReviewableJob>,
     card: "session-host",
     pane: "system.overview",
@@ -300,14 +305,21 @@ export function systemHealthItems(
       cardHost: "host",
       needsUnlock: true,
     });
-  if (state.liveDev?.mode === "live" && state.liveDev.server.state === "failed")
-    items.push({
-      id: "live-dev",
-      label: "Live development server",
-      status: "Failed",
-      count: 1,
-      settingId: "maintenance.installation.deliveryMode",
-      pane: "system.overview",
-    });
+  const live = liveDevHealthItem(state.liveDev);
+  if (live) items.push(live);
   return items;
+}
+
+/** A Lab that cannot run live mode at all is as much a fault as a failed dev server. */
+function liveDevHealthItem(liveDev: InstallationSystemState["liveDev"]): SystemHealthItem | null {
+  if (liveDev?.mode !== "live") return null;
+  if (liveDev.available && liveDev.server.state !== "failed") return null;
+  return {
+    id: "live-dev",
+    label: liveDev.available ? "Live development server" : "Live development",
+    status: liveDev.available ? "Failed" : "Unavailable",
+    count: 1,
+    settingId: "maintenance.installation.deliveryMode",
+    pane: "system.overview",
+  };
 }

@@ -5,6 +5,7 @@ import { useVortonTouch } from "@/vorton-touch";
 import { hoverGroup, hoverStyle, rowSurface } from "@/styles/hover";
 import { sidebarIndentStyle } from "./indent";
 import { SidebarCountBadge } from "./sidebar-count-badge";
+import { foldExplanation, hiddenItemsExplanation } from "./explanations";
 import {
   SIDEBAR_LEADING_HOVER_GROUP,
   SidebarFolderIcon,
@@ -149,7 +150,11 @@ export function SidebarSectionRow({
         style={sidebarContainerRowStyles.main}
         testID={`${testID}-toggle`}
       >
-        <SidebarLeadingSlot chevron={collapsibleChevron(collapsible, collapsed)} cssHover>
+        <SidebarLeadingSlot
+          chevron={collapsibleChevron(collapsible, collapsed)}
+          cssHover
+          hint={collapsible ? foldExplanation(collapsed) : undefined}
+        >
           {icon ?? <SidebarFolderIcon calm cssHover />}
         </SidebarLeadingSlot>
         <Text
@@ -165,6 +170,7 @@ export function SidebarSectionRow({
           <SidebarCountBadge
             label={countLabel}
             accessibilityLabel={`${title}: ${countLabel}`}
+            hint={hiddenItemsExplanation(count)}
             testID={`count-${testID}`}
           />
         ) : null}

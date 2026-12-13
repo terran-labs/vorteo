@@ -1,3 +1,4 @@
+import { advertisedConversationSettings } from "../../imported-conversation-settings.js";
 import { constants as bufferConstants } from "node:buffer";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
@@ -318,5 +319,159 @@ describe("importing a renamed Claude session", () => {
     const imported = await importSession(sessionId);
 
     expect(imported.config.title).toBe("Large attachment review");
+  });
+});
+
+describe("reading a Claude conversation's last model and level", () => {
+  // Invented records in Claude Code's transcript shape. Only the model and effort are read.
+  const assistant = (fields: Record<string, unknown>): ClaudeTranscriptRecord => ({
+    type: "assistant",
+    isSidechain: false,
+    sessionId: "unused",
+    message: { role: "assistant", content: [{ type: "text", text: "Invented reply" }] },
+    ...fields,
+  });
+
+  test.each([
+    {
+      name: "the last main-thread reply, skipping a sub-agent's and a synthetic one",
+      records: [
+        assistant({
+          message: { role: "assistant", model: "claude-sonnet-5-5", content: [] },
+          perTurnEffort: "low",
+          timestamp: "2026-11-01T09:00:00.000Z",
+        }),
+        assistant({
+          message: { role: "assistant", model: "claude-opus-4-1-20250805", content: [] },
+          requestedModel: "claude-opus-4-1-20250805",
+          effort: "high",
+          perTurnEffort: "high",
+          timestamp: "2026-11-01T10:00:00.000Z",
+        }),
+        assistant({
+          isSidechain: true,
+          message: { role: "assistant", model: "claude-haiku-5-5", content: [] },
+          perTurnEffort: "low",
+          timestamp: "2026-11-01T10:01:00.000Z",
+        }),
+        assistant({
+          message: { role: "assistant", model: "<synthetic>", content: [] },
+          timestamp: "2026-11-01T10:02:00.000Z",
+        }),
+      ],
+      expected: { modelIds: ["claude-opus-4-1-20250805"], thinkingOptionId: "high" },
+    },
+    {
+      name: "a reply from a Claude Code that recorded no effort",
+      records: [
+        assistant({
+          message: { role: "assistant", model: "claude-opus-5-5", content: [] },
+          timestamp: "2026-11-02T08:00:00.000Z",
+        }),
+      ],
+      expected: { modelIds: ["claude-opus-5-5"] },
+    },
+    {
+      name: "the recorded 1M choice before the base API model",
+      records: [
+        assistant({
+          requestedModel: "claude-opus-4-8[1m]",
+          message: { role: "assistant", model: "claude-opus-4-8", content: [] },
+        }),
+      ],
+      expected: { modelIds: ["claude-opus-4-8[1m]", "claude-opus-4-8"] },
+    },
+    {
+      name: "a transcript that cannot be read as records",
+      records: ["not json at all" as unknown as ClaudeTranscriptRecord],
+      expected: null,
+    },
+  ])("$name", async ({ records, expected }) => {
+    const sessionId = "0f7c3f1e-5a7d-4c38-9b1e-2d4f6a8c0e11";
+    await writeSession({ sessionId, records });
+    const client = new ClaudeAgentClient({
+      logger: createTestLogger(),
+      resolveBinary: async () => "/test/claude/bin",
+    });
+    const settings = await client.readConversationSettings({
+      providerHandleId: sessionId,
+      cwd: SESSION_CWD,
+    });
+    expect(settings).toEqual(
+      expected?.modelIds
+        ? { ...expected, modelIds: expect.arrayContaining(expected.modelIds) }
+        : expected,
+    );
+    expect(settings?.modelIds?.[0]).toBe(expected?.modelIds?.[0]);
+  });
+
+  test("imports and reloads a normalized Claude model with its saved effort", async () => {
+    const sessionId = "0f7c3f1e-5a7d-4c38-9b1e-2d4f6a8c0e11";
+    await writeSession({
+      sessionId,
+      records: [
+        assistant({
+          sessionId,
+          message: { role: "assistant", model: "claude-fable-5-1-20260901[1m]", content: [] },
+          perTurnEffort: "high",
+        }),
+      ],
+    });
+    const client = new ClaudeAgentClient({
+      logger: createTestLogger(),
+      resolveBinary: async () => "/test/claude/bin",
+    });
+    const config = { provider: "claude" as const, cwd: SESSION_CWD, model: "claude-sonnet-5-5" };
+    const imported = await client.importSession(
+      { providerHandleId: sessionId, cwd: SESSION_CWD },
+      {
+        config,
+        storedConfig: config,
+        resolveConversationSettings: (reading) =>
+          advertisedConversationSettings({
+            reading,
+            fallbackModelId: config.model,
+            models: [
+              { provider: "claude", id: config.model, label: "Sonnet" },
+              {
+                provider: "claude",
+                id: "claude-fable-5-1",
+                label: "Fable",
+                thinkingOptions: [{ id: "high", label: "High" }],
+              },
+            ],
+          }),
+      },
+    );
+    const recorded = { model: "claude-fable-5-1", thinkingOptionId: "high" };
+    try {
+      expect(imported.config).toMatchObject(recorded);
+      expect(await imported.session.getRuntimeInfo()).toMatchObject({ model: recorded.model });
+      expect(imported.persistence.metadata).toMatchObject(recorded);
+    } finally {
+      await imported.session.close();
+    }
+    const reloaded = await client.resumeSession(imported.persistence, imported.config);
+    try {
+      expect(await reloaded.getRuntimeInfo()).toMatchObject({ model: recorded.model });
+    } finally {
+      await reloaded.close();
+    }
+  });
+
+  test("never reads a file outside the projects folder by its id", async () => {
+    // A transcript one folder up from the session's project, which only "../" could name.
+    await fs.mkdir(path.join(configDir, "projects"), { recursive: true });
+    await fs.writeFile(
+      path.join(configDir, "projects", "outside.jsonl"),
+      `${JSON.stringify(assistant({ message: { role: "assistant", model: "claude-opus-5-5", content: [] } }))}\n`,
+    );
+    const client = new ClaudeAgentClient({
+      logger: createTestLogger(),
+      resolveBinary: async () => "/test/claude/bin",
+    });
+    await expect(
+      client.readConversationSettings({ providerHandleId: "../outside", cwd: SESSION_CWD }),
+    ).resolves.toBeNull();
   });
 });

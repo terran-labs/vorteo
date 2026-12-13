@@ -48,6 +48,7 @@ const QueueEditEditor = lazy(() =>
 import { type MessageQueueControl } from "./use-message-queue";
 import { canKeepRejectedChange, isSupersededEdit, type OutboxRecord } from "./outbox-record";
 import { useSessionStore } from "@/stores/session-store";
+import { isUsageLimitHeld } from "@/usage-limit/model";
 import { formatMessageTimestamp } from "@/utils/time";
 
 function describePendingChange(record: OutboxRecord): string {
@@ -113,8 +114,7 @@ function QueueViewContent({
   const quotaHeld = useSessionStore((state) => {
     const session = state.sessions?.[serverId];
     const agent = session?.agentDetails?.get?.(agentId) ?? session?.agents?.get?.(agentId);
-    const hold = agent?.usageLimitHold;
-    return Boolean(hold && !hold.releasedAt);
+    return isUsageLimitHeld(agent?.usageLimitHold);
   });
   // Queued messages start a new turn, so they wait while the agent works.
   const agentWorking = useSessionStore((state) => {
@@ -181,6 +181,33 @@ function QueueViewContent({
   );
 }
 
+const QUEUE_HEADER_STATUS_LABELS = {
+  offline: "Offline",
+  paused: "Paused",
+  held: "Held",
+  waitingForTurn: "Sends when this turn ends",
+};
+
+interface QueueHeaderStatusInput {
+  connected: boolean;
+  paused: boolean;
+  quotaHeld: boolean;
+  waitingForTurn: boolean;
+}
+
+export function queueHeaderStatus({
+  connected,
+  paused,
+  quotaHeld,
+  waitingForTurn,
+}: QueueHeaderStatusInput): keyof typeof QUEUE_HEADER_STATUS_LABELS | null {
+  if (!connected) return "offline";
+  if (paused) return "paused";
+  if (quotaHeld) return "held";
+  if (waitingForTurn) return "waitingForTurn";
+  return null;
+}
+
 function QueueHeader({
   control,
   expanded,
@@ -196,12 +223,16 @@ function QueueHeader({
 }) {
   const countBadge = useMemo(() => <QueueCountBadge control={control} />, [control]);
   const snapshot = control.snapshot;
-  let status: string | null = null;
-  if (agentWorking && snapshot?.items.some((item) => item.delivery.status === "queued"))
-    status = "Sends when this turn ends";
-  if (quotaHeld) status = "Waiting for quota";
-  if (snapshot?.paused) status = "Paused";
-  if (!control.connected) status = "Offline";
+  const waitingForTurn = Boolean(
+    agentWorking && snapshot?.items.some((item) => item.delivery.status === "queued"),
+  );
+  const status = queueHeaderStatus({
+    connected: control.connected,
+    paused: snapshot?.paused === true,
+    quotaHeld,
+    waitingForTurn,
+  });
+  const statusLabel = status ? QUEUE_HEADER_STATUS_LABELS[status] : null;
   const toggle = useCallback(() => {
     if (snapshot)
       void control
@@ -213,8 +244,8 @@ function QueueHeader({
         .catch(() => {});
   }, [control, snapshot]);
   const headerStatus = useMemo(
-    () => <CardHeaderStatus text={status} testID="message-queue-header-status" />,
-    [status],
+    () => <CardHeaderStatus text={statusLabel} testID="message-queue-header-status" />,
+    [statusLabel],
   );
   return (
     <>

@@ -62,6 +62,32 @@ export type FileHandleSnapshot =
   | { status: "missing" }
   | { status: "error"; error: string };
 
+export interface OpenedFileDownload {
+  path: string;
+  fileName: string;
+  mimeType: string;
+  bytes: Uint8Array;
+}
+
+const openedFileDownloads = new WeakMap<PluginFile, () => OpenedFileDownload | null>();
+
+/**
+ * Returns a copy of the bytes already authorized and loaded for this exact opened `PluginFile`.
+ * Refuses forged, unopened, or disposed handles, and refuses any caller whose `expectedPath`
+ * does not match the file opened by this handle.
+ */
+export function getOpenedFileDownload(
+  file: PluginFile,
+  expectedPath?: string,
+): OpenedFileDownload | null {
+  const readAuthorized = openedFileDownloads.get(file);
+  if (!readAuthorized) return null;
+  const snapshot = readAuthorized();
+  if (!snapshot) return null;
+  if (expectedPath !== undefined && snapshot.path !== expectedPath) return null;
+  return snapshot;
+}
+
 interface Version {
   size: number;
   modifiedAt: string;
@@ -102,6 +128,7 @@ export class FileHandle {
   private observing: { generation: number; unsubscribe: (() => void) | null } | null = null;
   private generation = 0;
   private currentUrl: { key: string; url: Promise<string>; release: () => void } | null = null;
+  private authorizedBytes: Uint8Array | null = null;
   private disposed = false;
 
   constructor(
@@ -135,6 +162,7 @@ export class FileHandle {
         return () => this.watchers.delete(listener);
       },
     };
+    openedFileDownloads.set(this.file, () => this.snapshotAuthorizedDownload());
   }
 
   subscribe = (listener: () => void): (() => void) => {
@@ -208,12 +236,24 @@ export class FileHandle {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.authorizedBytes = null;
+    openedFileDownloads.delete(this.file);
     this.stopObserving();
     this.currentUrl?.release();
     this.currentUrl = null;
     this.releaseHold?.();
     this.listeners.clear();
     this.watchers.clear();
+  }
+
+  private snapshotAuthorizedDownload(): OpenedFileDownload | null {
+    if (this.disposed || !this.authorizedBytes) return null;
+    return {
+      path: this.file.path,
+      fileName: this.file.name || this.file.path.split(/[\\/]/).pop() || this.file.path,
+      mimeType: this.file.mimeType,
+      bytes: new Uint8Array(this.authorizedBytes),
+    };
   }
 
   private stopObserving(): void {
@@ -288,6 +328,7 @@ export class FileHandle {
     const contents = await this.session.read(this.target);
     this.assertOpen();
     this.adopt(contents);
+    this.authorizedBytes = new Uint8Array(contents.bytes);
     return contents;
   }
 
@@ -352,6 +393,10 @@ export class FileHandle {
         });
         if (result.status === "written") {
           this.adopt(result);
+          this.authorizedBytes =
+            typeof content === "string"
+              ? new TextEncoder().encode(content)
+              : new Uint8Array(content);
           return;
         }
         if (result.status === "error") throw new Error(result.error);

@@ -10,7 +10,11 @@ export function profilePermissionMismatch(
   const expectedMode = profile.modeId?.trim() || entry?.defaultModeId;
   if (!currentModeId || !expectedMode || currentModeId === expectedMode) return null;
   return {
-    current: entry?.modes?.find((mode) => mode.id === currentModeId)?.label ?? currentModeId,
-    expected: entry?.modes?.find((mode) => mode.id === expectedMode)?.label ?? expectedMode,
+    current: permissionModeLabel(currentModeId, entry),
+    expected: permissionModeLabel(expectedMode, entry),
   };
+}
+
+export function permissionModeLabel(modeId: string, entry: ProviderSnapshotEntry | undefined) {
+  return entry?.modes?.find((mode) => mode.id === modeId)?.label ?? modeId;
 }

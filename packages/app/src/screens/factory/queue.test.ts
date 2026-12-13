@@ -6,6 +6,7 @@ import {
   type FactoryInvoke,
 } from "./queue";
 import { ProjectFactoryStateSchema } from "@/components/sidebar/factory-state";
+import { AGENT_STATE_WORD_KEYS } from "@/utils/sidebar-agent-state";
 import { FACTORY_LANES, factoryLanes, factoryTrack, shownReports } from "./overview-model";
 import {
   activeDrains,
@@ -122,8 +123,14 @@ describe("Factory overview daemon compatibility", () => {
   });
 });
 
-it("localizes known agent statuses and hides unknown wire values", () => {
-  expect(factoryAgentStatusKey("running")).toBe("projectFactory.agentStatuses.running");
+it("describes a role's agent in the words every thread uses and hides unknown wire values", () => {
+  // Starting counts as working, and an error is the failed state, as in the sidebar.
+  expect(factoryAgentStatusKey("initializing")).toBe(AGENT_STATE_WORD_KEYS.running);
+  expect(factoryAgentStatusKey("running")).toBe(AGENT_STATE_WORD_KEYS.running);
+  expect(factoryAgentStatusKey("error")).toBe(AGENT_STATE_WORD_KEYS.failed);
+  expect(factoryAgentStatusKey("idle")).toBe(AGENT_STATE_WORD_KEYS.done);
+  // A role that has ended is not a thread state.
+  expect(factoryAgentStatusKey("canceled")).toBe("projectFactory.agentStatuses.canceled");
   expect(factoryAgentStatusKey("future_internal_status")).toBe(
     "projectFactory.agentStatuses.unknown",
   );

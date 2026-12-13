@@ -33,6 +33,7 @@ import {
 import { requireClaudeAuthentication } from "./authentication.js";
 import { setImmediate } from "node:timers/promises";
 import { ClaudeRuntimeSafety } from "./runtime-safety.js";
+import { ClaudeBackgroundWork } from "./background-work.js";
 import {
   factoryReviewOptions,
   verifyFactoryReviewCheckout,
@@ -40,6 +41,7 @@ import {
   verifyFactoryReviewInit,
 } from "./factory-review.js";
 import { validateProviderOptions } from "../../provider-options.js";
+import { usageLimitStopRowText } from "../../quota-error.js";
 import type { ChildProcess } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
@@ -145,6 +147,8 @@ import { normalizeProviderReplayTimestamp } from "../../provider-history-timesta
 import { ClaudeMemoryPoolError, claudeMemoryPoolDirectory } from "./memory-pool.js";
 import { claudeConfigDir, claudeProjectDirSync, claudeTranscriptPath } from "./project-dir.js";
 import { carryClaudeSession, readClaudeSettingsEnv, sameFile } from "./session-carry.js";
+import { readSessionFileSettings } from "../session-file-settings.js";
+import { CLAUDE_SESSION_ID, lastClaudeReplySettings } from "./transcript-settings.js";
 import {
   acquireClaudeStartSlot,
   claudeDebugLogFile,
@@ -184,6 +188,7 @@ import {
   type AgentSlashCommand,
   type SteerActiveTurnOptions,
   type SteerResult,
+  type AgentBackgroundWorkItem,
   type AgentStreamEvent,
   type AgentTimelineItem,
   type AgentUsage,
@@ -216,6 +221,7 @@ import type { AgentContextBreakdown } from "@getpaseo/protocol/agent-context";
 import { toContextBreakdown } from "./context-breakdown.js";
 import { terminateWithTreeKill } from "../../../../utils/tree-kill.js";
 import { execCommand } from "../../../../utils/spawn.js";
+import { readVersionOutput } from "../../../../executable-resolution/executable-resolution.js";
 import { composeSystemPromptParts } from "../../system-prompt.js";
 
 const fsPromises = promises;
@@ -2180,6 +2186,8 @@ export class ClaudeAgentClient implements AgentClient {
       request: input,
       context,
       resumeSession: this.resumeSession.bind(this),
+      // After the public-history check above, so a private transcript is never read for settings.
+      readSettings: () => this.readTranscriptSettings(input, configDir),
       ...(renamedTitle ? { config: { title: renamedTitle } } : {}),
     });
   }
@@ -2230,6 +2238,26 @@ export class ClaudeAgentClient implements AgentClient {
       nativeHandle: sessionId,
       metadata: { provider: "claude", ...(cwd ? { cwd } : {}) },
     };
+  }
+
+  /** The transcript's last main-thread model and effort; null when it holds neither. */
+  async readConversationSettings(
+    input: ImportProviderSessionInput,
+    launchEnv?: Record<string, string>,
+  ) {
+    if (!CLAUDE_SESSION_ID.test(input.providerHandleId)) return null;
+    await this.assertPublicHistory(input, launchEnv);
+    return this.readTranscriptSettings(input, claudeConfigDir(this.buildProviderEnv(launchEnv)));
+  }
+
+  private async readTranscriptSettings(input: ImportProviderSessionInput, configDir: string) {
+    if (!CLAUDE_SESSION_ID.test(input.providerHandleId)) return null;
+    const transcript = await claudeTranscriptPath({
+      cwd: input.cwd,
+      sessionId: input.providerHandleId,
+      configDir,
+    });
+    return readSessionFileSettings(transcript, lastClaudeReplySettings);
   }
 
   async assertPublicHistory(
@@ -2431,45 +2459,33 @@ export async function resolveClaudeBinary(
   );
 }
 
-// Keyed by executable path and invalidated when the file changes, so an upgrade is seen at once.
-const claudeExecutableVersions = new Map<string, { file: string; version: string | null }>();
-
 /**
  * Claude Code's version for one executable, which may differ from the one the catalog probed:
  * a session host or a provider command can launch another installation. Null when it cannot be
- * determined, such as a wrapper that prints its own version.
+ * determined, such as a wrapper that prints its own version. Output is reused as the catalog's
+ * is (readVersionOutput): a changed file is seen at once, a version a shim selects within a
+ * minute, and a failed run is retried on the next call. A hanging wrapper can therefore spend
+ * its timeout again on a later launch, but one failed check cannot block recovery.
  */
 export async function claudeExecutableVersion(
   executable: string,
   runtimeSettings?: ProviderRuntimeSettings,
 ): Promise<string | null> {
-  let file: string;
+  let output: string;
   try {
-    const info = await promises.stat(executable);
-    file = `${info.dev}:${info.ino}:${info.size}:${info.mtimeMs}:${info.ctimeMs}`;
-  } catch {
-    return null;
-  }
-  const cached = claudeExecutableVersions.get(executable);
-  if (cached?.file === file) return cached.version;
-  let output = "";
-  try {
-    const { stdout, stderr } = await execCommand(executable, ["--version"], {
+    const { stdout, stderr } = await readVersionOutput(executable, ["--version"], {
       cwd: await getProviderProbeCwd(),
       ...createProviderEnvSpec({ runtimeSettings }),
       timeout: 5_000,
     });
     output = `${stdout}\n${stderr}`;
   } catch {
-    // Cached as unknown like a wrapper's output, so a hanging executable costs one timeout,
-    // not one per launch; replacing or upgrading the file probes again.
+    return null;
   }
   const parsed = /\d+\.\d+\.\d+\s+\(Claude Code\)/i.test(output)
     ? parseClaudeCodeVersion(output)
     : null;
-  const version = parsed ? parsed.join(".") : null;
-  claudeExecutableVersions.set(executable, { file, version });
-  return version;
+  return parsed ? parsed.join(".") : null;
 }
 
 /**
@@ -2523,7 +2539,7 @@ export async function resolveClaudeCodeVersion(
     throw new Error("Claude binary not found while resolving Claude Code version");
   }
   const executable = availability.resolvedPath ?? launch.command;
-  const { stdout, stderr } = await execCommand(executable, [...launch.args, "--version"], {
+  const { stdout, stderr } = await readVersionOutput(executable, [...launch.args, "--version"], {
     cwd: await getProviderProbeCwd(),
     ...createProviderEnvSpec({ runtimeSettings }),
     timeout: 5_000,
@@ -2939,6 +2955,16 @@ class ClaudeAgentSession implements AgentSession {
   private readonly taskProtocolSource = new ClaudeTaskProtocolSource({
     getToolInput: (toolUseId) => this.toolUseCache.get(toolUseId)?.input ?? null,
     readWorkflowResult: readClaudeWorkflowResultFile,
+  });
+  private readonly backgroundWork = new ClaudeBackgroundWork({
+    getToolCall: (toolUseId) => {
+      const call = this.toolUseCache.get(toolUseId);
+      if (!call) return null;
+      const input = call.input ?? (call.commandText ? { command: call.commandText } : null);
+      return { name: call.name, input };
+    },
+    resolveOwnerSubagentId: (taskId, toolUseId) =>
+      this.taskProtocolSource.resolveTaskOwner(taskId, toolUseId),
   });
   /**
    * Subagent tool calls Claude has already answered while the child still runs, with the input
@@ -4370,6 +4396,9 @@ class ClaudeAgentSession implements AgentSession {
     this.input = input;
     this.queryCredentialDigest = credentialDigest;
     this.runtimeSafety.reset();
+    // A fresh process owns none of the previous one's background work. The exit handlers say so
+    // only when they saw the old process end, which a query that was never tracked never shows.
+    this.reportLostBackgroundWork();
     // A fresh Claude process has no turn of its own in flight.
     this.mainTurnInFlight = false;
     let startedQuery: Query;
@@ -4898,6 +4927,9 @@ class ClaudeAgentSession implements AgentSession {
     const unproductive =
       message.subtype !== "success" || message.is_error || message.usage?.output_tokens === 0;
     if (!limit.stopped && !unproductive) return false;
+    // The stop reports Claude Code's limit sentence itself. Left held, the sentence would be
+    // shown as an ordinary reply by the next turn Claude starts by itself.
+    this.withheldErrorReply = [];
     const resultText =
       message.subtype === "success" && typeof message.result === "string"
         ? message.result.trim()
@@ -5158,12 +5190,37 @@ class ClaudeAgentSession implements AgentSession {
     ]);
   }
 
+  /**
+   * The list is for display. Reading it shares the pump that drives the turn, so a failure here
+   * is logged and dropped; it must never surface as a failed stream.
+   */
+  getBackgroundWork(): AgentBackgroundWorkItem[] {
+    return this.backgroundWork.list();
+  }
+
+  private readBackgroundWork(
+    read: (source: ClaudeBackgroundWork) => AgentBackgroundWorkItem[] | null,
+  ): AgentStreamEvent[] {
+    try {
+      const items = read(this.backgroundWork);
+      return items ? [{ type: "background_work", provider: "claude", items }] : [];
+    } catch (error) {
+      this.logger.warn({ err: error }, "Could not read Claude background work");
+      return [];
+    }
+  }
+
+  private reportLostBackgroundWork(): void {
+    this.dispatchEvents(this.readBackgroundWork((source) => source.loseRunning()));
+  }
+
   private failRunningRuntimeTasks(): void {
     this.dispatchEvents(
       foldSubagentObservations(this.taskProtocolSource.failRunningTasks()).map(
         (event): AgentStreamEvent => ({ type: "provider_subagent", provider: "claude", event }),
       ),
     );
+    this.reportLostBackgroundWork();
   }
 
   private startQueryPump(): void {
@@ -5636,6 +5693,8 @@ class ClaudeAgentSession implements AgentSession {
       events.push({ type: "provider_subagent", provider: "claude", event });
     }
     this.releaseFinishedSubagentToolCalls(subagentObservations);
+    // After the task protocol, which is what knows a subagent started the work.
+    events.push(...this.readBackgroundWork((source) => source.observe(message)));
     for (const observation of subagentObservations) {
       if (observation.kind !== "declared") continue;
       if (!this.taskProtocolSource.needsSyntheticParentToolCard(observation.id)) continue;
@@ -7757,6 +7816,10 @@ function convertClaudeHistoryEntryPreamble(
   if (entry.isCompactSummary) {
     return { shortCircuit: [] };
   }
+  const limitStop = readUsageLimitStopHistoryItem(entry);
+  if (limitStop) {
+    return { shortCircuit: [limitStop] };
+  }
   if (entry.type === "user" && isSyntheticHistoryUserEntry(entry)) {
     return { shortCircuit: [] };
   }
@@ -7784,6 +7847,32 @@ function convertClaudeHistoryEntryPreamble(
   }
 
   return { proceed: { content } };
+}
+
+/**
+ * Claude Code stores a usage-limit stop as a synthetic, zero-token assistant reply flagged as a
+ * rate-limit API error. Use the live quota stop format when converting that record from the
+ * transcript. The provider flags distinguish a stop from a reply quoting the same words.
+ */
+function readUsageLimitStopHistoryItem(entry: ClaudeHistoryEntry): AgentTimelineItem | null {
+  if (entry.type !== "assistant" || entry.isApiErrorMessage !== true) return null;
+  if (entry.error !== "rate_limit") return null;
+  const content = entry.message?.content;
+  const blocks = Array.isArray(content) ? content : [content];
+  const text = blocks
+    .map((block) =>
+      typeof block === "string" ? block : readTrimmedString(toObjectRecord(block)?.text),
+    )
+    .filter(Boolean)
+    .join("\n")
+    .trim();
+  if (!text) return null;
+  const messageId = readTrimmedString(entry.uuid);
+  return {
+    type: "assistant_message",
+    text: usageLimitStopRowText(text),
+    ...(messageId ? { messageId } : {}),
+  };
 }
 
 function isProviderImageMessage(item: AgentTimelineItem): boolean {

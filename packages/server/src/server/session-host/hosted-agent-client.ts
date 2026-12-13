@@ -764,6 +764,7 @@ export function createHostedAgentClient(input: {
     listImportableSessions: inner.listImportableSessions?.bind(inner),
     importSession: inner.importSession?.bind(inner),
     ...nativeSessionCarry(inner),
+    readConversationSettings: inner.readConversationSettings?.bind(inner),
     assertPublicHistory: inner.assertPublicHistory?.bind(inner),
     isAvailable: (signal, options) => inner.isAvailable(signal, options),
     getDiagnostic: inner.getDiagnostic?.bind(inner),

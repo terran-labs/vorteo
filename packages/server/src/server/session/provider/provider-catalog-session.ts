@@ -1,3 +1,4 @@
+import { claudeHostSignedIn } from "../../execution-installation/accounts/claude-oauth-recovery.js";
 import type { ProviderLoginService } from "../../../services/provider-login/service.js";
 import type pino from "pino";
 import { createHash } from "node:crypto";
@@ -21,7 +22,10 @@ import {
   type ProviderSnapshotEntry,
 } from "../../agent/agent-sdk-types.js";
 import type { ProviderAvailability } from "../../agent/agent-manager.js";
-import type { ProviderUsageService } from "../../../services/quota-fetcher/service.js";
+import {
+  DEFAULT_PROVIDER_USAGE_CACHE_TTL_MS,
+  type ProviderUsageService,
+} from "../../../services/quota-fetcher/service.js";
 import type { ProviderQuotaObservationService } from "../../../services/quota-fetcher/governor-service.js";
 import { QuotaObservationSchema, type QuotaObservation } from "@getpaseo/protocol/quota-governor";
 import {
@@ -67,7 +71,33 @@ export interface ProviderCatalogSessionHost {
   ): Promise<AutomaticPrimary | null | undefined>;
 }
 
+interface HostSignInCheck {
+  attemptedAt: number;
+  confirmedAt?: number;
+  pending?: Promise<boolean | undefined>;
+}
+
+// Entries are shared across sessions and replaced by readiness refreshes.
+const hostSignInChecks = new WeakMap<ProviderSnapshotEntry, HostSignInCheck>();
+const supersededHostErrors = new WeakSet<ProviderSnapshotEntry>();
+
+function recentHostSignIn(check: HostSignInCheck): true | undefined {
+  if (
+    check.confirmedAt !== undefined &&
+    Date.now() - check.confirmedAt < DEFAULT_PROVIDER_USAGE_CACHE_TTL_MS
+  )
+    return true;
+}
+
+function snapshotEntry(
+  snapshot: ProviderSnapshot | undefined,
+  providerId: AgentProvider,
+): ProviderSnapshotEntry | undefined {
+  return snapshot?.records.find((record) => record.entry.provider === providerId)?.entry;
+}
+
 export interface ProviderCatalogSessionOptions {
+  hostSignedIn?: (providerId: string) => Promise<boolean | undefined>;
   host: ProviderCatalogSessionHost;
   providerSnapshotManager: ProviderSnapshotManager;
   providerUsageService: ProviderUsageService;
@@ -85,6 +115,7 @@ export interface ProviderCatalogSessionOptions {
  * invariant the shell could only enforce by code proximity before this carve.
  */
 export class ProviderCatalogSession {
+  private readonly hostSignedIn: (providerId: string) => Promise<boolean | undefined>;
   private readonly host: ProviderCatalogSessionHost;
   private readonly providerSnapshotManager: ProviderSnapshotManager;
   private readonly providerUsageService: ProviderUsageService;
@@ -97,6 +128,7 @@ export class ProviderCatalogSession {
   private unsubscribeSnapshotEvents: (() => void) | null = null;
 
   constructor(options: ProviderCatalogSessionOptions) {
+    this.hostSignedIn = options.hostSignedIn ?? claudeHostSignedIn;
     this.host = options.host;
     this.providerSnapshotManager = options.providerSnapshotManager;
     this.providerUsageService = options.providerUsageService;
@@ -633,6 +665,106 @@ export class ProviderCatalogSession {
     }
   }
 
+  private retireHostAccessDiagnosis(entry: ProviderSnapshotEntry): void {
+    if (supersededHostErrors.has(entry)) return;
+    supersededHostErrors.add(entry);
+    void this.providerSnapshotManager
+      .refreshSettingsSnapshot({ providers: [entry.provider] })
+      .catch(() => {
+        this.logger.warn(
+          { providerId: entry.provider },
+          "Claude provider readiness recheck failed",
+        );
+      });
+  }
+
+  private async readHostSignIn(
+    entry: ProviderSnapshotEntry,
+    forceRefresh: boolean,
+  ): Promise<boolean | undefined> {
+    const now = Date.now();
+    const cached = hostSignInChecks.get(entry);
+    if (cached?.pending) {
+      if (!forceRefresh) return cached.pending;
+      // A check already in flight could have read the account before Disconnect. Forces
+      // that arrive during that check share one follow-up started after they arrived.
+      const signedIn = await cached.pending;
+      if (signedIn === false || supersededHostErrors.has(entry)) return signedIn;
+      if (cached.pending) return cached.pending;
+    }
+    if (!forceRefresh && cached && now - cached.attemptedAt < DEFAULT_PROVIDER_USAGE_CACHE_TTL_MS)
+      return recentHostSignIn(cached);
+
+    const check: HostSignInCheck = cached ?? { attemptedAt: now };
+    check.attemptedAt = now;
+    const result = this.hostSignedIn(entry.provider)
+      .then((signedIn) => {
+        if (signedIn === true) check.confirmedAt = Date.now();
+        else if (signedIn === false) check.confirmedAt = undefined;
+        return signedIn ?? recentHostSignIn(check);
+      })
+      .finally(() => {
+        check.pending = undefined;
+      });
+    check.pending = result;
+    hostSignInChecks.set(entry, check);
+    return result;
+  }
+
+  private async applyHostAccessDiagnosis(input: {
+    provider: ProviderUsage;
+    fetchedAt: string;
+    entry: ProviderSnapshotEntry | undefined;
+    forceRefresh: boolean;
+  }): Promise<ProviderUsage> {
+    const { provider, fetchedAt, entry, forceRefresh } = input;
+    if (!entry?.hostCredentialUnavailable || !entry.error || supersededHostErrors.has(entry))
+      return provider;
+    const expiresAt = entry.hostGrantExpiresAt;
+    if (
+      expiresAt === undefined ||
+      expiresAt <= Date.now() ||
+      ((provider.status === "available" || provider.authRecovery) &&
+        (!entry.fetchedAt ||
+          Date.parse(provider.fetchedAt ?? fetchedAt) >= Date.parse(entry.fetchedAt)))
+    ) {
+      this.retireHostAccessDiagnosis(entry);
+      return provider;
+    }
+    if (!provider.credentialsMissing || provider.authRecovery) return provider;
+
+    const signedIn = await this.readHostSignIn(entry, forceRefresh);
+    const publishedEntry = snapshotEntry(
+      this.providerSnapshotManager.getCachedGlobalSnapshot(),
+      entry.provider,
+    );
+    if (publishedEntry !== entry || supersededHostErrors.has(entry)) return provider;
+    if (signedIn === false || expiresAt <= Date.now()) {
+      this.retireHostAccessDiagnosis(entry);
+      return provider;
+    }
+    if (signedIn === undefined) {
+      // A local missing credential does not prove a disconnect while the grant is unexpired.
+      return {
+        ...provider,
+        credentialsMissing: undefined,
+        details: provider.details?.filter((detail) => detail.id !== "claude-sign-in"),
+      };
+    }
+    return {
+      ...provider,
+      status: "error",
+      credentialsMissing: undefined,
+      details: [
+        {
+          id: "claude-host-credential-unavailable",
+          label: "Subscription",
+          value: entry.error,
+        },
+      ],
+    };
+  }
+
   async handleProviderUsageListRequest(
     msg: Extract<SessionInboundMessage, { type: "provider.usage.list.request" }>,
   ): Promise<void> {
@@ -642,12 +774,25 @@ export class ProviderCatalogSession {
         userRefresh: msg.forceRefresh === true,
       });
       const automaticPrimary = await this.host.previewAutomaticPrimary?.(usage.providers);
+      // Claude shares its Host catalogue across targets. With no global snapshot yet, use the
+      // plain usage reading instead of starting discovery to find an access diagnosis.
+      const snapshot = this.providerSnapshotManager.getCachedGlobalSnapshot();
+      const providers = await Promise.all(
+        usage.providers.map((provider) =>
+          this.applyHostAccessDiagnosis({
+            provider,
+            fetchedAt: usage.fetchedAt,
+            entry: snapshotEntry(snapshot, provider.providerId),
+            forceRefresh: msg.forceRefresh === true,
+          }),
+        ),
+      );
       this.host.emit({
         type: "provider.usage.list.response",
         payload: {
           requestId: msg.requestId,
           fetchedAt: usage.fetchedAt,
-          providers: usage.providers,
+          providers,
           ...(automaticPrimary === undefined ? {} : { automaticPrimary }),
           ...(this.host.listRunningWorkerCounts
             ? {

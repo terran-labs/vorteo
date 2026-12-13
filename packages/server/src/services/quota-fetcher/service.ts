@@ -54,7 +54,7 @@ export interface ProviderUsageListResult {
   providers: ProviderUsage[];
 }
 
-const DEFAULT_PROVIDER_USAGE_CACHE_TTL_MS = 2 * 60 * 1000;
+export const DEFAULT_PROVIDER_USAGE_CACHE_TTL_MS = 2 * 60 * 1000;
 
 export class ProviderUsageService {
   private readonly logger: Logger;

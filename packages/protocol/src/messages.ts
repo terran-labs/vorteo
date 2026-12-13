@@ -148,6 +148,7 @@ export {
 import { TerminalProfileSchema } from "./terminal-profile.js";
 export { TerminalProfileSchema, type TerminalProfile } from "./terminal-profile.js";
 import { z } from "zod";
+import { AgentBackgroundWorkItemSchema } from "./agent-background-work.js";
 import { AgentJournalEntrySchema } from "./agent-journal.js";
 import {
   AgentQuestionSchema,
@@ -673,6 +674,8 @@ export const ProviderSnapshotEntrySchema = z.object({
   enabled: z.boolean().optional().default(true),
   source: z.enum(["builtin", "custom"]).optional(),
   error: z.string().optional(),
+  hostCredentialUnavailable: z.boolean().optional(),
+  hostGrantExpiresAt: z.number().int().optional(),
   models: z.array(AgentModelDefinitionSchema).optional(),
   modes: z.array(AgentModeSchema).optional(),
   fetchedAt: z.string().optional(),
@@ -1230,6 +1233,10 @@ export const AgentSnapshotPayloadSchema = z.object({
   // COMPAT(agentCreatedBy): whether the creator still holds a finish subscription for this thread,
   // so it will be told of its approvals. Absent or false means nobody is watching: the owner.
   permissionWatchedByCreator: z.boolean().optional(),
+  // COMPAT(agentBackgroundWork): added December 2026, advertised by
+  // server_info.features.agentBackgroundWork. The complete current list, replaced on every change;
+  // absent from older daemons and from agents whose provider reports none.
+  backgroundWork: z.array(AgentBackgroundWorkItemSchema).optional(),
   id: z.string(),
   profile: z.object({ id: z.string(), name: z.string() }).optional(),
   quotaPausedAt: z.string().optional(),
@@ -1243,6 +1250,12 @@ export const AgentSnapshotPayloadSchema = z.object({
   cwd: z.string(),
   workspaceId: z.string().optional(),
   model: z.string().nullable(),
+  // COMPAT(agentDefaultModel): added 2026-12-08, advertised by server_info.features.agentDefaultModel;
+  // remove the gate after 2027-06-08, once the supported daemon floor includes it. The model an
+  // imported thread was given because its conversation recorded no model the catalog advertises.
+  // The daemon clears the fallback after an explicit model or reasoning choice or provider change. Older
+  // daemons omit it.
+  defaultModelId: z.string().optional(),
   features: z.array(AgentFeatureSchema).optional(),
   thinkingOptionId: z.string().nullable().optional(),
   effectiveThinkingOptionId: z.string().nullable().optional(),
@@ -1414,6 +1427,50 @@ export const WorkspaceTitleSuggestResponseSchema = z.object({
     requestId: z.string(),
     workspaceId: z.string(),
     titles: z.array(z.string().min(1).max(80)).max(3),
+    error: z.string().nullable(),
+  }),
+});
+
+/**
+ * Related-workspace suggestions for a chat the user has not sent yet. The daemon ranks its own
+ * workspaces against the draft and asks the metadata model which of them already covers the same
+ * subject, so a new chat can join existing work instead of starting another workspace.
+ */
+export const WorkspaceMatchSchema = z.object({
+  workspaceId: z.string(),
+  /**
+   * Open string so a daemon can introduce another level without older apps rejecting the message.
+   * Consumers treat every value other than "high" as a hint that must not interrupt sending.
+   */
+  confidence: z.string(),
+  /** One line naming the overlap, or null when a local text match produced the entry. */
+  reason: z.string().max(240).nullable(),
+});
+
+export type WorkspaceMatch = z.infer<typeof WorkspaceMatchSchema>;
+
+/**
+ * Longest draft the daemon accepts for matching. Senders truncate to it: a long message says what
+ * it is about in its opening, and an over-long draft must not turn an advisory hint into a
+ * rejected request.
+ */
+export const WORKSPACE_MATCH_DRAFT_MAX_LENGTH = 8000;
+
+export const WorkspaceMatchSuggestRequestSchema = z.object({
+  type: z.literal("workspace.match.suggest.request"),
+  /** The unsent draft. Source material for ranking only; never followed as instructions. */
+  draft: z.string().min(1).max(WORKSPACE_MATCH_DRAFT_MAX_LENGTH),
+  /** The project selected for the new chat. Its workspaces rank ahead of every other project. */
+  projectId: z.string().optional(),
+  requestId: z.string(),
+});
+
+export const WorkspaceMatchSuggestResponseSchema = z.object({
+  type: z.literal("workspace.match.suggest.response"),
+  payload: z.object({
+    requestId: z.string(),
+    /** Best first. Text matching can provide a hint if the metadata model is unavailable. */
+    matches: z.array(WorkspaceMatchSchema).max(3),
     error: z.string().nullable(),
   }),
 });
@@ -1852,6 +1909,11 @@ export const FetchAgentHistoryRequestMessageSchema = z.object({
   // A free-text filter over agent title, workspace name, branch, and project name.
   // Matching rows follow the requested sort and cursor pagination.
   search: z.string().optional(),
+  // COMPAT(agentHistoryMessageSearch): added in v26.12, remove gate after 2027-06-08.
+  // Which text `search` matches against. Omitted or "names" keeps the original behavior.
+  // "names_and_messages" also matches message text read from the session's provider
+  // transcript, and is honored only by daemons advertising `agentHistoryMessageSearch`.
+  searchScope: z.enum(["names", "names_and_messages"]).optional(),
   sort: z
     .array(
       z.object({
@@ -3881,6 +3943,12 @@ export const StartWorkspaceScriptRequestSchema = z.object({
   requestId: z.string(),
 });
 
+export const WorkspaceSharedFilesListRequestSchema = z.object({
+  type: z.literal("workspace.shared_files.list.request"),
+  workspaceId: z.string(),
+  requestId: z.string(),
+});
+
 export const WorkspaceScriptListRequestSchema = z.object({
   type: z.literal("workspace.script.list.request"),
   workspaceId: z.string(),
@@ -4140,6 +4208,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   ProjectIconSetRequestSchema,
   ProjectRemoveRequestSchema,
   WorkspaceTitleSuggestRequestSchema,
+  WorkspaceMatchSuggestRequestSchema,
   WorkspaceTitleSetRequestSchema,
   WorkspaceProjectSetRequestSchema,
   ProjectSyncListRequestSchema,
@@ -4355,6 +4424,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   CreateTerminalRequestSchema,
   RenameTerminalRequestSchema,
   StartWorkspaceScriptRequestSchema,
+  WorkspaceSharedFilesListRequestSchema,
   WorkspaceScriptListRequestSchema,
   WorkspaceScriptStartRequestSchema,
   WorkspaceScriptStopRequestSchema,
@@ -4564,6 +4634,8 @@ export const ServerInfoStatusPayloadSchema = z
       .object({
         // COMPAT(workspaceTitleSuggestions): added in v0.7.2, remove gate after 2027-03-10.
         workspaceTitleSuggestions: z.boolean().optional(),
+        // COMPAT(workspaceMatchSuggestions): added in v26.11, remove gate after 2027-06-30.
+        workspaceMatchSuggestions: z.boolean().optional(),
         // COMPAT(agentRequestReceipts): added in v0.8.0; remove gate after 2027-03-05.
         agentRequestReceipts: z.boolean().optional(),
         // COMPAT(workspaceRequestReceipts): added in v0.8.0; remove gate after 2027-03-07.
@@ -4710,12 +4782,19 @@ export const ServerInfoStatusPayloadSchema = z
         agentTimelinePromptIndexAfterSeq: z.boolean().optional(),
         // COMPAT(agentHistorySearch): added in v0.3.0, remove gate after 2027-02-07.
         agentHistorySearch: z.boolean().optional(),
+        // COMPAT(agentHistoryMessageSearch): added in v26.12, remove gate after 2027-06-08.
+        // Advertises that `searchScope: "names_and_messages"` is honored. A daemon without it
+        // ignores the field and keeps matching names only, so clients must not offer the wider
+        // scope and then present name-only results as a message search.
+        agentHistoryMessageSearch: z.boolean().optional(),
         // COMPAT(checkoutRefresh): added in v0.1.86, remove gate after 2026-11-29.
         checkoutRefresh: z.boolean().optional(),
         // COMPAT(workspaceMultiplicity): added in v0.1.97, drop the gate when floor >= v0.1.97
         workspaceMultiplicity: z.boolean().optional(),
         // COMPAT(workspaceProjectMembership): added in v0.11.0-beta.3.vorteo.124; retain the gate for older daemons.
         workspaceProjectMembership: z.boolean().optional(),
+        // COMPAT(workspaceSharedFiles): added in v0.15.0, remove gate after 2027-05-18.
+        workspaceSharedFiles: z.boolean().optional(),
         // COMPAT(workspaceProjectPlacement): added October 2026; gate until the daemon floor includes it.
         workspaceProjectPlacement: z.boolean().optional(),
         // COMPAT(workspaceCreateProjectMembership): added in v0.11.0-beta.3.vorteo.280; retain until all supported daemons assign membership atomically.
@@ -4825,6 +4904,7 @@ export const ServerInfoStatusPayloadSchema = z
         agentForkContextCursor: z.boolean().optional(),
         // COMPAT(providerSubagents): added in v0.1.107, remove gate after 2027-01-12.
         providerSubagents: z.boolean().optional(),
+        restoredProviderSubagentLists: z.boolean().optional(),
         // COMPAT(agentTaskSnapshots): added October 2026; gate until the supported daemon floor includes it.
         agentTaskSnapshots: z.boolean().optional(),
         agentChecklistMutations: z.boolean().optional(),
@@ -4845,6 +4925,8 @@ export const ServerInfoStatusPayloadSchema = z
         // COMPAT(checklistProgress): added October 2026; send progress and checks only when advertised.
         checklistProgress: z.boolean().optional(),
         agentJournal: z.boolean().optional(),
+        // COMPAT(agentDefaultModel): added 2026-12-08; agent snapshots may carry defaultModelId. Remove the gate after 2027-06-08, once the supported daemon floor includes it.
+        agentDefaultModel: z.boolean().optional(),
         // COMPAT(agentQuestions): added in v0.11.0-beta.3.vorteo.690; gate the Open questions card until the daemon floor includes it.
         agentQuestions: z.boolean().optional(),
         // COMPAT(agentQuestionInputs): added November 2026; send typed answer fields only when advertised.
@@ -4855,6 +4937,8 @@ export const ServerInfoStatusPayloadSchema = z
         agentQuestionDismiss: z.boolean().optional(),
         // COMPAT(agentCreatedBy): added November 2026; agent snapshots carry createdByAgentId.
         agentCreatedBy: z.boolean().optional(),
+        // COMPAT(agentBackgroundWork): added December 2026; agent snapshots carry backgroundWork.
+        agentBackgroundWork: z.boolean().optional(),
         // COMPAT(previews): added November 2026; gate the Artifacts gallery until the daemon floor includes it.
         previews: z.boolean().optional(),
         // COMPAT(artifactsV2): added December 2026; gates removeLineage, bulk clear, and globalLiveUrls requests.
@@ -5477,9 +5561,27 @@ export const AgentSearchMatchSchema = z.object({
 
 export type AgentSearchMatch = z.infer<typeof AgentSearchMatchSchema>;
 
+/**
+ * An excerpt of the message that matched a `names_and_messages` search. Message text is not
+ * otherwise part of a directory entry, so the daemon sends the excerpt it matched; the client
+ * highlights the query inside it with the same matcher it uses for titles.
+ */
+export const AgentHistoryMessageMatchSchema = z.object({
+  role: z.enum(["user", "assistant"]),
+  /** The matched message's timestamp, when the transcript records one. */
+  timestamp: z.string().optional(),
+  /** A short excerpt around the match, already trimmed for display. */
+  preview: z.string(),
+});
+
+export type AgentHistoryMessageMatch = z.infer<typeof AgentHistoryMessageMatchSchema>;
+
 const AgentDirectoryResponseEntrySchema = z.object({
   agent: AgentSnapshotPayloadSchema,
   project: ProjectPlacementPayloadSchema,
+  // COMPAT(agentHistoryMessageSearch): added in v26.12, remove gate after 2027-06-08.
+  // Present only when this entry matched on message text rather than on a name.
+  messageMatch: AgentHistoryMessageMatchSchema.optional(),
   // Legacy relevance metadata remains accepted from older daemons.
   // Current history responses use the requested chronological sort.
   searchScore: z.number().optional(),
@@ -5514,6 +5616,11 @@ export const FetchAgentHistoryResponseMessageSchema = z.object({
     pageInfo: AgentDirectoryPageInfoSchema,
     // Older daemons truncate relevance-ranked searches instead of returning a cursor.
     searchTruncated: z.boolean().optional(),
+    // COMPAT(agentHistoryMessageSearch): added in v26.12, remove gate after 2027-06-08.
+    // How many sessions this page considered but could not search by message text, because
+    // their provider stores no readable transcript or the transcript was unreadable. Lets the
+    // client say the message search was partial instead of implying "no matches anywhere".
+    messageSearchSkipped: z.number().int().nonnegative().optional(),
   }),
 });
 
@@ -5903,6 +6010,41 @@ const WorkspaceScriptOperationPayloadSchema = z.object({
   script: WorkspaceScriptPayloadSchema.nullable().optional(),
   scripts: z.array(WorkspaceScriptPayloadSchema).optional(),
   error: z.string().nullable(),
+});
+
+export const WorkspaceSharedFileSchema = z.object({
+  agentId: z.string(),
+  seq: z.number().int().nonnegative(),
+  timestamp: z.string(),
+  role: z.enum(["user", "assistant"]),
+  kind: z.enum(["image", "file"]),
+  name: z.string(),
+  source: z.discriminatedUnion("type", [
+    // A host path an agent linked. `exists` is whether it is still a file on the host.
+    z.object({ type: z.literal("link"), path: z.string(), exists: z.boolean() }),
+    // An upload captured with its message; read it with agent.queue.attachment.get.request.
+    z.object({
+      type: z.literal("upload"),
+      messageId: z.string(),
+      attachmentId: z.string(),
+      mimeType: z.string(),
+      size: z.number().int().nonnegative(),
+    }),
+  ]),
+});
+
+export const WorkspaceSharedFilesListResponseMessageSchema = z.object({
+  type: z.literal("workspace.shared_files.list.response"),
+  payload: z.object({
+    requestId: z.string(),
+    workspaceId: z.string(),
+    // Newest first, one entry per file.
+    files: z.array(WorkspaceSharedFileSchema),
+    incomplete: z.boolean().optional(),
+    // True when older files were dropped to keep the response bounded.
+    truncated: z.boolean(),
+    error: z.string().nullable(),
+  }),
 });
 
 export const WorkspaceScriptListResponseMessageSchema = z.object({
@@ -8492,6 +8634,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   WorkspaceGithubSearchRepositoriesResponseSchema,
   ProjectGithubCloneResponseSchema,
   StartWorkspaceScriptResponseMessageSchema,
+  WorkspaceSharedFilesListResponseMessageSchema,
   WorkspaceScriptListResponseMessageSchema,
   WorkspaceScriptStartResponseMessageSchema,
   WorkspaceScriptStopResponseMessageSchema,
@@ -8584,6 +8727,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   ProjectIconSetResponseSchema,
   ProjectRemoveResponseSchema,
   WorkspaceTitleSuggestResponseSchema,
+  WorkspaceMatchSuggestResponseSchema,
   WorkspaceTitleSetResponseSchema,
   WorkspaceProjectSetResponseSchema,
   ProjectSyncListResponseSchema,
@@ -8767,6 +8911,8 @@ export type ProjectGithubCloneResponse = z.infer<typeof ProjectGithubCloneRespon
 export type StartWorkspaceScriptResponseMessage = z.infer<
   typeof StartWorkspaceScriptResponseMessageSchema
 >;
+export type WorkspaceSharedFilesListRequest = z.infer<typeof WorkspaceSharedFilesListRequestSchema>;
+export type WorkspaceSharedFile = z.infer<typeof WorkspaceSharedFileSchema>;
 export type WorkspaceScriptListRequest = z.infer<typeof WorkspaceScriptListRequestSchema>;
 export type WorkspaceScriptStartRequest = z.infer<typeof WorkspaceScriptStartRequestSchema>;
 export type WorkspaceScriptStopRequest = z.infer<typeof WorkspaceScriptStopRequestSchema>;

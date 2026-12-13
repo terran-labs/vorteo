@@ -5,6 +5,7 @@ import { useInsideWorkspaceHoverCard } from "@/components/workspace-hover-card-s
 import type { TodoEntry } from "@/types/stream";
 import { reviewWaitSummary } from "./review-wait";
 import { ReviewWaitHourglass } from "./review-wait-hourglass";
+import { StatusKey } from "@/components/sidebar/status-key";
 
 /** Takes the row's status slot while its idle thread waits on a Review item. */
 export function ReviewWaitIndicator({
@@ -42,6 +43,7 @@ export function ReviewWaitIndicator({
           ))}
           {summary.more > 0 ? <Text style={styles.detail}>and {summary.more} more</Text> : null}
         </View>
+        <StatusKey current="waiting" />
       </TooltipContent>
     </Tooltip>
   );

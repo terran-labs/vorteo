@@ -366,6 +366,8 @@ export const ptBR: TranslationResources = {
     empty: "Nenhuma sessão ainda",
     noMatches: "Nenhuma sessão corresponde",
     tooManyMatches: "Muitos resultados — refine a busca",
+    messageSearchPartial_one: "Não foi possível buscar no texto de 1 sessão",
+    messageSearchPartial_other: "Não foi possível buscar no texto de {{count}} sessões",
     hostLoadFailed: "{{host}}: Não foi possível carregar o histórico",
     searchPlaceholder: "Buscar no histórico",
     actions: {
@@ -375,6 +377,10 @@ export const ptBR: TranslationResources = {
   },
   agentList: {
     fallbackTitle: "Nova sessão",
+    messageMatch: {
+      user: "Você:",
+      assistant: "Resposta:",
+    },
     dateSections: {
       recent: "Recentes",
       today: "Hoje",
@@ -1319,7 +1325,8 @@ export const ptBR: TranslationResources = {
       failed: "Com falha",
       readyToReview: "Para revisar",
       working: "Em execução",
-      done: "Concluído",
+      done: "Ocioso",
+      waiting: "Aguardando",
     },
     display: {
       showBackground: "Mostrar espaços em segundo plano",
@@ -2180,6 +2187,7 @@ export const ptBR: TranslationResources = {
     pillLabelMany: "{{count}} subagentes",
     pillLabelWorking: "{{count}} em execução",
     pillLabelFailed: "{{count}} com falha",
+    finishedCount: "{{count}} concluídos",
     pillLabelNeedsInputOne: "1 precisa de resposta",
     pillLabelNeedsInputMany: "{{count}} precisam de resposta",
     pillLabelReadyToReview: "{{count}} para revisar",
@@ -2189,6 +2197,36 @@ export const ptBR: TranslationResources = {
     archiveTooltip: "Arquivar subagente",
     archiveFinishedAction: "Limpar concluídos",
     archiveFinishedRetry: "Tentar novamente ({{failed}}/{{total}})",
+  },
+  backgroundWork: {
+    title: "Trabalho em segundo plano",
+    runningCount: "{{count}} em execução",
+    info: "Comandos e monitores que este agente deixou em execução depois que seu turno terminou. Quando um termina ou relata algo, o agente é avisado e esta conversa acorda sozinha. Eles são encerrados se o ambiente de execução do agente reiniciar.",
+    kind: {
+      command: "Comando em segundo plano",
+      monitor: "Monitor",
+      other: "Tarefa em segundo plano",
+    },
+    status: {
+      running: "Em execução",
+      completed: "Concluído",
+      failed: "Falhou",
+      stopped: "Interrompido",
+      lost: "Perdido",
+      other: "Desconhecido",
+    },
+    explain: {
+      commandRunning:
+        "Ainda em execução. Quando terminar, o agente será avisado e esta conversa acordará sozinha.",
+      monitorRunning:
+        "Monitorando. Cada novo relato acorda esta conversa para que o agente possa reagir.",
+      otherRunning: "Ainda em execução. O agente será avisado quando terminar.",
+      completed: "Terminou sem erro. O agente tem o resultado.",
+      failed: "Terminou com erro. O agente foi avisado.",
+      stopped: "Encerrado de propósito. Não é um erro.",
+      lost: "O ambiente de execução do agente reiniciou e isto terminou junto. Peça ao agente para iniciá-lo de novo se ainda precisar.",
+      other: "Esta versão do aplicativo não reconhece o estado.",
+    },
   },
   panels: {
     draft: {
@@ -2250,6 +2288,33 @@ export const ptBR: TranslationResources = {
       subtitle: "Arquivos do espaço de trabalho",
       tooltip: "Explorar arquivos do espaço de trabalho",
       chooseFile: "Escolha um arquivo",
+    },
+    sharedFiles: {
+      incomplete: "Não foi possível ler o histórico de algumas conversas.",
+      label: "Arquivos compartilhados",
+      subtitle: "Arquivos compartilhados neste espaço de trabalho",
+      tooltip: "Explorar os arquivos compartilhados nas conversas deste espaço de trabalho",
+      filterLabel: "Tipo",
+      filterAll: "Todos",
+      filterImages: "Imagens",
+      filterFiles: "Arquivos",
+      searchPlaceholder: "Buscar arquivos compartilhados",
+      clearSearch: "Limpar busca",
+      emptyTitle: "Nenhum arquivo compartilhado ainda",
+      emptyDescription:
+        "Os arquivos que você envia e os que os agentes vinculam nas respostas aparecem aqui.",
+      noMatches: "Nenhum arquivo corresponde",
+      unsupported: "Atualize este host para listar os arquivos compartilhados.",
+      loadFailed: "Não foi possível carregar os arquivos compartilhados.",
+      retry: "Tentar novamente",
+      fromYou: "Você",
+      fromAgent: "Agente",
+      detail: "{{sender}} · {{thread}}",
+      missing: "{{sender}} · {{thread}} · não está mais no host",
+      open: "Abrir {{name}}",
+      openThread: "Abrir a conversa {{thread}}",
+      untitledThread: "Conversa sem título",
+      truncated: "Apenas os arquivos mais recentes são exibidos.",
     },
     pullRequest: {
       label: "Pull request",

@@ -1,7 +1,10 @@
 import { describe, expect, test } from "vitest";
+import { createTestLogger } from "../../test-utils/test-logger.js";
 
 import type {
   AgentCapabilityFlags,
+  AgentClient,
+  ImportProviderSessionInput,
   AgentPromptInput,
   AgentSession,
   AgentStreamEvent,
@@ -10,7 +13,7 @@ import type {
   SteerResult,
   ImportedTimelineEntry,
 } from "./agent-sdk-types.js";
-import { wrapSessionProvider } from "./provider-registry.js";
+import { buildProviderRegistry, wrapSessionProvider } from "./provider-registry.js";
 
 type OptionalAgentSessionMethodName = {
   [K in keyof AgentSession]-?: undefined extends AgentSession[K]
@@ -253,4 +256,41 @@ describe("wrapSessionProvider", () => {
     session.steerActiveTurn = undefined;
     expect(wrapSessionProvider("custom-claude", session).steerActiveTurn).toBeUndefined();
   });
+});
+
+test("the registry client forwards native conversation settings and launch environment", async () => {
+  const provider = "import-fixture";
+  const request = { providerHandleId: "thread-fixture", cwd: "/fixture/project" };
+  const launchEnv = { CODEX_HOME: "/fixture/account" };
+  const recorded = { modelIds: ["fixture-model"], thinkingOptionId: "high" };
+  const calls: Array<{ request: ImportProviderSessionInput; env?: Record<string, string> }> = [];
+  const inner: AgentClient = {
+    provider,
+    capabilities: CAPABILITIES,
+    createSession: async () => new FakeSession(),
+    resumeSession: async () => new FakeSession(),
+    fetchCatalog: async () => ({ models: [], modes: [] }),
+    isAvailable: async () => true,
+    async readConversationSettings(input, env) {
+      calls.push({ request: input, env });
+      return recorded;
+    },
+  };
+  const logger = createTestLogger();
+  const registry = buildProviderRegistry(logger, {
+    pluginProviders: {
+      [provider]: {
+        id: provider,
+        label: "Import fixture",
+        description: "Native conversation settings fixture",
+        defaultModeId: null,
+        modes: [],
+        supportsExactMcpPreapproval: false,
+        createClient: () => inner,
+      },
+    },
+  });
+  const wrapped = registry[provider].createClient(logger);
+  expect(await wrapped.readConversationSettings?.(request, launchEnv)).toEqual(recorded);
+  expect(calls).toEqual([{ request, env: launchEnv }]);
 });

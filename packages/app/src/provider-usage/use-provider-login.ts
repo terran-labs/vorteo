@@ -229,6 +229,7 @@ export function useProviderLogin(
         : ["providerLogin", serverId, providerId],
     [serverId, providerId, flow],
   );
+  const refreshUsage = useForceProviderUsageRefresh(serverId);
   const action = useMutation({
     gcTime: 0,
     mutationFn: async (operation: "start" | "cancel" | "sign-out" | { code: string }) => {
@@ -263,7 +264,10 @@ export function useProviderLogin(
           .state;
       return (await client!.cancelProviderLogin(providerId, state.attemptId)).state;
     },
-    onSuccess: (state) => cache.setQueryData(key, state),
+    onSuccess: async (state, operation) => {
+      cache.setQueryData(key, state);
+      if (sharedClaude && operation === "sign-out") await refreshUsage();
+    },
   });
   const enabled = Boolean((client || shared) && connected && !action.isPending);
   const query = useFetchQuery({
@@ -322,7 +326,6 @@ export function useProviderLogin(
     environments: synchronization.data?.environments,
     serverId,
   });
-  const refreshUsage = useForceProviderUsageRefresh(serverId);
   useEffect(() => {
     if (!refreshKey) return;
     void refreshUsage();

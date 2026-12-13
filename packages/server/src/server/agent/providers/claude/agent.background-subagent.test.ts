@@ -842,3 +842,134 @@ test("Claude session runtime safety observes pumped background work and autonomo
     await session.close();
   }
 });
+
+describe("background Claude commands and monitors", () => {
+  // The monitor from the recorded session: its tool call, the live set, then its announcement.
+  const MONITOR_STREAM = [
+    { type: "system", subtype: "init", session_id: "bg-session", permissionMode: "default" },
+    {
+      type: "assistant",
+      message: {
+        model: "claude-haiku-5-5",
+        content: [
+          {
+            type: "tool_use",
+            id: "toolu_01MwxQuLmRmtCFvWGa15CWho",
+            name: "Monitor",
+            input: {
+              command: "for i in 1 2 3; do echo tick-$i; sleep 4; done",
+              description: "Tick counter over 3 iterations",
+              timeout_ms: 60000,
+            },
+          },
+        ],
+      },
+    },
+    {
+      type: "system",
+      subtype: "background_tasks_changed",
+      tasks: [
+        {
+          task_id: "bi823s5m0",
+          task_type: "local_bash",
+          description: "Tick counter over 3 iterations",
+        },
+      ],
+    },
+    {
+      type: "system",
+      subtype: "task_started",
+      task_id: "bi823s5m0",
+      tool_use_id: "toolu_01MwxQuLmRmtCFvWGa15CWho",
+      description: "Tick counter over 3 iterations",
+      is_backgrounded: true,
+      task_type: "local_bash",
+    },
+    // The real order: the tool result follows the announcement, and the provider forgets the
+    // tool call once it arrives. The kind must already have been read by then.
+    {
+      type: "user",
+      message: {
+        role: "user",
+        content: [
+          {
+            type: "tool_result",
+            tool_use_id: "toolu_01MwxQuLmRmtCFvWGa15CWho",
+            content: "Monitor started (task bi823s5m0).",
+          },
+        ],
+      },
+      parent_tool_use_id: null,
+    },
+    // Claude repeats the live set; by now the tool call is gone and the row must stay a monitor.
+    {
+      type: "system",
+      subtype: "task_started",
+      task_id: "bi823s5m0",
+      tool_use_id: "toolu_01MwxQuLmRmtCFvWGa15CWho",
+      description: "Tick counter over 3 iterations",
+      is_backgrounded: true,
+      task_type: "local_bash",
+    },
+    {
+      type: "result",
+      subtype: "success",
+      usage: { input_tokens: 1, cache_read_input_tokens: 0, output_tokens: 1 },
+      total_cost_usd: 0,
+    },
+  ];
+
+  test("reports what the session left running, and never as a subagent", async () => {
+    queryFactory.mockImplementation(() => buildQueryMock(MONITOR_STREAM));
+    const session = await new ClaudeAgentClient({
+      logger: createTestLogger(),
+      queryFactory,
+      resolveBinary: async () => "/test/claude/bin",
+    }).createSession({ provider: "claude", cwd: process.cwd() });
+    const events = await collectUntilTerminal(streamSession(session, "watch the ticks"));
+    await session.close();
+
+    const reports = events.filter((event) => event.type === "background_work");
+    expect(reports.at(-1)?.items).toMatchObject([
+      {
+        id: "bi823s5m0",
+        kind: "monitor",
+        status: "running",
+        title: "Tick counter over 3 iterations",
+        detail: "for i in 1 2 3; do echo tick-$i; sleep 4; done",
+        toolCallId: "toolu_01MwxQuLmRmtCFvWGa15CWho",
+      },
+    ]);
+    expect(events.some((event) => event.type === "provider_subagent")).toBe(false);
+  });
+
+  test("marks what was running as lost when a new Claude process starts", async () => {
+    // No child process is ever observed here, so nothing announces that the first runtime ended.
+    const plainTurn = [MONITOR_STREAM[0], MONITOR_STREAM.at(-1)];
+    queryFactory
+      .mockImplementationOnce(() => buildQueryMock(MONITOR_STREAM))
+      .mockImplementation(() => buildQueryMock(plainTurn));
+    const session = await new ClaudeAgentClient({
+      logger: createTestLogger(),
+      queryFactory,
+      resolveBinary: async () => "/test/claude/bin",
+    }).createSession({ provider: "claude", cwd: process.cwd() });
+    const reports: AgentStreamEvent[] = [];
+    const unsubscribe = session.subscribe((event) => {
+      if (event.type === "background_work") reports.push(event);
+    });
+    try {
+      await collectUntilTerminal(streamSession(session, "watch the ticks"));
+      await collectUntilTerminal(streamSession(session, "carry on"));
+    } finally {
+      unsubscribe();
+      await session.close();
+    }
+
+    expect(queryFactory.mock.calls.length).toBeGreaterThan(1);
+    const last = reports.at(-1);
+    expect(last?.type === "background_work" ? last.items : null).toMatchObject([
+      { id: "bi823s5m0", status: "lost" },
+    ]);
+  });
+});

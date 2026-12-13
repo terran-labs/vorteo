@@ -9,6 +9,9 @@ export function retainLastKnownUsage(
     ...next,
     providers: next.providers.map((usage) => {
       const known = previous?.providers.find((entry) => entry.providerId === usage.providerId);
+      // This is a current read of the signed-in account's Host access state.
+      if (usage.details?.some((detail) => detail.id === "claude-host-credential-unavailable"))
+        return { ...usage, fetchedAt: usage.fetchedAt ?? next.fetchedAt };
       const setupToken = usage.details?.some((detail) => detail.id === "claude-setup-token");
       if (
         known?.authRecovery &&

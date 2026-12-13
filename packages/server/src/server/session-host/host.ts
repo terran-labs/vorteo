@@ -581,7 +581,12 @@ export async function startSessionHost(options: SessionHostOptions): Promise<Ses
       // Count before entering provider code: startTurn may await before publishing its turn id.
       state.activeCalls++;
       try {
-        const value = await state.port.call(request);
+        // The background-work port samples the provider synchronously. Return its event cutoff
+        // so replay before the sample and reports after it cannot be mistaken for each other.
+        const throughSeq = state.nextSeq - 1;
+        const result = await state.port.call(request);
+        const value =
+          request.method === "getBackgroundWork" ? { items: result, throughSeq } : result;
         const checked = parseCallResult(request.method, value);
         // An accepted steer has already reached the provider. Reporting it as failed makes the
         // client offer the message again, and every retry delivers another copy.

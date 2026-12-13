@@ -1,5 +1,23 @@
 # Vorteo changelog
 
+## Unreleased - 2026-12-12
+
+### Installation
+
+- Rerunning the installer now upgrades the Host and coordinator to a release while Docker is stopped or Dev cannot be reached. It leaves Dev, the gate and Docker untouched, and the new coordinator updates Dev once it reconnects and is idle.
+- The installer replaces an upgrade from the interface that waits without end on a Dev it cannot reach, as releases 26.12.1003 through 26.12.1006 do. The waiting upgrade ends as cancelled and keeps its finished steps. An upgrade whose Dev answers, or that has begun replacing Dev, is left running.
+- The installer leaves Dev for later only when the target release's coordinator can update it, which releases through 26.12.1006 cannot. It never replaces an upgrade history it cannot read, rewrites that history only if no upgrade ended, advanced or began while the coordinator stopped, and takes its changes back when the new coordinator does not start.
+- When the new coordinator wrote its upgrade history before it failed to start, the installer takes back only its own unchanged records and keeps everything the coordinator added or advanced. It edits that history only after the coordinator is confirmed stopped, and a rerun no longer rewrites a handoff record the coordinator has already advanced.
+- A failed coordinator start no longer puts a replaced upgrade back to waiting beside another upgrade the new coordinator took on, so the history never holds two active upgrades. A rerun also hands Dev over again when an older coordinator rewrote the handoff record without its marker.
+- A Host agent with the owner's full maintenance delegation can cancel a release or source upgrade that is paused at a safe wait, such as waiting for Dev's current work, through `management-cancel`. Finished steps are kept and any other running step is still refused. It previously could cancel only upgrades that had not started.
+- `vorteo cancel-upgrade` ends a pending, approved or stuck install request when Installation controls cannot, as with an upgrade that waits on an unreachable Dev in releases 26.12.1003 through 26.12.1006. It restarts only the coordinator, keeps finished steps and leaves the Host daemon, Dev and Docker alone. `--check` reports what it would cancel and changes nothing. It refuses while the coordinator drives a restart, custom domain change or other request that its restart would interrupt. It writes nothing when a request, other work or the saved update settings changed while the coordinator stopped.
+- On an installation with automatic updates, the cancel asks for `--pause-updates` or `--keep-automatic`, because the coordinator would otherwise start the next release a minute later. Pausing keeps the update channel.
+- `main.mjs upgrade --leave-dev` stops an installer upgrade before the snapshot and any restart whenever it would update Dev. The one-command installer does not use it.
+
+### Maintenance
+
+- The installer's list of upgrade statuses the coordinator admits one at a time is now a set, which the repository's lint rules require. Behavior is unchanged.
+
 ## Unreleased - 2026-12-02
 
 ### Maintenance

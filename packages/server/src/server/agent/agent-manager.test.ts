@@ -1,3 +1,4 @@
+import { boundBackgroundWork, loseRunningBackgroundWork } from "./background-work.js";
 import { createLocalRunnerRuntime } from "../factory/lean/runner-adapters.js";
 import { initializeRunnerProvenance } from "../factory/lean/runner-provenance.js";
 import { createLeanStateStore, emptyLedger } from "../factory/lean/state.js";
@@ -21,6 +22,9 @@ import {
 import { expect, test, vi, onTestFinished } from "vitest";
 
 import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { createServer as createHttpServer } from "node:http";
+import { buildProviderRegistry } from "./provider-registry.js";
 
 import {
   mkdirSync,
@@ -55,6 +59,7 @@ import { AgentStorage, StoredAgentRecord } from "./agent-storage.js";
 import { cancelAgentRunCommand } from "./lifecycle-command.js";
 
 import { QuotaReservePolling } from "./quota-reserve/polling.js";
+import { usageLimitStopRowText } from "./quota-error.js";
 import { AccountQuotaGate } from "./usage-limit/account-quota-gate.js";
 
 import { ProviderUsageService } from "../../services/quota-fetcher/service.js";
@@ -63,7 +68,14 @@ import { InMemoryAgentTimelineStore } from "./agent-timeline-store.js";
 
 import { limitAgentTimelineItemContent } from "./agent-timeline-content.js";
 
-import { toAgentPayload } from "./agent-projections.js";
+import {
+  buildStoredAgentPayload,
+  projectAgentSnapshotSummary,
+  toAgentPayload,
+} from "./agent-projections.js";
+import { importSessionFromPersistence } from "./provider-session-import.js";
+import { importProviderSession } from "./import-sessions.js";
+import { createPersistedWorkspaceRecord } from "../workspace-registry.js";
 
 import { projectTimelineRows } from "./timeline-projection.js";
 
@@ -102,6 +114,8 @@ import type {
   ImportProviderSessionInput,
   ImportProviderSessionContext,
   ResolveAgentDefaultModeInput,
+  ConversationSettingsReading,
+  FetchCatalogOptions,
 } from "./agent-sdk-types.js";
 
 import type { PaseoToolCatalog } from "./tools/types.js";
@@ -753,6 +767,10 @@ test("saved timeline can be read without loading or starting a provider", async 
     text: "Permanent run history",
   });
   const manager = new AgentManager({ clients: {}, durableTimelineStore: store, logger });
+  const unpaged = await manager.readUnpagedHistory("saved-outbox", async () => {
+    throw new Error("A saved timeline must not require native replay.");
+  });
+  expect(unpaged).toBeNull();
   const result = await manager.fetchSavedTimeline("saved-outbox", { limit: 0 });
   expect(result.rows).toContainEqual(
     expect.objectContaining({
@@ -3304,6 +3322,16 @@ test("a usage limit holds a standalone thread for its reset without pausing it",
       Date.parse(resetsAt) > Date.now() ? resetsAt : null,
     );
 
+    // A Claude transcript replay uses this same row text.
+    await vi.waitFor(() =>
+      expect(manager.getTimeline(agent.id)).toContainEqual(
+        expect.objectContaining({
+          type: "assistant_message",
+          text: usageLimitStopRowText("You've hit your session limit"),
+        }),
+      ),
+    );
+
     // A reset credit ends the wait; Don't resume and Resume now are the owner's controls.
     const creditAt = new Date().toISOString();
     await manager.recoverQuotaAfterReset("claude", creditAt);
@@ -4370,6 +4398,67 @@ test("listDraftCommands uses explicit model config without default model fetchin
       model: "gpt-5.4",
     },
   ]);
+});
+
+test("listDraftCommands gets OpenCode commands from the registry client without creating a session", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-opencode-draft-"));
+  const requests: string[] = [];
+  const responses = new Map<string, unknown>([
+    ["/api/info", { version: "2.0.10", pid: 1, urls: [], paths: { tmp: workdir } }],
+    ["/api/plugin", { data: [{ id: "fixture", state: { status: "active" } }] }],
+    ["/api/command", { data: [{ name: "review", description: "Review changes" }] }],
+    ["/api/skill", { data: [] }],
+  ]);
+  const server = createHttpServer((request, response) => {
+    const path = new URL(request.url ?? "/", "http://127.0.0.1").pathname;
+    requests.push(`${request.method} ${path}`);
+    const payload = request.method === "GET" ? responses.get(path) : undefined;
+    response.writeHead(payload === undefined ? 404 : 200, { "Content-Type": "application/json" });
+    response.end(JSON.stringify(payload ?? {}));
+  });
+  onTestFinished(async () => {
+    await new Promise<void>((resolve) => {
+      server.close(() => resolve());
+      server.closeAllConnections();
+    });
+    rmSync(workdir, { recursive: true, force: true });
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("Missing OpenCode fixture port");
+  const client = buildProviderRegistry(logger, {
+    runtimeSettings: {
+      opencode: {
+        env: {
+          PASEO_OPENCODE_SERVER_URL: `http://127.0.0.1:${address.port}`,
+          PASEO_OPENCODE_SERVER_PASSWORD: "",
+        },
+      },
+    },
+  }).opencode.createClient(logger);
+  onTestFinished(() => client.shutdown?.());
+  const manager = new AgentManager({
+    clients: { opencode: client },
+    registry: new AgentStorage(join(workdir, "agents"), logger),
+    logger,
+  });
+
+  const commands = await manager
+    .listDraftCommands({ provider: "opencode", cwd: workdir, model: "fixture/model" })
+    .catch((error: unknown) => error);
+  expect(requests.toSorted()).toEqual([
+    "GET /api/command",
+    "GET /api/info",
+    "GET /api/plugin",
+    "GET /api/skill",
+  ]);
+  expect(commands).toContainEqual({
+    name: "review",
+    description: "Review changes",
+    argumentHint: "",
+    kind: "command",
+  });
 });
 
 test("listDraftSkillCatalog reads skills and built-in skills from one draft session", async () => {
@@ -7581,6 +7670,311 @@ test("resumeAgentFromPersistence keeps metadata config, applies overrides, and p
   });
 });
 
+test("importProviderSession continues on the conversation's advertised model and level, else marks the default", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-import-settings-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const readings: Record<string, ConversationSettingsReading | null> = {
+    "thread-known": { modelIds: ["gpt-5.2-codex"], thinkingOptionId: "high" },
+    "thread-dated": { modelIds: ["gpt-5.2-codex-20251201"], thinkingOptionId: "medium" },
+    "thread-retired": { modelIds: ["gpt-4-retired"], thinkingOptionId: "medium" },
+    "thread-unknown": null,
+  };
+  const levels = (ids: string[]) => ids.map((id) => ({ id, label: id }));
+  let catalogReads = 0;
+
+  class SettingsClient extends TestAgentClient {
+    override async fetchCatalog(options?: FetchCatalogOptions) {
+      const firstRead = ++catalogReads === 1 || options?.force === true;
+      return {
+        models: [
+          {
+            provider: this.provider,
+            id: "gpt-5.4",
+            label: "GPT-5.4",
+            isDefault: firstRead,
+            thinkingOptions: levels(["low", "medium", "high"]),
+          },
+          {
+            provider: this.provider,
+            id: "gpt-5.2-codex",
+            label: "GPT-5.2 Codex",
+            isDefault: !firstRead,
+            thinkingOptions: levels(["low", "high"]),
+          },
+        ],
+        modes: [],
+      };
+    }
+
+    async readConversationSettings(input: { providerHandleId: string }) {
+      return readings[input.providerHandleId] ?? null;
+    }
+
+    async importSession(input: ImportProviderSessionInput, context: ImportProviderSessionContext) {
+      return importSessionFromPersistence({
+        provider: "codex",
+        request: input,
+        context,
+        resumeSession: this.resumeSession.bind(this),
+        readSettings: () => this.readConversationSettings(input),
+        persistence: {
+          provider: "codex",
+          sessionId: input.providerHandleId,
+          metadata: { systemPrompt: "Synthetic imported system prompt" },
+        },
+      });
+    }
+  }
+
+  const client = new SettingsClient();
+  const manager = new AgentManager({
+    clients: { codex: client },
+    registry: storage,
+    logger,
+  });
+  const cases = [
+    {
+      handle: "thread-known",
+      model: "gpt-5.2-codex",
+      thinkingOptionId: "high",
+      defaultModelId: undefined,
+    },
+    {
+      handle: "thread-dated",
+      model: "gpt-5.2-codex",
+      thinkingOptionId: null,
+      defaultModelId: undefined,
+    },
+    {
+      handle: "thread-retired",
+      model: "gpt-5.4",
+      thinkingOptionId: "medium",
+      defaultModelId: "gpt-5.4",
+    },
+    {
+      handle: "thread-unknown",
+      model: "gpt-5.4",
+      thinkingOptionId: null,
+      defaultModelId: "gpt-5.4",
+    },
+  ];
+
+  for (const { handle, ...settings } of cases) {
+    catalogReads = 0;
+    const agent = await manager.importProviderSession({
+      provider: "codex",
+      providerHandleId: handle,
+      cwd: workdir,
+      workspaceId: "ws-imported-settings",
+    });
+    const live = toAgentPayload(agent);
+    expect(live).toMatchObject({
+      model: settings.model,
+      thinkingOptionId: settings.thinkingOptionId,
+    });
+    expect(live.defaultModelId).toBe(settings.defaultModelId);
+    expect(catalogReads).toBe(handle === "thread-retired" ? 2 : 1);
+    const launch = client.resumeOverrides.at(-1);
+    expect(launch?.model).toBe(settings.model);
+    expect(launch?.thinkingOptionId).toBe(settings.thinkingOptionId ?? undefined);
+
+    const record = await storage.get(agent.id);
+    if (!record) throw new Error("Imported settings were not saved");
+    const saved = buildStoredAgentPayload(record, ["codex"]);
+    const reloaded = await manager.reloadAgentSession(agent.id);
+    const reloadedSnapshot = toAgentPayload(reloaded);
+    expect(client.resumeOverrides.at(-1)).toMatchObject({ model: settings.model });
+    for (const snapshot of [live, saved, reloadedSnapshot]) {
+      expect(snapshot.model).toBe(settings.model);
+      expect(snapshot.thinkingOptionId).toBe(settings.thinkingOptionId);
+      expect(snapshot.defaultModelId).toBe(settings.defaultModelId);
+      expect(snapshot.persistence?.metadata?.systemPrompt).toBeUndefined();
+      const summary = projectAgentSnapshotSummary({
+        ...snapshot,
+        persistence: {
+          provider: "codex",
+          sessionId: handle,
+          metadata: { systemPrompt: "Synthetic imported system prompt" },
+        },
+      });
+      expect(summary.model).toBe(settings.model);
+      expect(summary.thinkingOptionId).toBe(settings.thinkingOptionId);
+      expect(summary.defaultModelId).toBe(settings.defaultModelId);
+      expect(summary.persistence?.metadata?.systemPrompt).toBeUndefined();
+    }
+  }
+});
+
+async function createImportCacheFixture() {
+  const cwd = mkdtempSync(join(tmpdir(), "import-cache-fixture-"));
+  const storage = new AgentStorage(join(cwd, "agents"), logger);
+  class ImportClient extends TestAgentClient {
+    firstCatalog: "current" | "incomplete" | "unavailable" = "current";
+    recordedModel: string | null = "fixture-unavailable";
+    readonly reads: boolean[] = [];
+    settingsReads = 0;
+
+    override async fetchCatalog(options?: FetchCatalogOptions) {
+      const force = options?.force === true;
+      this.reads.push(force);
+      const catalog = await super.fetchCatalog();
+      if (!force && this.firstCatalog === "unavailable") throw new Error("Catalog unavailable");
+      if (!force && this.firstCatalog === "incomplete") {
+        return { ...catalog, models: catalog.models.slice(0, 1) };
+      }
+      return catalog;
+    }
+
+    async readConversationSettings() {
+      this.settingsReads += 1;
+      return this.recordedModel ? { modelIds: [this.recordedModel] } : { thinkingOptionId: "high" };
+    }
+
+    async importSession(input: ImportProviderSessionInput, context: ImportProviderSessionContext) {
+      return importSessionFromPersistence({
+        provider: "codex",
+        request: input,
+        context,
+        resumeSession: this.resumeSession.bind(this),
+        readSettings: () => this.readConversationSettings(),
+      });
+    }
+  }
+  const client = new ImportClient();
+  const manager = new AgentManager({
+    clients: { codex: client, claude: new TestAgentClient("claude") },
+    registry: storage,
+    logger,
+  });
+  const importThread = (providerHandleId = "thread-import-cache") =>
+    manager.importProviderSession({
+      provider: "codex",
+      providerHandleId,
+      cwd,
+      workspaceId: "import",
+    });
+  return { cwd, storage, client, manager, importThread };
+}
+
+test.each(["incomplete", "unavailable"] as const)(
+  "import cache refreshes once when the first catalog is %s",
+  async (firstCatalog) => {
+    const { client, importThread } = await createImportCacheFixture();
+    client.firstCatalog = firstCatalog;
+    client.recordedModel = "gpt-5.2-codex";
+    const agent = await importThread();
+    expect(agent.config.model).toBe("gpt-5.2-codex");
+    expect(agent.config.defaultModelId).toBeUndefined();
+    expect(client.reads).toEqual([false, true]);
+  },
+);
+
+test("import cache accepts a reasoning-only native reading", async () => {
+  const { client, importThread } = await createImportCacheFixture();
+  client.recordedModel = null;
+  const agent = await importThread();
+  expect(agent.config.model).toBe("gpt-5.4");
+  expect(agent.config.defaultModelId).toBe("gpt-5.4");
+  expect(client.reads).toEqual([false]);
+});
+
+test("import cache forgets the fallback after an explicit model change", async () => {
+  const { storage, manager, importThread } = await createImportCacheFixture();
+  const agent = await importThread();
+  expect(toAgentPayload(agent).defaultModelId).toBe("gpt-5.4");
+  await manager.setAgentModel(agent.id, "gpt-5.2-codex");
+  await manager.setAgentModel(agent.id, "gpt-5.4");
+  await manager.flush();
+  expect(toAgentPayload(agent).defaultModelId).toBeUndefined();
+  expect((await storage.get(agent.id))?.config?.defaultModelId).toBeUndefined();
+});
+
+test("import cache forgets the fallback when a profile switch changes providers", async () => {
+  const { cwd, storage, manager, importThread } = await createImportCacheFixture();
+  const agent = await importThread();
+  const switched = await manager.switchAgentProfile(agent.id, {
+    config: { ...agent.config, provider: "claude", cwd },
+    reason: "quota",
+    carriedContextChars: 0,
+  });
+  expect(switched.provider).toBe("claude");
+  expect(toAgentPayload(switched).defaultModelId).toBeUndefined();
+  expect((await storage.get(agent.id))?.config?.defaultModelId).toBeUndefined();
+});
+
+test("import cache forgets the fallback after an explicit reasoning change", async () => {
+  const { storage, manager, importThread } = await createImportCacheFixture();
+  const agent = await importThread();
+  await manager.setAgentThinkingOption(agent.id, "high");
+  await manager.flush();
+  expect((await storage.get(agent.id))?.config?.thinkingOptionId).toBe("high");
+  expect(toAgentPayload(agent).defaultModelId).toBeUndefined();
+  expect((await storage.get(agent.id))?.config?.defaultModelId).toBeUndefined();
+});
+
+test("import cache refreshes only a fallback when reopening an archived import", async () => {
+  const { cwd, storage, client, manager, importThread } = await createImportCacheFixture();
+  const fallback = await importThread("thread-fallback");
+  const chosen = await importThread("thread-chosen");
+  const sameModel = await importThread("thread-same-model");
+  const noModel = await importThread("thread-no-model");
+  await manager.setAgentThinkingOption(chosen.id, "high");
+  await manager.flush();
+  for (const agent of [fallback, chosen, sameModel, noModel]) {
+    await manager.archiveSnapshot(agent.id, new Date().toISOString());
+  }
+  const readsBefore = client.settingsReads;
+  client.recordedModel = "gpt-5.2-codex";
+  const reopen = async (agent: ManagedAgent) => {
+    const persistence = (await storage.get(agent.id))?.persistence;
+    if (!persistence) throw new Error("Archived import has no native session");
+    const result = await importProviderSession({
+      request: {
+        provider: "codex",
+        providerHandleId: persistence.sessionId,
+        cwd,
+        requestId: "import",
+      },
+      workspaceProvisioning: {
+        async runInImportWorkspace(input, operation) {
+          const workspace = createPersistedWorkspaceRecord({
+            workspaceId: "import",
+            projectId: "fixture-project",
+            cwd: input.cwd,
+            kind: "directory",
+            displayName: "Import fixture",
+            createdAt: "2026-12-01T00:00:00.000Z",
+            updatedAt: "2026-12-01T00:00:00.000Z",
+          });
+          return { value: await operation(workspace), createdWorkspace: null };
+        },
+      },
+      agentManager: manager,
+      agentStorage: storage,
+      logger,
+    });
+    return result.snapshot;
+  };
+  const restoredFallback = await reopen(fallback);
+  const restoredChosen = await reopen(chosen);
+  client.recordedModel = "gpt-5.4";
+  const restoredSame = await reopen(sameModel);
+  client.recordedModel = null;
+  const restoredNoModel = await reopen(noModel);
+  expect(restoredFallback.id).toBe(fallback.id);
+  expect(restoredChosen.id).toBe(chosen.id);
+  expect(restoredFallback.config.model).toBe("gpt-5.2-codex");
+  expect(restoredFallback.config.defaultModelId).toBeUndefined();
+  expect(restoredChosen.config.model).toBe("gpt-5.4");
+  expect(restoredChosen.config.thinkingOptionId).toBe("high");
+  for (const restored of [restoredSame, restoredNoModel]) {
+    expect(restored.config.model).toBe("gpt-5.4");
+    expect(restored.config.defaultModelId).toBe("gpt-5.4");
+    expect(restored.config.thinkingOptionId).toBeUndefined();
+  }
+  expect(client.settingsReads - readsBefore).toBe(3);
+});
+
 test("importProviderSession imports the selected session without listing and publishes ready state", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-import-session-"));
   const storagePath = join(workdir, "agents");
@@ -10250,6 +10644,165 @@ test("replaceAgentRun stays running when a stale old terminal arrives before the
   await firstRunDrain;
   await secondRunDrain;
   unsubscribe();
+});
+
+test("prioritizes running background work and limits outcomes even on closure", () => {
+  const running = Array.from({ length: 41 }, (_, index) => ({
+    id: String(index),
+    kind: "command",
+    status: "running",
+    title: null,
+    startedAt: "2026-12-05T08:00:00.000Z",
+  }));
+  const finished = Array.from({ length: 10 }, (_, index) => ({
+    ...running[index],
+    id: `ended-${index}`,
+    status: "completed",
+    endedAt: new Date(Date.parse(running[index].startedAt) + (10 - index) * 1000).toISOString(),
+  }));
+  const extraRunning = finished.map((item) => ({ ...item, status: "running", endedAt: null }));
+  expect(boundBackgroundWork([...running, ...extraRunning]).map((item) => item.id)).toEqual(
+    [...running, ...extraRunning].slice(-50).map((item) => item.id),
+  );
+  const bounded = boundBackgroundWork([...running, ...finished]);
+  expect(bounded).toHaveLength(50);
+  expect(bounded.filter((item) => item.status === "running")).toEqual(running);
+  expect(bounded).not.toContainEqual(finished[9]);
+  const closed = loseRunningBackgroundWork(bounded, new Date("2026-12-05T09:00:00.000Z"));
+  expect(closed).toHaveLength(10);
+  expect(closed.every((item) => item.status === "lost")).toBe(true);
+});
+
+test("carries a provider's background work on the agent snapshot and marks it lost on closure", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-background-work-"));
+  let capturedSession: TestAgentSession | null = null;
+  class BackgroundWorkClient extends TestAgentClient {
+    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+      capturedSession = new TestAgentSession(config);
+      return capturedSession;
+    }
+  }
+  const manager = new AgentManager({ clients: { codex: new BackgroundWorkClient() }, logger });
+  const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    workspaceId: undefined,
+  });
+  const snapshots: ReturnType<typeof toAgentPayload>[] = [];
+  manager.subscribe(
+    (event) => {
+      if (event.type === "agent_state") snapshots.push(toAgentPayload(event.agent));
+    },
+    { agentId: agent.id, replayState: false },
+  );
+  const running = {
+    id: "task-1",
+    kind: "command",
+    status: "running",
+    title: "Dev server",
+    detail: "npm run dev",
+    summary: null,
+    startedAt: "2026-12-05T08:00:00.000Z",
+    endedAt: null,
+    toolCallId: null,
+    ownerSubagentId: null,
+  };
+  const finished = { ...running, id: "task-0", status: "completed" };
+
+  try {
+    // The list rides on every snapshot, so whatever a provider reports is bounded before it is kept.
+    capturedSession!.pushEvent({
+      type: "background_work",
+      provider: "codex",
+      items: [{ ...running, detail: "x".repeat(50_000) }],
+    });
+    await vi.waitFor(() => {
+      expect(snapshots.at(-1)?.backgroundWork?.[0]?.detail?.length).toBeLessThan(2_100);
+    });
+
+    capturedSession!.pushEvent({
+      type: "background_work",
+      provider: "codex",
+      items: [finished, running],
+    });
+    await vi.waitFor(() => {
+      expect(snapshots.at(-1)?.backgroundWork).toEqual([finished, running]);
+    });
+    expect(snapshots.at(-1)!.updatedAt > snapshots.at(-2)!.updatedAt).toBe(true);
+    const beforeClear = snapshots.at(-1)!.updatedAt;
+    capturedSession!.pushEvent({ type: "background_work", provider: "codex", items: [] });
+    await vi.waitFor(() => expect(snapshots.at(-1)?.backgroundWork).toEqual([]));
+    expect(snapshots.at(-1)!.updatedAt > beforeClear).toBe(true);
+    capturedSession!.pushEvent({
+      type: "background_work",
+      provider: "codex",
+      items: [finished, running],
+    });
+    await vi.waitFor(() => expect(snapshots.at(-1)?.backgroundWork).toEqual([finished, running]));
+  } finally {
+    await manager.closeAgent(agent.id);
+    rmSync(workdir, { recursive: true, force: true });
+  }
+
+  // Closing releases the provider runtime, and what it was still running with it.
+  expect(snapshots.at(-1)).toMatchObject({ status: "closed" });
+  expect(snapshots.at(-1)?.backgroundWork).toEqual([
+    finished,
+    { ...running, status: "lost", endedAt: expect.any(String) },
+  ]);
+});
+
+test("reload clears retired background work with a newer snapshot revision", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-reload-background-"));
+  const running = {
+    id: "watch",
+    kind: "monitor",
+    title: "Watch the build",
+    status: "running",
+    startedAt: "2026-12-05T08:00:00.000Z",
+  };
+  const lost = { ...running, status: "lost", endedAt: "2026-12-05T08:01:00.000Z" };
+  class ClosingSession extends TestAgentSession {
+    override async close(): Promise<void> {
+      this.pushEvent({ type: "background_work", provider: "codex", items: [lost] });
+    }
+  }
+  class ReloadClient extends TestAgentClient {
+    session: ClosingSession | undefined;
+    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+      this.session = new ClosingSession(config);
+      return this.session;
+    }
+  }
+  const client = new ReloadClient();
+  const manager = new AgentManager({
+    clients: { codex: client },
+    registry: new AgentStorage(join(workdir, "agents"), logger),
+    logger,
+  });
+  const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    workspaceId: undefined,
+  });
+  const snapshots: ReturnType<typeof toAgentPayload>[] = [];
+  const unsubscribe = manager.subscribe(
+    (event) => {
+      if (event.type === "agent_state") snapshots.push(toAgentPayload(event.agent));
+    },
+    { agentId: agent.id, replayState: false },
+  );
+  try {
+    client.session?.pushEvent({ type: "background_work", provider: "codex", items: [running] });
+    await vi.waitFor(() => expect(snapshots.at(-1)?.backgroundWork).toEqual([running]));
+
+    const replacement = toAgentPayload(await manager.reloadAgentSession(agent.id));
+    // A full response captured while the old provider shut down can arrive after the clear.
+    const retired = snapshots.find((snapshot) => snapshot.backgroundWork?.[0]?.status === "lost");
+    expect(retired?.backgroundWork).toEqual([lost]);
+    expect(replacement.backgroundWork).toBeUndefined();
+    expect(replacement.updatedAt > retired!.updatedAt).toBe(true);
+  } finally {
+    unsubscribe();
+    await manager.closeAgent(agent.id);
+    rmSync(workdir, { recursive: true, force: true });
+  }
 });
 
 test("applies live autonomous events and preserves usage omitted from completion", async () => {
@@ -13528,6 +14081,70 @@ test("an approval escalates even when the wall clock lags its timer", async () =
     ).toBe(true);
   } finally {
     vi.restoreAllMocks();
+    await manager.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+// #660: "Open thread" needs the position. Claude stamps the time on its own requests, and the
+// daemon took that to mean the whole context was recorded, so those approvals had no position.
+test("an approval the provider already timed still records where it was asked", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-approval-position-"));
+  const providerAskedAt = "2026-12-05T05:26:51.681Z";
+  class StampedPermissionSession extends TestAgentSession {
+    override async startTurn(): Promise<{ turnId: string }> {
+      const turnId = "turn-stamped";
+      setTimeout(() => {
+        this.pushEvent({ type: "turn_started", provider: this.provider, turnId });
+        this.pushEvent({
+          type: "timeline",
+          provider: this.provider,
+          item: { type: "assistant_message", text: "About to run a command." },
+          turnId,
+        });
+        this.pushEvent({
+          type: "permission_requested",
+          provider: this.provider,
+          request: {
+            id: "perm-stamped",
+            provider: this.provider,
+            kind: "tool",
+            name: "Bash",
+            metadata: { askedAt: providerAskedAt },
+          },
+          turnId,
+        });
+      }, 0);
+      return { turnId };
+    }
+  }
+  const client = new (class extends TestAgentClient {
+    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+      return new StampedPermissionSession(config);
+    }
+  })();
+  const manager = new AgentManager({ clients: { codex: client }, logger });
+  try {
+    const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    const stream = manager.streamAgent(agent.id, "stamped approval");
+    void (async () => {
+      for await (const _event of stream) {
+      }
+    })();
+    await vi.waitFor(() => expect(manager.getAgent(agent.id)?.pendingPermissions.size).toBe(1), {
+      interval: 5,
+    });
+    const metadata = manager.getAgent(agent.id)?.pendingPermissions.get("perm-stamped")?.metadata;
+    // The provider's time is kept, never restarted.
+    expect(metadata?.askedAt).toBe(providerAskedAt);
+    const row = (await manager.getTimelineRows(agent.id)).find(
+      (entry) => entry.item.type === "assistant_message",
+    );
+    expect(row).toBeDefined();
+    expect(metadata?.askedSeq).toBe(row?.seq);
+    expect(metadata?.askedEpoch).toBe(manager.fetchTimeline(agent.id).epoch);
+  } finally {
     await manager.flush();
     rmSync(workdir, { recursive: true, force: true });
   }
@@ -19533,12 +20150,26 @@ async function idleReleaseFixture() {
   return { manager, storage, queue, agent, session, close, cleanup };
 }
 
-test("releasing an idle agent closes its provider session and the agent reopens on demand", async () => {
+test("releasing an idle agent with finished work preserves its activity and reopens on demand", async () => {
   const fixture = await idleReleaseFixture();
+  const completed = {
+    id: "build",
+    kind: "command",
+    status: "completed",
+    title: "Build the project",
+    startedAt: "2026-12-12T08:00:00.000Z",
+    endedAt: "2026-12-12T08:01:00.000Z",
+  };
   try {
+    fixture.session.pushEvent({ type: "background_work", provider: "codex", items: [completed] });
+    const current = () => fixture.manager.getAgent(fixture.agent.id);
+    await expect.poll(() => current()?.backgroundWork).toEqual([completed]);
+    const beforeRelease = current()!.updatedAt.toISOString();
     expect(await fixture.manager.releaseIdleSession(fixture.agent.id)).toBe(true);
     expect(fixture.close).toHaveBeenCalledTimes(1);
-    expect(fixture.manager.getAgent(fixture.agent.id)).toBeNull();
+    expect(current()).toBeNull();
+    const closed = await fixture.storage.get(fixture.agent.id);
+    expect(closed).toMatchObject({ updatedAt: beforeRelease, lastActivityAt: beforeRelease });
     const reopened = await ensureAgentLoaded(fixture.agent.id, {
       agentManager: fixture.manager,
       agentStorage: fixture.storage,

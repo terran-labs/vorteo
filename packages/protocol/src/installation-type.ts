@@ -29,6 +29,11 @@ export const InstallationTypeStatusSchema = z.object({
   labUpdateReason: z.string().nullable().optional(),
   /** Absent from coordinators without release channels, which follow stable releases. */
   releaseChannel: ReleaseChannelSchema.optional(),
+  /**
+   * Why a Lab is not serving the live interface yet, or null when it is or the type is Stable.
+   * Absent from coordinators that predate the readiness list.
+   */
+  liveBlocker: z.string().nullable().optional(),
 });
 export type InstallationTypeStatus = z.infer<typeof InstallationTypeStatusSchema>;
 

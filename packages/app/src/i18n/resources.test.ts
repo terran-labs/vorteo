@@ -250,6 +250,14 @@ describe("translation resources", () => {
     expect(zhCN.settings.providers.models.many).toBe("{{count}} 个 Model");
   });
 
+  it("gives each agent state its own word in every language", () => {
+    for (const resources of [en, ar, es, fr, ja, ko, ptBR, ru, zhCN]) {
+      const words = Object.values(resources.sidebar.statusBucket);
+      expect(words).toHaveLength(Object.keys(en.sidebar.statusBucket).length);
+      expect(new Set(words).size).toBe(words.length);
+    }
+  });
+
   it("preserves reviewed Korean status labels", () => {
     expect(ko.common.states.starting).toBe("시작 중...");
     expect(ko.desktop.daemon.status.notRunning).toBe("실행 중이 아님");

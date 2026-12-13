@@ -102,6 +102,32 @@ it("setup-token usage clears only the inherited native-login warning", () => {
   );
 });
 
+it("keeps current Host credential guidance instead of retaining stale usage or reconnection", () => {
+  const blocked: ProviderUsageListPayload = {
+    ...healthy,
+    providers: [
+      {
+        ...healthy.providers[0]!,
+        status: "error",
+        windows: [],
+        details: [
+          {
+            id: "claude-host-credential-unavailable",
+            label: "Subscription",
+            value: "The Host cannot load the current credential.",
+          },
+        ],
+      },
+    ],
+  };
+  const previous = [healthy, rejected];
+  for (const payload of previous) {
+    expect(retainLastKnownUsage(blocked, payload).providers).toEqual([
+      { ...blocked.providers[0], fetchedAt: blocked.fetchedAt },
+    ]);
+  }
+});
+
 it("explains unsupported setup-token quota without implying a disconnected account", () => {
   const usage = {
     ...healthy.providers[0]!,

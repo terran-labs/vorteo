@@ -1,10 +1,14 @@
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   PluginFileConflictError,
   PluginFileDeletedError,
+  type PluginFile,
   type PluginFileEvent,
 } from "@getpaseo/plugin/client";
 import { describe, expect, it } from "vitest";
-import { FileHandle } from "./handle";
+import { FileHandle, getOpenedFileDownload, type FileSession } from "./handle";
 import { InMemoryFileSession } from "./testing";
 
 async function openFile(content: string | Uint8Array = "first\n") {
@@ -191,5 +195,114 @@ describe("FileHandle", () => {
     await file.writeBytes(new Uint8Array([1, 2, 3]));
 
     expect(session.writes).toEqual(["bytes:3"]);
+  });
+
+  it("exposes authorized download bytes only for the opened file and refuses siblings, changed targets, and closed or forged handles", async () => {
+    const fixtureRoot = mkdtempSync(join(tmpdir(), "vorteo-file-handle-"));
+    try {
+      const outsideDir = join(fixtureRoot, "outside");
+      const openedPath = join(outsideDir, "opened.md");
+      const siblingPath = join(outsideDir, "sibling.md");
+      const openedBytes = new Uint8Array([
+        0xef,
+        0xbb,
+        0xbf,
+        ...new TextEncoder().encode("opened\n"),
+      ]);
+      const siblingBytes = new TextEncoder().encode("secret sibling\n");
+      mkdirSync(outsideDir, { recursive: true });
+      writeFileSync(openedPath, openedBytes);
+      writeFileSync(siblingPath, siblingBytes);
+
+      const diskReads: string[] = [];
+      const diskSession: FileSession = {
+        async observe(target) {
+          const bytes = readFileSync(target.path);
+          return {
+            initial: {
+              status: "ready",
+              size: bytes.byteLength,
+              modifiedAt: "2026-12-12T00:00:00.000Z",
+              revision: "1",
+              kind: "text",
+              mimeType: "text/markdown",
+            },
+            unsubscribe() {},
+          };
+        },
+        async read(target) {
+          diskReads.push(target.path);
+          const bytes = new Uint8Array(readFileSync(target.path));
+          return {
+            bytes,
+            size: bytes.byteLength,
+            modifiedAt: "2026-12-12T00:00:00.000Z",
+            revision: "1",
+          };
+        },
+        async write({ target, content }) {
+          const encoded =
+            typeof content === "string"
+              ? new TextEncoder().encode(content)
+              : new Uint8Array(content);
+          writeFileSync(target.path, encoded);
+          return {
+            status: "written",
+            size: encoded.byteLength,
+            modifiedAt: "2026-12-12T00:00:01.000Z",
+            revision: "2",
+          };
+        },
+        async createUrl() {
+          return { url: "blob:test/1", release() {} };
+        },
+      };
+
+      const openedHandle = new FileHandle(diskSession, { cwd: "/", path: openedPath }, openedPath);
+      const siblingHandle = new FileHandle(
+        diskSession,
+        { cwd: "/", path: siblingPath },
+        siblingPath,
+      );
+      openedHandle.setObserving(true);
+      siblingHandle.setObserving(true);
+      await settle();
+
+      // Before a read completes, neither handle exposes download bytes.
+      expect(getOpenedFileDownload(openedHandle.file, openedPath)).toBeNull();
+      expect(getOpenedFileDownload(siblingHandle.file, siblingPath)).toBeNull();
+
+      // Reading the opened file authorizes its exact bytes and nothing else.
+      expect(await openedHandle.file.readText()).toBe("opened\n");
+      expect(diskReads).toEqual([openedPath]);
+
+      const authorized = getOpenedFileDownload(openedHandle.file, openedPath);
+      expect(authorized).toEqual({
+        path: openedPath,
+        fileName: "opened.md",
+        mimeType: "text/markdown",
+        bytes: openedBytes,
+      });
+
+      // A changed target path, ungranted sibling, or forged PluginFile is refused without extra reads.
+      expect(getOpenedFileDownload(openedHandle.file, siblingPath)).toBeNull();
+      expect(getOpenedFileDownload(siblingHandle.file, siblingPath)).toBeNull();
+      const forgedFile: PluginFile = { ...openedHandle.file };
+      expect(getOpenedFileDownload(forgedFile, openedPath)).toBeNull();
+      expect(diskReads).toEqual([openedPath]);
+
+      // Saving through the handle updates authorized bytes (preserving the BOM).
+      await openedHandle.file.writeText("saved\n");
+      expect(getOpenedFileDownload(openedHandle.file, openedPath)?.bytes).toEqual(
+        new Uint8Array([0xef, 0xbb, 0xbf, ...new TextEncoder().encode("saved\n")]),
+      );
+
+      // Disposing revokes access immediately.
+      openedHandle.dispose();
+      siblingHandle.dispose();
+      expect(getOpenedFileDownload(openedHandle.file, openedPath)).toBeNull();
+    } finally {
+      rmSync(fixtureRoot, { recursive: true, force: true });
+    }
   });
 });

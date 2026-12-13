@@ -180,6 +180,7 @@ function useEnvironmentState(
       excluded: isExcluded(settings, environment.serverId, provider.id),
       connected,
       needsSignIn: Boolean(usage?.authRecovery),
+      credentialsMissing: usage?.credentialsMissing,
       entry,
       settled: !catalog.isLoading,
     }),

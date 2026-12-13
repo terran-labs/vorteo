@@ -902,6 +902,8 @@ function StatusWorkspaceRowInnerContent({
   return (
     <SidebarWorkspaceRowFrame
       workspace={workspace}
+      loading={isArchiving}
+      showProjectIcon={Boolean(projectName)}
       isDragging={isDragging}
       showPinMarker={showPinMarker}
     >

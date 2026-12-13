@@ -1123,6 +1123,8 @@ export class InstallationClient {
       (path.startsWith("restarts") || path === "maintenance-services/query")
     )
       query = `${query}${query.includes("?") ? "&" : "?"}operationProgress=1`;
+    if (SERVICE_RECOVERY_LINK && path === "maintenance-services/query")
+      query = `${query}${query.includes("?") ? "&" : "?"}recoveryLink=1`;
     return this.ports.request(query, this.password, body);
   }
 }
@@ -1133,6 +1135,12 @@ export class InstallationClient {
 // older app's parse; older coordinators read flags by name and ignore this one. Remove the gate
 // once every published app includes the fields.
 export const OPERATION_PROGRESS = "OPERATION_PROGRESS_REPLY" in installationProtocol;
+
+// COMPAT(serviceRecoveryLink): added 2026-12-07. Asks for a failed service attempt's resolving
+// recovery only when this app's protocol exports SERVICE_RECOVERY_LINK_REPLY, which ships with
+// the strict view schema that defines `resolvedBy`; older coordinators ignore the flag. Remove
+// the gate once every published app includes the field.
+export const SERVICE_RECOVERY_LINK = "SERVICE_RECOVERY_LINK_REPLY" in installationProtocol;
 
 export async function requestInstallationOwner(
   path: string,

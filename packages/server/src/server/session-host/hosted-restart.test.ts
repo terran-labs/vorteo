@@ -290,6 +290,36 @@ test("a worker that dies mid-turn is replaced and the new worker finishes the tu
     .toBe(await hostedLastSeq(paths, agent.id));
 });
 
+test("startup adoption restores background work without a fresh provider event", async () => {
+  const home = scratch("hosted-restart-background-");
+  const paths = sessionHostPaths(home);
+  const providers: ControlledSession[] = [];
+  await startHost(paths, providers);
+  const first = startWorker(home, paths);
+  const agent = await runningAgent(first, scratch("hosted-restart-work-"));
+  const provider = providers[0]!;
+  const running = {
+    id: "watch",
+    kind: "monitor",
+    status: "running",
+    title: "Watch the build",
+    startedAt: "2026-12-12T08:00:00.000Z",
+  };
+  Object.assign(provider, { getBackgroundWork: () => [running] });
+  provider.canStopRuntime = async () => false;
+  provider.emit({ type: "background_work", provider: "claude", items: [running] });
+  provider.complete();
+  await expect.poll(() => first.manager.getAgent(agent.id)?.lifecycle).toBe("idle");
+  await settled(first, paths, agent.id);
+  const beforeRestart = first.manager.getAgent(agent.id)?.updatedAt;
+
+  first.crash();
+  const second = await restart(home, paths);
+  await expect.poll(() => second.manager.getAgent(agent.id)?.backgroundWork).toEqual([running]);
+  expect(second.manager.getAgent(agent.id)?.updatedAt).toEqual(beforeRestart);
+  expect(providers).toHaveLength(1);
+});
+
 test("a permission asked before the restart is shown once and answered by the new worker", async () => {
   const home = scratch("hosted-restart-");
   const paths = sessionHostPaths(home);

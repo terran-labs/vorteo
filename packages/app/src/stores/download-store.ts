@@ -1,4 +1,8 @@
-import { triggerBrowserDownload } from "./browser-download";
+import {
+  isAbortError,
+  triggerBrowserDownload,
+  type BrowserDownloadProgress,
+} from "./browser-download";
 import { create } from "zustand";
 import { File as FSFile, Paths } from "expo-file-system";
 import * as LegacyFileSystem from "expo-file-system/legacy";
@@ -8,13 +12,11 @@ import { buildDaemonWebSocketUrl } from "@/utils/daemon-endpoints";
 import { isWeb } from "@/constants/platform";
 import { i18n } from "@/i18n/i18next";
 
-interface DownloadProgress {
-  percent: number;
-  bytesWritten: number;
-  totalBytes: number;
-  speed: number;
-  eta: number;
-}
+export type DownloadProgress = BrowserDownloadProgress;
+
+export type DownloadStatus = "downloading" | "complete" | "error" | "cancelled";
+
+export type DownloadPhase = "starting" | "downloading" | "saving";
 
 // The session path holds the file in memory two to three times over (client chunks, the
 // concatenated result, then the Blob or native write). Lift once the client streams chunks to disk.
@@ -31,11 +33,22 @@ export interface Download {
   serverId: string;
   scopeId: string;
   fileName: string;
-  status: "downloading" | "complete" | "error";
+  status: DownloadStatus;
+  phase?: DownloadPhase;
   message?: string;
   progress?: DownloadProgress;
+  totalBytes?: number;
   startedAt: number;
+  finishedAt?: number;
 }
+
+interface DownloadControl {
+  cancelled: boolean;
+  abortController: AbortController;
+  onCancel: (() => void) | null;
+}
+
+const activeControls = new Map<string, DownloadControl>();
 
 interface DownloadState {
   downloads: Map<string, Download>;
@@ -61,15 +74,116 @@ interface DownloadState {
     saveFile?: typeof saveDownloadedBytes;
   }) => Promise<void>;
 
+  /**
+   * Saves bytes already authorized and loaded for an open panel without issuing a fresh
+   * path-based token or file-read request to the daemon.
+   */
+  startBytesDownload: (params: {
+    serverId: string;
+    scopeId: string;
+    fileName: string;
+    mimeType: string | null;
+    readBytes: () => Uint8Array | null | Promise<Uint8Array | null>;
+    saveFile?: typeof saveDownloadedBytes;
+  }) => Promise<void>;
+
   updateProgress: (id: string, progress: DownloadProgress) => void;
   completeDownload: (id: string) => void;
   failDownload: (id: string, message: string) => void;
+  cancelDownload: (id: string) => void;
+  cancelAllDownloads: () => void;
   dismissDownload: (id: string) => void;
   dismissAllCompleted: () => void;
 }
 
 function generateDownloadId(): string {
   return `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
+}
+
+function abortDownloadControl(id: string): void {
+  const control = activeControls.get(id);
+  if (!control) return;
+  control.cancelled = true;
+  activeControls.delete(id);
+  control.abortController.abort();
+  try {
+    control.onCancel?.();
+  } catch {
+    // Ignore native cancel errors if the transfer already finished.
+  }
+}
+
+function normalizeTotalBytes(size: number | null): number | undefined {
+  return typeof size === "number" && Number.isFinite(size) && size >= 0 ? size : undefined;
+}
+
+async function runNativeHttpDownload(params: {
+  id: string;
+  downloadUrl: string;
+  resolvedFileName: string;
+  mimeType: string | null;
+  authHeader: string | null;
+  control: DownloadControl;
+  updateProgress: (id: string, progress: DownloadProgress) => void;
+  completeDownload: (id: string) => void;
+  markCancelled: () => void;
+}): Promise<void> {
+  const {
+    id,
+    downloadUrl,
+    resolvedFileName,
+    mimeType,
+    authHeader,
+    control,
+    updateProgress,
+    completeDownload,
+    markCancelled,
+  } = params;
+  const downloadStartTime = Date.now();
+  const targetFile = resolveDownloadTargetFile(resolvedFileName);
+  const downloadResumable = LegacyFileSystem.createDownloadResumable(
+    downloadUrl,
+    targetFile.uri,
+    authHeader ? { headers: { Authorization: authHeader } } : undefined,
+    (data) => {
+      if (control.cancelled) return;
+      const { totalBytesWritten, totalBytesExpectedToWrite } = data;
+      if (totalBytesExpectedToWrite <= 0) return;
+
+      const percent = totalBytesWritten / totalBytesExpectedToWrite;
+      const elapsed = (Date.now() - downloadStartTime) / 1000;
+      const speed = elapsed > 0 ? totalBytesWritten / elapsed : 0;
+      const remaining = totalBytesExpectedToWrite - totalBytesWritten;
+      const eta = speed > 0 ? remaining / speed : 0;
+
+      updateProgress(id, {
+        percent,
+        bytesWritten: totalBytesWritten,
+        totalBytes: totalBytesExpectedToWrite,
+        speed,
+        eta,
+      });
+    },
+  );
+
+  control.onCancel = () => {
+    void downloadResumable.cancelAsync().catch(() => {});
+  };
+
+  if (control.cancelled) {
+    void downloadResumable.cancelAsync().catch(() => {});
+    markCancelled();
+    return;
+  }
+
+  const result = await downloadResumable.downloadAsync();
+  if (control.cancelled || !result) {
+    markCancelled();
+    return;
+  }
+
+  completeDownload(id);
+  await shareSavedFile(result.uri, mimeType, resolvedFileName);
 }
 
 export const useDownloadStore = create<DownloadState>()((set, get) => ({
@@ -88,12 +202,20 @@ export const useDownloadStore = create<DownloadState>()((set, get) => ({
     saveFile = saveDownloadedBytes,
   }) => {
     const id = generateDownloadId();
+    const control: DownloadControl = {
+      cancelled: false,
+      abortController: new AbortController(),
+      onCancel: null,
+    };
+    activeControls.set(id, control);
+
     const download: Download = {
       id,
       serverId,
       scopeId,
       fileName,
       status: "downloading",
+      phase: "starting",
       startedAt: Date.now(),
     };
 
@@ -102,13 +224,52 @@ export const useDownloadStore = create<DownloadState>()((set, get) => ({
       activeDownloadId: id,
     }));
 
+    const markCancelled = () => {
+      set((state) => {
+        const current = state.downloads.get(id);
+        if (!current || current.status !== "downloading") {
+          return state;
+        }
+        const updated = new Map(state.downloads);
+        updated.set(id, {
+          ...current,
+          status: "cancelled",
+          finishedAt: Date.now(),
+        });
+        return { downloads: updated };
+      });
+    };
+
+    const patchDownload = (patch: Partial<Pick<Download, "fileName" | "phase" | "totalBytes">>) => {
+      set((state) => {
+        const current = state.downloads.get(id);
+        if (!current || current.status !== "downloading") {
+          return state;
+        }
+        const updated = new Map(state.downloads);
+        updated.set(id, { ...current, ...patch });
+        return { downloads: updated };
+      });
+    };
+
     try {
       const tokenResponse = await requestFileDownloadToken(path);
+      if (control.cancelled) {
+        markCancelled();
+        return;
+      }
       if (tokenResponse.error || !tokenResponse.token) {
         throw new Error(tokenResponse.error ?? i18n.t("downloads.requestTokenFailed"));
       }
 
       const resolvedFileName = tokenResponse.fileName ?? fileName;
+      const totalBytes = normalizeTotalBytes(tokenResponse.size);
+      patchDownload({
+        fileName: resolvedFileName,
+        totalBytes,
+        phase: "downloading",
+      });
+
       const downloadTarget = resolveDaemonDownloadTarget(daemonProfile, activeConnectionId);
       async function saveOverSession() {
         // Relay, SSH, socket and pipe hosts have no HTTP endpoint: read the file over the
@@ -122,6 +283,10 @@ export const useDownloadStore = create<DownloadState>()((set, get) => ({
           );
         }
         const { bytes, size } = await readFile(path, MAX_SESSION_DOWNLOAD_BYTES);
+        if (control.cancelled) {
+          markCancelled();
+          return;
+        }
         // A daemon without a binary channel answers `encoding: "none"` for a binary file: no
         // content, real size. Never save that as a complete download.
         if (bytes.byteLength !== size) {
@@ -129,11 +294,16 @@ export const useDownloadStore = create<DownloadState>()((set, get) => ({
             `File transfer incomplete: expected ${size} bytes, received ${bytes.byteLength}.`,
           );
         }
+        patchDownload({ phase: "saving" });
         const savedUri = await saveFile({
           bytes,
           fileName: resolvedFileName,
           mimeType: tokenResponse.mimeType,
         });
+        if (control.cancelled) {
+          markCancelled();
+          return;
+        }
         get().completeDownload(id);
         if (savedUri !== null) {
           await shareSavedFile(savedUri, tokenResponse.mimeType, resolvedFileName);
@@ -151,58 +321,49 @@ export const useDownloadStore = create<DownloadState>()((set, get) => ({
 
       if (isWeb) {
         try {
-          await triggerBrowserDownload(downloadUrl, resolvedFileName, downloadTarget.authHeader);
+          await triggerBrowserDownload(downloadUrl, resolvedFileName, downloadTarget.authHeader, {
+            signal: control.abortController.signal,
+            totalBytesHint: totalBytes,
+            onProgress: (progress) => {
+              if (!control.cancelled) {
+                get().updateProgress(id, progress);
+              }
+            },
+          });
         } catch (error) {
+          if (control.cancelled || isAbortError(error)) {
+            markCancelled();
+            return;
+          }
           // A direct host may permit its paired socket but disallow cross-origin fetch.
           if (!(error instanceof TypeError)) throw error;
           await saveOverSession();
+          return;
+        }
+        if (control.cancelled) {
+          markCancelled();
           return;
         }
         get().completeDownload(id);
         return;
       }
 
-      const downloadStartTime = Date.now();
-      const targetFile = resolveDownloadTargetFile(resolvedFileName);
-      const downloadResumable = LegacyFileSystem.createDownloadResumable(
+      await runNativeHttpDownload({
+        id,
         downloadUrl,
-        targetFile.uri,
-        downloadTarget.authHeader
-          ? { headers: { Authorization: downloadTarget.authHeader } }
-          : undefined,
-        (data) => {
-          const now = Date.now();
-          const { totalBytesWritten, totalBytesExpectedToWrite } = data;
-
-          if (totalBytesExpectedToWrite <= 0) {
-            return;
-          }
-
-          const percent = totalBytesWritten / totalBytesExpectedToWrite;
-          const elapsed = (now - downloadStartTime) / 1000;
-          const speed = elapsed > 0 ? totalBytesWritten / elapsed : 0;
-          const remaining = totalBytesExpectedToWrite - totalBytesWritten;
-          const eta = speed > 0 ? remaining / speed : 0;
-
-          get().updateProgress(id, {
-            percent,
-            bytesWritten: totalBytesWritten,
-            totalBytes: totalBytesExpectedToWrite,
-            speed,
-            eta,
-          });
-        },
-      );
-
-      const result = await downloadResumable.downloadAsync();
-      if (!result) {
-        throw new Error(i18n.t("downloads.cancelled"));
-      }
-
-      get().completeDownload(id);
-
-      await shareSavedFile(result.uri, tokenResponse.mimeType, resolvedFileName);
+        resolvedFileName,
+        mimeType: tokenResponse.mimeType,
+        authHeader: downloadTarget.authHeader,
+        control,
+        updateProgress: get().updateProgress,
+        completeDownload: get().completeDownload,
+        markCancelled,
+      });
     } catch (error) {
+      if (control.cancelled || isAbortError(error)) {
+        markCancelled();
+        return;
+      }
       const message = error instanceof Error ? error.message : i18n.t("downloads.failed");
       if (isWeb) {
         console.warn("[DownloadStore] Download failed:", message);
@@ -210,6 +371,103 @@ export const useDownloadStore = create<DownloadState>()((set, get) => ({
         return;
       }
       get().failDownload(id, message);
+    } finally {
+      activeControls.delete(id);
+    }
+  },
+
+  startBytesDownload: async ({
+    serverId,
+    scopeId,
+    fileName,
+    mimeType,
+    readBytes,
+    saveFile = saveDownloadedBytes,
+  }) => {
+    const id = generateDownloadId();
+    const control: DownloadControl = {
+      cancelled: false,
+      abortController: new AbortController(),
+      onCancel: null,
+    };
+    activeControls.set(id, control);
+
+    const download: Download = {
+      id,
+      serverId,
+      scopeId,
+      fileName,
+      status: "downloading",
+      phase: "saving",
+      startedAt: Date.now(),
+    };
+
+    set((state) => ({
+      downloads: new Map(state.downloads).set(id, download),
+      activeDownloadId: id,
+    }));
+
+    const markCancelled = () => {
+      set((state) => {
+        const current = state.downloads.get(id);
+        if (!current || current.status !== "downloading") {
+          return state;
+        }
+        const updated = new Map(state.downloads);
+        updated.set(id, {
+          ...current,
+          status: "cancelled",
+          finishedAt: Date.now(),
+        });
+        return { downloads: updated };
+      });
+    };
+
+    try {
+      const bytes = await readBytes();
+      if (control.cancelled) {
+        markCancelled();
+        return;
+      }
+      if (!bytes) {
+        throw new Error(i18n.t("downloads.failed"));
+      }
+      set((state) => {
+        const current = state.downloads.get(id);
+        if (!current || current.status !== "downloading") {
+          return state;
+        }
+        const updated = new Map(state.downloads);
+        updated.set(id, { ...current, totalBytes: bytes.byteLength });
+        return { downloads: updated };
+      });
+      const savedUri = await saveFile({
+        bytes,
+        fileName,
+        mimeType,
+      });
+      if (control.cancelled) {
+        markCancelled();
+        return;
+      }
+      get().completeDownload(id);
+      if (savedUri !== null) {
+        await shareSavedFile(savedUri, mimeType, fileName);
+      }
+    } catch (error) {
+      if (control.cancelled || isAbortError(error)) {
+        markCancelled();
+        return;
+      }
+      const message = error instanceof Error ? error.message : i18n.t("downloads.failed");
+      if (isWeb) {
+        console.warn("[DownloadStore] Download failed:", message);
+        get().failDownload(id, message);
+        return;
+      }
+      get().failDownload(id, message);
+    } finally {
+      activeControls.delete(id);
     }
   },
 
@@ -220,7 +478,12 @@ export const useDownloadStore = create<DownloadState>()((set, get) => ({
         return state;
       }
       const updated = new Map(state.downloads);
-      updated.set(id, { ...download, progress });
+      updated.set(id, {
+        ...download,
+        phase: "downloading",
+        totalBytes: progress.totalBytes > 0 ? progress.totalBytes : download.totalBytes,
+        progress,
+      });
       return { downloads: updated };
     });
   },
@@ -228,11 +491,25 @@ export const useDownloadStore = create<DownloadState>()((set, get) => ({
   completeDownload: (id) => {
     set((state) => {
       const download = state.downloads.get(id);
-      if (!download) {
+      if (!download || download.status !== "downloading") {
         return state;
       }
       const updated = new Map(state.downloads);
-      updated.set(id, { ...download, status: "complete" });
+      const finalProgress =
+        download.progress && download.progress.totalBytes > 0
+          ? {
+              ...download.progress,
+              percent: 1,
+              bytesWritten: download.progress.totalBytes,
+              eta: 0,
+            }
+          : download.progress;
+      updated.set(id, {
+        ...download,
+        status: "complete",
+        progress: finalProgress,
+        finishedAt: Date.now(),
+      });
       return { downloads: updated };
     });
   },
@@ -240,16 +517,62 @@ export const useDownloadStore = create<DownloadState>()((set, get) => ({
   failDownload: (id, message) => {
     set((state) => {
       const download = state.downloads.get(id);
-      if (!download) {
+      if (!download || download.status !== "downloading") {
         return state;
       }
       const updated = new Map(state.downloads);
-      updated.set(id, { ...download, status: "error", message });
+      updated.set(id, {
+        ...download,
+        status: "error",
+        message,
+        finishedAt: Date.now(),
+      });
+      return { downloads: updated };
+    });
+  },
+
+  cancelDownload: (id) => {
+    abortDownloadControl(id);
+    set((state) => {
+      const download = state.downloads.get(id);
+      if (!download || download.status !== "downloading") {
+        return state;
+      }
+      const updated = new Map(state.downloads);
+      updated.set(id, {
+        ...download,
+        status: "cancelled",
+        finishedAt: Date.now(),
+      });
+      return { downloads: updated };
+    });
+  },
+
+  cancelAllDownloads: () => {
+    const current = get().downloads;
+    const activeIds: string[] = [];
+    for (const [id, download] of current) {
+      if (download.status === "downloading") {
+        activeIds.push(id);
+        abortDownloadControl(id);
+      }
+    }
+    if (activeIds.length === 0) return;
+    const finishedAt = Date.now();
+    set((state) => {
+      const updated = new Map(state.downloads);
+      for (const id of activeIds) {
+        const download = updated.get(id);
+        if (download && download.status === "downloading") {
+          updated.set(id, { ...download, status: "cancelled", finishedAt });
+        }
+      }
       return { downloads: updated };
     });
   },
 
   dismissDownload: (id) => {
+    abortDownloadControl(id);
     set((state) => {
       const updated = new Map(state.downloads);
       updated.delete(id);
@@ -423,6 +746,22 @@ function splitFileName(fileName: string): { base: string; ext: string } {
     base: fileName.slice(0, lastDot),
     ext: fileName.slice(lastDot),
   };
+}
+
+export function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) {
+    return "0 B";
+  }
+  if (bytes < 1024) {
+    return `${Math.round(bytes)} B`;
+  }
+  if (bytes < 1024 * 1024) {
+    return `${(bytes / 1024).toFixed(1)} KB`;
+  }
+  if (bytes < 1024 * 1024 * 1024) {
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  }
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 }
 
 export function formatSpeed(bytesPerSecond: number): string {

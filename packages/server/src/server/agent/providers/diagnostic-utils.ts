@@ -10,6 +10,7 @@ import {
   type ResolvedProviderLaunch,
 } from "../provider-launch-config.js";
 import { execCommand } from "../../../utils/spawn.js";
+import { readVersionOutput } from "../../../executable-resolution/executable-resolution.js";
 
 export interface DiagnosticEntry {
   label: string;
@@ -141,7 +142,7 @@ export async function resolveBinaryVersion(
   signal?: AbortSignal,
 ): Promise<string> {
   try {
-    const { stdout } = await execCommand(binaryPath, ["--version"], {
+    const { stdout } = await readVersionOutput(binaryPath, ["--version"], {
       cwd: await getProviderProbeCwd(),
       ...createProviderEnvSpec(),
       timeout: 5_000,

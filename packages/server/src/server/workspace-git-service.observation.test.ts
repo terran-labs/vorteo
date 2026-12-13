@@ -183,7 +183,7 @@ async function driveWatchRecoveryLadder(
     } else {
       await vi.advanceTimersByTimeAsync(delayMs);
     }
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(getWatcherSubscribeCallCount(watcher, directory)).toBe(expectedCallCount);
     });
     const recoveredWatcher = getWatcherRecordsForDirectory(watcher, directory)[index + 1];
@@ -255,6 +255,15 @@ async function flushPromises(): Promise<void> {
   for (let index = 0; index < 8; index += 1) {
     await Promise.resolve();
   }
+}
+
+/**
+ * Waits for a condition. The runner's own wait gives up after one second of real time, which a
+ * busy machine can use up before these fake-timer callbacks have run; the condition ends the wait
+ * as soon as it holds, so a longer limit costs nothing when the test passes.
+ */
+function settled(check: () => void | Promise<void>): Promise<void> {
+  return vi.waitFor(check, { timeout: 15_000 });
 }
 
 describe("WorkspaceGitService checkout observation", () => {
@@ -363,7 +372,7 @@ describe("WorkspaceGitService checkout observation", () => {
     first.unsubscribe();
     expect(watcher.records[0]?.unsubscribe).not.toHaveBeenCalled();
     second.unsubscribe();
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(watcher.records[0]?.unsubscribe).toHaveBeenCalledTimes(1);
     });
 
@@ -391,7 +400,7 @@ describe("WorkspaceGitService checkout observation", () => {
 
     const first = service.registerWorkspace({ cwd: REPO_CWD }, vi.fn());
     const second = service.registerWorkspace({ cwd: REPO_CWD }, vi.fn());
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(workspaceRuntimeStore.get(REPO_CWD)).not.toBeNull();
       expect(service.getMetrics().workspaceObservationSetupInFlightCount).toBe(0);
       expect(service.getMetrics().workspaceRefreshInFlightCount).toBe(0);
@@ -416,7 +425,7 @@ describe("WorkspaceGitService checkout observation", () => {
     const service = createService(watcher);
     const subscription = service.registerWorkspace({ cwd: REPO_CWD }, vi.fn());
 
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(watcher.subscribe).toHaveBeenCalledTimes(1);
     });
     subscription.unsubscribe();
@@ -425,7 +434,7 @@ describe("WorkspaceGitService checkout observation", () => {
       unsubscribe: unsubscribeWatcher,
     });
 
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(unsubscribeWatcher).toHaveBeenCalledTimes(1);
       expect(service.getMetrics().workingTreeWatchTargetCount).toBe(0);
     });
@@ -468,7 +477,7 @@ describe("WorkspaceGitService checkout observation", () => {
       { cwd: REPO_CWD, compare: { mode: "uncommitted" } },
       diffListener,
     );
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(watcher.subscribe).toHaveBeenCalledWith(
         REPO_CWD,
         expect.any(Function),
@@ -485,7 +494,7 @@ describe("WorkspaceGitService checkout observation", () => {
       { path: path.join(REPO_CWD, "tracked.txt"), type: "update" },
     ]);
     await vi.advanceTimersByTimeAsync(1_000);
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(summaryListener).toHaveBeenLastCalledWith(
         expect.objectContaining({
           git: expect.objectContaining({
@@ -525,7 +534,7 @@ describe("WorkspaceGitService checkout observation", () => {
     service.onSnapshotUpdated((snapshot) => workspaceRuntimeStore.set(snapshot));
     const subscription = service.registerWorkspace({ cwd: REPO_CWD }, vi.fn());
 
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(workspaceRuntimeStore.get(REPO_CWD)).not.toBeNull();
       expect(service.getMetrics().workspaceObservationSetupInFlightCount).toBe(0);
     });
@@ -564,7 +573,7 @@ describe("WorkspaceGitService checkout observation", () => {
     const listener = vi.fn();
     const subscription = service.registerWorkspace({ cwd: REPO_CWD }, listener);
 
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(service.getMetrics().workspaceObservationSetupInFlightCount).toBe(0);
       expect(service.getMetrics().workspaceRefreshInFlightCount).toBe(0);
     });
@@ -574,7 +583,7 @@ describe("WorkspaceGitService checkout observation", () => {
       .find((record) => record.directory === GIT_DIR)
       ?.callback(null, [{ path: path.join(GIT_DIR, "packed-refs"), type: "update" }]);
     await vi.advanceTimersByTimeAsync(1_000);
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(getCheckoutSnapshotFacts).toHaveBeenCalledTimes(2);
     });
 
@@ -624,7 +633,7 @@ describe("WorkspaceGitService checkout observation", () => {
     const listener = vi.fn();
     const subscription = service.registerWorkspace({ cwd: REPO_CWD }, listener);
     await service.getSnapshot(REPO_CWD);
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(runGitFetch).toHaveBeenCalledTimes(1);
       expect(service.getMetrics().fetchInFlightCount).toBe(1);
     });
@@ -637,11 +646,11 @@ describe("WorkspaceGitService checkout observation", () => {
         { path: path.join(GIT_DIR, "refs", "remotes", "origin", "main"), type: "create" },
       ]);
     releaseFetch.resolve();
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(service.getMetrics().fetchInFlightCount).toBe(0);
     });
     await vi.advanceTimersByTimeAsync(1_000);
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(getCheckoutRefDerivedState).toHaveBeenCalledTimes(1);
     });
 
@@ -690,7 +699,7 @@ describe("WorkspaceGitService checkout observation", () => {
     });
     const subscription = service.registerWorkspace({ cwd: REPO_CWD }, vi.fn());
     await fetchWindowOpen.promise;
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(getCheckoutSnapshotFacts).toHaveBeenCalledTimes(1);
     });
 
@@ -742,7 +751,7 @@ describe("WorkspaceGitService checkout observation", () => {
         runGitFetch,
       });
       const subscription = service.registerWorkspace({ cwd: REPO_CWD }, vi.fn());
-      await vi.waitFor(() => {
+      await settled(() => {
         expect(runGitFetch).toHaveBeenCalledTimes(1);
         expect(getWatcherRecordsForDirectory(watcher, GIT_DIR)).toHaveLength(1);
       });
@@ -752,11 +761,11 @@ describe("WorkspaceGitService checkout observation", () => {
         .find((record) => record.directory === GIT_DIR)
         ?.callback(null, [{ path: path.join(GIT_DIR, "packed-refs"), type: "update" }]);
       releaseFetch.resolve();
-      await vi.waitFor(() => {
+      await settled(() => {
         expect(service.getMetrics().fetchInFlightCount).toBe(0);
       });
       await vi.advanceTimersByTimeAsync(1_000);
-      await vi.waitFor(() => {
+      await settled(() => {
         expect(getCheckoutSnapshotFacts).toHaveBeenCalledTimes(2);
       });
 
@@ -793,7 +802,7 @@ describe("WorkspaceGitService checkout observation", () => {
     });
     const subscription = service.registerWorkspace({ cwd: REPO_CWD }, vi.fn());
     await afterSnapshot.promise;
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(getCheckoutSnapshotFacts).toHaveBeenCalledTimes(1);
     });
 
@@ -803,11 +812,11 @@ describe("WorkspaceGitService checkout observation", () => {
         { path: path.join(GIT_DIR, "refs", "remotes", "origin", "main"), type: "delete" },
       ]);
     releaseFetch.resolve();
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(service.getMetrics().fetchInFlightCount).toBe(0);
     });
     await vi.advanceTimersByTimeAsync(1_000);
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(getCheckoutSnapshotFacts).toHaveBeenCalledTimes(2);
     });
     expect(getCheckoutRefDerivedState).not.toHaveBeenCalled();
@@ -845,7 +854,7 @@ describe("WorkspaceGitService checkout observation", () => {
       }),
     });
     const subscription = service.registerWorkspace({ cwd: REPO_CWD }, vi.fn());
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(service.getMetrics().fetchInFlightCount).toBe(0);
       expect(getCheckoutSnapshotFacts).toHaveBeenCalledTimes(1);
     });
@@ -866,7 +875,7 @@ describe("WorkspaceGitService checkout observation", () => {
       { path: path.join(GIT_DIR, "refs", "remotes", "origin", "main"), type: "create" },
     ]);
     await vi.advanceTimersByTimeAsync(1_000);
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(getCheckoutRefDerivedState).toHaveBeenCalledTimes(1);
     });
     expect(getCheckoutSnapshotFacts).toHaveBeenCalledTimes(1);
@@ -919,13 +928,13 @@ describe("WorkspaceGitService checkout observation", () => {
     const subscription = service.registerWorkspace({ cwd: REPO_CWD }, vi.fn());
 
     await service.getSnapshot(REPO_CWD);
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(runGitFetch).toHaveBeenCalledTimes(1);
       expect(service.getMetrics().fetchInFlightCount).toBe(0);
     });
     expect(service.getMetrics().workspaceRefreshInFlightCount).toBe(0);
     await vi.advanceTimersByTimeAsync(1_000);
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(getCheckoutRefDerivedState).toHaveBeenCalledTimes(1);
     });
 
@@ -938,7 +947,7 @@ describe("WorkspaceGitService checkout observation", () => {
     expect(service.getMetrics().workspaceRefreshQueuedCount).toBe(1);
 
     firstRefRefresh.resolve(createCheckoutStatus(REPO_CWD, { currentBranch: "feature" }));
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(getCheckoutRefDerivedState).toHaveBeenCalledTimes(2);
       expect(service.getMetrics().workspaceRefreshInFlightCount).toBe(0);
     });
@@ -983,13 +992,13 @@ describe("WorkspaceGitService checkout observation", () => {
     await fetchSnapshotRead.promise;
     // Observation setup also reads facts. Wait for the initial snapshot to be
     // published before injecting an event that must produce a second refresh.
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(workspaceRuntimeStore.get(REPO_CWD)?.git.currentBranch).toBe("feature");
       expect(service.getMetrics().workspaceRefreshInFlightCount).toBe(0);
     });
     expect(getCheckoutSnapshotFacts).toHaveBeenCalledTimes(1);
 
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(getWatcherRecordsForDirectory(watcher, GIT_DIR)).toHaveLength(1);
     });
     const [repoWatcher] = getWatcherRecordsForDirectory(watcher, GIT_DIR);
@@ -998,11 +1007,11 @@ describe("WorkspaceGitService checkout observation", () => {
       { path: path.join(GIT_DIR, "refs", "remotes", "origin", "main"), type: "update" },
     ]);
     releaseFetch.resolve();
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(service.getMetrics().fetchInFlightCount).toBe(0);
     });
     await vi.advanceTimersByTimeAsync(1_000);
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(getCheckoutSnapshotFacts).toHaveBeenCalledTimes(2);
     });
 
@@ -1033,12 +1042,12 @@ describe("WorkspaceGitService checkout observation", () => {
     }));
     const service = createService(watcher, { getCheckoutSnapshotFacts, runGitFetch });
     const subscription = service.registerWorkspace({ cwd: REPO_CWD }, vi.fn());
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(getCheckoutSnapshotFacts).toHaveBeenCalledTimes(1);
     });
 
     releaseInitialFacts.resolve();
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(getWatcherRecordsForDirectory(watcher, GIT_DIR)).toHaveLength(1);
       expect(service.getMetrics().workspaceRefreshInFlightCount).toBe(0);
       expect(service.getMetrics().workspaceObservationSetupInFlightCount).toBe(0);
@@ -1051,7 +1060,7 @@ describe("WorkspaceGitService checkout observation", () => {
       { path: path.join(GIT_DIR, "refs", "remotes", "origin", "main"), type: "update" },
     ]);
     await vi.advanceTimersByTimeAsync(1_000);
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(getCheckoutSnapshotFacts).toHaveBeenCalledTimes(2);
     });
 
@@ -1069,7 +1078,7 @@ describe("WorkspaceGitService checkout observation", () => {
     const first = service.registerWorkspace({ cwd: WORKTREE_A }, vi.fn());
     const second = service.registerWorkspace({ cwd: WORKTREE_B }, vi.fn());
 
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(service.getMetrics()).toMatchObject({
         repositoryTargetCount: 1,
         repositoryWorkspaceLinkCount: 2,
@@ -1103,7 +1112,7 @@ describe("WorkspaceGitService checkout observation", () => {
       },
     ]);
     await vi.advanceTimersByTimeAsync(1_000);
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(getCalledCwds(getCheckoutStatus)).toEqual([WORKTREE_A]);
     });
     getCheckoutStatus.mockClear();
@@ -1112,7 +1121,7 @@ describe("WorkspaceGitService checkout observation", () => {
       { path: path.join(GIT_DIR, "refs", "heads", "main"), type: "update" },
     ]);
     await vi.advanceTimersByTimeAsync(1_000);
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(getCalledCwds(getCheckoutStatus).sort()).toEqual([WORKTREE_A, WORKTREE_B].sort());
     });
 
@@ -1131,7 +1140,7 @@ describe("WorkspaceGitService checkout observation", () => {
     const main = service.registerWorkspace({ cwd: REPO_CWD }, vi.fn());
     const linked = service.registerWorkspace({ cwd: WORKTREE_A }, vi.fn());
 
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(service.getMetrics()).toMatchObject({
         repositoryTargetCount: 1,
         repositoryWorkspaceLinkCount: 2,
@@ -1144,7 +1153,7 @@ describe("WorkspaceGitService checkout observation", () => {
       .find((record) => record.directory === GIT_DIR)
       ?.callback(null, [{ path: path.join(GIT_DIR, "index"), type: "update" }]);
     await vi.advanceTimersByTimeAsync(1_000);
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(getCalledCwds(getCheckoutStatus)).toEqual([REPO_CWD]);
     });
 
@@ -1176,7 +1185,7 @@ describe("WorkspaceGitService checkout observation", () => {
     const first = service.registerWorkspace({ cwd: WORKTREE_A }, vi.fn());
     const second = service.registerWorkspace({ cwd: WORKTREE_B }, vi.fn());
 
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(service.getMetrics()).toMatchObject({
         repositoryTargetCount: 1,
         repositoryWorkspaceLinkCount: 2,
@@ -1194,7 +1203,7 @@ describe("WorkspaceGitService checkout observation", () => {
         },
       ]);
     await vi.advanceTimersByTimeAsync(1_000);
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(getCalledCwds(getCheckoutStatus).sort()).toEqual([WORKTREE_A, WORKTREE_B].sort());
     });
 
@@ -1211,7 +1220,7 @@ describe("WorkspaceGitService checkout observation", () => {
     const listener = vi.fn();
     const subscription = service.registerWorkspace({ cwd: REPO_CWD }, listener);
 
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(service.getMetrics().workspaceObservationSetupInFlightCount).toBe(0);
       expect(service.getMetrics().workspaceRefreshInFlightCount).toBe(0);
     });
@@ -1265,7 +1274,7 @@ describe("WorkspaceGitService checkout observation", () => {
       diffListener,
     );
 
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(service.getMetrics().workspaceObservationSetupInFlightCount).toBe(0);
       expect(service.getMetrics().workspaceRefreshInFlightCount).toBe(0);
     });
@@ -1277,7 +1286,7 @@ describe("WorkspaceGitService checkout observation", () => {
       .find((record) => record.directory === GIT_DIR)
       ?.callback(null, [{ path: path.join(GIT_DIR, "index"), type: "update" }]);
     await vi.advanceTimersByTimeAsync(1_000);
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(summaryListener).toHaveBeenLastCalledWith(
         expect.objectContaining({
           git: expect.objectContaining({
@@ -1320,7 +1329,7 @@ describe("WorkspaceGitService checkout observation", () => {
       vi.fn(),
     );
 
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(service.getMetrics().workspaceObservationSetupInFlightCount).toBe(0);
     });
     expect(getCheckoutDiff).toHaveBeenCalledTimes(1);
@@ -1337,7 +1346,7 @@ describe("WorkspaceGitService checkout observation", () => {
       ?.callback(null, [{ path: path.join(GIT_DIR, "packed-refs"), type: "update" }]);
     await vi.advanceTimersByTimeAsync(1_000);
     await vi.advanceTimersByTimeAsync(150);
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(getCheckoutDiff).toHaveBeenCalledTimes(2);
     });
 
@@ -1364,14 +1373,14 @@ describe("WorkspaceGitService checkout observation", () => {
 
     await service.getSnapshot(REPO_CWD);
     const subscription = service.registerWorkspace({ cwd: REPO_CWD }, listener);
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(service.getMetrics().workspaceObservationSetupInFlightCount).toBe(0);
     });
 
     const edit = { path: path.join(REPO_CWD, "tracked.txt"), type: "update" as const };
     watcher.records[0]?.callback(null, [edit]);
     await vi.advanceTimersByTimeAsync(1_000);
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(getCheckoutStatus).toHaveBeenCalledTimes(2);
     });
 
@@ -1382,7 +1391,7 @@ describe("WorkspaceGitService checkout observation", () => {
     expect(service.getMetrics().workspaceRefreshQueuedCount).toBe(1);
 
     firstRefresh.resolve(createCheckoutStatus(REPO_CWD, { isDirty: true }));
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(getCheckoutStatus).toHaveBeenCalledTimes(3);
       expect(service.getMetrics().workspaceRefreshInFlightCount).toBe(0);
     });
@@ -1419,14 +1428,14 @@ describe("WorkspaceGitService checkout observation", () => {
 
     await service.getSnapshot(REPO_CWD);
     const subscription = service.registerWorkspace({ cwd: REPO_CWD }, listener);
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(service.getMetrics().workspaceObservationSetupInFlightCount).toBe(0);
     });
 
     const edit = { path: path.join(REPO_CWD, "tracked.txt"), type: "update" as const };
     watcher.records[0]?.callback(null, [edit]);
     await vi.advanceTimersByTimeAsync(1_000);
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(getCheckoutStatus).toHaveBeenCalledTimes(2);
     });
 
@@ -1435,7 +1444,7 @@ describe("WorkspaceGitService checkout observation", () => {
     expect(service.getMetrics().workspaceRefreshQueuedCount).toBe(1);
 
     failedRefresh.reject(new Error("transient Git read failure"));
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(getCheckoutStatus).toHaveBeenCalledTimes(3);
       expect(service.getMetrics().workspaceRefreshInFlightCount).toBe(0);
     });
@@ -1487,7 +1496,7 @@ describe("WorkspaceGitService checkout observation", () => {
     });
     const subscriptions = worktrees.map((cwd) => service.registerWorkspace({ cwd }, vi.fn()));
 
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(service.getMetrics().workspaceObservationSetupInFlightCount).toBe(0);
       expect(service.getMetrics().workingTreeWatchSetupInFlightCount).toBe(0);
       expect(runGitFetch).toHaveBeenCalledTimes(1);
@@ -1506,11 +1515,11 @@ describe("WorkspaceGitService checkout observation", () => {
 
     subscriptions[0]?.unsubscribe();
     fetch.resolve();
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(service.getMetrics().fetchInFlightCount).toBe(0);
     });
     await vi.advanceTimersByTimeAsync(180_000);
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(runGitFetch).toHaveBeenCalledTimes(2);
     });
     expect(runGitFetch).toHaveBeenLastCalledWith(
@@ -1544,7 +1553,7 @@ describe("WorkspaceGitService checkout observation", () => {
     service.onSnapshotUpdated((snapshot) => workspaceRuntimeStore.set(snapshot));
     const subscription = service.registerWorkspace({ cwd: REPO_CWD }, vi.fn());
 
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(watcher.subscribe).toHaveBeenCalledWith(
         REPO_CWD,
         expect.any(Function),
@@ -1557,7 +1566,7 @@ describe("WorkspaceGitService checkout observation", () => {
       expect(getCheckoutStatus).toHaveBeenCalledTimes(1);
     });
     await vi.advanceTimersByTimeAsync(7_000);
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(getCheckoutStatus).toHaveBeenCalledTimes(2);
     });
 
@@ -1568,11 +1577,11 @@ describe("WorkspaceGitService checkout observation", () => {
     expect(getPullRequestStatus).not.toHaveBeenCalled();
 
     blockedPoll.resolve(createCheckoutStatus(REPO_CWD, { isDirty: true }));
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(service.getMetrics().workspaceRefreshInFlightCount).toBe(0);
     });
     await vi.advanceTimersByTimeAsync(5_000);
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(getCheckoutStatus).toHaveBeenCalledTimes(3);
     });
 
@@ -1589,7 +1598,7 @@ describe("WorkspaceGitService checkout observation", () => {
     const service = createService(watcher, { getCheckoutStatus });
     const subscription = service.registerWorkspace({ cwd: REPO_CWD }, vi.fn());
 
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(service.getMetrics().workingTreeWatchTargetCount).toBe(1);
       expect(getCheckoutStatus).toHaveBeenCalledTimes(1);
     });
@@ -1629,7 +1638,7 @@ describe("WorkspaceGitService checkout observation", () => {
     const service = createService(watcher, { getCheckoutStatus });
     const subscription = service.registerWorkspace({ cwd: REPO_CWD }, vi.fn());
 
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(watcher.subscribe).toHaveBeenCalledWith(
         GIT_DIR,
         expect.any(Function),
@@ -1654,7 +1663,7 @@ describe("WorkspaceGitService checkout observation", () => {
       [60_000, 6],
     ] as const) {
       await vi.advanceTimersByTimeAsync(elapsedMs);
-      await vi.waitFor(() => {
+      await settled(() => {
         expect(pollCount()).toBe(expectedPolls);
         expect(service.getMetrics().workspaceRefreshInFlightCount).toBe(0);
       });
@@ -1662,9 +1671,9 @@ describe("WorkspaceGitService checkout observation", () => {
 
     isDirty = true;
     await vi.advanceTimersByTimeAsync(60_000);
-    await vi.waitFor(() => expect(pollCount()).toBe(7));
+    await settled(() => expect(pollCount()).toBe(7));
     await vi.advanceTimersByTimeAsync(5_000);
-    await vi.waitFor(() => expect(pollCount()).toBe(8));
+    await settled(() => expect(pollCount()).toBe(8));
 
     subscription.unsubscribe();
     service.dispose();
@@ -1714,7 +1723,7 @@ describe("WorkspaceGitService checkout observation", () => {
     service.onSnapshotUpdated((snapshot) => workspaceRuntimeStore.set(snapshot));
     const summarySubscription = service.registerWorkspace({ cwd: REPO_CWD }, vi.fn());
 
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(workspaceRuntimeStore.get(REPO_CWD)?.git.isGit).toBe(false);
       expect(service.getMetrics()).toMatchObject({
         workspaceObservationSetupInFlightCount: 0,
@@ -1725,7 +1734,7 @@ describe("WorkspaceGitService checkout observation", () => {
 
     isGit = true;
     await vi.advanceTimersByTimeAsync(5_000);
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(workspaceRuntimeStore.get(REPO_CWD)?.git.isGit).toBe(true);
       expect(service.getMetrics()).toMatchObject({
         repositoryTargetCount: 1,
@@ -1767,7 +1776,7 @@ describe("WorkspaceGitService checkout observation", () => {
     service.onSnapshotUpdated((snapshot) => workspaceRuntimeStore.set(snapshot));
     const subscription = service.registerWorkspace({ cwd: REPO_CWD }, vi.fn());
 
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(workspaceRuntimeStore.get(REPO_CWD)).not.toBeNull();
       expect(service.getMetrics().workspaceObservationSetupInFlightCount).toBe(0);
     });
@@ -1778,7 +1787,7 @@ describe("WorkspaceGitService checkout observation", () => {
     expect(checkoutWatcher?.unsubscribe).toHaveBeenCalledTimes(1);
     expect(service.getMetrics().watcherErrorCallbackCount).toBe(1);
     await vi.advanceTimersByTimeAsync(1_000);
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(getCheckoutStatus).toHaveBeenCalledTimes(2);
     });
 
@@ -1787,13 +1796,13 @@ describe("WorkspaceGitService checkout observation", () => {
 
     ignoredDirectories = "node_modules/\nbuild/\n";
     await vi.advanceTimersByTimeAsync(29_000);
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(getWatcherRecordsForDirectory(watcher, REPO_CWD)).toHaveLength(2);
     });
     const recoveredWatcher = getWatcherRecordsForDirectory(watcher, REPO_CWD)[1];
     expect(recoveredWatcher?.ignore).toContain(path.join(REPO_CWD, "build"));
     await vi.advanceTimersByTimeAsync(1_000);
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(service.getMetrics().workspaceRefreshInFlightCount).toBe(0);
     });
     const statusCallsAfterRecovery = getCheckoutStatus.mock.calls.length;
@@ -1801,7 +1810,7 @@ describe("WorkspaceGitService checkout observation", () => {
       { path: path.join(REPO_CWD, "recovered.txt"), type: "update" },
     ]);
     await vi.advanceTimersByTimeAsync(1_000);
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(getCheckoutStatus).toHaveBeenCalledTimes(statusCallsAfterRecovery + 1);
     });
     const statusCallsAfterEvent = getCheckoutStatus.mock.calls.length;
@@ -1833,7 +1842,7 @@ describe("WorkspaceGitService checkout observation", () => {
     );
     const subscription = service.registerWorkspace({ cwd: REPO_CWD }, vi.fn());
 
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(service.getMetrics().workspaceObservationSetupInFlightCount).toBe(0);
     });
     const repositoryWatcher = getWatcherRecordsForDirectory(watcher, GIT_DIR)[0];
@@ -1845,7 +1854,7 @@ describe("WorkspaceGitService checkout observation", () => {
 
     const statusCallsBeforePoll = getCheckoutStatus.mock.calls.length;
     await vi.advanceTimersByTimeAsync(5_000);
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(getCheckoutStatus.mock.calls.length).toBeGreaterThan(statusCallsBeforePoll);
     });
 
@@ -1871,11 +1880,11 @@ describe("WorkspaceGitService checkout observation", () => {
     });
 
     const subscription = service.registerWorkspace({ cwd: REPO_CWD }, vi.fn());
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(watcher.subscribe).toHaveBeenCalledTimes(1);
     });
     await vi.advanceTimersByTimeAsync(35_000);
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(service.getMetrics().workingTreeWatchSetupInFlightCount).toBe(0);
       expect(service.getMetrics().workspaceObservationSetupAdmissionActiveCount).toBe(0);
     });
@@ -1885,14 +1894,14 @@ describe("WorkspaceGitService checkout observation", () => {
       updateIgnore: vi.fn(async () => {}),
       unsubscribe: erroredUnsubscribe,
     });
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(service.getMetrics().workspaceObservationSetupInFlightCount).toBe(0);
     });
     const statusCallsAfterSetup = getCheckoutStatus.mock.calls.length;
     await vi.advanceTimersByTimeAsync(29_000);
     expect(getWatcherSubscribeCallCount(watcher, REPO_CWD)).toBe(1);
     await vi.advanceTimersByTimeAsync(1_000);
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(getWatcherSubscribeCallCount(watcher, REPO_CWD)).toBe(2);
     });
     expect(erroredUnsubscribe).toHaveBeenCalledTimes(1);
@@ -1933,7 +1942,7 @@ describe("WorkspaceGitService checkout observation", () => {
     });
     const subscription = service.registerWorkspace({ cwd: REPO_CWD }, vi.fn());
 
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(service.getMetrics().workspaceObservationSetupInFlightCount).toBe(0);
     });
     const repositoryWatcher = watcher.records.find((record) => record.directory === GIT_DIR);
@@ -1946,19 +1955,19 @@ describe("WorkspaceGitService checkout observation", () => {
 
     const statusCallsBeforeReconciliation = getCheckoutStatus.mock.calls.length;
     await vi.advanceTimersByTimeAsync(1_000);
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(getCheckoutStatus).toHaveBeenCalledTimes(statusCallsBeforeReconciliation + 1);
     });
 
     await vi.advanceTimersByTimeAsync(29_000);
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(getWatcherRecordsForDirectory(watcher, GIT_DIR)).toHaveLength(2);
     });
     const recoveredWatcher = getWatcherRecordsForDirectory(watcher, GIT_DIR)[1];
     const statusCallsAfterRecovery = getCheckoutStatus.mock.calls.length;
     recoveredWatcher?.callback(null, [{ path: path.join(GIT_DIR, "HEAD"), type: "update" }]);
     await vi.advanceTimersByTimeAsync(1_000);
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(getCheckoutStatus).toHaveBeenCalledTimes(statusCallsAfterRecovery + 1);
     });
     const statusCallsAfterEvent = getCheckoutStatus.mock.calls.length;
@@ -1978,7 +1987,7 @@ describe("WorkspaceGitService checkout observation", () => {
     });
     const subscription = service.registerWorkspace({ cwd: REPO_CWD }, vi.fn());
 
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(service.getMetrics().workspaceObservationSetupInFlightCount).toBe(0);
     });
     const checkoutWatcher = getWatcherRecordsForDirectory(watcher, REPO_CWD)[0];
@@ -1993,7 +2002,7 @@ describe("WorkspaceGitService checkout observation", () => {
     );
     const statusCallsAfterLadder = getCheckoutStatus.mock.calls.length;
     await vi.advanceTimersByTimeAsync(300_000);
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(getWatcherSubscribeCallCount(watcher, REPO_CWD)).toBe(
         WATCH_RECOVERY_LADDER_DELAYS_MS.length + 2,
       );
@@ -2013,7 +2022,7 @@ describe("WorkspaceGitService checkout observation", () => {
     });
     const subscription = service.registerWorkspace({ cwd: REPO_CWD }, vi.fn());
 
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(service.getMetrics().workspaceObservationSetupInFlightCount).toBe(0);
     });
     getWatcherRecordsForDirectory(watcher, GIT_DIR)[0]?.callback(
@@ -2029,7 +2038,7 @@ describe("WorkspaceGitService checkout observation", () => {
     );
     const statusCallsAfterLadder = getCheckoutStatus.mock.calls.length;
     await vi.advanceTimersByTimeAsync(300_000);
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(getWatcherSubscribeCallCount(watcher, GIT_DIR)).toBe(
         WATCH_RECOVERY_LADDER_DELAYS_MS.length + 2,
       );
@@ -2059,23 +2068,23 @@ describe("WorkspaceGitService checkout observation", () => {
     });
     const subscription = service.registerWorkspace({ cwd: REPO_CWD }, vi.fn());
 
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(service.getMetrics().workspaceObservationSetupInFlightCount).toBe(0);
     });
     const checkoutWatcher = getWatcherRecordsForDirectory(watcher, REPO_CWD)[0];
     checkoutWatcher?.callback(new Error("watcher stopped"), []);
 
     await vi.advanceTimersByTimeAsync(30_000);
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(getWatcherRecordsForDirectory(watcher, REPO_CWD)).toHaveLength(2);
     });
     await vi.advanceTimersByTimeAsync(1_000);
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(service.getMetrics().workspaceRefreshInFlightCount).toBe(0);
     });
     const statusCallsAfterRecovery = getCheckoutStatus.mock.calls.length;
     await vi.advanceTimersByTimeAsync(5_000);
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(getCheckoutStatus.mock.calls.length).toBeGreaterThan(statusCallsAfterRecovery);
     });
 
@@ -2103,7 +2112,7 @@ describe("WorkspaceGitService checkout observation", () => {
     });
     const subscription = service.registerWorkspace({ cwd: REPO_CWD }, vi.fn());
 
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(getWatcherRecordsForDirectory(watcher, REPO_CWD)).toHaveLength(1);
       expect(service.getMetrics().workspaceObservationSetupInFlightCount).toBe(0);
     });
@@ -2112,12 +2121,12 @@ describe("WorkspaceGitService checkout observation", () => {
 
     ignoredDirectories = "node_modules/\nbuild/\n";
     checkoutWatcher?.callback(null, [{ path: path.join(REPO_CWD, ".gitignore"), type: "update" }]);
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(runGitCommand).toHaveBeenCalledTimes(3);
       expect(checkoutWatcher?.updateIgnore).toHaveBeenCalledTimes(1);
     });
     await vi.advanceTimersByTimeAsync(1_000);
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(service.getMetrics().workspaceRefreshInFlightCount).toBe(0);
     });
 
@@ -2132,7 +2141,7 @@ describe("WorkspaceGitService checkout observation", () => {
 
     checkoutWatcher?.callback(null, [{ path: path.join(REPO_CWD, "tracked.txt"), type: "update" }]);
     await vi.advanceTimersByTimeAsync(1_000);
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(getCheckoutStatus).toHaveBeenCalledTimes(statusCallsAfterRefresh + 1);
     });
 
@@ -2211,7 +2220,7 @@ describe("WorkspaceGitService checkout observation", () => {
     });
     const subscription = service.registerWorkspace({ cwd: REPO_CWD }, vi.fn());
 
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(getWatcherRecordsForDirectory(watcher, REPO_CWD)).toHaveLength(1);
       expect(service.getMetrics().workspaceObservationSetupInFlightCount).toBe(0);
     });
@@ -2225,7 +2234,7 @@ describe("WorkspaceGitService checkout observation", () => {
     ]);
     await vi.advanceTimersByTimeAsync(2_000);
 
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(checkoutWatcher?.updateIgnore).toHaveBeenCalledWith(
         expect.arrayContaining([path.join(REPO_CWD, "deps")]),
       );
@@ -2273,7 +2282,7 @@ describe("WorkspaceGitService checkout observation", () => {
     });
     const subscription = service.registerWorkspace({ cwd: REPO_CWD }, vi.fn());
 
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(getWatcherRecordsForDirectory(watcher, REPO_CWD)).toHaveLength(1);
       expect(service.getMetrics().workspaceObservationSetupInFlightCount).toBe(0);
     });
@@ -2287,7 +2296,7 @@ describe("WorkspaceGitService checkout observation", () => {
       { path: path.join(REPO_CWD, "deps", "package-a", "index.js"), type: "create" },
     ]);
     await vi.advanceTimersByTimeAsync(2_000);
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(lsFilesCallCount).toBe(2);
     });
     // The failed refresh must not have applied "deps" to the live watcher.
@@ -2300,7 +2309,7 @@ describe("WorkspaceGitService checkout observation", () => {
       { path: path.join(REPO_CWD, "deps", "package-a", "index2.js"), type: "create" },
     ]);
     await vi.advanceTimersByTimeAsync(2_000);
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(lsFilesCallCount).toBe(3);
       expect(checkoutWatcher?.updateIgnore).toHaveBeenCalledWith(
         expect.arrayContaining([path.join(REPO_CWD, "deps")]),
@@ -2326,7 +2335,7 @@ describe("WorkspaceGitService checkout observation", () => {
       runGitCommand,
     });
     const subscription = service.registerWorkspace({ cwd: REPO_CWD }, vi.fn());
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(getWatcherRecordsForDirectory(watcher, REPO_CWD)).toHaveLength(1);
       expect(service.getMetrics().workspaceObservationSetupInFlightCount).toBe(0);
     });
@@ -2397,7 +2406,7 @@ describe("WorkspaceGitService checkout observation", () => {
       runGitCommand,
     });
     const subscription = service.registerWorkspace({ cwd: REPO_CWD }, vi.fn());
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(getWatcherRecordsForDirectory(watcher, REPO_CWD)).toHaveLength(1);
       expect(service.getMetrics().workspaceObservationSetupInFlightCount).toBe(0);
     });
@@ -2410,7 +2419,7 @@ describe("WorkspaceGitService checkout observation", () => {
     // First sight of `deps`: marks it known and schedules one debounced refresh.
     checkoutWatcher?.callback(null, [{ path: path.join(depsDir, "index.js"), type: "create" }]);
     await vi.advanceTimersByTimeAsync(2_000);
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(lsFilesCallCount()).toBeGreaterThan(lsFilesAtSetup);
     });
     const lsFilesAfterDepsDiscovery = lsFilesCallCount();
@@ -2421,7 +2430,7 @@ describe("WorkspaceGitService checkout observation", () => {
     const nestedDir = path.join(depsDir, "nested");
     checkoutWatcher?.callback(null, [{ path: path.join(nestedDir, "index.js"), type: "create" }]);
     await vi.advanceTimersByTimeAsync(2_000);
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(lsFilesCallCount()).toBeGreaterThan(lsFilesAfterDepsDiscovery);
     });
     const lsFilesAfterNestedDiscovery = lsFilesCallCount();
@@ -2442,7 +2451,7 @@ describe("WorkspaceGitService checkout observation", () => {
       { path: path.join(depsDir, "reinstalled.js"), type: "create" },
     ]);
     await vi.advanceTimersByTimeAsync(2_000);
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(lsFilesCallCount()).toBeGreaterThan(lsFilesAfterNestedDiscovery);
     });
     const lsFilesAfterDepsRediscovery = lsFilesCallCount();
@@ -2453,7 +2462,7 @@ describe("WorkspaceGitService checkout observation", () => {
       { path: path.join(nestedDir, "reinstalled.js"), type: "create" },
     ]);
     await vi.advanceTimersByTimeAsync(2_000);
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(lsFilesCallCount()).toBeGreaterThan(lsFilesAfterDepsRediscovery);
     });
 
@@ -2475,7 +2484,7 @@ describe("WorkspaceGitService checkout observation", () => {
       runGitCommand,
     });
     const subscription = service.registerWorkspace({ cwd: REPO_CWD }, vi.fn());
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(getWatcherRecordsForDirectory(watcher, REPO_CWD)).toHaveLength(1);
       expect(service.getMetrics().workspaceObservationSetupInFlightCount).toBe(0);
     });
@@ -2488,7 +2497,7 @@ describe("WorkspaceGitService checkout observation", () => {
     const markerDir = path.join(REPO_CWD, "marker");
     checkoutWatcher?.callback(null, [{ path: path.join(markerDir, "file.js"), type: "create" }]);
     await vi.advanceTimersByTimeAsync(2_000);
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(lsFilesCallCount()).toBeGreaterThan(lsFilesAtSetup);
     });
     const lsFilesAfterMarker = lsFilesCallCount();
@@ -2506,7 +2515,7 @@ describe("WorkspaceGitService checkout observation", () => {
     }));
     checkoutWatcher?.callback(null, floodEvents);
     await vi.advanceTimersByTimeAsync(2_000);
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(lsFilesCallCount()).toBeGreaterThan(lsFilesAfterMarker);
     });
     const lsFilesAfterFlood = lsFilesCallCount();
@@ -2542,7 +2551,7 @@ describe("WorkspaceGitService checkout observation", () => {
       runGitCommand,
     });
     const subscription = service.registerWorkspace({ cwd: REPO_CWD }, vi.fn());
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(getWatcherRecordsForDirectory(watcher, REPO_CWD)).toHaveLength(1);
       expect(service.getMetrics().workspaceObservationSetupInFlightCount).toBe(0);
     });
@@ -2595,7 +2604,7 @@ describe("WorkspaceGitService checkout observation", () => {
     });
     const subscription = service.registerWorkspace({ cwd: REPO_CWD }, vi.fn());
 
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(getWatcherRecordsForDirectory(watcher, REPO_CWD)).toHaveLength(1);
       expect(service.getMetrics().workspaceObservationSetupInFlightCount).toBe(0);
     });
@@ -2603,7 +2612,7 @@ describe("WorkspaceGitService checkout observation", () => {
 
     ignoredDirectories = "node_modules/\n";
     originalWatcher?.callback(null, [{ path: path.join(REPO_CWD, ".gitignore"), type: "update" }]);
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(originalWatcher?.updateIgnore).toHaveBeenCalledTimes(1);
       expect(service.getMetrics().workspaceRefreshInFlightCount).toBe(0);
     });
@@ -2616,7 +2625,7 @@ describe("WorkspaceGitService checkout observation", () => {
       { path: path.join(REPO_CWD, "build", "output.js"), type: "update" },
     ]);
     await vi.advanceTimersByTimeAsync(1_000);
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(getCheckoutStatus).toHaveBeenCalledTimes(statusCallsAfterRefresh + 1);
     });
 
@@ -2637,7 +2646,7 @@ describe("WorkspaceGitService checkout observation", () => {
     const service = createService(watcher, { runGitCommand });
     const subscription = service.registerWorkspace({ cwd: REPO_CWD }, vi.fn());
 
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(service.getMetrics().workspaceObservationSetupInFlightCount).toBe(0);
     });
     const checkoutWatcher = getWatcherRecordsForDirectory(watcher, REPO_CWD)[0];
@@ -2647,7 +2656,7 @@ describe("WorkspaceGitService checkout observation", () => {
     repositoryWatcher?.callback(null, [
       { path: path.join(GIT_DIR, "info", "exclude"), type: "update" },
     ]);
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(checkoutWatcher?.updateIgnore).toHaveBeenCalledTimes(1);
     });
     expect(checkoutWatcher?.ignore).toContain(path.join(REPO_CWD, "build"));
@@ -2689,12 +2698,12 @@ describe("WorkspaceGitService checkout observation", () => {
     const service = createService(watcher, { runGitCommand });
     const subscription = service.registerWorkspace({ cwd: REPO_CWD }, vi.fn());
 
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(service.getMetrics().workspaceObservationSetupInFlightCount).toBe(0);
     });
     const checkoutWatcher = getWatcherRecordsForDirectory(watcher, REPO_CWD)[0];
     checkoutWatcher?.callback(null, [{ path: path.join(REPO_CWD, ".gitignore"), type: "update" }]);
-    await vi.waitFor(() => expect(lsFilesCallCount).toBe(2));
+    await settled(() => expect(lsFilesCallCount).toBe(2));
     checkoutWatcher?.callback(null, [{ path: path.join(REPO_CWD, ".gitignore"), type: "update" }]);
     blockedRefresh.resolve({
       stdout: "node_modules/\n",
@@ -2704,7 +2713,7 @@ describe("WorkspaceGitService checkout observation", () => {
       signal: null,
     });
 
-    await vi.waitFor(() => expect(lsFilesCallCount).toBe(3));
+    await settled(() => expect(lsFilesCallCount).toBe(3));
     expect(checkoutWatcher?.ignore).toContain(path.join(REPO_CWD, "build"));
 
     subscription.unsubscribe();
@@ -2734,7 +2743,7 @@ describe("WorkspaceGitService checkout observation", () => {
     );
     const subscription = service.registerWorkspace({ cwd: REPO_CWD }, vi.fn());
 
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(getWatcherRecordsForDirectory(watcher, REPO_CWD)).toHaveLength(1);
       expect(service.getMetrics().workspaceObservationSetupInFlightCount).toBe(0);
     });
@@ -2743,7 +2752,7 @@ describe("WorkspaceGitService checkout observation", () => {
     ignoredDirectories = "node_modules/\n";
 
     checkoutWatcher?.callback(null, [{ path: path.join(REPO_CWD, ".gitignore"), type: "update" }]);
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(logger.warn).toHaveBeenCalledWith(
         expect.objectContaining({ reason: "watcher_update_failed" }),
         "Working tree watcher unavailable; using bounded polling fallback",
@@ -2752,11 +2761,11 @@ describe("WorkspaceGitService checkout observation", () => {
     expect(service.getMetrics().watcherErrorCallbackCount).toBe(0);
     const statusCallsBeforePoll = getCheckoutStatus.mock.calls.length;
     await vi.advanceTimersByTimeAsync(5_000);
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(getCheckoutStatus.mock.calls.length).toBeGreaterThan(statusCallsBeforePoll);
     });
     await vi.advanceTimersByTimeAsync(25_000);
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(getWatcherRecordsForDirectory(watcher, REPO_CWD)).toHaveLength(2);
     });
 
@@ -2798,7 +2807,7 @@ describe("WorkspaceGitService checkout observation", () => {
       diffListener,
     );
 
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(workspaceRuntimeStore.get(REPO_CWD)).not.toBeNull();
       expect(service.getMetrics().workspaceObservationSetupInFlightCount).toBe(0);
     });
@@ -2810,7 +2819,7 @@ describe("WorkspaceGitService checkout observation", () => {
       { path: path.join(REPO_CWD, "tracked.txt"), type: "update" },
     ]);
     await vi.advanceTimersByTimeAsync(1_000);
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(listener).toHaveBeenLastCalledWith(
         expect.objectContaining({
           git: expect.objectContaining({

@@ -1134,6 +1134,8 @@ export async function createPaseoDaemon(
         ...(agent.workspaceId ? { workspaceId: agent.workspaceId } : {}),
       };
     },
+    // Saved workspace membership is available while the thread is unloaded.
+    describeStoredAgent: (agentId) => agentStorage.getLoadedRecord(agentId),
     onChanged: (revision) =>
       wsServer?.broadcast({
         type: "session",

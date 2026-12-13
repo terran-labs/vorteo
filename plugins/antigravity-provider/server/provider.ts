@@ -319,6 +319,12 @@ export function createAntigravityProvider(usage?: AntigravityUsage): ProviderReg
           if (input.IsDaemon === true) return false;
           return true;
         },
+        // agy 1.5.18 keeps session/prompt open while a background command or timer runs, after
+        // replying. A new session/prompt then ends that prompt and keeps the work running, while
+        // session/cancel kills it (trace of 10 December 2026). So a message is delivered without
+        // a cancel whenever the prompt only waits on such work.
+        sleepsOn: (toolCall) => toolCall.name === "run_command" || toolCall.name === "schedule",
+        steerWithoutCancel: true,
       },
       autoAcceptMode: {
         mode: {

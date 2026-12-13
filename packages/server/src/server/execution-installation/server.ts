@@ -102,6 +102,7 @@ import {
   CustomDomainUnavailable,
 } from "./custom-domain.js";
 import { launchHandoff } from "./coordinator-handoff.js";
+import { liveBlocker } from "./live-dev/readiness.js";
 import { LiveDevStateError } from "./live-dev/state.js";
 import { createInstallationProfiles } from "./profiles/runtime.js";
 import { createInstallationNameStore } from "./installation-name.js";
@@ -1839,7 +1840,15 @@ export function createInstallationServer(
       }
       next();
     })
-    .get((_req, res) => {
+    .get((req, res) => {
+      if (res.locals.recoveryEnvironment === "host" && typeof req.query.providerId === "string") {
+        try {
+          res.json({ signedIn: claudeOAuth?.hostSignedIn(req.query.providerId) ?? false });
+        } catch {
+          res.sendStatus(503);
+        }
+        return;
+      }
       res.json({ available: claudeOAuth !== undefined });
     })
     .post((req, res) => {
@@ -1854,8 +1863,8 @@ export function createInstallationServer(
       }
       const kind = z.enum(["host", "container"]).parse(res.locals.recoveryEnvironment);
       void claudeOAuth.recover(kind, input.data).then(
-        () => {
-          return res.json({ completed: true });
+        (hostGrantExpiresAt) => {
+          return res.json({ completed: true, hostGrantExpiresAt });
         },
         () => {
           res.status(409).json({ error: "Account recovery is unavailable." });
@@ -2576,7 +2585,13 @@ export function createInstallationServer(
       available: restarts.serviceMaintenanceAvailable(),
       jobs: restarts
         .listServices()
-        .map((job) => maintenanceServiceView(job, _req.query.operationProgress === "1")),
+        .map((job) =>
+          maintenanceServiceView(
+            job,
+            _req.query.operationProgress === "1",
+            _req.query.recoveryLink === "1",
+          ),
+        ),
     });
   });
   app.post("/api/installation/owner/maintenance-services/cancel", (req, res) => {
@@ -2638,12 +2653,7 @@ export function createInstallationServer(
       .then((dismissals) => res.json(dismissals), next);
   });
   app.post("/api/installation/owner/instruction-requests/query", (_req, res) => {
-    const snapshot = settings.snapshot();
-    res.json({
-      revision: snapshot.revision,
-      appendSystemPrompt: snapshot.settings?.appendSystemPrompt ?? null,
-      requests: instructionRequests.list(),
-    });
+    res.json(instructionRequests.ownerView());
   });
   app.post("/api/installation/owner/instruction-requests/decision", (req, res, next) => {
     void instructionRequests.decide(req.body).then((request) => res.json(request), next);
@@ -3045,16 +3055,25 @@ export function createInstallationServer(
     void change.then((status) => res.json(status), next);
   });
   const installationTypeStatus = async () => {
-    const record = await reportedInstallationType(config.stateDir);
-    const reason = await labRuntime.blocker();
-    return {
-      type: record.type,
-      revision: record.revision,
-      changedAt: record.changedAt,
-      labUpdateAvailable: reason === null,
-      labUpdateReason: reason,
-      releaseChannel: record.releaseChannel,
-    };
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      await liveDev.sync();
+      const live = await liveDev.status();
+      const reason = await labRuntime.blocker();
+      const record = await reportedInstallationType(config.stateDir);
+      if (record.revision !== live.revision) continue;
+      return {
+        liveBlocker: live.requirements ? liveBlocker(live.requirements) : null,
+        type: record.type,
+        revision: record.revision,
+        changedAt: record.changedAt,
+        labUpdateAvailable: reason === null,
+        labUpdateReason: reason,
+        releaseChannel: record.releaseChannel,
+      };
+    }
+    throw new RestartRequestError(
+      "The installation type changed while reading its status. Try again.",
+    );
   };
   app.post("/api/installation/owner/dev-environment/query", (_req, res) => {
     if (!devEnvironment) return void res.sendStatus(404);

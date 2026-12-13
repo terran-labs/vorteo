@@ -12,42 +12,24 @@ function hold(overrides: Partial<UsageLimitHold> = {}): UsageLimitHold {
   return { stoppedAt: "2026-10-22T17:00:00.000Z", attempts: 0, ...overrides };
 }
 
-it("names the reset time for a waiting thread and offers Don't resume", () => {
-  expect(usageLimitNotice(hold({ resetsAt: "2026-10-22T23:10:00.000Z" }), clock)).toEqual({
-    message: "Usage limit reached. Resumes after the limit resets at 4:10 PM.",
-    canStopResume: true,
-  });
+it("includes today's reset time in the waiting card", () => {
+  const resetsAt = "2026-10-22T23:10:00.000Z";
+  expect(formatUsageLimitReset(resetsAt, clock)).toBe("4:10 PM");
+  expect(usageLimitNotice(hold({ resetsAt }), clock)?.message).toContain("4:10 PM");
 });
 
-it("adds the weekday and date when the reset is not today", () => {
-  expect(usageLimitNotice(hold({ resetsAt: "2026-10-24T16:00:00.000Z" }), clock)?.message).toBe(
-    "Usage limit reached. Resumes after the limit resets at Sat, Oct 24, 9:00 AM.",
-  );
+it("includes the date on the card when the reset falls on another day", () => {
+  const resetsAt = "2026-10-24T16:00:00.000Z";
+  expect(formatUsageLimitReset(resetsAt, clock)).toBe("Sat, Oct 24, 9:00 AM");
+  expect(usageLimitNotice(hold({ resetsAt }), clock)?.message).toContain("Sat, Oct 24, 9:00 AM");
 });
 
-it("waits for room when the reset is unknown or already passed", () => {
-  const waiting = "Usage limit reached. Resumes when the account has room again.";
-  expect(usageLimitNotice(hold(), clock)).toEqual({ message: waiting, canStopResume: true });
-  expect(usageLimitNotice(hold({ resetsAt: "2026-10-22T17:30:00.000Z" }), clock)?.message).toBe(
-    waiting,
-  );
+it("keeps waiting actions available when a reset time has passed", () => {
+  const resetsAt = "2026-10-22T17:30:00.000Z";
+  expect(formatUsageLimitReset(resetsAt, clock)).toBeNull();
   expect(formatUsageLimitReset("not a date", clock)).toBeNull();
-});
-
-it("explains an opted-out thread without offering Don't resume again", () => {
-  expect(usageLimitNotice(hold({ optOut: true }), clock)).toEqual({
-    message: "Usage limit reached. Automatic resume is off for this thread.",
-    canStopResume: false,
-  });
-});
-
-it("hands the thread back after repeated limits", () => {
-  expect(usageLimitNotice(hold({ gaveUp: true, attempts: 3 }), clock)).toEqual({
-    message: "Usage limit reached again after 3 automatic resumes. Continue when you're ready.",
-    canStopResume: false,
-  });
-  expect(usageLimitNotice(hold({ gaveUp: true, attempts: 1 }), clock)?.message).toBe(
-    "Usage limit reached again after 1 automatic resume. Continue when you're ready.",
+  expect(usageLimitNotice(hold({ resetsAt }), clock)?.actions).toEqual(
+    usageLimitNotice(hold(), clock)?.actions,
   );
 });
 
@@ -56,22 +38,52 @@ it("shows nothing once the thread has continued or was never held", () => {
   expect(usageLimitNotice(undefined, clock)).toBeNull();
 });
 
-it("notes held queued messages while waiting, opted out, or handed back", () => {
-  expect(usageLimitNotice(hold(), clock, { queuedCount: 1 })?.message).toBe(
-    "Usage limit reached. Resumes when the account has room again. 1 queued message is held until then.",
+it("includes the held queue count in the notice", () => {
+  expect(usageLimitNotice(hold(), clock, { queuedCount: 37 })?.message).toContain("37");
+});
+
+const allActions = (connected: boolean) => [
+  { kind: "switch_account", enabled: true },
+  { kind: "dont_resume", enabled: connected },
+  { kind: "resume_now", enabled: connected },
+];
+
+it.each<[string, UsageLimitHold, string[]]>([
+  [
+    "waits for a known reset",
+    hold({ resetsAt: "2026-10-22T23:10:00.000Z" }),
+    ["switch_account", "dont_resume", "resume_now"],
+  ],
+  ["waits without a reset time", hold(), ["switch_account", "dont_resume", "resume_now"]],
+  ["has automatic resume off", hold({ optOut: true }), ["switch_account", "resume_now"]],
+  [
+    "gave up after repeated limits",
+    hold({ gaveUp: true, attempts: 3 }),
+    ["switch_account", "resume_now"],
+  ],
+])("names the account that ran out while the thread %s", (_, held, actions) => {
+  const card = usageLimitNotice(held, clock, {
+    account: "Work account",
+    canSwitch: true,
+    connected: true,
+  });
+  expect(card?.message).toContain("Work account");
+  expect(card?.actions.map((action) => action.kind)).toEqual(actions);
+});
+
+it("leaves Switch account off the card on hosts that cannot switch accounts", () => {
+  const card = usageLimitNotice(hold(), clock, {
+    canSwitch: false,
+    connected: true,
+  });
+  expect(card?.actions.map((action) => action.kind)).toEqual(["dont_resume", "resume_now"]);
+});
+
+it("dims the actions that need the host while offline, but not Switch account", () => {
+  expect(usageLimitNotice(hold(), clock, { canSwitch: true, connected: false })?.actions).toEqual(
+    allActions(false),
   );
-  expect(
-    usageLimitNotice(hold({ resetsAt: "2026-10-22T23:10:00.000Z" }), clock, { queuedCount: 3 })
-      ?.message,
-  ).toBe(
-    "Usage limit reached. Resumes after the limit resets at 4:10 PM. 3 queued messages are held until then.",
-  );
-  expect(usageLimitNotice(hold({ optOut: true }), clock, { queuedCount: 2 })?.message).toBe(
-    "Usage limit reached. Automatic resume is off for this thread. 2 queued messages are held.",
-  );
-  expect(
-    usageLimitNotice(hold({ gaveUp: true, attempts: 2 }), clock, { queuedCount: 1 })?.message,
-  ).toBe(
-    "Usage limit reached again after 2 automatic resumes. Continue when you're ready. 1 queued message is held.",
+  expect(usageLimitNotice(hold(), clock, { canSwitch: true, connected: true })?.actions).toEqual(
+    allActions(true),
   );
 });

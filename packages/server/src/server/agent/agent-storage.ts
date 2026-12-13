@@ -78,6 +78,7 @@ const SERIALIZABLE_CONFIG_SCHEMA = z
     controllerExecutionId: z.string().uuid().optional(),
     modeId: z.string().nullable().optional(),
     model: z.string().nullable().optional(),
+    defaultModelId: z.string().optional(),
     thinkingOptionId: z.string().nullable().optional(),
     featureValues: z.record(z.string(), z.unknown()).nullable().optional(),
     providerOptions: z.record(z.string(), z.unknown()).nullable().optional(),
@@ -225,6 +226,7 @@ export type SerializableAgentConfig = Pick<
   | "controllerExecutionId"
   | "modeId"
   | "model"
+  | "defaultModelId"
   | "thinkingOptionId"
   | "featureValues"
   | "providerOptions"

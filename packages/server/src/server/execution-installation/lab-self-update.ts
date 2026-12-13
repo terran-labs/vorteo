@@ -91,12 +91,30 @@ export interface LabHostRestartState {
   detail: string;
 }
 
+type LabSource = NonNullable<LabUpdate["source"]>;
+
+export interface BuiltLabRelease {
+  release: string;
+  source: LabSource;
+}
+
+export interface LabReleaseSelection {
+  release: string;
+  component: "host" | "coordinator";
+  previous: string;
+}
+
 export interface LabUpdatePorts {
   /** Whether a Host release cleanup runs in this coordinator; defaults to the real check. */
   hostReleaseCleanupRunning?(): boolean;
   now(): Date;
   /** Why lab self-updates cannot run here now (Stable type included), or null. */
   blocker(): Promise<string | null>;
+  /**
+   * Why a new build must not start though lab self-updates can run, or null. A rollback builds
+   * nothing and is not asked.
+   */
+  buildBlocker(expectedHead?: string | null): Promise<string | null>;
   /** Another lifecycle operation that must finish first, such as a release upgrade, or null. */
   conflict(): string | null;
   /** Reads the live checkout's HEAD, branch and dirty files, with their claimants. */
@@ -105,11 +123,15 @@ export interface LabUpdatePorts {
    * Clones the live checkout into a new release directory and builds it. Returns the release.
    * A rerun after a coordinator restart starts over in a fresh directory.
    */
-  build(update: LabUpdate, signal: AbortSignal): Promise<string>;
+  build(update: LabUpdate, signal: AbortSignal): Promise<BuiltLabRelease>;
+  /** Recheck the verified build basis before replacing either selected release. */
+  releaseChangeBlocker(selection: LabReleaseSelection): Promise<string | null>;
   /** The release host-current selects now. */
   hostRelease(): Promise<string>;
   /** The release coordinator-current selects now. */
   coordinatorRelease(): Promise<string>;
+  /** Resolves stored release paths before comparing them with an installed release. */
+  resolveRelease(release: string): Promise<string>;
   /** The release this coordinator process runs from. */
   runningRelease(): Promise<string>;
   pointHostLink(release: string): Promise<void>;
@@ -143,7 +165,7 @@ type StepResult =
 interface LabBuild {
   controller: AbortController;
   settled?: StepResult;
-  release?: string;
+  built?: BuiltLabRelease;
 }
 
 const ACTIVE = new Set<LabUpdate["status"]>(["approved", "running"]);
@@ -160,6 +182,13 @@ function message(error: unknown): string {
 function unfinished(step: LabUpdateStep): boolean {
   return step.status === "pending" || step.status === "running";
 }
+
+function externalRollback(component: "Host" | "coordinator", current: string): string {
+  return `The ${component} runs ${path.basename(current)}, which this update did not select, so a rollback would undo someone else's change. Rerun the installer to put both on one release.`;
+}
+
+const INSTALLER_RECOVERY =
+  "If the installer is running, let it finish; otherwise rerun the installer to put both on one release.";
 
 export class LabSelfUpdates {
   /** When each update started waiting for a Host release cleanup, in this process. */
@@ -245,16 +274,14 @@ export class LabSelfUpdates {
     return this.exclusive(async () => {
       const blocker = await this.ports.blocker();
       if (blocker) throw new RestartRequestError(blocker);
+      // A rollback reselects releases that already exist; only a new build reads the checkout.
+      const buildBlocker = input.rollbackOf ? null : await this.ports.buildBlocker();
+      if (buildBlocker) throw new RestartRequestError(buildBlocker);
       const conflict = this.ports.conflict();
       if (conflict) throw new RestartRequestError(conflict);
       if (this.activeRecord())
         throw new RestartRequestError("Another lab self-update is already running");
-      if (input.rollbackOf) {
-        const original = this.records.find((item) => item.id === input.rollbackOf);
-        if (!original) throw new RestartRequestError("The lab update to roll back was not found");
-        if (!original.previous.host || !original.previous.coordinator)
-          throw new RestartRequestError("That lab update recorded no previous releases to restore");
-      }
+      if (input.rollbackOf) await this.checkRollback(input.rollbackOf);
       const now = this.ports.now().toISOString();
       const rollback = Boolean(input.rollbackOf);
       const record = LabRecordSchema.parse({
@@ -424,7 +451,10 @@ export class LabSelfUpdates {
   }
 
   private successDetail(record: LabRecord): string {
-    if (record.kind === "rollback") return "Rolled back to the previous releases.";
+    if (record.kind === "rollback")
+      return this.targets(record).coordinator
+        ? "Rolled back to the previous releases."
+        : "Rolled back the Host daemon to its previous release.";
     const head = record.source?.head?.slice(0, 12) ?? "the live checkout";
     const dirty = record.source?.dirty.length ?? 0;
     return dirty
@@ -467,7 +497,7 @@ export class LabSelfUpdates {
     const running = this.builds.get(record.id);
     if (running?.settled) {
       this.builds.delete(record.id);
-      if (running.release) await this.save(this.latest(record.id), { release: running.release });
+      if (running.built) await this.save(this.latest(record.id), running.built);
       return running.settled;
     }
     if (running) return { status: "waiting" };
@@ -475,13 +505,15 @@ export class LabSelfUpdates {
     const blocker = await this.ports.blocker();
     if (blocker) return { status: "failed", detail: blocker };
     const source = await this.ports.inspectSource();
+    const sourceBlocker = await this.ports.buildBlocker(source.head);
+    if (sourceBlocker) return { status: "failed", detail: sourceBlocker };
     const withSource = await this.save(this.latest(record.id), { source });
     const entry: LabBuild = { controller: new AbortController() };
     this.builds.set(record.id, entry);
     this.ports.build(project(withSource), entry.controller.signal).then(
-      (release) => {
-        entry.release = release;
-        entry.settled = { status: "succeeded", detail: `Built ${path.basename(release)}.` };
+      (built) => {
+        entry.built = built;
+        entry.settled = { status: "succeeded", detail: `Built ${path.basename(built.release)}.` };
         return undefined;
       },
       (error: unknown) => {
@@ -503,48 +535,93 @@ export class LabSelfUpdates {
     };
   }
 
+  private rollbackTargets(id: string | undefined) {
+    const original = this.records.find((item) => item.id === id);
+    return {
+      release: original?.release ?? null,
+      host: original?.previous.host ?? null,
+      coordinator: original?.private.coordinatorLaunchedAt ? original.previous.coordinator : null,
+      hostRestarted:
+        original?.steps.some((step) => step.name === "host" && step.status === "succeeded") ??
+        false,
+    };
+  }
+
+  private async checkRollback(id: string | undefined): Promise<void> {
+    const { release, host, coordinator, hostRestarted } = this.rollbackTargets(id);
+    if (!release || !host || (!coordinator && !hostRestarted))
+      throw new RestartRequestError("That Lab update recorded no previous releases to restore.");
+    const currentHost = await this.ports.hostRelease();
+    if (currentHost !== release && currentHost !== host)
+      throw new RestartRequestError(externalRollback("Host", currentHost));
+    if (coordinator) {
+      const current = await this.ports.resolveRelease(await this.ports.coordinatorRelease());
+      if (current !== release && current !== (await this.ports.resolveRelease(coordinator)))
+        throw new RestartRequestError(externalRollback("coordinator", current));
+    }
+  }
+
   /** The releases this job selects for each link. */
   private targets(record: LabRecord): { host: string | null; coordinator: string | null } {
-    if (record.kind === "rollback") {
-      const original = this.records.find((item) => item.id === record.rollbackOf);
-      return {
-        host: original?.previous.host ?? null,
-        coordinator: original?.previous.coordinator ?? null,
-      };
-    }
+    if (record.kind === "rollback") return this.rollbackTargets(record.rollbackOf);
     return { host: record.release, coordinator: record.release };
   }
 
-  private async runHost(input: LabRecord): Promise<StepResult> {
-    let record = input;
+  private async runHost(record: LabRecord): Promise<StepResult> {
     const target = this.targets(record).host;
     if (!target) return { status: "failed", detail: "No Host release to select." };
     const jobId = record.hostRestartId;
-    if (!jobId) {
-      // Recorded before the link moves, so a failure always knows where to return.
-      const previousHost = await this.ports.hostRelease();
-      record = await this.save(record, { previous: { ...record.previous, host: previousHost } });
-      if (previousHost === target)
-        return { status: "skipped", detail: "The Host daemon already runs this release." };
-      await this.ports.pointHostLink(target);
-      const restartId = this.ports.requestHostRestart(
-        project(record),
-        record.kind === "rollback"
-          ? `Lab self-update rollback (${record.id}): restart the Host daemon on the previous release.`
-          : `Lab self-update (${record.id}): restart the Host daemon on the release built from the live checkout.`,
-      );
-      await this.save(this.latest(record.id), { hostRestartId: restartId });
-      return {
-        status: "waiting",
-        detail: "Waiting for the tracked Host restart. Current turns finish first when supported.",
-      };
-    }
+    if (!jobId) return this.beginHostCutover(record, target);
     const restart = this.ports.hostRestart(jobId);
     if (restart.status === "running") return { status: "waiting", detail: restart.detail };
-    if (restart.status === "succeeded") return this.restartHostService(record);
+    if (restart.status === "succeeded") return this.restartHostService(record, target);
+    return this.recoverHostRestart(record, target, restart);
+  }
+
+  private async beginHostCutover(input: LabRecord, target: string): Promise<StepResult> {
+    let record = input;
+    const current = await this.ports.hostRelease();
+    const previous = record.previous.host ?? current;
+    if (current === target && previous === target)
+      return { status: "skipped", detail: "The Host daemon already runs this release." };
+    // Keep the original selection if a coordinator restart interrupted the cutover.
+    if (!record.previous.host)
+      record = await this.save(record, { previous: { ...record.previous, host: previous } });
+    if (record.kind === "rollback") {
+      await this.checkRollback(record.rollbackOf);
+    } else if (current !== target) {
+      const blocker = await this.ports.releaseChangeBlocker({
+        release: target,
+        component: "host",
+        previous,
+      });
+      if (blocker) return { status: "failed", detail: blocker };
+    }
+    const selected = await this.ports.hostRelease();
+    if (selected !== current) return this.externalHostFailure(selected);
+    // A recovered request may already have moved the link and still need a tracked restart.
+    if (current !== target) await this.ports.pointHostLink(target);
+    const restartId = this.ports.requestHostRestart(
+      project(record),
+      record.kind === "rollback"
+        ? `Lab self-update rollback (${record.id}): restart the Host daemon on the previous release.`
+        : `Lab self-update (${record.id}): restart the Host daemon on the release built from the live checkout.`,
+    );
+    await this.save(this.latest(record.id), { hostRestartId: restartId });
+    return {
+      status: "waiting",
+      detail: "Waiting for the tracked Host restart. Current turns finish first when supported.",
+    };
+  }
+
+  private async recoverHostRestart(
+    record: LabRecord,
+    target: string,
+    restart: LabHostRestartState,
+  ): Promise<StepResult> {
     // Failed or cancelled: put the previous release back.
     const restore = record.previous.host;
-    if (restore) await this.ports.pointHostLink(restore);
+    if (restore) await this.restoreHost(target, restore);
     if (restart.status === "cancelled")
       return {
         status: "rolled-back",
@@ -554,6 +631,8 @@ export class LabSelfUpdates {
       };
     if (restore && !record.private.rollbackRestartId) {
       // The daemon may have come up on the new release before failing; restart it onto the old.
+      const selected = await this.ports.hostRelease();
+      if (selected !== restore) return this.externalHostFailure(selected);
       try {
         const rollbackId = this.ports.requestHostRestart(
           project(record),
@@ -575,18 +654,29 @@ export class LabSelfUpdates {
     };
   }
 
+  private async restoreHost(target: string, restore: string): Promise<void> {
+    const current = await this.ports.hostRelease();
+    // The previous attempt may have restored the link before recording its recovery restart.
+    if (current === restore) return;
+    if (current !== target)
+      throw new RestartRequestError((await this.externalHostFailure(current)).detail);
+    await this.ports.pointHostLink(restore);
+  }
+
   /**
    * The tracked restart finished current turns and replaced the worker; the service restart
    * that follows moves the supervisor onto the selected release. Without it the job would
    * report success while the Host still ran the previous release.
    */
-  private async restartHostService(record: LabRecord): Promise<StepResult> {
+  private async restartHostService(record: LabRecord, target: string): Promise<StepResult> {
     if (!record.private.hostServiceRestartedAt) {
+      const current = await this.ports.hostRelease();
+      if (current !== target) return this.externalHostFailure(current);
       try {
         await this.ports.restartHostService();
       } catch (error) {
         const restore = record.previous.host;
-        if (restore) await this.ports.pointHostLink(restore);
+        if (restore) await this.restoreHost(target, restore);
         return {
           status: "failed",
           detail: `The Host service did not restart (${message(error)}). The previous release is selected again; the Host keeps running it.`,
@@ -596,38 +686,26 @@ export class LabSelfUpdates {
         private: { ...record.private, hostServiceRestartedAt: this.ports.now().toISOString() },
       });
     }
+    const current = await this.ports.hostRelease();
+    if (current !== target) return this.externalHostFailure(current);
     return { status: "succeeded", detail: "The Host service restarted on the selected release." };
   }
 
-  private async runCoordinator(input: LabRecord): Promise<StepResult> {
-    let record = input;
+  private async runCoordinator(record: LabRecord): Promise<StepResult> {
     const next = this.targets(record).coordinator;
-    if (!next) return { status: "failed", detail: "No coordinator release to select." };
-    const launchedAt = record.private.coordinatorLaunchedAt;
-    if (!launchedAt) {
-      const previous = await this.ports.coordinatorRelease();
-      if (previous === next && (await this.ports.runningRelease()) === next)
-        return { status: "succeeded", detail: "The coordinator already runs this release." };
-      // The Host step just started a cleanup; restarting now would cut it part way.
-      const wait = cleanupWaitDetail({
-        waits: this.cleanupWaits,
-        id: record.id,
-        now: this.ports.now().getTime(),
-        running: this.ports.hostReleaseCleanupRunning
-          ? this.ports.hostReleaseCleanupRunning()
-          : hostReleaseCleanupDeleting() !== null,
-      });
-      if (wait) return { status: "waiting", detail: wait };
-      // Recorded before the launch: the handoff restarts this process.
-      record = await this.save(record, {
-        previous: { ...record.previous, coordinator: previous },
-        private: { ...record.private, coordinatorLaunchedAt: this.ports.now().toISOString() },
-      });
-      this.ports.launchCoordinatorSwap(project(record), next, previous);
-      return { status: "waiting", detail: "Restarting the coordinator on the new release." };
+    if (!next && record.kind === "rollback") {
+      const result = await this.confirmCutover(
+        record,
+        "The original update did not launch a coordinator swap.",
+      );
+      return result.status === "succeeded" ? { ...result, status: "skipped" } : result;
     }
+    if (!next) return { status: "failed", detail: "No coordinator release to select." };
+    const resolvedNext = await this.ports.resolveRelease(next);
+    const launchedAt = record.private.coordinatorLaunchedAt;
+    if (!launchedAt) return this.beginCoordinatorCutover(record, next, resolvedNext);
     const outcome = this.ports.coordinatorOutcome(record.id);
-    if (outcome?.status === "succeeded") return { status: "succeeded", detail: outcome.detail };
+    if (outcome?.status === "succeeded") return this.confirmCutover(record, outcome.detail);
     if (outcome?.status === "rolled-back")
       return {
         status: "rolled-back",
@@ -636,11 +714,123 @@ export class LabSelfUpdates {
     if (outcome?.status === "failed") return { status: "failed", detail: outcome.detail };
     const elapsed = this.ports.now().getTime() - Date.parse(launchedAt);
     if (elapsed < this.ports.coordinatorDeadlineMs) return { status: "waiting" };
-    return (await this.ports.runningRelease()) === next
-      ? { status: "succeeded", detail: "The coordinator runs the new release." }
+    return (await this.ports.runningRelease()) === resolvedNext
+      ? this.confirmCutover(record, "The coordinator runs the new release.")
       : {
           status: "failed",
           detail: "The coordinator handoff did not report and the previous coordinator is running.",
         };
+  }
+
+  private async beginCoordinatorCutover(
+    input: LabRecord,
+    next: string,
+    resolvedNext: string,
+  ): Promise<StepResult> {
+    let record = input;
+    let previous: string;
+    try {
+      previous = await this.ports.coordinatorRelease();
+    } catch (error) {
+      return this.coordinatorRefusal(record, message(error));
+    }
+    if (!record.previous.coordinator)
+      record = await this.save(record, {
+        previous: { ...record.previous, coordinator: previous },
+      });
+    // The Host step just started a cleanup; restarting now would cut it part way.
+    const wait = cleanupWaitDetail({
+      waits: this.cleanupWaits,
+      id: record.id,
+      now: this.ports.now().getTime(),
+      running: this.ports.hostReleaseCleanupRunning
+        ? this.ports.hostReleaseCleanupRunning()
+        : hostReleaseCleanupDeleting() !== null,
+    });
+    if (wait) return { status: "waiting", detail: wait };
+    if (record.kind === "rollback") await this.checkRollback(record.rollbackOf);
+    if (
+      (await this.ports.resolveRelease(previous)) === resolvedNext &&
+      (await this.ports.runningRelease()) === resolvedNext
+    )
+      return this.confirmCutover(record, "The coordinator already runs this release.");
+    if (record.kind === "update") {
+      const blocker = await this.ports.releaseChangeBlocker({
+        release: next,
+        component: "coordinator",
+        previous,
+      });
+      if (blocker) return this.coordinatorRefusal(record, blocker);
+    }
+    // Recorded before the launch: the handoff restarts this process.
+    record = await this.save(record, {
+      private: { ...record.private, coordinatorLaunchedAt: this.ports.now().toISOString() },
+    });
+    const host = await this.ports.hostRelease();
+    if (host !== this.targets(record).host) {
+      await this.save(record, {
+        private: { ...record.private, coordinatorLaunchedAt: undefined },
+      });
+      return this.externalHostFailure(host);
+    }
+    this.ports.launchCoordinatorSwap(project(record), next, previous);
+    return { status: "waiting", detail: "Restarting the coordinator on the new release." };
+  }
+
+  private async confirmCutover(record: LabRecord, detail: string): Promise<StepResult> {
+    const target = this.targets(record);
+    const host = await this.ports.hostRelease();
+    const coordinator = await this.ports.resolveRelease(await this.ports.coordinatorRelease());
+    const running = await this.ports.runningRelease();
+    // A Host-only rollback can finish only if it returned Host to the coordinator's release.
+    const coordinatorTarget = target.coordinator ?? target.host;
+    const expectedCoordinator =
+      coordinatorTarget && (await this.ports.resolveRelease(coordinatorTarget));
+    if (host !== target.host || coordinator !== expectedCoordinator || running !== coordinator) {
+      const expected = path.basename(record.release ?? target.host ?? "");
+      const actualCoordinator = coordinator === expectedCoordinator ? running : coordinator;
+      const action = target.coordinator
+        ? "Nothing was switched back."
+        : "The coordinator was left in place.";
+      return {
+        status: "failed",
+        detail: `This update's steps finished, but the Host runs ${path.basename(host)} and the coordinator runs ${path.basename(actualCoordinator)}, not ${expected}. ${action} ${INSTALLER_RECOVERY}`,
+      };
+    }
+    return { status: "succeeded", detail };
+  }
+
+  private async coordinatorReleaseName(): Promise<string> {
+    const release = await this.ports.coordinatorRelease().catch(() => null);
+    return release ? path.basename(release) : "an unknown release";
+  }
+
+  private async externalHostFailure(host: string): Promise<{ status: "failed"; detail: string }> {
+    const coordinator = await this.coordinatorReleaseName();
+    return {
+      status: "failed",
+      detail: `The Host runs ${path.basename(host)}, which this update did not select, so it was left in place. The coordinator runs ${coordinator}. ${INSTALLER_RECOVERY}`,
+    };
+  }
+
+  private async coordinatorRefusal(record: LabRecord, reason: string): Promise<StepResult> {
+    const host = await this.ports.hostRelease();
+    if (host !== this.targets(record).host) return this.externalHostFailure(host);
+    if (!record.previous.host) return { status: "failed", detail: reason };
+    const coordinator = await this.ports
+      .coordinatorRelease()
+      .then((release) => this.ports.resolveRelease(release))
+      .catch(() => null);
+    const recovery =
+      coordinator && coordinator !== record.previous.host
+        ? INSTALLER_RECOVERY
+        : `Request a rollback to put the Host back on ${path.basename(record.previous.host)}.`;
+    const explanation = reason
+      .replace(/\s*Request the Lab self-update again\.$/, "")
+      .replace(/\.$/, "");
+    return {
+      status: "failed",
+      detail: `The Host runs ${path.basename(host)} but the coordinator runs ${coordinator ? path.basename(coordinator) : "an unknown release"}: ${explanation}. ${recovery}`,
+    };
   }
 }

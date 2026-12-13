@@ -182,6 +182,8 @@ import {
   THINKING_APPLIES_NEXT_TURN_NOTICE,
 } from "../provider-notices.js";
 import type { WorkspaceGitService } from "../../workspace-git-service.js";
+import { findCodexRollout, lastCodexTurnSettings } from "./codex-rollout-settings.js";
+import { readSessionFileSettings } from "./session-file-settings.js";
 import {
   applyCodexToolPolicy,
   CodexProviderOptionsSchema,
@@ -9078,19 +9080,50 @@ export class CodexAppServerAgentClient implements AgentClient {
   }
 
   async importSession(input: ImportProviderSessionInput, context: ImportProviderSessionContext) {
-    await this.assertPublicHistory(input, context.launchContext?.env);
+    const launchEnv = context.launchContext?.env;
+    const reportedPath = await this.readPublicThreadPath(input, launchEnv);
     return importSessionFromPersistence({
       provider: CODEX_PROVIDER,
       request: input,
       context,
       resumeSession: this.resumeSession.bind(this),
+      readSettings: () => this.readRolloutSettings(input, reportedPath, launchEnv),
     });
+  }
+
+  async readConversationSettings(
+    input: ImportProviderSessionInput,
+    launchEnv?: Record<string, string>,
+  ) {
+    const reportedPath = await this.readPublicThreadPath(input, launchEnv);
+    return this.readRolloutSettings(input, reportedPath, launchEnv);
+  }
+
+  private async readRolloutSettings(
+    input: ImportProviderSessionInput,
+    reportedPath: string | null,
+    launchEnv: Record<string, string> | undefined,
+  ) {
+    const home = resolveCodexHomeDir(buildCodexAppServerEnv(this.runtimeSettings, launchEnv));
+    const rollout = await findCodexRollout({
+      home,
+      threadId: input.providerHandleId,
+      reportedPath,
+    });
+    return rollout ? readSessionFileSettings(rollout, lastCodexTurnSettings) : null;
   }
 
   async assertPublicHistory(
     input: Pick<ImportProviderSessionInput, "providerHandleId">,
     launchEnv?: Record<string, string>,
-  ) {
+  ): Promise<void> {
+    await this.readPublicThreadPath(input, launchEnv);
+  }
+
+  private async readPublicThreadPath(
+    input: Pick<ImportProviderSessionInput, "providerHandleId">,
+    launchEnv: Record<string, string> | undefined,
+  ): Promise<string | null> {
     if (await isPrivateAcceptanceNativeSession("codex", input.providerHandleId))
       throw new Error("Private Factory Acceptance sessions cannot be imported.");
     let thread: ReturnType<typeof toObjectRecord>;
@@ -9118,12 +9151,13 @@ export class CodexAppServerAgentClient implements AgentClient {
       // An archived thread or an older app-server may not support this optional metadata read.
       // The ordinary history path retains its own provider diagnostics.
       this.logger.debug("Native Codex import metadata unavailable");
-      return;
+      return null;
     }
     if (thread && thread.id !== input.providerHandleId)
       throw new Error("Codex returned a different native thread identity.");
     if (typeof thread?.cwd === "string" && isPrivateAcceptanceWorkspace(thread.cwd))
       throw new Error("Private Factory Acceptance sessions cannot be imported.");
+    return typeof thread?.path === "string" && thread.path ? thread.path : null;
   }
 
   async getCatalogCacheKey(_options: FetchCatalogOptions): Promise<string> {

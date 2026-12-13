@@ -54,6 +54,7 @@ import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
 import { createTestLogger } from "../test-utils/test-logger.js";
 
 import { Session, SessionOptions } from "./session.js";
+import { TranscriptTextIndex } from "./agent/transcript-search/transcript-text-index.js";
 
 import { OWNER_PERMISSIONS } from "./authorization/index.js";
 
@@ -67,6 +68,7 @@ import { createTerminalManager } from "../terminal/terminal-manager.js";
 
 import { AgentManager, type AgentManagerEvent, type ManagedAgent } from "./agent/agent-manager.js";
 import { InMemoryAgentTimelineStore } from "./agent/agent-timeline-store.js";
+import { ControlledSession } from "./test-utils/controlled-provider-session.js";
 import { ProviderSnapshotManager } from "./agent/provider-snapshot-manager.js";
 import { buildProviderRegistry } from "./agent/provider-registry.js";
 import { claudeProjectDirSync } from "./agent/providers/claude/project-dir.js";
@@ -611,6 +613,7 @@ function createSessionForWorkspaceTests(
     workspaceGitService?: ReturnType<typeof createNoopWorkspaceGitService>;
     terminalManager?: TerminalManager | null;
     liveAgentManager?: AgentManager;
+    transcriptTextIndex?: SessionOptions["transcriptTextIndex"];
     providerSnapshotManager?: SessionOptions["providerSnapshotManager"];
     agentManager?: { [K in keyof SessionOptions["agentManager"]]?: unknown };
     agentStorage?: { [K in keyof SessionOptions["agentStorage"]]?: unknown };
@@ -640,6 +643,7 @@ function createSessionForWorkspaceTests(
       subscribe: () => () => {},
       listAgents: () => [],
       listProviderSubagentActivity: () => [],
+      listProviderSubagents: () => [],
       getAgent: () => null,
       getLastAssistantMessage: async () => null,
       assertWorkspaceArchiveAllowed: async () => {},
@@ -704,6 +708,7 @@ function createSessionForWorkspaceTests(
   const session = asTestSession(
     new Session({
       workspaceRuntimeStore: options.workspaceRuntimeStore ?? createWorkspaceRuntimeStore(),
+      transcriptTextIndex: options.transcriptTextIndex,
       messageReceipts: createMessageReceiptsStub(),
       agentMessages: createAgentMessageDeliveryStub(),
       creationService: createTestCreationService(),
@@ -3115,6 +3120,74 @@ test.each([false, true])(
   },
 );
 
+test("saved timeline reads return the Lost background work from the closing update", async () => {
+  const home = mkdtempSync(path.join(tmpdir(), "saved-background-work-"));
+  const logger = createTestLogger();
+  const config: AgentSessionConfig = { provider: "codex", cwd: home };
+  const provider = new ControlledSession(config);
+  const client = new CreateAgentTestClient();
+  client.createSession = async () => provider;
+  const storage = new AgentStorage(path.join(home, "agents"), logger);
+  const manager = new AgentManager({ clients: { codex: client }, registry: storage, logger });
+  const agent = await manager.createAgent(config, undefined, { workspaceId: undefined });
+  const providers = createProviderSnapshotManagerStub();
+  providers.listRegisteredProviderIds.mockReturnValue(["codex"]);
+  providers.manager.readSessionHistory = async function* () {
+    yield {
+      type: "timeline",
+      provider: "codex",
+      item: { type: "assistant_message", text: "Saved answer" },
+    };
+  };
+  const emitted: SessionOutboundMessage[] = [];
+  const session = createSessionForWorkspaceTests({
+    liveAgentManager: manager,
+    providerSnapshotManager: providers.manager,
+    agentStorage: { get: (agentId: string) => storage.get(agentId) },
+    onMessage: (message) => emitted.push(message),
+  });
+  let closing: ManagedAgent | undefined;
+  const unsubscribe = manager.subscribe(
+    (event) => {
+      if (event.type === "agent_state" && event.agent.lifecycle === "closed") closing = event.agent;
+    },
+    { agentId: agent.id, replayState: false },
+  );
+  const running = {
+    id: "watch",
+    kind: "monitor",
+    status: "running",
+    title: "Watch the build",
+    startedAt: "2026-12-12T08:00:00.000Z",
+  };
+  try {
+    provider.emit({ type: "background_work", provider: "codex", items: [running] });
+    await expect.poll(() => manager.getAgent(agent.id)?.backgroundWork).toEqual([running]);
+    const runningRevision = manager.getAgent(agent.id)!.updatedAt;
+    await manager.closeAgent(agent.id);
+    expect(closing?.updatedAt.getTime()).toBeGreaterThan(runningRevision.getTime());
+    expect(closing?.backgroundWork).toEqual([
+      { ...running, status: "lost", endedAt: expect.any(String) },
+    ]);
+    expect(await storage.get(agent.id)).not.toHaveProperty("backgroundWork");
+
+    await session.handleMessage({
+      type: "fetch_agent_timeline_request",
+      requestId: "saved-background",
+      agentId: agent.id,
+    });
+    expect(findByType(emitted, "fetch_agent_timeline_response")?.payload).toMatchObject({
+      error: null,
+      agent: { id: agent.id, backgroundWork: closing?.backgroundWork },
+    });
+  } finally {
+    unsubscribe();
+    await manager.closeAgent(agent.id);
+    await manager.flush();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
 test("timeline polling reads saved history without resuming and backs off failed reads", async () => {
   const record = makeStoredAgent({
     id: "00000000-0000-4000-8000-000000000116",
@@ -3519,6 +3592,20 @@ test("provider subagent polling before opening restores children from saved hist
           status: "completed",
         }),
       },
+    });
+    await session.handleMessage({
+      type: "agent.provider_subagents.list.request",
+      requestId: "after-open",
+      parentAgentId: record.id,
+    });
+    const reply = filterByType(emitted, "agent.provider_subagents.list.response").find(
+      (message) => message.payload.requestId === "after-open",
+    );
+    expect(reply?.payload).toEqual({
+      requestId: "after-open",
+      parentAgentId: record.id,
+      subagents: [expect.objectContaining({ id: "restored-child", status: "completed" })],
+      error: null,
     });
     expect(resume).not.toHaveBeenCalled();
     expect(manager.getAgent(record.id)).toBeNull();
@@ -3943,7 +4030,9 @@ test("fetch_agent_history_request pages archived historical rows separately", as
 
 test("fetch_agent_history_request filters across history and paginates chronologically", async () => {
   const emitted: SessionOutboundMessage[] = [];
-  const session = createSessionForWorkspaceTests();
+  const session = createSessionForWorkspaceTests({
+    transcriptTextIndex: new TranscriptTextIndex({ resolve: async () => null }),
+  });
   const historyCwd = path.resolve("/tmp/history-search");
   const project = createPersistedProjectRecord({
     projectId: "proj-search",
@@ -4007,6 +4096,7 @@ test("fetch_agent_history_request filters across history and paginates chronolog
     type: "fetch_agent_history_request",
     requestId: "req-search-truncated",
     search: "bill",
+    searchScope: "names_and_messages",
     page: { limit: 1 },
   });
 
@@ -4015,15 +4105,18 @@ test("fetch_agent_history_request filters across history and paginates chronolog
   expect(first.payload.entries.map((entry) => entry.agent.id)).toEqual(["weak"]);
   expect(first.payload.pageInfo.hasMore).toBe(true);
   expect(first.payload.entries[0].searchScore).toBeUndefined();
+  expect(first.payload.messageSearchSkipped).toBeUndefined();
   await session.handleMessage({
     type: "fetch_agent_history_request",
     requestId: "req-search-next",
     search: "bill",
+    searchScope: "names_and_messages",
     page: { limit: 1, cursor: first.payload.pageInfo.nextCursor! },
   });
   expect(emitted).toHaveLength(2);
   const second = filterByType(emitted, "fetch_agent_history_response")[1];
   expect(second.payload.entries.map((entry) => entry.agent.id)).toEqual(["strong"]);
+  expect(second.payload.messageSearchSkipped).toBe(1);
   expect(second.payload.pageInfo.hasMore).toBe(false);
 });
 

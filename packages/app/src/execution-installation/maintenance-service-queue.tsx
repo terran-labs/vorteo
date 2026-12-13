@@ -95,6 +95,7 @@ function MaintenanceRequestRow({
   const cancel = useCallback(() => onCancel(job), [onCancel, job]);
   const dismiss = useCallback(() => dismissal?.onDismiss(job), [dismissal, job]);
   const dismissed = job.status === "failed" && Boolean(dismissal?.dismissed.has(job.id));
+  const recovered = job.status === "failed" && Boolean(job.resolvedBy);
   const target =
     job.target === "maintenance-controller" ? "Maintenance controller" : "Recovery launcher";
   return (
@@ -103,8 +104,8 @@ function MaintenanceRequestRow({
         <Text style={settingsStyles.rowTitle}>{target}</Text>
         {/* A polite live region, so a status change while the page is open is announced. */}
         <View accessibilityLiveRegion="polite" aria-live="polite">
-          {dismissed ? (
-            <StatusBadge label={DISMISSED_LABEL} variant="muted" />
+          {recovered || dismissed ? (
+            <StatusBadge label={recovered ? "Recovered" : DISMISSED_LABEL} variant="muted" />
           ) : (
             <StatusBadge label={labels[job.status]} variant={variants[job.status]} />
           )}

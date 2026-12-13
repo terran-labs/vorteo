@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -13,6 +14,8 @@ import os from "node:os";
 import path from "node:path";
 import { after, test } from "node:test";
 import { checkArchiveReadiness } from "./archive-readiness.mjs";
+import { livePaths, promote } from "./live-dev.mjs";
+import { dependencyKey } from "./lib/dependency-cache.mjs";
 import {
   VORTEO_WORKTREE_LOCK_REASON,
   findGitleaks,
@@ -73,6 +76,138 @@ function commit(cwd, file, content, message) {
   run(cwd, "add", file);
   run(cwd, "commit", "--quiet", "-m", message);
   return run(cwd, "rev-parse", "HEAD").trim();
+}
+
+function liveDeclarationFixture() {
+  const { clone } = fixture();
+  const sdk = "packages/plugin/src/index.d.ts";
+  const declaration = "packages/plugin/dist/index.d.ts";
+  for (const dir of ["packages/plugin/src", "packages/plugin/dist", "packages/app/src/utils"])
+    mkdirSync(path.join(clone, dir), { recursive: true });
+  writeFileSync(path.join(clone, ".gitignore"), "dist/\nlive-revision.local.json\n");
+  writeFileSync(path.join(clone, "package-lock.json"), '{"packages":{}}\n');
+  writeFileSync(path.join(clone, "packages/app/package.json"), '{"version":"1.0.0"}\n');
+  mkdirSync(path.join(clone, "docs"));
+  writeFileSync(path.join(clone, "VORTEO_CHANGELOG.md"), "# Changelog\n");
+  writeFileSync(path.join(clone, "docs/vorteo-customizations.md"), "# Customizations\n");
+  const scripts = {
+    "build:server":
+      "mkdir -p packages/plugin/dist && cp packages/plugin/src/*.d.ts packages/plugin/dist/",
+    "build:server:clean": "rm -rf packages/plugin/dist && npm run build:server",
+    "build:app-deps": "node -e ''",
+    "build:app-deps:clean": "node -e ''",
+    "format:files": "node -e '' --",
+  };
+  writeFileSync(path.join(clone, "package.json"), JSON.stringify({ scripts }));
+  mkdirSync(path.join(clone, "scripts"));
+  writeFileSync(
+    path.join(clone, "scripts/install-dependencies.mjs"),
+    `import { readFileSync, writeFileSync } from "node:fs";
+const pkg = JSON.parse(readFileSync("package.json", "utf8"));
+writeFileSync(".git/dependency-receipt", pkg.dependencies?.example ?? "baseline");\n`,
+  );
+  const oldTypes = "export declare const oldApi: string;\n";
+  writeFileSync(path.join(clone, declaration), oldTypes);
+  writeFileSync(path.join(clone, sdk), oldTypes);
+  run(clone, "add", ".");
+  run(clone, "commit", "-m", "Set up declaration fixture");
+  run(clone, "branch", "live/main");
+  run(clone, "switch", "-c", "sdk-change");
+  const newTypes = oldTypes + "export declare const newApi: string;\n";
+  commit(clone, sdk, newTypes, "Add SDK declaration");
+  run(clone, "switch", "live/main");
+
+  const paths = livePaths(clone);
+  writeFileSync(paths.preparedKey, dependencyKey(clone, "worktree"));
+  run(clone, "config", "core.hooksPath", ".git/hooks");
+  return { clone, paths, sdk, declaration, oldTypes, newTypes };
+}
+
+function writePreCommitHook(clone, source) {
+  const hook = path.join(clone, ".git/hooks/pre-commit");
+  writeFileSync(hook, `#!/usr/bin/env bash\n${source}\n`);
+  chmodSync(hook, 0o755);
+}
+
+test("live promotion refreshes plugin declarations before the merge hook reads them", () => {
+  const { clone, paths, sdk, declaration, oldTypes, newTypes } = liveDeclarationFixture();
+  writePreCommitHook(
+    clone,
+    `cmp -s ${sdk} ${declaration} || { echo "Stale plugin declaration" >&2; exit 1; }`,
+  );
+  assert.equal(readFileSync(path.join(clone, declaration), "utf8"), oldTypes);
+  promote(paths, "test", "sdk-change", () => {});
+  assert.equal(readFileSync(path.join(clone, declaration), "utf8"), newTypes);
+  assert.equal(run(clone, "rev-list", "--parents", "-n", "1", "HEAD").trim().split(" ").length, 3);
+});
+
+test("live promotion refuses provider imports into a removed SDK module", () => {
+  const { clone, paths, sdk, declaration, oldTypes } = liveDeclarationFixture();
+  run(clone, "switch", "-c", "move-sdk-module");
+  run(clone, "mv", sdk, "packages/plugin/src/moved.d.ts");
+  commit(clone, "provider.ts", "import type { oldApi } from './plugin';\n", "Move SDK module");
+  run(clone, "switch", "live/main");
+  writePreCommitHook(
+    clone,
+    `test -f ${declaration} || { echo "Provider imports the removed SDK module" >&2; exit 1; }`,
+  );
+  assert.throws(
+    () => promote(paths, "test", "move-sdk-module", () => {}),
+    /Provider imports the removed SDK module/,
+  );
+  assert.equal(readFileSync(path.join(clone, declaration), "utf8"), oldTypes);
+  assert.ok(!existsSync(path.join(clone, "packages/plugin/dist/moved.d.ts")));
+});
+
+for (const changesDependencies of [false, true]) {
+  const description = changesDependencies
+    ? "a rejected live merge restores dependencies and declarations before the next promotion"
+    : "a rejected live merge cannot leave declarations usable by the next promotion";
+  test(description, () => {
+    const { clone, paths, sdk, declaration, oldTypes } = liveDeclarationFixture();
+    if (changesDependencies) {
+      const packageFile = path.join(clone, "package.json");
+      const pkg = JSON.parse(readFileSync(packageFile, "utf8"));
+      run(clone, "switch", "sdk-change");
+      commit(
+        clone,
+        "package.json",
+        JSON.stringify({ ...pkg, dependencies: { example: "2.0.0" } }),
+        "Change dependency inputs",
+      );
+      run(clone, "switch", "live/main");
+    }
+    run(clone, "switch", "-c", "provider-only");
+    commit(clone, "provider.ts", "import type { newApi } from './plugin';\n", "Use new SDK");
+    run(clone, "switch", "live/main");
+    const base = run(clone, "rev-parse", "HEAD");
+    writePreCommitHook(
+      clone,
+      `if ! git diff --cached --quiet -- ${sdk}; then
+  grep -q newApi ${declaration} || { echo "SDK was not rebuilt" >&2; exit 1; }
+  test ! -e ../restart-request || { echo "Premature dev restart" >&2; exit 1; }
+  echo "Deliberate hook refusal" >&2
+  exit 1
+fi
+grep -q newApi ${declaration} || { echo "Provider requires the rejected SDK export" >&2; exit 1; }`,
+    );
+    assert.throws(() => promote(paths, "test", "sdk-change", () => {}), /Deliberate hook refusal/);
+    assert.equal(run(clone, "rev-parse", "HEAD"), base);
+    assert.throws(
+      () => promote(paths, "test", "provider-only", () => {}),
+      /Provider requires the rejected SDK export/,
+    );
+    assert.equal(readFileSync(path.join(clone, declaration), "utf8"), oldTypes);
+    assert.equal(run(clone, "rev-parse", "HEAD"), base);
+    if (changesDependencies) {
+      assert.equal(readFileSync(path.join(clone, ".git/dependency-receipt"), "utf8"), "baseline");
+      assert.equal(
+        readFileSync(paths.preparedKey, "utf8").trim(),
+        dependencyKey(clone, "worktree"),
+      );
+      assert.ok(existsSync(paths.restartRequest));
+    }
+  });
 }
 
 test("a clean checkout whose commits are on origin/main is ready", () => {

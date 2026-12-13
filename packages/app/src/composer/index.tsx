@@ -880,8 +880,10 @@ interface ComposerProps {
   serverId: string;
   workspaceId?: string | null;
   isPaneFocused: boolean;
-  onSubmitMessage?: (payload: MessagePayload) => Promise<void>;
-  onSubmitGoal?: (payload: MessagePayload) => Promise<void>;
+  onSubmitMessage?: (payload: MessagePayload) => Promise<void | "deferred">;
+  /** External destinations must use the same editor text, attachment selection and upload gate. */
+  draftSubmissionRef?: React.Ref<() => MessagePayload | null>;
+  onSubmitGoal?: (payload: MessagePayload) => Promise<void | "deferred">;
   onClientSlashCommand?: (command: ClientSlashCommand) => Promise<void>;
   /** When true, the submit button is enabled even without text or images (e.g. external attachment selected). */
   hasExternalContent?: boolean;
@@ -1198,6 +1200,7 @@ function ComposerContentImpl({
   serverId,
   workspaceId,
   onSubmitMessage,
+  draftSubmissionRef,
   onSubmitGoal,
   onClientSlashCommand,
   hasExternalContent = false,
@@ -1532,8 +1535,7 @@ function ComposerContentImpl({
     async (text: string, submitAttachments: ComposerAttachment[]) => {
       onMessageSent?.();
       if (onSubmitMessageRef.current) {
-        await onSubmitMessageRef.current({ text, attachments: submitAttachments, cwd });
-        return;
+        return onSubmitMessageRef.current({ text, attachments: submitAttachments, cwd });
       }
       if (!sendAgentMessageRef.current) {
         throw new Error(t("workspace.terminal.hostDisconnected"));
@@ -1667,7 +1669,7 @@ function ComposerContentImpl({
           if (submitBehavior !== "preserve-and-lock") {
             beginSubmit(submitAttachments);
           }
-          await submitMessage(submitText, submitAttachments);
+          return submitMessage(submitText, submitAttachments);
         },
         clearDraft,
         setUserInput: replaceUserInput,
@@ -1749,6 +1751,8 @@ function ComposerContentImpl({
   });
   const clearGoalDraft = useCallback(
     (submittedDraft: string) => {
+      // A new workspace owns cleanup and can still be awaiting a destination choice.
+      if (submitBehavior === "preserve-and-lock") return;
       if (textSource.getSnapshot() === submittedDraft) replaceUserInput("");
       const sent = goalSubmissionAttachments.current;
       setSelectedAttachments((current) =>
@@ -1757,7 +1761,7 @@ function ComposerContentImpl({
       clearSentAttachments(sent);
       goalSubmissionAttachments.current = [];
     },
-    [replaceUserInput, textSource, setSelectedAttachments, clearSentAttachments],
+    [replaceUserInput, textSource, setSelectedAttachments, clearSentAttachments, submitBehavior],
   );
 
   const handleSubmit = useCallback(
@@ -2415,6 +2419,19 @@ function ComposerContentImpl({
     configurationRequired ||
     isSubmitLoadingVisible ||
     (waitForForgeAutoAttachOnSubmit && isForgeResolving);
+
+  useImperativeHandle(
+    draftSubmissionRef,
+    () => () =>
+      isSubmitDisabled
+        ? null
+        : {
+            text: messageInputRef.current?.getText() ?? textSource.getSnapshot(),
+            attachments: selectedAttachments,
+            cwd,
+          },
+    [cwd, isSubmitDisabled, selectedAttachments, textSource],
+  );
 
   // Disable drops while submitting/uploading: the submit path clears and restores attachments,
   // so a drop in that window would be lost or land on a locked draft. `disabled` hides the

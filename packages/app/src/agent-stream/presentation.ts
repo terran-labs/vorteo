@@ -10,6 +10,7 @@ import {
   type ToolCallDetailProjection,
 } from "@/tool-calls/detail-level/projection";
 import type { StreamItem, UserMessageItem } from "@/types/stream";
+import { foldUsageLimitStops, type UsageLimitStopRun } from "@/usage-limit/model";
 import {
   collapseMachineTurns,
   joinMachineTurns,
@@ -30,6 +31,8 @@ interface PresentationInput {
   expandedTurnHostIds: ReadonlySet<string>;
   /** Rows of the machine lines the reader opened; none when omitted. */
   expandedMachineRowIds?: ReadonlySet<string>;
+  /** Usage-limit lines the reader opened, by their first stop; none when omitted. */
+  expandedUsageLimitHostIds?: ReadonlySet<string>;
   /** No older history remains to load, so the first row is the thread's first. */
   isTimelineStartLoaded?: boolean;
   isTurnActive: boolean;
@@ -39,7 +42,17 @@ interface PresentationInput {
 export interface StreamPresentation extends ToolCallDetailProjection {
   turns: Omit<TurnCollapse, "tail">;
   machineTurns: MachineTurnLookups;
+  /** Each run of usage-limit stops is one line on its first stop. */
+  usageLimitStops: {
+    runsByHostId: Lookup<UsageLimitStopRun>;
+    /** The line a folded message belongs to, so find and the outline can open it. */
+    hostIdByFoldedMessageId: Lookup<string>;
+  };
   readingRowReplacements: ReadingRowReplacements;
+}
+
+interface Lookup<Value> {
+  get(id: string): Value | undefined;
 }
 
 function groupedRowHosts(
@@ -81,6 +94,7 @@ const NO_COLLAPSED_TURNS: StreamPresentation["turns"] = collapseTurns({
 });
 
 const NO_EXPANDED_MACHINE_ROWS: ReadonlySet<string> = new Set();
+const NO_EXPANDED_USAGE_LIMIT_LINES: ReadonlySet<string> = new Set();
 
 /** Source messages reach plugins before display projection. */
 export function createStreamPresentation() {
@@ -105,6 +119,9 @@ export function createStreamPresentation() {
   let historySource: StreamItem[] | undefined;
   let historyTransform: TimelineItemTransform | undefined;
   let historyRows: StreamItem[] = [];
+  let historyProjected: StreamItem[] = [];
+  let historyStops = foldUsageLimitStops([]);
+  let historyStopsKey: readonly unknown[] = [];
   let preparedTail: StreamItem[] | undefined;
   let preparedAutoExpandReasoning: boolean | undefined;
   let preparedLevel: ToolCallDetailLevel | undefined;
@@ -145,7 +162,7 @@ export function createStreamPresentation() {
   function collapse(
     projection: ToolCallDetailProjection,
     input: PresentationInput,
-  ): Omit<StreamPresentation, "readingRowReplacements" | "machineTurns"> {
+  ): Omit<StreamPresentation, "readingRowReplacements" | "machineTurns" | "usageLimitStops"> {
     if (input.display !== "collapseTurns") {
       return { ...projection, turns: NO_COLLAPSED_TURNS };
     }
@@ -186,9 +203,13 @@ export function createStreamPresentation() {
   }
 
   function collapseMachineRows(
-    result: Omit<StreamPresentation, "readingRowReplacements" | "machineTurns">,
+    result: Omit<StreamPresentation, "readingRowReplacements" | "machineTurns" | "usageLimitStops">,
     input: PresentationInput,
-  ): { tail: StreamItem[]; head: StreamItem[]; machineTurns: MachineTurnLookups } {
+  ): {
+    tail: StreamItem[];
+    head: StreamItem[];
+    machineTurns: MachineTurnLookups;
+  } {
     const expandedIds = input.expandedMachineRowIds ?? NO_EXPANDED_MACHINE_ROWS;
     // The Full display shows every row as it is. A thread's first row is its brief, so it keeps
     // full weight once the start of the timeline is known to be loaded.
@@ -241,17 +262,32 @@ export function createStreamPresentation() {
     const level: ToolCallDetailLevel = input.display === "full" ? "detailed" : "overview";
     // Retained history is not reprojected or regrouped on each live text update.
     if (historySource !== input.tail || historyTransform !== input.transform) {
-      historyRows = projectPluginTimelineItems(input.tail, input.transform).flatMap<StreamItem>(
-        (item) => presentRows(item),
-      );
+      historyProjected = projectPluginTimelineItems(
+        input.tail,
+        input.transform,
+      ).flatMap<StreamItem>((item) => presentRows(item));
       historySource = input.tail;
       historyTransform = input.transform;
     }
-    const head: StreamItem[] = [];
+    // The Full display shows every row as it is, so it folds no usage-limit runs.
+    const stopFolding = {
+      expandedHostIds: input.expandedUsageLimitHostIds ?? NO_EXPANDED_USAGE_LIMIT_LINES,
+      foldRuns: input.display !== "full",
+    };
+    const stopsKey = [historyProjected, stopFolding.expandedHostIds, stopFolding.foldRuns];
+    if (stopsKey.some((value, index) => value !== historyStopsKey[index])) {
+      historyStops = foldUsageLimitStops(historyProjected, stopFolding);
+      historyRows = historyStops.rows;
+      historyStopsKey = stopsKey;
+    }
+    const presentedHead: StreamItem[] = [];
     for (const item of projectPluginTimelineItems(input.head, input.transform, "streaming")) {
       const blocks = presentRows(item);
-      head.push(...blocks);
+      presentedHead.push(...blocks);
     }
+    // A run that reaches the live head folds there once its rows move into retained history.
+    const headStops = foldUsageLimitStops(presentedHead, stopFolding);
+    const head = headStops.rows;
     if (
       preparedTail !== historyRows ||
       preparedLevel !== level ||
@@ -287,22 +323,41 @@ export function createStreamPresentation() {
     );
     const retainedGroupHosts = historyGroupHosts;
     const { tail, head: machineHeadRows, machineTurns } = collapseMachineRows(result, input);
+    // This pass's folds; the retained one is replaced when history changes.
+    const retainedStops = historyStops;
+    const replaceFoldedRow = (id: string): string | undefined => {
+      const machineHost = machineTurns.hostIdByHiddenRowId.get(id);
+      if (machineHost) return machineHost;
+      if (result.turns.nestedItemIds.has(id)) return undefined;
+      const groupHost = liveGroupHosts.get(id) ?? retainedGroupHosts.get(id) ?? id;
+      return (
+        result.turns.hostIdByHiddenRowId.get(id) ??
+        result.turns.hostIdByHiddenRowId.get(groupHost) ??
+        (groupHost === id ? undefined : groupHost)
+      );
+    };
     return {
       ...result,
       tail,
       head: machineHeadRows,
       machineTurns,
+      usageLimitStops: {
+        runsByHostId: {
+          get: (id) => retainedStops.runsByHostId.get(id) ?? headStops.runsByHostId.get(id),
+        },
+        hostIdByFoldedMessageId: {
+          get: (id) =>
+            retainedStops.hostIdByFoldedMessageId.get(id) ??
+            headStops.hostIdByFoldedMessageId.get(id),
+        },
+      },
       readingRowReplacements: {
         get(id) {
-          const machineHost = machineTurns.hostIdByHiddenRowId.get(id);
-          if (machineHost) return machineHost;
-          if (result.turns.nestedItemIds.has(id)) return undefined;
-          const groupHost = liveGroupHosts.get(id) ?? retainedGroupHosts.get(id) ?? id;
-          return (
-            result.turns.hostIdByHiddenRowId.get(id) ??
-            result.turns.hostIdByHiddenRowId.get(groupHost) ??
-            (groupHost === id ? undefined : groupHost)
-          );
+          // A usage-limit line can itself sit inside a closed turn or machine line.
+          const stopHost =
+            retainedStops.hostIdByHiddenRowId.get(id) ?? headStops.hostIdByHiddenRowId.get(id);
+          if (stopHost) return replaceFoldedRow(stopHost) ?? stopHost;
+          return replaceFoldedRow(id);
         },
       },
     };

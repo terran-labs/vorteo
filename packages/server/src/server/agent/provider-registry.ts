@@ -490,9 +490,12 @@ function mergeModelAdditions(
   );
 }
 
-/** Kept out of wrapSessionProvider, which is at its complexity limit. */
-function forwardProviderSettling(inner: AgentSession): AgentSession["isProviderSettling"] {
-  return inner.isProviderSettling?.bind(inner);
+function forwardRuntimeChecks(inner: AgentSession) {
+  return {
+    canStopRuntime: inner.canStopRuntime?.bind(inner),
+    getBackgroundWork: inner.getBackgroundWork?.bind(inner),
+    isProviderSettling: inner.isProviderSettling?.bind(inner),
+  };
 }
 
 function forwardPromptFits(inner: AgentSession): AgentSession["assertPromptFits"] {
@@ -551,8 +554,7 @@ export function wrapSessionProvider(provider: AgentProvider, inner: AgentSession
     assertPromptFits: forwardPromptFits(inner),
     detach: inner.detach?.bind(inner),
     historyApplied: inner.historyApplied?.bind(inner),
-    canStopRuntime: inner.canStopRuntime?.bind(inner),
-    isProviderSettling: forwardProviderSettling(inner),
+    ...forwardRuntimeChecks(inner),
     listCommands: inner.listCommands?.bind(inner),
     listBuiltinSkills: inner.listBuiltinSkills?.bind(inner),
     setModel: inner.setModel?.bind(inner),
@@ -563,6 +565,25 @@ export function wrapSessionProvider(provider: AgentProvider, inner: AgentSession
     revertBoth: inner.revertBoth?.bind(inner),
     tryHandleOutOfBand: inner.tryHandleOutOfBand?.bind(inner),
   } satisfies ForwardedAgentSession;
+}
+
+/** What a draft asks of a client before any session exists, under the inner client's provider. */
+function draftClientOperations(inner: AgentClient, providerOptions: ProviderOptions | undefined) {
+  const listCommands = inner.listCommands?.bind(inner);
+  const listFeatures = inner.listFeatures?.bind(inner);
+  const forInner = (config: AgentSessionConfig): AgentSessionConfig => ({
+    ...config,
+    provider: inner.provider,
+    providerOptions: mergeProviderOptions(providerOptions, config.providerOptions),
+  });
+  return {
+    listCommands: listCommands
+      ? async (config: AgentSessionConfig) => await listCommands(forInner(config))
+      : undefined,
+    listFeatures: listFeatures
+      ? async (config: AgentSessionConfig) => await listFeatures(forInner(config))
+      : undefined,
+  };
 }
 
 function accountClientOperations(inner: AgentClient) {
@@ -577,6 +598,7 @@ function nativeSessionOperations(inner: AgentClient) {
   const archive = inner.archiveNativeSession?.bind(inner);
   const unarchive = inner.unarchiveNativeSession?.bind(inner);
   return {
+    readConversationSettings: inner.readConversationSettings?.bind(inner),
     assertPublicHistory: inner.assertPublicHistory?.bind(inner),
     archiveNativeSession: archive
       ? async (handle: AgentPersistenceHandle) => archive({ ...handle, provider: inner.provider })
@@ -597,11 +619,11 @@ function wrapClientProvider(
 ): AgentClient {
   const listImportableSessions = inner.listImportableSessions?.bind(inner);
   const importSession = inner.importSession?.bind(inner);
-  const listFeatures = inner.listFeatures?.bind(inner);
   const configuredModelIds = [...profileModels, ...additionalModels].map((model) => model.id);
 
   return {
     provider,
+    supportsHostedPrivateAcceptance: inner.supportsHostedPrivateAcceptance,
     get capabilities() {
       return inner.capabilities;
     },
@@ -697,14 +719,7 @@ function wrapClientProvider(
       : undefined,
     resolveConfiguredModel: inner.resolveConfiguredModel?.bind(inner),
     isCreateConfigUnattended: inner.isCreateConfigUnattended?.bind(inner),
-    listFeatures: listFeatures
-      ? async (config) =>
-          await listFeatures({
-            ...config,
-            provider: inner.provider,
-            providerOptions: mergeProviderOptions(providerOptions, config.providerOptions),
-          })
-      : undefined,
+    ...draftClientOperations(inner, providerOptions),
     listImportableSessions: listImportableSessions
       ? async (options) => await listImportableSessions({ ...options, providerOptions })
       : undefined,
@@ -745,7 +760,9 @@ function wrapClientProvider(
     getCatalogCacheKey: inner.getCatalogCacheKey?.bind(inner),
     isAvailable: (signal, options) => inner.isAvailable(signal, options),
     getDiagnostic: inner.getDiagnostic?.bind(inner),
-  };
+    // The daemon reaches every provider through this wrapper, so a client member it does not
+    // name is lost. The check makes the compiler say so for any new member.
+  } satisfies { [K in keyof Required<AgentClient>]: AgentClient[K] };
 }
 
 function createRegistryEntry(

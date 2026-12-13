@@ -77,6 +77,19 @@ export interface AcpOptions {
     quietLimitMs?: number;
     /** Predicate deciding whether an open tool call keeps the turn open. Defaults to all running tools. */
     keepsTurnOpen?: (toolCall: AcpToolCallSnapshot) => boolean;
+    /**
+     * Predicate for open tool calls a running prompt may be asleep on once its reply has settled
+     * (for example a background command or a timer). When every open tool matches, a steered
+     * message can overlap the waiting prompt if the host negotiates ambiguous steer admission.
+     * Defaults to every tool that does not keep the turn open.
+     */
+    sleepsOn?: (toolCall: AcpToolCallSnapshot) => boolean;
+    /**
+     * Deliver a steered message to a sleeping prompt as a new `session/prompt` without
+     * `session/cancel`, for an agent that then ends the sleeping prompt itself and keeps its
+     * background work. By default the sleeping prompt is cancelled first.
+     */
+    steerWithoutCancel?: boolean;
   };
   /** An unattended mode that approves ACP allow-once requests in the specified native mode. */
   autoAcceptMode?: {

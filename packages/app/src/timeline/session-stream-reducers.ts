@@ -1,5 +1,6 @@
 import type { AgentTimelineItem } from "@getpaseo/protocol/agent-types";
 import type { AgentStreamEventPayload } from "@getpaseo/protocol/messages";
+import { isQuotaExhaustionMessage } from "@/agent-stream/quota-notice";
 import { selectAgentTimelineState, useSessionStore } from "@/stores/session-store";
 import type { AssistantMessageItem, StreamItem, TodoEntry } from "@/types/stream";
 import type { TurnLivenessTransition } from "@/timeline/turn-liveness";
@@ -703,6 +704,10 @@ function mergePrependedCanonicalTail(olderTail: StreamItem[], currentTail: Strea
   if (olderLast?.kind !== "assistant_message" || currentFirst?.kind !== "assistant_message") {
     return [...olderTail, ...currentTail];
   }
+
+  const hasUsageLimitStop =
+    isQuotaExhaustionMessage(olderLast.text) || isQuotaExhaustionMessage(currentFirst.text);
+  if (hasUsageLimitStop) return [...olderTail, ...currentTail];
 
   const mergedAssistant: AssistantMessageItem = {
     ...currentFirst,

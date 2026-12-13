@@ -9,14 +9,16 @@ import {
   InstructionRequestSchema,
   type InstructionRequest,
   type InstructionRequestEnvironment,
+  type InstructionRequestQuery,
 } from "@getpaseo/protocol/instruction-requests";
 import { ensurePrivateDirectory, writePrivateFileAtomicSync } from "../../private-files.js";
 
 /**
  * Agents propose shared agent instructions; only the owner applies them. A request stores the
- * full proposed text and the settings revision it was written against. Approval applies that
- * exact text through the owner settings update, which refuses a stale revision, so an approval
- * can never overwrite instructions the owner has not seen.
+ * full proposed text and a hash of the instructions it was written against. Approval applies
+ * that exact text only while the instructions still match that hash, through the owner settings
+ * update guarded by the revision that was checked, so an approval can never overwrite
+ * instructions the owner has not seen. Changes to other shared settings do not affect it.
  */
 
 // Per environment, so untrusted Dev agents cannot crowd out Host requests.
@@ -67,6 +69,19 @@ interface SettingsAuthority {
   acceptsAppendSystemPrompt?(text: string): boolean;
 }
 
+function matchesBaseInstructions(
+  snapshot: InstallationSettingsSnapshot,
+): (request: InstructionRequest) => boolean {
+  const current = snapshot.settings?.appendSystemPrompt;
+  if (current === undefined) return () => false;
+  const hash = sha256(current);
+  // UTF-8 encodes unpaired surrogates as U+FFFD. Keep the revision guard for text whose
+  // stored hash cannot distinguish those values. With /u, valid surrogate pairs are excluded.
+  const ambiguousHash = /[\uD800-\uDFFF\uFFFD]/u.test(current);
+  return (request) =>
+    request.baseSha256 === hash && (!ambiguousHash || request.baseRevision === snapshot.revision);
+}
+
 export class InstructionRequests {
   private readonly file: string;
   private requests: InstructionRequest[];
@@ -104,6 +119,20 @@ export class InstructionRequests {
 
   list(): InstructionRequest[] {
     return structuredClone(this.requests);
+  }
+
+  /** Report staleness against the same instructions and revision returned to the owner. */
+  ownerView(): InstructionRequestQuery {
+    const snapshot = this.settings.snapshot();
+    const appendSystemPrompt = snapshot.settings?.appendSystemPrompt ?? null;
+    const matchesBase = matchesBaseInstructions(snapshot);
+    return {
+      revision: snapshot.revision,
+      appendSystemPrompt,
+      requests: this.list().map((request) =>
+        Object.assign(request, { stale: request.status === "pending" && !matchesBase(request) }),
+      ),
+    };
   }
 
   get(id: string, environment: InstructionRequestEnvironment): InstructionRequest | null {
@@ -174,13 +203,10 @@ export class InstructionRequests {
       this.save();
       return structuredClone(request);
     }
+    // The check and the write use one snapshot with nothing awaited between them, and the write
+    // is guarded by that snapshot's revision, so a change landing after the check fails closed.
     const snapshot = this.settings.snapshot();
-    const current = snapshot.settings?.appendSystemPrompt;
-    if (
-      snapshot.revision !== request.baseRevision ||
-      current === undefined ||
-      sha256(current) !== request.baseSha256
-    ) {
+    if (!matchesBaseInstructions(snapshot)(request)) {
       Object.assign(request, {
         status: "stale",
         decidedAt,
@@ -192,11 +218,14 @@ export class InstructionRequests {
     // The settings service rejects a concurrent change through expectedRevision. An agent cancel
     // that lands while this update is in flight loses: the approved text is applied.
     const applied = await this.settings.update({
-      expectedRevision: request.baseRevision,
+      expectedRevision: snapshot.revision,
       settings: { appendSystemPrompt: request.appendSystemPrompt },
     });
     Object.assign(request, { status: "applied", decidedAt, appliedRevision: applied.revision });
-    // Newer revisions make every other pending request stale.
+    // Applying changes the instructions, so every other waiting request was written against text
+    // that is no longer in effect. Recording them as stale means a later change back, such as
+    // applying another request that restores the old text, never revives them; only an owner's
+    // own edit in Settings that is undone before they are decided leaves them current.
     for (const other of this.requests)
       if (other.status === "pending")
         Object.assign(other, {

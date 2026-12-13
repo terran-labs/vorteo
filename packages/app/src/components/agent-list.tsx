@@ -50,6 +50,8 @@ const DATE_SECTION_ORDER = [
 ] as const satisfies readonly DateSectionKey[];
 
 const HISTORY_MATCH_OPTIONS = { typoTolerant: true } as const;
+/** Message text is matched literally on the daemon, so its marks are literal too. */
+const MESSAGE_MATCH_OPTIONS = { typoTolerant: false, subsequence: false } as const;
 
 type FlatListItem =
   | { type: "header"; key: string; section: DateSectionKey }
@@ -164,6 +166,42 @@ function SessionRowTrailingAttention({
   );
 }
 
+/**
+ * Why a history search matched this session, when it matched the conversation rather than any
+ * of its names. Absent for every other row, including every live directory row.
+ */
+function SessionMessageMatch({
+  match,
+  search,
+  testID,
+}: {
+  match: AggregatedAgent["messageMatch"];
+  search?: string;
+  testID: string;
+}) {
+  const { t } = useTranslation();
+  const preview = match?.preview ?? "";
+  const ranges = useMemo(
+    () => findHighlightRanges(search ?? "", preview, MESSAGE_MATCH_OPTIONS),
+    [search, preview],
+  );
+  if (!match) return null;
+  return (
+    <View style={styles.messageMatchRow}>
+      <Text style={styles.messageMatchRole} numberOfLines={1}>
+        {t(`agentList.messageMatch.${match.role}`)}
+      </Text>
+      <HighlightedText
+        text={preview}
+        ranges={ranges}
+        style={styles.messageMatchText}
+        numberOfLines={1}
+        testID={testID}
+      />
+    </View>
+  );
+}
+
 function SessionRow({
   agent,
   search,
@@ -270,6 +308,11 @@ function SessionRow({
           />
         </View>
         {isMobile ? agentTitle : null}
+        <SessionMessageMatch
+          match={agent.messageMatch}
+          search={search}
+          testID={`agent-row-message-match-${agent.serverId}-${agent.id}`}
+        />
         {isMobile ? (
           <View style={styles.rowMetaRow}>
             <HighlightedText
@@ -658,6 +701,22 @@ const styles = StyleSheet.create((theme) => ({
     fontSize: theme.fontSize.base,
     color: theme.colors.foregroundMuted,
     opacity: 0.7,
+  },
+  messageMatchRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[1],
+    minWidth: 0,
+  },
+  messageMatchRole: {
+    fontSize: theme.fontSize.sm,
+    color: theme.colors.foregroundMuted,
+    opacity: 0.7,
+  },
+  messageMatchText: {
+    flexShrink: 1,
+    fontSize: theme.fontSize.sm,
+    color: theme.colors.foregroundMuted,
   },
   rowColumns: {
     flexDirection: "row",

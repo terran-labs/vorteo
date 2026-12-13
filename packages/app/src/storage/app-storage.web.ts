@@ -5,6 +5,15 @@ import { DEMO_HOSTS } from "@/demo/host";
 
 const PREFIX = isDemoSession() ? "vorteo:demo:" : "vorteo:preview-welcome:";
 const demoStorage = {
+  async getAllKeys(): Promise<string[]> {
+    const storage = window.sessionStorage;
+    const keys: string[] = [];
+    for (let index = 0; index < storage.length; index += 1) {
+      const key = storage.key(index);
+      if (key?.startsWith(PREFIX)) keys.push(key.slice(PREFIX.length));
+    }
+    return keys;
+  },
   async getItem(key: string): Promise<string | null> {
     const saved = window.sessionStorage.getItem(PREFIX + key);
     if (saved !== null) return saved;

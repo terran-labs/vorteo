@@ -362,6 +362,8 @@ it.each([
         await vi.advanceTimersByTimeAsync(EDIT_HOLD_MS + 10);
       }
       await vi.waitFor(() => expect(received).toEqual(delivered));
+      // The hold's expiry timer started this delivery; let it finish before the folder is removed.
+      await worker.wake("agent");
       worker.close();
     } finally {
       vi.useRealTimers();

@@ -183,13 +183,8 @@ export const en = {
     unknownHost: "Environment",
     turnOnHint: "Open the project menu and choose Turn on Factory to get started.",
     agentStatuses: {
-      initializing: "Starting",
-      running: "Running",
-      idle: "Idle",
-      error: "Error",
       stopped: "Stopped",
       completed: "Completed",
-      failed: "Failed",
       canceled: "Canceled",
       unknown: "Status unavailable",
     },
@@ -784,6 +779,8 @@ export const en = {
     empty: "No sessions yet",
     noMatches: "No sessions match",
     tooManyMatches: "Too many matches — narrow your search",
+    messageSearchPartial_one: "1 session could not be searched by message text",
+    messageSearchPartial_other: "{{count}} sessions could not be searched by message text",
     hostLoadFailed: "{{host}}: Could not load history",
     searchPlaceholder: "Search history",
     actions: {
@@ -793,6 +790,10 @@ export const en = {
   },
   agentList: {
     fallbackTitle: "New session",
+    messageMatch: {
+      user: "You:",
+      assistant: "Reply:",
+    },
     dateSections: {
       recent: "Recent",
       today: "Today",
@@ -989,11 +990,7 @@ export const en = {
           "A turn failed on the carried conversation before any turn completed on it. If this account cannot use that conversation, you can continue here in a new session from recorded context. Nothing is sent again.",
         action: "Continue with recorded context instead",
       },
-      quota: {
-        message:
-          "Account usage limit reached. Switch to another account to continue in this thread, or open the preset picker to reset utilization and send your next message here.",
-        action: "Switch account",
-      },
+      quota: { action: "Switch account" },
     },
   },
   importSession: {
@@ -1835,7 +1832,8 @@ export const en = {
       failed: "Failed",
       readyToReview: "Ready to review",
       working: "Working",
-      done: "Done",
+      done: "Idle",
+      waiting: "Waiting",
     },
     display: {
       showBackground: "Show background",
@@ -2705,6 +2703,7 @@ export const en = {
     pillLabelMany: "{{count}} subagents",
     pillLabelWorking: "{{count}} working",
     pillLabelFailed: "{{count}} failed",
+    finishedCount: "{{count}} finished",
     pillLabelNeedsInputOne: "1 needs input",
     pillLabelNeedsInputMany: "{{count}} need input",
     pillLabelReadyToReview: "{{count}} ready to review",
@@ -2721,13 +2720,6 @@ export const en = {
       "Created inside the coding provider’s session, outside Vorteo’s worker profile and concurrency controls. Model not reported means model metadata is missing. Dismiss hides finished children until this app reloads; it does not archive their sessions. Clear finished dismisses finished children in this section.",
     dismissAction: "Dismiss {{label}}",
     dismissTooltip: "Dismiss until the app reloads",
-    rowStatus: {
-      running: "Working",
-      needs_input: "Needs input",
-      failed: "Failed",
-      attention: "Ready to review",
-      done: "Idle",
-    },
     providerStatus: {
       running: "Working",
       completed: "Completed",
@@ -2735,6 +2727,35 @@ export const en = {
       canceled: "Canceled",
     },
     archiveFinishedRetry: "Retry ({{failed}}/{{total}})",
+  },
+  backgroundWork: {
+    title: "Background work",
+    runningCount: "{{count}} running",
+    info: "Commands and monitors this agent left running after its turn ended. When one finishes or reports something, the agent is told and this thread wakes by itself. They end if the agent’s runtime restarts.",
+    kind: {
+      command: "Background command",
+      monitor: "Monitor",
+      other: "Background task",
+    },
+    status: {
+      running: "Running",
+      completed: "Finished",
+      failed: "Failed",
+      stopped: "Stopped",
+      lost: "Lost",
+      other: "Unknown",
+    },
+    explain: {
+      commandRunning:
+        "Still running. When it exits, the agent is told and this thread wakes by itself.",
+      monitorRunning: "Watching. Each new report wakes this thread so the agent can react.",
+      otherRunning: "Still running. The agent is told when it ends.",
+      completed: "Ended without an error. The agent has the result.",
+      failed: "Ended with an error. The agent was told.",
+      stopped: "Ended on purpose. This is not an error.",
+      lost: "The agent’s runtime restarted and this ended with it. Ask the agent to start it again if you still need it.",
+      other: "This version of the app does not recognize its state.",
+    },
   },
   panels: {
     draft: {
@@ -2796,6 +2817,32 @@ export const en = {
       subtitle: "Workspace files",
       tooltip: "Browse workspace files",
       chooseFile: "Choose a file",
+    },
+    sharedFiles: {
+      incomplete: "Some thread histories could not be read.",
+      label: "Shared files",
+      subtitle: "Files shared in this workspace",
+      tooltip: "Browse files shared in this workspace's threads",
+      filterLabel: "Kind",
+      filterAll: "All",
+      filterImages: "Images",
+      filterFiles: "Files",
+      searchPlaceholder: "Search shared files",
+      clearSearch: "Clear search",
+      emptyTitle: "No shared files yet",
+      emptyDescription: "Files you upload and files agents link in their replies appear here.",
+      noMatches: "No files match",
+      unsupported: "Update this host to list shared files.",
+      loadFailed: "Shared files could not be loaded.",
+      retry: "Try again",
+      fromYou: "You",
+      fromAgent: "Agent",
+      detail: "{{sender}} · {{thread}}",
+      missing: "{{sender}} · {{thread}} · no longer on the host",
+      open: "Open {{name}}",
+      openThread: "Open thread {{thread}}",
+      untitledThread: "Untitled thread",
+      truncated: "Only the newest files are shown.",
     },
     pullRequest: {
       label: "Pull request",

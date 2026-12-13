@@ -3364,6 +3364,36 @@ describe("processTimelineResponse", () => {
     });
   });
 
+  it("keeps a reconstructed usage-limit stop separate when prepending older history", () => {
+    const notice = "[System Error] Claude usage limit reached\n\ncode: quota_exhausted";
+    const currentTail = [
+      {
+        ...makeAssistantItem("The build finished."),
+        timelineCursor: { epoch: "epoch-1", seq: 3 },
+      },
+    ];
+
+    const result = processTimelineResponse({
+      ...baseTimelineInput,
+      currentTail,
+      currentCursor: { epoch: "epoch-1", startSeq: 3, endSeq: 3 },
+      payload: {
+        ...baseTimelineInput.payload,
+        direction: "before",
+        epoch: "epoch-1",
+        startCursor: { seq: 1 },
+        endCursor: { seq: 2 },
+        entries: [makeTimelineEntry(1, "The build is running."), makeTimelineEntry(2, notice)],
+      },
+    });
+
+    expect(getAssistantTexts(result.tail)).toEqual([
+      "The build is running.",
+      notice,
+      "The build finished.",
+    ]);
+  });
+
   it("coalesces tool call lifecycle rows across the older-page prepend boundary", () => {
     const callId = "toolu_boundary";
     const turnId = "turn-boundary";

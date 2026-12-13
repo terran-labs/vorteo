@@ -116,8 +116,8 @@ vi.mock("react-i18next", () => ({
         "sidebar.statusBucket.failed": "Failed",
         "workspace.hoverCard.copyBranchName": "Copy branch",
         "workspace.hoverCard.copyPath": "Copy path",
-        "workspace.status.serviceRunning": `Running: ${String(params?.name ?? "")}`,
-        "workspace.status.serviceUnhealthy": `Unhealthy: ${String(params?.name ?? "")}`,
+        "sidebar.workspace.status.serviceRunning": `Running: ${String(params?.name ?? "")}`,
+        "sidebar.workspace.status.serviceUnhealthy": `Unhealthy: ${String(params?.name ?? "")}`,
         "message.todo.tasksProgress": `${String(params?.completed ?? 0)}/${String(params?.total ?? 0)} tasks`,
         "message.todo.activeCount": `${String(params?.count ?? 0)} active`,
         "message.todo.blockedCount": `${String(params?.count ?? 0)} blocked`,
@@ -261,6 +261,41 @@ describe("WorkspaceHoverCardContent sidebar icon parity", () => {
       expect(container.querySelector('[data-testid="hover-card-icon-service"]')?.textContent).toBe(
         "Running: web",
       );
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+    }
+  });
+
+  it("explains the leading mark when the workspace is loading or a project icon is shown", () => {
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    state.reviewTasks = [{ id: "review", text: "Check the draft", status: "review" }];
+
+    try {
+      act(() => root.render(<WorkspaceHoverIconRows workspace={makeWorkspace()} loading />));
+      expect(container.querySelector('[aria-current="true"]')?.getAttribute("data-testid")).toBe(
+        "sidebar-status-key-running",
+      );
+      expect(
+        container.querySelector('[data-testid="hover-card-icon-status-running"]'),
+      ).not.toBeNull();
+
+      act(() =>
+        root.render(
+          <WorkspaceHoverIconRows
+            workspace={makeWorkspace({ statusBucket: "attention" })}
+            showProjectIcon
+          />,
+        ),
+      );
+      expect(container.querySelector('[aria-current="true"]')?.getAttribute("data-testid")).toBe(
+        "sidebar-status-key-attention",
+      );
+      expect(
+        container.querySelector('[data-testid="hover-card-icon-status-attention"]'),
+      ).not.toBeNull();
     } finally {
       act(() => root.unmount());
       container.remove();

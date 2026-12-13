@@ -1,3 +1,4 @@
+import { StatusHint } from "./status-key";
 import { ICON_SIZE } from "@/styles/theme";
 import { View, type ViewStyle } from "react-native";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
@@ -6,6 +7,7 @@ import { CircleAlert } from "lucide-react-native";
 import { SidebarLeadingSlot, type SidebarDisclosure } from "./leading-slot";
 import { useTranslation } from "react-i18next";
 import { ProjectIconView } from "@/components/project-icon-view";
+import { foldExplanation, STATUS_EXPLANATION, WORKSPACE_BUSY_EXPLANATION } from "./explanations";
 import { getStatusBucketLabel } from "@/hooks/sidebar-status-view-model";
 import { densityIconBox } from "@/styles/density";
 import type { Theme } from "@/styles/theme";
@@ -81,8 +83,18 @@ export function ProjectLeadingVisual({
   cssHover?: boolean;
   isArchiving?: boolean;
 }) {
+  const { t } = useTranslation();
+  // Pointing at a folded project hides its status badge behind the arrow, so the arrow says it.
+  const inside =
+    chevron === "expand" && statusBucket && statusBucket !== "done"
+      ? `Workspace status: ${getStatusBucketLabel(statusBucket, t)}.`
+      : undefined;
   return (
-    <SidebarLeadingSlot chevron={chevron} cssHover={cssHover}>
+    <SidebarLeadingSlot
+      chevron={chevron}
+      cssHover={cssHover}
+      hint={chevron ? foldExplanation(chevron === "expand", inside) : undefined}
+    >
       {isArchiving ? (
         <View style={styles.projectLeadingVisualSlot} testID="project-status-indicator-archiving">
           <ThemedActivityIndicator size={8} uniProps={foregroundMutedColorMapping} />
@@ -113,7 +125,10 @@ export function ProjectStatusIndicator({
   backdrop,
   loading = false,
   testID,
+  explain = false,
 }: {
+  /** Name the project and its status on hover. For rows shown outside their project. */
+  explain?: boolean;
   iconDataUri: string | null;
   displayName: string;
   projectViewKey: string;
@@ -131,8 +146,9 @@ export function ProjectStatusIndicator({
   // and they share one badge.
   const badgeBucket = loading ? "running" : statusBucket;
   const badgeContent = getProjectStatusBadgeContent(badgeBucket);
+  const { t } = useTranslation();
 
-  return (
+  const visual = (
     <View
       style={styles.projectLeadingVisualSlot}
       testID={
@@ -157,6 +173,17 @@ export function ProjectStatusIndicator({
         )}
       </View>
     </View>
+  );
+  if (!explain || !badgeBucket) return visual;
+  return (
+    <StatusHint
+      asChild
+      state={badgeBucket}
+      label={`${getStatusBucketLabel(badgeBucket, t)} · ${displayName}`}
+      description={loading ? WORKSPACE_BUSY_EXPLANATION : STATUS_EXPLANATION[badgeBucket]}
+    >
+      {visual}
+    </StatusHint>
   );
 }
 

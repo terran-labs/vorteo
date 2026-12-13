@@ -7,6 +7,7 @@ import type {
   AgentStreamEvent,
   SteerActiveTurnOptions,
 } from "../agent/agent-sdk-types.js";
+import { boundBackgroundWork } from "../agent/background-work.js";
 import type { HostedSessionPort } from "./host.js";
 import type {
   HostedPortEvent,
@@ -103,6 +104,7 @@ export async function createAgentSessionPort(session: AgentSession): Promise<Hos
         conditionalIdleClose: true,
         contextBreakdown: true,
         runtimeStopCheck: true,
+        backgroundWorkList: typeof session.getBackgroundWork === "function",
       },
     };
   }
@@ -214,6 +216,10 @@ export async function createAgentSessionPort(session: AgentSession): Promise<Hos
       return (await session.getContextBreakdown?.()) ?? null;
     },
     canStopRuntime: () => canStopRuntime(),
+    async getBackgroundWork(call) {
+      const read = requireMember(session.getBackgroundWork, call.method);
+      return boundBackgroundWork(read.call(session));
+    },
     async streamHistory(call) {
       return historyPage(call.cursor);
     },

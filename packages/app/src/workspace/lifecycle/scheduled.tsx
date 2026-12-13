@@ -16,7 +16,11 @@ import {
 } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
 import { useRetainedPanelActive } from "@/components/retained-panel";
-import { scheduledWorkspaceStates, type WorkspaceScheduleState } from "./scheduled-workspaces";
+import {
+  reuseEqualScheduleStates,
+  scheduledWorkspaceStates,
+  type WorkspaceScheduleState,
+} from "./scheduled-workspaces";
 
 const EMPTY_KEYS: ReadonlyMap<string, WorkspaceScheduleState> = new Map();
 const ScheduledWorkspaces = createContext(EMPTY_KEYS);
@@ -134,14 +138,21 @@ export function ScheduledWorkspaceProvider({ children }: PropsWithChildren) {
       };
     }),
   );
-  const keys = scheduledWorkspaceStates(
-    serverIds.map((serverId, index) => ({
-      serverId,
-      schedules: queries[index].data ?? [],
-      agents: agentMaps[index] ?? new Map(),
-    })),
-    Date.now(),
+  const previousKeysRef = useRef(EMPTY_KEYS);
+  // Recomputed on every render because a schedule can expire with time alone; the previous Map
+  // is published again when the states are the same, so an unrelated agent update changes nothing.
+  const keys = reuseEqualScheduleStates(
+    previousKeysRef.current,
+    scheduledWorkspaceStates(
+      serverIds.map((serverId, index) => ({
+        serverId,
+        schedules: queries[index].data ?? [],
+        agents: agentMaps[index] ?? new Map(),
+      })),
+      Date.now(),
+    ),
   );
+  previousKeysRef.current = keys;
   return <ScheduledWorkspaces.Provider value={keys}>{children}</ScheduledWorkspaces.Provider>;
 }
 

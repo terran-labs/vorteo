@@ -6,6 +6,19 @@ export class ProviderQuotaExhaustedError extends Error {
   }
 }
 
+/**
+ * The conversation row for a turn that stopped at a usage limit, as the daemon records it live:
+ * `appendSystemErrorTimelineMessage` over `formatTurnFailedMessage` for a `quota_exhausted`
+ * failure. Clients draw this row as the usage-limit line, so a rebuilt stop must match it.
+ */
+export function usageLimitStopRowText(error: string): string {
+  return `[System Error] ${error.trim()}\n\ncode: quota_exhausted`;
+}
+
+export function isUsageLimitStopRowText(text: string): boolean {
+  return text.startsWith("[System Error]") && /\bcode: quota_exhausted\b/.test(text);
+}
+
 /** Inspect terminal provider errors only. Assistant and tool output can quote the same words. */
 export function isTransientProviderLimit(code: string | undefined, message: string): boolean {
   if (

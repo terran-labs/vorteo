@@ -105,6 +105,7 @@ export function deriveSystemEnvironment(input: SystemEnvironmentInput): {
     jobs.some((job) => job.status === "failed") ||
     Boolean(upgrade) ||
     Boolean(live?.server.state === "failed") ||
+    live?.available === false ||
     Boolean(failedAutomaticUpgrade(upgrades)) ||
     Boolean(counts?.requested) ||
     (Boolean(input.availableVersion) && !activeWork);
@@ -168,6 +169,15 @@ export function deriveSystemServices(
   return headline.variant === "error" ? "attention" : "updating";
 }
 
+function liveDevAttentionReason(liveDev: LiveDevStatus | null | undefined): string | undefined {
+  if (liveDev?.mode !== "live") return undefined;
+  if (!liveDev.available)
+    return "This Lab cannot serve the live interface. Open Details for the reason.";
+  if (liveDev.server.state === "failed")
+    return "The live development server failed. Open Details to review its status.";
+  return undefined;
+}
+
 /** Reasons use the same evidence as the badge without exposing protected target details. */
 function attentionReason(input: SystemEnvironmentInput): string | undefined {
   if (input.connection.lastError && !input.reconnectingAfterAction)
@@ -189,8 +199,8 @@ function attentionReason(input: SystemEnvironmentInput): string | undefined {
   const upgrade = failedAutomaticUpgrade(input.upgrades);
   if (upgrade)
     return `The automatic update to ${upgrade.release} failed. Open Details to review its result.`;
-  if (input.liveDev?.mode === "live" && input.liveDev.server.state === "failed")
-    return "The live development server failed. Open Details to review its status.";
+  const live = liveDevAttentionReason(input.liveDev);
+  if (live) return live;
   if (input.availableVersion) return `Vorteo ${input.availableVersion} is available.`;
   return "A request needs review. Open Details for the recorded reason.";
 }

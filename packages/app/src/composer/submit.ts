@@ -14,7 +14,10 @@ export interface AgentInputSubmitActionInput<TAttachment> {
   canSubmit: boolean;
   queueMessage: (input: { message: string; attachments: TAttachment[] }) => void | Promise<void>;
   queueHeldMessage?: (input: { message: string; attachments: TAttachment[] }) => Promise<void>;
-  submitMessage: (input: { message: string; attachments: TAttachment[] }) => Promise<void>;
+  submitMessage: (input: {
+    message: string;
+    attachments: TAttachment[];
+  }) => Promise<void | "deferred">;
   clearDraft: (lifecycle: "sent" | "abandoned") => void;
   setUserInput: (text: string) => void;
   setAttachments: (attachments: TAttachment[]) => void;
@@ -86,10 +89,10 @@ export async function submitAgentInput<TAttachment>(
 async function sendOrQueueHeldMessage<TAttachment>(
   input: AgentInputSubmitActionInput<TAttachment>,
   message: string,
-): Promise<"submitted" | "queued"> {
+): Promise<"submitted" | "queued" | "noop"> {
   const payload = { message, attachments: input.attachments };
   try {
-    await input.submitMessage(payload);
+    if ((await input.submitMessage(payload)) === "deferred") return "noop";
     return "submitted";
   } catch (error) {
     if (!input.queueHeldMessage || !(error instanceof Error)) throw error;

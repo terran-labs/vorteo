@@ -1,5 +1,9 @@
 import type { SidebarStateChange } from "@getpaseo/protocol/sidebar-state";
-import type { HeldRestart } from "@getpaseo/protocol/messages";
+import {
+  WORKSPACE_MATCH_DRAFT_MAX_LENGTH,
+  type HeldRestart,
+  type WorkspaceMatch,
+} from "@getpaseo/protocol/messages";
 import type {
   DashboardGetScopedRequest,
   DashboardGetScopedResponse,
@@ -1662,6 +1666,7 @@ export class DaemonClient {
   private runtimeMetrics: DaemonClientRuntimeMetrics | null = null;
   private pingProbe: PingProbe | null = null;
   private connectionVerification: DaemonTransport | null = null;
+  private inboundFrameCount = 0;
   private livenessHeartbeatTimer: ReturnType<typeof setTimeout> | null = null;
   private lastLivenessRttMs: number | null = null;
   private consecutiveLivenessFailures = 0;
@@ -1925,6 +1930,7 @@ export class DaemonClient {
         }),
         transport.onMessage((data) => {
           if (this.transport !== transport) return;
+          this.inboundFrameCount += 1;
           const bytes = asUint8Array(data);
           try {
             if (typeof data === "string" || bytes)
@@ -2030,11 +2036,15 @@ export class DaemonClient {
     const transport = this.transport;
     if (!transport || this.connectionVerification === transport) return;
     this.connectionVerification = transport;
+    const inboundFramesAtSend = this.inboundFrameCount;
     // A session probe has its own deadline, independent of a heartbeat that the OS
     // may have suspended. A successful response also proves the session can serve RPCs.
     void this.ping({ timeoutMs: 3_000 })
       .catch((error: unknown) => {
         if (this.transport !== transport || this.connectionState.status !== "connected") return;
+        // A busy page can process its pong seconds late. Frames that arrived on this transport
+        // since the probe was sent show the socket is alive, so the check is inconclusive.
+        if (isWaiterTimeoutError(error) && this.inboundFrameCount !== inboundFramesAtSend) return;
         this.disposeTransport(1001, "Connection verification failed");
         this.scheduleReconnect({
           reason: error instanceof Error ? error.message : String(error),
@@ -3050,6 +3060,7 @@ export class DaemonClient {
       requestId: resolvedRequestId,
       ...(options?.filter ? { filter: options.filter } : {}),
       ...(options?.search ? { search: options.search } : {}),
+      ...(options?.searchScope ? { searchScope: options.searchScope } : {}),
       ...(options?.sort ? { sort: options.sort } : {}),
       ...(options?.page ? { page: options.page } : {}),
     });
@@ -3364,6 +3375,19 @@ export class DaemonClient {
       message: { type: "workspace.script.list.request", workspaceId },
       responseType: "workspace.script.list.response",
     });
+  }
+
+  async listWorkspaceSharedFiles(
+    workspaceId: string,
+  ): Promise<
+    Extract<SessionOutboundMessage, { type: "workspace.shared_files.list.response" }>["payload"]
+  > {
+    const payload = await this.sendCorrelatedSessionRequest({
+      message: { type: "workspace.shared_files.list.request", workspaceId },
+      responseType: "workspace.shared_files.list.response",
+    });
+    if (payload.error) throw new Error(payload.error);
+    return payload;
   }
 
   async startWorkspaceScriptWithStatus(
@@ -3776,6 +3800,31 @@ export class DaemonClient {
     });
     if (payload.error) throw new Error(payload.error);
     return payload.titles;
+  }
+
+  /**
+   * Existing workspaces already working on the draft's subject, best first, so a new chat can
+   * continue there. Advisory: an empty list is the normal answer and never an error. Requires the
+   * host's `workspaceMatchSuggestions` feature.
+   */
+  async suggestWorkspaceMatches(input: {
+    draft: string;
+    projectId?: string | undefined;
+    requestId?: string;
+  }): Promise<WorkspaceMatch[]> {
+    const payload = await this.sendCorrelatedSessionRequest({
+      ...(input.requestId ? { requestId: input.requestId } : {}),
+      message: {
+        type: "workspace.match.suggest.request",
+        // The daemon bounds the draft it accepts, and a hint must never fail on length.
+        draft: input.draft.slice(0, WORKSPACE_MATCH_DRAFT_MAX_LENGTH),
+        ...(input.projectId ? { projectId: input.projectId } : {}),
+      },
+      responseType: "workspace.match.suggest.response",
+      timeout: 120_000,
+    });
+    if (payload.error) throw new Error(payload.error);
+    return payload.matches;
   }
 
   async setWorkspaceTitle(

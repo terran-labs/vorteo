@@ -11,6 +11,8 @@ import { useSidebarActionSize } from "@/components/sidebar/use-sidebar-action-si
 import { isWeb } from "@/constants/platform";
 import { hoverStyle } from "@/styles/hover";
 import type { Theme } from "@/styles/theme";
+import { Tooltip, TooltipContent, TooltipText, TooltipTrigger } from "@/components/ui/tooltip";
+import { FOCUS_EXPLANATION } from "@/components/sidebar/explanations";
 
 const ThemedChevronsRight = withUnistyles(ChevronsRight);
 const mutedColorMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
@@ -55,17 +57,25 @@ export function SidebarFocusButton({
     },
     [onPress],
   );
+  const label = t("sidebar.focus.focusItem", { name });
   return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={t("sidebar.focus.focusItem", { name })}
-      hitSlop={4}
-      onPress={handlePress}
-      style={style}
-      testID={testID}
-    >
-      {renderIcon}
-    </Pressable>
+    <Tooltip delayDuration={300}>
+      <TooltipTrigger asChild>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={label}
+          hitSlop={4}
+          onPress={handlePress}
+          style={style}
+          testID={testID}
+        >
+          {renderIcon}
+        </Pressable>
+      </TooltipTrigger>
+      <TooltipContent>
+        <TooltipText label={label} description={FOCUS_EXPLANATION} />
+      </TooltipContent>
+    </Tooltip>
   );
 }
 

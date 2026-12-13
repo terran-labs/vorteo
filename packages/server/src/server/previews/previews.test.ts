@@ -5,6 +5,8 @@ import path from "node:path";
 import express from "express";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import type { PreviewVersion } from "@getpaseo/protocol/previews";
+import { AgentStorage } from "../agent/agent-storage.js";
+import { createTestLogger } from "../../test-utils/test-logger.js";
 import { createPreviewsRouter, SNAPSHOT_CSP } from "./routes.js";
 import { PreviewsService } from "./service.js";
 import { isAllowedThumbnailRequest } from "./thumbnail-worker.js";
@@ -313,6 +315,84 @@ test("previews stay inside the workspace they were published in", async () => {
   expect(rated.gallery.versions.map((version) => version.id)).toEqual([a1.id, a2.id]);
   const feedback = (await service.feedback({}, "agent-b")) as { versions: { versionId: string }[] };
   expect(feedback.versions.map((version) => version.versionId)).toEqual([b.id]);
+});
+
+test("an unloaded thread keeps its saved artifact scope when storage reopens", async () => {
+  const storagePath = path.join(root, "threads");
+  const previousStorage = new AgentStorage(storagePath, createTestLogger());
+  const description = new Map([
+    ["a1", { title: "Author", workspaceId: "wks_a" }],
+    ["a2", { title: "Reviewer", workspaceId: "wks_a" }],
+    ["b1", { title: "Other author", workspaceId: "wks_b" }],
+  ]);
+  const time = "2026-12-01T00:00:00.000Z";
+  for (const [id, thread] of description) {
+    await previousStorage.upsert({
+      id,
+      ...thread,
+      cwd: root,
+      provider: "codex",
+      createdAt: time,
+      updatedAt: time,
+      labels: {},
+      lastStatus: "closed",
+    });
+  }
+
+  const options = {
+    store,
+    describeAgent: (id: string) => description.get(id) ?? null,
+    onChanged: () => undefined,
+    loopbackBaseUrl: () => null,
+    warn: () => undefined,
+  };
+  const previous = new PreviewsService(options);
+  const html = path.join(root, "deck.html");
+  await writeFile(html, "<h1>Welcome</h1>");
+  const deck = { title: "Deck", kind: "deck", lineage: "deck", path: html } as const;
+  const a = await previous.publish(deck, "a1");
+  const b = await previous.publish(deck, "b1");
+
+  const storage = new AgentStorage(storagePath, createTestLogger());
+  await storage.initialize();
+  const service = new PreviewsService({
+    ...options,
+    store: new PreviewStore(path.join(root, "store")),
+    describeAgent: () => null,
+    describeStoredAgent: (id) => storage.getLoadedRecord(id),
+  });
+  const ids = async (id: string) => (await service.galleryFor(id)).versions.map((v) => v.id);
+
+  expect(await ids("a2")).toEqual([a.id]);
+  expect(await ids("b1")).toEqual([b.id]);
+  const next = await service.publish(deck, "a2");
+  expect(next).toMatchObject({ workspaceId: "wks_a", number: 2, agentTitle: "Reviewer" });
+  expect(await ids("a1")).toEqual([a.id, next.id]);
+  expect(await ids("b1")).toEqual([b.id]);
+
+  await expect(service.act({ kind: "remove", versionId: b.id }, "a2")).rejects.toMatchObject({
+    code: "not_found",
+  });
+  await expect(service.removeArtifact({ versionId: b.id }, "a2")).rejects.toMatchObject({
+    code: "not_found",
+  });
+  await service.act({ kind: "remove", versionId: next.id }, "a2");
+  expect(await ids("a1")).toEqual([a.id]);
+  expect(await ids("b1")).toEqual([b.id]);
+  await service.publish(deck, "a2");
+  expect(await service.clearArtifacts({ scope: "thread" }, "a2")).toEqual({ removed: 1 });
+  expect(await ids("a1")).toEqual([a.id]);
+  expect(await ids("b1")).toEqual([b.id]);
+  await service.act({ kind: "clear", scope: "workspace" }, "a2");
+  expect(await ids("a1")).toEqual([]);
+  expect(await ids("b1")).toEqual([b.id]);
+
+  await service.publish(deck, "a1");
+  expect(await service.removeArtifact({ lineage: "deck" }, "a2")).toEqual({ removed: 1 });
+  expect(await ids("b1")).toEqual([b.id]);
+  await service.publish(deck, "a1");
+  expect(await service.clearArtifacts({ scope: "workspace" }, "a2")).toEqual({ removed: 1 });
+  expect(await ids("b1")).toEqual([b.id]);
 });
 
 test("retention removes only old versions the owner never touched", () => {

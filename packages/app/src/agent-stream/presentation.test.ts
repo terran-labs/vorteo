@@ -13,6 +13,7 @@ import {
 import type { AgentStreamEventPayload } from "@getpaseo/protocol/messages";
 import { QueryClient } from "@tanstack/react-query";
 import { describe, expect, it } from "vitest";
+import { updateUsageLimitExpansion } from "@/usage-limit/model";
 import { buildAgentStreamRenderModel } from "./model";
 import { createStreamPresentation } from "./presentation";
 import { createReadingAnchor } from "./reading-anchor";
@@ -867,6 +868,21 @@ describe("machine turn lines", () => {
     },
   );
 
+  it("previews a task notification's summary, not its raw body", () => {
+    // The daemon puts the summary in the label and retains the raw body when available.
+    const item = taskNotification("done");
+    if (item.payload.source !== "agent") throw new Error("Expected agent tool");
+    item.payload.data.detail = {
+      type: "plain_text",
+      label: 'Background command "Rerun the browser scenario" completed (exit code 0)',
+      text: '<task-notification>\n<task-id>b1</task-id>\n<status>completed</status>\n<summary>Background command "Rerun the browser scenario" completed (exit code 0)</summary>\n</task-notification>',
+    };
+    const result = createStreamPresentation()({ ...input, tail: [item] });
+    expect(result.machineTurns.groupsByHostId.get(item.id)?.rows[0]?.preview).toBe(
+      'Background command "Rerun the browser scenario" completed (exit code 0)',
+    );
+  });
+
   it("keeps attention rows and the thread's first row at full weight between groups", () => {
     const [first, second, errored, third] = [
       notification("one"),
@@ -1504,5 +1520,110 @@ describe("active-turn live work pinning", () => {
       "tool-one",
       "tool-two",
     ]);
+  });
+});
+
+describe("usage-limit stop lines", () => {
+  const input = { ...presentationOptions, transform: undefined, head: [], isTurnActive: false };
+  const ids = (items: StreamItem[]) => items.map((item) => item.id);
+  const stop = (id: string, seed: number): StreamItem => ({
+    ...assistantMessage(id, seed),
+    text: "[System Error] Claude usage limit reached\n\ncode: quota_exhausted",
+  });
+  // The daemon's automatic resume, queued under its usage-limit id.
+  const resume = (id: string, seed: number, attempt: number): UserMessageItem => {
+    const queueId = `usage-limit-2026-12-05T09:30:00.000Z-${attempt}-agent`;
+    return { ...userMessage(id, seed), clientMessageId: queueId, messageId: queueId };
+  };
+
+  const retriedId = "usage-limit-2026-12-05T09:30:00.000Z-0-agent:retry:1";
+  const run: StreamItem[] = [
+    userMessage("owner", 1),
+    assistantMessage("reply", 2),
+    stop("stop-1", 3),
+    {
+      ...resume("resume-1", 4, 0),
+      clientMessageId: retriedId,
+      messageId: retriedId,
+    },
+    stop("stop-2", 5),
+    resume("resume-2", 6, 1),
+    stop("stop-3", 7),
+    stop("stop-4", 8),
+  ];
+
+  it.each(["collapseToolCalls", "collapseTurns"] as const)(
+    "draws stops that resumes hit again as one line on the first stop (%s)",
+    (display) => {
+      const result = createStreamPresentation()({ ...input, display, tail: run });
+      const shown = ids(result.tail);
+      expect(shown).toContain("stop-1");
+      for (const folded of ["resume-1", "stop-2", "resume-2", "stop-3", "stop-4"])
+        expect(shown).not.toContain(folded);
+      expect(result.usageLimitStops.runsByHostId.get("stop-1")?.count).toBe(4);
+      expect(result.readingRowReplacements.get("resume-2")).toBe("stop-1");
+      // Find and the outline reach a folded message by opening its line.
+      expect(result.usageLimitStops.hostIdByFoldedMessageId.get("resume-1")).toBe("stop-1");
+    },
+  );
+
+  it("shows every folded row once the line is opened, and in the Full display", () => {
+    const opened = createStreamPresentation()({
+      ...input,
+      tail: run,
+      expandedUsageLimitHostIds: new Set(["stop-1"]),
+    });
+    expect(ids(opened.tail)).toEqual(ids(run));
+    expect(opened.usageLimitStops.runsByHostId.get("stop-1")).toMatchObject({
+      count: 4,
+      expanded: true,
+    });
+    const full = createStreamPresentation()({ ...input, display: "full", tail: run });
+    expect(ids(full.tail)).toEqual(ids(run));
+  });
+
+  it("keeps an open stop run expanded as older history adds a new first stop", () => {
+    const present = createStreamPresentation();
+    const expanded = new Set(["stop-2"]);
+    const initial = present({ ...input, tail: run.slice(4), expandedUsageLimitHostIds: expanded });
+    expect(initial.usageLimitStops.runsByHostId.get("stop-2")?.expanded).toBe(true);
+
+    const loaded = present({ ...input, tail: run, expandedUsageLimitHostIds: expanded });
+    const mergedRun = loaded.usageLimitStops.runsByHostId.get("stop-1");
+    expect(mergedRun?.expanded).toBe(true);
+    expect(ids(loaded.tail)).toEqual(ids(run));
+    if (!mergedRun) throw new Error("Expected the merged usage-limit run");
+
+    const closed = updateUsageLimitExpansion(expanded, {
+      hostId: "stop-1",
+      run: mergedRun,
+      expanded: false,
+    });
+    const collapsed = present({ ...input, tail: run, expandedUsageLimitHostIds: closed });
+    expect(ids(collapsed.tail)).toEqual(["owner", "reply", "stop-1"]);
+  });
+
+  it("redraws the line when another stop joins its run", () => {
+    const present = createStreamPresentation();
+    const first = present({ ...input, tail: run.slice(0, 5) });
+    const host = first.tail.find((row) => row.id === "stop-1");
+    const grown = present({ ...input, tail: run });
+    expect(grown.tail.find((row) => row.id === "stop-1")).not.toBe(host);
+    expect(present({ ...input, tail: [...run] }).tail.find((row) => row.id === "stop-1")).toBe(
+      grown.tail.find((row) => row.id === "stop-1"),
+    );
+  });
+
+  it("keeps caller-supplied owner IDs and the attempt in progress outside a run", () => {
+    const tail: StreamItem[] = [
+      stop("stop-1", 1),
+      { ...userMessage("owner", 2), clientMessageId: "usage-limit-investigation" },
+      stop("stop-2", 3),
+      resume("resume", 4, 0),
+    ];
+    const result = createStreamPresentation()({ ...input, tail });
+    expect(ids(result.tail)).toEqual(ids(tail));
+    expect(result.usageLimitStops.runsByHostId.get("stop-1")?.count).toBe(1);
+    expect(result.usageLimitStops.runsByHostId.get("stop-2")?.count).toBe(1);
   });
 });

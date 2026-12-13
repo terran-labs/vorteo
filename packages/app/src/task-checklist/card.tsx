@@ -5,7 +5,17 @@ import { CardDisclosure } from "@/agent-stream/card-disclosure";
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { StyleSheet as RNStyleSheet, Text, View } from "react-native";
-import { BrushCleaning, Check, Circle, CircleAlert, Eye, Pencil, Plus } from "lucide-react-native";
+import {
+  BrushCleaning,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Circle,
+  CircleAlert,
+  Eye,
+  Pencil,
+  Plus,
+} from "lucide-react-native";
 import { useMutation } from "@tanstack/react-query";
 import { useShallow } from "zustand/shallow";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
@@ -44,6 +54,9 @@ import {
 import { checklistProgress } from "./progress";
 import { canClearTask, clearCompletedTasks } from "./clear-completed";
 import { ChecklistEditor } from "./editor";
+import { arrangeChecklist, foldsDoneSteps, stepsAwaitingAnswers } from "./plan-order";
+import { PressHighlight } from "@/components/ui/press-highlight";
+import { hoverStyle } from "@/styles/hover";
 
 interface ChecklistCardProps {
   serverId: string;
@@ -78,6 +91,8 @@ const ThemedCheck = withUnistyles(Check);
 const ThemedCircle = withUnistyles(Circle);
 const ThemedCircleAlert = withUnistyles(CircleAlert);
 const ThemedEye = withUnistyles(Eye);
+const ThemedChevronDown = withUnistyles(ChevronDown);
+const ThemedChevronRight = withUnistyles(ChevronRight);
 const mutedIconMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 function inactiveTaskIcon(status: AgentTaskItem["status"]) {
   if (status === "blocked") return BLOCKED_ICON;
@@ -101,7 +116,7 @@ export function ChecklistCard({
   // Agents manage the checklist; adding, editing, completion toggles and reordering wait for this mode.
   const [editMode, setEditMode] = useState(false);
   const toggleEditMode = useCallback(() => setEditMode((value) => !value), []);
-  const { supported, supportsBlocked, supportsReview, readOnly } = useSessionStore(
+  const { supported, supportsBlocked, supportsReview, readOnly, questions } = useSessionStore(
     useShallow((state) => {
       const session = state.sessions[serverId];
       const agent = session?.agents.get(agentId) ?? session?.agentDetails.get(agentId);
@@ -110,6 +125,7 @@ export function ChecklistCard({
         supportsBlocked: session?.serverInfo?.features?.checklistBlockedStatus === true,
         supportsReview: session?.serverInfo?.features?.checklistReviewStatus === true,
         readOnly: !agent || agent.archivedAt != null,
+        questions: agent?.questions,
       };
     }),
   );
@@ -153,6 +169,7 @@ export function ChecklistCard({
   }, [clearTasks, allTasks]);
   const canMutate = connected && !readOnly && !mutation.isPending && !clearMutation.isPending;
   const editing = editMode && !readOnly;
+  const awaitingAnswer = useMemo(() => stepsAwaitingAnswers(questions), [questions]);
   const progress = checklistProgress(tasks);
   const headingIcon = useMemo(
     () => (
@@ -245,6 +262,7 @@ export function ChecklistCard({
             tasks={tasks}
             canMutate={canMutate}
             editing={editing}
+            awaitingAnswer={awaitingAnswer}
             open={open}
             sendMutation={sendMutation}
             reorder={mutation.mutateAsync}
@@ -297,6 +315,7 @@ function ChecklistRows({
   tasks,
   canMutate,
   editing,
+  awaitingAnswer,
   open,
   sendMutation,
   reorder,
@@ -304,6 +323,8 @@ function ChecklistRows({
   tasks: AgentTaskItem[];
   canMutate: boolean;
   editing: boolean;
+  /** Steps an open question is holding up; they lead the list outside edit mode. */
+  awaitingAnswer: ReadonlySet<string>;
   open: (task: AgentTaskItem) => void;
   sendMutation: (input: ChecklistMutation) => void;
   reorder: (input: ChecklistMutation) => Promise<unknown>;
@@ -354,20 +375,86 @@ function ChecklistRows({
     [canMutate, editing, managed.length, open, sendMutation],
   );
 
+  // Outside edit mode the list reads as a plan: a step waiting on the owner's answer first, the
+  // steps still to do in their order, and done steps folded behind one line. Editing shows the
+  // plain order, so a drag moves a step exactly where the owner sees it.
+  const arranged = useMemo(() => arrangeChecklist(tasks, awaitingAnswer), [tasks, awaitingAnswer]);
+  const folds = !editing && foldsDoneSteps(arranged);
+  const [doneOpen, setDoneOpen] = useState(false);
+  const toggleDone = useCallback(() => setDoneOpen((value) => !value), []);
+  const shown = useMemo(() => {
+    if (editing) return tasks;
+    return [...arranged.needsYou, ...arranged.ahead, ...(folds ? [] : arranged.done)];
+  }, [arranged, editing, folds, tasks]);
+
   return (
-    <DraggableList
-      data={tasks}
-      keyExtractor={taskKey}
-      renderItem={renderRow}
-      onDragBegin={begin}
-      onDragEnd={drop}
-      onDragRelease={release}
-      scrollEnabled={false}
-      // The whole row is the activator: pointers drag after a short move, fingers after a
-      // short hold, so taps on its buttons and card scrolling keep working.
-      useDragHandle
-      touchActivation="hold"
-    />
+    <>
+      <DraggableList
+        data={shown}
+        keyExtractor={taskKey}
+        renderItem={renderRow}
+        onDragBegin={begin}
+        onDragEnd={drop}
+        onDragRelease={release}
+        scrollEnabled={false}
+        // The whole row is the activator: pointers drag after a short move, fingers after a
+        // short hold, so taps on its buttons and card scrolling keep working.
+        useDragHandle
+        touchActivation="hold"
+      />
+      {folds ? (
+        <DoneStepsFold count={arranged.done.length} expanded={doneOpen} onPress={toggleDone} />
+      ) : null}
+      {folds && doneOpen ? (
+        <DraggableList
+          data={arranged.done}
+          keyExtractor={taskKey}
+          renderItem={renderRow}
+          // Done steps are only reordered in edit mode, which shows the plain list.
+          onDragEnd={ignoreDrop}
+          scrollEnabled={false}
+          useDragHandle
+        />
+      ) : null}
+    </>
+  );
+}
+
+const ignoreDrop = () => {};
+
+/** The line done steps fold behind while some of the plan is still to do. It opens them in place. */
+function DoneStepsFold({
+  count,
+  expanded,
+  onPress,
+}: {
+  count: number;
+  expanded: boolean;
+  onPress: () => void;
+}) {
+  const label = `${count} done`;
+  const accessibilityState = useMemo(() => ({ expanded }), [expanded]);
+  const Chevron = expanded ? ThemedChevronDown : ThemedChevronRight;
+  return (
+    <PressHighlight
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      accessibilityState={accessibilityState}
+      aria-expanded={expanded}
+      testID="checklist-done-fold"
+      onPress={onPress}
+      style={styles.doneFoldButton}
+      highlightStyle={styles.active}
+    >
+      <TaskCardRow>
+        <TaskCardRowIcon>
+          <Chevron size={TASK_STATUS_ICON_SIZE + 2} uniProps={mutedIconMapping} />
+        </TaskCardRowIcon>
+        <Text style={[taskCardStyles.rowText, styles.doneFold]} numberOfLines={1}>
+          {label}
+        </Text>
+      </TaskCardRow>
+    </PressHighlight>
   );
 }
 
@@ -545,6 +632,11 @@ const styles = StyleSheet.create((theme) => ({
     fontVariant: ["tabular-nums"],
   },
   running: { color: theme.colors.foreground },
+  doneFoldButton: {
+    borderRadius: theme.borderRadius.md,
+    ...hoverStyle({ backgroundColor: theme.colors.surface1 }),
+  },
+  doneFold: { flex: 1, minWidth: 0, color: theme.colors.foregroundMuted },
   completed: { color: theme.colors.foregroundExtraMuted, textDecorationLine: "line-through" },
   active: { backgroundColor: theme.colors.surface2, borderRadius: theme.borderRadius.md },
   checkbox: {

@@ -1,6 +1,10 @@
+import { InstallationManagement } from "./management.js";
+import { changeMaintenanceDelegation, maintenanceDelegationStatus } from "./owner-delegation.js";
 import { ReleaseUpdates } from "./release-updates.js";
+import { InstallationRestarts, type RestartExecutor } from "./restarts.js";
 import { createInstallationSnapshots } from "./snapshots.js";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, test } from "vitest";
@@ -219,6 +223,80 @@ test("releases an existing Dev wait after disconnection without a replacement", 
   expect(statuses(restarted).status).toBe("succeeded");
   expect(statuses(restarted).steps.at(-1)).toBe("skipped");
   expect(fake.calls).not.toContain("dev-replace sha256:new");
+});
+
+test("updates Dev from the records an installer upgrade leaves for an offline Dev", async () => {
+  // The shapes scripts/installer/upgrade.mjs writes while no coordinator runs: the waiting
+  // upgrade it replaced (supersedeIn) and its own upgrade (recordDeferredDev). Keep them in step.
+  const at = "2026-10-30T11:00:00.000Z";
+  const done = (name: string) => ({
+    name,
+    status: "succeeded",
+    detail: "",
+    startedAt: at,
+    finishedAt: at,
+  });
+  const finished = ["snapshot", "fetch", "host", "coordinator"].map(done);
+  const upgrade = {
+    createdAt: at,
+    approvedAt: at,
+    snapshotId: "20261030T110000000Z",
+    detail: "",
+  };
+  writeFileSync(
+    path.join(directory, "journal.json"),
+    JSON.stringify({
+      version: 1,
+      upgrades: [
+        {
+          ...upgrade,
+          id: "00000000-0000-4000-8000-0000000000b1",
+          revision: "00000000-0000-4000-8000-0000000000c1",
+          release: "release-26.10.2999",
+          sourceCommit: INSTALLED_COMMIT,
+          previousCommit: null,
+          status: "cancelled",
+          steps: [...finished, { name: "dev", status: "skipped", detail: "", startedAt: at }],
+          origin: "update-check",
+          automatic: true,
+          restart: "after-work",
+          private: {
+            hostJobId: "00000000-0000-4000-8000-00000000000a",
+            coordinatorNext: "/releases/old",
+            coordinatorPrevious: "/releases/older",
+            coordinatorLaunchedAt: at,
+            devPreviousImage: "sha256:old",
+            devImage: "sha256:built",
+            devMode: "image",
+          },
+        },
+        {
+          ...upgrade,
+          id: "00000000-0000-4000-8000-0000000000b2",
+          revision: "00000000-0000-4000-8000-0000000000c2",
+          release: "release-26.10.3000",
+          sourceCommit: RELEASE_COMMIT,
+          previousCommit: INSTALLED_COMMIT,
+          status: "succeeded",
+          steps: [...finished, { name: "dev", status: "skipped", detail: "", finishedAt: at }],
+          origin: "owner",
+          private: {},
+          deferredDev: "offline",
+        },
+      ],
+    }),
+  );
+  const fake = fakePorts({ currentCommit: () => RELEASE_COMMIT });
+  const upgrades = new InstallationUpgrades(createUpgradeJournal(directory), fake.ports);
+  for (let i = 0; i < 3; i++) await upgrades.drain();
+  expect(statuses(upgrades)).toEqual({
+    status: "succeeded",
+    steps: ["succeeded", "succeeded", "succeeded", "succeeded", "succeeded"],
+  });
+  expect(fake.calls.filter((call) => !call.startsWith("dev-"))).toEqual([]);
+  expect(fake.calls).toContain("dev-replace sha256:new");
+  expect(fake.calls.at(-1)).toBe("dev-verify");
+  expect(upgrades.list().map((job) => job.status)).toEqual(["succeeded", "cancelled"]);
 });
 
 async function deferredUpgrade() {
@@ -509,6 +587,68 @@ test.each(["cancel-remaining", "defer-dev"] as const)(
     );
   },
 );
+
+test("a delegated Host agent cancels a paused upgrade through installation management, never mid-poll", async () => {
+  if (typeof process.getuid !== "function") return;
+  const { ports, upgrades, calls, job } = await pausedDev();
+  mkdirSync(path.join(directory, "state"), { mode: 0o700 });
+  const stateDir = realpathSync(path.join(directory, "state"));
+  changeMaintenanceDelegation(stateDir, {
+    expectedRevision: maintenanceDelegationStatus(stateDir).revision,
+    enabled: true,
+  });
+  const management = new InstallationManagement(
+    stateDir,
+    new InstallationRestarts({ read: () => [], write: () => {} }, {} as RestartExecutor),
+    undefined,
+    () => ({
+      installationId: "inst-upgrade-test",
+      hostAgentTokenHash: "a".repeat(64),
+      containerAgentTokenHash: "b".repeat(64),
+      ownerPasswordHash: "c".repeat(64),
+    }),
+    {
+      follow: () => null,
+      settings: {
+        list: () => [],
+        decide: () => {
+          throw new Error("unused");
+        },
+      },
+      releaseUpgrades: () => upgrades,
+    },
+  );
+  const { authority, jobs } = await management.snapshot();
+  const entry = jobs.find((item) => item.id === job.id)!;
+  const exact = {
+    authorityRevision: authority.revision,
+    kind: entry.kind,
+    id: entry.id,
+    revision: entry.revision,
+    jobSha256: entry.jobSha256,
+  };
+
+  // A poll in flight may be about to build or replace Dev, so nothing stops until it ends.
+  const busy = Promise.withResolvers<string>();
+  ports.busy = () => busy.promise;
+  const poll = upgrades.drain();
+  await expect(management.cancel({ ...exact, receiptId: randomUUID() })).rejects.toThrow();
+  expect(upgrades.active()?.status).toBe("running");
+  busy.resolve("agents working");
+  await poll;
+
+  // The same request, by ID, revision and digest, is accepted once the upgrade is paused again.
+  const receiptId = randomUUID();
+  expect(await management.cancel({ ...exact, receiptId })).toMatchObject({
+    actor: "host-agent",
+    status: "completed",
+    result: { id: job.id, status: "cancelled" },
+  });
+  expect(management.receipt(receiptId)).toMatchObject({ status: "completed" });
+  expect(upgrades.active()).toBeNull();
+  expect(upgrades.list()[0].steps.slice(0, 4)).toEqual(job.steps.slice(0, 4));
+  expect(calls).not.toContain("dev-verify");
+});
 
 test("an expired Dev wait survives restart, releases the queue and retries only by owner decision", async () => {
   const { ports, advanceClock, calls, job, upgrades } = await pausedDev();

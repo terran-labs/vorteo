@@ -47,7 +47,8 @@ function PlanCardContent({
   return (
     <TaskCard
       testID={testID}
-      bodyVisible={expanded || !!footer}
+      bodyVisible={expanded}
+      fixedFooter={footer}
       style={!disableOuterSpacing && styles.outerSpacing}
     >
       <TaskCardHeader>
@@ -66,7 +67,6 @@ function PlanCardContent({
           <MarkdownRenderer text={text} />
         </View>
       ) : null}
-      {footer ? <View style={styles.footer}>{footer}</View> : null}
     </TaskCard>
   );
 }
@@ -78,9 +78,6 @@ const styles = StyleSheet.create((theme) => ({
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.base,
     lineHeight: 20,
-  },
-  footer: {
-    gap: theme.spacing[2],
   },
 }));
 

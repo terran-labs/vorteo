@@ -34,6 +34,8 @@ import type {
   ProviderCatalog,
 } from "../../agent/agent-sdk-types.js";
 import { createTestAgentClients } from "../../test-utils/fake-agent-client.js";
+import { BuiltinPluginLoader } from "../../plugins/builtin/index.js";
+import { BUILTIN_PROVIDER_IDS } from "@getpaseo/protocol/provider-manifest";
 import { DaemonClient } from "../../test-utils/daemon-client.js";
 import { AgentStorage } from "../../agent/agent-storage.js";
 import { AgentManager } from "../../agent/agent-manager.js";
@@ -1405,6 +1407,11 @@ export class HubRelationshipHarness {
     execFileSync("git", ["-C", this.root, "commit", "--allow-empty", "-m", "initial"], {
       stdio: "ignore",
     });
+    const useFixtureClients = this.agentClients === undefined;
+    const agentClients = this.agentClients ?? {
+      ...createTestAgentClients(),
+      codex: this.codex,
+    };
     this.config = {
       listen: "0.0.0.0:0",
       paseoHome: this.paseoHome,
@@ -1413,10 +1420,19 @@ export class HubRelationshipHarness {
       mcpEnabled: this.mcpEnabled,
       staticDir,
       mcpDebug: false,
-      agentClients: this.agentClients ?? {
-        ...createTestAgentClients(),
-        codex: this.codex,
-      },
+      agentClients,
+      // Built-in providers with no stand-in here would each be looked for on this machine at
+      // every daemon start (a search of PATH and a version call per provider). These tests use
+      // none of them.
+      ...(useFixtureClients
+        ? {
+            providerOverrides: Object.fromEntries(
+              BUILTIN_PROVIDER_IDS.filter((provider) => !(provider in agentClients)).map(
+                (provider) => [provider, { enabled: false }],
+              ),
+            ),
+          }
+        : {}),
       agentStoragePath: path.join(this.paseoHome, "agents"),
       relayEnabled: false,
       relayEndpoint: "relay.paseo.sh:443",
@@ -1432,6 +1448,11 @@ export class HubRelationshipHarness {
       },
     });
     this.daemon = await createPaseoDaemon(this.config, pino({ level: "trace" }, destination), {
+      // As the shared test daemon does: no built-in plugins. Loading them compiles and starts
+      // each one, with its own provider probes, for every daemon these tests start.
+      ...(this.agentClients === undefined
+        ? { builtinPlugins: new BuiltinPluginLoader(undefined, []) }
+        : {}),
       hubRelationshipRemote: this.remote,
       hubRelationshipClock: this.clock,
       hubRelationshipRetryPolicy: this.clock,

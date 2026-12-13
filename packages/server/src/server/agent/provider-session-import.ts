@@ -4,6 +4,8 @@ import type {
   AgentProvider,
   AgentSessionConfig,
   AgentStreamEvent,
+  ConversationSettings,
+  ConversationSettingsReading,
   ImportedProviderSession,
   ImportedTimelineEntry,
   ImportProviderSessionContext,
@@ -17,16 +19,21 @@ export async function importSessionFromPersistence(input: {
   resumeSession: AgentClient["resumeSession"];
   config?: Partial<AgentSessionConfig>;
   persistence?: AgentPersistenceHandle;
+  /** Reads the conversation's own model and level, for the resume to continue on them. */
+  readSettings?: () => Promise<ConversationSettingsReading | null>;
 }): Promise<ImportedProviderSession> {
+  const own = await conversationSettings(input);
   const config = {
     ...input.context.config,
     ...input.config,
+    ...own,
     provider: input.provider,
     cwd: input.request.cwd,
   } as AgentSessionConfig;
   const storedConfig = {
     ...input.context.storedConfig,
     ...input.config,
+    ...own,
     provider: input.provider,
     cwd: input.request.cwd,
   } as AgentSessionConfig;
@@ -41,7 +48,18 @@ export async function importSessionFromPersistence(input: {
     persistence,
     timeline: history.timeline,
     providerSubagentEvents: history.providerSubagentEvents,
+    ...(input.readSettings ? { conversationSettings: own } : {}),
   };
+}
+
+/** The recorded settings the provider's catalog advertises; none without both a reader and a check. */
+async function conversationSettings(input: {
+  context: ImportProviderSessionContext;
+  readSettings?: () => Promise<ConversationSettingsReading | null>;
+}): Promise<ConversationSettings> {
+  const resolve = input.context.resolveConversationSettings;
+  if (!input.readSettings || !resolve) return {};
+  return resolve(await input.readSettings());
 }
 
 function buildImportPersistenceHandle(

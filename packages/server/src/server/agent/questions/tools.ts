@@ -144,7 +144,7 @@ export function createQuestionTools(
       name: "update_questions",
       title: "Ask or revise a question for the owner",
       description:
-        "Ask the owner a blocking question, revise an open question, or withdraw one. ask requires fresh UUID id, question, why, and recommendedDefault; optional blocks (checklist task IDs), input (confirm/choice/multi/text; pass recommendedOptionIds for non-text; attach 1+ images or audio/video clips directly to choice/multi options via media: [{ path, caption? }] instead of publishing them to Artifacts), and defaultAppliesAfter (ISO UTC >=15m ahead; null on update clears). Continue independent work while waiting; never answer your own question.",
+        "Use for every question you ask the owner, including non-blocking questions. Revise or withdraw an open question here. ask requires fresh UUID id, question, why, and recommendedDefault; optional blocks (checklist task IDs), input (confirm/choice/multi/text; pass recommendedOptionIds for non-text; attach 1+ images or audio/video clips directly to choice/multi options via media: [{ path, caption? }] instead of publishing them to Artifacts), and defaultAppliesAfter (ISO UTC >=15m ahead; null on update clears). Continue independent work while waiting; never answer your own question.",
       inputSchema: UpdateQuestionsToolSchema,
       handler: async (input) => {
         if (!callerAgentId?.trim()) {

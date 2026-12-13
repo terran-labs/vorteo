@@ -61,6 +61,8 @@ const HOVER_CARD_WIDTH = 260;
 
 interface WorkspaceHoverCardProps {
   workspace: SidebarWorkspaceEntry;
+  loading?: boolean;
+  showProjectIcon?: boolean;
   prHint: PrHint | null;
   isDragging: boolean;
   disabled?: boolean;
@@ -70,6 +72,8 @@ interface WorkspaceHoverCardProps {
 
 export function WorkspaceHoverCard({
   workspace,
+  loading,
+  showProjectIcon,
   prHint,
   isDragging,
   disabled = false,
@@ -100,6 +104,8 @@ export function WorkspaceHoverCard({
       >
         <WorkspaceHoverCardContent
           workspace={workspace}
+          loading={loading}
+          showProjectIcon={showProjectIcon}
           prHint={prHint}
           showPinMarker={showPinMarker}
         />
@@ -110,10 +116,14 @@ export function WorkspaceHoverCard({
 
 export function WorkspaceHoverCardContent({
   workspace,
+  loading,
+  showProjectIcon,
   prHint,
   showPinMarker = false,
 }: {
   workspace: SidebarWorkspaceEntry;
+  loading?: boolean;
+  showProjectIcon?: boolean;
   prHint: PrHint | null;
   showPinMarker?: boolean;
 }): ReactElement {
@@ -142,6 +152,8 @@ export function WorkspaceHoverCardContent({
       <HoverStatusLineRow workspace={workspace} />
       <WorkspaceHoverIconRows
         workspace={workspace}
+        loading={loading}
+        showProjectIcon={showProjectIcon}
         showPinMarker={showPinMarker}
         hasFactoryReview={hasFactoryReview}
       />

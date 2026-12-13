@@ -11,6 +11,7 @@ import {
   type AgentCapabilities,
   type ContentBlock,
   type NewSessionResponse,
+  type PromptResponse,
   type RequestPermissionRequest,
   type RequestPermissionResponse,
   type SessionConfigOption,
@@ -127,6 +128,9 @@ export async function createAcpProviderConnection(
   }
   if (options.acpOptions?.deferTurnOnRunningTools) {
     supportedCapabilities.push("prompt.steer");
+    if (options.acpOptions.deferTurnOnRunningTools.steerWithoutCancel) {
+      supportedCapabilities.push("prompt.steer_ambiguous");
+    }
   }
   const capabilities = negotiateProviderCapabilities(request.capabilities, supportedCapabilities);
   const listeners = new Set<(event: ProviderEvent) => void>();
@@ -556,6 +560,19 @@ interface DeferredTurnState {
 type DeferredReplyState = "idle" | "open" | "settled_with_open_tools" | "settled";
 type InFlightReplyState = "idle" | "open" | "settled";
 
+/**
+ * A steered message waiting to replace a sleeping wire prompt: either a cancel that must finish
+ * before the message is sent, or the message's own prompt, already sent without a cancel.
+ */
+type SteerWakeup =
+  | { prompt: ContentBlock[]; cancel: Promise<boolean>; response?: undefined }
+  | { prompt: ContentBlock[]; response: Promise<PromptResponse> };
+
+interface WirePrompt {
+  requestId: string | number | null;
+  responseSequence: number | null;
+}
+
 const ACTIVE_PROMPT_TEXT_CAP = 4096;
 
 interface ActivePrompt {
@@ -564,12 +581,13 @@ interface ActivePrompt {
   cancelling: boolean;
   wirePromptsInFlight: number;
   wirePromptLane: Promise<void>;
+  wirePrompt: WirePrompt | null;
   lastPromptResponseWireSeq: number | null;
   crossedEndTurn: boolean;
   replyState: DeferredReplyState;
   inFlightReplyState: InFlightReplyState;
   deferred: DeferredTurnState | null;
-  wakeupForSteer: { prompt: ContentBlock[]; cancel: Promise<boolean> } | null;
+  wakeupForSteer: SteerWakeup | null;
   assistantText: string;
   toolCallCount: number;
   lastPromptAssistantText: string;
@@ -642,6 +660,9 @@ class AcpRuntime {
   private notificationLane: Promise<void> = Promise.resolve();
   private incomingWireSeq = 0;
   private readonly sessionUpdateWireSeqs: number[] = [];
+  private steerWithoutCancel = false;
+  private readonly promptWrites: WirePrompt[] = [];
+  private readonly promptRequests = new Map<string | number, WirePrompt>();
   private autoAccept = false;
   private activePrompt: ActivePrompt | null = null;
   private lastUsage: ProviderUsage = {};
@@ -743,6 +764,9 @@ class AcpRuntime {
         stream,
         (method, params) => this.vendorNotification(method, params),
         (message) => this.observeWireMessage(message),
+        options.options.acpOptions?.deferTurnOnRunningTools?.steerWithoutCancel
+          ? (message) => this.observePromptRequest(message)
+          : undefined,
       ),
     );
     if (!child) void this.connection.closed.then(() => this.handleUnexpectedTransportClose());
@@ -792,6 +816,9 @@ class AcpRuntime {
     connectionCapabilities: readonly ProviderCapability[],
     isConnectionClosed: () => boolean,
   ): Promise<readonly ProviderCapability[]> {
+    // A warm probe starts before negotiation. Enable overlap only once a host that can
+    // distinguish submission from delivery opens the session.
+    this.steerWithoutCancel = connectionCapabilities.includes("prompt.steer_ambiguous");
     const mcpServers = toAcpMcpServers(input.config);
     this.mcpServerNames = mcpServers.map((server) => server.name);
     let nativeSessionId = readNativeSessionId(input.persistence);
@@ -985,6 +1012,7 @@ class AcpRuntime {
       cancelling: false,
       wirePromptsInFlight: 1,
       wirePromptLane: Promise.resolve(),
+      wirePrompt: null,
       lastPromptResponseWireSeq: null,
       crossedEndTurn: false,
       replyState: "idle",
@@ -999,15 +1027,15 @@ class AcpRuntime {
     // The SDK dispatches notifications without awaiting them, so the prompt response can resolve
     // while earlier session updates are still queued. Apply them before the turn ends.
     const settled = (async (): Promise<void> => {
-      let nextPrompt: ContentBlock[] | null = prompt;
+      let nextPrompt: ContentBlock[] | Promise<PromptResponse> | null = prompt;
       while (nextPrompt !== null) {
-        const currentPrompt = nextPrompt;
+        const currentPrompt: ContentBlock[] | Promise<PromptResponse> = nextPrompt;
         nextPrompt = null;
-        activePrompt.inFlightReplyState = "idle";
+        if (Array.isArray(currentPrompt)) activePrompt.inFlightReplyState = "idle";
         try {
-          const response = await this.call(
-            this.connection.prompt({ sessionId: this.nativeSessionId, prompt: currentPrompt }),
-          );
+          const response = await (Array.isArray(currentPrompt)
+            ? this.sendWirePrompt(activePrompt, currentPrompt)
+            : currentPrompt);
           await this.drainNotifications();
           activePrompt.wirePromptsInFlight -= 1;
           if (response.usage) {
@@ -1024,47 +1052,42 @@ class AcpRuntime {
               usage: this.lastUsage,
             });
           }
-          // When a steer wakes an in-flight prompt sleeping on non-qualifying tools (such as
-          // an agy one-shot schedule timer), cancel ends the sleeping wire prompt so this loop
-          // immediately delivers the steer prompt in the same turn.
-          if (
-            activePrompt.wakeupForSteer &&
-            !activePrompt.cancelling &&
-            !this.closing &&
-            !this.processFailed
-          ) {
-            const wakeup = activePrompt.wakeupForSteer;
-            activePrompt.wakeupForSteer = null;
-            const cancelOk = await wakeup.cancel;
-            if (cancelOk && !activePrompt.cancelling && !this.closing && !this.processFailed) {
-              this.fallbackChunkIds.clear();
-              activePrompt.lastPromptResponseWireSeq = null;
-              activePrompt.crossedEndTurn = false;
-              activePrompt.replyState = "idle";
-              activePrompt.lastPromptAssistantText = "";
-              activePrompt.lastPromptToolCallCount = 0;
-              activePrompt.wirePromptsInFlight += 1;
-              nextPrompt = wakeup.prompt;
-              continue;
-            }
+          // Continue the same turn with the follow-up after the sleeping prompt finishes.
+          const steered = await this.takeSteerWakeup(activePrompt);
+          if (steered) {
+            nextPrompt = steered.next;
+            continue;
           }
-          activePrompt.wakeupForSteer = null;
-          const state = response.stopReason === "cancelled" ? "canceled" : "completed";
-          if (response.stopReason === "end_turn" && this.shouldDeferTurn(activePrompt)) {
+          const stopReason = await this.stopReasonAfterSteer(activePrompt, response.stopReason);
+          const state = stopReason === "cancelled" ? "canceled" : "completed";
+          if (stopReason === "end_turn" && this.shouldDeferTurn(activePrompt)) {
             await this.settleDeferredPrompt(activePrompt);
             return;
           }
-          const resolved = this.resolveTurnOutcome(
-            activePrompt,
-            state,
-            undefined,
-            response.stopReason,
-          );
+          const resolved = this.resolveTurnOutcome(activePrompt, state, undefined, stopReason);
           this.finishPromptTurn(turnId, resolved.state, resolved.error);
           return;
         } catch (error) {
           await this.drainNotifications();
           activePrompt.wirePromptsInFlight -= 1;
+          if (activePrompt.wakeupForSteer?.response) {
+            const steered = await this.takeSteerWakeup(activePrompt);
+            if (steered) {
+              nextPrompt = steered.next;
+              continue;
+            }
+            if (activePrompt.cancelling) {
+              const stopReason = await this.stopReasonAfterSteer(activePrompt, "cancelled");
+              const resolved = this.resolveTurnOutcome(
+                activePrompt,
+                "canceled",
+                undefined,
+                stopReason,
+              );
+              this.finishPromptTurn(turnId, resolved.state, resolved.error);
+              return;
+            }
+          }
           activePrompt.wakeupForSteer = null;
           const resolved = this.resolveTurnOutcome(
             activePrompt,
@@ -1081,6 +1104,46 @@ class AcpRuntime {
     void settled.finally(() => {
       if (this.activePrompt?.turnId === turnId) this.activePrompt = null;
     });
+  }
+
+  /**
+   * After a sleeping prompt answers, the steered message the turn continues with: its prompt to
+   * send after a cancel, or, when it was sent without one, its pending answer.
+   */
+  private async takeSteerWakeup(
+    active: ActivePrompt,
+  ): Promise<{ next: ContentBlock[] | Promise<PromptResponse> } | null> {
+    const wakeup = active.wakeupForSteer;
+    if (!wakeup || active.cancelling || this.closing || this.processFailed) return null;
+    active.wakeupForSteer = null;
+    if (wakeup.response) {
+      active.wirePromptsInFlight += 1;
+      return { next: wakeup.response };
+    }
+
+    if (!(await wakeup.cancel) || active.cancelling || this.closing || this.processFailed)
+      return null;
+    active.lastPromptResponseWireSeq = null;
+    active.crossedEndTurn = false;
+    active.replyState = "idle";
+    this.fallbackChunkIds.clear();
+    active.lastPromptAssistantText = "";
+    active.lastPromptToolCallCount = 0;
+    active.wirePromptsInFlight += 1;
+    return { next: wakeup.prompt };
+  }
+
+  /**
+   * Stopped after a message went out without a cancel: that prompt is the one the stop cancels,
+   * so the turn ends on its answer, and the answer cannot reach a later turn.
+   */
+  private async stopReasonAfterSteer(active: ActivePrompt, stopReason: string): Promise<string> {
+    const steered = active.wakeupForSteer;
+    active.wakeupForSteer = null;
+    if (!steered?.response || this.closing || this.processFailed) return stopReason;
+    const response = await steered.response.catch(() => null);
+    await this.drainNotifications();
+    return response?.stopReason ?? "cancelled";
   }
 
   async interrupt(): Promise<boolean> {
@@ -1579,6 +1642,33 @@ class AcpRuntime {
     });
   }
 
+  private sendWirePrompt(active: ActivePrompt, prompt: ContentBlock[]): Promise<PromptResponse> {
+    const send = () =>
+      this.call(this.connection.prompt({ sessionId: this.nativeSessionId, prompt }));
+    if (!this.steerWithoutCancel) return send();
+
+    const wire: WirePrompt = { requestId: null, responseSequence: null };
+    active.wirePrompt = wire;
+    this.promptWrites.push(wire);
+    return send().finally(() => {
+      if (wire.requestId !== null) this.promptRequests.delete(wire.requestId);
+      else {
+        const index = this.promptWrites.indexOf(wire);
+        if (index !== -1) this.promptWrites.splice(index, 1);
+      }
+    });
+  }
+
+  private observePromptRequest(message: unknown): void {
+    if (typeof message !== "object" || message === null) return;
+    const { id, method } = message as Record<string, unknown>;
+    if (method !== "session/prompt" || (typeof id !== "string" && typeof id !== "number")) return;
+    const wire = this.promptWrites.shift();
+    if (!wire) return;
+    wire.requestId = id;
+    this.promptRequests.set(id, wire);
+  }
+
   private observeWireMessage(message: unknown): void {
     if (typeof message !== "object" || message === null) return;
     const record = message as Record<string, unknown>;
@@ -1586,17 +1676,28 @@ class AcpRuntime {
       this.sessionUpdateWireSeqs.push(++this.incomingWireSeq);
       return;
     }
+    const { id, result } = record;
     if (
-      !("method" in record) &&
-      "id" in record &&
-      typeof record.result === "object" &&
-      record.result !== null &&
-      typeof (record.result as Record<string, unknown>).stopReason === "string" &&
-      this.activePrompt &&
-      this.activePrompt.lastPromptResponseWireSeq === null
-    ) {
-      this.activePrompt.lastPromptResponseWireSeq = ++this.incomingWireSeq;
+      "method" in record ||
+      typeof result !== "object" ||
+      result === null ||
+      typeof (result as Record<string, unknown>).stopReason !== "string"
+    )
+      return;
+    const active = this.activePrompt;
+    if (!active) return;
+    if (!this.steerWithoutCancel) {
+      if (active.lastPromptResponseWireSeq === null) {
+        active.lastPromptResponseWireSeq = ++this.incomingWireSeq;
+      }
+      return;
     }
+
+    const wire =
+      typeof id === "string" || typeof id === "number" ? this.promptRequests.get(id) : undefined;
+    if (!wire) return;
+    wire.responseSequence = ++this.incomingWireSeq;
+    if (wire === active.wirePrompt) active.lastPromptResponseWireSeq = wire.responseSequence;
   }
 
   private isPostWirePrompt(active: ActivePrompt, wireSeq: number): boolean {
@@ -2083,8 +2184,23 @@ class AcpRuntime {
       });
       return;
     }
+    if (active.wakeupForSteer?.response) {
+      this.emit({
+        type: "session.prompt_result",
+        sessionId: this.options.boundarySessionId,
+        clientMessageId: input.prompt.clientMessageId,
+        result: {
+          type: "failed",
+          error: {
+            code: "steer_handoff_pending",
+            message: "The provider is still taking the previous message. Try again shortly.",
+          },
+        },
+      });
+      return;
+    }
     if (!deferred) {
-      if (this.isSleepingOnNonQualifyingTools(active)) {
+      if (this.isSleepingOnOpenTools(active)) {
         this.steerSleepingPrompt(active, input);
         return;
       }
@@ -2143,9 +2259,7 @@ class AcpRuntime {
         active.lastPromptAssistantText = "";
         active.lastPromptToolCallCount = 0;
         if (active.replyState === "settled_with_open_tools") active.replyState = "idle";
-        const response = await this.call(
-          this.connection.prompt({ sessionId: this.nativeSessionId, prompt }),
-        );
+        const response = await this.sendWirePrompt(active, prompt);
         await this.drainNotifications();
         if (this.closing || this.deferredRetirement || active.deferred !== deferred) return;
         if (response.usage) {
@@ -2294,7 +2408,7 @@ class AcpRuntime {
     if (active.deferred) this.scheduleDeferredSettle();
   }
 
-  private isSleepingOnNonQualifyingTools(active: ActivePrompt): boolean {
+  private isSleepingOnOpenTools(active: ActivePrompt): boolean {
     if (!this.options.options.acpOptions?.deferTurnOnRunningTools) return false;
     if (
       active.deferred !== null ||
@@ -2309,11 +2423,23 @@ class AcpRuntime {
     }
     return (
       active.inFlightReplyState === "settled" &&
-      this.liveOpenToolIds.size > 0 &&
-      !this.hasQualifyingOpenTools() &&
+      this.isAsleepOnOpenTools() &&
       this.permissions.size === 0 &&
       this.pendingCompactions.size === 0
     );
+  }
+
+  /** Every open tool is one a prompt may sleep on, such as a background command or a timer. */
+  private isAsleepOnOpenTools(): boolean {
+    if (this.liveOpenToolIds.size === 0) return false;
+    const sleepsOn = this.options.options.acpOptions?.deferTurnOnRunningTools?.sleepsOn;
+    if (!this.steerWithoutCancel || !sleepsOn) return !this.hasQualifyingOpenTools();
+    for (const id of this.liveOpenToolIds) {
+      const snapshot = this.toolCalls.get(id)?.presentation;
+      if (!snapshot) return false;
+      if (!sleepsOn(snapshot)) return false;
+    }
+    return true;
   }
 
   private steerSleepingPrompt(
@@ -2327,25 +2453,11 @@ class AcpRuntime {
     active.inFlightReplyState = "idle";
     this.replayWindow = null;
     this.fallbackChunkIds.clear();
-    this.emit({
-      type: "timeline.item",
-      sessionId: this.options.boundarySessionId,
-      item: {
-        type: "user_message",
-        id: input.prompt.clientMessageId,
-        text: prompt
-          .filter((part) => part.type === "text")
-          .map((part) => part.text)
-          .join("\n"),
-        clientMessageId: input.prompt.clientMessageId,
-      },
-    });
-    this.emit({
-      type: "session.prompt_result",
-      sessionId: this.options.boundarySessionId,
-      clientMessageId: input.prompt.clientMessageId,
-      result: { type: "steer", turnId: active.turnId },
-    });
+    if (this.steerWithoutCancel) {
+      this.sendOverlappingSteer(active, input, prompt);
+      return;
+    }
+    this.emitAcceptedSteer(active, input, prompt);
     // Cancel the sleeping wire prompt (e.g. an agy one-shot schedule timer) so prompt()'s loop
     // awaits this cancel before delivering the steer prompt into the same turn.
     const cancel = this.call(this.connection.cancel({ sessionId: this.nativeSessionId })).then(
@@ -2369,6 +2481,81 @@ class AcpRuntime {
     active.wakeupForSteer = { prompt, cancel };
   }
 
+  private sendOverlappingSteer(
+    active: ActivePrompt,
+    input: Extract<ProviderInput, { type: "session.prompt" }>,
+    prompt: ContentBlock[],
+  ): void {
+    const previousPrompt = active.wirePrompt;
+    const previousText = active.lastPromptAssistantText;
+    const previousToolCount = active.lastPromptToolCallCount;
+    active.lastPromptResponseWireSeq = null;
+    active.lastPromptAssistantText = "";
+    active.lastPromptToolCallCount = 0;
+    active.crossedEndTurn = false;
+    active.replyState = "idle";
+
+    const response = this.sendWirePrompt(active, prompt);
+    const wakeup: SteerWakeup = { prompt, response };
+    active.wakeupForSteer = wakeup;
+    // Admission records submission to the provider. Waiting for a response here would hold the
+    // daemon's foreground lane and prevent explicit Stop from reaching a waiting provider.
+    this.emitAcceptedSteer(active, input, prompt);
+    void response.catch((error: unknown) => {
+      if (
+        active.wakeupForSteer !== wakeup ||
+        active.cancelling ||
+        this.closing ||
+        this.processFailed
+      )
+        return;
+
+      // The original prompt is still active. Report the refusal without falling back to a cancel.
+      active.wakeupForSteer = null;
+      active.wirePrompt = previousPrompt;
+      active.lastPromptResponseWireSeq = previousPrompt?.responseSequence ?? null;
+      active.lastPromptAssistantText = previousText;
+      active.lastPromptToolCallCount = previousToolCount;
+      active.inFlightReplyState = "settled";
+      this.emit({
+        type: "session.notice",
+        sessionId: this.options.boundarySessionId,
+        notice: {
+          id: `acp:steer-error:${input.prompt.clientMessageId}`,
+          severity: "error",
+          title: "Follow-up prompt failed",
+          description: describeError(error),
+        },
+      });
+    });
+  }
+
+  private emitAcceptedSteer(
+    active: ActivePrompt,
+    input: Extract<ProviderInput, { type: "session.prompt" }>,
+    prompt: ContentBlock[],
+  ): void {
+    this.emit({
+      type: "timeline.item",
+      sessionId: this.options.boundarySessionId,
+      item: {
+        type: "user_message",
+        id: input.prompt.clientMessageId,
+        text: prompt
+          .filter((part) => part.type === "text")
+          .map((part) => part.text)
+          .join("\n"),
+        clientMessageId: input.prompt.clientMessageId,
+      },
+    });
+    this.emit({
+      type: "session.prompt_result",
+      sessionId: this.options.boundarySessionId,
+      clientMessageId: input.prompt.clientMessageId,
+      result: { type: "steer", turnId: active.turnId },
+    });
+  }
+
   private noteInFlightChunk(kind: "agent_message_chunk" | "agent_thought_chunk"): void {
     const active = this.activePrompt;
     if (!active || active.deferred || active.wirePromptsInFlight === 0) return;
@@ -2384,13 +2571,12 @@ class AcpRuntime {
       active.wirePromptsInFlight === 0 ||
       active.inFlightReplyState !== "open" ||
       active.cancelling ||
-      active.wakeupForSteer
+      (active.wakeupForSteer && !active.wakeupForSteer.response)
     ) {
       return;
     }
     if (
-      this.liveOpenToolIds.size > 0 &&
-      !this.hasQualifyingOpenTools() &&
+      this.isAsleepOnOpenTools() &&
       this.permissions.size === 0 &&
       this.pendingCompactions.size === 0
     ) {
@@ -2541,10 +2727,23 @@ function routeIncomingMessages(
   stream: Stream,
   receiveVendor: (method: string, params: unknown) => void,
   observeWire: (message: unknown) => void,
+  observeSend?: (message: unknown) => void,
 ): Stream {
   const clientMethods = new Set<string>(Object.values(CLIENT_METHODS));
   return {
-    writable: stream.writable,
+    writable: observeSend
+      ? new WritableStream({
+          async write(message) {
+            const writer = stream.writable.getWriter();
+            try {
+              observeSend(message);
+              await writer.write(message);
+            } finally {
+              writer.releaseLock();
+            }
+          },
+        })
+      : stream.writable,
     readable: stream.readable.pipeThrough(
       new TransformStream({
         transform(message, controller) {

@@ -4,14 +4,18 @@ import { fileURLToPath } from "node:url";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const packageRoot = resolve(process.cwd());
-const distPath = resolve(packageRoot, "dist");
+const output = process.argv[2] ?? "dist";
+if (output !== "dist" && output !== "build") {
+  throw new Error(`Refusing to clean unexpected output directory: ${output}`);
+}
+const outputPath = resolve(packageRoot, output);
 
 if (packageRoot === repoRoot) {
   throw new Error("Refusing to clean dist from the repository root");
 }
 
-if (dirname(distPath) !== packageRoot || basename(distPath) !== "dist") {
-  throw new Error(`Refusing to clean unexpected path: ${distPath}`);
+if (dirname(outputPath) !== packageRoot || basename(outputPath) !== output) {
+  throw new Error(`Refusing to clean unexpected path: ${outputPath}`);
 }
 
-rmSync(distPath, { recursive: true, force: true });
+rmSync(outputPath, { recursive: true, force: true });

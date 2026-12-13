@@ -1,14 +1,24 @@
 import { getProviderProbeCwd } from "../utils/provider-probe-cwd.js";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { createHash } from "node:crypto";
 import { constants, existsSync } from "node:fs";
 import { access, lstat, readlink } from "node:fs/promises";
 import { homedir } from "node:os";
-import { delimiter, isAbsolute, resolve } from "node:path";
-import type { ProcessEnvRecord } from "../server/paseo-env.js";
+import { delimiter, isAbsolute, join, resolve } from "node:path";
+import { createExternalProcessEnv, type ProcessEnvRecord } from "../server/paseo-env.js";
 import { execCommand } from "../utils/spawn.js";
 import which from "which";
 import { windowsExecutableResolution } from "./windows.js";
+import { createProbeCache, directoriesIdentity, fileIdentity } from "./probe-cache.js";
 
 const PROBE_TIMEOUT_MS = 2000;
+// File and directory identity catch installs, upgrades and removals at once; these only bound
+// what identity cannot see, such as `chmod +x` on a file already on PATH or a removed interpreter.
+const PATH_LOOKUP_TTL_MS = 60_000;
+const PROBE_TTL_MS = 5 * 60_000;
+// A version-manager shim (volta, mise, asdf) keeps its file while the version it selects changes
+// through configuration the daemon cannot know about, so reported versions recheck sooner.
+const VERSION_OUTPUT_TTL_MS = 60_000;
 const MAX_SYMLINK_DEPTH = 40;
 
 /** Common per-user and package-manager bin folders searched on POSIX when a daemon PATH omits them. */
@@ -175,11 +185,66 @@ function hasPathSeparator(value: string): boolean {
   return value.includes("/") || value.includes("\\");
 }
 
-async function enumerateCandidates(name: string, env?: ProcessEnvRecord): Promise<string[]> {
-  if (process.platform !== "win32" && existsSync("/usr/bin/which")) {
-    return enumerateCandidatesViaSystemWhich(name, env);
-  }
-  return enumerateCandidatesViaLibrary(name, env);
+const pathLookups = createProbeCache<string[]>({ ttlMs: PATH_LOOKUP_TTL_MS });
+const executableProbes = createProbeCache<boolean>({ ttlMs: PROBE_TTL_MS });
+const versionOutputs = createProbeCache<VersionOutput>({ ttlMs: VERSION_OUTPUT_TTL_MS });
+const freshExecutableProbes = new AsyncLocalStorage<true>();
+
+/** Force this discovery's executable checks without expiring unrelated providers' entries. */
+export function withFreshExecutableProbes<T>(run: () => T): T {
+  return freshExecutableProbes.run(true, run);
+}
+
+async function enumerateCandidates(name: string, env: ProcessEnvRecord): Promise<string[]> {
+  const useSystemWhich = process.platform !== "win32" && existsSync("/usr/bin/which");
+  const pathValue = useSystemWhich ? env.PATH : (env.PATH ?? process.env.PATH ?? "");
+  const pathExt = env.PATHEXT ?? process.env.PATHEXT ?? "";
+  const lookup = () =>
+    useSystemWhich
+      ? enumerateCandidatesViaSystemWhich(name, env)
+      : enumerateCandidatesViaLibrary(name, { ...env, PATH: pathValue, PATHEXT: pathExt });
+  if (pathValue === undefined) return lookup();
+
+  const candidates = await pathLookups.read({
+    key: JSON.stringify([name, pathValue, pathExt, useSystemWhich]),
+    identity: () => pathLookupIdentity(name, pathValue, pathExt, useSystemWhich),
+    probe: lookup,
+    fresh: freshExecutableProbes.getStore(),
+  });
+  return [...candidates];
+}
+
+/**
+ * Changes when an entry of a searched directory is added, removed or renamed, and when a file the
+ * lookup would find at `dir/name` appears, changes or goes, such as the target of a dangling bin
+ * symlink being installed, which leaves the directory as it was. An empty PATH entry is the
+ * current directory, as it is for `which`; Windows also searches the current directory first.
+ */
+async function pathLookupIdentity(
+  name: string,
+  pathValue: string,
+  pathExt: string,
+  useSystemWhich: boolean,
+): Promise<string> {
+  const entries = pathValue.split(delimiter);
+  const directories = [
+    ...(process.platform === "win32" ? ["."] : []),
+    ...entries.map((entry) => (useSystemWhich ? entry : entry.replace(/^"(.*)"$/, "$1")) || "."),
+  ];
+  const names =
+    process.platform === "win32"
+      ? ["", ...(pathExt || ".EXE;.CMD;.BAT;.COM").split(";")].map((extension) => name + extension)
+      : [name];
+  const files = await Promise.all(
+    directories.flatMap((directory) =>
+      names.map(async (file) => {
+        // System which lets the filesystem resolve symlinks before a following "..".
+        const candidate = useSystemWhich ? `${directory}/${file}` : join(directory, file);
+        return (await fileIdentity(candidate)) ?? "missing";
+      }),
+    ),
+  );
+  return JSON.stringify([await directoriesIdentity(directories), files]);
 }
 
 async function enumerateCandidatesViaSystemWhich(
@@ -229,8 +294,28 @@ export async function probeExecutable(
   executablePath: string,
   options: number | ExecutableResolutionOptions = PROBE_TIMEOUT_MS,
 ): Promise<boolean> {
-  const { probeTimeoutMs: timeoutMs = PROBE_TIMEOUT_MS, env } =
+  const { probeTimeoutMs: timeoutMs = PROBE_TIMEOUT_MS, env: configuredEnv } =
     typeof options === "number" ? { probeTimeoutMs: options } : options;
+  const env = { ...(configuredEnv ?? process.env) };
+  // A relative path resolves against the probe directory, not the path stat would read.
+  if (!isAbsolute(executablePath)) return runProbe(executablePath, timeoutMs, env);
+  return executableProbes.read({
+    key: versionOutputKey(executablePath, ["--version"], {
+      baseEnv: env,
+      timeout: timeoutMs,
+    }),
+    identity: () => fileIdentity(executablePath),
+    probe: () => runProbe(executablePath, timeoutMs, env),
+    isCacheable: (available) => available,
+    fresh: freshExecutableProbes.getStore(),
+  });
+}
+
+async function runProbe(
+  executablePath: string,
+  timeoutMs: number,
+  env: ProcessEnvRecord | undefined,
+): Promise<boolean> {
   try {
     await execCommand(executablePath, ["--version"], {
       cwd: await getProviderProbeCwd(),
@@ -264,6 +349,102 @@ function classifyProbeError(error: unknown): boolean {
     return false;
   }
   return false;
+}
+
+type ExecCommandOptions = NonNullable<Parameters<typeof execCommand>[2]>;
+
+export interface VersionOutput {
+  stdout: string;
+  stderr: string;
+}
+
+/**
+ * Runs a `--version`-style command, reusing its output for up to a minute while the command file
+ * and every argument that is an absolute path are unchanged. A changed command or such argument,
+ * such as the script of `node /path/cli.js`, is seen on the next check; a version a shim selects
+ * through files it reads itself is seen once the minute ends. Failures are not cached. A command
+ * that is not an absolute path runs every time.
+ */
+export async function readVersionOutput(
+  command: string,
+  args: string[],
+  options: ExecCommandOptions,
+): Promise<VersionOutput> {
+  if (!isAbsolute(command)) return execCommand(command, args, options);
+  const { signal, baseEnv, env, envOverlay, ...rest } = options;
+  const invocationArgs = [...args];
+  const execOptions = {
+    ...rest,
+    env: { ...(env ?? baseEnv ?? process.env) },
+    envOverlay: envOverlay && { ...envOverlay },
+  };
+  const output = await versionOutputs.read({
+    key: versionOutputKey(command, invocationArgs, execOptions),
+    identity: () => versionIdentity(command, invocationArgs),
+    probe: (probeSignal) =>
+      execCommand(command, invocationArgs, { ...execOptions, signal: probeSignal }),
+    signal,
+    fresh: freshExecutableProbes.getStore(),
+  });
+  return { ...output };
+}
+
+/**
+ * Everything that can change a successful run's output: the command, its arguments, directory,
+ * shell and encoding, and the environment the child receives, built as execCommand builds it, so
+ * a variable an overlay removes is told apart from one it leaves alone. Include process limits
+ * so callers with different deadlines or output limits cannot join the same running probe.
+ */
+function versionOutputKey(
+  command: string,
+  args: string[],
+  options: Omit<ExecCommandOptions, "signal">,
+): string {
+  const {
+    baseEnv,
+    env,
+    envOverlay,
+    envMode,
+    cwd,
+    shell,
+    encoding,
+    timeout,
+    maxBuffer,
+    killSignal,
+  } = options;
+  const resolvedBaseEnv = env ?? baseEnv ?? process.env;
+  // Undefined values are not passed to the child; JSON leaves them out too.
+  const childEnv =
+    envMode === "internal"
+      ? { ...resolvedBaseEnv, ...envOverlay }
+      : createExternalProcessEnv(resolvedBaseEnv, ...(envOverlay ? [envOverlay] : []));
+  return createHash("sha256")
+    .update(
+      JSON.stringify([
+        command,
+        args,
+        cwd,
+        shell,
+        encoding,
+        timeout,
+        maxBuffer,
+        killSignal,
+        childEnv,
+      ]),
+    )
+    .digest("hex");
+}
+
+async function versionIdentity(command: string, args: string[]): Promise<string | null> {
+  const commandIdentity = await fileIdentity(command);
+  if (commandIdentity === null) return null;
+  // A missing path argument still has an identity, so its later creation is seen.
+  const argIdentities = await Promise.all(
+    args
+      .filter((arg) => isAbsolute(arg))
+      .map(async (arg) => (await fileIdentity(arg)) ?? "missing"),
+  );
+  return JSON.stringify([commandIdentity, ...argIdentities]);
 }
 
 /**
@@ -314,9 +495,10 @@ export async function findExecutable(
 ): Promise<string | null> {
   const {
     probeTimeoutMs = PROBE_TIMEOUT_MS,
-    env,
+    env: configuredEnv,
     includeFallbackDirs = false,
   } = typeof options === "number" ? { probeTimeoutMs: options } : options;
+  const env = { ...(configuredEnv ?? process.env) };
   const trimmed = name.trim();
   if (!trimmed) {
     return null;

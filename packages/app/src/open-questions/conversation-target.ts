@@ -1,10 +1,10 @@
+import type { PendingPermission } from "@/types/shared";
 import { create } from "zustand";
 
 /**
  * Where "Open" outside a thread should land inside it: a question, or a pending approval, and the
  * timeline position recorded when it was asked. The position is a sequence number within one
- * timeline epoch; a null position or epoch means the daemon did not record one, so the thread
- * says it could not find the place instead of showing the latest message.
+ * timeline epoch; a question needs a recorded position, while a pending approval lives at the end.
  */
 export interface ConversationTarget {
   serverId: string;
@@ -82,6 +82,21 @@ export function openConversationTarget(
   return full;
 }
 
+/** Where the thread scrolls for a target: a recorded position, its end, or nowhere it can find. */
+export type ConversationLanding =
+  | { kind: "position"; epoch: string | null; seq: number }
+  | { kind: "end" }
+  | { kind: "missing" };
+
+export function conversationLanding(
+  target: Pick<ConversationTarget, "kind" | "seq" | "epoch">,
+): ConversationLanding {
+  // The selected pending approval is rendered last, even without a recorded position.
+  if (target.kind === "permission") return { kind: "end" };
+  if (target.seq === null) return { kind: "missing" };
+  return { kind: "position", epoch: target.epoch, seq: target.seq };
+}
+
 /** The pending jump for one thread, or null. */
 export function useConversationTarget(serverId: string, agentId: string) {
   return useConversationTargetStore((state) =>
@@ -96,4 +111,19 @@ export function useConversationHighlight(serverId: string, agentId: string) {
       ? state.highlight
       : null,
   );
+}
+
+export function threadPermissions(
+  permissions: Iterable<PendingPermission>,
+  agentId: string,
+  selectedId: string | null,
+): PendingPermission[] {
+  const items = Array.from(permissions).filter((permission) => permission.agentId === agentId);
+  if (selectedId === null) return items;
+  // Move only the requested card. Keep the order of the other prompts and the session map intact.
+  const index = items.findIndex((item) => item.request.id === selectedId);
+  if (index >= 0 && index < items.length - 1) {
+    items.push(...items.splice(index, 1));
+  }
+  return items;
 }

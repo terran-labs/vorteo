@@ -16,6 +16,7 @@ import type {
   AgentStreamEventPayload,
 } from "@getpaseo/protocol/messages";
 import type { AttachmentMetadata } from "@/attachments/types";
+import { isQuotaExhaustionMessage } from "@/agent-stream/quota-notice";
 import { extractTaskEntriesFromToolCall } from "../utils/tool-call-parsers";
 
 /**
@@ -1037,6 +1038,18 @@ function appendUserMessage(
   return upsertUserMessage(state, nextItem);
 }
 
+function canAppendAssistantChunk(
+  item: StreamItem | undefined,
+  incoming: { messageId: string | undefined; isUsageLimitStop: boolean },
+): item is AssistantMessageItem {
+  return (
+    item?.kind === "assistant_message" &&
+    !incoming.isUsageLimitStop &&
+    !isQuotaExhaustionMessage(item.text) &&
+    (incoming.messageId === undefined || item.messageId === incoming.messageId)
+  );
+}
+
 function appendAssistantMessage(
   state: StreamItem[],
   text: string,
@@ -1052,11 +1065,8 @@ function appendAssistantMessage(
   }
 
   const last = state[state.length - 1];
-  const shouldAppendToLast =
-    last &&
-    last.kind === "assistant_message" &&
-    (messageId === undefined || last.messageId === messageId);
-  if (shouldAppendToLast) {
+  const incoming = { messageId, isUsageLimitStop: isQuotaExhaustionMessage(chunk) };
+  if (canAppendAssistantChunk(last, incoming)) {
     const updated: AssistantMessageItem = {
       ...last,
       text: `${last.text}${chunk}`,
@@ -1072,8 +1082,7 @@ function appendAssistantMessage(
   if (
     source === "live" &&
     last?.kind === "user_message" &&
-    secondLast?.kind === "assistant_message" &&
-    (messageId === undefined || secondLast.messageId === messageId)
+    canAppendAssistantChunk(secondLast, incoming)
   ) {
     const updated: AssistantMessageItem = {
       ...secondLast,

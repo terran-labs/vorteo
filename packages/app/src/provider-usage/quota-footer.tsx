@@ -7,25 +7,27 @@ import {
   useSectionDividerBleed,
 } from "@/components/sidebar/global-card-shell";
 import { quotaFreshness } from "./global-quota";
-import type { RunwayState } from "./runway";
-import { LaneSwatch } from "./runway-lane";
+import { LaneSwatch, type LaneSample } from "./runway-lane";
 import type { ProviderUsageView } from "./types";
 
 /** The freshness label counts seconds, so it ticks on its own between minute polls. */
 const FRESHNESS_TICK_MS = 10_000;
 
 interface KeyEntry {
-  state: RunwayState | "reset";
+  sample: LaneSample;
   label: string;
 }
 
 const KEY_ENTRIES: readonly KeyEntry[] = [
-  { state: "capacity", label: "Plan capacity" },
-  { state: "low", label: "Running low" },
-  { state: "credits", label: "Prepaid credits" },
-  { state: "out", label: "Out of quota" },
-  { state: "unknown", label: "Not known" },
-  { state: "reset", label: "Reset" },
+  { sample: "capacity", label: "Plan capacity" },
+  { sample: "low", label: "Low, 30% or less" },
+  { sample: "critical", label: "Nearly out, under 10%" },
+  { sample: "out", label: "Out of quota" },
+  { sample: "credits", label: "Prepaid credits" },
+  { sample: "fresh", label: "Fresh after a reset" },
+  { sample: "unknown", label: "Not known" },
+  { sample: "reset", label: "Reset" },
+  { sample: "runsOut", label: "Runs out at this pace" },
 ];
 
 /** Freshness, the lane key and the link to the full Usage screen. */
@@ -88,14 +90,14 @@ export function QuotaFooter({
       {keyOpen ? (
         <View style={styles.key} testID="global-quota-key">
           {KEY_ENTRIES.map((entry) => (
-            <View key={entry.state} style={styles.keyEntry}>
-              <LaneSwatch state={entry.state} />
+            <View key={entry.sample} style={styles.keyEntry}>
+              <LaneSwatch sample={entry.sample} />
               <Text style={styles.muted}>{entry.label}</Text>
             </View>
           ))}
           <Text style={[styles.muted, styles.zone]}>
-            Lanes cover the next 7 days. Times in {Intl.DateTimeFormat().resolvedOptions().timeZone}
-            .
+            Lanes start now and cover 7 days; height is what is left. Times in{" "}
+            {Intl.DateTimeFormat().resolvedOptions().timeZone}.
           </Text>
         </View>
       ) : null}

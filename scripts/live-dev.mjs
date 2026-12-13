@@ -63,6 +63,7 @@ export function livePaths(checkout) {
     claims: path.join(root, "claims.json"),
     restartRequest: path.join(root, "restart-request"),
     preparedKey: path.join(root, "prepared-key"),
+    mergeBuildPending: path.join(root, "merge-build-pending"),
     mergeAttributes: path.join(root, "merge-attributes"),
   };
 }
@@ -179,11 +180,22 @@ function claimOwner(claims, file) {
 export function status(paths) {
   const claims = readClaims(paths);
   const dirty = dirtyFiles(paths.checkout);
+  let mainTip = null;
+  try {
+    mainTip = git(paths.checkout, ["rev-parse", "--verify", "--quiet", "refs/remotes/origin/main"]);
+  } catch (error) {
+    // A tag-only clone has no tracking ref until the first sync.
+    if (error.status !== 1) throw error;
+  }
+  const aheadOfMain =
+    mainTip === null
+      ? null
+      : Number(git(paths.checkout, ["rev-list", "--count", `${mainTip}..HEAD`]));
   return {
     checkout: paths.checkout,
     branch: currentBranch(paths) ?? "(detached)",
     head: git(paths.checkout, ["rev-parse", "--short", "HEAD"]),
-    aheadOfMain: Number(git(paths.checkout, ["rev-list", "--count", "origin/main..HEAD"])),
+    aheadOfMain,
     claims,
     edits: dirty.map((file) => ({ file, claimedBy: claimOwner(claims, file) })),
     busy: readJson(path.join(paths.lock, "owner.json"), null),
@@ -243,15 +255,20 @@ export function release(paths, by, files = []) {
  * Reinstalls when what `npm ci` would install changed, judged by the shared dependency cache
  * key, which ignores workspace version bumps. Then asks the coordinator to restart Metro.
  */
+function preparedDependencyKey(paths) {
+  return existsSync(paths.preparedKey) ? readFileSync(paths.preparedKey, "utf8").trim() : null;
+}
+
+function requestDevRestart(paths) {
+  writeFileSync(paths.restartRequest, `${new Date().toISOString()}\n`);
+}
+
 function refreshDependencies(paths, log) {
   const key = dependencyKey(paths.checkout, "worktree");
-  const prepared = existsSync(paths.preparedKey)
-    ? readFileSync(paths.preparedKey, "utf8").trim()
-    : null;
-  if (key === prepared) return;
+  if (key === preparedDependencyKey(paths)) return;
   log("Dependency inputs changed; reinstalling and restarting the live dev server.");
   installAndBuild(paths, log);
-  writeFileSync(paths.restartRequest, `${new Date().toISOString()}\n`);
+  requestDevRestart(paths);
 }
 
 const APP_PACKAGE = "packages/app/package.json";
@@ -317,6 +334,7 @@ export function commit(paths, by, message, note, log = console.log) {
   if (!message?.trim()) throw new LiveDevRefusal("Give a commit message with -m.");
   return withLock(paths, by, () => {
     requireLiveBranch(paths);
+    requireRestoredMergeBuild(paths);
     const claims = readClaims(paths);
     const mine = claims.find((item) => item.by === by);
     const dirty = new Set(dirtyFiles(paths.checkout));
@@ -385,30 +403,69 @@ function unionGit(paths, args) {
   return git(paths.checkout, ["-c", `core.attributesFile=${paths.mergeAttributes}`, ...args]);
 }
 
-/**
- * The CLI and desktop typecheck against the server's built declarations, and the commit hook's
- * fresh-declarations step rebuilds only protocol and client. A merge that changes server sources
- * would leave the hook's typecheck reading stale declarations, so rebuild them before committing.
- * Build output goes to stderr, keeping stdout for the command's result. A refused build aborts
- * the merge like any other failure.
- */
-function rebuildMergedServer(paths, log) {
-  const changed = git(paths.checkout, [
-    "diff",
-    "--cached",
-    "--name-only",
-    "HEAD",
-    "--",
-    "packages/server/",
-  ]);
-  if (!changed) return;
-  // A merge that also changes dependencies needs them installed before the build can succeed.
-  refreshDependencies(paths, log);
-  log("The merge changes server sources; rebuilding server declarations for the commit hook.");
-  execFileSync("nice", ["-n", "10", "npm", "run", "build:server"], {
+function requireRestoredMergeBuild(paths) {
+  if (existsSync(paths.mergeBuildPending)) {
+    throw new LiveDevRefusal("A previous merge build needs recovery. Run live-dev prepare first.");
+  }
+}
+
+function buildMergeDeclarations(paths, command) {
+  execFileSync("nice", ["-n", "10", "npm", "run", command], {
     cwd: paths.checkout,
     stdio: ["ignore", process.stderr, process.stderr],
   });
+}
+
+function restoreMergeBuild(paths, log) {
+  if (!existsSync(paths.mergeBuildPending)) return;
+  if (readFileSync(paths.mergeBuildPending, "utf8") === "declarations") {
+    log("Rebuilding declarations from the restored source.");
+    buildMergeDeclarations(paths, "build:server:clean");
+  } else {
+    log("Restoring dependencies and build outputs from the restored source.");
+    rmSync(paths.preparedKey, { force: true });
+    installAndBuild(paths, log, { clean: true });
+    requestDevRestart(paths);
+  }
+  rmSync(paths.mergeBuildPending);
+}
+
+/**
+ * The commit hook refreshes protocol and client declarations. Rebuild the rest of the server
+ * stack when a merge changes those packages so consumers such as built-in plugins typecheck
+ * against the merged SDK declarations.
+ * Build output goes to stderr, keeping stdout for the command's result. A refused build aborts
+ * the merge like any other failure.
+ */
+function rebuildMergedDeclarations(paths, log) {
+  const changed = git(paths.checkout, [
+    "diff",
+    "--cached",
+    "--name-status",
+    "--no-renames",
+    "HEAD",
+    "--",
+    "packages/server/",
+    "packages/plugin/",
+    "packages/highlight/",
+    "packages/relay/",
+    "packages/cli/",
+  ]);
+  if (!changed) return false;
+  // TypeScript leaves outputs for removed sources behind. Disabling rename detection above
+  // makes a moved source count as a removal from its old location.
+  const clean = changed.split("\n").some((entry) => entry.startsWith("D\t"));
+  const reinstall = dependencyKey(paths.checkout, "worktree") !== preparedDependencyKey(paths);
+  // An interrupted recovery must never let the next commit check read the rejected outputs.
+  writeFileSync(paths.mergeBuildPending, reinstall ? "dependencies" : "declarations");
+  if (reinstall) {
+    rmSync(paths.preparedKey, { force: true });
+    installAndBuild(paths, log, { clean });
+  } else {
+    log("The merge changes built packages. Rebuilding their declarations for the commit hook.");
+    buildMergeDeclarations(paths, clean ? "build:server:clean" : "build:server");
+  }
+  return reinstall;
 }
 
 /**
@@ -419,6 +476,7 @@ function merge(paths, by, commitish, label, log) {
   return withLock(paths, by, () => {
     requireLiveBranch(paths);
     requireClean(paths);
+    requireRestoredMergeBuild(paths);
     try {
       unionGit(paths, ["merge-tree", "--write-tree", "--name-only", "HEAD", commitish]);
     } catch (error) {
@@ -432,6 +490,7 @@ function merge(paths, by, commitish, label, log) {
         }; nothing changed.`,
       );
     }
+    let rebuiltDependencies;
     try {
       unionGit(paths, ["merge", "--no-commit", "--no-ff", commitish]);
       // A union merge drops blank lines between entries; restore the repository's formatting.
@@ -440,17 +499,23 @@ function merge(paths, by, commitish, label, log) {
         stdio: "ignore",
       });
       git(paths.checkout, ["add", "--", ...UNION_FILES]);
-      rebuildMergedServer(paths, log);
+      rebuiltDependencies = rebuildMergedDeclarations(paths, log);
       // Repository hooks run on the merge commit as on any other.
       git(paths.checkout, ["commit", "-m", `Merge ${label} into ${LIVE_BRANCH}`]);
     } catch (error) {
       git(paths.checkout, ["merge", "--abort"]);
-      throw new LiveDevRefusal(
-        `Merging ${label} was refused; the live checkout is unchanged. ${
-          error.stderr ?? error.message
-        }`.trim(),
-      );
+      const refusal = `Merging ${label} was refused. ${error.stderr ?? error.message}`.trim();
+      try {
+        restoreMergeBuild(paths, log);
+      } catch (recoveryError) {
+        throw new LiveDevRefusal(
+          `${refusal}\nBuild recovery failed. Run live-dev prepare. ${recoveryError.message}`,
+        );
+      }
+      throw new LiveDevRefusal(refusal);
     }
+    rmSync(paths.mergeBuildPending, { force: true });
+    if (rebuiltDependencies) requestDevRestart(paths);
     writeRevision(paths);
     refreshDependencies(paths, log);
     return git(paths.checkout, ["rev-parse", "HEAD"]);
@@ -487,23 +552,34 @@ export function sync(paths, by, log = console.log) {
 }
 
 /** Installs dependencies and builds what the web app imports from sibling packages. */
-function installAndBuild(paths, log) {
+function installAndBuild(paths, log, { clean = false } = {}) {
   const options = { cwd: paths.checkout, stdio: "inherit" };
   log("Installing live checkout dependencies.");
   execFileSync(process.execPath, ["scripts/install-dependencies.mjs"], options);
   // The commit hook typechecks every package, and packages/cli imports the server's built
   // declarations, so a fresh checkout needs the server stack built before its first commit.
   log("Building the server stack.");
-  execFileSync("npm", ["run", "build:server"], options);
+  execFileSync("npm", ["run", clean ? "build:server:clean" : "build:server"], options);
   log("Building app dependencies.");
-  execFileSync("npm", ["run", "build:app-deps"], options);
+  execFileSync("npm", ["run", clean ? "build:app-deps:clean" : "build:app-deps"], options);
   // Recorded only after success, so a failed install is retried next time.
   writeFileSync(paths.preparedKey, `${dependencyKey(paths.checkout, "worktree")}\n`);
 }
 
 export function prepare(paths, by, log = console.log) {
   return withLock(paths, by, () => {
-    installAndBuild(paths, log);
+    if (existsSync(paths.mergeBuildPending)) {
+      const mergeHead = git(paths.checkout, ["rev-parse", "--git-path", "MERGE_HEAD"]);
+      if (existsSync(path.resolve(paths.checkout, mergeHead))) {
+        throw new LiveDevRefusal(
+          "An interrupted Git merge is still staged. Save any unrelated edits, run git merge --abort in the live checkout, then run live-dev prepare.",
+        );
+      }
+      requireClean(paths);
+      restoreMergeBuild(paths, log);
+    } else {
+      installAndBuild(paths, log);
+    }
     writeRevision(paths);
   });
 }

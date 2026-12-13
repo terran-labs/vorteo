@@ -508,6 +508,7 @@ import {
   buildProviderRegistry,
   createAllClients,
 } from "./provider-registry.js";
+import type { HostedSessionRouting } from "../session-host/hosted-agent-client.js";
 import { FakeOmp } from "./providers/omp/test-utils/fake-omp.js";
 
 const logger = createTestLogger();
@@ -520,6 +521,25 @@ test("builds registry with no overrides — same as built-in count", () => {
   const registry = buildProviderRegistry(logger);
 
   expect(Object.keys(registry)).toHaveLength(AGENT_PROVIDER_DEFINITIONS.length);
+});
+
+test("registry clients forward their Session Host's private Acceptance capability", () => {
+  const connector: HostedSessionRouting["connector"] = {
+    connect: async () => null,
+    current: () => null,
+    present: async () => false,
+    hostState: async () => "gone",
+    knownMcpTokens: () => [],
+    close: () => undefined,
+  };
+  const hosted = buildProviderRegistry(logger, {
+    sessionHost: { connector, isEnabled: () => true, logger },
+  });
+  expect(hosted.claude.createClient(logger).supportsHostedPrivateAcceptance).toBe(true);
+  expect(hosted.codex.createClient(logger).supportsHostedPrivateAcceptance).toBe(true);
+  expect(
+    buildProviderRegistry(logger).claude.createClient(logger).supportsHostedPrivateAcceptance,
+  ).toBeUndefined();
 });
 
 test("includes mock provider only for development builds", () => {

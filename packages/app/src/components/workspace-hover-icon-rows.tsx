@@ -1,4 +1,6 @@
 import type { ReactNode } from "react";
+import { StatusKey } from "@/components/sidebar/status-key";
+import type { TodoEntry } from "@/types/stream";
 import { Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
@@ -38,7 +40,7 @@ import { ReviewWaitHourglass } from "@/task-checklist/review-wait-hourglass";
 import { useWorkspaceReviewTasks } from "@/task-checklist/use-workspace-review-tasks";
 import { useWorkspaceChecklistProgress } from "@/task-checklist/workspace-progress";
 import { resolveWorkspaceScriptLink } from "@/utils/workspace-script-links";
-import { shouldRenderSyncedStatusLoader } from "@/utils/status-loader";
+import { agentStateWord, type SidebarStatusKeyState } from "@/utils/sidebar-agent-state";
 import { getStatusDotColor } from "@/utils/status-dot-color";
 import {
   FACTORY_MANAGED_EXPLANATION,
@@ -88,61 +90,54 @@ function IconLegendRow({
   );
 }
 
-function StatusIconRow({ workspace }: { workspace: SidebarWorkspaceEntry }) {
+function StatusIconRow({
+  state,
+  reviewTasks,
+}: {
+  state: SidebarStatusKeyState;
+  reviewTasks: readonly TodoEntry[];
+}) {
   const { t } = useTranslation();
-  const reviewTasks = useWorkspaceReviewTasks(workspace.serverId, workspace.workspaceId);
-  const { statusBucket } = workspace;
+  const label = agentStateWord(state, t);
 
-  if (shouldRenderSyncedStatusLoader({ bucket: statusBucket })) {
+  if (state === "running") {
     return (
-      <IconLegendRow
-        label={t("sidebar.statusBucket.working")}
-        testID="hover-card-icon-status-running"
-      >
+      <IconLegendRow label={label} testID="hover-card-icon-status-running">
         <View style={styles.ringScale}>
           <StatusRing variant="task" tempo="calm" />
         </View>
       </IconLegendRow>
     );
   }
-  if (statusBucket === "needs_input") {
+  if (state === "needs_input") {
     return (
-      <IconLegendRow
-        label={t("sidebar.statusBucket.needsInput")}
-        testID="hover-card-icon-status-needs-input"
-      >
+      <IconLegendRow label={label} testID="hover-card-icon-status-needs-input">
         <ThemedCircleAlert size={13} uniProps={needsInputAlertColor} />
       </IconLegendRow>
     );
   }
-  if (showsReviewWait(statusBucket, reviewTasks.length)) {
+  if (state === "waiting") {
     const summary = reviewWaitSummary(reviewTasks);
     const firstTitle = summary.rows[0]?.title;
-    const label = firstTitle ? `${summary.heading}: ${firstTitle}` : summary.heading;
+    const reviewLabel = firstTitle ? `${summary.heading}: ${firstTitle}` : summary.heading;
     return (
-      <IconLegendRow label={label} testID="hover-card-icon-status-review">
+      <IconLegendRow label={reviewLabel} testID="hover-card-icon-status-review">
         <View style={styles.hourglassScale}>
           <ReviewWaitHourglass muted />
         </View>
       </IconLegendRow>
     );
   }
-  if (statusBucket === "attention") {
+  if (state === "attention") {
     return (
-      <IconLegendRow
-        label={t("sidebar.statusBucket.readyToReview")}
-        testID="hover-card-icon-status-attention"
-      >
+      <IconLegendRow label={label} testID="hover-card-icon-status-attention">
         <View style={styles.attentionDot} />
       </IconLegendRow>
     );
   }
-  if (statusBucket === "failed") {
+  if (state === "failed") {
     return (
-      <IconLegendRow
-        label={t("sidebar.statusBucket.failed")}
-        testID="hover-card-icon-status-failed"
-      >
+      <IconLegendRow label={label} testID="hover-card-icon-status-failed">
         <View style={styles.failedDot} />
       </IconLegendRow>
     );
@@ -303,17 +298,25 @@ export function WorkspaceHoverHostRow({ serverId }: { serverId: string }) {
  */
 export function WorkspaceHoverIconRows({
   workspace,
+  loading,
+  showProjectIcon,
   showPinMarker = false,
   hasFactoryReview = false,
 }: {
   workspace: SidebarWorkspaceEntry;
+  loading?: boolean;
+  showProjectIcon?: boolean;
   showPinMarker?: boolean;
   hasFactoryReview?: boolean;
 }) {
   const { t } = useTranslation();
+  const reviewTasks = useWorkspaceReviewTasks(workspace.serverId, workspace.workspaceId);
+  const bucket = loading ? "running" : workspace.statusBucket;
+  const waitsForReview = !showProjectIcon && showsReviewWait(bucket, reviewTasks.length);
+  const current = waitsForReview ? "waiting" : bucket;
   return (
     <>
-      <StatusIconRow workspace={workspace} />
+      <StatusIconRow state={current} reviewTasks={reviewTasks} />
       {showPinMarker ? (
         <IconLegendRow label="Pinned" testID="hover-card-icon-pinned">
           <ThemedPin size={12} uniProps={mutedColor} />
@@ -330,6 +333,9 @@ export function WorkspaceHoverIconRows({
         </IconLegendRow>
       ) : null}
       <RunningServiceFallbackRow workspace={workspace} />
+      <View style={styles.statusKey}>
+        <StatusKey current={current} />
+      </View>
     </>
   );
 }
@@ -339,6 +345,10 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[1.5],
+    paddingHorizontal: theme.spacing[3],
+    paddingBottom: theme.spacing[2],
+  },
+  statusKey: {
     paddingHorizontal: theme.spacing[3],
     paddingBottom: theme.spacing[2],
   },

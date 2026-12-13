@@ -16,10 +16,19 @@
 //                                    What an installation made by this installer runs, how it
 //                                    compares with <commit>, its settings, and {plan, summary}
 //                                    to upgrade it in place or change only its settings.
-//   upgrade --plan <file>            Applies that plan like apply, resuming an unfinished one.
+//   upgrade --plan <file> [--leave-dev]
+//                                    Applies that plan like apply, resuming an unfinished one.
+//                                    --leave-dev never updates Dev: the run stops before the
+//                                    snapshot and any restart unless Dev is out of reach and
+//                                    the new coordinator can update it later.
 //   coordinator-follow [--check]     Restarts the coordinator on the release the Host runs,
 //                                    returning it to its previous release if it fails.
 //                                    --check only reports whether it can.
+//   cancel-upgrade [--check] [--id <id>] [--by <who>] [--pause-updates|--keep-automatic]
+//                  [--json]          Ends pending, approved or stuck upgrades, source upgrades
+//                                    and Lab updates the coordinator cannot end itself. Only the
+//                                    coordinator restarts, on the release it runs. --check
+//                                    reports what would be cancelled and changes nothing.
 //   adopt [--source <dir>] [--outcome <file>]
 //                                    Plans and applies that in-place upgrade, resuming a
 //                                    started one; the coordinator runs it detached.
@@ -32,12 +41,18 @@ import { createContext } from "./context.mjs";
 import { detect } from "./detect.mjs";
 import { adoptHost, createHostAdoptionPlan } from "./host-adoption.mjs";
 import { createPlan } from "./plan.mjs";
-import { applyUpgrade, createUpgradePlan, deferHangup, followHostRelease } from "./upgrade.mjs";
+import {
+  applyUpgrade,
+  cancelUpgrade,
+  createUpgradePlan,
+  deferHangup,
+  followHostRelease,
+} from "./upgrade.mjs";
 import { isMainModule } from "../is-main-module.mjs";
 import { stopRunning } from "./primitives.mjs";
 
 const USAGE =
-  "Usage: main.mjs detect|plan --answers <file>|plan --adopt [--source <dir>]|plan --upgrade --source <dir> --revision <commit> [--release <tag>] [--settings <file>] [--settings-only]|apply --plan <file>|upgrade --plan <file>|status|uninstall [--keep-data]|repair|adopt [--source <dir>] [--outcome <file>]|host-release --revision <commit> --outcome <file> [--build-only] [--json] [--root <folder>]|coordinator-follow [--check] [--root <folder>]";
+  "Usage: main.mjs detect|plan --answers <file>|plan --adopt [--source <dir>]|plan --upgrade --source <dir> --revision <commit> [--release <tag>] [--settings <file>] [--settings-only]|apply --plan <file>|upgrade --plan <file> [--leave-dev]|status|uninstall [--keep-data]|repair|adopt [--source <dir>] [--outcome <file>]|host-release --revision <commit> --outcome <file> [--build-only] [--json] [--root <folder>]|coordinator-follow [--check] [--root <folder>]|cancel-upgrade [--check] [--id <id>] [--by <who>] [--pause-updates|--keep-automatic] [--json] [--root <folder>]";
 
 function readJsonFile(file, label) {
   if (!file) throw Object.assign(new Error(`Pass --${label} <file>.`), { usage: true });
@@ -75,7 +90,11 @@ const COMMANDS = {
   apply: async ({ context, values, line }) =>
     exit(await applyPlan(readJsonFile(values.plan, "plan"), context, line)),
   upgrade: async ({ context, values, line }) =>
-    exit(await applyUpgrade(readJsonFile(values.plan, "plan"), context, line)),
+    exit(
+      await applyUpgrade(readJsonFile(values.plan, "plan"), context, line, {
+        leaveDev: values["leave-dev"] === true,
+      }),
+    ),
   async status({ context, pretty }) {
     pretty(await installationStatus(context));
     return 0;
@@ -93,6 +112,21 @@ const COMMANDS = {
     ),
   "coordinator-follow": async ({ context, values, line }) =>
     exit(await followHostRelease(context, line, { checkOnly: values.check === true })),
+  // People run this one by hand, so it prints sentences unless --json asks for the events.
+  "cancel-upgrade": async ({ context, values, line, write }) =>
+    exit(
+      await cancelUpgrade(
+        context,
+        values.json ? line : (event) => event.message && write(`${event.message}\n`),
+        {
+          checkOnly: values.check === true,
+          id: values.id,
+          by: values.by,
+          pauseUpdates: values["pause-updates"] === true,
+          keepAutomatic: values["keep-automatic"] === true,
+        },
+      ),
+    ),
   "host-release": async ({ context, values }) =>
     exit(
       await hostRelease(context, {
@@ -133,6 +167,11 @@ export async function main(
       settings: { type: "string" },
       "settings-only": { type: "boolean" },
       source: { type: "string" },
+      "leave-dev": { type: "boolean" },
+      id: { type: "string" },
+      by: { type: "string" },
+      "pause-updates": { type: "boolean" },
+      "keep-automatic": { type: "boolean" },
     },
   });
   if (values.help) {

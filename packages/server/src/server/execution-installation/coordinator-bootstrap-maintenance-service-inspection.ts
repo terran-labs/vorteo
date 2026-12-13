@@ -10,7 +10,7 @@ import { FileBootstrapRequestJournal } from "./coordinator-bootstrap-journal.js"
 import type { MaintenanceServiceNativeObservation } from "./maintenance/service-execution.js";
 import path from "node:path";
 import { createHash } from "node:crypto";
-import { lstatSync, realpathSync } from "node:fs";
+import { lstatSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { isDeepStrictEqual } from "node:util";
 import {
@@ -221,10 +221,14 @@ export async function inspectMaintenanceServiceNative(input: {
  * digests are checked before this capture and again by the executor before effects. */
 export function retainServiceFiles(files: readonly string[]): () => void {
   const retained = new Map<string, string>();
+  // A path is its own real path exactly when it is absolute and normalized and none of its
+  // components is a symbolic link. Every ancestor of a retained file is identified here too, at
+  // capture and at each recheck, so the link test below covers every component, and resolving
+  // the path again for each of them (one lstat per component per ancestor) adds nothing.
   const identify = (file: string) => {
     const stat = lstatSync(file, { bigint: true });
     if (
-      realpathSync(file) !== file ||
+      path.resolve(file) !== file ||
       stat.isSymbolicLink() ||
       (!stat.isDirectory() && (stat.mode & 0o022n) !== 0n) ||
       (!stat.isDirectory() && (!stat.isFile() || stat.nlink !== 1n))
@@ -253,8 +257,10 @@ export function retainServiceFiles(files: readonly string[]): () => void {
       current = parent;
     }
   }
+  // Check each ancestor after all its retained descendants, even when several files share it.
+  const recheckOrder = [...retained].sort(([left], [right]) => right.length - left.length);
   return () => {
-    for (const [file, value] of retained)
+    for (const [file, value] of recheckOrder)
       if (identify(file) !== value)
         throw new BootstrapRequestConflict("Native service file custody changed");
   };

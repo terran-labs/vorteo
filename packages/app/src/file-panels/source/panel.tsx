@@ -16,8 +16,9 @@ import {
 import { Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
-import { useFileDownload } from "@/hooks/use-file-download";
+import { getOpenedFileDownload } from "@/file-panels/file";
 import { useDownloadStore } from "@/stores/download-store";
+import { buildAbsoluteExplorerPath } from "@/utils/explorer-paths";
 import { Button } from "@/components/ui/button";
 import { isWeb } from "@/constants/platform";
 import { useAppSettings } from "@/hooks/use-settings";
@@ -118,8 +119,8 @@ function ReadonlyTextFile({
   preview: Preview,
   presentation,
 }: TextFilePanelProps & { presentation: "highlighted" | "plain" }) {
-  const download = useSourceDownload({ host, workspaceId, params });
-  const downloading = useSourceDownloadPending({ host, workspaceId, params });
+  const download = useSourceDownload({ file, host, workspaceId, params });
+  const downloading = useSourceDownloadPending({ file, host, workspaceId, params });
   const text = useFileText(file);
   const { t } = useTranslation();
   const [view, setView] = useTextFileView(params, revision);
@@ -171,8 +172,8 @@ function EditableTextFile({
   host,
   preview: Preview,
 }: TextFilePanelProps) {
-  const download = useSourceDownload({ host, workspaceId, params });
-  const downloading = useSourceDownloadPending({ host, workspaceId, params });
+  const download = useSourceDownload({ file, host, workspaceId, params });
+  const downloading = useSourceDownloadPending({ file, host, workspaceId, params });
   const { settings } = useAppSettings();
   const { t } = useTranslation();
   const [model] = useState(() => new FileEditorModel({ file }));
@@ -303,30 +304,41 @@ const styles = StyleSheet.create((theme) => ({
   },
 }));
 
-/** Downloads the saved file, independently of any unsaved source buffer. */
+/** Downloads the saved bytes already authorized and loaded for this opened file handle. */
 export function useSourceDownload({
+  file,
   host,
   workspaceId,
   params,
-}: Pick<TextFilePanelProps, "host" | "workspaceId" | "params">) {
+}: Pick<TextFilePanelProps, "file" | "host" | "workspaceId" | "params">) {
   const workspaceRoot = useWorkspace(workspaceId, (workspace) => workspace.directory) ?? "";
-  const download = useFileDownload({ serverId: host.id, workspaceId, workspaceRoot });
-  return useCallback(
-    () => download({ path: params.path, fileName: params.path.split("/").pop() || params.path }),
-    [download, params.path],
+  const startBytesDownload = useDownloadStore((state) => state.startBytesDownload);
+  const expectedPath = useMemo(
+    () => buildAbsoluteExplorerPath({ workspaceRoot, entryPath: params.path }),
+    [params.path, workspaceRoot],
   );
+  const scopeId = workspaceId.trim() || workspaceRoot.trim() || file.path;
+  const fileName = file.name || file.path.split(/[\\/]/).pop() || file.path;
+  return useCallback(() => {
+    void startBytesDownload({
+      serverId: host.id,
+      scopeId,
+      fileName,
+      mimeType: file.mimeType,
+      readBytes: () => getOpenedFileDownload(file, expectedPath)?.bytes ?? null,
+    });
+  }, [expectedPath, file, fileName, host.id, scopeId, startBytesDownload]);
 }
 
 /** Whether this file's toolbar download is still in flight, so its button shows pending. */
 export function useSourceDownloadPending({
+  file,
   host,
   workspaceId,
-  params,
-}: Pick<TextFilePanelProps, "host" | "workspaceId" | "params">): boolean {
+}: Pick<TextFilePanelProps, "file" | "host" | "workspaceId" | "params">): boolean {
   const workspaceRoot = useWorkspace(workspaceId, (workspace) => workspace.directory) ?? "";
-  // The same scope `useFileDownload` records the download under.
-  const scopeId = workspaceId.trim() || workspaceRoot.trim();
-  const fileName = params.path.split("/").pop() || params.path;
+  const scopeId = workspaceId.trim() || workspaceRoot.trim() || file.path;
+  const fileName = file.name || file.path.split(/[\\/]/).pop() || file.path;
   return useDownloadStore((state) => {
     for (const download of state.downloads.values()) {
       if (

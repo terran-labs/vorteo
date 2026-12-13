@@ -471,8 +471,7 @@
               // TODO: shared bootstrap authority: native service inventory and canonical artifact checks establish reviewed service identity.
               "server/execution-installation/coordinator-bootstrap-maintenance-service-inspection.ts": [
                 "execFileSync",
-                "lstatSync",
-                "realpathSync"
+                "lstatSync"
               ],
               // TODO: shared bootstrap authority: exclusive producer record is written through its owned descriptor before dispatch.
               "server/execution-installation/coordinator-bootstrap-maintenance-service-producer.ts": [

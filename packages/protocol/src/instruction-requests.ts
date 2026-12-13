@@ -74,6 +74,8 @@ export const InstructionRequestQuerySchema = z.object({
     InstructionRequestSchema.extend({
       status: z.string(),
       requester: z.string().max(4096),
+      // Older coordinators omit this field.
+      stale: z.boolean().optional(),
     }).strip(),
   ),
 });

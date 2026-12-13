@@ -18,6 +18,11 @@ import { createAppliedSeqStore } from "./applied-store.js";
 import { planHostedStartup } from "./boot-attach.js";
 import { createSessionHostConnector, type SessionHostConnector } from "./connector.js";
 import { HostedSessionSnapshotSchema } from "./session-contract.js";
+import {
+  BACKGROUND_WORK_LIMITS,
+  boundBackgroundWork,
+  clipBackgroundWorkText,
+} from "../agent/background-work.js";
 import { StaleProviderSessionError } from "../agent/stale-provider-session-error.js";
 import { createHostedAgentClient, type HostedAdoption } from "./hosted-agent-client.js";
 import { HostedAgentSession, HostedSessionUnavailableError } from "./hosted-agent-session.js";
@@ -397,6 +402,50 @@ test("a pooled Claude client takes over existing sessions but refuses new ones o
   expect(fixture.hosted).toHaveLength(1);
   expect(local).toHaveLength(0);
   await expect.poll(() => (first as HostedAgentSession).hostedStatus).toBe("fenced");
+});
+
+test("a lossy reattach repairs a background work report that expired from replay", async () => {
+  const fixture = await hostedFixture({ limits: { maxRetainedEvents: 2 } });
+  const session = await fixture.client.createSession(config, { agentId: "repair-background" });
+  const provider = fixture.hosted[0]!;
+  const events = collect(session);
+  const running = {
+    id: "watch",
+    kind: "monitor",
+    status: "running",
+    title: "Watch the build",
+    detail: clipBackgroundWorkText("x".repeat(5_000), BACKGROUND_WORK_LIMITS.detail),
+    startedAt: "2026-12-12T08:00:00.000Z",
+  };
+  const completed = { ...running, status: "completed", endedAt: "2026-12-12T08:01:00.000Z" };
+  provider.emit({ type: "background_work", provider: "claude", items: [running] });
+  await expect
+    .poll(() => events.at(-1))
+    .toMatchObject({
+      type: "background_work",
+      items: [running],
+    });
+
+  const normalDetail = boundBackgroundWork([running])[0]?.detail;
+  fixture.failConnects(1);
+  fixture.connector.current()?.close();
+  Object.assign(provider, { getBackgroundWork: () => [completed] });
+  provider.emit({ type: "background_work", provider: "claude", items: [completed] });
+  for (const text of ["first suffix", "second suffix", "last suffix"]) provider.text(text);
+
+  await expect
+    .poll(() =>
+      events.some((event) => event.type === "timeline" && event.item.type === "notification"),
+    )
+    .toBe(true);
+  await expect
+    .poll(() => events.findLast((event) => event.type === "background_work"))
+    .toMatchObject({
+      type: "background_work",
+      items: [{ id: completed.id, status: "completed" }],
+    });
+  const repaired = events.findLast((event) => event.type === "background_work");
+  expect(boundBackgroundWork(repaired?.items ?? [])[0]?.detail).toBe(normalDetail);
 });
 
 test("private open and resume require a capable Host before sending content", async () => {

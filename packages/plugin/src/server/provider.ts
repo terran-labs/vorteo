@@ -9,6 +9,8 @@ export const PROVIDER_CAPABILITIES = [
   "prompt.image",
   "prompt.output_schema",
   "prompt.steer",
+  // Local admission can precede provider acknowledgement. Durable messages must wait.
+  "prompt.steer_ambiguous",
   "session.can_stop_runtime",
   "session.archive",
   "session.configure",

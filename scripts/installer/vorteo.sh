@@ -8,6 +8,8 @@
 #   vorteo open                   Open the interface in the browser.
 #   vorteo update                 Updates happen in the interface: opens Settings, Maintenance.
 #   vorteo repair                 Repair the installation in place.
+#   vorteo cancel-upgrade [--check] [--pause-updates|--keep-automatic]
+#                                 End an install request the interface cannot cancel.
 #   vorteo uninstall [--keep-data] [--yes]
 #                                 Remove the installation; --keep-data keeps its state.
 #
@@ -84,6 +86,7 @@ vorteo_command() {
     echo "  open                           Open the interface"
     echo "  update                         Open Settings, Maintenance, where updates happen"
     echo "  repair                         Repair the installation"
+    echo "  cancel-upgrade [--check]       End a stuck upgrade the interface cannot cancel"
     echo "  uninstall [--keep-data] [--yes] Remove the installation"
     echo ""
     echo "Other commands run the full CLI, including agent, workspace and factory."
@@ -163,6 +166,10 @@ vorteo_command() {
         return 1
       fi
       connection
+      ;;
+    cancel-upgrade)
+      # Restarts only the coordinator; the engine says what it ended or why it refused.
+      engine cancel-upgrade --by "the operator in a terminal" "$@"
       ;;
     uninstall)
       local confirmed="" keep_data="" arg

@@ -9,6 +9,13 @@ import type { RequestHandler } from "express";
 import type { Logger } from "pino";
 import type { ServedInstallation } from "../../web-ui.js";
 import type { InstallationConfig } from "../config.js";
+import {
+  checkoutContainment,
+  LiveCheckoutSourceMissing,
+  liveCheckoutBase,
+  readInstalledRevision,
+  repositoryCanStartFrom,
+} from "./checkout-base.js";
 import { createLiveDevMiddleware, forwardLiveDevUpgrade, isLiveDevSocketPath } from "./proxy.js";
 import {
   changeLiveDevMode,
@@ -16,6 +23,7 @@ import {
   UNREADABLE_REVISION,
   type LiveDevModeRecord,
 } from "./state.js";
+import { liveDevRequirements, type LiveDevFacts } from "./readiness.js";
 import { liveDevPaths, LiveDevSupervisor, type LiveDevPaths } from "./supervisor.js";
 
 const run = promisify(execFile);
@@ -34,6 +42,8 @@ interface LiveDevTarget {
   paths: LiveDevPaths;
   origin: string;
   sourceDirectory: string;
+  /** The link the Host service runs through; its release names the installed commit. */
+  hostReleaseLink: string;
 }
 
 /** Why this installation cannot run live dev mode, or its paths when it can. */
@@ -53,6 +63,7 @@ export function resolveTarget(config: InstallationConfig): LiveDevTarget | strin
     paths: liveDevPaths(deployment.hostReleaseLink, config.stateDir),
     origin: origin.origin,
     sourceDirectory: deployment.sourceDirectory,
+    hostReleaseLink: deployment.hostReleaseLink,
   };
 }
 
@@ -86,6 +97,8 @@ export interface LiveDevServiceOptions {
 
 interface Preparation {
   state: "idle" | "running" | "failed";
+  /** The installed commit a failed preparation could not find anywhere; null otherwise. */
+  missingRevision: string | null;
 }
 
 /**
@@ -108,29 +121,36 @@ export function createLiveDev(options: LiveDevServiceOptions) {
   // Unknown until the record loads, which serves static, the safe reading.
   let record: LiveDevModeRecord | null = null;
   let recordError: string | null = null;
-  const preparation: Preparation = { state: "idle" };
+  const preparation: Preparation = { state: "idle", missingRevision: null };
 
   /** Creates the live checkout the first time live mode turns on. */
   async function prepareCheckout(live: LiveDevTarget): Promise<void> {
     const { checkout, root } = live.paths;
     // The tool records this key only after a successful install, so a failed one is retried.
-    if (await exists(path.join(root, "prepared-key"))) return;
+    const checkoutExists = await exists(checkout);
+    if (checkoutExists && (await exists(path.join(root, "prepared-key")))) return;
     await mkdir(root, { recursive: true, mode: 0o700 });
     const git = (args: string[]) =>
       run("git", ["-C", live.sourceDirectory, ...args], { timeout: 120_000 });
-    if (!(await exists(checkout))) {
-      await git(["fetch", "--no-prune", "origin", "+refs/heads/main:refs/remotes/origin/main"]);
+    if (!checkoutExists) {
       const branch = await gitOutput(live.sourceDirectory, [
         "rev-parse",
         "--verify",
         "--quiet",
         "refs/heads/live/main",
       ]);
-      await git(
-        branch
-          ? ["worktree", "add", checkout, "live/main"]
-          : ["worktree", "add", "-b", "live/main", checkout, "origin/main"],
-      );
+      if (branch) {
+        // An existing branch is the Lab's own history.
+        await git(["worktree", "add", checkout, "live/main"]);
+      } else {
+        const base = await liveCheckoutBase(
+          live.sourceDirectory,
+          await readInstalledRevision(live.hostReleaseLink),
+        );
+        if (base === "origin/main")
+          await git(["fetch", "--no-prune", "origin", "+refs/heads/main:refs/remotes/origin/main"]);
+        await git(["worktree", "add", "-b", "live/main", checkout, base]);
+      }
     }
     await run(process.execPath, [path.join(checkout, "scripts", "live-dev.mjs"), "prepare"], {
       cwd: checkout,
@@ -144,11 +164,14 @@ export function createLiveDev(options: LiveDevServiceOptions) {
   async function startLive(live: LiveDevTarget, liveSupervisor: LiveDevSupervisor): Promise<void> {
     if (preparation.state === "running") return;
     preparation.state = "running";
+    preparation.missingRevision = null;
     try {
       await prepareCheckout(live);
       preparation.state = "idle";
     } catch (error) {
       preparation.state = "failed";
+      preparation.missingRevision =
+        error instanceof LiveCheckoutSourceMissing ? error.revision : null;
       logger.error({ err: error }, "Live checkout preparation failed");
       return;
     }
@@ -180,12 +203,65 @@ export function createLiveDev(options: LiveDevServiceOptions) {
     if (preparation.state === "failed")
       return {
         state: "failed",
-        detail: "The live checkout could not be prepared. The coordinator log has details.",
+        detail: preparation.missingRevision
+          ? "The installed build's code could not be found, so the live checkout was not created. Installation settings say how to fix it."
+          : "The live checkout could not be prepared. The coordinator log has details.",
       };
     const server = supervisor?.current();
     return {
       state: server?.state ?? "stopped",
       detail: server?.detail ?? null,
+    };
+  }
+
+  /** What the readiness list is judged from. Reads the disk; never changes anything. */
+  async function facts(
+    server: LiveDevStatus["server"],
+    checkout: LiveDevStatus["checkout"],
+  ): Promise<LiveDevFacts> {
+    let type: LiveDevFacts["type"] = record?.mode === "live" ? "lab" : "stable";
+    if (recordError) type = "unreadable";
+    const base = {
+      type,
+      preparation: {
+        state: preparation.state,
+        sourceMissing: preparation.missingRevision !== null,
+      },
+      server,
+    };
+    if (typeof target === "string")
+      return {
+        ...base,
+        addressProblem: target,
+        installedRevision: null,
+        releaseProblem: null,
+        sourceDirectory: null,
+        checkoutExists: false,
+        checkoutHasInstalled: null,
+        prepared: false,
+      };
+    const { installedRevision, releaseProblem } = await readInstalledRevision(
+      target.hostReleaseLink,
+    ).then(
+      (revision) => ({ installedRevision: revision, releaseProblem: null }),
+      () => ({
+        installedRevision: null,
+        releaseProblem:
+          "The selected Host release or its revision could not be read. Check the release in Installation controls.",
+      }),
+    );
+    return {
+      ...base,
+      addressProblem: null,
+      installedRevision,
+      releaseProblem,
+      sourceDirectory: target.sourceDirectory,
+      checkoutExists: checkout !== null,
+      checkoutHasInstalled:
+        installedRevision && checkout?.head
+          ? await checkoutContainment(checkout.path, installedRevision, checkout.head)
+          : null,
+      prepared: await exists(path.join(target.paths.root, "prepared-key")),
     };
   }
 
@@ -198,14 +274,16 @@ export function createLiveDev(options: LiveDevServiceOptions) {
         branch: await gitOutput(target.paths.checkout, ["rev-parse", "--abbrev-ref", "HEAD"]),
         head: await gitOutput(target.paths.checkout, ["rev-parse", "HEAD"]),
       };
+    const server = serverStatus();
     return {
       available: reason === null,
       reason,
       mode: record?.mode ?? "reliable",
       revision: record?.revision ?? UNREADABLE_REVISION,
       changedAt: record?.changedAt ?? null,
-      server: serverStatus(),
+      server,
       checkout,
+      requirements: liveDevRequirements(await facts(server, checkout)),
     };
   }
 
@@ -317,11 +395,46 @@ export function createLiveDev(options: LiveDevServiceOptions) {
     }
   }
 
-  const timer = setInterval(() => {
-    // In the owner change chain, so a poll can never cache a reading older than a change.
+  /**
+   * A preparation refused for a missing commit starts again once the commit reaches the source
+   * folder, so the fix the status names needs no second step from the owner.
+   */
+  let retrying = false;
+  async function retryMissingSource(): Promise<void> {
+    const revision = preparation.missingRevision;
+    if (retrying || !revision || preparation.state !== "failed") return;
+    if (typeof target === "string" || record?.mode !== "live") return;
+    retrying = true;
+    try {
+      const installed = await readInstalledRevision(target.hostReleaseLink).catch(() => revision);
+      if (
+        installed === revision &&
+        !(await repositoryCanStartFrom(target.sourceDirectory, revision))
+      )
+        return;
+      // The type or the preparation may have changed while Git ran.
+      const unchanged = preparation.state === "failed" && preparation.missingRevision === revision;
+      if (!unchanged || record?.mode !== "live") return;
+      preparation.state = "idle";
+      preparation.missingRevision = null;
+      apply("live");
+    } finally {
+      retrying = false;
+    }
+  }
+
+  /** Re-reads the installation type now, in the change chain, instead of on the next poll. */
+  function sync(): Promise<void> {
     const poll = changes.then(followInstallationType);
     changes = poll.catch(() => undefined);
+    return poll;
+  }
+
+  const timer = setInterval(() => {
+    // In the owner change chain, so a poll can never cache a reading older than a change.
+    void sync().catch(() => undefined);
     if (record?.mode === "live") void supervisor?.checkRestartRequest();
+    void retryMissingSource();
   }, RESTART_REQUEST_POLL_MS);
   timer.unref();
   void load();
@@ -331,5 +444,5 @@ export function createLiveDev(options: LiveDevServiceOptions) {
     await supervisor?.reconcile(false);
   }
 
-  return { status, change, middleware, upgrade, stop };
+  return { status, change, middleware, upgrade, stop, sync };
 }

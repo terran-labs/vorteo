@@ -27,3 +27,53 @@ export function scheduledWorkspaceStates(
   }
   return states;
 }
+
+// Agent updates recompute the same states many times a second; publishing the previous Map keeps
+// every consumer of the context from re-rendering until a state really changes.
+export function reuseEqualScheduleStates(
+  previous: ReadonlyMap<string, WorkspaceScheduleState>,
+  next: ReadonlyMap<string, WorkspaceScheduleState>,
+): ReadonlyMap<string, WorkspaceScheduleState> {
+  if (previous.size !== next.size) return next;
+  for (const [key, state] of next) {
+    if (previous.get(key) !== state) return next;
+  }
+  return previous;
+}
+
+export interface StandingWorkspaces<Entry> {
+  entries: ReadonlyMap<string, Entry>;
+  decorated: ReadonlyMap<string, Entry & { standing: boolean }>;
+}
+
+/**
+ * Marks each workspace entry as standing when it is protected or has a standing schedule.
+ *
+ * Pass the previous result to keep identities: an entry whose source object and `standing` value
+ * are unchanged is returned as the same object, and the whole Map is returned when nothing changed.
+ */
+export function decorateStandingWorkspaces<Entry extends { protected?: boolean }>(input: {
+  entries: ReadonlyMap<string, Entry>;
+  scheduleStates: ReadonlyMap<string, WorkspaceScheduleState>;
+  previous?: StandingWorkspaces<Entry>;
+}): StandingWorkspaces<Entry> {
+  const { entries, scheduleStates, previous } = input;
+  const decorated = new Map<string, Entry & { standing: boolean }>();
+  const previousKeys = previous?.decorated.keys();
+  let unchanged = previous !== undefined;
+  for (const [key, entry] of entries) {
+    const standing = entry.protected === true || scheduleStates.has(key);
+    const previousEntry = previous?.decorated.get(key);
+    const reused =
+      previousEntry && previous?.entries.get(key) === entry && previousEntry.standing === standing
+        ? previousEntry
+        : undefined;
+    decorated.set(key, reused ?? { ...entry, standing });
+    unchanged = previousKeys?.next().value === key && reused !== undefined && unchanged;
+  }
+  return {
+    entries,
+    decorated:
+      unchanged && previous?.decorated.size === decorated.size ? previous.decorated : decorated,
+  };
+}

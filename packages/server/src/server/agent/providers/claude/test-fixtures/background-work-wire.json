@@ -1,0 +1,330 @@
+{
+  "source": "Recorded from a real Claude Code 2.1.330 session through @anthropic-ai/claude-agent-sdk 0.3.246 on 2026-12-05. Only task announcements and the Bash and Monitor tool calls are kept; ids are the real ones, output paths are shortened.",
+  "scenarios": [
+    "background-command",
+    "foreground-command",
+    "monitor",
+    "failing-background-command",
+    "left-running"
+  ],
+  "messages": [
+    {
+      "scenario": "background-command",
+      "message": {
+        "type": "assistant",
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool_use",
+              "id": "toolu_01XMSY9THccgWf3BSpPUms42",
+              "name": "Bash",
+              "input": {
+                "command": "sleep 8; echo capture-done",
+                "description": "Run sleep 8 then echo capture-done in background",
+                "run_in_background": true
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "scenario": "background-command",
+      "message": {
+        "type": "system",
+        "subtype": "background_tasks_changed",
+        "tasks": [
+          {
+            "task_id": "bn8yezjn3",
+            "run_id": "0mxa5yg6g-5acc7a70",
+            "task_type": "local_bash",
+            "description": "Run sleep 8 then echo capture-done in background"
+          }
+        ]
+      }
+    },
+    {
+      "scenario": "background-command",
+      "message": {
+        "type": "system",
+        "subtype": "task_started",
+        "task_id": "bn8yezjn3",
+        "run_id": "0mxa5yg6g-5acc7a70",
+        "tool_use_id": "toolu_01XMSY9THccgWf3BSpPUms42",
+        "description": "Run sleep 8 then echo capture-done in background",
+        "is_backgrounded": true,
+        "task_type": "local_bash"
+      }
+    },
+    {
+      "scenario": "background-command",
+      "message": {
+        "type": "system",
+        "subtype": "task_updated",
+        "task_id": "bn8yezjn3",
+        "run_id": "0mxa5yg6g-5acc7a70",
+        "patch": {
+          "status": "completed",
+          "end_time": 1796460102373
+        }
+      }
+    },
+    {
+      "scenario": "background-command",
+      "message": {
+        "type": "system",
+        "subtype": "task_notification",
+        "task_id": "bn8yezjn3",
+        "run_id": "0mxa5yg6g-5acc7a70",
+        "tool_use_id": "toolu_01XMSY9THccgWf3BSpPUms42",
+        "status": "completed",
+        "output_file": "/tmp/claude/tasks/bn8yezjn3.output",
+        "summary": "Background command \"Run sleep 8 then echo capture-done in background\" completed (exit code 0)"
+      }
+    },
+    {
+      "scenario": "background-command",
+      "message": {
+        "type": "system",
+        "subtype": "background_tasks_changed",
+        "tasks": []
+      }
+    },
+    {
+      "scenario": "foreground-command",
+      "message": {
+        "type": "assistant",
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool_use",
+              "id": "toolu_016p9oYALEBh4udLvwvnH1x2",
+              "name": "Bash",
+              "input": {
+                "command": "echo quick-foreground",
+                "description": "Echo quick-foreground text"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "scenario": "monitor",
+      "message": {
+        "type": "assistant",
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool_use",
+              "id": "toolu_01MwxQuLmRmtCFvWGa15CWho",
+              "name": "Monitor",
+              "input": {
+                "command": "for i in 1 2 3; do echo tick-$i; sleep 4; done",
+                "description": "Tick counter over 3 iterations",
+                "timeout_ms": 60000
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "scenario": "monitor",
+      "message": {
+        "type": "system",
+        "subtype": "background_tasks_changed",
+        "tasks": [
+          {
+            "task_id": "bi823s5m0",
+            "run_id": "0mxa5z6rt-74df25e6",
+            "task_type": "local_bash",
+            "description": "Tick counter over 3 iterations"
+          }
+        ]
+      }
+    },
+    {
+      "scenario": "monitor",
+      "message": {
+        "type": "system",
+        "subtype": "task_started",
+        "task_id": "bi823s5m0",
+        "run_id": "0mxa5z6rt-74df25e6",
+        "tool_use_id": "toolu_01MwxQuLmRmtCFvWGa15CWho",
+        "description": "Tick counter over 3 iterations",
+        "is_backgrounded": true,
+        "task_type": "local_bash"
+      }
+    },
+    {
+      "scenario": "monitor",
+      "message": {
+        "type": "system",
+        "subtype": "task_updated",
+        "task_id": "bi823s5m0",
+        "run_id": "0mxa5z6rt-74df25e6",
+        "patch": {
+          "status": "completed",
+          "end_time": 1796460141186
+        }
+      }
+    },
+    {
+      "scenario": "monitor",
+      "message": {
+        "type": "system",
+        "subtype": "task_notification",
+        "task_id": "bi823s5m0",
+        "run_id": "0mxa5z6rt-74df25e6",
+        "tool_use_id": "toolu_01MwxQuLmRmtCFvWGa15CWho",
+        "status": "completed",
+        "output_file": "/tmp/claude/tasks/bi823s5m0.output",
+        "summary": "Monitor \"Tick counter over 3 iterations\" stream ended"
+      }
+    },
+    {
+      "scenario": "monitor",
+      "message": {
+        "type": "system",
+        "subtype": "background_tasks_changed",
+        "tasks": []
+      }
+    },
+    {
+      "scenario": "failing-background-command",
+      "message": {
+        "type": "assistant",
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool_use",
+              "id": "toolu_015FZNyNHJZUnnac1GTR6AzV",
+              "name": "Bash",
+              "input": {
+                "command": "sleep 3; exit 7",
+                "description": "Sleep 3 seconds then exit with code 7",
+                "run_in_background": true
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "scenario": "failing-background-command",
+      "message": {
+        "type": "system",
+        "subtype": "background_tasks_changed",
+        "tasks": [
+          {
+            "task_id": "b12bkor0e",
+            "run_id": "0mxa5zztf-ea57f8a1",
+            "task_type": "local_bash",
+            "description": "Sleep 3 seconds then exit with code 7"
+          }
+        ]
+      }
+    },
+    {
+      "scenario": "failing-background-command",
+      "message": {
+        "type": "system",
+        "subtype": "task_started",
+        "task_id": "b12bkor0e",
+        "run_id": "0mxa5zztf-ea57f8a1",
+        "tool_use_id": "toolu_015FZNyNHJZUnnac1GTR6AzV",
+        "description": "Sleep 3 seconds then exit with code 7",
+        "is_backgrounded": true,
+        "task_type": "local_bash"
+      }
+    },
+    {
+      "scenario": "failing-background-command",
+      "message": {
+        "type": "system",
+        "subtype": "task_updated",
+        "task_id": "b12bkor0e",
+        "run_id": "0mxa5zztf-ea57f8a1",
+        "patch": {
+          "status": "failed",
+          "end_time": 1796460169524
+        }
+      }
+    },
+    {
+      "scenario": "failing-background-command",
+      "message": {
+        "type": "system",
+        "subtype": "task_notification",
+        "task_id": "b12bkor0e",
+        "run_id": "0mxa5zztf-ea57f8a1",
+        "tool_use_id": "toolu_015FZNyNHJZUnnac1GTR6AzV",
+        "status": "failed",
+        "output_file": "/tmp/claude/tasks/b12bkor0e.output",
+        "summary": "Background command \"Sleep 3 seconds then exit with code 7\" failed with exit code 7"
+      }
+    },
+    {
+      "scenario": "failing-background-command",
+      "message": {
+        "type": "system",
+        "subtype": "background_tasks_changed",
+        "tasks": []
+      }
+    },
+    {
+      "scenario": "left-running",
+      "message": {
+        "type": "assistant",
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool_use",
+              "id": "toolu_01W8BcerW5mPPHHUVCf4xzsA",
+              "name": "Bash",
+              "input": {
+                "command": "sleep 600",
+                "description": "Sleep 600 seconds in background",
+                "run_in_background": true
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "scenario": "left-running",
+      "message": {
+        "type": "system",
+        "subtype": "background_tasks_changed",
+        "tasks": [
+          {
+            "task_id": "bf0j73r2o",
+            "run_id": "0mxa62j48-2296a3d8",
+            "task_type": "local_bash",
+            "description": "Sleep 600 seconds in background"
+          }
+        ]
+      }
+    },
+    {
+      "scenario": "left-running",
+      "message": {
+        "type": "system",
+        "subtype": "task_started",
+        "task_id": "bf0j73r2o",
+        "run_id": "0mxa62j48-2296a3d8",
+        "tool_use_id": "toolu_01W8BcerW5mPPHHUVCf4xzsA",
+        "description": "Sleep 600 seconds in background",
+        "is_backgrounded": true,
+        "task_type": "local_bash"
+      }
+    }
+  ]
+}

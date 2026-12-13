@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
+import { pathToFileURL } from "node:url";
+import { livePaths, status } from "./live-dev.mjs";
 import {
   acknowledgeLiveConsoleErrors,
   parseMetroConsoleErrors,
@@ -26,6 +29,48 @@ function makeTempFootprint() {
     cleanup: () => rmSync(hostRoot, { recursive: true, force: true }),
   };
 }
+
+test("live-dev status works in a tag-only installation checkout without origin/main", () => {
+  const fixture = makeTempFootprint();
+  const repository = path.join(fixture.hostRoot, "origin");
+  const env = { ...process.env, GIT_CONFIG_GLOBAL: os.devNull, GIT_CONFIG_NOSYSTEM: "1" };
+  const git = (...args) =>
+    execFileSync(
+      "git",
+      [
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.invalid",
+        "-c",
+        "commit.gpgsign=false",
+        "-c",
+        `core.hooksPath=${os.devNull}`,
+        ...args,
+      ],
+      { encoding: "utf8", env },
+    ).trim();
+  try {
+    git("init", "--quiet", "--initial-branch=main", repository);
+    git("-C", repository, "commit", "--quiet", "--allow-empty", "-m", "release");
+    git("-C", repository, "tag", "fixture-release");
+    git(
+      "clone",
+      "--quiet",
+      "--depth",
+      "1",
+      "--branch",
+      "fixture-release",
+      pathToFileURL(repository).href,
+      fixture.paths.checkout,
+    );
+    const live = status(livePaths(fixture.paths.checkout));
+    assert.equal(live.head, git("-C", repository, "rev-parse", "--short", "HEAD"));
+    assert.equal(live.aheadOfMain, null);
+  } finally {
+    fixture.cleanup();
+  }
+});
 
 test("parseMetroConsoleErrors groups multiline Web ERROR entries and tracks post-bundle errors", () => {
   const sample = [

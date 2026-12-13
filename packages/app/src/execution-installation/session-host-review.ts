@@ -105,6 +105,27 @@ export function sessionHostRequestDisabledReason(
   return null;
 }
 
+/**
+ * A failed install whose matching launchd job was observed answering after job creation.
+ * Live status cannot prove that a restart happened or that removal finished its cleanup.
+ */
+export function sessionHostFailureResolved(
+  job: Pick<SessionHostJob, "status" | "operation" | "createdAt">,
+  status: SessionHostStatus | null | undefined,
+): boolean {
+  const detail = status?.detail;
+  if (job.status !== "failed" || job.operation !== "session-host-install" || !status || !detail)
+    return false;
+  return (
+    Date.parse(detail.observedAt) > Date.parse(job.createdAt) &&
+    status.installed &&
+    detail.plist === "matching" &&
+    detail.loaded &&
+    detail.pid !== null &&
+    detail.host?.pid === detail.pid
+  );
+}
+
 /** What a restart interrupts right now, from the last observation. */
 export function sessionHostRestartWarning(status: SessionHostStatus | null): string {
   const sessions = status?.detail?.host?.sessions;

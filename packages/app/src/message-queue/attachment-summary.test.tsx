@@ -6,7 +6,7 @@ import { useMessageQueue } from "./use-message-queue";
 import { GoalBar } from "@/goals/goal-bar";
 import { useAgentGoal } from "@/goals/use-agent-goal";
 import { goalQueueNotice } from "@/goals/goal-presentation";
-import { SharedQueueView as QueueView } from "./queue-view";
+import { queueHeaderStatus, SharedQueueView as QueueView } from "./queue-view";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useSessionStore } from "@/stores/session-store";
 import { QueueOutbox } from "./outbox";
@@ -200,6 +200,7 @@ vi.mock("@/components/ui/dropdown-menu", () => ({
   DropdownMenuItem: () => null,
 }));
 vi.mock("lucide-react-native", () => ({
+  Activity: () => null,
   Info: () => null,
   Files: () => null,
   GitCompareArrows: () => null,
@@ -571,61 +572,14 @@ it("offers to send an edit as a new message after its original was delivered", a
   }
 });
 
-it("shows Waiting for quota in the queue header while usageLimitHold is active and keeps Paused priority", async () => {
-  useSessionStore.setState({
-    sessions: {
-      host: {
-        agentDetails: new Map(),
-        agents: new Map([
-          [
-            "agent",
-            {
-              usageLimitHold: { stoppedAt: "2026-11-30T09:00:00.000Z", attempts: 0 },
-            },
-          ],
-        ]),
-      },
-    },
-  } as never);
-  try {
-    state.paused = false;
-    await render();
-    expect(
-      container.querySelector('[data-testid="message-queue-header-status"]')?.textContent,
-    ).toBe("Waiting for quota");
-
-    state.paused = true;
-    await render();
-    expect(
-      container.querySelector('[data-testid="message-queue-header-status"]')?.textContent,
-    ).toBe("Paused");
-
-    state.paused = false;
-    useSessionStore.setState({
-      sessions: {
-        host: {
-          agentDetails: new Map(),
-          agents: new Map([
-            [
-              "agent",
-              {
-                usageLimitHold: {
-                  stoppedAt: "2026-11-30T09:00:00.000Z",
-                  releasedAt: "2026-11-30T10:00:00.000Z",
-                  attempts: 1,
-                },
-              },
-            ],
-          ]),
-        },
-      },
-    } as never);
-    await render();
-    expect(
-      container.querySelector('[data-testid="message-queue-header-status"]')?.textContent,
-    ).toBe("");
-  } finally {
-    state.paused = false;
-    useSessionStore.setState({ sessions: {} } as never);
-  }
+it("gives an explicitly paused queue priority over a quota hold", () => {
+  const activeHold = {
+    connected: true,
+    paused: false,
+    quotaHeld: true,
+    waitingForTurn: false,
+  };
+  expect(queueHeaderStatus(activeHold)).toBe("held");
+  expect(queueHeaderStatus({ ...activeHold, paused: true })).toBe("paused");
+  expect(queueHeaderStatus({ ...activeHold, quotaHeld: false })).toBeNull();
 });

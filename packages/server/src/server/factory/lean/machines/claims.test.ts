@@ -841,4 +841,6 @@ exec /usr/bin/git-receive-pack "$@"
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
-}, 15_000);
+  // This test starts git more than 200 times and takes about 11 s on an idle machine, so 15 s is
+  // missed whenever the machine is busy.
+}, 60_000);

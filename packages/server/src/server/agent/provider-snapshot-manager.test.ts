@@ -1,6 +1,8 @@
 import pino from "pino";
-import { homedir } from "node:os";
-import { resolve } from "node:path";
+import { ClaudeAuthenticationError } from "./providers/claude/authentication.js";
+import { mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { describe, expect, test, vi } from "vitest";
 import type {
   ProviderEvent,
@@ -26,6 +28,10 @@ import {
   resolveSnapshotCwd,
 } from "./provider-snapshot-manager.js";
 import { OpenCodeAgentClient } from "./providers/opencode-agent.js";
+import {
+  probeExecutable,
+  readVersionOutput,
+} from "../../executable-resolution/executable-resolution.js";
 
 const TEST_CAPABILITIES = {
   supportsStreaming: false,
@@ -617,6 +623,36 @@ describe("ProviderSnapshotManager public surface", () => {
       expect(entry.error).toMatch(/after 1ms/);
     } finally {
       manager.destroy();
+    }
+  });
+
+  test("rechecks an expired Host credential error on a provider read", async () => {
+    const expiresAt = Date.parse("2026-11-30T00:10:00Z");
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(expiresAt - 1);
+    const isAvailable = vi
+      .fn()
+      .mockRejectedValueOnce(
+        new ClaudeAuthenticationError("HOST_CREDENTIAL_UNAVAILABLE", expiresAt),
+      )
+      .mockRejectedValueOnce(new ClaudeAuthenticationError("SIGN_IN_REQUIRED"));
+    const manager = new ProviderSnapshotManager({
+      logger: createTestLogger(),
+      extraClients: { claude: createExtraClient("claude", { isAvailable }) },
+    });
+    try {
+      await expect(manager.getProvider({ provider: "claude", wait: true })).resolves.toMatchObject({
+        status: "error",
+        hostCredentialUnavailable: true,
+        hostGrantExpiresAt: expiresAt,
+      });
+      vi.setSystemTime(expiresAt);
+      const expired = await manager.getProvider({ provider: "claude", wait: true });
+      expect(expired).not.toHaveProperty("hostCredentialUnavailable");
+      expect(isAvailable).toHaveBeenCalledTimes(2);
+    } finally {
+      manager.destroy();
+      vi.useRealTimers();
     }
   });
 
@@ -3081,6 +3117,52 @@ test("a concurrent cached read cannot swallow a force refresh while its key is r
     manager.destroy();
   }
 });
+
+test.skipIf(process.platform === "win32")(
+  "explicit settings Refresh rechecks a version and availability behind an unchanged shim",
+  async () => {
+    const directory = await mkdtemp(join(tmpdir(), "provider-refresh-shim-"));
+    const version = join(directory, "version");
+    const interpreter = join(directory, "shell");
+    const shim = join(directory, "provider");
+    await writeFile(version, "version-1");
+    await symlink("/bin/sh", interpreter);
+    await writeFile(
+      shim,
+      `#!${interpreter}\n[ "$1" = "--version" ] || exit 2\ncat ${JSON.stringify(version)}\n`,
+      { mode: 0o755 },
+    );
+    const manager = new ProviderSnapshotManager({
+      logger: createTestLogger(),
+      providerOverrides: PUBLICATION_PROVIDERS,
+      extraClients: {
+        codex: createExtraClient("codex", {
+          isAvailable: () => probeExecutable(shim),
+          async fetchCatalog() {
+            const { stdout } = await readVersionOutput(shim, ["--version"], {});
+            const id = stdout.trim();
+            return { models: [{ provider: "codex", id, label: id }], modes: [] };
+          },
+        }),
+      },
+    });
+    const read = () => manager.getProvider({ provider: "codex", wait: true });
+    const refresh = () => manager.refreshSettingsSnapshot({ providers: ["codex"] });
+    try {
+      expect((await read()).models?.[0]?.id).toBe("version-1");
+      await writeFile(version, "version-2");
+      await refresh();
+      expect((await read()).models?.[0]?.id).toBe("version-2");
+      await rm(interpreter);
+      await refresh();
+      expect((await read()).status).toBe("unavailable");
+    } finally {
+      await manager.shutdown();
+      manager.destroy();
+      await rm(directory, { recursive: true, force: true });
+    }
+  },
+);
 
 test.each(["workspace", "settings"])(
   "%s refresh retains the settled catalogue and publishes only the next result",

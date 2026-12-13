@@ -598,7 +598,8 @@ export class ClaudeQuotaProvider implements ProviderUsageFetcher {
           {
             id: "claude-sign-in",
             label: "Subscription",
-            value: "Sign in with Claude for this account to show its usage.",
+            value:
+              "The daemon could not read this account’s saved Claude sign-in. Check its connection in Providers settings.",
           },
         ],
       };

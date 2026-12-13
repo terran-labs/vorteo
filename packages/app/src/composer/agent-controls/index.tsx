@@ -408,6 +408,7 @@ function pickDesktopModel({
 type AgentControlsSlice = {
   provider: string;
   cwd: string | null;
+  currentModeId: string | null;
   runtimeModelId: string | null;
   model: string | null | undefined;
   features: AgentFeature[] | undefined;
@@ -428,6 +429,7 @@ function selectAgentControlsSlice(
   return {
     provider: currentAgent.provider,
     cwd: currentAgent.cwd,
+    currentModeId: currentAgent.currentModeId,
     runtimeModelId: currentAgent.runtimeInfo?.model ?? null,
     model: currentAgent.model,
     features: currentAgent.features,
@@ -1869,6 +1871,7 @@ export const AgentControls = memo(function AgentControls({
           onOpenRequestHandled={clearProfilePickerRequest}
           currentProvider={agent.provider}
           currentModel={modelSelection.activeModelId}
+          currentModeId={agent.currentModeId}
           currentThinkingOptionId={modelSelection.selectedThinkingId}
           onEdit={handleEditAgentProfiles}
           disabled={!client}

@@ -11,6 +11,8 @@ export interface ReviewableRecord {
   createdAt?: string;
   /** Set by a coordinator that records the owner's dismissal. Optional on the wire. */
   acknowledgedAt?: string;
+  /** Identifies the reviewed recovery that resolved a service maintenance failure. */
+  resolvedBy?: { requestId: string };
 }
 
 /** Groups records that replace each other: a later success here supersedes an earlier failure. */
@@ -47,9 +49,11 @@ export function recordsNeedingReview<T extends ReviewableRecord>(
 ): T[] {
   return records.filter((record) => {
     if (record.stage === "recovery_required") return true;
+    // A helper failure verified as recovered: the coordinator checked the installed helper.
+    if (record.stage === "recovered") return false;
     if (record.status === "pending") return true;
     if (record.status !== "failed") return false;
-    if (record.acknowledgedAt) return false;
+    if (record.acknowledgedAt || record.resolvedBy) return false;
     return !isSupersededFailure(record, records, targetKey);
   });
 }
@@ -75,12 +79,16 @@ export function upgradeTarget(): string {
   return "installation";
 }
 
-/** A pending instruction request written against older instructions can no longer apply. */
+/** Use the coordinator's latest staleness result when it is available. */
 export function instructionRequestIsStale(
-  request: { status: string; baseRevision: number },
+  request: { status: string; baseRevision: number; stale?: boolean },
   currentRevision: number,
 ): boolean {
-  return request.status === "pending" && request.baseRevision !== currentRevision;
+  if (request.status !== "pending") return false;
+  // COMPAT(instructionStaleFlag): added 2026-12-12, remove after 2027-06-12 once every
+  // coordinator in use sends `stale`. Older coordinators omit the flag.
+  if (typeof request.stale === "boolean") return request.stale;
+  return request.baseRevision !== currentRevision;
 }
 
 /**

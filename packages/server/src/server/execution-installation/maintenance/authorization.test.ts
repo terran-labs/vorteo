@@ -1,3 +1,5 @@
+import { maintenanceServiceView } from "./service-view.js";
+import { MaintenanceServiceViewSchema } from "@getpaseo/protocol/maintenance-service-status";
 import { inspectInitialHostFallbackCopy } from "./host-supervisor-fallback.js";
 import {
   initialHostNativeLaunchBinding,
@@ -5051,7 +5053,8 @@ test("recovery admission reserves the exact launcher generation and preserves un
 test("ready recovery atomically resolves ancestors without changing their original evidence", () => {
   const f = serviceRecoveryFixture();
   const recovery = f.prepare();
-  const result = f.observe(recovery, "candidate", true);
+  const result = f.observe(recovery, "previous", true);
+  expect(result.job.status).toBe("failed");
   const before = f.adapter.journal.read();
   expect(() =>
     f.adapter.journal.mutate!((jobs) => replaceServiceRows(jobs, result.job), result.evidence),
@@ -5077,6 +5080,14 @@ test("ready recovery atomically resolves ancestors without changing their origin
     resolved,
     result.job,
   ]);
+  const legacyView = MaintenanceServiceViewSchema.omit({ resolvedBy: true });
+  const plainView = maintenanceServiceView(resolved);
+  expect(legacyView.parse(plainView)).not.toHaveProperty("resolvedBy");
+  const linkedView = maintenanceServiceView(resolved, false, true);
+  expect(MaintenanceServiceViewSchema.parse(linkedView)).toEqual({
+    ...plainView,
+    resolvedBy: { requestId: result.job.id },
+  });
   expect(resolved.observation).toEqual(f.original.observation);
   expect(resolved.effectIntent).toEqual(f.original.effectIntent);
   expect(resolved.evidence).toEqual(f.original.evidence);

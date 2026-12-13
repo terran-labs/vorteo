@@ -109,6 +109,7 @@ describe("service session operations", () => {
       "file_explorer_request",
       "file_download_token_request",
       "agent.queue.attachment.get.request",
+      "workspace.shared_files.list.request",
       "set_agent_mode_request",
       "create_agent_request",
       "agent_permission_response",

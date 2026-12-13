@@ -26,10 +26,12 @@ function projectAgentDirectoryEntry(agent: Agent): FetchAgentsEntry {
 export interface AgentLifecycleToken {
   readonly agentId: string;
   readonly version: number;
+  readonly directoryRevision: symbol | undefined;
 }
 
 export class AgentDirectoryReplica {
   private readonly lifecycleVersions = new Map<string, number>();
+  private readonly directoryRevisions = new Map<string, symbol>();
   private readonly members = new Set<string>();
   private readonly pendingCacheReads = new Set<string>();
   private readonly storeProjection: AgentStoreProjection;
@@ -43,7 +45,11 @@ export class AgentDirectoryReplica {
   }
 
   captureTimeline(agentId: string): AgentLifecycleToken {
-    return { agentId, version: this.lifecycleVersions.get(agentId) ?? 0 };
+    return {
+      agentId,
+      version: this.lifecycleVersions.get(agentId) ?? 0,
+      directoryRevision: this.directoryRevisions.get(agentId),
+    };
   }
 
   snapshot(): Map<string, Agent> {
@@ -82,9 +88,17 @@ export class AgentDirectoryReplica {
       serverId: this.serverId,
       agent: normalizeAgentSnapshot(payload, this.serverId),
     });
+    // Adoption and reopen can change the list without changing the activity time.
+    // Keep the newer directory list, including a clear, and still apply timeline details.
+    const preserveBackgroundWork =
+      existing?.updatedAt.getTime() === timelineAgent.updatedAt.getTime() &&
+      token.directoryRevision !== this.directoryRevisions.get(token.agentId);
     const normalized: Agent = {
       ...timelineAgent,
       projectPlacement: timelineAgent.projectPlacement ?? existing?.projectPlacement,
+      backgroundWork: preserveBackgroundWork
+        ? existing?.backgroundWork
+        : timelineAgent.backgroundWork,
     };
     const accepted = this.storeProjection.accept(normalized);
     this.members.add(accepted.id);
@@ -106,6 +120,9 @@ export class AgentDirectoryReplica {
     } else {
       this.members.add(delta.agent.id);
       if (!before) this.advance(delta.agent.id);
+      if (Date.parse(delta.agent.updatedAt) === result.agent?.updatedAt.getTime()) {
+        this.directoryRevisions.set(delta.agent.id, Symbol());
+      }
     }
     if (result.stoppedRunning) this.onStoppedRunning(result.agentId);
     this.persist(
@@ -117,6 +134,9 @@ export class AgentDirectoryReplica {
 
   accept(agent: Agent): Agent {
     const accepted = this.storeProjection.accept(agent);
+    if (agent.updatedAt.getTime() === accepted.updatedAt.getTime()) {
+      this.directoryRevisions.set(accepted.id, Symbol());
+    }
     this.members.add(accepted.id);
     this.persist([this.agentUpsert(accepted)]);
     return accepted;
@@ -126,7 +146,10 @@ export class AgentDirectoryReplica {
     entries: FetchAgentsEntry[],
     deltas: readonly AgentDirectoryDelta[],
     persist = true,
-    options?: { summary?: boolean; summaryAgentIds?: ReadonlySet<string> },
+    {
+      summary,
+      observedAgentIds,
+    }: { summary?: boolean; observedAgentIds?: ReadonlySet<string> } = {},
   ): Map<string, Agent> {
     const previous = this.storeProjection.snapshot();
     const reconciled = reconcileAgentDirectory({ snapshot: entries, deltas });
@@ -145,8 +168,17 @@ export class AgentDirectoryReplica {
     }
     this.members.clear();
     this.pendingCacheReads.clear();
-    for (const agentId of nextIds) this.members.add(agentId);
-    const agents = this.storeProjection.replaceFetched(reconciled, options);
+    // A cursor refresh carries untouched cached rows forward without confirming their lists.
+    for (const agentId of nextIds) {
+      this.members.add(agentId);
+      if (!observedAgentIds || observedAgentIds.has(agentId)) {
+        this.directoryRevisions.set(agentId, Symbol());
+      }
+    }
+    const agents = this.storeProjection.replaceFetched(reconciled, {
+      summary,
+      summaryAgentIds: observedAgentIds,
+    });
     for (const [agentId, previousAgent] of previous) {
       if (previousAgent.turn.phase === "open" && agents.get(agentId)?.turn.phase === "idle") {
         this.onStoppedRunning(agentId);
@@ -179,23 +211,17 @@ export class AgentDirectoryReplica {
       kind: "remove",
       agentId: id,
     }));
-    const summaryAgentIds = options?.summary
-      ? new Set([
-          ...entries.map((entry) => entry.agent.id),
-          ...deltas.flatMap((delta) => (delta.kind === "upsert" ? [delta.agent.id] : [])),
-        ])
-      : undefined;
-    const agents = this.commitSnapshot(
-      Array.from(merged.values()),
-      [...removalsAsDeltas, ...deltas],
-      false,
-      options?.summary ? { summary: true, summaryAgentIds } : options,
-    );
     const touchedIds = new Set([
       ...entries.map((entry) => entry.agent.id),
       ...removals.map(({ id }) => id),
       ...deltas.map((delta) => (delta.kind === "remove" ? delta.agentId : delta.agent.id)),
     ]);
+    const agents = this.commitSnapshot(
+      Array.from(merged.values()),
+      [...removalsAsDeltas, ...deltas],
+      false,
+      { summary: options?.summary, observedAgentIds: touchedIds },
+    );
     this.persist(
       Array.from(touchedIds, (id): DirectoryReplicaMutation => {
         const value = agents.get(id);
@@ -241,5 +267,6 @@ export class AgentDirectoryReplica {
 
   private advance(agentId: string): void {
     this.lifecycleVersions.set(agentId, (this.lifecycleVersions.get(agentId) ?? 0) + 1);
+    this.directoryRevisions.delete(agentId);
   }
 }

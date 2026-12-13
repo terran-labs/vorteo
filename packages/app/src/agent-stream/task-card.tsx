@@ -50,6 +50,7 @@ import { Tooltip, TooltipTrigger, TooltipContent, TooltipText } from "@/componen
 import { DraggedCardHeightHandle, useDraggedCardHeight } from "@/components/card-height-handle";
 import {
   TASK_CARD_BODY_INSET,
+  TASK_CARD_TOUCH_ROW_HEIGHT,
   TASK_CARD_BOTTOM_INSET,
   TaskCardHeaderHoverContext,
   taskCardStyles,
@@ -160,6 +161,31 @@ function isOpenColumnCard(
   return Boolean(column) && (column?.openCount ?? 0) > 1 && bodyVisible && !compact;
 }
 
+function useFixedFooter(fixedFooter: ReactNode, spacingInset: number) {
+  const [measuredFooter, setMeasuredFooter] = useState(0);
+  const footerHeight = fixedFooter ? measuredFooter : 0;
+  const onFooterLayout = useCallback((event: import("react-native").LayoutChangeEvent) => {
+    const { height } = event.nativeEvent.layout;
+    if (height > 0) setMeasuredFooter(height);
+  }, []);
+  const footer = fixedFooter ? (
+    <View
+      onLayout={onFooterLayout}
+      style={[
+        taskCardStyles.bodyContent,
+        inlineUnistylesStyle({
+          flexShrink: 0,
+          paddingHorizontal: TASK_CARD_BODY_INSET + spacingInset,
+          paddingBottom: TASK_CARD_BOTTOM_INSET,
+        }),
+      ]}
+    >
+      {fixedFooter}
+    </View>
+  ) : null;
+  return { footerHeight, footer };
+}
+
 /** Fit sidebar cards to their shared height budget; embedded cards cap at half the viewport. */
 function TaskCardView({
   insets = 0,
@@ -168,6 +194,7 @@ function TaskCardView({
   bodyRef,
   panelHeight,
   notice,
+  fixedFooter,
   children,
   testID,
   style,
@@ -180,6 +207,8 @@ function TaskCardView({
   /** Panels such as file trees own their scrolling and need a bounded viewport. */
   panelHeight?: number | "fill";
   notice?: ReactNode;
+  /** Keep permission actions outside the scrollable details of a bounded inline card. */
+  fixedFooter?: ReactNode;
   children: ReactNode;
   testID?: string;
   style?: StyleProp<ViewStyle>;
@@ -209,12 +238,13 @@ function TaskCardView({
   const id = useId();
   const [headerHeight, setHeaderHeight] = useState(32);
   const [bodyHeight, setBodyHeight] = useState(0);
+  const { footerHeight, footer } = useFixedFooter(fixedFooter, spacingInset);
   const measure = column?.measure;
   const { height: viewportHeight } = useWindowDimensions();
   const panelDemand = panelHeight === "fill" ? viewportHeight : panelHeight;
   const bodySpace = visibleBodySpace(bodyVisible, panelDemand, bodyHeight);
   // Expanded column cards can be dragged taller or shorter; the test ID names the card.
-  const contentHeight = headerHeight + insets + bodySpace;
+  const contentHeight = headerHeight + insets + bodySpace + footerHeight;
   const dragged = useDraggedCardHeight(testID, isOpenColumnCard(column, bodyVisible, compact));
   const fixed = dragged.height !== undefined;
   // A dragged height replaces the content's demand, so the column honors it first.
@@ -244,7 +274,15 @@ function TaskCardView({
   const header = parts.find(isHeader);
   const body = parts.filter((part) => !isHeader(part));
   const dragging = dragged.dragging;
-  const maxHeight = cardHeight({ column, compact, id, naturalHeight, viewportHeight });
+  const allocated = cardHeight({ column, compact, id, naturalHeight, viewportHeight });
+  // On short windows let the thread scroll rather than clipping wrapped actions. Leave
+  // at least one row of the details visible while the prompt is expanded.
+  const maxHeight = fixedFooter
+    ? Math.max(
+        allocated,
+        headerHeight + insets + footerHeight + Math.min(bodySpace, TASK_CARD_TOUCH_ROW_HEIGHT),
+      )
+    : allocated;
   // Animate only height. Positional layout transitions treat a retained hidden
   // card's zero DOM rect as its origin and fly it across the page on reactivation.
   const animationStyle = useAnimatedStyle(
@@ -320,7 +358,7 @@ function TaskCardView({
               <View
                 style={[
                   inlineUnistylesStyle({
-                    height: Math.max(0, maxHeight - headerHeight - insets),
+                    height: Math.max(0, maxHeight - headerHeight - insets - footerHeight),
                     minHeight: 0,
                     paddingHorizontal: spacingInset,
                     paddingBottom: TASK_CARD_BOTTOM_INSET,
@@ -358,6 +396,7 @@ function TaskCardView({
                 </QueueDragScrollContext.Provider>
               </ScrollView>
             )}
+            {footer}
           </View>
         </View>
         <DraggedCardHeightHandle

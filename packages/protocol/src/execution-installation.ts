@@ -608,6 +608,14 @@ export type SupervisorEffectObservation = z.infer<typeof SupervisorEffectObserva
  */
 export const OPERATION_PROGRESS_REPLY = 1;
 
+/**
+ * COMPAT(serviceRecoveryLink): present only when this protocol build's `MaintenanceServiceViewSchema`
+ * defines the optional `resolvedBy` reply field. A client sends `recoveryLink=1` only when this
+ * export exists, so it never asks for a field its own strict schema would reject. Remove it
+ * together with the request gate.
+ */
+export const SERVICE_RECOVERY_LINK_REPLY = 1;
+
 export const RestartJobSchema = RestartRequestSchema.extend({
   // Protected ledger metadata only; legacy restart replies omit this one-use claim.
   supervisorEffect: SupervisorEffectSchema.optional(),

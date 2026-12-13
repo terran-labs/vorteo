@@ -11,11 +11,14 @@ import type {
 } from "@getpaseo/protocol/previews";
 import { PreviewError, previewScope, type PreviewStore } from "./store.js";
 
+type DescribeAgent = (agentId: string) => { title?: string | null; workspaceId?: string } | null;
+
 export interface PreviewsServiceOptions {
   store: PreviewStore;
   /** Hand a message to the authoring thread's durable queue. Absent when the daemon cannot. */
   deliver?: (agentId: string, messageId: string, text: string) => Promise<void>;
-  describeAgent: (agentId: string) => { title?: string; workspaceId?: string } | null;
+  describeAgent: DescribeAgent;
+  describeStoredAgent?: DescribeAgent;
   onChanged: (revision: number) => void;
   /**
    * Render a snapshot to a PNG file, loading nothing outside `allowedPrefix`. Absent or
@@ -108,12 +111,18 @@ export class PreviewsService {
     return gallery;
   }
 
+  private describeAgent(agentId: string) {
+    return (
+      this.options.describeAgent(agentId) ?? this.options.describeStoredAgent?.(agentId) ?? null
+    );
+  }
+
   /**
    * The previews one thread may see: those published in its workspace, or only its own
    * when it has no workspace. Previews are never shown across workspaces.
    */
   private scopeOf(agentId: string): string {
-    const workspaceId = this.options.describeAgent(agentId)?.workspaceId;
+    const workspaceId = this.describeAgent(agentId)?.workspaceId;
     return previewScope({ agentId, ...(workspaceId ? { workspaceId } : {}) });
   }
 
@@ -210,7 +219,7 @@ export class PreviewsService {
   }
 
   async publish(input: PublishPreviewInput, agentId: string): Promise<PreviewVersion> {
-    const described = this.options.describeAgent(agentId);
+    const described = this.describeAgent(agentId);
     const version = await this.options.store.publish(input, {
       agentId,
       ...(described?.title ? { agentTitle: described.title } : {}),

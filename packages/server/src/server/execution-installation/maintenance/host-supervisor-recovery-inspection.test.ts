@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import {
+import fs, {
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -10,9 +10,10 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import {
   InitialHostMigrationClaimSchema,
   InitialHostMigrationIntentSchema,
@@ -414,4 +415,46 @@ describe("protected Host recovery publication collection", () => {
     expect(initialHostObservationPending()).toBe(false);
     await expect(readInitialHostObservation(async () => "fresh scan")).resolves.toBe("fresh scan");
   });
+});
+
+test("file custody refuses a path that is not canonical, a symbolic link at any level, and a parent later replaced by one", () => {
+  const root = realpathSync(mkdtempSync(path.join(os.tmpdir(), "file-custody-")));
+  directories.push(root);
+  const directory = path.join(root, "state", "release", "runtime");
+  mkdirSync(directory, { recursive: true, mode: 0o700 });
+  const file = path.join(directory, "record.json");
+  writeFileSync(file, "{}", { mode: 0o600 });
+  symlinkSync(path.join(root, "state"), path.join(root, "linked"));
+  symlinkSync(file, path.join(directory, "link.json"));
+
+  expect(() => retainServiceFiles([`${directory}/../runtime/record.json`])).toThrow(
+    "custody is unsafe",
+  );
+  expect(() => retainServiceFiles([`${directory}//record.json`])).toThrow("custody is unsafe");
+  expect(() =>
+    retainServiceFiles([path.join(root, "linked", "release", "runtime", "record.json")]),
+  ).toThrow("custody is unsafe");
+  expect(() => retainServiceFiles([path.join(directory, "link.json")])).toThrow(
+    "custody is unsafe",
+  );
+
+  const secondFile = path.join(directory, "second.json");
+  writeFileSync(secondFile, "{}", { mode: 0o600 });
+  const assertCurrent = retainServiceFiles([file, secondFile]);
+  const stats = vi.spyOn(fs, "lstatSync");
+  syncBuiltinESMExports();
+  try {
+    assertCurrent();
+    const inspected = stats.mock.calls.map(([entry]) => entry);
+    expect(inspected).toEqual(expect.arrayContaining([file, secondFile, directory]));
+    expect(inspected.indexOf(file)).toBeLessThan(inspected.indexOf(directory));
+    expect(inspected.indexOf(secondFile)).toBeLessThan(inspected.indexOf(directory));
+  } finally {
+    stats.mockRestore();
+    syncBuiltinESMExports();
+  }
+  // The same files, now reached through a symbolic link where their parent was.
+  renameSync(directory, path.join(root, "moved"));
+  symlinkSync(path.join(root, "moved"), directory);
+  expect(() => assertCurrent()).toThrow("custody is unsafe");
 });

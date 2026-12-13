@@ -236,6 +236,7 @@ async function importProviderSessionNow(
     await unarchiveAgentState(input.agentStorage, input.agentManager, archivedRecord.id, {
       workspaceId,
       labels: Object.keys(labelPatch).length > 0 ? labelPatch : undefined,
+      refreshImportedSettings: true,
     });
     try {
       const snapshot = await ensureAgentLoaded(archivedRecord.id, {

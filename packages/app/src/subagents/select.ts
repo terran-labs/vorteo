@@ -24,6 +24,8 @@ export interface PaseoSubagentRow {
   status: Agent["status"];
   turn: Agent["turn"];
   requiresAttention: Agent["requiresAttention"];
+  /** Permission prompts the worker is stopped on; its turn stays open while it waits. */
+  pendingPermissionCount?: number;
   createdAt: Agent["createdAt"];
 }
 
@@ -84,8 +86,51 @@ function toSubagentRow(agent: Agent, profiles: readonly AgentProfile[]): Subagen
     status: agent.status,
     turn: agent.turn,
     requiresAttention: agent.requiresAttention,
+    pendingPermissionCount: agent.pendingPermissions.length,
     createdAt: agent.createdAt,
   };
+}
+
+type ChildrenByParent = ReadonlyMap<string, ReadonlyMap<string, readonly Agent[]>>;
+
+const EMPTY_CHILD_AGENTS: readonly Agent[] = [];
+const childIndexes = new WeakMap<
+  ReadonlyMap<string, Agent>,
+  { serverId: string; byParent: ChildrenByParent }
+>();
+
+// Parent server → parent agent → unarchived children, built once per agents map. The store
+// replaces the map whenever an agent changes, so every lookup until then skips the label parse.
+function getChildIndex(agents: ReadonlyMap<string, Agent>, serverId: string): ChildrenByParent {
+  const cached = childIndexes.get(agents);
+  if (cached?.serverId === serverId) return cached.byParent;
+  const byParent = new Map<string, Map<string, Agent[]>>();
+  for (const agent of agents.values()) {
+    if (agent.archivedAt) continue;
+    const parent = getParentAddressFromLabels(agent.labels, serverId);
+    if (!parent) continue;
+    let byAgent = byParent.get(parent.serverId);
+    if (!byAgent) {
+      byAgent = new Map();
+      byParent.set(parent.serverId, byAgent);
+    }
+    const children = byAgent.get(parent.agentId);
+    if (children) children.push(agent);
+    else byAgent.set(parent.agentId, [agent]);
+  }
+  childIndexes.set(agents, { serverId, byParent });
+  return byParent;
+}
+
+function childAgentsInSession(
+  agents: ReadonlyMap<string, Agent>,
+  serverId: string,
+  params: SelectSubagentsParams,
+): readonly Agent[] {
+  return (
+    getChildIndex(agents, serverId).get(params.serverId)?.get(params.parentAgentId) ??
+    EMPTY_CHILD_AGENTS
+  );
 }
 
 export function selectSubagentsForParent(
@@ -95,16 +140,9 @@ export function selectSubagentsForParent(
   profiles: readonly AgentProfile[] = [],
 ): SubagentRow[] {
   const rows: SubagentRow[] = [];
-  for (const [serverId, session] of Object.entries(state.sessions)) {
-    for (const agent of session.agents.values()) {
-      const parent = getParentAddressFromLabels(agent.labels, serverId);
-      if (
-        agent.archivedAt ||
-        pendingArchiveIds.has(`${serverId}:${agent.id}`) ||
-        parent?.serverId !== params.serverId ||
-        parent.agentId !== params.parentAgentId
-      )
-        continue;
+  for (const serverId in state.sessions) {
+    for (const agent of childAgentsInSession(state.sessions[serverId].agents, serverId, params)) {
+      if (pendingArchiveIds.has(`${serverId}:${agent.id}`)) continue;
       rows.push(toSubagentRow(agent, profiles));
     }
   }
@@ -115,6 +153,23 @@ export function selectSubagentsForParent(
 
   rows.sort((left, right) => left.createdAt.getTime() - right.createdAt.getTime());
   return rows;
+}
+
+/** Managed children of the parent that `isActiveSubagent` would count, without building rows. */
+export function countActiveSubagentsForParent(
+  state: SessionStoreSnapshot,
+  params: SelectSubagentsParams,
+  pendingArchiveIds: ReadonlySet<string>,
+): number {
+  let count = 0;
+  for (const serverId in state.sessions) {
+    for (const agent of childAgentsInSession(state.sessions[serverId].agents, serverId, params)) {
+      if (agent.turn.phase !== "open") continue;
+      if (pendingArchiveIds.size > 0 && pendingArchiveIds.has(`${serverId}:${agent.id}`)) continue;
+      count += 1;
+    }
+  }
+  return count;
 }
 
 // Session-store selectors run on every store update, including every stream tick, which

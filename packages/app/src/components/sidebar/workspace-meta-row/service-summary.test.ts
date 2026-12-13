@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { en } from "@/i18n/resources/en";
 import type { SidebarWorkspaceEntry } from "@/hooks/use-sidebar-workspaces-list";
 import { selectWorkspaceServiceSummary, workspaceServiceLabelKey } from "./service-summary";
 
@@ -67,16 +68,35 @@ describe("selectWorkspaceServiceSummary", () => {
   });
 });
 
+/** The string a dotted key names in the English resources, or undefined when it names none. */
+function englishString(key: string): unknown {
+  return key
+    .split(".")
+    .reduce<unknown>(
+      (node, part) => (node && typeof node === "object" ? Reflect.get(node, part) : undefined),
+      en,
+    );
+}
+
 describe("workspaceServiceLabelKey", () => {
+  it.each([["unhealthy"], ["healthy"], [null]] as const)(
+    "names a string the interface can show for a %s service",
+    (health) => {
+      expect(typeof englishString(workspaceServiceLabelKey({ name: "web", health }))).toBe(
+        "string",
+      );
+    },
+  );
+
   it("names an unhealthy service differently from a running one", () => {
     expect(workspaceServiceLabelKey({ name: "web", health: "unhealthy" })).toBe(
-      "workspace.status.serviceUnhealthy",
+      "sidebar.workspace.status.serviceUnhealthy",
     );
   });
 
   it.each([["healthy"], [null]] as const)("treats %s as simply running", (health) => {
     expect(workspaceServiceLabelKey({ name: "web", health })).toBe(
-      "workspace.status.serviceRunning",
+      "sidebar.workspace.status.serviceRunning",
     );
   });
 });

@@ -42,7 +42,7 @@ import {
 } from "./task-checklist/model.js";
 import type { AgentTaskItem } from "@getpaseo/protocol/agent-types";
 import { installationProviderReference } from "@getpaseo/protocol/installation-settings";
-import type { MutableDaemonConfig } from "@getpaseo/protocol/messages";
+import type { AgentSnapshotPayload, MutableDaemonConfig } from "@getpaseo/protocol/messages";
 import {
   readInstallationSettingsForLaunch,
   InstallationSettingsAdmissionError,
@@ -147,6 +147,8 @@ import {
   type ImportableProviderSession,
   type ListImportableSessionsOptions,
   type UsageLimitReport,
+  type ConversationSettings,
+  type ConversationSettingsReading,
 } from "./agent-sdk-types.js";
 import type { AgentUsageLimitResumeAction, UsageLimitHold } from "@getpaseo/protocol/usage-limit";
 import {
@@ -156,7 +158,13 @@ import {
 } from "./usage-limit/account-quota-gate.js";
 import { usageLimitContinuationText } from "./usage-limit/resume-service.js";
 import { buildArchivedAgentRecord, type ArchivedStoredAgentRecord } from "./agent-archive.js";
-import { restoreStoredUsage, toStoredAgentRecord } from "./agent-projections.js";
+import { advertisedConversationSettings } from "./imported-conversation-settings.js";
+import {
+  buildStoredAgentPayload,
+  restoreStoredUsage,
+  toStoredAgentRecord,
+} from "./agent-projections.js";
+import { boundBackgroundWork, loseRunningBackgroundWork } from "./background-work.js";
 import type {
   StoredAgentRecord,
   AgentStorage,
@@ -535,7 +543,22 @@ function buildStoredAgentConfig(record: StoredAgentRecord): AgentSessionConfig {
   if (record.config.toolAccess === "none") config.toolAccess = "none";
   config.factoryCodexBoundary = record.config.factoryCodexBoundary;
   config.factoryReviewHead = record.config.factoryReviewHead;
+  config.defaultModelId = record.config.defaultModelId;
   return stripInternalPaseoMcpServer(config);
+}
+
+/** A history loader may have read the record before re-import refreshed its settings. */
+function reconcileArchivedImportResume(input: {
+  config: AgentSessionConfig;
+  record: StoredAgentRecord | null;
+  requestedPurpose: AgentResumePurpose | undefined;
+}): void {
+  const { config, record, requestedPurpose } = input;
+  if (requestedPurpose !== "history" || !config.defaultModelId) return;
+  if (record?.provider !== config.provider || record.archivedAt || !record.config) return;
+  config.model = record.config.model ?? undefined;
+  config.thinkingOptionId = record.config.thinkingOptionId ?? undefined;
+  config.defaultModelId = record.config.defaultModelId ?? undefined;
 }
 
 function factoryOpeningToolAccess(config: AgentSessionConfig): AgentToolAccessSetting | undefined {
@@ -887,6 +910,9 @@ interface ManagedAgentBase {
   journal?: import("@getpaseo/protocol/agent-journal").AgentJournalEntry[];
   questions?: import("@getpaseo/protocol/agent-questions").AgentQuestion[];
   tasks?: import("./agent-sdk-types.js").AgentTaskItem[];
+  /** Runtime data, never persisted. Advance updatedAt when changing live rows so late full
+   * responses cannot replace a newer report. */
+  backgroundWork?: import("./agent-sdk-types.js").AgentBackgroundWorkItem[];
   queueGoalHold?: import("../message-queue/goal-hold.js").QueueGoalHold;
   goalSubmissions?: import("./agent-storage.js").GoalSubmission[];
   profileSwitches?: import("./profile-switch/history.js").ProfileSwitchRecord[];
@@ -2124,6 +2150,11 @@ export class AgentManager {
   private readonly providerEnabled = new Map<AgentProvider, boolean>();
   private readonly providerDefinitions = new Map<AgentProvider, ProviderEnabledFlag>();
   private readonly agents = new Map<string, LiveManagedAgent>();
+  // Keep the bounded closing list for subsequent saved reads in this worker only.
+  private readonly closedBackgroundWork = new Map<
+    string,
+    NonNullable<ManagedAgent["backgroundWork"]>
+  >();
   private readonly timelineStore: InMemoryAgentTimelineStore;
   private readonly providerSubagents = new ProviderSubagentStore();
   // Replay can retain a running descriptor indefinitely. Only the attached runtime
@@ -3990,13 +4021,20 @@ export class AgentManager {
     };
   }
 
+  private nextAgentUpdatedAt(previous: Date): Date {
+    return new Date(Math.max(Date.now(), previous.getTime() + 1));
+  }
+
   private touchUpdatedAt(agent: ManagedAgent): Date {
-    const nowMs = Date.now();
-    const previousMs = agent.updatedAt.getTime();
-    const nextMs = nowMs > previousMs ? nowMs : previousMs + 1;
-    const next = new Date(nextMs);
-    agent.updatedAt = next;
-    return next;
+    agent.updatedAt = this.nextAgentUpdatedAt(agent.updatedAt);
+    return agent.updatedAt;
+  }
+
+  private replacementUpdatedAt(agent: ManagedAgentClosed): Date {
+    // Reload and profile switch clear the retired rows when they register a new runtime.
+    return agent.backgroundWork?.length
+      ? this.nextAgentUpdatedAt(agent.updatedAt)
+      : agent.updatedAt;
   }
 
   private nextStoredUpdatedAt(record: StoredAgentRecord): string {
@@ -4413,6 +4451,20 @@ export class AgentManager {
     return agent?.session?.usageSession?.() ?? null;
   }
 
+  projectStoredAgent(
+    record: StoredAgentRecord,
+    validProviders: Iterable<AgentProvider>,
+  ): AgentSnapshotPayload {
+    const payload = buildStoredAgentPayload(record, validProviders);
+    const backgroundWork = this.readClosedBackgroundWork(record);
+    return backgroundWork ? { ...payload, backgroundWork } : payload;
+  }
+
+  private readClosedBackgroundWork(record: StoredAgentRecord) {
+    if (record.archivedAt || record.internal || this.agents.has(record.id)) return undefined;
+    return this.closedBackgroundWork.get(record.id);
+  }
+
   getAgent(id: string): ManagedAgent | null {
     const agent = this.agents.get(id);
     return agent ? { ...agent } : null;
@@ -4514,6 +4566,20 @@ export class AgentManager {
     );
   }
 
+  /** Bulk scans replay native history once, only when there is no complete store to page. */
+  async readUnpagedHistory(
+    id: string,
+    loadLegacyRows: () => Promise<AgentTimelineRow[]>,
+  ): Promise<AgentTimelineRow[] | null> {
+    if (
+      this.durableTimelineStore ||
+      this.hasCompleteRetainedTimeline(id) ||
+      (this.agents.has(id) && !this.needsTimelineHydration(id))
+    )
+      return null;
+    return this.savedTimelineReads.run(loadLegacyRows);
+  }
+
   async fetchSavedTimeline(
     id: string,
     options?: AgentTimelineFetchOptions,
@@ -4545,8 +4611,19 @@ export class AgentManager {
     return saved.fetch(id, options);
   }
 
-  listProviderSubagents(parentAgentId: string): ProviderSubagentDescriptor[] {
-    this.requirePublicAgent(parentAgentId);
+  listProviderSubagents(
+    parentAgentId: string,
+    savedParent?: StoredAgentRecord | null,
+  ): ProviderSubagentDescriptor[] {
+    // An unloaded public parent can already have descriptors restored from saved history.
+    if (
+      this.agents.has(parentAgentId) ||
+      savedParent?.id !== parentAgentId ||
+      savedParent.internal ||
+      savedParent.archivedAt
+    ) {
+      this.requirePublicAgent(parentAgentId);
+    }
     return this.providerSubagents.list(parentAgentId);
   }
 
@@ -4990,6 +5067,11 @@ export class AgentManager {
       ? { purpose: record.archivedAt ? ("history" as const) : ("interactive" as const) }
       : resumeOptions;
     const purpose = currentResumeOptions?.purpose ?? "interactive";
+    reconcileArchivedImportResume({
+      config: mergedConfig,
+      record,
+      requestedPurpose: resumeOptions?.purpose,
+    });
 
     const launchEnv = record?.launchEnv;
     const { storedConfig, launchConfig, paseoToolPolicy } = await this.prepareSessionConfig(
@@ -5082,12 +5164,16 @@ export class AgentManager {
       throw new Error(`Provider '${input.provider}' does not support importing sessions`);
     }
 
+    const models = await this.readWorkspaceModelCatalog(client, input.cwd);
+    const fallbackModelId = (models.find((model) => model.isDefault) ?? models[0])?.id;
     const { storedConfig, launchConfig, paseoToolPolicy } = await this.prepareSessionConfig(
       {
         provider: input.provider,
         cwd: input.cwd,
+        model: fallbackModelId,
       },
       resolvedAgentId,
+      { resolveDefaultModel: false },
     );
     this.paseoToolPolicies.set(resolvedAgentId, paseoToolPolicy);
     const launchContext = await this.buildLaunchContext(
@@ -5109,13 +5195,22 @@ export class AgentManager {
         providerHandleId: input.providerHandleId,
         cwd: input.cwd,
       },
-      { config: providerLaunchConfig, storedConfig, launchContext },
+      {
+        config: providerLaunchConfig,
+        storedConfig,
+        launchContext,
+        // The provider reads the conversation's own model and level after its private-session
+        // check; only what the catalog advertises is applied.
+        resolveConversationSettings: (reading) =>
+          this.resolveImportedConversationSettings(client, input.cwd, reading, models),
+      },
     );
     await this.requireExternalMcpSupport(imported.session, providerLaunchConfig, launchContext);
     let handedToRegistration = false;
     try {
       const importedConfig = await this.normalizeConfig(
         stripInternalPaseoMcpServer(imported.config),
+        { resolveDefaultModel: imported.conversationSettings === undefined },
       );
       const timelineRows = buildImportedTimelineRows(imported.timeline);
       const initialTitle = resolveImportedAgentTitle(importedConfig, timelineRows);
@@ -5264,7 +5359,7 @@ export class AgentManager {
         createdByAgentId: existing.createdByAgentId,
         launchEnv: existing.launchEnv,
         createdAt: existing.createdAt,
-        updatedAt: existing.updatedAt,
+        updatedAt: this.replacementUpdatedAt(closedExisting),
         lastUserMessageAt: existing.lastUserMessageAt,
         historyPrimed: rehydrateFromDisk ? false : preservedHistoryPrimed,
         lastUsage: preservedLastUsage,
@@ -5408,7 +5503,9 @@ export class AgentManager {
       });
     this.requireEnabledProvider(input.config.provider);
     const client = await this.requireAvailableClient({ provider: input.config.provider });
-    const prepared = await this.prepareSessionConfig(input.config, agentId);
+    const targetConfig = { ...input.config };
+    if (targetConfig.provider !== source.config.provider) delete targetConfig.defaultModelId;
+    const prepared = await this.prepareSessionConfig(targetConfig, agentId);
     if (input.preservedSettings) {
       await this.validateProfileSwitchSettings(
         expectedSource.config.provider,
@@ -5851,7 +5948,7 @@ export class AgentManager {
         owner: source.owner,
         createdByAgentId: source.createdByAgentId,
         createdAt: source.createdAt,
-        updatedAt: source.updatedAt,
+        updatedAt: closedExisting ? this.replacementUpdatedAt(closedExisting) : source.updatedAt,
         lastUserMessageAt: source.lastUserMessageAt,
         historyPrimed: true,
         ...(includeStoredRows ? { timelineRows: sourceRows } : {}),
@@ -6597,6 +6694,7 @@ export class AgentManager {
         config: buildStoredAgentConfig(record),
         runtimeInfo: undefined,
         lifecycle: "closed",
+        backgroundWork: this.readClosedBackgroundWork(record),
         createdAt: new Date(record.createdAt),
         updatedAt,
         availableModes: [],
@@ -7031,6 +7129,7 @@ export class AgentManager {
         await this.drainSessionEvents(agentId);
 
         agent.config.model = normalizedModelId ?? undefined;
+        delete agent.config.defaultModelId;
         if (agent.runtimeInfo) {
           agent.runtimeInfo = { ...agent.runtimeInfo, model: normalizedModelId };
         }
@@ -7065,6 +7164,7 @@ export class AgentManager {
         }
 
         agent.config.thinkingOptionId = effectiveThinkingOptionId ?? undefined;
+        delete agent.config.defaultModelId;
         if (agent.runtimeInfo) {
           agent.runtimeInfo = {
             ...agent.runtimeInfo,
@@ -7388,7 +7488,7 @@ export class AgentManager {
 
   async unarchiveSnapshot(
     agentId: string,
-    updates?: { workspaceId?: string; labels?: AgentLabelPatch },
+    updates?: { workspaceId?: string; labels?: AgentLabelPatch; refreshImportedSettings?: boolean },
   ): Promise<boolean> {
     return this.runLifecycleMutation(agentId, () =>
       this.unarchiveSnapshotUnlocked(agentId, updates),
@@ -7397,7 +7497,7 @@ export class AgentManager {
 
   private async unarchiveSnapshotUnlocked(
     agentId: string,
-    updates?: { workspaceId?: string; labels?: AgentLabelPatch },
+    updates?: { workspaceId?: string; labels?: AgentLabelPatch; refreshImportedSettings?: boolean },
   ): Promise<boolean> {
     const registry = this.requireRegistry();
     const record = await registry.get(agentId);
@@ -7408,10 +7508,14 @@ export class AgentManager {
     // Close and native restore share the lifecycle lane with persisted resume.
     // No new history or interactive runtime can acquire the writer between them.
     if (this.agents.has(agentId)) await this.closeAgentRuntime(agentId);
+    const config = updates?.refreshImportedSettings
+      ? await this.refreshArchivedImportSettings(record)
+      : record.config;
     await this.syncNativeArchiveState(record.provider, record.persistence, "restore");
 
     await registry.upsert({
       ...record,
+      config,
       ...(updates?.workspaceId ? { workspaceId: updates.workspaceId } : {}),
       ...(updates?.labels ? { labels: applyLabelPatch(record.labels, updates.labels) } : {}),
       archivedAt: null,
@@ -7422,6 +7526,35 @@ export class AgentManager {
       this.notifyAgentState(agentId);
     }
     return true;
+  }
+
+  private async refreshArchivedImportSettings(record: StoredAgentRecord) {
+    const { config, persistence } = record;
+    const client = this.clients.get(record.provider);
+    if (!config?.defaultModelId || config.model !== config.defaultModelId || !persistence)
+      return config;
+    if (!client?.readConversationSettings || persistence.provider !== record.provider)
+      return config;
+    const reading = await client.readConversationSettings(
+      { providerHandleId: persistence.nativeHandle ?? persistence.sessionId, cwd: record.cwd },
+      record.launchEnv,
+    );
+    if (!reading?.modelIds?.length) return config;
+    const models = await this.readWorkspaceModelCatalog(client, record.cwd);
+    const settings = await this.resolveImportedConversationSettings(
+      client,
+      record.cwd,
+      reading,
+      models,
+    );
+    if (!settings.model || settings.defaultModelId || settings.model === config.model)
+      return config;
+    return {
+      ...config,
+      model: settings.model,
+      thinkingOptionId: settings.thinkingOptionId,
+      defaultModelId: undefined,
+    };
   }
 
   async unarchiveSnapshotByHandle(handle: AgentPersistenceHandle): Promise<void> {
@@ -8540,6 +8673,10 @@ export class AgentManager {
     if (result.status === "accepted") {
       return { status: "steered" };
     }
+    if (result.status === "busy") {
+      if (fallback === "defer") return { status: "busy" };
+      throw new Error(result.message);
+    }
     if (fallback === "defer") {
       return agent.activeForegroundTurnId === null && agent.activeTurnId === expectedTurnId
         ? { status: "inactive" }
@@ -9611,6 +9748,7 @@ export class AgentManager {
       this.subscribeToSession(managed);
       await this.drainSessionEvents(managed.id);
       this.assertAgentRegistrationActive(managed);
+      this.closedBackgroundWork.delete(resolvedAgentId);
       return { ...managed };
     } catch (error) {
       if (!registered) {
@@ -9888,8 +10026,16 @@ export class AgentManager {
       turnId,
     }));
     this.runs.clearAgentRun(agent.id);
+    const running = agent.backgroundWork?.some((item) => item.status === "running");
+    // Idle release and plain reopen preserve the activity time when no rows are running.
+    if (running) this.touchUpdatedAt(agent);
+    const backgroundWork =
+      agent.backgroundWork && loseRunningBackgroundWork(agent.backgroundWork, new Date());
+    if (backgroundWork?.length && !agent.internal)
+      this.closedBackgroundWork.set(agent.id, backgroundWork);
     return {
       ...agent,
+      backgroundWork,
       lifecycle: "closed",
       session: null,
       activeForegroundTurnId: null,
@@ -9908,6 +10054,7 @@ export class AgentManager {
   }
 
   private discardRetainedAgentState(agentId: string): void {
+    this.closedBackgroundWork.delete(agentId);
     this.privateAcceptanceOutput.delete(agentId);
     this.completeRetainedTimelines.delete(agentId);
     this.timelineStore.delete(agentId);
@@ -10163,6 +10310,20 @@ export class AgentManager {
     this.emitState(agent, { persist: false });
   }
 
+  private observeBackgroundWork(
+    agent: ManagedAgent,
+    event: Extract<AgentStreamEvent, { type: "background_work" }>,
+  ): void {
+    const backgroundWork = boundBackgroundWork(event.items);
+    if (isDeepStrictEqual(agent.backgroundWork ?? [], backgroundWork)) return;
+    const restoring = event.fromHostSnapshot === true && agent.backgroundWork === undefined;
+    // The first host read preserves last-used order. Clients keep a directory list
+    // observed during a timeline request when the reply has the same activity time.
+    if (!restoring) this.touchUpdatedAt(agent);
+    agent.backgroundWork = backgroundWork;
+    this.emitState(agent, { persist: false });
+  }
+
   private async dispatchSessionEvent(
     agent: ActiveManagedAgent,
     event: AgentStreamEvent,
@@ -10172,6 +10333,10 @@ export class AgentManager {
     }
     if (event.type === "goal_changed") {
       this.observeGoalState(agent, event.state);
+      return;
+    }
+    if (event.type === "background_work") {
+      this.observeBackgroundWork(agent, event);
       return;
     }
     if (event.type === "provider_subagent") {
@@ -10836,7 +11001,7 @@ export class AgentManager {
         this.onStreamTurnStarted({ agent, eventTurnId, isForegroundEvent, flags });
         return undefined;
       case "permission_requested":
-        this.onStreamPermissionRequested(agent, event);
+        this.onStreamPermissionRequested(agent, event, options);
         return undefined;
       case "permission_resolved":
         this.onStreamPermissionResolved({ agent, event, options, flags });
@@ -11106,9 +11271,14 @@ export class AgentManager {
   private onStreamPermissionRequested(
     agent: ActiveManagedAgent,
     event: Extract<AgentStreamEvent, { type: "permission_requested" }>,
+    options: { fromHistory?: boolean } | undefined,
   ): void {
     const hadPendingPermissions = agent.pendingPermissions.size > 0;
-    const request = this.recordPermissionContext(agent, event.request);
+    const request = this.recordPermissionContext(
+      options?.fromHistory ? null : agent,
+      event.request,
+      agent.pendingPermissions.get(event.request.id),
+    );
     agent.pendingPermissions.set(request.id, request);
     this.armPermissionEscalation(agent, request);
     this.refreshSessionPersistence(agent);
@@ -11427,28 +11597,29 @@ export class AgentManager {
    * A position means something only within its timeline epoch, so both are recorded.
    */
   private recordPermissionContext(
-    agent: ManagedAgent,
+    liveAgent: ManagedAgent | null,
     request: AgentPermissionRequest,
     known?: AgentPermissionRequest,
   ): AgentPermissionRequest {
-    const recorded = { ...known?.metadata, ...request.metadata };
-    if (typeof recorded.askedAt === "string") {
-      // Already recorded, by this daemon or by the provider: keep it, never restart the clock.
-      return { ...request, metadata: pickPermissionContext(recorded, request.metadata) };
+    const metadata = pickPermissionContext(
+      { ...request.metadata, ...known?.metadata },
+      request.metadata,
+    );
+    if (typeof metadata.askedAt !== "string") metadata.askedAt = new Date().toISOString();
+    // Restored requests may predate the newest timeline row. Only a live event can
+    // establish a missing position. Keep the provider's original timestamp either way.
+    if (
+      liveAgent &&
+      (typeof metadata.askedSeq !== "number" || typeof metadata.askedEpoch !== "string") &&
+      this.timelineStore.has(liveAgent.id)
+    ) {
+      const askedSeq = this.timelineStore.getLatestSeq(liveAgent.id);
+      if (askedSeq !== null) {
+        metadata.askedSeq = askedSeq;
+        metadata.askedEpoch = this.timelineStore.getEpoch(liveAgent.id);
+      }
     }
-    const askedSeq = this.timelineStore.has(agent.id)
-      ? this.timelineStore.getLatestSeq(agent.id)
-      : null;
-    return {
-      ...request,
-      metadata: {
-        ...request.metadata,
-        askedAt: new Date().toISOString(),
-        ...(askedSeq === null
-          ? {}
-          : { askedSeq, askedEpoch: this.timelineStore.getEpoch(agent.id) }),
-      },
-    };
+    return { ...request, metadata };
   }
 
   /**
@@ -11467,7 +11638,7 @@ export class AgentManager {
         request.id,
         request.kind === "question"
           ? request
-          : this.recordPermissionContext(agent, request, previous.get(request.id)),
+          : this.recordPermissionContext(null, request, previous.get(request.id)),
       ]),
     );
     for (const request of agent.pendingPermissions.values()) {
@@ -11880,22 +12051,50 @@ export class AgentManager {
     }
   }
 
+  private async resolveImportedConversationSettings(
+    client: AgentClient,
+    cwd: string,
+    reading: ConversationSettingsReading | null,
+    initialModels: AgentModelDefinition[],
+  ): Promise<ConversationSettings> {
+    const settingsFor = (models: AgentModelDefinition[]) =>
+      advertisedConversationSettings({
+        reading,
+        models,
+        fallbackModelId: (models.find((model) => model.isDefault) ?? models[0])?.id,
+      });
+    const initial = settingsFor(initialModels);
+    const recordedModelMissing = reading?.modelIds?.length && initial.defaultModelId;
+    if (initialModels.length > 0 && !recordedModelMissing) return initial;
+    const refreshed = await this.readWorkspaceModelCatalog(client, cwd, { force: true });
+    return refreshed.length > 0 ? settingsFor(refreshed) : initial;
+  }
+
+  private async readWorkspaceModelCatalog(
+    client: AgentClient,
+    cwd: string,
+    options?: { force: boolean },
+  ): Promise<AgentModelDefinition[]> {
+    try {
+      const catalog = await client.fetchCatalog({
+        scope: "workspace",
+        cwd,
+        force: options?.force ?? false,
+      });
+      return catalog.models;
+    } catch {
+      // Leave model selection to the provider when its catalog cannot be loaded.
+      return [];
+    }
+  }
+
   private async resolveDefaultModelId(config: AgentSessionConfig): Promise<string | undefined> {
     const client = this.clients.get(config.provider);
     if (!client) {
       return undefined;
     }
-    try {
-      const catalog = await client.fetchCatalog({
-        scope: "workspace",
-        cwd: config.cwd,
-        force: false,
-      });
-      return (catalog.models.find((model) => model.isDefault) ?? catalog.models[0])?.id;
-    } catch {
-      // Provider may not support model listing — leave model undefined.
-      return undefined;
-    }
+    const models = await this.readWorkspaceModelCatalog(client, config.cwd);
+    return (models.find((model) => model.isDefault) ?? models[0])?.id;
   }
 
   private assertFactoryProviderOpen(
@@ -11988,6 +12187,7 @@ export class AgentManager {
       env?: Record<string, string>;
       purpose?: AgentResumePurpose;
       workspaceId?: string;
+      resolveDefaultModel?: boolean;
     } = {},
   ): Promise<PreparedSessionConfig> {
     if (config.controllerExecutionId)
@@ -12005,6 +12205,7 @@ export class AgentManager {
     const storedConfig = await this.normalizeConfig(stripInternalPaseoMcpServer(source), {
       env: options.env,
       purpose: options.purpose,
+      resolveDefaultModel: options.resolveDefaultModel,
     });
     if (toolLess) {
       if (options.purpose !== "history") this.assertToolLessProvider(storedConfig.provider);
@@ -12042,6 +12243,20 @@ export class AgentManager {
     if (this.agents.get(agentId)?.config.toolAccess === "none") return "none";
     const record = await this.registry?.get(agentId);
     return record?.config?.toolAccess === "none" ? "none" : undefined;
+  }
+
+  /** See `resolveProviderFamily`. Exposed for callers that dispatch on a provider's family. */
+  providerFamily(provider: AgentProvider): AgentProvider | null {
+    return this.resolveProviderFamily(provider);
+  }
+
+  /**
+   * The account environment a provider's sessions launch with, which is where an account's own
+   * home lives. A caller looking for a session's provider files needs the same one the launch
+   * used; the daemon's own environment points at a different account's files.
+   */
+  providerConfiguredEnv(provider: AgentProvider): Record<string, string> {
+    return this.providerDefinitions.get(provider)?.configuredEnv ?? {};
   }
 
   /**

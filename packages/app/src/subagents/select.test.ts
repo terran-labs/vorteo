@@ -1,6 +1,7 @@
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  countActiveSubagentsForParent,
   isActiveSubagent,
   createSubagentsForParentSelector,
   selectProviderSubagentsForParent,
@@ -400,6 +401,7 @@ describe("selectSubagentsForParent", () => {
         status: "running",
         turn: { phase: "idle", cancellationRequestId: null },
         requiresAttention: true,
+        pendingPermissionCount: 0,
         createdAt,
       },
     ]);
@@ -409,6 +411,7 @@ describe("selectSubagentsForParent", () => {
       "description",
       "id",
       "kind",
+      "pendingPermissionCount",
       "provider",
       "requiresAttention",
       "status",
@@ -671,6 +674,76 @@ describe("createSubagentsForParentSelector", () => {
 
     expect(rows.map((row) => row.id)).toEqual(["child-a"]);
   });
+  it("answers repeated parent lookups from one walk of each unchanged agents map", () => {
+    const open: Agent["turn"] = {
+      phase: "open",
+      turnId: null,
+      startedAt: null,
+      cancellationRequestId: null,
+    };
+    const at = (minute: number) => new Date(`2026-03-08T10:0${minute}:00.000Z`);
+    const local = new IterationCountingMap<string, Agent>(
+      [
+        makeAgent({ id: "parent-a" }),
+        makeAgent({ id: "parent-b" }),
+        makeAgent({ id: "a-late", parentAgentId: "parent-a", createdAt: at(3), turn: open }),
+        makeAgent({ id: "a-early", parentAgentId: "parent-a", createdAt: at(1) }),
+        makeAgent({ id: "a-pending", parentAgentId: "parent-a", createdAt: at(2), turn: open }),
+        makeAgent({ id: "a-archived", parentAgentId: "parent-a", archivedAt: at(4), turn: open }),
+        makeAgent({ id: "b-child", parentAgentId: "parent-b", turn: open }),
+        makeAgent({ id: "grandchild", parentAgentId: "a-early" }),
+      ].map((agent) => [agent.id, agent]),
+    );
+    const remote = new IterationCountingMap<string, Agent>([
+      [
+        "a-remote",
+        makeAgent({
+          id: "a-remote",
+          serverId: "server-2",
+          createdAt: at(2),
+          turn: open,
+          labels: { "paseo.parent-agent-id": "parent-a", "paseo.parent-server-id": SERVER_ID },
+        }),
+      ],
+      // Without a parent-server label the parent is resolved on the child's own server.
+      ["a-other", makeAgent({ id: "a-other", serverId: "server-2", parentAgentId: "parent-a" })],
+    ]);
+    useSessionStore.getState().initializeSession(SERVER_ID, null as unknown as DaemonClient);
+    useSessionStore.getState().setAgents(SERVER_ID, local);
+    useSessionStore.getState().initializeSession("server-2", null as unknown as DaemonClient);
+    useSessionStore.getState().setAgents("server-2", remote);
+    const pending = new Set([`${SERVER_ID}:a-pending`]);
+    const childrenOf = (serverId: string, parentAgentId: string) =>
+      selectSubagentsForParent(useSessionStore.getState(), { serverId, parentAgentId }, pending);
+    try {
+      expect(childrenOf(SERVER_ID, "parent-a")).toEqual([
+        expect.objectContaining({ address: { serverId: SERVER_ID, agentId: "a-early" } }),
+        expect.objectContaining({ address: { serverId: "server-2", agentId: "a-remote" } }),
+        expect.objectContaining({ address: { serverId: SERVER_ID, agentId: "a-late" } }),
+      ]);
+      const walks = local.iterations + remote.iterations;
+
+      for (let tick = 0; tick < 20; tick += 1) {
+        streamTick(`token ${tick}`);
+        expect(childrenOf(SERVER_ID, "parent-a")).toHaveLength(3);
+        expect(childrenOf(SERVER_ID, "parent-b").map((row) => row.id)).toEqual(["b-child"]);
+        expect(childrenOf(SERVER_ID, "a-early").map((row) => row.id)).toEqual(["grandchild"]);
+        expect(childrenOf("server-2", "parent-a").map((row) => row.id)).toEqual(["a-other"]);
+        expect(
+          countActiveSubagentsForParent(
+            useSessionStore.getState(),
+            { serverId: SERVER_ID, parentAgentId: "parent-a" },
+            pending,
+          ),
+        ).toBe(childrenOf(SERVER_ID, "parent-a").filter(isActiveSubagent).length);
+      }
+
+      expect(local.iterations + remote.iterations).toBe(walks);
+    } finally {
+      useSessionStore.getState().clearSession("server-2");
+    }
+  });
+
   it("does no agent map walks for 100 stream commits with unchanged source maps", () => {
     const agents = new IterationCountingMap<string, Agent>(
       Array.from({ length: 200 }, (_, i) => {

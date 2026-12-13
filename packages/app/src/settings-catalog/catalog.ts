@@ -1003,6 +1003,13 @@ export const SETTINGS_ENTRIES: readonly SettingsEntryDefinition[] = [
     scope: installation,
   },
   {
+    id: "workspaces.newWorkspace.relatedSuggestions",
+    pane: "workspaces.newWorkspace",
+    label: "Suggest an existing workspace",
+    keywords: ["duplicate", "related", "new chat", "same subject", "merge"],
+    scope: installation,
+  },
+  {
     id: "workspaces.newWorkspace.profile",
     pane: "workspaces.newWorkspace",
     label: "Default profile",

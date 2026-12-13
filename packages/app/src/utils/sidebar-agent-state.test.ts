@@ -1,8 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
+  AGENT_STATE_WORD_KEYS,
+  agentStateFromStatus,
   aggregateSidebarStateBuckets,
   deriveSidebarStateBucket,
   type SidebarStateBucket,
+  STATUS_BUCKET_ORDER,
+  statusKeyEntries,
 } from "./sidebar-agent-state";
 
 describe("deriveSidebarStateBucket", () => {
@@ -95,5 +99,42 @@ describe("aggregateSidebarStateBuckets", () => {
     expect(aggregateSidebarStateBuckets(buckets)).toBe(
       aggregateSidebarStateBuckets(buckets.toReversed()),
     );
+  });
+});
+
+describe("agentStateFromStatus", () => {
+  it("describes a lifecycle status as one of the shared states", () => {
+    // Starting counts as working: the agent has been told to go.
+    expect(agentStateFromStatus("initializing")).toBe("running");
+    expect(agentStateFromStatus("running")).toBe("running");
+    expect(agentStateFromStatus("error")).toBe("failed");
+    expect(agentStateFromStatus("failed")).toBe("failed");
+    // Nothing running and nothing new is the quiet state.
+    expect(agentStateFromStatus("idle")).toBe("done");
+    expect(agentStateFromStatus("closed")).toBe("done");
+  });
+
+  it("leaves a status that is not an agent's lifecycle to its own surface", () => {
+    expect(agentStateFromStatus("canceled")).toBeNull();
+    expect(agentStateFromStatus("future_internal_status")).toBeNull();
+  });
+});
+
+describe("statusKeyEntries", () => {
+  const everyState = Object.keys(AGENT_STATE_WORD_KEYS).sort();
+
+  it("lists every state exactly once and marks only the current one", () => {
+    for (const current of STATUS_BUCKET_ORDER) {
+      const entries = statusKeyEntries(current);
+      expect(entries.map((entry) => entry.state).sort()).toEqual(everyState);
+      expect(entries.filter((entry) => entry.current).map((entry) => entry.state)).toEqual([
+        current,
+      ]);
+    }
+  });
+
+  it("keeps the states a mark can show in the order the status groups use", () => {
+    const shown = statusKeyEntries("waiting").map((entry) => entry.state);
+    expect(shown.filter((state) => state !== "waiting")).toEqual(STATUS_BUCKET_ORDER);
   });
 });

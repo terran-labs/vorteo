@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { describeConnectionStatus } from "./provider-connection-status";
+import { describe, expect, it, vi } from "vitest";
+import { classifyEnvironment, describeConnectionStatus } from "./provider-connection-status";
 
 const host = { kind: "host", serverId: "host" } as const;
 const dev = { kind: "container", serverId: "dev" } as const;
@@ -37,8 +37,7 @@ describe("describeConnectionStatus", () => {
 });
 
 describe("first-load classification", () => {
-  it("checks missing entries only until the first load settles", async () => {
-    const { classifyEnvironment } = await import("./provider-connection-status");
+  it("checks missing entries only until the first load settles", () => {
     const input = {
       bound: true,
       excluded: false,
@@ -49,4 +48,32 @@ describe("first-load classification", () => {
     expect(classifyEnvironment({ ...input, settled: false }).label).toBe("Checking");
     expect(classifyEnvironment({ ...input, settled: true }).label).toBe("Not installed");
   });
+});
+
+it("retires the Host access notice after sign-out or grant expiry", ({ onTestFinished }) => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  vi.setSystemTime(100);
+  const entry = {
+    status: "error",
+    enabled: true,
+    error: "host-access-error",
+    hostCredentialUnavailable: true,
+    hostGrantExpiresAt: 200,
+  } as const;
+  const input = {
+    bound: true,
+    excluded: false,
+    connected: true,
+    needsSignIn: false,
+    entry,
+    settled: true,
+  };
+
+  expect(classifyEnvironment(input).error).toBe(entry.error);
+  expect(classifyEnvironment({ ...input, credentialsMissing: true }).error).toBeNull();
+  vi.setSystemTime(200);
+  expect(classifyEnvironment(input).error).toBeNull();
 });

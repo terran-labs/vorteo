@@ -30,9 +30,11 @@ import type {
   ProviderResetSnapshot,
 } from "@getpaseo/protocol/provider-reset";
 import type { AgentMessage } from "@getpaseo/protocol/agent-message";
+import type { AgentBackgroundWorkItem } from "@getpaseo/protocol/agent-background-work";
 import type { PaseoToolCatalog } from "./tools/types.js";
 
 export type {
+  AgentBackgroundWorkItem,
   AgentFeature,
   AgentFeatureSelect,
   AgentFeatureToggle,
@@ -155,6 +157,9 @@ export interface ProviderSnapshotEntry {
   enabled: boolean;
   source?: "builtin" | "custom";
   error?: string;
+  hostCredentialUnavailable?: boolean;
+  /** Coordinator-observed expiry in epoch milliseconds. Missing expiry gives no current evidence. */
+  hostGrantExpiresAt?: number;
   models?: AgentModelDefinition[];
   modes?: AgentMode[];
   fetchedAt?: string;
@@ -268,7 +273,8 @@ export interface AgentSteerOptions extends AgentRunOptions {
 // mints one. Rewinding to the message needs it.
 export type SteerResult =
   | { status: "accepted"; providerMessageId?: string }
-  | { status: "unavailable" };
+  | { status: "unavailable" }
+  | { status: "busy"; message: string };
 
 export interface SteerActiveTurnOptions extends AgentSteerOptions {
   expectedTurnId: string;
@@ -494,6 +500,17 @@ export type AgentStreamEvent =
       provider: AgentProvider;
       state: import("@getpaseo/protocol/agent-goals").AgentGoalState;
     }
+  /**
+   * The provider's complete current list of background work, sent whenever it changes. It
+   * replaces the previous list; a missed event cannot leave a stale row behind.
+   */
+  | {
+      type: "background_work";
+      provider: AgentProvider;
+      items: AgentBackgroundWorkItem[];
+      /** The worker sampled the attached host instead of receiving a provider report. */
+      fromHostSnapshot?: true;
+    }
   | { type: "thread_started"; sessionId: string; provider: AgentProvider }
   | { type: "turn_started"; provider: AgentProvider; turnId?: string }
   | { type: "turn_completed"; provider: AgentProvider; usage?: AgentUsage; turnId?: string }
@@ -663,10 +680,31 @@ export interface ImportProviderSessionInput {
   cwd: string;
 }
 
+/**
+ * A conversation's last model and reasoning level, read from its own session file. Absent fields
+ * are unknown: the file recorded none, or could not be read.
+ */
+export interface ConversationSettingsReading {
+  /** The ids the last reply recorded for its model, the most specific first. */
+  modelIds?: string[];
+  thinkingOptionId?: string;
+}
+
+/** The recorded settings an import applies: only what the provider's catalog advertises. */
+export interface ConversationSettings {
+  model?: string;
+  defaultModelId?: string;
+  thinkingOptionId?: string;
+}
+
 export interface ImportProviderSessionContext {
   config: AgentSessionConfig;
   storedConfig: AgentSessionConfig;
   launchContext?: AgentLaunchContext;
+  /** Checks a conversation's recorded settings against the provider's catalog. */
+  resolveConversationSettings?(
+    reading: ConversationSettingsReading | null,
+  ): ConversationSettings | Promise<ConversationSettings>;
 }
 
 export interface ImportedTimelineEntry {
@@ -680,6 +718,8 @@ export interface ImportedProviderSession {
   persistence: AgentPersistenceHandle;
   timeline: ImportedTimelineEntry[];
   providerSubagentEvents?: Extract<AgentStreamEvent, { type: "provider_subagent" }>[];
+  /** The conversation's own settings the import applied, when the provider reads them. */
+  conversationSettings?: ConversationSettings;
 }
 
 export interface AgentSessionConfig {
@@ -708,6 +748,11 @@ export interface AgentSessionConfig {
   daemonAppendSystemPrompt?: string;
   modeId?: string;
   model?: string;
+  /**
+   * The model this thread was given because its imported conversation recorded none. Clients mark
+   * the model as a default while the thread still runs it.
+   */
+  defaultModelId?: string;
   thinkingOptionId?: string;
   featureValues?: Record<string, unknown>;
   title?: string | null;
@@ -915,6 +960,8 @@ export interface AgentSession {
    * An optional additional veto: missing methods use daemon baseline eligibility;
    * implemented checks that reject or return false keep the runtime resident. */
   canStopRuntime?(): Promise<boolean>;
+  /** Current runtime-owned background commands and monitors, when the provider tracks them. */
+  getBackgroundWork?(): AgentBackgroundWorkItem[];
   /**
    * Runtime-only, optional: true while a just-started provider process may still be doing startup
    * work, such as refreshing its sign-in, that stopping it would lose. Idle release and session
@@ -1088,6 +1135,11 @@ export interface AgentClient {
     source: NativeSessionLocation,
     launchEnv?: Record<string, string>,
   ): Promise<AgentPersistenceHandle | null>;
+  /** Read saved settings after verifying that the provider session is public. */
+  readConversationSettings?(
+    input: ImportProviderSessionInput,
+    launchEnv?: Record<string, string>,
+  ): Promise<ConversationSettingsReading | null>;
   assertPublicHistory?(
     input: Partial<Pick<ImportProviderSessionInput, "cwd">> &
       Pick<ImportProviderSessionInput, "providerHandleId">,
