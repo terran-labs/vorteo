@@ -1,5 +1,188 @@
 # Vorteo changelog
 
+## 26.12.1400 - 2026-12-14
+
+### Fixes
+
+- Repeated Host builds can reuse Metro transforms while the upgrade coordinator tracks each activation phase separately.
+- Host source upgrades have separate deadlines for the build, candidate validation, daemon readiness and interface publication.
+- Tracked Host upgrades can confirm a late activation from the running worker and installed release. Systems without native inspection report the outcome as unverified.
+- Resolve `@getpaseo/protocol/*` subpaths from TypeScript source in the root Vitest config so clean installer test runs work without prebuilding protocol `dist`.
+- Match resting and keyboard-focused sidebar workspace menu buttons to the row's current surface instead of painting a hover-colored box at rest.
+- Avoid indenting or hiding sidebar toolbar buttons beside browser window controls when the development badge already renders a top chrome row above the toolbar.
+- Wrap long sidebar empty-state button labels cleanly inside narrow expanded sidebars instead of letting unbroken words overflow the button bounds.
+- Select the Darwin `O_EXLOCK` journal lock from the real host kernel (`os.type() === "Darwin"`) rather than a spoofable `process.platform` property, preventing cross-platform tests on Linux from issuing macOS-only `O_EXLOCK` flags to the Linux kernel.
+- On web, an anchored menu or flyout no longer mounts its items a second time when it moves into place after being measured. Menus shown as a sheet on narrow screens are unchanged.
+- On web, menus and flyouts open without their fade-and-scale entrance when the system asks for reduced motion, as they already did on iOS and Android.
+- Web components use the updated numeric theme values as soon as the active theme changes in place.
+- A profile switch now bases the recorded context allowance on the model it launches. Worker recovery into a new session replaces the previous record and keeps standing instructions. Tool entries show only the type, status and any shell exit code, keeping sensitive commands and other inputs out of those entries.
+- Sidebar queue and sub-agent badges share one grouping of a host's threads, and provider children are counted for every parent in one pass instead of once per workspace row. The chat panel no longer re-renders on checklist, sub-agent or plugin pill updates that only its tracks show. Factory views follow project names, agents and workspaces instead of every chat write.
+- Changing profiles on the same account keeps the recovery offer when the thread resumes a failed carried session. The current switch marker owns the offer.
+
+- Decline a Codex carry when its rollout ends with a partial record. The target keeps its saved history.
+- Chat text uses the saved content size when a plugin theme is first selected on web.
+- A reload keeps the selected plugin theme instead of showing the default theme for a few seconds while plugins load. The remembered theme stays until its host answers, and is cleared if the host is removed, answers without the theme, or comes back under a new id.
+- A plugin theme with an 8-digit hex border or accent no longer takes the whole interface down when its plugin loads, and a plugin theme whose colors cannot be built is left out instead.
+- Blockquotes keep a valid text colour when a plugin theme's foreground is a 3- or 8-digit hex color.
+- Wait for interrupted commands to record their cancellation before shutdown. Keep the command option and account name on eligible connections when capabilities refresh.
+- Ask before running commands when the editor cannot verify keyboard input. Show tabs and other hidden characters, and keep Stop available after a send error.
+- Keep read-only connections restricted across reconnects. Reject commands in internal or archived threads and report when a command has already finished before Stop.
+- Keep leading spaces in the submitted draft when deciding whether Send or Queue should run a command.
+- Stop the command’s process group even if its shell exits first. Report when cleanup cannot be confirmed.
+- Quote unverified command records inside prompt objects.
+- Use durable command submission keys so a retry returns the original command ID after a reconnect or server restart.
+- Close a command’s timeline entry with an unknown outcome when the server restarts before recording how it ended.
+- Keep command results available through runtime release and record whether the output reached the agent.
+- Recognize the owner-command submission UUID fixture in the two tests that introduced it.
+- Clear obsolete forward update warnings once the Host moves to a different build at the target release or newer. Failed rollbacks stay visible for review.
+- Show what clears an unresolved update warning and offer Dismiss where Fix lands.
+- A successful native session carry writes only its switch markers. The retained-history size limit still applies if the switch needs a new session.
+- Continuing with recorded context reuses the thread's account, profile, model, thinking, permissions and features. Changes to the profile library and older client snapshots cannot replace those settings. Recovery retains the thread's standing instructions.
+- Mouse, trackpad and pen hover can show tooltips on touch-capable web surfaces and in narrow browser windows. Wide touch-capable windows also show the workspace hover card. A quick press cancels a pending tooltip.
+- Preserve Claude memory pools alongside the reviewed profile-switch handoff.
+- Keep Claude memory-pool negotiation alongside Factory Builder account binding.
+- Keep project memory pooling alongside the reviewed session recovery and profile-switch changes.
+- A slow live dev server can become ready automatically for up to thirty minutes after the initial startup timeout. The coordinator stops accepting readiness replies at the cutoff, and its background checks allow shutdown.
+
+- The browser status marker says Live dev is unavailable when a dev server that has yet to become ready leaves the browser on the static interface.
+- Keep a full installer upgrade and a Lab self-update from switching releases at the same time.
+- Let the installer end a stalled Lab update when the coordinator is down and no build or handoff is active.
+- Preserve an external release choice during rollback and name both releases when rollback restores a previously split installation.
+- When another program holds a Codex thread open, the composer keeps your draft and offers **Try again**. Eligible threads can continue in a copy with their existing history. The last saved thread, including edits made while copying, still opens after reload.
+- A failed Claude session copy now restores the previous transcript, tool results and checkpoints. A destination that cannot accept a result makes the switch fall back to recorded context.
+- Codex finishes writing each batch of records before publishing a transferred thread.
+- A stale recovery offer cannot replace a later session. The recovery marker keeps its meaning when the app reloads from cache.
+- Claude memory pools keep distinct projects and case-sensitive pool names separate. Confirmed linked worktrees, including submodule worktrees, share their repository's notes. A primary checkout with unconfirmed external metadata keeps its own notes.
+- A worker can take over an existing session on an older host. New pooled launches require a session host that can honor the pool.
+- When several connected hosts offer the same plugin theme, the app shows the copy from the newest daemon instead of whichever host sorts first, unless a host was picked in this session.
+- Drop stale Build queue jobs when a process ID is reused or the saved process identity cannot be verified.
+- Keep the Factory recovery job visible while its marker holds the build slot.
+- Make room for the Build queue heading in compact conversations.
+- Workspace row menus stay visible after the trailing marks on mouse and trackpad layouts. The dots are dimmed at rest and fully visible on row hover, on keyboard focus, and while the menu is open. The adjacent schedule badge stays reachable. In the narrowest expanded rows, the menu appears over the end of the workspace name on hover or keyboard focus. Below 280 pixels, the row omits service, checklist, and activity marks to keep the fixed controls reachable. The hover card keeps those details available, and the accessible row name includes the hidden checklist progress.
+- Archiving or deleting a thread stops the owner command running in it, a finished command no longer brings an archived thread back, and deleting a thread removes the daemon's record of its commands.
+- A process an owner command leaves running in the background no longer keeps the thread waiting for it.
+- Another connection that joins the owner's session can no longer block the owner's commands by calling the session routed.
+- The owner command feature and the account's name are told only to a connection that could run a command: the owner's app, signed in with the daemon password, connected directly.
+- A character or colour sequence split across two pieces of output arrives whole.
+- An owner command's record now reaches the agent as the daemon's own only from the daemon's delivery of it, once. The same text sent again, in its own thread or elsewhere, is quoted and adds no entry.
+- Text the daemon quotes is labelled as quoted text, never as a message from the owner. A schedule or heartbeat stays a notice, with the tags in its body made inert.
+- The composer keeps text with a leading space a message, and asks before running a line pasted after a typed `!` or text holding characters that cannot be seen. It asks in its own sheet, which shows the whole command with those characters written out.
+- An owner command no longer starts after its thread was archived or deleted.
+- An owner command's "You ran" entry now comes only from the daemon's own record of a command it ran in that thread. A copy of a record that arrives as a message, through the message queue, a schedule or a rebuilt history stays ordinary text, and the agent receives it quoted.
+- The composer runs a `!` line at once only when you typed it as a single-line command and sent it. Pasted, dictated or restored text, several lines and the queue gesture ask first and show the exact command with the machine and account. A leading space, or markdown such as `![alt](url)`, stays a message.
+- The composer counts an owner command as typed only while each edit puts one character in or takes characters out. Pasting over a selection, or a correction that swaps letters in place, now asks first.
+- The question the composer asks before running a command belongs to the thread it was asked in, and declining it after the queue gesture puts the text back in the box.
+- A message another agent sends with an empty identifier can no longer make the owner's command record, sharing its batch, reach the agent as quoted text.
+- An owner command record redelivered after a stale provider session is still handed over as the daemon's own.
+- Deleting a thread closes it to new owner commands before stopping the one that is running.
+- Variation selectors and the blank braille pattern are now among the characters the confirmation writes out.
+- The composer's owner command notice and confirmation now name the account a command runs as. The app dropped the account name when it stored the server's details, so only the machine was shown.
+- A declined Codex session carry closes the rollout files it opened.
+- A session is no longer carried between two accounts whose service differs only inside the account's own files: Claude Code's `settings.json` `env` and Codex's `config.toml` provider now count when deciding whether two accounts reach the same service.
+- A thread whose latest switch carried its native session keeps its earlier history visible after a rollback to an older daemon.
+- A carried session that fails on the target account before any turn completes no longer leaves the thread stuck: its switch marker offers **Continue with recorded context instead**, which starts a new session there as a switch that cannot carry does. Nothing happens without that choice, and no message is sent or run again.
+- Two Codex accounts are also told apart by `openai_base_url` and `chatgpt_base_url` in their `config.toml`.
+- An account's `config.toml` or `settings.json` can no longer stall the daemon: at most 1 MiB of a regular file is read, and each `config.toml` line is scanned once.
+- A profile change on one account carries its session again when that account's `settings.json` or `config.toml` cannot be read with certainty.
+- A native session carry between two accounts whose session folders are one linked folder recognises the session as already shared and copies nothing.
+
+### Performance
+
+- Protected Host source builds can lease matching Metro transforms for a warm retry. A failed export using retained transforms retries once with fresh output and empty caches.
+- Median source snapshot hashing on Linux fell from 1,431.6 ms to 872.4 ms. Peak resident memory roughly halved on a separate four file sparse fixture.
+
+### Maintenance
+
+- Merge current `main` into the macOS journal lock and installer Lab exclusion branch while keeping offline Dev deferral, external cancel recovery, and Lab update mutual exclusion intact.
+- Merge the updated profile-switch handoff and current main into the Claude memory pool branch.
+- Merge current main into the profile-switch handoff branch and preserve the published branch history.
+- Merge current `main` (including `#1006` / `#962`) into the sidebar and themes branch while preserving both `countActiveManagedSubagents` and cached provider subagent counts.
+- Merge current `main` (including `#1006`, `#995`, and `#1007` carrying `#835`, `#1000`, and `#999`) into the `#836`/`#963` composer shell command and busy-session recovery stack.
+- Reconcile the installation recovery and instruction review descriptions in the customization inventory.
+- The comment beside the web menu entrance now names exactly what cancels it, and its test checks for placement every frame.
+- Sidebar controls, workspace tabs and floating panels share theme dimensions. Small status marks use named signals that retain each theme's existing tones.
+- Regenerate the published configuration schema so it lists the Claude `memoryPool` setting.
+- The Claude rollback test now injects its rename failure when the temporary folder sits behind a symbolic link, as on macOS.
+- The profile-switch sheet browser test checks a sentence the current warning still contains.
+- The temporary provider home now explains that its synthetic API keys stand for the host's environment and must stay hidden from provider environments.
+- The chat panel keeps the host profile and provider child requests it always made, also where no tracks are shown. Factory reads are tested through the hooks their views use.
+- Takes the published sidebar reuse branch, which now also carries the WebSocket replacement and the queue and provider list reuse changes, into the sidebar badge index work.
+- Reuse loaded modules across app unit test files. Files that replace or reset modules still run in fresh workers.
+- Approved Host source updates reuse the shared packages compiled by the server build when the configured preparer supports reuse and the target provides the audio-only app dependency build.
+- Host release builds compile protocol, Relay, client, highlight and plugin once before exporting the interface. Older targets keep the standalone build path.
+- Test that repeated "Continue with recorded context" recoveries keep one bounded handoff record and that a later native carry keeps it.
+- Align the recorded handoff branch with the reviewed session recovery history.
+- Align the bounded profile-switch handoff branch with the reviewed recovery history.
+- Merge main into the owner command branch and reconcile command cleanup with pending delivery receipts.
+- Merge main into the owner command branch and keep recovered owner commands in saved timelines beside main's saved provider child lists.
+- Host release builds compile the shared packages, the server and the command-line tool with the native TypeScript compiler, which the typecheck already uses. In one pair of server builds of the same commit on a heavily loaded Linux server, the native build took 110 seconds and the classic build 302, and all 1,834 compiled JavaScript files were byte for byte the same. If the native compiler is missing, is not the verified version, cannot start or fails, the classic compiler compiles the same project instead, and the installer reports it. Published packages, CI and the commit hook still use the classic compiler.
+- Bring the bounded profile-switch handoff up to date with `main`.
+- Bring in the profile-switch test showing that repeated recorded-context recoveries keep one handoff record.
+- Bring the sidebar and themes group up to date with `main`, which now includes the shared status words, sidebar hints and sub-agent grouping (#834, with #823 and #825) and the sidebar row reuse work (#944).
+- The installs, updates and Host build group stays current with main.
+- The installs, updates and Host build group stays current with main after the provider continuity and Lab readiness changes.
+- Installs, updates and Host build changes arrive together as one group, each with its own change notes.
+- Isolate the provider refusal and handoff checks in temporary homes with an empty executable search directory. Report handoff setup and cleanup failures as test failures.
+- Check how a resumed Claude thread reports a refused turn using a scripted query in a temporary home. The test needs no provider program or sign-in.
+- Use an invented installation path in the Codex writer detection test.
+- Integrate Codex thread recovery with the composer’s owner-command controls.
+- Merge the owner command credential filter into Codex thread recovery.
+- Merge main into Codex thread recovery and keep the daemon client's owner-command calls beside main's shared files and workspace suggestions.
+- Merge main's provider continuity changes into Codex thread recovery.
+- Merge the owner command branch, now with current main, into Codex thread recovery.
+- Merge the owner-command retry and recovery update with Codex thread recovery.
+- Test that only the owner can stop a running owner command, that a second command is refused while one runs, and that a stopped command is not given to the agent.
+- Check that a switch without native carry hands over recorded user and assistant text and leaves tool output behind.
+- Check that a resumed Codex thread reports rejected encrypted reasoning as a failed turn and preserves the reason.
+
+### Tests
+
+- Merge `main` into the build queue branch (preserving both `BackgroundWorkCard` and `BuildQueueCard`), add the `ChartGantt` icon mock in `attachment-summary.test.tsx`, and return a `DaemonPermission[]` array (`[]`) from `getPermissions()` in `websocket-server.notifications.test.ts`'s session fixture so the `daemon.read` gate evaluates cleanly.
+- Owner command tests run with an empty home and a plain shell, so a host's login profile no longer adds output or start-up delay.
+
+### Improvements
+
+- System Health explains what a native helper, preview broker or preview monitor recovery needs next. Installation controls disable verification on a helper request when a newer linked rollback needs attention first.
+- One set of status marks: each state now looks the same wherever it appears, in sidebar rows and status headings, the compact sidebar, tabs, the tab switcher, the command palette, sub-agent rows and pill, project icons and Factory role chips.
+- Working is a grey turning ring everywhere, in place of the blue ring with a dot on tabs, project icons and sub-agents. It takes the muted text grey, or a sidebar row's own tone. Colour now reports only an outcome or a request: green went well, amber needs you, red failed.
+- Failed is a red circle with a cross, so it no longer differs from Ready to review by colour alone. Needs input is the amber alert in the sub-agent pill, the compact sidebar and the Factory card's Needs you row too, and Ready to review is green in the compact sidebar.
+- The hover key and the workspace hover card show each state's real mark. The key's Waiting hourglass now drains and flips as it does on sidebar rows, where it was a still icon.
+- Installation journal steps on a macOS Host no longer start a Python process to take their lock. The daemon takes the same kernel lock itself while opening the lock file, so the daemon no longer pauses about 50 ms per journal step for a helper start. On Linux the helper stays, and a new state folder's first journal step starts it once instead of twice.
+- When every connected environment reports that it has no optional sources, the Dashboard explains what sources are and how to set one up.
+
+### Changes
+
+- The plugin theme option that colors diff stats, CI and service footnotes, the merged pull-request glyph and the context meter is now called `signalMarks`. The plugin guide and reference say that thread state marks keep the built-in status mark colors, which a plugin theme cannot set yet.
+- Each agent state has one mark wherever it appears, including the one mark on each workspace row; the sidebar keeps each workspace row's menu after its marks, and stays readable by hover on touch-capable screens and beside an installed window's buttons. Plugin themes can set more of the look, compact sizes included, and appear from the first frame after a reload.
+- With a compact plugin theme, an installed window's sidebar toolbar counts its room beside the window buttons at the theme's button size, so it can sit there and show as many buttons as fit.
+
+### Features
+
+- Plugin themes can set their own status colors, status-colored marks, project icon color, the system font and the derived tones the small palette could not express. Existing plugin themes look the same, and a theme that only adds fields still loads.
+- Plugin themes can make the desktop chrome more compact: smaller tabs, toolbar and sidebar buttons and split buttons, and tighter corners. Phones and narrow windows keep the large touch sizes, and compact sizes grow when the interface text is enlarged.
+- Plugin themes can tint the selected sidebar row and the active tab, and give the cards on the right their own surface, so selection and groups stand out. Other looks are unchanged.
+- Plugin themes can set the primary button's hover colour on its own, so a theme with white button labels keeps them readable on hover without changing its accent text.
+- Vorteo installed as an app from Chrome, Edge or Brave can hide the browser's title bar with the browser's own Hide title bar button. Vorteo's top row then becomes the top of the window: the sidebar toolbar starts after the macOS traffic lights, the workspace's top-right buttons and a narrow window's compact header stay clear of the browser's buttons, and the empty part of the top row moves the window. Settings > Interface, in the Layout group, shows the current state and where the button is.
+- See running and waiting build jobs beside the conversation. A job can link to the thread that started it.
+- Classic Dark and Classic Light, two themes in the style of stock Paseo, now ship with Vorteo. Pick one from Plugin themes in the appearance settings; nothing changes until you do.
+- A profile switch that cannot carry the native conversation now hands the new session the thread's recent messages, messages from other agents with their sender, the latest compaction summary, and one line for each tool call showing its type and outcome, sized to the target model. The handoff says in its own text what was left out, and the switch marker records what was carried and omitted. Tool inputs, display names, results and errors stay out of the record.
+- Run a shell command from a thread by starting a line with `!`. The daemon runs it in the thread's folder, shows the output live as "You ran", and gives the command and its output to the agent, which answers. The composer says which machine and account it runs on, and a running command can be stopped. Only a direct connection signed in with the daemon password can run one.
+- Claude accounts can share project memory. Provider definitions accept an optional `memoryPool` name; Claude-family providers with the same name use one daemon-owned memory folder per project, so a thread switched between those accounts, and any new thread on either, sees the same notes. Without the field nothing changes.
+- Switching a thread between two Codex accounts carries its native thread when it holds no encrypted content beyond reasoning, and choosing another profile on the same account now keeps the session for Claude and Codex.
+- Switching a thread between two Claude accounts carries the whole native session to the target account and resumes it, so the model keeps its full history, tool results and compaction summaries. Other switches, and sessions that cannot be carried, keep the recorded-context behavior.
+
+### Security
+
+- Owner commands no longer inherit credentials from the daemon's environment. Variables whose names mark a key, token, personal access token, secret, password, credential or cookie, such as the daemon password, provider API keys and OAuth tokens, the Copilot `GITHUB_PAT` and the speech keys, are removed before the command starts, so `! env` cannot hand them to the agent or write them into the thread. The login shell still loads the owner's own profile.
+
+### Documentation
+
+- Record owner commands as the one accepted exception to the rule that the daemon password check is not proof of the owner, with the residual risk, until #525 lands.
+
+### Upgrade notes
+
+- On macOS, if the installation state folder is on a file system that grants file locks without enforcing them, journal steps are now refused with "Bootstrap storage lock is not enforced" instead of running without protection. Keep installation state on a local disk.
+
 ## 26.12.1302 - 2026-12-13
 
 Run agent work on other Macs and Linux machines through Workers, and move an existing Dev container to a Worker with a guided, verified migration. Deleting or archiving a preview now releases its broker reservation.
