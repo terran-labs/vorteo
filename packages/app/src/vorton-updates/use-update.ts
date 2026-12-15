@@ -1,6 +1,6 @@
 import { isDemoSession } from "@/demo/mode";
 import { isIsolatedDemoPreview } from "@/demo/preview";
-import Constants from "expo-constants";
+import { resolveBuildCommit } from "@/utils/web-build-metadata";
 import { useCallback } from "react";
 import { useStore } from "zustand";
 import { manualUpdateCheck } from "./manual-check";
@@ -8,9 +8,7 @@ import { useFetchQuery } from "@/data/query";
 
 import { checkVortonUpdate } from "./check";
 
-const sourceCommit: unknown = Constants.expoConfig?.extra?.vortonBuildCommit;
-export const VORTON_BUILD_COMMIT =
-  typeof sourceCommit === "string" && /^[a-f0-9]{40}$/.test(sourceCommit) ? sourceCommit : null;
+export const VORTON_BUILD_COMMIT = resolveBuildCommit();
 const updatesEnabled = !isDemoSession() && !isIsolatedDemoPreview && VORTON_BUILD_COMMIT !== null;
 const CHECK_INTERVAL = 30 * 60 * 1000;
 

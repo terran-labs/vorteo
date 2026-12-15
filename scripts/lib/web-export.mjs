@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { dependencyKey } from "./dependency-cache.mjs";
 
 /**
  * Environment for `expo export`. Metro's transform workers inherit NODE_OPTIONS;
@@ -84,7 +85,7 @@ async function safeCacheTree(directory, device, depth = 0) {
 }
 
 async function takeRetainedCache(root, cache, device) {
-  const directory = path.join(root, ".approved-metro-v1");
+  const directory = path.join(root, ".approved-metro-v2");
   await fs.mkdir(directory, { mode: 0o700, recursive: true });
   if (!(await privateDirectory(directory)) || (await fs.lstat(directory)).dev !== device) return;
   const slot = path.join(directory, "retained");
@@ -97,41 +98,90 @@ async function takeRetainedCache(root, cache, device) {
   return slot;
 }
 
+async function exportCacheKey(root, npmVersion, env) {
+  // Worktree mode fingerprints postinstall and its patches as well as npm ci inputs.
+  const hash = crypto.createHash("sha256");
+  const ignored = new Set([
+    "PASEO_BUILD_COMMIT",
+    "PASEO_DIAGNOSTIC_REVISION",
+    "PASEO_DIAGNOSTIC_BUILD_TIME",
+    "PASEO_METRO_CACHE_DIRECTORY",
+    "PASEO_APPROVED_HOST_WEB_EXPORT",
+    "PWD",
+    "OLDPWD",
+    "INIT_CWD",
+    "TMPDIR",
+  ]);
+  const inputs = Object.entries({ ...env, ...webExportEnvironment(env) })
+    .filter(([name]) => !ignored.has(name))
+    .sort(([a], [b]) => a.localeCompare(b));
+  hash.update(
+    JSON.stringify([
+      dependencyKey(root, "worktree", { npmVersion }),
+      process.versions,
+      process.platform,
+      process.arch,
+      os.release(),
+      inputs,
+    ]),
+  );
+  for (const relative of [
+    "VORTEO_CHANGELOG.md",
+    "packages/app/metro.config.cjs",
+    "packages/app/app.config.js",
+    "packages/app/app.json",
+    "packages/app/babel.config.js",
+    "packages/app/babel-lucide-imports.cjs",
+    "packages/app/build-source.js",
+    "packages/app/native-release-version.js",
+    "packages/app/native-appearance-fonts.cjs",
+    "packages/app/assets/appearance-fonts/manifest.json",
+    "packages/app/tsconfig.json",
+    "packages/app/plugins",
+    "packages/app/modules/paseo-hardware-keyboard/app.plugin.js",
+    "packages/app/modules/paseo-scroll/app.plugin.js",
+    "packages/app/.env",
+    "packages/app/.env.local",
+    "packages/app/.env.production",
+    "packages/app/.env.production.local",
+  ]) {
+    const file = path.join(root, relative);
+    const stat = await optionalStat(file);
+    if (stat?.isDirectory()) {
+      for (const name of (await fs.readdir(file, { recursive: true })).sort()) {
+        const entry = path.join(file, name);
+        if ((await fs.stat(entry)).isFile()) {
+          hash.update(JSON.stringify([relative, name])).update(
+            crypto
+              .createHash("sha256")
+              .update(await fs.readFile(entry))
+              .digest(),
+          );
+        }
+      }
+    } else if (stat) {
+      hash.update(JSON.stringify(relative)).update(
+        crypto
+          .createHash("sha256")
+          .update(await fs.readFile(file))
+          .digest(),
+      );
+    }
+  }
+  return hash.digest("hex");
+}
+
 // This helper does not inspect guest mounts. Guest confidentiality requires the
 // release root to be outside every guest-readable mount, including read-only mounts.
 // Processes with the Host UID can write structurally valid bytes.
 export async function withApprovedWebExport(
-  {
-    work,
-    releaseRoot,
-    sourceRepository,
-    sourceHash,
-    commit,
-    npmVersion,
-    output,
-    env = process.env,
-  },
+  { work, releaseRoot, sourceRepository, root, npmVersion, output, env = process.env },
   exportWeb,
 ) {
   const job = await fs.lstat(work);
   if (!manageableDirectory(job) || (job.mode & 0o022) !== 0)
     throw new Error("Expected a protected approved build job");
-  const inputs = Object.entries(env).filter(([name]) => name !== "PASEO_METRO_CACHE_DIRECTORY");
-  const key = crypto
-    .createHash("sha256")
-    .update(
-      JSON.stringify([
-        sourceHash,
-        commit,
-        npmVersion,
-        process.versions,
-        process.arch,
-        process.platform,
-        os.release(),
-        inputs.sort(([a], [b]) => a.localeCompare(b)),
-      ]),
-    )
-    .digest("hex");
+  const key = await exportCacheKey(root, npmVersion, env);
   let retained;
   for (let attempt = 0; ; attempt++) {
     const scratch = await fs.mkdtemp(path.join(work, ".metro-"));
@@ -143,6 +193,8 @@ export async function withApprovedWebExport(
       if (
         attempt === 0 &&
         (job.mode & 0o077) === 0 &&
+        (root === work || root.startsWith(work + path.sep)) &&
+        (await fs.realpath(root)) === root &&
         (await protectedReleaseRoot(releaseRoot, work, sourceRepository).catch(() => false))
       ) {
         retained = await takeRetainedCache(releaseRoot, cache, job.dev).catch(() => undefined);
@@ -157,6 +209,7 @@ export async function withApprovedWebExport(
           {
             ...webExportEnvironment(env),
             TMPDIR: scratch,
+            PASEO_APPROVED_HOST_WEB_EXPORT: "1",
             PASEO_METRO_CACHE_DIRECTORY: transforms,
           },
           attemptOutput,

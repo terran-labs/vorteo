@@ -30,10 +30,12 @@ export function preloadWebEntry(html, { sourceCommit, version } = {}) {
       !/^[0-9A-Za-z.+-]{1,80}$/.test(version ?? "")
     )
       throw new Error("Startup build metadata requires a source digest and package version.");
-    if (!/<meta\s+name="vorteo-build"/i.test(html))
-      preloads.unshift(
-        `<meta name="vorteo-build" content="${version} (${sourceCommit.slice(0, 12)})">`,
-      );
+    html = html.replace(/<meta\s+name="vorteo-build(?:-commit|-version)?"[^>]*>\r?\n?/gi, "");
+    preloads.push(
+      `<meta name="vorteo-build" content="${version} (${sourceCommit.slice(0, 12)})">`,
+      `<meta name="vorteo-build-commit" content="${sourceCommit}">`,
+      `<meta name="vorteo-build-version" content="${version}">`,
+    );
   }
   if (preloads.length === 0) return html;
   if (!/<\/head>/i.test(html)) throw new Error("Web entry preload requires an HTML head.");

@@ -2,7 +2,7 @@ const { getDefaultConfig } = require("expo/metro-config");
 const { resolve } = require("metro-resolver");
 const { FileStore } = require("metro-cache");
 const path = require("path");
-const { resolveBuildCommit } = require("./build-source");
+const { createHash } = require("node:crypto");
 
 const projectRoot = __dirname;
 const appNodeModulesRoot = path.resolve(projectRoot, "node_modules");
@@ -25,8 +25,28 @@ if (process.env.PASEO_METRO_CACHE_DIRECTORY) {
     new FileStore({ root: path.resolve(process.env.PASEO_METRO_CACHE_DIRECTORY) }),
   ];
 }
-// Expo inlines app config into dependency code; cached transforms must not retain another build's SHA.
-config.cacheVersion = `${isWatchdogBuild ? "watchdog" : "standard"}:vorton:${resolveBuildCommit(path.resolve(projectRoot, "../..")) ?? "unknown"}`;
+const approvedExport = process.env.PASEO_APPROVED_HOST_WEB_EXPORT === "1";
+// Expo inlines its public manifest. Other exports still carry their build identity there.
+const manifestKey = approvedExport
+  ? "approved-host-web"
+  : createHash("sha256")
+      .update(
+        JSON.stringify(
+          require("expo/config").getConfig(projectRoot, {
+            isPublicConfig: true,
+            skipSDKVersionRequirement: true,
+          }).exp,
+        ),
+      )
+      .digest("hex");
+config.cacheVersion = [
+  config.cacheVersion,
+  "vorton",
+  isWatchdogBuild ? "watchdog" : "standard",
+  isFdroidBuild ? "fdroid" : "play",
+  customWebPlatform,
+  manifestKey,
+].join(":");
 const defaultResolveRequest = config.resolver.resolveRequest ?? resolve;
 
 // Keep app exports deterministic across dev machines and CI. Metro's Watchman

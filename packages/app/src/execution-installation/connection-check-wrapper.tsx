@@ -1,5 +1,5 @@
 import React from "react";
-import Constants from "expo-constants";
+import { resolveBuildCommit } from "@/utils/web-build-metadata";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { readExecutionInstallation } from "./policy";
 import { connectionEndpointLabel, type ConnectionSession } from "./connection-check";
@@ -32,8 +32,7 @@ export function InstallationConnectionCheck({
   showTopBorder?: boolean;
 } = {}) {
   const installation = readExecutionInstallation();
-  const source: unknown = Constants.expoConfig?.extra?.vortonBuildCommit;
-  const build = typeof source === "string" && /^[a-f0-9]{40}$/.test(source) ? source : null;
+  const build = resolveBuildCommit();
   return installation ? (
     <InstallationConnectionCheckSection
       installation={installation}

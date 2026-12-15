@@ -2,9 +2,221 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { createRequire } from "node:module";
+import { runInNewContext } from "node:vm";
 import test from "node:test";
 import { FileStore } from "metro-cache";
+import ts from "typescript";
 import { withApprovedWebExport } from "./lib/web-export.mjs";
+import { preloadWebEntry } from "./preload-web-entry.mjs";
+
+const require = createRequire(import.meta.url);
+const Transformer = require("@expo/metro/metro/DeltaBundler/Transformer").default;
+
+async function writeManifest(root, version = "26.12.1400", dependencies = {}) {
+  const manifest = { name: "export-fixture", version, dependencies };
+  await fs.writeFile(path.join(root, "package.json"), JSON.stringify(manifest));
+  await fs.writeFile(
+    path.join(root, "package-lock.json"),
+    JSON.stringify({ ...manifest, lockfileVersion: 3, packages: { "": manifest } }),
+  );
+}
+
+test("Expo Metro reuses dependency transforms across approved snapshots", async (t) => {
+  const fixture = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "metro-snapshots-")));
+  t.after(() => fs.rm(fixture, { recursive: true, force: true }));
+  const releaseRoot = path.join(fixture, "releases");
+  const sourceRepository = path.join(fixture, "source");
+  await fs.mkdir(releaseRoot, { mode: 0o700 });
+  await fs.mkdir(sourceRepository);
+  const metroSource = await fs.readFile(
+    new URL("../packages/app/metro.config.cjs", import.meta.url),
+    "utf8",
+  );
+  const modules = path.dirname(path.dirname(require.resolve("expo/package.json")));
+  const appSource = new URL("../packages/app/", import.meta.url);
+  const appModules = fileURLToPath(new URL("node_modules/", appSource));
+  const appDependencies = await fs.readdir(appModules).catch((error) => {
+    if (error.code !== "ENOENT") throw error;
+    return [];
+  });
+  const html = "<!doctype html><html><head></head><body></body></html>";
+  const first = { sourceCommit: "1".repeat(40), version: "26.12.1400" };
+  const second = { sourceCommit: "2".repeat(40), version: "26.12.1401" };
+  async function build(identity, appValue) {
+    const work = await fs.mkdtemp(path.join(releaseRoot, "job-"));
+    const root = path.join(work, "snapshot");
+    const app = path.join(root, "packages/app");
+    const output = path.join(work, "published");
+    await fs.mkdir(path.join(app, "node_modules/cache-fixture"), { recursive: true });
+    await writeManifest(root, identity.version);
+    await writeManifest(app, identity.version);
+    const lockFile = path.join(root, "package-lock.json");
+    const lock = JSON.parse(await fs.readFile(lockFile, "utf8"));
+    lock.packages["packages/app"] = { name: "export-fixture", version: identity.version };
+    await fs.writeFile(lockFile, JSON.stringify(lock));
+    await fs.symlink(modules, path.join(root, "node_modules"));
+    for (const name of appDependencies.filter((entry) => !entry.startsWith("."))) {
+      await fs.symlink(path.join(appModules, name), path.join(app, "node_modules", name));
+    }
+    await fs.writeFile(path.join(root, "VORTEO_CHANGELOG.md"), "# Fixture changelog");
+    for (const name of [
+      "app.config.js",
+      "build-source.js",
+      "native-release-version.js",
+      "native-appearance-fonts.cjs",
+      "assets/appearance-fonts/manifest.json",
+      "modules/paseo-hardware-keyboard/app.plugin.js",
+      "modules/paseo-scroll/app.plugin.js",
+      "plugins",
+    ]) {
+      await fs.cp(new URL(name, appSource), path.join(app, name), { recursive: true });
+    }
+    const metroPath = path.join(app, "metro.config.cjs");
+    await fs.writeFile(metroPath, metroSource);
+    await fs.writeFile(
+      path.join(app, "babel.config.js"),
+      'module.exports = { presets: ["babel-preset-expo"] };',
+    );
+    await fs.writeFile(
+      path.join(app, "node_modules/cache-fixture/index.js"),
+      "export default process.env.APP_MANIFEST;",
+    );
+    await fs.writeFile(path.join(app, "entry.js"), `export default ${appValue};`);
+    const hits = [];
+    const start = performance.now();
+    await withApprovedWebExport(
+      {
+        work,
+        root,
+        releaseRoot,
+        sourceRepository,
+        output,
+        env: { PASEO_BUILD_COMMIT: identity.sourceCommit },
+      },
+      async (env, attemptOutput) => {
+        const module = { exports: {} };
+        runInNewContext(
+          metroSource,
+          {
+            require: createRequire(metroPath),
+            module,
+            __dirname: app,
+            process: { env },
+          },
+          { filename: metroPath },
+        );
+        const config = module.exports;
+        config.maxWorkers = 1;
+        const [store] = config.cacheStores;
+        const writes = [];
+        const get = store.get.bind(store);
+        const set = store.set.bind(store);
+        store.get = async (key) => {
+          const result = await get(key);
+          hits.push(result !== null);
+          return result;
+        };
+        store.set = (...args) => {
+          const pending = set(...args);
+          writes.push(pending);
+          return pending;
+        };
+        const transformer = new Transformer(config, {});
+        const oldMode = process.env.PASEO_APPROVED_HOST_WEB_EXPORT;
+        const oldCommit = process.env.PASEO_BUILD_COMMIT;
+        process.env.PASEO_APPROVED_HOST_WEB_EXPORT = env.PASEO_APPROVED_HOST_WEB_EXPORT;
+        process.env.PASEO_BUILD_COMMIT = identity.sourceCommit;
+        try {
+          for (const name of ["node_modules/cache-fixture/index.js", "entry.js"]) {
+            const file = path.join(app, name);
+            const result = await transformer.transformFile(
+              file,
+              {
+                platform: "web",
+                type: "module",
+                dev: false,
+                minify: true,
+                customTransformOptions: { engine: "hermes", projectRoot: "", routerRoot: "app" },
+              },
+              await fs.readFile(file),
+            );
+            assert.equal(result.output.length, 1);
+            if (name.startsWith("node_modules/")) {
+              const { code } = result.output[0].data;
+              assert.match(code, /Vorteo/);
+              assert.doesNotMatch(code, /APP_MANIFEST|26\.12\.14(?:00|01)|[12]{40}/);
+            }
+          }
+          await Promise.all(writes);
+        } finally {
+          if (oldMode === undefined) delete process.env.PASEO_APPROVED_HOST_WEB_EXPORT;
+          else process.env.PASEO_APPROVED_HOST_WEB_EXPORT = oldMode;
+          if (oldCommit === undefined) delete process.env.PASEO_BUILD_COMMIT;
+          else process.env.PASEO_BUILD_COMMIT = oldCommit;
+          await transformer.end();
+        }
+        await fs.mkdir(attemptOutput);
+        await fs.writeFile(path.join(attemptOutput, "index.html"), preloadWebEntry(html, identity));
+      },
+    );
+    t.diagnostic(
+      `Snapshot transforms: ${hits.filter((hit) => !hit).length} misses / ${hits.length} reads (${Math.round(performance.now() - start)} ms including setup)`,
+    );
+    return { hits, html: await fs.readFile(path.join(output, "index.html"), "utf8") };
+  }
+  const cold = await build(first, 1);
+  const warm = await build(second, 2);
+  assert.deepEqual(cold.hits, [false, false]);
+  assert.deepEqual(warm.hits, [true, false]);
+  assert.match(cold.html, new RegExp(`name="vorteo-build-commit" content="${first.sourceCommit}"`));
+  assert.match(cold.html, /name="vorteo-build-version" content="26\.12\.1400"/);
+  assert.match(
+    warm.html,
+    new RegExp(`name="vorteo-build-commit" content="${second.sourceCommit}"`),
+  );
+  assert.match(warm.html, /name="vorteo-build-version" content="26\.12\.1401"/);
+  assert.doesNotMatch(warm.html, new RegExp(first.sourceCommit));
+
+  const metadataSource = await fs.readFile(
+    new URL("../packages/app/src/utils/web-build-metadata.ts", import.meta.url),
+    "utf8",
+  );
+  const code = ts.transpileModule(metadataSource, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, esModuleInterop: true },
+  }).outputText;
+  for (const [isWeb, documentHtml, expected] of [
+    [true, warm.html, second],
+    [true, html, { sourceCommit: first.sourceCommit, version: null }],
+    [false, warm.html, { sourceCommit: first.sourceCommit, version: null }],
+  ]) {
+    const exports = {};
+    const document = {
+      head: {
+        querySelector: (selector) => {
+          const name = /"([^"]+)"/.exec(selector)[1];
+          const content = new RegExp(`<meta name="${name}" content="([^"]+)">`).exec(
+            documentHtml,
+          )?.[1];
+          return content ? { content } : null;
+        },
+      },
+    };
+    runInNewContext(code, {
+      exports,
+      document,
+      require: (name) =>
+        name === "@/constants/platform"
+          ? { isWeb }
+          : {
+              expoConfig: { extra: { vortonBuildCommit: first.sourceCommit } },
+            },
+    });
+    assert.equal(exports.resolveBuildCommit(), expected.sourceCommit);
+    assert.equal(exports.readWebBuildVersion(), expected.version);
+  }
+});
 
 test(
   "non-root FileStore EACCES selects cold or retries once in fresh scratch",
@@ -31,6 +243,7 @@ test(
     const another = Buffer.from("abce", "hex");
     async function build(action) {
       const work = await fs.mkdtemp(path.join(releaseRoot, "job-"));
+      await writeManifest(work);
       const output = path.join(work, "published");
       await withApprovedWebExport(
         {
@@ -38,8 +251,7 @@ test(
           output,
           releaseRoot,
           sourceRepository,
-          sourceHash: "fixture",
-          commit: "fixture",
+          root: work,
           npmVersion: "10",
         },
         async (env, out) => {
@@ -50,7 +262,7 @@ test(
       return output;
     }
     await build((store) => store.set(key, "seed"));
-    const slot = path.join(releaseRoot, ".approved-metro-v1", "retained");
+    const slot = path.join(releaseRoot, ".approved-metro-v2", "retained");
     const [identity] = await fs.readdir(slot);
     const bucket = path.join(slot, identity, "ab");
     locked.push(bucket);
@@ -105,15 +317,22 @@ test("approved exports lease a matching Host account cache and discard failed at
     releaseRoot,
     sourceRepository,
     env,
-    commit: "a".repeat(40),
-    sourceHash: "b".repeat(64),
     npmVersion: "10",
   };
-  async function build(overrides, action) {
+  async function build({ version, dependencies, compiler, patch, ...overrides }, action) {
     const work = await fs.mkdtemp(path.join(releaseRoot, "job-"));
+    await writeManifest(work, version, dependencies);
+    if (compiler) {
+      await fs.mkdir(path.join(work, "packages/app"), { recursive: true });
+      await fs.writeFile(path.join(work, "packages/app/babel.config.js"), compiler);
+    }
+    if (patch) {
+      await fs.mkdir(path.join(work, "patches"));
+      await fs.writeFile(path.join(work, "patches/fixture.patch"), patch);
+    }
     const output = path.join(work, "published");
     await withApprovedWebExport(
-      { ...input, work, output, ...overrides },
+      { ...input, work, root: work, output, ...overrides },
       async (settings, attemptOutput) => {
         const cache = settings.PASEO_METRO_CACHE_DIRECTORY;
         assert.ok(cache.startsWith(work + path.sep));
@@ -133,6 +352,7 @@ test("approved exports lease a matching Host account cache and discard failed at
   const warm = async (file) => assert.equal(await fs.readFile(file, "utf8"), "reviewed");
   await fs.writeFile(path.join(sourceRepository, "transform"), "untrusted");
   await build({}, cold);
+  await build({ version: "26.12.1401" }, warm);
   await build({ env: { ...env, PASEO_METRO_CACHE_DIRECTORY: fixture } }, warm);
   await build({}, async (file) => {
     await warm(file);
@@ -145,8 +365,9 @@ test("approved exports lease a matching Host account cache and discard failed at
   await fs.rm(checkoutMarker);
   await build({}, warm);
   for (const overrides of [
-    { commit: "c".repeat(40) },
-    { sourceHash: "d".repeat(64) },
+    { dependencies: { fixture: "1.0.0" } },
+    { compiler: "module.exports = {}" },
+    { patch: "different patch" },
     { npmVersion: "11" },
     { env: { ...env, EXPO_PUBLIC_THEME: "other" } },
   ]) {
@@ -180,7 +401,7 @@ test("approved exports lease a matching Host account cache and discard failed at
   );
   assert.equal(failures, 1);
   await build({}, cold);
-  const namespace = path.join(releaseRoot, ".approved-metro-v1");
+  const namespace = path.join(releaseRoot, ".approved-metro-v2");
   const slot = path.join(namespace, "retained");
   const [key] = await fs.readdir(slot);
   const cached = path.join(slot, key, "ab", "cd");
@@ -190,6 +411,9 @@ test("approved exports lease a matching Host account cache and discard failed at
   await assert.rejects(store.get(Buffer.from("abcd", "hex")), { code: "EISDIR" });
   await build({}, cold);
   await fs.rmdir(cached);
+  await fs.link(path.join(sourceRepository, "transform"), cached);
+  await build({}, cold);
+  await fs.unlink(cached);
   await fs.symlink(path.join(sourceRepository, "transform"), cached);
   await build({}, cold);
   assert.equal(await fs.readFile(path.join(sourceRepository, "transform"), "utf8"), "untrusted");
