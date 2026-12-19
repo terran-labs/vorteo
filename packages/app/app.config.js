@@ -15,6 +15,7 @@ const appVariant = process.env.APP_VARIANT ?? "production";
 const isFdroidBuild = process.env.PASEO_FDROID_BUILD === "1";
 const isWatchdogBuild = process.env.PASEO_WATCHDOG_BUILD === "1";
 const isProfileBuild = process.env.PASEO_PROFILE_BUILD === "1";
+const approvedHostWebExport = process.env.PASEO_APPROVED_HOST_WEB_EXPORT === "1";
 
 const buildProfile = isFdroidBuild
   ? {
@@ -98,7 +99,9 @@ const variants = {
 };
 
 const variant = variants[appVariant] ?? variants.production;
-const nativeReleaseVersion = getNativeReleaseVersion(pkg.version);
+// Expo embeds this manifest in browser bundles. The approved export writes its
+// exact version and commit to the document after Metro finishes.
+const nativeReleaseVersion = getNativeReleaseVersion(approvedHostWebExport ? "0.1.0" : pkg.version);
 
 export default {
   expo: {
@@ -200,12 +203,14 @@ export default {
         path.resolve(__dirname, "../../VORTEO_CHANGELOG.md"),
         "utf8",
       ),
-      vortonBuildCommit: resolveBuildCommit(path.resolve(__dirname, "../..")),
       fdroidBuild: isFdroidBuild,
       profileBuild: isProfileBuild,
       watchdogBuild: isWatchdogBuild,
-      diagnosticRevision: process.env.PASEO_DIAGNOSTIC_REVISION,
-      diagnosticBuildTime: process.env.PASEO_DIAGNOSTIC_BUILD_TIME,
+      ...(!approvedHostWebExport && {
+        vortonBuildCommit: resolveBuildCommit(path.resolve(__dirname, "../..")),
+        diagnosticRevision: process.env.PASEO_DIAGNOSTIC_REVISION,
+        diagnosticBuildTime: process.env.PASEO_DIAGNOSTIC_BUILD_TIME,
+      }),
       router: {},
       eas: {
         projectId: "0e7f65ce-0367-46c8-a238-2b65963d235a",

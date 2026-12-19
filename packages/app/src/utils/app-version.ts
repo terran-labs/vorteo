@@ -1,5 +1,6 @@
 import Constants from "expo-constants";
 import appPackage from "../../package.json";
+import { readWebBuildVersion } from "./web-build-metadata";
 
 function toVersionOrNull(value: unknown): string | null {
   if (typeof value !== "string") {
@@ -15,6 +16,9 @@ function toVersionOrNull(value: unknown): string | null {
 }
 
 export function resolveAppVersion(): string | null {
+  const webVersion = readWebBuildVersion();
+  if (webVersion) return webVersion;
+
   const packageVersion = toVersionOrNull(appPackage?.version);
   if (packageVersion) {
     return packageVersion;
