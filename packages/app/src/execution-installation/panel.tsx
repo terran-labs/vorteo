@@ -2934,12 +2934,20 @@ function RestartActionButton({
 }: ComponentProps<typeof Button> & { disabledReason: string | null }) {
   const touch = useVortonTouch();
   const style = useMemo(() => [styles.reviewControl(touch), props.style], [props.style, touch]);
-  if (!disabledReason) return <Button {...props} style={style} />;
+  const textStyle = useMemo(() => [styles.reviewControlText, props.textStyle], [props.textStyle]);
+  if (!disabledReason) return <Button {...props} style={style} textStyle={textStyle} />;
   // A separate hit target avoids browsers suppressing taps on a disabled descendant.
   return (
     <Tooltip enabledOnMobile>
       <View style={styles.disabledAction}>
-        <Button {...props} style={style} disabled accessible={false} focusable={false} />
+        <Button
+          {...props}
+          style={style}
+          textStyle={textStyle}
+          disabled
+          accessible={false}
+          focusable={false}
+        />
         <TooltipTrigger
           style={StyleSheet.absoluteFillObject}
           accessibilityRole="button"
@@ -3520,8 +3528,12 @@ const styles = StyleSheet.create((theme) => ({
   systemNoticeText: { fontSize: theme.fontSize.sm, color: theme.colors.foregroundMuted },
   reviewControl: (touch: boolean) => ({
     minHeight: touch ? CONTROL_HEIGHTS.md.xs : CONTROL_HEIGHTS.md.md,
+    maxWidth: "100%",
+    height: "auto",
+    paddingVertical: theme.spacing[2],
   }),
-  disabledAction: { position: "relative", alignSelf: "flex-start" },
+  reviewControlText: { flexShrink: 1, textAlign: "center" },
+  disabledAction: { position: "relative", alignSelf: "flex-start", maxWidth: "100%" },
   unlockRow: {
     flexDirection: "row",
     flexWrap: "wrap",

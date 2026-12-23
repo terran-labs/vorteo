@@ -298,9 +298,9 @@ it("draws no tree line for a thread at the top level", () => {
   expect(find(container, "sidebar-guide-asking")).not.toBeNull();
 });
 
-it("keeps the state word and draws no tree line until the setting asks for marks", () => {
+it("keeps the state word and draws no tree line when the setting asks for words", () => {
   openThread("asking");
-  const container = mountSidebar([asking], {});
+  const container = mountSidebar([asking], { sidebarRows: "word" });
   const line = find(container, "sidebar-workspace-thread-asking")!;
   expect(line.textContent).toContain("Failed");
   expect(container.querySelector('[data-testid*="-guide-"]')).toBeNull();
