@@ -1,7 +1,0 @@
-### Interface
-
-- Any top-level thread can be pinned from its sidebar line: right-click on the web, long-press on touch. Pinned threads are listed in the Pinned section after pinned workspaces, each with its own state, and a pinned line shows a pin where it lives. A thread whose parent is in another workspace, archived or missing can be pinned too.
-
-## Maintenance review
-
-Scope: the new `use-sidebar-thread-pins.ts` (a pin is the `vorteo.pinned-at` label on the thread, written through the existing agent update; optimistic while the write is in flight, reverted with a toast on failure), a menu on the thread lines in `workspace-thread-rows.tsx`, the pinned threads in the existing Pinned section in `sidebar-workspace-list.tsx`, an optional toast hook, and the strings in nine languages. A thread whose parent is missing or archived counts as top-level for pinning, and is listed under Pinned with its own state (sub-agents never are), without changing the shared root-thread rule. Tests cover pinning a thread whose parent is elsewhere, archived or missing, the pin and unpin writes, and which threads the Pinned list shows. Added the "Pinned threads" inventory entry. The static, grouped Pinned layout stays out of this change. A pin time that is not a date sorts last. The pin write is a plain function that takes the host client, the error message and the clock as arguments, so its tests use a fake host instead of mocks or a mounted hook. The thread line with its menu (`WorkspaceThreadLine`) is exported so a later sidebar can reuse it.

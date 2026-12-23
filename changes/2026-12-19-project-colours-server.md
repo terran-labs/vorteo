@@ -1,8 +1,0 @@
-### Host
-
-- Each project keeps a saved badge colour from a ring of 20: new projects get the next free colour in order, existing projects are given colours once in the order they were created, and the owner can pick a colour or return to the automatic one with `project.color.set`. When the owner picks a colour another project holds automatically, that project moves to a free colour; a colour the owner chose is never moved.
-- Host and Dev keep the same colours through project sync (an owner's choice wins over an automatic colour, the Host wins ties); an older daemon is never sent colours.
-
-## Maintenance review
-
-Protocol: optional `projectColor` on workspace and project descriptors, optional `color` on sync entries, the `project.color.set` request and response, and `server_info.features.projectColors`, all tagged `COMPAT(projectColors)` and documented in the protocol compatibility guide. Server: `project-color-ring.ts` (ring order, backfill, collision heal), the registry fields, the session handler (permission `workspace.manage`, refuses unknown projects and colours off the list) and the registry's `setProjectColor`, which saves the colour and every automatic colour it moves in one write planned from the records at that moment, so a failed write changes nothing and an owner's choice saved meanwhile is never moved; the handler answers once, and a failed update to other views is only logged. Project sync. Client: `setProjectColor`. Tests: the ring, backfill order and collision heal, an old project snapshot without a colour still parsing, and a registry case where a claim waits behind an owner's choice and a failed write changes neither project. The app's picker and badge follow in the next commit. The inventory entry lands with the app commit.

@@ -1,8 +1,0 @@
-### Fixes
-
-- The sidebar keeps an unfinished rename when a theme switches between the docked and floating frame.
-- Docked sidebar rows and framed toolbar buttons leave room for their boxes and gaps, so nothing is clipped at narrow widths.
-
-## Maintenance review
-
-App and docs; no protocol, daemon, SDK or storage change; nothing changes for a floating theme. Three edge cases in the docked frame and hairline controls. (1) The expanded desktop sidebar now renders one tree in both frames, `DesktopSidebarSections`: the two box wrappers are always present and take no box (`display: contents`) when floating, so a theme that arrives late or is removed while selected no longer remounts the list, the footer or an open rename. (2) Docked list rows budget against the list inside the boxes: `sidebarListWidth` subtracts the docked insets beyond the floating panel's (`DOCKED_SIDEBAR_LIST_INSETS`, 25px across both sides), so the workspace menu leaves overlay mode only when its whole target fits; rail snapping keeps the outer width. (3) `sidebarToolbarButtonSize` gives one button size to both toolbar fits, including the one beside a browser window's buttons, counting the 4px hairline gap on pointer layouts only, so More is never clipped and touch targets keep 44px. Tests: a component test in which a draft survives the frame switching both ways (it failed before the change), a docked case in the row budget test and a hairline case in the toolbar fit test (both failed before). The "Plugin theme frame and control style" inventory entry describes the behaviour. README overview and onboarding are unchanged. Source only; not published or installed.

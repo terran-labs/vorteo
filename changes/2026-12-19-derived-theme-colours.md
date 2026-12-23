@@ -1,7 +1,0 @@
-### Maintenance
-
-- Compute the translucent theme colours (blockquote text, diff row fills, a selected-tool tint and a busy-overlay style) once from the final palette, so web stylesheets read them by name.
-
-## Maintenance review
-
-App only; no protocol, daemon, plugin SDK or storage change. `finishTheme` in `styles/theme.ts` adds five tokens to every built-in and plugin theme after its overrides: `markdownQuote`, `surfaceOverlay`, `accentSelection`, `diffAdditionBackground` and `diffDeletionBackground`. Each is the expression its reader computed in place before. The blockquote and diff palette readers receive real colours (they parsed them before), so they paint the same; the sidebar's archiving-overlay style also reads its token, and that style is not rendered anywhere, so nothing changes on screen. `accentSelection` gets its reader in the next commit, a separate visible fix. The solid `diffAddition` and `diffDeletion` text colours keep their names and values. `parseHexColor` and `opaqueHexColor` throw a TypeError that names the fix when given a CSS variable; every caller was checked and none passes one. The Unistyles guide gains a "Color calculations" section, and the "Plugin theme selection and panel colours" inventory entry names the derived colours. One case in the theme test checks every built-in theme and renders a blockquote and a diff palette from CSS variables. README overview and onboarding are unchanged. Source only; not published or installed.
