@@ -1,5 +1,18 @@
 # Vorteo changelog
 
+## 26.12.2201 - 2026-12-22
+
+Beta release adding darker Starship page and card surfaces plus immediate retained-timeline history serving after idle release and resilient ACP session/load config handling.
+
+### Fixes
+
+- Opening an idle-evicted thread from a non-passive provider (such as Antigravity) now serves the daemon's complete in-memory retained timeline immediately instead of forcing a cold provider session reload.
+- Resuming an ACP session via `session/load` now preserves configuration options delivered by `config_option_update` notifications during load and no longer fails with `ACP session does not expose model configuration` when the loaded session omits `model` or `thinking` configuration options.
+
+### Live tweaks
+
+- Starship is less bright: the main background uses the former sidebar shade, and the sidebar and cards are a step darker.
+
 ## 26.12.2200 - 2026-12-22
 
 Beta release bundling sidebar thread folders, restored docked Strata themes alongside streamlined core themes in a single-row switcher, zoom-safe hover panels, live model catalog discovery and harness update notices, indefinite sliding owner sessions with Non-dev fallback warnings, retired Dev container browser cleanup, and tab-hosted Files and combined Diff workspace views.
