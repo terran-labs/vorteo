@@ -1779,6 +1779,7 @@ export const zhCN: TranslationResources = {
   },
   sidebar: {
     factoryCard: en.sidebar.factoryCard,
+    threadFamily: en.sidebar.threadFamily,
     statusGroupAccessibility: "{{label}} 分组",
     statusBucket: {
       unfinished: "未完成",

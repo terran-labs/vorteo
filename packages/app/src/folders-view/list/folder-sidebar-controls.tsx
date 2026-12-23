@@ -4,6 +4,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useSyncExternalStore,
   type ReactNode,
 } from "react";
@@ -25,7 +26,12 @@ import {
   setAllFoldersCollapsedPatch,
   type FolderSidebarActions,
 } from "@/folders-view/model/actions";
-import type { FolderTree, FolderTreeFolderNode } from "@/folders-view/model/rows";
+import {
+  folderViewThreadKey,
+  threadsWithHelpers,
+  type FolderTree,
+  type FolderTreeFolderNode,
+} from "@/folders-view/model/rows";
 import { findTidyCandidates, type TidyPlan } from "@/folders-view/model/tidy";
 import {
   readTreeState,
@@ -73,7 +79,11 @@ import {
   useFolderTidyNoticeState,
   useTidyNoticeDismissal,
 } from "./folder-requests";
-import { FolderThreadContextMenuBody, FolderThreadMenu } from "./folder-thread-menu";
+import {
+  FolderThreadContextMenuBody,
+  FolderThreadMenu,
+  type FolderThreadFamily,
+} from "./folder-thread-menu";
 import type { FolderThreadMenuState } from "./folder-thread-line";
 import { MoveThreadButton } from "./move-thread-button";
 import { archiveAwareToasts, liveArchiveToasts, showHeld } from "./toast-wait";
@@ -387,6 +397,24 @@ export interface FolderRequestControls {
   notices: ReactNode;
 }
 
+/** Each thread's place among the threads drawn with it: what it holds and what it is under. */
+function folderThreadFamilies(
+  tree: FolderTree<FolderSidebarThread>,
+): Map<string, FolderThreadFamily> {
+  const families = new Map<string, FolderThreadFamily>();
+  for (const [key, { node }] of threadsWithHelpers(tree)) {
+    families.set(key, { ...families.get(key), threadKey: key, holdsThreads: true });
+    for (const helper of node.helpers) {
+      families.set(helper.key, {
+        ...families.get(helper.key),
+        threadKey: helper.key,
+        starter: { title: node.thread.title?.trim() ?? "" },
+      });
+    }
+  }
+  return families;
+}
+
 /** A failed edit's error toast, except while a set-up holds edits: the paused line says why. */
 function useEditFailedToast(): () => void {
   const toast = useToast();
@@ -447,6 +475,8 @@ export function useFolderRequestControls({
     }
     return { collapsibleIds, anyExpanded };
   }, [tree.folders]);
+  const latestTree = useRef(tree);
+  latestTree.current = tree;
   const setAllFoldersCollapsed = useCallback(
     (collapsed: boolean) => {
       if (isFolderSetupInFlight()) return;
@@ -457,7 +487,9 @@ export function useFolderRequestControls({
       );
       if (patch) commitSidebarPatch(patch);
       useSidebarSubagentFoldStore.getState().setAllOverrides(!collapsed);
-      if (!collapsed) useFolderThreadFoldStore.getState().clear();
+      const folds = useFolderThreadFoldStore.getState();
+      if (collapsed) folds.foldAll();
+      else folds.unfold([...threadsWithHelpers(latestTree.current).keys()]);
       if (collapsed) {
         useSidebarThreadFoldStore.getState().clearAllWorkspaceThreads();
       }
@@ -531,6 +563,7 @@ export function useFolderRequestControls({
     [handlers],
   );
   const docked = useIsDockedChrome();
+  const threadFamilies = useMemo(() => folderThreadFamilies(tree), [tree]);
   const renderThreadMenu = useCallback(
     (thread: FolderSidebarThread, title: string, state: FolderThreadMenuState) => {
       if (thread.archived) return null;
@@ -547,6 +580,7 @@ export function useFolderRequestControls({
       const workspace = workspaceBySpaceKey.get(`${thread.serverId}:${thread.spaceId}`);
       const projectKey = thread.projectKey ?? workspace?.projectViewKey ?? null;
       const projectName = projectKey ? (projectNames.get(projectKey) ?? "") : "";
+      const family = threadFamilies.get(folderViewThreadKey(thread));
       return (
         <FolderThreadMenu
           serverId={thread.serverId}
@@ -555,20 +589,22 @@ export function useFolderRequestControls({
           workspace={workspace}
           projectKey={projectKey}
           projectName={projectName}
-          canMoveToFolder={threadFoldersSupported}
+          canMoveToFolder={threadFoldersSupported && !family?.starter}
           onMoveToFolder={handlers.onMoveThread}
+          family={family}
           open={state.open}
           onOpenChange={state.onOpenChange}
         />
       );
     },
-    [docked, handlers, projectNames, threadFoldersSupported, workspaceBySpaceKey],
+    [docked, handlers, projectNames, threadFamilies, threadFoldersSupported, workspaceBySpaceKey],
   );
   const renderThreadContextMenu = useCallback(
     (thread: FolderSidebarThread, title: string) => {
       const workspace = workspaceBySpaceKey.get(`${thread.serverId}:${thread.spaceId}`);
       const projectKey = thread.projectKey ?? workspace?.projectViewKey ?? null;
       const projectName = projectKey ? (projectNames.get(projectKey) ?? "") : "";
+      const family = threadFamilies.get(folderViewThreadKey(thread));
       return {
         workspace,
         width: workspace ? 260 : 220,
@@ -580,13 +616,14 @@ export function useFolderRequestControls({
             workspace={workspace}
             projectKey={projectKey}
             projectName={projectName}
-            canMoveToFolder={threadFoldersSupported && !thread.archived}
+            canMoveToFolder={threadFoldersSupported && !thread.archived && !family?.starter}
             onMoveToFolder={handlers.onMoveThread}
+            family={family}
           />
         ),
       };
     },
-    [handlers, projectNames, threadFoldersSupported, workspaceBySpaceKey],
+    [handlers, projectNames, threadFamilies, threadFoldersSupported, workspaceBySpaceKey],
   );
   const notices = useMemo(() => (setupInFlight ? <PausedEditsLine /> : null), [setupInFlight]);
   return {

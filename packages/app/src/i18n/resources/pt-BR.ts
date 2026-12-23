@@ -1793,6 +1793,7 @@ export const ptBR: TranslationResources = {
   },
   sidebar: {
     factoryCard: en.sidebar.factoryCard,
+    threadFamily: en.sidebar.threadFamily,
     statusGroupAccessibility: "Grupo {{label}}",
     statusBucket: {
       unfinished: "Inacabado",

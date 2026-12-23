@@ -1772,6 +1772,7 @@ export const fr: TranslationResources = {
   },
   sidebar: {
     factoryCard: en.sidebar.factoryCard,
+    threadFamily: en.sidebar.threadFamily,
     statusGroupAccessibility: "Groupe {{label}}",
     statusBucket: {
       unfinished: "Inachevé",

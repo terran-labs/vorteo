@@ -417,6 +417,7 @@ export function ThreadOutlineRow({
   overlay,
   rowTestID,
   rowStyle,
+  familyFolded,
   onBeforeNavigate,
   children,
 }: {
@@ -425,6 +426,11 @@ export function ThreadOutlineRow({
   agentId: string;
   indentLevel: number;
   open: OpenThread;
+  /**
+   * Set where the threads this one started have rows of their own, as in the folder sidebar: no
+   * count or outline is drawn here, and the line is lit for a thread under it only while folded.
+   */
+  familyFolded?: boolean;
   /** False for a thread with nothing above it to hang from: no tree line is drawn. */
   rail?: boolean;
   trailing?: ReactNode;
@@ -437,20 +443,26 @@ export function ThreadOutlineRow({
 }) {
   const { t } = useTranslation();
   // Helper outlines open only while the sidebar is focused on one project, as the room for them.
-  const outlines = Boolean(useSidebarFocus()?.focus);
+  const focused = Boolean(useSidebarFocus()?.focus);
+  const outlines = focused && familyFolded === undefined;
   const docked = useIsDockedChrome();
   const helpers = useThreadHelpers(serverId, workspaceId, agentId, outlines);
   const unfolded = useSidebarSubagentFoldStore(
     (state) => state.overridesByParent.get(agentId) ?? null,
   );
   const setExpanded = useSidebarSubagentFoldStore((state) => state.setParentExpanded);
-  const { lit, pill, expanded } = resolveThreadLineOutline({
+  const outline = resolveThreadLineOutline({
     agentId,
     open,
     outlines,
     unfolded,
     helperCount: helpers.totalCount,
   });
+  const { pill, expanded } = outline;
+  const lit =
+    familyFolded === undefined
+      ? outline.lit
+      : open.agentId === agentId || (familyFolded && open.ancestorIds.has(agentId));
   const disclosure = useMemo<ThreadRowDisclosure | null>(() => {
     if (!pill || docked) return null;
     return {

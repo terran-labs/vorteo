@@ -3,6 +3,7 @@ import { THREAD_FOLDER_ID_LABEL } from "@getpaseo/protocol/agent-labels";
 import {
   DROP_HOST_OFFLINE,
   MOVE_FAILED,
+  MOVE_HELPER_STAYS,
   DROP_HOST_KEEPS_NO_SPOTS,
   MOVE_INTO_ITSELF,
   MOVE_TARGET_GONE,
@@ -144,7 +145,7 @@ describe("what a drop in the folder sidebar does", () => {
       },
     },
     {
-      name: "D2 a thread dropped at the top is filed there before the row below, its subagent with it",
+      name: "D2 a thread dropped at the top is filed there before the row below; the thread under it follows by itself",
       dragged: threadKey("tile"),
       placement: between(null, folderKey("roof")),
       expected: {
@@ -154,12 +155,6 @@ describe("what a drop in the folder sidebar does", () => {
             thread: { serverId: "host", threadId: "tile" },
             targetFolderId: null,
             position: { before: folderKey("roof") },
-          },
-          {
-            thread: { serverId: "host", threadId: "measure" },
-            targetFolderId: null,
-            position: { before: folderKey("roof") },
-            sorts: true,
           },
         ],
       },
@@ -232,10 +227,10 @@ describe("what a drop in the folder sidebar does", () => {
       expected: { kind: "refused", words: MOVE_INTO_ITSELF },
     },
     {
-      name: "D8 a subagent dragged within its starter's folder sends nothing: it stays under its starter",
+      name: "D8 a thread under its starter is not moved by a drag, which says how it leaves",
       dragged: threadKey("measure"),
-      placement: between(folderKey("kitchen"), folderKey("cabinets")),
-      expected: null,
+      placement: into(folderKey("roof")),
+      expected: { kind: "refused", words: MOVE_HELPER_STAYS },
     },
     {
       name: "D9 a drop into a container that is not a folder or the top is refused, never filed at the top",
@@ -339,7 +334,7 @@ describe("where the existing drop resolver lands a folder-sidebar row", () => {
       }),
     ).toMatchObject({
       kind: "thread",
-      moves: [{ targetFolderId: null }, { targetFolderId: null }],
+      moves: [{ targetFolderId: null }],
     });
   });
   test("P5 no drop line crosses the pinned rows' boundary, in either direction", () => {
@@ -435,18 +430,5 @@ describe("carrying out a planned drop", () => {
   test("A8 a folder move the Host took shows nothing", async () => {
     const { port } = ports({ parentAfterAnswer: "roof" });
     await expect(applyFolderDrop(folderDrop, port)).resolves.toBeNull();
-  });
-
-  test("A9 a starter whose move fails leaves its subagent where it is", async () => {
-    const { port, calls } = ports({ moveThread: () => Promise.reject(new Error("refused")) });
-    const withSubagent: FolderDrop = {
-      kind: "thread",
-      moves: [
-        { thread: { serverId: "host", threadId: "tile" }, targetFolderId: "roof" },
-        { thread: { serverId: "host", threadId: "measure" }, targetFolderId: "roof" },
-      ],
-    };
-    await expect(applyFolderDrop(withSubagent, port)).resolves.toBe(MOVE_FAILED);
-    expect(calls).toEqual(["thread tile to roof"]);
   });
 });
