@@ -1694,7 +1694,7 @@ export async function createPaseoDaemon(
   agentManager.setSignedOutAccounts(signedOutAccounts);
   agentManager.setUsageLimitObserver((provider, stop, model) => {
     providerUsageService.recordUsageLimitStop(provider, stop);
-    providerUsageService.invalidate(provider);
+    providerUsageService.checkAgain(provider);
     accountQuotaGate.recordLiveStop(provider, stop, model);
   });
   const quotaReservePolling = new QuotaReservePolling({
@@ -2532,7 +2532,7 @@ export async function createPaseoDaemon(
       if (recordsRecoveryCompletion(agentManager.resolveProviderType(provider))) {
         accountQuotaGate.clearLiveStop(provider, model, { recordCompletion: true });
       }
-      providerUsageService.invalidate(provider);
+      providerUsageService.checkAgain(provider);
       void accountQuotaGate.recheckWaitingAgents(provider);
       notifyScheduleQuotaRecovered?.(provider);
     },

@@ -1,8 +1,8 @@
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
+import { readFile } from "node:fs/promises";
 import type { Logger } from "pino";
 import { z } from "zod";
 import { ProviderUsageSchema } from "@getpaseo/protocol/messages";
+import { writeJsonFileAtomic } from "../../server/atomic-file.js";
 import type { ProviderUsage } from "../../server/messages.js";
 
 /** Marks a reading handed out again because the check after it failed. */
@@ -109,11 +109,9 @@ export class LastGoodReadings {
     await this.loaded;
     if (!this.unsaved) return;
     this.unsaved = false;
-    const body = JSON.stringify({ version: 1, readings: [...this.readings.values()] });
     try {
-      await mkdir(dirname(file), { recursive: true });
-      await writeFile(`${file}.tmp`, body, "utf8");
-      await rename(`${file}.tmp`, file);
+      // Its own temporary name per write: two Host processes overlapping in an update never mix.
+      await writeJsonFileAtomic(file, { version: 1, readings: [...this.readings.values()] });
     } catch (error) {
       this.unsaved = true;
       logger.warn({ err: error }, "Could not save the last good usage readings");

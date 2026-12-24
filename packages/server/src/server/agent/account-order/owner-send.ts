@@ -405,11 +405,13 @@ function withKnownBilling(
     // A reading that is silent on extra usage establishes nothing to remember.
     if (row.route === "unknown" || row.routeAssumed) continue;
     const known = memory.get(row.providerId);
-    if (known && Date.parse(known.fetchedAt) >= Date.parse(sampleAt)) continue;
+    // Dated by the reading itself: one kept through failed checks is as old as when it was read.
+    const readAt = row.usage?.fetchedAt ?? sampleAt;
+    if (known && Date.parse(known.fetchedAt) >= Date.parse(readAt)) continue;
     memory.set(row.providerId, {
       route: row.route,
       ...(row.routeCause ? { routeCause: row.routeCause } : {}),
-      fetchedAt: sampleAt,
+      fetchedAt: readAt,
     });
   }
   return rows.map((row) => {
@@ -523,19 +525,19 @@ export function accountOrderReservationHold(
   const usage = options.readUsage();
   const memory = billingMemory(options);
   if (usage) {
-    const measured = governed.rules.billing(
-      usage.providers.find(({ providerId }) => providerId === view.provider),
-    );
+    const own = usage.providers.find(({ providerId }) => providerId === view.provider);
+    const measured = governed.rules.billing(own);
     const known = memory.get(view.provider);
+    const readAt = own?.fetchedAt ?? usage.fetchedAt;
     if (
       measured.route !== "unknown" &&
       !measured.routeAssumed &&
-      (!known || Date.parse(known.fetchedAt) < Date.parse(usage.fetchedAt))
+      (!known || Date.parse(known.fetchedAt) < Date.parse(readAt))
     )
       memory.set(view.provider, {
         route: measured.route,
         ...(measured.routeCause ? { routeCause: measured.routeCause } : {}),
-        fetchedAt: usage.fetchedAt,
+        fetchedAt: readAt,
       });
   }
   const known = memory.get(view.provider);

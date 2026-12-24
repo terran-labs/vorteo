@@ -100,6 +100,8 @@ export class ProviderUsageService {
   private cached: { fetchedAtMs: number; result: ProviderUsageListResult } | null = null;
   private inFlight: Promise<ProviderUsageListResult> | null = null;
   private generation = 0;
+  /** Advances when an account changes; a check that began before is not remembered. */
+  private accountGeneration = 0;
   private readonly claudeLimitObservations: ClaudeLimitObservations;
   private readonly history: ProviderUsageHistory;
   private sampler: ReturnType<typeof setInterval> | null = null;
@@ -166,13 +168,33 @@ export class ProviderUsageService {
     return this.providersSwitchedOff().has(providerId);
   }
 
+  /**
+   * The account changed under its readings: a sign-in, a sign-out, a reconnect, a usage reset or
+   * its switch. Nothing read before may be shown, reused or stand in for a failed check after
+   * it, and a check still running is not remembered: a reading must never pass from one person's
+   * sign-in to another's. Every account when no provider is named.
+   */
   invalidate(providerId?: string): void {
+    this.accountGeneration += 1;
+    this.lastGood.forget(providerId);
+    if (providerId === undefined) {
+      this.lastReading.clear();
+      this.backoff.clear();
+    } else {
+      this.lastReading.delete(providerId);
+      this.backoff.delete(providerId);
+    }
+    this.checkAgain(providerId);
+  }
+
+  /**
+   * Same account, look again: the next read asks the provider instead of answering from the
+   * list cache. Its readings stay, so a check that then fails still has the last good one.
+   */
+  checkAgain(providerId?: string): void {
     this.generation += 1;
     this.cached = null;
     this.inFlight = null;
-    // Whatever changed (a sign-in, a usage reset, a switch), a reading from before it must not
-    // stand in for a failed check after it.
-    this.lastGood.forget(providerId);
     if (providerId !== undefined) {
       this.lastFetchedAt.delete(providerId);
       invalidateAntigravityUsageCache(providerId);
@@ -314,6 +336,7 @@ export class ProviderUsageService {
     userRefresh: boolean,
   ): Promise<ProviderUsageListResult> {
     const generation = this.generation;
+    const accountGeneration = this.accountGeneration;
     const fetchers = this.getFetchers();
     const epochs = new Map(
       fetchers.map((fetcher) => [fetcher.providerId, this.switchEpochs.get(fetcher.providerId)]),
@@ -364,7 +387,7 @@ export class ProviderUsageService {
       if (result.status === "fulfilled" && result.value.kind === "reuse") {
         // Backing off or within minPollIntervalMs: reuse the last reading and log nothing new.
         const last = this.lastReading.get(fetcher.providerId);
-        return last ? [last] : [];
+        return last ? [this.throughFailedCheck(last, nowMs)] : [];
       }
       let usage: ProviderUsage;
       if (result.status === "fulfilled" && result.value.kind === "read" && result.value.usage) {
@@ -392,9 +415,12 @@ export class ProviderUsageService {
       // Observers, the back-off and the history get the check as it was answered.
       taken.push(usage);
       if (this.updateBackoff(fetcher.providerId, usage, nowMs)) fresh.push(usage);
-      const shown = this.throughFailedCheck(usage, nowMs);
-      this.lastReading.set(fetcher.providerId, shown);
-      return [shown];
+      // An account that changed while this check ran keeps nothing of it.
+      if (accountGeneration === this.accountGeneration) {
+        this.lastReading.set(fetcher.providerId, usage);
+        this.remember(usage);
+      }
+      return [this.throughFailedCheck(usage, nowMs)];
     });
     void this.lastGood.flush();
 
@@ -423,18 +449,24 @@ export class ProviderUsageService {
   }
 
   /**
-   * What a check shows. A good reading is remembered. A check that failed (an error, not a
+   * What is handed out for a check as it was answered. A check that failed (an error, not a
    * missing or dead sign-in) shows the account's last good reading instead, marked and with the
-   * time it was taken, while that reading is young enough; a dead sign-in forgets it.
+   * time it was taken, while that reading is young enough. Judged at every hand-out, so a
+   * reading reused during a back-off ages out, and one forgotten since is not shown.
    */
   private throughFailedCheck(usage: ProviderUsage, nowMs: number): ProviderUsage {
-    if (usage.status === "error") return this.lastGood.standIn(usage.providerId, nowMs) ?? usage;
+    if (usage.status !== "error") return usage;
+    return this.lastGood.standIn(usage.providerId, nowMs) ?? usage;
+  }
+
+  /** Keeps a good reading as the account's last good one; a missing or dead sign-in forgets it. */
+  private remember(usage: ProviderUsage): void {
+    if (usage.status === "error") return;
     if (usage.status !== "available" || usage.authRecovery) {
       this.lastGood.forget(usage.providerId);
     } else if (!failedReading(usage) && usage.fetchedAt) {
       this.lastGood.keep(usage);
     }
-    return usage;
   }
 
   /**
