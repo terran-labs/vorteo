@@ -138,6 +138,25 @@ export const plannedFileSchema = z
     "Give a path from the repository's root, such as packages/app/src.",
   );
 
+/**
+ * All planned files of a run together. A claim that carries them is read from Git in one go, which
+ * stops at 64 KB, and written with one command, which Windows stops at 32 KB. A quarter of the read
+ * leaves room for the claim itself and for other facts on it.
+ */
+export const MAX_PLANNED_FILES = 200;
+export const MAX_PLANNED_FILES_KB = 16;
+
+/** Why these are more planned files than a claim may carry. Null when they fit. */
+export function whyTooManyPlannedFiles(files: readonly string[]): string | null {
+  if (files.length > MAX_PLANNED_FILES)
+    return `A run may name at most ${MAX_PLANNED_FILES} planned files, and this names ${files.length}. Name their directories instead.`;
+  // Counted as they are written, so quotes and letters of more than one byte count in full.
+  const kilobytes = Buffer.byteLength(JSON.stringify(files)) / 1024;
+  if (kilobytes > MAX_PLANNED_FILES_KB)
+    return `The names of a run's planned files may take at most ${MAX_PLANNED_FILES_KB} KB together, and these take ${Math.ceil(kilobytes)} KB. Name their directories instead.`;
+  return null;
+}
+
 /** Written once when a run starts and never changed. */
 export const runStartSchema = z.strictObject({
   format: z.literal(RUN_RECORD_FORMAT_VERSION),
@@ -155,6 +174,6 @@ export const runStartSchema = z.strictObject({
   /** The lock the run took before it started, and keeps until it ends. Absent when it has none. */
   workItem: workItemSchema.optional(),
   /** The files the run plans to change. Advice for other work, never a limit on this run. */
-  expectedFiles: z.array(plannedFileSchema).max(200).optional(),
+  expectedFiles: z.array(plannedFileSchema).max(MAX_PLANNED_FILES).optional(),
 });
 export type RunStart = z.infer<typeof runStartSchema>;

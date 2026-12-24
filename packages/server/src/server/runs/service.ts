@@ -9,6 +9,7 @@ import type { SavedGraph } from "./graph/schema.js";
 import { createGraphStore, type SaveVerdict } from "./graph/store.js";
 import {
   plannedFileSchema,
+  whyTooManyPlannedFiles,
   type Move,
   type RunStart,
   type StepLink,
@@ -31,6 +32,7 @@ import {
 } from "./ports/router.js";
 import type { RunQuestions } from "./ports/router.js";
 import { CLAIM_TTL_MS } from "./locks/claim-lock.js";
+import { elapsedMs } from "./locks/elapsed-clock.js";
 import { createRunLocks, type RunClaim } from "./locks/run-locks.js";
 import { createNoOverlapCheck, type OverlapCheck } from "./locks/overlap.js";
 import type { WorkClaims } from "./locks/work-claims.js";
@@ -62,6 +64,8 @@ export interface RunOutside {
 export interface RunServiceOptions {
   home: string;
   now: () => Date;
+  /** A clock nobody can set, for how long a lock may be believed in. Left out, the real one. */
+  elapsedMs?: () => number;
   /** Built-in actions a step may name. */
   actions: ReadonlySet<string>;
   /** Builds the ports. `stepDirectory` is where a step keeps its files. */
@@ -117,7 +121,10 @@ export interface StartRunInput {
    * starts and gives it back when it ends.
    */
   workItem?: WorkItem;
-  /** Paths from the repository's root that the run plans to change. */
+  /**
+   * Paths from the repository's root that the run plans to change. Kept only with a work item, and
+   * then more than `whyTooManyPlannedFiles` allows is refused, never cut short.
+   */
   expectedFiles?: string[];
 }
 
@@ -192,10 +199,11 @@ const ASK_CLAIM_AGAIN_MS = 5 * 60_000;
 
 /** Why this caller may not start this graph as asked. Null when it may. */
 function whyNotStart(graph: SavedGraph, input: StartRunInput): string | null {
-  const unplanned = (input.expectedFiles ?? []).find(
-    (file) => !plannedFileSchema.safeParse(file).success,
-  );
+  const { workItem, expectedFiles = [] } = input;
+  const unplanned = expectedFiles.find((file) => !plannedFileSchema.safeParse(file).success);
   if (unplanned !== undefined) return `"${unplanned}" is not a path from the repository's root.`;
+  const tooMany = workItem ? whyTooManyPlannedFiles(expectedFiles) : null;
+  if (tooMany) return tooMany;
   const commands = commandSteps(graph);
   if (commands.length && !input.callerRunsCommandsFreely) {
     return `These steps run commands, which this thread may not do without being asked: ${commands.join(", ")}.`;
@@ -273,11 +281,12 @@ function isPaused(moves: Move[]): boolean {
 export function createRunService(options: RunServiceOptions): RunService {
   const { home, now, onProblem, schedule = scheduleTimer } = options;
   const overlap = options.overlap ?? createNoOverlapCheck();
+  const elapsed = options.elapsedMs ?? elapsedMs;
   const tries = new Map<string, number>();
   const waiting = new Map<string, () => void>();
   /** Runs whose lock could not be read, and the way to call off asking again. */
   const unsure = new Map<string, () => void>();
-  /** When a run's lock first could not be read, by this daemon's clock. */
+  /** When a run's lock first could not be read, by a clock nobody can set. */
   const unsureSince = new Map<string, number>();
   /**
    * Runs known, by this daemon, to hold their lock now. A run that names a work item begins and
@@ -326,6 +335,7 @@ export function createRunService(options: RunServiceOptions): RunService {
   const locks = createRunLocks({
     claimsFor: options.claimsFor ?? (() => null),
     now,
+    elapsedMs: elapsed,
     onLost(claim) {
       holding.delete(claim.runId);
       // The move is what ends the run. Should it not be written, the next recovery reads the
@@ -333,6 +343,10 @@ export function createRunService(options: RunServiceOptions): RunService {
       built()
         .loseClaim(claim.runId)
         .catch((error: unknown) => failed(claim.runId, error));
+    },
+    onSureAgain({ runId }) {
+      if (closed || !holding.has(runId)) return;
+      recoverRun(runId).catch((error: unknown) => failed(runId, error));
     },
     onProblem: (claim, error) => onProblem({ kind: "claim-problem", runId: claim.runId, error }),
   });
@@ -358,7 +372,10 @@ export function createRunService(options: RunServiceOptions): RunService {
       },
     },
     onError: (runId, error) => failed(runId, error),
-    mayWork: (run) => !run.workItem || holding.has(run.runId),
+    mayWork(run) {
+      const claim = claimOf(run);
+      return !claim || (holding.has(run.runId) && locks.isSure(claim));
+    },
   });
   const runs = driver;
 
@@ -455,9 +472,9 @@ export function createRunService(options: RunServiceOptions): RunService {
       held = await locks.resume(claim);
     } catch (error) {
       onProblem({ kind: "claim-problem", runId, error });
-      const since = unsureSince.get(runId) ?? now().getTime();
+      const since = unsureSince.get(runId) ?? elapsed();
       unsureSince.set(runId, since);
-      if (now().getTime() - since >= CLAIM_TTL_MS) {
+      if (elapsed() - since >= CLAIM_TTL_MS) {
         unsureSince.delete(runId);
         await runs.loseClaim(runId);
         return;
