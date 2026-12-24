@@ -1,6 +1,12 @@
+import { flowBoard } from "./flow-board";
+import { flowChat } from "./flow-chat";
+import { graphFlows } from "./graph-flows";
 import { previewStatus } from "./preview-status";
 export const en = {
   previewStatus: previewStatus.en,
+  flowBoard: flowBoard.en,
+  flowChat: flowChat.en,
+  graphFlows: graphFlows.en,
   projectHostTarget: {
     settingsOfflineOne:
       "{{project}} can't be edited right now because {{environments}} is offline. Bring it back online, then open these settings again.",

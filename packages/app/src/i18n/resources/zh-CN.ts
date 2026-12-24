@@ -1,9 +1,15 @@
+import { flowBoard } from "./flow-board";
+import { flowChat } from "./flow-chat";
+import { graphFlows } from "./graph-flows";
 import { previewStatus } from "./preview-status";
 import { en, type TranslationResources } from "./en";
 import { pluginSettings } from "./plugin-settings";
 
 export const zhCN: TranslationResources = {
   previewStatus: previewStatus["zh-CN"],
+  flowBoard: flowBoard["zh-CN"],
+  flowChat: flowChat["zh-CN"],
+  graphFlows: graphFlows["zh-CN"],
   projectFactory: {
     ...en.projectFactory,
     releases: {

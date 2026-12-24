@@ -1,0 +1,82 @@
+import type { FlowTask, TaskPlace } from "./tasks";
+
+/** One step of a flow, as the board needs it: an id that is stable within the flow and a name. */
+export interface FlowStep {
+  id: string;
+  name: string;
+}
+
+export type BoardColumnKind = "needs-input" | "waiting" | "step" | "elsewhere" | "finished";
+
+export interface BoardColumn {
+  id: string;
+  kind: BoardColumnKind;
+  /** Set for steps only; the other columns have fixed words. */
+  name: string | null;
+  tasks: FlowTask[];
+}
+
+const PLAN = { step: "Plan" };
+const BUILD = { step: "Build" };
+
+/**
+ * Factory's stages against the steps of the "Factory: one issue" flow. The Lean stages and the
+ * shorter list the GitHub queue uses agree on every word they share, so one table serves both.
+ */
+const FACTORY_STAGE_PLACES: Readonly<Record<string, TaskPlace>> = {
+  queued: "waiting",
+  deferred: "waiting",
+  claimed: PLAN,
+  planning: PLAN,
+  "plan-ready": PLAN,
+  building: BUILD,
+  repair: BUILD,
+  "sent-back": BUILD,
+  checks: { step: "Checks" },
+  review: { step: "Review" },
+  accepting: { step: "Accept" },
+  approved: { step: "Merge" },
+  merging: { step: "Merge" },
+  merged: "finished",
+  parked: "needs-input",
+  blocked: "needs-input",
+};
+
+/** Null for a stage this app does not know, or one that says only who holds the issue. */
+export function placeFactoryStage(stage: string): TaskPlace | null {
+  return FACTORY_STAGE_PLACES[stage] ?? null;
+}
+
+/**
+ * The board of a flow: what needs you, what waits, one column per step, what is finished. A task
+ * at a step this flow does not have gets a column of its own, so no task ever disappears.
+ */
+export function boardColumns(
+  steps: readonly FlowStep[],
+  tasks: readonly FlowTask[],
+): BoardColumn[] {
+  const fixed = (kind: "needs-input" | "waiting" | "finished"): BoardColumn => ({
+    id: kind,
+    kind,
+    name: null,
+    tasks: tasks.filter((task) => task.at === kind),
+  });
+  const byStep = new Map<string, BoardColumn>();
+  const stepColumns = steps.map(({ id, name }): BoardColumn => {
+    const column: BoardColumn = { id: `step:${id}`, kind: "step", name, tasks: [] };
+    if (!byStep.has(name)) byStep.set(name, column);
+    return column;
+  });
+  const elsewhere: BoardColumn = { id: "elsewhere", kind: "elsewhere", name: null, tasks: [] };
+  for (const task of tasks) {
+    if (typeof task.at === "string") continue;
+    (byStep.get(task.at.step) ?? elsewhere).tasks.push(task);
+  }
+  return [
+    fixed("needs-input"),
+    fixed("waiting"),
+    ...stepColumns,
+    ...(elsewhere.tasks.length ? [elsewhere] : []),
+    fixed("finished"),
+  ];
+}

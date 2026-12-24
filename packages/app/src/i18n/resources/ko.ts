@@ -1,9 +1,15 @@
+import { flowBoard } from "./flow-board";
+import { flowChat } from "./flow-chat";
+import { graphFlows } from "./graph-flows";
 import { previewStatus } from "./preview-status";
 import { en, type TranslationResources } from "./en";
 import { pluginSettings } from "./plugin-settings";
 
 export const ko: TranslationResources = {
   previewStatus: previewStatus.ko,
+  flowBoard: flowBoard.ko,
+  flowChat: flowChat.ko,
+  graphFlows: graphFlows.ko,
   projectFactory: {
     ...en.projectFactory,
     lean: {
