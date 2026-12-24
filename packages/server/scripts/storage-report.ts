@@ -131,7 +131,9 @@ async function main(): Promise<void> {
     .map((project) => project.rootPath);
   const report = await readStorageReport({
     paseoHome,
-    worktreesRoot: resolveConfigFromPersisted(paseoHome, config).worktreesRoot,
+    // Only the folder matters here, so the providers' settings stay out of it.
+    worktreesRoot: resolveConfigFromPersisted(paseoHome, { ...config, agents: undefined })
+      .worktreesRoot,
     projectRoots: values.repo?.map((repo) => resolve(from, repo)) ?? roots,
     workspaces: z.array(PersistedWorkspaceRecordSchema).parse(workspaces),
     foldersInUse: [],
