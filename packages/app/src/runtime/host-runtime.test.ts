@@ -2439,7 +2439,7 @@ describe("HostRuntimeStore", () => {
       scope: "active",
       sort: [{ key: "updated_at", direction: "desc" }],
       subscribe: {},
-      page: { limit: 15 },
+      page: { limit: 100 },
     });
 
     const snapshot = store.getSnapshot(host.serverId);
@@ -2455,7 +2455,7 @@ describe("HostRuntimeStore", () => {
     expect(fakeClient.fetchAgentsCalls[2]).toEqual({
       scope: "active",
       sort: [{ key: "updated_at", direction: "desc" }],
-      page: { limit: 15 },
+      page: { limit: 100 },
     });
 
     releaseDemand();
@@ -3409,6 +3409,10 @@ describe("HostRuntimeStore", () => {
       status: "unavailable",
       latencyMs: null,
     });
+    // The status stays "connecting" through every retry; this is what tells it from a first try.
+    await vi.waitFor(() =>
+      expect(store.getSnapshot(host.serverId)?.hasEverFailedToConnect).toBe(true),
+    );
   });
 
   it("renameHost updates label in memory", async () => {

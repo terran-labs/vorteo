@@ -13,6 +13,7 @@ import { Tooltip, TooltipContent, TooltipText, TooltipTrigger } from "@/componen
 import type { FolderRailEntry } from "@/folders-view/model/rail";
 import { COMPACT_RAIL_MARGIN } from "@/stores/panel-store/state";
 import {
+  FolderPreviewProvider,
   FolderRailPreview,
   useIsClassicTheme,
   type FolderRailPreviewData,
@@ -36,14 +37,13 @@ const FolderRailItem = memo(function FolderRailItem({
   entry,
   placeName,
   onSelect,
-  previewData,
-  showHoverPreview,
+  previewCount,
 }: {
   entry: FolderRailEntry;
   placeName: string;
   onSelect: (folderId: string) => void;
-  previewData?: FolderRailPreviewData;
-  showHoverPreview: boolean;
+  /** The threads in the folder where the tile opens a preview of them, or null for a plain tile. */
+  previewCount: number | null;
 }) {
   const select = useCallback(() => onSelect(entry.folderId), [entry.folderId, onSelect]);
   // The folder opens in the expanded sidebar, so without room for that the tile says why it is off.
@@ -60,14 +60,13 @@ const FolderRailItem = memo(function FolderRailItem({
       ),
     [showsPlace, placeKey, placeName],
   );
-  const folderNode = showHoverPreview ? previewData?.folders.get(entry.folderId) : undefined;
-  if (folderNode && previewData) {
+  if (previewCount !== null) {
     return (
       <FolderRailPreview
         entry={entry}
         icon={icon}
-        folder={folderNode}
-        previewData={previewData}
+        placeName={placeName}
+        threadCount={previewCount}
         onSelect={onSelect}
       />
     );
@@ -109,7 +108,11 @@ export function FolderRail({
 }: FolderRailProps) {
   const reach = useReachesFooter();
   const classicTheme = useIsClassicTheme();
-  return (
+  const previewCount = (folderId: string) =>
+    classicTheme && previewData?.folders.has(folderId)
+      ? (previewData.rollups.get(folderId)?.threadCount ?? 0)
+      : null;
+  const rail = (
     <View style={styles.rail} testID="folder-rail">
       {header}
       <RailRule testID="folder-rail-top-rule" />
@@ -127,14 +130,18 @@ export function FolderRail({
             entry={entry}
             placeName={entry.placeKey === null ? "" : (placeNames.get(entry.placeKey) ?? "")}
             onSelect={onSelectFolder}
-            previewData={previewData}
-            showHoverPreview={classicTheme}
+            previewCount={previewCount(entry.folderId)}
           />
         ))}
       </ScrollView>
       <RailRule hidden={!reach.reaches} testID="folder-rail-bottom-rule" />
       {footer}
     </View>
+  );
+  return previewData ? (
+    <FolderPreviewProvider {...previewData}>{rail}</FolderPreviewProvider>
+  ) : (
+    rail
   );
 }
 

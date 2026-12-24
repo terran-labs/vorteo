@@ -8202,7 +8202,21 @@ function readClaudeReplayTaskDeclaration(
   };
 }
 
+/** Almost no tool result names a subagent; look before serializing all of them, images included. */
+function mayNameSubagent(content: unknown): boolean {
+  if (typeof content === "string") return content.includes("agentId:");
+  if (!Array.isArray(content)) return true;
+  return content.some((value) => {
+    const block = toObjectRecord(value);
+    if (block?.type === "text" && typeof block.text === "string") {
+      return block.text.includes("agentId:");
+    }
+    return block?.type !== "image";
+  });
+}
+
 function readLegacyClaudeSubagentId(content: unknown): string | undefined {
+  if (!mayNameSubagent(content)) return undefined;
   return /agentId:\s*([\w-]+)/.exec(JSON.stringify(content))?.[1];
 }
 

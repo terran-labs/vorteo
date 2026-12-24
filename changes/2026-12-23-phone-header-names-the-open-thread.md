@@ -1,6 +1,6 @@
 ### Improvements
 
-- The phone header shows the open thread's title and state, with its workspace and project underneath.
+- The phone header shows the open thread's title and state, with its project and Host underneath.
 
 ## Maintenance review
 

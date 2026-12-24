@@ -224,6 +224,8 @@ export interface CreateAgentFromMcpInput {
   background?: boolean;
   kind: "mcp";
   profileId?: string;
+  /** Set only by daemon code: the thread must not start on this account. */
+  avoidProvider?: string;
   /**
    * Set only by schedule/service.ts for a run of a schedule that names a saved profile and holds
    * no quota reservation: the profile's order picks the account, and the account the schedule
@@ -1503,11 +1505,20 @@ async function routeHelperProfile(
       ? workerSpreadFor(dependencies, settings, profile.provider, caller.provider)
       : null;
   holdWorkerSpread(input, spread);
+  const readFacts = spread?.readFacts ?? dependencies.readProfileRouteFacts;
+  const { avoidProvider } = input;
   const routed = await routeNewThreadProfile({
     config: { profileId: profile.id, provider: profile.provider },
     built,
     settings,
-    readFacts: spread?.readFacts ?? dependencies.readProfileRouteFacts,
+    readFacts:
+      readFacts && avoidProvider
+        ? (request) =>
+            readFacts({
+              ...request,
+              excludedAccounts: [...(request.excludedAccounts ?? []), avoidProvider],
+            })
+        : readFacts,
     readExclusions: (cwd) =>
       readProjectExclusions(settings, dependencies.installationSettingsReader, cwd),
     logger: dependencies.logger,
@@ -1880,6 +1891,7 @@ async function resolveTeamWorkerInput(
     launchModel: worker.model,
     supervisorProvider: caller.provider,
     requestedProvider: requested?.provider,
+    avoidProvider: input.avoidProvider,
   });
   if (!choice.provider) {
     const reset = choice.earliestResetAt ? ` Earliest reset: ${choice.earliestResetAt}.` : "";

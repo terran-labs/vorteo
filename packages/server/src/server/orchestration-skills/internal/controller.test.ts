@@ -12,9 +12,10 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { access } from "node:fs/promises";
-import { watch } from "node:fs/promises";
+import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import type { SkillSelection, SkillTargets } from "./operations";
@@ -191,15 +192,19 @@ async function backupArtifacts(targets: SkillTargets): Promise<string[][]> {
   );
 }
 
-async function waitForTransactionDirectory(parent: string): Promise<void> {
-  const events = watch(parent);
-  try {
-    for await (const event of events) {
-      if (event.filename?.startsWith(".paseo-skills-transaction-")) return;
-    }
-  } finally {
-    await events.return?.();
+/**
+ * Resolves while `save` is applying its plan. It looks once per event loop turn, because a folder
+ * watcher can report the directory only after the save is over.
+ */
+async function transactionStarted(parent: string, save: Promise<unknown>): Promise<void> {
+  const ended = new AbortController();
+  const end = () => ended.abort();
+  save.then(end, end);
+  while (!ended.signal.aborted) {
+    if (readdirSync(parent).some((name) => name.startsWith(".paseo-skills-transaction-"))) return;
+    await nextTurn();
   }
+  throw new Error("The save ended before its transaction was seen");
 }
 
 /** Puts a regular file where the agents skills tree goes, so convergence fails with ENOTDIR. */
@@ -1185,10 +1190,17 @@ describe("skills controller", () => {
     await harness.controller.save(selection);
     await writeFile(path.join(harness.targets.sourceDir, "paseo", "SKILL.md"), "paseo-v2");
 
-    const transactionStarted = waitForTransactionDirectory(path.dirname(harness.targets.agentsDir));
     const save = harness.controller.save(selection);
-    await transactionStarted;
-    await writeUserFile(harness.targets, "paseo-chat", "notes/mine.md", "hand written");
+    await transactionStarted(path.dirname(harness.targets.agentsDir), save);
+    // Synchronous, so the save cannot move on before the files are there.
+    for (const dir of [
+      harness.targets.agentsDir,
+      harness.targets.claudeDir,
+      harness.targets.codexDir,
+    ]) {
+      mkdirSync(path.join(dir, "paseo-chat", "notes"), { recursive: true });
+      writeFileSync(path.join(dir, "paseo-chat", "notes", "mine.md"), "hand written");
+    }
 
     const result = await save;
 

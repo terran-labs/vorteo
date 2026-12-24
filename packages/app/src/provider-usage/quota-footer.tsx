@@ -100,7 +100,7 @@ export function QuotaFooter({ view }: { view: ProviderUsageView }) {
           ))}
           <Text style={[styles.muted, styles.zone]}>
             The line down the rows is now: recorded usage behind it, the projection ahead, 3.5 days
-            each way. Height is what is left, and a reset is where it steps back up. Times in{" "}
+            each way. Height is what is left, and a pinned line is a reset. Times in{" "}
             {Intl.DateTimeFormat().resolvedOptions().timeZone}.
           </Text>
         </View>

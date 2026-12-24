@@ -758,19 +758,6 @@ export function runwayLabels(
 }
 
 /**
- * The nearest thing ahead in a few words, for a row with room to name one: "runs out ~Wed 9 AM",
- * "back Sun 8:00 AM". Anything after it is in the row's detail.
- */
-export function runwayNext(
-  account: QuotaAccount,
-  runway: Runway,
-  now: number,
-  timeZone?: string,
-): LaneLabel["parts"][number] | null {
-  return runwayLabels(account, runway, now, timeZone)[0]?.parts[0] ?? null;
-}
-
-/**
  * Where now sits on the quotas card's lane: the middle, so half the week is recorded behind it
  * and half is projected ahead. The footer's cells keep now at their left edge.
  */

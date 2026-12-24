@@ -1,6 +1,6 @@
 ### Improvements
 
-- The workspace menu's button shows when a script is running or unhealthy, on desktop and phone, and on a phone also when files have changed.
+- The Thread actions button shows when a script is running or unhealthy, on desktop and phone, and on a phone also when files have changed.
 
 ## Maintenance review
 

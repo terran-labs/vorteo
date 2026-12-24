@@ -192,11 +192,11 @@ describe("profileLaunchPayer", () => {
 });
 
 describe("claudeMeasuredSubscription (copy of the mover's rule)", () => {
-  it("accepts a Pro or Max plan with extra usage off, and nothing else", () => {
+  it("accepts a Pro or Max plan unless its reading says extra usage is on", () => {
     expect(claudeMeasuredSubscription(max as never)).toBe(true);
     expect(claudeMeasuredSubscription({ ...max, planLabel: "Pro" } as never)).toBe(true);
     expect(claudeMeasuredSubscription({ ...max, planLabel: "Team" } as never)).toBe(false);
-    expect(claudeMeasuredSubscription({ ...max, details: [] } as never)).toBe(false);
+    expect(claudeMeasuredSubscription({ ...max, details: [] } as never)).toBe(true);
     expect(claudeMeasuredSubscription({ ...max, status: "error" } as never)).toBe(false);
     expect(claudeMeasuredSubscription(undefined)).toBe(false);
   });

@@ -11,9 +11,11 @@ import {
 import { collectDashboardSources } from "./dashboard-sources.js";
 import { createNewsletterAudienceCollector } from "./dashboard-newsletter-audience.js";
 import { createDashboardIntervalUsage } from "./dashboard-usage.js";
+import { detectReleaseInstallationType } from "./installation-type-runtime.js";
 import { loadPersistedConfig } from "./persisted-config.js";
 import { isRestartHoldError, RestartHoldError } from "./agent/restart-hold.js";
 import { createProseQuestionExtractor } from "./agent/questions/prose-extractor.js";
+import { readQuestionExtractionFile } from "./agent/questions/extraction-file.js";
 import { BlockedTaskReviewService } from "./agent/task-checklist/review-service.js";
 import { ChecklistWakeService } from "./agent/task-checklist/wake-service.js";
 import { AccountQuotaGate } from "./agent/usage-limit/account-quota-gate.js";
@@ -240,6 +242,7 @@ import {
 } from "./factory/lean/runner-provenance.js";
 import { createFactoryOrphanRetention } from "./factory/lean/pause.js";
 import { createLeanBootstrap, type LeanBootstrapDependencies } from "./factory/lean/bootstrap.js";
+import { openGraphRuns } from "./runs/daemon/open.js";
 import { startManagedLeanOwnerBridge } from "./factory/lean/owner-ingress.js";
 import { readProjectPreviews } from "./factory/lean/project-previews.js";
 import { createNativeDeliveryProvider } from "./factory/lean/delivery-native.js";
@@ -591,6 +594,8 @@ export interface PaseoDaemonConfig {
   autoArchiveAfterMerge?: boolean;
   /** `false` stops the Host advertising `threadFolders`. Absent means on. */
   threadFolders?: boolean;
+  /** `true` lets the Host run saved graphs. Absent means off. */
+  graphRuns?: boolean;
   enableTerminalAgentHooks?: boolean;
   appendSystemPrompt?: string;
   terminalProfiles?: TerminalProfile[];
@@ -917,6 +922,10 @@ export async function createPaseoDaemon(
     ),
     // Kept outside config.json; see usage-rollover-file.ts.
     usageRollover: await readUsageRolloverFile(config.paseoHome, (message) => logger.warn(message)),
+    // Kept outside config.json; see questions/extraction-file.ts.
+    questionExtraction: await readQuestionExtractionFile(config.paseoHome, (message) =>
+      logger.warn(message),
+    ),
   };
   const speechService = createSpeechService({
     logger,
@@ -1545,6 +1554,7 @@ export async function createPaseoDaemon(
     registry: agentStorage,
     appendSystemPrompt: config.appendSystemPrompt,
     ownerTimeZone: effectiveTimeZoneName(config.timeZone),
+    installationType: await detectReleaseInstallationType(),
     onWorkspaceStateMayHaveChanged: ({ cwd }) => {
       workspaceGitService.onWorkspaceStateMayHaveChanged(cwd);
     },
@@ -1556,8 +1566,6 @@ export async function createPaseoDaemon(
   });
   agentManager.setProseQuestionExtractor(
     createProseQuestionExtractor({
-      // Off by default (opt-in) unless the daemon config sets `questionExtraction.enabled` to true.
-      isEnabled: () => daemonConfigStore.get().questionExtraction?.enabled === true,
       agentManager,
       providerSnapshotManager,
       readDaemonConfig: () => daemonConfigStore.get(),
@@ -1958,6 +1966,9 @@ export async function createPaseoDaemon(
     emitWorkspaceUpdateForCwd: emitWorkspaceUpdateForCwdExternal,
     emitWorkspaceUpdateForWorkspaceId: async (workspaceId) => {
       await emitWorkspaceUpdatesExternal([workspaceId]);
+    },
+    renameWorkspaceFolder: async (workspace, name) => {
+      await wsServer?.renameWorkspaceFolder(workspace, name);
     },
     logger,
   });
@@ -2706,6 +2717,23 @@ export async function createPaseoDaemon(
       logger.warn({ err }, "Lean Factory verified owner actions are unavailable");
     }
   }
+  // Saved graphs run only when the Host's configuration says so. Off, nothing below exists: no
+  // tool is offered, no record is read and no thread is watched.
+  const graphRuns = openGraphRuns({
+    enabled: config.graphRuns,
+    paseoHome: config.paseoHome,
+    serverId,
+    create: createAgentCommandDependencies,
+    adoptions: sessionHostRouting.adoptions,
+    waitForResume: restartRecovery.waitForResume,
+  });
+  const recoverGraphRuns = () => void graphRuns?.recover();
+  const closeGraphRuns = async () => {
+    // Before threads close for the shutdown, or each one would look like a step that failed.
+    await graphRuns?.close().catch((error: unknown) => {
+      logger.warn({ err: error }, "Graph runs did not close cleanly");
+    });
+  };
   leanFactory = openLeanFactory({
     createGitHub: dependencies.createLeanGitHub,
     async hasFactoryWorkspaces() {
@@ -3018,6 +3046,7 @@ export async function createPaseoDaemon(
       return wsServer.toolHosts();
     },
     executionNodes: () => wsServer?.executionNodes,
+    graphRuns,
     agentManager,
     agentStorage,
     terminalManager,
@@ -3464,6 +3493,8 @@ export async function createPaseoDaemon(
             startingLeanOwnerBridge = openLeanOwnerBridge();
             await startingLeanOwnerBridge;
             leanFactory?.activate();
+            // Not awaited: a slow provider must not delay startup. It reports its own problems.
+            recoverGraphRuns();
             checklistMonitoring = true;
             checklistWakes.start();
             await wsServer.reconcileSidebarState().catch((error: unknown) => {
@@ -3567,6 +3598,7 @@ export async function createPaseoDaemon(
       await dashboard.stop();
       checklistMonitoring = false;
       checklistWakes.stop();
+      await closeGraphRuns();
       blockedTaskReviews.stop();
       usageLimitResumes.stop();
       idleSessionRelease.stop();
@@ -3629,6 +3661,7 @@ export async function createPaseoDaemon(
     systemAgents = { stop: () => {} };
     checklistMonitoring = false;
     checklistWakes.stop();
+    await closeGraphRuns();
     blockedTaskReviews.stop();
     usageLimitResumes.stop();
     quotaPreflight.stop();

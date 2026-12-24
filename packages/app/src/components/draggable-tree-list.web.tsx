@@ -366,7 +366,10 @@ export function DraggableTreeList<T, P extends DraggableTreePlacement>({
     [data, keyExtractor],
   );
   const latest = useRef({ data, keys, treeDrop, externalDrop });
-  latest.current = { data, keys, treeDrop, externalDrop };
+  // Written after drawing, so the React Compiler keeps the sensors and with them every still row.
+  useLayoutEffect(() => {
+    latest.current = { data, keys, treeDrop, externalDrop };
+  });
   const containerRef = useRef<HTMLDivElement | null>(null);
   const nodes = useRef(new Map<string, HTMLElement>());
   const gestureRef = useRef<TreeGesture<P> | null>(null);

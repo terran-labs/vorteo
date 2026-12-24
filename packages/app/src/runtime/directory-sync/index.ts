@@ -40,8 +40,9 @@ type FetchWorkspacesPayload = Awaited<ReturnType<DaemonClient["fetchWorkspaces"]
 
 const PAGE_LIMIT = 200;
 // Keep agent directory pages bounded so cold/stale reconnects never trigger an
-// unpaginated full-directory frame that starves heartbeats over Wi-Fi.
-const AGENT_PAGE_LIMIT = 15;
+// unpaginated full-directory frame that starves heartbeats over Wi-Fi. Each page costs a round
+// trip, so a page holds a typical list: 100 threads stay under 500 KB before compression.
+const AGENT_PAGE_LIMIT = 100;
 const AGENT_SORT: NonNullable<FetchAgentsOptions["sort"]> = [
   { key: "updated_at", direction: "desc" },
 ];

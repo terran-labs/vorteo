@@ -2,24 +2,12 @@ import { useLayoutEffect, useRef, type ReactNode } from "react";
 import { Text, View, type StyleProp, type TextStyle, type ViewStyle } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { isWeb } from "@/constants/platform";
+import { fadeOverflowingEdge } from "./single-line-fade";
 
 const DEFAULT_FADE_WIDTH_PX = 18;
-const OVERFLOW_TOLERANCE_PX = 1;
 
 function asHtmlElement(node: unknown): HTMLElement | null {
   return typeof HTMLElement !== "undefined" && node instanceof HTMLElement ? node : null;
-}
-
-function applyEdgeFadeMask(clipEl: HTMLElement, overflows: boolean, fadeWidth: number): void {
-  clipEl.dataset.overflowFade = overflows ? "true" : "false";
-  if (!overflows) {
-    clipEl.style.maskImage = "";
-    clipEl.style.removeProperty("-webkit-mask-image");
-    return;
-  }
-  const mask = `linear-gradient(to right, black calc(100% - ${fadeWidth}px), transparent 100%)`;
-  clipEl.style.maskImage = mask;
-  clipEl.style.setProperty("-webkit-mask-image", mask);
 }
 
 export interface FadingSingleLineTextProps {
@@ -52,26 +40,9 @@ export function FadingSingleLineText({
     const textEl = asHtmlElement(textRef.current);
     if (!clipEl || !textEl) return;
 
-    const updateMask = () => {
-      const overflows = textEl.scrollWidth > clipEl.clientWidth + OVERFLOW_TOLERANCE_PX;
-      applyEdgeFadeMask(clipEl, overflows, fadeWidth);
-    };
-
-    updateMask();
-
-    if (typeof ResizeObserver === "undefined") {
-      return () => {
-        applyEdgeFadeMask(clipEl, false, fadeWidth);
-      };
-    }
-
-    const observer = new ResizeObserver(updateMask);
-    observer.observe(clipEl);
-    observer.observe(textEl);
-    return () => {
-      observer.disconnect();
-      applyEdgeFadeMask(clipEl, false, fadeWidth);
-    };
+    // A name whose box fills its place keeps its size when the name changes, and the observer
+    // stays silent. So a new name is observed anew.
+    return fadeOverflowingEdge({ clip: clipEl, text: textEl, fadeWidth });
   }, [children, fadeWidth]);
 
   if (!isWeb) {

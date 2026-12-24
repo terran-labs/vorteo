@@ -176,7 +176,7 @@ import { SidebarAgentListSkeleton } from "./sidebar-agent-list-skeleton";
 import { SidebarWorkspaceList } from "./sidebar-workspace-list";
 import {
   FolderRailSwitch,
-  FolderSidebarDialogs,
+  FolderSidebarHost,
   FolderSidebarSwitch,
   useSidebarNewFolderAction,
 } from "@/folders-view/list/folder-sidebar-mount";
@@ -388,7 +388,7 @@ const LeftSidebarBase = memo(function LeftSidebarBase({
 
   if (isCompactLayout) {
     return (
-      <>
+      <FolderSidebarHost structure={sidebarStructure} workspaceEntries={workspaceEntriesByKey}>
         <RetainedPanelActivity active={active}>
           <MobileSidebar
             {...sharedProps}
@@ -404,16 +404,12 @@ const LeftSidebarBase = memo(function LeftSidebarBase({
           />
         </RetainedPanelActivity>
         {importSessionSheet}
-        <FolderSidebarDialogs
-          structure={sidebarStructure}
-          workspaceEntries={workspaceEntriesByKey}
-        />
-      </>
+      </FolderSidebarHost>
     );
   }
 
   return (
-    <>
+    <FolderSidebarHost structure={sidebarStructure} workspaceEntries={workspaceEntriesByKey}>
       <RetainedPanelActivity active={active}>
         <DesktopSidebar
           {...sharedProps}
@@ -427,8 +423,7 @@ const LeftSidebarBase = memo(function LeftSidebarBase({
         />
       </RetainedPanelActivity>
       {importSessionSheet}
-      <FolderSidebarDialogs structure={sidebarStructure} workspaceEntries={workspaceEntriesByKey} />
-    </>
+    </FolderSidebarHost>
   );
 });
 

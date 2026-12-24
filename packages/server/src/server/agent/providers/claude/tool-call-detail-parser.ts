@@ -66,128 +66,65 @@ const ClaudeSpeakToolDetailSchema = z
     } satisfies ToolCallDetail;
   });
 
-const ClaudeToolDetailPass2Schema = z.union([
-  toolDetailBranchByName("Bash", ToolShellInputSchema, ToolShellOutputSchema, toShellToolDetail),
-  toolDetailBranchByName("bash", ToolShellInputSchema, ToolShellOutputSchema, toShellToolDetail),
-  toolDetailBranchByName("shell", ToolShellInputSchema, ToolShellOutputSchema, toShellToolDetail),
-  toolDetailBranchByName(
-    "exec_command",
+/** One schema per tool name. A tool is checked against its own shape, never against all of them:
+ * reading a long transcript maps thousands of calls, and every failed check builds an error. */
+const CLAUDE_TOOL_DETAIL_SCHEMAS: ReadonlyMap<
+  string,
+  z.ZodType<ToolCallDetail | undefined>
+> = new Map([
+  ...branches(
+    ["Bash", "bash", "shell", "exec_command"],
     ToolShellInputSchema,
     ToolShellOutputSchema,
     toShellToolDetail,
   ),
-  toolDetailBranchByName("Read", ToolReadInputSchema, z.unknown(), (input, output) => {
-    const parsedOutput = ToolReadOutputSchema.safeParse(output);
-    return toReadToolDetail(input, parsedOutput.success ? parsedOutput.data : null);
-  }),
-  toolDetailBranchByName("read", ToolReadInputSchema, z.unknown(), (input, output) => {
-    const parsedOutput = ToolReadOutputSchema.safeParse(output);
-    return toReadToolDetail(input, parsedOutput.success ? parsedOutput.data : null);
-  }),
-  toolDetailBranchByName("read_file", ToolReadInputSchema, z.unknown(), (input, output) => {
-    const parsedOutput = ToolReadOutputSchema.safeParse(output);
-    return toReadToolDetail(input, parsedOutput.success ? parsedOutput.data : null);
-  }),
-  toolDetailBranchByName("view_file", ToolReadInputSchema, z.unknown(), (input, output) => {
-    const parsedOutput = ToolReadOutputSchema.safeParse(output);
-    return toReadToolDetail(input, parsedOutput.success ? parsedOutput.data : null);
-  }),
-  toolDetailBranchByName("Write", ToolWriteInputSchema, ToolWriteOutputSchema, toWriteToolDetail),
-  toolDetailBranchByName("write", ToolWriteInputSchema, ToolWriteOutputSchema, toWriteToolDetail),
-  toolDetailBranchByName(
-    "write_file",
+  ...branches(
+    ["Read", "read", "read_file", "view_file"],
+    ToolReadInputSchema,
+    z.unknown(),
+    (input, output) => {
+      const parsedOutput = ToolReadOutputSchema.safeParse(output);
+      return toReadToolDetail(input, parsedOutput.success ? parsedOutput.data : null);
+    },
+  ),
+  ...branches(
+    ["Write", "write", "write_file", "create_file"],
     ToolWriteInputSchema,
     ToolWriteOutputSchema,
     toWriteToolDetail,
   ),
-  toolDetailBranchByName(
-    "create_file",
-    ToolWriteInputSchema,
-    ToolWriteOutputSchema,
-    toWriteToolDetail,
-  ),
-  toolDetailBranchByName("Edit", ToolEditInputSchema, ToolEditOutputSchema, toEditToolDetail),
-  toolDetailBranchByName("MultiEdit", ToolEditInputSchema, ToolEditOutputSchema, toEditToolDetail),
-  toolDetailBranchByName("multi_edit", ToolEditInputSchema, ToolEditOutputSchema, toEditToolDetail),
-  toolDetailBranchByName("edit", ToolEditInputSchema, ToolEditOutputSchema, toEditToolDetail),
-  toolDetailBranchByName(
-    "apply_patch",
+  ...branches(
+    ["Edit", "MultiEdit", "multi_edit", "edit", "apply_patch", "apply_diff", "str_replace_editor"],
     ToolEditInputSchema,
     ToolEditOutputSchema,
     toEditToolDetail,
   ),
-  toolDetailBranchByName("apply_diff", ToolEditInputSchema, ToolEditOutputSchema, toEditToolDetail),
-  toolDetailBranchByName(
-    "str_replace_editor",
-    ToolEditInputSchema,
-    ToolEditOutputSchema,
-    toEditToolDetail,
-  ),
-  toolDetailBranchByName(
-    "WebSearch",
+  ...branches(
+    ["WebSearch", "web_search"],
     ToolSearchInputSchema,
     ToolWebSearchOutputSchema.nullable(),
     (input, output) => toSearchToolDetail({ input, output, toolName: "web_search" }),
   ),
-  toolDetailBranchByName(
-    "web_search",
-    ToolSearchInputSchema,
-    ToolWebSearchOutputSchema.nullable(),
-    (input, output) => toSearchToolDetail({ input, output, toolName: "web_search" }),
-  ),
-  toolDetailBranchByName("search", ToolSearchInputSchema, z.unknown(), (input) =>
+  ...branches(["search"], ToolSearchInputSchema, z.unknown(), (input) =>
     toSearchToolDetail({ input, toolName: "search" }),
   ),
-  toolDetailBranchByName("Grep", ToolSearchInputSchema, ClaudeGrepOutputSchema, (input, output) =>
+  ...branches(["Grep", "grep"], ToolSearchInputSchema, ClaudeGrepOutputSchema, (input, output) =>
     toSearchToolDetail({ input, output, toolName: "grep" }),
   ),
-  toolDetailBranchByName("grep", ToolSearchInputSchema, ClaudeGrepOutputSchema, (input, output) =>
-    toSearchToolDetail({ input, output, toolName: "grep" }),
-  ),
-  toolDetailBranchByName(
-    "Glob",
+  ...branches(
+    ["Glob", "glob"],
     ToolSearchInputSchema,
     ToolGlobOutputSchema.nullable(),
     (input, output) => toSearchToolDetail({ input, output, toolName: "glob" }),
   ),
-  toolDetailBranchByName(
-    "glob",
-    ToolSearchInputSchema,
-    ToolGlobOutputSchema.nullable(),
-    (input, output) => toSearchToolDetail({ input, output, toolName: "glob" }),
-  ),
-  toolDetailBranchByName(
-    "WebFetch",
+  ...branches(
+    ["WebFetch", "web_fetch", "WebFetchTool", "web_fetch_tool", "webfetch"],
     ToolWebFetchInputSchema,
     ToolWebFetchOutputSchema,
     toFetchToolDetail,
   ),
-  toolDetailBranchByName(
-    "web_fetch",
-    ToolWebFetchInputSchema,
-    ToolWebFetchOutputSchema,
-    toFetchToolDetail,
-  ),
-  toolDetailBranchByName(
-    "WebFetchTool",
-    ToolWebFetchInputSchema,
-    ToolWebFetchOutputSchema,
-    toFetchToolDetail,
-  ),
-  toolDetailBranchByName(
-    "web_fetch_tool",
-    ToolWebFetchInputSchema,
-    ToolWebFetchOutputSchema,
-    toFetchToolDetail,
-  ),
-  toolDetailBranchByName(
-    "webfetch",
-    ToolWebFetchInputSchema,
-    ToolWebFetchOutputSchema,
-    toFetchToolDetail,
-  ),
-  toolDetailBranchByName(
-    "Skill",
+  ...branches(
+    ["Skill"],
     z.object({ skill: z.string() }).passthrough(),
     z
       .union([
@@ -211,8 +148,23 @@ const ClaudeToolDetailPass2Schema = z.union([
       } satisfies ToolCallDetail;
     },
   ),
-  ClaudeSpeakToolDetailSchema,
+  ["speak", ClaudeSpeakToolDetailSchema],
 ]);
+
+function branches<Input extends z.ZodTypeAny, Output extends z.ZodTypeAny>(
+  names: readonly string[],
+  inputSchema: Input,
+  outputSchema: Output,
+  mapper: (
+    input: z.infer<Input> | null,
+    output: z.infer<Output> | null,
+  ) => ToolCallDetail | undefined,
+): [string, z.ZodType<ToolCallDetail | undefined>][] {
+  return names.map((name) => [
+    name,
+    toolDetailBranchByName(name, inputSchema, outputSchema, mapper),
+  ]);
+}
 
 export function deriveClaudeToolDetail(
   name: string,
@@ -232,8 +184,8 @@ export function deriveClaudeToolDetail(
     };
   }
 
-  const pass2 = ClaudeToolDetailPass2Schema.safeParse(pass1.data);
-  if (pass2.success && pass2.data) {
+  const pass2 = CLAUDE_TOOL_DETAIL_SCHEMAS.get(pass1.data.name)?.safeParse(pass1.data);
+  if (pass2?.success && pass2.data) {
     return pass2.data;
   }
 

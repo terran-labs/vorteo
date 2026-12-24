@@ -20,6 +20,7 @@ import {
 } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { hoverStyle } from "@/styles/hover";
+import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
 import { ScrollView } from "@/components/ui/scroll-view";
 import { HighlightedText } from "@/components/ui/highlighted-text";
 import { SearchField } from "@/components/ui/search-field";
@@ -30,6 +31,7 @@ import {
   SettingsRevealContext,
   type SettingsRevealState,
 } from "@/components/settings/reveal-context";
+import { sectionColumnWidth, useCombinedSettings } from "./combined-layout";
 import {
   type SettingScope,
   type SettingsPaneDefinition,
@@ -53,6 +55,8 @@ export interface SettingsPageSection {
 }
 
 export interface ResolvedSettingsEntry {
+  /** Opens a page of its own, such as a plugin's settings screen, instead of scrolling to a row. */
+  open?: () => void;
   id: string;
   pane: string;
   section: SettingsSectionId;
@@ -875,7 +879,16 @@ function SectionBlock({
     );
   }, [layoutEpoch, onSectionLayout, section.id]);
   // Hidden sections stay mounted so their state survives a search.
-  const style = useMemo(() => [styles.column, styles.section, hidden && styles.hidden], [hidden]);
+  const maxWidth = sectionColumnWidth(section.id, useCombinedSettings());
+  const style = useMemo(
+    () => [
+      styles.column,
+      styles.section,
+      inlineUnistylesStyle({ maxWidth }),
+      hidden && styles.hidden,
+    ],
+    [hidden, maxWidth],
+  );
   const [headerHost, setHeaderHost] = useState<View | null>(null);
   return (
     <View

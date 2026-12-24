@@ -11,6 +11,7 @@ import { type SpeechSecretSite } from "@getpaseo/protocol/provider-secrets";
 import { writeAccountOrderMovesFile } from "./agent/account-order/moves-file.js";
 import { writePaidUsageFile } from "./agent/account-order/paid-usage-file.js";
 import { writeUsageRolloverFile } from "./agent/account-order/usage-rollover-file.js";
+import { writeQuestionExtractionFile } from "./agent/questions/extraction-file.js";
 import {
   UNSET_ACCOUNT_ORDER_MOVES,
   UNSET_PAID_USAGE,
@@ -105,6 +106,8 @@ interface SupportedMutableConfigPatch {
   relay?: { enabled?: boolean; requireProtectedSecurity?: boolean };
   mcp?: { injectIntoAgents?: boolean };
   usage?: { enabled: boolean };
+  /** Kept in memory and in its own file (questions/extraction-file.ts); never in config.json. */
+  questionExtraction?: MutableDaemonConfig["questionExtraction"];
   browserTools?: { enabled?: boolean };
   providers?: MutableDaemonConfig["providers"];
   removeProviders?: string[];
@@ -516,6 +519,22 @@ function pickUsageRolloverPatch(
     usageRollover: {
       nextModel: change.nextModel ?? base.nextModel,
       gateways: change.gateways ?? base.gateways,
+      extraUsageMustBeOff: change.extraUsageMustBeOff ?? base.extraUsageMustBeOff ?? false,
+    },
+  };
+}
+
+/** How to save a changed choice about typed questions and how to put the earlier one back. */
+function questionExtractionChange(
+  paseoHome: string,
+  { questionExtraction: previous }: MutableDaemonConfig,
+  { questionExtraction: next }: MutableDaemonConfig,
+): { save: () => void; undo: () => void } | null {
+  if (!next || isEqualValue(next, previous)) return null;
+  return {
+    save: () => writeQuestionExtractionFile(paseoHome, next),
+    undo: () => {
+      if (previous) writeQuestionExtractionFile(paseoHome, previous);
     },
   };
 }
@@ -571,6 +590,7 @@ function pickSupportedPatchFields(patch: MutableDaemonConfigPatch): SupportedMut
   return {
     ...pickRelayPatch(patch.relay),
     usage: patch.usage,
+    questionExtraction: patch.questionExtraction,
     ...(patch.mcp?.injectIntoAgents !== undefined
       ? { mcp: { injectIntoAgents: patch.mcp.injectIntoAgents } }
       : {}),
@@ -753,7 +773,11 @@ export class DaemonConfigStore {
         (managedByCoordinator ? { mode: "wait", accounts: {} } : structuredClone(UNSET_PAID_USAGE)),
       // Always present, so clients see this daemon follows the setting. Read at startup from
       // usage-rollover.json (usage-rollover-file.ts); the daemon's own, under a coordinator too.
-      usageRollover: initial.usageRollover ?? structuredClone(UNSET_USAGE_ROLLOVER),
+      // `extraUsageMustBeOff` is always reported, so clients see this daemon follows it.
+      usageRollover: {
+        ...(initial.usageRollover ?? UNSET_USAGE_ROLLOVER),
+        extraUsageMustBeOff: initial.usageRollover?.extraUsageMustBeOff ?? false,
+      },
       relay: initial.relay ?? { enabled: true },
       ...this.readSpeech(this.lastKnownPersisted),
     });
@@ -1383,6 +1407,7 @@ export class DaemonConfigStore {
         let movesWritten = false;
         let paidUsageWritten = false;
         let rolloverWritten = false;
+        const extraction = questionExtractionChange(this.paseoHome, this.current, next);
         try {
           // Inside the rollback: a failed setting write restores config.json too.
           if (movesChanged) {
@@ -1397,6 +1422,7 @@ export class DaemonConfigStore {
             rolloverWritten = true;
             writeUsageRolloverFile(this.paseoHome, next.usageRollover!);
           }
+          extraction?.save();
           this.applyReplacement(
             next,
             { removedProviders },
@@ -1412,6 +1438,7 @@ export class DaemonConfigStore {
               writePaidUsageFile(this.paseoHome, previousPaidUsage);
             if (previousRollover && rolloverWritten)
               writeUsageRolloverFile(this.paseoHome, previousRollover);
+            extraction?.undo();
           } catch (rollbackError) {
             throw new ConfigWriterError("uncertain", true, {
               cause: new AggregateError([error, rollbackError], "Configuration rollback failed"),
@@ -1471,6 +1498,7 @@ export class DaemonConfigStore {
           ...resolved.mutable,
           providers: { ...this.registeredProviderDefaults, ...resolved.mutable.providers },
           usageRollover: this.current.usageRollover,
+          questionExtraction: this.current.questionExtraction,
           plugins: this.current.plugins,
           accountOrderMoves: this.current.accountOrderMoves,
           paidUsage: this.current.paidUsage,

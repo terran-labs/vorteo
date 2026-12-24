@@ -1,6 +1,6 @@
 ### Fixes
 
-- The sidebar's status view has its own groups for Waiting, Usage limit and Unfinished again. A workspace that waits, is held by a limit or has open tasks no longer stands under Idle or Ready to review.
+- The sidebar's status view has its own groups for Waiting, Usage limit and Unfinished again. A thread that waits, is held by a limit or has open tasks no longer stands under Idle or Ready to review.
 
 ## Maintenance review
 

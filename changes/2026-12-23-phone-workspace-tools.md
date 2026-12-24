@@ -1,6 +1,6 @@
 ### Fixes
 
-- On a phone, one button at the top of a workspace opens Chat, Files, Changes and Terminal again. Files and Changes also stay among the thread's cards.
+- On a phone, one button at the top of a thread opens Chat, Files, Changes and Terminal again. Files and Changes also stay among the thread's cards.
 - On a phone, the button that opens the sidebar shows the Vorteo mark again when Dashboard, History and Schedules are set to icons, as the Strata themes do.
 
 ## Maintenance review

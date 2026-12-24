@@ -4,6 +4,7 @@ import type { Command } from "commander";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { connectToDaemon, getDaemonHost } from "../../utils/client.js";
 import { buildWorktreeListRequest, type WorktreeRepoOptions } from "./ls.js";
+import { describeKeptDirectory } from "../workspace/archive.js";
 import type {
   CommandOptions,
   SingleResult,
@@ -16,6 +17,7 @@ export interface WorktreeArchiveResult {
   name: string;
   status: "archived";
   removedAgents: string[];
+  keptDirectory?: string;
 }
 
 /** Schema for archive command output */
@@ -28,6 +30,7 @@ export const archiveSchema: OutputSchema<WorktreeArchiveResult> = {
       header: "REMOVED AGENTS",
       field: (item) => (item.removedAgents.length > 0 ? item.removedAgents.join(", ") : "-"),
     },
+    { header: "KEPT DIRECTORY", field: (item) => item.keptDirectory ?? "-" },
   ],
 };
 
@@ -133,6 +136,7 @@ export async function runArchiveCommandWithDeps(
         name: worktreeName,
         status: "archived",
         removedAgents: response.removedAgents ?? [],
+        keptDirectory: describeKeptDirectory(response.directoryLeftBehind),
       },
       schema: archiveSchema,
     };

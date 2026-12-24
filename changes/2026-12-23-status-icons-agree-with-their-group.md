@@ -1,6 +1,6 @@
 ### Fixes
 
-- A row in the sidebar's status view shows on its project icon the state it is grouped under. A workspace that waits no longer carries the green Ready to review dot, and its hover card says Waiting too.
+- A row in the sidebar's status view shows on its project icon the state it is grouped under. A thread that waits no longer carries the green Ready to review dot, and its hover card says Waiting too.
 - A Factory worker that finished its turn stays under Idle in the status view, and a project folded over it no longer shows green.
 
 ## Maintenance review

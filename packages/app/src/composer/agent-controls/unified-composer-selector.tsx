@@ -40,8 +40,13 @@ import { quotaAccounts } from "@/provider-usage/global-quota";
 import { deriveProfileRouteSummary } from "@/provider-usage/multi-limit";
 import { ProfileRouteStrip } from "@/provider-usage/multi-limit-badges";
 import { quotaReading } from "@/provider-usage/quota-reading";
-import { RemainingRing } from "@/provider-usage/remaining-ring";
-import { ringReadingFromQuota, type RingReading } from "@/provider-usage/ring-reading";
+import { RemainingRing, useRingDetail } from "@/provider-usage/remaining-ring";
+import {
+  ringReadingFromQuota,
+  ringSpokenLabel,
+  type RingReading,
+} from "@/provider-usage/ring-reading";
+import { useVortonTouch } from "@/vorton-touch";
 import { AccountDisconnectedIcon } from "@/provider-usage/reconnect-control";
 import type { ProviderUsageView } from "@/provider-usage/types";
 import { useAccountOrderStatus } from "@/provider-usage/use-account-order";
@@ -286,7 +291,9 @@ function ComposerUsageCapsule({
   showWarning,
   showRing,
   ring,
-  stale,
+  usageStatus,
+  detailOpen,
+  onDetailOpenChange,
   providerId,
   serverId,
 }: {
@@ -294,7 +301,10 @@ function ComposerUsageCapsule({
   showWarning: boolean;
   showRing: boolean;
   ring: RingReading;
-  stale: boolean;
+  /** Why the reading may not be current, such as "Last known usage"; null while it is. */
+  usageStatus: string | null;
+  detailOpen: boolean;
+  onDetailOpenChange: (open: boolean) => void;
   providerId?: string | null;
   serverId: string | null;
 }) {
@@ -303,7 +313,13 @@ function ComposerUsageCapsule({
   if (showRing && providerId) {
     return (
       <View style={styles.usageCapsule} testID="composer-usage-capsule">
-        <RemainingRing ring={ring} stale={stale} />
+        <RemainingRing
+          ring={ring}
+          stale={Boolean(usageStatus)}
+          status={usageStatus}
+          detailOpen={detailOpen}
+          onDetailOpenChange={onDetailOpenChange}
+        />
         <ThemedProviderBadgeIcon providerId={providerId} serverId={serverId} size={13} />
       </View>
     );
@@ -320,7 +336,9 @@ const ProfileButtonFace = memo(function ProfileButtonFace({
   quotaPaused,
   showRing,
   ring,
-  stale,
+  usageStatus,
+  detailOpen,
+  onDetailOpenChange,
   profileIcon,
   providerId,
   serverId,
@@ -331,7 +349,10 @@ const ProfileButtonFace = memo(function ProfileButtonFace({
   quotaPaused?: boolean;
   showRing: boolean;
   ring: RingReading;
-  stale: boolean;
+  /** Why the reading may not be current, such as "Last known usage"; null while it is. */
+  usageStatus: string | null;
+  detailOpen: boolean;
+  onDetailOpenChange: (open: boolean) => void;
   profileIcon: string | null;
   providerId?: string | null;
   serverId: string | null;
@@ -344,7 +365,9 @@ const ProfileButtonFace = memo(function ProfileButtonFace({
         showWarning={showWarning}
         showRing={showRing}
         ring={ring}
-        stale={stale}
+        usageStatus={usageStatus}
+        detailOpen={detailOpen}
+        onDetailOpenChange={onDetailOpenChange}
         providerId={providerId}
         serverId={serverId}
       />
@@ -369,7 +392,9 @@ const ManualButtonFace = memo(function ManualButtonFace({
   quotaPaused,
   showRing,
   ring,
-  stale,
+  usageStatus,
+  detailOpen,
+  onDetailOpenChange,
   providerId,
   serverId,
   modelFaceText,
@@ -383,7 +408,10 @@ const ManualButtonFace = memo(function ManualButtonFace({
   quotaPaused?: boolean;
   showRing: boolean;
   ring: RingReading;
-  stale: boolean;
+  /** Why the reading may not be current, such as "Last known usage"; null while it is. */
+  usageStatus: string | null;
+  detailOpen: boolean;
+  onDetailOpenChange: (open: boolean) => void;
   providerId?: string | null;
   serverId: string | null;
   modelFaceText: string;
@@ -399,7 +427,9 @@ const ManualButtonFace = memo(function ManualButtonFace({
         showWarning={showWarning}
         showRing={showRing}
         ring={ring}
-        stale={stale}
+        usageStatus={usageStatus}
+        detailOpen={detailOpen}
+        onDetailOpenChange={onDetailOpenChange}
         providerId={providerId}
         serverId={serverId}
       />
@@ -2261,10 +2291,14 @@ export function UnifiedComposerSelector(props: UnifiedComposerSelectorProps) {
     anchorRef,
   });
 
+  const touch = useVortonTouch();
   const reading = quotaReading(view, props.currentProvider ?? undefined, now, {
     model: props.currentModelId ?? summary.activeProfileModelId ?? undefined,
   });
-  const ring = ringReadingFromQuota(reading);
+  const ring = useMemo(
+    () => ringReadingFromQuota(reading, summary.accountDisplayName),
+    [reading, summary.accountDisplayName],
+  );
   const manual = useManualDisplayModel({
     currentModelLabel: props.currentModelLabel,
     currentModelId: props.currentModelId,
@@ -2286,6 +2320,7 @@ export function UnifiedComposerSelector(props: UnifiedComposerSelectorProps) {
   const hasUsageCapsule = Boolean(
     props.currentProvider && showRing && !faceWaiting && !showWarning,
   );
+  const ringDetail = useRingDetail({ showRing, waiting: faceWaiting, showWarning, touch });
   const triggerAccessibilityState = useMemo(
     () => ({ expanded: popover.open, busy: isApplying }),
     [isApplying, popover.open],
@@ -2311,12 +2346,12 @@ export function UnifiedComposerSelector(props: UnifiedComposerSelectorProps) {
       activeFeatureGlyphs: manual.activeFeatureGlyphs,
     });
     if (showWarning) label += ", account disconnected";
-    if (showRing && reading.remaining !== null)
-      label += `, ${Math.round(reading.remaining)}% remaining`;
+    if (showRing) label += ringSpokenLabel(ring, reading.statusLabel);
     return label;
   }, [
     manual,
-    reading.remaining,
+    reading.statusLabel,
+    ring,
     showRing,
     showWarning,
     summary.isProfileMode,
@@ -2369,6 +2404,8 @@ export function UnifiedComposerSelector(props: UnifiedComposerSelectorProps) {
           accessibilityLabel={accessibilityLabel}
           disabled={selectionDisabled}
           onPress={popover.handleOpenPress}
+          // A held press shows the ring's detail instead of opening the menu; a tap still opens it.
+          onLongPress={ringDetail.hold}
           testID="agent-preset-selector"
         >
           {summary.isProfileMode ? (
@@ -2378,7 +2415,9 @@ export function UnifiedComposerSelector(props: UnifiedComposerSelectorProps) {
               quotaPaused={props.quotaPaused}
               showRing={showRing}
               ring={ring}
-              stale={Boolean(reading.statusLabel)}
+              usageStatus={reading.statusLabel}
+              detailOpen={ringDetail.open}
+              onDetailOpenChange={ringDetail.setOpen}
               profileIcon={summary.profileIconKey}
               providerId={props.currentProvider}
               serverId={props.serverId}
@@ -2391,7 +2430,9 @@ export function UnifiedComposerSelector(props: UnifiedComposerSelectorProps) {
               quotaPaused={props.quotaPaused}
               showRing={showRing}
               ring={ring}
-              stale={Boolean(reading.statusLabel)}
+              usageStatus={reading.statusLabel}
+              detailOpen={ringDetail.open}
+              onDetailOpenChange={ringDetail.setOpen}
               providerId={props.currentProvider}
               serverId={props.serverId}
               modelFaceText={manual.modelFaceText}

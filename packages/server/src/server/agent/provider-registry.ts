@@ -651,6 +651,9 @@ export function wrapSessionProvider(provider: AgentProvider, inner: AgentSession
     },
     closeIfIdle: inner.closeIfIdle?.bind(inner),
     isDurablyHosted: inner.isDurablyHosted?.bind(inner),
+    get hostedStatus() {
+      return inner.hostedStatus;
+    },
     assertPromptFits: forwardPromptFits(inner),
     detach: inner.detach?.bind(inner),
     historyApplied: inner.historyApplied?.bind(inner),

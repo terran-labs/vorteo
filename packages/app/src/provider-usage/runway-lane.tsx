@@ -354,11 +354,21 @@ function LaneArt({
       />
     ) : null;
 
-  // A reset needs no mark of its own: it is where the fill steps. Only a run-out gets one.
+  // A reset's line stays inside its own lane, and its pin tells it from the line for now.
   const marks = runway.events
-    .filter((event) => event.kind === "runsOut" && event.at <= reach)
+    .filter((event) => event.at <= reach)
     .map((event) => {
       const at = Math.max(0.5, Math.min(width - 0.5, x(event.at)));
+      if (event.kind === "reset") {
+        return (
+          <G key={`reset-${event.at}`} testID={id("reset")}>
+            <Rect x={at - 0.5} y={0} width={1} height={height} fill={colors.mark} />
+            {mini ? null : (
+              <Path d={`M${at - 3},-3 L${at + 3},-3 L${at},2.2 Z`} fill={colors.mark} />
+            )}
+          </G>
+        );
+      }
       // A projected run-out is a warning about what is coming, so its mark is amber, not red.
       const color = event.after === "credits" ? colors.ok : colors.low;
       return (

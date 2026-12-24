@@ -37,6 +37,7 @@ import {
 import { SystemHealthSection } from "@/screens/settings/general/attention-section";
 import { registerSettingsJump, type SettingsJumpTarget } from "@/screens/settings/settings-jump";
 import { EnvironmentsPane } from "./settings/environments-page";
+import { usePluginSettingsEntries } from "./settings/plugin-settings-entries";
 import { SkillLibraryContent } from "@/agent-skills/library";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ComponentType, ReactNode } from "react";
@@ -168,7 +169,6 @@ import {
   getSection,
   isAvailable,
   panesForSection,
-  resolveSettingsTarget,
   type SettingsAvailabilityContext,
   type SettingsSectionId,
 } from "@/settings-catalog/catalog";
@@ -181,8 +181,14 @@ import {
   type SettingsSearchControls,
 } from "@/screens/settings/settings-scroll-page";
 import { useSettingsNavigation } from "@/screens/settings/use-settings-navigation";
-import { CombinedSettingsContext, type CombinedLayout } from "@/screens/settings/combined-layout";
+import {
+  CombinedSettingsContext,
+  EDITOR_MIN,
+  PROFILE_SPLIT,
+  type CombinedLayout,
+} from "@/screens/settings/combined-layout";
 import { visibleSettingsSections } from "@/screens/settings/navigation-model";
+import { useToolsDrillIn, type ToolsDrillIn } from "@/screens/settings/use-tools-drill-in";
 import { useSettingsSearchShortcut } from "@/screens/settings/use-settings-search-shortcut";
 
 // ---------------------------------------------------------------------------
@@ -209,19 +215,6 @@ const SECTION_ICONS: Record<SettingsSectionId, IconComponent> = {
   development: FlaskConical,
   about: Info,
 };
-
-type ToolsDrillIn = "skills" | "plugins";
-
-function drillInForPane(paneId: string | null | undefined): ToolsDrillIn | null {
-  if (paneId === "agents.skills") return "skills";
-  if (paneId === "plugins.plugins") return "plugins";
-  return null;
-}
-
-function initialToolsDrillIn(view: SettingsView): ToolsDrillIn | null {
-  if (view.kind !== "section") return null;
-  return drillInForPane(resolveSettingsTarget(view.section).pane);
-}
 
 /** The section a drill-in page belongs to, for the sidebar highlight. */
 function sectionForView(view: SettingsView): SettingsSectionId | null {
@@ -274,13 +267,14 @@ function useSettingsSections(context: SettingsAvailabilityContext): SettingsPage
   );
 }
 
-/** Catalog entries for this device, translated, plus live names such as environments. */
+/** Catalog entries for this device, translated, plus live names: environments and plugin screens. */
 function useSearchEntries(
   sections: readonly SettingsPageSection[],
   context: SettingsAvailabilityContext,
 ): ResolvedSettingsEntry[] {
   const { t } = useTranslation();
   const hosts = useHosts();
+  const pluginScreens = usePluginSettingsEntries();
   return useMemo(() => {
     const available = new Set(sections.flatMap((section) => section.panes.map((pane) => pane.id)));
     const breadcrumbFor = (paneId: string) => {
@@ -333,8 +327,9 @@ function useSearchEntries(
         });
       }
     }
+    entries.push(...pluginScreens.filter((entry) => available.has(entry.pane)));
     return entries;
-  }, [context, hosts, sections, t]);
+  }, [context, hosts, pluginScreens, sections, t]);
 }
 
 // ---------------------------------------------------------------------------
@@ -1611,7 +1606,7 @@ function SettingsDetailPane({
   onBackToWorkspace: () => void;
   onAddHost: () => void;
 }) {
-  const [bounds, setBounds] = useState<Omit<CombinedLayout, "hasBackHeader"> | null>(null);
+  const [bounds, setBounds] = useState<Pick<CombinedLayout, "width" | "height"> | null>(null);
   const handleLayout = useCallback((event: LayoutChangeEvent) => {
     const { width, height } = event.nativeEvent.layout;
     if (width > 0 && height > 0) {
@@ -1621,8 +1616,8 @@ function SettingsDetailPane({
     }
   }, []);
   const layout = useMemo(
-    () => (bounds ? { ...bounds, hasBackHeader } : null),
-    [bounds, hasBackHeader],
+    () => (bounds ? { ...bounds, hasBackHeader, searching } : null),
+    [bounds, hasBackHeader, searching],
   );
   return (
     <CombinedSettingsContext.Provider value={layout}>
@@ -1700,23 +1695,6 @@ function useSettingsJumpListener(
   );
 }
 
-function useToolsDrillIn(view: SettingsView) {
-  const routeToolsDrillIn = initialToolsDrillIn(view);
-  const [toolsDrillIn, setToolsDrillIn] = useState<ToolsDrillIn | null>(routeToolsDrillIn);
-  useEffect(() => {
-    setToolsDrillIn(routeToolsDrillIn);
-  }, [routeToolsDrillIn]);
-  const openToolsDrillIn = useCallback((target: ToolsDrillIn) => {
-    setToolsDrillIn(target);
-  }, []);
-  const closeToolsDrillIn = useCallback(() => {
-    setToolsDrillIn(null);
-  }, []);
-  return { toolsDrillIn, openToolsDrillIn, closeToolsDrillIn };
-}
-
-const EDITOR_MIN = 520;
-
 function useSettingsLayout(
   view: SettingsView,
   navigation: ReturnType<typeof useSettingsNavigation>,
@@ -1727,7 +1705,9 @@ function useSettingsLayout(
   const foldMenu =
     view.kind === "section" &&
     !isCompactLayout &&
-    width < SETTINGS_DESKTOP_SIDEBAR_WIDTH + EDITOR_MIN;
+    width <
+      SETTINGS_DESKTOP_SIDEBAR_WIDTH +
+        (request.section === "profiles" ? PROFILE_SPLIT : EDITOR_MIN);
   const [menuRequest, setMenuRequest] = useState<typeof request | null>(null);
   if (menuRequest && (!foldMenu || menuRequest !== request)) setMenuRequest(null);
   const menuOpen = foldMenu && menuRequest === request;
@@ -1761,7 +1741,6 @@ export default function SettingsScreen({
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const openShortcuts = useCallback(() => setShortcutsOpen(true), []);
   const closeShortcuts = useCallback(() => setShortcutsOpen(false), []);
-  const { toolsDrillIn, openToolsDrillIn, closeToolsDrillIn } = useToolsDrillIn(view);
   const [isPlaybackTestRunning, setIsPlaybackTestRunning] = useState(false);
   const [playbackTestResult, setPlaybackTestResult] = useState<string | null>(null);
   const isDesktopApp = isElectronRuntime();
@@ -1792,76 +1771,25 @@ export default function SettingsScreen({
     navigation,
     isCompactLayout,
   );
+  const { query, results, request } = navigation;
   const {
-    query,
-    search: navigationSearch,
-    results,
-    request,
-    handleSelectSection,
-    handleSelectResult,
-  } = navigation;
-  const selectSection = useCallback(
-    (section: SettingsSectionId) => {
-      closeToolsDrillIn();
-      closeShortcuts();
-      handleSelectSection(section);
-    },
-    [closeShortcuts, closeToolsDrillIn, handleSelectSection],
-  );
-  const selectResult = useCallback(
-    (entry: ResolvedSettingsEntry) => {
-      closeShortcuts();
-      const drillIn = drillInForPane(entry.pane);
-      if (drillIn) {
-        if (view.kind === "section") {
-          handleSelectResult(entry);
-          openToolsDrillIn(drillIn);
-        } else {
-          const href = buildSettingsSectionRoute(drillIn);
-          if (isCompactLayout) router.push(href);
-          else router.replace(href);
-        }
-        return;
-      }
-      closeToolsDrillIn();
-      handleSelectResult(entry);
-    },
-    [
-      closeShortcuts,
-      closeToolsDrillIn,
-      handleSelectResult,
-      isCompactLayout,
-      openToolsDrillIn,
-      router,
-      view.kind,
-    ],
-  );
-  // Enter picks the highlighted result the same way a tap does, drill-ins included.
-  const search = useMemo<SettingsSearchControls>(
-    () => ({
-      ...navigationSearch,
-      onSubmit: () => {
-        const chosen =
-          results.find((result) => result.entry.id === navigationSearch.activeResultId) ??
-          results[0];
-        if (chosen) selectResult(chosen.entry);
-      },
-    }),
-    [navigationSearch, results, selectResult],
-  );
-  const jumpTo = useCallback(
-    (target: SettingsJumpTarget) => {
-      const drillIn = drillInForPane(target.pane);
-      if (drillIn) {
-        navigation.jumpTo(target);
-        openToolsDrillIn(drillIn);
-        return;
-      }
-      closeToolsDrillIn();
-      navigation.jumpTo(target);
-    },
-    [closeToolsDrillIn, navigation, openToolsDrillIn],
-  );
+    drillIn: toolsDrillIn,
+    search,
+    openDrillIn: openToolsDrillIn,
+    closeDrillIn: closeToolsDrillIn,
+    selectSection,
+    selectResult,
+    jumpTo,
+  } = useToolsDrillIn({
+    view,
+    settingId,
+    installationRequested,
+    restartRequestId,
+    isCompactLayout,
+    hasHosts: availability.hasHosts,
+    navigation,
+    closeShortcuts,
+  });
   const headerSearch = useMemo(
     () =>
       hasBackHeader ? (

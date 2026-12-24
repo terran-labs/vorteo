@@ -165,6 +165,11 @@ export interface HostRuntimeSnapshot {
   agentDirectoryStatus: HostRuntimeAgentDirectoryStatus;
   agentDirectoryError: string | null;
   hasEverLoadedAgentDirectory: boolean;
+  /**
+   * True once every known way to this Host was tried in one round and none answered. It stays true
+   * through the retries that follow, during which each probe goes back to `pending`.
+   */
+  hasEverFailedToConnect?: boolean;
   probeByConnectionId: Map<string, ConnectionProbeState>;
   clientGeneration: number;
   connectionEpoch: number;
@@ -1178,6 +1183,7 @@ export class HostRuntimeController {
             authorizationGeneration: this.snapshot.authorizationGeneration + 1,
           });
         }
+        if (!nextConnectionId) this.updateSnapshot({ hasEverFailedToConnect: true });
         return;
       }
 

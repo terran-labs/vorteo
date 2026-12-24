@@ -16,6 +16,8 @@ export interface LiveRevision {
   ahead: number;
   /** The live checkout's commit when this record was written; older records lack it. */
   head?: string;
+  /** Present only while checking a staged live promotion in a cold browser. */
+  bootNonce?: string;
 }
 
 function readRecord(): unknown {
@@ -34,6 +36,7 @@ export function resolveLiveRevision(): LiveRevision | null {
       version: record.version,
       ahead: record.ahead,
       ...(typeof record.head === "string" && record.head ? { head: record.head } : {}),
+      ...(typeof record.bootNonce === "string" ? { bootNonce: record.bootNonce } : {}),
     };
   } catch {
     return null;

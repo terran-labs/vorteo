@@ -2302,7 +2302,7 @@ it.each(["before", "during", "before-metadata", "damaged"] as const)(
 );
 
 describe("agent directory pagination and stale cursor recovery", () => {
-  it("paginates cold agent bootstrap at limit 15 without sending an empty sync cursor", async () => {
+  it("paginates cold agent bootstrap in bounded pages without sending an empty sync cursor", async () => {
     const serverId = "cold-agent-paginated";
     serverIds.add(serverId);
     const client = new FakeDirectoryClient();
@@ -2332,7 +2332,7 @@ describe("agent directory pagination and stale cursor recovery", () => {
       scope: "active",
       sort: [{ key: "updated_at", direction: "desc" }],
       subscribe: {},
-      page: { limit: 15 },
+      page: { limit: 100 },
     });
     expect(client.lastAgentOptions).not.toHaveProperty("sync");
     directory.dispose();
@@ -2396,7 +2396,7 @@ describe("agent directory pagination and stale cursor recovery", () => {
       scope: "active",
       sort: [{ key: "updated_at", direction: "desc" }],
       subscribe: {},
-      page: { limit: 15 },
+      page: { limit: 100 },
     });
     expect(client.lastAgentOptions).not.toHaveProperty("sync");
     directory.dispose();
@@ -2466,7 +2466,7 @@ describe("agent directory pagination and stale cursor recovery", () => {
       scope: "active",
       sort: [{ key: "updated_at", direction: "desc" }],
       subscribe: {},
-      page: { limit: 15 },
+      page: { limit: 100 },
     });
     expect(client.lastAgentOptions).not.toHaveProperty("sync");
     // Stale agent cursor should be cleared once the paginated snapshot commits.
@@ -2474,7 +2474,7 @@ describe("agent directory pagination and stale cursor recovery", () => {
     directory.dispose();
   });
 
-  it("paginates across multiple cold pages at limit 15 without sync or duplicate subscribe", async () => {
+  it("paginates across multiple cold pages in bounded pages without sync or duplicate subscribe", async () => {
     const serverId = "cold-multi-page";
     serverIds.add(serverId);
     const seenQueries: unknown[] = [];
@@ -2535,12 +2535,12 @@ describe("agent directory pagination and stale cursor recovery", () => {
         scope: "active",
         sort: [{ key: "updated_at", direction: "desc" }],
         subscribe: {},
-        page: { limit: 15 },
+        page: { limit: 100 },
       },
       {
         scope: "active",
         sort: [{ key: "updated_at", direction: "desc" }],
-        page: { limit: 15, cursor: "cursor-2" },
+        page: { limit: 100, cursor: "cursor-2" },
       },
     ]);
     expect(
@@ -2689,7 +2689,7 @@ describe("agent directory pagination and stale cursor recovery", () => {
       scope: "active",
       sort: [{ key: "updated_at", direction: "desc" }],
       subscribe: {},
-      page: { limit: 15 },
+      page: { limit: 100 },
     });
     expect(client.lastAgentOptions).not.toHaveProperty("sync");
     directory.dispose();

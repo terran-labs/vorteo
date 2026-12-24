@@ -1,0 +1,7 @@
+### Fixes
+
+- The coordinator skill no longer tells an agent to open a new workspace for every helper thread, and says plainly that it grants no authority: the project's rules decide who may start threads, merge, publish, install or restart. The drawing skill renders with a browser already on the machine and never sends a page to an outside service.
+
+## Maintenance review
+
+Scope: text of `skills/paseo-coordinator/SKILL.md` and `skills/vorteo-drawing/SKILL.md`, and one line each in the two public skills pages. Review of the two new bundled skills against `AGENTS.md` and `docs/task-delivery.md` found that the coordinator skill told a thread to give each helper a worktree workspace through `create_workspace`, while the delegation rules keep helpers in the owner's workspace and allow a new workspace only for an agreed split. It also named no limit on its own authority. The skill now keeps helpers in the current workspace with separate git worktrees for concurrent edits, starts threads only where the task allows delegation and through `create_agent`, treats a profile with delegation off as "do it yourself", leaves merging, publishing, installing and restarting with whoever the project names, and asks for a lock guard test only where the project's testing rules allow one. The drawing skill no longer uses a Vorteo card name as example data, which its own third rule forbids, and names where its headless browser comes from. No code, wire or stored data changes. The inventory entry is updated; the README overview is unaffected.

@@ -307,12 +307,19 @@ export function defaultPaidUsageChoice(_providerType: string): PaidUsageAccountC
  * - `gateways`: whether such a move may land on a pay-per-use model gateway. `never`: no thread
  *   moves onto a gateway by itself. `profile`: only onto a gateway the thread's own profile
  *   lists. A gateway the profile does not list is never used.
+ * - `extraUsageMustBeOff`: COMPAT(rolloverExtraUsage), added 2026-12-24. Claude's usage reading
+ *   often does not say whether extra usage is on. False (the default): a thread still moves onto
+ *   a Pro or Max account whose reading is silent. True: only onto one whose reading says extra
+ *   usage is off. A reading that says it is on never takes a thread under either. Daemons that
+ *   follow the choice always report the key; clients show the control only when it is present
+ *   and send it only then, because an older daemon refuses an unknown key in a change.
  */
 export const USAGE_ROLLOVER_GATEWAY_CHOICES = ["never", "profile"] as const;
 export type UsageRolloverGatewayChoice = (typeof USAGE_ROLLOVER_GATEWAY_CHOICES)[number];
 export const UsageRolloverSchema = z.object({
   nextModel: z.boolean(),
   gateways: z.enum(USAGE_ROLLOVER_GATEWAY_CHOICES),
+  extraUsageMustBeOff: z.boolean().optional(),
 });
 export type UsageRollover = z.infer<typeof UsageRolloverSchema>;
 /**
@@ -323,6 +330,7 @@ export type UsageRollover = z.infer<typeof UsageRolloverSchema>;
 export const UsageRolloverPatchSchema = z.strictObject({
   nextModel: z.boolean().optional(),
   gateways: z.enum(USAGE_ROLLOVER_GATEWAY_CHOICES).optional(),
+  extraUsageMustBeOff: z.boolean().optional(),
 });
 export type UsageRolloverPatch = z.infer<typeof UsageRolloverPatchSchema>;
 // Owner decisions (16 December 2026): with nothing saved, a stopped thread continues on its

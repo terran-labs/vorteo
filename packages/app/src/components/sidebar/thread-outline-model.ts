@@ -266,6 +266,8 @@ export interface OpenThread {
   ancestorIds: ReadonlySet<string>;
 }
 
+export const NO_OPEN_THREAD: OpenThread = { agentId: null, ancestorIds: new Set() };
+
 /**
  * How a thread line draws against the open thread. A line is lit when its thread is on screen, or
  * when a helper below it is on screen while that helper's own line is not offered. A thread that

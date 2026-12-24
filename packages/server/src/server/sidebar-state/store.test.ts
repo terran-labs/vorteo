@@ -879,3 +879,23 @@ test("L1: sending the same set-up again writes nothing", async () => {
   expect(second.revision).toBe(first.revision);
   expect(events).toEqual([first.revision]);
 });
+
+test("a workspace's folder follows its automatic name, and a name a person gave it stays", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "sidebar-state-"));
+  directories.push(directory);
+  const store = new SidebarStateStore(path.join(directory, "sidebar.json"));
+  const at = "2026-12-23T00:00:00.000Z";
+  const folder = { id: "f", name: "garden-plans", parentId: null, createdAt: at };
+  await store.change({
+    type: "patch",
+    patch: { editId: "set-up", createIfAbsent: { host: { at, treeFolders: { f: folder } } } },
+  });
+  const rename = (name: string) =>
+    store.renameSpaceFolder({ folderId: "f", derivedNames: ["main", "garden-plans"], name });
+
+  expect((await rename("Garden path stones")).state?.treeFolders?.f?.name).toBe(
+    "Garden path stones",
+  );
+  await store.change({ type: "patch", patch: { treeFolderEdits: { f: { name: "Stones" } } } });
+  expect((await rename("Another name")).state?.treeFolders?.f?.name).toBe("Stones");
+});

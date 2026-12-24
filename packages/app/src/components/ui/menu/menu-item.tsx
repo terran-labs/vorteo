@@ -19,6 +19,7 @@ import { AdaptiveTextInput } from "@/components/adaptive-modal-sheet";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { isWeb } from "@/constants/platform";
+import { useIsBelowMd } from "@/styles/breakpoints";
 import type { Theme } from "@/styles/theme";
 import { hoverStyle } from "@/styles/hover";
 import { MenuDepthProvider, useMenuContext } from "./menu-context";
@@ -38,8 +39,8 @@ const successMapping = (theme: Theme) => ({ color: theme.colors.palette.green[50
  * A pointer aims; a thumb lands, so the row is sized by what is driving it. The split is on
  * breakpoint rather than on `presentation`, because the compact popover — what `compactMode`
  * defaults to — is worked with a thumb just as a sheet is, and would keep the desktop height if
- * the sheet were the thing being asked about. `md` is where `useIsCompactFormFactor` divides, so
- * this and the popover/sheet choice always turn over together.
+ * the sheet were the thing being asked about. The rows turn over at `md`, 600 wide; the
+ * popover/sheet choice is `useIsCompactFormFactor`'s and turns over at 500.
  *
  * On desktop the number is exactly the content: 18 line + 8 padding + 2 border. Leave the text's
  * `lineHeight` to the platform and the content outgrows `minHeight`, which then does nothing and
@@ -74,9 +75,14 @@ export type ActionStatus = "idle" | "pending" | "success";
  * It also carries the page's depth, so the two presentations cannot disagree about what a page is.
  */
 export function MenuPage({ depth, children }: PropsWithChildren<{ depth: number }>): ReactElement {
+  const isPhoneSize = useIsBelowMd();
+  const pageStyle = useMemo(
+    () => [styles.page, isPhoneSize ? styles.pagePhone : null],
+    [isPhoneSize],
+  );
   return (
     <MenuDepthProvider value={depth}>
-      <View style={styles.page}>{children}</View>
+      <View style={pageStyle}>{children}</View>
     </MenuDepthProvider>
   );
 }
@@ -101,7 +107,11 @@ export function MenuSeparator({
   style?: ViewStyle;
   testID?: string;
 }): ReactElement {
-  const separatorStyle = useMemo(() => [styles.separator, style], [style]);
+  const isPhoneSize = useIsBelowMd();
+  const separatorStyle = useMemo(
+    () => [styles.separator, isPhoneSize ? styles.separatorPhone : null, style],
+    [isPhoneSize, style],
+  );
   return <View style={separatorStyle} testID={testID} />;
 }
 
@@ -172,7 +182,15 @@ export function MenuTextField({
   const [focused, setFocused] = useState(false);
   const handleFocus = useCallback(() => setFocused(true), []);
   const handleBlur = useCallback(() => setFocused(false), []);
-  const fieldStyle = useMemo(() => [styles.field, focused ? styles.fieldFocused : null], [focused]);
+  const isPhoneSize = useIsBelowMd();
+  const fieldStyle = useMemo(
+    () => [
+      styles.field,
+      isPhoneSize ? styles.phoneHeight : null,
+      focused ? styles.fieldFocused : null,
+    ],
+    [focused, isPhoneSize],
+  );
   return (
     <View style={fieldStyle}>
       <AdaptiveTextInput
@@ -279,6 +297,7 @@ export function MenuItem({
   tooltip,
 }: PropsWithChildren<MenuItemProps>): ReactElement {
   const { selectItem } = useMenuContext("MenuItem");
+  const isPhoneSize = useIsBelowMd();
   const isPending = status === "pending" || loading;
   const isSuccess = status === "success";
   const isDisabled = disabled || isPending || isSuccess;
@@ -313,6 +332,7 @@ export function MenuItem({
     // focus never leaves a row stuck highlighted when the cursor moves away.
     ({ pressed, focused = false }: PressableStateCallbackType & { focused?: boolean }) => [
       styles.item,
+      isPhoneSize ? styles.phoneHeight : null,
       active ? styles.itemActive : null,
       isDisabled ? styles.itemDisabled : null,
       muted && !isDisabled ? styles.itemMuted : null,
@@ -320,7 +340,7 @@ export function MenuItem({
       !isWeb && focused && !isDisabled ? styles.itemHovered : null,
       pressed && !isDisabled ? styles.itemPressed : null,
     ],
-    [active, isDisabled, muted],
+    [active, isPhoneSize, isDisabled, muted],
   );
 
   const itemTextStyle = useMemo(
@@ -384,11 +404,19 @@ export function MenuItem({
   );
 }
 
+// The phone sizes are styles of their own, not `{ xs, md }` values. Those become `@media` rules on
+// the web, and a browser restyles every element on the page when such a rule comes or goes, which
+// it would with each menu that opens or closes.
 const styles = StyleSheet.create((theme) => ({
   page: {
     paddingVertical: theme.spacing[1],
-    paddingHorizontal: { xs: theme.spacing[2], md: 0 },
     gap: MENU_ROW_GAP,
+  },
+  pagePhone: {
+    paddingHorizontal: theme.spacing[2],
+  },
+  phoneHeight: {
+    minHeight: MENU_ITEM_HEIGHT.xs,
   },
   labelContainer: {
     paddingHorizontal: theme.spacing[3],
@@ -404,7 +432,9 @@ const styles = StyleSheet.create((theme) => ({
     height: 1,
     marginVertical: theme.spacing[1],
     backgroundColor: theme.colors.divider,
-    marginHorizontal: { xs: -theme.spacing[2], md: 0 },
+  },
+  separatorPhone: {
+    marginHorizontal: -theme.spacing[2],
   },
   // A hint with `trailing` is a key on the left edge and its value on the right, so the values
   // line up down the menu's right rail instead of ragging with the length of each key.
@@ -438,7 +468,7 @@ const styles = StyleSheet.create((theme) => ({
   item: {
     flexDirection: "row",
     alignItems: "center",
-    minHeight: MENU_ITEM_HEIGHT,
+    minHeight: MENU_ITEM_HEIGHT.md,
     gap: theme.spacing[2],
     marginHorizontal: theme.spacing[1],
     paddingHorizontal: theme.spacing[2],
@@ -454,7 +484,7 @@ const styles = StyleSheet.create((theme) => ({
   field: {
     flexDirection: "row",
     alignItems: "center",
-    minHeight: MENU_ITEM_HEIGHT,
+    minHeight: MENU_ITEM_HEIGHT.md,
     marginHorizontal: theme.spacing[1],
     paddingHorizontal: theme.spacing[2],
     paddingVertical: theme.spacing[1],

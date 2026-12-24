@@ -1,6 +1,8 @@
 import { createPortal } from "react-dom";
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
 import { AlertTriangle, Zap } from "lucide-react-native";
+import { documentSource, isLocalRecovery } from "./live-dev-document.web";
+import { useLiveDevButton } from "./live-dev-button";
 
 export interface LabPageStatusProps {
   ready: boolean;
@@ -385,20 +387,6 @@ const TITLE_STYLES = {
   danger: { ...TITLE_BASE, color: TONES.danger },
 } as const;
 
-function documentSource() {
-  if (typeof document === "undefined") return undefined;
-  const marker = document.getElementById("vorteo-live-dev-marker");
-  if (marker) return marker.dataset.state === "live" ? "live" : "static";
-  for (const script of Array.from(document.scripts)) {
-    if (!script.src) continue;
-    const url = new URL(script.src);
-    if (url.origin !== window.location.origin) continue;
-    if (url.pathname.endsWith(".bundle") && url.searchParams.get("dev") === "true") return "live";
-    if (url.pathname.startsWith("/_expo/static/js/")) return "static";
-  }
-  return undefined;
-}
-
 export function labPageDescription() {
   switch (documentSource()) {
     case "live":
@@ -408,10 +396,6 @@ export function labPageDescription() {
     default:
       return "This tab’s interface source could not be verified.";
   }
-}
-
-function isLocalRecovery() {
-  return ["localhost", "127.0.0.1", "[::1]"].includes(window.location.hostname);
 }
 
 function isSafeHttpsOrigin(value: string | null | undefined): value is string {
@@ -657,12 +641,37 @@ export function LabPageStatus({
     };
   }, [onUnlock]);
 
+  // A healthy live page needs no floating button while a sidebar draws the Live dev mark.
+  // Everything else gets the button back: a sidebar that is not drawn or that a live edit
+  // broke, and the app itself stopping, because the button works without the app.
+  const markDrawn = useLiveDevButton((button) => button.marks > 0);
+  const healthy = ready && !locked && markDrawn && documentSource() === "live";
+  useLayoutEffect(() => {
+    const marker = document.getElementById("vorteo-live-dev-marker");
+    if (!healthy || !marker) return;
+    marker.hidden = true;
+    return () => {
+      marker.hidden = false;
+    };
+  }, [healthy]);
+
+  // Read after every draw, because the coordinator's button stands outside React.
+  useEffect(() => {
+    const button = document.getElementById("vorteo-live-dev-marker") ?? ref.current;
+    useLiveDevButton.setState({ shown: button !== null && !button.hidden });
+  });
+  useEffect(() => () => useLiveDevButton.setState({ shown: false }), []);
+
   const openUnlock = useCallback(() => {
     if (ref.current) ref.current.open = false;
     onUnlock?.();
   }, [onUnlock]);
 
-  if (typeof document === "undefined" || document.getElementById("vorteo-live-dev-marker"))
+  if (
+    healthy ||
+    typeof document === "undefined" ||
+    document.getElementById("vorteo-live-dev-marker")
+  )
     return null;
 
   const copy = resolveClientIndicator({

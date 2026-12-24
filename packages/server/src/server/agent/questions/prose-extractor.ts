@@ -6,6 +6,7 @@ import type {
   QuestionMutation,
   QuestionOption,
 } from "@getpaseo/protocol/agent-questions";
+import type { MutableDaemonConfig } from "@getpaseo/protocol/messages";
 import { isTimelineTurnTrigger } from "@getpaseo/protocol/timeline-turn";
 import type { AgentTimelineItem, ToolCallTimelineItem } from "../agent-sdk-types.js";
 import type { ProjectedTimelineRow } from "../timeline-projection.js";
@@ -672,16 +673,16 @@ export function limitToOneModelCall<Run extends (...args: never[]) => Promise<un
 }
 
 export function createProseQuestionExtractor(options: {
-  /** The owner's switch, read at every turn end. */
-  isEnabled: () => boolean;
   agentManager: AgentManager;
   providerSnapshotManager: Pick<ProviderSnapshotManager, "listProviders">;
-  readDaemonConfig: () => StructuredGenerationDaemonConfig;
+  readDaemonConfig: () => StructuredGenerationDaemonConfig &
+    Pick<MutableDaemonConfig, "questionExtraction">;
   logger: StructuredGenerationLogger & { debug?: (obj: object, msg?: string) => void };
 }): ProseQuestionExtractor {
-  const { agentManager, providerSnapshotManager, readDaemonConfig, logger, isEnabled } = options;
+  const { agentManager, providerSnapshotManager, readDaemonConfig, logger } = options;
   return new ProseQuestionExtractor({
-    isEnabled,
+    // Off unless switched on: the check calls a model, so the owner chooses it.
+    isEnabled: () => readDaemonConfig().questionExtraction?.enabled === true,
     resolveProviders: async (cwd) => {
       const candidates = await resolveStructuredGenerationProviders({
         cwd,

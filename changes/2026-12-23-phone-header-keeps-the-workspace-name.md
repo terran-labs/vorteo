@@ -1,6 +1,6 @@
 ### Fixes
 
-- The phone header shows the workspace's name whole; the host's name gives way first, then the project's.
+- The second line of the phone header shows its first name whole; the host's name gives way first, then the project's.
 
 ## Maintenance review
 

@@ -52,7 +52,10 @@ export function managedWorkerHold(worker: ManagedWorkerFacts): WorkerHold | null
   });
 }
 
-/** Its only open question blocks a task, which every list shows as that task's wait. */
+/**
+ * One of its tasks waits, on an open question or a review, and no permission is pending. Every list
+ * shows that as Waiting, so its questions do not make it Needs input.
+ */
 function waitsForTaskAnswer(worker: ManagedWorkerFacts): boolean {
   return worker.taskState === "waiting" && (worker.pendingPermissionCount ?? 0) === 0;
 }

@@ -1,7 +1,7 @@
 import { useMemo, type ReactNode } from "react";
 import { CompactHeader } from "@/components/headers/compact-header";
 import type { WorkspaceTabDescriptor } from "@/screens/workspace/workspace-tabs-types";
-import { OpenTabTitle } from "./open-tab-title";
+import { OpenTabTitle, useTitleRepeatsWorkspace } from "./open-tab-title";
 import { WorkspaceHeaderProjectRow } from "@/screens/workspace/workspace-header-project-row";
 
 export { MobileWorkspaceTabSwitcher } from "./tab-switcher";
@@ -21,7 +21,8 @@ interface CompactWorkspaceHeaderProps {
 
 /**
  * The compact header with the workspace's project row and controls. It names what is open, with
- * the workspace on the line under it: a phone has no tab strip to show the thread's title.
+ * the workspace on the line under it: a phone has no tab strip to show the thread's title. A
+ * workspace that took its first thread's name is not named twice.
  */
 export function CompactWorkspaceHeader({
   isLoading,
@@ -33,7 +34,8 @@ export function CompactWorkspaceHeader({
   workspaceId,
   activeTab,
 }: CompactWorkspaceHeaderProps) {
-  const workspaceName = activeTab ? title : undefined;
+  const repeatsWorkspace = useTitleRepeatsWorkspace(activeTab, serverId, title);
+  const workspaceName = activeTab && !repeatsWorkspace ? title : undefined;
   const projectRow = useMemo(
     () => (
       <WorkspaceHeaderProjectRow
@@ -49,9 +51,14 @@ export function CompactWorkspaceHeader({
   const titleLine = useMemo(
     () =>
       activeTab ? (
-        <OpenTabTitle tab={activeTab} serverId={serverId} workspaceId={workspaceId} />
+        <OpenTabTitle
+          tab={activeTab}
+          serverId={serverId}
+          workspaceId={workspaceId}
+          testID={repeatsWorkspace ? "workspace-header-title" : "workspace-header-open-tab"}
+        />
       ) : null,
-    [activeTab, serverId, workspaceId],
+    [activeTab, repeatsWorkspace, serverId, workspaceId],
   );
 
   return (

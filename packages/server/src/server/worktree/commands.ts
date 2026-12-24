@@ -5,6 +5,7 @@ import {
   archiveByScope,
   resolveWorkspaceIdAtPath,
   type ArchiveDependencies,
+  type ArchiveResult,
   type ArchiveScope,
   type WorktreeFilesPolicy,
 } from "../workspace-archive-service.js";
@@ -112,6 +113,7 @@ export type ArchiveCommandResult =
   | {
       ok: true;
       removedAgents: string[];
+      directoryLeftBehind?: ArchiveResult["directoryLeftBehind"];
     }
   | {
       ok: false;
@@ -150,6 +152,7 @@ export async function archiveCommand(
     return {
       ok: true,
       removedAgents: result.archivedAgentIds,
+      ...(result.directoryLeftBehind ? { directoryLeftBehind: result.directoryLeftBehind } : {}),
     };
   }
 
@@ -176,6 +179,7 @@ export async function archiveCommand(
   return {
     ok: true,
     removedAgents: result.archivedAgentIds,
+    ...(result.directoryLeftBehind ? { directoryLeftBehind: result.directoryLeftBehind } : {}),
   };
 }
 

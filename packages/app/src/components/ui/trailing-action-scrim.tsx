@@ -4,41 +4,16 @@ import Svg, { Defs, LinearGradient as SvgLinearGradient, Rect, Stop } from "reac
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import type { SurfaceBackdrop } from "@/styles/surface-backdrop";
 import type { Theme } from "@/styles/theme";
+import {
+  SCRIM_FADE_WIDTH,
+  SCRIM_FRAMES,
+  SCRIM_STYLE,
+  STOPS_BY_VARIANT,
+  type ScrimVariant,
+  type TrailingActionScrimProps,
+} from "./trailing-action-scrim-stops";
 
-export const SCRIM_WIDTH = 48;
-export const SCRIM_FADE_WIDTH = 24;
-const SCRIM_SOLID_OFFSET = "50%";
-
-const DEFAULT_STOPS = [
-  { offset: "0%", opacity: 0 },
-  { offset: "8.333%", opacity: 0.074 },
-  { offset: "16.667%", opacity: 0.259 },
-  { offset: "25%", opacity: 0.5 },
-  { offset: "33.333%", opacity: 0.741 },
-  { offset: "41.667%", opacity: 0.926 },
-  { offset: SCRIM_SOLID_OFFSET, opacity: 1 },
-  { offset: "100%", opacity: 1 },
-] as const;
-
-const FADE_ONLY_STOPS = [
-  { offset: "0%", opacity: 0 },
-  { offset: "16.667%", opacity: 0.074 },
-  { offset: "33.333%", opacity: 0.259 },
-  { offset: "50%", opacity: 0.5 },
-  { offset: "66.667%", opacity: 0.741 },
-  { offset: "83.333%", opacity: 0.926 },
-  { offset: "100%", opacity: 1 },
-] as const;
-
-type ScrimVariant = "default" | "fade" | "cover";
-
-// `cover` runs the fade over its first `SCRIM_FADE_WIDTH` pixels whatever its width, then holds
-// the surface, so every action laid past the fade stands on a solid fill.
-const STOPS_BY_VARIANT = {
-  default: DEFAULT_STOPS,
-  fade: FADE_ONLY_STOPS,
-  cover: FADE_ONLY_STOPS,
-} as const;
+export { SCRIM_FADE_WIDTH, SCRIM_WIDTH } from "./trailing-action-scrim-stops";
 
 const PROPORTIONAL_SPAN = { x1: "0%", y1: "0%", x2: "100%", y2: "0%" } as const;
 const COVER_SPAN = {
@@ -105,16 +80,7 @@ export function TrailingActionScrim({
   backdrop,
   variant = "default",
   testID,
-}: {
-  backdrop: SurfaceBackdrop;
-  /**
-   * `"fade"` renders a 24px relative 0→100% fade strip to sit beside a variable-width solid rail.
-   * `"cover"` fills its parent: a 24px fade, then the solid surface under however many actions
-   * follow. Leave the fade's width clear before the first action.
-   */
-  variant?: ScrimVariant;
-  testID?: string;
-}) {
+}: TrailingActionScrimProps) {
   // React-generated ids contain characters that are invalid inside SVG fragment references.
   const gradientId = `trailing-action-scrim-${useId().replace(/[^a-zA-Z0-9_-]/g, "")}`;
   return (
@@ -128,20 +94,4 @@ export function TrailingActionScrim({
   );
 }
 
-const SCRIM_STYLE = { default: "scrim", fade: "fadeStrip", cover: "cover" } as const;
-
-const styles = StyleSheet.create({
-  cover: { position: "absolute", top: 0, bottom: 0, left: 0, right: 0 },
-  scrim: {
-    position: "absolute",
-    top: 0,
-    bottom: 0,
-    right: 0,
-    width: SCRIM_WIDTH,
-  },
-  fadeStrip: {
-    position: "relative",
-    width: SCRIM_FADE_WIDTH,
-    alignSelf: "stretch",
-  },
-});
+const styles = StyleSheet.create(SCRIM_FRAMES);

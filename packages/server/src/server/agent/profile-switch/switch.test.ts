@@ -4731,6 +4731,35 @@ test.each([false, true, null])(
   },
 );
 
+// The daemon adds Computer Use to a thread with Nodes; no provider lists it, and a switch keeps it.
+test("a thread carrying the daemon's Computer Use feature can switch account", async () => {
+  const { workdir, storage, manager, codex, second, cleanup } = await fixture();
+  try {
+    const agent = await manager.createAgent(
+      {
+        provider: codex.provider,
+        cwd: workdir,
+        model: "model",
+        featureValues: { computer_use: false },
+      },
+      undefined,
+      { workspaceId: undefined },
+    );
+    const result = await switchAgentProfileCommand(
+      switchDependencies(manager, storage),
+      { agentId: agent.id, provider: second.provider, explanation: "Continue execution" },
+      { includeResult: true },
+    );
+    expect(result).toMatchObject({ outcome: "switched" });
+    expect(manager.getAgent(agent.id)?.config.featureValues).toMatchObject({
+      computer_use: false,
+    });
+    await manager.closeAgent(agent.id);
+  } finally {
+    cleanup();
+  }
+});
+
 test("profile switch clears usageLimitHold and wakes waiting queued messages on the new account", async () => {
   const { workdir, storage, manager, codex, second, cleanup } = await fixture();
   const wakes: string[] = [];

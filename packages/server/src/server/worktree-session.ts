@@ -245,6 +245,7 @@ export async function handlePaseoWorktreeArchiveRequest(
       payload: {
         success: true,
         removedAgents: result.removedAgents,
+        ...(result.directoryLeftBehind ? { directoryLeftBehind: result.directoryLeftBehind } : {}),
         error: null,
         requestId,
       },

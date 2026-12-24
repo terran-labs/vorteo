@@ -517,6 +517,27 @@ export class SidebarStateStore {
     return operation;
   }
 
+  /** Renames a workspace's folder while it still has one of the names the set-up derives. */
+  renameSpaceFolder(input: {
+    folderId: string;
+    derivedNames: readonly string[];
+    name: string;
+  }): Promise<SidebarStateSnapshot> {
+    const { folderId, derivedNames, name } = input;
+    const operation = this.pending.then(async () => {
+      const previous = await this.load();
+      const folder = previous.state?.treeFolders?.[folderId];
+      if (!folder || !derivedNames.some((derived) => derived.trim() === folder.name))
+        return previous;
+      return this.commitChange({
+        type: "patch",
+        patch: { treeFolderEdits: { [folderId]: { name } } },
+      });
+    });
+    this.pending = operation.catch(() => undefined);
+    return operation;
+  }
+
   private async commitChange(change: SidebarStateChange): Promise<SidebarStateSnapshot> {
     const previous = await this.load();
     if (change.type === "initialize" && previous.state !== null) return previous;

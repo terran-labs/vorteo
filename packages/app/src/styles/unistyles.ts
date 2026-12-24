@@ -1,15 +1,10 @@
 import { StyleSheet } from "react-native-unistyles";
+import { BREAKPOINTS } from "./breakpoints";
 import { REGISTERED_THEMES } from "./theme";
 
 StyleSheet.configure({
   themes: REGISTERED_THEMES,
-  breakpoints: {
-    xs: 0,
-    sm: 576,
-    md: 600,
-    lg: 992,
-    xl: 1200,
-  },
+  breakpoints: BREAKPOINTS,
   settings: {
     initialTheme: "dark",
   },

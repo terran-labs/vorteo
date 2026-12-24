@@ -34,7 +34,7 @@ async function openMetadataGenerationSettings(page: Page) {
   await openSettingsHost(page, serverId);
   await openHostSection(page, serverId, "metadata");
   // 537b619e2 folded the Metadata page into the single Settings page as the
-  // "Metadata generation" pane.
+  // "Auto-name threads" pane.
   await expect(metadataSection(page)).toBeVisible();
 }
 
@@ -60,7 +60,7 @@ test("chooses a metadata model and can return to automatic selection", async ({
 
   // The section explains itself through the header's info tooltip, not a paragraph.
   await expect(page.getByTestId("metadata-generation-settings-info")).toHaveAccessibleName(
-    "About Metadata generation",
+    "About Auto-name threads",
   );
   await expect(modeChoice(page, "Automatic")).toHaveAttribute("aria-checked", "true");
   await page.screenshot({

@@ -624,7 +624,8 @@ it("delivers answers once in order behind existing follow-ups", async () => {
         throw error;
       },
     });
-    await expect.poll(() => delivered.length).toBe(4);
+    // The queue is empty only once the last delivery is saved; its folder is deleted below.
+    await expect.poll(async () => (await service.read("agent")).items.length).toBe(0);
     expect(delivered).toEqual([
       "Regular follow-up 1",
       "Regular follow-up 2",
@@ -749,10 +750,13 @@ it("holds a backlog across stop and switch, preserving order and a pause after f
       expect(delivered).toEqual([]);
       provider = "new";
     });
-    await expect.poll(async () => (await service.read("agent")).items.length).toBe(0);
+    // Every message is synced to disk several times, so 38 of them take longer than a poll's second.
+    await expect
+      .poll(async () => (await service.read("agent")).items.length, { timeout: 20_000 })
+      .toBe(0);
     expect(delivered).toEqual([...ids, "last", "tail"].map((id) => "new" + id));
   } finally {
     service.close();
     await rm(root, { recursive: true, force: true });
   }
-});
+}, 30_000);

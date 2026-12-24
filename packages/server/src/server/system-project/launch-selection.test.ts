@@ -8,7 +8,7 @@ import {
   type ProviderUsage,
 } from "@getpaseo/protocol/messages";
 
-import { launchAttempts, resolveDefaultLaunch } from "./launch-selection.js";
+import { launchAttempts, profileProvider, resolveDefaultLaunch } from "./launch-selection.js";
 
 const installation = {
   installationId: "4c07b582-7d41-4be4-9725-36f975708983",
@@ -82,6 +82,21 @@ const automaticInstallation = (patch: Partial<MutableDaemonConfig> = {}) =>
     installationPrimaryConnectionAutomatic: true,
     ...patch,
   });
+
+test("a deleted profile's id gives the provider of the profile that took it over", () => {
+  const admitted = {
+    mcp: { injectIntoAgents: false },
+    providers: {},
+    profileLibrary: {
+      version: 2 as const,
+      defaultProfileId: "shared-profile/codex/coder",
+      aliases: { "shared-profile/claude/planner": "shared-profile/codex/coder" },
+      profiles: [{ id: "shared-profile/codex/coder", name: "Coder", provider: "codex" }],
+    },
+  };
+  expect(profileProvider("shared-profile/claude/planner", admitted)).toBe("codex");
+  expect(profileProvider("shared-profile/codex/coder", admitted)).toBe("codex");
+});
 
 describe("resolveDefaultLaunch", () => {
   test("Automatic admits a standing profile without retrying an exhausted bare account", async () => {
