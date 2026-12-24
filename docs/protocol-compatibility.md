@@ -167,7 +167,17 @@ check needs no new enum value.
 Only requests carrying `explanation`, which the agent tool and CLI always send, preserve the
 source's permission mode, thinking option and features, and refuse targets that cannot offer
 them, including any target in another provider family. App switches send no explanation and
-keep their earlier behaviour, including switches between provider families.
+are never refused over a permission mode or thinking level. Within one provider family they
+keep each of the thread's settings the target offers. Between provider families an app switch
+still takes the target's defaults.
+
+Every switch records what it could not keep in the switch marker's optional `settingsNotKept`
+array (`kind` of `mode`, `thinking` or `feature`, the `id`, and an optional `label`); those
+settings take the target's default. Older clients ignore the field, and older hosts never send
+it. The result's optional `droppedFeatures` lists the same features by id. A feature that is on
+and not offered is refused instead of dropped when the request sets the optional
+`strictFeatures`, and always when the feature restricts the thread, as Codex Plan mode does. An
+older host strips `strictFeatures` and refuses such a switch anyway, so it needs no gate.
 
 ### Skill refresh in hosted sessions
 
