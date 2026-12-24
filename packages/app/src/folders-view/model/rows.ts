@@ -455,7 +455,8 @@ interface PendingRow<T extends FolderViewThread> {
 
 /** The tree as one flat list with depth, for a single virtual list. A collapsed folder hides its contents. */
 export function flattenFolderTree<T extends FolderViewThread>(
-  tree: FolderTree<T>,
+  tree: Pick<FolderTree<T>, "children">,
+  topDepth = 0,
 ): FolderViewRow<T>[] {
   const rows: FolderViewRow<T>[] = [];
   const pending: PendingRow<T>[] = [];
@@ -464,7 +465,7 @@ export function flattenFolderTree<T extends FolderViewThread>(
       pending.push({ node: nodes[index]!, depth, under });
     }
   }
-  queue(tree.children, 0, null);
+  queue(tree.children, topDepth, null);
   while (pending.length > 0) {
     const { node, depth, under } = pending.pop()!;
     if (node.kind === "folder") {

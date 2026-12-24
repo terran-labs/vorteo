@@ -418,6 +418,7 @@ export function DraggableTreeList<T, P extends DraggableTreePlacement>({
             previousDepth: gesture.placement?.depth ?? null,
           });
     gesture.placement = placement;
+    drop.onOver?.(gesture.overExternal ? null : placement);
     const next =
       placement && !gesture.overExternal
         ? indicatorFor({

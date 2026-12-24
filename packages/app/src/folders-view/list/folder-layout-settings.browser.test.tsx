@@ -374,6 +374,28 @@ async function moveMouse(clientX: number, clientY: number): Promise<void> {
   });
 }
 
+it("opens a closed folder while a dragged thread is held over it, until the drag ends", async () => {
+  useSidebarFolderStore.setState({ treeCollapsed: { kitchen: true } });
+  const container = mountSidebar([asking, loose], {});
+  expect(drawnThreads(container)).toEqual(["loose"]);
+  const row = find(container, "sidebar-workspace-thread-loose")!;
+  const from = row.getBoundingClientRect();
+  const folder = find(container, "folder-sidebar-folder-kitchen")!.getBoundingClientRect();
+  const x = from.left + 30;
+  await act(async () => {
+    const at = { clientX: x, clientY: from.top + 8, button: 0, bubbles: true };
+    row.dispatchEvent(new MouseEvent("mousedown", at));
+  });
+  await moveMouse(x, from.top + 18);
+  await moveMouse(x, folder.top + folder.height / 2);
+  await vi.waitFor(() => expect(drawnThreads(container)).toContain("asking"), { timeout: 3000 });
+  await act(async () => {
+    document.dispatchEvent(new KeyboardEvent("keydown", { code: "Escape", bubbles: true }));
+  });
+  await vi.waitFor(() => expect(drawnThreads(container)).toEqual(["loose"]));
+  expect(useSidebarFolderStore.getState().treeCollapsed).toEqual({ kitchen: true });
+});
+
 /** The browser tests' stand-in for Unistyles has one theme object and no way to update it. */
 function dockLook(): void {
   const theme = UnistylesRuntime.getTheme();

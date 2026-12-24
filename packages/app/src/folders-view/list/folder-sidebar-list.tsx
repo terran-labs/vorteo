@@ -7,9 +7,9 @@ import {
   type ReactElement,
   type ReactNode,
 } from "react";
+import { useIsDockedChrome } from "@/appearance/shape";
 import type { DraggableListTreeDrop } from "@/components/draggable-list.types";
 import type { SidebarDropPlacement } from "@/sidebar-drop/resolve";
-import { useIsDockedChrome } from "@/appearance/shape";
 import { SidebarAgentListSkeleton } from "@/components/sidebar-agent-list-skeleton";
 import {
   useSidebarListReachReporter,
@@ -58,6 +58,7 @@ import {
   type FolderMenuRow,
   type OpenThreadInList,
 } from "./drawn-rows";
+import { useFoldersOpenedByDrag } from "./drag-open";
 import { FolderRow } from "./folder-row";
 import { FolderPreviewProvider, FolderRowHoverCard } from "./folder-rail-preview";
 import { useFolderRequestControls } from "./folder-sidebar-controls";
@@ -449,7 +450,9 @@ export function FolderSidebarList({
     projectFolders: focus.projectFolders,
     leaveFocus: () => focus.controller.focusOn(null),
   });
-  const rows = useListRows(focus, sidebar.finished);
+  const dragOpen = useFoldersOpenedByDrag(focus.rows);
+  const shownFocus = useMemo(() => ({ ...focus, rows: dragOpen.rows }), [dragOpen.rows, focus]);
+  const rows = useListRows(shownFocus, sidebar.finished);
   const openSpace = useSpaceTap({
     tree: sidebar.tree,
     spaces: allWorkspaceEntriesByKey,
@@ -463,6 +466,8 @@ export function FolderSidebarList({
     actions: sidebar.actions,
     baseLevel: focus.levelOffset,
     onRefused: (words) => archiveAwareToasts(toast).error(words),
+    onHoldOver: dragOpen.holdOver,
+    onDragEnd: dragOpen.closeAgain,
   });
   const controls = useFolderRequestControls({
     treeState: sidebar.treeState,
@@ -484,7 +489,7 @@ export function FolderSidebarList({
         <FolderSidebarRows
           presentation={sidebar}
           summaries={sidebar.summaries}
-          focus={focus}
+          focus={shownFocus}
           rows={rows}
           // A focused thread's rows are its own threads, which have no place to be dropped into.
           treeDrop={focus.thread ? undefined : treeDrop}

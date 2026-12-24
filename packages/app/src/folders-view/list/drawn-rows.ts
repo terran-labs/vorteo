@@ -194,6 +194,7 @@ export function drawFolderRows(input: DrawFolderRowsInput): DrawnFolderListRow[]
         hasChildren: children.length > 0,
         state: rollup?.state ?? null,
         threadCount: rollup?.threadCount ?? 0,
+        // A folder held open during a drag is folded in the tree but not in its row.
         summary: collapsed ? (summaries.get(folder.id) ?? null) : null,
         // An open Project leaves it to the folders in it, as its row always did.
         wantsYou: rollup?.wantsYou === true && (collapsed || facts.project === undefined),

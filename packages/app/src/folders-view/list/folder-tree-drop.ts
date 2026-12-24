@@ -37,6 +37,10 @@ interface FolderTreeDropInput<T extends FolderViewThread> {
   baseLevel: number;
   /** Shows why a drop was refused or did not go through. */
   onRefused: (words: string) => void;
+  /** The closed folder the dragged row is held over, or null. */
+  onHoldOver: (folderId: string | null) => void;
+  /** Called after a drop or a cancel. */
+  onDragEnd: () => void;
 }
 
 function liveFolderParent(folderId: string): string | null | undefined {
@@ -78,6 +82,12 @@ export function useFolderTreeDrop<T extends FolderViewThread>(
       depthOf: (row) => row.depth,
       outside: "cancel",
       resolve: (drop) => folderDropPlacement({ index, drop }),
+      onOver: (placement) => {
+        const into = placement?.mode === "into" ? placement.container : null;
+        const over = into === null ? undefined : byKey.get(into);
+        const closed = over?.kind === "folder" && over.node.collapsed;
+        latest.current.onHoldOver(closed ? over.node.folder.id : null);
+      },
       onDrop: (activeKey, placement) => {
         const dragged = byKey.get(activeKey);
         if (!dragged) return;
@@ -102,7 +112,7 @@ export function useFolderTreeDrop<T extends FolderViewThread>(
         void dropAndReport({ drop, ports, onRefused });
       },
       onDragStart: () => {},
-      onDragEnd: () => {},
+      onDragEnd: () => latest.current.onDragEnd(),
     };
   }, [rows, baseLevel]);
 }
