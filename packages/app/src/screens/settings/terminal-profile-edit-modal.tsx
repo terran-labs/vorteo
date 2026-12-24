@@ -165,6 +165,7 @@ export function TerminalProfileEditModal({
   );
   return (
     <AdaptiveModalSheet
+      compactFullScreen
       visible={visible}
       header={sheetHeader}
       onClose={handleCancel}

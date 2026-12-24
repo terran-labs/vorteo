@@ -263,7 +263,13 @@ export function PluginLogsSheet({
   }
 
   return (
-    <AdaptiveModalSheet header={header} visible onClose={onClose} testID="plugin-logs-sheet">
+    <AdaptiveModalSheet
+      compactFullScreen
+      header={header}
+      visible
+      onClose={onClose}
+      testID="plugin-logs-sheet"
+    >
       {content}
     </AdaptiveModalSheet>
   );

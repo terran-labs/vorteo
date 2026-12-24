@@ -53,8 +53,6 @@ export interface WebPushMessage {
 }
 
 export interface WebPushSendOptions {
-  /** App installs that are on screen now; they already show what the push would announce. */
-  skipClientIds: ReadonlySet<string>;
   /**
    * Lets the push service replace an undelivered message about the same subject. At most 32
    * URL-safe base64 characters (RFC 8030).
@@ -145,11 +143,8 @@ export function createWebPush(options: {
         logger.warn({ bytes: plaintext.length }, "Push message is too large to send");
         return;
       }
-      const targets = store
-        .list()
-        .filter((target) => !sendOptions.skipClientIds.has(target.clientId));
       await Promise.all(
-        targets.map((target) =>
+        store.list().map((target) =>
           deliver(target, plaintext, sendOptions.topic).catch((err) => {
             logger.warn(
               { err, pushService: new URL(target.endpoint).hostname },

@@ -1,0 +1,7 @@
+### Fixes
+
+- A usage reading kept through a failed check is no longer shown after the account changes. After a usage reset, a new sign-in, a reconnect or switching the account, nothing read before is shown, reused during a back-off or kept from a check that was still running, so one person's plan and usage can never stand in for another's. A kept reading also ages out while a failed check is being reused, not only when the next check fails.
+
+## Maintenance review
+
+Independent review of the kept-reading change. `ProviderUsageService.lastReading` now holds each check as it was answered and the stand-in is applied at every hand-out; `invalidate()` means the account changed and drops the reading, its back-off and the last good reading, and a check that began before it is neither stored nor kept (`accountGeneration`). The new `checkAgain()` is the old meaning, look again at the same account, and keeps the readings; the usage-stop observer and the resume service's recovery call it. Billing memory in `account-order/owner-send.ts` is dated by the reading's own time. The last good readings file is written with `writeJsonFileAtomic`. The kept-reading test now reads in the background, where the fault was hidden by the owner's refresh, and the in-flight test covers a good reading that began before the change. Claude's own throttled reading in `providers/claude.ts` is not touched here; the reset change clears it. The inventory's kept-reading sentence names what forgets a reading. README unaffected.

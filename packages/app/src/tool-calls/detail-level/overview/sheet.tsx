@@ -1,16 +1,23 @@
 import { useCallback, useEffect, useRef, type ReactNode } from "react";
-import { Pressable, Text, View } from "react-native";
+import { Text, View } from "react-native";
 import { type BottomSheetScrollViewMethods } from "@gorhom/bottom-sheet";
 import { BottomSheetScrollView } from "@/components/ui/scroll-view";
-import { Wrench, X } from "lucide-react-native";
+import { Wrench } from "lucide-react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { useTranslation } from "react-i18next";
 import {
   SheetVisibleFrame,
   type ContextBridge,
   useIsolatedBottomSheetVisibility,
 } from "@/components/ui/isolated-bottom-sheet-modal";
-import { ToolCallSheetModal, useToolCallSheetContextBridge } from "@/components/tool-call-sheet";
+import { useFullScreenSheetEscape } from "@/components/ui/isolated-bottom-sheet-modal/use-full-screen-escape";
+import {
+  TOOL_CALL_SHEET_FRAME,
+  ToolCallSheetCloseButton,
+  ToolCallSheetModal,
+  useToolCallSheet,
+  useToolCallSheetContextBridge,
+} from "@/components/tool-call-sheet";
+import { OverlayLayerProvider } from "@/lib/overlay-root";
 import { useToolCallExpansionContextBridge } from "@/tool-calls/expansion-context";
 import type { Theme } from "@/styles/theme";
 import { useStickToBottomScroll } from "./stick-to-bottom";
@@ -24,9 +31,7 @@ interface OverviewToolCallGroupSheetProps {
 
 const SNAP_POINTS = ["60%", "95%"];
 const ThemedWrench = withUnistyles(Wrench);
-const ThemedX = withUnistyles(X);
 const foregroundMapping = (theme: Theme) => ({ color: theme.colors.foreground });
-const foregroundMutedMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 
 export function OverviewToolCallGroupSheet({
   visible,
@@ -34,8 +39,9 @@ export function OverviewToolCallGroupSheet({
   children,
   onClose,
 }: OverviewToolCallGroupSheetProps) {
-  const { t } = useTranslation();
   const scrollRef = useRef<BottomSheetScrollViewMethods>(null);
+  const { fullScreen } = useToolCallSheet();
+  const layer = useFullScreenSheetEscape(fullScreen && visible, onClose);
   const sheetContextBridge = useToolCallSheetContextBridge();
   const expansionContextBridge = useToolCallExpansionContextBridge();
   const contextBridge = useCallback<ContextBridge>(
@@ -62,6 +68,7 @@ export function OverviewToolCallGroupSheet({
     <ToolCallSheetModal
       ref={sheetRef}
       contextBridge={contextBridge}
+      fullScreen={fullScreen}
       snapPoints={SNAP_POINTS}
       index={0}
       enableDynamicSizing={false}
@@ -70,39 +77,33 @@ export function OverviewToolCallGroupSheet({
       backdropOpacity={0.5}
       enablePanDownToClose
     >
-      <SheetVisibleFrame>
-        <View style={styles.container} testID="tool-call-group-sheet">
-          <View style={styles.header}>
-            <View style={styles.headerLeft}>
-              <ThemedWrench size={20} uniProps={foregroundMapping} />
-              <Text
-                style={styles.headerTitle}
-                numberOfLines={2}
-                testID="tool-call-group-sheet-summary"
-              >
-                {summary}
-              </Text>
+      <OverlayLayerProvider layer={fullScreen ? layer : 0}>
+        <SheetVisibleFrame fullScreenFrame={TOOL_CALL_SHEET_FRAME}>
+          <View style={styles.container} testID="tool-call-group-sheet">
+            <View style={styles.header}>
+              <View style={styles.headerLeft}>
+                <ThemedWrench size={20} uniProps={foregroundMapping} />
+                <Text
+                  style={styles.headerTitle}
+                  numberOfLines={2}
+                  testID="tool-call-group-sheet-summary"
+                >
+                  {summary}
+                </Text>
+              </View>
+              <ToolCallSheetCloseButton onClose={onClose} testID="tool-call-group-sheet-close" />
             </View>
-            <Pressable
-              onPress={onClose}
-              style={styles.closeButton}
-              accessibilityRole="button"
-              accessibilityLabel={t("common.actions.close")}
-              testID="tool-call-group-sheet-close"
+            <BottomSheetScrollView
+              ref={scrollRef}
+              style={styles.content}
+              onScroll={handleScroll}
+              onContentSizeChange={handleContentSizeChange}
             >
-              <ThemedX size={20} uniProps={foregroundMutedMapping} />
-            </Pressable>
+              <View style={styles.contentContainer}>{children}</View>
+            </BottomSheetScrollView>
           </View>
-          <BottomSheetScrollView
-            ref={scrollRef}
-            style={styles.content}
-            onScroll={handleScroll}
-            onContentSizeChange={handleContentSizeChange}
-          >
-            <View style={styles.contentContainer}>{children}</View>
-          </BottomSheetScrollView>
-        </View>
-      </SheetVisibleFrame>
+        </SheetVisibleFrame>
+      </OverlayLayerProvider>
     </ToolCallSheetModal>
   );
 }
@@ -132,9 +133,6 @@ const styles = StyleSheet.create((theme) => ({
     fontWeight: theme.fontWeight.medium,
     color: theme.colors.foreground,
     flex: 1,
-  },
-  closeButton: {
-    padding: theme.spacing[2],
   },
   content: {
     flex: 1,

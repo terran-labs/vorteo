@@ -222,6 +222,7 @@ export function AppDiagnosticSheet({
 
   return (
     <AdaptiveModalSheet
+      compactFullScreen
       header={header}
       visible={visible}
       onClose={onClose}

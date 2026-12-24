@@ -1,4 +1,4 @@
-import { mkdtemp, rm, symlink } from "node:fs/promises";
+import { appendFile, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
@@ -47,10 +47,13 @@ interface Daemon {
 
 let home: string;
 let clock: number;
+/** Runs on whatever the clock is set to. */
+let elapsed: number;
 
 beforeEach(async () => {
   home = await mkdtemp(path.join(os.tmpdir(), "paseo-run-service-"));
   clock = Date.parse("2026-01-02T03:04:05.000Z");
+  elapsed = 0;
 });
 
 afterEach(async () => {
@@ -82,6 +85,7 @@ function boot(claims?: WorkClaims): Daemon {
   daemon.service = createRunService({
     home,
     now: () => new Date(clock),
+    elapsedMs: () => elapsed,
     actions: new Set(),
     claimsFor: claims ? () => claims : undefined,
     onProblem: (problem) => daemon.problems.push(problem),
@@ -168,7 +172,8 @@ it("runs a saved graph from a thread's call to its end, and across a daemon rest
   expect(await first.service.viewRun(runId, { agentId: "stranger", labels: {} })).toBeNull();
   const poser = { ...threadOf(build), agentId: "thread-Poser" };
   expect((await first.service.finishStep(poser, DONE)).kind).toBe("refused");
-  expect((await first.service.stopRun(runId, "stranger")).kind).toBe("refused");
+  const stranger = { kind: "thread", agentId: "stranger" } as const;
+  expect((await first.service.stopRun(runId, stranger)).kind).toBe("refused");
 
   expect(await first.service.finishStep(threadOf(build), DONE)).toEqual({ kind: "accepted" });
   expect(await first.service.finishStep(threadOf(build), DONE)).toEqual({
@@ -259,10 +264,49 @@ it("asks again when a question could not be put to You the first time", async ()
   await expect.poll(() => daemon.waits).toEqual([5_000, 5_000]);
 });
 
+it("lists every run for the owner, the damaged ones too, and lets the owner stop any of them", async () => {
+  const daemon = boot();
+  await daemon.service.saveGraph(DRAFT);
+  const start = async (runKey: string) => {
+    clock += 1_000;
+    const verdict = await daemon.service.startRun({ ...START, runKey });
+    if (verdict.kind !== "started") throw new Error(verdict.kind);
+    await expect
+      .poll(async () => (await daemon.service.summarizeRun(verdict.runId))?.threadIds)
+      .toEqual(["thread-Build"]);
+    return verdict.runId;
+  };
+  const stopped = await start("stopped");
+  const badMove = await start("bad move");
+  const badStart = await start("bad start");
+  const atWork = await start("at work");
+  await appendFile(path.join(home, "runs", badMove, "moves.jsonl"), "not a move\n");
+  await writeFile(path.join(home, "runs", badStart, "run.json"), "{}");
+
+  const heard: string[] = [];
+  daemon.service.onChange((runId) => heard.push(runId));
+  expect(await daemon.service.stopRun(stopped, { kind: "owner" })).toEqual({ kind: "stopping" });
+  await expect
+    .poll(() => daemon.service.summarizeRun(stopped))
+    .toMatchObject({ state: "ended", endKind: "stopped", stoppedBy: "owner" });
+  expect(new Set(heard)).toEqual(new Set([stopped]));
+
+  // The limit leaves out ended runs only.
+  const { runs, truncated } = await daemon.service.listRuns(1);
+  expect(truncated).toBe(true);
+  expect(runs).toMatchObject([
+    { runId: atWork, state: "working", startedByAgentId: "starter" },
+    { runId: badMove, state: "damaged", startedByAgentId: "starter" },
+    { runId: badStart, state: "damaged" },
+  ]);
+  expect(await daemon.service.showRun(badMove)).toMatchObject({ state: "damaged", nodes: [] });
+  expect(await daemon.service.showRun("run-missing")).toBeNull();
+});
+
 /** The claims as every Host sees them. It outlives a daemon, as GitHub does. */
 function sharedClaims() {
   const held = new Map<string, string>();
-  const state = { held, unreadable: false, released: [] as string[] };
+  const state = { held, unreadable: false, released: [] as string[], renewals: 0 };
   const expiresAtMs = Date.parse("2026-01-02T05:04:05.000Z");
   const holds = (item: WorkItem, generation: string) => {
     if (state.unreadable) throw new Error("GitHub did not answer");
@@ -277,7 +321,10 @@ function sharedClaims() {
       held.set(workItemKey(item), generation);
       return { kind: "taken", expiresAtMs, continueFrom: null };
     },
-    renew: async (item, generation) => holds(item, generation),
+    async renew(item, generation) {
+      state.renewals += 1;
+      return holds(item, generation);
+    },
     check: async (item, generation) => holds(item, generation),
     async release(item, generation) {
       state.released.push(workItemKey(item));
@@ -305,6 +352,16 @@ it("starts a run only with its lock, and ends it when the lock is lost", async (
   // Planned files are paths inside the repository.
   const outside = { ...START, runKey: "third", expectedFiles: ["../elsewhere"] };
   expect((await first.service.startRun(outside)).kind).toBe("refused");
+  // More of them than a claim may carry is refused before any lock is taken, never cut short.
+  const release: WorkItem = { ...workItem, name: "release" };
+  for (const expectedFiles of [
+    Array.from({ length: 201 }, (_, index) => `src/${index}.ts`),
+    Array.from({ length: 200 }, (_, index) => `src/${"long".repeat(20)}/${index}.ts`),
+  ]) {
+    const tooMany = { ...START, runKey: "fourth", workItem: release, expectedFiles };
+    expect((await first.service.startRun(tooMany)).kind).toBe("refused");
+  }
+  expect([...state.held.keys()]).toEqual([workItemKey(workItem)]);
   expect(first.starts).toHaveLength(1);
   await first.service.close();
   // A shutdown gives nothing back, so the next daemon finds the lock still held.
@@ -321,11 +378,45 @@ it("starts a run only with its lock, and ends it when the lock is lost", async (
   expect(next.waits).toEqual([5 * 60_000]);
 
   // Still not known after as long as a claim lasts: nothing renewed it, so it has run out.
-  clock += 2 * 60 * 60_000;
+  elapsed += 2 * 60 * 60_000;
   next.later.shift()?.();
   await expect
     .poll(async () => (await next.service.viewRun(verdict.runId, STARTER))?.ended)
     .toBe("Lost the claim");
   // The ended run gives its claim back, and does not renew it.
   await expect.poll(() => state.released).toEqual([workItemKey(workItem)]);
+});
+
+it("begins no step on a lock that ran out or may have, before it was renewed", async () => {
+  const { claims, state } = sharedClaims();
+  const workItem: WorkItem = { kind: "job", repository: "owner/repository", name: "merge" };
+  const daemon = boot(claims);
+  await daemon.service.saveGraph(DRAFT);
+  async function buildThenFinishAfter(runKey: string, gapMs: number) {
+    const verdict = await daemon.service.startRun({ ...START, runKey, workItem });
+    if (verdict.kind !== "started") throw new Error(verdict.kind);
+    await expect.poll(() => daemon.starts.at(-1)?.run.runId).toBe(verdict.runId);
+    const build = await started(daemon, "Build");
+    // The computer slept, and no timer has fired since it woke.
+    elapsed += gapMs;
+    expect((await daemon.service.finishStep(threadOf(build), DONE)).kind).toBe("accepted");
+    return verdict.runId;
+  }
+  // Ten minutes may be more by another clock: the lock is written anew first, and then it goes on.
+  const short = await buildThenFinishAfter("short", 10 * 60_000);
+  const tests = await started(daemon, "Tests");
+  expect(state.renewals).toBe(1);
+  await daemon.report.finish(short, {
+    ticket: tests.ticket,
+    outcome: "passed",
+    result: { summary: "", values: {}, commit: null, attachments: [] },
+  });
+  await expect.poll(() => state.held.size).toBe(0);
+
+  // Two hours are more than the lock lasts.
+  const long = await buildThenFinishAfter("long", 2 * 60 * 60_000);
+  await expect
+    .poll(async () => (await daemon.service.viewRun(long, STARTER))?.ended)
+    .toBe("Lost the claim");
+  expect(daemon.starts.map((start) => start.step.name)).toEqual(["Build", "Tests", "Build"]);
 });

@@ -573,6 +573,7 @@ export function ThreadCapabilitiesReviewModal(props: {
 
   return (
     <AdaptiveModalSheet
+      compactFullScreen
       visible={visible}
       onClose={onClose}
       header={HEADER}

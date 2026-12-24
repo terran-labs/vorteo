@@ -325,6 +325,7 @@ export function FolderImportSheet({
 
   return (
     <AdaptiveModalSheet
+      compactFullScreen
       visible={visible}
       onClose={close}
       header={header}

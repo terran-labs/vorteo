@@ -216,6 +216,7 @@ function ProjectSettingsSheet({
   );
   return (
     <AdaptiveModalSheet
+      compactFullScreen
       visible
       header={header}
       onClose={onClose}
@@ -1145,6 +1146,7 @@ function ScriptEditModal({ script, onChange, onCancel, onSave }: ScriptEditModal
   );
   return (
     <AdaptiveModalSheet
+      compactFullScreen
       visible
       header={sheetHeader}
       onClose={onCancel}

@@ -1205,17 +1205,20 @@ test.each([
   }
 });
 
-test("observeEvents guards previews.changed on daemon capabilities before sending", async () => {
-  const olderOwned = connection({ ownedSubscriptions: true });
-  try {
-    const connected = olderOwned.client.connect();
-    olderOwned.open();
-    await connected;
-    const sentBefore = olderOwned.sent.length;
-    const sub = olderOwned.client.observeEvents(["previews.changed"]);
-    await expect(sub.ready).rejects.toThrow("Update the host to observe artifact changes.");
-    expect(olderOwned.sent.length).toBe(sentBefore);
-  } finally {
-    await olderOwned.client.close();
-  }
-});
+test.each(["previews.changed", "provider.usage.changed"] as const)(
+  "observeEvents guards %s on daemon capabilities before sending",
+  async (event) => {
+    const olderOwned = connection({ ownedSubscriptions: true });
+    try {
+      const connected = olderOwned.client.connect();
+      olderOwned.open();
+      await connected;
+      const sentBefore = olderOwned.sent.length;
+      const sub = olderOwned.client.observeEvents([event]);
+      await expect(sub.ready).rejects.toThrow("Update the host to observe");
+      expect(olderOwned.sent.length).toBe(sentBefore);
+    } finally {
+      await olderOwned.client.close();
+    }
+  },
+);

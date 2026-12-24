@@ -174,6 +174,7 @@ export function WorkspaceLabelManagerModal({
 
   return (
     <AdaptiveModalSheet
+      compactFullScreen
       visible={visible}
       onClose={onClose}
       header={header}

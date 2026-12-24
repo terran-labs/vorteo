@@ -149,6 +149,7 @@ export function SkillSelectionSheet({
 
   return (
     <AdaptiveModalSheet
+      compactFullScreen
       header={header}
       visible={visible}
       onClose={handleDismiss}

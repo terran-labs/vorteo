@@ -146,6 +146,7 @@ export function ProfileHandoffModal({
   );
   return (
     <AdaptiveModalSheet
+      compactFullScreen
       visible
       header={header}
       onClose={close}

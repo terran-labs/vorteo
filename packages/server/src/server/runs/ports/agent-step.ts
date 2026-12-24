@@ -122,9 +122,13 @@ export interface AgentStepOptions {
   accountOfStep(runId: string, stepName: string): Promise<string | null>;
   onError(runId: string, error: unknown): void;
   schedule?: (delayMs: number, expire: () => void) => () => void;
+  /** A step began or stopped waiting for room. No move is written for that. */
+  onWaiting?: (runId: string) => void;
 }
 
 export interface AgentStepPort {
+  /** Whether the step was refused a thread for now and will be tried again. */
+  isWaitingForRoom(runId: string, ticket: Ticket): boolean;
   start(input: StepToStart): Promise<StepLink>;
   stop(input: StepToStop): Promise<void>;
   check(input: AgentStepToCheck): Promise<void>;
@@ -210,8 +214,10 @@ export function createAgentStepPort({
   accountOfStep,
   onError,
   schedule = scheduleTimeout,
+  onWaiting,
 }: AgentStepOptions): AgentStepPort {
   const beginnings = new Map<string, Beginning>();
+  const waitingForRoom = new Set<string>();
   const watched = new Map<string, WatchedStep>();
   const closing = new AbortController();
 
@@ -228,8 +234,17 @@ export function createAgentStepPort({
     });
   }
 
+  function setWaiting({ run, ticket }: StepToStart, isWaiting: boolean): void {
+    const key = stepKey(run.runId, ticket);
+    if (waitingForRoom.has(key) === isWaiting) return;
+    if (isWaiting) waitingForRoom.add(key);
+    else waitingForRoom.delete(key);
+    onWaiting?.(run.runId);
+  }
+
   /** Waiting is not failing: a refusal for now is tried again, until `overdue` aborts. */
   async function whenRoom<T>(
+    input: StepToStart,
     signal: AbortSignal,
     overdue: AbortSignal,
     action: () => Promise<T>,
@@ -246,6 +261,7 @@ export function createAgentStepPort({
         if (!(error instanceof NoRoomYetError) || overdue.aborted) throw error;
         refusal = error;
       }
+      setWaiting(input, true);
       await pause(delayMs, waiting);
     }
   }
@@ -398,7 +414,7 @@ export function createAgentStepPort({
     if (otherAccountThan !== null && avoidProvider === null) {
       throw new UnknownAccountError(step.name, otherAccountThan);
     }
-    return whenRoom(signal, overdue, async () => {
+    return whenRoom(input, signal, overdue, async () => {
       const thread =
         (await host.findThread(labels)) ??
         (await host.createThread({
@@ -427,6 +443,7 @@ export function createAgentStepPort({
       return await beginBefore(overdue.signal, input, signal);
     } finally {
       cancelWait();
+      setWaiting(input, false);
     }
   }
 
@@ -442,7 +459,7 @@ export function createAgentStepPort({
     // until the thread is carried on after a restart.
     const untilGiven = AbortSignal.any([entry.released.signal, overdue]);
     try {
-      const delivery = await whenRoom(signal, overdue, async () => {
+      const delivery = await whenRoom(input, signal, overdue, async () => {
         const result = await deliver(entry, "brief", stepBrief(input), untilGiven);
         if (result === "busy") throw new NoRoomYetError("The thread is in the middle of a turn.");
         return result;
@@ -468,6 +485,8 @@ export function createAgentStepPort({
   }
 
   return {
+    isWaitingForRoom: (runId, ticket) => waitingForRoom.has(stepKey(runId, ticket)),
+
     async start(input) {
       agentDoer(input);
       const key = stepKey(input.run.runId, input.ticket);

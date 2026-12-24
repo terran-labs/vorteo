@@ -428,7 +428,7 @@ export function ModelUpgradeReview(props: Props) {
   const models = releaseModels(accounts);
   if (!shared || !models.length || !config)
     return (
-      <AdaptiveModalSheet visible onClose={onClose} header={loadingHeader}>
+      <AdaptiveModalSheet compactFullScreen visible onClose={onClose} header={loadingHeader}>
         <Text style={settingsStyles.rowHint}>
           {error
             ? toErrorMessage(error)
@@ -999,6 +999,7 @@ function ReviewForm({
   );
   return (
     <AdaptiveModalSheet
+      compactFullScreen
       visible
       header={header}
       footer={footer}

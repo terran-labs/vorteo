@@ -77,7 +77,7 @@ function Harness({
         dispatch({
           type: "result",
           result: { outcome: "reset", view: source, refreshError: null },
-          notice: "Reset applied. No task was resumed.",
+          notice: "Reset applied.",
         });
         dispatch({ type: "settled" });
       };
@@ -163,7 +163,30 @@ test("review replaces the list with the exact selected credit, and submission ha
   act(() => settle!());
   expect(container.textContent).toContain("Reset applied");
   expect(container.textContent).not.toContain("Will be used");
-  expect(container.textContent).not.toContain("Use 1 reset credit");
+  // A finished reset leaves nothing to do but close.
+  const actions = Array.from(container.querySelectorAll('[role="button"],button'));
+  expect(actions.map((element) => element.textContent)).toEqual(["Close"]);
+});
+
+test("threads that stayed locked after a reset can be unlocked from its result", () => {
+  mount({
+    initial: {
+      ...initialResetFlow,
+      stage: "result",
+      result: { outcome: "reset", view, refreshError: "Threads could not be unlocked." },
+      preparation: {
+        ...view,
+        operation: {
+          operationId: "00000000-0000-4000-8000-000000000001",
+          state: "completed",
+          outcome: "reset",
+          credit: credits[0],
+        },
+      },
+    },
+  });
+  click("Unlock threads");
+  expect(submissions).toEqual(["later"]);
 });
 
 test("provider selection is explicit when no credit is bound", () => {

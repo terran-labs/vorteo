@@ -112,6 +112,7 @@ function FolderSettingsSheet({
   const header = useMemo(() => ({ title }), [title]);
   return (
     <AdaptiveModalSheet
+      compactFullScreen
       visible
       header={header}
       onClose={onClose}

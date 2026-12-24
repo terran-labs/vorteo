@@ -108,6 +108,7 @@ export function OnboardingModal({ model, state }: { model: OnboardingModel; stat
 
   return (
     <AdaptiveModalSheet
+      compactFullScreen
       visible
       onClose={handleComplete}
       header={isCompact ? compactHeader : undefined}

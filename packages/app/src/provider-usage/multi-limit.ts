@@ -154,6 +154,38 @@ function describeBalance(balance: QuotaBalanceRow, now: number, timeZone?: strin
     : `${balance.label}: ${amount} left`;
 }
 
+/** A model's limit that a reset may or may not have cleared: neither out nor available yet. */
+function updatingModelCap(
+  account: QuotaAccount,
+  preferredFamily: string | null,
+): ModelCapReading | null {
+  const window = account.windows.find(
+    (entry) =>
+      entry.updating &&
+      entry.remaining === null &&
+      entry.modelFamily &&
+      (!preferredFamily || entry.modelFamily === preferredFamily),
+  );
+  if (!window?.modelFamily) return null;
+  const family = window.modelFamily;
+  const name = family.charAt(0).toUpperCase() + family.slice(1);
+  const text = `${name} updating`;
+  return { family, name, valueText: text, tone: "muted", detail: `${text} after reset` };
+}
+
+function leftText(account: QuotaAccount, remaining: number): string {
+  return `${formatPctText(remaining)} left${account.updating ? " · updating" : ""}`;
+}
+
+/** An account-wide limit a reset may have cleared, with no reading of it yet. */
+function awaitsReading(account: QuotaAccount): boolean {
+  if (account.disconnected) return false;
+  return account.windows.some(
+    (window) =>
+      window.updating && window.remaining === null && !window.separate && !window.modelFamily,
+  );
+}
+
 function buildModelCap(
   account: QuotaAccount,
   runway: Runway,
@@ -163,6 +195,8 @@ function buildModelCap(
 ): ModelCapReading | null {
   const limits = modelLimits(account, runway, now, timeZone);
   const preferredFamily = claudeModelFamilyOf(preferredModelId);
+  const updating = updatingModelCap(account, preferredFamily);
+  if (updating) return updating;
   if (preferredFamily) {
     const match = limits.chips.find((chip) => chip.family === preferredFamily);
     if (match) {
@@ -319,6 +353,18 @@ export function deriveAccountMultiLimit(
   const modelCap = buildModelCap(account, runway, now, timeZone, options?.activeModelId);
   const summary = runwaySummary(account, runway, now, timeZone);
 
+  if (awaitsReading(account)) {
+    return {
+      kind: "quiet",
+      quietText: "Updating",
+      quietTone: "muted",
+      modelCap,
+      burstNotch: null,
+      tooltipTitle: account.name,
+      tooltipDescription: account.status ?? summary,
+    };
+  }
+
   if (account.disconnected || runway.state === "unknown") {
     return {
       kind: "unknown",
@@ -362,7 +408,7 @@ export function deriveAccountMultiLimit(
   ];
   return {
     kind: "quiet",
-    quietText: `${formatPctText(remaining)} left`,
+    quietText: leftText(account, remaining),
     quietTone: limitTone(remaining),
     modelCap,
     burstNotch: null,
