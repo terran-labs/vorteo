@@ -5603,6 +5603,8 @@ export const ServerInfoStatusPayloadSchema = z
         threadFolders: z.boolean().optional(),
         // COMPAT(threadSpots): added 2026-12-22; gate the spots of dragged threads until the daemon floor includes them.
         threadSpots: z.boolean().optional(),
+        // COMPAT(folderPlacesPerMachine): added 2026-12-23; gate `folderPlacesByServer` writes until the daemon floor includes them; drop after 2027-06-23.
+        folderPlacesPerMachine: z.boolean().optional(),
         // COMPAT(scheduleEvents): added 2026-11-30; remove 15s polling fallback after 2027-05-30 once daemon floor includes schedule push events.
         scheduleEvents: z.boolean().optional(),
         checklistReviewStatus: z.boolean().optional(),

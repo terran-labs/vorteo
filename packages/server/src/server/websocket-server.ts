@@ -3193,6 +3193,8 @@ export class VoiceAssistantWebSocketServer {
         threadFolders: this.filesThreadsInFolders(),
         // COMPAT(threadSpots): added 2026-12-22; retain until the client floor includes it.
         threadSpots: this.filesThreadsInFolders(),
+        // COMPAT(folderPlacesPerMachine): added 2026-12-23; retain until the client floor includes it; drop after 2027-06-23.
+        folderPlacesPerMachine: this.filesThreadsInFolders(),
         // COMPAT(scheduleEvents): added 2026-11-30; retain until the client floor includes it.
         scheduleEvents: true,
         checklistReviewStatus: true,

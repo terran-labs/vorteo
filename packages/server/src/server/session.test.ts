@@ -7695,6 +7695,7 @@ const SIDEBAR_SETUP = {
 const SITE_FOLDER = { id: "f1", name: "Site", parentId: null, createdAt: SIDEBAR_AT };
 const ORDINARY_OWNER_ONLY_WRITES = [
   ["folderPlaces", { folderPlaces: { f1: { serverId: "srv", path: "/work/site" } } }],
+  ["folderPlacesByServer", { folderPlacesByServer: { f1: { srv: { path: "/work/site" } } } }],
   ["startingPlaces", { startingPlaces: { srv: { path: "/work" } } }],
   ["treeArchived", { treeArchived: { f1: { at: SIDEBAR_AT, threads: [] } } }],
   ["treeSetup", { treeSetup: { srv: { at: SIDEBAR_AT } } }],

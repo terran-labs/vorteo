@@ -9,6 +9,7 @@ import {
   SIDEBAR_APPLIED_EDITS_LIMIT,
   SIDEBAR_ORDER_LIMIT,
   type SidebarFolderPlace,
+  type SidebarFolderServerPlace,
   type SidebarState,
   type SidebarStatePatch,
   type SidebarThreadSpot,
@@ -165,6 +166,60 @@ export function resolveThreadTreeFolder(input: {
   return null;
 }
 
+/** The most machines one folder may hold a directory for. */
+export const SIDEBAR_FOLDER_PLACE_SERVERS_LIMIT = 64;
+
+/**
+ * COMPAT(folderPlacesPerMachine): added 2026-12-23; drop the `folderPlaces` fallback after
+ * 2027-06-23. The directory a folder's new threads start in on one machine, or `null` when the
+ * folder has none there: its `folderPlacesByServer` entry for that machine, else its earlier
+ * single place when that place names the same machine. The one lookup for the app and the Host.
+ */
+export function resolveFolderPlacePath(
+  state: Pick<SidebarState, "folderPlaces" | "folderPlacesByServer"> | null | undefined,
+  folderId: string,
+  serverId: string,
+): string | null {
+  const servers = has(state?.folderPlacesByServer, folderId)
+    ? state!.folderPlacesByServer![folderId]
+    : undefined;
+  if (has(servers, serverId)) return servers![serverId]!.path;
+  const single = has(state?.folderPlaces, folderId) ? state!.folderPlaces![folderId] : undefined;
+  return single?.serverId === serverId ? single.path : null;
+}
+
+type FolderServerPlaces = Record<string, SidebarFolderServerPlace>;
+
+/** One folder's machines without the removed ones: `null` when none is left. */
+function liveServerPlaces(
+  servers: Record<string, SidebarFolderServerPlace | null> | null | undefined,
+): FolderServerPlaces | "over-limit" | null {
+  const live = Object.entries(servers ?? {}).filter(
+    (entry): entry is [string, SidebarFolderServerPlace] => entry[1] !== null,
+  );
+  if (live.length === 0) return null;
+  return live.length > SIDEBAR_FOLDER_PLACE_SERVERS_LIMIT ? "over-limit" : Object.fromEntries(live);
+}
+
+/**
+ * A merged `folderPlacesByServer` as it is stored: removed machines and folders left without one
+ * are gone. A folder whose machines would pass the limit keeps what was stored for it.
+ */
+export function settledFolderPlacesByServer(
+  stored: SidebarState["folderPlacesByServer"],
+  merged: SidebarStatePatch["folderPlacesByServer"],
+): Record<string, FolderServerPlaces> | undefined {
+  if (!merged) return undefined;
+  const kept: [string, FolderServerPlaces][] = [];
+  for (const [id, servers] of Object.entries(merged)) {
+    const live = liveServerPlaces(servers);
+    if (live === "over-limit") {
+      if (has(stored, id)) kept.push([id, stored![id]!]);
+    } else if (live !== null) kept.push([id, live]);
+  }
+  return Object.fromEntries(kept);
+}
+
 function assertWellFormed(folders: Record<string, SidebarTreeFolder | null> | undefined): void {
   for (const [key, folder] of Object.entries(folders ?? {})) {
     if (folder === null) continue;
@@ -238,6 +293,7 @@ const RESTORED_FOLDER_RECORDS = new Set([
   "treeCollapsed",
   "treeArchived",
   "folderPlaces",
+  "folderPlacesByServer",
 ]);
 const ALWAYS_ALLOWED_KEYS = ["editId", "treeOrder"];
 
@@ -330,6 +386,7 @@ interface TreeWork {
   archived: Record<string, SidebarTreeArchive>;
   spots: Record<string, SidebarThreadSpot>;
   places: Record<string, SidebarFolderPlace>;
+  placesByServer: Record<string, FolderServerPlaces>;
   setups: NonNullable<SidebarState["treeSetup"]>;
 }
 
@@ -346,6 +403,7 @@ function startTreeWork(state: SidebarState): TreeWork {
     archived: { ...state.treeArchived },
     spots: { ...state.treeSpots },
     places: { ...state.folderPlaces },
+    placesByServer: { ...state.folderPlacesByServer },
     setups: { ...state.treeSetup },
   };
 }
@@ -369,6 +427,7 @@ function finishTreeWork(state: SidebarState, work: TreeWork): SidebarState {
   const spots = state.treeSpots !== undefined || isUsed(work.spots);
   const forward = state.folderForward !== undefined || isUsed(work.forward);
   const places = state.folderPlaces !== undefined || isUsed(work.places);
+  const placesByServer = state.folderPlacesByServer !== undefined || isUsed(work.placesByServer);
   const setups = state.treeSetup !== undefined || isUsed(work.setups);
   const treeRecords = {
     treeFolders: work.folders,
@@ -383,6 +442,7 @@ function finishTreeWork(state: SidebarState, work: TreeWork): SidebarState {
     ...(spots ? { treeSpots: work.spots } : {}),
     ...(forward ? { folderForward: work.forward } : {}),
     ...(places ? { folderPlaces: work.places } : {}),
+    ...(placesByServer ? { folderPlacesByServer: work.placesByServer } : {}),
     ...(setups ? { treeSetup: work.setups } : {}),
   });
 }
@@ -625,6 +685,11 @@ function applyRestores(
     setCarried(work.collapsed, patch.treeCollapsed, id);
     setCarried(work.archived, patch.treeArchived, id);
     setCarried(work.places, patch.folderPlaces, id);
+    if (has(patch.folderPlacesByServer, id)) {
+      const live = liveServerPlaces(patch.folderPlacesByServer![id]);
+      if (live === null) delete work.placesByServer[id];
+      else if (live !== "over-limit") work.placesByServer[id] = live;
+    }
   }
 }
 
@@ -1070,11 +1135,14 @@ function settledOrder(work: TreeWork): Record<string, string[]> {
  * tree once there is one, in the earlier sidebar's folders until then.
  */
 function settleSharedFolderRecords(state: SidebarState): SidebarState {
-  const { folderPlaces, folderForward, ...rest } = state;
+  const { folderPlaces, folderPlacesByServer, folderForward, ...rest } = state;
   const scoped = state.sidebarFolders ?? {};
   const tree = state.treeFolders;
   const shown = tree ?? scoped;
   const places = Object.entries(folderPlaces ?? {}).filter(
+    ([id]) => has(scoped, id) || has(tree, id),
+  );
+  const placesByServer = Object.entries(folderPlacesByServer ?? {}).filter(
     ([id]) => has(scoped, id) || has(tree, id),
   );
   const forwards = Object.entries(folderForward ?? {}).filter(([id]) => !has(shown, id));
@@ -1082,6 +1150,9 @@ function settleSharedFolderRecords(state: SidebarState): SidebarState {
     ...rest,
     // Absent until used, so a state that never had them is stored exactly as before.
     ...(folderPlaces !== undefined ? { folderPlaces: Object.fromEntries(places) } : {}),
+    ...(folderPlacesByServer !== undefined
+      ? { folderPlacesByServer: Object.fromEntries(placesByServer) }
+      : {}),
     ...(folderForward !== undefined ? { folderForward: Object.fromEntries(forwards) } : {}),
   };
 }

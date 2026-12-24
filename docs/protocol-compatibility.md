@@ -638,6 +638,39 @@ create request has no folder field and the label is reserved on the receiving da
 shows where the filing rule puts it, in its workspace's folder
 (`KNOWN-LIMITATION(folder-across-daemons)`).
 
+### A folder's directory on each machine
+
+`server_info.features.folderPlacesPerMachine` advertises that the sidebar authority stores a
+folder's directory for each machine (`COMPAT(folderPlacesPerMachine)`, added 2026-12-23). It is
+on only when `threadFolders` is. The state gains one optional record:
+
+- `folderPlacesByServer`: folder id to daemon server id to `{ path }`.
+
+It stands beside `folderPlaces` and is never a field in it, because an older app rewrites a
+folder's place whole and would strip the field. `folderPlaces[folderId]` stays as written and is
+the fallback. A reader uses `folderPlacesByServer[folderId][serverId]` when present, else
+`folderPlaces[folderId]` when its `serverId` is that machine, else the folder has no directory
+there. `resolveFolderPlacePath(state, folderId, serverId)` in
+[sidebar-tree.ts](../packages/protocol/src/sidebar-tree.ts) is the one lookup for the app and
+the Host.
+
+In patches the record merges by folder and then by machine. A `null` machine removes that
+machine's directory and a `null` folder removes all of them. A folder left with no machine is
+dropped, and so are the directories of a folder that is gone, as with `folderPlaces`. A folder
+holds at most 64 machines: an edit that would pass that leaves the folder's stored directories as
+they were, and the rest of the patch applies. A restore may carry the record for the folders it
+restores. A set-up carries only `folderPlaces`, because it comes from one daemon. Two patches
+merged in a queue keep both machines. A `null` folder followed by a new machine for it merges
+into the new machine alone, so a client that replaces a folder's directories sends a `null` for
+each machine that must go, not a `null` folder.
+
+Only the owner's app, as the owner, may write the record; from anyone else it is dropped and the
+rest of the change applies. A client sends it only when the capability is advertised. An older
+Host strips it and keeps `folderPlaces`, and an older app drops it on read, never sends it and
+keeps using the single place, so nothing changes for either. Remove the gate and the
+`folderPlaces` fallback after 2027-06-23, once the supported app and Host floors include the
+record.
+
 ### The folder sidebar's tree
 
 The folder sidebar keeps its own tree in the same sidebar state, beside the scoped folders
@@ -685,8 +718,8 @@ label that is present but empty and a folder forwarded to the top level are answ
 nobody knows is not, and the next rule decides. Derived ids longer than 200 characters use a
 stable hash of the key.
 
-On the Host, `treeArchived`, `treeSetup` and `createIfAbsent` join `folderPlaces` and
-`startingPlaces` as keys only the owner's app, as the owner, may write; from anyone else they
+On the Host, `treeArchived`, `treeSetup` and `createIfAbsent` join `folderPlaces`,
+`folderPlacesByServer` and `startingPlaces` as keys only the owner's app, as the owner, may write; from anyone else they
 are dropped and the rest of the change applies. Before the first set-up is written to a sidebar
 file that has none, the Host copies the file to `sidebar-state.json.before-folders-<time>`.
 
