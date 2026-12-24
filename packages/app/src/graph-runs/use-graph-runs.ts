@@ -2,6 +2,7 @@ import { useEffect, useMemo } from "react";
 import { useQueryClient, type QueryClient, type UseQueryResult } from "@tanstack/react-query";
 import { useShallow } from "zustand/react/shallow";
 import type { GraphRunDetail, GraphRunSummary } from "@getpaseo/protocol/graph-runs";
+import { refetchAfterPush } from "@/data/push-router";
 import { useFetchQueries, useFetchQuery } from "@/data/query";
 import { i18n } from "@/i18n/i18next";
 import { getHostRuntimeStore, useHostRuntimeConnectionStatuses } from "@/runtime/host-runtime";
@@ -49,19 +50,17 @@ function followRuns(serverId: string, queryClient: QueryClient): () => void {
   const observation = clientOf(serverId).observeEvents(["graph.run.changed"]);
   const stopFollowing = observation.subscribe({
     // Also after a reconnect: what changed meanwhile was not pushed.
-    snapshot: () => void queryClient.invalidateQueries({ queryKey: ["graph-runs", serverId] }),
+    snapshot: () => refetchAfterPush(queryClient, ["graph-runs", serverId]),
     update: (message) => {
       if (message.type !== "graph.run.changed") return;
       const { run } = message.payload;
       const queryKey = runsQueryKey(serverId);
       // A list on its way may be from before this change and would undo it.
-      if (queryClient.isFetching({ queryKey }) > 0) {
-        void queryClient.invalidateQueries({ queryKey });
-      }
+      if (queryClient.isFetching({ queryKey }) > 0) refetchAfterPush(queryClient, queryKey);
       queryClient.setQueryData<GraphRunSummary[]>(queryKey, (runs) =>
         runs ? withChangedRun(runs, run) : runs,
       );
-      void queryClient.invalidateQueries({ queryKey: runQueryKey(serverId, run.runId) });
+      refetchAfterPush(queryClient, runQueryKey(serverId, run.runId));
     },
   });
   return () => {

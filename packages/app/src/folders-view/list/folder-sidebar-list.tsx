@@ -260,6 +260,7 @@ const FolderListRow = memo(function FolderListRow({
     return createElement(FinishedThreadsLine, {
       starterKey: row.starterKey,
       threads: row.threads,
+      ofRun: row.ofRun,
       open: row.open,
       indentLevel: row.level,
     });

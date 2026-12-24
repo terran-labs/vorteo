@@ -194,6 +194,33 @@ export function workspaceTerminalsPushRoute(input: {
   };
 }
 
+const askedAgain = new WeakSet<Query>();
+
+/**
+ * Asks again for what a push says has changed. While a first answer is on its way the query client
+ * hands that same answer to a second request, and it may be from before the change. So this lets it
+ * arrive and asks again after it.
+ */
+export function refetchAfterPush(queryClient: QueryClient, queryKey: QueryKey): void {
+  for (const query of queryClient.getQueryCache().findAll({ queryKey })) {
+    const again = () =>
+      void queryClient.invalidateQueries({ queryKey: query.queryKey, exact: true });
+    const { data, fetchStatus } = query.state;
+    const first = data === undefined && fetchStatus !== "idle" ? query.promise : undefined;
+    if (!first) {
+      again();
+      continue;
+    }
+    if (askedAgain.has(query)) continue;
+    askedAgain.add(query);
+    const settled = () => {
+      askedAgain.delete(query);
+      again();
+    };
+    first.then(settled, settled);
+  }
+}
+
 export function invalidateServerDataQueriesAfterReconnect(input: {
   queryClient: QueryClient;
   serverId: string;

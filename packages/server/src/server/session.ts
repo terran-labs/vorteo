@@ -246,6 +246,7 @@ import {
 import {
   AgentManager,
   AgentRunCancellationError,
+  isRunQuestion,
   RewindStoppedError,
   type ProviderSubagentHistoryEvent,
 } from "./agent/agent-manager.js";
@@ -1596,7 +1597,7 @@ export class Session {
     this.graphRunSession = new GraphRunSession({
       runs: options.graphRuns,
       reply: (message) => this.delivery.reply(message),
-      isOwnerApp: () => this.isOwnerApp(this.delivery.currentSource),
+      isOwnerApp: () => this.canUseGraphRuns(this.delivery.currentSource),
       logger: this.sessionLogger,
     });
     this.agentConfigSession = new AgentConfigSession({
@@ -9246,6 +9247,7 @@ export class Session {
       // Agent bridges, tools and hubs share the daemon credential but never speak for the owner.
       if (!isOwnerAppClient(this.currentClientType()))
         throw new Error("Answer open questions from the Vorteo app.");
+      await this.assertMaySettleRunQuestion(msg);
       // The reply goes out as soon as the answer is saved. Loading the thread and queueing the
       // answer for it follow; the owner does not wait for either.
       const questions = await this.agentManager.answerQuestion(
@@ -9289,6 +9291,22 @@ export class Session {
     }
   }
 
+  /**
+   * What is answered to a graph run's question decides what the run does next, and may stop it. The
+   * record says the owner decided, so it takes the same connection as Stop does.
+   */
+  private async assertMaySettleRunQuestion(msg: {
+    agentId: string;
+    questionId: string;
+  }): Promise<void> {
+    if (this.canUseGraphRuns(this.delivery.currentSource)) return;
+    const questions = await this.agentManager.readQuestions(msg.agentId);
+    if (!isRunQuestion(questions.find(({ id }) => id === msg.questionId))) return;
+    throw new Error(
+      "Only your own app, signed in with this Host's password, can answer a run's question.",
+    );
+  }
+
   private async handleQuestionWithdrawRequest(
     msg: Extract<SessionInboundMessage, { type: "agent.questions.withdraw.request" }>,
   ): Promise<void> {
@@ -9301,6 +9319,7 @@ export class Session {
       // Agent bridges, tools and hubs share the daemon credential but never speak for the owner.
       if (!isOwnerAppClient(this.currentClientType()))
         throw new Error("Delete open questions from the Vorteo app.");
+      await this.assertMaySettleRunQuestion(msg);
       await ensureUnarchivedAgentLoaded(msg.agentId, {
         agentManager: this.agentManager,
         agentStorage: this.agentStorage,
@@ -9944,6 +9963,16 @@ export class Session {
       routed: this.hostLinkFor(source) !== null,
       callerAgentId,
     });
+  }
+
+  /**
+   * Who may see runs of graphs, stop one and settle its questions: the owner's own app, signed in
+   * with the daemon password, on any network and through the relay. A command-line tool, a local
+   * credential, a service, a plugin, a connection passed on by another daemon, and any connection
+   * to a daemon without a password may not.
+   */
+  canUseGraphRuns(source: object | undefined): boolean {
+    return this.isOwnerApp(source);
   }
 
   /**
@@ -14370,6 +14399,11 @@ export class Session {
     if (shouldNotify) notified.add(subscription.owner.source);
   }
 
+  /** One session can hold several connections, and not each of them may see graph runs. */
+  private mayHearEvent(event: SessionEventSubscription, source: object): boolean {
+    return event !== "graph.run.changed" || this.canUseGraphRuns(source);
+  }
+
   private emitSubscribedEvent(message: SessionOutboundMessage, onlySource?: object): boolean {
     const event = sessionEventCategory(message);
     if (!event) return false;
@@ -14384,7 +14418,8 @@ export class Session {
             CLIENT_CAPS.workspaceSetupObservation,
             subscription.owner.source,
           )) ||
-        (onlySource && subscription.owner.source !== onlySource)
+        (onlySource && subscription.owner.source !== onlySource) ||
+        !this.mayHearEvent(event, subscription.owner.source)
       )
         continue;
       this.emitEventToOwner(subscription, message, notified);

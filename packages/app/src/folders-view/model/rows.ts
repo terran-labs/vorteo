@@ -542,6 +542,8 @@ export interface FolderViewFinishedRow<T extends FolderViewThread> {
   under: FolderViewThreadKey;
   /** The finished threads it stands for, each without what is under it. */
   threads: T[];
+  /** The starter is a run of a graph, and the threads do its steps. */
+  ofRun: boolean;
   open: boolean;
 }
 
@@ -671,6 +673,7 @@ export function foldFinishedHelpers<T extends FolderViewThread>(
             const helper = rows[start]!;
             return helper.kind === "thread" ? [helper.node.thread] : [];
           }),
+          ofRun: row.kind === "thread" && row.node.thread.isRun === true,
           open,
         });
         if (open) for (const [start, stop] of finished) walk(start, stop);

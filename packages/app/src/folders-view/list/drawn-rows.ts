@@ -107,6 +107,7 @@ export interface DrawnFinishedRow extends DrawnRow {
   kind: "finished";
   starterKey: string;
   threads: readonly FolderSidebarThread[];
+  ofRun: boolean;
   open: boolean;
 }
 
@@ -243,8 +244,8 @@ export function drawFolderRows(input: DrawFolderRowsInput): DrawnFolderListRow[]
       };
     }
     if (row.kind === "finished") {
-      const { under: starterKey, threads, open } = row;
-      return { kind: "finished", key, depth, level, starterKey, threads, open };
+      const { under: starterKey, threads, ofRun, open } = row;
+      return { kind: "finished", key, depth, level, starterKey, threads, ofRun, open };
     }
     if (row.kind === "filter") {
       const { under: starterKey, filter, counts } = row;

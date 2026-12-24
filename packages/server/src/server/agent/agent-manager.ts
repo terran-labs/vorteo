@@ -606,7 +606,7 @@ function describeProfileEndpoint(
 /** How a question a graph run asked through its starting thread names its asker. */
 export const RUN_ASKED_BY_PREFIX = `${DAEMON_ASKED_BY_PREFIX}run:`;
 
-function isRunQuestion(question: { askedBy: string } | undefined): boolean {
+export function isRunQuestion(question: { askedBy: string } | undefined): boolean {
   return question?.askedBy.startsWith(RUN_ASKED_BY_PREFIX) === true;
 }
 

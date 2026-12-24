@@ -1573,9 +1573,9 @@ export class VoiceAssistantWebSocketServer {
     });
   }
 
-  /** Only while the Host's configuration has graph runs on, to a session that may read them. */
-  private offersGraphRuns(session: Session): boolean {
-    return Boolean(this.graphRuns) && session.getPermissions().includes("daemon.read");
+  /** Only while the Host's configuration has graph runs on, to a connection that may use them. */
+  private offersGraphRuns(session: Session, socket: WebSocketLike): boolean {
+    return Boolean(this.graphRuns) && session.canUseGraphRuns(socket);
   }
 
   private publishGraphRunChanged(run: GraphRunSummary): void {
@@ -3225,7 +3225,7 @@ export class VoiceAssistantWebSocketServer {
         agentContextBreakdown: true,
         heavyJobStatus: session.getPermissions().includes("daemon.read"),
         // COMPAT(graphRuns): added 2026-12-24; retain gate through 2027-06-24.
-        graphRuns: this.offersGraphRuns(session),
+        graphRuns: this.offersGraphRuns(session, socket),
         usageLimitResume: true,
         signedOutAccountHold: true,
         // COMPAT(providerUsageForecast): added 2026-12-06, remove gate after 2027-06-06.

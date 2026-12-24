@@ -79,11 +79,13 @@ function useArchiveFinished(threads: readonly FinishedThread[]): () => void {
 export function FinishedThreadsLine({
   starterKey,
   threads,
+  ofRun,
   open,
   indentLevel,
 }: {
   starterKey: string;
   threads: readonly FinishedThread[];
+  ofRun: boolean;
   open: boolean;
   indentLevel: number;
 }) {
@@ -94,8 +96,11 @@ export function FinishedThreadsLine({
     () => setFinishedShown(starterKey, !open),
     [open, setFinishedShown, starterKey],
   );
-  // A run cannot be archived yet: it leaves with the thread that started it.
-  const archivable = useMemo(() => threads.filter(({ isRun }) => !isRun), [threads]);
+  // A run cannot be archived yet: it leaves with the thread that started it, and so do its steps.
+  const archivable = useMemo(
+    () => (ofRun ? [] : threads.filter(({ isRun }) => !isRun)),
+    [ofRun, threads],
+  );
   const archiveFinished = useArchiveFinished(archivable);
   const Chevron = open ? ThemedChevronDown : ThemedChevronRight;
   const archiveLabel = t("sidebar.threadFamily.archiveFinished");

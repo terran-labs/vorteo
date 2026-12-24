@@ -21,6 +21,7 @@ export interface GraphRunSessionOptions {
 }
 
 const OFF = "Graph runs are switched off on this Host.";
+const NOT_OWNER = "Only your own app, signed in with this Host's password, can see graph runs.";
 const DEFAULT_LIMIT = 100;
 const MOST_LISTED = 200;
 
@@ -52,10 +53,10 @@ export class GraphRunSession {
     requestId,
     limit,
   }: Extract<GraphRunRequest, { type: "graph.run.list.request" }>): Promise<void> {
-    const { runs, reply, logger } = this.options;
+    const { runs, reply, isOwnerApp, logger } = this.options;
     const type = "graph.run.list.response";
-    if (!runs) {
-      reply({ type, payload: { requestId, runs: [], error: OFF } });
+    if (!isOwnerApp() || !runs) {
+      reply({ type, payload: { requestId, runs: [], error: runs ? NOT_OWNER : OFF } });
       return;
     }
     try {
@@ -71,10 +72,10 @@ export class GraphRunSession {
     requestId,
     runId,
   }: Extract<GraphRunRequest, { type: "graph.run.get.request" }>): Promise<void> {
-    const { runs, reply, logger } = this.options;
+    const { runs, reply, isOwnerApp, logger } = this.options;
     const type = "graph.run.get.response";
-    if (!runs) {
-      reply({ type, payload: { requestId, runId, run: null, error: OFF } });
+    if (!isOwnerApp() || !runs) {
+      reply({ type, payload: { requestId, runId, run: null, error: runs ? NOT_OWNER : OFF } });
       return;
     }
     try {

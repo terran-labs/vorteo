@@ -81,6 +81,8 @@ A run never stores where it stands. `decide(graph, moves)` walks the graph again
 
 A run is shown from its graph and its record, worked out each time with the walk `decide` uses. Nothing is stored for it, and nothing is decided from it.
 
+- **Only your own app may ask.** That is a browser or mobile app signed in with the Host's password, on any network and through the relay. Everything else is refused, and is not told that the Host has graph runs: the command-line tool, a connection on the Host's local credential (which the desktop app uses for a daemon it manages), a service, a plugin, a connection passed on by another Host, and every connection to a daemon without a password. Threads use their own `get_graph_run`.
+- **Settling a run's question takes the same connection as Stop**, because an answer can stop the run and the record says you decided. This covers answering and deleting it. Other questions are answered as before.
 - **`graph.run.list.request`** returns the newest runs first, 100 unless asked for another number and never more than 200. Runs cannot be archived yet, so every run counts. A damaged run is listed as damaged, with what is wrong.
 - **`graph.run.get.request`** returns one run with its items in the order they are drawn. Each item names the group that holds it, so the shapes come through as a tree: the path a Choose took, which try a Repeat is on, the sides of a Together and the entries of a For each.
 - **`graph.run.changed`** carries the new summary of a run to apps that asked for the event. An app with a run open asks for that run again.
@@ -99,7 +101,7 @@ A run is a row in the sidebar's one tree, under the thread that started it, and 
 - **A run whose starting thread is not in the sidebar stands on its own** while it is going or damaged, and leaves the sidebar once it has ended.
 - **A run that is going, or that went wrong and was not looked at, is never folded away.** It does not go behind the "Done" line or the line that shows more of a group, and it does not count towards that group's limit. The choices above a long list still narrow it, as they do for threads. A run that ended well or was stopped folds behind "Done" like a thread.
 - **A run and the thread doing its step count as one** in the numbers on the starting thread. A question a step's thread asks counts there too.
-- **Archive on the "Done" line leaves runs and the threads under them alone.** Archiving the starting thread still covers those threads.
+- **Archive on the "Done" line leaves runs and the threads under them alone.** The "Done" line under a run has no Archive. Archiving the starting thread still covers those threads.
 
 The app's part is `packages/app/src/graph-runs/`.
 
@@ -168,7 +170,7 @@ Also unverified: creating, briefing, stopping and watching a real thread; whethe
 
 - **Expected files.** A run can carry the files it plans to change, given when it starts. A step done by a graph cannot, and a step cannot yet supply that list to a later one, so the save check for it is still missing. Nothing writes the list where another Host could read it.
 - **An older daemon cannot read a run that names a work item, or one that lost its claim.** A run that names none is stored exactly as before. The record's format refuses fields and moves it does not know, so such a run is reported as damaged after a rollback. No run can name a work item until a Host supplies claims.
-- **An older daemon reports a run you or a thread stopped as damaged.** Stop now records who pressed it, and the older format refuses the field. The run had ended or was ending, and nothing in it is started again. A run stopped before this change reads as before.
+- **An older daemon reports a run you or a thread stopped as damaged.** Stop now records who pressed it, and the older format refuses the field. Nothing in it is started again. If the daemon was replaced after Stop was recorded and before the run's threads were stopped, the older daemon does not stop them either, so let every Stop finish before a rollback. A run stopped before this change reads as before.
 - **A step done by a graph names the graph without a version.** Which version an inner run uses is not decided. Settle it before graphs inside graphs are built.
 - **A For each entry is bound by name only.** No structured field reads it yet, so the save checks have nothing to verify.
 

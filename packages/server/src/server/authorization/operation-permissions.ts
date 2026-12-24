@@ -71,7 +71,7 @@ const INBOUND_PERMISSION = {
   // Owner only: service principals cannot hold daemon.read.
   "heavy_jobs.get_status.request": "daemon.read",
   // A run spans workspaces and shows what its steps said, so only the owner reads one. The
-  // handler of stop also checks that the connection is the owner's own app.
+  // handler also checks that the connection is the owner's own app, for reading and for Stop.
   "graph.run.list.request": "daemon.read",
   "graph.run.get.request": "daemon.read",
   "graph.run.stop.request": "daemon.manage",

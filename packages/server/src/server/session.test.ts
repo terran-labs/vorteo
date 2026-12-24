@@ -9208,10 +9208,13 @@ function managedInstallation(environments: Array<{ kind: string }> | null): stri
   return paseoHome;
 }
 
-test("only the owner's own app may name a folder from outside Vorteo, bring it in, lift a hold, or stop a graph run", async () => {
+test("only the owner's own app may name a folder from outside Vorteo, bring it in, lift a hold, or see, stop and answer for a graph run", async () => {
   const messages: SessionOutboundMessage[] = [];
   const paseoHome = managedInstallation([{ kind: "host" }]);
   const stopRun = vi.fn(async () => ({ kind: "stopping" as const }));
+  const listRuns = vi.fn(async () => ({ runs: [], truncated: false }));
+  const answerQuestion = vi.fn(async () => []);
+  const runQuestion = "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b";
   const session = createSessionForTest({
     messages,
     principalId: "owner",
@@ -9220,7 +9223,11 @@ test("only the owner's own app may name a folder from outside Vorteo, bring it i
     graphRuns: {
       stopRun,
       showRun: async () => null,
-      listRuns: async () => ({ runs: [], truncated: false }),
+      listRuns,
+    },
+    agentManager: {
+      answerQuestion,
+      readQuestions: async () => [{ id: runQuestion, askedBy: "daemon:run:run-1:step" }],
     },
   });
   const ownerApp = {};
@@ -9256,6 +9263,14 @@ test("only the owner's own app may name a folder from outside Vorteo, bring it i
     acknowledged: true,
   } as const;
   const stop = { type: "graph.run.stop.request", requestId: "stop", runId: "run-1" } as const;
+  const list = { type: "graph.run.list.request", requestId: "list" } as const;
+  const answer = {
+    type: "agent.questions.answer.request",
+    requestId: "answer",
+    agentId: "agent-1",
+    questionId: runQuestion,
+    answer: "Stop the run",
+  } as const;
 
   await send(commandLine, find);
   expect(codeOf("agent.import.host_source.find_conversations.response")).toBe("owner_only");
@@ -9265,7 +9280,11 @@ test("only the owner's own app may name a folder from outside Vorteo, bring it i
   expect(codeOf("agent.import.lift_hold.response")).toBe("owner_only");
   await send(commandLine, stop);
   expect(codeOf("graph.run.stop.response")).toBe("owner_only");
-  expect(stopRun).not.toHaveBeenCalled();
+  // An answer can stop a run too, so it takes the same connection, although both call themselves a
+  // browser. What a run did is not told to the other one either.
+  await send(commandLine, answer);
+  await send(commandLine, list);
+  expect([stopRun, answerQuestion, listRuns].flatMap(({ mock }) => mock.calls)).toEqual([]);
 
   // The owner's app gets past the check, to the folder's own rules and the listing's.
   await send(ownerApp, find);
@@ -9276,6 +9295,10 @@ test("only the owner's own app may name a folder from outside Vorteo, bring it i
   expect(codeOf("graph.run.stop.response")).toBeNull();
   // The record says who stopped it.
   expect(stopRun).toHaveBeenCalledExactlyOnceWith("run-1", { kind: "owner" });
+  await send(ownerApp, answer);
+  expect(answerQuestion).toHaveBeenCalledOnce();
+  await send(ownerApp, list);
+  expect(listRuns).toHaveBeenCalledOnce();
 
   // The command-line tool is not the owner's app, even holding the daemon password.
   const cliMessages: SessionOutboundMessage[] = [];
