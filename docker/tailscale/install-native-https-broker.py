@@ -260,7 +260,9 @@ def main():
     (channel / 'disabled.json').unlink(missing_ok=True)
     content = {
         'Label': label, 'ProgramArguments': [str(Path(sys.executable).resolve()), '-I', str(root / 'https_broker.py')],
-        'RunAtLoad': True, 'StartInterval': 10, 'ProcessType': 'Background', 'LowPriorityIO': True,
+        # No ProcessType: 'Background' runs every daemon CLI call at macOS's lowest priority, and
+        # on a busy Mac those calls outlast their limits and previews fail to start.
+        'RunAtLoad': True, 'StartInterval': 10,
         'StandardOutPath': str(root / 'https-broker.stdout.log'),
         'StandardErrorPath': str(root / 'https-broker.stderr.log'),
         'EnvironmentVariables': {'HOME': str(Path.home()), 'PATH': '/usr/bin:/bin:/usr/local/bin'},

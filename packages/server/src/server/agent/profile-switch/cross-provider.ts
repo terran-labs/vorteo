@@ -252,6 +252,12 @@ function collectCarriedSourceFeatures(input: {
         `Incompatible target: source feature '${id}' is unknown and cannot be mapped across providers.`,
       );
     }
+    // Plan mode holds a thread back from acting; no other provider family has it to keep.
+    if (id === "plan_mode" && value === true) {
+      throw new CrossProviderRescueError(
+        "Incompatible target: Plan mode is on for this thread and keeps it from acting, and another provider cannot keep it. Turn Plan mode off on the thread first, or choose an account of the same provider.",
+      );
+    }
     if (rule === "neutral") continue;
     if (typeof value !== "boolean") {
       throw new CrossProviderRescueError(

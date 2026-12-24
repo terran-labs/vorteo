@@ -106,6 +106,7 @@ function ThreadFamilyCount({
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [label, needYou, working, fold?.label],
   );
+  // The badge is the count alone; how many are working is in the hover.
   const badge = (
     <SidebarCountBadge
       label={String(count)}
@@ -231,6 +232,7 @@ function ThreadHoverCard({
       title,
       state: row.state,
       openQuestions: row.openQuestions,
+      questionsSince: row.questionsSince,
       quotaResetsAt: row.quotaResetsAt,
       quotaProvider: row.quotaProvider,
       migratedFromDev: row.migratedFromDev,
@@ -241,6 +243,7 @@ function ThreadHoverCard({
       row.agentId,
       row.migratedFromDev,
       row.openQuestions,
+      row.questionsSince,
       row.quotaProvider,
       row.quotaResetsAt,
       row.state,

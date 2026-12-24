@@ -8514,9 +8514,19 @@ test("owner-only requests on a resumed socket follow that socket's own client ty
   ]) {
     const read = vi.fn(async () => null);
     const change = vi.fn(async () => ({ revision: 1, state: null }));
+    // The answer is acknowledged once saved; queueing then fails.
+    const answerQuestion = vi.fn(
+      async (_agentId: string, _input: unknown, hooks?: { onSaved?: (saved: []) => void }) => {
+        hooks?.onSaved?.([]);
+        throw new Error("The queue is full.");
+      },
+    );
+    const messages: SessionOutboundMessage[] = [];
     const session = createSessionForTest({
       principalId: "owner",
       clientType: order.opened,
+      messages,
+      agentManager: { answerQuestion },
       agentStorage: { get: read },
       sidebarState: { change },
     });
@@ -8531,23 +8541,44 @@ test("owner-only requests on a resumed socket follow that socket's own client ty
     }
     const appSocket = order.opened === "browser" ? first : second;
     const cliSocket = order.opened === "browser" ? second : first;
-    for (const request of [
-      { type: "agent.questions.answer.request" as const, answer: "Yes" },
-      { type: "agent.questions.withdraw.request" as const },
-    ]) {
-      // Refused before the thread is read: the command-line socket never reaches storage.
-      await session.handleMessage(
-        { ...request, agentId: "agent-1", requestId: "cli", questionId },
-        cliSocket,
-      );
-      expect(read, JSON.stringify(order)).not.toHaveBeenCalled();
-      await session.handleMessage(
-        { ...request, agentId: "agent-1", requestId: "app", questionId },
-        appSocket,
-      );
-      expect(read, JSON.stringify(order)).toHaveBeenCalled();
-      read.mockClear();
-    }
+    // An answer from the command-line socket is refused before anything is saved. The app's is
+    // saved without reading the thread, and a queueing failure after the save adds no second reply.
+    const answer = { type: "agent.questions.answer.request" as const, answer: "Yes" };
+    await session.handleMessage(
+      { ...answer, agentId: "agent-1", requestId: "cli", questionId },
+      cliSocket,
+    );
+    expect(answerQuestion, JSON.stringify(order)).not.toHaveBeenCalled();
+    await session.handleMessage(
+      { ...answer, agentId: "agent-1", requestId: "app", questionId },
+      appSocket,
+    );
+    expect(answerQuestion, JSON.stringify(order)).toHaveBeenCalledOnce();
+    expect(read, JSON.stringify(order)).not.toHaveBeenCalled();
+    expect(
+      messages.filter(
+        (message) =>
+          message.type === "agent.questions.answer.response" && message.payload.requestId === "app",
+      ),
+      JSON.stringify(order),
+    ).toEqual([
+      {
+        type: "agent.questions.answer.response",
+        payload: { agentId: "agent-1", requestId: "app", questions: [], error: null },
+      },
+    ]);
+    // Refused before the thread is read: the command-line socket never reaches storage.
+    const withdraw = { type: "agent.questions.withdraw.request" as const };
+    await session.handleMessage(
+      { ...withdraw, agentId: "agent-1", requestId: "cli", questionId },
+      cliSocket,
+    );
+    expect(read, JSON.stringify(order)).not.toHaveBeenCalled();
+    await session.handleMessage(
+      { ...withdraw, agentId: "agent-1", requestId: "app", questionId },
+      appSocket,
+    );
+    expect(read, JSON.stringify(order)).toHaveBeenCalled();
     // A folder write (row F12): where new threads start is the owner's app's alone.
     const place = { startingPlaces: { srv: { path: "/work" } } };
     for (const [socket, patch] of [

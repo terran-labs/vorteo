@@ -33,7 +33,8 @@ import { usePinnedThreadOptimisticStore } from "@/hooks/use-sidebar-thread-pins"
 import { useSessionStore, type Agent } from "@/stores/session-store";
 import { STATUS_KEY_ORDER, type SidebarStatusKeyState } from "@/utils/sidebar-agent-state";
 import { folderCreations } from "./create-before-file";
-import { rollUpFolderStatus } from "./folder-status";
+import { useIsDockedChrome } from "@/appearance/shape";
+import { byThreadNeed, rollUpFolderStatus, threadNeedGroup } from "./folder-status";
 import { useFolderSummaries, type FolderSummaries } from "./folder-summaries";
 import {
   folderPinnedThreads,
@@ -67,6 +68,8 @@ export interface FolderSidebar extends FolderSidebarPresentation {
 export function presentFolderSidebar(
   tree: FolderTree<FolderSidebarThread>,
   preferredPlaceKey: (folderId: string) => string | null,
+  /** How many done threads under one starter it takes to fold them behind their line. */
+  finishedMinimum?: number,
 ): FolderSidebarPresentation {
   return {
     rows: flattenFolderTree(tree),
@@ -76,7 +79,11 @@ export function presentFolderSidebar(
       rollUp: rollUpFolderStatus,
     }),
     marks: markDirectories(tree, preferredPlaceKey),
-    finished: finishedHelperFolds(tree, (thread) => thread.row.state === "done"),
+    finished: finishedHelperFolds(
+      tree,
+      (thread) => thread.row.state === "done" && !thread.ownerWait,
+      finishedMinimum,
+    ),
   };
 }
 
@@ -232,6 +239,8 @@ export function useBuiltFolderSidebar({
   const { allProjects } = useSidebarModel();
   const managedWorkspaceIdsByKey = useMemo(() => managedWorkspaceIds(allProjects), [allProjects]);
   const [keepUnchangedThreads] = useState(createThreadKeeper);
+  // The standard themes group a starter's threads by what they need; the docked ones keep theirs.
+  const groupsByNeed = !useIsDockedChrome();
   // The agent map is replaced by every update of any thread; most change nothing drawn here.
   const threads = useMemo(
     () =>
@@ -241,10 +250,12 @@ export function useBuiltFolderSidebar({
           workspaceEntries,
           managedWorkspaceIdsByKey,
           pendingArchiveByServer,
+          startedThreadsReadDone: groupsByNeed,
         }),
       ),
     [
       agentsByServer,
+      groupsByNeed,
       keepUnchangedThreads,
       managedWorkspaceIdsByKey,
       pendingArchiveByServer,
@@ -256,7 +267,18 @@ export function useBuiltFolderSidebar({
     () => folderPinnedThreads(threads, pinOverrides),
     [pinOverrides, threads],
   );
-  const threadOrder = useThreadOrder(threads);
+  const sortedOrder = useThreadOrder(threads);
+  // A list the sidebar sorts goes by need as a starter's threads do, then by the chosen order: a
+  // thread with something waiting for the owner, at any depth under it, first. A list the owner
+  // arranged has no order here and stays as placed.
+  const threadOrder = useMemo(
+    () =>
+      groupsByNeed && sortedOrder
+        ? (left: FolderSidebarThread, right: FolderSidebarThread) =>
+            threadNeedGroup(left) - threadNeedGroup(right) || sortedOrder(left, right)
+        : sortedOrder,
+    [groupsByNeed, sortedOrder],
+  );
   // Until the Host says, a list is drawn as a current Host keeps it, so connecting moves nothing.
   const keepsSpots = useSidebarSyncStatus((state) => state.threadSpotSupport !== "unsupported");
   const drawnState = useDrawnTreeState(treeState);
@@ -267,10 +289,10 @@ export function useBuiltFolderSidebar({
         threads,
         pinnedThreads,
         threadOrder,
-        helperOrder: byNeedThenNewest,
+        helperOrder: groupsByNeed ? byThreadNeed : byNeedThenNewest,
         keepsSpots,
       }),
-    [drawnState, keepsSpots, pinnedThreads, threadOrder, threads],
+    [drawnState, groupsByNeed, keepsSpots, pinnedThreads, threadOrder, threads],
   );
   const projectKeysByPlace = useMemo(() => {
     const byServer = new Map<string, Map<string, string>>();
@@ -290,12 +312,17 @@ export function useBuiltFolderSidebar({
   }, [workspaceEntries]);
   const presentation = useMemo(
     () =>
-      presentFolderSidebar(tree, (folderId) => {
-        const place = treeState.folderPlaces[folderId];
-        if (!place) return null;
-        return projectKeysByPlace.get(place.serverId)?.get(place.path) ?? null;
-      }),
-    [tree, treeState.folderPlaces, projectKeysByPlace],
+      presentFolderSidebar(
+        tree,
+        (folderId) => {
+          const place = treeState.folderPlaces[folderId];
+          if (!place) return null;
+          return projectKeysByPlace.get(place.serverId)?.get(place.path) ?? null;
+        },
+        // Grouped by need, every done thread goes behind the line, however few.
+        groupsByNeed ? 1 : undefined,
+      ),
+    [groupsByNeed, tree, treeState.folderPlaces, projectKeysByPlace],
   );
 
   const summaries = useFolderSummaries({

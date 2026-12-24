@@ -8,10 +8,10 @@ import { isNative, isWeb } from "@/constants/platform";
 import {
   canResend,
   unsavedAnswerKey,
+  unsavedMessage,
   useHeldAnswerStore,
   type AnswerInput,
   type HeldAnswer,
-  type UnsavedAnswer,
 } from "./held-answers";
 
 /** The threads a view covers; without one it covers every thread on every host. */
@@ -25,20 +25,26 @@ export function useAnswersOnTheirWay(scope?: AnswerScope): HeldAnswer[] {
     useShallow((state) =>
       [...state.held.values()].filter(
         (entry) =>
-          entry.confirmedAt === null &&
+          entry.state !== "saved" &&
           (!scope || (entry.serverId === scope.serverId && scope.agentIds.includes(entry.agentId))),
       ),
     ),
   );
 }
 
-/** Whether this answered question is still waiting for the Host to confirm it. */
-export function useIsAnswerOnItsWay(question: AgentQuestion): boolean {
+function progressLabel({ shown, state }: HeldAnswer): string | null {
+  if (state === "saved") return null;
+  if (state === "checking") return "Not confirmed yet, checking…";
+  return shown ? "Sending…" : "Deleting…";
+}
+
+/** Where this answer has got to; null once the Host has confirmed it. */
+export function useAnswerProgress(question: AgentQuestion): string | null {
   return useHeldAnswerStore((state) => {
     for (const entry of state.held.values()) {
-      if (entry.shown === question) return entry.confirmedAt === null;
+      if (entry.shown === question) return progressLabel(entry);
     }
-    return false;
+    return null;
   });
 }
 
@@ -58,7 +64,7 @@ export function AnswersOnTheirWay({ scope }: { scope?: AnswerScope }) {
             {entry.open.question}
           </Text>
           <Text style={styles.answer} numberOfLines={1}>
-            {entry.shown ? `${entry.shown.answer} · Sending…` : "Deleting…"}
+            {[entry.shown?.answer, progressLabel(entry)].filter(Boolean).join(" · ")}
           </Text>
         </View>
       ))}
@@ -66,13 +72,7 @@ export function AnswersOnTheirWay({ scope }: { scope?: AnswerScope }) {
   );
 }
 
-function unsavedMessage({ input, refused, reason }: UnsavedAnswer): string {
-  const what = input ? `Your answer “${input.answer}”` : "Deleting this question";
-  if (refused) return `${what} ${input ? "was not saved" : "did not work"}. ${reason}`;
-  return `${what} was not confirmed, so treat it as not saved. ${reason}`;
-}
-
-/** Says an answer was not saved, with the answer itself, and offers to send it again. */
+/** Says an answer was not saved or confirmed, with the answer itself, and offers to send it again. */
 export function UnsavedAnswerNotice({
   serverId,
   question,
@@ -99,10 +99,11 @@ export function UnsavedAnswerNotice({
     return null;
   }
   const canRetry = canResend(question, unsaved) && Boolean(onRetryAnswer);
+  const what = unsaved.input ? `Your answer “${unsaved.input.answer}”` : "Deleting this question";
   return (
     <View style={styles.notice} testID={`${testIDPrefix}-unsaved-${question.id}`}>
       <Text selectable={isNative || undefined} style={styles.noticeText} accessibilityRole="alert">
-        {unsavedMessage(unsaved)}
+        {unsavedMessage(what, unsaved)}
       </Text>
       {canRetry ? (
         <Button

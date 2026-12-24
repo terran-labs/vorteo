@@ -51,12 +51,6 @@ export function SidebarGlobalCards({ onBeforeNavigate }: { onBeforeNavigate?: ()
   const sidebarHeight = measuredSidebarHeight ?? windowHeight;
   const [shown, setShownState] = useState<ReadonlySet<GlobalCardKind>>(() => new Set());
   const [scrolling, setScrollingState] = useState<ReadonlySet<GlobalCardKind>>(() => new Set());
-  const [trailingContentShown, setTrailingContentShown] = useState(false);
-  const [trailingHeight, setTrailingHeight] = useState(0);
-  const reportTrailingContentHeight = useCallback(
-    (height: number) => setTrailingHeight(Math.max(0, Math.ceil(height))),
-    [],
-  );
   const [buildQueueShown, setBuildQueueShown] = useState(false);
   const [draggedHeights, setDraggedHeights] = useState<HeightByKind>({});
   const [contentHeights, setContentHeights] = useState<HeightByKind>({});
@@ -116,15 +110,9 @@ export function SidebarGlobalCards({ onBeforeNavigate }: { onBeforeNavigate?: ()
   );
   // A row that opens a page takes the same room as a folded section's header.
   const shownCount = shown.size + Number(buildQueueShown);
-  const updateHeight = trailingContentShown ? trailingHeight : 0;
   const totalBodyBudget = useMemo(
-    () =>
-      computeGlobalCardBudget({
-        sidebarHeight,
-        shownCount,
-        trailingHeight: updateHeight,
-      }),
-    [shownCount, sidebarHeight, updateHeight],
+    () => computeGlobalCardBudget({ sidebarHeight, shownCount }),
+    [shownCount, sidebarHeight],
   );
   const allocations = useMemo(
     () =>
@@ -153,8 +141,6 @@ export function SidebarGlobalCards({ onBeforeNavigate }: { onBeforeNavigate?: ()
       setShown,
       scrolling,
       setScrolling,
-      setTrailingContentShown,
-      reportTrailingContentHeight,
       reportBodyShare,
       allocations,
       reportDraggedHeight,
@@ -164,7 +150,6 @@ export function SidebarGlobalCards({ onBeforeNavigate }: { onBeforeNavigate?: ()
       allocations,
       baseLayout,
       reportBodyShare,
-      reportTrailingContentHeight,
       reportContentHeight,
       reportDraggedHeight,
       scrolling,
@@ -184,7 +169,7 @@ export function SidebarGlobalCards({ onBeforeNavigate }: { onBeforeNavigate?: ()
   const endRuleShown = last ? scrolling.has(last) : false;
   const reportShown = useReportSectionsShown();
   const reportEndRuleShown = useReportSectionsEndRuleShown();
-  const anyShown = shown.size > 0 || buildQueueShown || trailingContentShown;
+  const anyShown = shown.size > 0 || buildQueueShown;
   useLayoutEffect(() => {
     reportShown?.(anyShown);
   }, [anyShown, reportShown]);

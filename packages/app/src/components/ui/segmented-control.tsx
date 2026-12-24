@@ -17,6 +17,10 @@ type SegmentedControlIconRenderer = (props: { color: string; size: number }) => 
 export interface SegmentedControlOption<T extends string> {
   value: T;
   label: string;
+  /** A quiet number after the label. `accessibilityLabel` should say what it counts. */
+  count?: number;
+  /** Replaces the label for assistive technology; start it with the label. */
+  accessibilityLabel?: string;
   icon?: SegmentedControlIconRenderer;
   disabled?: boolean;
   testID?: string;
@@ -238,7 +242,7 @@ function SegmentItem<T extends string>({
       aria-checked={isSelected}
       aria-disabled={option.disabled}
       // Named even when the label is hidden behind an icon.
-      accessibilityLabel={option.label}
+      accessibilityLabel={option.accessibilityLabel ?? option.label}
       tabIndex={isTabStop ? 0 : -1}
       disabled={option.disabled}
       testID={option.testID}
@@ -255,6 +259,11 @@ function SegmentItem<T extends string>({
       {hideLabels ? null : (
         <Text style={labelStyle} numberOfLines={1}>
           {option.label}
+        </Text>
+      )}
+      {option.count === undefined ? null : (
+        <Text style={[styles.label, labelSizeStyle, styles.count]} numberOfLines={1}>
+          {option.count}
         </Text>
       )}
     </Pressable>
@@ -321,6 +330,9 @@ const styles = StyleSheet.create((theme) => {
     },
     labelSelected: {
       color: theme.colors.foreground,
+    },
+    count: {
+      fontVariant: ["tabular-nums"],
     },
   };
 });
