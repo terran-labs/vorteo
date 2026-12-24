@@ -1205,13 +1205,6 @@ function SidebarToolbar({
                 testID="sidebar-footer-overflow"
               >
                 <MoreVertical size={theme.iconSize.md} color={theme.colors.foregroundMuted} />
-                {capabilitiesReview.missingCount > 0 ? (
-                  <View
-                    style={styles.capabilitiesDot}
-                    testID="sidebar-thread-capabilities-dot"
-                    accessibilityLabel={`${capabilitiesReview.missingCount} threads are missing nodes`}
-                  />
-                ) : null}
               </DropdownMenuTrigger>
             </TooltipTrigger>
             <TooltipContent side={rail ? "right" : "bottom"}>
@@ -2446,16 +2439,6 @@ const styles = StyleSheet.create((theme) => ({
   touchIconButton: { width: SIDEBAR_TOUCH_CONTROL_HEIGHT, height: SIDEBAR_TOUCH_CONTROL_HEIGHT },
   // The rows' quiet hover and selected fills, so toolbar icons never outshine the list.
   footerIconHoverable: hoverStyle({ backgroundColor: theme.colors.surfaceSidebarHover }),
-  capabilitiesDot: {
-    position: "absolute",
-    top: theme.spacing[1],
-    right: theme.spacing[1],
-    width: 8,
-    height: 8,
-    borderRadius: 4,
-    backgroundColor: theme.colors.statusWarning,
-    pointerEvents: "none",
-  },
   footerIconTint: hoverStyle(
     { color: theme.colors.foreground },
     { color: theme.colors.foregroundMuted },
