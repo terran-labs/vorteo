@@ -3086,6 +3086,7 @@ export class DaemonClient {
     lastActivityAt: string;
     appVisible: boolean;
     appVisibilityChangedAt?: string;
+    windowFocused?: boolean;
   }): void {
     this.sendSessionMessage({
       type: "client_heartbeat",
@@ -3095,6 +3096,7 @@ export class DaemonClient {
       lastActivityAt: params.lastActivityAt,
       appVisible: params.appVisible,
       appVisibilityChangedAt: params.appVisibilityChangedAt,
+      windowFocused: params.windowFocused,
     });
   }
 

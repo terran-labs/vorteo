@@ -4129,8 +4129,9 @@ export class VoiceAssistantWebSocketServer {
   }
 
   /**
-   * Whether the owner has this thread on screen on any connected device: the app is visible, the
-   * thread is the focused one, and the device was used within the presence window.
+   * Whether the owner has this thread on screen on any connected device: the app is visible and
+   * has focus, the thread is the focused one, and the device was used within the presence window.
+   * The Host times that window itself, so a wrong device clock cannot move or stretch it.
    */
   private isThreadOnOwnerScreen(agentId: string): boolean {
     const nowMs = Date.now();
@@ -4138,13 +4139,13 @@ export class VoiceAssistantWebSocketServer {
       // Presence is the client's own claim, so only a socket that could subscribe to question
       // notifications may silence them.
       if (!connection.session.canManageWebPush(ws)) continue;
-      const state = this.getClientActivityState(connection.session, ws);
+      const activity = connection.session.getClientActivity(ws);
       if (
-        state.appVisible &&
-        state.focusedAgentId === agentId &&
-        state.lastActivityAtMs !== null &&
-        // The time comes from the device's own clock, so one far ahead must not count as recent use.
-        Math.abs(nowMs - state.lastActivityAtMs) <= PRESENCE_THRESHOLD_MS
+        activity?.appVisible &&
+        activity.windowFocused &&
+        activity.focusedAgentId === agentId &&
+        activity.usedAtMs !== null &&
+        nowMs - activity.usedAtMs <= PRESENCE_THRESHOLD_MS
       )
         return true;
     }

@@ -1053,6 +1053,9 @@ interface ClientActivity {
   lastActivityAt: Date;
   appVisible: boolean;
   appVisibilityChangedAt: Date;
+  windowFocused: boolean;
+  /** When this Host last received a report of new use, on its own clock. */
+  usedAtMs: number | null;
 }
 
 /** Whether a rollover change turns paid moves (next model and listed gateways) on. */
@@ -8770,19 +8773,32 @@ export class Session {
     lastActivityAt: string;
     appVisible: boolean;
     appVisibilityChangedAt?: string;
+    windowFocused?: boolean;
   }): void {
     const focusedTerminalId = msg.focusedTerminalId?.trim() || null;
     const appVisibilityChangedAt = msg.appVisibilityChangedAt
       ? new Date(msg.appVisibilityChangedAt)
       : new Date(msg.lastActivityAt);
+    const lastActivityAt = new Date(msg.lastActivityAt);
     const metadata = this.currentClientMetadata();
+    const previous = metadata.activity;
+    // Apps also report on a timer, so only a changed report means new use, and the first report on
+    // a connection proves none. An idle desktop app's time still creeps by up to a second, because
+    // the system reports idle time in whole seconds.
+    const hasNewUse =
+      previous !== null &&
+      (previous.focusedAgentId !== msg.focusedAgentId ||
+        Math.abs(lastActivityAt.getTime() - previous.lastActivityAt.getTime()) > 1_000);
     metadata.activity = {
       deviceType: msg.deviceType,
       focusedAgentId: msg.focusedAgentId,
       focusedTerminalId,
-      lastActivityAt: new Date(msg.lastActivityAt),
+      lastActivityAt,
       appVisible: msg.appVisible,
       appVisibilityChangedAt,
+      // COMPAT(heartbeatWindowFocus): added 2026-12-24, drop the fallback after 2027-06-24 once supported apps report window focus.
+      windowFocused: msg.windowFocused ?? true,
+      usedAtMs: hasNewUse ? Date.now() : (previous?.usedAtMs ?? null),
     };
     if (msg.appVisible && focusedTerminalId) {
       void this.clearFocusedTerminalAttention(focusedTerminalId);
