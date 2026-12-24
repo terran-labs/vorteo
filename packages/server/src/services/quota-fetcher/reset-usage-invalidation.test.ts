@@ -29,11 +29,13 @@ test("a pre-reset fetch cannot overwrite the post-reset cache", async () => {
       },
     ],
   });
+  // The service stamps each available reading with the time it was read.
+  const freshReading = { ...fresh, fetchedAt: expect.any(String) };
   const pending = service.listUsage();
   service.invalidate();
-  expect((await service.listUsage()).providers[0]).toEqual(fresh);
+  expect((await service.listUsage()).providers[0]).toEqual(freshReading);
   release?.({ ...fresh, status: "unavailable" });
   await pending;
-  expect((await service.listUsage()).providers[0]).toEqual(fresh);
+  expect((await service.listUsage()).providers[0]).toEqual(freshReading);
   expect(calls).toBe(2);
 });
