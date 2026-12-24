@@ -402,14 +402,17 @@ describe("OpenQuestion answers carry their own words", () => {
     try {
       act(() => {
         root.render(
-          <OpenQuestion
-            serverId="srv-1"
-            question={MEDIA_QUESTION}
-            tasks={TASKS}
-            first
-            canAnswer
-            onAnswer={onAnswer}
-          />,
+          // The opened picture fills a phone's screen, and that view reads the app's settings.
+          <QueryClientProvider client={new QueryClient()}>
+            <OpenQuestion
+              serverId="srv-1"
+              question={MEDIA_QUESTION}
+              tasks={TASKS}
+              first
+              canAnswer
+              onAnswer={onAnswer}
+            />
+          </QueryClientProvider>,
         );
       });
       const topBar = page.getByRole("checkbox", { name: "Top bar" });
