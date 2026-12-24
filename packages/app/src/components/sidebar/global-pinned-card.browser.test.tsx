@@ -81,6 +81,15 @@ vi.mock("@/runtime/host-runtime", () => ({
   useHosts: () => [{ serverId: "host-1", label: "Home", connections: [] }],
 }));
 
+const folderSetup = vi.hoisted(() => ({ inFlight: false }));
+vi.mock("@/folders-view/state/use-folder-setup", async (importOriginal) => {
+  const original = await importOriginal<typeof import("@/folders-view/state/use-folder-setup")>();
+  return {
+    ...original,
+    isFolderSetupInFlight: () => folderSetup.inFlight || original.isFolderSetupInFlight(),
+  };
+});
+
 // The model comes from the whole sidebar; the Pinned section reads its Projects and Spaces.
 const model = vi.hoisted(() => {
   const spaces = new Map<string, SidebarWorkspaceEntry>();
@@ -134,6 +143,7 @@ afterEach(async () => {
   usePinnedThreadOptimisticStore.getState().reset();
   model.workspaceEntriesByKey.clear();
   model.pinnedGroups.pinnedChats = [];
+  folderSetup.inFlight = false;
   usePanelStore.setState({ supportingCardExpanded: initialExpanded });
   vi.clearAllMocks();
 });
@@ -407,7 +417,7 @@ test("right click on a pinned folder offers Unpin, which takes it out of Pinned"
   await expect.poll(() => useSidebarFolderStore.getState().treePinned?.["folder-1"]).not.toBe(true);
 });
 
-test("a workspace pinned with its own folder is listed once, and Unpin clears both pins", async () => {
+test("a workspace pinned with its own folder is listed once, and Unpin clears both pins or neither", async () => {
   const pinned = { ...space, pinnedAt: "2026-12-20T00:00:00.000Z" };
   model.workspaceEntriesByKey.set(space.workspaceKey, pinned);
   model.pinnedGroups.pinnedChats = [pinned];
@@ -417,11 +427,28 @@ test("a workspace pinned with its own folder is listed once, and Unpin clears bo
   const row = page.getByTestId("global-pinned-workspace-host-1:ws-1");
   await expect.element(row).toBeVisible();
   expect(page.getByTestId(`global-pinned-folder-${ownFolder}`).query()).toBeNull();
+  const folderPinned = () => useSidebarFolderStore.getState().treePinned?.[ownFolder] === true;
+  const unpinFromMenu = async () => {
+    await page.getByTestId(`folder-sidebar-menu-${ownFolder}`).click();
+    await page.getByTestId(`folder-sidebar-menu-${ownFolder}-unpin`).click();
+  };
+  // While the folders are set up, neither pin can go.
+  folderSetup.inFlight = true;
+  await unpinFromMenu();
+  await expect.element(page.getByTestId("app-toast")).toBeVisible();
+  expect(setWorkspacePinned).not.toHaveBeenCalled();
+  folderSetup.inFlight = false;
+  // A Host that refuses keeps the workspace's pin, so the folder keeps its own.
+  setWorkspacePinned.mockRejectedValueOnce(new Error("Refused"));
+  await unpinFromMenu();
+  await expect.poll(() => setWorkspacePinned.mock.calls.length).toBe(1);
+  expect(folderPinned()).toBe(true);
+  setWorkspacePinned.mockClear();
 
   await rightClick(row.element());
   await page.getByTestId("global-pinned-workspace-context-host-1:ws-1-unpin").click();
   await expect.poll(() => setWorkspacePinned.mock.calls).toEqual([["ws-1", false]]);
-  expect(useSidebarFolderStore.getState().treePinned?.[ownFolder]).not.toBe(true);
+  await expect.poll(folderPinned).toBe(false);
 });
 
 test("a pinned thread counts the threads it started without folding them out, and right click unpins it", async () => {

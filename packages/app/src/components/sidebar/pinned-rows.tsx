@@ -391,7 +391,7 @@ function sameNamedGroup(previous: NamedGroup, next: NamedGroup): boolean {
   );
 }
 
-function PinnedGroupRows({
+const PinnedGroupRows = memo(function PinnedGroupRows({
   item: { group, name, entry },
   dragHandleProps,
   showHeading,
@@ -430,7 +430,7 @@ function PinnedGroupRows({
       ))}
     </View>
   );
-}
+});
 
 function workspaceName(entry: SidebarWorkspaceEntry): string {
   return entry.title?.trim() || entry.workspaceDirectoryLabel || entry.projectName;
