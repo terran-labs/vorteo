@@ -772,6 +772,18 @@ export async function attachAgentCommand(
     agentId: parentAgentId,
     serverId: input.serverId,
   });
+  // The parent may have been archived while the attach ran; its sweep of threads under it may
+  // have passed this one already, so the attach is taken back.
+  if (
+    result.attached &&
+    (await loadAttachThread(dependencies, parentAgentId))?.archived !== false
+  ) {
+    await dependencies.agentManager.detachAgent(agentId);
+    throw new AgentAttachRefusal(
+      "changed",
+      "The thread that started this one changed while the request ran. Nothing was changed.",
+    );
+  }
   const subscribed =
     input.subscribe === true && result.attached
       ? await dependencies.agentManager.restoreParentWatch(parentAgentId, agentId)

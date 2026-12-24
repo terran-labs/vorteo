@@ -83,6 +83,8 @@ export interface FinishSubscriptions {
    * needs permission. False while recovering: until then nobody is known to be watching.
    */
   isWatchedBy(callerAgentId: string, childAgentId: string): boolean;
+  /** Whether the caller has any watch on the child, one holding an outcome for delivery included. */
+  holdsWatch(callerAgentId: string, childAgentId: string): boolean;
   register(
     input: Omit<FinishSubscription, "id">,
     pendingDispatch?: boolean,
@@ -459,6 +461,18 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
   }
 
   return {
+    holdsWatch(callerAgentId, childAgentId) {
+      for (const group of watches.values()) {
+        for (const watch of group) {
+          const held = watch.records.some(
+            (record) =>
+              record.callerAgentId === callerAgentId && record.childAgentId === childAgentId,
+          );
+          if (held) return true;
+        }
+      }
+      return false;
+    },
     isWatchedBy(callerAgentId, childAgentId) {
       if (recovering) return false;
       for (const group of watches.values()) {
@@ -550,11 +564,12 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
             if (first.childAgentId !== childAgentId || first.serverId || watch.captured) continue;
             const owned = watch.records.filter((record) => record.requireParentOwnership === true);
             if (!owned.length) continue;
-            for (const record of owned) await deps.store.remove(record.id);
             removed = true;
+            // Stopped before its records go, so an outcome arriving meanwhile is not written back.
             // A watch that also carries a prompt's own registration keeps following for it.
             if (owned.length === watch.records.length) stop(watch, group);
             else watch.records = watch.records.filter((record) => !owned.includes(record));
+            for (const record of owned) await deps.store.remove(record.id);
           }
         }
         return removed;
