@@ -330,6 +330,9 @@ export const PersistedConfigSchema = z
         // `false` stops this Host advertising `threadFolders`, so every app shows the earlier
         // sidebar from its own, untouched data. Absent means on. Read at startup.
         threadFolders: z.boolean().optional(),
+        // `true` lets this Host run saved graphs and offers agents the tools to start and
+        // finish them. Absent means off. Read at startup.
+        graphRuns: z.boolean().optional(),
         enableTerminalAgentHooks: z.boolean().optional(),
         appendSystemPrompt: z.string().optional(),
         terminalProfiles: z.array(TerminalProfileSchema).optional(),

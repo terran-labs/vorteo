@@ -240,6 +240,7 @@ import {
 } from "./factory/lean/runner-provenance.js";
 import { createFactoryOrphanRetention } from "./factory/lean/pause.js";
 import { createLeanBootstrap, type LeanBootstrapDependencies } from "./factory/lean/bootstrap.js";
+import { openGraphRuns } from "./runs/daemon/open.js";
 import { startManagedLeanOwnerBridge } from "./factory/lean/owner-ingress.js";
 import { readProjectPreviews } from "./factory/lean/project-previews.js";
 import { createNativeDeliveryProvider } from "./factory/lean/delivery-native.js";
@@ -591,6 +592,8 @@ export interface PaseoDaemonConfig {
   autoArchiveAfterMerge?: boolean;
   /** `false` stops the Host advertising `threadFolders`. Absent means on. */
   threadFolders?: boolean;
+  /** `true` lets the Host run saved graphs. Absent means off. */
+  graphRuns?: boolean;
   enableTerminalAgentHooks?: boolean;
   appendSystemPrompt?: string;
   terminalProfiles?: TerminalProfile[];
@@ -2706,6 +2709,23 @@ export async function createPaseoDaemon(
       logger.warn({ err }, "Lean Factory verified owner actions are unavailable");
     }
   }
+  // Saved graphs run only when the Host's configuration says so. Off, nothing below exists: no
+  // tool is offered, no record is read and no thread is watched.
+  const graphRuns = openGraphRuns({
+    enabled: config.graphRuns,
+    paseoHome: config.paseoHome,
+    serverId,
+    create: createAgentCommandDependencies,
+    adoptions: sessionHostRouting.adoptions,
+    waitForResume: restartRecovery.waitForResume,
+  });
+  const recoverGraphRuns = () => void graphRuns?.recover();
+  const closeGraphRuns = async () => {
+    // Before threads close for the shutdown, or each one would look like a step that failed.
+    await graphRuns?.close().catch((error: unknown) => {
+      logger.warn({ err: error }, "Graph runs did not close cleanly");
+    });
+  };
   leanFactory = openLeanFactory({
     createGitHub: dependencies.createLeanGitHub,
     async hasFactoryWorkspaces() {
@@ -3018,6 +3038,7 @@ export async function createPaseoDaemon(
       return wsServer.toolHosts();
     },
     executionNodes: () => wsServer?.executionNodes,
+    graphRuns,
     agentManager,
     agentStorage,
     terminalManager,
@@ -3464,6 +3485,8 @@ export async function createPaseoDaemon(
             startingLeanOwnerBridge = openLeanOwnerBridge();
             await startingLeanOwnerBridge;
             leanFactory?.activate();
+            // Not awaited: a slow provider must not delay startup. It reports its own problems.
+            recoverGraphRuns();
             checklistMonitoring = true;
             checklistWakes.start();
             await wsServer.reconcileSidebarState().catch((error: unknown) => {
@@ -3567,6 +3590,7 @@ export async function createPaseoDaemon(
       await dashboard.stop();
       checklistMonitoring = false;
       checklistWakes.stop();
+      await closeGraphRuns();
       blockedTaskReviews.stop();
       usageLimitResumes.stop();
       idleSessionRelease.stop();
@@ -3629,6 +3653,7 @@ export async function createPaseoDaemon(
     systemAgents = { stop: () => {} };
     checklistMonitoring = false;
     checklistWakes.stop();
+    await closeGraphRuns();
     blockedTaskReviews.stop();
     usageLimitResumes.stop();
     quotaPreflight.stop();

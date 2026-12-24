@@ -1,0 +1,108 @@
+import type { CreateAgentCommandDependencies } from "../../agent/create-agent/create.js";
+import { createAgentStepPort } from "../ports/agent-step.js";
+import { createCheckRunner } from "../ports/command-check.js";
+import { createOwnerQuestions } from "../ports/owner-questions.js";
+import { createRunService, type RunService } from "../service.js";
+import { createQuestionHost } from "./question-host.js";
+import { createThreadHost } from "./thread-host.js";
+
+export interface GraphRunsOptions {
+  /** The Host's `daemon.graphRuns` line. Anything but `true` opens nothing. */
+  enabled: boolean | undefined;
+  paseoHome: string;
+  serverId: string;
+  /** What `create_agent` uses, so a step's thread starts under the same rules as any worker. */
+  create: CreateAgentCommandDependencies;
+  /** Turns that went on in the session host through a restart and are not loaded here yet. */
+  adoptions: { has(agentId: string): boolean };
+  /** Resolves once restart recovery has finished with that thread, so nothing prompts it early. */
+  waitForResume(agentId: string, signal: AbortSignal): Promise<void>;
+}
+
+/**
+ * Opens the run service on this daemon's threads, commands and questions, or nothing when the
+ * Host's configuration leaves graph runs off. The caller starts `recover` once the daemon accepts
+ * work, and calls `close` before it stops accepting it.
+ */
+export function openGraphRuns({
+  enabled,
+  paseoHome,
+  serverId,
+  create,
+  adoptions,
+  waitForResume,
+}: GraphRunsOptions): RunService | null {
+  if (enabled !== true) return null;
+  const { agentManager, agentStorage, logger } = create;
+
+  return createRunService({
+    home: paseoHome,
+    now: () => new Date(),
+    // No built-in action is built yet, so a graph that names one is refused when saved.
+    actions: new Set(),
+    onProblem(problem) {
+      if (problem.kind === "run-damaged") {
+        logger.error(
+          { runId: problem.runId, problem: problem.problem },
+          "A graph run's record is damaged and the run cannot carry on",
+        );
+      } else {
+        logger.warn({ err: problem.error, runId: problem.runId }, "A graph run had a problem");
+      }
+    },
+    outside(report, stepDirectory, facts) {
+      const onProblem = (runId: string, error: unknown) =>
+        logger.warn({ err: error, runId }, "A graph run step had a problem");
+
+      const agent = createAgentStepPort({
+        host: createThreadHost({
+          create: { ...create, serverId },
+          pendingAdoption: (agentId) => adoptions.has(agentId),
+          waitForResume,
+        }),
+        report,
+        isOpen: facts.isOpen,
+        async accountOfStep(runId, stepName) {
+          const agentId = await facts.threadOfStep(runId, stepName);
+          if (!agentId) return null;
+          return (
+            agentManager.getAgent(agentId)?.provider ??
+            (await agentStorage.get(agentId))?.provider ??
+            null
+          );
+        },
+        onError: onProblem,
+      });
+      const checks = createCheckRunner({ stepDirectory, report, onProblem });
+      const questions = createOwnerQuestions({
+        host: createQuestionHost({
+          agentManager,
+          agentStorage,
+          logger,
+          setQuestionChangedCallback: (callback) =>
+            agentManager.setQuestionChangedCallback(callback),
+        }),
+        loadGraph: facts.loadGraph,
+        report,
+        onProblem,
+      });
+
+      return {
+        doers: {
+          agent,
+          check: {
+            start: checks.start,
+            check: checks.check,
+            stop: ({ run, ticket }) => checks.stop(ticket, run.runId),
+          },
+          you: questions,
+        },
+        questions,
+        async close() {
+          agent.close();
+          await Promise.all([questions.close(), checks.close()]);
+        },
+      };
+    },
+  });
+}

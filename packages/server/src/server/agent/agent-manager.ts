@@ -568,6 +568,13 @@ function describeProfileEndpoint(
   };
 }
 
+/** How a question a graph run asked through its starting thread names its asker. */
+export const RUN_ASKED_BY_PREFIX = `${DAEMON_ASKED_BY_PREFIX}run:`;
+
+function isRunQuestion(question: { askedBy: string } | undefined): boolean {
+  return question?.askedBy.startsWith(RUN_ASKED_BY_PREFIX) === true;
+}
+
 function submittedPromptText(prompt: AgentPromptInput): string {
   if (typeof prompt === "string") {
     return prompt;
@@ -3178,6 +3185,7 @@ export class AgentManager {
   private ownerTimeZone: string | null;
   private onAgentAttention?: AgentAttentionCallback;
   private onQuestionAsked?: QuestionAskedCallback;
+  private onQuestionChanged?: (agentId: string, questionId: string) => void;
   private ownerCommandRecords: OwnerCommandRecords | null = null;
   private onAgentArchived?: AgentArchivedCallback;
   private onWorkspaceStateMayHaveChanged?: (params: { cwd: string }) => void;
@@ -4051,6 +4059,13 @@ export class AgentManager {
 
   setQuestionAskedCallback(callback: QuestionAskedCallback): void {
     this.onQuestionAsked = callback;
+  }
+
+  /** Told once an answer or a withdrawal is saved, whether or not the thread has heard of it. */
+  setQuestionChangedCallback(
+    callback: ((agentId: string, questionId: string) => void) | undefined,
+  ): void {
+    this.onQuestionChanged = callback;
   }
 
   /** Never fails the ask: the question is saved whether or not anyone is told. */
@@ -12695,6 +12710,7 @@ export class AgentManager {
     }
     agent.questions = questions;
     this.emitState(agent, { persist: false });
+    if (mutation.operation === "withdraw") this.onQuestionChanged?.(agentId, mutation.id);
     if (mutation.operation === "ask" && !priorQuestion) {
       this.announceQuestion(
         agentId,
@@ -12968,11 +12984,12 @@ export class AgentManager {
     const existing = (await this.readQuestions(agentId)).find(
       (item) => item.id === input.questionId,
     );
-    if (launch && existing?.status === "open") {
-      // A launch answer must name exactly one stored option; free text is never interpreted.
+    if ((launch || isRunQuestion(existing)) && existing?.status === "open") {
+      // Such an answer must name exactly one stored option; free text is never interpreted.
       try {
         input = { ...input, optionIds: [chosenOptionId(existing, input)], source: "option" };
       } catch (error) {
+        if (!launch) throw new QuestionError("invalid", "Choose one of the listed options.");
         throw new QuestionError("invalid", (error as Error).message);
       }
     }
@@ -12990,6 +13007,7 @@ export class AgentManager {
       this.clearQuestionEscalationTimer(agentId, input.questionId);
       agent.questions = questions;
       this.emitState(agent, { persist: false });
+      this.onQuestionChanged?.(agentId, answered.id);
       // The owner sees only questions that are theirs; ones under supervisor review stay out.
       const cloneSnapshot = (list: import("@getpaseo/protocol/agent-questions").AgentQuestion[]) =>
         structuredClone(snapshotQuestions(list) ?? []);
@@ -13079,6 +13097,8 @@ export class AgentManager {
     }
     let message = answerMessage(question, mediaPaths);
     if (outcome) message = expired ? outcome : `${message}\n\n${outcome}`;
+    if (isRunQuestion(question))
+      message = `The owner answered "${question.question}" for a graph run that this thread started: ${question.answer}\n\nThe run is acting on this answer. Do nothing about it yourself.`;
     // Delivery must use the saved answer's mark instead of inheriting the owner's whole request.
     const hooks = fromOwnerApp
       ? { afterCommit: () => this.noteOwnerQueuedMessage(agentId, messageId) }
