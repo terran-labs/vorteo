@@ -9,6 +9,10 @@ import { Tooltip, TooltipContent, TooltipText, TooltipTrigger } from "@/componen
 import { useOptionalToast } from "@/contexts/toast-context";
 import { useFolderThreadFoldStore } from "@/folders-view/state/thread-fold-store";
 import { useArchiveAgent } from "@/hooks/use-archive-agent";
+import {
+  waitingQuestionsUnder,
+  withWaitingQuestionsWarning,
+} from "@/open-questions/archive-questions";
 import { framedHoverSurface } from "@/styles/hover";
 import type { Theme } from "@/styles/theme";
 import { confirmDialog } from "@/utils/confirm-dialog";
@@ -36,13 +40,24 @@ function useArchiveFinished(threads: readonly FinishedThread[]): () => void {
   const { archiveAgent } = useArchiveAgent();
   return useCallback(() => {
     void (async () => {
-      const confirmed = await confirmDialog({
-        title: t("sidebar.threadFamily.archiveFinishedTitle", { count: threads.length }),
-        message: t("sidebar.threadFamily.archiveFinishedMessage"),
-        confirmLabel: t("workspace.tabs.confirmations.archive"),
-        cancelLabel: t("workspace.tabs.confirmations.cancel"),
-        destructive: true,
-      });
+      const byHost = new Map<string, string[]>();
+      for (const { serverId, id } of threads) {
+        byHost.set(serverId, [...(byHost.get(serverId) ?? []), id]);
+      }
+      let waiting = 0;
+      for (const [serverId, ids] of byHost) waiting += waitingQuestionsUnder(serverId, ids);
+      const confirmed = await confirmDialog(
+        withWaitingQuestionsWarning(
+          {
+            title: t("sidebar.threadFamily.archiveFinishedTitle", { count: threads.length }),
+            message: t("sidebar.threadFamily.archiveFinishedMessage"),
+            confirmLabel: t("workspace.tabs.confirmations.archive"),
+            cancelLabel: t("workspace.tabs.confirmations.cancel"),
+            destructive: true,
+          },
+          waiting,
+        ),
+      );
       if (!confirmed) return;
       // A thread that started working since it was listed is refused by the Host and stays.
       const results = await Promise.allSettled(

@@ -1,3 +1,4 @@
+import { confirmArchiveOverWaitingQuestions } from "@/open-questions/archive-questions";
 import {
   getWorkspaceArchiveBlockReason,
   useWorkspaceArchiveBlockReason,
@@ -132,6 +133,13 @@ export function useWorkspaceArchive(input: ArchiveWorkspaceInput): WorkspaceArch
       const reason = getWorkspaceArchiveBlockReason(serverId, workspaceId);
       if (reason) {
         toast.error(reason);
+        return;
+      }
+      // Every thread filed in the workspace goes with it, and so do the questions they hold.
+      const threadIds = [...(useSessionStore.getState().sessions[serverId]?.agents?.values() ?? [])]
+        .filter((agent) => agent.workspaceId === workspaceId && !agent.archivedAt)
+        .map((agent) => agent.id);
+      if (!(await confirmArchiveOverWaitingQuestions(serverId, threadIds))) {
         return;
       }
       let discardFiles = false;

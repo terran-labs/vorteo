@@ -31,6 +31,7 @@ import {
   useArchiveAgent,
   usePendingArchiveAgentIds,
 } from "@/hooks/use-archive-agent";
+import { confirmArchiveOverWaitingQuestions } from "@/open-questions/archive-questions";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import {
   commitSidebarArchive,
@@ -290,6 +291,8 @@ export function useSidebarArchiveThreadAction({
       // Interrupting work needs the owner's yes.
       const interruptConfirmed = isRunning();
       if (interruptConfirmed && !(await confirmInterrupt())) return;
+      // Questions on the thread or beneath it would leave the list unanswered.
+      if (!(await confirmArchiveOverWaitingQuestions(serverId, [agentId]))) return;
 
       setAgentArchiving({ queryClient, serverId, agentId, isArchiving: true });
       const commitArchive = () =>
