@@ -67,9 +67,9 @@ function rowForStarted(
   agent: Agent,
   agents: ReadonlyMap<string, Agent>,
 ): WorkspaceThreadRow {
-  if (row.state !== "attention" || !agent.parentAgentId) return row;
+  if ((row.state !== "attention" && row.state !== "done") || !agent.parentAgentId) return row;
   const starter = agents.get(agent.parentAgentId);
-  return starter && !starter.archivedAt ? { ...row, state: "done" } : row;
+  return starter && !starter.archivedAt ? { ...row, state: "done", finishedForStarter: true } : row;
 }
 
 export function toFolderSidebarThreads({

@@ -88,6 +88,8 @@ export interface WorkspaceThreadRow {
   state: SidebarStatusKeyState;
   openQuestions: number;
   migratedFromDev?: boolean;
+  /** Done for the thread that started it, which is still there to read the result. */
+  finishedForStarter?: boolean;
   /**
    * When it entered its state (`thread-state-entry`): newest first within a state. Work inside a
    * state does not change it, so a working thread keeps its place.

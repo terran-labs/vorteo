@@ -34,7 +34,7 @@ import { useSessionStore, type Agent } from "@/stores/session-store";
 import { STATUS_KEY_ORDER, type SidebarStatusKeyState } from "@/utils/sidebar-agent-state";
 import { folderCreations } from "./create-before-file";
 import { useIsDockedChrome } from "@/appearance/shape";
-import { byThreadNeed, rollUpFolderStatus } from "./folder-status";
+import { byThreadNeed, rollUpFolderStatus, threadNeedGroup } from "./folder-status";
 import { useFolderSummaries, type FolderSummaries } from "./folder-summaries";
 import {
   folderPinnedThreads,
@@ -268,13 +268,14 @@ export function useBuiltFolderSidebar({
     [pinOverrides, threads],
   );
   const sortedOrder = useThreadOrder(threads);
-  // A thread with something waiting for the owner, at any depth under it, sorts first in its list.
+  // A list the sidebar sorts goes by need as a starter's threads do, then by the chosen order: a
+  // thread with something waiting for the owner, at any depth under it, first. A list the owner
+  // arranged has no order here and stays as placed.
   const threadOrder = useMemo(
     () =>
       groupsByNeed && sortedOrder
         ? (left: FolderSidebarThread, right: FolderSidebarThread) =>
-            Number(Boolean(right.ownerWait)) - Number(Boolean(left.ownerWait)) ||
-            sortedOrder(left, right)
+            threadNeedGroup(left) - threadNeedGroup(right) || sortedOrder(left, right)
         : sortedOrder,
     [groupsByNeed, sortedOrder],
   );

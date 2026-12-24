@@ -11,6 +11,7 @@ import {
   finishedHelperFolds,
   flattenFolderTree,
   foldFinishedHelpers,
+  limitStartedThreads,
   folderViewThreadKey,
   hideFoldedThreadRows,
   threadsBelow,
@@ -243,6 +244,45 @@ describe("the folder sidebar's rows", () => {
       key("done-2"),
       key("done-3"),
     ]);
+  });
+
+  test("an open starter shows the newest few of each group, the rest behind a line, and only the owner's choice", () => {
+    const built = buildFolderTree({
+      tree: treeOf([folder("lead")]),
+      threads: [
+        filed("coordinator", "lead"),
+        filed("asks", "lead", { starterId: "coordinator", state: "needs_input" }),
+        filed("busy-1", "lead", { starterId: "coordinator", state: "running" }),
+        filed("below", "lead", { starterId: "busy-1", state: "running" }),
+        filed("busy-2", "lead", { starterId: "coordinator", state: "running" }),
+        filed("busy-3", "lead", { starterId: "coordinator", state: "running" }),
+      ],
+    });
+    const rows = flattenFolderTree(built);
+    const shown = (filter: "all" | "needYou" | "working", all = false) =>
+      limitStartedThreads(rows, {
+        groupOf: (entry) => (entry.state === "needs_input" ? 0 : 2),
+        needsYou: (entry) => entry.state === "needs_input",
+        isWorking: (entry) => entry.state === "running",
+        limit: 2,
+        filterMinimum: 4,
+        filterOf: () => filter,
+        showsAll: () => all,
+      }).map((row) => (row.kind === "more" ? `more:${row.hidden}` : row.key));
+    const choices = `filter:${key("coordinator")}`;
+    // A thread kept back takes what is under it along; one shown keeps it.
+    expect(shown("all")).toEqual([
+      "folder:lead",
+      key("coordinator"),
+      choices,
+      key("asks"),
+      key("busy-1"),
+      key("below"),
+      key("busy-2"),
+      "more:1",
+    ]);
+    expect(shown("all", true).slice(-2)).toEqual([key("busy-3"), "more:0"]);
+    expect(shown("needYou")).toEqual(["folder:lead", key("coordinator"), choices, key("asks")]);
   });
 
   test("threads under a starter go by need: the owner's first, then stopped, working, waiting, done", () => {
