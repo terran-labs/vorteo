@@ -7,9 +7,9 @@ import {
   type ReactElement,
   type ReactNode,
 } from "react";
+import { useIsDockedChrome } from "@/appearance/shape";
 import type { DraggableListTreeDrop } from "@/components/draggable-list.types";
 import type { SidebarDropPlacement } from "@/sidebar-drop/resolve";
-import { useIsDockedChrome } from "@/appearance/shape";
 import { SidebarAgentListSkeleton } from "@/components/sidebar-agent-list-skeleton";
 import {
   useSidebarListReachReporter,
@@ -22,6 +22,7 @@ import { SidebarDraggableList } from "@/components/sidebar/sidebar-draggable-lis
 import { FlatList } from "@/components/ui/scroll-view";
 import { isWeb } from "@/constants/platform";
 import { useToast } from "@/contexts/toast-context";
+import type { FolderMenuState } from "@/folders-view/dialogs/folder-menu";
 import { spacesByFolderId } from "@/folders-view/dialogs/folder-menu-model";
 import type { FolderCollapseInput } from "@/folders-view/model/actions";
 import { buildDemoFolderTree } from "@/folders-view/model/demo";
@@ -61,6 +62,8 @@ import {
   type FolderMenuRow,
   type OpenThreadInList,
 } from "./drawn-rows";
+import { showMoveUndo } from "./folder-dialog-host";
+import { useFoldersOpenedByDrag } from "./drag-open";
 import { FolderRow } from "./folder-row";
 import { FolderPreviewProvider, FolderRowHoverCard } from "./folder-rail-preview";
 import { useFolderRequestControls } from "./folder-sidebar-controls";
@@ -120,10 +123,7 @@ interface FolderSidebarRenderers {
   folderMenuFacts?: (folderId: string) => FolderMenuFacts;
   isPlacedByHand?: (thread: FolderSidebarThread) => boolean;
   starterTitleOf?: (threadKey: string) => string | null;
-  renderFolderMenu?: (
-    row: FolderMenuRow,
-    state?: { open: boolean; onOpenChange: (open: boolean) => void },
-  ) => ReactNode;
+  renderFolderMenu?: (row: FolderMenuRow, state?: FolderMenuState) => ReactNode;
   renderNewButton?: (parentId: string | null) => ReactNode;
   renderThreadMenu?: (
     row: DrawnThreadRow,
@@ -212,6 +212,7 @@ const FolderListRow = memo(function FolderListRow({
   renderThreadMenu,
   renderThreadContextMenu,
 }: FolderListRowProps) {
+  const [folderMenuOpen, setFolderMenuOpen] = useState(false);
   if (row.kind === "folder") {
     const { space } = row;
     const { id } = row.folder;
@@ -231,10 +232,16 @@ const FolderListRow = memo(function FolderListRow({
       onOpen: space && openSpace ? () => openSpace(space) : undefined,
       newButton: renderNewButton?.(id) ?? null,
       renderMenu: renderFolderMenu ? (state) => renderFolderMenu(row, state) : undefined,
+      onMenuOpenChange: setFolderMenuOpen,
     });
     return createElement(
       FolderRowHoverCard,
-      { folderId: id, name: row.folder.name, hasContents: row.hasChildren },
+      {
+        folderId: id,
+        name: row.folder.name,
+        hasContents: row.hasChildren,
+        disabled: folderMenuOpen,
+      },
       folderRow,
     );
   }
@@ -506,7 +513,9 @@ export function FolderSidebarList({
     projectFolders: focus.projectFolders,
     leaveFocus: () => focus.controller.focusOn(null),
   });
-  const rows = useListRows(focus, sidebar.finished);
+  const dragOpen = useFoldersOpenedByDrag(focus.rows);
+  const shownFocus = useMemo(() => ({ ...focus, rows: dragOpen.rows }), [dragOpen.rows, focus]);
+  const rows = useListRows(shownFocus, sidebar.finished);
   const openSpace = useSpaceTap({
     tree: sidebar.tree,
     spaces: allWorkspaceEntriesByKey,
@@ -520,6 +529,9 @@ export function FolderSidebarList({
     actions: sidebar.actions,
     baseLevel: focus.levelOffset,
     onRefused: (words) => archiveAwareToasts(toast).error(words),
+    onHoldOver: dragOpen.holdOver,
+    onDragEnd: dragOpen.closeAgain,
+    onMoved: (result) => showMoveUndo(toast, result),
   });
   const controls = useFolderRequestControls({
     treeState: sidebar.treeState,
@@ -541,7 +553,7 @@ export function FolderSidebarList({
         <FolderSidebarRows
           presentation={sidebar}
           summaries={sidebar.summaries}
-          focus={focus}
+          focus={shownFocus}
           rows={rows}
           // A focused thread's rows are its own threads, which have no place to be dropped into.
           treeDrop={focus.thread ? undefined : treeDrop}

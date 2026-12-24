@@ -329,6 +329,44 @@ it.each([
   },
 );
 
+it("opens a folder's own menu at the mouse on a right click, and leaves a held finger to the drag", async () => {
+  await page.viewport(1280, 800);
+  await expect.poll(() => Dimensions.get("window").width).toBe(1280);
+  listedSpaces.set("oak", entry);
+  const container = mountSidebar([], {});
+  const id = "s:host:oak";
+  await act(async () => {
+    useSidebarFolderStore.setState({
+      treeFolders: {
+        [id]: { id, name: space.name, parentId: null, createdAt: day(1).toISOString() },
+      },
+    });
+  });
+  const row = find(container, `folder-sidebar-folder-${id}`)!;
+  const menuItem = (action: string) => find(document.body, `folder-sidebar-menu-${id}-${action}`);
+  const { left, top } = row.getBoundingClientRect();
+  const at = { clientX: left + 90, clientY: top + 10, bubbles: true, cancelable: true };
+
+  await act(async () => {
+    row.dispatchEvent(new PointerEvent("contextmenu", { ...at, pointerType: "touch" }));
+  });
+  expect(menuItem("rename")).toBeNull();
+
+  const click = new PointerEvent("contextmenu", { ...at, pointerType: "mouse" });
+  await act(async () => void row.dispatchEvent(click));
+  await vi.waitFor(() => expect(menuItem("rename")).not.toBeNull());
+  expect(click.defaultPrevented).toBe(true);
+  // The Space's own actions stand in the folder's menu, for its row is the only one the Space has.
+  expect(menuItem("archive")).not.toBeNull();
+
+  // Beside the open menu a right click closes it, and does not count as one on the row again.
+  const backdrop = document.querySelector(`[aria-label="${i18n.t("menu.backdrop")}"]`)!;
+  await act(async () => {
+    backdrop.dispatchEvent(new PointerEvent("contextmenu", { ...at, pointerType: "mouse" }));
+  });
+  await vi.waitFor(() => expect(menuItem("rename")).toBeNull());
+});
+
 it("keeps the most urgent thread first until the setting asks for newest first", async () => {
   const container = mountSidebar(orderedThreads, {});
   await setClock("recent");
@@ -376,6 +414,136 @@ async function moveMouse(clientX: number, clientY: number): Promise<void> {
     document.dispatchEvent(new MouseEvent("mousemove", at));
   });
 }
+
+it("opens a closed folder above a dragged thread held over it, until the drag ends, and the thread stays under the pointer", async () => {
+  useSidebarFolderStore.setState({ treeCollapsed: { kitchen: true } });
+  const container = mountSidebar([asking, loose], {});
+  // The folder stands above the thread, so what it shows when it opens pushes the thread down.
+  await act(async () => {
+    useSidebarFolderStore.setState({
+      treeOrder: { root: ["folder:kitchen", "thread:host:loose"] },
+    });
+  });
+  expect(drawnThreads(container)).toEqual(["loose"]);
+  const row = find(container, "sidebar-workspace-thread-loose")!;
+  const from = row.getBoundingClientRect();
+  const folder = find(container, "folder-sidebar-folder-kitchen")!.getBoundingClientRect();
+  const x = from.left + 30;
+  await act(async () => {
+    const at = { clientX: x, clientY: from.top + 8, button: 0, bubbles: true };
+    row.dispatchEvent(new MouseEvent("mousedown", at));
+  });
+  await moveMouse(x, from.top + 18);
+  const pointerY = folder.top + folder.height / 2;
+  await moveMouse(x, pointerY);
+  await vi.waitFor(() => expect(drawnThreads(container)).toEqual(["asking", "loose"]), {
+    timeout: 3000,
+  });
+  // Let the list measure the rows it has just drawn, so the place below is where the row stays.
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  });
+  const staysUnderPointer = () =>
+    vi.waitFor(() => {
+      const held = find(container, "sidebar-workspace-thread-loose")!;
+      expect(held.contains(document.elementFromPoint(x, pointerY))).toBe(true);
+    });
+  await staysUnderPointer();
+  // A notice that appears above the list moves the list, and not the held thread.
+  const list = find(container, "folder-sidebar-list")!;
+  const listTop = list.getBoundingClientRect().top;
+  const notice = document.createElement("div");
+  notice.style.cssText = "height:40px;flex-shrink:0";
+  list.before(notice);
+  expect(list.getBoundingClientRect().top).toBeGreaterThan(listTop);
+  await staysUnderPointer();
+  notice.remove();
+  await act(async () => {
+    document.dispatchEvent(new KeyboardEvent("keydown", { code: "Escape", bubbles: true }));
+  });
+  await vi.waitFor(() => expect(drawnThreads(container)).toEqual(["loose"]));
+  expect(useSidebarFolderStore.getState().treeCollapsed).toEqual({ kitchen: true });
+});
+
+it("keeps the place a keyboard drag was sent to when a notice appears above the list", async () => {
+  const names = ["one", "two", "three", "four"];
+  const container = mountSidebar(
+    // The newest comes first, whichever date the list goes by.
+    names.map((id, index) =>
+      thread(id, 9 - index, 9 - index, { labels: { [THREAD_FOLDER_ID_LABEL]: "" } }),
+    ),
+    {},
+  );
+  expect(drawnThreads(container)).toEqual(names);
+  await act(async () => {
+    useSidebarSyncStatus.setState({
+      status: "synced",
+      hostSnapshotApplied: true,
+      threadFoldersSupported: true,
+      threadSpotSupport: "supported",
+    });
+  });
+  const press = (target: EventTarget, code: string) =>
+    act(async () => {
+      target.dispatchEvent(new KeyboardEvent("keydown", { code, bubbles: true, cancelable: true }));
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+  await press(find(container, "sidebar-workspace-thread-one")!.closest("[data-row-key]")!, "Space");
+  await press(document, "ArrowDown");
+  await press(document, "ArrowDown");
+  const notice = document.createElement("div");
+  notice.style.cssText = "height:70px;flex-shrink:0";
+  await act(async () => {
+    find(container, "folder-sidebar-list")!.before(notice);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  });
+  await press(document, "Enter");
+  await vi.waitFor(() => expect(drawnThreads(container)).toEqual(["two", "three", "one", "four"]));
+  notice.remove();
+});
+
+it("leaves a closed folder closed when the list scrolls it away from a still pointer", async () => {
+  useSidebarFolderStore.setState({ treeCollapsed: { kitchen: true } });
+  const others = Array.from({ length: 60 }, (_, index) =>
+    thread(`other-${index}`, 3, 3, { labels: { [THREAD_FOLDER_ID_LABEL]: "" } }),
+  );
+  const container = mountSidebar([asking, ...others], {});
+  const key = (agent: Agent) => `thread:host:${agent.id}`;
+  await act(async () => {
+    useSidebarFolderStore.setState({
+      treeOrder: {
+        root: [...others.slice(0, 30).map(key), "folder:kitchen", ...others.slice(30).map(key)],
+      },
+    });
+  });
+  const folder = find(container, "folder-sidebar-folder-kitchen")!;
+  const scroller = find(container, "folder-sidebar-scroll")!;
+  // The middle of the list, where the drag does not scroll it by itself.
+  folder.scrollIntoView({ block: "center" });
+  const { left, top, height } = folder.getBoundingClientRect();
+  const row = document
+    .elementFromPoint(left + 60, top + height * 2.5)!
+    .closest('[data-testid^="sidebar-workspace-thread-"]')!;
+  const from = row.getBoundingClientRect();
+  await act(async () => {
+    const at = { clientX: left + 30, clientY: from.top + 8, button: 0, bubbles: true };
+    row.dispatchEvent(new MouseEvent("mousedown", at));
+  });
+  await moveMouse(left + 30, from.top + 18);
+  await moveMouse(left + 30, top + height / 2);
+  await vi.waitFor(() => expect(find(container, "draggable-tree-into")).not.toBeNull());
+  const before = scroller.scrollTop;
+  scroller.scrollTop = before + height * 3;
+  expect(scroller.scrollTop).toBeGreaterThan(before);
+  // Longer than a folder waits before it opens.
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 900));
+  });
+  expect(drawnThreads(container)).not.toContain("asking");
+  await act(async () => {
+    document.dispatchEvent(new KeyboardEvent("keydown", { code: "Escape", bubbles: true }));
+  });
+});
 
 /** The browser tests' stand-in for Unistyles has one theme object and no way to update it. */
 function dockLook(): void {

@@ -170,12 +170,13 @@ function thread(id: string, rest: Partial<Agent>): Agent {
   } as unknown as Agent;
 }
 
-function rightClick(element: Element): Promise<MouseEvent> {
-  const event = new MouseEvent("contextmenu", {
+function rightClick(element: Element, pointerType = "mouse"): Promise<MouseEvent> {
+  const event = new PointerEvent("contextmenu", {
     bubbles: true,
     cancelable: true,
     clientX: 40,
     clientY: 40,
+    pointerType,
   });
   return act(async () => {
     element.dispatchEvent(event);
@@ -404,16 +405,21 @@ test("renders Pinned as a collapsible top section matching History, Schedules, a
     .toBeGreaterThan(20);
 });
 
-test("right click on a pinned folder offers Unpin, which takes it out of Pinned", async () => {
+test.each([
+  ["right click", "mouse"],
+  ["a held finger", "touch"],
+])("%s on a pinned folder offers Unpin, which takes it out of Pinned", async (_name, pointer) => {
   await renderSidebarTop();
 
   const row = page.getByTestId("global-pinned-folder-folder-1");
   await expect.element(row).toBeVisible();
-  const event = await rightClick(row.element());
+  // The row takes the right click and opens the folder's one menu.
+  const line = row.getByTestId("folder-sidebar-folder-folder-1").element();
+  const event = await rightClick(line, pointer);
   // Our menu replaces the browser's own.
   expect(event.defaultPrevented).toBe(true);
 
-  await page.getByTestId("global-pinned-folder-context-folder-1-unpin").click();
+  await page.getByTestId("folder-sidebar-menu-folder-1-unpin").click();
   await expect.poll(() => useSidebarFolderStore.getState().treePinned?.["folder-1"]).not.toBe(true);
 });
 
@@ -445,8 +451,8 @@ test("a workspace pinned with its own folder is listed once, and Unpin clears bo
   expect(folderPinned()).toBe(true);
   setWorkspacePinned.mockClear();
 
-  await rightClick(row.element());
-  await page.getByTestId("global-pinned-workspace-context-host-1:ws-1-unpin").click();
+  await rightClick(row.getByTestId(`folder-sidebar-folder-${ownFolder}`).element());
+  await page.getByTestId(`folder-sidebar-menu-${ownFolder}-unpin`).click();
   await expect.poll(() => setWorkspacePinned.mock.calls).toEqual([["ws-1", false]]);
   await expect.poll(folderPinned).toBe(false);
 });

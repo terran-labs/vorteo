@@ -10,6 +10,7 @@ import {
   useContextMenu,
 } from "@/components/ui/context-menu";
 import { isWeb } from "@/constants/platform";
+import type { FolderMenuState } from "@/folders-view/dialogs/folder-menu";
 import { UNPIN_LABEL } from "@/folders-view/dialogs/words";
 import type { FolderListRow, FolderTree } from "@/folders-view/model/rows";
 import {
@@ -131,7 +132,8 @@ interface PinnedFolderLineProps {
   selected: boolean;
   onPress: () => void;
   newButton: ReactNode;
-  renderMenu?: (state: { open: boolean; onOpenChange: (open: boolean) => void }) => ReactNode;
+  renderMenu?: (state: FolderMenuState) => ReactNode;
+  onMenuOpenChange: (open: boolean) => void;
 }
 
 /** The list's own folder row, standing alone. */
@@ -155,6 +157,7 @@ function PinnedFolderLine({ row, onPress, ...line }: PinnedFolderLineProps) {
       placeKey={row.placeKey}
       placeName={row.placeName}
       foldsOut={false}
+      holdOpensMenu
       onToggle={onPress}
       onLongPress={openMenu}
       {...line}
@@ -163,15 +166,16 @@ function PinnedFolderLine({ row, onPress, ...line }: PinnedFolderLineProps) {
 }
 
 /**
- * A pinned folder or Space: the list's own row with its hover panel, New button and ⋮ menu. Right
- * click, or a long press on touch, also offers Unpin, which the row in the list does not have.
+ * A pinned folder or Space: the list's own row with its hover panel, New button and menu, which a
+ * right click opens too. A menu with only Unpin stands in for it on native, where a long press opens
+ * it, and for a Space that has no folder yet.
  */
 function PinnedFolderFrame({
   onUnpin,
   testID,
   menuTestID,
   ...line
-}: PinnedFolderLineProps & {
+}: Omit<PinnedFolderLineProps, "onMenuOpenChange"> & {
   onUnpin: () => void;
   testID: string;
   menuTestID: string;
@@ -180,14 +184,14 @@ function PinnedFolderFrame({
   const { folder, hasChildren } = line.row;
   return (
     <ContextMenu onOpenChange={setMenuOpen}>
-      <ContextMenuTrigger contextOnly testID={testID}>
+      <ContextMenuTrigger contextOnly enabledOnWeb={line.renderMenu === undefined} testID={testID}>
         <FolderRowHoverCard
           folderId={folder.id}
           name={folder.name}
           hasContents={hasChildren}
           disabled={menuOpen}
         >
-          <PinnedFolderLine {...line} />
+          <PinnedFolderLine {...line} onMenuOpenChange={setMenuOpen} />
         </FolderRowHoverCard>
       </ContextMenuTrigger>
       <ContextMenuContent align="start" width={200} testID={menuTestID}>
@@ -220,8 +224,7 @@ const PinnedFolder = memo(function PinnedFolder({
     unpinFolder(id);
   }, [id]);
   const renderMenu = useCallback(
-    (state: { open: boolean; onOpenChange: (open: boolean) => void }) =>
-      renderFolderMenu({ ...row, hasChildren: false }, state),
+    (state: FolderMenuState) => renderFolderMenu({ ...row, hasChildren: false }, state),
     [renderFolderMenu, row],
   );
   const newButton = useMemo(() => renderNewButton(id), [id, renderNewButton]);
@@ -263,8 +266,7 @@ const PinnedSpace = memo(function PinnedSpace({
     if (entry.pinnedAt != null) togglePin(entry);
   }, [entry, togglePin]);
   const renderMenu = useCallback(
-    (state: { open: boolean; onOpenChange: (open: boolean) => void }) =>
-      renderFolderMenu({ ...row, hasChildren: false }, state),
+    (state: FolderMenuState) => renderFolderMenu({ ...row, hasChildren: false }, state),
     [renderFolderMenu, row],
   );
   const newButton = useMemo(

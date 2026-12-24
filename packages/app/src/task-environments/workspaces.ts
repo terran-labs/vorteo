@@ -44,3 +44,15 @@ export function workspaceEnvironmentMembers(
   }
   return members;
 }
+
+/**
+ * The workspaces that go when one is archived, itself first: the environments linked to it go
+ * along. Archiving a linked environment leaves the workspace it is linked to.
+ */
+export function workspacesArchivedWith(
+  sessions: Record<string, Pick<SessionState, "workspaces"> | undefined>,
+  workspace: WorkspaceEnvironmentReference,
+): WorkspaceEnvironmentReference[] {
+  const [owner, ...linked] = workspaceEnvironmentMembers(sessions, workspace);
+  return owner && sameWorkspaceReference(owner, workspace) ? [workspace, ...linked] : [workspace];
+}
