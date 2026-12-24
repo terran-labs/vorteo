@@ -96,6 +96,11 @@ export function usePaneContext(): PaneContextValue {
   return value;
 }
 
+/** For rows that also render outside a pane, where there is nothing to open beside. */
+export function useOptionalPaneContext(): PaneContextValue | null {
+  return useContext(PaneContext);
+}
+
 export function usePaneFocus(): PaneFocusContextValue {
   const value = useContext(PaneFocusContext);
   invariant(value, "PaneFocusContext is required");
