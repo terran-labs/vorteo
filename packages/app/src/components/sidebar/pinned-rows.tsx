@@ -1,9 +1,9 @@
-import { memo, useCallback, useMemo, type ReactNode, type Ref } from "react";
+import { memo, useCallback, useMemo, useState, type ReactNode, type Ref } from "react";
 import { useTranslation } from "react-i18next";
 import { Text, View } from "react-native";
 import { PinOff } from "lucide-react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { useShallow } from "zustand/shallow";
+import { shallow, useShallow } from "zustand/shallow";
 import { getThreadFolderLabel, THREAD_FOLDER_ID_LABEL } from "@getpaseo/protocol/agent-labels";
 import { resolveAgentLabel } from "@/agent-presentation";
 import type {
@@ -25,6 +25,7 @@ import { readSidebarViewMode, setSidebarViewMode } from "@/folders-view/director
 import { FolderPlaceIcon } from "@/folders-view/list/folder-row";
 import { EDITS_PAUSED } from "@/folders-view/list/words";
 import { readTreeState } from "@/folders-view/model/tree-wire";
+import { createUnchangedKeeper } from "@/folders-view/state/keep-unchanged";
 import { unpinFolder } from "@/folders-view/state/unpin-folder";
 import type { SidebarWorkspaceEntry } from "@/hooks/sidebar-workspaces-view-model";
 import {
@@ -373,7 +374,21 @@ function DragHandle({
 interface NamedGroup {
   group: PinnedGroup;
   name: string;
+  /** The pinned workspace, for its row's state and unpin button. */
   entry: SidebarWorkspaceEntry | undefined;
+}
+
+const groupKey = (item: NamedGroup): string => item.group.place.key;
+
+function sameNamedGroup(previous: NamedGroup, next: NamedGroup): boolean {
+  return (
+    previous.name === next.name &&
+    previous.entry === next.entry &&
+    previous.group.pinned === next.group.pinned &&
+    previous.group.project?.viewKey === next.group.project?.viewKey &&
+    previous.group.project?.name === next.group.project?.name &&
+    shallow(previous.group.threads, next.group.threads)
+  );
 }
 
 function PinnedGroupRows({
@@ -448,6 +463,10 @@ function useNamedGroups({
     ),
   );
   const top = t("sidebar.folders.dialogs.topLevel");
+  // A thread that changes redraws its own place, not every other.
+  const [keepUnchangedGroups] = useState(() =>
+    createUnchangedKeeper({ keyOf: groupKey, same: sameNamedGroup }),
+  );
   return useMemo(() => {
     const folderLabelByKey = new Map(
       threads.map((thread, index) => [thread.key, folderLabels[index]]),
@@ -474,19 +493,19 @@ function useNamedGroups({
       placeOf,
       savedOrder,
     });
-    return groups.map((group): NamedGroup => {
+    const named = groups.map((group): NamedGroup => {
       const { kind, id } = group.place;
       if (kind === "folder") {
         return { group, name: filing.treeFolders?.[id]?.name ?? "", entry: undefined };
       }
       if (kind === "top") return { group, name: top, entry: undefined };
-      const entry = entries.get(id) ?? group.threads[0]?.workspaceEntry;
-      return { group, name: entry ? workspaceName(entry) : "", entry };
+      const entry = entries.get(id);
+      const workspace = entry ?? group.threads[0]?.workspaceEntry;
+      return { group, name: workspace ? workspaceName(workspace) : "", entry };
     });
-  }, [filing, folderLabels, folders, savedOrder, threads, top, workspaces]);
+    return keepUnchangedGroups(named);
+  }, [filing, folderLabels, folders, keepUnchangedGroups, savedOrder, threads, top, workspaces]);
 }
-
-const groupKey = (item: NamedGroup): string => item.group.place.key;
 
 function saveGroupOrder(items: readonly NamedGroup[]): void {
   const { pinnedWorkspaceOrder, setPinnedWorkspaceOrder } = useSidebarOrderStore.getState();
