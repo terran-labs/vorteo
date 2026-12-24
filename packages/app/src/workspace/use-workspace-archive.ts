@@ -20,6 +20,7 @@ import {
   UNCHECKED_LOSS,
   type WorkspaceArchiveLoss,
 } from "@/workspace/archive-loss";
+import { readSpaceArchiveThreads } from "@/workspace/archive-threads";
 import { archiveWorkspaceOptimistically } from "@/workspace/workspace-archive";
 import {
   FACTORY_MANAGED_EXPLANATION,
@@ -134,26 +135,22 @@ export function useWorkspaceArchive(input: ArchiveWorkspaceInput): WorkspaceArch
         toast.error(reason);
         return;
       }
-      let discardFiles = false;
-      if (workspaceKind === "worktree") {
-        onSetHiding?.(true);
-        const loss = await readArchiveLoss(serverId, workspaceId);
-        const confirmed = await confirmRiskyWorktreeArchive(
-          {
-            workspaceName: name,
-            isDirty,
-            aheadOfOrigin,
-            diffStat,
-            loss,
-          },
-          warningLabels,
-        );
-        if (!confirmed) {
-          return;
-        }
-        // Without an answer nothing was named, so the Host still checks and keeps what it finds.
-        discardFiles = loss !== null && loss !== UNCHECKED_LOSS;
+      onSetHiding?.(true);
+      const loss =
+        workspaceKind === "worktree" ? await readArchiveLoss(serverId, workspaceId) : null;
+      const confirmed = await confirmRiskyWorktreeArchive(
+        {
+          workspaceName: name,
+          ...(workspaceKind === "worktree" ? { isDirty, aheadOfOrigin, diffStat, loss } : null),
+          threads: readSpaceArchiveThreads({ serverId, workspaceId }),
+        },
+        warningLabels,
+      );
+      if (!confirmed) {
+        return;
       }
+      // Without an answer nothing was named, so the Host still checks and keeps what it finds.
+      const discardFiles = loss !== null && loss !== UNCHECKED_LOSS;
       await archiveWorkspaceRecord(discardFiles);
     })().finally(() => {
       isArchiving.current = false;

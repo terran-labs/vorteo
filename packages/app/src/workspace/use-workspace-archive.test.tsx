@@ -1,12 +1,16 @@
 /** @vitest-environment jsdom */
 import React, { type ReactNode } from "react";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import { parentAddressLabels, THREAD_FOLDER_ID_LABEL } from "@getpaseo/protocol/agent-labels";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ToastApiProvider } from "@/contexts/toast-api-context";
+import { treeFolderIdForSpace, type TreeFolder } from "@/folders-view/model/tree-wire";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
-import { useSessionStore, type WorkspaceDescriptor } from "@/stores/session-store";
+import { useSidebarFolderStore } from "@/sidebar-folders/store";
+import { useSessionStore, type Agent, type WorkspaceDescriptor } from "@/stores/session-store";
 import { seedSessionHosts } from "@/test/seed-session";
+import { normalizeAgentSnapshot, projectAgentSnapshot } from "@/utils/agent-snapshots";
 import type { WorkspaceArchiveLoss } from "@/workspace/archive-loss";
 import { useWorkspaceArchive } from "@/workspace/use-workspace-archive";
 
@@ -36,6 +40,59 @@ const WORKSPACE: WorkspaceDescriptor = {
   diffStat: null,
   scripts: [],
 };
+
+const LOCAL_SPACE: WorkspaceDescriptor = {
+  ...WORKSPACE,
+  id: "garden",
+  name: "garden",
+  workspaceDirectory: "/repo/homes/garden",
+  workspaceKind: "local_checkout",
+};
+const SPACE_FOLDER = treeFolderIdForSpace(SERVER_ID, LOCAL_SPACE.id);
+
+function folder(id: string, parentId: string | null): TreeFolder {
+  return { id, name: id, parentId, createdAt: "2026-12-01T00:00:00.000Z" };
+}
+
+function thread(id: string, input: Partial<Agent> = {}): Agent {
+  const at = new Date("2026-12-20T10:00:00.000Z");
+  const agent: Agent = {
+    serverId: SERVER_ID,
+    id,
+    provider: "codex",
+    status: "idle",
+    turn: { phase: "idle", cancellationRequestId: null },
+    createdAt: at,
+    updatedAt: at,
+    lastUserMessageAt: null,
+    lastActivityAt: at,
+    capabilities: {
+      supportsStreaming: true,
+      supportsSessionPersistence: true,
+      supportsDynamicModes: true,
+      supportsMcpServers: true,
+      supportsReasoningStream: true,
+      supportsToolInvocations: true,
+    },
+    currentModeId: null,
+    availableModes: [],
+    pendingPermissions: [],
+    persistence: null,
+    title: id,
+    cwd: LOCAL_SPACE.workspaceDirectory,
+    workspaceId: LOCAL_SPACE.id,
+    model: null,
+    lastError: null,
+    archivedAt: null,
+    parentAgentId: null,
+    labels: {},
+    ...input,
+  };
+  return {
+    ...normalizeAgentSnapshot(projectAgentSnapshot(agent), SERVER_ID),
+    projectPlacement: null,
+  };
+}
 
 const toast = { show: () => () => {}, copied: () => {}, error: () => {} };
 function Providers({ children }: { children: ReactNode }) {
@@ -72,18 +129,25 @@ function connectHost(loss: WorkspaceArchiveLoss | null | "no answer") {
     version: null,
     features: { archiveLossCheck: true },
   });
-  getHostRuntimeStore().acceptWorkspaceSnapshots(SERVER_ID, [WORKSPACE]);
+  getHostRuntimeStore().acceptWorkspaceSnapshots(SERVER_ID, [WORKSPACE, LOCAL_SPACE]);
+  sessions.setHasHydratedAgents(SERVER_ID, true);
   return policies;
 }
 
-async function pressArchive(): Promise<void> {
+function seedThreads(threads: readonly Agent[]): void {
+  useSessionStore
+    .getState()
+    .setAgents(SERVER_ID, new Map(threads.map((agent) => [agent.id, agent])));
+}
+
+async function pressArchive(workspace: WorkspaceDescriptor = WORKSPACE): Promise<void> {
   const { result } = renderHook(
     () =>
       useWorkspaceArchive({
         serverId: SERVER_ID,
-        workspaceId: WORKSPACE.id,
-        workspaceKind: "worktree",
-        name: WORKSPACE.name,
+        workspaceId: workspace.id,
+        workspaceKind: workspace.workspaceKind,
+        name: workspace.name,
         isDirty: false,
         aheadOfOrigin: 0,
         onArchiveStarted: () => {},
@@ -115,6 +179,7 @@ describe("useWorkspaceArchive", () => {
     vi.unstubAllGlobals();
     seedSessionHosts([]);
     useSessionStore.setState((state) => ({ ...state, sessions: {} }));
+    useSidebarFolderStore.setState({ treeFolders: {} });
   });
 
   it("names the ignored file once and deletes it only after a yes", async () => {
@@ -145,6 +210,72 @@ describe("useWorkspaceArchive", () => {
   it("does not ask when nothing would be lost, and allows no deletion of lost files", async () => {
     const policies = connectHost(null);
     await pressArchive();
+    expect(questions).toEqual([]);
+    expect(policies).toEqual([undefined]);
+  });
+
+  it("names the threads of a Space that is no worktree, and archives nothing after a no", async () => {
+    answer = false;
+    const policies = connectHost(null);
+    const fence = { serverId: SERVER_ID, agentId: "fence" };
+    useSidebarFolderStore.setState({
+      treeFolders: {
+        [SPACE_FOLDER]: folder(SPACE_FOLDER, null),
+        beds: folder("beds", SPACE_FOLDER),
+        plants: folder("plants", null),
+      },
+    });
+    seedThreads([
+      thread("fence", { status: "error" }),
+      thread("fence-helper", { labels: parentAddressLabels(fence), status: "running" }),
+      thread("soil", { labels: { [THREAD_FOLDER_ID_LABEL]: "beds" } }),
+      thread("roses", { labels: { [THREAD_FOLDER_ID_LABEL]: "plants" }, status: "running" }),
+      thread("lawn", { labels: { [THREAD_FOLDER_ID_LABEL]: "" } }),
+      thread("done", { archivedAt: new Date("2026-12-20T11:00:00.000Z") }),
+      thread("tiles", { workspaceId: WORKSPACE.id }),
+    ]);
+    await pressArchive(LOCAL_SPACE);
+    expect(questions).toHaveLength(1);
+    expect(questions[0]).toContain("5 threads will be archived");
+    expect(questions[0]).toContain("2 are elsewhere in the sidebar");
+    expect(questions[0]).toContain("2 are running and will be stopped");
+    expect(policies).toEqual([]);
+  });
+
+  it("counts only what goes: a linked environment leaves the Space it is linked to", async () => {
+    answer = false;
+    connectHost(null);
+    const linked: WorkspaceDescriptor = {
+      ...LOCAL_SPACE,
+      id: "shed",
+      projectMembership: {
+        key: "homes",
+        name: "Homes",
+        environmentOwner: { serverId: SERVER_ID, workspaceId: LOCAL_SPACE.id },
+      },
+    };
+    getHostRuntimeStore().acceptWorkspaceSnapshots(SERVER_ID, [linked]);
+    seedThreads([thread("fence", { workspaceId: linked.id }), thread("tiles"), thread("sink")]);
+    await pressArchive(linked);
+    await pressArchive(LOCAL_SPACE);
+    expect(questions).toEqual([
+      expect.stringContaining("1 thread will be archived"),
+      expect.stringContaining("3 threads will be archived"),
+    ]);
+  });
+
+  it("asks while the Host has not sent its threads yet", async () => {
+    answer = false;
+    const policies = connectHost(null);
+    useSessionStore.getState().setHasHydratedAgents(SERVER_ID, false);
+    await pressArchive(LOCAL_SPACE);
+    expect(questions).toHaveLength(1);
+    expect(policies).toEqual([]);
+  });
+
+  it("archives an empty Space that is no worktree without asking", async () => {
+    const policies = connectHost(null);
+    await pressArchive(LOCAL_SPACE);
     expect(questions).toEqual([]);
     expect(policies).toEqual([undefined]);
   });
