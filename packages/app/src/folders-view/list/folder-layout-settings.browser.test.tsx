@@ -34,6 +34,7 @@ import { buildWorkspaceTabPersistenceKey } from "@/workspace-tabs/model";
 import type { SidebarViewMode } from "@/folders-view/directories/view-mode";
 import { FolderSidebarProvider } from "../state/folder-sidebar-provider";
 import {
+  enterSpaceByName,
   NOTHING_SHOWN,
   openThread as revealThread,
   useFoldedFolderAround,
@@ -42,6 +43,7 @@ import {
 } from "../state/reveal-on-open";
 import { NO_SPACE_FOLDS, useSpaceFolds } from "../state/space-folds";
 import { FOLDER_LIST_SCROLL_ID } from "../state/row-position";
+import { useNoteOpenAtStart } from "../state/use-reveal-on-open";
 import { useFolderCollapseAllState } from "./folder-requests";
 import { FolderSidebarSwitch } from "./folder-sidebar-mount";
 import { useShowOpenThread } from "./use-show-open-thread";
@@ -442,12 +444,12 @@ it("keeps the state word and draws no tree line when the setting asks for words"
 });
 
 it("shows a thread opened from elsewhere, leaves Focus for it, and folds its folder again afterwards", async () => {
-  useSidebarSyncStatus.setState({ threadFoldersSupported: true, hostSnapshotApplied: true });
   const inRoof = { labels: { [THREAD_FOLDER_ID_LABEL]: "roof" } };
   const kitchen = Array.from({ length: 40 }, (_, index) =>
     thread(`k${String.fromCharCode(97 + (index % 26)).repeat(1 + Math.floor(index / 26))}`, 1, 1),
   );
   route.params = { serverId: SERVER, workspaceId: space.id };
+  openTab("shingles");
   const container = mountSidebar([...kitchen, thread("shingles", 2, 2, inRoof)], {});
   await act(async () => {
     const { treeFolders } = useSidebarFolderStore.getState();
@@ -476,8 +478,11 @@ it("shows a thread opened from elsewhere, leaves Focus for it, and folds its fol
     });
   const roof = () => find(container, "folder-sidebar-folder-roof")!;
 
-  // The thread restored at start leaves Focus alone; one that is asked for does not.
-  await act(async () => openTab("shingles"));
+  // The thread open at start leaves Focus alone; asked for by name it does not.
+  await act(async () =>
+    useSidebarSyncStatus.setState({ threadFoldersSupported: true, hostSnapshotApplied: true }),
+  );
+  await expect.poll(() => useThreadReveal.getState().shown?.key).toBe("thread:host:shingles");
   expect(useSidebarFocusStore.getState().focus).not.toBeNull();
   await askedIn("shingles");
   await expect.poll(() => inView("shingles")).toBe(true);
@@ -496,6 +501,56 @@ it("shows a thread opened from elsewhere, leaves Focus for it, and folds its fol
   await act(async () => openTab("ka"));
   await expect.poll(() => inView("ka")).toBe(true);
   expect(row("shingles")).toBeNull();
+});
+
+it("leaves Focus for a thread opened after the start, first of all or by its Space's name", async () => {
+  useSidebarSyncStatus.setState({ threadFoldersSupported: true, hostSnapshotApplied: true });
+  route.params = { serverId: SERVER, workspaceId: space.id };
+  mountSidebar([asking, loose], {});
+  const focus = () => useSidebarFocusStore.getState().focus;
+  const focusKitchen = () =>
+    act(async () => {
+      const target = { kind: "folder", folderId: "kitchen" } as const;
+      useSidebarFocusStore.getState().setFocus({ target, ancestors: [] });
+    });
+
+  await focusKitchen();
+  await act(async () => openTab("loose"));
+  expect(focus()).toBeNull();
+
+  await focusKitchen();
+  await act(async () => openTab("asking"));
+  expect(focus()).not.toBeNull();
+  await act(async () => {
+    const row = { key: "folder:kitchen", top: null };
+    const tapped = { leaving: true, isBelow: () => false, row };
+    useThreadReveal.setState((state) => enterSpaceByName(state, tapped));
+    openTab("loose");
+  });
+  expect(focus()).toBeNull();
+});
+
+it.each([
+  { opened: ["loose"], keeps: true },
+  { opened: ["asking", "loose"], keeps: false },
+])("before the sidebar is first drawn, opening $opened keeps Focus: $keeps", async (start) => {
+  function AppFrame() {
+    useNoteOpenAtStart();
+    return null;
+  }
+  useSidebarSyncStatus.setState({ threadFoldersSupported: true, hostSnapshotApplied: true });
+  route.params = { serverId: SERVER, workspaceId: space.id };
+  const [restored, ...later] = start.opened;
+  openTab(restored!);
+  mount(<AppFrame />);
+  const atStart = () => useThreadReveal.getState().openAtStart;
+  await expect.poll(atStart).toBe(`thread:host:${restored}`);
+  await act(async () => later.forEach(openTab));
+  const target = { kind: "folder", folderId: "kitchen" } as const;
+  useSidebarFocusStore.getState().setFocus({ target, ancestors: [] });
+  mountSidebar([asking, loose], {});
+  await expect.poll(() => useThreadReveal.getState().shown?.key).toBe("thread:host:loose");
+  expect(useSidebarFocusStore.getState().focus !== null).toBe(start.keeps);
 });
 
 it("shows an opened thread behind the finished lines above it, and leaves what is folded since", async () => {

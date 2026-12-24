@@ -105,6 +105,7 @@ import { UpdateCalloutSource } from "@/desktop/updates/update-callout-source";
 import { useActiveWorktreeNewAction } from "@/hooks/use-active-worktree-new-action";
 import { useGlobalNewWorkspaceAction } from "@/hooks/use-global-new-workspace-action";
 import { useLatchedBoolean } from "@/hooks/use-latched-boolean";
+import { useNoteOpenAtStart } from "@/folders-view/state/use-reveal-on-open";
 import { useFaviconStatus } from "@/hooks/use-favicon-status";
 import { useKeyboardShortcuts } from "@/keyboard/use-shortcuts";
 import { usePointerDictationToggle } from "@/keyboard/use-pointer-dictation-toggle";
@@ -871,6 +872,12 @@ function FaviconStatusSync() {
   return null;
 }
 
+/** Notes the thread open at start before the sidebar is drawn; see `useNoteOpenAtStart`. */
+function OpenAtStartNote() {
+  useNoteOpenAtStart();
+  return null;
+}
+
 const ROOT_STACK_SCREEN_OPTIONS = {
   headerShown: false,
   animation: "none" as const,
@@ -929,6 +936,7 @@ function AppShell() {
         <RequestedQuestionModal />
         <AppWithSidebar>
           <WorkspaceRouteNavigationBridge />
+          <OpenAtStartNote />
           <RootStack />
         </AppWithSidebar>
       </HorizontalScrollProvider>
