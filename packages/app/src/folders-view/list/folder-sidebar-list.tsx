@@ -215,10 +215,15 @@ const FolderListRow = memo(function FolderListRow({
     });
   }
   const own = row.thread.row;
+  // Folded, a thread's row also counts what waits for the owner in the threads under it.
+  const openQuestions = own.openQuestions + (row.fold === "folded" ? row.questionsBelow : 0);
   return createElement(FolderThreadLine, {
     serverId: row.thread.serverId,
     workspaceId: row.thread.workspaceId,
-    row: row.state === own.state ? own : { ...own, state: row.state },
+    row:
+      row.state === own.state && openQuestions === own.openQuestions
+        ? own
+        : { ...own, state: row.state, openQuestions },
     pinned: row.pinned,
     isDragging,
     open: row.open,

@@ -306,9 +306,14 @@ const PinnedThread = memo(function PinnedThread({
   onBeforeNavigate?: () => void;
 }) {
   const { thread, state, fold, key, count, needYou, working } = row;
+  // Always folded here, so the row also counts what waits for the owner in the threads under it.
+  const openQuestions = thread.row.openQuestions + (fold === null ? 0 : row.questionsBelow);
   const line = useMemo(
-    () => (state === thread.row.state ? thread.row : { ...thread.row, state }),
-    [state, thread.row],
+    () =>
+      state === thread.row.state && openQuestions === thread.row.openQuestions
+        ? thread.row
+        : { ...thread.row, state, openQuestions },
+    [openQuestions, state, thread.row],
   );
   const parent = useMemo<FolderThreadParent | undefined>(
     () =>

@@ -2378,7 +2378,7 @@ export const en = {
       started_other: "Started {{count}} threads",
       needYou: "{{count}} need you",
       working: "{{count}} working",
-      finished: "{{count}} finished",
+      finished: "Done · {{count}}",
       showFinished: "Show finished threads",
       hideFinished: "Hide finished threads",
       archiveFinished: "Archive finished threads",

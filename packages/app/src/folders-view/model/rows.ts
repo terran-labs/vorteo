@@ -553,14 +553,26 @@ export function finishedRowKey(starterKey: FolderViewThreadKey): string {
 export function finishedHelperFolds<T extends FolderViewThread>(
   tree: FolderTree<T>,
   isFinished: (thread: T) => boolean,
+  /** Fewer finished threads than this under one starter keep their rows. */
+  minimum = FINISHED_FOLD_MINIMUM,
 ): Map<FolderViewThreadKey, ReadonlySet<FolderViewThreadKey>> {
   const folds = new Map<FolderViewThreadKey, ReadonlySet<FolderViewThreadKey>>();
-  for (const [key, { node }] of threadsWithHelpers(tree)) {
-    const finished = node.helpers.filter(
-      (helper) =>
-        !helper.pinned && threadWithHelpers(helper).every((row) => isFinished(row.thread)),
+  const starters = [...threadsWithHelpers(tree)];
+  // Starters come top down, so walking them backwards settles each thread after those under it:
+  // one pass, however deep a chain runs or however many threads one starter holds.
+  const unfinished = new Set<FolderViewThreadKey>();
+  for (let index = starters.length - 1; index >= 0; index -= 1) {
+    const [key, { node }] = starters[index]!;
+    const settled = node.helpers.every(
+      (helper) => isFinished(helper.thread) && !unfinished.has(helper.key),
     );
-    if (finished.length >= FINISHED_FOLD_MINIMUM) {
+    if (!settled) unfinished.add(key);
+  }
+  for (const [key, { node }] of starters) {
+    const finished = node.helpers.filter(
+      (helper) => !helper.pinned && isFinished(helper.thread) && !unfinished.has(helper.key),
+    );
+    if (finished.length >= minimum) {
       folds.set(key, new Set(finished.map((helper) => helper.key)));
     }
   }

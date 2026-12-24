@@ -4,6 +4,7 @@ import { markDirectories } from "./directory-mark";
 import { threadLocation } from "./location";
 import { folderRailEntries } from "./rail";
 import { foldedFolderAround, foldersAbove } from "./reveal";
+import { byThreadNeed } from "../state/folder-status";
 import { rollUpFolders } from "./rollup";
 import {
   buildFolderTree,
@@ -231,11 +232,37 @@ describe("the folder sidebar's rows", () => {
       key("deep"),
       "3 finished",
     ]);
+    // The minimum is the caller's: grouped by need every done thread folds, however few.
+    expect(finishedHelperFolds(built, (entry) => entry.state === "done", 4).size).toBe(0);
+    expect(
+      finishedHelperFolds(built, (entry) => entry.id === "done-1", 1).get(key("coordinator")),
+    ).toEqual(new Set([key("done-1")]));
     const open = foldFinishedHelpers(rows, folds, () => true);
     expect(open.map((row) => row.key).slice(-3)).toEqual([
       key("done-1"),
       key("done-2"),
       key("done-3"),
+    ]);
+  });
+
+  test("threads under a starter go by need: the owner's first, then stopped, working, waiting, done", () => {
+    const at = (ms: number) => new Date(ms);
+    const rows = [
+      { id: "done-new", row: { state: "done", enteredAt: at(9) } },
+      { id: "working", row: { state: "running", enteredAt: at(1) } },
+      { id: "done-old", row: { state: "done", enteredAt: at(2) } },
+      { id: "waiting", row: { state: "waiting", enteredAt: at(8) } },
+      { id: "failed", row: { state: "failed", enteredAt: at(3) } },
+      // Done itself, with a question waiting in a thread under it.
+      { id: "question-below", ownerWait: 1, row: { state: "done", enteredAt: at(0) } },
+    ] as const;
+    expect([...rows].sort(byThreadNeed).map((row) => row.id)).toEqual([
+      "question-below",
+      "failed",
+      "working",
+      "waiting",
+      "done-new",
+      "done-old",
     ]);
   });
 

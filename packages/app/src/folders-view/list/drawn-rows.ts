@@ -77,6 +77,8 @@ interface ThreadsBelow {
   count: number;
   needYou: number;
   working: number;
+  /** What waits for the owner in the threads under it, at any depth; its own is on its row already. */
+  questionsBelow: number;
   /**
    * The thread's own state or, while it is folded, the most urgent one among it and the threads
    * under it, so a folded thread never hides one that waits for the owner.
@@ -141,7 +143,7 @@ function threadsBelow(
 ): ThreadsBelow {
   const own = node.thread.row.state;
   if (node.helpers.length === 0) {
-    return { fold: null, count: 0, needYou: 0, working: 0, state: own };
+    return { fold: null, count: 0, needYou: 0, working: 0, questionsBelow: 0, state: own };
   }
   let fold: ThreadsBelow["fold"] = openedThreads[key] === true ? "open" : "folded";
   if (key === focusedThread?.key) fold = "focused";
@@ -153,6 +155,8 @@ function threadsBelow(
     count: states.length,
     needYou: states.filter(threadWantsYou).length,
     working: states.filter((state) => state === "running").length,
+    // Each thread's count already holds what is under it.
+    questionsBelow: node.helpers.reduce((sum, helper) => sum + (helper.thread.ownerWait ?? 0), 0),
     state: fold === "folded" ? rollUpFolderStatus([own, ...states]) : own,
   };
 }
