@@ -12,6 +12,7 @@ import {
   installationProvidersSettled,
   isHostOnlyProviderDefinition,
   mergeInstallationProviders,
+  type InstallationProviderSkip,
   readInstallationProviders,
   validateProviderAccountSetup,
   withGatewayBindings,
@@ -49,9 +50,9 @@ import {
   type InstallationSettingsUpdate,
 } from "@getpaseo/protocol/installation-settings";
 import {
-  InstallationAccountBindingUnavailable,
-  projectInstallationSettings,
+  planInstallationSettings,
   readInstallationSettings,
+  type projectInstallationSettings,
 } from "./projection.js";
 
 export interface SettingsEnvironment {
@@ -103,7 +104,19 @@ interface SettingsProjectionVerification {
   plugins: InstallationSettings["plugins"];
   skillLibrary: InstallationSettings["skillLibrary"];
   excludedPluginIds: readonly string[];
+  /**
+   * What a verified pass records. A provider definition that could not be applied here leaves
+   * the rest applied, but the environment is never reported as synchronized.
+   */
+  applied: "account_binding_unavailable" | null;
 }
+
+const UNAPPLIED_REASONS: Record<InstallationProviderSkip["reason"], string> = {
+  not_set_up: "no local connection in this environment",
+  type_changed: "the local connection is another provider type",
+  account_changed: "the local connection belongs to another account",
+  shared_binding: "another definition claims the same local connection",
+};
 
 export const SettingsBackupSchema = z.strictObject({
   reason: z.enum([
@@ -240,12 +253,24 @@ export class InstallationSettingsService {
     string,
     { environment: SettingsEnvironment; key: string; checkedAt: number }
   >();
+  /** The revision each unapplied definition was last logged at, per environment and reason. */
+  private readonly loggedSkips = new Map<string, number>();
+  /**
+   * The last projection backup written per environment. A patch that an environment keeps
+   * refusing, such as an older daemon beside a newer coordinator, is retried every pass; the
+   * same revision and observation are backed up once, not every five seconds.
+   */
+  private readonly projectionBackups = new Map<
+    string,
+    { revision: number; observed: InstallationSettings }
+  >();
 
   constructor(
     private readonly journal: SettingsJournal,
     private readonly environments: readonly SettingsEnvironment[],
     private readonly now: () => number = Date.now,
     retiringDevId?: string,
+    private readonly warn?: (message: string) => void,
   ) {
     const ids = environments.map((environment) => environment.serverId);
     if (!ids.length || new Set(ids).size !== ids.length || ids.some((id) => !id))
@@ -1130,20 +1155,19 @@ export class InstallationSettingsService {
       this.recordStatus(environment.serverId, "skill_removal_review_required");
       return;
     }
-    let patch: ReturnType<typeof projectInstallationSettings>;
-    try {
-      patch = projectInstallationSettings(
-        state.settings,
-        environment.serverId,
-        localConfig,
-        environment.installationInstructions,
-        environment.kind,
-      );
-    } catch (error) {
-      if (!(error instanceof InstallationAccountBindingUnavailable)) throw error;
-      this.recordStatus(environment.serverId, "account_binding_unavailable");
-      return;
-    }
+    const { patch, skippedProviders } = planInstallationSettings(
+      state.settings,
+      environment.serverId,
+      localConfig,
+      environment.installationInstructions,
+      environment.kind,
+    );
+    // A definition that cannot be applied here is left out and named. Everything else in the
+    // revision still applies, and launch admission refuses only that provider. The environment
+    // is not reported as synchronized while one is outstanding.
+    const unapplied = skippedProviders.filter((skip) => skip.reported);
+    this.logUnappliedProviders(environment.serverId, state.revision, unapplied);
+    const applied = unapplied.length ? ("account_binding_unavailable" as const) : null;
     // Compare only canonical policy. Local resource bindings never enter the journal.
     const expected = readInstallationSettings(
       {
@@ -1175,17 +1199,13 @@ export class InstallationSettingsService {
           state.settings.resourceExclusions[environment.serverId]?.providerIds,
         ))
     ) {
-      this.recordStatus(environment.serverId, null);
+      this.recordStatus(environment.serverId, applied);
       return;
     }
     const pending = this.snapshot();
     pending.sources[environment.serverId].pendingRevision = state.revision;
     pending.sources[environment.serverId].error = null;
-    this.journal.backup({
-      reason: "environment-projection",
-      previous: this.snapshot(),
-      observations: { [environment.serverId]: observed },
-    });
+    this.backupProjectionOnce(environment.serverId, state.revision, observed);
     this.commit(pending);
     await this.applyProjection(
       {
@@ -1196,6 +1216,7 @@ export class InstallationSettingsService {
         plugins: state.settings.plugins,
         skillLibrary: this.availableSkills(state.settings, environment.serverId),
         excludedPluginIds,
+        applied,
       },
       confirmedRemovals,
     );
@@ -1243,6 +1264,7 @@ export class InstallationSettingsService {
     plugins,
     excludedPluginIds,
     skillLibrary,
+    applied,
   }: SettingsProjectionVerification): Promise<void> {
     let verified: InstallationSettings;
     let verifiedConfig: MutableDaemonConfig;
@@ -1298,8 +1320,47 @@ export class InstallationSettingsService {
         timeZoneSettled(verifiedConfig, patch) &&
         accountOrderMovesSettled(verifiedConfig, patch) &&
         paidUsageSettled(verifiedConfig, patch)
-        ? null
+        ? applied
         : "verification_failed",
+    );
+  }
+
+  /** Backs up what an environment held before a projection, once per revision and observation. */
+  private backupProjectionOnce(
+    serverId: string,
+    revision: number,
+    observed: InstallationSettings,
+  ): void {
+    const last = this.projectionBackups.get(serverId);
+    if (last?.revision === revision && isDeepStrictEqual(last.observed, observed)) return;
+    this.journal.backup({
+      reason: "environment-projection",
+      previous: this.snapshot(),
+      observations: { [serverId]: observed },
+    });
+    this.projectionBackups.set(serverId, { revision, observed });
+  }
+
+  /**
+   * Names each definition a pass left unapplied, once per revision, so a skip that lasts for
+   * weeks cannot flood the log. Ids and reasons only: never labels or config values.
+   */
+  private logUnappliedProviders(
+    serverId: string,
+    revision: number,
+    unapplied: readonly InstallationProviderSkip[],
+  ): void {
+    if (!this.warn) return;
+    const fresh = unapplied.filter((skip) => {
+      const key = JSON.stringify([serverId, skip.id, skip.reason]);
+      if (this.loggedSkips.get(key) === revision) return false;
+      this.loggedSkips.set(key, revision);
+      return true;
+    });
+    if (!fresh.length) return;
+    const named = fresh.map((skip) => `${skip.id} (${UNAPPLIED_REASONS[skip.reason]})`);
+    this.warn(
+      `Shared provider settings were not applied in ${serverId} at revision ${revision}: ${named.join("; ")}. The rest of the revision is not held back.`,
     );
   }
 
