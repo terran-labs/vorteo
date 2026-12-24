@@ -185,6 +185,36 @@ describe("when every account in the order is out", () => {
     expect(journal).toEqual([]);
   });
 
+  it.each([
+    { left: "and it was reset since", leftAt: at(-60), used: 0, moves: true },
+    { left: "a moment ago", leftAt: at(-5), used: 0, moves: false },
+    { left: "and it is nearly used up", leftAt: at(-60), used: 95, moves: false },
+  ])("lets a thread return early to an account it left $left: $moves", async (row) => {
+    const { options, record } = fixture();
+    const usage = options.readUsage();
+    const studio = usage?.providers.find(({ providerId }) => providerId === "claude-studio");
+    if (!studio?.windows[0]) throw new Error("The fixture has no Studio reading");
+    studio.windows[0].remainingPct = 100 - row.used;
+    const switched = (from: string, to: string, switchedAt: string, reason: "auto" | "manual") => ({
+      switchedAt,
+      ...(reason === "auto" ? { accountOrderReturnAfter: BACK_AT } : {}),
+      marker: { reason, from: { provider: from }, to: { provider: to } },
+    });
+    const left = switched("claude-studio", "claude-home", row.leftAt, "auto");
+    const judge = (thread: object) =>
+      hasAccountOrderCandidate({ ...options, readUsage: () => usage }, {
+        ...record,
+        ...thread,
+      } as unknown as StoredAgentRecord);
+    expect(await judge({ profileSwitches: [left] })).toBe(row.moves);
+    // Put back by hand on Home, which it had left; once Home refuses it, the order takes over.
+    const leftHome = switched("claude-home", "claude-studio", at(-60), "auto");
+    const putBack = switched("claude-studio", "claude-home", at(-30), "manual");
+    expect(await judge({ profileSwitches: [leftHome, putBack] })).toBe(row.used < 99);
+    const running = { ...record.config, usageLimitHold: undefined };
+    expect(await judge({ profileSwitches: [leftHome, putBack], config: running })).toBe(false);
+  });
+
   it("withdraws an end-of-order question an earlier build left open, and only that one", async () => {
     const { waits, withdrawn } = fixture();
     await waits.withdrawOlderQuestions();

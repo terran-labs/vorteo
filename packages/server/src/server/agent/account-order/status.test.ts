@@ -71,7 +71,11 @@ function thread(id: string, provider: string, leftSpareUntil?: string) {
     profileSwitches: leftSpareUntil
       ? [
           {
-            marker: { reason: "auto", from: { provider: "claude-spare" } },
+            marker: {
+              reason: "auto",
+              from: { provider: "claude-spare" },
+              to: { provider },
+            },
             accountOrderReturnAfter: leftSpareUntil,
           },
         ]

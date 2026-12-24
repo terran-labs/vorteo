@@ -10,7 +10,11 @@ import {
   type WorkerFinishFacts,
 } from "@getpaseo/protocol/worker-finish";
 import { pendingCodexAsyncQuestions } from "./providers/codex/async-questions.js";
-import type { AgentProfileThreadUpdateItem, HeldRestart } from "@getpaseo/protocol/messages";
+import type {
+  AgentProfileThreadUpdateItem,
+  HeldRestart,
+  ProviderUsage,
+} from "@getpaseo/protocol/messages";
 import type { AdmittedProfileConfig } from "../execution-installation/profiles/admission.js";
 import type { InstallationSkillScope } from "../orchestration-skills/internal/policy.js";
 import {
@@ -239,6 +243,7 @@ import {
   USAGE_LIMIT_UNKNOWN_RESET_MS,
   type AccountQuotaCheck,
 } from "./usage-limit/account-quota-gate.js";
+import { stopEndedEarly } from "./usage-limit/early-reset.js";
 import { SIGN_IN_REQUIRED_CODE, type SignedOutAccounts } from "./sign-in/signed-out-accounts.js";
 import {
   isAccountHoldError,
@@ -2406,6 +2411,40 @@ export class AgentManager {
     }
     this.accountQuotaGate?.clearLiveStop(providerId);
     void this.accountQuotaGate?.recheckWaitingAgents(providerId);
+  }
+
+  /**
+   * An account can get its allowance back before the reset its refused turn announced, when the
+   * owner resets it with the provider. Vorteo hears of it only from the next usage reading. Such
+   * a reading ends the stops it contradicts, so waiting threads continue and other threads may
+   * move to the account again.
+   */
+  async recoverFromEarlyResets(readings: readonly ProviderUsage[]): Promise<void> {
+    const byProvider = new Map(readings.map((reading) => [reading.providerId, reading]));
+    const recovered = new Set<string>();
+    for (const record of await this.requireRegistry().list()) {
+      const reading = byProvider.get(record.provider);
+      if (!reading?.fetchedAt || record.archivedAt) continue;
+      const resetAt = reading.fetchedAt;
+      const providerType = this.resolveProviderType(record.provider);
+      const endedEarly = (hold: UsageLimitHold | undefined): hold is UsageLimitHold =>
+        hold !== undefined &&
+        !hold.releasedAt &&
+        (hold.resetsAt === undefined || hold.resetsAt > resetAt) &&
+        stopEndedEarly(reading, providerType, hold);
+      const live = this.agents.get(record.id);
+      if (!endedEarly(live ? live.config.usageLimitHold : record.config?.usageLimitHold)) continue;
+      await this.updateUsageLimitHold(record.id, (hold) =>
+        endedEarly(hold) ? { ...hold, resetsAt: resetAt } : undefined,
+      );
+      recovered.add(record.provider);
+    }
+    for (const reading of readings) {
+      const cleared = this.accountQuotaGate?.clearStopsEndedEarly(reading) === true;
+      if (!cleared && !recovered.has(reading.providerId)) continue;
+      this.logger.info({ provider: reading.providerId }, "Account usage was reset early");
+      await this.accountQuotaGate?.recheckWaitingAgents(reading.providerId);
+    }
   }
 
   private async clearQuotaPause(agentId: string, resetAt: string): Promise<void> {

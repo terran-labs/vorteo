@@ -101,6 +101,61 @@ describe("AccountQuotaGate", () => {
     });
   });
 
+  it.each<{
+    reading: string;
+    /** Minutes from the stop to the reading. */
+    after: number;
+    weekly: number;
+    fable: number | null;
+    clears: boolean;
+  }>([
+    { reading: "shows the account was reset", after: 50, weekly: 0, fable: 0, clears: true },
+    { reading: "is too close to the stop", after: 9, weekly: 0, fable: 0, clears: false },
+    { reading: "only lags the refusal", after: 50, weekly: 70, fable: 97, clears: false },
+    { reading: "leaves out the refused window", after: 50, weekly: 0, fable: null, clears: false },
+  ])("a later reading that $reading ends a live stop: $clears", async (row) => {
+    let now = T0;
+    const resetsAt = new Date(T0 + 4 * 24 * 60 * MINUTE).toISOString();
+    const gate = new AccountQuotaGate({
+      readCachedUsage: async () => ({ fetchedAt: new Date(now).toISOString(), providers: [] }),
+      readHeldThreads: async () => [],
+      resolveProviderType: () => "claude",
+      now: () => now,
+    });
+    gate.recordLiveStop(
+      "claude-work",
+      {
+        usageLimit: {
+          resetsAt,
+          window: "seven_day_overage_included",
+          claudeModelFamily: "fable",
+        },
+      },
+      "claude-fable-5-2",
+    );
+    now += row.after * MINUTE;
+    const reading = {
+      ...makeUsage("claude-work", [
+        { id: "weekly", label: "Weekly", usedPct: row.weekly, resetsAt },
+        ...(row.fable === null
+          ? []
+          : [
+              {
+                id: "weekly_model_fable",
+                label: "Fable",
+                usedPct: row.fable,
+                resetsAt,
+                claudeModelFamily: "fable" as const,
+              },
+            ]),
+      ]),
+      fetchedAt: new Date(now).toISOString(),
+    };
+    expect(gate.clearStopsEndedEarly({ ...reading, providerId: "claude-other" })).toBe(false);
+    expect(gate.clearStopsEndedEarly(reading)).toBe(row.clears);
+    expect((await gate.check("claude-work", "claude-fable-5-2")).allowed).toBe(row.clears);
+  });
+
   it("blocks on exhausted 0% telemetry windows including missing resetsAt and allows past resetsAt", async () => {
     const now = T0;
     const futureReset = new Date(T0 + 20 * MINUTE).toISOString();

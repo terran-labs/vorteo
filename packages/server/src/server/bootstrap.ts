@@ -1641,7 +1641,12 @@ export async function createPaseoDaemon(
   });
   const providerUsageService = new ProviderUsageService({
     logger,
-    onReadings: (readings) => signedOutAccounts.observeUsage(readings),
+    onReadings: (readings) => {
+      signedOutAccounts.observeUsage(readings);
+      void agentManager.recoverFromEarlyResets(readings).catch((error: unknown) => {
+        logger.warn({ err: error }, "Could not end usage stops after an early reset");
+      });
+    },
     overlay: (reading) => signedOutAccounts.overlay(reading),
     // A provider out of use gets no built-in reader, so its account is never read.
     getProviderConfigs: () =>
