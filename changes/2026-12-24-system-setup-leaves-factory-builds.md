@@ -1,0 +1,7 @@
+### Fixes
+
+- A Host whose `Vorteo :: Builds` workspace belongs to Factory finishes Vorteo System setup again. It used to fail on every start with "Factory workspaces cannot join the system project", which would also keep a missing Mechanic agent from being created. The Host now leaves that workspace alone and says so once per start.
+
+## Maintenance review
+
+Scope: `ensureSystemProject` in `system-project/ensure-system-project.ts`. On a Host where Factory already runs the `Vorteo :: Builds` workspace inside the System project, startup selected that workspace for the standing Builds role and the workspace registry refused the write ("Factory workspaces cannot join the system project."). The refusal ended setup on every start: roles that had left the manifest were not retired, and the step that creates a missing Mechanic agent or its daily review was never reached. A Host whose Mechanic and review already existed lost nothing else. Setup now never selects a workspace with a live Factory membership, creates no second Builds workspace beside it, logs one line per start naming the workspace it left alone, reports it as `leftToFactory`, and finishes. A workspace whose Factory membership has ended is still adopted, as is one matched by title. No stored record, migration, protocol or registry rule changes; the registry guard stays. One case in `ensure-system-project.test.ts` covers it. `docs/system-project.md` is updated; README overview and onboarding are unchanged.
