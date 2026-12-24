@@ -1,7 +1,13 @@
 import { randomUUID } from "node:crypto";
 import type { QueueItem, QueueOperation, QueueSnapshot } from "@getpaseo/protocol/message-queue";
 import { QueueAttachmentStore, type CapturedAttachmentSource } from "./attachments.js";
-import { MessageQueueStore, QueueStoreError, type QueueMutationOptions } from "./store.js";
+import {
+  MessageQueueStore,
+  QueueStoreError,
+  type QueueMutationOptions,
+  type QueueReviewGate,
+  type QueueReviewResult,
+} from "./store.js";
 import { QueueDeliveryWorker, type QueueDeliveryPort } from "./delivery.js";
 import type { AgentStreamEvent } from "../agent/agent-sdk-types.js";
 import { answerMessageId } from "../agent/questions/model.js";
@@ -12,7 +18,10 @@ interface QuestionAnswerQueueOptions extends Pick<QueueMutationHooks, "afterComm
 
 type QueueListener = (snapshot: QueueSnapshot) => void;
 
-interface QueueMutationHooks extends Pick<QueueMutationOptions, "afterCommit"> {
+interface QueueMutationHooks extends Pick<
+  QueueMutationOptions,
+  "afterCommit" | "composed" | "reviewScope"
+> {
   beforeCommit?: () => Promise<void>;
 }
 
@@ -479,6 +488,28 @@ export class MessageQueueService {
         (item) => item.delivery.status === "queued" || item.delivery.status === "dispatching",
       )
     );
+  }
+
+  /** Bounded excerpts of the messages an agent may take into its running turn. */
+  async reviewQueue(agentId: string, gate: QueueReviewGate): Promise<QueueReviewResult> {
+    await this.initialize();
+    const result = await this.store.reviewQueue(agentId, gate);
+    if (result.available && result.snapshot) this.publish(result.snapshot);
+    return result;
+  }
+
+  /** Moves one reviewed message from the queue into the running turn. */
+  async pickup(
+    agentId: string,
+    input: { messageId: string; revision: number; reason: string; gate: QueueReviewGate },
+  ): Promise<QueueItem> {
+    return this.trackQueueMutation(agentId, async () => {
+      await this.initialize();
+      const { item, snapshot } = await this.store.pickup(agentId, input);
+      this.publish(snapshot);
+      this.wake(agentId);
+      return item;
+    });
   }
 
   async acceptedHistory(agentId: string, options?: { passive: boolean }) {

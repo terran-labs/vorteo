@@ -5707,6 +5707,9 @@ export const ServerInfoStatusPayloadSchema = z
         // COMPAT(messageQueueEditHold): added 2026-11-27, remove gate after 2027-05-27. The daemon
         // accepts hold_edit and release_edit queue operations and does not deliver a held item.
         messageQueueEditHold: z.boolean().optional(),
+        // COMPAT(messageQueueReview): added 2026-12-23, remove gate after 2027-06-23. The daemon
+        // accepts set_review and set_private queue operations and reports review state.
+        messageQueueReview: z.boolean().optional(),
         agentMessageProvenance: z.boolean().optional(),
         agentMessageBatching: z.boolean().optional(),
         // COMPAT(agentTurnIdentity): accept peers that observed pre-release v0.2.6 through 2027-01-31.

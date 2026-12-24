@@ -187,6 +187,7 @@ import {
 } from "../access-ceiling/admit.js";
 import { createPauseGoalTool } from "./pause-goal.js";
 import { createJournalTools } from "../journal/tools.js";
+import { createQueueReviewTools } from "../../message-queue/review-tools.js";
 import { createThreadHistoryTools } from "../history/tools.js";
 import { createChecklistTools } from "../task-checklist/tools.js";
 import { createQuestionTools } from "../questions/tools.js";
@@ -923,7 +924,14 @@ export const HELD_TOOL_CLASSES = {
     "inspect_provider",
     "read_task_owner_evidence",
   ]),
-  self: new Set(["append_journal", "update_checklist", "update_questions"]),
+  self: new Set([
+    "append_journal",
+    "update_checklist",
+    "update_questions",
+    // Its own queue only; a held thread is refused by the queue itself.
+    "review_queued_messages",
+    "accept_queued_message",
+  ]),
   acting: new Set([
     "send_agent_prompt",
     "update_agent",
@@ -2006,6 +2014,7 @@ function createToolCatalog(
     }
     for (const tool of [
       ...createJournalTools(agentManager, callerAgentId),
+      ...createQueueReviewTools(agentManager, callerAgentId),
       ...createThreadHistoryTools(agentManager, callerAgentId),
       ...createChecklistTools(agentManager, callerAgentId),
       ...createQuestionTools(agentManager, callerAgentId),

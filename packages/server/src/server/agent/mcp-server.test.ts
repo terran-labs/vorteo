@@ -9949,6 +9949,7 @@ import {
   createPaseoAgentToolManifest,
 } from "./tools/paseo-tools.js";
 import { createJournalTools } from "./journal/tools.js";
+import { createQueueReviewTools } from "../message-queue/review-tools.js";
 import { createThreadHistoryTools } from "./history/tools.js";
 import { createChecklistTools } from "./task-checklist/tools.js";
 import { createQuestionTools } from "./questions/tools.js";
@@ -10423,6 +10424,12 @@ describe("thread tool declaration authority", () => {
       method: "appendJournal",
       input: { entryId: "e39c780e-99e8-4a0b-8c56-baf92be34efb", text: "Verified result." },
     },
+    { name: "review_queued_messages", method: "reviewQueuedMessages", input: {} },
+    {
+      name: "accept_queued_message",
+      method: "acceptQueuedMessage",
+      input: { id: "message-1", revision: 0, reason: "It corrects the work in hand." },
+    },
     { name: "get_checklist", method: "readChecklist", input: {} },
     {
       name: "update_checklist",
@@ -10463,6 +10470,8 @@ describe("thread tool declaration authority", () => {
       readJournal: vi.fn(refuse),
       appendJournal: vi.fn(refuse),
       readThreadHistory: vi.fn(refuse),
+      reviewQueuedMessages: vi.fn(refuse),
+      acceptQueuedMessage: vi.fn(refuse),
       readChecklist: vi.fn(refuse),
       mutateChecklist: vi.fn(refuse),
       readQuestions: vi.fn(refuse),
@@ -10474,6 +10483,7 @@ describe("thread tool declaration authority", () => {
     };
     const tools = [
       ...createJournalTools(manager, callerAgentId),
+      ...createQueueReviewTools(manager, callerAgentId),
       ...createThreadHistoryTools(manager, callerAgentId),
       ...createChecklistTools(manager, callerAgentId),
       ...createQuestionTools(manager, callerAgentId),

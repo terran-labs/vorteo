@@ -8899,6 +8899,17 @@ export class Session {
         await this.updateQueueSubscription(msg.agentId, msg.subscribed);
       }
       const fromOwnerApp = this.isOwnerApp(this.delivery.currentSource);
+      if (
+        msg.type === "agent.queue.mutate.request" &&
+        (msg.operation.kind === "set_review" || msg.operation.kind === "set_private") &&
+        !fromOwnerApp
+      ) {
+        // What an agent may read ahead of delivery is the owner's choice alone.
+        throw new QueueStoreError(
+          "delivery_conflict",
+          "Only the owner can change queue review, from the app.",
+        );
+      }
       const snapshot =
         msg.type === "agent.queue.mutate.request"
           ? await this.messageQueue.mutate(msg.agentId, msg.operation, {
@@ -8914,6 +8925,12 @@ export class Session {
                       : "",
                   queueOperation: msg.operation,
                 }),
+              // Queue review shows only what the owner typed, and is tied to today's account.
+              composed: fromOwnerApp && msg.operation.kind === "enqueue",
+              reviewScope:
+                msg.operation.kind === "set_review"
+                  ? (this.agentManager.queueReviewScope(msg.agentId) ?? undefined)
+                  : undefined,
               afterCommit: () =>
                 this.updateOwnerQueueMark({
                   agentId: msg.agentId,

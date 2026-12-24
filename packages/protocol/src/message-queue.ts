@@ -29,6 +29,26 @@ export const QueueContentSchema = z.object({
   context: z.array(ContextAttachmentWireSchema).max(32).optional(),
   attachments: z.array(QueueAttachmentSchema).max(32),
 });
+// COMPAT(messageQueueReview): added 2026-12-23, retain until the client floor includes it.
+/** Where a queued message stands with queue review. Absent on a message that cannot be reviewed. */
+export const QueueItemReviewSchema = z.object({
+  /** The owner wrote this message in the app's composer. Only such messages can be reviewed. */
+  composed: z.boolean().optional(),
+  /** The owner keeps this message out of review; the agent sees it only when it is delivered. */
+  private: z.boolean().optional(),
+  /** The item revision whose excerpt the agent was last shown. */
+  previewedRevision: z.number().int().nonnegative().optional(),
+});
+/** One message the agent took into its running turn through queue review. */
+export const QueuePickupReceiptSchema = z.object({
+  messageId: QueueIdSchema,
+  excerpt: z.string().max(400),
+  reason: z.string().max(500),
+  acceptedAt: z.string(),
+  turnId: z.string().nullable(),
+});
+/** How many pickup receipts a snapshot keeps. */
+export const QUEUE_PICKUP_RECEIPT_LIMIT = 20;
 export const QueueItemSchema = QueueContentSchema.extend({
   id: QueueIdSchema,
   revision: z.number().int().nonnegative(),
@@ -41,6 +61,8 @@ export const QueueItemSchema = QueueContentSchema.extend({
   editHold: z
     .object({ holderId: QueueIdSchema, expiresAt: z.string(), heldSince: z.string().optional() })
     .optional(),
+  // COMPAT(messageQueueReview): added 2026-12-23, retain until the client floor includes it.
+  review: QueueItemReviewSchema.optional(),
 });
 export const QueueSnapshotSchema = z.object({
   agentId: QueueIdSchema,
@@ -51,6 +73,17 @@ export const QueueSnapshotSchema = z.object({
     .optional(),
   items: z.array(QueueItemSchema).max(100),
   deliveryError: z.string().max(4000).optional(),
+  // COMPAT(messageQueueReview): added 2026-12-23, retain until the client floor includes it.
+  // Queue review is off unless the owner turned it on for this thread. It is tied to the
+  // account that was running then, and stops applying once the thread runs on another.
+  review: z
+    .object({
+      enabled: z.boolean(),
+      provider: z.string().optional(),
+      profileId: z.string().optional(),
+      pickups: z.array(QueuePickupReceiptSchema).max(QUEUE_PICKUP_RECEIPT_LIMIT).optional(),
+    })
+    .optional(),
 });
 /** Operations that change queued content or order; the app's outbox persists only these. */
 export const QueueChangeOperationSchema = z.discriminatedUnion("kind", [
@@ -121,13 +154,33 @@ export const QueueEditHoldOperationSchema = z.discriminatedUnion("kind", [
     holderId: QueueIdSchema,
   }),
 ]);
+// COMPAT(messageQueueReview): added 2026-12-23, remove gate after 2027-06-23. Send only to
+// daemons advertising features.messageQueueReview; older daemons reject these kinds.
+export const QueueReviewOperationSchema = z.discriminatedUnion("kind", [
+  z.object({
+    kind: z.literal("set_review"),
+    operationId: QueueIdSchema,
+    enabled: z.boolean(),
+    expectedRevision: z.number().int().nonnegative(),
+  }),
+  z.object({
+    kind: z.literal("set_private"),
+    operationId: QueueIdSchema,
+    messageId: QueueIdSchema,
+    expectedRevision: z.number().int().nonnegative(),
+    private: z.boolean(),
+  }),
+]);
 export const QueueOperationSchema = z.discriminatedUnion("kind", [
   ...QueueChangeOperationSchema.options,
   ...QueueEditHoldOperationSchema.options,
+  ...QueueReviewOperationSchema.options,
 ]);
 
 export type QueueChangeOperation = z.infer<typeof QueueChangeOperationSchema>;
 export type QueueEditHoldOperation = z.infer<typeof QueueEditHoldOperationSchema>;
+export type QueueReviewOperation = z.infer<typeof QueueReviewOperationSchema>;
+export type QueuePickupReceipt = z.infer<typeof QueuePickupReceiptSchema>;
 export type QueueOperation = z.infer<typeof QueueOperationSchema>;
 export type QueueSnapshot = z.infer<typeof QueueSnapshotSchema>;
 export type QueueItem = z.infer<typeof QueueItemSchema>;

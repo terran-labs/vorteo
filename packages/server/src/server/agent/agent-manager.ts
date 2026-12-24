@@ -3180,6 +3180,8 @@ export class AgentManager {
             | "queueQuestionAnswer"
             | "queueOwnerMessage"
             | "onMessageAccepted"
+            | "reviewQueue"
+            | "pickup"
             | "captureRestartContinuation"
             | "releaseRestartContinuation"
             | "wakeRestartContinuation"
@@ -3626,6 +3628,8 @@ export class AgentManager {
           | "queueQuestionAnswer"
           | "queueOwnerMessage"
           | "onMessageAccepted"
+          | "reviewQueue"
+          | "pickup"
           | "captureRestartContinuation"
           | "releaseRestartContinuation"
           | "wakeRestartContinuation"
@@ -11681,6 +11685,59 @@ export class AgentManager {
     if (!queue?.queueOwnerMessage)
       throw new Error("This daemon cannot deliver messages to the thread.");
     await queue.queueOwnerMessage(agentId, messageId, text);
+  }
+
+  /** The account and running turn a queue review or pickup by this thread is checked against. */
+  private queueReviewGate(agentId: string): import("../message-queue/store.js").QueueReviewGate {
+    const agent = this.requireAgent(agentId);
+    return {
+      provider: agent.provider,
+      ...(agent.config.profileId ? { profileId: agent.config.profileId } : {}),
+      turnId: agent.activeForegroundTurnId ?? agent.activeTurnId ?? null,
+    };
+  }
+
+  /** The account queue review would be tied to if the owner turned it on now. */
+  queueReviewScope(agentId: string): import("../message-queue/store.js").QueueReviewScope | null {
+    const agent = this.agents.get(agentId);
+    if (!agent) return null;
+    return {
+      provider: agent.provider,
+      ...(agent.config.profileId ? { profileId: agent.config.profileId } : {}),
+    };
+  }
+
+  /** Excerpts of the queued owner messages this thread may take into its running turn. */
+  async reviewQueuedMessages(agentId: string) {
+    const queue = this.messageQueueControl;
+    if (!queue?.reviewQueue)
+      return { available: false as const, reason: "This daemon has no queue review." };
+    const review = await queue.reviewQueue(agentId, this.queueReviewGate(agentId));
+    if (!review.available) return review;
+    const { snapshot: _snapshot, ...shown } = review;
+    return shown;
+  }
+
+  /** Takes one reviewed message out of this thread's queue and returns it to the running turn. */
+  async acceptQueuedMessage(
+    agentId: string,
+    input: import("../message-queue/review-tools.js").AcceptQueuedMessageInput,
+  ) {
+    const queue = this.messageQueueControl;
+    if (!queue?.pickup) throw new Error("This daemon has no queue review.");
+    const item = await queue.pickup(agentId, {
+      messageId: input.id,
+      revision: input.revision,
+      reason: input.reason,
+      gate: this.queueReviewGate(agentId),
+    });
+    return {
+      accepted: true as const,
+      id: item.id,
+      from: "owner" as const,
+      text: item.text,
+      note: "The owner sent this message to this thread. It has left the queue; handle it in this turn.",
+    };
   }
 
   async readJournal(
