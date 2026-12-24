@@ -20,6 +20,7 @@ import {
   answerQuestion,
   escalateQuestion,
   markAnswerDelivered,
+  reopenUndeliveredAnswer,
   mutateQuestions,
   QuestionError,
   resolveQuestionBySupervisor,
@@ -1182,6 +1183,26 @@ export class AgentStorage {
     );
     if (committed === null) throw new LeadLaunchError("not_found", "Launch record not found.");
     return structuredClone(committed);
+  }
+
+  /** Null when the question is not waiting on the removed answer; see the model function. */
+  async reopenUndeliveredAnswer(
+    agentId: string,
+    questionId: string,
+    removedAt: string,
+  ): Promise<AgentQuestion[] | null> {
+    await this.load();
+    let committed: AgentQuestion[] | null = null;
+    await this.queueRecordMutation(
+      agentId,
+      (record) => {
+        if (!record) return null;
+        committed = reopenUndeliveredAnswer(record.questions ?? [], questionId, removedAt);
+        return committed ? { ...record, questions: committed } : null;
+      },
+      { questionsWrite: true },
+    );
+    return committed === null ? null : structuredClone(committed);
   }
 
   async markAnswerDelivered(agentId: string, questionId: string): Promise<AgentQuestion[]> {

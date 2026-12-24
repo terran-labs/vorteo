@@ -768,6 +768,33 @@ export function markAnswerDelivered(
   return retainQuestions(replaceQuestion(questions, { ...question, answerDeliveredAt: now }));
 }
 
+/**
+ * Reopens a question whose queued answer was deleted before its thread received it, so it can
+ * be answered again. Null when the question is not waiting on that answer: it was delivered,
+ * or it was answered again after `removedAt`.
+ */
+export function reopenUndeliveredAnswer(
+  questions: AgentQuestion[],
+  questionId: string,
+  removedAt: string,
+): AgentQuestion[] | null {
+  const question = questions.find((item) => item.id === questionId);
+  if (question?.status !== "answered" || question.answerDeliveredAt) return null;
+  if (!question.answeredAt || Date.parse(question.answeredAt) > Date.parse(removedAt)) return null;
+  const {
+    answer: _answer,
+    answeredAt: _answeredAt,
+    answeredBy: _answeredBy,
+    answeredByRole: _answeredByRole,
+    answerOptionIds: _optionIds,
+    answerNote: _note,
+    answerSource: _source,
+    answerMedia: _media,
+    ...open
+  } = question;
+  return replaceQuestion(questions, { ...open, status: "open" });
+}
+
 const ANSWER_MESSAGE_PREFIX = "question-answer-";
 
 /** The stable queue message ID makes a retried answer enqueue and deliver at most once. */

@@ -1,0 +1,7 @@
+### Fixes
+
+- Deleting a queued answer from a thread's queue now reopens its question, with the answer cleared, so it can be answered again. Before, the question stayed answered but its thread never received anything, and no new answer could be queued. The deleted answer is never sent by itself. Questions already stuck this way reopen when their thread next loads or the Host starts, except on archived threads, which are left as they are.
+
+## Maintenance review
+
+Scope: the queue store records a deleted answer and frees its message ID (`recordRemoval`, `removedMessage`, `clearRemovedMessage`), the queue service reports it, and `reopenRemovedAnswer` in `agent-manager.ts` reopens the question through `reopenUndeliveredAnswer` in the question model and `agent-storage.ts`, with one case in `agent-manager.test.ts`. A stop between the delete and the reopen is recovered on the next delivery pass; an answer given again after the removal is kept. A lead launch or graph run question stays answered, because its answer already took effect, and its deleted message is not sent again. Discarding a failed or unconfirmed answer is unchanged. The reopened question's reminder timers are restored at the next Host start, not at once. The removal is logged on the Host. The reopened question does not say that an earlier answer was removed: no existing question field can carry that, and adding one is a wire change left out of this fix.

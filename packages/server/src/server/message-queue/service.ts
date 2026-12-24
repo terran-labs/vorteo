@@ -4,7 +4,7 @@ import { QueueAttachmentStore, type CapturedAttachmentSource } from "./attachmen
 import { MessageQueueStore, QueueStoreError, type QueueMutationOptions } from "./store.js";
 import { QueueDeliveryWorker, type QueueDeliveryPort } from "./delivery.js";
 import type { AgentStreamEvent } from "../agent/agent-sdk-types.js";
-import { answerMessageId } from "../agent/questions/model.js";
+import { answerMessageId, answeredQuestionId } from "../agent/questions/model.js";
 import { allSettledOrThrow } from "../../utils/cancellable-work.js";
 
 interface QuestionAnswerQueueOptions extends Pick<QueueMutationHooks, "afterCommit"> {
@@ -38,6 +38,7 @@ export class MessageQueueService {
   private deliveryPort: Omit<QueueDeliveryPort, "changed"> | null = null;
   private readonly stopGenerations = new Map<string, number>();
   private readonly acceptedListeners = new Set<(agentId: string, item: QueueItem) => void>();
+  private readonly removedListeners = new Set<(agentId: string, questionId: string) => void>();
   constructor(
     private readonly store: MessageQueueStore,
     private readonly attachments: QueueAttachmentStore,
@@ -45,6 +46,23 @@ export class MessageQueueService {
     store.onAccepted = (agentId, item) => {
       for (const listener of this.acceptedListeners) listener(agentId, item);
     };
+  }
+
+  /** Observe a queued answer that was deleted before it was delivered. */
+  onAnswerRemoved(listener: (agentId: string, questionId: string) => void): () => void {
+    this.removedListeners.add(listener);
+    return () => this.removedListeners.delete(listener);
+  }
+
+  /** When the answer to a question was deleted from the queue before delivery, if it was. */
+  async removedAnswer(agentId: string, questionId: string): Promise<{ removedAt: string } | null> {
+    await this.initialize();
+    return this.store.removedMessage(agentId, answerMessageId(questionId));
+  }
+
+  /** The question has been dealt with; a new answer may use the same message ID. */
+  async clearRemovedAnswer(agentId: string, questionId: string): Promise<void> {
+    await this.store.clearRemovedMessage(agentId, answerMessageId(questionId));
   }
 
   /** Observe every committed acceptance, including steered items and repaired restarts. */
@@ -565,11 +583,19 @@ export class MessageQueueService {
     const generation = this.stopGenerations.get(agentId) ?? 0;
     const pauseRequested = operation.kind === "pause" && operation.paused;
     const releaseSuspension = pauseRequested ? this.delivery?.suspend(agentId) : undefined;
+    // Deleting a queued answer leaves its question without one, so the asker's side must hear.
+    const removedQuestionId =
+      operation.kind === "delete" ? answeredQuestionId(operation.messageId) : null;
     let snapshot: QueueSnapshot;
     try {
       if (operation.kind === "enqueue" || operation.kind === "edit")
         await this.attachments.capture(operation.attachments);
-      snapshot = await this.store.mutate(agentId, operation, beforeCommit, options);
+      snapshot = await this.store.mutate(
+        agentId,
+        operation,
+        beforeCommit,
+        removedQuestionId ? { ...options, recordRemoval: true } : options,
+      );
     } catch (error) {
       releaseSuspension?.();
       this.wake(agentId);
@@ -577,6 +603,8 @@ export class MessageQueueService {
     }
     releaseSuspension?.();
     this.publish(snapshot);
+    if (removedQuestionId)
+      for (const listener of this.removedListeners) listener(agentId, removedQuestionId);
     this.resumeAfterMutation(agentId, operation, snapshot, generation);
     this.wake(agentId);
     return snapshot;

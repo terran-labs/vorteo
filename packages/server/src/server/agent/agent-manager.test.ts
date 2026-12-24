@@ -23461,6 +23461,71 @@ test("an answer saved before a failed delivery is delivered once when its thread
   }
 });
 
+test("deleting a queued answer reopens its question and never sends the deleted answer", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "question-answer-deleted-"));
+  const queuePath = join(workdir, "queue");
+  const manager = new AgentManager({
+    clients: { codex: new TestAgentClient() },
+    registry: new AgentStorage(join(workdir, "agents"), logger),
+    logger,
+  });
+  const queue = new MessageQueueService(
+    new MessageQueueStore(queuePath),
+    new QueueAttachmentStore(queuePath),
+  );
+  manager.setMessageQueueControl(queue);
+  let agentId: string | undefined;
+  try {
+    const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    agentId = agent.id;
+    const questionId = randomUUID();
+    await manager.mutateQuestions(agent.id, {
+      operation: "ask",
+      id: questionId,
+      question: "Ship the beta tonight?",
+      why: "Release notes wait for this decision.",
+      recommendedDefault: "Ship tomorrow",
+    });
+    const answer = (text: string) =>
+      manager.answerQuestion(agent.id, {
+        questionId,
+        answer: text,
+        answeredBy: "mobile:owner-app",
+      });
+    const queued = async () => (await queue.read(agent.id)).items.map((item) => item.text);
+    // Delivery is not started, so the answer stays queued for the owner to delete.
+    await answer("Ship tonight");
+    const [item] = (await queue.read(agent.id)).items;
+    await queue.mutate(agent.id, {
+      kind: "delete",
+      operationId: randomUUID(),
+      messageId: item!.id,
+      expectedRevision: item!.revision,
+    });
+    await expect.poll(async () => (await manager.readQuestions(agent.id))[0]?.status).toBe("open");
+    const reopenedQuestion = (await manager.readQuestions(agent.id))[0];
+    expect(reopenedQuestion?.answer).toBeUndefined();
+    expect(reopenedQuestion?.answeredAt).toBeUndefined();
+    // Recovery passes find nothing to send: the deleted answer is gone for good.
+    await manager.deliverSavedAnswers();
+    expect(await queued()).toEqual([]);
+    // The owner can answer again, and only the new answer is queued.
+    await answer("Ship tomorrow");
+    expect(await queued()).toEqual([expect.stringContaining("Ship tomorrow")]);
+    expect((await manager.readQuestions(agent.id))[0]).toMatchObject({
+      status: "answered",
+      answer: "Ship tomorrow",
+    });
+  } finally {
+    queue.close();
+    if (agentId) await manager.closeAgent(agentId);
+    await manager.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
 test("a daemon start does not wake a thread for a lead launch request that expired", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "question-expiry-"));
   const storage = new AgentStorage(join(workdir, "agents"), logger);

@@ -3366,6 +3366,9 @@ export class AgentManager {
             | "queueQuestionAnswer"
             | "queueOwnerMessage"
             | "onMessageAccepted"
+            | "onAnswerRemoved"
+            | "removedAnswer"
+            | "clearRemovedAnswer"
             | "captureRestartContinuation"
             | "releaseRestartContinuation"
             | "wakeRestartContinuation"
@@ -3381,6 +3384,7 @@ export class AgentManager {
         >)
     | null = null;
   private messageQueueAcceptedSubscription: (() => void) | null = null;
+  private messageQueueRemovedSubscription: (() => void) | null = null;
   /**
    * The Previews gallery service. It lives here only so agent tools and client sessions,
    * which already hold the manager, reach it without another constructor parameter.
@@ -3817,6 +3821,9 @@ export class AgentManager {
           | "queueQuestionAnswer"
           | "queueOwnerMessage"
           | "onMessageAccepted"
+          | "onAnswerRemoved"
+          | "removedAnswer"
+          | "clearRemovedAnswer"
           | "captureRestartContinuation"
           | "releaseRestartContinuation"
           | "wakeRestartContinuation"
@@ -3832,6 +3839,16 @@ export class AgentManager {
   ): void {
     this.messageQueueAcceptedSubscription?.();
     this.messageQueueControl = control;
+    this.messageQueueRemovedSubscription?.();
+    this.messageQueueRemovedSubscription =
+      control.onAnswerRemoved?.((agentId, questionId) => {
+        void this.reopenRemovedAnswer(agentId, questionId).catch((error: unknown) => {
+          this.logger.warn(
+            { err: error, agentId, questionId },
+            "Question was not reopened after its queued answer was deleted",
+          );
+        });
+      }) ?? null;
     this.messageQueueAcceptedSubscription =
       control.onMessageAccepted?.((agentId, item) => {
         const questionId = answeredQuestionId(item.id);
@@ -13608,6 +13625,50 @@ export class AgentManager {
     }
   }
 
+  /**
+   * A queued answer the owner deleted before delivery reopens its question, so it can be
+   * answered again; the deleted answer is never sent. True when the removal still stands,
+   * false when there was none or the question has since been answered again. A lead launch or
+   * graph run question stays answered, because its answer already took effect, and so does
+   * a question on an archived thread.
+   */
+  private async reopenRemovedAnswer(agentId: string, questionId: string): Promise<boolean> {
+    const queue = this.messageQueueControl;
+    if (!queue?.removedAnswer || !queue.clearRemovedAnswer) return false;
+    const removed = await queue.removedAnswer(agentId, questionId);
+    if (!removed) return false;
+    const registry = this.requireRegistry();
+    const stored = (await this.readQuestions(agentId)).find((item) => item.id === questionId);
+    if (isRunQuestion(stored) || (await registry.readLeadLaunch(agentId, questionId))) return true;
+    // An archived thread is left as it is: nothing reopens and nothing is queued for it.
+    if ((await registry.get(agentId))?.archivedAt) return true;
+    const reopened = await registry.reopenUndeliveredAnswer(agentId, questionId, removed.removedAt);
+    await queue.clearRemovedAnswer(agentId, questionId);
+    if (!reopened) return false;
+    await this.syncQuestionState(agentId, reopened);
+    this.onQuestionChanged?.(agentId, questionId);
+    this.logger.info(
+      { agentId, questionId },
+      "Question reopened: its queued answer was deleted before delivery",
+    );
+    return true;
+  }
+
+  /** The question's list when its answer needs no queueing: already accepted, or deleted. */
+  private async answerSettledWithoutQueueing(
+    agentId: string,
+    questionId: string,
+  ): Promise<import("@getpaseo/protocol/agent-questions").AgentQuestion[] | null> {
+    const messageId = answerMessageId(questionId);
+    const accepted = await this.messageQueueControl?.acceptedHistory(agentId);
+    // An acceptance committed before a crash cut off its record needs only the record.
+    if (accepted?.some((entry) => entry.item.id === messageId))
+      return this.recordAnswerReceived(agentId, questionId);
+    // The owner deleted this answer from the queue: never queue it again by itself.
+    if (await this.reopenRemovedAnswer(agentId, questionId)) return this.readQuestions(agentId);
+    return null;
+  }
+
   /** Queue acceptance, including after recovery, records receipt through onMessageAccepted. */
   private async deliverAnswer(
     agentId: string,
@@ -13619,9 +13680,8 @@ export class AgentManager {
     const enqueueAnswer = queue.queueQuestionAnswer.bind(queue);
     const messageId = answerMessageId(question.id);
     const fromOwnerApp = this.ownerAppTurn.getStore()?.agentId === agentId;
-    // An acceptance committed before a crash cut off its record needs only the record.
-    if ((await queue.acceptedHistory(agentId)).some((entry) => entry.item.id === messageId))
-      return this.recordAnswerReceived(agentId, question.id);
+    const settled = await this.answerSettledWithoutQueueing(agentId, question.id);
+    if (settled) return settled;
     const launch = await this.requireRegistry().readLeadLaunch(agentId, question.id);
     const outcome = leadLaunchOutcomeText(launch ?? undefined);
     // An expired request was closed by the daemon, not answered by the owner.

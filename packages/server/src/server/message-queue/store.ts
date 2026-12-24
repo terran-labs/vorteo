@@ -50,6 +50,8 @@ const RecordSchema = z.object({
       }),
     )
     .optional(),
+  /** Messages deleted before any delivery whose sender still has to be told. */
+  removed: z.array(z.object({ messageId: IdSchema, removedAt: z.string() })).optional(),
 });
 const OutcomeSchema = z.discriminatedUnion("status", [
   z.object({ status: z.literal("accepted"), turnId: z.string().nullable() }),
@@ -95,6 +97,11 @@ export interface QueueMutationOptions {
   insertAtFront?: boolean;
   /** Runs in the queue lane after a new mutation is saved and before delivery can read it. */
   afterCommit?: () => void;
+  /**
+   * For a delete: forget the message's ID and record the removal, so its sender can act on it
+   * and send a replacement under the same ID. Without it a deleted ID stays used for good.
+   */
+  recordRemoval?: boolean;
 }
 
 // The daemon is the single writer. Each task's read/modify/commit belongs in this
@@ -448,6 +455,39 @@ export class MessageQueueStore {
       record.snapshot.revision += 1;
       await this.commit(record);
       return record.snapshot;
+    });
+  }
+
+  /**
+   * When a message was deleted before any delivery. A message whose ID is used but that is
+   * neither queued nor accepted was deleted before removals were recorded; it reports now.
+   */
+  removedMessage(agentId: string, messageId: string): Promise<{ removedAt: string } | null> {
+    return this.serial(agentId, async () => {
+      const record = await this.load(agentId);
+      const recorded = record.removed?.find((entry) => entry.messageId === messageId);
+      if (recorded) return { removedAt: recorded.removedAt };
+      const gone =
+        record.messageIds.includes(messageId) &&
+        !record.snapshot.items.some((item) => item.id === messageId) &&
+        !record.accepted.some((receipt) => receipt.messageId === messageId);
+      return gone ? { removedAt: new Date(this.now()).toISOString() } : null;
+    });
+  }
+
+  /** The sender has acted on the removal; the ID is free for a replacement. */
+  clearRemovedMessage(agentId: string, messageId: string): Promise<void> {
+    return this.serial(agentId, async () => {
+      const record = await this.load(agentId);
+      if (record.snapshot.items.some((item) => item.id === messageId)) return;
+      if (record.accepted.some((receipt) => receipt.messageId === messageId)) return;
+      const recorded = record.removed?.some((entry) => entry.messageId === messageId);
+      if (!recorded && !record.messageIds.includes(messageId)) return;
+      forgetMessage(record, messageId);
+      const remaining = record.removed?.filter((entry) => entry.messageId !== messageId);
+      if (remaining?.length) record.removed = remaining;
+      else delete record.removed;
+      await this.commit(record);
     });
   }
 
@@ -902,6 +942,13 @@ function apply(
     );
   if (operation.kind === "delete") {
     snapshot.items = snapshot.items.filter((candidate) => candidate.id !== operation.messageId);
+    if (options?.recordRemoval) {
+      forgetMessage(record, item.id);
+      record.removed = [
+        ...(record.removed ?? []).filter((entry) => entry.messageId !== item.id),
+        { messageId: item.id, removedAt: new Date(now).toISOString() },
+      ];
+    }
     return;
   }
   if (operation.kind === "send_now") {
@@ -925,6 +972,12 @@ function apply(
   // Submitting the edit releases its hold in the same commit.
   delete item.editHold;
   item.revision += 1;
+}
+
+/** Only for a message that was never handed to a provider. */
+function forgetMessage(record: QueueRecord, messageId: string): void {
+  record.messageIds = record.messageIds.filter((id) => id !== messageId);
+  record.receipts = record.receipts.filter((receipt) => receipt.operationId !== messageId);
 }
 
 function enqueue(
