@@ -208,6 +208,15 @@ import {
   AgentContextGetBreakdownRequestSchema,
   AgentContextGetBreakdownResponseSchema,
 } from "./agent-context.js";
+import {
+  GraphRunChangedMessageSchema,
+  GraphRunGetRequestSchema,
+  GraphRunGetResponseSchema,
+  GraphRunListRequestSchema,
+  GraphRunListResponseSchema,
+  GraphRunStopRequestSchema,
+  GraphRunStopResponseSchema,
+} from "./graph-runs.js";
 import { HeavyJobsGetStatusRequestSchema, HeavyJobsGetStatusResponseSchema } from "./heavy-jobs.js";
 import {
   AgentUsageLimitSetResumeRequestSchema,
@@ -4782,6 +4791,8 @@ export const SessionEventSubscriptionSchema = z.enum([
   "schedule.changed",
   // COMPAT(previewsChangedEvents): added December 2026; request only when the host advertises it.
   "previews.changed",
+  // COMPAT(graphRuns): added 2026-12-24; request only when the host advertises it.
+  "graph.run.changed",
 ]);
 export type SessionEventSubscription = z.infer<typeof SessionEventSubscriptionSchema>;
 export const SessionEventsSetSubscriptionRequestSchema = z.object({
@@ -4998,6 +5009,9 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   AgentGoalClearRequestSchema,
   AgentContextGetBreakdownRequestSchema,
   HeavyJobsGetStatusRequestSchema,
+  GraphRunListRequestSchema,
+  GraphRunGetRequestSchema,
+  GraphRunStopRequestSchema,
   AgentUsageLimitSetResumeRequestSchema,
   CoordinatorBootstrapListRequestSchema,
   BootstrapPreclaimRecoveryListRequestSchema,
@@ -5747,6 +5761,8 @@ export const ServerInfoStatusPayloadSchema = z
         artifactsV2: z.boolean().optional(),
         // COMPAT(previewsChangedEvents): added December 2026; gates the previews.changed event subscription.
         previewsChangedEvents: z.boolean().optional(),
+        // COMPAT(graphRuns): added 2026-12-24; gates every graph.run message and the graph.run.changed event.
+        graphRuns: z.boolean().optional(),
         // COMPAT(projectedSubagentTimeline): added after v0.8.0, remove gates after 2027-03-14; retain wire field.
         projectedSubagentTimeline: z.boolean().optional(),
         wholeTurnTimeline: z.boolean().optional(),
@@ -9978,6 +9994,10 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   AgentGoalClearResponseSchema,
   AgentContextGetBreakdownResponseSchema,
   HeavyJobsGetStatusResponseSchema,
+  GraphRunListResponseSchema,
+  GraphRunGetResponseSchema,
+  GraphRunStopResponseSchema,
+  GraphRunChangedMessageSchema,
   AgentUsageLimitSetResumeResponseSchema,
   CoordinatorBootstrapListResponseSchema,
   BootstrapPreclaimRecoveryListResponseSchema,

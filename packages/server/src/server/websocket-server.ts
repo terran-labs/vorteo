@@ -78,6 +78,9 @@ import type {
 import { treeFolderIdForSpace } from "@getpaseo/protocol/sidebar-tree";
 import type { ProjectUpdate } from "./workspace-reconciliation-service.js";
 import type { ScheduleService } from "./schedule/service.js";
+import type { GraphRunSummary } from "@getpaseo/protocol/graph-runs";
+import type { RunService } from "./runs/service.js";
+import { openRunFeed } from "./runs/view/run-feed.js";
 import type { ScheduleChangeEvent } from "./schedule/store.js";
 import type { CheckoutDiffManager, CheckoutDiffMetrics } from "./checkout-diff-manager.js";
 import type { DaemonConfigStore, MutableDaemonConfig } from "./daemon-config-store.js";
@@ -280,6 +283,8 @@ interface WebSocketServerConfig {
   startPaused?: boolean;
   readAccountOrderStatus?: (model?: string) => Promise<AccountOrderStatus>;
   readProfileRouteFacts?: SessionOptions["readProfileRouteFacts"];
+  /** Runs of saved graphs. Null while the Host's `daemon.graphRuns` line leaves them off. */
+  graphRuns?: RunService | null;
   /** A sign-in started from this daemon finished on the account. */
   onAccountConnected?: (providerId: string) => void;
 }
@@ -812,6 +817,8 @@ export class VoiceAssistantWebSocketServer {
   private readonly providerResetService: ProviderResetService;
   private unsubscribeTerminalActivity: (() => void) | null = null;
   private unsubscribeScheduleChanges: (() => void) | null = null;
+  private readonly graphRuns: RunService | null | undefined;
+  private readonly closeRunFeed: (() => void) | undefined;
   private readonly browserToolsBroker: BrowserToolsBroker | null;
   private readonly hubRelationships: HubRelationshipManagement | null;
   private connectionLifecycle: "starting" | "accepting" | "stopping" = "accepting";
@@ -901,6 +908,8 @@ export class VoiceAssistantWebSocketServer {
     this.threadFoldersConfigured = wsConfig.threadFolders !== false;
     this.readAccountOrderStatus = wsConfig.readAccountOrderStatus;
     this.readProfileRouteFacts = wsConfig.readProfileRouteFacts;
+    this.graphRuns = wsConfig.graphRuns;
+    this.closeRunFeed = this.followGraphRuns();
     this.advertiseDaemonStatusRpc = wsConfig.daemonStatusRpc !== false;
     this.advertiseRelayConfig = wsConfig.relayConfig !== false;
     this.connectionLifecycle = wsConfig.startPaused === true ? "starting" : "accepting";
@@ -1553,6 +1562,28 @@ export class VoiceAssistantWebSocketServer {
     }
   }
 
+  /** Tells every session about each change to a run. Returns what ends that. */
+  private followGraphRuns(): (() => void) | undefined {
+    if (!this.graphRuns) return undefined;
+    return openRunFeed({
+      runs: this.graphRuns,
+      publish: (run) => this.publishGraphRunChanged(run),
+      onProblem: (runId, error) =>
+        this.logger.warn({ err: error, runId }, "A change to a graph run could not be told"),
+    });
+  }
+
+  /** Only while the Host's configuration has graph runs on, to a session that may read them. */
+  private offersGraphRuns(session: Session): boolean {
+    return Boolean(this.graphRuns) && session.getPermissions().includes("daemon.read");
+  }
+
+  private publishGraphRunChanged(run: GraphRunSummary): void {
+    for (const session of this.listSessions()) {
+      session.emitServerMessage({ type: "graph.run.changed", payload: { run } });
+    }
+  }
+
   public publishSpeechReadiness(readiness: SpeechReadinessSnapshot | null): void {
     this.updateServerCapabilities(buildServerCapabilities({ readiness }));
   }
@@ -1767,6 +1798,7 @@ export class VoiceAssistantWebSocketServer {
     this.unsubscribeTerminalActivity = null;
     this.unsubscribeScheduleChanges?.();
     this.unsubscribeScheduleChanges = null;
+    this.closeRunFeed?.();
     if (this.runtimeMetricsInterval) {
       clearInterval(this.runtimeMetricsInterval);
       this.runtimeMetricsInterval = null;
@@ -2483,6 +2515,7 @@ export class VoiceAssistantWebSocketServer {
       providerLoginService: this.providerLoginService,
       readAccountOrderStatus: this.readAccountOrderStatus,
       readProfileRouteFacts: this.readProfileRouteFacts,
+      graphRuns: this.graphRuns,
       hubExecutionAgents: options.hubExecutionAgents,
       hubRelationships: options.hubRelationships,
       servicePrincipals: options.servicePrincipals,
@@ -3191,6 +3224,8 @@ export class VoiceAssistantWebSocketServer {
         agentGoals: true,
         agentContextBreakdown: true,
         heavyJobStatus: session.getPermissions().includes("daemon.read"),
+        // COMPAT(graphRuns): added 2026-12-24; retain gate through 2027-06-24.
+        graphRuns: this.offersGraphRuns(session),
         usageLimitResume: true,
         signedOutAccountHold: true,
         // COMPAT(providerUsageForecast): added 2026-12-06, remove gate after 2027-06-06.

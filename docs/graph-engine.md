@@ -28,6 +28,8 @@ All of it is under `packages/server/src/server/runs/`.
 | Daemon adapters          | `daemon/thread-host.ts`, `daemon/question-host.ts` | The two ports' view of the daemon's threads and questions                                    |
 | Agent tools              | `daemon/tools.ts`                                  | `save_graph`, `start_graph_run`, `get_graph_run`, `stop_graph_run` and `finish_step`         |
 | Locks                    | `locks/`                                           | The claim on a work item, shared with Lean Factory. No run uses it yet: see [Locks](#locks)  |
+| Run view                 | `view/run-view.ts`                                 | Works out what an app shows of a run from its graph and record                               |
+| Run changes              | `view/run-feed.ts`                                 | Tells apps that a run changed, once for the moves of one moment                              |
 | Opening                  | `daemon/open.ts`                                   | Builds all of the above for the daemon, or nothing when the setting is off                   |
 
 ## How a run works
@@ -70,10 +72,24 @@ A run never stores where it stands. `decide(graph, moves)` walks the graph again
 - **A run names the graph version it runs.** Saved graphs are shared by every thread on the Host, so "the latest" could be one another thread saved a moment ago.
 - **These checks trust the thread id a tool call declares**, as every Vorteo agent tool does today. An agent that lied about its id could act as another thread here as elsewhere.
 - **A thread finishes only its own step.** The run and ticket come from the thread's labels, which only the daemon sets, and the record must agree once it knows the thread.
-- **Only the thread that started a run can stop it.** That thread, and the threads doing its steps, can look at it.
+- **Among threads, only the one that started a run can stop it.** That thread, and the threads doing its steps, can look at it. You can stop any run from the app. The record keeps who pressed Stop.
 - **What could not be made is made again**, after five seconds, then at longer waits, five times in a row. Once it is made, the next failure starts from five seconds again. A stop that failed after a step ran out of time is made again the same way. A question that could not be asked would otherwise leave a run waiting for an answer nobody was asked for.
 - **After a daemon start, `recover` carries on every run that has not ended.** A run that ended within the last day is closed again, in case the daemon stopped before it finished closing. Damaged runs are reported, not passed over.
 - **Before a shutdown, `close` stops the ports watching.** A thread that closes because the daemon is stopping is not a failed step.
+
+## What an app can see
+
+A run is shown from its graph and its record, worked out each time with the walk `decide` uses. Nothing is stored for it, and nothing is decided from it.
+
+- **`graph.run.list.request`** returns the newest runs first, 100 unless asked for another number and never more than 200. Runs cannot be archived yet, so every run counts. A damaged run is listed as damaged, with what is wrong.
+- **`graph.run.get.request`** returns one run with its items in the order they are drawn. Each item names the group that holds it, so the shapes come through as a tree: the path a Choose took, which try a Repeat is on, the sides of a Together and the entries of a For each.
+- **`graph.run.changed`** carries the new summary of a run to apps that asked for the event. An app with a run open asks for that run again.
+- **`graph.run.stop.request`** is your act. A connection that is not your own app is refused with `owner_only` before anything about the run is said. It calls the same service as the thread's Stop.
+- **Waiting for room and the open question's id come from the ports**, because the record holds neither. After a restart a step says "at work" until its port has looked again.
+- **What a step said is cut to its last 4,000 characters.**
+- **Only the spending limit is known.** Nothing adds up what a run used, so no use is shown.
+
+The session part is `packages/server/src/server/session/graph-runs/graph-run-session.ts`, and the messages are in `packages/protocol/src/graph-runs.ts`. Everything is gated on `features.graphRuns`, which the daemon advertises only while the setting is on.
 
 ## The record on disk
 
@@ -124,7 +140,7 @@ Also unverified: creating, briefing, stopping and watching a real thread; whethe
 
 ## The setting
 
-`daemon.graphRuns` in the Host's configuration file. Absent or `false` means off. It is read at startup, has no switch in the app and is not advertised to clients.
+`daemon.graphRuns` in the Host's configuration file. Absent or `false` means off. It is read at startup and has no switch in the app. While it is on, the daemon advertises `features.graphRuns`; an app that does not see it shows nothing about runs.
 
 - **Remove the key before installing an older daemon.** The daemon's configuration refuses keys it does not know, so a daemon from before this setting may not start with it present. Not tested; check it before the first rollback plan that depends on it.
 
@@ -136,6 +152,7 @@ Also unverified: creating, briefing, stopping and watching a real thread; whethe
 
 - **Expected files.** A run can carry the files it plans to change, given when it starts. A step done by a graph cannot, and a step cannot yet supply that list to a later one, so the save check for it is still missing. Nothing writes the list where another Host could read it.
 - **An older daemon cannot read a run that names a work item, or one that lost its claim.** A run that names none is stored exactly as before. The record's format refuses fields and moves it does not know, so such a run is reported as damaged after a rollback. No run can name a work item until a Host supplies claims.
+- **An older daemon reports a run you or a thread stopped as damaged.** Stop now records who pressed it, and the older format refuses the field. The run had ended or was ending, and nothing in it is started again. A run stopped before this change reads as before.
 - **A step done by a graph names the graph without a version.** Which version an inner run uses is not decided. Settle it before graphs inside graphs are built.
 - **A For each entry is bound by name only.** No structured field reads it yet, so the save checks have nothing to verify.
 

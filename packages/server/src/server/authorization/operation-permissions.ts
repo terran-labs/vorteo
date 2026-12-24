@@ -70,6 +70,11 @@ const INBOUND_PERMISSION = {
   "agent.context.get_breakdown.request": "workspace.read",
   // Owner only: service principals cannot hold daemon.read.
   "heavy_jobs.get_status.request": "daemon.read",
+  // A run spans workspaces and shows what its steps said, so only the owner reads one. The
+  // handler of stop also checks that the connection is the owner's own app.
+  "graph.run.list.request": "daemon.read",
+  "graph.run.get.request": "daemon.read",
+  "graph.run.stop.request": "daemon.manage",
   "agent.goal.set.request": "workspace.write",
   "agent.usage_limit.set_resume.request": "workspace.write",
   "agent.goal.clear.request": "workspace.write",
@@ -350,6 +355,10 @@ const OUTBOUND_PERMISSION = {
   "agent.goal.get.response": "workspace.read",
   "agent.context.get_breakdown.response": "workspace.read",
   "heavy_jobs.get_status.response": "daemon.read",
+  "graph.run.list.response": "daemon.read",
+  "graph.run.get.response": "daemon.read",
+  "graph.run.stop.response": "daemon.manage",
+  "graph.run.changed": "daemon.read",
   "agent.goal.set.response": "workspace.write",
   "agent.usage_limit.set_resume.response": "workspace.write",
   "agent.goal.clear.response": "workspace.write",

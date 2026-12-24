@@ -106,6 +106,7 @@ import type { MessageReceipts } from "./message-receipts/index.js";
 import equal from "fast-deep-equal";
 import { WorkspaceSetupObservation } from "./workspace-setup-observation.js";
 import { SessionDelivery, type OwnedSubscription } from "./session/owned-subscriptions/index.js";
+import { GraphRunSession, type SessionGraphRuns } from "./session/graph-runs/graph-run-session.js";
 import { v4 as uuidv4 } from "uuid";
 import { lstat, mkdir, mkdtemp, readFile, rename, rm, stat } from "node:fs/promises";
 import { basename, join, resolve, sep } from "path";
@@ -801,6 +802,8 @@ export interface SessionOptions {
   workspaceLabelService?: WorkspaceLabelService;
   filesystem?: SessionFileSystem;
   scheduleService: ScheduleService;
+  /** Runs of saved graphs. Null while the Host's configuration leaves them off. */
+  graphRuns?: SessionGraphRuns | null;
   checkoutDiffManager: CheckoutDiffManager;
   github?: ForgeService;
   createAgentMcpTransport?: AgentMcpTransportFactory;
@@ -1263,6 +1266,7 @@ export class Session {
   private readonly speechModelsSession: SpeechModelsSession;
   private readonly workspaceFilesSession: WorkspaceFilesSession;
   private readonly agentConfigSession: AgentConfigSession;
+  private readonly graphRunSession: GraphRunSession;
   private readonly projectConfigSession: ProjectConfigSession;
   private readonly daemonSession: DaemonSession;
   private readonly hubExecutionController: HubExecutionController | null;
@@ -1588,6 +1592,12 @@ export class Session {
     this.speechModelsSession = new SpeechModelsSession({
       emit: (msg) => this.emit(msg),
       runtime: speechModels,
+    });
+    this.graphRunSession = new GraphRunSession({
+      runs: options.graphRuns,
+      reply: (message) => this.delivery.reply(message),
+      isOwnerApp: () => this.isOwnerApp(this.delivery.currentSource),
+      logger: this.sessionLogger,
     });
     this.agentConfigSession = new AgentConfigSession({
       host: {
@@ -3610,6 +3620,7 @@ export class Session {
     return (
       this.dispatchTerminalMessage(msg, source) ??
       this.dispatchScheduleMessage(msg) ??
+      this.dispatchGraphRunMessage(msg) ??
       this.dispatchServicePrincipalMessage(msg) ??
       this.speechModelsSession.dispatch(msg)
     );
@@ -4995,6 +5006,17 @@ export class Session {
         return this.scheduleSession.handleScheduleRunOnceRequest(msg);
       case "schedule/update":
         return this.scheduleSession.handleScheduleUpdateRequest(msg);
+      default:
+        return undefined;
+    }
+  }
+
+  private dispatchGraphRunMessage(msg: SessionInboundMessage): Promise<void> | undefined {
+    switch (msg.type) {
+      case "graph.run.list.request":
+      case "graph.run.get.request":
+      case "graph.run.stop.request":
+        return this.graphRunSession.handle(msg);
       default:
         return undefined;
     }
@@ -14589,6 +14611,7 @@ const DIRECT_SESSION_EVENT_CATEGORIES = new Set<SessionEventSubscription>([
   "sidebar.state.changed",
   "schedule.changed",
   "previews.changed",
+  "graph.run.changed",
 ]);
 
 const STATUS_SESSION_EVENT_CATEGORIES: Readonly<Record<string, SessionEventSubscription>> = {
@@ -14624,6 +14647,7 @@ function legacyWantsEvent(
       return capabilities.has(CLIENT_CAPS.providerSubagents);
     case "sidebar.state.changed":
     case "schedule.changed":
+    case "graph.run.changed":
       return false;
     default:
       return true;

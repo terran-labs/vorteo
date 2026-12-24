@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { graphSchema, type GraphStep, type SavedGraph } from "../graph/schema.js";
 import type { Move, MoveBody, Ticket, TroubleAnswer } from "../record/moves.js";
+import { detailOfRun, NOTHING_LIVE } from "../view/run-view.js";
 import { decide, judgeFinish, type Action } from "./decide.js";
 
 function graph(items: unknown[]): SavedGraph {
@@ -512,5 +513,103 @@ describe("decide", () => {
       result: EMPTY_RESULT,
     });
     expect(verdict.kind).toBe("refused");
+  });
+});
+
+describe("the run as an app shows it", () => {
+  const reviews = {
+    kind: "together",
+    sides: [
+      { name: "correctness", items: [agent("Review correctness")] },
+      { name: "security", items: [check("Scan")] },
+    ],
+  };
+  const waitsForRoom = { ...NOTHING_LIVE, isWaitingForRoom: () => true };
+
+  it.each([
+    {
+      name: "a Repeat on its second try: what it did before counts no more",
+      saved: buildOnePiece,
+      script: { Tests: ["failed", null] },
+      state: "working",
+      shown: {
+        "0": { name: "Plan", state: "done", outcome: "done" },
+        "1": { kind: "repeat", try: 2, tryLimit: 3 },
+        "1.0": { name: "Build", state: "done", try: 2, attempt: 2, parentId: "1" },
+        "1.1": { name: "Tests", state: "at-work", try: 2, attempt: 2 },
+        "1.2": { name: "Review", state: "not-started" },
+        "2.p:0": { kind: "path", name: "accept", parentId: "2" },
+        "2.p:0.0": { name: "Merge", state: "not-started" },
+      },
+    },
+    {
+      name: "a Together with one side failed and one still at work",
+      saved: graph([reviews, agent("Verify findings")]),
+      script: { "Review correctness": [null], Scan: ["failed"] },
+      state: "working",
+      shown: {
+        "0.s:0": { kind: "side", name: "correctness", parentId: "0" },
+        "0.s:0.0": { state: "at-work", doer: { by: "profile", name: "Review correctness" } },
+        "0.s:1.0": {
+          state: "failed",
+          outcome: "failed",
+          doer: { by: "command", name: "npm test" },
+        },
+        "1": { state: "not-started" },
+      },
+    },
+    {
+      name: "the same Together once the owner is asked about the failed side",
+      saved: graph([reviews, agent("Verify findings")]),
+      script: { Scan: ["failed"] },
+      state: "needs-input",
+      shown: {
+        "0.s:0.0": { state: "done" },
+        "0.s:1.0": { state: "failed", needsInput: true },
+      },
+    },
+    {
+      name: "a step waiting on the owner",
+      saved: buildOnePiece,
+      script: { "Your review": [null] },
+      state: "needs-input",
+      shown: { "1.3": { name: "Your review", state: "needs-input", needsInput: true } },
+    },
+    {
+      name: "the path a Choose took, and the end it led to",
+      saved: buildOnePiece,
+      script: { "Your review": ["drop"] },
+      state: "ended",
+      shown: {
+        "2.p:0": { taken: false },
+        "2.p:1": { taken: true },
+        "2.p:1.0": { kind: "end", name: "Dropped" },
+      },
+    },
+    {
+      name: "a step that waits for room",
+      saved: buildOnePiece,
+      script: { Plan: [null] },
+      live: waitsForRoom,
+      state: "working",
+      shown: { "0": { state: "waiting-for-room" } },
+    },
+  ])("shows $name", ({ saved, script, state, shown, live = NOTHING_LIVE }) => {
+    const { moves } = drive(saved, scripted(script));
+    const start = {
+      format: 1 as const,
+      runId: "run-1",
+      startedAt: "t",
+      request: "Fix the login page",
+      directory: "/work",
+      fromCommit: null,
+      startedBy: { agentId: "starter" },
+      inner: null,
+      graph: { id: saved.id, version: saved.version },
+      spendingLimitTokens: null,
+    };
+    const run = detailOfRun({ graph: saved, start, moves, live });
+    expect(run.state).toBe(state);
+    expect(Object.fromEntries(run.nodes.map((node) => [node.id, node]))).toMatchObject(shown);
   });
 });
