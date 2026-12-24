@@ -4,6 +4,7 @@ import type { ScheduleCadence } from "@getpaseo/protocol/schedule/types";
 
 import type { AgentStorage } from "../agent/agent-storage.js";
 import type { BoundCreateAgentCommand } from "../agent/create-agent/create.js";
+import { PROJECT_FACTORY_ROLE_LABEL, roleLabelValue } from "../factory/project/roles.js";
 import type { ProviderSnapshotManager } from "../agent/provider-snapshot-manager.js";
 import type { ScheduleService } from "../schedule/service.js";
 import type { WorkspaceRegistry } from "../workspace-registry.js";
@@ -140,13 +141,20 @@ async function ensureOptimizerAgent(
   );
   if (!workspace) return false;
 
-  const labelled = (await input.agentStorage.list()).find(
-    (record) => record.labels?.[OPTIMIZER_AGENT_LABEL] === OPTIMIZER_ROLE,
-  );
-  if (labelled) {
+  const agents = await input.agentStorage.list();
+  // A Mechanic that Project Factory created on this System project carries only Factory's
+  // label. It is the installation's Mechanic, so record it instead of creating a second one.
+  const factoryLabel = roleLabelValue(workspace.projectId, "factory-mechanic");
+  const existing =
+    agents.find((record) => record.labels?.[OPTIMIZER_AGENT_LABEL] === OPTIMIZER_ROLE) ??
+    agents.find(
+      (record) =>
+        record.labels?.[PROJECT_FACTORY_ROLE_LABEL] === factoryLabel && !record.archivedAt,
+    );
+  if (existing) {
     const next = await updateSystemState(statePath, logger, "the Optimizer agent", (current) => ({
       ...current,
-      optimizer: { agentId: labelled.id, createdAt: labelled.createdAt },
+      optimizer: { agentId: existing.id, createdAt: existing.createdAt },
     }));
     return ensureSchedule(input, statePath, next, logger);
   }
@@ -235,6 +243,10 @@ async function ensureSchedule(
   const agent = await input.agentStorage.get(optimizer.agentId);
   // Archived or deleted by the owner: leave it that way.
   if (!agent || agent.archivedAt) return true;
+  // Factory reviews its own Mechanic hourly and pauses only a daily review it already
+  // knows, so a Mechanic that Factory created gets none from here.
+  if (agent.labels?.[PROJECT_FACTORY_ROLE_LABEL] && !agent.labels[OPTIMIZER_AGENT_LABEL])
+    return true;
   const schedule = await input.schedules.create({
     name: OPTIMIZER_SCHEDULE_NAME,
     prompt: OPTIMIZER_REVIEW_PROMPT,

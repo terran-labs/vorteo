@@ -14,7 +14,8 @@ import {
   FileBackedWorkspaceRegistry,
 } from "../workspace-registry.js";
 import { BUILDS_AGENT_TITLE, startBuildsAgent } from "./builds-agent.js";
-import { BUILDS_ROLE, SYSTEM_AGENT_LABEL, systemPaths } from "./manifest.js";
+import { BUILDS_ROLE, OPTIMIZER_ROLE, SYSTEM_AGENT_LABEL, systemPaths } from "./manifest.js";
+import { startOptimizerAgent } from "./optimizer-agent.js";
 import { updateSystemState } from "./state.js";
 import { PROJECT_FACTORY_ROLE_LABEL, roleLabelValue } from "../factory/project/roles.js";
 
@@ -291,6 +292,60 @@ describe("startBuildsAgent", () => {
     expect(createCalls).toHaveLength(0);
     const persistedState = JSON.parse(readFileSync(systemPaths(home).state, "utf8"));
     expect(persistedState.builds).toEqual({ agentId: "agt_live_builds", createdAt: T0 });
+  });
+});
+
+describe("startOptimizerAgent", () => {
+  test("records a Mechanic that Project Factory created instead of starting a second one", async () => {
+    await workspaces.writeSystemWorkspace({
+      ...createPersistedWorkspaceRecord({
+        workspaceId: "wks_mechanic",
+        projectId: "prj_system",
+        cwd: systemPaths(home).runner(OPTIMIZER_ROLE),
+        kind: "directory",
+        displayName: OPTIMIZER_ROLE,
+        title: "Vorteo :: Mechanic",
+        createdAt: T0,
+        updatedAt: T0,
+      }),
+      systemMembership: { role: OPTIMIZER_ROLE },
+      protected: true,
+    });
+    const factoryMechanic = {
+      id: "agt_factory_mechanic",
+      workspaceId: "wks_mechanic",
+      title: "Mechanic",
+      labels: { [PROJECT_FACTORY_ROLE_LABEL]: roleLabelValue("prj_system", "factory-mechanic") },
+      createdAt: T0,
+      archivedAt: null,
+    } as unknown as StoredAgentRecord;
+    const createAgent = vi.fn();
+    const createSchedule = vi.fn();
+
+    const handle = startOptimizerAgent({
+      paseoHome: home,
+      environment: "host",
+      workspaceRegistry: workspaces,
+      agentStorage: {
+        list: async () => [factoryMechanic],
+        get: async (id) => (id === factoryMechanic.id ? factoryMechanic : null),
+      },
+      providers: Object.assign(new EventEmitter(), { listProviders: () => readyProviders() }),
+      readUsage: async () => ({ providers: [] }),
+      getSettings: () => ({ defaultProvider: "codex" }) as unknown as MutableDaemonConfig,
+      onSettingsChange: () => () => {},
+      createAgent: createAgent as unknown as BoundCreateAgentCommand,
+      schedules: { create: createSchedule },
+      logger,
+    });
+    await flushAsync();
+    handle.stop();
+
+    // No second Mechanic, no first review prompt and no daily review beside Factory's hourly one.
+    expect(createAgent).not.toHaveBeenCalled();
+    expect(createSchedule).not.toHaveBeenCalled();
+    const persistedState = JSON.parse(readFileSync(systemPaths(home).state, "utf8"));
+    expect(persistedState.optimizer).toEqual({ agentId: "agt_factory_mechanic", createdAt: T0 });
   });
 });
 
