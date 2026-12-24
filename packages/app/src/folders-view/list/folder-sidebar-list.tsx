@@ -215,7 +215,7 @@ function FolderSidebarRows({
       if (item.kind === "finished") {
         return createElement(FinishedThreadsLine, {
           starterKey: item.under,
-          count: item.threads.length,
+          threads: item.threads,
           open: item.open,
           indentLevel: item.depth + levelOffset,
         });
