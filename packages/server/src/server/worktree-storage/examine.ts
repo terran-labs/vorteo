@@ -210,6 +210,18 @@ export interface Examined {
   reason: KeepReason | null;
 }
 
+/** The quick part of a look: who made the worktree, who uses it and since when nobody did. */
+export async function examinePlace(
+  worktree: ListedWorktree,
+  repository: RepositoryWorktrees,
+  surroundings: Surroundings,
+  rules: KeepRules,
+): Promise<Examined> {
+  const facts = await readPlace(worktree, repository, surroundings);
+  const madeByOthers = facts.madeByVorteo ? null : "not-vorteo-made";
+  return { facts, reason: reasonFromPlace(facts, rules) ?? madeByOthers };
+}
+
 /**
  * Looks at one worktree. With `onlyIfItCouldGo`, its files and commits are read only when nothing
  * else keeps it already. The slow commit comparison always waits for that.
@@ -220,17 +232,15 @@ export async function examineWorktree(
   surroundings: Surroundings,
   rules: KeepRules & { onlyIfItCouldGo?: boolean },
 ): Promise<Examined> {
-  const facts = await readPlace(worktree, repository, surroundings);
-  const placeReason = reasonFromPlace(facts, rules);
-  const couldGo = placeReason === null && facts.madeByVorteo;
-  if (!facts.visible || (rules.onlyIfItCouldGo && !couldGo)) {
-    return { facts, reason: placeReason ?? "not-vorteo-made" };
-  }
+  const place = await examinePlace(worktree, repository, surroundings, rules);
+  const { facts } = place;
+  if (!facts.visible || (rules.onlyIfItCouldGo && place.reason !== null)) return place;
+  // Who made it comes last, so that reason names the worktrees that are free otherwise.
+  const placeReason = place.reason === "not-vorteo-made" ? null : place.reason;
   facts.work = await readWork(worktree, repository, { compareCommits: placeReason === null }).catch(
     () => "unreadable" as const,
   );
-  const reason = placeReason ?? reasonFromWork(facts.work);
-  return { facts, reason: reason ?? (facts.madeByVorteo ? null : "not-vorteo-made") };
+  return { facts, reason: placeReason ?? reasonFromWork(facts.work) ?? place.reason };
 }
 
 async function readPlace(

@@ -206,3 +206,11 @@ npm run storage:report -- [--measure] [--minutes 10] [--idle-days 7] [--repo <di
 For each worktree of the Host's projects it says whether it is clean and merged, when it was last used, which threads worked in it and the one reason it must stay. It reads saved records, so it cannot see open terminals, or a thread that works in a worktree from another folder.
 
 `--measure` also counts files and adds up sizes, with `node_modules` apart, and totals conversation files and saved step output of runs. That walks the disk, so nothing runs it by itself. It runs at low priority, two walks at a time, and ends after `--minutes` or on Ctrl-C with what it has by then. Worktrees with the same installed packages share one walk. Their file count is real, because every copy has all its files. Their size is an upper bound: Vorteo clones installs on macOS, so several worktrees can use the same disk blocks, and local Time Machine snapshots hold deleted files until they expire.
+
+The Host can remove merged worktrees by itself. This is off unless its configuration file says so, and is read at startup:
+
+```json
+{ "daemon": { "removeMergedWorktrees": { "enabled": true, "idleDays": 7 } } }
+```
+
+Once an hour it removes the worktrees the report lists as removable, and keeps their branches. It also keeps a worktree with an open terminal or a loaded thread in it. A thread that is only hidden still counts as listed; archive it to release its worktree. Right before a removal it checks everything again while holding the lifecycle lock of every workspace that was opened on the folder, and Git itself refuses when a file is changed or untracked. The Host's log names each removed worktree with its branch, commit and what was checked. To bring one back, run `git worktree add <dir> <branch>`. An older daemon does not start with this setting in its configuration, so remove it before going back to an earlier version.

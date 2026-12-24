@@ -321,6 +321,7 @@ import {
   type ActiveWorkspaceRef,
 } from "./workspace-archive-service.js";
 import { setupAutoArchiveOnMerge } from "./auto-archive-on-merge/index.js";
+import { openMergedWorktrees } from "./worktree-storage/remove-merged.js";
 import { registerThreadArchivedListener } from "./thread-worktree-release/listener.js";
 import { releaseWorktreeIfUnused } from "./thread-worktree-release/release.js";
 import { wrapSessionMessage, type SessionOutboundMessage } from "./messages.js";
@@ -595,6 +596,8 @@ export interface PaseoDaemonConfig {
     maxProcessConcurrency: number;
   };
   autoArchiveAfterMerge?: boolean;
+  /** Idle days before a merged worktree is removed. Absent or null removes none. */
+  mergedWorktreeIdleDays?: number | null;
   /** `false` stops the Host advertising `threadFolders`. Absent means on. */
   threadFolders?: boolean;
   /** `true` lets the Host run saved graphs. Absent means off. */
@@ -2020,6 +2023,22 @@ export async function createPaseoDaemon(
     emitWorkspaceUpdatesForWorkspaceIds: emitWorkspaceUpdatesExternal,
     workspaceLock,
     threadFoldersEnabled,
+  });
+  const mergedWorktrees = openMergedWorktrees({
+    idleDays: config.mergedWorktreeIdleDays,
+    paseoHome: config.paseoHome,
+    worktreesRoot: config.worktreesRoot,
+    projects: projectRegistry,
+    workspaces: workspaceRegistry,
+    workspaceLock,
+    agentStorage,
+    agentManager,
+    terminals: terminalManager,
+    onRemoved: (removedPath) => {
+      workspaceGitService.invalidateWorktrees();
+      github.invalidate({ cwd: removedPath });
+    },
+    logger: logger.child({ module: "merged-worktrees" }),
   });
   registerThreadArchivedListener(agentStorage, (record) => {
     if (!record.workspaceId) return;
@@ -3649,6 +3668,7 @@ export async function createPaseoDaemon(
       blockedTaskReviews.start();
       questionDefaultTimes.start();
       usageLimitResumes.start();
+      mergedWorktrees.start();
       // After listening, so the first system agents never delay startup.
       void systemSeeded.then(activateSystemAgents);
     } catch (error) {
@@ -3659,6 +3679,7 @@ export async function createPaseoDaemon(
       blockedTaskReviews.stop();
       questionDefaultTimes.stop();
       usageLimitResumes.stop();
+      await mergedWorktrees.stop();
       idleSessionRelease.stop();
       localCredential = null;
       await deleteLocalCredential(config.paseoHome);
@@ -3723,6 +3744,7 @@ export async function createPaseoDaemon(
     blockedTaskReviews.stop();
     questionDefaultTimes.stop();
     usageLimitResumes.stop();
+    await mergedWorktrees.stop();
     quotaPreflight.stop();
     // Close ingress before waiting for metadata processes or other teardown.
     wsServer?.prepareForShutdown();

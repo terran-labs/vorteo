@@ -1,8 +1,10 @@
 import { execFileSync } from "node:child_process";
+import { writeFileSync } from "node:fs";
 import {
   chmod,
   mkdir,
   mkdtemp,
+  readFile,
   realpath,
   rm,
   symlink,
@@ -22,6 +24,7 @@ import type {
   ArchiveResult,
 } from "../workspace-archive-service.js";
 import type { WorkspaceGitRuntimeSnapshot } from "../workspace-git-service.js";
+import { createWorkspaceLifecycleLock } from "../workspace-lifecycle/lock.js";
 import { findWorktreeLoss } from "../worktree-loss.js";
 import {
   examineWorktree,
@@ -30,7 +33,11 @@ import {
   type KeepReason,
   type SurroundingsInput,
 } from "../worktree-storage/examine.js";
-import { placeOfThread } from "../worktree-storage/threads.js";
+import {
+  openMergedWorktrees,
+  type MergedWorktreesOptions,
+} from "../worktree-storage/remove-merged.js";
+import { placeOfThread, readSavedThreads } from "../worktree-storage/threads.js";
 import {
   releaseWorktreeIfUnused,
   worksInside,
@@ -761,42 +768,42 @@ describe("ignored files", () => {
   });
 });
 
+const DAY_MS = 24 * 60 * 60_000;
+
+function thread(overrides: Partial<StoredAgentRecord>): StoredAgentRecord {
+  return {
+    id: "thread",
+    labels: {},
+    lastStatus: "closed",
+    updatedAt: "2026-01-01T00:00:00.000Z",
+    archivedAt: "2026-01-02T00:00:00.000Z",
+    ...overrides,
+  } as StoredAgentRecord;
+}
+
+interface Arranged {
+  main: string;
+  worktree: string;
+  surroundings: SurroundingsInput;
+}
+
+/** A worktree Vorteo made, merged, clean and with one archived thread, eight days later. */
+async function arrangeMerged(): Promise<Arranged> {
+  const { main, worktree } = await createRepository();
+  git(main, "update-ref", "refs/remotes/origin/main", "main");
+  git(main, "worktree", "lock", "--reason", VORTEO_WORKTREE_LOCK_REASON, worktree);
+  const surroundings = {
+    paseoHome: join(main, "../home"),
+    projectRoots: [main],
+    threads: [placeOfThread(thread({ cwd: worktree }))],
+    damaged: [],
+    workspaces: [],
+    foldersInUse: [],
+  };
+  return { main, worktree, surroundings };
+}
+
 describe("examineWorktree", () => {
-  const DAY_MS = 24 * 60 * 60_000;
-
-  function thread(overrides: Partial<StoredAgentRecord>): StoredAgentRecord {
-    return {
-      id: "thread",
-      labels: {},
-      lastStatus: "closed",
-      updatedAt: "2026-01-01T00:00:00.000Z",
-      archivedAt: "2026-01-02T00:00:00.000Z",
-      ...overrides,
-    } as StoredAgentRecord;
-  }
-
-  interface Arranged {
-    main: string;
-    worktree: string;
-    surroundings: SurroundingsInput;
-  }
-
-  /** A worktree Vorteo made, merged, clean and with one archived thread, eight days later. */
-  async function arrangeMerged(): Promise<Arranged> {
-    const { main, worktree } = await createRepository();
-    git(main, "update-ref", "refs/remotes/origin/main", "main");
-    git(main, "worktree", "lock", "--reason", VORTEO_WORKTREE_LOCK_REASON, worktree);
-    const surroundings = {
-      paseoHome: join(main, "../home"),
-      projectRoots: [main],
-      threads: [placeOfThread(thread({ cwd: worktree }))],
-      damaged: [],
-      workspaces: [],
-      foldersInUse: [],
-    };
-    return { main, worktree, surroundings };
-  }
-
   async function examine({ main, worktree, surroundings }: Arranged): Promise<KeepReason | null> {
     const repository = await readRepository(main);
     const listed = repository.worktrees.find((candidate) => candidate.path === worktree);
@@ -880,5 +887,104 @@ describe("examineWorktree", () => {
     const arranged = await arrangeMerged();
     await arrange(arranged);
     expect(await examine(arranged)).toBe(expected);
+  });
+});
+
+describe("openMergedWorktrees", () => {
+  /** Two merged worktrees Vorteo made, in the order they are looked at, and an archived thread. */
+  async function arrangeTwo() {
+    const arranged = await arrangeMerged();
+    const { main, worktree, surroundings } = arranged;
+    const other = join(main, "../other");
+    git(main, "worktree", "add", "-b", "other", other);
+    git(main, "worktree", "lock", "--reason", VORTEO_WORKTREE_LOCK_REASON, other);
+    const [, first, second] = (await readRepository(main)).worktrees.map(({ path }) => path);
+    if (!first || !second) throw new Error("The worktrees are not registered");
+    const agents = join(surroundings.paseoHome, "agents");
+    const saved = { ...thread({ cwd: worktree }), provider: "claude", createdAt: "2026-01-01" };
+    await write(agents, "project/thread.json", JSON.stringify(saved));
+    return { main, surroundings, first, second, agents };
+  }
+
+  function open(
+    { main, surroundings, agents }: Awaited<ReturnType<typeof arrangeTwo>>,
+    overrides: Partial<MergedWorktreesOptions> = {},
+  ) {
+    return openMergedWorktrees({
+      idleDays: 7,
+      paseoHome: surroundings.paseoHome,
+      projects: { list: async () => [{ kind: "git", rootPath: main, archivedAt: null }] },
+      workspaces: { list: async () => surroundings.workspaces },
+      workspaceLock: createWorkspaceLifecycleLock(),
+      agentStorage: { list: async () => (await readSavedThreads(agents)).records },
+      agentManager: { listAgents: () => [], isRestartDraining: () => false },
+      terminals: { listDirectories: () => [] },
+      onRemoved: () => undefined,
+      logger: createLogger(),
+      now: () => Date.now() + 8 * DAY_MS,
+      ...overrides,
+    } as unknown as MergedWorktreesOptions);
+  }
+
+  /** The folders in use are read twice before a worktree counts as free, and twice after. */
+  const LAST_LOOK = 4;
+
+  test("removes the folder, keeps the branch and leaves the thread's record alone", async () => {
+    const arranged = await arrangeTwo();
+    const record = join(arranged.agents, "project/thread.json");
+    const before = await readFile(record, "utf8");
+    expect(await open(arranged).look()).toEqual([arranged.first, arranged.second]);
+    const { worktrees } = await readRepository(arranged.main);
+    expect(worktrees.map(({ path }) => path)).toEqual([arranged.main]);
+    await expect(realpath(arranged.first)).rejects.toThrow("ENOENT");
+    expect(() => git(arranged.main, "rev-parse", "--verify", "feature")).not.toThrow();
+    expect(await readFile(record, "utf8")).toBe(before);
+  });
+
+  test("somebody who comes during the last checks keeps the worktree", async () => {
+    const arranged = await arrangeTwo();
+    let looks = 0;
+    const listDirectories = () => (++looks < LAST_LOOK ? [] : [arranged.first]);
+    expect(await open(arranged, { terminals: { listDirectories } }).look()).toEqual([
+      arranged.second,
+    ]);
+  });
+
+  test("a file that comes after the last checks keeps its worktree, and the look goes on", async () => {
+    const arranged = await arrangeTwo();
+    let looks = 0;
+    const listDirectories = () => {
+      if (++looks === LAST_LOOK) writeFileSync(join(arranged.first, "late.txt"), "late");
+      return [];
+    };
+    expect(await open(arranged, { terminals: { listDirectories } }).look()).toEqual([
+      arranged.second,
+    ]);
+    const { worktrees } = await readRepository(arranged.main);
+    expect(worktrees.map(({ path }) => path)).toEqual([arranged.main, arranged.first]);
+    expect(worktrees[1]?.lockReason).toBe(VORTEO_WORKTREE_LOCK_REASON);
+    expect(await readFile(join(arranged.first, "late.txt"), "utf8")).toBe("late");
+  });
+
+  test("a workspace that is being restored keeps its worktree", async () => {
+    const arranged = await arrangeTwo();
+    const workspace = { workspaceId: "ws", cwd: arranged.first, archivedAt: "2026-01-02" };
+    arranged.surroundings.workspaces = [workspace] as unknown as SurroundingsInput["workspaces"];
+    const lock = createWorkspaceLifecycleLock();
+    let asked = () => {};
+    const waiting = new Promise<void>((resolve) => {
+      asked = resolve;
+    });
+    void lock.withLock("ws", async () => {
+      await waiting;
+      Object.assign(workspace, { archivedAt: null });
+    });
+    const workspaceLock: MergedWorktreesOptions["workspaceLock"] = {
+      withLock: (workspaceId, fn) => {
+        asked();
+        return lock.withLock(workspaceId, fn);
+      },
+    };
+    expect(await open(arranged, { workspaceLock }).look()).toEqual([arranged.second]);
   });
 });

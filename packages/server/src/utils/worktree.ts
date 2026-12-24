@@ -1302,6 +1302,34 @@ export async function lockVorteoWorktree(cwd: string, worktreePath: string): Pro
   });
 }
 
+/** Deleting an install of 100,000 files takes minutes on a busy disk. */
+const REMOVE_WORKTREE_TIMEOUT_MS = 15 * 60_000;
+
+/**
+ * Removes a worktree without force, so Git looks once more and refuses when a file in it is changed
+ * or untracked. The branch stays. Only Vorteo's own lock is lifted, and it returns on a refusal.
+ */
+export async function removeUnchangedWorktree(cwd: string, worktreePath: string): Promise<void> {
+  const adminDir = await worktreeAdminDir(worktreePath);
+  if (!adminDir) throw new Error("Git's folder for this worktree was not found");
+  const locked = (await readdir(adminDir)).includes("locked");
+  if (locked) {
+    const reason = (await readFile(join(adminDir, "locked"), "utf8")).trim();
+    if (reason !== VORTEO_WORKTREE_LOCK_REASON) throw new Error("Somebody else locked it");
+    await runGitCommand(["worktree", "unlock", worktreePath], { cwd });
+  }
+  try {
+    await runGitCommand(["worktree", "remove", worktreePath], {
+      cwd,
+      timeout: REMOVE_WORKTREE_TIMEOUT_MS,
+    });
+  } catch (error) {
+    // Git's refusal is what the caller needs to hear, also when the lock cannot return.
+    if (locked) await lockVorteoWorktree(cwd, worktreePath).catch(() => undefined);
+    throw error;
+  }
+}
+
 interface WorktreeEntry {
   path: string;
   locked: boolean;

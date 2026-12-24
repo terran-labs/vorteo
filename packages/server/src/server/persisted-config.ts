@@ -327,6 +327,16 @@ export const PersistedConfigSchema = z
           .strict()
           .optional(),
         autoArchiveAfterMerge: z.boolean().optional(),
+        // `enabled: true` lets this Host remove a worktree it made once its work is on the remote
+        // main branch and nobody used it for `idleDays` (7 unless set). The branch stays. Absent
+        // means off. Read at startup.
+        removeMergedWorktrees: z
+          .object({
+            enabled: z.boolean().optional(),
+            idleDays: z.number().min(1).optional(),
+          })
+          .strict()
+          .optional(),
         // `false` stops this Host advertising `threadFolders`, so every app shows the earlier
         // sidebar from its own, untouched data. Absent means on. Read at startup.
         threadFolders: z.boolean().optional(),
