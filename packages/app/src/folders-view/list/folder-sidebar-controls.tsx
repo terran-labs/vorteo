@@ -26,6 +26,7 @@ import {
   type FolderSidebarActions,
 } from "@/folders-view/model/actions";
 import { threadsWithHelpers, type FolderTree } from "@/folders-view/model/rows";
+import { canStopRun } from "@/graph-runs/model";
 import { findTidyCandidates, type TidyPlan } from "@/folders-view/model/tidy";
 import {
   readTreeState,
@@ -89,6 +90,7 @@ import {
   type FolderThreadFamily,
 } from "./folder-thread-menu";
 import type { FolderThreadMenuState } from "./folder-thread-line";
+import { GraphRunContextMenuBody, GraphRunMenu } from "./graph-run-menu";
 import { MoveThreadButton } from "./move-thread-button";
 import { archiveAwareToasts, liveArchiveToasts, showHeld } from "./toast-wait";
 import { undoLastTidy as runUndoLastTidy, type UndoLastTidyPorts } from "./undo-last-tidy";
@@ -636,6 +638,12 @@ export function useFolderRowControls({
     (row: DrawnThreadRow, title: string, state: FolderThreadMenuState) => {
       const { thread } = row;
       if (thread.archived) return null;
+      if (thread.isRun) {
+        const { serverId, id: runId } = thread;
+        // A docked frame shows no ⋮ on a row; its right click and long press offer the same.
+        if (docked || !canStopRun(thread.row.run?.state ?? "")) return null;
+        return <GraphRunMenu serverId={serverId} runId={runId} title={title} {...state} />;
+      }
       if (docked) {
         return threadFoldersSupported ? (
           <MoveThreadButton
@@ -669,6 +677,11 @@ export function useFolderRowControls({
   const renderThreadContextMenu = useCallback(
     (row: DrawnThreadRow, title: string) => {
       const { thread, workspace } = row;
+      if (thread.isRun) {
+        const { serverId, id: runId } = thread;
+        const body = <GraphRunContextMenuBody serverId={serverId} runId={runId} title={title} />;
+        return { width: 200, content: canStopRun(thread.row.run?.state ?? "") ? body : null };
+      }
       const family = threadFamily(row);
       return {
         width: workspace ? 260 : 220,

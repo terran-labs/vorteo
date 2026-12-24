@@ -50,6 +50,7 @@ function KnownHostRoute() {
       <Stack.Screen name="factory/sample" />
       <Stack.Screen name="factory/[projectId]/index" />
       <Stack.Screen name="factory/[projectId]/settings" />
+      <Stack.Screen name="run/[runId]" />
       <Stack.Screen name="plugin/[pluginId]/[surfaceId]" />
       <Stack.Screen name="plugin/[pluginId]/[contributionKind]/[contributionId]" />
     </ThemedStack>

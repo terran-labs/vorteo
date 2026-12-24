@@ -34,6 +34,11 @@ export interface FolderViewThread {
    */
   helperOnly?: boolean;
   archived: boolean;
+  /**
+   * A run of a graph, which stands in the list as a thread does. It has no conversation, so it is
+   * not dragged, pinned, filed or archived.
+   */
+  isRun?: boolean;
 }
 
 export type FolderViewThreadKey = string;
@@ -686,6 +691,8 @@ interface StartedThreadLimits<T extends FolderViewThread> {
   /** Whether a thread counts for each of the two narrower choices. */
   needsYou: (thread: T) => boolean;
   isWorking: (thread: T) => boolean;
+  /** A thread that is neither cut nor counted towards the limit. */
+  isAlwaysShown: (thread: T) => boolean;
   /** How many rows one group shows before the rest go behind a line. */
   limit: number;
   /** A starter with fewer threads than this gets no line of choices. */
@@ -769,6 +776,10 @@ export function limitStartedThreads<T extends FolderViewThread>(
       if (!passes(thread, group)) continue;
       if (thread === null) {
         shown.push(rows[start]!);
+        continue;
+      }
+      if (limits.isAlwaysShown(thread)) {
+        walk(start, stop);
         continue;
       }
       const count = (taken.get(group) ?? 0) + 1;

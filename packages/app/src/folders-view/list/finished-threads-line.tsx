@@ -1,4 +1,4 @@
-import { useCallback } from "react";
+import { useCallback, useMemo } from "react";
 import { Text, View } from "react-native";
 import { Archive, ChevronDown, ChevronRight } from "lucide-react-native";
 import { useTranslation } from "react-i18next";
@@ -31,6 +31,7 @@ const ThemedArchive = withUnistyles(Archive);
 interface FinishedThread {
   serverId: string;
   id: string;
+  isRun?: boolean;
 }
 
 /** Archives every finished thread of the line after the owner's yes, and says how many stayed. */
@@ -93,7 +94,9 @@ export function FinishedThreadsLine({
     () => setFinishedShown(starterKey, !open),
     [open, setFinishedShown, starterKey],
   );
-  const archiveFinished = useArchiveFinished(threads);
+  // A run cannot be archived yet: it leaves with the thread that started it.
+  const archivable = useMemo(() => threads.filter(({ isRun }) => !isRun), [threads]);
+  const archiveFinished = useArchiveFinished(archivable);
   const Chevron = open ? ThemedChevronDown : ThemedChevronRight;
   const archiveLabel = t("sidebar.threadFamily.archiveFinished");
   return (
@@ -114,24 +117,26 @@ export function FinishedThreadsLine({
           {t("sidebar.threadFamily.finished", { count })}
         </Text>
       </PressHighlight>
-      <Tooltip delayDuration={300}>
-        <TooltipTrigger asChild>
-          <PressHighlight
-            accessibilityRole="button"
-            accessibilityLabel={archiveLabel}
-            hitSlop={ARCHIVE_HIT_SLOP}
-            onPress={archiveFinished}
-            style={styles.archive}
-            highlightStyle={styles.pressed}
-            testID={`folder-finished-threads-archive-${starterKey}`}
-          >
-            <ThemedArchive size={14} uniProps={mutedColorMapping} />
-          </PressHighlight>
-        </TooltipTrigger>
-        <TooltipContent>
-          <TooltipText label={archiveLabel} />
-        </TooltipContent>
-      </Tooltip>
+      {archivable.length === 0 ? null : (
+        <Tooltip delayDuration={300}>
+          <TooltipTrigger asChild>
+            <PressHighlight
+              accessibilityRole="button"
+              accessibilityLabel={archiveLabel}
+              hitSlop={ARCHIVE_HIT_SLOP}
+              onPress={archiveFinished}
+              style={styles.archive}
+              highlightStyle={styles.pressed}
+              testID={`folder-finished-threads-archive-${starterKey}`}
+            >
+              <ThemedArchive size={14} uniProps={mutedColorMapping} />
+            </PressHighlight>
+          </TooltipTrigger>
+          <TooltipContent>
+            <TooltipText label={archiveLabel} />
+          </TooltipContent>
+        </Tooltip>
+      )}
     </View>
   );
 }

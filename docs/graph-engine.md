@@ -89,6 +89,22 @@ A run is shown from its graph and its record, worked out each time with the walk
 - **What a step said is cut to its last 4,000 characters.**
 - **Only the spending limit is known.** Nothing adds up what a run used, so no use is shown.
 
+### In the app
+
+A run is a row in the sidebar's one tree, under the thread that started it, and the threads doing its steps are rows under the run. `packages/app/src/folders-view/state/folder-view-runs.ts` places them; nesting, folds, counts and the most urgent state are the tree's own. The row's menu holds Stop and nothing else.
+
+- **Opening the row shows the run on a page of its own**, `/h/[serverId]/run/[runId]`, and not in a workspace tab. A run belongs to no single workspace, and an older app refuses a saved tab layout that holds a kind of tab it does not know.
+- **The page draws the steps from top to bottom**, with the four shapes as nested groups. A thread's step opens that thread, your step opens its question, and a check command shows the output it kept.
+- **A run that failed or is damaged shows "Failed" in the sidebar until you open it** on that device. Runs cannot be archived, so it would otherwise mark its folder for good.
+- **A run whose starting thread is not in the sidebar stands on its own** while it is going or damaged, and leaves the sidebar once it has ended.
+- **A run that is going, or that went wrong and was not looked at, is never folded away.** It does not go behind the "Done" line or the line that shows more of a group, and it does not count towards that group's limit. The choices above a long list still narrow it, as they do for threads. A run that ended well or was stopped folds behind "Done" like a thread.
+- **A run and the thread doing its step count as one** in the numbers on the starting thread. A question a step's thread asks counts there too.
+- **Archive on the "Done" line leaves runs and the threads under them alone.** Archiving the starting thread still covers those threads.
+
+The app's part is `packages/app/src/graph-runs/`.
+
+### Where it lives
+
 The session part is `packages/server/src/server/session/graph-runs/graph-run-session.ts`, and the messages are in `packages/protocol/src/graph-runs.ts`. Everything is gated on `features.graphRuns`, which the daemon advertises only while the setting is on.
 
 ## The record on disk
