@@ -51,6 +51,11 @@ export interface PaseoToolCatalog {
    * thread, and throws what the tool would have thrown. Not a tool: no agent can call it.
    */
   checkCreateAgent?(input: unknown): Promise<void>;
+  /**
+   * Records create_agent input that a transport's own check refused before executeTool saw it.
+   * Input that passes this catalog's check is not recorded. Never throws.
+   */
+  logRefusedCreateAgentInput?(input: unknown): Promise<void>;
 }
 
 export interface PaseoToolRuntimeContext {

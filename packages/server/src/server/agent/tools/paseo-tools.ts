@@ -1061,6 +1061,9 @@ function createToolCatalog(
         throw error;
       }
     };
+  /** The same record for create_agent input refused before the tool's handler runs. */
+  const loggingRefusedInput = (parse: () => Promise<unknown>): Promise<unknown> =>
+    loggingLaunchFailures("create_agent", parse)(undefined, undefined);
   // Report-only access ceiling (#530): logs, never refuses, never awaited. See admit.ts.
   // Every hook below runs inside guardCeiling, including reading its own arguments.
   const ceilingReport = (operation: CeilingOperation) =>
@@ -1376,7 +1379,14 @@ function createToolCatalog(
       if (!tool) {
         throw new PaseoToolInputError(`Vorteo tool not found: ${name}`);
       }
-      return tool.handler(await parseToolInput(tool, input), context);
+      const parse = () => parseToolInput(tool, input);
+      const parsed = name === "create_agent" ? await loggingRefusedInput(parse) : await parse();
+      return tool.handler(parsed, context);
+    },
+    async logRefusedCreateAgentInput(input: unknown): Promise<void> {
+      const tool = tools.get("create_agent");
+      if (!tool) return;
+      await loggingRefusedInput(() => parseToolInput(tool, input)).catch(() => undefined);
     },
     async checkCreateAgent(input: unknown): Promise<void> {
       // The same gates executeTool applies, then the tool's own preparation, then the create
