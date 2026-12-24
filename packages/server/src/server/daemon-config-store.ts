@@ -26,6 +26,7 @@ import {
 import {
   projectInstallationProviders,
   persistInstallationProviders,
+  requireInstallationProviders,
 } from "./execution-installation/settings/providers.js";
 import {
   assertInstallationSettingsProjection,
@@ -978,7 +979,8 @@ export class DaemonConfigStore {
         throw new InstallationSettingsAdmissionError(
           "This account is excluded from this environment.",
         );
-      providers = projectInstallationProviders(
+      // A new binding must match its definition exactly; a mismatch refuses the creation.
+      providers = requireInstallationProviders(
         definitions,
         admission.serverId,
         providers,
