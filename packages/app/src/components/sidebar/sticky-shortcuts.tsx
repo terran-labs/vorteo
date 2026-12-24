@@ -156,6 +156,21 @@ function SectionShortcut({
   );
 }
 
+/** The page rows and global sections the pinned icon row stands in for; null when there are none. */
+function useStickyShortcutItems() {
+  const pages = useSidebarPageRows();
+  const shown = useGlobalCardsPresence((state) => state.shown);
+  return useMemo(() => {
+    const sections = GLOBAL_CARD_KINDS.filter((kind) => shown.has(kind) && SECTION_ICONS[kind]);
+    return pages.length + sections.length > 0 ? { pages, sections } : null;
+  }, [pages, shown]);
+}
+
+/** Whether a scrolled floating sidebar shows the pinned icon row, which leads back to its top. */
+export function useHasStickyShortcuts(): boolean {
+  return useStickyShortcutItems() !== null;
+}
+
 /**
  * A fixed row of icons for the page rows and global sections that scroll with the sidebar list.
  * It overlays the top of the list once the last of them has scrolled out of view, so nothing
@@ -164,18 +179,15 @@ function SectionShortcut({
 export function SidebarStickyShortcuts() {
   const pastTopBlock = useSidebarScrollTop((state) => state.pastTopBlock);
   const scrollToTop = useSidebarScrollTop((state) => state.scrollToTop);
-  const pages = useSidebarPageRows();
-  const shown = useGlobalCardsPresence((state) => state.shown);
+  const items = useStickyShortcutItems();
   const toTop = useCallback(() => scrollToTop?.(), [scrollToTop]);
-  if (!pastTopBlock) return null;
-  const sections = GLOBAL_CARD_KINDS.filter((kind) => shown.has(kind) && SECTION_ICONS[kind]);
-  if (pages.length + sections.length === 0) return null;
+  if (!pastTopBlock || !items) return null;
   return (
     <View style={styles.row} testID="sidebar-sticky-shortcuts">
-      {pages.map((page) => (
+      {items.pages.map((page) => (
         <PageShortcut key={page} page={page} toTop={toTop} />
       ))}
-      {sections.map((kind) => (
+      {items.sections.map((kind) => (
         <SectionShortcut key={kind} kind={kind} icon={SECTION_ICONS[kind] ?? Pin} toTop={toTop} />
       ))}
     </View>

@@ -1,5 +1,6 @@
 import { useCallback, useContext, useEffect, useMemo, type ReactNode } from "react";
 import { StyleSheet } from "react-native-unistyles";
+import { useIsDockedChrome } from "@/appearance/shape";
 import { SidebarAgentListSkeleton } from "@/components/sidebar-agent-list-skeleton";
 import {
   useSidebarListReachReporter,
@@ -32,6 +33,7 @@ import type { SidebarGroupMode } from "@/stores/sidebar-view-store";
 import { buildWorkspaceThreadRows } from "@/utils/workspace-agent-activity";
 import { demoFolderSetupInput, demoFolderView } from "../state/demo-setup";
 import { toFolderSidebarThreads } from "../state/folder-view-threads";
+import { FOLDER_LIST_SCROLL_ID } from "../state/row-position";
 import { useFolderSetup } from "../state/use-folder-setup";
 import { FolderSidebarProvider, useFolderSidebar } from "../state/folder-sidebar-provider";
 import { FolderRail } from "./folder-rail";
@@ -42,6 +44,7 @@ import { useCloseFolderRequestsUnless, useFolderSidebarRequest } from "./folder-
 import { FolderSidebarList, FolderSidebarListForDemo } from "./folder-sidebar-list";
 import { FolderThreadLine } from "./folder-thread-line";
 import { OpenSpaceArchiveShortcut } from "./open-space-archive-shortcut";
+import { PlaceIconsProvider } from "./place-icons";
 import { SidebarListSwitch } from "./sidebar-list-switch";
 
 const isDemo = (): boolean => isDemoSession() || isIsolatedDemoPreview;
@@ -193,6 +196,7 @@ function SidebarScroll({ children }: { children: ReactNode }) {
   return (
     <ScrollView
       ref={setScrollRef}
+      testID={FOLDER_LIST_SCROLL_ID}
       style={styles.scroll}
       onScroll={onScroll}
       scrollEventThrottle={16}
@@ -274,16 +278,14 @@ function DemoFolderSidebar({
     });
   }, [projectsRoot]);
   const pending = usePendingArchiveAgentIds(DEMO_SERVER_ID);
+  const agentsByServer = useMemo(
+    () => new Map(agents ? [[DEMO_SERVER_ID, agents] as const] : []),
+    [agents],
+  );
+  const pendingArchiveByServer = useMemo(() => new Map([[DEMO_SERVER_ID, pending]]), [pending]);
   const threads = useMemo(
-    () =>
-      agents
-        ? toFolderSidebarThreads({
-            agentsByServer: new Map([[DEMO_SERVER_ID, agents]]),
-            workspaceEntries,
-            pendingArchiveByServer: new Map([[DEMO_SERVER_ID, pending]]),
-          })
-        : [],
-    [agents, pending, workspaceEntries],
+    () => toFolderSidebarThreads({ agentsByServer, workspaceEntries, pendingArchiveByServer }),
+    [agentsByServer, pendingArchiveByServer, workspaceEntries],
   );
   const view = useMemo(
     () =>
@@ -300,6 +302,8 @@ function DemoFolderSidebar({
       projects={view.projects}
       spaces={view.spaces}
       threads={threads}
+      agentsByServer={agentsByServer}
+      pendingArchiveByServer={pendingArchiveByServer}
       listTopComponent={listTopComponent}
       onBeforeNavigate={onBeforeNavigate}
     />
@@ -400,10 +404,12 @@ export function FolderSidebarHost({
   children: ReactNode;
 }) {
   const active = structure === "folders" && !isDemo();
+  // Other themes keep the letter on a Project's folder.
+  const docked = useIsDockedChrome();
   useCloseFolderRequestsUnless(active);
   return (
     <FolderSidebarProvider active={active} workspaceEntries={workspaceEntries}>
-      {children}
+      <PlaceIconsProvider active={active && docked}>{children}</PlaceIconsProvider>
       {active ? <FolderDialogs workspaceEntries={workspaceEntries} /> : null}
     </FolderSidebarProvider>
   );

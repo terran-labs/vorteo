@@ -183,14 +183,27 @@ export function drawnFolderParents(tree: DrawnTree): Map<string, string | null> 
     if (folder.id !== id || !isDrawn(id)) continue;
     parents.set(id, folder.parentId !== null && isDrawn(folder.parentId) ? folder.parentId : null);
   }
-  for (const id of parents.keys()) {
-    const seen = new Set<string>([id]);
-    let current = parents.get(id) ?? null;
-    while (current !== null && !seen.has(current)) {
-      seen.add(current);
+  // A walk stops at a folder an earlier one passed, so a deep chain is walked once in all.
+  const walkedFrom = new Map<string, string>();
+  const inLoop = new Set<string>();
+  for (const start of parents.keys()) {
+    let current: string | null = start;
+    while (current !== null && !walkedFrom.has(current)) {
+      walkedFrom.set(current, start);
       current = parents.get(current) ?? null;
     }
-    if (current === id) parents.set(id, null);
+    if (current === null || walkedFrom.get(current) !== start) continue;
+    while (current !== null && !inLoop.has(current)) {
+      inLoop.add(current);
+      current = parents.get(current) ?? null;
+    }
+  }
+  // Each loop is cut at whichever of its folders comes first, wherever the walk entered it.
+  for (const id of parents.keys()) {
+    if (!inLoop.has(id)) continue;
+    let member: string | null = id;
+    while (member !== null && inLoop.delete(member)) member = parents.get(member) ?? null;
+    parents.set(id, null);
   }
   return parents;
 }

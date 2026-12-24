@@ -47,6 +47,13 @@ that crashes outside a tracked restart. Hosted-session recovery and
 native-goal continuation retain their own ownership checks. This setting does not approve a
 restart or bypass installation controls.
 
+Saving, releasing and waking continuations use an in-memory index of the restart record in each
+queue file, so their time depends on the busy threads and not on every closed thread. The first
+full read at startup fills the index, including records an earlier daemon process left, and every
+queue commit keeps it current. The queue files stay authoritative and keep their form. Cancelling
+a restart stops a save still in progress: steps already writing finish, nothing new is held, and
+messages are admitted again.
+
 Hosted-session recovery runs when the session host ends while the daemon keeps running, as in a
 tracked host restart. It sorts each loaded hosted agent by what the host's end interrupted. A turn
 or permission in flight gets a queued interrupted-turn continuation on a fresh session. An idle

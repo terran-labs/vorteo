@@ -1927,6 +1927,8 @@ export const ru: TranslationResources = {
     folders: {
       actions: {
         menu: "Действия с папкой",
+        collapse: "Свернуть {{name}}",
+        expand: "Развернуть {{name}}",
         newFolder: "Новая папка",
         newWorkspaceFolder: "Новая папка рабочих пространств",
         newSubfolder: "Новая папка внутри",

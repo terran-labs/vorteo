@@ -2026,6 +2026,8 @@ export const es: TranslationResources = {
     folders: {
       actions: {
         menu: "Acciones de carpeta",
+        collapse: "Contraer {{name}}",
+        expand: "Expandir {{name}}",
         newFolder: "Nueva carpeta",
         newWorkspaceFolder: "Nueva carpeta de espacios de trabajo",
         newSubfolder: "Nueva carpeta dentro",

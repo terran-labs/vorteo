@@ -10,6 +10,22 @@ import {
 
 const MIN_DESKTOP_CENTER_WIDTH = 400;
 
+/** Pages without a host in their address that keep the sidebar, its shortcuts and its gestures. */
+const APP_CHROME_PAGES: ReadonlySet<string> = new Set([
+  "/open-project",
+  "/new",
+  "/sessions",
+  "/schedules",
+  "/questions",
+  "/build-queue",
+  "/dashboard",
+  "/usage",
+]);
+
+export function isAppChromePage(pathname: string): boolean {
+  return APP_CHROME_PAGES.has(pathname);
+}
+
 export function resolveDesktopSidebarVisibility(input: {
   chromeEnabled: boolean;
   isCompactLayout: boolean;

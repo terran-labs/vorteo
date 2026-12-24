@@ -1870,6 +1870,8 @@ export const ko: TranslationResources = {
     folders: {
       actions: {
         menu: "폴더 작업",
+        collapse: "{{name}} 접기",
+        expand: "{{name}} 펼치기",
         newFolder: "새 폴더",
         newWorkspaceFolder: "새 워크스페이스 폴더",
         newSubfolder: "안에 새 폴더",

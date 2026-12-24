@@ -250,6 +250,16 @@ export const NodesUpdateRequestSchema = z.object({
   dryRun: z.boolean().optional(),
 });
 
+// COMPAT(executionNodeRename): added in 26.12.2401, remove after 2027-06-24 once daemon floor >= 26.12.2401.
+// Changes the name this Host shows for a linked Node. The node id and pinned certificate
+// fingerprint are not part of the request and never change.
+export const NodesRenameRequestSchema = z.object({
+  type: z.literal("nodes.rename.request"),
+  requestId: z.string(),
+  nodeId: z.string().min(1).max(128),
+  label: z.string().min(1).max(128),
+});
+
 // Dotted RPC responses
 export const NodesListResponseSchema = z.object({
   type: z.literal("nodes.list.response"),
@@ -321,6 +331,15 @@ export const NodesUpdateResponseSchema = z.object({
   payload: z.object({
     requestId: z.string(),
     result: NodeUpdateResultSchema,
+    node: NodeSummarySchema,
+  }),
+});
+
+// COMPAT(executionNodeRename): added in 26.12.2401, remove after 2027-06-24 once daemon floor >= 26.12.2401.
+export const NodesRenameResponseSchema = z.object({
+  type: z.literal("nodes.rename.response"),
+  payload: z.object({
+    requestId: z.string(),
     node: NodeSummarySchema,
   }),
 });

@@ -1,5 +1,178 @@
 # Vorteo changelog
 
+## 26.12.2400 - 2026-12-24
+
+Beta release that opens long thread lists and closed threads faster, keeps an idle thread's background work running, reopens threads that got stuck after an account change, gives Quotas an hour-by-hour view with reset times, and adds a switch for moving threads only onto accounts with extra usage off.
+
+### Fixes
+
+- A thread that starts a worker by provider and model, without naming a mode, no longer fails when the worker is placed on another of your accounts for the same provider. The worker takes the thread's mode, as it does on the thread's own account.
+- A thread with attached Nodes can switch account again, by hand or automatically. Every such switch was refused with "preserved feature 'computer_use' is unsupported", which also stopped threads at a usage limit from moving to the next account.
+- A Factory role or stage that still names a deleted profile now picks its account from the profile that took it over, also when that profile is on another provider. Before, the launch was refused as belonging to another account.
+- The Host refuses to delete the last remaining agent profile; until now only the interface prevented it.
+- Changing the Nodes of a thread whose owner never chose about sharing no longer stores the Host's sharing default as the owner's choice.
+- Giving a thread a Node from the thread capabilities review, or from the Node menu on a Host that does not share by default yet, no longer stores a sharing choice the owner never made. Such a thread starts sharing its Nodes with workers when its Host is updated, instead of staying off.
+- The faster folder list now works with nested threads: a thread update redraws its own row and the folded thread it counts under, and the line of finished threads stays as it is while other threads work.
+- A held thread, one brought in from outside Vorteo, can see which computers are available and can end its own Computer Use session. It still cannot control a computer until you lift the hold.
+- "Move threads in this order" now moves a thread stopped at a usage limit onto your next Claude Pro or Max account with room. It had refused every account, because Claude's usage reading usually does not say whether extra usage is on and the mover required it to say "off". An account whose reading says extra usage is on is still never chosen. New threads started from a profile follow the same rule.
+- While Claude throttles usage checks, an account's last good reading still counts as room for up to 30 minutes, so throttling alone no longer parks threads.
+- A thread that finds no account to move to now says why for each account in its Waiting line, for example "Claude 1: no fresh usage reading; Claude 3: out".
+- The usage ring in the message box names each limit again: hover it, or hold it on a phone, to see what the account and the model have left, when a used-up one is back and why a reading may be old. Screen readers hear the same.
+- No visible change: three tests follow how the sidebar now reads the window's width and measures its names.
+- Switching accounts right after a failed turn no longer stops with "The thread's settings changed" when nobody changed them.
+- Commits are checked for access tokens and private keys before they enter history. Optional local settings also refuse private text and a wrong commit author.
+- The list of built-in tools fits the limit for agents that load all of it at once. The Computer Use tools had pushed it over.
+- Folding a folder, or any other single edit in the sidebar, updates only the parts that read what changed. Before, each edit and each change from the Host woke every part of the sidebar.
+- Profiles uses the width of the window again: the list and the editor stand side by side, with room for the editor's fields. On a medium window the section list folds behind Back to make that room.
+- Pressing Skills library or Plugins while searching Settings opens that page and clears the search. Before, the press changed nothing until the search was cleared by hand. Back then returns to Tools & Skills.
+- Settings search finds the settings screens of plugins again, such as X search, and opens them directly.
+- A link to one setting in Skills library or Plugins opens that page instead of stopping at Tools & Skills. Back leaves the address on Tools & Skills, so a reload stays there, and following another Settings link closes the page.
+- Sidebar rows appear faster: the saved settings are checked once, not once for every row.
+- Folders with many threads unfold faster: the fade behind each row's hover buttons is one element instead of twelve.
+- The page starts from its saved thread list again and asks the Host only for what changed. Threads with a profile, linked computers or a usage-limit hold made it throw the list away and fetch every thread on each load.
+- A thread that gets a longer name while its row is on screen fades at the edge again instead of being cut off.
+- On the Strata themes, Quotas shows every account name whole again, so two accounts of one provider can be told apart. Every other theme keeps one line per account.
+- Quotas marks each reset with a line on the lane again, on every theme. On the Strata themes the closed row also says when each limit resets, on desktop and phone.
+- The round Live dev button stays until the sidebar shows its Live dev mark, so a live edit that breaks the sidebar cannot hide the way back to the static interface.
+- The Live dev panel names the build that is running as well as the branch.
+- A plain development server no longer shows a Live dev mark beside the installation's name.
+- Quotas keeps the choices made earlier: resting on the sidebar's usage charts says "Connected accounts", the Quotas window has no Usage link and keeps its width, and the card in Host & Updates is still called Installation.
+- Whole account names on two lines and every reset time in Quotas apply on the Strata themes only. Starship, Dark Star, Ember and any other plugin's themes keep one line per account and gain the reset lines on the lanes.
+- Folding and unfolding in a long sidebar costs less: its rows share one listener for the window's width.
+- Update and restart notices sit above the round Live dev button instead of under it.
+- A Node change that waits behind another change to the same thread is checked again when it is saved. If the parent thread has lost the Node by then, the change is refused, and nothing of it is saved. Before, it was accepted and its certificate pin was reported.
+- Accepting a Node's new certificate and attaching another Node at the same moment keeps both. Before, the later save put the old certificate back.
+- Accepting a Node's new certificate on a closed thread saves it. Before, it was reported as done and lost.
+- Opening a folder in the sidebar no longer lays the page out again for every name in it.
+- The sidebar's grey loading bars now show only while the list is empty. They no longer lie behind the first rows while another Host is connecting, and they end when a Host cannot be reached.
+- Check web startup in a fresh Chromium page before committing a live promotion. A crash, empty page or stale bundle aborts the merge and restores the previous source. A dependency mismatch stops promotion before staging.
+- The Live dev mark's name and version carry text style types, so the type check passes.
+- In Live dev, the floating button now hides on every page while the page is healthy, also in Settings on a phone, and comes back when the live dev server stops or the owner session locks. The mark beside the installation's name says so too, instead of still reading Live.
+- Rows in lists you can reorder, such as the thread list grouped by status, saved profiles and queued messages, can keep their last drawing when nothing in them changed. Before, every row was drawn again each time.
+- Opening the page builds the sidebar's list once. It was built a second time when the short fade from the loading placeholder ended.
+- The word "Lab" beside "Installation type", in the menu under the installation's name, no longer reads its colour before the saved theme has loaded.
+- In Settings, Installation type stands in the same card as the installation's name and time zone again, not in a folded Advanced part below them.
+- A thread that was only opened, for example to read it, gives up its provider process after 30 idle minutes again. The new check for background work asked every idle thread's provider, and Claude and Codex answer "not safe to stop" before their first turn, so such threads would have kept a process until the next restart.
+- **Find questions typed in a reply** stays off until you switch it on in Settings, Host & Updates, under Threads, as chosen on December 20. The switch is new and is stored across restarts.
+- The Threads card of a thread you are not looking at no longer rebuilds its list on every update, and a change to one thread redraws only that thread's row.
+- No visible change: the test for hidden chats that keep working without end now fails when that fault comes back.
+- The page no longer keeps the computer busy in the background after you switch between threads. With two or more earlier chats kept open but hidden, it could redo invisible work without a pause.
+- Folding or opening a folder no longer draws every other folder row again.
+- No visible change: the tests for the folder preview now give it the place in the page where the app draws it.
+- A workspace made without a prompt takes the name of its first thread again, and its folder in the sidebar takes the same name. A name you typed for either one stays, and so does a name that came from a prompt.
+- A thread whose model runs under a dated name no longer waits without a reason when the next account in the order lacks its thinking level. The account is passed over, as it already was for the undated name.
+- The coordinator skill no longer tells an agent to open a new workspace for every helper thread, and says plainly that it grants no authority: the project's rules decide who may start threads, merge, publish, install or restart. The drawing skill renders with a browser already on the machine and never sends a page to an outside service.
+- Computer Use steps show a readable name in the thread, such as "Use computer" with the action, like every other built-in tool.
+- On a Lab installation, the quick-check lines that agents get now say they apply only to changes to Vorteo itself, and name the browser start check. Agents working in other projects keep those projects' checks.
+- The commit check for secrets runs before formatting and lint, which can print the lines they reject.
+- The private-word check compares the words themselves, so a line that held one private word can no longer bring in another one from the same rule.
+- Long lists appear faster: a tooltip does no work until it opens.
+- A chat-only thread no longer accepts a Node. It has no tools to use one with, so the change is refused with a plain sentence. Removing a Node it still holds works as before.
+- The Projects page no longer reads its loading row style before your saved theme has loaded.
+- In Settings, the page listed as Auto-name threads now has that name as its heading too, in every language. The Rename dialogs and the messages that send you there use the same name.
+- A merged workspace that is kept because archiving would lose a file is no longer checked again on every Git update. The Host checks it again when its pull request or head commit changes.
+- A merged workspace kept because archiving would lose a file is checked again after ten minutes, so it is archived once the file is gone.
+- When a workspace is archived but its worktree directory is kept on disk, the `archive_workspace` agent tool, `workspace archive` and `worktree archive` now say so, with the directory and the reason.
+- Keep a thread's background shell or monitor running when the thread sits idle for 30 minutes. The idle release used to close the provider process without asking, so the work ended and the thread was never told its result.
+
+### Fixed
+
+- A thread no longer stays stuck on "Claude session is closed" after an account switch or reload gives up waiting for its old session to close. Once that close finishes, the thread reopens on its next message. Before, every message failed until someone switched its account again.
+- Graph runs, which stay off unless `daemon.graphRuns` is set: no step begins once Stop is recorded, a step that got through while its stop was being made is stopped by name, a brief taken just as the wait for room ran out no longer starts the step, and a step still to be stopped is stopped even when its run ended more than a day ago.
+- Graph runs, which stay off unless `daemon.graphRuns` is set: a step can no longer begin after its run was stopped, two recoveries of one run make one start and one stop, a finish waits for its step's start to be written down, and waiting for room ends on time even when a message is still on its way.
+- A graph with a command step is refused when tools are taken away on the starting thread's account or on the provider that account is made from, and when the account settings cannot be read.
+- A graph run that failed and was made good is tried again from the shortest wait the next time it fails, and a stop that failed after a step ran out of time is made again.
+- Graph runs, which stay off unless `daemon.graphRuns` is set: a run you stopped no longer starts work after a daemon restart, a thread is never stopped a second time, a question that could not be asked is asked again, and a check command's output is cut off at about 100 MB.
+- A graph run now needs the exact graph version, works only inside the starting thread's directory, and may include command steps only when that thread already runs any command without asking.
+
+### Improvements
+
+- Each Host can now require the strict rule for account moves: threads move only onto a Claude account whose usage reading says extra usage is off. It is off by default, so a Pro or Max account whose reading does not mention extra usage still takes a thread. An account whose reading says extra usage is on is refused either way.
+- The Hour view in Quotas works with the Strata themes' two-line account rows, and its lanes mark each reset with a pinned line as the Week view does.
+- The short label of a used-up account says when it is back in the profile menu, instead of only "Out". In Quotas the row says it once, beside or below its lane.
+- With Thread order set to newest first, a thread that is writing no longer makes the sidebar go through all threads for every piece of text.
+- When the page does have to fetch the whole thread list, it asks for 100 threads at a time instead of 15, so a long list arrives in far fewer round trips.
+- Tests follow the returned plugin settings search and the return time of a used-up account.
+- The list of built-in tools is shorter, which leaves room for new tools under the limit for agents that load all of it at once.
+- Settings, System has a new switch, **Find questions typed in a reply**. It is off by default. Switched on, a question an agent asks only in its reply is added to your open questions, at the cost of one short model call per turn at most.
+- In Settings, Node exceptions and Auto-name threads replace Environment exceptions and Metadata generation; searching for the earlier names still finds them.
+- Right-click menus and other menus open and close faster when the sidebar is long.
+- In Live dev, a small mark beside the installation's name replaces the floating button while the page is healthy. Hovering over the name says which build it is and its commit. Pressing it shows which interface this tab uses, switches between Live dev and Static, and opens updates or the installation type. Warnings and the safe interface keep the floating button.
+- The pinned list, the checklist, the message queue and the sidebar grouped by status redraw less while something else on the page changes.
+- The preview of a folder in the sidebar is built a few rows per frame, and stops when the mouse leaves the folder.
+- The preview of a big folder draws the rows that fit first and the others as you scroll, instead of all of them each time the mouse comes onto the folder.
+- The folder sidebar responds faster with folders open: going to another Space, opening a thread or an update to one thread redraws only the rows it changes, not the whole list.
+- The folder list stays as quick with the new folder previews as it was before them. Resting on a folder's row still shows what is inside, and the list no longer redraws every folder each time a thread changes.
+- Commits on `lab/` and `exp/` trial branches skip the full type check, which still runs on every other branch and before release. Script files (`.mjs`) are formatted and linted at commit like other code.
+- Opening a thread or folding a folder no longer redraws the drag handling of every row in the sidebar's folder list.
+- The private-word check refuses only what a commit adds: a line that already held the word can be edited, and a merge answers for its own resolved lines. Words that must match exactly have their own list, which also works on Node 22. A refused address says which variables to set.
+- The secret check knows Claude refresh and session tokens. A promotion reads the private rules before its browser check.
+- A refused commit names the file and line with the possible secret, never the text. The check also knows GitHub's other token kinds, Anthropic admin keys and PGP private keys. Commits on the live line always get the full type check.
+- One private file beside the live checkout switches on the check for private words and the author address in every worktree of the machine. Without it, the commit says in one line what was not checked. Live edits and promotions commit with that address, whatever the checkout's Git settings say.
+- Opening a closed Claude thread reads its saved conversation from disk fewer times.
+- Opening a closed Claude thread is several times faster: its saved records are no longer checked against formats they cannot have.
+- A closed Claude thread whose workflow ran several helpers at once opens faster too.
+- Settings › Appearance lists themes by name instead of showing it on hover, and shows a short message in the theme and text size you choose. On a wide window the message stays beside the controls while you scroll; on a phone it sits under Fonts.
+- On an installation that runs from its live checkout (Lab), agents are told to use the quick checks while they work and to leave full builds and test suites for the final checks. Stable installations are unchanged.
+- Questions an agent types in its reply, without using the question tool, can reach Open questions once the check is switched on. Until now nothing could store that choice, so it never ran.
+
+### Internal
+
+- Removed a second, unused rule for when the right panel shows; the panel keeps the one rule the interface already follows.
+- The follow-up fixes to pull request 1149 take current main, which already holds that pull request and the beta.
+
+### Live tweaks
+
+- Hovering a folder or project in the sidebar now lists its subfolders and threads only, not every sub-thread each thread started.
+- Sidebar thread names on Starship, Dark Star and Ember are now the same size as folder and page rows instead of one step smaller. Strata is unchanged.
+- The full Questions view is wider, has a one-row header on phones and computers, and shows picture answers as large tiles in a grid. Picking a picture selects it and Send answer sends it. Jump links now land on the question you clicked, and phones get previous and next controls.
+- A folder with a preferred place now leads with that place's icon, also before any thread works there.
+- The Quotas panel has an Hour / Week toggle at the bottom left. Week is the view as before; Hour shows three hours either side of now on a clock axis, plotting each account's 5-hour session limit where it has one. The panel is wider, so the charts are about twice as wide.
+- On a phone the Quotas Hour view names each hour by its number so several fit, and Week rows say "5h resets Thu 2:42 AM" instead of a longer label that was cut off.
+
+### Maintenance
+
+- The compatibility guide now says what happens when a profile's last worker link is removed by deleting the linked profile: its threads choose their own workers unless delegation is off.
+- Added the run service for the graph engine, which puts the stores, the driver and the ports together, and a `daemon.graphRuns` setting that starts off. Nothing reads the setting yet.
+- A call that finishes a step now returns once its move is saved, without waiting for the next step to start.
+- An answer to a question a graph run asked must name one of its choices, and the thread that started the run is told the run is acting on the answer. Other questions are unchanged.
+- Factory's issue claims now run on a lock that the graph engine shares. Their refs, bytes and rules are unchanged, and a check pins them to what the earlier code wrote.
+- The lock can also hold a named one-at-a-time job, such as merge or release, for one run on one Host. No run uses it yet.
+- A graph run can name what it works on, an issue or a one-at-a-time job, and the files it plans to change. The run then takes the shared lock before it starts, keeps it across a daemon restart, gives it back when it ends, and ends with "Lost the claim" when the lock is lost. No Host supplies locks yet, so a run that names a work item is refused, and graph runs stay off unless `daemon.graphRuns` is set.
+- The shared lock now reports a lost claim when the claim runs out even if a call to the remote never answers, says truthfully whether a push landed, and keeps renewing when a listener throws. A job claim states how long it lasts and can carry facts older Hosts ignore. Factory's issue claims are unchanged.
+- A graph run that names a work item now begins and looks at steps only while this daemon knows it holds the lock, ends after two hours of not being able to read the lock, treats the same start call made twice as one, and always gives the lock back when it ends. No Host supplies locks yet, so none of this can run today.
+- A run that names no work item is stored exactly as before, so an older daemon can still read it.
+- The daemon reserves two thread labels for graph runs, so an agent that sets `vorteo.graph-run` or `vorteo.graph-ticket` is now refused, and it can tell one listener when a question is answered or withdrawn.
+- The test of a big folder's preview waits long enough on a busy computer.
+- Pull requests run fourteen build, release and maintenance script tests that no job named before.
+- Added the store for saved graphs: a graph is checked, then saved as a new version that is never changed afterwards. Nothing calls it yet.
+- Added the foundations of the graph engine as source that nothing calls yet: the saved-graph format and its save checks, the append-only record of a run, and the function that works out what a run does next.
+- Added the run driver, which writes each move before making it and makes owed effects again after a restart. It runs only under test until its ports are built.
+- Added the graph engine guide and its list of ideas set aside for later.
+- The commit check's guide uses a plain example address and says which address belongs there.
+
+### Added
+
+- The graph engine can now do a step with a worker thread, a check command or a question to you, and agents get tools to save a graph, start, view and stop a run, and finish a step. All of it is off unless the Host's configuration sets `daemon.graphRuns` to `true`.
+
+### Tests
+
+- Two server tests no longer fail on a slow or busy machine.
+- Three server tests check what they were written for again: Node choices on a new thread, the quota reserve while usage cannot be read, and a profile change on a thread that is opening.
+- The test for the order of queued answers waits until the last delivery is saved.
+- The notices' distance from the Live dev button has a test of its own name.
+
+### Interface
+
+- No change in the app. The settings search test gives its sample plugin every list a real plugin has.
+- No change in the app. The test of the usage ring's spoken label no longer passes or fails by chance.
+- No change in the app. The Quotas list test is as it was before this change.
+- On a phone with a Strata theme, a used-up account in Quotas reads "Out" with its full return time on the line below. The time no longer stands there twice.
+
+### Features
+
+- Two more skills come with Vorteo: `/paseo-coordinator` for leading work across several threads, and `/vorteo-drawing` for option pictures, mockups and Before/After comparisons. Hosts that install all skills get both automatically.
+
 ## 26.12.2301 - 2026-12-23
 
 Beta release that lets threads start workers freely and spreads them across accounts by room, fixes worker launches on profiles with Nodes, stops one model's weekly limit from holding a whole account, nests threads under the thread that started them in the folder sidebar, and brings in the folders, archive-safety and preview continuity work.

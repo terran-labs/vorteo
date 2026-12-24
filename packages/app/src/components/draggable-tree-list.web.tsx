@@ -295,7 +295,7 @@ function TreeItemInner<T>({
     : { ref, ...attributes, ...listeners };
   const row = renderItem({ item, index, drag: noop, isActive, dragHandleProps });
   return (
-    <div {...wrapperProps} style={style}>
+    <div {...wrapperProps} style={style} data-row-key={id}>
       {liftCard ? <LiftedDragCard active={isActive}>{row}</LiftedDragCard> : row}
     </div>
   );

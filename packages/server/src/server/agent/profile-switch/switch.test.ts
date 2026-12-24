@@ -722,6 +722,7 @@ test.each([
       }
       expect((await storage.get(child.id))?.config?.attachedNodeIds).toEqual(afterSharing);
     } finally {
+      await manager.flush();
       cleanup();
     }
   },
@@ -2692,6 +2693,42 @@ test("a same-account profile switch keeps the failed carry offer on the current 
     expect(second.created).toHaveLength(1);
   } finally {
     owner.queue.close();
+    await manager.flush();
+    cleanup();
+  }
+});
+
+test("a switch goes through while a slow reader is still finishing the failed turn before it", async () => {
+  const { manager, storage, agent, second, record, cleanup } = await switchWithinFamily("carried");
+  try {
+    second.script.outcomes.push({ fail: "invalid_encrypted_content" });
+    const reader = manager.streamAgent(agent.id, "try the carried session");
+    await reader.next();
+    await expect.poll(() => manager.hasInFlightRun(agent.id)).toBe(false);
+    await manager.setAgentModel(agent.id, "current-model");
+    const dependencies = switchDependencies(manager, storage);
+    const result = await switchAgentProfileCommand(
+      {
+        ...dependencies,
+        providerSnapshotManager: {
+          ...dependencies.providerSnapshotManager,
+          // The reader reaches the end of the turn after the switch has read the thread's settings.
+          async listModels() {
+            for await (const event of reader) void event;
+            return [];
+          },
+        },
+      },
+      {
+        agentId: agent.id,
+        provider: second.provider,
+        recordedContext: true,
+        expectedSwitchId: record.marker.switchId,
+      },
+      { includeResult: true },
+    );
+    expect(result).toMatchObject({ outcome: "switched", model: "current-model" });
+  } finally {
     await manager.flush();
     cleanup();
   }

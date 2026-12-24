@@ -474,6 +474,43 @@ describe("ProviderUsageService", () => {
     expect(latest.providers[0]?.windows[0]?.history?.length).toBe(4);
   });
 
+  // An hour-scale chart needs the minutes the week's 96 points thin away.
+  it("sends the last three hours at one-minute resolution only when asked", async () => {
+    let now = Date.parse("2026-06-19T00:00:00.000Z");
+    let used = 0;
+    const service = new ProviderUsageService({
+      logger: createLogger(),
+      now: () => now,
+      historyFile: null,
+      fetchers: [
+        {
+          providerId: "claude",
+          displayName: "Claude",
+          fetchUsage: async () => ({
+            providerId: "claude",
+            displayName: "Claude",
+            status: "available",
+            windows: [{ id: "five_hour", label: "Session", usedPct: used }],
+          }),
+        },
+      ],
+    });
+    let latest = await service.listUsage({ forceRefresh: true });
+    for (let minute = 1; minute <= 200; minute += 1) {
+      now += 60_000;
+      used = minute / 4;
+      latest = await service.listUsage({ forceRefresh: true });
+    }
+    const listed = latest.providers[0]?.windows[0];
+    expect(listed?.history?.length).toBe(96);
+    expect(listed?.recentHistory).toBeUndefined();
+    const recent = service.withRecentHistory(latest.providers)[0]?.windows[0]?.recentHistory ?? [];
+    // Minutes 20 to 200: every stored sample inside three hours, a minute apart.
+    expect(recent.length).toBe(181);
+    expect(Date.parse(recent[1]!.at) - Date.parse(recent[0]!.at)).toBe(60_000);
+    expect(recent[recent.length - 1]?.usedPct).toBe(50);
+  });
+
   // Every client reads one forecast, and older clients read the same run-out from the old fields.
   it("forecasts each window from its recorded use and keeps the older run-out fields in step", async () => {
     const HOUR = 60 * 60_000;

@@ -1922,6 +1922,8 @@ export const zhCN: TranslationResources = {
     folders: {
       actions: {
         menu: "文件夹操作",
+        collapse: "折叠 {{name}}",
+        expand: "展开 {{name}}",
         newFolder: "新建文件夹",
         newWorkspaceFolder: "新建 workspace 文件夹",
         newSubfolder: "在其中新建文件夹",

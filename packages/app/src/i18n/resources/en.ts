@@ -2489,6 +2489,8 @@ export const en = {
     folders: {
       actions: {
         menu: "Folder actions",
+        collapse: "Collapse {{name}}",
+        expand: "Expand {{name}}",
         newFolder: "New folder",
         newWorkspaceFolder: "New thread folder",
         newSubfolder: "New folder inside",

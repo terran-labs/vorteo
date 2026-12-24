@@ -30,6 +30,8 @@ export interface FolderFocus<T extends FolderViewThread> {
   controller: SidebarFocusController;
   /** The focused folder, whose own row the breadcrumb replaces; null with nothing focused. */
   folder: FolderTreeFolderNode<T> | null;
+  /** Each sidebar Project key's folder: the folders that offer Focus on their row. */
+  projectFolders: ReadonlyMap<string, string>;
   /** The focused thread, which stays as the list's first row; null unless a thread is focused. */
   thread: FolderTreeThreadNode<T> | null;
   /** The rows to draw: the focused folder's or thread's subtree, or every row. */
@@ -95,6 +97,7 @@ export function useFolderFocus<T extends FolderViewThread>(input: {
   return {
     controller,
     folder,
+    projectFolders,
     thread,
     rows: shown,
     trail,

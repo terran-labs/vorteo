@@ -1890,6 +1890,8 @@ export const ar: TranslationResources = {
     folders: {
       actions: {
         menu: "إجراءات المجلد",
+        collapse: "طي {{name}}",
+        expand: "توسيع {{name}}",
         newFolder: "مجلد جديد",
         newWorkspaceFolder: "مجلد جديد لمساحات العمل",
         newSubfolder: "مجلد جديد بداخله",

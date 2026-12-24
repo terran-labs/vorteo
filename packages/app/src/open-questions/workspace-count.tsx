@@ -24,17 +24,10 @@ export function useWorkspaceOpenQuestionCount(serverId: string, workspaceId: str
 }
 
 /** A warm, static marker: it stays until the owner answers, so it never pulses. */
-export function WorkspaceOpenQuestionCount({
-  serverId,
-  workspaceId,
-}: {
-  serverId: string;
-  workspaceId: string;
-}) {
-  const count = useWorkspaceOpenQuestionCount(serverId, workspaceId);
+export function OpenQuestionCountBadge({ count, testID }: { count: number; testID?: string }) {
   if (!count) return null;
   return (
-    <View style={styles.badge} testID={`workspace-open-questions-${serverId}-${workspaceId}`}>
+    <View style={styles.badge} testID={testID}>
       <QuestionIcon size={12} uniProps={iconColor} />
       <Text
         style={styles.text}
@@ -43,6 +36,22 @@ export function WorkspaceOpenQuestionCount({
         {count}
       </Text>
     </View>
+  );
+}
+
+export function WorkspaceOpenQuestionCount({
+  serverId,
+  workspaceId,
+}: {
+  serverId: string;
+  workspaceId: string;
+}) {
+  const count = useWorkspaceOpenQuestionCount(serverId, workspaceId);
+  return (
+    <OpenQuestionCountBadge
+      count={count}
+      testID={`workspace-open-questions-${serverId}-${workspaceId}`}
+    />
   );
 }
 

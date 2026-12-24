@@ -49,6 +49,10 @@ export function noteLaunchFailureStage(error: unknown, stage: LaunchStage): void
   if (error && typeof error === "object") failureStages.set(error, stage);
 }
 
+export function launchFailureStageOf(error: unknown): LaunchStage | null {
+  return (error && typeof error === "object" ? failureStages.get(error) : undefined) ?? null;
+}
+
 /** Records how far a launch got, keyed by its input object, so the catch can name the stage. */
 export function markLaunchStage(input: object, stage: LaunchStage): void {
   stages.set(input, stage);

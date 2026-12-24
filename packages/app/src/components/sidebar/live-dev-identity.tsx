@@ -18,8 +18,10 @@ import { useIsHairlineAffordance } from "@/appearance/shape";
 import { MenuItem, MenuSeparator } from "@/components/ui/menu";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { SegmentedControl } from "@/components/ui/segmented-control";
+import { MARK_HINT_DELAY_MS } from "@/components/ui/mark-hint";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { registerLiveDevMark } from "@/execution-installation/live-dev-button";
+import { Tooltip, TooltipContent, TooltipText, TooltipTrigger } from "@/components/ui/tooltip";
 import { openLiveDevInterface } from "@/execution-installation/live-dev-document";
 import type {
   LiveDevInterface,
@@ -164,6 +166,7 @@ export function LiveDevIdentity(props: LiveDevIdentityProps) {
 function LiveDevIdentityTrigger({
   name,
   versionText,
+  buildText,
   mark,
   style,
   children,
@@ -184,18 +187,27 @@ function LiveDevIdentityTrigger({
   );
   const toggle = useCallback(() => onOpenChange(!open), [onOpenChange, open]);
   return (
-    <PressHighlight
-      ref={anchorTo}
-      onPress={toggle}
-      accessibilityRole="button"
-      accessibilityLabel={`${name}, ${versionText}. ${mark.title}. Show installation options`}
-      accessibilityState={accessibilityState}
-      style={triggerStyle}
-      onLayout={onLayout}
-      testID={testID}
-    >
-      {children}
-    </PressHighlight>
+    <Tooltip delayDuration={MARK_HINT_DELAY_MS}>
+      <TooltipTrigger asChild passive>
+        <PressHighlight
+          ref={anchorTo}
+          onPress={toggle}
+          accessibilityRole="button"
+          accessibilityLabel={`${name}, ${versionText}. ${mark.title}. Show installation options`}
+          accessibilityState={accessibilityState}
+          style={triggerStyle}
+          onLayout={onLayout}
+          testID={testID}
+        >
+          {children}
+        </PressHighlight>
+      </TooltipTrigger>
+      {open ? null : (
+        <TooltipContent>
+          <TooltipText label={mark.title} description={`Interface ${buildText}`} />
+        </TooltipContent>
+      )}
+    </Tooltip>
   );
 }
 

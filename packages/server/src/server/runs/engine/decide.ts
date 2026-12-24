@@ -89,6 +89,7 @@ interface RecordIndex {
   sideStopped: Map<string, number[]>;
   paused: boolean;
   stopPressed: boolean;
+  claimLost: boolean;
   ended: string | null;
 }
 
@@ -113,6 +114,7 @@ function indexRecord(moves: Move[]): RecordIndex {
     sideStopped: new Map(),
     paused: false,
     stopPressed: false,
+    claimLost: false,
     ended: null,
   };
   const startOf = (ticket: Ticket) =>
@@ -160,6 +162,9 @@ function indexRecord(moves: Move[]): RecordIndex {
         break;
       case "stop-pressed":
         index.stopPressed = true;
+        break;
+      case "claim-lost":
+        index.claimLost = true;
         break;
       case "ended":
         index.ended = move.end;
@@ -746,12 +751,17 @@ export function decide(graph: SavedGraph, moves: Move[]): Decision {
   const index = indexRecord(moves);
   const open = openTickets(index);
   if (index.ended !== null) return { ended: index.ended, actions: [], open };
-  if (index.stopPressed) {
+  if (index.stopPressed || index.claimLost) {
     if (open.length) {
       const stops: Action[] = open.map((ticket) => ({ kind: "stop-step", ticket, why: "stop" }));
       return { ended: null, actions: stops, open };
     }
-    return { ended: null, actions: [recordEnd("Stopped")], open };
+    // A run that lost its lock says so, also when Stop was pressed as well.
+    return {
+      ended: null,
+      actions: [recordEnd(index.claimLost ? LOST_CLAIM_END : "Stopped")],
+      open,
+    };
   }
   const flow = walk(graph, index);
   if (flow.kind === "ended") return { ended: null, actions: [recordEnd(flow.end)], open };
@@ -759,6 +769,9 @@ export function decide(graph: SavedGraph, moves: Move[]): Decision {
   const actions = actionsOf(flow).filter((action) => !index.paused || action.kind !== "start-step");
   return { ended: null, actions, open };
 }
+
+/** How a run ends when it no longer holds its lock. */
+export const LOST_CLAIM_END = "Lost the claim";
 
 function recordEnd(end: string): Action {
   return { kind: "record", body: { move: "ended", end } };

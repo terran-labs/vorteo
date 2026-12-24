@@ -1,4 +1,6 @@
+import type { QuestionInput } from "@getpaseo/protocol/agent-questions";
 import { DEMO_STORIES } from "./catalog";
+import { demoQuestionMediaId } from "./question-media";
 import {
   AgentSnapshotPayloadSchema,
   AgentTimelineEntryPayloadSchema,
@@ -49,16 +51,97 @@ function demoTaskProgress(status: string, storyIndex: number) {
  * card has something to show. Questions carry a recommended answer rather than fixed options;
  * the alternative is named in `why`. Authored examples, never asked by a real agent.
  */
-const DEMO_QUESTIONS: Record<
-  number,
-  { question: string; why: string; answer: string; blocks: number[] }[]
-> = {
+interface DemoQuestion {
+  question: string;
+  why: string;
+  answer: string;
+  blocks: number[];
+  input?: QuestionInput;
+  recommended?: string[];
+}
+
+function sketch(name: string, caption: string) {
+  return [{ id: demoQuestionMediaId(name), caption, mimeType: "image/svg+xml" }];
+}
+
+const DEMO_QUESTIONS: Record<number, DemoQuestion[]> = {
   1: [
     {
       question: "Should previews reuse the existing HTTPS reservation?",
       why: "Sample question. Reuse keeps the current preview address; New one reserves a second address for this release.",
       answer: "Reuse",
       blocks: [4],
+    },
+    {
+      question: "Which navigation layouts should the release notes show?",
+      why: "Sample question with pictures. Each layout was sketched at the size it ships at, so the phone layouts are taller than the desktop ones. Pick every layout worth a screenshot in the notes.",
+      answer: "Side navigation and Bottom tabs",
+      blocks: [],
+      recommended: ["side", "bottom"],
+      input: {
+        kind: "multi",
+        min: 1,
+        options: [
+          {
+            id: "side",
+            label: "Side navigation",
+            description: "Full labels beside the page; the desktop default.",
+            media: sketch("side", "Side navigation, desktop"),
+          },
+          {
+            id: "top",
+            label: "Top bar",
+            description: "One row of sections above the page.",
+            media: sketch("top", "Top bar, desktop"),
+          },
+          {
+            id: "bottom",
+            label: "Bottom tabs",
+            description: "Thumb reach on phones.",
+            media: [
+              ...sketch("bottom", "Bottom tabs, phone"),
+              ...sketch("compact", "Top bar, phone"),
+            ],
+          },
+          {
+            id: "rail",
+            label: "Icon rail",
+            description: "Icons only, for narrow windows.",
+            media: sketch("rail", "Icon rail, tablet"),
+          },
+          { id: "none", label: "None is enough to show", description: "Leave pictures out." },
+        ],
+      },
+    },
+    {
+      question: "Which layout becomes the default?",
+      why: "Sample question with pictures. One answer; the others stay available in Settings.",
+      answer: "Side navigation",
+      blocks: [],
+      recommended: ["side"],
+      input: {
+        kind: "choice",
+        options: [
+          { id: "side", label: "Side navigation", media: sketch("side", "Side navigation") },
+          { id: "top", label: "Top bar", media: sketch("top", "Top bar") },
+          { id: "plain", label: "No navigation", media: sketch("plain", "Content only") },
+        ],
+      },
+    },
+    {
+      question: "When should the migration run?",
+      why: "Sample question. The migration takes about ten minutes and pauses previews while it runs.",
+      answer: "Tonight",
+      blocks: [],
+      recommended: ["tonight"],
+      input: {
+        kind: "choice",
+        options: [
+          { id: "tonight", label: "Tonight", description: "Runs after the last preview closes." },
+          { id: "weekend", label: "This weekend", description: "Waits for the quiet window." },
+          { id: "change", label: "Change", description: "Say when instead.", needsNote: true },
+        ],
+      },
     },
   ],
   2: [
@@ -67,6 +150,30 @@ const DEMO_QUESTIONS: Record<
       why: "Sample question. Yes keeps archived workspaces out of the way; No keeps them in activity order.",
       answer: "Yes",
       blocks: [],
+    },
+    {
+      question: "Mark sensor readings older than an hour as stale?",
+      why: "Sample question. A stale reading stays on the chart, drawn lighter.",
+      answer: "Yes",
+      blocks: [],
+      recommended: ["yes"],
+      input: { kind: "confirm" },
+    },
+    {
+      question: "What should the stale-data notice say?",
+      why: [
+        "Sample question with a longer explanation, to show how a paragraph reads in a wide view.",
+        "",
+        "- The notice appears above the chart when the newest reading is more than an hour old.",
+        "- It names the sensor and the time of its last reading.",
+        "- It must not suggest the sensor is broken: most gaps are a lost connection.",
+        "",
+        "Edit the recommended wording or accept it as written.",
+      ].join("\n"),
+      answer:
+        "No new readings from this sensor since {time}. The chart shows the last values it sent.",
+      blocks: [],
+      input: { kind: "text", multiline: true },
     },
   ],
 };
@@ -77,6 +184,8 @@ function demoQuestions(agentIndex: number) {
     question: entry.question,
     why: entry.why,
     recommendedDefault: entry.answer,
+    input: entry.input,
+    recommendedOptionIds: entry.recommended,
     blocks: entry.blocks.length
       ? entry.blocks.map((task) => `demo-task-${agentIndex}-${task}`)
       : undefined,

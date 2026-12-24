@@ -68,6 +68,7 @@ import {
   canDesktopAppSidebarShare,
   resolveDesktopAppChromeLayout,
   resolveDesktopAppContentMinimum,
+  isAppChromePage,
   resolveDesktopSidebarVisibility,
 } from "@/components/desktop-sidebar-layout";
 import { isNative, isWeb } from "@/constants/platform";
@@ -860,15 +861,7 @@ function AppWithSidebar({ children }: { children: ReactNode }) {
   const routeHasHostShell =
     routeServerId !== null &&
     (!hostRegistryLoaded || hosts.some((host) => host.serverId === routeServerId));
-  const shouldShowAppChrome =
-    storeReady &&
-    (pathname === "/open-project" ||
-      pathname === "/new" ||
-      pathname === "/sessions" ||
-      pathname === "/schedules" ||
-      pathname === "/dashboard" ||
-      pathname === "/usage" ||
-      routeHasHostShell);
+  const shouldShowAppChrome = storeReady && (isAppChromePage(pathname) || routeHasHostShell);
 
   return <AppContainer chromeEnabled={shouldShowAppChrome}>{children}</AppContainer>;
 }

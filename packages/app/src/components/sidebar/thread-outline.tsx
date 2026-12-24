@@ -19,7 +19,7 @@ import { usePendingArchiveAgentIds } from "@/hooks/use-archive-agent";
 import { useActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
 import { useSidebarFocus } from "@/sidebar-focus/context";
 import { useSessionStore } from "@/stores/session-store";
-import { hoverGroup, hoverStyle, hoverSurface, rowSurface } from "@/styles/hover";
+import { framedHoverSurface, hoverGroup, hoverStyle, rowSurface } from "@/styles/hover";
 import { useIsDockedChrome } from "@/appearance/shape";
 import type { Theme } from "@/styles/theme";
 import { navigateToAgent } from "@/utils/navigate-to-agent";
@@ -563,7 +563,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   railWrapperDocked: { borderRadius: 0, overflow: "visible" },
   railWrapperFlush: { paddingRight: 0 },
-  rowHoverable: hoverSurface(theme.colors.surfaceSidebar, theme.colors.surfaceSidebarHover),
+  rowHoverable: framedHoverSurface(theme.colors.surfaceSidebar, theme.colors.surfaceSidebarHover),
   rowSelected: {
     backgroundColor: theme.colors.surfaceSidebarSelected,
     ...rowSurface(theme.colors.surfaceSidebarSelected),

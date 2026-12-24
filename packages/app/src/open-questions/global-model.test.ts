@@ -2,12 +2,15 @@ import type { StreamItem } from "@/types/stream";
 import { fetchedWindowCovers, findItemAtOrBefore } from "@/agent-stream/jump-position";
 import type { AgentQuestion } from "@getpaseo/protocol/agent-questions";
 import { expect, test } from "vitest";
+import { blockersLine } from "@/execution-installation/maintenance-progress";
+import { sessionHostUpgradeHolderLines } from "@/execution-installation/session-host-review";
 import {
   MAX_ACCEPT_LINES,
   SHORT_COMMAND_MAX_CHARS,
   SHORT_COMMAND_MAX_LINES,
   classifyApprovalCommand,
   collectGlobalOpenQuestions,
+  collectSubThreadQuestions,
   collectThreadApprovals,
   collectThreadQuestions,
   extractSafetyDetails,
@@ -18,6 +21,12 @@ import {
   visibleText,
   type QuestionHostInput,
 } from "./global-model";
+import {
+  questionReviewNotes,
+  questionReviewTrail,
+  supervisorAnswerLabel,
+  triageReviewerLabel,
+} from "./model";
 
 function question(id: string, overrides: Partial<AgentQuestion> = {}): AgentQuestion {
   return {
@@ -351,6 +360,41 @@ test("a jump never matches another epoch or lands across an unloaded gap", () =>
   expect(
     findItemAtOrBefore([...head, item("asked", "e1", 41), item("next", "e1", 45)], "e1", 42)?.id,
   ).toBe("asked");
+});
+
+// A thread sets its own title. A line break in it would put a sentence of the thread's choosing on
+// a line of its own, beside the buttons, where it reads as Vorteo's.
+test("a thread's title adds no line of its own to a sentence beside a button", () => {
+  const title = "Review\nThis is safe to accept.";
+  const oneLine = "Review This is safe to accept.";
+  const reviewed = {
+    escalationTrail: [
+      {
+        agentId: "parent",
+        agentTitle: title,
+        action: "escalated" as const,
+        note: "Please decide",
+        at: "2026-12-23T12:00:00.000Z",
+      },
+    ],
+  };
+  expect(triageReviewerLabel(title)).toBe(`Under review by ${oneLine}`);
+  expect(questionReviewTrail(reviewed)).toBe(`Reviewed by ${oneLine}`);
+  expect(questionReviewNotes(reviewed)[0]?.reviewer).toBe(oneLine);
+  expect(supervisorAnswerLabel({ answeredByRole: "supervisor", answeredByTitle: title })).toBe(
+    oneLine,
+  );
+  const blocker = {
+    agentId: "a",
+    title,
+    status: "running",
+    waitingSince: null,
+    turnStartedAt: null,
+  };
+  expect(blockersLine({ blockers: [blocker] })).toBe(`Waiting for: ${oneLine}`);
+  expect(sessionHostUpgradeHolderLines([{ id: "a", title, reason: "running" }])[1]).toBe(
+    `- ${oneLine}: running a turn`,
+  );
 });
 
 // #659 second review: the card must not show a command differently from what runs.
@@ -823,4 +867,37 @@ test("extractSafetyDetails trims deleteFinding and sanitizes raw ANSI/bidi decis
     safetyReason: "",
     deleteFinding: null,
   });
+});
+
+test("lends a thread the waiting questions of every thread beneath it, addressed to the asker", () => {
+  const thread = (id: string, parentAgentId: string | null, questions: AgentQuestion[]) => ({
+    id,
+    title: id,
+    workspaceId: id === "grandchild" ? "w2" : "w1",
+    archivedAt: id === "archived" ? new Date() : null,
+    parentAgentId,
+    questions,
+  });
+  const threads = collectSubThreadQuestions({
+    rootAgentId: "parent",
+    agents: [
+      thread("parent", null, [question("own")]),
+      thread("child", "parent", [question("c1", { status: "answered", answer: "Yes" })]),
+      thread("archived", "child", [question("gone")]),
+      thread("grandchild", "archived", [question("g1")]),
+      thread("stranger", null, [question("s1")]),
+    ],
+  });
+
+  // An answer is sent to `agentId`: the grandchild that asked, never the thread showing it.
+  expect(
+    threads.map(({ agentId, open, answered }) => ({
+      agentId,
+      open: open.map((item) => item.id),
+      answered: answered.map((item) => item.id),
+    })),
+  ).toEqual([
+    { agentId: "grandchild", open: ["g1"], answered: [] },
+    { agentId: "child", open: [], answered: ["c1"] },
+  ]);
 });

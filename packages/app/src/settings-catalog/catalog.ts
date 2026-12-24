@@ -671,6 +671,14 @@ export const SETTINGS_ENTRIES: readonly SettingsEntryDefinition[] = [
     scope: device,
   },
   {
+    id: "general.help.launchTest",
+    pane: "general.about",
+    label: "Test worker launches",
+    hint: "Opens Profiles, where the test checks each profile and account.",
+    keywords: ["help", "launch", "worker", "self-test", "delegation", "refused", "profiles"],
+    scope: installation,
+  },
+  {
     id: "general.help.discord",
     pane: "general.about",
     label: "Discord",

@@ -839,6 +839,10 @@ test("cancellation during durable capture prevents force dispatch", async () => 
   const draining = queue.drain();
   await vi.waitFor(() => expect(capture).toHaveBeenCalledTimes(1));
   queue.decide(request.id, approved.revision, "cancel");
+  // The target hears of it while its save is still running, not once the save ends.
+  await vi.waitFor(() =>
+    expect(release).toHaveBeenCalledExactlyOnceWith("host", request.id, "cancelled"),
+  );
   finishCapture();
   await draining;
   expect(restart).not.toHaveBeenCalled();
@@ -2033,7 +2037,7 @@ test("the daemon adapter probes continuation support and releases older targets'
       true,
     );
     expect(restartServer).toHaveBeenLastCalledWith(undefined, undefined, {
-      timeout: 5000,
+      timeout: 60_000,
       idleMode: "cancel-drain",
       restartDrainId: id,
     });
@@ -2041,7 +2045,7 @@ test("the daemon adapter probes continuation support and releases older targets'
     expect(await executor.restartContinuationAvailable!("container-daemon")).toBe(true);
     await executor.releaseRestartContinuation!("container-daemon", id, "ready");
     expect(restartServer).toHaveBeenLastCalledWith(undefined, undefined, {
-      timeout: 5000,
+      timeout: 60_000,
       idleMode: "cancel-drain",
       restartDrainId: id,
       restartContinuation: "ready",

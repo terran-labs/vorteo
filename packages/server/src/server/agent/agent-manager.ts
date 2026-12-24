@@ -383,7 +383,7 @@ import {
   withRuntimePaseoMcpServer,
 } from "./runtime-mcp-config.js";
 import { resolveCreateAgentTitles } from "./create-agent-title.js";
-import type { PaseoToolCatalogFactory } from "./tools/types.js";
+import type { PaseoToolCatalog, PaseoToolCatalogFactory } from "./tools/types.js";
 import { isPaseoToolPolicyEnabled } from "./paseo-tool-policy.js";
 import {
   ProviderSubagentStore,
@@ -392,6 +392,7 @@ import {
 } from "./provider-subagents/store.js";
 import { MOVED_AT_LABEL, MOVED_BY_LABEL, MOVED_FROM_WORKSPACE_LABEL } from "./move/history.js";
 import { AgentMoveRefusal } from "./move/refusal.js";
+import { allSettledOrThrow, untilAborted } from "../../utils/cancellable-work.js";
 import { areEquivalentPaths } from "../../utils/path.js";
 import { withTimeout } from "../../utils/promise-timeout.js";
 import { extractAttention } from "../persistence-hooks.js";
@@ -3290,7 +3291,10 @@ export class AgentManager {
   private readonly stoppedRestartContinuations = new Set<string>();
   private readonly releasedRestartContinuations = new Set<string>();
   private readonly ownedRestartContinuations = new Set<string>();
-  private readonly restartContinuationCaptures = new Map<string, Promise<void>>();
+  private readonly restartContinuationCaptures = new Map<
+    string,
+    { saved: Promise<void>; stop: AbortController }
+  >();
   private readonly capturedRestartContinuations = new Set<string>();
   private readonly restartContinuationReleases = new Map<string, Promise<boolean>>();
   private restartDrainId: string | null = null;
@@ -4224,10 +4228,14 @@ export class AgentManager {
 
   captureRestartContinuation(requestId: string): Promise<void> {
     const retained = this.restartContinuationCaptures.get(requestId);
-    if (retained) return retained;
+    if (retained) return retained.saved;
     if (!this.supportsRestartContinuation())
       return Promise.reject(new Error("Durable restart continuation is unavailable"));
-    if (this.cancelledRestartDrains.has(requestId))
+    // A pending cancellation counts: a capture it stopped must not start again behind it.
+    if (
+      this.cancelledRestartDrains.has(requestId) ||
+      this.restartContinuationReleases.has(`${requestId}:cancelled`)
+    )
       return Promise.reject(new Error("This restart was cancelled"));
     if (this.releasedRestartContinuations.has(requestId))
       return Promise.reject(new Error("This restart continuation was already released"));
@@ -4238,18 +4246,26 @@ export class AgentManager {
     this.restartDrainId = requestId;
     this.ownedRestartContinuations.add(requestId);
     const queue = this.messageQueueControl;
+    const stop = new AbortController();
     const running = new Set(
       [...this.agents.values()]
         .filter((agent) => this.hasInFlightRun(agent.id))
         .map((agent) => agent.id),
     );
-    const capture = (async () => {
-      if (await queue?.restartContinuationReleased?.(requestId)) {
+    const saved = (async () => {
+      const released = queue?.restartContinuationReleased?.(requestId);
+      if (await untilAborted(released, stop.signal, "This restart was cancelled")) {
         this.releasedRestartContinuations.add(requestId);
         if (!previouslyOwned) this.ownedRestartContinuations.delete(requestId);
         throw new Error("This restart continuation was already released");
       }
-      await Promise.all(this.agentRegistrationTasks);
+      // Starting a thread can take long, and nothing is saved yet: a cancellation ends the wait.
+      await untilAborted(
+        Promise.all(this.agentRegistrationTasks),
+        stop.signal,
+        "This restart was cancelled",
+      );
+      const saves: Promise<void>[] = [];
       for (const agent of this.agents.values()) {
         const archived = this.registry?.getLoadedRecord(agent.id)?.archivedAt;
         if (archived || agent.lifecycle === "initializing") continue;
@@ -4262,8 +4278,11 @@ export class AgentManager {
           agent.session?.goals?.state.goal?.status !== "active"
         )
           continue;
-        await this.retainRestartContinuation(agent.id, requestId, wasRunning);
+        saves.push(this.retainRestartContinuation(agent.id, requestId, wasRunning, stop.signal));
       }
+      // Every save settles before this reports, so a cancellation finds all that was held.
+      await allSettledOrThrow(saves);
+      if (stop.signal.aborted) throw new Error("This restart was cancelled");
       this.capturedRestartContinuations.add(requestId);
     })().catch((error: unknown) => {
       // A failed capture must not keep admission closed or poison retries. Any
@@ -4275,8 +4294,8 @@ export class AgentManager {
       }
       throw error;
     });
-    this.restartContinuationCaptures.set(requestId, capture);
-    return capture;
+    this.restartContinuationCaptures.set(requestId, { saved, stop });
+    return saved;
   }
 
   async releaseRestartContinuation(
@@ -4291,8 +4310,11 @@ export class AgentManager {
     if (!queue?.releaseRestartContinuation) return false;
     const releaseControl = queue.releaseRestartContinuation;
     const release = (async () => {
+      // Cancelling ends a capture still in progress instead of waiting for it to finish.
       // A rejected pause still has to settle before cancellation can release admission.
-      await this.restartContinuationCaptures.get(requestId)?.catch((error: unknown) => {
+      const capture = this.restartContinuationCaptures.get(requestId);
+      if (outcome === "cancelled") capture?.stop.abort();
+      await capture?.saved.catch((error: unknown) => {
         if (outcome === "ready") throw error;
       });
       // A replacement lifetime may cancel a cause it never owned. Its earlier owner is
@@ -4330,9 +4352,11 @@ export class AgentManager {
     agentId: string,
     requestId: string,
     wasRunning: boolean,
+    stop?: AbortSignal,
   ): Promise<void> {
     const agent = this.requireSessionAgent(agentId);
     await this.messageQueueControl?.captureRestartContinuation?.(agentId, requestId);
+    if (stop?.aborted) return;
     if (
       this.messageQueueControl?.restartContinuationHeld &&
       !(await this.messageQueueControl.restartContinuationHeld(agentId))
@@ -4341,10 +4365,20 @@ export class AgentManager {
     if (agent.session.goals)
       await this.pauseGoalForQueuedMessages(
         agentId,
-        () => this.restartDrainId === requestId,
+        () => this.restartDrainId === requestId && !stop?.aborted,
         "restart",
         requestId,
       );
+    if (stop?.aborted) return;
+    await this.queueInterruptedContinuation(agent, requestId, wasRunning);
+  }
+
+  private async queueInterruptedContinuation(
+    agent: ActiveManagedAgent,
+    requestId: string,
+    wasRunning: boolean,
+  ): Promise<void> {
+    const agentId = agent.id;
     // An idle thread waiting on a background shell, monitor or subagent loses it with the
     // provider process and gets no other wakeup, so it is told to check after the restart.
     const losesBackgroundWork =
@@ -5053,6 +5087,20 @@ export class AgentManager {
 
   setPaseoToolCatalogFactory(factory: PaseoToolCatalogFactory | null): void {
     this.paseoToolCatalogFactory = factory;
+  }
+
+  /**
+   * The catalog a loaded thread's own Vorteo tools run through, built as its session's is, for
+   * the owner's launch check. Null when the thread is not loaded or no factory is set.
+   */
+  async paseoToolCatalogForThread(agentId: string): Promise<PaseoToolCatalog | null> {
+    const agent = this.getAgent(agentId);
+    if (!agent || !this.paseoToolCatalogFactory) return null;
+    return this.paseoToolCatalogFactory({
+      callerAgentId: agentId,
+      // The policy its open session was given, not one worked out from settings changed since.
+      paseoToolPolicy: this.getPaseoToolPolicy(agentId),
+    });
   }
 
   invalidatePluginSessions(): void {
@@ -14438,6 +14486,7 @@ export class AgentManager {
 
       turnStream = this.runs.createTurnStream(turnId);
       this.runs.addWaiter(agent, turnStream.waiter);
+      const refreshed = this.refreshRuntimeInfoAfterTurn(agent, turnStream.waiter);
 
       try {
         const acceptedTurnStartedEvent: AgentStreamEvent = {
@@ -14454,9 +14503,7 @@ export class AgentManager {
           this.runs.deleteWaiter(agent, turnStream.waiter);
         }
         this.runs.settleForegroundRun(agentId, pendingRun.token);
-        if (!agent.activeForegroundTurnId) {
-          await this.refreshRuntimeInfo(agent);
-        }
+        await refreshed;
       }
     }.call(this);
 
@@ -16856,6 +16903,18 @@ export class AgentManager {
 
     this.syncFeaturesFromSession(agent);
     await this.refreshRuntimeInfo(agent, options);
+  }
+
+  /**
+   * Refreshes when the turn ends, not when its reader gets there: a reader that lags behind would
+   * overwrite settings chosen since, or change them under an account switch.
+   */
+  private async refreshRuntimeInfoAfterTurn(
+    agent: ActiveManagedAgent,
+    turn: ForegroundTurnWaiter,
+  ): Promise<void> {
+    await turn.settledPromise;
+    if (!agent.activeForegroundTurnId) await this.refreshRuntimeInfo(agent);
   }
 
   private async refreshRuntimeInfo(

@@ -135,8 +135,16 @@ export function PaidUsageSettings({
       style={embedded ? undefined : [settingsStyles.card, styles.card]}
       testID="settings-paid-usage"
     >
-      <View style={styles.block}>
-        <Text style={settingsStyles.rowTitle}>Pay to keep going</Text>
+      {/* Inside the rollover card it is one row like its neighbours: choices beside the title. */}
+      <View style={embedded ? styles.inlineBlock : styles.block}>
+        <View style={embedded ? styles.inlineLabel : undefined}>
+          <Text style={settingsStyles.rowTitle}>Pay to keep going</Text>
+          {embedded && hint ? (
+            <Text style={settingsStyles.rowHint} testID="settings-paid-usage-hint">
+              {hint}
+            </Text>
+          ) : null}
+        </View>
         <SegmentedControl
           size="sm"
           options={MODE_OPTIONS}
@@ -145,7 +153,7 @@ export function PaidUsageSettings({
           accessibilityLabel="Pay to keep going"
           testID="settings-paid-usage-mode"
         />
-        {hint ? (
+        {!embedded && hint ? (
           <Text style={settingsStyles.rowHint} testID="settings-paid-usage-hint">
             {hint}
           </Text>
@@ -189,10 +197,7 @@ function PaidUsageAccountRow({
     [onChoose, definition.id],
   );
   return (
-    <View
-      style={[settingsStyles.rowBorder, styles.accountRow]}
-      testID={`settings-paid-usage-row-${definition.id}`}
-    >
+    <View style={styles.accountRow} testID={`settings-paid-usage-row-${definition.id}`}>
       <Text style={[settingsStyles.rowTitle, styles.accountName]} numberOfLines={1}>
         {name}
       </Text>
@@ -218,6 +223,16 @@ const styles = StyleSheet.create((theme) => ({
     paddingVertical: { xs: theme.spacing[4], md: theme.spacing[3] },
     paddingHorizontal: { xs: theme.spacing[4], md: theme.spacing[3] },
   },
+  // Title and consequence on the left, the choices on the right; stacked on a phone.
+  inlineBlock: {
+    flexDirection: { xs: "column", md: "row" },
+    alignItems: { xs: "stretch", md: "center" },
+    flexWrap: "wrap",
+    gap: theme.spacing[2],
+    paddingVertical: { xs: theme.spacing[4], md: theme.spacing[3] },
+    paddingHorizontal: { xs: theme.spacing[4], md: theme.spacing[3] },
+  },
+  inlineLabel: { flexGrow: 1, flexShrink: 1, flexBasis: 240, minWidth: 0 },
   accountRow: {
     flexDirection: { xs: "column", md: "row" },
     alignItems: { xs: "stretch", md: "center" },

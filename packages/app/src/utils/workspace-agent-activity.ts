@@ -122,7 +122,9 @@ function isSubagentWorking(agent: Agent): boolean {
  * started it shows Working too. Parents are looked up in the whole host map: a parent can live in
  * another workspace, which is what makes its child a thread of its own.
  */
-function threadWorkedForBy(subagent: Agent, agents: ReadonlyMap<string, Agent>): Agent | null {
+export function threadWorkedForBy<
+  T extends Pick<Agent, "id" | "workspaceId" | "parentAgentId" | "archivedAt">,
+>(subagent: T, agents: ReadonlyMap<string, T>): T | null {
   const seen = new Set<string>([subagent.id]);
   let current = subagent;
   while (current.parentAgentId) {

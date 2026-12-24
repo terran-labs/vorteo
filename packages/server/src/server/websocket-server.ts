@@ -2894,6 +2894,8 @@ export class VoiceAssistantWebSocketServer {
         : {}),
       // COMPAT(executionNodeUpdate): added in 26.12.1500, remove after 2027-06-15 once daemon floor >= 26.12.1500.
       executionNodeUpdate: true,
+      // COMPAT(executionNodeRename): added in 26.12.2401, remove after 2027-06-24 once daemon floor >= 26.12.2401.
+      executionNodeRename: true,
     };
   }
 
@@ -2933,6 +2935,8 @@ export class VoiceAssistantWebSocketServer {
         workspaceTitleSuggestions: true,
         // COMPAT(agentTitleSuggestions): added 2026-12-19, remove gate after 2027-06-19.
         agentTitleSuggestions: true,
+        // COMPAT(launchCheck): added in Vorteo 2026-12, remove gate after 2027-06-24.
+        launchCheck: true,
         ...(leanAvailable ? { factoryLean: true } : {}),
         ...(this.pluginRuntime?.supportsLeanFactorySetup?.() ? { factoryLeanSetup: true } : {}),
         // COMPAT(workspaceMatchSuggestions): added in v26.11, remove gate after 2027-06-30.
@@ -3191,6 +3195,8 @@ export class VoiceAssistantWebSocketServer {
         signedOutAccountHold: true,
         // COMPAT(providerUsageForecast): added 2026-12-06, remove gate after 2027-06-06.
         providerUsageForecast: true,
+        // COMPAT(providerUsageRecentHistory): added 2026-12-23, remove gate after 2027-06-23.
+        providerUsageRecentHistory: true,
         ...bootstrapReviewFeatures(this.coordinatorBootstrap),
         durableMessageQueue: true,
         // COMPAT(messageQueueEditHold): added 2026-11-27, remove gate after 2027-05-27.

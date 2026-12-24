@@ -127,6 +127,8 @@ import {
   type WorkspaceScriptStopRequest,
   type WorkspaceScriptRestartPreviewRequest,
   type AgentOwnerCommandRunRequest,
+  type AgentLaunchCheckRequest,
+  type AgentLaunchCheckResult,
   type AgentOwnerCommandCancelRequest,
   type CloseItemsRequest,
   type DirectorySuggestionsRequest,
@@ -264,6 +266,7 @@ import type {
 } from "./agent/agent-manager.js";
 import { createAgentCommand } from "./agent/create-agent/create.js";
 import { logLaunchFailure } from "./agent/create-agent/launch-log.js";
+import { runLaunchCheck } from "./agent/create-agent/launch-check.js";
 import {
   resolveThreadExecutionNodeBinding,
   validateAndPinCreateNodes,
@@ -4966,6 +4969,8 @@ export class Session {
         return this.handleOwnerCommandRunRequest(msg, source);
       case "agent.owner_command.cancel.request":
         return this.handleOwnerCommandCancelRequest(msg, source);
+      case "agent.launch.check.request":
+        return this.handleAgentLaunchCheckRequest(msg, source);
       default:
         return this.terminalController.dispatch(msg, this.delivery);
     }
@@ -12570,6 +12575,97 @@ export class Session {
       credential: this.credentialFor(source),
       routed: this.hostLinkFor(source) !== null,
     });
+  }
+
+  /**
+   * The owner's launch self-test. Admitted like an owner command: only the owner's app, signed
+   * in with the daemon password and connected directly. With `start` it creates and prompts a
+   * real thread, so no agent, service or plugin session may reach it; the same rule covers the
+   * dry run, which would otherwise tell any session what a thread may launch.
+   */
+  private async handleAgentLaunchCheckRequest(
+    request: AgentLaunchCheckRequest,
+    source?: object,
+  ): Promise<void> {
+    const respond = (
+      result: Partial<AgentLaunchCheckResult>,
+      callerAgentId = request.callerAgentId,
+    ) =>
+      this.emit({
+        type: "agent.launch.check.response",
+        payload: {
+          requestId: request.requestId,
+          callerAgentId,
+          ok: false,
+          stage: null,
+          code: null,
+          message: null,
+          notCovered: [],
+          refusalCode: null,
+          error: null,
+          ...result,
+        },
+      });
+    // Checked before the thread is looked up, so a refused caller learns nothing about it.
+    const refusal = this.ownerCommandRefusal(source);
+    if (refusal || !this.authorization.allowsPermission("workspace.write")) {
+      respond({
+        refusalCode: refusal?.code ?? "owner_app_only",
+        error:
+          refusal?.code === "direct_connection_only"
+            ? "Launches can only be tested from a direct connection to this Host, not through another one."
+            : "Only the owner's app, signed in with the Host password, can test launches.",
+      });
+      return;
+    }
+    try {
+      const resolved = await this.resolveAgentIdentifier(request.callerAgentId);
+      if (!resolved.ok) {
+        respond({ error: resolved.error });
+        return;
+      }
+      const outcome = await runLaunchCheck(
+        {
+          catalogFor: (agentId) => this.agentManager.paseoToolCatalogForThread(agentId),
+          waitForFirstTurn: (agentId, signal) => this.waitForLaunchCheckTurn(agentId, signal),
+          archive: async (agentId) => {
+            await this.archiveAgentForClose(agentId);
+          },
+        },
+        {
+          callerAgentId: resolved.agentId,
+          profileId: request.profileId,
+          provider: request.provider,
+          start: request.start === true,
+        },
+      );
+      respond(outcome, resolved.agentId);
+    } catch (error) {
+      respond({ error: error instanceof Error ? error.message : "The launch test failed" });
+    }
+  }
+
+  private async waitForLaunchCheckTurn(
+    agentId: string,
+    signal: AbortSignal,
+  ): Promise<{ outcome: string; error: string | null }> {
+    try {
+      const result = await this.agentManager.waitForAgentEvent(agentId, {
+        signal,
+        waitForActive: true,
+      });
+      if (result.permission) return { outcome: "needs-permission", error: null };
+      if (result.status === "error")
+        return {
+          outcome: "failed",
+          error:
+            this.agentManager.getAgent(agentId)?.lastError ?? "The worker's first turn failed.",
+        };
+      return { outcome: "completed", error: null };
+    } catch (error) {
+      if (signal.aborted) return { outcome: "timeout", error: null };
+      throw error;
+    }
   }
 
   private async handleOwnerCommandRunRequest(

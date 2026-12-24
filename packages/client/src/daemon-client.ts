@@ -2305,6 +2305,26 @@ export class DaemonClient {
       });
   }
 
+  supportsExecutionNodeRename(): boolean {
+    // COMPAT(executionNodeRename): added in 26.12.2401, remove after 2027-06-24 once daemon floor >= 26.12.2401.
+    return this.lastServerInfoMessage?.features?.executionNodeRename === true;
+  }
+
+  /** Changes the name the Host shows for a linked Node; its id and fingerprint do not change. */
+  async renameNode(nodeId: string, label: string): Promise<NodeSummary> {
+    this.requireExecutionNodes();
+    if (!this.supportsExecutionNodeRename())
+      throw Object.assign(new Error("Update the managing daemon to rename Nodes"), {
+        code: "unsupported_capability",
+      });
+    return (
+      await this.sendCorrelatedSessionRequest({
+        message: { type: "nodes.rename.request", nodeId, label },
+        responseType: "nodes.rename.response",
+      })
+    ).node;
+  }
+
   async listNodesSnapshot(): Promise<{ nodes: NodeSummary[]; hostTelemetry?: HostTelemetry }> {
     this.requireExecutionNodes();
     const res = await this.sendCorrelatedSessionRequest({
@@ -4152,6 +4172,29 @@ export class DaemonClient {
       }
       throw error;
     }
+  }
+
+  /**
+   * Asks whether `callerAgentId` could start a worker on a profile or account, without starting
+   * one. Requires `features.launchCheck`. `start` also runs and archives a real worker.
+   */
+  async checkAgentLaunch(
+    input: { callerAgentId: string; profileId?: string; provider?: string; start?: boolean },
+    requestId?: string,
+  ): Promise<Extract<SessionOutboundMessage, { type: "agent.launch.check.response" }>["payload"]> {
+    return this.sendCorrelatedSessionRequest({
+      requestId,
+      message: {
+        type: "agent.launch.check.request",
+        callerAgentId: input.callerAgentId,
+        ...(input.profileId ? { profileId: input.profileId } : {}),
+        ...(input.provider ? { provider: input.provider } : {}),
+        ...(input.start ? { start: true } : {}),
+      },
+      responseType: "agent.launch.check.response",
+      // A real worker's first turn can take a while; the daemon gives up at two minutes.
+      ...(input.start ? { timeout: 180_000 } : {}),
+    });
   }
 
   /** Stops a running owner command. The agent is not prompted with a stopped command. */
@@ -8434,12 +8477,16 @@ export class DaemonClient {
   async listProviderUsage(options?: {
     requestId?: string;
     forceRefresh?: boolean;
+    /** Ask for each window's last three hours of samples; see `features.providerUsageRecentHistory`. */
+    recentHistory?: boolean;
   }): Promise<ProviderUsageListPayload> {
     return this.sendNamespacedCorrelatedSessionRequest({
       requestId: options?.requestId,
       message: {
         type: "provider.usage.list.request",
         forceRefresh: options?.forceRefresh,
+        // Left out unless asked for, so daemons that predate the field see the request they know.
+        ...(options?.recentHistory ? { recentHistory: true } : {}),
       },
     });
   }

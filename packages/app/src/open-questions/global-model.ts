@@ -499,3 +499,91 @@ export function visibleText(text: string): string {
       : `⟨U+${char.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}⟩`,
   );
 }
+
+/** A thread beneath another, with the questions its Questions card lends to that ancestor. */
+export interface SubThreadQuestions {
+  /** The thread that asked; answers go to it. */
+  agentId: string;
+  threadTitle: string;
+  /** Waiting for the owner, oldest first. */
+  open: AgentQuestion[];
+  /** Already answered, latest first. */
+  answered: AgentQuestion[];
+  tasks: readonly TodoEntry[];
+  forgeContext?: QuestionForgeContext | null;
+  /** The thread's question list as stored, to tell an unchanged thread without comparing it. */
+  source: readonly AgentQuestion[];
+}
+
+type SubThreadAgent = Pick<
+  Agent,
+  "id" | "title" | "workspaceId" | "archivedAt" | "questions" | "tasks" | "parentAgentId"
+> &
+  Partial<Pick<Agent, "cwd">>;
+
+/**
+ * The questions of every thread beneath `rootAgentId`, at any depth, following the link to the
+ * thread that started each one rather than its workspace. Archived threads and threads being
+ * archived lend nothing, as in the global list, but the threads beneath them still do. Threads
+ * with a waiting question come first, by their oldest one.
+ */
+export function collectSubThreadQuestions(input: {
+  rootAgentId: string;
+  agents: Iterable<SubThreadAgent>;
+  workspaces?: QuestionHostInput["workspaces"];
+  pendingArchive?: ReadonlySet<string>;
+}): SubThreadQuestions[] {
+  const children = new Map<string, SubThreadAgent[]>();
+  for (const agent of input.agents) {
+    if (!agent.parentAgentId) continue;
+    const siblings = children.get(agent.parentAgentId);
+    if (siblings) siblings.push(agent);
+    else children.set(agent.parentAgentId, [agent]);
+  }
+  const threads: SubThreadQuestions[] = [];
+  const seen = new Set([input.rootAgentId]);
+  const pending = [...(children.get(input.rootAgentId) ?? [])];
+  for (let agent = pending.pop(); agent; agent = pending.pop()) {
+    if (seen.has(agent.id)) continue;
+    seen.add(agent.id);
+    pending.push(...(children.get(agent.id) ?? []));
+    const source = agent.questions ?? [];
+    if (source.length === 0 || agent.archivedAt || input.pendingArchive?.has(agent.id)) continue;
+    const open = source.filter(isOwnerOpenQuestion).sort(compareOpenQuestionsFifo);
+    const answered = source
+      .filter((question) => question.status === "answered")
+      .sort((left, right) => (right.answeredAt ?? "").localeCompare(left.answeredAt ?? ""));
+    if (open.length + answered.length === 0) continue;
+    threads.push({
+      agentId: agent.id,
+      threadTitle: agent.title?.trim() || "Untitled thread",
+      open,
+      answered,
+      tasks: agent.tasks ?? EMPTY_TASKS,
+      forgeContext: input.workspaces
+        ? resolveQuestionForgeContext(
+            agent,
+            input.workspaces as ReadonlyMap<
+              string,
+              Pick<
+                WorkspaceDescriptor,
+                "projectId" | "forge" | "gitRuntime" | "githubRuntime" | "project"
+              >
+            >,
+          )
+        : null,
+      source,
+    });
+  }
+  return threads.sort((left, right) => {
+    const leftOldest = left.open[0];
+    const rightOldest = right.open[0];
+    if (leftOldest && rightOldest) {
+      const byOldest = compareOpenQuestionsFifo(leftOldest, rightOldest);
+      if (byOldest !== 0) return byOldest;
+    } else if (leftOldest || rightOldest) {
+      return leftOldest ? -1 : 1;
+    }
+    return left.agentId.localeCompare(right.agentId);
+  });
+}

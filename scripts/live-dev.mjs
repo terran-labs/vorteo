@@ -944,23 +944,39 @@ export async function served(paths, by, files, refresh) {
 
 /**
  * A commit ends with its hook's builds and checks, when file events are most likely to be lost.
- * Says so on stderr when the dev server still serves an older version of a committed file after
- * being nudged; stdout stays the commit hash.
+ * Nudges the dev server for what it missed, including new files the committed ones import, and
+ * says on stderr what it fixed or could not; stdout stays the commit hash.
  */
 async function reportCommittedServed(paths) {
   const files = git(paths.checkout, ["diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD"])
     .split("\n")
     .filter(Boolean);
-  const result = await checkServed(paths, files, { refresh: true });
+  const claims = readClaims(paths);
+  const result = await checkServed(paths, files, {
+    refresh: true,
+    // An imported file another thread has claimed is left to that thread.
+    skip: (file) => !files.includes(file) && claimOwner(claims, file) !== null,
+  });
   if (result.refreshed.length)
     console.error(
-      `The live dev server had missed ${result.refreshed.length} committed file(s); they are current now: ${result.refreshed.join(", ")}`,
+      `The live dev server had missed ${result.refreshed.length} file(s); they are current now: ${result.refreshed.join(", ")}`,
     );
   if (result.stale.length)
     console.error(
       `Warning: the live dev server still serves an older version of: ${result.stale.join(", ")}. ` +
         "The owner sees old code for these until they change again. Run live-dev served --refresh.",
     );
+  if (result.unseen.length)
+    console.error(
+      `Warning: the live dev server has not noticed: ${result.unseen.join(", ")}. ` +
+        "The live page cannot load while something imports them. Run live-dev served --refresh.",
+    );
+  for (const { file, imports } of result.unresolved)
+    console.error(
+      `Warning: ${file} imports ${imports}, which does not exist. The live page cannot load.`,
+    );
+  if (result.unknown.length)
+    console.error(`The live dev server gave no usable answer for: ${result.unknown.join(", ")}.`);
 }
 
 export function prepare(paths, by, log = console.log) {
@@ -1033,6 +1049,8 @@ async function main() {
       report.devServer = {
         ...resolveDevServer(paths),
         staleEdits: edits.stale,
+        unseenFiles: edits.unseen,
+        unresolvedImports: edits.unresolved,
         ...(edits.unavailable ? { unavailable: edits.unavailable } : {}),
       };
       console.log(JSON.stringify(report, null, 2));

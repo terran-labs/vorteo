@@ -600,15 +600,13 @@ test("settings search finds a plugin's settings screen and opens it", async () =
   i18nRuntime.dispose();
 });
 
-test("the provider page lists its profiles read only and cannot save a profile", async () => {
+test("the provider page points to Profiles and cannot save a profile", async () => {
   resetCoordinator();
   await openSettings("providers", 1280, 900);
   await page.getByTestId("provider-family-open-claude").click();
   await expect.element(page.getByTestId("shared-provider-profiles")).toBeVisible();
-  // Every model, in order, and no way to edit, add, reorder or delete here.
-  await expect
-    .element(page.getByTestId("shared-provider-profile-shared-profile/claude/planner"))
-    .toHaveTextContent(/Fable 5\.2 · high → Astra · max/);
+  // One line says profiles use the provider, with no way to edit, add, reorder or delete here.
+  await expect.element(page.getByTestId("shared-provider-profiles-line")).toBeVisible();
   expect(page.getByTestId("shared-provider-add-profile").query()).toBeNull();
   // None of the per-provider editor's rows (edit, reorder, delete, make default) are here.
   expect(document.querySelector('[data-testid^="agent-profile-row-"]')).toBeNull();

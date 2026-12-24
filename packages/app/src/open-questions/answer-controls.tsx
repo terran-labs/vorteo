@@ -45,11 +45,7 @@ import {
   useQuestionDraft,
   type DraftComposer,
 } from "./drafts";
-import {
-  collectQuestionGallerySlides,
-  OptionMediaTile,
-  QuestionMediaGalleryModal,
-} from "./media-gallery";
+import { collectQuestionGallerySlides, QuestionMediaGalleryModal } from "./media-gallery";
 import {
   composeOptionAnswer,
   composeTextAnswer,
@@ -58,6 +54,7 @@ import {
   optionButtonLabel,
   type ComposedAnswer,
 } from "./model";
+import { MediaOptionGrid, questionUsesMediaGrid } from "./media-option-grid";
 import { NoteButton } from "./note-button";
 
 /** Long recommendations get a taller field so the owner can read what they are accepting. */
@@ -774,6 +771,8 @@ function OptionAnswer({
     [question.recommendedOptionIds],
   );
   const multi = input?.kind === "multi";
+  // Answers with pictures are tiles: a tap selects, and the button under the grid sends.
+  const grid = questionUsesMediaGrid(input?.kind, options);
   const mediaSupported = useQuestionAnswerMediaSupported(serverId, question.askedBy);
   const draftKey = questionDraftKey(serverId, question);
   const draft = useQuestionDraft(draftKey, question.recommendedDefault);
@@ -856,6 +855,17 @@ function OptionAnswer({
       }),
     [recommended, setSelected],
   );
+  // A picture question with one answer: the tile is a radio button, so tapping it replaces the
+  // selection, and an answer that needs words opens its box when it is sent.
+  const pick = useCallback((id: string) => setSelected(() => [id]), [setSelected]);
+  const picked =
+    !multi && grid ? selected.find((id) => options.some((o) => o.id === id)) : undefined;
+  const sendPicked = useCallback(() => {
+    if (picked) choose(picked);
+  }, [choose, picked]);
+  const openPickedNote = useCallback(() => {
+    if (picked) openNote(picked);
+  }, [openNote, picked]);
   const submitMulti = useCallback(() => {
     if (photos.processing) return;
     // Words or photos in any open box, Other included, go with the selection.
@@ -923,22 +933,36 @@ function OptionAnswer({
 
   return (
     <View style={styles.stack}>
-      <OptionList
-        question={question}
-        options={options}
-        recommended={recommended}
-        selected={selected}
-        disabled={disabled}
-        httpBase={httpBase}
-        composerState={composerState}
-        onChoose={choose}
-        onOpenNote={openNote}
-        onSendNote={sendNote}
-        onToggle={toggle}
-        onOpenMedia={openOptionMedia}
-        shorthand={shorthand}
-        testIDPrefix={testIDPrefix}
-      />
+      {grid ? (
+        <MediaOptionGrid
+          question={question}
+          options={options}
+          multi={multi}
+          recommended={recommended}
+          selected={selected}
+          disabled={disabled}
+          httpBase={httpBase}
+          onToggle={multi ? toggle : pick}
+          onOpenMedia={openOptionMedia}
+          shorthand={shorthand}
+          testIDPrefix={testIDPrefix}
+        />
+      ) : (
+        <OptionList
+          question={question}
+          options={options}
+          recommended={recommended}
+          selected={selected}
+          disabled={disabled}
+          composerState={composerState}
+          onChoose={choose}
+          onOpenNote={openNote}
+          onSendNote={sendNote}
+          onToggle={toggle}
+          shorthand={shorthand}
+          testIDPrefix={testIDPrefix}
+        />
+      )}
       {galleryIndex !== null && slides.length > 0 ? (
         <QuestionMediaGalleryModal
           question={question}
@@ -962,6 +986,18 @@ function OptionAnswer({
           composerState={composerState}
           onSubmit={submitMulti}
           onOpenNote={openSelectionNote}
+          testIDPrefix={testIDPrefix}
+        />
+      ) : null}
+      {grid && !multi ? (
+        <PickedAnswerActions
+          question={question}
+          option={options.find((option) => option.id === picked)}
+          disabled={disabled}
+          composerState={composerState}
+          onSend={sendPicked}
+          onOpenNote={openPickedNote}
+          onSendNote={sendNote}
           testIDPrefix={testIDPrefix}
         />
       ) : null}
@@ -1039,6 +1075,67 @@ function SelectionActions({
           onChangeText={composerState.onChangeText}
           media={composerState.media}
           testID={`${testIDPrefix}-note-${question.id}`}
+        />
+      ) : null}
+    </>
+  );
+}
+
+/** A picture question's Send for the one tile picked, with that answer's note beside it. */
+function PickedAnswerActions({
+  question,
+  option,
+  disabled,
+  composerState,
+  onSend,
+  onOpenNote,
+  onSendNote,
+  testIDPrefix,
+}: {
+  question: AgentQuestion;
+  option: QuestionOption | undefined;
+  disabled: boolean;
+  composerState: ComposerState;
+  onSend: () => void;
+  onOpenNote: () => void;
+  onSendNote: () => void;
+  testIDPrefix: string;
+}) {
+  const { composer } = composerState;
+  const noteOpen = Boolean(option) && composer?.kind === "note" && composer.optionId === option?.id;
+  return (
+    <>
+      <View style={styles.actions}>
+        <Button
+          variant="default"
+          size="md"
+          // One filled button per card: an open box's Send takes over.
+          disabled={disabled || !option || composer !== null}
+          loading={composerState.pending}
+          onPress={onSend}
+          testID={`${testIDPrefix}-submit-${question.id}`}
+        >
+          Send answer
+        </Button>
+        {option && !option.needsNote ? (
+          <NoteButton
+            label={answerName(option)}
+            open={noteOpen}
+            disabled={!composerState.canAnswer}
+            supportsMedia={composerState.media.supported}
+            onPress={onOpenNote}
+            testID={`${testIDPrefix}-add-note-${question.id}`}
+          />
+        ) : null}
+        {option ? null : <Text style={styles.description}>Choose one.</Text>}
+      </View>
+      {option ? (
+        <OptionNoteBox
+          question={question}
+          option={option}
+          composerState={composerState}
+          onSendNote={onSendNote}
+          testIDPrefix={testIDPrefix}
         />
       ) : null}
     </>
@@ -1211,13 +1308,11 @@ function OptionList({
   recommended,
   selected,
   disabled,
-  httpBase,
   composerState,
   onChoose,
   onOpenNote,
   onSendNote,
   onToggle,
-  onOpenMedia,
   shorthand,
   testIDPrefix,
 }: {
@@ -1226,13 +1321,11 @@ function OptionList({
   recommended: ReadonlySet<string>;
   selected: readonly string[];
   disabled: boolean;
-  httpBase: string | null;
   composerState: ComposerState;
   onChoose: (id: string) => void;
   onOpenNote: (id: string) => void;
   onSendNote: () => void;
   onToggle: (id: string) => void;
-  onOpenMedia: (optionId: string) => void;
   shorthand?: ForgeShorthand | null;
   testIDPrefix: string;
 }) {
@@ -1291,12 +1384,6 @@ function OptionList({
                 onOpenNote={onOpenNote}
                 testIDPrefix={testIDPrefix}
               />
-              <OptionMediaTile
-                option={option}
-                httpBase={httpBase}
-                onOpen={onOpenMedia}
-                testID={`${testIDPrefix}-option-media-${question.id}-${option.id}`}
-              />
             </View>
             {option.description ? (
               <LinkedText
@@ -1345,12 +1432,6 @@ function OptionList({
               </LinkedText>
             ) : null}
           </View>
-          <OptionMediaTile
-            option={option}
-            httpBase={httpBase}
-            onOpen={onOpenMedia}
-            testID={`${testIDPrefix}-option-media-${question.id}-${option.id}`}
-          />
         </View>
       ))}
     </View>
@@ -1449,7 +1530,7 @@ function rangeHint({ min, max }: { min: number; max: number }): string {
 }
 
 const styles = StyleSheet.create((theme) => ({
-  stack: { gap: theme.spacing[2] },
+  stack: { gap: theme.spacing[2], width: "100%" },
   actions: {
     flexDirection: "row",
     flexWrap: "wrap",
@@ -1566,6 +1647,8 @@ const styles = StyleSheet.create((theme) => ({
   label: { color: theme.colors.foreground, fontSize: theme.fontSize.base },
   recommendedTag: { color: theme.colors.foregroundMuted },
   description: {
+    // Reading text keeps a comfortable line in a wide view; controls use the full width.
+    maxWidth: 760,
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.base,
     ...(isWeb ? { userSelect: "text" as const } : {}),

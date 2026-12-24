@@ -1,67 +1,144 @@
 import { create } from "zustand";
-import { foldersToReveal } from "@/folders-view/model/reveal";
-import type { FolderViewThread } from "@/folders-view/model/rows";
-import {
-  treeThreadEntry,
-  type ThreadRef,
-  type TreePatch,
-  type TreeState,
-} from "@/folders-view/model/tree-wire";
+import { shallow } from "zustand/shallow";
+import type { FolderViewThreadKey } from "@/folders-view/model/rows";
 
-/**
- * The threads already revealed in this run of the app. It outlives the folder list, which is
- * drawn again when the sidebar collapses, the drawer reopens or the layout changes, so a folder
- * the owner folded after its thread was revealed is never opened again by the same thread.
- */
-export const useRevealedThreads = create<{
-  revealed: ReadonlySet<string>;
-  remember: (key: string) => void;
-}>((set) => ({
-  revealed: new Set(),
-  remember: (key) => set((state) => ({ revealed: new Set(state.revealed).add(key) })),
-}));
-
-interface RevealOnOpen {
-  /** The thread to remember as revealed; null when it is not revealed now. */
-  remember: string | null;
-  /** The collapse patch to commit; null when every folder above it is already open. */
-  patch: TreePatch | null;
+/** The thread on screen, as the list was last asked to show it. */
+interface ShownThread {
+  key: FolderViewThreadKey;
+  /** The "Open" or "Next" that asked for it, or null. */
+  requestId: number | null;
+  /** The folders above it, outermost first. */
+  folders: readonly string[];
 }
 
-const NOTHING: RevealOnOpen = { remember: null, patch: null };
+/** A row the list still has to bring into view: a thread's, or the folder of a tapped Space. */
+export interface RowToShow {
+  key: string;
+  /** Where the row was before folders opened and closed, so it can stay there; null if unseen. */
+  top: number | null;
+}
 
 /**
- * What opening a thread does: the first time a thread opens while the list holds it, the folders
- * above it that are closed open, with one collapse patch, or with none when they are all open.
- * Nothing happens again for that thread, and nothing happens while the sidebar's Host does not
- * file threads in folders or the folder set-up is still running; the reveal then waits.
+ * What the folder list does for the thread on screen. It outlives the list, which is drawn again
+ * when the sidebar collapses, the drawer reopens or the layout changes, and none of it is stored:
+ * a folder opened only because its thread opened folds again when the owner leaves.
  */
-export function revealOnOpen(input: {
-  open: ThreadRef | null;
-  /** The thread whose folders are opened: the top starter of one drawn under another. */
-  filedAs?: ThreadRef;
-  threads: readonly FolderViewThread[];
-  tree: TreeState;
-  /** `FolderTree.parents`. */
-  parents: ReadonlyMap<string, string | null>;
-  revealed: ReadonlySet<string>;
-  /** The sidebar's Host files threads in folders and its own state has arrived. */
-  supported: boolean;
-  setupInFlight: boolean;
-}): RevealOnOpen {
-  const { open } = input;
-  if (open === null || !input.supported || input.setupInFlight) return NOTHING;
-  const key = treeThreadEntry(open.serverId, open.threadId);
-  if (input.revealed.has(key)) return NOTHING;
-  const filed = input.filedAs ?? open;
-  const thread = input.threads.find(
-    (candidate) => candidate.serverId === filed.serverId && candidate.id === filed.threadId,
-  );
-  if (!thread) return NOTHING;
-  const folderIds = foldersToReveal(thread, input.tree, input.parents);
-  if (folderIds.length === 0) return { remember: key, patch: null };
+export interface RevealState {
+  shown: ShownThread | null;
+  /** Folders drawn open while the thread is on screen, whatever is stored for them. */
+  heldOpen: readonly string[];
+  /** Threads whose folder the owner folded while reading them: it stays folded on a return. */
+  foldedByHand: ReadonlySet<FolderViewThreadKey>;
+  /** Threads whose starters were unfolded for them once: one folded since stays folded on a return. */
+  startersUnfolded: ReadonlySet<FolderViewThreadKey>;
+  toShow: RowToShow | null;
+}
+
+const NOTHING_HELD: readonly string[] = [];
+
+export const NOTHING_SHOWN: RevealState = {
+  shown: null,
+  heldOpen: NOTHING_HELD,
+  foldedByHand: new Set(),
+  startersUnfolded: new Set(),
+  toShow: null,
+};
+
+/**
+ * What opening a thread does: the folders above it are held open and its row is to be shown. The
+ * same thread changes nothing again until something asks for it by name, as "Open" and "Next" do.
+ */
+export function openThread(
+  state: RevealState,
+  input: ShownThread & Pick<RowToShow, "top">,
+): RevealState {
+  const { key, requestId, folders, top } = input;
+  const asked = requestId !== null && requestId !== state.shown?.requestId;
+  if (state.shown?.key === key && !asked) return state;
+  const foldedByHand = new Set(state.foldedByHand);
+  const startersUnfolded = new Set(state.startersUnfolded);
+  if (asked) {
+    foldedByHand.delete(key);
+    startersUnfolded.delete(key);
+  }
+  const keepFolded = foldedByHand.has(key);
+  const held = keepFolded ? NOTHING_HELD : folders;
   return {
-    remember: key,
-    patch: { treeCollapsed: Object.fromEntries(folderIds.map((id) => [id, null])) },
+    shown: { key, requestId, folders },
+    // The same folders keep their list, so a move between two threads of a folder redraws nothing.
+    heldOpen: shallow(held, state.heldOpen) ? state.heldOpen : held,
+    foldedByHand,
+    startersUnfolded,
+    toShow: keepFolded ? null : { key, top },
   };
+}
+
+/** What folding or opening a folder by hand does: the owner's choice wins over the open thread's. */
+export function foldByHand(
+  state: RevealState,
+  { folderId, collapsed }: { folderId: string; collapsed: boolean },
+): RevealState {
+  const { shown } = state;
+  if (!shown?.folders.includes(folderId)) return state;
+  const foldedByHand = new Set(state.foldedByHand);
+  if (collapsed) foldedByHand.add(shown.key);
+  else foldedByHand.delete(shown.key);
+  return {
+    ...state,
+    heldOpen: collapsed ? state.heldOpen.filter((id) => id !== folderId) : state.heldOpen,
+    foldedByHand,
+    toShow: null,
+  };
+}
+
+/**
+ * What a tap on a Space's name does before its thread opens. It asks for that thread, so a thread
+ * below it shows even when its folder was folded by hand. The thread of a Space that is left stops
+ * holding its folders open, also when the entered Space has no thread. The tapped row keeps its
+ * place while the others fold.
+ */
+export function enterSpaceByName(
+  state: RevealState,
+  input: {
+    leaving: boolean;
+    isBelow: (key: FolderViewThreadKey) => boolean;
+    row: RowToShow;
+  },
+): RevealState {
+  const { leaving, isBelow, row } = input;
+  const { startersUnfolded } = state;
+  const foldedByHand = new Set([...state.foldedByHand].filter((key) => !isBelow(key)));
+  if (leaving) {
+    return { shown: null, heldOpen: NOTHING_HELD, foldedByHand, startersUnfolded, toShow: row };
+  }
+  const { shown } = state;
+  const heldOpen = shown && isBelow(shown.key) ? shown.folders : state.heldOpen;
+  return { shown, heldOpen, foldedByHand, startersUnfolded, toShow: row };
+}
+
+/** The list is on screen again, as when the phone's drawer opens: the open thread's row is due. */
+export function showAgain(state: RevealState): RevealState {
+  const { shown, foldedByHand } = state;
+  if (shown === null || foldedByHand.has(shown.key)) return state;
+  return { ...state, toShow: { key: shown.key, top: null } };
+}
+
+export const useThreadReveal = create<RevealState>(() => NOTHING_SHOWN);
+
+/** The folded folder that holds the open thread. Apart from the rest, as each folder row reads it. */
+export const useFoldedFolderAround = create<{ folderId: string | null }>(() => ({
+  folderId: null,
+}));
+
+export function useHoldsOpenThread(folderId: string): boolean {
+  return useFoldedFolderAround((state) => state.folderId === folderId);
+}
+
+/** The Space's or other folder the open thread stands in, while no folder around it is folded. */
+export const useOpenFolder = create<{ unfolded: string | null }>(() => ({ unfolded: null }));
+
+/** Whether this folder's name stands out: the open thread is in it, shown or folded away. */
+export function useNamesOpenFolder(folderId: string): boolean {
+  const unfolded = useOpenFolder((state) => state.unfolded === folderId);
+  return useHoldsOpenThread(folderId) || unfolded;
 }

@@ -53,6 +53,8 @@ const decorativeSvgProps = isWeb
 
 type Drawn = "capacity" | "low" | "critical";
 
+const FULL_RANGE: readonly [number, number] = [0, 100];
+
 function isDrawn(state: RunwayState): state is Drawn {
   return state === "capacity" || state === "low" || state === "critical";
 }
@@ -127,15 +129,44 @@ function pastArea({
   testID?: string;
 }) {
   if (origin <= 0 || !points || points.length < 2) return null;
-  const line = points
-    .map((point, index) => `${index === 0 ? "M" : "L"}${x(point.at)},${y(point.level)}`)
-    .join(" ");
-  const from = x(points[0]!.at);
-  const to = x(points[points.length - 1]!.at);
+  // A stretch with no reading is left empty, not bridged: each run of joined readings is a shape.
+  const runs: RunwayPastPoint[][] = [];
+  for (const point of points) {
+    const run = runs[runs.length - 1];
+    if (run && !point.gap) run.push(point);
+    else runs.push([point]);
+  }
   return (
     <G testID={testID}>
-      <Path d={`${line} L${to},${height} L${from},${height} Z`} fill={color} fillOpacity={0.26} />
-      <Path d={line} stroke={color} strokeWidth={lineWidth} strokeLinejoin="round" fill="none" />
+      {runs.map((run) => {
+        const from = x(run[0]!.at);
+        if (run.length < 2) {
+          // One reading with nothing either side of it: a dot where it was taken.
+          return (
+            <Circle key={run[0]!.at} cx={from} cy={y(run[0]!.level)} r={lineWidth} fill={color} />
+          );
+        }
+        const line = run
+          .map((point, index) => `${index === 0 ? "M" : "L"}${x(point.at)},${y(point.level)}`)
+          .join(" ");
+        const to = x(run[run.length - 1]!.at);
+        return (
+          <G key={run[0]!.at}>
+            <Path
+              d={`${line} L${to},${height} L${from},${height} Z`}
+              fill={color}
+              fillOpacity={0.26}
+            />
+            <Path
+              d={line}
+              stroke={color}
+              strokeWidth={lineWidth}
+              strokeLinejoin="round"
+              fill="none"
+            />
+          </G>
+        );
+      })}
     </G>
   );
 }
@@ -168,6 +199,82 @@ function edgeMeter({
   return null;
 }
 
+/**
+ * Where a level sits in the lane. A sliver stays visible however little is left, and a level
+ * outside a zoomed lane's band sits at its edge.
+ */
+function levelScale(range: readonly [number, number], height: number) {
+  const [floor, ceiling] = range;
+  const span = Math.max(1, ceiling - floor);
+  return (level: number) => {
+    const share = Math.max(0, Math.min(1, (level - floor) / span));
+    return Math.min(1 + (1 - share) * (height - 1), height - 2);
+  };
+}
+
+/** A floor that is not zero is broken, as a cut axis is. */
+function zoomFloor({
+  range,
+  width,
+  height,
+  color,
+  testID,
+}: {
+  range: readonly [number, number];
+  width: number;
+  height: number;
+  color: string;
+  testID?: string;
+}) {
+  if (range[0] <= 0) return null;
+  return (
+    <Line
+      x1={0}
+      y1={height - 0.5}
+      x2={width}
+      y2={height - 0.5}
+      stroke={color}
+      strokeOpacity={0.7}
+      strokeWidth={1}
+      strokeDasharray="2 3"
+      testID={testID}
+    />
+  );
+}
+
+/** Hatching over the stretch behind now when nothing was recorded there. */
+function unknownPast({
+  to,
+  height,
+  step,
+  color,
+  testID,
+}: {
+  to: number;
+  height: number;
+  step: number;
+  color: string;
+  testID?: string;
+}) {
+  if (to <= 0) return null;
+  return (
+    <G testID={testID}>
+      {hatchLines(0, to, height, step, false).map((line) => (
+        <Line
+          key={line.key}
+          x1={line.x1}
+          y1={line.y1}
+          x2={line.x2}
+          y2={line.y2}
+          stroke={color}
+          strokeOpacity={0.45}
+          strokeWidth={1}
+        />
+      ))}
+    </G>
+  );
+}
+
 function LaneArt({
   runway,
   past,
@@ -180,10 +287,19 @@ function LaneArt({
   testID,
   models,
   burstNotch,
+  range = FULL_RANGE,
+  pastUnknown = false,
 }: {
   runway: Runway;
   /** Recorded levels behind now; drawn only on a lane whose now is not its left edge. */
   past?: readonly RunwayPastPoint[];
+  /**
+   * Percent left at the lane's floor and ceiling. Anything but 0 to 100 is a zoomed lane: its
+   * floor is dashed to say it is not zero, and the row's number stays the true amount.
+   */
+  range?: readonly [number, number];
+  /** Nothing was recorded behind now: that half is hatched as not known. */
+  pastUnknown?: boolean;
   /** Where now sits, as a fraction of the lane: 0 is the left edge. */
   origin?: number;
   width: number;
@@ -213,7 +329,7 @@ function LaneArt({
   const reach = 1 - origin;
   const nowAt = origin * width;
   // A sliver stays visible however little is left.
-  const y = (level: number) => Math.min(1 + (1 - level / 100) * (height - 1), height - 2);
+  const y = levelScale(range, height);
   // Low and nearly out share the warning amber at their true height; red is kept for out.
   const tone = (state: Drawn) => (state === "capacity" ? colors.ok : colors.low);
   const first = runway.segments[0];
@@ -411,7 +527,7 @@ function LaneArt({
                 width={1}
                 height={total}
                 fill={colors.ok}
-                fillOpacity={0.09}
+                fillOpacity={tick.minor ? 0.045 : 0.09}
               />
             ))}
       <G clipPath={`url(#${clipId})`}>
@@ -421,6 +537,10 @@ function LaneArt({
           // A row's lane has no box, only a floor.
           <Rect x={0} y={height - 0.5} width={width} height={0.5} fill={colors.ok} opacity={0.3} />
         )}
+        {zoomFloor({ range, width, height, color: colors.ok, testID: id("zoomed") })}
+        {pastUnknown
+          ? unknownPast({ to: nowAt, height, step, color: colors.faint, testID: id("no-recent") })
+          : null}
         {history}
         {shapes}
         {models?.map((model) => (
@@ -571,6 +691,8 @@ export const RunwayLane = memo(function RunwayLane({
   testID,
   models,
   burstNotch,
+  range,
+  pastNote,
 }: {
   runway: Runway;
   past?: readonly RunwayPastPoint[];
@@ -580,11 +702,18 @@ export const RunwayLane = memo(function RunwayLane({
   testID?: string;
   models?: readonly Pick<ModelLimitLane, "family" | "runway">[];
   burstNotch?: BurstNotch | null;
+  range?: readonly [number, number];
+  /**
+   * Why nothing is drawn behind now, such as "No recent readings". Shown in words where the past
+   * half has room for them and as hatching where it does not; never a flat line.
+   */
+  pastNote?: string | null;
 }) {
   const [width, setWidth] = useState(0);
   const measure = useCallback((event: LayoutChangeEvent) => {
     setWidth(Math.round(event.nativeEvent.layout.width));
   }, []);
+  const noteFits = width * origin >= PAST_NOTE_MIN_WIDTH;
   return (
     <View
       style={styles.lane}
@@ -604,11 +733,27 @@ export const RunwayLane = memo(function RunwayLane({
           testID={testID}
           models={models}
           burstNotch={burstNotch}
+          range={range}
+          pastUnknown={Boolean(pastNote) && !noteFits}
         />
+      ) : null}
+      {pastNote && noteFits ? (
+        <View style={[styles.pastNote, { width: width * origin }]}>
+          <Text
+            style={styles.pastNoteText}
+            numberOfLines={1}
+            testID={testID ? `${testID}-no-recent` : undefined}
+          >
+            {pastNote}
+          </Text>
+        </View>
       ) : null}
     </View>
   );
 });
+
+/** The past half needs about this much width to say why it is empty in words. */
+const PAST_NOTE_MIN_WIDTH = 104;
 
 /** A lane at footer size, with now at its left edge and no day lines. */
 export const MiniLane = memo(function MiniLane({
@@ -647,7 +792,52 @@ const DAY_LABEL_WIDTH = 32;
  * a day without that room, usually the one now is in, goes unnamed. Away from the left edge "Now"
  * points down at the line the rows draw beneath it.
  */
-export function DayAxis({ ticks, now = 0 }: { ticks: readonly DayTick[]; now?: number }) {
+/** Estimated half-width of a clock label such as "10 PM" at the axis size. */
+const HOUR_HALF_WIDTH = 15;
+const HOUR_LABEL_WIDTH = 36;
+/** The hour alone, "12", on a lane too narrow for "12 AM". */
+const HOUR_SHORT_HALF_WIDTH = 7;
+const HOUR_SHORT_LABEL_WIDTH = 18;
+
+/**
+ * Clock labels sit on their own marks. A lane too narrow for every hour names every second or
+ * third one, chosen by the clock so the same hours stay named as now moves, and any label that
+ * would touch "Now" or run off an edge is left out.
+ */
+function clockNames(ticks: readonly DayTick[], width: number, nowLeft: number) {
+  const hours = ticks.filter((tick) => !tick.minor);
+  const spacing = hours.length > 1 ? (hours[1]!.at - hours[0]!.at) * width : width;
+  // Where "9 PM" every hour does not fit, the hour alone does: "9", "10", "12".
+  const compact = spacing < HOUR_LABEL_WIDTH + 4;
+  const half = compact ? HOUR_SHORT_HALF_WIDTH : HOUR_HALF_WIDTH;
+  const labelWidth = compact ? HOUR_SHORT_LABEL_WIDTH : HOUR_LABEL_WIDTH;
+  const every = Math.max(1, Math.ceil((2 * half + 4) / Math.max(1, spacing)));
+  return hours.flatMap((tick) => {
+    if (every > 1 && (tick.hour ?? 0) % every !== 0) return [];
+    const centre = tick.at * width;
+    if (centre - half < 0 || centre + half > width) return [];
+    if (centre + half > nowLeft - 2 && centre - half < nowLeft + NOW_WIDTH + 2) return [];
+    return [
+      {
+        key: tick.at,
+        label: compact ? (tick.short ?? tick.label) : tick.label,
+        left: centre - labelWidth / 2,
+        width: labelWidth,
+      },
+    ];
+  });
+}
+
+export function DayAxis({
+  ticks,
+  now = 0,
+  clock = false,
+}: {
+  ticks: readonly DayTick[];
+  now?: number;
+  /** The ticks are clock hours, labeled on the mark, not days labeled mid-day. */
+  clock?: boolean;
+}) {
   const [width, setWidth] = useState(0);
   const measure = useCallback((event: LayoutChangeEvent) => {
     setWidth(Math.round(event.nativeEvent.layout.width));
@@ -657,6 +847,7 @@ export function DayAxis({ ticks, now = 0 }: { ticks: readonly DayTick[]; now?: n
     now > 0 ? Math.max(0, Math.min(width - NOW_WIDTH, now * width - NOW_WIDTH / 2)) : 0;
   const names = useMemo(() => {
     if (width <= 0) return [];
+    if (clock) return clockNames(ticks, width, nowLeft);
     // Centres a day name cannot take without touching "Now".
     const taken = [nowLeft - 4 - DAY_HALF_WIDTH, nowLeft + NOW_WIDTH + 4 + DAY_HALF_WIDTH] as const;
     return ticks.flatMap((tick, index) => {
@@ -674,9 +865,16 @@ export function DayAxis({ ticks, now = 0 }: { ticks: readonly DayTick[]; now?: n
           Math.abs(side - middle) < Math.abs(best - middle) ? side : best,
         );
       }
-      return [{ key: tick.at, label: tick.label, left: centre - DAY_LABEL_WIDTH / 2 }];
+      return [
+        {
+          key: tick.at,
+          label: tick.label,
+          left: centre - DAY_LABEL_WIDTH / 2,
+          width: DAY_LABEL_WIDTH,
+        },
+      ];
     });
-  }, [ticks, width, nowLeft]);
+  }, [ticks, width, nowLeft, clock]);
   return (
     <View
       style={styles.axis}
@@ -691,12 +889,15 @@ export function DayAxis({ ticks, now = 0 }: { ticks: readonly DayTick[]; now?: n
       {ticks
         .filter((tick) => tick.at > 0)
         .map((tick) => (
-          <View key={tick.at} style={[styles.tick, { left: `${tick.at * 100}%` }]} />
+          <View
+            key={tick.at}
+            style={[styles.tick, tick.minor && styles.minorTick, { left: `${tick.at * 100}%` }]}
+          />
         ))}
       {names.map((name) => (
         <Text
           key={name.key}
-          style={[styles.axisText, styles.dayLabel, { left: name.left }]}
+          style={[styles.axisText, styles.dayLabel, { left: name.left, width: name.width }]}
           numberOfLines={1}
         >
           {name.label}
@@ -797,6 +998,22 @@ const styles = StyleSheet.create((theme) => ({
     borderTopColor: theme.colors.foreground,
   },
   dayLabel: { position: "absolute", top: 0, width: DAY_LABEL_WIDTH },
+  minorTick: { height: 2, opacity: 0.6 },
+  // Over the lane's past half, level with the lane itself.
+  pastNote: {
+    position: "absolute",
+    left: 0,
+    top: 0,
+    bottom: 0,
+    alignItems: "center",
+    justifyContent: "center",
+    pointerEvents: "none",
+  },
+  pastNoteText: {
+    color: theme.colors.foregroundExtraMuted,
+    fontSize: 10,
+    lineHeight: 12,
+  },
   tick: {
     position: "absolute",
     bottom: 0,

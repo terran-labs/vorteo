@@ -3,7 +3,7 @@ import { THREAD_FOLDER_ID_LABEL } from "@getpaseo/protocol/agent-labels";
 import { markDirectories } from "./directory-mark";
 import { threadLocation } from "./location";
 import { folderRailEntries } from "./rail";
-import { foldersToReveal } from "./reveal";
+import { foldedFolderAround, foldersAbove } from "./reveal";
 import { rollUpFolders } from "./rollup";
 import {
   buildFolderTree,
@@ -19,6 +19,7 @@ import {
 import {
   EMPTY_TREE_STATE,
   readTreeState,
+  treeFolderEntry,
   treeFolderIdForProject,
   treeFolderIdForSpace,
   type TreeFolder,
@@ -68,6 +69,7 @@ const RULE = {
     if (all.has("needs_input")) return "needs_input";
     return all.has("running") ? "running" : "done";
   },
+  wantsYou: (state: State) => state === "needs_input",
 };
 
 function key(id: string): string {
@@ -174,9 +176,9 @@ describe("the folder sidebar's rows", () => {
     ];
     const built = buildFolderTree({ tree, threads });
     const rollups = rollUpFolders(built, RULE);
-    expect(rollups.get("quiet")).toEqual({ state: null, threadCount: 0 });
+    expect(rollups.get("quiet")).toEqual({ state: null, threadCount: 0, wantsYou: false });
     // A subagent under its starter still counts, and its state reaches the folder.
-    expect(rollups.get("busy")).toEqual({ state: "needs_input", threadCount: 2 });
+    expect(rollups.get("busy")).toEqual({ state: "needs_input", threadCount: 2, wantsYou: true });
     expect(outline(tree, threads)).toEqual(["busy", "  working", "    asking", "quiet"]);
   });
 
@@ -286,12 +288,15 @@ describe("the folder sidebar's rows", () => {
         thread("loose"),
       ],
     });
-    // `homes` holds two places, so its preferred place decides; `mixed` has none and shows no icon.
+    // The preferred place of `homes` decides; `mixed` has none, holds two places and shows no icon.
     const marks = markDirectories(built, (folderId) => (folderId === "homes" ? "kitchen" : null));
     expect([...marks.folders]).toEqual([["homes", "kitchen"]]);
     expect([...marks.threads].sort()).toEqual(
       [key("permit"), key("one"), key("two"), key("loose")].sort(),
     );
+    // A preferred place decides even when no thread below works there.
+    const chosen = markDirectories(built, (folderId) => (folderId === "mixed" ? "garden" : null));
+    expect(chosen.folders.get("mixed")).toBe("garden");
     // Without a preferred place a folder of two places shows the plain folder icon.
     expect([...markDirectories(built).folders]).toEqual([["kitchen-jobs", "kitchen"]]);
     // The rail shows the top-level folders with the same icons.
@@ -306,8 +311,14 @@ describe("the folder sidebar's rows", () => {
       "homes",
       "kitchen-jobs",
     ]);
-    expect(foldersToReveal(cabinets, collapsed)).toEqual(["homes"]);
-    expect(foldersToReveal(thread("loose"), collapsed)).toEqual([]);
+    const folded = buildFolderTree({ tree: collapsed, threads: [cabinets, thread("loose")] });
+    expect(foldersAbove(folded, key("cabinets"))).toEqual(["homes", "kitchen-jobs"]);
+    expect(foldedFolderAround(folded, key("cabinets"), null)).toBe("homes");
+    // Focused on the folded folder its own row is gone and the thread shows.
+    expect(foldedFolderAround(folded, key("cabinets"), "homes")).toBeNull();
+    // With a file in front the Space's own folder is looked for instead of a thread.
+    expect(foldedFolderAround(folded, treeFolderEntry("kitchen-jobs"), null)).toBe("homes");
+    expect(foldersAbove(folded, key("loose"))).toEqual([]);
   });
 
   test("D2: a thread restored by hand from an archived folder is at the top for the header and the reveal too", () => {
@@ -321,9 +332,10 @@ describe("the folder sidebar's rows", () => {
     expect(outline(tree, [restored, inInner])).toEqual(["restored", "inner", "open"]);
     // The header and the reveal say the same: no path through a folder that is not drawn.
     expect(threadLocation(restored, tree).folderPath).toEqual([]);
-    expect(foldersToReveal(restored, tree)).toEqual([]);
+    const drawn = buildFolderTree({ tree, threads: [restored, inInner] });
+    expect(foldersAbove(drawn, key("restored"))).toEqual([]);
     expect(threadLocation(inInner, tree).folderPath.map((entry) => entry.id)).toEqual(["inner"]);
-    expect(foldersToReveal(inInner, tree)).toEqual(["inner"]);
+    expect(foldersAbove(drawn, key("in-inner"))).toEqual(["inner"]);
   });
 
   test("M11: a cached folder stored under a key that is not its id is left out, and the rest is drawn", () => {
@@ -356,6 +368,7 @@ describe("the folder sidebar's rows", () => {
     expect(rollUpFolders(built, RULE).get("f0")).toEqual({
       state: "needs_input",
       threadCount: depth,
+      wantsYou: true,
     });
     expect([...markDirectories(built).folders]).toEqual([["f0", "kitchen"]]);
   });

@@ -104,6 +104,23 @@ const HISTORY_PAGE_LIMIT = 100;
 // outran this window is re-anchored at its tail and reported as a gap.
 const MAX_HISTORY_PAGES = 5;
 
+// The first failure is tried again on the next scan, as a lost connection usually recovers. After
+// that each failure doubles the wait, so a history that cannot be read is not asked for on every
+// scan. A change to the thread ends the wait.
+const FAILURE_RETRY_BASE_MS = 60_000;
+const FAILURE_RETRY_MAX_MS = 60 * 60_000;
+
+interface FailedObservation {
+  change: string;
+  failures: number;
+  retryAt: number;
+}
+
+function retryDelay(failures: number): number {
+  if (failures < 2) return 0;
+  return Math.min(FAILURE_RETRY_BASE_MS * 2 ** (failures - 2), FAILURE_RETRY_MAX_MS);
+}
+
 const SavedSchema = z.object({
   updatedAt: z.string(),
   attentionTimestamp: z.string().nullable(),
@@ -165,6 +182,19 @@ function fingerprint(value: unknown): string {
   return createHash("sha256").update(JSON.stringify(value)).digest("hex");
 }
 
+/** The parts of a thread that the bridge reports besides its timeline. */
+function evidenceOf(agent: ObservedThread): string {
+  return fingerprint({
+    tasks: agent.tasks ?? [],
+    journal: agent.journal ?? [],
+    permissions: agent.pendingPermissions.map((permission) => permission.id),
+  });
+}
+
+function changeOf(agent: ObservedThread): string {
+  return `${agent.updatedAt}:${evidenceOf(agent)}`;
+}
+
 export class WorkspaceObserver {
   private disposed = false;
   private timer: ReturnType<typeof setTimeout> | null = null;
@@ -172,6 +202,7 @@ export class WorkspaceObserver {
   private busy = Promise.resolve();
   private online: boolean | null = null;
   private watchFailed = false;
+  private readonly failed = new Map<string, FailedObservation>();
   private readonly startedAt: string;
   private readonly source: ObservationSource;
 
@@ -305,12 +336,22 @@ export class WorkspaceObserver {
   }
 
   private async observeSafely(agent: ObservedThread, recovering: boolean): Promise<void> {
+    const failed = this.failed.get(agent.id);
+    // The saved observation error stays, so the gap is still reported while waiting.
+    if (failed && this.now() < failed.retryAt && failed.change === changeOf(agent)) return;
     try {
       await this.observe(agent, recovering);
+      this.failed.delete(agent.id);
       this.store.db
         .prepare("DELETE FROM observation_errors WHERE environment=? AND thread_id=?")
         .run(this.key, agent.id);
     } catch {
+      const failures = (failed?.failures ?? 0) + 1;
+      this.failed.set(agent.id, {
+        change: changeOf(agent),
+        failures,
+        retryAt: this.now() + retryDelay(failures),
+      });
       const occurredAt = new Date(this.now()).toISOString();
       this.store.db
         .prepare(
@@ -406,11 +447,7 @@ export class WorkspaceObserver {
     const saved = raw
       ? SavedSchema.parse(JSON.parse(z.object({ state: z.string() }).parse(raw).state))
       : null;
-    const evidence = fingerprint({
-      tasks: agent.tasks ?? [],
-      journal: agent.journal ?? [],
-      permissions: agent.pendingPermissions.map((permission) => permission.id),
-    });
+    const evidence = evidenceOf(agent);
     // Unchanged threads need no history, even while recovering: reading every
     // thread's timeline after a reconnect burst requests at the daemon.
     if (saved?.updatedAt === agent.updatedAt && saved.evidence === evidence) return;

@@ -330,6 +330,25 @@ export class ExecutionNodeRegistry {
     await this.save();
   }
 
+  /**
+   * Changes the name this Host shows for a node. The name is stored here, not on the node, so it
+   * works while the node is offline. Identity (node id, certificate, fingerprint) is untouched.
+   */
+  async renameNode(nodeId: string, label: string): Promise<NodeSummary> {
+    await this.ensureReady();
+    const rec = this.records.get(nodeId);
+    if (!rec) throw new Error(`Unknown execution node: ${nodeId}`);
+    const nextLabel = label.trim();
+    if (!nextLabel || nextLabel.length > 128) {
+      throw new Error("A node name must be between 1 and 128 characters.");
+    }
+    if (rec.label !== nextLabel) {
+      rec.label = nextLabel;
+      await this.save();
+    }
+    return buildNodeSummary(rec, this.witness.getCachedHead(rec.nodeId, rec.fingerprint));
+  }
+
   async listNodes(): Promise<NodeSummary[]> {
     await this.ensureReady();
     return Array.from(this.records.values()).map((r) =>

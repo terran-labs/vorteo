@@ -61,6 +61,7 @@ import { useSessionStore } from "@/stores/session-store";
 import { useWorkspace } from "@/stores/session-store-hooks";
 import { useSidebarViewStore } from "@/stores/sidebar-view-store";
 import { buildNewWorkspaceRoute } from "@/utils/host-routes";
+import { chooseFold } from "../state/choose-fold";
 import type { FolderSidebarThread } from "../state/folder-view-threads";
 import { isDaemonFullyLoaded } from "../state/fully-loaded";
 import { waitForSidebarSynced } from "../state/sidebar-acknowledgement";
@@ -501,6 +502,8 @@ export function useFolderRequestControls({
   // draw again for every thread update if it changed with the tree.
   const setAllFoldersCollapsed = useStableEvent((collapsed: boolean) => {
     if (isFolderSetupInFlight()) return;
+    // What this device lays over the saved folds would otherwise keep its folders as they are.
+    collapseAllSummary.collapsibleIds.forEach((folderId) => chooseFold({ folderId, collapsed }));
     const patch = setAllFoldersCollapsedPatch(
       readTreeState(useSidebarFolderStore.getState()),
       collapseAllSummary.collapsibleIds,

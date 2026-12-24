@@ -531,9 +531,7 @@ test("the owner orders accounts in Settings; the picker follows it and the panel
     await expect.poll(() => writes.length).toBe(3);
     expect(settings.accountOrderMoves).toEqual({ enabled: true, afterLast: "wait" });
     await expect.element(nextModel).toBeEnabled();
-    // Gateway spending waits under Advanced.
-    await page.getByTestId("usage-rollover-advanced").click();
-    await page.getByTestId("usage-rollover-gateways").getByRole("button").click();
+    await page.getByRole("button", { name: "Pay-per-use gateways: Never" }).click();
     await page.getByText("Only gateways the profile lists").click();
     await expect.poll(() => fixture.rollover?.gateways).toBe("profile");
     await nextModel.click();

@@ -264,13 +264,18 @@ for (const [label, width, height] of [
         .toBe(true);
 
       // The card collapses to its heading and remembers that across a reload.
+      // A folded section keeps its rows mounted and clips them out of sight.
       await page.getByTestId("global-open-questions-card-toggle").click();
-      await expect(page.getByTestId(`global-open-question-row-${asks[0]!.id}`)).not.toBeAttached();
+      await expect(
+        page.getByTestId(`global-open-question-row-${asks[0]!.id}`),
+      ).not.toBeInViewport();
       await page.reload();
       await expectComposerVisible(page, { timeout: 30_000 });
       if (width < 768) await openMobileAgentSidebar(page);
       await expect(page.getByTestId("global-open-questions-card")).toBeVisible();
-      await expect(page.getByTestId(`global-open-question-row-${asks[0]!.id}`)).not.toBeAttached();
+      await expect(
+        page.getByTestId(`global-open-question-row-${asks[0]!.id}`),
+      ).not.toBeInViewport();
       await page.getByTestId("global-open-questions-card-toggle").click();
 
       await page.getByTestId(`global-open-question-answer-${asks[0]!.id}`).click();

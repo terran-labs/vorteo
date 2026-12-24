@@ -1,7 +1,7 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import type { QueueSnapshot } from "@getpaseo/protocol/message-queue";
 import { QueueAttachmentStore } from "./attachments.js";
 import { MessageQueueStore } from "./store.js";
@@ -514,6 +514,33 @@ it.each(["ready", "cancelled"] as const)(
     }
   },
 );
+
+it("knows an earlier process's restart records without rereading every queue", async () => {
+  const root = await mkdtemp(join(tmpdir(), "paseo-restart-records-"));
+  const attachments = new QueueAttachmentStore(root);
+  const original = new MessageQueueService(new MessageQueueStore(root), attachments);
+  const store = new MessageQueueStore(root);
+  const replacement = new MessageQueueService(store, attachments);
+  try {
+    for (const id of ["held", "closed"]) await original.pause(id);
+    await original.captureRestartContinuation("held", "restart");
+    original.close();
+    await replacement.initialize();
+    const reads = vi.spyOn(store, "listAgentIds");
+    expect(await replacement.restartContinuationReleased("restart")).toBe(false);
+    expect(await replacement.releaseRestartContinuation("restart", "ready")).toBe(true);
+    expect(await replacement.restartContinuationHeld("held")).toBe(false);
+    expect(await replacement.restartContinuationReleased("restart")).toBe(true);
+    await replacement.captureRestartContinuation("closed", "next");
+    expect(await replacement.releaseRestartContinuation("next", "cancelled")).toBe(true);
+    expect(await replacement.restartContinuationHeld("closed")).toBe(false);
+    expect(reads).not.toHaveBeenCalled();
+  } finally {
+    original.close();
+    replacement.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
 
 it("keeps pause and manual stop authoritative through ready release and repeated capture", async () => {
   const root = await mkdtemp(join(tmpdir(), "paseo-restart-stop-"));

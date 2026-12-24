@@ -8,6 +8,7 @@ import { settingsStyles } from "@/styles/settings";
 import { toErrorMessage } from "@/utils/error-messages";
 import { buildSettingsSectionRoute } from "@/utils/host-routes";
 import { AgentProfilesSection } from "../settings/agent-profiles-section";
+import { LaunchSelfTestButton } from "./launch-self-test";
 import { ProfileLibraryEditor } from "./profile-library-editor";
 
 export function ProfileLibrarySection({
@@ -24,15 +25,18 @@ export function ProfileLibrarySection({
     return <AgentProfilesSection serverId={serverId} />;
   }
   return (
-    <ProfileLibraryEditor
-      serverId={serverId}
-      library={profiles.library}
-      revision={profiles.revision}
-      save={profiles.save}
-      unlink={profiles.unlink}
-      preserveWorkerSettings={profiles.data?.preserveWorkerSettings === true}
-      reassign={profiles.data?.profileReassign === true}
-    />
+    <>
+      <LaunchSelfTestButton serverId={serverId} />
+      <ProfileLibraryEditor
+        serverId={serverId}
+        library={profiles.library}
+        revision={profiles.revision}
+        save={profiles.save}
+        unlink={profiles.unlink}
+        preserveWorkerSettings={profiles.data?.preserveWorkerSettings === true}
+        reassign={profiles.data?.profileReassign === true}
+      />
+    </>
   );
 }
 

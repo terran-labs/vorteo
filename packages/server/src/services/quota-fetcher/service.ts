@@ -244,6 +244,14 @@ export class ProviderUsageService {
     return null;
   }
 
+  /**
+   * Adds each window's last three hours of one-minute samples to a list about to be sent to a
+   * client that asked for them. Reads only what is already recorded: no provider is asked again.
+   */
+  withRecentHistory(providers: readonly ProviderUsage[]): ProviderUsage[] {
+    return this.history.withRecent(providers, this.now());
+  }
+
   private handOut(result: ProviderUsageListResult): ProviderUsageListResult {
     const { overlay } = this;
     return overlay ? { ...result, providers: result.providers.map(overlay) } : result;

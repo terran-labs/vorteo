@@ -93,7 +93,11 @@ function fixture() {
   const file = join(directory, "state.sqlite");
   const store = new BridgeStore(file);
   const requests: WebhookRequest[] = [];
-  const now = () => Date.parse(start);
+  let clock = Date.parse(start);
+  const now = () => clock;
+  const advance = (ms: number) => {
+    clock += ms;
+  };
   const events = new BridgeEvents(
     store,
     async (request) => {
@@ -119,7 +123,7 @@ function fixture() {
       .map((row) => JSON.parse(String(row.body)))
       .filter((event) => event.data.threadId !== null);
   }
-  return { store, events, source, observer, requests, activity, now };
+  return { store, events, source, observer, requests, activity, now, advance };
 }
 const subscription = {
   name: "vorteo.attention",
@@ -218,6 +222,28 @@ it("reports history failures per thread, retries them, and continues observing o
   expect(test.store.db.prepare("SELECT * FROM observation_errors").all()).toHaveLength(1);
   test.source.brokenThread = null;
   await test.observer.reconcile();
+  expect(test.store.db.prepare("SELECT * FROM observation_errors").all()).toHaveLength(0);
+});
+
+it("asks ever less often for a history that stays unreadable, until the thread changes", async () => {
+  const test = fixture();
+  test.source.agents = [thread("broken", { updatedAt: later })];
+  test.source.brokenThread = "broken";
+  const scanFor = async (minutes: number) => {
+    const before = test.source.cursors.length;
+    for (let scan = 0; scan < minutes * 12; scan++) {
+      await test.observer.reconcile();
+      test.advance(5_000);
+    }
+    return test.source.cursors.length - before;
+  };
+  // An hour is 720 scans, and each one used to ask.
+  expect(await scanFor(60)).toBeLessThanOrEqual(8);
+  expect(test.store.db.prepare("SELECT * FROM observation_errors").all()).toHaveLength(1);
+  expect(await scanFor(1)).toBe(0);
+  test.source.brokenThread = null;
+  test.source.agents[0].updatedAt = "2026-10-11T12:02:00.000Z";
+  expect(await scanFor(1)).toBe(1);
   expect(test.store.db.prepare("SELECT * FROM observation_errors").all()).toHaveLength(0);
 });
 

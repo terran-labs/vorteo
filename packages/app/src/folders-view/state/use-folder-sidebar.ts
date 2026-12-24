@@ -6,6 +6,7 @@ import {
   type FolderSidebarActions,
 } from "@/folders-view/model/actions";
 import { markDirectories, type DirectoryMarks } from "@/folders-view/model/directory-mark";
+import { threadWantsYou } from "@/components/sidebar/thread-outline-model";
 import { rollUpFolders, type FolderRollup } from "@/folders-view/model/rollup";
 import {
   buildFolderTree,
@@ -33,6 +34,7 @@ import { useSessionStore, type Agent } from "@/stores/session-store";
 import { STATUS_KEY_ORDER, type SidebarStatusKeyState } from "@/utils/sidebar-agent-state";
 import { folderCreations } from "./create-before-file";
 import { rollUpFolderStatus } from "./folder-status";
+import { useFolderSummaries, type FolderSummaries } from "./folder-summaries";
 import {
   folderPinnedThreads,
   sameFolderSidebarThread,
@@ -41,6 +43,8 @@ import {
 } from "./folder-view-threads";
 import { holdFolderSidebarActions } from "./held-actions";
 import { createUnchangedKeeper } from "./keep-unchanged";
+import { chooseFold } from "./choose-fold";
+import { useDrawnTreeState } from "./use-drawn-tree-state";
 import { isFolderSetupInFlight } from "./use-folder-setup";
 import { newEditId } from "./edit-id";
 
@@ -55,6 +59,8 @@ interface FolderSidebarPresentation {
 export interface FolderSidebar extends FolderSidebarPresentation {
   treeState: TreeState;
   tree: FolderTree<FolderSidebarThread>;
+  /** What each folded folder says for everything in it, by folder id. */
+  summaries: FolderSummaries;
   actions: FolderSidebarActions;
 }
 
@@ -66,6 +72,7 @@ export function presentFolderSidebar(
     rows: flattenFolderTree(tree),
     rollups: rollUpFolders(tree, {
       stateOf: (thread) => thread.row.state,
+      wantsYou: threadWantsYou,
       rollUp: rollUpFolderStatus,
     }),
     marks: markDirectories(tree, preferredPlaceKey),
@@ -165,6 +172,10 @@ function useFolderSidebarActions(shown: {
         if (folderId !== null) folderCreations.noteCreated(folderId);
         return folderId;
       },
+      setFolderCollapsed(input) {
+        chooseFold(input);
+        return editable.setFolderCollapsed(input);
+      },
     };
     return holdFolderSidebarActions(tracked, isFolderSetupInFlight);
   }, []);
@@ -248,17 +259,18 @@ export function useBuiltFolderSidebar({
   const threadOrder = useThreadOrder(threads);
   // Until the Host says, a list is drawn as a current Host keeps it, so connecting moves nothing.
   const keepsSpots = useSidebarSyncStatus((state) => state.threadSpotSupport !== "unsupported");
+  const drawnState = useDrawnTreeState(treeState);
   const tree = useMemo(
     () =>
       buildFolderTree({
-        tree: treeState,
+        tree: drawnState,
         threads,
         pinnedThreads,
         threadOrder,
         helperOrder: byNeedThenNewest,
         keepsSpots,
       }),
-    [keepsSpots, pinnedThreads, threadOrder, treeState, threads],
+    [drawnState, keepsSpots, pinnedThreads, threadOrder, threads],
   );
   const projectKeysByPlace = useMemo(() => {
     const byServer = new Map<string, Map<string, string>>();
@@ -286,7 +298,13 @@ export function useBuiltFolderSidebar({
     [tree, treeState.folderPlaces, projectKeysByPlace],
   );
 
+  const summaries = useFolderSummaries({
+    tree,
+    agentsByServer,
+    pendingArchiveByServer,
+    workspaceEntries,
+  });
   const actions = useFolderSidebarActions({ tree, threads });
 
-  return { treeState, tree, ...presentation, actions };
+  return { treeState, tree, ...presentation, summaries, actions };
 }

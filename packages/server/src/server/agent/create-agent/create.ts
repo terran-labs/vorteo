@@ -791,6 +791,64 @@ async function admitAndCreateAgent(
   dependencies: CreateAgentCommandDependencies,
   input: CreateAgentCommandInput,
 ) {
+  const admitted = await admitLaunch(dependencies, input);
+  const { resolved, nodeLaunch } = admitted;
+  dependencies = admitted.dependencies;
+  markLaunchStage(input, "register");
+  const snapshot = await dependencies.agentManager.createAgent(
+    resolved.config,
+    input.kind === "session" ? input.agentId : undefined,
+    // The caller bounded these Nodes; registration checks it again (detached and lead launches).
+    // A thread that starts with no Nodes has nothing to narrow.
+    nodeLaunch.caller && resolved.config.attachedNodeIds?.length
+      ? { ...resolved.createOptions, launchCallerAgentId: nodeLaunch.caller.id }
+      : resolved.createOptions,
+  );
+  return finishAdmittedCreate(dependencies, input, resolved, snapshot);
+}
+
+/**
+ * What the launch check leaves out. Kept beside `admitLaunch`, which is everything it covers.
+ */
+export const LAUNCH_CHECK_NEVER_COVERED: readonly string[] = [
+  "Creating a new workspace or worktree: the check uses the caller's own workspace.",
+  "A worker sent to another Host with serverId.",
+];
+export const LAUNCH_CHECK_NOT_COVERED: readonly string[] = [
+  "Registering the thread and starting the provider's process, including the second Node check made at registration.",
+  "The first prompt, so a quota or sign-in refusal on the first turn.",
+  ...LAUNCH_CHECK_NEVER_COVERED,
+];
+
+/**
+ * Runs a thread's launch through every refusal short of registering it: the preset fence,
+ * profile admission and resolution, shared validation, policy, quota reserve, sign-in, and Node
+ * selection and pinning. Throws what the launch would throw, with its stage noted on the error.
+ * Creates no thread, workspace or worktree, so it needs an existing workspace, like a lead
+ * preview. Policy capture may open a provider's draft session to read its skills, as a launch does.
+ */
+export async function checkAgentLaunch(
+  dependencies: CreateAgentCommandDependencies,
+  input: CreateAgentFromMcpInput,
+): Promise<void> {
+  try {
+    if (!input.workspaceId || input.worktree)
+      throw new Error("A launch check needs an existing workspace and no new worktree.");
+    await admitLaunch(dependencies, input);
+  } catch (error) {
+    noteLaunchFailureStage(error, launchStageOf(input));
+    throw error;
+  } finally {
+    // A check starts nothing, so it must not count against an account.
+    releaseWorkerSpread(input);
+  }
+}
+
+/** Every refusal before registration, shared by a real launch and the launch check. */
+async function admitLaunch(
+  dependencies: CreateAgentCommandDependencies,
+  input: CreateAgentCommandInput,
+) {
   if (input.kind === "mcp" && input.leadLaunch?.phase === "prepare")
     throw new Error("A lead launch preview never creates a thread.");
   markLaunchStage(input, "fence");
@@ -815,16 +873,15 @@ async function admitAndCreateAgent(
     registry: dependencies.executionNodes,
     logger: dependencies.logger,
   });
-  markLaunchStage(input, "register");
-  const snapshot = await dependencies.agentManager.createAgent(
-    resolved.config,
-    input.kind === "session" ? input.agentId : undefined,
-    // The caller bounded these Nodes; registration checks it again (detached and lead launches).
-    // A thread that starts with no Nodes has nothing to narrow.
-    nodeLaunch.caller && resolved.config.attachedNodeIds?.length
-      ? { ...resolved.createOptions, launchCallerAgentId: nodeLaunch.caller.id }
-      : resolved.createOptions,
-  );
+  return { dependencies, resolved, nodeLaunch };
+}
+
+function finishAdmittedCreate(
+  dependencies: CreateAgentCommandDependencies,
+  input: CreateAgentCommandInput,
+  resolved: ResolvedCreateAgent,
+  snapshot: ManagedAgent,
+) {
   // The owner pressed this account for the new thread in his own app: its later turns may go past
   // the plan on readable paid usage under every "When a plan runs out" setting
   // (account-quota-gate.ts). Only the owner app's new thread counts (routeProfile, set by

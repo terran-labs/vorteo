@@ -1919,6 +1919,8 @@ export const fr: TranslationResources = {
     folders: {
       actions: {
         menu: "Actions du dossier",
+        collapse: "Replier {{name}}",
+        expand: "Déplier {{name}}",
         newFolder: "Nouveau dossier",
         newWorkspaceFolder: "Nouveau dossier d'espaces de travail",
         newSubfolder: "Nouveau dossier à l'intérieur",

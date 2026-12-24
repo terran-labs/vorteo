@@ -499,6 +499,7 @@ export function WorkspaceThreadLine({
     content: ReactNode;
     pages?: readonly MenuPageDefinition[];
     width?: number;
+    onOpenChange?: (open: boolean) => void;
   };
 }) {
   const { t } = useTranslation();
@@ -513,7 +514,7 @@ export function WorkspaceThreadLine({
     title: resolveAgentLabel(row.title) ?? t("sidebar.threads.untitled"),
   });
   return (
-    <ContextMenu>
+    <ContextMenu onOpenChange={contextMenu?.onOpenChange}>
       <WorkspaceThreadLineBody
         serverId={serverId}
         row={row}
@@ -657,6 +658,8 @@ function WorkspaceThreadLineBody({
     migratedTooltip,
     projectName,
   });
+  // A docked outlined line cuts a long title and shows no word, so its tooltip gives both.
+  const tooltipDetails = description ? `${tooltipLabel} · ${description}` : tooltipLabel;
   const handlePress = useCallback(() => {
     onBeforeNavigate?.();
     navigateToAgent({ serverId, agentId: row.agentId });
@@ -753,7 +756,11 @@ function WorkspaceThreadLineBody({
           <TooltipContent>
             <View style={styles.tip}>
               <StatusMark state={row.state} surface="popover" />
-              <TooltipText label={tooltipLabel} description={description} />
+              {docked && outlined ? (
+                <TooltipText label={title} description={tooltipDetails} />
+              ) : (
+                <TooltipText label={tooltipLabel} description={description} />
+              )}
             </View>
           </TooltipContent>
         </Tooltip>
@@ -826,7 +833,8 @@ const styles = StyleSheet.create((theme) => ({
     flex: 1,
     minWidth: 0,
     color: theme.colors.foregroundMuted,
-    fontSize: theme.fontSize.sm,
+    // Standard themes read thread names at the size of the rows around them; Strata keeps its own.
+    fontSize: theme.docked ? theme.fontSize.sm : theme.fontSize.base,
   },
   titleLit: {
     color: theme.colors.foreground,

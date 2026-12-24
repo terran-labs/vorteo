@@ -23120,6 +23120,60 @@ test("clears a failed capture barrier and retries it without replaying interrupt
   }
 });
 
+test("cancelling an unfinished capture frees messages without waiting for it", async () => {
+  const path = mkdtempSync(join(tmpdir(), "restart-abandoned-capture-"));
+  const fixture = await createControlledInterruptFixture({
+    name: "restart-abandoned-capture",
+    agentId: randomUUID(),
+    turnId: "working",
+    interrupt: async () => {},
+  });
+  const queue = new MessageQueueService(
+    new MessageQueueStore(path),
+    new QueueAttachmentStore(path),
+  );
+  fixture.manager.setMessageQueueControl(queue);
+  const saving = deferred<void>();
+  const saved = deferred<void>();
+  const hold = queue.captureRestartContinuation.bind(queue);
+  vi.spyOn(queue, "captureRestartContinuation").mockImplementationOnce(async (...args) => {
+    await hold(...args);
+    saving.resolve();
+    await saved.promise;
+  });
+  try {
+    await fixture.startForegroundRun();
+    const request = randomUUID();
+    const capture = fixture.manager.captureRestartContinuation(request);
+    const refused = expect(capture).rejects.toThrow("cancelled");
+    await saving.promise;
+    const release = fixture.manager.releaseRestartContinuation(request, "cancelled");
+    // A coordinator retry may not start the capture again behind its cancellation.
+    saved.resolve();
+    await refused;
+    await expect(fixture.manager.captureRestartContinuation(request)).rejects.toThrow("cancelled");
+    expect(await release).toBe(true);
+    expect(fixture.manager.isRestartDraining()).toBe(false);
+    // The thread that was already saved is free again, and was told nothing.
+    expect(await queue.restartContinuationHeld(fixture.agentId)).toBe(false);
+    expect((await queue.read(fixture.agentId)).items).toEqual([]);
+
+    // A capture still waiting to look anything up ends at once.
+    vi.spyOn(queue, "restartContinuationReleased").mockReturnValueOnce(new Promise(() => {}));
+    const next = randomUUID();
+    const stuck = expect(fixture.manager.captureRestartContinuation(next)).rejects.toThrow(
+      "cancelled",
+    );
+    expect(await fixture.manager.releaseRestartContinuation(next, "cancelled")).toBe(true);
+    await stuck;
+    expect(fixture.manager.isRestartDraining()).toBe(false);
+  } finally {
+    queue.close();
+    await fixture.cleanup();
+    rmSync(path, { recursive: true, force: true });
+  }
+});
+
 test("lets a replacement cancel an unknown cause without claiming its intent", async () => {
   const path = mkdtempSync(join(tmpdir(), "restart-unknown-cause-"));
   const manager = new AgentManager({ clients: {}, logger });

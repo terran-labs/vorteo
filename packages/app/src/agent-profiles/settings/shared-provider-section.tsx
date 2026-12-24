@@ -28,7 +28,15 @@ export function SharedProviderSection({
   provider,
   embedded = false,
   listProviderType,
+  request = null,
+  onRequestHandled,
 }: {
+  /**
+   * Embedded only: the provider header's menu asked for the model upgrade review or the model
+   * defaults editor. The card shows neither as a row; this opens the dialog once profiles load.
+   */
+  request?: "upgrades" | "defaults" | null;
+  onRequestHandled?: () => void;
   serverId: string;
   provider: string;
   /**
@@ -281,6 +289,15 @@ export function SharedProviderSection({
 
   const openReview = useCallback(() => setReviewing(true), []);
   const closeReview = useCallback(() => setReviewing(false), []);
+  useEffect(() => {
+    if (!request || !shared || pending) return;
+    if (request === "upgrades") openReview();
+    else openDefaults();
+    onRequestHandled?.();
+  }, [request, shared, pending, openReview, openDefaults, onRequestHandled]);
+  const reviewDialog = reviewing ? (
+    <ModelUpgradeReview serverId={serverId} provider={provider} onClose={closeReview} />
+  ) : null;
   const review = (
     <View style={settingsStyles.row}>
       <View style={settingsStyles.rowContent}>
@@ -303,13 +320,8 @@ export function SharedProviderSection({
   if (embedded && listProviderType && library)
     return (
       <View testID="shared-provider-profiles">
-        {review}
-        <ProviderProfilesReadOnly
-          providerType={listProviderType}
-          library={library}
-          entries={entries}
-        />
-        <View testID="shared-provider-settings">{defaultsRow(false)}</View>
+        <ProviderProfilesReadOnly providerType={listProviderType} library={library} />
+        {reviewDialog}
         {editor}
       </View>
     );
@@ -317,7 +329,6 @@ export function SharedProviderSection({
   if (embedded)
     return (
       <View testID="shared-provider-profiles">
-        {review}
         <SettingsExpansionHeader
           title="Profiles"
           info={profilesInfo}
@@ -331,8 +342,8 @@ export function SharedProviderSection({
         )}
         {renderGroups(inline, false, openWorkflow, false)}
         {overflowRow}
-        <View testID="shared-provider-settings">{defaultsRow(false)}</View>
         {allSheet}
+        {reviewDialog}
         {editor}
       </View>
     );

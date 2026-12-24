@@ -44,7 +44,7 @@ function reportSidebarScrollOffset(offset: number): void {
 
 /**
  * Tracks whether the active sidebar list is scrolled down and exposes a smooth, rapid scroll-to-top
- * handler for the sidebar toolbar's double-caret button.
+ * handler for the pinned icon row and, where that row is absent, the toolbar's double-caret button.
  */
 export const useSidebarScrollTop = create<SidebarScrollTopState>((set) => ({
   scrolled: false,
@@ -63,11 +63,18 @@ function prefersReducedMotion(): boolean {
   );
 }
 
-/** Smoothly and rapidly (~220ms ease-out) scrolls a web container back to the top. */
-export function animateElementScrollToTop(node: HTMLElement, onComplete?: () => void): () => void {
+/**
+ * Smoothly and rapidly (~220ms ease-out) scrolls a web container to `end`, until the owner scrolls
+ * or presses. Returns the cancel.
+ */
+export function animateElementScroll(
+  node: HTMLElement,
+  end: number,
+  onComplete?: () => void,
+): () => void {
   const start = node.scrollTop;
-  if (start <= 0 || prefersReducedMotion() || typeof requestAnimationFrame !== "function") {
-    node.scrollTop = 0;
+  if (start === end || prefersReducedMotion() || typeof requestAnimationFrame !== "function") {
+    node.scrollTop = end;
     onComplete?.();
     return () => {};
   }
@@ -97,7 +104,7 @@ export function animateElementScrollToTop(node: HTMLElement, onComplete?: () => 
     const elapsed = Math.max(0, now - startTime);
     const progress = Math.min(1, elapsed / SCROLL_TOP_DURATION_MS);
     const eased = 1 - (1 - progress) ** 3;
-    node.scrollTop = progress >= 1 ? 0 : Math.round(start * (1 - eased));
+    node.scrollTop = progress >= 1 ? end : Math.round(start + (end - start) * eased);
     if (progress < 1) {
       frameId = requestAnimationFrame(step);
     } else {
@@ -110,7 +117,7 @@ export function animateElementScrollToTop(node: HTMLElement, onComplete?: () => 
   return cancel;
 }
 
-/** Connects a sidebar ScrollView / FlatList to the toolbar's scroll-to-top button. */
+/** Connects a sidebar ScrollView / FlatList to the sidebar's scroll-to-top controls. */
 export function useSidebarScrollTopController(
   forwardOnScroll?: (event: NativeSyntheticEvent<NativeScrollEvent>) => void,
   enabled = true,
@@ -146,7 +153,7 @@ export function useSidebarScrollTopController(
     if (isWeb && typeof HTMLElement !== "undefined") {
       const node = target.getScrollableNode?.();
       if (node instanceof HTMLElement) {
-        cancelAnimRef.current = animateElementScrollToTop(node, () => {
+        cancelAnimRef.current = animateElementScroll(node, 0, () => {
           cancelAnimRef.current = null;
           setScrolled(false);
           reportSidebarScrollOffset(0);
