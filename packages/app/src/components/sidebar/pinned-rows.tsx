@@ -4,6 +4,7 @@ import { Text, View } from "react-native";
 import { PinOff } from "lucide-react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useShallow } from "zustand/shallow";
+import { getThreadFolderLabel, THREAD_FOLDER_ID_LABEL } from "@getpaseo/protocol/agent-labels";
 import { resolveAgentLabel } from "@/agent-presentation";
 import type {
   DraggableListDragHandleProps,
@@ -478,14 +479,19 @@ function useNamedGroups({
       folderForward: state.folderForward,
     })),
   );
-  const labels = useSessionStore(
+  // Every message brings a thread new labels that say the same, so only the folder's is followed.
+  const folderLabels = useSessionStore(
     useShallow((state) =>
-      threads.map((thread) => state.sessions[thread.serverId]?.agents.get(thread.agentId)?.labels),
+      threads.map((thread) =>
+        getThreadFolderLabel(state.sessions[thread.serverId]?.agents.get(thread.agentId)?.labels),
+      ),
     ),
   );
   const top = t("sidebar.folders.dialogs.topLevel");
   return useMemo(() => {
-    const labelsByKey = new Map(threads.map((thread, index) => [thread.key, labels[index]]));
+    const folderLabelByKey = new Map(
+      threads.map((thread, index) => [thread.key, folderLabels[index]]),
+    );
     const entries = new Map(workspaces.map((entry) => [entry.workspaceKey, entry]));
     // A Host without folders keeps its threads in workspaces.
     const placeOf = filing.treeFolders
@@ -493,7 +499,10 @@ function useNamedGroups({
           threads,
           tree: readTreeState(filing),
           pinnedWorkspaces: entries,
-          labelsOf: (thread) => labelsByKey.get(thread.key),
+          labelsOf: (thread) => {
+            const label = folderLabelByKey.get(thread.key);
+            return label === undefined ? null : { [THREAD_FOLDER_ID_LABEL]: label };
+          },
         })
       : (thread: PinnedSidebarThread) => workspacePlace(thread.workspaceKey);
     const groups = groupPins({
@@ -514,7 +523,7 @@ function useNamedGroups({
       const entry = entries.get(id) ?? group.threads[0]?.workspaceEntry;
       return { group, name: entry ? workspaceName(entry) : "", entry };
     });
-  }, [filing, folders, labels, savedOrder, threads, top, workspaces]);
+  }, [filing, folderLabels, folders, savedOrder, threads, top, workspaces]);
 }
 
 const groupKey = (item: NamedGroup): string => item.group.place.key;
