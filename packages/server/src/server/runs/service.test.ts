@@ -1,4 +1,4 @@
-import { mkdtemp, rm, symlink } from "node:fs/promises";
+import { appendFile, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
@@ -172,7 +172,8 @@ it("runs a saved graph from a thread's call to its end, and across a daemon rest
   expect(await first.service.viewRun(runId, { agentId: "stranger", labels: {} })).toBeNull();
   const poser = { ...threadOf(build), agentId: "thread-Poser" };
   expect((await first.service.finishStep(poser, DONE)).kind).toBe("refused");
-  expect((await first.service.stopRun(runId, "stranger")).kind).toBe("refused");
+  const stranger = { kind: "thread", agentId: "stranger" } as const;
+  expect((await first.service.stopRun(runId, stranger)).kind).toBe("refused");
 
   expect(await first.service.finishStep(threadOf(build), DONE)).toEqual({ kind: "accepted" });
   expect(await first.service.finishStep(threadOf(build), DONE)).toEqual({
@@ -261,6 +262,45 @@ it("asks again when a question could not be put to You the first time", async ()
   const again = daemon.starts[1].ticket;
   await daemon.report.trouble(verdict.runId, again, "failed", "The account signed out.");
   await expect.poll(() => daemon.waits).toEqual([5_000, 5_000]);
+});
+
+it("lists every run for the owner, the damaged ones too, and lets the owner stop any of them", async () => {
+  const daemon = boot();
+  await daemon.service.saveGraph(DRAFT);
+  const start = async (runKey: string) => {
+    clock += 1_000;
+    const verdict = await daemon.service.startRun({ ...START, runKey });
+    if (verdict.kind !== "started") throw new Error(verdict.kind);
+    await expect
+      .poll(async () => (await daemon.service.summarizeRun(verdict.runId))?.threadIds)
+      .toEqual(["thread-Build"]);
+    return verdict.runId;
+  };
+  const stopped = await start("stopped");
+  const badMove = await start("bad move");
+  const badStart = await start("bad start");
+  const atWork = await start("at work");
+  await appendFile(path.join(home, "runs", badMove, "moves.jsonl"), "not a move\n");
+  await writeFile(path.join(home, "runs", badStart, "run.json"), "{}");
+
+  const heard: string[] = [];
+  daemon.service.onChange((runId) => heard.push(runId));
+  expect(await daemon.service.stopRun(stopped, { kind: "owner" })).toEqual({ kind: "stopping" });
+  await expect
+    .poll(() => daemon.service.summarizeRun(stopped))
+    .toMatchObject({ state: "ended", endKind: "stopped", stoppedBy: "owner" });
+  expect(new Set(heard)).toEqual(new Set([stopped]));
+
+  // The limit leaves out ended runs only.
+  const { runs, truncated } = await daemon.service.listRuns(1);
+  expect(truncated).toBe(true);
+  expect(runs).toMatchObject([
+    { runId: atWork, state: "working", startedByAgentId: "starter" },
+    { runId: badMove, state: "damaged", startedByAgentId: "starter" },
+    { runId: badStart, state: "damaged" },
+  ]);
+  expect(await daemon.service.showRun(badMove)).toMatchObject({ state: "damaged", nodes: [] });
+  expect(await daemon.service.showRun("run-missing")).toBeNull();
 });
 
 /** The claims as every Host sees them. It outlives a daemon, as GitHub does. */

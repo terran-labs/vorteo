@@ -235,7 +235,10 @@ export function createGraphRunTools({
       inputSchema: runInput,
       handler: async (input) => {
         const caller = requireCaller();
-        const verdict = await runs.stopRun(runInput.parse(input).runId, caller.id);
+        const verdict = await runs.stopRun(runInput.parse(input).runId, {
+          kind: "thread",
+          agentId: caller.id,
+        });
         if (verdict.kind === "refused") {
           return result({ status: "refused", message: verdict.reason });
         }

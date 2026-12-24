@@ -503,6 +503,10 @@ export type DaemonEvent =
       type: "schedule.changed";
       payload: Extract<SessionOutboundMessage, { type: "schedule.changed" }>["payload"];
     }
+  | {
+      type: "graph.run.changed";
+      payload: Extract<SessionOutboundMessage, { type: "graph.run.changed" }>["payload"];
+    }
   | { type: "error"; message: string };
 
 export type DaemonEventHandler = (event: DaemonEvent) => void;
@@ -8381,6 +8385,7 @@ export class DaemonClient {
     ) {
       throw new Error("Update the host to observe usage changes.");
     }
+    if (events.includes("graph.run.changed")) this.requireGraphRuns();
   }
 
   async changeSidebarState(change: SidebarStateChange) {
@@ -8654,6 +8659,41 @@ export class DaemonClient {
     }
     return this.sendNamespacedCorrelatedSessionRequest<"heavy_jobs.get_status.response">({
       message: { type: "heavy_jobs.get_status.request" },
+    });
+  }
+
+  private requireGraphRuns(): void {
+    // COMPAT(graphRuns): added 2026-12-24. Not only for older hosts: a host whose configuration
+    // leaves graph runs off does not advertise them either, so this gate stays.
+    if (this.lastServerInfoMessage?.features?.graphRuns !== true) {
+      throw new Error("Graph runs are not available on this host.");
+    }
+  }
+
+  /** Runs of saved graphs, newest first. Follow them with `observeEvents(["graph.run.changed"])`. */
+  async listGraphRuns(options?: { limit?: number }) {
+    this.requireGraphRuns();
+    return this.sendNamespacedCorrelatedSessionRequest<"graph.run.list.response">({
+      message: {
+        type: "graph.run.list.request",
+        ...(options?.limit === undefined ? {} : { limit: options.limit }),
+      },
+    });
+  }
+
+  /** One run with every step of its graph. */
+  async getGraphRun(runId: string) {
+    this.requireGraphRuns();
+    return this.sendNamespacedCorrelatedSessionRequest<"graph.run.get.response">({
+      message: { type: "graph.run.get.request", runId },
+    });
+  }
+
+  /** Stops a run and the steps it has at work. The host refuses any app but the owner's own. */
+  async stopGraphRun(runId: string) {
+    this.requireGraphRuns();
+    return this.sendNamespacedCorrelatedSessionRequest<"graph.run.stop.response">({
+      message: { type: "graph.run.stop.request", runId },
     });
   }
 
@@ -10699,6 +10739,8 @@ export class DaemonClient {
           type: "schedule.changed",
           payload: msg.payload,
         };
+      case "graph.run.changed":
+        return { type: "graph.run.changed", payload: msg.payload };
       default:
         return null;
     }

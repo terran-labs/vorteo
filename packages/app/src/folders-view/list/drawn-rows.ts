@@ -107,6 +107,7 @@ export interface DrawnFinishedRow extends DrawnRow {
   kind: "finished";
   starterKey: string;
   threads: readonly FolderSidebarThread[];
+  ofRun: boolean;
   open: boolean;
 }
 
@@ -137,6 +138,8 @@ export type DrawnFolderListRow =
 export interface OpenThreadInList {
   selection: ActiveWorkspaceSelection | null;
   thread: OpenThread;
+  /** The run whose drawing is on screen, which has a page of its own outside any workspace. */
+  run?: { serverId: string; open: OpenThread } | null;
 }
 
 interface DrawFolderRowsInput {
@@ -159,6 +162,13 @@ interface DrawFolderRowsInput {
   focusedThread: FolderTreeThreadNode<FolderSidebarThread> | null;
 }
 
+/** A run and the thread doing its step are one piece of work, so the counts take the thread. */
+function isCountedByItsStep({ thread, helpers }: FolderTreeThreadNode<FolderSidebarThread>) {
+  return (
+    thread.isRun === true && helpers.some((step) => step.thread.row.state === thread.row.state)
+  );
+}
+
 function threadsBelow(
   { key, node }: FolderViewThreadRow<FolderSidebarThread>,
   { openedThreads, focusedThread }: DrawFolderRowsInput,
@@ -169,14 +179,16 @@ function threadsBelow(
   }
   let fold: ThreadsBelow["fold"] = openedThreads[key] === true ? "open" : "folded";
   if (key === focusedThread?.key) fold = "focused";
-  const states = threadWithHelpers(node)
-    .slice(1)
+  const below = threadWithHelpers(node).slice(1);
+  const states = below.map(({ thread }) => thread.row.state);
+  const counted = below
+    .filter((entry) => !isCountedByItsStep(entry))
     .map(({ thread }) => thread.row.state);
   return {
     fold,
-    count: states.length,
-    needYou: states.filter(threadWantsYou).length,
-    working: states.filter((state) => state === "running").length,
+    count: counted.length,
+    needYou: counted.filter(threadWantsYou).length,
+    working: counted.filter((state) => state === "running").length,
     // Each thread's count already holds what is under it.
     questionsBelow: node.helpers.reduce((sum, helper) => sum + (helper.thread.ownerWait ?? 0), 0),
     state: fold === "folded" ? rollUpFolderStatus([own, ...states]) : own,
@@ -186,8 +198,13 @@ function threadsBelow(
 /** The open thread for the rows it changes: its own and those above it. */
 function openThreadOf(
   thread: FolderSidebarThread,
-  { selection, thread: open }: OpenThreadInList,
+  { selection, thread: open, run }: OpenThreadInList,
 ): OpenThread {
+  if (thread.isRun) {
+    return run?.serverId === thread.serverId && run.open.agentId === thread.id
+      ? run.open
+      : NO_OPEN_THREAD;
+  }
   const inOpenSpace =
     selection?.serverId === thread.serverId && selection.workspaceId === thread.workspaceId;
   const drawsIt = open.agentId === thread.id || open.ancestorIds.has(thread.id);
@@ -228,8 +245,8 @@ export function drawFolderRows(input: DrawFolderRowsInput): DrawnFolderListRow[]
       };
     }
     if (row.kind === "finished") {
-      const { under: starterKey, threads, open } = row;
-      return { kind: "finished", key, depth, level, starterKey, threads, open };
+      const { under: starterKey, threads, ofRun, open } = row;
+      return { kind: "finished", key, depth, level, starterKey, threads, ofRun, open };
     }
     if (row.kind === "filter") {
       const { under: starterKey, filter, counts } = row;

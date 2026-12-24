@@ -46,6 +46,13 @@ const troubleAnswer = z.discriminatedUnion("choice", [
 ]);
 export type TroubleAnswer = z.infer<typeof troubleAnswer>;
 
+/** Who pressed Stop. */
+const stoppedBySchema = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("owner") }),
+  z.strictObject({ kind: z.literal("thread"), agentId: z.string().min(1) }),
+]);
+export type StoppedBy = z.infer<typeof stoppedBySchema>;
+
 const moveBody = z.discriminatedUnion("move", [
   z.strictObject({ move: z.literal("about-to-start"), ticket: ticketSchema }),
   z.strictObject({ move: z.literal("started"), ticket: ticketSchema, link: stepLink }),
@@ -85,7 +92,8 @@ const moveBody = z.discriminatedUnion("move", [
   z.strictObject({ move: z.literal("you-answered"), place, answer: troubleAnswer }),
   z.strictObject({ move: z.literal("paused") }),
   z.strictObject({ move: z.literal("resumed") }),
-  z.strictObject({ move: z.literal("stop-pressed") }),
+  /** `by` is absent when Vorteo stopped the run itself, and in records from before it was kept. */
+  z.strictObject({ move: z.literal("stop-pressed"), by: stoppedBySchema.optional() }),
   /** The run no longer holds its lock. Its steps are stopped and it ends, as when Stop is pressed. */
   z.strictObject({ move: z.literal("claim-lost") }),
   z.strictObject({ move: z.literal("ended"), end: z.string().min(1) }),

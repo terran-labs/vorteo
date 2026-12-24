@@ -67,6 +67,18 @@ export interface Decision {
   open: Ticket[];
 }
 
+/** What the walk found where it passed, for showing a run. A place it did not reach is absent. */
+export interface RunTrace {
+  /** The start that counts now at each step. Starts from before a Repeat started again do not. */
+  steps: Map<string, { ticket: Ticket; finished: FinishedMove | null; closed: boolean }>;
+  repeats: Map<string, { try: number; tryLimit: number }>;
+  /** The position of the path taken at each Choose. */
+  paths: Map<string, number>;
+  /** What each For each runs over, once that is fixed. */
+  entries: Map<string, string[]>;
+  sidesWithout: Map<string, SideWithoutResult["why"]>;
+}
+
 interface StartRecord {
   ticket: Ticket;
   n: number;
@@ -307,7 +319,7 @@ function latestNumber(list: number[] | undefined, after: number): number | null 
   return null;
 }
 
-function walk(graph: SavedGraph, index: RecordIndex): Flow {
+function walk(graph: SavedGraph, index: RecordIndex, seen?: RunTrace): Flow {
   return walkList(graph.items, "", {
     epoch: 0,
     repeat: null,
@@ -373,7 +385,9 @@ function walk(graph: SavedGraph, index: RecordIndex): Flow {
     function takePath(outcome: string): Settled | null {
       const pathAt = choose ? choose.paths.findIndex((path) => path.outcome === outcome) : -1;
       if (!choose || pathAt < 0) return null;
-      const place = childPlace(childPlace(prefix, at + 1), `p:${pathAt}`);
+      const choosePlace = childPlace(prefix, at + 1);
+      seen?.paths.set(choosePlace, pathAt);
+      const place = childPlace(choosePlace, `p:${pathAt}`);
       const flow = walkList(choose.paths[pathAt].items, place, context);
       if (flow.kind !== "through") return { flow };
       return { next: carryOn.next, carried: flow.carried };
@@ -434,6 +448,11 @@ function walk(graph: SavedGraph, index: RecordIndex): Flow {
     const starts = (index.starts.get(place) ?? []).filter((start) => start.n > epoch);
     const current = starts.at(-1);
     if (!current) return startStep(step, place, context);
+    seen?.steps.set(place, {
+      ticket: current.ticket,
+      finished: current.finished,
+      closed: current.closed !== null,
+    });
     if (current.closed) return { kind: "skipped", why: "stopped" };
     if (!current.finished) return WAITING;
 
@@ -498,6 +517,7 @@ function walk(graph: SavedGraph, index: RecordIndex): Flow {
     const again = latest(index.again.get(place), context.epoch);
     const count = tryCount(place, context.epoch);
     const limit = repeat.tryLimit + moreTries(place);
+    seen?.repeats.set(place, { try: Math.max(count, 1), tryLimit: limit });
     const carrier = again ? finishedOf(again.from) : null;
     const epoch = Math.max(context.epoch, again?.n ?? 0);
     const flow = walkList(
@@ -601,6 +621,7 @@ function walk(graph: SavedGraph, index: RecordIndex): Flow {
       const body: MoveBody = { move: "entries-fixed", forEach: place, entries };
       return { kind: "working", actions: [{ kind: "record", body }] };
     }
+    seen?.entries.set(place, fixed.entries);
     return walkSides(
       fixed.entries.map((entry, at) => ({
         side: { name: entry, items: shape.items },
@@ -621,17 +642,22 @@ function walk(graph: SavedGraph, index: RecordIndex): Flow {
   ): Flow {
     const walked = sides.map(({ side, bound, segment }) => {
       const sidePlace = childPlace(place, segment);
-      if (latestNumber(index.sideStopped.get(sidePlace), context.epoch) !== null) {
-        return { sidePlace, flow: STOPPED_SIDE };
-      }
-      const flow = walkList(side.items, sidePlace, {
+      const inside: WalkContext = {
         ...context,
         inSide: true,
         bound: { ...context.bound, ...bound },
         carried: { ...context.carried, sidesWithout: [] },
-      });
-      return { sidePlace, flow };
+      };
+      if (latestNumber(index.sideStopped.get(sidePlace), context.epoch) !== null) {
+        // Walked only to see how far it got. Nothing follows from what it says.
+        if (seen) walkList(side.items, sidePlace, inside);
+        return { sidePlace, flow: STOPPED_SIDE };
+      }
+      return { sidePlace, flow: walkList(side.items, sidePlace, inside) };
     });
+    for (const { sidePlace, flow } of walked) {
+      if (flow.kind === "skipped") seen?.sidesWithout.set(sidePlace, flow.why);
+    }
 
     const working = walked.filter(({ flow }) => flow.kind === "working");
     const troubled = walked.flatMap(({ flow }) => (flow.kind === "troubled" ? [flow.trouble] : []));
@@ -759,7 +785,7 @@ export function decide(graph: SavedGraph, moves: Move[]): Decision {
     // A run that lost its lock says so, also when Stop was pressed as well.
     return {
       ended: null,
-      actions: [recordEnd(index.claimLost ? LOST_CLAIM_END : "Stopped")],
+      actions: [recordEnd(index.claimLost ? LOST_CLAIM_END : STOPPED_END)],
       open,
     };
   }
@@ -770,8 +796,26 @@ export function decide(graph: SavedGraph, moves: Move[]): Decision {
   return { ended: null, actions, open };
 }
 
+/**
+ * How far the run got at each place, by the same walk `decide` makes. It holds no opinion of its
+ * own, so what is shown can never differ from what the driver acts on.
+ */
+export function traceRun(graph: SavedGraph, moves: Move[]): RunTrace {
+  const seen: RunTrace = {
+    steps: new Map(),
+    repeats: new Map(),
+    paths: new Map(),
+    entries: new Map(),
+    sidesWithout: new Map(),
+  };
+  walk(graph, indexRecord(moves), seen);
+  return seen;
+}
+
 /** How a run ends when it no longer holds its lock. */
 export const LOST_CLAIM_END = "Lost the claim";
+/** How a run ends when somebody pressed Stop. */
+export const STOPPED_END = "Stopped";
 
 function recordEnd(end: string): Action {
   return { kind: "record", body: { move: "ended", end } };

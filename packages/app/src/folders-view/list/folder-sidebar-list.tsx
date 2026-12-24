@@ -8,6 +8,7 @@ import {
   type ReactNode,
 } from "react";
 import { useIsDockedChrome } from "@/appearance/shape";
+import { usePathname } from "expo-router";
 import type { DraggableListTreeDrop } from "@/components/draggable-list.types";
 import type { SidebarDropPlacement } from "@/sidebar-drop/resolve";
 import { SidebarAgentListSkeleton } from "@/components/sidebar-agent-list-skeleton";
@@ -17,6 +18,7 @@ import {
 } from "@/components/sidebar/list-reach";
 import { useSidebarModel } from "@/components/sidebar/sidebar-model";
 import { useOpenThread } from "@/components/sidebar/thread-outline";
+import { NO_OPEN_THREAD } from "@/components/sidebar/thread-outline-model";
 import { useThreadOrder } from "@/components/sidebar/thread-order";
 import { SidebarDraggableList } from "@/components/sidebar/sidebar-draggable-list";
 import { FlatList } from "@/components/ui/scroll-view";
@@ -34,6 +36,7 @@ import {
   type FolderListRow as SidebarListRow,
 } from "@/folders-view/model/rows";
 import type { SetupProject, SetupSpace } from "@/folders-view/model/setup";
+import { parseGraphRunPath } from "@/graph-runs/routes";
 import type {
   SidebarProjectEntry,
   SidebarWorkspaceEntry,
@@ -92,6 +95,11 @@ function isWorking(thread: FolderSidebarThread): boolean {
   return thread.row.state === "running";
 }
 
+/** A run of a graph that is going, or that went wrong and was not looked at, is never kept back. */
+function isAlwaysShown({ isRun, row }: FolderSidebarThread): boolean {
+  return isRun === true && row.state !== "done";
+}
+
 /**
  * The rows as drawn: each starter's finished threads behind their one line and, on the standard
  * themes, each group under an open starter cut to its newest few and narrowed to the owner's choice.
@@ -111,6 +119,7 @@ function useListRows(
       groupOf: threadNeedGroup,
       needsYou,
       isWorking,
+      isAlwaysShown,
       limit: STARTED_GROUP_LIMIT,
       filterMinimum: STARTED_FILTER_MINIMUM,
       filterOf: (starterKey) => filters[starterKey] ?? "all",
@@ -178,14 +187,23 @@ const noMenuFacts = () => NO_MENU_FACTS;
 const notPlacedByHand = () => false;
 const noStarterTitle = () => null;
 
-/** The thread on screen, read once for the list, so opening one redraws only the rows it changes. */
+/** The thread or run on screen, read once for the list, so opening one redraws only the rows it changes. */
 export function useOpenThreadInList(): OpenThreadInList {
   const selection = useActiveWorkspaceSelection();
   const thread = useOpenThread({
     serverId: selection?.serverId ?? "",
     workspaceId: selection?.workspaceId ?? "",
   });
-  return useMemo(() => ({ selection, thread }), [selection, thread]);
+  const pathname = usePathname();
+  const run = useMemo(() => {
+    const shown = parseGraphRunPath(pathname);
+    if (!shown) return null;
+    return {
+      serverId: shown.serverId,
+      open: { agentId: shown.runId, ancestorIds: NO_OPEN_THREAD.ancestorIds },
+    };
+  }, [pathname]);
+  return useMemo(() => ({ selection, thread, run }), [run, selection, thread]);
 }
 
 type FolderListRowProps = Omit<
@@ -249,6 +267,7 @@ const FolderListRow = memo(function FolderListRow({
     return createElement(FinishedThreadsLine, {
       starterKey: row.starterKey,
       threads: row.threads,
+      ofRun: row.ofRun,
       open: row.open,
       indentLevel: row.level,
     });
