@@ -28,6 +28,7 @@ import {
 } from "./agent.js";
 import { readPackage } from "../../../orchestration-skills/internal/inventory.js";
 import type { AutoAnswerSetting } from "./auto-answer.js";
+import { indexDiscoveredClaudeModels, resetClaudeDiscoveryCache } from "./discovery-cache.js";
 import { createImportDescriptorScheduler } from "./import-descriptor-scheduler.js";
 import { claudeMemoryPoolDirectory } from "./memory-pool.js";
 import { projectTimelineRows } from "../../timeline-projection.js";
@@ -2270,6 +2271,44 @@ describe("ClaudeAgentSession features", () => {
         thinkingOptionId: "off",
       }),
     ).rejects.toThrow("Thinking option 'off' is not available for model 'claude-fable-5'");
+  });
+
+  test.each([
+    { list: "no longer offers it", off: false, saved: "high", thinking: "adaptive" },
+    { list: "still offers it", off: true, saved: "off", thinking: "disabled" },
+    { list: "has not loaded", off: null, saved: "off", thinking: "adaptive" },
+  ])("a saved thread at Off opens when its model's list $list", async (row) => {
+    const model = "claude-opus-7-1";
+    if (row.off !== null)
+      indexDiscoveredClaudeModels([
+        { value: model, displayName: "Opus", description: "", supportsThinkingOff: row.off },
+      ]);
+    const { queryFactory, launches } = createQueryMock();
+    const client = new ClaudeAgentClient({
+      logger,
+      queryFactory,
+      resolveBinary: async () => "/test/claude/bin",
+    });
+    const session = await client.resumeSession(
+      { provider: "claude", sessionId: "saved-session" },
+      { cwd: process.cwd(), model, thinkingOptionId: "off" },
+    );
+    const levels: unknown[] = [];
+    session.subscribe((event) => {
+      if (event.type === "thinking_option_changed") levels.push(event.thinkingOptionId);
+    });
+    try {
+      // Opening the command menu starts Claude; the message then uses the same process.
+      await (session as unknown as { ensureQuery(): Promise<unknown> }).ensureQuery();
+      await session.startTurn("hello");
+
+      expect(launches).toHaveLength(1);
+      expect(launches[0]?.options.thinking).toMatchObject({ type: row.thinking });
+      expect(levels).toEqual(row.saved === "off" ? [] : [row.saved]);
+    } finally {
+      await session.close();
+      resetClaudeDiscoveryCache();
+    }
   });
 
   test("returns a next-turn notice when changing Claude thinking during an active turn", async () => {

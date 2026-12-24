@@ -51,6 +51,8 @@ type WorkspaceTabContent =
   | { kind: "files" }
   | { kind: "pull_request" }
   | { kind: "shared_files" }
+  /** A saved artifact page. `agentId` is the thread whose workspace gallery lists it. */
+  | { kind: "artifact_preview"; agentId: string; versionId: string; title: string }
   | WorkspaceFileTabTarget
   | WorkspaceWorkingDiffTabTarget
   | PluginWorkspaceTabTarget

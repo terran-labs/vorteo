@@ -4,7 +4,7 @@ import {
   buildHostWorkspaceRoute,
 } from "@/utils/host-routes";
 import { expect, test, type Page } from "../support/fixtures";
-import { gotoAppShell, openSettings } from "../support/helpers/app";
+import { DESKTOP_SETTINGS_URL, gotoAppShell, openSettings } from "../support/helpers/app";
 import {
   createMockIdleAgent,
   expectWorkspaceTabHidden,
@@ -282,7 +282,7 @@ test.describe("Workspace navigation regression", () => {
     await expect(
       page
         .getByTestId("workspace-new-tab-panel")
-        .getByRole("button", { name: "Agent", exact: true }),
+        .getByRole("button", { name: "Thread", exact: true }),
     ).toBeVisible();
   });
 
@@ -422,7 +422,7 @@ test.describe("Workspace navigation regression", () => {
     await expectWorkspaceHeaderAbsent(page);
     await expectWorkspaceTabsAbsent(page);
     await openSettings(page);
-    await expect(page).toHaveURL(/\/settings\/general$/);
+    await expect(page).toHaveURL(DESKTOP_SETTINGS_URL);
   });
 
   test("cold workspace URL keeps sidebar workspace navigation functional", async ({ page }) => {

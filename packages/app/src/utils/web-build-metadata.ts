@@ -11,9 +11,24 @@ export function readWebBuildVersion(): string | null {
   return version && /^[0-9A-Za-z.+-]{1,80}$/.test(version) ? version : null;
 }
 
-export function resolveBuildCommit(): string | null {
+/** The commit a published interface was built from; null in Live dev and native apps. */
+export function readWebBuildCommit(): string | null {
   const pageCommit = readBuildMeta("vorteo-build-commit");
-  if (pageCommit && /^[a-f0-9]{40}$/.test(pageCommit)) return pageCommit;
+  return pageCommit && /^[a-f0-9]{40}$/.test(pageCommit) ? pageCommit : null;
+}
+
+/**
+ * Commits a published interface carries after its version's release commit, stamped by its
+ * builder. Null when the builder could not count them or predates the stamp.
+ */
+export function readWebBuildAhead(): number | null {
+  const ahead = readBuildMeta("vorteo-build-ahead");
+  return ahead && /^\d{1,7}$/.test(ahead) ? Number(ahead) : null;
+}
+
+export function resolveBuildCommit(): string | null {
+  const pageCommit = readWebBuildCommit();
+  if (pageCommit) return pageCommit;
   const manifestCommit: unknown = Constants.expoConfig?.extra?.vortonBuildCommit;
   return typeof manifestCommit === "string" && /^[a-f0-9]{40}$/.test(manifestCommit)
     ? manifestCommit

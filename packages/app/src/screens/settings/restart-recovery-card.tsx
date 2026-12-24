@@ -63,7 +63,7 @@ export function RestartRecoveryCard({ serverId }: { serverId: string }) {
 
   return (
     <>
-      <View style={settingsStyles.card} testID="host-page-restart-recovery-card">
+      <View testID="host-page-restart-recovery-card">
         <View style={settingsStyles.row}>
           <View style={settingsStyles.rowContent}>
             <View style={styles.titleRow}>

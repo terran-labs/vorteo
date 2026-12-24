@@ -7,7 +7,7 @@ import {
 } from "../../execution-installation/profiles/admission.js";
 import { safeProviderType } from "../../system-project/launch-selection.js";
 import { ProfileSwitchError, type ManagedAgent } from "../agent-manager.js";
-import type { AgentStreamEvent } from "../agent-sdk-types.js";
+import { withoutReleaseDate, type AgentStreamEvent } from "../agent-sdk-types.js";
 import type { ReadProfileRouteFacts } from "../create-agent/profile-route-launch.js";
 import { profileExcluded, readProjectExclusions } from "../create-agent/project-exclusions.js";
 import { switchAgentProfileCommand } from "../profile-switch/command.js";
@@ -164,8 +164,13 @@ export function createRefusedLaunchRecovery(
     if (!readFacts || !thread || !launched) return null;
     const { agent, model } = thread;
     const { settings, profile, models, exclusions } = launched;
+    const level = agent.config.thinkingOptionId;
     const facts = await readFacts({
-      choices: models.models,
+      choices: models.models.map((choice) => ({
+        model: choice.model,
+        provider: choice.provider,
+        level: choice.model === model ? level : undefined,
+      })),
       cwd: agent.cwd,
       explicitAccount: null,
       excludedAccounts: exclusions?.accounts ?? [],
@@ -241,7 +246,9 @@ export function createRefusedLaunchRecovery(
       const accounts = facts.accounts.map((account) => ({
         ...account,
         models: account.models.filter(({ model }) => {
-          if (account.providerType === family && model === sourceModel) return false;
+          // The thread's own model, also when it runs under its dated name.
+          const current = model === sourceModel || model === withoutReleaseDate(sourceModel);
+          if (account.providerType === family && current) return false;
           if (account.payer !== "pay-per-use") return true;
           // Launches can admit an unnamed gateway when it is the only provider. An unattended
           // move needs an explicit entry for this gateway and this model even then.
@@ -291,7 +298,14 @@ export function createRefusedLaunchRecovery(
     const models = profileModelsForRoute(current);
     if (!models) return true;
     const facts = await readFacts({
-      choices: models.models,
+      choices: [
+        {
+          provider: family,
+          model: sourceModel,
+          runningOn: agent.provider,
+          level: agent.config.thinkingOptionId,
+        },
+      ],
       cwd: agent.cwd,
       explicitAccount: null,
       excludedAccounts: launched.exclusions?.accounts ?? [],

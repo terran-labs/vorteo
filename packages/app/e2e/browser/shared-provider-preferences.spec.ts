@@ -290,7 +290,7 @@ test("a new draft keeps the remembered account when another account owns the def
       );
     });
     await gotoWorkspace(page, workspace.workspaceId);
-    await runWorkspaceActionFromCommandCenter(page, "New agent");
+    await runWorkspaceActionFromCommandCenter(page, "New thread");
     await waitForDraftComposer(page);
     // Workspace drafts show the profile cards inline; the remembered account's workflow is the
     // selected row.
@@ -319,7 +319,7 @@ for (const viewport of [
   { width: 1280, height: 900 },
   { width: 390, height: 844 },
 ]) {
-  test(`provider defaults separate worker teams and preserve the selected worker account (${viewport.width})`, async ({
+  test(`provider defaults separate worker teams and preserve the selected worker (${viewport.width})`, async ({
     page,
   }) => {
     await page.setViewportSize(viewport);
@@ -393,7 +393,6 @@ for (const viewport of [
       }
       await page.getByRole("button", { name: "Edit defaults", exact: true }).click();
       await expect(page.getByTestId("agent-profile-page")).toBeVisible();
-      await expect(page.getByTestId("agent-profile-worker-account-field")).toHaveCount(0);
       await expect(page.getByTestId("agent-profile-worker-field")).toHaveCount(0);
       await page.getByTestId("agent-profile-cancel-button").click();
       await expect(page.getByTestId("agent-profile-page")).toHaveCount(0);
@@ -401,9 +400,7 @@ for (const viewport of [
       await page.getByTestId("agent-profile-edit-supervisor").click();
       await expect(page.getByTestId("agent-profile-page")).toBeVisible();
       await page.getByRole("switch", { name: "Enable workers", exact: true }).click();
-      await page.getByTestId("agent-profile-worker-account-field").getByRole("button").click();
-      await page.getByText("Worker account two", { exact: true }).last().click();
-      await expect(page.getByTestId("agent-profile-save-button")).toBeDisabled();
+      // #1122 removed the choice of a worker's account: a worker gets its account like any thread.
       await page.getByTestId("agent-profile-worker-field").getByRole("button").click();
       await page.getByText("Worker", { exact: true }).last().click();
       await expect(page.getByTestId("agent-profile-worker-field")).toContainText("Worker");
@@ -416,19 +413,13 @@ for (const viewport of [
             (profile) => profile.id === "supervisor",
           ),
         )
-        .toMatchObject({
-          workerProfileId: "shared-profile/codex/worker",
-          workerAccount: "workers-two",
-        });
+        .toMatchObject({ workerProfileId: "shared-profile/codex/worker" });
       await expect(page.getByTestId("agent-profile-page")).toHaveCount(0);
       await openProviderProfiles(page, "Worker account one");
       await page.getByTestId("agent-profile-edit-supervisor").click();
-      await expect(page.getByTestId("agent-profile-worker-account-field")).toContainText(
-        "Worker account two",
-      );
       await expect(page.getByTestId("agent-profile-worker-field")).toContainText("Worker");
       await page.getByTestId("agent-profile-worker-field").scrollIntoViewIfNeeded();
-      await expect(page.getByTestId("agent-profile-worker-account-field")).toBeInViewport();
+      await expect(page.getByTestId("agent-profile-worker-field")).toBeInViewport();
       await expect(page.getByTestId("agent-profile-save-button")).toBeDisabled();
       await expect(page.getByTestId("agent-profile-cancel-button")).toBeVisible();
       await page.screenshot({ path: test.info().outputPath("profile-worker-account.png") });

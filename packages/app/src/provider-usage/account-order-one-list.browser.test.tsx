@@ -520,8 +520,11 @@ test("the owner orders accounts in Settings; the picker follows it and the panel
 
     // 2. Personal to the top, then moves on. There is no end-of-order choice to make.
     const personal = `account/${uuid(3)}`;
+    // The order is the connection rows' own; Move up in a row's menu is the drag's alternative.
+    await page.getByTestId(`provider-connection-menu-${personal}`).click();
     await page.getByTestId(`settings-account-order-up-${personal}`).click();
     await expect.poll(() => writes.length).toBe(1);
+    await page.getByTestId(`provider-connection-menu-${personal}`).click();
     await page.getByTestId(`settings-account-order-up-${personal}`).click();
     await expect.poll(() => writes.length).toBe(2);
     await page.getByTestId("settings-account-order-moves-on").click();

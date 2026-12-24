@@ -7,8 +7,10 @@ import {
   folderThreadOptions,
   planFolderStart,
   retainedThreadLabels,
+  routePickedPlace,
   sheetComposerDirectory,
   sheetPickedPlace,
+  sheetStartTarget,
 } from "./folder-start";
 
 const tree = {
@@ -220,5 +222,62 @@ describe("sheetComposerDirectory", () => {
     expect(sheetComposerDirectory(input)).toBe("/redwood/oak");
     expect(sheetComposerDirectory({ ...input, isolation: "worktree" })).toBe("/other/repo");
     expect(sheetComposerDirectory({ ...input, folderPlace: null })).toBe("/other/repo");
+  });
+});
+
+describe("sheetStartTarget", () => {
+  const oak = { name: "oak", hosts: [{ serverId: "demo", iconWorkingDir: "/redwood/oak" }] };
+  const elm = { name: "elm", hosts: [{ serverId: "demo", iconWorkingDir: "/redwood/elm" }] };
+  const base = {
+    picker: { project: elm, sourceDirectory: "/redwood/elm" },
+    projects: [oak, elm],
+    serverId: "demo",
+  };
+
+  it.each([
+    // The folder's directory decides, and the project rooted there comes with it unasked.
+    ["/redwood/oak/", { project: oak, sourceDirectory: "/redwood/oak/" }],
+    // A directory with no project yet is sent alone; the daemon finds or makes its record.
+    ["/redwood/new", { project: null, sourceDirectory: "/redwood/new" }],
+    // Nothing resolved: the node's home, with no project.
+    [null, { project: null, sourceDirectory: null }],
+  ])("starts in %s with no project chosen", (startDirectory, expected) => {
+    expect(sheetStartTarget({ ...base, projectScreensShown: false, startDirectory })).toEqual(
+      expected,
+    );
+  });
+
+  it("keeps the picker's project and directory while the project screens are shown", () => {
+    expect(
+      sheetStartTarget({ ...base, projectScreensShown: true, startDirectory: "/redwood/oak" }),
+    ).toEqual(base.picker);
+  });
+
+  it.each([
+    // The route's project gives the first pick; a folder on the route decides instead.
+    [undefined, "demo", { serverId: "demo", path: "/redwood/oak" }],
+    ["house", "demo", null],
+    // On another daemon neither the project's root nor the route's directory applies.
+    [undefined, "other", null],
+  ])("picks the route's directory for folder %s on %s", (routeFolderId, serverId, expected) => {
+    expect(
+      routePickedPlace({
+        routeFolderId,
+        serverId,
+        routeServerId: "demo",
+        routeProject: oak,
+        routeDirectory: "/redwood/dir",
+      }),
+    ).toEqual(expected);
+  });
+
+  it("matches a project only on the daemon the thread starts on", () => {
+    const target = sheetStartTarget({
+      ...base,
+      serverId: "other",
+      projectScreensShown: false,
+      startDirectory: "/redwood/oak",
+    });
+    expect(target.project).toBeNull();
   });
 });

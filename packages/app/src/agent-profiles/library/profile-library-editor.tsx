@@ -44,6 +44,8 @@ import {
   removeModelBlocker,
   replaceProfile,
   withoutWorkerLink,
+  withWorkerLink,
+  workerLinkCandidates,
   workerLinks,
   workerLinkTarget,
   type ProfileWideFields,
@@ -54,6 +56,9 @@ import {
   ProfileDetailsSections,
   withDetailEdits,
 } from "./profiles-flow-details";
+import { previewProfileDeletion } from "@/execution-installation/profile-library-request";
+import { DeleteProfileDialog } from "./delete-profile-dialog";
+import { useWorkerFreeChoice, WorkerLinksCard } from "./worker-links-card";
 import { FlowList, type FlowRow } from "./profiles-flow-list";
 import {
   deletionDetails,
@@ -61,6 +66,7 @@ import {
   findCatalogModel,
   findProviderCatalog,
   linkedProfiles,
+  profileReferences,
   modelDisplay,
   providerDisplay,
 } from "./profiles-flow-model";
@@ -73,8 +79,6 @@ import {
 } from "./unified-model-picker-model";
 import { ProfilePermissionsRow } from "./profile-permissions-row";
 import { AgentProfileGlyph } from "../internal/agent-profile-glyph";
-import { PressHighlight } from "@/components/ui/press-highlight";
-import { hoverStyle } from "@/styles/hover";
 import { ICON_SIZE } from "@/styles/theme";
 import {
   linesForSave,
@@ -90,6 +94,8 @@ interface Props extends Pick<ReturnType<typeof useProfileLibrary>, "save" | "unl
   library: ProfileLibrary;
   revision: number;
   preserveWorkerSettings: boolean;
+  /** The Host can move a deleted profile's references to another profile in the same save. */
+  reassign?: boolean;
 }
 
 /**
@@ -108,9 +114,13 @@ function profileProblem(
   return existing ? undefined : validateUnifiedNewProfile({ name, models }).reason;
 }
 
-/** The editor's own fields, and the worker links it can only remove. */
+/** The editor's own fields, and the profile's optional worker links. */
 type DraftFields = Partial<
-  ProfileWideFields & Pick<AgentProfile, "workerProfileId" | "workerProfileIds">
+  ProfileWideFields &
+    Pick<AgentProfile, "workerProfileId" | "workerProfileIds"> & {
+      /** "off" stops the profile's threads from starting workers; anything else allows it. */
+      delegation: string;
+    }
 >;
 
 interface Draft {
@@ -191,6 +201,71 @@ function deletionPrompt(name: string, effects: string, unsaved: boolean, linked:
     confirmLabel: linked ? "Delete and unlink" : "Delete agent profile",
     destructive: true,
   });
+}
+
+/**
+ * The dialog that deletes a profile and moves what pointed at it to another one. One Host save
+ * does both, so nothing is left dangling if it fails: the preview and the commit name the same
+ * revision and replacement.
+ */
+function useProfileDeletion(input: {
+  library: ProfileLibrary;
+  revision: number;
+  unlink: Props["unlink"];
+  reassign: boolean | undefined;
+  write: (operation: () => Promise<boolean>) => Promise<boolean>;
+  busy: boolean;
+  /** Whether the open profile has unsaved edits, which deleting it would lose. */
+  unsaved: boolean;
+  selected: AgentProfile | undefined;
+  onDeleted: (id: string) => void;
+}) {
+  const { library, revision, unlink, write, busy, onDeleted } = input;
+  const [deleting, setDeleting] = useState<{ id: string; removesLinksFor?: string }>();
+  const movable = Boolean(unlink && input.reassign);
+  const target = deleting ? findProfile(library, deleting.id) : undefined;
+  // Moving references needs a profile to move them to, which the dialog asks for. An older
+  // Host refuses a profile with earlier ids; the dialog says so instead of trying.
+  const ask = useCallback(
+    (profile: AgentProfile) => {
+      if (!movable && !profileReferences(library, profile).earlierIds.length) return false;
+      setDeleting({ id: profile.id });
+      return true;
+    },
+    [library, movable],
+  );
+  const cancel = useCallback(() => setDeleting(undefined), []);
+  const confirm = useCallback(
+    (replacementId: string, warned: boolean) => {
+      if (!target || !unlink) return;
+      void write(async () => {
+        const impact = await previewProfileDeletion(target.id, revision, fetch, replacementId);
+        if (impact.helperLinksRemoved && !warned) {
+          setDeleting({ id: target.id, removesLinksFor: replacementId });
+          return false;
+        }
+        await unlink.remove(impact);
+        setDeleting(undefined);
+        onDeleted(target.id);
+        return true;
+      });
+    },
+    [target, unlink, write, revision, onDeleted],
+  );
+  const dialog = target ? (
+    <DeleteProfileDialog
+      key={target.id}
+      library={library}
+      target={target}
+      canMove={movable}
+      unsaved={input.unsaved && input.selected?.id === target.id}
+      busy={busy}
+      removesLinksFor={deleting?.removesLinksFor}
+      onCancel={cancel}
+      onConfirm={confirm}
+    />
+  ) : null;
+  return { ask, dialog };
 }
 
 function profileForDraft(draft: Draft, current?: AgentProfile): AgentProfile {
@@ -326,87 +401,6 @@ function EditorActions({
   );
 }
 
-/**
- * Worker links saved on the profile by an earlier editor. This page cannot add them, so it only
- * lists them and lets each be removed; a link whose profile is gone says so.
- */
-function WorkerLinks({
-  links,
-  nameOf,
-  disabled,
-  onRemove,
-}: {
-  links: string[];
-  nameOf: (reference: string) => string | undefined;
-  disabled: boolean;
-  onRemove: (reference: string) => void;
-}) {
-  if (links.length === 0) return null;
-  return (
-    <View style={styles.group} testID="profile-worker-links">
-      <Text style={styles.label} accessibilityRole="header">
-        Worker links
-      </Text>
-      <View style={styles.links}>
-        {links.map((reference, index) => (
-          <WorkerLinkRow
-            key={reference}
-            reference={reference}
-            name={nameOf(reference)}
-            last={index === links.length - 1}
-            disabled={disabled}
-            onRemove={onRemove}
-          />
-        ))}
-      </View>
-      <Text style={settingsStyles.rowHint}>
-        Threads on this profile start their workers on these profiles. Removing a link takes effect
-        when you save.
-      </Text>
-    </View>
-  );
-}
-
-function WorkerLinkRow({
-  reference,
-  name,
-  last,
-  disabled,
-  onRemove,
-}: {
-  reference: string;
-  name: string | undefined;
-  last: boolean;
-  disabled: boolean;
-  onRemove: (reference: string) => void;
-}) {
-  const remove = useCallback(() => onRemove(reference), [onRemove, reference]);
-  return (
-    <View style={last ? styles.link : styles.linkDivided}>
-      <View style={styles.linkText}>
-        <Text style={styles.linkName} numberOfLines={1}>
-          {name ?? "Profile no longer exists"}
-        </Text>
-        {name ? null : (
-          <Text style={settingsStyles.rowHint} numberOfLines={1}>
-            {reference}
-          </Text>
-        )}
-      </View>
-      <PressHighlight
-        accessibilityRole="button"
-        accessibilityLabel={`Remove worker link to ${name ?? reference}`}
-        disabled={disabled}
-        onPress={remove}
-        style={styles.linkRemove}
-        testID={`profile-worker-link-remove-${reference}`}
-      >
-        <Text style={styles.linkRemoveText}>Remove</Text>
-      </PressHighlight>
-    </View>
-  );
-}
-
 function AgentProfileEditor({
   serverId,
   entries,
@@ -421,6 +415,7 @@ function AgentProfileEditor({
   stale,
   message,
   workerName,
+  workerCandidates,
   onEdit,
   onStep,
   onBack,
@@ -442,6 +437,7 @@ function AgentProfileEditor({
   stale: boolean;
   message?: string;
   workerName: (reference: string) => string | undefined;
+  workerCandidates: (profile: AgentProfile) => AgentProfile[];
   onEdit: (next: Draft) => void;
   onStep: (next: Step) => void;
   onBack: () => void;
@@ -518,6 +514,16 @@ function AgentProfileEditor({
     (reference: string) => patch(withoutWorkerLink(profile, reference)),
     [patch, profile],
   );
+  const addLink = useCallback(
+    (profileId: string) => patch(withWorkerLink(profile, profileId)),
+    [patch, profile],
+  );
+  const setDelegation = useCallback(
+    (allowed: boolean) => patch({ delegation: allowed ? "on" : "off" }),
+    [patch],
+  );
+  const linkCandidates = useMemo(() => workerCandidates(profile), [workerCandidates, profile]);
+  const freeChoice = useWorkerFreeChoice(serverId);
   const setLevel = useCallback(
     (permissionLevel: ProfilePermissionLevel) =>
       onEdit({
@@ -651,10 +657,16 @@ function AgentProfileEditor({
                 disabled={disabled}
               />
             </View>
-            <WorkerLinks
+            <WorkerLinksCard
               links={links}
               nameOf={workerName}
+              candidates={linkCandidates}
+              emptyListSaved={profile.workerProfileIds !== undefined}
+              freeChoice={freeChoice}
+              delegationOff={profile.delegation === "off"}
               disabled={disabled}
+              onDelegationChange={setDelegation}
+              onAdd={addLink}
               onRemove={removeLink}
             />
             <ProfileDetailsSections
@@ -739,6 +751,7 @@ export function ProfileLibraryEditor({
   save,
   unlink,
   preserveWorkerSettings,
+  reassign,
 }: Props) {
   const { entries } = useProvidersSnapshot(serverId, { cwd: null });
   const typeOf = useProviderTypeOf(serverId);
@@ -814,6 +827,10 @@ export function ProfileLibraryEditor({
   }, [draft, current, changeStep]);
   const workerName = useCallback(
     (reference: string) => workerLinkTarget(library, reference)?.name,
+    [library],
+  );
+  const workerCandidates = useCallback(
+    (profile: AgentProfile) => workerLinkCandidates(library, profile),
     [library],
   );
   const add = useCallback(() => void change(edit()), [change]);
@@ -907,9 +924,30 @@ export function ProfileLibraryEditor({
       }),
     [write, revision, library, save, preserveWorkerSettings],
   );
+  const closeDeleted = useCallback(
+    (id: string) => {
+      if (selected?.id !== id) return;
+      setDraft(undefined);
+      changeStep(null);
+    },
+    [selected, changeStep],
+  );
+  const deletion = useProfileDeletion({
+    library,
+    revision,
+    unlink,
+    reassign,
+    write,
+    busy: saving,
+    unsaved,
+    selected,
+    onDeleted: closeDeleted,
+  });
   const restrictions = useMemo(
     () =>
       library.profiles.map((profile) => {
+        // The one profile left stays: new threads need a profile to start with.
+        if (library.profiles.length === 1) return "Keep at least one agent profile.";
         const incoming = unlink ? [] : linkedProfiles(library, profile);
         return incoming.length
           ? `${profile.name} is linked from ${incoming.join(", ")}. The current server cannot remove the link.`
@@ -922,6 +960,7 @@ export function ProfileLibraryEditor({
       const index = shown[row] ?? -1;
       const target = library.profiles[index];
       if (!target || restrictions[index]) return;
+      if (deletion.ask(target)) return;
       await write(async () => {
         const impact = await unlink?.preview(target.id, revision);
         const next = impact ? undefined : deleteProfile(library, target.id);
@@ -948,7 +987,19 @@ export function ProfileLibraryEditor({
         return true;
       });
     },
-    [library, revision, unlink, restrictions, save, write, selected, unsaved, changeStep, shown],
+    [
+      library,
+      revision,
+      unlink,
+      deletion,
+      restrictions,
+      save,
+      write,
+      selected,
+      unsaved,
+      changeStep,
+      shown,
+    ],
   );
   const catalogs = useMemo(() => buildUnifiedProviderCatalogs(entries, typeOf), [entries, typeOf]);
   const edited = isEdited(draft);
@@ -1039,10 +1090,12 @@ export function ProfileLibraryEditor({
           onReload={reload}
           onDiscard={discard}
           workerName={workerName}
+          workerCandidates={workerCandidates}
           onDefault={makePrimary}
           onSave={saveDraft}
         />
       ) : null}
+      {deletion.dialog}
     </View>
   );
 }
@@ -1081,38 +1134,6 @@ const styles = StyleSheet.create((theme) => {
       flexWrap: "wrap",
     },
     group: { gap: theme.spacing[2] },
-    links: {
-      borderRadius: theme.borderRadius.md,
-      borderWidth: 1,
-      borderColor: theme.colors.border,
-      overflow: "hidden",
-    },
-    link: { flexDirection: "row", alignItems: "center", minHeight: 44 },
-    linkDivided: {
-      flexDirection: "row",
-      alignItems: "center",
-      minHeight: 44,
-      borderBottomWidth: 1,
-      borderBottomColor: theme.colors.border,
-    },
-    linkText: {
-      flex: 1,
-      minWidth: 0,
-      paddingHorizontal: theme.spacing[3],
-      paddingVertical: theme.spacing[2],
-    },
-    linkName: {
-      color: theme.colors.foreground,
-      fontSize: theme.fontSize.base,
-      fontWeight: theme.fontWeight.medium,
-    },
-    linkRemove: {
-      minHeight: 44,
-      justifyContent: "center",
-      paddingHorizontal: theme.spacing[3],
-      ...hoverStyle({ backgroundColor: theme.colors.hoverFill }),
-    },
-    linkRemoveText: { color: theme.colors.statusDanger, fontSize: theme.fontSize.sm },
     badge: {
       color: theme.colors.accentText ?? theme.colors.accent,
       fontSize: theme.fontSize.sm,

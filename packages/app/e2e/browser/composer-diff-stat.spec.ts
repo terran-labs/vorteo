@@ -710,7 +710,7 @@ async function closeAgentTab(page: Page, agentId: string) {
 async function expectFeedbackUnavailable(page: Page) {
   await expect(page.getByRole("button", { name: "Send feedback (1)", exact: true })).toBeDisabled();
   await expect(
-    page.getByText("Open an agent tab in this workspace to send feedback.", { exact: true }),
+    page.getByText("Open a thread tab here to send feedback.", { exact: true }),
   ).toBeVisible();
 }
 async function createReviewRecipient(

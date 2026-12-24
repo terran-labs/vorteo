@@ -275,7 +275,8 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.spacing[2],
     padding: theme.spacing[3],
     borderWidth: 1,
-    borderColor: theme.colors.border,
+    borderColor: theme.colors.controlBorder,
+    backgroundColor: theme.appearance ? theme.colors.surface2 : "transparent",
     borderRadius: theme.borderRadius.md,
   },
   selectedCredit: {

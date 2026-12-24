@@ -56,7 +56,7 @@ const STATE_EXPANDED = { expanded: true } as const;
 const STATE_COLLAPSED = { expanded: false } as const;
 
 /**
- * Dedicated collapsible Setup & skills right-rail card below Context (desktop right rail and
+ * Dedicated collapsible Setup right-rail card below Context (desktop right rail and
  * phone thread cards sheet). Shows the active profile, recipe, access, rule freshness, and
  * active/skipped skills grouped cleanly by source (Project, Personal, Vorteo, Plugin).
  */
@@ -221,8 +221,7 @@ function SetupSkillsCardContent({
       <TaskCardHeader>
         <CardDisclosure
           icon={HEADING_ICON}
-          title="Setup & skills"
-          collapsedTitle="Skills"
+          title="Setup"
           expanded={expanded}
           onPress={toggle}
           count={badge}
@@ -308,12 +307,9 @@ function SkippedDisclosure({
   const toggle = useCallback(() => setOpen((cur) => !cur), []);
   if (skipped.length === 0) return null;
   const issueCount = skipped.filter((item) => item.isIssue).length;
-  const label =
-    issueCount > 0
-      ? `${skipped.length} skipped (${issueCount} ${issueCount === 1 ? "issue" : "issues"})`
-      : `${skipped.length} skipped`;
+  const issueLabel = `${issueCount} ${issueCount === 1 ? "issue" : "issues"}`;
   return (
-    <View style={styles.sectionBlock}>
+    <View style={styles.sectionSpaced}>
       <PressHighlight
         onPress={toggle}
         accessibilityRole="button"
@@ -322,7 +318,13 @@ function SkippedDisclosure({
         style={styles.foldRow}
       >
         {open ? foldOpenIcon : foldClosedIcon}
-        <Text style={issueCount > 0 ? styles.foldLabelWarn : styles.foldLabel}>{label}</Text>
+        <Text style={styles.sectionLabel}>Skipped skills</Text>
+        <CountBadge
+          label={`${skipped.length}`}
+          accessibilityLabel={`${skipped.length} skipped skills`}
+          testID="setup-skills-skipped-count"
+        />
+        {issueCount > 0 ? <Text style={styles.issueReason}>{issueLabel}</Text> : null}
       </PressHighlight>
       {open ? (
         <View style={styles.skippedList}>
@@ -335,12 +337,29 @@ function SkippedDisclosure({
   );
 }
 
-function SourceSkillGroup({ group }: { group: ThreadSkillGroup }): ReactElement {
+function SourceSkillGroup({
+  group,
+  first,
+}: {
+  group: ThreadSkillGroup;
+  first: boolean;
+}): ReactElement {
+  const heading = `${group.label} skills`;
   return (
-    <View style={styles.sectionBlock} testID={`setup-skill-group:${group.owner}`}>
-      <Text
-        style={styles.sectionLabel}
-      >{`${group.label.toUpperCase()} (${group.skills.length})`}</Text>
+    <View
+      style={first ? styles.sectionBlock : styles.sectionSpaced}
+      testID={`setup-skill-group:${group.owner}`}
+    >
+      <View style={styles.sectionHeading}>
+        <Text style={styles.sectionLabel} accessibilityRole="header">
+          {heading}
+        </Text>
+        <CountBadge
+          label={`${group.skills.length}`}
+          accessibilityLabel={`${group.skills.length} ${heading.toLowerCase()}`}
+          testID={`setup-skill-group-count:${group.owner}`}
+        />
+      </View>
       {group.skills.map((skill) => (
         <View
           key={skill.identity}
@@ -393,8 +412,8 @@ function GroupedBySourceBody({
       {!loading && !error && skills && skills.groupedActive.length === 0 ? (
         <Text style={styles.mutedCaption}>No matching skills in the inventory.</Text>
       ) : null}
-      {skills?.groupedActive.map((group) => (
-        <SourceSkillGroup key={group.owner} group={group} />
+      {skills?.groupedActive.map((group, index) => (
+        <SourceSkillGroup key={group.owner} group={group} first={index === 0} />
       ))}
 
       {skills ? <SkippedDisclosure skipped={skills.skipped} /> : null}
@@ -420,17 +439,23 @@ const styles = StyleSheet.create((theme) => ({
     gap: 2,
     paddingBottom: 2,
   },
+  // Subsections are separated by space above each heading, never by a rule.
   sectionBlock: {
     gap: 4,
-    paddingTop: 4,
-    borderTopWidth: 1,
-    borderTopColor: theme.colors.border,
+  },
+  sectionSpaced: {
+    gap: 4,
+    marginTop: theme.spacing[3],
+  },
+  sectionHeading: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
   },
   sectionLabel: {
-    color: theme.colors.foregroundMuted,
-    fontSize: 10.5,
+    color: theme.colors.foreground,
+    fontSize: 12,
     fontWeight: "600",
-    letterSpacing: 0.4,
   },
   groupedSkillRow: {
     gap: 1,
@@ -467,18 +492,8 @@ const styles = StyleSheet.create((theme) => ({
   foldRow: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 4,
+    gap: 6,
     paddingVertical: 2,
-  },
-  foldLabel: {
-    color: theme.colors.foregroundMuted,
-    fontSize: 11.5,
-    fontWeight: "500",
-  },
-  foldLabelWarn: {
-    color: theme.colors.statusWarning,
-    fontSize: 11.5,
-    fontWeight: "500",
   },
   skippedList: {
     gap: 4,
@@ -491,9 +506,7 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-    paddingTop: 4,
-    borderTopWidth: 1,
-    borderTopColor: theme.colors.border,
+    marginTop: theme.spacing[3],
   },
   footerAction: {
     flexDirection: "row",

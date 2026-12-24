@@ -4,6 +4,8 @@ import { useState, useCallback, useMemo, type ReactElement, type ReactNode } fro
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import { TreeRail } from "@/components/tree-rail";
+import { TreeRowsSkeleton } from "@/components/tree-skeleton";
+import { DiffSkeleton } from "@/git/diff-skeleton";
 import { TreeRailToggle } from "@/components/tree-rail-toggle";
 import { DiffStat } from "@/components/diff-stat";
 import {
@@ -1063,6 +1065,11 @@ function ChangesDiffOptions({ options }: { options: ChangesToolbarDiffOptions })
 
 const ThemedRotateCw = withUnistyles(RotateCw);
 
+/** The tree presentation loads as tree rows; every other one shows the diff document. */
+function changesLoadingShape(presentation: ChangesPresentation): "diff" | "tree" {
+  return presentation === "tree" ? "tree" : "diff";
+}
+
 interface DiffBodyContentProps {
   isStatusLoading: boolean;
   statusErrorMessage: string | null;
@@ -1076,6 +1083,9 @@ interface DiffBodyContentProps {
   children: ReactElement;
   checkingRepositoryLabel: string;
   notRepositoryLabel: string;
+  /** What the loaded content will be, so the placeholder has its shape. */
+  loadingShape: "diff" | "tree";
+  loadingLabel: string;
 }
 
 function DiffBodyContent({
@@ -1091,6 +1101,8 @@ function DiffBodyContent({
   children,
   checkingRepositoryLabel,
   notRepositoryLabel,
+  loadingShape,
+  loadingLabel,
 }: DiffBodyContentProps) {
   if (isStatusLoading) {
     return (
@@ -1115,10 +1127,10 @@ function DiffBodyContent({
     );
   }
   if (isDiffLoading) {
-    return (
-      <View style={styles.loadingContainer}>
-        <ThemedLoadingSpinner size="large" uniProps={foregroundMutedIconColorMapping} />
-      </View>
+    return loadingShape === "tree" ? (
+      <TreeRowsSkeleton label={loadingLabel} testID="changes-loading" />
+    ) : (
+      <DiffSkeleton label={loadingLabel} testID="changes-loading" />
     );
   }
   if (diffTooLarge) {
@@ -1825,6 +1837,8 @@ export function ChangesSurface({
         emptyAction={emptyAction}
         checkingRepositoryLabel={t("workspace.git.diff.checkingRepository")}
         notRepositoryLabel={t("workspace.git.diff.notRepository")}
+        loadingShape={changesLoadingShape(presentation)}
+        loadingLabel={t("common.loading")}
       >
         <DiffDocument
           files={files}
@@ -2047,7 +2061,7 @@ const styles = StyleSheet.create((theme) => ({
     paddingHorizontal: theme.spacing[3],
     paddingVertical: theme.spacing[2],
     borderWidth: 1,
-    borderColor: theme.colors.border,
+    borderColor: theme.colors.controlBorder,
     borderRadius: theme.borderRadius.md,
     backgroundColor: theme.colors.surface1,
   },

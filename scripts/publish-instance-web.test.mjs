@@ -76,6 +76,12 @@ test("entry preload reuses anonymous CORS semantics and embeds only validated bu
   assert.match(result, /crossorigin="anonymous"/);
   assert.match(result, /content="0.11.0-beta.3.vorteo.820 \(aaaaaaaaaaaa\)"/);
   assert.equal(preloadWebEntry(result, metadata), result);
+  // An uncounted build carries no commit count, so the interface names its commit instead.
+  assert.doesNotMatch(result, /vorteo-build-ahead/);
+  const counted = preloadWebEntry(result, { ...metadata, ahead: 39 });
+  assert.match(counted, /<meta name="vorteo-build-ahead" content="39">/);
+  assert.equal(preloadWebEntry(counted, metadata), result);
+  assert.throws(() => preloadWebEntry(html, { ...metadata, ahead: -1 }), /commit count/);
   assert.throws(
     () => preloadWebEntry(html, { ...metadata, sourceCommit: "<private>" }),
     /metadata/,

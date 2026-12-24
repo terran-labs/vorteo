@@ -104,7 +104,7 @@ export function ProfileHandoffModal({
           client: destinationClient,
           project: destinationProject,
           directory: directory.trim(),
-          title: workspaceName ?? "New workspace",
+          title: workspaceName ?? "New thread",
           idempotencyKey: creationId,
         });
       }

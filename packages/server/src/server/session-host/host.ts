@@ -130,13 +130,14 @@ const STOP_CHECK_TIMEOUT_MS = 10_000;
  */
 export async function providerAllowsStop(
   canStopRuntime: (() => Promise<boolean>) | undefined,
+  timeoutMs = STOP_CHECK_TIMEOUT_MS,
 ): Promise<boolean> {
   if (!canStopRuntime) return true;
   try {
     return (
       (await withTimeout(
         canStopRuntime(),
-        STOP_CHECK_TIMEOUT_MS,
+        timeoutMs,
         "The provider's background work check timed out.",
       )) === true
     );

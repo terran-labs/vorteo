@@ -13,6 +13,7 @@ class FakeAgentConfigOperations implements AgentConfigOperations {
   readonly modeCalls: Array<{ agentId: string; modeId: string }> = [];
   readonly modelCalls: Array<{ agentId: string; modelId: string | null }> = [];
   readonly featureCalls: Array<{ agentId: string; featureId: string; value: unknown }> = [];
+  readonly featureEdits: ({ ownerManualEdit?: true } | undefined)[] = [];
   readonly thinkingCalls: Array<{ agentId: string; thinkingOptionId: string | null }> = [];
   /** Cross-operation ordering, which the per-operation arrays above cannot show. */
   readonly callLog: string[] = [];
@@ -39,7 +40,13 @@ class FakeAgentConfigOperations implements AgentConfigOperations {
     if (this.failWith) throw this.failWith;
   }
 
-  async setFeature(agentId: string, featureId: string, value: unknown): Promise<void> {
+  async setFeature(
+    agentId: string,
+    featureId: string,
+    value: unknown,
+    edit?: { ownerManualEdit?: true },
+  ): Promise<void> {
+    this.featureEdits.push(edit);
     this.featureCalls.push({ agentId, featureId, value });
     this.callLog.push(`feature:${featureId}`);
     if (this.failWith) throw this.failWith;
@@ -56,7 +63,7 @@ class FakeAgentConfigOperations implements AgentConfigOperations {
   }
 }
 
-function makeSubsystem() {
+function makeSubsystem(options?: { owner?: boolean }) {
   const emitted: SessionOutboundMessage[] = [];
   const operations = new FakeAgentConfigOperations();
   const host: AgentConfigSessionHost = { emit: (msg) => emitted.push(msg) };
@@ -64,6 +71,7 @@ function makeSubsystem() {
     host,
     operations,
     logger: pino({ level: "silent" }),
+    ...(options?.owner ? { isOwner: () => true } : {}),
   });
   return { subsystem, emitted, operations };
 }
@@ -226,6 +234,25 @@ describe("AgentConfigSession", () => {
         payload: { requestId: "req-1", agentId: "agent-1", accepted: true, error: null },
       },
     ]);
+  });
+
+  test("set feature: an owner edit detaches the profile unless the owner is re-applying it", async () => {
+    const { subsystem, operations } = makeSubsystem({ owner: true });
+    const request = {
+      type: "set_agent_feature_request" as const,
+      agentId: "agent-1",
+      featureId: "chrome",
+      value: true,
+    };
+
+    await subsystem.handleSetAgentFeatureRequest({ ...request, requestId: "req-1" });
+    await subsystem.handleSetAgentFeatureRequest({
+      ...request,
+      keepProfile: true,
+      requestId: "req-2",
+    });
+
+    expect(operations.featureEdits).toEqual([{ ownerManualEdit: true }, undefined]);
   });
 
   test("set feature: a failed mutation reports the feature-specific failure text", async () => {

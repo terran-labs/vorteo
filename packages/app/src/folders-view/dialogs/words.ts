@@ -9,9 +9,13 @@ export const UNPIN_LABEL = "Unpin";
 export const SET_PREFERRED_PLACE_LABEL = "Set preferred place";
 export const CLEAR_PREFERRED_PLACE_LABEL = "Clear preferred place";
 export const FOLDER_SAVE_FAILED = "That could not be saved. The folder may have changed.";
+export const PLACE_BROWSE_LABEL = "Choose another directory";
+export const PLACE_DIRECTORY_MISSING = "That directory was not found on this Host.";
 export const MOVE_TARGET_GONE = "That folder is no longer available.";
 export const MOVE_INTO_ITSELF = "A folder cannot move into itself or one of its subfolders.";
 export const MOVE_FAILED = "That move could not be made.";
+export const MOVE_HELPER_STAYS =
+  "This thread stays under the thread that started it. Choose Detach in its menu to move it on its own.";
 export const DROP_HOST_OFFLINE =
   "The Host that keeps the sidebar is offline. Try the move again once it reconnects.";
 export const DROP_HOST_KEEPS_NO_SPOTS =
@@ -42,6 +46,7 @@ export const START_FROM_FOLDER = "Starts in {path}, this folder's preferred plac
 export const START_FROM_FOLDER_ABOVE = "Starts in {path}, the preferred place of {folder}.";
 export const START_FROM_STARTING_PLACE = "Starts in {path}, this daemon's starting place.";
 export const START_FROM_NONE = "No preferred place is set, so it starts in the chosen project.";
+export const START_FROM_HOME = "No place is set, so it starts in your home directory.";
 export const START_UNAVAILABLE = "{path} is not available, so it was passed over.";
 export const START_SKIPPED = "{folder} has its place on another daemon, so it was passed over.";
 export const STARTING_PLACE_TITLE = "Starting place";
@@ -49,6 +54,20 @@ export const STARTING_PLACE_HINT =
   "Where a new thread on this daemon starts when no folder names a place.";
 export const STARTING_PLACE_NONE = "None";
 export const START_WORKTREE = "A new worktree is made from the project chosen above.";
+export const START_WORKTREE_FROM = "A new worktree is made from the repository in {path}.";
+export const START_FOLDER_TITLE = "Folder";
+export const START_FOLDER_NONE = "No folder";
+export const START_FOLDER_TOOLTIP = "Choose the folder";
+export const START_FOLDER_SEARCH = "Search folders";
+export const START_FOLDER_EMPTY = "No folders yet.";
+export const START_DIRECTORY_TITLE = "Starts in";
+export const START_DIRECTORY_TOOLTIP = "Choose where it starts";
+export const START_DIRECTORY_SEARCH = "Search directories";
+export const START_DIRECTORY_EMPTY = "No directories yet.";
+export const START_DIRECTORY_DEFAULT = "Default place";
+export const START_DIRECTORY_DEFAULT_HINT = "The folder's place, or this daemon's starting place.";
+export const START_DIRECTORY_HOME = "Home directory";
+export const START_DIRECTORY_BROWSE = "Choose another directory";
 export const START_FOLDER_REMOVED =
   "This folder was removed, so the thread is filed where it went.";
 export const START_FOLDER_MODE_LOST =

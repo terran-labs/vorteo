@@ -333,6 +333,46 @@ describe("AccountQuotaGate", () => {
     expect(await gate.check("claude-held", "claude-fable-5-2")).toEqual(blocked("live_stop"));
   });
 
+  it("scopes a saved Claude hold without a family only when a later reading shows one model's cap", async () => {
+    const reset = "2026-12-25T16:00:00.000Z";
+    const stoppedAt = new Date(T0 - 10 * MINUTE).toISOString();
+    // A record saved before holds carried a family still loads.
+    const hold = UsageLimitHoldSchema.parse({ stoppedAt, resetsAt: reset, attempts: 0 });
+    const windows = (weeklyUsedPct: number): ProviderUsage["windows"] => [
+      { id: "weekly", label: "Weekly", usedPct: weeklyUsedPct, resetsAt: reset },
+      {
+        id: "weekly_model_fable",
+        label: "Weekly \u00b7 Fable",
+        usedPct: 100,
+        resetsAt: "2026-12-25T16:00:00.412Z",
+        claudeModelFamily: "fable",
+      },
+    ];
+    let providers: ProviderUsage[] = [];
+    const gate = new AccountQuotaGate({
+      readCachedUsage: async () => ({ fetchedAt: new Date(T0).toISOString(), providers }),
+      readHeldThreads: async () => [{ model: "claude-fable-5-2", hold }],
+      resolveProviderType: () => "claude",
+      now: () => T0,
+    });
+    const held = { allowed: false, source: "usage_hold", resetsAt: reset };
+
+    // No reading, or one from before the stop: the hold covers the account, as it always has.
+    expect(await gate.check("claude-m2", "claude-opus-5-6")).toEqual(held);
+    providers = [{ ...makeUsage("claude-m2", windows(75)), fetchedAt: "2026-11-30T09:00:00.000Z" }];
+    expect(await gate.check("claude-m2", "claude-opus-5-6")).toEqual(held);
+
+    // Read after the stop: the week has room and only Fable is used up, so only Fable waits.
+    providers = [makeUsage("claude-m2", windows(75))];
+    expect(await gate.check("claude-m2", "claude-opus-5-6")).toEqual({ allowed: true });
+    expect(await gate.check("claude-m2", "claude-sonnet-5-6")).toEqual({ allowed: true });
+    expect(await gate.check("claude-m2", "claude-fable-5-2")).toEqual(held);
+
+    // A used-up week as well is an account limit.
+    providers = [makeUsage("claude-m2", windows(100))];
+    expect(await gate.check("claude-m2", "claude-opus-5-6")).toEqual(held);
+  });
+
   it("fails open when usage telemetry is unavailable, errored, or throws", async () => {
     let mode: "unavailable" | "error" | "throw" = "unavailable";
     const gate = new AccountQuotaGate({

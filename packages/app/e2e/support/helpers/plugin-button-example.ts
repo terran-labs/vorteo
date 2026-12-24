@@ -12,7 +12,7 @@ const WIDE = { width: 1440, height: 900 };
 const COMPACT = { width: 390, height: 844 };
 
 function headerButtons(page: Page) {
-  return page.getByRole("toolbar", { name: "Workspace actions", exact: true }).getByRole("button");
+  return page.getByRole("toolbar", { name: "Thread actions", exact: true }).getByRole("button");
 }
 
 async function exampleCommand(page: Page, name: string) {

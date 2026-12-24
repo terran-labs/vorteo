@@ -215,6 +215,10 @@ export function useSettingsNavigation({
     (entry: ResolvedSettingsEntry) => {
       setQuery("");
       setSelectedResult(0);
+      if (entry.open) {
+        entry.open();
+        return;
+      }
       if (view.kind === "section") {
         setRequest(scrollRequest(entry.section, entry.pane, entry, false, null, true));
         return;
@@ -243,7 +247,7 @@ export function useSettingsNavigation({
           entry?.section ?? pane.section,
           entry?.pane ?? pane.pane ?? null,
           entry,
-          true,
+          target.animated ?? true,
           target.anchorId ?? null,
           // A jump the reader chose moves focus with it.
           target.focus ?? true,

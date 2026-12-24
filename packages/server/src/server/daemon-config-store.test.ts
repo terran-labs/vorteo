@@ -1896,24 +1896,25 @@ describe("DaemonConfigStore", () => {
     const home = mkdtempSync(path.join(tmpdir(), "usage-rollover-"));
     tempDirs.push(home);
     const store = new DaemonConfigStore(home, reloadableConfig({}));
-    expect(store.get().usageRollover).toEqual({ nextModel: true, gateways: "never" });
+    expect(store.get().usageRollover).toMatchObject({ nextModel: true, gateways: "never" });
     const { readUsageRolloverFile, USAGE_ROLLOVER_FILE } =
       await import("./agent/account-order/usage-rollover-file.js");
     const choice = { nextModel: false, gateways: "profile" as const };
     await store.patchFromClient({ usageRollover: choice });
-    expect(store.get().usageRollover).toEqual(choice);
+    expect(store.get().usageRollover).toMatchObject(choice);
     expect(readFileSync(path.join(home, "config.json"), "utf8")).not.toContain("usageRollover");
     const restart = new DaemonConfigStore(home, {
       ...reloadableConfig({}),
       usageRollover: await readUsageRolloverFile(home),
     });
-    expect(restart.get().usageRollover).toEqual(choice);
+    expect(restart.get().usageRollover).toMatchObject(choice);
     const file = path.join(home, USAGE_ROLLOVER_FILE);
     writeFileSync(file, "{");
     const warnings: string[] = [];
     expect(await readUsageRolloverFile(home, (message) => warnings.push(message))).toEqual({
       nextModel: false,
       gateways: "never",
+      extraUsageMustBeOff: true,
     });
     expect(warnings).toHaveLength(1);
     rmSync(file);
@@ -1925,8 +1926,36 @@ describe("DaemonConfigStore", () => {
         autoArchiveAfterMerge: true,
       }),
     ).rejects.toThrow();
-    expect(store.get().usageRollover).toEqual(choice);
+    expect(store.get().usageRollover).toMatchObject(choice);
     expect(readFileSync(path.join(home, "config.json"), "utf8")).toEqual(before);
+  });
+
+  test("looking for typed questions is off until switched on, and the choice outlives a restart", async () => {
+    const home = mkdtempSync(path.join(tmpdir(), "typed-questions-"));
+    tempDirs.push(home);
+    const { readQuestionExtractionFile, QUESTION_EXTRACTION_FILE } =
+      await import("./agent/questions/extraction-file.js");
+    const warnings: string[] = [];
+    const start = async () =>
+      new DaemonConfigStore(home, {
+        ...reloadableConfig({}),
+        questionExtraction: await readQuestionExtractionFile(home, (text) => warnings.push(text)),
+      });
+    const store = await start();
+    expect(store.get().questionExtraction).toEqual({ enabled: false });
+    await store.patchFromClient({ questionExtraction: { enabled: true } });
+    expect(store.get().questionExtraction).toEqual({ enabled: true });
+    expect((await start()).get().questionExtraction).toEqual({ enabled: true });
+    // A daemon from before the setting refuses to start with an unknown key in config.json.
+    expect(readFileSync(path.join(home, "config.json"), "utf8")).not.toContain(
+      "questionExtraction",
+    );
+    await store.patchFromClient({ questionExtraction: { enabled: false } });
+    expect((await start()).get().questionExtraction).toEqual({ enabled: false });
+    expect(warnings).toEqual([]);
+    writeFileSync(path.join(home, QUESTION_EXTRACTION_FILE), "{");
+    expect((await start()).get().questionExtraction).toEqual({ enabled: false });
+    expect(warnings).toHaveLength(1);
   });
 
   // Two owner screens each change one
@@ -1938,10 +1967,10 @@ describe("DaemonConfigStore", () => {
     await store.patchFromClient({ usageRollover: { nextModel: true, gateways: "never" } });
     await store.patchFromClient({ usageRollover: { nextModel: false } });
     await store.patchFromClient({ usageRollover: { gateways: "profile" } });
-    expect(store.get().usageRollover).toEqual({ nextModel: false, gateways: "profile" });
+    expect(store.get().usageRollover).toMatchObject({ nextModel: false, gateways: "profile" });
     await store.patchFromClient({ usageRollover: { gateways: "never" } });
     await store.patchFromClient({ usageRollover: { nextModel: true } });
-    expect(store.get().usageRollover).toEqual({ nextModel: true, gateways: "never" });
+    expect(store.get().usageRollover).toMatchObject({ nextModel: true, gateways: "never" });
   });
 
   test("account quota policy survives patches that omit it and null clears it", () => {

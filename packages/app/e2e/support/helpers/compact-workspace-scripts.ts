@@ -1,6 +1,6 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 
-/** The compact ⋯ sheet. Its trigger shares "Workspace actions" with the sidebar row kebabs. */
+/** The compact ⋯ sheet. Its trigger shares "Thread actions" with the sidebar row kebabs. */
 export function compactWorkspaceMenu(page: Page): Locator {
   return page.getByTestId("workspace-header-menu-content");
 }

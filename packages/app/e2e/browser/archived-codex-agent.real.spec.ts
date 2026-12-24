@@ -85,7 +85,7 @@ test.describe("archived Codex agent recovery", () => {
       await expect(
         page.getByTestId(`workspace-tab-agent_${handle.agentId}`).filter({ visible: true }).first(),
       ).toBeVisible({ timeout: 30_000 });
-      await expect(page.getByText("This agent is archived", { exact: true })).toBeVisible({
+      await expect(page.getByText("This thread is archived", { exact: true })).toBeVisible({
         timeout: 30_000,
       });
       await expect(page.getByTestId("agent-load-error")).toHaveCount(0);

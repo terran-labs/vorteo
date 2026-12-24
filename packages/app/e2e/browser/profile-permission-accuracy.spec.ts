@@ -83,7 +83,7 @@ test("profile edits warn legacy chats and recreation uses the updated permission
       const activeContent = page.getByTestId("thread-content-region").filter({ visible: true });
       await expect(activeContent).toHaveCount(1);
       await expect(activeContent).toContainText(
-        `Continue task ${agent.id} using the selected preset.`,
+        `Continue thread ${agent.id} using the selected preset.`,
       );
       await expect(activeContent).toContainText(
         "Continue the existing task with the updated profile permissions.",

@@ -138,6 +138,7 @@ export async function undoTidy(input: {
   state: TreeState;
   undo: TidyUndo;
   currentTitle: (thread: ThreadRef) => string | null;
+  takesPlace: (thread: ThreadRef) => boolean;
   editId: string;
   effects: TidyEffects;
 }): Promise<{ restored: number; titleFailures: ThreadRef[] }> {
@@ -145,6 +146,7 @@ export async function undoTidy(input: {
     state: input.state,
     undo: input.undo,
     currentTitle: input.currentTitle,
+    takesPlace: input.takesPlace,
     editId: input.editId,
   });
   commitTidyPatches(patches, input.effects.commit);
@@ -174,6 +176,8 @@ export interface TidyRunPorts {
   waitForAnswer: () => { acknowledged: Promise<boolean>; stop: () => void };
   isStored: (folderId: string) => boolean;
   currentTitle: (thread: ThreadRef) => string | null;
+  /** Whether the thread is shown now and not pinned (`planTidyUndo`). */
+  takesPlace: (thread: ThreadRef) => boolean;
   readState: () => TreeState;
   newEditId: () => string;
   /** Resolves once no set-up holds the sidebar's edits. */
@@ -258,6 +262,7 @@ export function createTidyRunner(ports: TidyRunPorts): TidyRunner {
           state: ports.readState(),
           undo: record,
           currentTitle: titleAfterTidy,
+          takesPlace: ports.takesPlace,
           editId: ports.newEditId(),
           effects: ports.effects,
         });

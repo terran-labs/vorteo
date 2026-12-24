@@ -1,5 +1,5 @@
 import { useCallback, useMemo } from "react";
-import { Pressable, Text, View, type GestureResponderEvent } from "react-native";
+import { Pressable, Text, View } from "react-native";
 import { ScrollView } from "@/components/ui/scroll-view";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { hoverStyle } from "@/styles/hover";
@@ -82,6 +82,7 @@ export function ChecksSection({
     <View testID="pr-pane-checks">
       <Pressable
         onPress={onToggle}
+        aria-expanded={open}
         style={headerPressableStyle}
         accessibilityRole="button"
         accessibilityLabel={
@@ -154,7 +155,12 @@ function CheckGroup({
   const handlePress = useCallback(() => onToggle(group.status), [group.status, onToggle]);
   return (
     <View testID={`pr-pane-check-group-${group.status}`}>
-      <Pressable onPress={handlePress} style={styles.groupHeader} accessibilityRole="button">
+      <Pressable
+        onPress={handlePress}
+        style={styles.groupHeader}
+        aria-expanded={!collapsed}
+        accessibilityRole="button"
+      >
         <Text style={styles.groupLabel}>{group.label}</Text>
         {collapsed ? (
           <ThemedChevronRight size={ICON_SIZE.xs} uniProps={foregroundMutedColorMapping} />
@@ -195,24 +201,20 @@ function CheckRow({
   const handlePress = useCallback(() => {
     void openExternalUrl(check.url);
   }, [check.url]);
-  const handleAddLogsToChat = useCallback(
-    (event: GestureResponderEvent) => {
-      event.stopPropagation();
-      onAddLogsToChat(check);
-    },
-    [check, onAddLogsToChat],
-  );
+  const handleAddLogsToChat = useCallback(() => onAddLogsToChat(check), [check, onAddLogsToChat]);
   return (
-    <Pressable onPress={handlePress} style={rowPressableStyle} testID="pr-pane-check-row">
-      <CheckPresentationIcon presentation={classifyCheck(check)} size={14} />
-      <Text style={sectionKitStyles.checkName} numberOfLines={1}>
-        {check.name}
-      </Text>
-      {check.workflow && (
-        <Text style={sectionKitStyles.checkWorkflow} numberOfLines={1}>
-          {check.workflow}
+    <View style={[sectionKitStyles.checkRow, styles.hoverable]} testID="pr-pane-check-row">
+      <Pressable accessibilityRole="link" onPress={handlePress} style={styles.checkLink}>
+        <CheckPresentationIcon presentation={classifyCheck(check)} size={14} />
+        <Text style={sectionKitStyles.checkName} numberOfLines={1}>
+          {check.name}
         </Text>
-      )}
+        {check.workflow && (
+          <Text style={sectionKitStyles.checkWorkflow} numberOfLines={1}>
+            {check.workflow}
+          </Text>
+        )}
+      </Pressable>
       <View style={sectionKitStyles.checkTrailing}>
         {attachEnabled && canAddPullRequestCheckLogsToChat(check) ? (
           <Button
@@ -230,7 +232,7 @@ function CheckRow({
         ) : null}
         {check.timing && <Text style={sectionKitStyles.checkDuration}>{check.timing}</Text>}
       </View>
-    </Pressable>
+    </View>
   );
 }
 
@@ -238,11 +240,15 @@ function headerPressableStyle() {
   return [styles.header, styles.hoverable];
 }
 
-function rowPressableStyle() {
-  return [sectionKitStyles.checkRow, styles.hoverable];
-}
-
 const styles = StyleSheet.create((theme) => ({
+  checkLink: {
+    flex: 1,
+    minWidth: 0,
+    alignSelf: "stretch",
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[2],
+  },
   header: {
     flexDirection: "row",
     alignItems: "center",

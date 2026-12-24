@@ -1,4 +1,4 @@
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient, type Query } from "@tanstack/react-query";
 import type {
   CoordinatorFollowDecision,
   CoordinatorFollowJob,
@@ -13,6 +13,7 @@ import type {
   UpgradeStatus,
 } from "@getpaseo/protocol/installation-upgrades";
 import { useFetchQuery } from "@/data/query";
+import { pollingInterval } from "@/runtime/polling";
 import type { InstallationClient } from "./client";
 import {
   activeUpgrade,
@@ -49,11 +50,16 @@ export function useInstallationUpgradeStatus(client: InstallationClient | null) 
     staleTimeMs: 0,
     // Poll quickly only while an upgrade runs; a pending one can wait for the owner for days,
     // and the sidebar mounts this query in every open interface.
-    refetchInterval: (query) => {
-      const status = activeUpgrade(query.state.data)?.status;
-      // An upgrade can wait for current work for a long time; 15 seconds is enough to follow it.
-      return status === "approved" || status === "running" ? 15_000 : 60_000;
-    },
+    // The check slows once the window has had no input for two minutes and pauses while hidden.
+    refetchInterval: pollingInterval(
+      (query: Query<UpgradeStatus | null, Error, UpgradeStatus | null, readonly unknown[]>) => {
+        const status = activeUpgrade(query.state.data)?.status;
+        // An upgrade can wait for current work for a long time; 15 seconds is enough to follow it.
+        return status === "approved" || status === "running"
+          ? { activeMs: 15_000, idleMs: 15_000 }
+          : { activeMs: 60_000, idleMs: 300_000 };
+      },
+    ),
     retry: false,
   });
 }
@@ -109,7 +115,7 @@ export function useAgentActionReceipts(client: InstallationClient | null) {
     queryFn: () => requireClient(client).agentActionReceipts(),
     enabled: client !== null,
     staleTimeMs: 0,
-    refetchInterval: 60_000,
+    refetchInterval: pollingInterval({ activeMs: 60_000, idleMs: 300_000 }),
     retry: false,
   });
 }

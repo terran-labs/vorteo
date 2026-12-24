@@ -21,7 +21,7 @@ import type {
   ArchiveResult,
 } from "../workspace-archive-service.js";
 import type { WorkspaceGitRuntimeSnapshot } from "../workspace-git-service.js";
-import { findWorktreeLoss } from "./ignored-files.js";
+import { findWorktreeLoss } from "../worktree-loss.js";
 import {
   releaseWorktreeIfUnused,
   worksInside,

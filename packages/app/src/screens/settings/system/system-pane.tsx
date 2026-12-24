@@ -12,8 +12,6 @@ import { reportSyncError } from "@/components/settings/sync-error-notification";
 import { toErrorMessage } from "@/utils/error-messages";
 import { Button } from "@/components/ui/button";
 import { AdaptiveModalSheet } from "@/components/adaptive-modal-sheet";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem } from "@/components/ui/dropdown-menu";
-import { DropdownTrigger } from "@/components/ui/dropdown-trigger";
 import { SettingsSection } from "@/components/settings/headings/settings-section";
 import { SettingsStatusLine } from "@/components/settings/settings-status-line";
 import { settingsStyles } from "@/styles/settings";
@@ -23,7 +21,6 @@ import { InstallationConnectionCheck } from "@/execution-installation/connection
 import { VORTON_BUILD_COMMIT } from "@/vorton-updates/use-update";
 import { SystemView } from "./system-view";
 import { RestartBehaviorSection } from "./restart-behavior-section";
-import { BlockedWorkReviewCard } from "../blocked-work-review-card";
 import { SystemUpdatesRow } from "./system-updates-row";
 import { HostRestartControls } from "./host-restart-controls";
 import { useSystemAdapter } from "./use-system-adapter";
@@ -79,14 +76,14 @@ function RestartMenu({
   useOnHealthCardReveal(target, reveal);
   return (
     <>
-      <DropdownMenu>
-        <DropdownTrigger accessibilityRole="button" accessibilityLabel={`${label} actions`}>
-          More
-        </DropdownTrigger>
-        <DropdownMenuContent>
-          <DropdownMenuItem onSelect={open}>Restart…</DropdownMenuItem>
-        </DropdownMenuContent>
-      </DropdownMenu>
+      <Button
+        variant="outline"
+        onPress={open}
+        accessibilityLabel={`Restart ${label}`}
+        testID={`system-restart-open-${target}`}
+      >
+        Restart…
+      </Button>
       <AdaptiveModalSheet
         visible={visible}
         header={header}
@@ -249,10 +246,13 @@ export function SystemPane({
   serverId,
   restartRecovery,
   restartRequestId,
+  health,
 }: {
   serverId?: string;
   restartRecovery?: ReactNode;
   restartRequestId?: string | null;
+  /** Rows for anything that needs the owner, listed at the foot of the status card. */
+  health?: ReactNode;
 } = {}) {
   const adapter = useSystemAdapter(serverId);
   const linkedJob = adapter.state?.unlocked
@@ -307,23 +307,25 @@ export function SystemPane({
     [adapter, hostAction, linkedTarget, restartRequestId, detailsRequestId],
   );
   return (
-    <SettingsSection title="System" testID="system-pane">
+    <SettingsSection title="Status" testID="system-pane">
       {!adapter.hostId ? (
         <Text style={settingsStyles.rowHint}>
           Add a Host from the sidebar More menu to view its status.
         </Text>
       ) : null}
+      {/* One card: the Host, system services, updates, then problems only when there are any. */}
       <SystemView
         environments={environments}
         services={adapter.services}
         servicesReason={adapter.servicesReason}
-      />
-      <SystemUpdatesRow />
+      >
+        <SystemUpdatesRow embedded={environments.length > 0 || Boolean(adapter.services)} />
+        {health}
+      </SystemView>
       <View testID="system-restart-recovery-slot">
         {restartRecovery ??
           (adapter.hostId ? <RestartBehaviorSection serverId={adapter.hostId} /> : null)}
       </View>
-      {adapter.hostId ? <BlockedWorkReviewCard serverId={adapter.hostId} /> : null}
       {/* Domain, live development and upstream merges live in System's single Advanced group. */}
     </SettingsSection>
   );

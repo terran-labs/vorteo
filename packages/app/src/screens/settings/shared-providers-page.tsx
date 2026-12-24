@@ -5,7 +5,7 @@ import type { GatewayAwareInstallationSettings } from "@/execution-installation/
 import { DisclosureCaret, disclosureProps } from "@/components/settings/disclosure";
 import { DraggableList, type DraggableRenderItemInfo } from "@/components/draggable-list";
 import type { DraggableListDragHandleProps } from "@/components/draggable-list.types";
-import { GripVertical } from "lucide-react-native";
+import { ReorderHandle } from "./reorder-handle";
 import { AdaptiveModalSheet } from "@/components/adaptive-modal-sheet";
 import {
   addProviderSections,
@@ -22,14 +22,8 @@ import {
 } from "./shared-providers-model";
 import { useProviderDetection, useSignInSources } from "./use-provider-detection";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import {
-  Pressable,
-  Text,
-  View,
-  type AccessibilityActionEvent,
-  type PressableStateCallbackType,
-} from "react-native";
-import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import { Pressable, Text, View, type PressableStateCallbackType } from "react-native";
+import { StyleSheet } from "react-native-unistyles";
 import { CAN_HOVER, hoverGroup } from "@/styles/hover";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
@@ -65,16 +59,11 @@ import { confirmDialog } from "@/utils/confirm-dialog";
 import { isWeb } from "@/constants/platform";
 import { useInstallationSettings } from "@/execution-installation/settings";
 import { settingsStyles } from "@/styles/settings";
-import type { Theme } from "@/styles/theme";
 import { ProvidersSection } from "./providers-section";
 import { SettingsSectionHeaderActions } from "./section-header-host";
 import { ProviderSettingsRows } from "./plugin-settings-entries";
 import { ProviderDetail } from "./provider-detail-page";
 import { providerRowAnchorId, useSettingsFocus } from "./settings-focus";
-
-const ThemedGrip = withUnistyles(GripVertical);
-
-const gripColor = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 
 /** "2 connections", or what is wrong when nothing is enabled. */
 function familySummary(family: ProviderFamily, awaitingConnection: boolean, t: TFunction): string {
@@ -92,8 +81,9 @@ function familySummary(family: ProviderFamily, awaitingConnection: boolean, t: T
 
 /**
  * A provider's row. Pressing its name expands the provider's connections,
- * profiles and model defaults underneath as divided rows in the same card,
- * and the chevron turns down. Offer sign-in for a first connection.
+ * profiles and model defaults underneath in the same card, set apart by spacing
+ * rather than rules, and the chevron turns down. Its grip drags it to a new place
+ * in the picker's order. Offer sign-in for a first connection.
  */
 function ProviderFamilyCard({
   family,
@@ -110,8 +100,6 @@ function ProviderFamilyCard({
   serverId,
   firstConnection = null,
   onMove,
-  canMoveUp = false,
-  canMoveDown = false,
 }: {
   serverId?: string;
   /** The family holds the installation's primary connection. */
@@ -131,11 +119,9 @@ function ProviderFamilyCard({
   firstConnection?: ConnectionSignIn | null;
   /** Moves the provider one place up (-1) or down (1) without dragging. */
   onMove?(providerType: string, offset: -1 | 1): void;
-  /** Whether the provider can move up or down in its list; drives the visible move buttons. */
-  canMoveUp?: boolean;
-  canMoveDown?: boolean;
 }) {
   const { t } = useTranslation();
+  const moveBy = useCallback((offset: -1 | 1) => onMove?.(family.id, offset), [onMove, family.id]);
   const toggle = useCallback(
     async (enabled: boolean) => {
       if (
@@ -206,13 +192,13 @@ function ProviderFamilyCard({
     >
       <View style={[styles.heading, styles.familyHeading, showDrag && styles.headingWithDrag]}>
         {showDrag ? (
-          <FamilyDragHandle
-            id={family.id}
+          <ReorderHandle
             name={family.name}
             busy={busy}
             drag={drag}
             dragHandleProps={dragHandleProps}
-            onMove={onMove}
+            onMove={moveBy}
+            testID={`provider-family-drag-${family.id}`}
           />
         ) : null}
         <Pressable
@@ -259,64 +245,9 @@ function ProviderFamilyCard({
             step={action === "switch" ? null : action}
             onRemove={remove}
             busy={busy}
-            canMoveUp={canMoveUp}
-            canMoveDown={canMoveDown}
-            onMove={onMove}
           />
         </View>
       ) : null}
-    </View>
-  );
-}
-
-/**
- * On web the dnd-kit wrapper is the one keyboard stop and button; screen readers on native move
- * the provider with the Move up and Move down actions instead of dragging.
- */
-function FamilyDragHandle({
-  id,
-  name,
-  busy,
-  drag,
-  dragHandleProps,
-  onMove,
-}: {
-  id: string;
-  name: string;
-  busy: boolean;
-  drag(): void;
-  dragHandleProps?: DraggableListDragHandleProps;
-  onMove?(providerType: string, offset: -1 | 1): void;
-}) {
-  const handleReorderAction = useCallback(
-    (event: AccessibilityActionEvent) => {
-      if (event.nativeEvent.actionName === "moveUp") onMove?.(id, -1);
-      else if (event.nativeEvent.actionName === "moveDown") onMove?.(id, 1);
-    },
-    [onMove, id],
-  );
-  return (
-    <View
-      {...dragHandleProps?.attributes}
-      {...(!busy ? dragHandleProps?.listeners : undefined)}
-      ref={dragHandleProps?.setActivatorNodeRef}
-      accessibilityLabel={`Reorder ${name}`}
-      testID={`provider-family-drag-${id}`}
-    >
-      <Pressable
-        onLongPress={drag}
-        disabled={busy}
-        focusable={!isWeb}
-        // On web the wrapper is already the button; a second one inside it is invalid HTML.
-        accessibilityRole={isWeb ? undefined : "button"}
-        accessibilityLabel={`Reorder ${name}`}
-        accessibilityHint="Long press, then drag to change the order"
-        accessibilityActions={REORDER_ACTIONS}
-        onAccessibilityAction={handleReorderAction}
-        style={styles.dragHandle}
-      >
-        <ThemedGrip size={18} uniProps={gripColor} />
-      </Pressable>
     </View>
   );
 }
@@ -391,9 +322,6 @@ function ProviderCardBody({
   step,
   onRemove,
   busy,
-  canMoveUp,
-  canMoveDown,
-  onMove,
 }: {
   family: ProviderFamily;
   serverId?: string;
@@ -401,9 +329,6 @@ function ProviderCardBody({
   step: "interactive" | "host" | null;
   onRemove(): void;
   busy: boolean;
-  canMoveUp: boolean;
-  canMoveDown: boolean;
-  onMove?(providerType: string, offset: -1 | 1): void;
 }) {
   const { t } = useTranslation();
   if (providerFamilyGroup(family) === "available") return null;
@@ -443,16 +368,6 @@ function ProviderCardBody({
             </HostSignIn>
           ) : null}
         </View>
-      ) : null}
-      {!step && (canMoveUp || canMoveDown) ? (
-        <FamilyOrder
-          id={family.id}
-          name={family.name}
-          busy={busy}
-          canMoveUp={canMoveUp}
-          canMoveDown={canMoveDown}
-          onMove={onMove}
-        />
       ) : null}
       <ProviderSettingsRows providerId={family.id} />
       {!step ? <ProviderDetail providerType={family.id} /> : null}
@@ -613,51 +528,6 @@ function InstallCommand({ providerType, name }: { providerType: string; name: st
   );
 }
 
-/** Visible move buttons, so ordering never depends on dragging. */
-function FamilyOrder({
-  id,
-  name,
-  busy,
-  canMoveUp,
-  canMoveDown,
-  onMove,
-}: {
-  id: string;
-  name: string;
-  busy: boolean;
-  canMoveUp: boolean;
-  canMoveDown: boolean;
-  onMove?(providerType: string, offset: -1 | 1): void;
-}) {
-  const up = useCallback(() => onMove?.(id, -1), [onMove, id]);
-  const down = useCallback(() => onMove?.(id, 1), [onMove, id]);
-  return (
-    <View style={[settingsStyles.row, settingsStyles.rowBorder]}>
-      <Text style={[settingsStyles.rowHint, styles.orderLabel]}>Order in the picker</Text>
-      <View style={styles.trailing}>
-        <Button
-          variant="outline"
-          onPress={up}
-          disabled={busy || !canMoveUp}
-          accessibilityLabel={`Move ${name} up`}
-          testID={`provider-family-move-up-${id}`}
-        >
-          Move up
-        </Button>
-        <Button
-          variant="outline"
-          onPress={down}
-          disabled={busy || !canMoveDown}
-          accessibilityLabel={`Move ${name} down`}
-          testID={`provider-family-move-down-${id}`}
-        >
-          Move down
-        </Button>
-      </View>
-    </View>
-  );
-}
-
 function FamilyName({
   expanded,
   id,
@@ -706,11 +576,6 @@ function RestoreProviderRow({
     </View>
   );
 }
-
-const REORDER_ACTIONS = [
-  { name: "moveUp", label: "Move up" },
-  { name: "moveDown", label: "Move down" },
-];
 
 function familyKey(family: ProviderFamily) {
   return family.id;
@@ -921,22 +786,15 @@ function ProviderCatalog({
     [data, change, detection, families],
   );
   const signInSources = useSignInSources(environments);
-  // Where a provider sits in its on or off list, for the drag handle and the move buttons.
-  const movePosition = useCallback(
-    (item: ProviderFamily) => {
-      const list = families.filter(
-        (family) => providerFamilyGroup(family) === providerFamilyGroup(item),
-      );
-      const index = list.indexOf(item);
-      return {
-        showDrag: item.controllable && list.length > 1,
-        canMoveUp: index > 0,
-        canMoveDown: index >= 0 && index < list.length - 1,
-      };
-    },
+  // A provider drags only within its on or off list, and only when that list has another.
+  const showDrag = useCallback(
+    (item: ProviderFamily) =>
+      item.controllable &&
+      families.filter((family) => providerFamilyGroup(family) === providerFamilyGroup(item))
+        .length > 1,
     [families],
   );
-  // The drag alternative: swap with the neighbour in the same on or off list.
+  // The drag alternative for screen readers: swap with the neighbour in the same on or off list.
   const move = useCallback(
     (providerType: string, offset: -1 | 1) => {
       const item = families.find((family) => family.id === providerType);
@@ -967,7 +825,7 @@ function ProviderCatalog({
         automaticSupported={automatic.supported}
         firstConnection={awaitingFirstConnection(item, signInSources)}
         onMove={move}
-        {...movePosition(item)}
+        showDrag={showDrag(item)}
         drag={drag}
         dragHandleProps={dragHandleProps}
       />
@@ -982,7 +840,7 @@ function ProviderCatalog({
       automatic.supported,
       signInSources,
       move,
-      movePosition,
+      showDrag,
     ],
   );
   const { ready, remaining } = useMemo(() => addProviderSections(families), [families]);
@@ -1018,7 +876,7 @@ function ProviderCatalog({
         <View style={styles.infoTip}>
           <SettingsInfoTip
             title="Accounts"
-            info="Providers and their connections live on this Host. Expand a provider to manage its connections, profiles and model defaults. Drag installed providers, or use Move up and Move down inside a provider, to set their order in the picker."
+            info="Providers and their connections live on this Host. Expand a provider to manage its connections, profiles and model defaults. Drag a provider by its grip to set its place in the picker; with a keyboard, focus the grip, press Space, move with the arrow keys and press Space again."
             testID="shared-providers-info"
           />
         </View>
@@ -1302,22 +1160,11 @@ const styles = StyleSheet.create((theme) => ({
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.sm,
   },
-  // 44px on touch layouts, 32px where a pointer drives it.
-  dragHandle: {
-    width: CONTROL_HEIGHTS.md,
-    minHeight: CONTROL_HEIGHTS.md,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  orderLabel: { flex: 1, marginTop: 0 },
   copied: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },
 
   trailing: { flexDirection: "row", alignItems: "center", gap: theme.spacing[2] },
-  detailBody: {
-    borderLeftWidth: 2,
-    borderColor: theme.colors.border,
-    marginLeft: theme.spacing[2],
-  },
+  // The provider's groups sit under its header with no rail or rules: spacing sets them apart.
+  detailBody: { paddingBottom: theme.spacing[2] },
   skeleton: { height: 96, padding: theme.spacing[3], justifyContent: "center" },
   signIn: {
     gap: theme.spacing[2],

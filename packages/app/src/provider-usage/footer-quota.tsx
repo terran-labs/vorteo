@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useState, type ReactNode } from "react";
-import { Text, type PressableStateCallbackType } from "react-native";
+import { type PressableStateCallbackType } from "react-native";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { StyleSheet } from "react-native-unistyles";
 import { hoverStyle } from "@/styles/hover";
@@ -18,15 +18,17 @@ import { useUsageSetting } from "@/usage/setting";
 import { quotaAccounts, type QuotaAccount } from "./global-quota";
 import { QuotaAccountList } from "./quota-account-list";
 import { QuotaFooter } from "./quota-footer";
-import { quotaCellLayout, quotaCellSeries, quotaChartWidth } from "./quota-timeline";
+import { quotaCellLayout, quotaCellSeries } from "./quota-timeline";
 import { QuotaCells, quotaCellsLabel } from "./quota-timelines";
 import type { ProviderUsageView } from "./types";
 import { useProviderUsage } from "./use-provider-usage";
+import { resetAccountIds, useExpiringResets } from "./use-reset-expiry";
 
 /**
- * The right side of the sidebar's identity row: each account's week as a small chart, fitted to
- * the room the row leaves. Pressing it opens the quotas, with each account's windows, balances
- * and actions.
+ * Each account's week as a small chart, one per account however many there are: on the right of
+ * the sidebar's identity row while they fit there, otherwise on rows of their own beneath it,
+ * which the list above makes room for. Pressing it opens the quotas, with each account's
+ * windows, balances and actions.
  */
 export function SidebarFooterQuota({
   rowWidth,
@@ -58,27 +60,32 @@ export function SidebarFooterQuota({
   // One measurement drives everything: the row's width and the name block's steady width. Two
   // live measurements would update on different frames while the sidebar is dragged and make the
   // chart jump between sizes.
-  const room = rowWidth - identityWidth - MIN_OPEN_SPACE - TRIGGER_PADDING * 2;
+  const besideRoom = rowWidth - identityWidth - MIN_OPEN_SPACE - TRIGGER_PADDING * 2;
+  const belowRoom = rowWidth - TRIGGER_PADDING * 2;
   const layout = useMemo(
-    () => quotaCellLayout(series, quotaChartWidth(series, rowWidth, room)),
-    [series, rowWidth, room],
+    () => quotaCellLayout(series, rowWidth, besideRoom, belowRoom),
+    [series, rowWidth, besideRoom, belowRoom],
   );
+  const below = layout.placement === "below";
+  const resetIds = useMemo(() => resetAccountIds(accounts), [accounts]);
+  const expiring = useExpiringResets(serverId, resetIds, now, shown);
   const [open, setOpen] = useState(false);
   if (!usageSetting.enabled || accounts.length === 0) return null;
   return (
     <SidebarPopoverRoot open={open} onOpenChange={setOpen}>
       <FooterQuotaTrigger
-        label={quotaCellsLabel(series) || `${accounts.length} accounts`}
+        label={quotaCellsLabel(series, expiring, now) || `${accounts.length} accounts`}
         popoverOpen={open}
+        below={below}
         controlHeight={controlHeight}
         onOpen={setOpen}
       >
-        <QuotaCells cells={layout.cells} cellWidth={layout.cellWidth} />
-        {layout.overflow > 0 ? (
-          <Text style={styles.overflow} testID="sidebar-footer-quota-overflow">
-            +{layout.overflow}
-          </Text>
-        ) : null}
+        <QuotaCells
+          cells={layout.cells}
+          cellWidth={layout.cellWidth}
+          wrapWidth={below ? layout.width : undefined}
+          expiring={expiring}
+        />
       </FooterQuotaTrigger>
       <FooterQuotaPopover accounts={accounts} serverId={serverId} view={view} now={now} />
     </SidebarPopoverRoot>
@@ -88,6 +95,7 @@ export function SidebarFooterQuota({
 function FooterQuotaTrigger({
   label,
   popoverOpen,
+  below,
   controlHeight,
   onOpen,
   children,
@@ -95,6 +103,8 @@ function FooterQuotaTrigger({
   label: string;
   /** Keep the hover label out of the way while the accounts popover is open. */
   popoverOpen: boolean;
+  /** The charts have rows of their own under the installation name. */
+  below: boolean;
   controlHeight: number;
   onOpen: (open: boolean) => void;
   children: ReactNode;
@@ -109,11 +119,12 @@ function FooterQuotaTrigger({
   const triggerStyle = useCallback(
     ({ pressed }: PressableStateCallbackType) => [
       styles.trigger,
+      below && styles.triggerBelow,
       heightStyle,
       styles.triggerHoverable,
       pressed && styles.triggerHovered,
     ],
-    [heightStyle],
+    [heightStyle, below],
   );
   return (
     <Tooltip delayDuration={300}>
@@ -186,7 +197,8 @@ const styles = StyleSheet.create((theme) => ({
     paddingHorizontal: TRIGGER_PADDING,
     paddingVertical: 2,
   },
-  overflow: { fontSize: theme.fontSize.sm - 2, color: theme.colors.foregroundMuted },
+  // A full row under the name, its charts starting at the name's own inset.
+  triggerBelow: { flexBasis: "100%", justifyContent: "flex-start", paddingVertical: 6 },
   triggerHovered: { backgroundColor: theme.colors.surfaceSidebarHover },
   triggerHoverable: hoverStyle({ backgroundColor: theme.colors.surfaceSidebarHover }),
 }));

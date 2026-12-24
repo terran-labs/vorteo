@@ -6,21 +6,18 @@ import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
 import invariant from "tiny-invariant";
 import { Button } from "@/components/ui/button";
-import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { FlatList } from "@/components/ui/scroll-view";
 import { SearchField } from "@/components/ui/search-field";
 import { SegmentedControl } from "@/components/ui/segmented-control";
+import { SkeletonRows } from "@/components/ui/skeleton-rows";
 import { usePaneContext } from "@/panels/pane-context";
 import { definePanel, type PanelPresentation } from "@/panels/panel-registry";
 import { SharedFileRow } from "@/shared-files/row";
 import { useSharedFiles, useSharedFilesSupported } from "@/shared-files/use-shared-files";
 import { useSessionStore } from "@/stores/session-store";
 import { useWorkspaceDirectory } from "@/stores/session-store-hooks";
-import type { Theme } from "@/styles/theme";
 
 const ThemedFolderClock = withUnistyles(FolderClock);
-const ThemedLoadingSpinner = withUnistyles(LoadingSpinner);
-const mutedColorMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 const sharedFilesPanelPresentation = {
   label: (t) => t("panels.sharedFiles.label"),
   subtitle: (t) => t("panels.sharedFiles.subtitle"),
@@ -86,11 +83,22 @@ function SharedFilesPanel() {
     );
   }
   return (
-    <View style={styles.notice}>
-      <ThemedLoadingSpinner size="large" uniProps={mutedColorMapping} />
+    <View style={styles.container}>
+      <SkeletonRows
+        label={t("panels.sharedFiles.label")}
+        style={styles.skeletonList}
+        rowStyle={styles.skeletonRow}
+        leadingSize={16}
+        lineHeights={FILE_ROW_LINES}
+        trailingWidth={44}
+        testID="shared-files-loading"
+      />
     </View>
   );
 }
+
+// A file row: its name over the thread and time it was shared.
+const FILE_ROW_LINES: readonly number[] = [17, 15];
 
 function Notice({
   title,
@@ -244,6 +252,18 @@ const styles = StyleSheet.create((theme) => ({
   },
   search: { flexGrow: 1, flexBasis: 200 },
   list: { paddingHorizontal: theme.spacing[2], paddingBottom: theme.spacing[4] },
+  // Starts below the search controls' box, so the rows do not move when the controls arrive.
+  skeletonList: {
+    paddingHorizontal: theme.spacing[2],
+    paddingTop: theme.spacing[3] * 2 + 32,
+  },
+  // The loaded row's button box.
+  skeletonRow: {
+    gap: theme.spacing[3],
+    minHeight: 44,
+    paddingHorizontal: theme.spacing[3],
+    paddingVertical: theme.spacing[2],
+  },
   truncated: {
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.sm,

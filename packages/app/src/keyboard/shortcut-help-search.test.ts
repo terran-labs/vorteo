@@ -17,7 +17,7 @@ const NEW_WORKSPACE_BINDING = "workspace-new-cmd-n-mac";
  */
 const EN: Record<string, string> = {
   "settings.shortcuts.sections.projects": "Projects",
-  "settings.shortcuts.help.newWorkspace": "New workspace",
+  "settings.shortcuts.help.newWorkspace": "New thread",
   "settings.shortcuts.help.openProject": "Open project",
 };
 
@@ -71,7 +71,7 @@ describe("filterShortcutHelpSections", () => {
   });
 
   it("matches a row by its label", () => {
-    expect(matchedRowIds("new workspace")).toContain("new-workspace");
+    expect(matchedRowIds("new thread")).toContain("new-workspace");
   });
 
   it("matches a row by the rendered badge", () => {
@@ -94,7 +94,7 @@ describe("filterShortcutHelpSections", () => {
   it("still finds an unassigned row by its label", () => {
     const overrides = { [NEW_WORKSPACE_BINDING]: UNASSIGNED_COMBO };
 
-    expect(matchedRowIds("new workspace", overrides)).toContain("new-workspace");
+    expect(matchedRowIds("new thread", overrides)).toContain("new-workspace");
     expect(matchedRowIds("cmd+n", overrides)).not.toContain("new-workspace");
   });
 

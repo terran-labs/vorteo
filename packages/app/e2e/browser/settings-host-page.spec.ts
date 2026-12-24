@@ -63,12 +63,11 @@ test.describe("Settings host page", () => {
     });
     await test.step("providers section shows the providers card", async () => {
       await expectHostProvidersCard(page, serverId);
-      await expectSettingsHeader(page, "Providers");
+      await expectSettingsHeader(page, "Accounts");
     });
     await test.step("host section shows the host label and removal controls", async () => {
       await openHostSection(page, serverId, "host");
-      // The host's details live in the Environments pane of the single settings page.
-      await expectSettingsHeader(page, "Environments");
+      await expectSettingsHeader(page, "Nodes");
       await expectHostLabelDisplayed(page);
       // Remove host waits behind the dialog's Advanced group.
       await openHostAdvanced(page, serverId);
@@ -76,12 +75,11 @@ test.describe("Settings host page", () => {
       await expect(page.getByTestId("host-page-remove-host-button")).toBeVisible();
       await expect(page.getByTestId("host-page-restart-card")).toHaveCount(0);
     });
-    await test.step("System exposes restart controls in the Host overflow menu", async () => {
+    await test.step("System exposes restart controls from the Host row", async () => {
       await selectSettingsHost(page, serverId);
       await revealSettingsLocation(page, "system.overview");
       const pane = page.getByTestId("system-pane").filter({ visible: true });
-      await pane.getByRole("button", { name: "Host actions", exact: true }).click();
-      await page.getByRole("menuitem", { name: "Restart…", exact: true }).click();
+      await pane.getByRole("button", { name: "Restart Host", exact: true }).click();
       const restart = page.getByTestId("system-restart-host");
       await expect(restart.getByTestId("host-page-restart-card")).toBeVisible();
       await expect(restart.getByTestId("host-page-restart-button")).toBeEnabled();
@@ -356,7 +354,7 @@ test("Settings Add host opens the saved environment details", async ({ page }) =
   await gotoAppShell(page);
   await openSettings(page);
   await addDirectHostFromSettings(page, { host: "127.0.0.1", port: Number(getE2EDaemonPort()) });
-  await expectSettingsHeader(page, "Environments");
+  await expectSettingsHeader(page, "Nodes");
   await expect(page).toHaveURL(new RegExp(`/settings/hosts/${getServerId()}/host$`));
 });
 

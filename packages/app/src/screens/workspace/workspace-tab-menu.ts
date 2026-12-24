@@ -169,6 +169,9 @@ function getCloseButtonTestId(tab: WorkspaceTabDescriptor): string {
   ) {
     return `workspace-${tab.target.kind}-close`;
   }
+  if (tab.target.kind === "artifact_preview") {
+    return `workspace-artifact-preview-close-${tab.target.versionId}`;
+  }
   if (tab.target.kind === "plugin") {
     return `workspace-plugin-close-${encodeFilePathForPathSegment(buildDeterministicWorkspaceTabId(tab.target))}`;
   }

@@ -353,7 +353,7 @@ function ExplorerSidebarContent({
     <View style={[floatingPanelStyles.surface, styles.sidebarContent]} pointerEvents="auto">
       <WindowChromeSafeArea placement="inline" style={styles.header} testID="explorer-header">
         <TitlebarDragRegion />
-        <Text style={styles.headerTitle}>Workspace views</Text>
+        <Text style={styles.headerTitle}>Thread views</Text>
         <View style={headerRightSectionStyle}>
           <ToolbarButton
             compact={isCompact}

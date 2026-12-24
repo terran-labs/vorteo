@@ -105,7 +105,6 @@ afterEach(async () => {
 test.each([390, 1280])("installation name and type save together at width %s", async (width) => {
   await page.viewport(width, 900);
   const container = await mountIdentity();
-  await page.getByTestId("settings-installation-advanced-toggle").click();
   await expect.poll(() => container.textContent).toContain("Stable");
   await page.getByRole("textbox", { name: "Installation name", exact: true }).fill("Workshop");
   await userEvent.keyboard("{Enter}");
@@ -136,7 +135,6 @@ test("locked installation identity does not mount protected type reads or save c
 
 test("failed identity saves keep the draft and the last confirmed type", async () => {
   const container = await mountIdentity();
-  await page.getByTestId("settings-installation-advanced-toggle").click();
   await expect.poll(() => container.textContent).toContain("Stable");
   fixture.failName = true;
   await page

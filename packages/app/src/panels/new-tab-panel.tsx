@@ -349,6 +349,6 @@ const styles = StyleSheet.create((theme) => ({
     opacity: theme.opacity[50],
   },
   editProfilesHovered: {
-    backgroundColor: theme.colors.surface2,
+    backgroundColor: theme.colors.hoverFill,
   },
 }));

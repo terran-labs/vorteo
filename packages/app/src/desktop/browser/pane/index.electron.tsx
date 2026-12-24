@@ -1727,7 +1727,7 @@ const styles = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.accentSelection,
   },
   iconButtonHovered: {
-    backgroundColor: theme.colors.surface2,
+    backgroundColor: theme.colors.hoverFill,
   },
   iconButtonDisabled: {
     opacity: 0.45,
@@ -1797,7 +1797,7 @@ const styles = StyleSheet.create((theme) => ({
     padding: theme.spacing[3],
     borderRadius: theme.borderRadius.lg,
     borderWidth: 1,
-    borderColor: theme.colors.border,
+    borderColor: theme.colors.controlBorder,
     backgroundColor: theme.colors.surface0,
     shadowColor: "#000",
     shadowOpacity: 0.18,

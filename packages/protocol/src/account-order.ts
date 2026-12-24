@@ -44,8 +44,7 @@ export interface AccountOrder {
  * - room: measured subscription headroom for the model; a moved thread can arrive.
  * - low / out: the window that limits the model has 1% or less left, or is used up.
  * - resets-soon: limited, but its own reset is within 15 minutes, so threads on it wait there.
- * - unmeasured: no fresh, complete reading for the model, or the reading does not say the plan
- *   or whether extra usage is on.
+ * - unmeasured: no fresh, complete reading for the model, or the reading shows no plan.
  * - model: the account does not offer this exact model.
  * - route: the reading shows a plan other than Pro or Max, or extra usage on.
  * - not-ready: disabled, signed out, or not available on this host.

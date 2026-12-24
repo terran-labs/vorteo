@@ -300,6 +300,10 @@ describe("GlobalLivePreviewsCard batch cleanup menu", () => {
       createdAt: "2025-10-10T00:00:00Z",
     });
     mountCard();
+    const history = page.getByTestId("preview-history-srv_1:wks_recent:web-recent");
+    await history.click();
+    await expect.element(page.getByTestId("preview-publication-ver_old")).toBeVisible();
+    await history.click();
     const toggle = page.getByTestId("preview-links-srv_1:wks_recent:web-recent");
     await toggle.click();
     await expect.element(page.getByTestId("global-live-preview-srv_1:url:ver_forge")).toBeVisible();

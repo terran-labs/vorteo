@@ -1,5 +1,6 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 import { openSettings } from "./app";
+import { revealSettingsLocation } from "./settings";
 
 const CHANGELOG_SOURCE_URL = "https://raw.githubusercontent.com/getpaseo/paseo/main/CHANGELOG.md";
 
@@ -18,6 +19,7 @@ export async function serveChangelog(page: Page, lines: string[]): Promise<void>
 /** What's new lives in Settings, under About. */
 export async function openWhatsNew(page: Page): Promise<Locator> {
   await openSettings(page);
+  await revealSettingsLocation(page, "about");
   await page.getByTestId("settings-whats-new").click();
 
   const sheet = page.getByTestId("changelog-sheet");

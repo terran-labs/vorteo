@@ -3,6 +3,7 @@ import { Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { usePendingArchiveAgentIds } from "@/hooks/use-archive-agent";
 import { useSessionStore } from "@/stores/session-store";
+import { recordedWorkspaceAgents } from "@/utils/workspace-agent-membership";
 import type { Theme } from "@/styles/theme";
 import { workspaceOpenQuestionCount } from "./model";
 
@@ -14,7 +15,11 @@ export function useWorkspaceOpenQuestionCount(serverId: string, workspaceId: str
   return useSessionStore((state) => {
     const session = state.sessions[serverId];
     if (!session?.serverInfo?.features?.agentQuestions) return 0;
-    return workspaceOpenQuestionCount(session.agents.values(), workspaceId, pending);
+    return workspaceOpenQuestionCount(
+      recordedWorkspaceAgents(session.agents, workspaceId),
+      workspaceId,
+      pending,
+    );
   });
 }
 

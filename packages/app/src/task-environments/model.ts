@@ -118,9 +118,7 @@ export function openTaskEnvironment(options: TaskEnvironmentOptions) {
     },
     async prepare(): Promise<WorkspaceEnvironmentReference> {
       if (state.status !== "ready" || !state.directory)
-        throw new Error(
-          "Choose this workspace's folder in the selected environment before starting.",
-        );
+        throw new Error("Choose this thread's folder in the selected environment before starting.");
       const destination = await options.getClient(state.serverId);
       if (state.serverId !== options.owner.serverId && !destination.supportsBindings)
         throw new Error("Update this environment to create tasks in a shared workspace.");

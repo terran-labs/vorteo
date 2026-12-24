@@ -7557,6 +7557,23 @@ test("archive_workspace_request archives a worktree-kind workspace and removes t
   session.projectRegistry.list = async () => [project];
 
   try {
+    const secretFile = path.join(worktree.worktreePath, ".env");
+    writeFileSync(secretFile, "A=1");
+    await session.handleMessage({
+      type: "workspace.archive.inspect.request",
+      workspaceId,
+      requestId: "req-inspect",
+    });
+    expect(emitted).toContainEqual({
+      type: "workspace.archive.inspect.response",
+      payload: {
+        requestId: "req-inspect",
+        loss: expect.objectContaining({ changedFiles: [".env"], changedFileCount: 1 }),
+      },
+    });
+    expect(workspace.archivedAt).toBeNull();
+    rmSync(secretFile);
+
     await session.handleMessage({
       type: "archive_workspace_request",
       workspaceId,

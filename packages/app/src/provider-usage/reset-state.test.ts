@@ -1,6 +1,12 @@
 import { expect, test } from "vitest";
 import type { ProviderResetView } from "@getpaseo/protocol/provider-reset";
-import { currentResetPreparation, resetPresentation, selectableResetCredits } from "./reset-state";
+import {
+  currentResetPreparation,
+  resetExpiryCountdown,
+  resetPresentation,
+  selectableResetCredits,
+  soonestExpiringReset,
+} from "./reset-state";
 
 const view: ProviderResetView = {
   providerId: "primary",
@@ -204,4 +210,60 @@ test("turning Vorton off hides an open confirmation without changing its prepare
   expect(resetPresentation({ ...input, supported: false }).visible).toBe(false);
   expect(currentResetPreparation(prepared, prepared)?.operation?.credit?.id).toBe("selected");
   expect(resetPresentation({ ...input, supported: true }).visible).toBe(true);
+});
+
+test("an unused credit expiring within a week warns with the soonest expiry", () => {
+  const MINUTE = 60_000;
+  const HOUR = 60 * MINUTE;
+  const DAY = 24 * HOUR;
+  const now = 1_800_000_000_000;
+  const credit = { title: null, description: null, grantedAt: 1, resetType: "full" };
+  const expiring = (
+    credits: { inMs: number | null; status?: string }[],
+    availableCount = credits.length,
+  ) =>
+    soonestExpiringReset(
+      {
+        ...view,
+        snapshot: {
+          status: "available",
+          accountId: "first",
+          accountLabel: null,
+          availableCount,
+          credits: credits.map((entry, index) => ({
+            ...credit,
+            id: String(index),
+            status: entry.status ?? "available",
+            expiresAt: entry.inMs === null ? null : (now + entry.inMs) / 1000,
+          })),
+        },
+      },
+      now,
+    );
+  const cases: {
+    credits: { inMs: number | null; status?: string }[];
+    wording: [full: string, compact: string] | null;
+  }[] = [
+    { credits: [{ inMs: 22 * HOUR + 11 * MINUTE }], wording: ["22h 11m", "22h"] },
+    { credits: [{ inMs: 9 * DAY }, { inMs: 6 * DAY + 4 * HOUR }], wording: ["6d 4h", "6d"] },
+    { credits: [{ inMs: 9 * MINUTE }], wording: ["9m", "9m"] },
+    { credits: [{ inMs: 30_000 }], wording: ["under 1m", "under 1m"] },
+    { credits: [{ inMs: 7 * DAY }], wording: ["7d 0h", "7d"] },
+    { credits: [{ inMs: 7 * DAY + MINUTE }], wording: null },
+    { credits: [{ inMs: -MINUTE }, { inMs: null }], wording: null },
+    { credits: [{ inMs: HOUR, status: "redeemed" }], wording: null },
+    { credits: [], wording: null },
+  ];
+  for (const entry of cases) {
+    const found = expiring(entry.credits);
+    expect(
+      found && [
+        resetExpiryCountdown(found, now),
+        resetExpiryCountdown(found, now, { compact: true }),
+      ],
+    ).toEqual(entry.wording);
+  }
+  // A spent account's credits no longer count, whatever their dates say.
+  expect(expiring([{ inMs: HOUR }], 0)).toBeNull();
+  expect(soonestExpiringReset(undefined, now)).toBeNull();
 });

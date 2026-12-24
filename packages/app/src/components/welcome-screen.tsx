@@ -62,7 +62,7 @@ const styles = StyleSheet.create((theme) => ({
     maxWidth: 600,
     padding: theme.spacing[6],
     borderWidth: 1,
-    borderColor: theme.colors.border,
+    borderColor: theme.colors.controlBorder,
     borderRadius: theme.borderRadius.xl,
     backgroundColor: theme.colors.surface1,
     alignItems: "center",
@@ -106,7 +106,7 @@ const styles = StyleSheet.create((theme) => ({
     borderRadius: theme.borderRadius.xl,
     backgroundColor: theme.colors.surface2,
     borderWidth: 1,
-    borderColor: theme.colors.border,
+    borderColor: theme.colors.controlBorder,
   },
   actionButtonPrimary: {
     backgroundColor: theme.colors.accent,

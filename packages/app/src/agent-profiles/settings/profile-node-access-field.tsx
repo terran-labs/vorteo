@@ -303,7 +303,8 @@ const styles = StyleSheet.create((theme) => ({
   nodeList: {
     borderRadius: theme.borderRadius.md,
     borderWidth: 1,
-    borderColor: theme.colors.border,
+    borderColor: theme.colors.controlBorder,
+    backgroundColor: theme.appearance ? theme.colors.surface2 : "transparent",
     overflow: "hidden",
   },
   nodeRow: {

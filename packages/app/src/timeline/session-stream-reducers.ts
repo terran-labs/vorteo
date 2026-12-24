@@ -1926,6 +1926,8 @@ interface StreamStatePatch {
   head?: StreamItem[];
   acknowledgedClientMessageIds?: readonly string[];
   taskSnapshot?: TodoEntry[];
+  /** Advances the timeline cursor in the same store write as the stream it belongs to. */
+  cursor?: (prev: Map<string, TimelineCursor>) => Map<string, TimelineCursor>;
 }
 
 export function deriveAgentStreamTurnLiveness(
@@ -1952,10 +1954,6 @@ export function deriveAgentStreamTurnLiveness(
 export interface CreateSessionAgentStreamReducerQueueInput {
   serverId: string;
   setAgentStreamState: (serverId: string, agentId: string, state: StreamStatePatch) => void;
-  setAgentTimelineCursor: (
-    serverId: string,
-    state: (prev: Map<string, TimelineCursor>) => Map<string, TimelineCursor>,
-  ) => void;
   recoverTimelineGap: (agentId: string, cursor: { epoch: string; endSeq: number }) => void;
   onCommitted?: (agentId: string) => void;
 }
@@ -2011,8 +2009,7 @@ function cancelAgentStreamReducerFlush(id: number) {
 export function createSessionAgentStreamReducerQueue(
   input: CreateSessionAgentStreamReducerQueueInput,
 ): AgentStreamReducerQueue {
-  const { serverId, setAgentStreamState, setAgentTimelineCursor, recoverTimelineGap, onCommitted } =
-    input;
+  const { serverId, setAgentStreamState, recoverTimelineGap, onCommitted } = input;
 
   return createAgentStreamReducerQueue({
     getSnapshot: (agentId) => {
@@ -2027,11 +2024,43 @@ export function createSessionAgentStreamReducerQueue(
       };
     },
     commit: (agentId, result, events) => {
+      const nextCursor = result.cursorChanged ? result.cursor : undefined;
+      const lastEvent = events.at(-1);
+      const advanceCursor = nextCursor
+        ? (prev: Map<string, TimelineCursor>) => {
+            const current = prev.get(agentId);
+            if (
+              current &&
+              lastEvent &&
+              typeof lastEvent.seq === "number" &&
+              typeof lastEvent.epoch === "string" &&
+              current.epoch === lastEvent.epoch &&
+              lastEvent.seq >= current.startSeq &&
+              lastEvent.seq <= current.endSeq
+            ) {
+              return prev;
+            }
+            if (
+              current &&
+              current.epoch === nextCursor.epoch &&
+              current.startSeq === nextCursor.startSeq &&
+              current.endSeq === nextCursor.endSeq
+            ) {
+              return prev;
+            }
+            const next = new Map(prev);
+            next.set(agentId, nextCursor);
+            return next;
+          }
+        : undefined;
+      // One store write per flush: every mounted selector reruns on each write, and a streaming
+      // flush that advanced the cursor separately ran them all twice.
       if (
         result.changedTail ||
         result.changedHead ||
         result.acknowledgedClientMessageIds.length > 0 ||
-        result.taskSnapshot !== undefined
+        result.taskSnapshot !== undefined ||
+        advanceCursor
       ) {
         setAgentStreamState(serverId, agentId, {
           ...(result.changedTail ? { tail: result.tail } : {}),
@@ -2040,35 +2069,7 @@ export function createSessionAgentStreamReducerQueue(
             ? { acknowledgedClientMessageIds: result.acknowledgedClientMessageIds }
             : {}),
           ...(result.taskSnapshot !== undefined ? { taskSnapshot: result.taskSnapshot } : {}),
-        });
-      }
-      if (result.cursorChanged && result.cursor) {
-        const nextCursor = result.cursor;
-        const lastEvent = events.at(-1);
-        setAgentTimelineCursor(serverId, (prev) => {
-          const current = prev.get(agentId);
-          if (
-            current &&
-            lastEvent &&
-            typeof lastEvent.seq === "number" &&
-            typeof lastEvent.epoch === "string" &&
-            current.epoch === lastEvent.epoch &&
-            lastEvent.seq >= current.startSeq &&
-            lastEvent.seq <= current.endSeq
-          ) {
-            return prev;
-          }
-          if (
-            current &&
-            current.epoch === nextCursor.epoch &&
-            current.startSeq === nextCursor.startSeq &&
-            current.endSeq === nextCursor.endSeq
-          ) {
-            return prev;
-          }
-          const next = new Map(prev);
-          next.set(agentId, nextCursor);
-          return next;
+          ...(advanceCursor ? { cursor: advanceCursor } : {}),
         });
       }
       onCommitted?.(agentId);

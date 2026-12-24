@@ -99,7 +99,11 @@ export function SidebarBottomFooter({
             {showSidebarRows ? <SidebarFooterRows onBeforeNavigate={onBeforeNavigate} /> : null}
           </SidebarStatusRows>
           {showSidebarRows ? (
-            <SidebarIdentityFooter onOpenUpdates={onOpenUpdates} versionTestID={versionTestID} />
+            <SidebarIdentityFooter
+              onBeforeNavigate={onBeforeNavigate}
+              onOpenUpdates={onOpenUpdates}
+              versionTestID={versionTestID}
+            />
           ) : null}
         </SidebarFooterBlock>
       </SidebarInsetContext.Provider>

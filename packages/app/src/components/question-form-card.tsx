@@ -686,7 +686,7 @@ const styles = StyleSheet.create((theme) => ({
     ...tabShape(theme),
     borderWidth: theme.borderWidth[1],
     backgroundColor: theme.colors.surface1,
-    borderColor: theme.colors.border,
+    borderColor: theme.colors.controlBorder,
   },
   questionNavButtonActive: {
     backgroundColor: theme.colors.surface2,
@@ -771,7 +771,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   dismissButton: {
     backgroundColor: theme.colors.surface1,
-    borderColor: theme.colors.borderAccent,
+    borderColor: theme.colors.controlBorderAccent,
   },
   actionContent: {
     flexDirection: "row",

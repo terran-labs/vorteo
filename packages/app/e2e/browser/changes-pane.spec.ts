@@ -2,7 +2,8 @@ import { execFileSync } from "node:child_process";
 import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { type Locator, type Page } from "@playwright/test";
-import { buildHostWorkspaceRoute, buildSettingsSectionRoute } from "../../src/utils/host-routes";
+import { buildHostWorkspaceRoute } from "../../src/utils/host-routes";
+import { DESKTOP_SETTINGS_URL } from "../support/helpers/app";
 import { test, expect } from "../support/fixtures";
 import { daemonWsRoutePattern } from "../support/helpers/daemon-port";
 import { getServerId } from "../support/helpers/server-id";
@@ -1998,7 +1999,7 @@ async function changeCodeTypographyFromSettings(
   typography: { fontSize: number; fontFamily: string },
 ): Promise<void> {
   await page.getByTestId("sidebar-settings").click();
-  await expect(page).toHaveURL(new RegExp(`${buildSettingsSectionRoute("general")}|/settings$`));
+  await expect(page).toHaveURL(DESKTOP_SETTINGS_URL);
   await openSettingsSection(page, "appearance");
   // Appearance updates retain the mounted form. Keep the same size field while
   // committing the family change, then update its stored size.

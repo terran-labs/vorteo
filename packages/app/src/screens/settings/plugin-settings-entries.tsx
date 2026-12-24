@@ -8,7 +8,6 @@ import { SettingsDetailRow } from "@/components/settings/detail-row";
 import { buildPluginSettingsRoute, pluginProviderId } from "@/plugins/settings/routes";
 import type { InstalledPlugin } from "@/plugins/types";
 import { getPane, getSection } from "@/settings-catalog/catalog";
-import { settingsStyles } from "@/styles/settings";
 import type { ResolvedSettingsEntry } from "./settings-scroll-page";
 
 interface PluginEntry extends ResolvedSettingsEntry {
@@ -112,7 +111,7 @@ export function ProviderSettingsRowList({
       return null;
     }
     return (
-      <View key={entry.id} style={settingsStyles.rowBorder}>
+      <View key={entry.id}>
         <SettingsDetailRow label={entry.label} onPress={entry.open} testID={entry.id} />
       </View>
     );

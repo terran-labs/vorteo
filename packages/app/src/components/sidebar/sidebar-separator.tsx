@@ -53,7 +53,13 @@ export function SidebarSectionRule({
   if (!docked && !children) return null;
   return (
     <View
-      style={[ruleStyles.row, inlineUnistylesStyle({ marginHorizontal: -inset })]}
+      style={[
+        ruleStyles.row,
+        // A floating frame draws no line, so the slot takes no height: the grip that appears
+        // when a section opens must not push its header down.
+        !docked && ruleStyles.rowFloating,
+        inlineUnistylesStyle({ marginHorizontal: -inset }),
+      ]}
       testID={testID}
     >
       {docked && !lineHidden ? <View pointerEvents="none" style={ruleStyles.line} /> : null}
@@ -65,6 +71,7 @@ export function SidebarSectionRule({
 const ruleStyles = StyleSheet.create((theme) => ({
   // Only the line takes space; a resize grip overlays it without pushing the section down.
   row: { height: theme.borderWidth[1], flexShrink: 0, zIndex: 1 },
+  rowFloating: { height: 0 },
   line: { height: theme.borderWidth[1], backgroundColor: theme.colors.divider },
   separator: { borderBottomWidth: 1, borderBottomColor: theme.colors.divider },
 }));

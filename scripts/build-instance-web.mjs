@@ -8,6 +8,7 @@ import os from "node:os";
 import { parseArgs } from "node:util";
 import {
   assertIntegratedSource,
+  commitsSinceRelease,
   digest,
   git,
   readLiveState,
@@ -176,6 +177,7 @@ async function build() {
     preloadWebEntry(await fs.readFile(indexPath, "utf8"), {
       sourceCommit,
       version: JSON.parse(await fs.readFile(path.join(root, "package.json"), "utf8")).version,
+      ahead: commitsSinceRelease(source, sourceCommit),
     }),
   );
   await sealArtifact(exported, {

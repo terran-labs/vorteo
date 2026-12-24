@@ -129,8 +129,13 @@ test("promote preserves the merge hook gate and sync realigns live/main once the
     runGit(fixture.checkout, "checkout", "--quiet", "live/main");
 
     const logs = [];
-    const promotedHead = promote(fixture.paths, "test-thread", "feat/linear", (line) =>
-      logs.push(line),
+    // The browser check has its own tests; this fixture has no app to open.
+    const promotedHead = promote(
+      fixture.paths,
+      "test-thread",
+      "feat/linear",
+      (line) => logs.push(line),
+      { metroPort: 1, checkBoot: ({ nonce }) => nonce },
     );
     // promote keeps a real merge commit so repository pre-commit hooks always run on local branches.
     assert.notEqual(promotedHead, branchTip);

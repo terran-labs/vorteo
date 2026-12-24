@@ -37,7 +37,7 @@ export function DashboardScopeControls({
   const agents = directory?.agents;
   const workspaceOptions = useMemo<SelectFieldOption<string | null>[]>(
     () => [
-      { id: "all", value: null, label: "All workspaces" },
+      { id: "all", value: null, label: "All top-level threads" },
       ...Array.from(workspaces?.values() ?? [])
         .filter(isDashboardWorkspaceActive)
         .map((workspace) => ({
@@ -69,13 +69,13 @@ export function DashboardScopeControls({
   return (
     <View style={styles.fields}>
       <SelectField
-        label="Workspace"
+        label="Top-level thread"
         value={workspaceId}
         selectedDisplay={selectedDisplay(workspaceOptions, workspaceId)}
         options={workspaceOptions}
         onChange={chooseWorkspace}
-        placeholder="Choose a workspace"
-        emptyText="No workspaces"
+        placeholder="Choose a top-level thread"
+        emptyText="No top-level threads"
         loading={online && !ready}
         disabled={!online || !ready}
         searchable
@@ -86,8 +86,8 @@ export function DashboardScopeControls({
         selectedDisplay={selectedDisplay(threadOptions, threadId)}
         options={threadOptions}
         onChange={chooseThread}
-        placeholder="Choose a thread"
-        emptyText="No threads"
+        placeholder="Choose a top-level thread"
+        emptyText="No top-level threads"
         loading={online && !ready}
         disabled={!online || !ready}
         searchable

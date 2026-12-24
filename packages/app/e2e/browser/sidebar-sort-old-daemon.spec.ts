@@ -82,8 +82,6 @@ async function expectManualSortFallback(page: Page) {
 
 async function expectStatusHasNoSorting(page: Page) {
   await openSidebarDisplayPreferences(page);
-  await expect(page.getByRole("menuitem", { name: "Update hosts to sort workspaces" })).toHaveCount(
-    0,
-  );
+  await expect(page.getByRole("menuitem", { name: "Update hosts to sort threads" })).toHaveCount(0);
   await expect(page.getByRole("menuitem", { name: /^Sort/ })).toHaveCount(0);
 }

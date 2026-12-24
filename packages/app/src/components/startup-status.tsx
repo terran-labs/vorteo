@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Text, View } from "react-native";
 import { ScrollView } from "@/components/ui/scroll-view";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import { ThreadSkeleton } from "@/agent-stream/thread-skeleton";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { InstallationConnectionCheck } from "@/execution-installation/connection-check-wrapper";
 import { Button } from "@/components/ui/button";
@@ -16,19 +17,24 @@ const Spinner = withUnistyles(LoadingSpinner, (theme) => ({
 interface StartupStatusProps {
   phase: "host" | "workspace" | "unavailable";
   children?: React.ReactNode;
+  /**
+   * Fills the surface with that skeleton in place of the spinner and label, until the wait is
+   * long enough to need the diagnostics. The skeleton names what is loading itself.
+   */
+  skeleton?: "thread";
 }
 
 const labels = {
   unavailable: "Host unavailable",
   host: "Connecting host",
-  workspace: "Loading workspace",
+  workspace: "Loading thread",
 };
 
 function reloadStartup(): void {
   if (isWeb) window.location.reload();
 }
 
-export function StartupStatus({ phase }: StartupStatusProps) {
+export function StartupStatus({ phase, skeleton }: StartupStatusProps) {
   const [delayed, setDelayed] = useState(false);
   const [startedAt] = useState(Date.now);
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
@@ -47,7 +53,15 @@ export function StartupStatus({ phase }: StartupStatusProps) {
     };
   }, [startedAt]);
 
-  return (
+  if (skeleton && !delayed) {
+    return (
+      <View style={styles.skeleton} testID="startup-status">
+        <ThreadSkeleton />
+      </View>
+    );
+  }
+
+  const status = (
     <View style={styles.content} testID="startup-status">
       {phase !== "unavailable" ? <Spinner /> : null}
       <Text style={styles.label} accessibilityRole="text" accessibilityLiveRegion="polite">
@@ -79,9 +93,21 @@ export function StartupStatus({ phase }: StartupStatusProps) {
       ) : null}
     </View>
   );
+  // A skeleton caller gives this component the whole surface, so the escalation centres itself.
+  return skeleton ? <View style={styles.escalation}>{status}</View> : status;
 }
 
 const styles = StyleSheet.create((theme) => ({
+  skeleton: { flex: 1, alignSelf: "stretch", minHeight: 0 },
+  escalation: {
+    flex: 1,
+    alignSelf: "stretch",
+    minHeight: 0,
+    alignItems: "center",
+    justifyContent: "center",
+    gap: theme.spacing[3],
+    paddingHorizontal: theme.spacing[6],
+  },
   content: {
     alignItems: "center",
     gap: theme.spacing[3],

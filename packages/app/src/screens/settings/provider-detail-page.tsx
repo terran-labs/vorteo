@@ -1,4 +1,5 @@
-import { DisclosureCaret } from "@/components/settings/disclosure";
+import { DraggableList, type DraggableRenderItemInfo } from "@/components/draggable-list";
+import type { DraggableListDragHandleProps } from "@/components/draggable-list.types";
 import { useInstallationAccountEmail } from "@/provider-usage/use-provider-login";
 import { useRetainedUsage } from "@/components/settings/use-retained-usage";
 import { useToast } from "@/contexts/toast-context";
@@ -9,19 +10,18 @@ import { SettingsStatusLine } from "@/components/settings/settings-status-line";
  *
  * A connection belongs to the installation, not to an environment: rows show
  * one combined status ("Ready everywhere") and environments only appear when
- * something differs or the owner opens Environment access. Profiles and model
- * defaults for the provider sit below its connections, and removing the
- * provider is a quiet row at the bottom. The row above keeps the provider's
+ * something differs or the owner opens Environment access. A row never opens:
+ * its usage shows as small rings and its actions live in its menu. Dragging the
+ * rows sets the account order. Profiles and model defaults for the provider sit
+ * below its connections, and removing the provider is a quiet row at the bottom.
+ * Spacing, not rules, sets the groups apart. The row above keeps the provider's
  * name and its on and off switch.
  */
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Pressable, Text, View, type PressableStateCallbackType } from "react-native";
-import { useIsCompactFormFactor } from "@/constants/layout";
+import { Text, View, type PressableStateCallbackType } from "react-native";
 import { CONTROL_HEIGHTS } from "@/components/ui/control-geometry";
 import { SettingsExpansionHeader } from "@/components/settings/settings-expansion";
 import { SettingsAdvancedGroup } from "@/components/settings/advanced-group";
-import { formatPct } from "@/provider-usage/format";
-import type { ProviderUsageWindow } from "@/provider-usage/types";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useMutation } from "@tanstack/react-query";
 import { MoreHorizontal } from "lucide-react-native";
@@ -39,7 +39,6 @@ import { AdaptiveModalSheet } from "@/components/adaptive-modal-sheet";
 import { AdaptiveRenameModal } from "@/components/rename-modal";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
-import { FadeText } from "@/components/ui/fade-text";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -63,11 +62,13 @@ import {
 } from "@/execution-installation/settings";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
-import { ProviderReconnectControl } from "@/provider-usage/reconnect-control";
+import {
+  ProviderReconnectControl,
+  type ReconnectTrigger,
+} from "@/provider-usage/reconnect-control";
 import { ProviderLoginPanel } from "@/provider-usage/login-panel";
 import { snapshotAccounts } from "@/provider-usage/existing-connection";
 import { useProviderUsage } from "@/provider-usage/use-provider-usage";
-import { ProviderUsageWindowBar } from "@/provider-usage/window-bar";
 import { useHostFeature } from "@/runtime/host-features";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { useProviderSettingsStore } from "@/stores/provider-settings-store";
@@ -78,8 +79,10 @@ import {
 import type { ProviderSecretsStatus } from "@getpaseo/protocol/provider-secrets";
 import { SettingsInput } from "@/components/settings";
 import { settingsStyles } from "@/styles/settings";
-import { AccountOrderSettings } from "./account-order-settings";
-import { inSettingsOrder } from "./account-order-model";
+import { useAccountOrderReasons } from "./account-order-settings";
+import { inSettingsOrder, moveAccount, reorderAccounts } from "./account-order-model";
+import { ConnectionQuotaRings } from "./connection-quota-rings";
+import { ReorderHandle } from "./reorder-handle";
 import { hoverStyle } from "@/styles/hover";
 import { isWeb } from "@/constants/platform";
 import type { Theme } from "@/styles/theme";
@@ -253,7 +256,7 @@ export function ProviderDetail({ providerType }: { providerType: string }) {
   const snapshot = data as InstallationSettingsSnapshot & {
     settings: InstallationSettings;
   };
-  // Each group below is a run of divided rows inside the provider's own card: no inner cards.
+  // Each group below is a run of rows inside the provider's own card: no inner cards or rules.
   return (
     <View>
       <ConnectionsSection
@@ -380,27 +383,98 @@ function ConnectionsSection({
     : undefined;
   // A handful of connections stay inline. A long list keeps the card short and opens in full.
   const overflow = family.accounts.length > CONNECTION_PREVIEW_LIMIT;
-  const inline = overflow
-    ? family.accounts.slice(0, CONNECTION_PREVIEW_LIMIT - 1)
-    : family.accounts;
-  const renderRow = (account: ProviderAccount, first: boolean) => (
-    <ConnectionRow
-      key={account.id}
-      account={account}
-      snapshot={snapshot}
-      environments={environments}
-      first={first}
-      busy={busy}
-      save={save}
-      onRename={renameFromList}
-      onDetails={detailsFromList}
-      onKeys={keysFromList}
-      secrets={secrets.byDefinition.get(primaryDefinition(account, environments).id)}
-      primary={primary.loaded ? isPrimaryConnection(primary.primary, account.definitions) : null}
-      automaticSupported={primary.automatic.supported}
-      onMakePrimary={makePrimary}
-    />
+  const inline = useMemo(
+    () => (overflow ? family.accounts.slice(0, CONNECTION_PREVIEW_LIMIT - 1) : family.accounts),
+    [overflow, family.accounts],
   );
+  const hostId = environments.find((environment) => environment.kind === "host")?.serverId ?? null;
+  const orderReason = useAccountOrderReasons(family, snapshot, hostId);
+  // The rows' order is the one account order: the picker lists accounts in it and rollover
+  // moves follow it. A drag saves the list it happened in; the menu moves one place.
+  const reorder = useCallback(
+    (ordered: ProviderAccount[]) => {
+      const providerDefinitions = reorderAccounts(
+        snapshot.settings.providerDefinitions ?? [],
+        family.id,
+        ordered.map((account) => account.id),
+        detection,
+      );
+      if (!providerDefinitions) return undefined;
+      // The page's save mutation already reports a failed save.
+      return saveAsync({
+        expectedRevision: snapshot.revision,
+        settings: { providerDefinitions },
+      }).catch(() => undefined);
+    },
+    [detection, family.id, saveAsync, snapshot],
+  );
+  const move = useCallback(
+    (accountId: string, offset: -1 | 1) => {
+      const providerDefinitions = moveAccount(
+        snapshot.settings.providerDefinitions ?? [],
+        family.id,
+        accountId,
+        offset,
+        detection,
+      );
+      if (providerDefinitions)
+        save({ expectedRevision: snapshot.revision, settings: { providerDefinitions } });
+    },
+    [detection, family.id, save, snapshot],
+  );
+  const sortable = family.accounts.length > 1;
+  const renderRow = useCallback(
+    ({ item: account, drag, dragHandleProps }: DraggableRenderItemInfo<ProviderAccount>) => {
+      const place = family.accounts.indexOf(account);
+      return (
+        <ConnectionRow
+          account={account}
+          snapshot={snapshot}
+          environments={environments}
+          busy={busy}
+          save={save}
+          onRename={renameFromList}
+          onDetails={detailsFromList}
+          onKeys={keysFromList}
+          onAdd={openAdd}
+          secrets={secrets.byDefinition.get(primaryDefinition(account, environments).id)}
+          primary={
+            primary.loaded ? isPrimaryConnection(primary.primary, account.definitions) : null
+          }
+          automaticSupported={primary.automatic.supported}
+          onMakePrimary={makePrimary}
+          orderReason={orderReason(account)}
+          drag={sortable ? drag : undefined}
+          dragHandleProps={dragHandleProps}
+          onMove={sortable ? move : undefined}
+          canMoveUp={place > 0}
+          canMoveDown={place >= 0 && place < family.accounts.length - 1}
+        />
+      );
+    },
+    [
+      family.accounts,
+      snapshot,
+      environments,
+      busy,
+      save,
+      renameFromList,
+      detailsFromList,
+      keysFromList,
+      openAdd,
+      secrets.byDefinition,
+      primary.loaded,
+      primary.primary,
+      primary.automatic.supported,
+      makePrimary,
+      orderReason,
+      sortable,
+      move,
+    ],
+  );
+  const orderInfo = sortable
+    ? " Drag a connection by its grip, or use Move up and Move down in its menu, to set the account order: the account picker lists accounts in this order, and moves to another account when a plan runs out follow it."
+    : "";
   return (
     <View testID="provider-detail-connections">
       <SettingsExpansionHeader
@@ -409,25 +483,32 @@ function ConnectionsSection({
         status={saving ? "Saving..." : null}
         info={
           environments.length > 1
-            ? "A connection works in every environment. Use Environment access only to keep it out of a specific environment."
-            : "Connections live on this Host. Use a row's menu to manage API keys, rename, or set your primary account."
+            ? `A connection works in every environment. Use Environment access only to keep it out of a specific environment.${orderInfo}`
+            : `Connections live on this Host. Use a row's menu to sign in again, manage API keys, rename, or set your primary account.${orderInfo}`
         }
         testID="provider-detail-connections-header"
       />
       {inline.length === 0 ? (
-        <View
-          style={[settingsStyles.row, settingsStyles.rowBorder]}
-          testID="provider-detail-no-connections"
-        >
+        <View style={settingsStyles.row} testID="provider-detail-no-connections">
           <Text style={settingsStyles.rowHint}>
             {`No connections yet. Add a connection, or sign in to ${family.name} on Host.`}
           </Text>
         </View>
       ) : (
-        inline.map((account) => renderRow(account, false))
+        <View style={styles.connections} testID={`settings-account-order-${family.id}`}>
+          <DraggableList
+            data={inline}
+            keyExtractor={accountKey}
+            renderItem={renderRow}
+            onDragEnd={reorder}
+            scrollEnabled={false}
+            useDragHandle
+            testID="provider-detail-connection-list"
+          />
+        </View>
       )}
       {overflow ? (
-        <View style={[settingsStyles.row, settingsStyles.rowBorder]}>
+        <View style={settingsStyles.row}>
           <Text style={[settingsStyles.rowHint, styles.overflowHint]}>
             {`${family.accounts.length - inline.length} more`}
           </Text>
@@ -447,19 +528,17 @@ function ConnectionsSection({
           onClose={closeAll}
           header={allHeader}
         >
-          <View style={settingsStyles.card}>
-            {family.accounts.map((account, index) => renderRow(account, index === 0))}
-          </View>
+          <DraggableList
+            data={family.accounts}
+            keyExtractor={accountKey}
+            renderItem={renderRow}
+            onDragEnd={reorder}
+            scrollEnabled={false}
+            useDragHandle
+            testID="provider-all-connection-list"
+          />
         </AdaptiveModalSheet>
       ) : null}
-      <AccountOrderSettings
-        family={family}
-        snapshot={snapshot}
-        hostId={environments.find((environment) => environment.kind === "host")?.serverId ?? null}
-        detection={detection}
-        busy={busy}
-        save={save}
-      />
       <AddConnectionSheet visible={adding} environments={environments} onClose={closeAdd} />
       {currentDetails ? (
         <EnvironmentAccessSheet
@@ -500,6 +579,10 @@ function ConnectionsSection({
 /** Tells screen readers on web that the button opens a dialog. */
 const OPENS_DIALOG = isWeb ? ({ "aria-haspopup": "dialog" } as object) : {};
 
+function accountKey(account: ProviderAccount) {
+  return account.id;
+}
+
 /** Up to this many connections show inline; more open the full list in a sheet. */
 const CONNECTION_PREVIEW_LIMIT = 5;
 
@@ -513,15 +596,6 @@ function primaryDefinition(account: ProviderAccount, environments: InstallationE
 
 function isUsageValid(state: EnvironmentState | undefined): boolean {
   return Boolean(state && state.kind !== "attention" && !state.usageFailed);
-}
-
-/** "5-hour 42% · Weekly 10%": every usage window on one short line. */
-function usageSummary(windows: readonly ProviderUsageWindow[]): string | null {
-  const parts = windows.flatMap((window) => {
-    const used = window.usedPct ?? (window.remainingPct != null ? 100 - window.remainingPct : null);
-    return used == null ? [] : [`${window.label} ${formatPct(used)}`];
-  });
-  return parts.length ? parts.join(" · ") : null;
 }
 
 /** Everything one connection row reads about its environments, usage and sign-in. */
@@ -590,7 +664,7 @@ function resolveInteractiveGenericLogin({
   signInEnvironment: InstallationEnvironment | undefined;
   signInId: string | undefined;
   name: string;
-}): ConnectionDetailContent["login"] {
+}): ConnectionLogin | null {
   if (baseProviderType === "claude" || baseProviderType === "codex") return null;
   if (!signInEnvironment || !signInId || signInId === baseProviderType) return null;
   const baseSnapshotEntry =
@@ -608,44 +682,69 @@ function resolveInteractiveGenericLogin({
   };
 }
 
+/** The sign-in panel a connection with its own interactive login opens from its menu. */
+interface ConnectionLogin {
+  serverId: string;
+  providerId: string;
+  name: string;
+  provider: string;
+  providerLabel?: string;
+  accounts: ProviderAccountMetadata;
+}
+
 /**
- * One connection on one line: name, status, usage and its actions. Sign-in hints, errors and
- * the usage bars are secondary, so they open under the row from its name.
+ * One connection as a fixed row: a grip to drag it, its name, then two lines. The first holds
+ * its status and sign-in email with the switch and menu; the second holds its usage rings.
+ * Nothing opens under the row. Text wraps instead of cutting off, and on a narrow page the two
+ * lines move under the name.
  */
 function ConnectionRow({
   account,
   snapshot,
   environments,
-  first,
   busy,
   save,
   onRename,
   onDetails,
   onKeys,
+  onAdd,
   secrets,
   primary,
   automaticSupported,
   onMakePrimary,
+  orderReason,
+  drag,
+  dragHandleProps,
+  onMove,
+  canMoveUp,
+  canMoveDown,
 }: {
   account: ProviderAccount;
   snapshot: InstallationSettingsSnapshot & { settings: InstallationSettings };
   environments: InstallationEnvironment[];
-  first: boolean;
   busy: boolean;
   save(update: InstallationSettingsUpdate): void;
   onRename(account: ProviderAccount): void;
   onDetails(account: ProviderAccount): void;
   onKeys(account: ProviderAccount): void;
+  /** Opens the provider's Add connection dialog. */
+  onAdd(): void;
   secrets: ProviderSecretsStatus | undefined;
   /** Whether this is the primary connection; null where the setting is unavailable. */
   primary: boolean | null;
   /** Clearing the primary connection leaves system threads on Automatic. */
   automaticSupported: boolean;
   onMakePrimary(account: ProviderAccount, name: string): void;
+  /** Why rollover moves skip this account, when the owner can change it. */
+  orderReason: string | null;
+  /** Starts a drag; undefined where there is no other connection to reorder against. */
+  drag?: () => void;
+  dragHandleProps?: DraggableListDragHandleProps;
+  /** Moves the connection one place up (-1) or down (1) in the account order. */
+  onMove?(accountId: string, offset: -1 | 1): void;
+  canMoveUp: boolean;
+  canMoveDown: boolean;
 }) {
-  const isCompact = useIsCompactFormFactor();
-  const [open, setOpen] = useState(false);
-  const toggleOpen = useCallback(() => setOpen((value) => !value), []);
   const connection = useConnectionState(account, environments, snapshot.settings);
   const { states, name, signInEnvironment, signInId } = connection;
   const baseProviderType = primaryDefinition(account, environments).providerType;
@@ -670,6 +769,12 @@ function ConnectionRow({
     () => onMakePrimary(account, name),
     [onMakePrimary, account, name],
   );
+  const moveBy = useCallback(
+    (offset: -1 | 1) => onMove?.(account.id, offset),
+    [onMove, account.id],
+  );
+  const moveUp = useCallback(() => moveBy(-1), [moveBy]);
+  const moveDown = useCallback(() => moveBy(1), [moveBy]);
   const toggle = useCallback(
     async (enabled: boolean) => {
       if (
@@ -690,7 +795,6 @@ function ConnectionRow({
     },
     [account, snapshot, save, primary, name, automaticSupported],
   );
-  const summary = usageSummary(connection.windows);
   // Errors, undelivered keys and pending sign-ins ask something of the owner, so they always show,
   // except on a connection the owner has switched off: it asks for nothing until switched on.
   const notices = account.enabled
@@ -703,95 +807,140 @@ function ConnectionRow({
   let cliLoginProvider: string | null = null;
   if (account.id === "default/claude") cliLoginProvider = "Claude";
   else if (account.id === "default/antigravity") cliLoginProvider = "Antigravity";
-  // Only passive detail waits behind the disclosure.
-  // An off connection has nothing to disclose; the switch and menu stay.
-  const detail: ConnectionDetailContent = {
-    cliLogin: account.enabled ? cliLoginProvider : null,
-    // The usage bars, which also carry the summary the compact layout leaves off the line.
-    windows: connection.windows,
-    login: account.enabled ? interactiveGenericLogin : null,
-  };
-  const hasDetails = connectionHasDetails(detail);
+  const cliLogin = account.enabled ? cliLoginProvider : null;
+  // A provider with its own interactive login signs in from the menu, in a dialog.
+  const login: ConnectionLogin | null = account.enabled ? (interactiveGenericLogin ?? null) : null;
+  const [signingIn, setSigningIn] = useState(false);
+  const openSignIn = useCallback(() => setSigningIn(true), []);
+  const closeSignIn = useCallback(() => setSigningIn(false), []);
+  const signInHeader = useMemo(() => ({ title: `Sign in to ${name}` }), [name]);
+  const renderMenu = useCallback(
+    (trigger: ReconnectTrigger | "add-account" | null) => (
+      <ConnectionMenu
+        name={name}
+        accountId={account.id}
+        connection={trigger === "add-account" ? null : trigger}
+        onAdd={trigger === "add-account" ? onAdd : undefined}
+        // The connection dialog already holds this sign-in when it is offered.
+        onSignIn={login && (trigger === null || trigger === "add-account") ? openSignIn : undefined}
+        onModels={signInId ? showModels : undefined}
+        onRename={rename}
+        onDetails={details}
+        onKeys={keys}
+        onMakePrimary={canMakePrimary ? makePrimary : undefined}
+        onMoveUp={onMove && canMoveUp ? moveUp : undefined}
+        onMoveDown={onMove && canMoveDown ? moveDown : undefined}
+      />
+    ),
+    [
+      name,
+      account.id,
+      onAdd,
+      login,
+      openSignIn,
+      signInId,
+      showModels,
+      rename,
+      details,
+      keys,
+      canMakePrimary,
+      makePrimary,
+      onMove,
+      canMoveUp,
+      canMoveDown,
+      moveUp,
+      moveDown,
+    ],
+  );
+  const offersConnection =
+    account.enabled && signInEnvironment && signInId && !connection.signInCatchingUp;
   return (
-    <View
-      style={[settingsStyles.row, !first && settingsStyles.rowBorder, styles.connection]}
-      testID={`provider-account-${account.id}`}
-    >
-      <View style={styles.connectionHeading}>
-        <ConnectionDisclosure
-          accountId={account.id}
-          name={name}
-          emailServerId={connection.emailServerId}
-          emailProviderType={baseProviderType}
-          emailProviderId={connection.emailProviderId}
-          status={connection.status}
-          attention={connection.attention}
-          summary={summary}
-          primary={primary === true}
-          stacked={isCompact}
-          open={open}
-          onToggle={hasDetails ? toggleOpen : undefined}
-        />
-        {summary && !isCompact ? (
-          <Text
-            style={styles.usageSummary}
-            numberOfLines={1}
-            testID={`provider-connection-usage-summary-${account.id}`}
-          >
-            {summary}
-          </Text>
-        ) : null}
+    <View style={styles.connection} testID={`provider-account-${account.id}`}>
+      <View style={styles.connectionMain}>
+        {drag ? (
+          <ReorderHandle
+            name={name}
+            busy={busy}
+            drag={drag}
+            dragHandleProps={dragHandleProps}
+            onMove={moveBy}
+            testID={`provider-connection-drag-${account.id}`}
+          />
+        ) : (
+          <View style={styles.noHandle} />
+        )}
+        <View style={styles.connectionBody}>
+          <View style={styles.connectionTitle}>
+            <Text style={[settingsStyles.rowTitle, styles.connectionName]}>{name}</Text>
+            {primary === true ? (
+              <View testID={`provider-connection-primary-${account.id}`}>
+                <StatusBadge label="Primary" size="xs" variant="success" />
+              </View>
+            ) : null}
+          </View>
+          <View style={styles.connectionFacts}>
+            <View style={styles.identity}>
+              <Text
+                style={connection.attention ? styles.statusAttention : styles.status}
+                testID={`provider-connection-status-${account.id}`}
+              >
+                {connection.status}
+              </Text>
+              <ConnectionEmail
+                accountId={account.id}
+                serverId={connection.emailServerId}
+                providerType={baseProviderType}
+                providerId={connection.emailProviderId}
+              />
+            </View>
+            <ConnectionQuotaRings accountId={account.id} windows={connection.windows} />
+            {cliLogin ? (
+              <Text style={styles.status}>{`Uses the existing ${cliLogin} CLI login.`}</Text>
+            ) : null}
+          </View>
+        </View>
         <View style={styles.controls}>
-          {account.enabled && signInEnvironment && signInId && !connection.signInCatchingUp ? (
-            <ProviderReconnectControl
-              serverId={signInEnvironment.serverId}
-              providerId={signInId}
-              name={name}
-              usage={connection.signInUsage}
-            />
-          ) : null}
           <Switch
             value={account.enabled}
             onValueChange={toggle}
             disabled={busy}
             accessibilityLabel={`Enable ${name}`}
           />
-          <ConnectionMenu
-            name={name}
-            accountId={account.id}
-            onModels={signInId ? showModels : undefined}
-            onRename={rename}
-            onDetails={details}
-            onKeys={keys}
-            onMakePrimary={canMakePrimary ? makePrimary : undefined}
-          />
+          {offersConnection ? (
+            <ProviderReconnectControl
+              serverId={signInEnvironment.serverId}
+              providerId={signInId}
+              name={name}
+              usage={connection.signInUsage}
+              renderTrigger={renderMenu}
+            />
+          ) : (
+            renderMenu(null)
+          )}
         </View>
       </View>
-      <ConnectionNotices accountId={account.id} {...notices} />
-      {open && hasDetails ? <ConnectionDetails accountId={account.id} {...detail} /> : null}
+      <ConnectionNotices accountId={account.id} {...notices} orderReason={orderReason} />
+      {signingIn && login ? (
+        <AdaptiveModalSheet
+          testID="provider-connection-sign-in-sheet"
+          visible
+          onClose={closeSignIn}
+          header={signInHeader}
+        >
+          <ProviderLoginPanel
+            serverId={login.serverId}
+            providerId={login.providerId}
+            name={login.name}
+            provider={login.provider}
+            providerLabel={login.providerLabel}
+            accounts={login.accounts}
+          />
+        </AdaptiveModalSheet>
+      ) : null}
     </View>
   );
 }
 
-interface ConnectionDetailContent {
-  cliLogin: string | null;
-  windows: readonly ProviderUsageWindow[];
-  login?: {
-    serverId: string;
-    providerId: string;
-    name: string;
-    provider: string;
-    providerLabel?: string;
-    accounts: ProviderAccountMetadata;
-  } | null;
-}
-
-/** Only offer the disclosure when there is something under it. */
-function connectionHasDetails(detail: ConnectionDetailContent): boolean {
-  return Boolean(detail.cliLogin || detail.windows.length || detail.login);
-}
-
-/** The name and status, which open the row's details when it has any. */
 /** The email a Claude or Codex connection is signed in as; nothing where it is not known. */
 function ConnectionEmail({
   accountId,
@@ -807,106 +956,29 @@ function ConnectionEmail({
   const email = useInstallationAccountEmail(serverId, providerType, providerId);
   if (!email) return null;
   return (
-    <Text style={styles.status} numberOfLines={1} testID={`provider-connection-email-${accountId}`}>
+    <Text style={styles.email} selectable testID={`provider-connection-email-${accountId}`}>
       {email}
     </Text>
   );
 }
 
-function ConnectionDisclosure({
-  accountId,
-  name,
-  emailServerId,
-  emailProviderType,
-  emailProviderId,
-  status,
-  attention,
-  summary,
-  primary,
-  stacked,
-  open,
-  onToggle,
-}: {
-  accountId: string;
-  name: string;
-  /** Where the account's sign-in email is read from, when the installation knows it. */
-  emailServerId: string | null;
-  emailProviderType: string;
-  emailProviderId: string | undefined;
-  status: string;
-  attention: boolean;
-  summary: string | null;
-  primary: boolean;
-  stacked: boolean;
-  open: boolean;
-  onToggle?: () => void;
-}) {
-  const accessibilityState = useMemo(() => ({ expanded: open }), [open]);
-  // React Native Web does not map `accessibilityState.expanded` to `aria-expanded`.
-  const webExpandedProps = useMemo(
-    () => (isWeb ? ({ "aria-expanded": open } as const) : null),
-    [open],
-  );
-  // The name starts on the same inset as the group labels above it; the disclosure chevron
-  // follows the status rather than indenting the row.
-  const identity = (
-    <View style={[styles.identity, stacked && styles.identityStacked]}>
-      <View style={styles.connectionTitle}>
-        <FadeText style={[settingsStyles.rowTitle, styles.connectionName]}>{name}</FadeText>
-        {onToggle ? <DisclosureCaret expanded={open} /> : null}
-        {primary ? (
-          <View testID={`provider-connection-primary-${accountId}`}>
-            <StatusBadge label="Primary" size="xs" variant="success" />
-          </View>
-        ) : null}
-      </View>
-      <Text
-        style={attention ? styles.statusAttention : styles.status}
-        numberOfLines={1}
-        testID={`provider-connection-status-${accountId}`}
-      >
-        {status}
-      </Text>
-      <ConnectionEmail
-        accountId={accountId}
-        serverId={emailServerId}
-        providerType={emailProviderType}
-        providerId={emailProviderId}
-      />
-    </View>
-  );
-  if (!onToggle) return <View style={styles.disclosure}>{identity}</View>;
-  return (
-    <Pressable
-      {...webExpandedProps}
-      onPress={onToggle}
-      style={styles.disclosure}
-      accessibilityRole="button"
-      accessibilityLabel={`${name}, ${status}${summary ? `, ${summary}` : ""}`}
-      accessibilityHint={open ? "Hide details" : "Show details"}
-      accessibilityState={accessibilityState}
-      testID={`provider-connection-toggle-${accountId}`}
-    >
-      {identity}
-    </Pressable>
-  );
-}
-
-/** What the owner must act on, always under the row's line rather than behind its disclosure. */
+/** What the owner must act on, always under the row's lines. */
 function ConnectionNotices({
   accountId,
   error,
   delivery,
   signIns,
+  orderReason,
 }: {
   accountId: string;
   error: string | null;
   delivery: string | null;
   signIns: string[];
+  orderReason: string | null;
 }) {
-  if (!error && !delivery && !signIns.length) return null;
+  if (!error && !delivery && !signIns.length && !orderReason) return null;
   return (
-    <View style={styles.connectionDetails} testID={`provider-connection-notices-${accountId}`}>
+    <View style={styles.connectionNotices} testID={`provider-connection-notices-${accountId}`}>
       {error ? <Text style={settingsStyles.rowError}>{error}</Text> : null}
       {delivery ? <Text style={settingsStyles.rowHint}>{delivery}</Text> : null}
       {signIns.length ? (
@@ -914,37 +986,10 @@ function ConnectionNotices({
           {`${signIns.join(" · ")}. Sign in separately in each environment.`}
         </Text>
       ) : null}
-    </View>
-  );
-}
-
-function ConnectionDetails({
-  accountId,
-  cliLogin,
-  windows,
-  login,
-}: ConnectionDetailContent & { accountId: string }) {
-  return (
-    <View style={styles.connectionDetails} testID={`provider-connection-details-${accountId}`}>
-      {cliLogin ? (
-        <Text style={settingsStyles.rowHint}>{`Uses the existing ${cliLogin} CLI login.`}</Text>
-      ) : null}
-      {login ? (
-        <ProviderLoginPanel
-          serverId={login.serverId}
-          providerId={login.providerId}
-          name={login.name}
-          provider={login.provider}
-          providerLabel={login.providerLabel}
-          accounts={login.accounts}
-        />
-      ) : null}
-      {windows.length ? (
-        <View style={styles.usage} testID={`provider-connection-usage-${accountId}`}>
-          {windows.map((window) => (
-            <ProviderUsageWindowBar key={window.id} window={window} />
-          ))}
-        </View>
+      {orderReason ? (
+        <Text style={settingsStyles.rowHint} testID={`settings-account-order-reason-${accountId}`}>
+          {orderReason}
+        </Text>
       ) : null}
     </View>
   );
@@ -967,22 +1012,37 @@ function pendingSignIns(
     .map((environment) => `Sign in on ${environment.label}`);
 }
 
+/**
+ * Every action a connection has. The connection dialog leads when the account needs it;
+ * Move up and Move down set the same order as dragging the row.
+ */
 function ConnectionMenu({
   name,
   accountId,
+  connection,
+  onAdd,
+  onSignIn,
   onModels,
   onRename,
   onDetails,
   onKeys,
   onMakePrimary,
+  onMoveUp,
+  onMoveDown,
 }: {
   name: string;
   accountId: string;
+  /** Connect, Reconnect, or the open connection's dialog. */
+  connection: ReconnectTrigger | null;
+  onAdd?: () => void;
+  onSignIn?: () => void;
   onModels?: () => void;
   onRename(): void;
   onDetails(): void;
   onKeys(): void;
   onMakePrimary?: () => void;
+  onMoveUp?: () => void;
+  onMoveDown?: () => void;
 }) {
   const triggerStyle = useCallback(
     ({ open }: PressableStateCallbackType & { open?: boolean }) => [
@@ -997,7 +1057,9 @@ function ConnectionMenu({
         hitSlop={8}
         style={triggerStyle}
         accessibilityRole="button"
-        accessibilityLabel={`${name} actions`}
+        accessibilityLabel={
+          connection?.needed ? `${name} actions, ${connection.label} needed` : `${name} actions`
+        }
         testID={`provider-connection-menu-${accountId}`}
       >
         {({ open }) => (
@@ -1005,6 +1067,24 @@ function ConnectionMenu({
         )}
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" width={220}>
+        {connection ? (
+          <DropdownMenuItem
+            onSelect={connection.open}
+            testID={`provider-connection-dialog-${accountId}`}
+          >
+            {connection.label}
+          </DropdownMenuItem>
+        ) : null}
+        {onSignIn ? (
+          <DropdownMenuItem onSelect={onSignIn} testID={`provider-connection-sign-in-${accountId}`}>
+            Sign in
+          </DropdownMenuItem>
+        ) : null}
+        {onAdd ? (
+          <DropdownMenuItem onSelect={onAdd} testID={`provider-connection-add-${accountId}`}>
+            Add account
+          </DropdownMenuItem>
+        ) : null}
         {onModels ? (
           <DropdownMenuItem onSelect={onModels} testID={`provider-connection-models-${accountId}`}>
             Models
@@ -1025,6 +1105,19 @@ function ConnectionMenu({
             testID={`provider-connection-make-primary-${accountId}`}
           >
             Make primary
+          </DropdownMenuItem>
+        ) : null}
+        {onMoveUp ? (
+          <DropdownMenuItem onSelect={onMoveUp} testID={`settings-account-order-up-${accountId}`}>
+            Move up
+          </DropdownMenuItem>
+        ) : null}
+        {onMoveDown ? (
+          <DropdownMenuItem
+            onSelect={onMoveDown}
+            testID={`settings-account-order-down-${accountId}`}
+          >
+            Move down
           </DropdownMenuItem>
         ) : null}
       </DropdownMenuContent>
@@ -1411,10 +1504,10 @@ function EnvironmentAccessRow({
   );
   return (
     <View
-      style={[settingsStyles.row, !first && settingsStyles.rowBorder, styles.connection]}
+      style={[settingsStyles.row, !first && settingsStyles.rowBorder, styles.environment]}
       testID={`shared-provider-environment-${provider.id}-${environment.serverId}`}
     >
-      <View style={styles.connectionHeading}>
+      <View style={styles.environmentHeading}>
         <View style={settingsStyles.rowContent}>
           <Text style={settingsStyles.rowTitle}>{location}</Text>
           {/* A connection switched off has no per-environment status; its row says "Off". */}
@@ -1638,7 +1731,7 @@ function RemoveProviderRow({
   }, [remove]);
   // A quiet last row: removal is rare, so it is an outline button and red only in the confirmation.
   return (
-    <View style={[settingsStyles.row, settingsStyles.rowBorder]}>
+    <View style={settingsStyles.row}>
       <View style={settingsStyles.rowContent}>
         <Text style={settingsStyles.rowTitle}>{`Remove ${family.name}`}</Text>
         <Text style={settingsStyles.rowHint}>
@@ -1659,61 +1752,77 @@ function RemoveProviderRow({
 }
 
 const styles = StyleSheet.create((theme) => ({
+  // The list's inset matches the group headers, so the tiles line up under "Connections".
+  connections: { paddingHorizontal: theme.spacing[2] },
+  // A connection is a tile one surface tier above its card: spacing sets the rows apart.
   connection: {
-    flexDirection: "column",
-    alignItems: "stretch",
     gap: theme.spacing[2],
+    marginBottom: theme.spacing[1],
+    paddingVertical: theme.spacing[2],
+    paddingRight: theme.spacing[2],
+    borderRadius: theme.borderRadius.lg,
+    backgroundColor: theme.colors.surface2,
   },
-  connectionHeading: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: theme.spacing[2],
-  },
-  // The name and status pressable; it grows outward from the text without moving its rail.
-  disclosure: {
+  connectionMain: { flexDirection: "row", alignItems: "flex-start", gap: theme.spacing[1] },
+  // Holds the name's inset where there is no grip to drag.
+  noHandle: { width: theme.spacing[2] },
+  // The name, then the two lines. They sit side by side while there is room and stack when
+  // there is not, so nothing has to be cut short.
+  connectionBody: {
     flex: 1,
     minWidth: 0,
     flexDirection: "row",
-    alignItems: "center",
-    gap: theme.spacing[1],
-    minHeight: CONTROL_HEIGHTS.md,
-    borderRadius: theme.borderRadius.md,
-    ...hoverStyle({ color: theme.colors.foreground }, { color: theme.colors.foregroundMuted }),
+    flexWrap: "wrap",
+    alignItems: "flex-start",
+    columnGap: theme.spacing[4],
+    rowGap: theme.spacing[1],
   },
-
-  // Shrinks rather than fills, so the chevron sits right after the status text.
-  identity: {
-    flexShrink: 1,
-    minWidth: 0,
-    flexDirection: "row",
-    alignItems: "center",
-    gap: theme.spacing[2],
-  },
-  identityStacked: { flexDirection: "column", alignItems: "flex-start", gap: 0 },
   connectionTitle: {
-    flexDirection: "row",
-    alignItems: "center",
+    flexGrow: 1,
     flexShrink: 1,
+    flexBasis: 160,
     minWidth: 0,
-    gap: theme.spacing[2],
+    minHeight: CONTROL_HEIGHTS.md,
+    flexDirection: "row",
+    flexWrap: "wrap",
+    alignItems: "center",
+    columnGap: theme.spacing[2],
   },
   connectionName: { flexShrink: 1, minWidth: 0 },
+  connectionFacts: {
+    flexGrow: 3,
+    flexShrink: 1,
+    flexBasis: 320,
+    minWidth: 0,
+    gap: theme.spacing[1],
+  },
+  // Status and email share a line and wrap between them; a long address wraps inside itself.
+  identity: {
+    minHeight: CONTROL_HEIGHTS.md,
+    flexDirection: "row",
+    flexWrap: "wrap",
+    alignItems: "center",
+    columnGap: theme.spacing[3],
+  },
   status: { flexShrink: 1, color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },
   statusAttention: { flexShrink: 1, color: theme.colors.statusDanger, fontSize: theme.fontSize.sm },
-  usageSummary: {
+  email: {
     flexShrink: 1,
-    maxWidth: "35%",
-    color: theme.colors.foregroundMuted,
+    minWidth: 0,
+    color: theme.colors.foreground,
     fontSize: theme.fontSize.sm,
-    fontVariant: ["tabular-nums"],
   },
-  connectionDetails: { gap: theme.spacing[1] },
+  // One environment's row in the Environment access dialog.
+  environment: { flexDirection: "column", alignItems: "stretch", gap: theme.spacing[2] },
+  environmentHeading: { flexDirection: "row", alignItems: "center", gap: theme.spacing[2] },
+  // Under the two lines, on the name's inset.
+  connectionNotices: { gap: theme.spacing[1], paddingLeft: theme.spacing[3] },
   controls: {
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[2],
+    minHeight: CONTROL_HEIGHTS.md,
   },
-  usage: { gap: theme.spacing[2], marginTop: theme.spacing[1] },
   overflowHint: { flex: 1, marginTop: 0 },
   removal: {
     flexDirection: "row",

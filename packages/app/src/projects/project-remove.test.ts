@@ -15,12 +15,19 @@ const project: ProjectRemoveProject = {
 function createProjectRemoveClient() {
   const removedProjectKeys: string[] = [];
   const archivedWorkspaceIds: string[] = [];
+  const worktreeFiles: unknown[] = [];
   return {
     removedProjectKeys,
     archivedWorkspaceIds,
+    worktreeFiles,
     client: {
-      async archiveWorkspace(workspaceId: string) {
+      async archiveWorkspace(
+        workspaceId: string,
+        _requestId?: string,
+        options?: { worktreeFiles?: string },
+      ) {
         archivedWorkspaceIds.push(workspaceId);
+        worktreeFiles.push(options?.worktreeFiles);
         return {
           workspaceId,
           requestId: "archive",
@@ -46,6 +53,8 @@ describe("project remove policy", () => {
     });
     expect(outcome.kind).toBe("removed");
     expect(host.archivedWorkspaceIds).toEqual(["moved-work"]);
+    // The dialog promises that files on disk stay.
+    expect(host.worktreeFiles).toEqual(["keep"]);
     expect(host.removedProjectKeys).toEqual([]);
   });
 

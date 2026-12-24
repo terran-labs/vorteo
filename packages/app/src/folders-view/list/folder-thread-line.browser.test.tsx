@@ -5,6 +5,7 @@ import { PortalProvider } from "@gorhom/portal";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
+import { NO_OPEN_THREAD } from "@/components/sidebar/thread-outline-model";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { FolderThreadLine } from "./folder-thread-line";
 
@@ -83,6 +84,8 @@ it("L1 a control in the thread line's trailing slot is not inside the line's but
       <PortalProvider>
         <FolderThreadLine
           serverId="host"
+          workspaceId="oak"
+          open={NO_OPEN_THREAD}
           row={row}
           indentLevel={1}
           placeKey={null}

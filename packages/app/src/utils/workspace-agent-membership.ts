@@ -72,3 +72,34 @@ export function presentedWorkspaceAgentIds(
   }
   return index.get(workspaceId) ?? NO_AGENT_IDS;
 }
+
+const recordedAgentLists = new WeakMap<
+  ReadonlyMap<string, MembershipAgent>,
+  ReadonlyMap<string, readonly MembershipAgent[]>
+>();
+const NO_AGENTS: readonly never[] = [];
+
+/**
+ * The unarchived threads recorded in the workspace, in the host map's own order. Row badges
+ * (checklist progress, review items, open questions) read this instead of scanning the host's
+ * whole agent map once per row on every store write.
+ */
+export function recordedWorkspaceAgents<A extends MembershipAgent>(
+  agents: ReadonlyMap<string, A>,
+  workspaceId: string,
+): readonly A[] {
+  let index = recordedAgentLists.get(agents);
+  if (!index) {
+    const byWorkspace = new Map<string, MembershipAgent[]>();
+    for (const agent of agents.values()) {
+      if (agent.archivedAt || !agent.workspaceId) continue;
+      const list = byWorkspace.get(agent.workspaceId);
+      if (list) list.push(agent);
+      else byWorkspace.set(agent.workspaceId, [agent]);
+    }
+    index = byWorkspace;
+    recordedAgentLists.set(agents, index);
+  }
+  // The index was built from this same map, so each list holds its element type.
+  return (index.get(workspaceId) as readonly A[] | undefined) ?? NO_AGENTS;
+}

@@ -38,6 +38,10 @@ vi.mock("react-native-reanimated", () => ({
 
 vi.mock("react-native", () => ({
   useWindowDimensions: () => ({ width: 1200, height: 800, scale: 1, fontScale: 1 }),
+  Dimensions: {
+    get: () => ({ width: 1200, height: 800, scale: 1, fontScale: 1 }),
+    addEventListener: () => ({ remove: () => undefined }),
+  },
   Platform: {
     select: (values: Record<string, unknown>) => values.web ?? values.default,
   },

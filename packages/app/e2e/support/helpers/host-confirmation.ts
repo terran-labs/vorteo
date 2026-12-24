@@ -87,11 +87,11 @@ export async function expectHostInConnections(
   serverId: string,
   expected: "listed" | "not listed",
 ): Promise<void> {
-  // Connections lives in System.
-  await page.getByTestId("settings-section-system").click();
+  // Each host's connections are in Host Connection.
+  await page.getByTestId("settings-section-connection").click();
   const connections = page.getByTestId("settings-pane-environments.connections");
   await connections.scrollIntoViewIfNeeded();
-  // The single settings page repeats each host's section under several panes, and the section's
+  // Settings can repeat each host's section under several panes, and the section's
   // test ID also marks its heading parts, so check presence within Connections.
   const host = connections.getByTestId(`settings-environment-${serverId}`);
   if (expected === "listed") await expect(host.first()).toBeVisible();

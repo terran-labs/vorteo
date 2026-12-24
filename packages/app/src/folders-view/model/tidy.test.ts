@@ -175,6 +175,7 @@ describe("tidy: fold away folders that hold one thread", () => {
       state: w.tree(),
       undo: plan.undo,
       currentTitle: (ref) => w.title(ref.threadId),
+      takesPlace: () => true,
       editId: "undo",
     });
     w.applyAll(undo.patches);
@@ -249,6 +250,7 @@ describe("tidy: fold away folders that hold one thread", () => {
       state: w.tree(),
       undo: plan.undo,
       currentTitle: (ref) => w.title(ref.threadId),
+      takesPlace: () => true,
       editId: "undo",
     });
     expect(undo.titles).toEqual([]);
@@ -271,6 +273,7 @@ describe("tidy: fold away folders that hold one thread", () => {
       state: w.tree(),
       undo: plan.undo,
       currentTitle: (ref) => w.title(ref.threadId),
+      takesPlace: () => true,
       editId: "undo",
     });
     w.applyAll(undo.patches);
@@ -375,6 +378,7 @@ describe("tidy: fold away folders that hold one thread", () => {
       state: w.tree(),
       undo: plan.undo,
       currentTitle: (ref) => w.title(ref.threadId),
+      takesPlace: () => true,
       editId: "undo",
     });
     expect(undo.patches).toEqual([]);
@@ -461,6 +465,7 @@ describe("tidy: fold away folders that hold one thread", () => {
       state: w.tree(),
       undo: plan.undo,
       currentTitle: (ref) => w.title(ref.threadId),
+      takesPlace: () => true,
       editId: "undo",
     });
     w.applyAll(undo.patches);

@@ -1,7 +1,8 @@
 import type { SidebarFolderPlace } from "@getpaseo/protocol/sidebar-state";
 import type { ThreadRef } from "./actions";
-import type { FolderTree, FolderViewThread } from "./rows";
+import { folderTreeEntries, type FolderTree, type FolderViewThread } from "./rows";
 import {
+  parseTreeFolderEntry,
   parseTreeThreadEntry,
   treeContainerKey,
   treeFolderEntry,
@@ -138,8 +139,8 @@ export interface TidyUndoFolder {
   collapsed: boolean;
   place: SidebarFolderPlace | null;
   /**
-   * The entry that followed the folder in its parent's saved order (null: it was last), or
-   * undefined when the parent's saved order did not hold the folder.
+   * The entry that followed the folder in its parent (null: it was last), or undefined for a
+   * pinned folder that the parent's saved order did not hold.
    */
   before: string | null | undefined;
   /** Null when tidy did not rename the thread. */
@@ -231,7 +232,10 @@ export function planTidy<T extends FolderViewThread>(
     const title = chosenTitle(now, choices);
     if (title !== null) titles.push({ thread: now.thread, title });
     const folderEntry = treeFolderEntry(folder.id);
-    const siblings = state.treeOrder[treeContainerKey(folder.parentId)] ?? [];
+    // The neighbour as it is drawn: the removal saves that order first. Pinned rows stand apart.
+    const siblings = tree.pinned.has(folderEntry)
+      ? (state.treeOrder[treeContainerKey(folder.parentId)] ?? [])
+      : folderTreeEntries(tree, folder.parentId).filter((entry) => !tree.pinned.has(entry));
     const place = siblings.indexOf(folderEntry);
     undo.folders.push({
       folder,
@@ -257,35 +261,100 @@ export function planTidy<T extends FolderViewThread>(
   return { patches: [...arrangements, ...removal], titles, skipped, undo };
 }
 
+/** Where each thread of a saved list stands: the folder above it, and how many are in between. */
+function placesIn(
+  entries: readonly string[] | null | undefined,
+  standsAside: (entry: string) => boolean,
+): Map<string, { below: string | null; at: number }> {
+  const places = new Map<string, { below: string | null; at: number }>();
+  let below: string | null = null;
+  let at = 0;
+  for (const entry of entries ?? []) {
+    if (standsAside(entry)) continue;
+    const folderId = parseTreeFolderEntry(entry);
+    if (folderId === null) {
+      places.set(entry, { below, at });
+      at += 1;
+    } else {
+      below = folderId;
+      at = 0;
+    }
+  }
+  return places;
+}
+
+/**
+ * The spots of dragged threads once the folders stand where `treeOrder` has them, each with its
+ * thread. Settings' Undo has no list drawn, so a spot changes by as much as its thread's saved
+ * place does. `refiled` names each folder that comes back, with its thread.
+ */
+function undoneSpots(input: {
+  state: TreeState;
+  treeOrder: NonNullable<TreePatch["treeOrder"]>;
+  refiled: ReadonlyMap<string, string>;
+  takesPlace: (thread: ThreadRef) => boolean;
+}): TreePatch[] {
+  const { state, treeOrder, refiled } = input;
+  function standsAside(entry: string): boolean {
+    const thread = parseTreeThreadEntry(entry);
+    if (thread) return !input.takesPlace(thread);
+    return state.treePinned[parseTreeFolderEntry(entry) ?? ""] === true;
+  }
+  const treeSpots: NonNullable<TreePatch["treeSpots"]> = {};
+  const moved = new Set(refiled.values());
+  for (const [container, entries] of Object.entries(treeOrder)) {
+    const before = placesIn(state.treeOrder[container], standsAside);
+    const after = placesIn(
+      (entries ?? []).filter((entry) => !moved.has(entry)),
+      standsAside,
+    );
+    for (const [entry, now] of after) {
+      const spot = state.treeSpots[entry];
+      const was = before.get(entry);
+      if (!was || spot?.container !== container) continue;
+      if (was.below === now.below && was.at === now.at) continue;
+      const at = spot.below === was.below ? Math.max(0, spot.at + now.at - was.at) : now.at;
+      treeSpots[entry] = { container, below: now.below, at };
+    }
+  }
+  for (const [container, entry] of refiled) {
+    if (Object.hasOwn(treeOrder, state.treeSpots[entry]?.container ?? ""))
+      treeSpots[entry] = { container, below: null, at: 0 };
+  }
+  return Object.keys(treeSpots).length > 0 ? [{ treeSpots }] : [];
+}
+
 export interface TidyUndoPlan {
   /**
    * For the Host that keeps the sidebar, committed in this order, one commit each: the structural
    * restore of every folder that is gone, then one arrangement per restored folder
    * (`treeOrder["folder:<id>"] = [its thread]`), because a restored folder comes back empty and
-   * a patch carries one tree list. Empty when no folder needs putting back.
+   * a patch carries one tree list, then the spots of dragged threads that this changes. Empty when no folder needs putting back.
    */
   patches: readonly TreePatch[];
   titles: TidyTitleChange[];
 }
 
 /**
- * The parent's saved order with the folder back in it: in the place of its thread when the fold
- * left the thread there, otherwise before the entry that used to follow the folder. A folder the
- * saved order never held, or whose old neighbour is gone, is left unplaced.
+ * The parent's saved order with the folder back in it: before the entry that used to follow it,
+ * so no thread above it lands below it. When that one is gone, it takes the place of its thread.
+ * A folder the saved order never held, and whose thread is gone too, is left unplaced.
  */
-function backInOrder(
-  siblings: readonly string[],
-  undone: TidyUndoFolder,
-  threadEntry: string,
-): string[] {
+function backInOrder(input: {
+  siblings: readonly string[];
+  undone: TidyUndoFolder;
+  /** Every folder of this Undo by its entry: one that followed another may not be back yet. */
+  returning: ReadonlyMap<string, TidyUndoFolder>;
+}): string[] {
+  const { siblings, undone, returning } = input;
   const folderEntry = treeFolderEntry(undone.folder.id);
   if (siblings.includes(folderEntry)) return [...siblings];
-  if (siblings.includes(threadEntry)) {
-    return siblings.map((existing) => (existing === threadEntry ? folderEntry : existing));
-  }
-  if (undone.before === undefined) return [...siblings];
-  if (undone.before === null) return [...siblings, folderEntry];
-  const index = siblings.indexOf(undone.before);
+  let { before } = undone;
+  while (before && !siblings.includes(before) && returning.has(before))
+    before = returning.get(before)!.before;
+  let index = before === null ? siblings.length : -1;
+  if (before) index = siblings.indexOf(before);
+  if (index < 0) index = siblings.indexOf(threadEntryOf(undone.thread));
   if (index < 0) return [...siblings];
   return [...siblings.slice(0, index), folderEntry, ...siblings.slice(index)];
 }
@@ -317,6 +386,8 @@ export function planTidyUndo(input: {
   state: TreeState;
   undo: TidyUndo;
   currentTitle: (thread: ThreadRef) => string | null;
+  /** Whether the thread is shown now and not pinned: the others take no place among the threads. */
+  takesPlace: (thread: ThreadRef) => boolean;
   /** The restore's identity as a structural edit, from the caller's id source. */
   editId: string;
 }): TidyUndoPlan {
@@ -327,8 +398,10 @@ export function planTidyUndo(input: {
   const treePinned: NonNullable<TreePatch["treePinned"]> = {};
   const treeCollapsed: NonNullable<TreePatch["treeCollapsed"]> = {};
   const folderPlaces: NonNullable<TreePatch["folderPlaces"]> = {};
-  const returning = new Set(undo.folders.map((entry) => entry.folder.id));
+  const returning = new Map(undo.folders.map((entry) => [treeFolderEntry(entry.folder.id), entry]));
   const arrangements: TreePatch[] = [];
+  /** Each folder that comes back, with its thread. */
+  const refiled = new Map<string, string>();
 
   for (const entry of undo.folders) {
     const { folder, thread } = entry;
@@ -336,19 +409,22 @@ export function planTidyUndo(input: {
     if (state.treeFolders[folder.id]) continue;
     const parentKnown =
       folder.parentId !== null &&
-      (Object.hasOwn(state.treeFolders, folder.parentId) || returning.has(folder.parentId));
+      (Object.hasOwn(state.treeFolders, folder.parentId) ||
+        returning.has(treeFolderEntry(folder.parentId)));
     const parentId = parentKnown ? folder.parentId : null;
     treeFolders[folder.id] = { ...folder, parentId };
     const threadEntry = threadEntryOf(thread);
     const parentKey = treeContainerKey(parentId);
     // The parent's list is only a position hint for the restored folder; the Host places it.
     const siblings = treeOrder[parentKey] ?? state.treeOrder[parentKey];
-    if (siblings) treeOrder[parentKey] = backInOrder(siblings, entry, threadEntry);
+    if (siblings) treeOrder[parentKey] = backInOrder({ siblings, undone: entry, returning });
     if (entry.pinned) treePinned[folder.id] = true;
     if (entry.collapsed) treeCollapsed[folder.id] = true;
     if (entry.place) folderPlaces[folder.id] = entry.place;
     // The restore brings the folder back empty; this puts its thread's saved position inside it.
-    arrangements.push({ treeOrder: { [treeFolderEntry(folder.id)]: [threadEntry] } });
+    const container = treeFolderEntry(folder.id);
+    arrangements.push({ treeOrder: { [container]: [threadEntry] } });
+    refiled.set(container, threadEntry);
   }
 
   if (Object.keys(treeFolders).length === 0) return { patches: [], titles };
@@ -363,5 +439,6 @@ export function planTidyUndo(input: {
   if (Object.keys(treePinned).length > 0) patch.treePinned = treePinned;
   if (Object.keys(treeCollapsed).length > 0) patch.treeCollapsed = treeCollapsed;
   if (Object.keys(folderPlaces).length > 0) patch.folderPlaces = folderPlaces;
-  return { patches: [patch, ...arrangements], titles };
+  const spots = undoneSpots({ state, treeOrder, refiled, takesPlace: input.takesPlace });
+  return { patches: [patch, ...arrangements, ...spots], titles };
 }

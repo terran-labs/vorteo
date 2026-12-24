@@ -42,7 +42,10 @@ function question(id: string, text: string, optionIds: string[]): AgentQuestion 
  * Home and Studio both out; an earlier build stored "Ask me" for the end of the order. The
  * thread is stopped at Home's limit unless `stopped` is false.
  */
-function fixture({ stopped = true }: { stopped?: boolean } = {}) {
+function fixture({
+  stopped = true,
+  studioLacksLevel = false,
+}: { stopped?: boolean; studioLacksLevel?: boolean } = {}) {
   const journal: { agentId: string; text: string }[] = [];
   const withdrawn: { agentId: string; id: string }[] = [];
   const open = [
@@ -75,13 +78,13 @@ function fixture({ stopped = true }: { stopped?: boolean } = {}) {
     accountOrderMoves: { enabled: true, afterLast: "ask" },
     providers: { "claude-home": connected("Home", 0), "claude-studio": connected("Studio", 0.01) },
   } as unknown as MutableDaemonConfig;
-  const reading = (providerId: string) => ({
+  const reading = (providerId: string, remainingPct = 0) => ({
     providerId,
     displayName: providerId,
     status: "available" as const,
     planLabel: "Max 20x",
     fetchedAt: at(-1),
-    windows: [{ id: "weekly", label: "Weekly", remainingPct: 0, resetsAt: BACK_AT }],
+    windows: [{ id: "weekly", label: "Weekly", remainingPct, resetsAt: BACK_AT }],
     details: [{ id: "extra_usage", label: "Extra usage", value: "Disabled" }],
   });
   const options = {
@@ -90,14 +93,21 @@ function fixture({ stopped = true }: { stopped?: boolean } = {}) {
     getSettings: () => config,
     readUsage: () => ({
       fetchedAt: at(-1),
-      providers: [reading("claude-home"), reading("claude-studio")],
+      providers: [reading("claude-home"), reading("claude-studio", studioLacksLevel ? 50 : 0)],
     }),
     readProviders: async () =>
       ["claude-home", "claude-studio"].map((provider) => ({
         provider,
         enabled: true,
         status: "ready",
-        models: [{ id: MODEL, label: "Fixture Opus" }],
+        models: [
+          {
+            id: MODEL,
+            label: "Fixture Opus",
+            thinkingOptions:
+              studioLacksLevel && provider === "claude-home" ? [{ id: "max", label: "Max" }] : [],
+          },
+        ],
       })),
     switchDependencies: {
       agentManager: { isAccountQuotaAllowed: async () => ({ allowed: true }) },
@@ -111,6 +121,7 @@ function fixture({ stopped = true }: { stopped?: boolean } = {}) {
     cwd: "/tmp/fixture/workspace",
     config: {
       model: MODEL,
+      ...(studioLacksLevel ? { thinkingOptionId: "max" } : {}),
       ...(stopped ? { usageLimitHold: { stoppedAt: at(-5), resetsAt: BACK_AT, attempts: 0 } } : {}),
     },
   } as unknown as StoredAgentRecord;
@@ -125,7 +136,18 @@ describe("when every account in the order is out", () => {
     expect(journal).toEqual([
       {
         agentId: "held",
-        text: "Waiting: every account in your order is out. Continues at Sat 4:00 PM.",
+        text: "Waiting: every account in your order is out. Continues at Sat 4:00 PM. (Studio: out.)",
+      },
+    ]);
+  });
+
+  it("names the level when the only account with room lacks it for the thread's model", async () => {
+    const { options, record, journal } = fixture({ studioLacksLevel: true });
+    expect(await hasAccountOrderCandidate(options, record)).toBe(false);
+    expect(journal).toEqual([
+      {
+        agentId: "held",
+        text: "Waiting: no other account in your order offers Fixture Opus at Max. Continues at Sat 4:00 PM. (Studio: does not offer this model.)",
       },
     ]);
   });

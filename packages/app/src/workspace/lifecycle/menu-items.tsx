@@ -96,7 +96,7 @@ export function WorkspaceLifecycleMenuItems({
           <MenuHint>
             {membership
               ? "Turn Factory off before removing protection."
-              : "Protected workspaces cannot be archived."}
+              : "Protected threads cannot be archived."}
           </MenuHint>
         </>
       )}

@@ -1,10 +1,14 @@
 import { beforeEach, describe, expect, test } from "vitest";
-import { emptySidebarState } from "@getpaseo/protocol/sidebar-state";
+import {
+  emptySidebarState,
+  SidebarStateSchema,
+  type SidebarState,
+} from "@getpaseo/protocol/sidebar-state";
 import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sections-store";
 import { useSidebarOrderStore } from "@/stores/sidebar-order-store";
 import { useSidebarViewStore } from "@/stores/sidebar-view-store";
 import { useSidebarFolderStore } from "@/sidebar-folders/store";
-import { applyLocalSidebar } from "./local";
+import { applyLocalSidebar, commitSidebarPatch } from "./local";
 
 beforeEach(() => {
   applyLocalSidebar(emptySidebarState());
@@ -61,4 +65,51 @@ describe("applyLocalSidebar", () => {
     expect(collapsedWrites).toBe(0);
     expect(folderWrites).toBe(0);
   });
+
+  // The Host's state arrives parsed, so none of its fields is the object the stores hold.
+  test.each([
+    ["a local edit", () => commitSidebarPatch({ treeCollapsed: { house: true } })],
+    [
+      "a state from the Host",
+      () =>
+        applyLocalSidebar(
+          SidebarStateSchema.parse({ ...treeSidebar(), treeCollapsed: { house: true } }),
+        ),
+    ],
+  ])("%s leaves every unchanged field and store as it was", (_name, foldHouse) => {
+    applyLocalSidebar(treeSidebar());
+    const order = useSidebarOrderStore.getState();
+    const view = useSidebarViewStore.getState();
+    const collapsed = useSidebarCollapsedSectionsStore.getState();
+    const folders = useSidebarFolderStore.getState();
+
+    foldHouse();
+
+    expect(useSidebarOrderStore.getState()).toBe(order);
+    expect(useSidebarViewStore.getState()).toBe(view);
+    expect(useSidebarCollapsedSectionsStore.getState()).toBe(collapsed);
+    const after = useSidebarFolderStore.getState();
+    expect(after.treeCollapsed).toEqual({ house: true });
+    expect(after.treeFolders).toBe(folders.treeFolders);
+    expect(after.treeOrder).toBe(folders.treeOrder);
+    expect(after.childOrder).toBe(folders.childOrder);
+  });
 });
+
+function treeSidebar(): SidebarState {
+  return {
+    ...emptySidebarState(),
+    projectOrder: ["project"],
+    labelFilters: ["later"],
+    collapsedProjects: { project: true },
+    sidebarFolders: {},
+    itemFolder: {},
+    childOrder: {},
+    collapsedFolders: {},
+    treeFolders: {
+      house: { id: "house", name: "House", parentId: null, createdAt: "2026-12-23T00:00:00Z" },
+    },
+    treeOrder: { root: ["folder:house"] },
+    treeCollapsed: {},
+  };
+}

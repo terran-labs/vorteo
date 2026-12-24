@@ -35,7 +35,7 @@ function source(gitActions: GitActions): {
     value: {
       gitActions,
       labels: {
-        section: "Workspace actions",
+        section: "Thread actions",
         newAgent: "New agent",
         newTerminal: "New terminal",
         newBrowser: "New browser",
@@ -67,8 +67,8 @@ function source(gitActions: GitActions): {
         moveTabDown: "Move tab down",
         closePane: "Close pane",
         toggleExplorerSidebar: "Toggle Explorer sidebar",
-        rename: "Rename workspace",
-        copyPath: "Copy workspace path",
+        rename: "Rename thread",
+        copyPath: "Copy thread path",
         copyBranchName: "Copy branch name",
         pin: "Pin to top",
         unpin: "Unpin",
@@ -232,7 +232,7 @@ describe("workspace command center contributions", () => {
     const contributions = buildWorkspaceCommandCenterContributions(fixture.value);
 
     const rename = contributions.find((item) => item.id === "workspace:rename");
-    expect(rename?.presentation).toMatchObject({ title: "Rename workspace" });
+    expect(rename?.presentation).toMatchObject({ title: "Rename thread" });
     rename?.run();
 
     expect(fixture.dispatched).toEqual([{ id: "workspace.rename", scope: "workspace" }]);

@@ -10,6 +10,42 @@ import { PortalHost } from "@gorhom/portal";
 import { RetainedPanel } from "@/components/retained-panel";
 import { CardColumn } from "@/agent-stream/columns/card-column";
 
+/**
+ * Whether the right-hand card column is on screen. `collapsed` is the single authority on width:
+ * it already folds the column on a narrow window until the toggle asks for it, so a second width
+ * rule here would leave that toggle doing nothing.
+ */
+export function shouldShowSupportingCardGroup({
+  collapsed,
+  supportingViewsVisible,
+  cardsAgentId,
+}: {
+  collapsed?: boolean;
+  supportingViewsVisible: boolean;
+  cardsAgentId: string | null;
+}): boolean {
+  if (collapsed) return false;
+  return supportingViewsVisible || Boolean(cardsAgentId);
+}
+
+/**
+ * Which thread's cards the column shows. A file or terminal tab has none of its own, so the
+ * column keeps the thread last looked at while its tab stays open, then any other open thread.
+ */
+export function resolveCardsAgentId({
+  focusedAgentId,
+  lastFocusedAgentId,
+  openAgentIds,
+}: {
+  focusedAgentId: string | null;
+  lastFocusedAgentId: string | null;
+  openAgentIds: readonly string[];
+}): string | null {
+  if (focusedAgentId) return focusedAgentId;
+  if (lastFocusedAgentId && openAgentIds.includes(lastFocusedAgentId)) return lastFocusedAgentId;
+  return openAgentIds[0] ?? null;
+}
+
 /** Keep workspace panels at one React location when the focused conversation changes. */
 export function SupportingCardGroup({
   visible,

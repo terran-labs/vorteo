@@ -73,17 +73,34 @@ export function useSidebarProjectStatusBucket(input: {
     workspaceEqualityFns.deep,
   );
 
-  const selector = useCallback(
-    (state: { sessions: Record<string, ProjectStatusSession | undefined> }) => {
+  // The store runs this on every write, including each streamed update, and the status reads
+  // only these three maps per host. Reuse the last answer until one of them is replaced.
+  const selector = useMemo(() => {
+    let lastInputs: readonly unknown[] | null = null;
+    let lastBucket: SidebarStatusKeyState | null = null;
+    return (state: { sessions: Record<string, ProjectStatusSession | undefined> }) => {
       if (!enabled) return null;
-      return deriveProjectStatusBucket({
+      const inputs: unknown[] = [];
+      for (const [serverId, session] of Object.entries(state.sessions)) {
+        if (!session) continue;
+        inputs.push(serverId, session.workspaces, session.workspaceAgentActivity, session.agents);
+      }
+      if (
+        lastInputs &&
+        lastInputs.length === inputs.length &&
+        lastInputs.every((previous, index) => previous === inputs[index])
+      ) {
+        return lastBucket;
+      }
+      lastInputs = inputs;
+      lastBucket = deriveProjectStatusBucket({
         workspaces,
         sessions: state.sessions,
         pendingCreateAttempts,
       });
-    },
-    [enabled, pendingCreateAttempts, workspaces],
-  );
+      return lastBucket;
+    };
+  }, [enabled, pendingCreateAttempts, workspaces]);
 
   return useStoreWithEqualityFn(useSessionStore, selector, Object.is);
 }
@@ -117,8 +134,11 @@ export function isHostDirectoryPending(input: {
   hydrated: boolean;
   connectionStatus: string;
   agentDirectoryStatus: string;
+  /** Every known way to the Host was tried and none answered; it keeps retrying as `connecting`. */
+  unreached: boolean;
 }): boolean {
   if (input.hydrated) return false;
+  if (input.unreached) return false;
   if (input.connectionStatus === "connecting") return true;
   if (input.agentDirectoryStatus === "initial_loading") return true;
   return input.connectionStatus === "online";
@@ -272,7 +292,11 @@ export function useSidebarWorkspacesList(options?: {
       serverIds
         .map((id) => {
           const snapshot = runtime.getSnapshot(id);
-          return `${snapshot?.connectionStatus ?? ""}:${snapshot?.agentDirectoryStatus ?? ""}`;
+          const unreached =
+            snapshot?.connectionStatus === "connecting" &&
+            snapshot.activeConnectionId === null &&
+            snapshot.hasEverFailedToConnect === true;
+          return `${snapshot?.connectionStatus ?? ""}:${snapshot?.agentDirectoryStatus ?? ""}:${unreached ? "unreached" : ""}`;
         })
         .join(","),
     [runtime, serverIds],
@@ -292,23 +316,35 @@ export function useSidebarWorkspacesList(options?: {
     booleanArraysEqual,
   );
   const hasAnyHydratedHost = hostHydrationFlags.some(Boolean);
-  const hasPendingHostLoad = useMemo(() => {
-    if (!isActive || serverIds.length === 0) return false;
-    const pairs = hostRuntimeStates.split(",");
-    return serverIds.some((_, index) => {
-      const [connectionStatus = "", agentDirectoryStatus = ""] = (pairs[index] ?? ":").split(":");
+  const { hasPendingHostLoad, unreachedServerIds } = useMemo(() => {
+    const states = hostRuntimeStates.split(",").map((state) => state.split(":"));
+    const pending = serverIds.some((_, index) => {
+      const [connectionStatus = "", agentDirectoryStatus = "", unreached] = states[index] ?? [];
       return isHostDirectoryPending({
         hydrated: hostHydrationFlags[index] === true,
         connectionStatus,
         agentDirectoryStatus,
+        unreached: unreached === "unreached",
       });
     });
+    return {
+      hasPendingHostLoad: isActive && pending,
+      unreachedServerIds: serverIds.filter((_, index) => {
+        const [connectionStatus, , unreached] = states[index] ?? [];
+        return (
+          unreached === "unreached" ||
+          connectionStatus === "offline" ||
+          connectionStatus === "error"
+        );
+      }),
+    };
   }, [hostHydrationFlags, hostRuntimeStates, isActive, serverIds]);
 
   const loadingState = deriveSidebarLoadingState({
     isActive,
     serverIds,
     hydratedServerIds: directoryServerIds,
+    unreachedServerIds,
     hasProjects: projects.length > 0,
   });
 

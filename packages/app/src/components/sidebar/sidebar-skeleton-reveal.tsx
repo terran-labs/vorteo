@@ -168,23 +168,26 @@ export function SidebarSkeletonReveal({ loading, skeleton, children }: SidebarSk
     return <View style={styles.container}>{skeleton}</View>;
   }
 
-  if (!revealing) {
-    return <View style={styles.container}>{children}</View>;
-  }
-
+  // One shape during and after the fade: another one would throw the list away and build it again.
   if (isWeb) {
     return (
-      <View style={styles.container} testID="sidebar-skeleton-reveal">
-        <View style={styles.layer} dataSet={CONTENT_REVEAL_DATASET} testID="sidebar-reveal-content">
+      <View style={styles.container} testID={revealing ? "sidebar-skeleton-reveal" : undefined}>
+        <View
+          style={styles.layer}
+          dataSet={revealing ? CONTENT_REVEAL_DATASET : undefined}
+          testID={revealing ? "sidebar-reveal-content" : undefined}
+        >
           {children}
         </View>
-        <View
-          style={styles.skeletonOverlay}
-          dataSet={SKELETON_REVEAL_DATASET}
-          testID="sidebar-reveal-skeleton"
-        >
-          {skeleton}
-        </View>
+        {revealing ? (
+          <View
+            style={styles.skeletonOverlay}
+            dataSet={SKELETON_REVEAL_DATASET}
+            testID="sidebar-reveal-skeleton"
+          >
+            {skeleton}
+          </View>
+        ) : null}
       </View>
     );
   }
@@ -197,9 +200,11 @@ export function SidebarSkeletonReveal({ loading, skeleton, children }: SidebarSk
   return (
     <View style={styles.container} testID="sidebar-skeleton-reveal">
       <Animated.View style={[styles.layer, { opacity: nativeProgress }]}>{children}</Animated.View>
-      <Animated.View style={[styles.skeletonOverlay, { opacity: skeletonOpacity }]}>
-        {skeleton}
-      </Animated.View>
+      {revealing ? (
+        <Animated.View style={[styles.skeletonOverlay, { opacity: skeletonOpacity }]}>
+          {skeleton}
+        </Animated.View>
+      ) : null}
     </View>
   );
 }

@@ -2,10 +2,11 @@ import type { AgentAddress } from "@getpaseo/protocol/addresses";
 import { getParentAddressFromLabels, hasOpenAgentTab } from "@getpaseo/protocol/agent-labels";
 import { hasActiveUsageLimitHold } from "@getpaseo/protocol/usage-limit";
 import { countOpenQuestions, hasRecordedWait } from "@getpaseo/protocol/worker-finish";
-import { useEffect, useMemo } from "react";
+import { useCallback, useEffect, useMemo } from "react";
 import { toArchiveKey, usePendingArchiveAgentKeys } from "@/hooks/use-archive-agent";
 import equal from "fast-deep-equal";
 import { useStoreWithEqualityFn } from "zustand/traditional";
+import { useRetainedPanelActive } from "@/components/retained-panel";
 import { useSessionStore, type Agent } from "@/stores/session-store";
 import { refreshProviderSubagents, useProviderSubagentStore } from "./provider-store";
 import { managedWorkerGroup, managedWorkerHold, type ManagedWorkerFacts } from "./row-group";
@@ -464,19 +465,38 @@ export function countActiveManagedSubagents(
   return count;
 }
 
+/**
+ * Keeps the previous object of every row that reads the same, and the previous array when all of
+ * them do, so a change to one thread reaches only that thread's row.
+ */
+function keepUnchangedRows(previous: SubagentRow[], rows: SubagentRow[]): SubagentRow[] {
+  const keyOf = (row: SubagentRow) =>
+    row.kind === "paseo" ? parentKey(row.address.serverId, row.id) : row.id;
+  const byKey = new Map(previous.map((row) => [keyOf(row), row]));
+  const kept = rows.map((row) => {
+    const before = byKey.get(keyOf(row));
+    return before && equal(before, row) ? before : row;
+  });
+  const unchanged =
+    kept.length === previous.length && kept.every((row, index) => row === previous[index]);
+  return unchanged ? previous : kept;
+}
+
 // Session-store selectors run on every store update, including every stream tick, which
 // leaves the agent map untouched. Reuse the previous rows until the map changes, and keep
-// them when a recompute yields equal rows so the hook's equality check stays O(1).
+// every row that a recompute leaves equal. Off screen the last rows stand until the card is
+// shown again, since every kept conversation would otherwise rebuild its list on each update.
 export function createSubagentsForParentSelector(
   params: SelectSubagentsParams,
   pendingArchiveIds: ReadonlySet<string>,
   profiles: readonly AgentProfile[] = [],
-): (state: SessionStoreSnapshot) => SubagentRow[] {
+): (state: SessionStoreSnapshot, onScreen?: boolean) => SubagentRow[] {
   let previousAgents: Array<[string, Map<string, Agent>, boolean]> = [];
   let previousWorkspaces: unknown = undefined;
   let previousRows: SubagentRow[] | null = null;
 
-  return (state) => {
+  return (state, onScreen = true) => {
+    if (!onScreen && previousRows) return previousRows;
     // A host's finish rule decides the rows' groups, so a change to it alone recomputes them.
     const agents = Object.entries(state.sessions).map(
       ([serverId, session]) =>
@@ -507,9 +527,7 @@ export function createSubagentsForParentSelector(
     const rows = selectSubagentsForParent(state, params, pendingArchiveIds, profiles);
     previousAgents = agents;
     previousWorkspaces = workspaces;
-    if (!previousRows || !equal(previousRows, rows)) {
-      previousRows = rows;
-    }
+    previousRows = previousRows ? keepUnchangedRows(previousRows, rows) : rows;
     return previousRows;
   };
 }
@@ -651,7 +669,12 @@ export function useSubagentsForParent(params: SelectSubagentsParams): SubagentRo
       ),
     [serverId, parentAgentId, includeWorkspaceThreads, pendingArchiveIds, profileDefinitions],
   );
-  const paseoRows = useStoreWithEqualityFn(useSessionStore, selectPaseoRows, equal);
+  const onScreen = useRetainedPanelActive();
+  const selectShownRows = useCallback(
+    (state: SessionStoreSnapshot) => selectPaseoRows(state, onScreen),
+    [onScreen, selectPaseoRows],
+  );
+  const paseoRows = useStoreWithEqualityFn(useSessionStore, selectShownRows, equal);
   const supported = useProviderSubagentsRefresh(serverId, parentAgentId);
   const nestingSupported = useSessionStore(
     (state) =>

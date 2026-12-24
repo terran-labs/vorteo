@@ -16,7 +16,7 @@ import {
 import { createDemoScenario, DEMO_SERVER_ID, DEMO_TIMESTAMP } from "./scenario";
 import { demoFilePath } from "./files";
 import { DemoFileState, type DemoFilePersistence } from "./file-state";
-import { demoProviderUsage } from "./usage";
+import { demoProviderReset, demoProviderUsage } from "./usage";
 import { createDemoDaemonConfig, demoProvidersSnapshot } from "./daemon-config";
 import {
   DEMO_RESTART_HOLD_MESSAGE,
@@ -163,6 +163,8 @@ export class DemoSession {
               agentQuestions: true,
               agentQuestionDismiss: true,
               providerUsageList: true,
+              // Sample reset credits show the expiring-reset warning; none can be redeemed.
+              providerResetManagement: true,
               providersSnapshot: true,
               // Agent profiles read and save through the demo daemon config.
               agentProfiles: true,
@@ -195,6 +197,13 @@ export class DemoSession {
     if (message.type === "agent.questions.withdraw.request") return this.withdrawQuestion(message);
     if (message.type === "provider.usage.list.request")
       return [{ type: "provider.usage.list.response", payload: demoProviderUsage(requestId) }];
+    if (message.type === "provider.reset.read.request")
+      return [
+        {
+          type: "provider.reset.read.response",
+          payload: demoProviderReset(message.providerId, requestId),
+        },
+      ];
     return (
       this.handleSettings(message, requestId) ??
       this.handleWorkspace(message, requestId, subscriptionId, owner) ??
@@ -499,7 +508,7 @@ export class DemoSession {
         timestamp,
         reply: demoReply({
           text,
-          title: agent.title ?? "this workspace",
+          title: agent.title ?? "this thread",
           tasks: agent.tasks ?? [],
           files: this.files.diff(agent.cwd).map((file) => file.path),
         }),

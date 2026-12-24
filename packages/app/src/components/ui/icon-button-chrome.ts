@@ -230,7 +230,7 @@ const styles = StyleSheet.create((theme) => ({
   hairlineOutline: {
     borderRadius: theme.borderRadius.lg,
     borderWidth: theme.borderWidth[1],
-    borderColor: theme.colors.border,
+    borderColor: theme.colors.controlBorder,
     backgroundColor: theme.colors.surface1,
   },
   hairlineFrame: {
@@ -240,7 +240,7 @@ const styles = StyleSheet.create((theme) => ({
     justifyContent: "center",
     borderRadius: theme.borderRadius.lg,
     borderWidth: theme.borderWidth[1],
-    borderColor: theme.colors.border,
+    borderColor: theme.colors.controlBorder,
     backgroundColor: theme.colors.surface1,
   },
   // Interactive buttons only; the frame-only placeholders never draw it.

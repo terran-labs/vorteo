@@ -34,7 +34,7 @@ import {
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
 import { CARD_NO_SHADOW } from "@/styles/depth";
-import { hoverStyle } from "@/styles/hover";
+import { filledHoverStyle, hoverStyle } from "@/styles/hover";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 import { ArrowUp, Mic, MicOff, CornerDownLeft, ListPlus, Plus, Square } from "lucide-react-native";
 import * as Haptics from "expo-haptics";
@@ -3005,9 +3005,7 @@ const styles = StyleSheet.create((theme: Theme) => ({
   sendButtonNewline: {
     backgroundColor: theme.colors.surface3,
   },
-  sendButtonNewlineHoverable: hoverStyle({
-    backgroundColor: theme.colors.surface4,
-  }),
+  sendButtonNewlineHoverable: filledHoverStyle(theme, theme.colors.surface4),
   sendButtonLabeled: {
     width: "auto",
     minWidth: 28,

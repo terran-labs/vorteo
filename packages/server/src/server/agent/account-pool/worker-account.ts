@@ -267,7 +267,7 @@ async function accountContext(
       const reset = Date.parse(until ?? "");
       if (reset > input.nowMs) {
         heldUntil.set(alias, Math.max(reset, heldUntil.get(alias) ?? 0));
-      } else if (model && limits.thirdParty && Date.parse(limits.thirdParty) > input.nowMs) {
+      } else if (model && scopedHolds(limits).some((end) => Date.parse(end) > input.nowMs)) {
         // Recheck the model at launch even when the exemption came only from a saved hold.
         scopedModels.set(alias, model);
       }
@@ -283,6 +283,11 @@ async function accountContext(
     signedOut: new Set(classifyProviders(ready, usage.providers).signedOut),
     heldUntil,
   };
+}
+
+/** Holds that cover only part of an account: Google's third-party pool or one Claude family. */
+function scopedHolds({ thirdParty, claudeFamilies }: LaunchUsageLimits): string[] {
+  return [...(thirdParty ? [thirdParty] : []), ...Object.values(claudeFamilies ?? {})];
 }
 
 function definitionId(input: WorkerAccountInput, provider: string): string | null {

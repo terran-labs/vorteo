@@ -293,9 +293,7 @@ describe("owner access controls", () => {
     expect(installationTypeRow).not.toHaveBeenCalled();
     result.rerender(wrap(access("unlocked"), <InstallationNameSection />));
     expect(screen.getByRole("textbox")).toBeTruthy();
-    // Stable or Lab is chosen once, so it waits behind the section's Advanced group.
-    expect(screen.queryByText("Installation type")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Advanced" }));
+    // Stable or Lab sits in the same card as the name once the owner has unlocked.
     expect(screen.getByText("Installation type")).toBeTruthy();
     expect(installationTypeRow).toHaveBeenCalledTimes(1);
   });

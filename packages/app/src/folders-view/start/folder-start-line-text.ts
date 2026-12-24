@@ -3,12 +3,14 @@ import {
   START_FOLDER_REMOVED,
   START_FROM_FOLDER,
   START_FROM_FOLDER_ABOVE,
+  START_FROM_HOME,
   START_FROM_NONE,
   START_FROM_PICKED,
   START_FROM_STARTING_PLACE,
   START_SKIPPED,
   START_UNAVAILABLE,
   START_WORKTREE,
+  START_WORKTREE_FROM,
 } from "@/folders-view/dialogs/words";
 import type { FolderStart } from "./use-folder-start";
 
@@ -23,13 +25,16 @@ export interface StartLine {
 
 /**
  * What folder mode tells the owner: lost folder mode alone; else a removed folder, then where the
- * thread starts and each place passed over, once each. A new worktree is made from the project the
- * sheet shows, so no folder place is claimed for it.
+ * thread starts and each place passed over, once each. With the project screens shown, a new
+ * worktree is made from the project the sheet shows, so no folder place is claimed for it; without
+ * them it is made from the repository where the thread would start.
  */
 export function folderStartLines(input: {
   folderStart: FolderStart | null;
   createsWorktree: boolean;
   folderModeLost: boolean;
+  /** The sheet offers the project picker, so its lines may name the chosen project. */
+  projectScreensShown?: boolean;
 }): StartLine[] {
   if (input.folderModeLost) return [{ key: "lost", text: START_FOLDER_MODE_LOST }];
   const { folderStart } = input;
@@ -37,10 +42,14 @@ export function folderStartLines(input: {
   const lines: StartLine[] = folderStart.removed
     ? [{ key: "removed", text: START_FOLDER_REMOVED }]
     : [];
-  if (input.createsWorktree) return [...lines, { key: "worktree", text: START_WORKTREE }];
   const { start, folderName } = folderStart;
   const { place } = start;
   const path = place.place?.path ?? "";
+  const named = input.projectScreensShown ?? true;
+  if (input.createsWorktree) {
+    const text = named ? START_WORKTREE : fill(START_WORKTREE_FROM, { path });
+    return [...lines, { key: "worktree", text }];
+  }
   const source = {
     picked: fill(START_FROM_PICKED, { path }),
     folder: fill(START_FROM_FOLDER, { path }),
@@ -49,7 +58,7 @@ export function folderStartLines(input: {
       folder: place.folderId === null ? "" : folderName(place.folderId),
     }),
     "starting-place": fill(START_FROM_STARTING_PLACE, { path }),
-    none: START_FROM_NONE,
+    none: named ? START_FROM_NONE : START_FROM_HOME,
   }[place.source];
   lines.push({ key: "source", text: source });
   const unavailable = new Set(start.unavailable.map((entry) => entry.path));

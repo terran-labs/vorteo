@@ -74,7 +74,7 @@ test.describe("real Codex Paseo tool-call presentation", () => {
       await page.setViewportSize({ width: 1280, height: 1600 });
 
       await captureToolCall(page, testInfo, {
-        label: "Create workspace",
+        label: "Create thread",
         artifact: "create-workspace-presentation",
         expectedText: ["Details", "Presentation QA workspace", childWorkspacePath, "local"],
       });
@@ -113,9 +113,9 @@ test.describe("real Codex Paseo tool-call presentation", () => {
         ],
       });
       await captureToolCall(page, testInfo, {
-        label: "Archive workspace",
+        label: "Archive thread",
         artifact: "archive-workspace-presentation",
-        expectedText: ["Details", "Workspace", "Result", "Removed directory"],
+        expectedText: ["Details", "Top-level thread", "Result", "Removed directory"],
       });
     } finally {
       await cleanupRewindFlow({ handle, cwd });

@@ -24,7 +24,7 @@ const FIELD_LABELS: Record<InstallationSettingsField, string> = {
   skills: "Enabled skills",
   mcp: "Vorteo tools for agents (MCP)",
   appendSystemPrompt: "Extra system prompt",
-  autoArchiveAfterMerge: "Archive workspaces after merge",
+  autoArchiveAfterMerge: "Archive threads after merge",
   enableTerminalAgentHooks: "Terminal agent hooks",
   metadataGeneration: "Title and summary generation",
   pluginsEnabled: "Plugins",

@@ -7,6 +7,7 @@ import {
   type WorkspaceLifecycleLock,
 } from "./workspace-lifecycle/lock.js";
 import { cachedPreviewBrokerSupportsRetire } from "./preview-broker-status.js";
+import { resolveBuildRevision, type BuildRevision } from "./build-revision.js";
 import { dashboardScopedHistoryAvailable } from "./dashboard-scope-history.js";
 import { bootstrapReviewFeatures } from "./execution-installation/coordinator-bootstrap-session.js";
 import { serializeLegacyChecklistMessage } from "./agent/task-checklist/compatibility.js";
@@ -50,7 +51,7 @@ import { CreationService } from "./creation/index.js";
 import { MessageReceipts } from "./message-receipts/index.js";
 import { type WebSocket, WebSocketServer } from "ws";
 import type { IncomingMessage, Server as HTTPServer } from "http";
-import { join } from "path";
+import { basename, join } from "path";
 import { getHostName } from "./host-name.js";
 import { randomUUID } from "node:crypto";
 import { monitorEventLoopDelay } from "node:perf_hooks";
@@ -69,7 +70,12 @@ import type { AgentStorage } from "./agent/agent-storage.js";
 import type { DownloadTokenStore } from "./file-download/token-store.js";
 import type { TerminalManager } from "../terminal/terminal-manager.js";
 import type pino from "pino";
-import type { ProjectRegistry, WorkspaceRegistry } from "./workspace-registry.js";
+import type {
+  PersistedWorkspaceRecord,
+  ProjectRegistry,
+  WorkspaceRegistry,
+} from "./workspace-registry.js";
+import { treeFolderIdForSpace } from "@getpaseo/protocol/sidebar-tree";
 import type { ProjectUpdate } from "./workspace-reconciliation-service.js";
 import type { ScheduleService } from "./schedule/service.js";
 import type { ScheduleChangeEvent } from "./schedule/store.js";
@@ -715,6 +721,8 @@ export class VoiceAssistantWebSocketServer {
   private readonly pluginSocketCleanup = new WeakMap<WebSocketLike, () => void>();
   private readonly serverId: string;
   private readonly daemonVersion: string;
+  // Read once at startup; a client that connects first sees no build, as on older daemons.
+  private buildRevision: BuildRevision | null = null;
   private readonly daemonRuntimeConfig: DaemonRuntimeConfig | undefined;
   private readonly agentManager: AgentManager;
   /** Shared across sessions: one copy of a session's message text serves every connected client. */
@@ -898,6 +906,10 @@ export class VoiceAssistantWebSocketServer {
     this.connectionLifecycle = wsConfig.startPaused === true ? "starting" : "accepting";
     this.serverId = serverId;
     this.daemonVersion = requireDaemonVersion(daemonVersion);
+    void resolveBuildRevision().then((revision) => {
+      this.buildRevision = revision;
+      return undefined;
+    });
     this.credentialSource = auth;
     this.daemonRuntimeConfig = daemonRuntimeConfig;
     this.browserToolsBroker = browserToolsBroker ?? null;
@@ -2368,6 +2380,25 @@ export class VoiceAssistantWebSocketServer {
     });
   }
 
+  /**
+   * Gives the sidebar folder the set-up made for a workspace the workspace's new automatic name.
+   * A folder whose name is not one the set-up derives was named by a person and keeps it.
+   */
+  // KNOWN-LIMITATION(space-folder-name-across-daemons): a folder made for a workspace of a daemon that does not keep the sidebar keeps its first name; accepted because that daemon has no sidebar state to write; to close: send the rename to the daemon that keeps the sidebar.
+  async renameWorkspaceFolder(workspace: PersistedWorkspaceRecord, name: string): Promise<void> {
+    if (!this.supportsSidebarState()) return;
+    await this.sidebarState.renameSpaceFolder({
+      folderId: treeFolderIdForSpace(this.serverId, workspace.workspaceId),
+      derivedNames: [
+        workspace.displayName,
+        workspace.branch,
+        basename(workspace.worktreeRoot ?? workspace.cwd),
+        basename(workspace.cwd),
+      ].filter((derived) => derived !== null),
+      name,
+    });
+  }
+
   private createSocketSession(options: SocketSessionOptions): Session {
     return new Session({
       sidebarState: this.supportsSidebarState() ? this.sidebarState : undefined,
@@ -2845,6 +2876,10 @@ export class VoiceAssistantWebSocketServer {
       executionNodesLiveAttach: true,
       // COMPAT(workerNodeSharing): added 2026-12-15, remove gate after 2027-06-15 when all supported Hosts advertise it.
       workerNodeSharing: true,
+      // COMPAT(workerNodeSharingDefault): added 2026-12-23, remove gate after 2027-06-23 when all supported Hosts advertise it.
+      workerNodeSharingDefault: true,
+      // COMPAT(agentFeatureKeepProfile): added 2026-12-23, remove gate after 2027-06-23 when all supported Hosts advertise it.
+      agentFeatureKeepProfile: true,
       // COMPAT(agentProfileNodeAccess): added 2026-12-19, remove gate after 2027-06-19 when all supported Hosts advertise it.
       agentProfileNodeAccess: true,
       // COMPAT(executionNodesLiveAttach): added in 26.12.1500, remove after 2027-06-15 once daemon floor >= 26.12.1500.
@@ -2880,6 +2915,8 @@ export class VoiceAssistantWebSocketServer {
       serverId: this.serverId,
       hostname: getHostName(),
       version: this.daemonVersion,
+      // COMPAT(serverBuildRevision): added 2026-12-23; display only.
+      ...(this.buildRevision ? { build: this.buildRevision } : {}),
       sourceId: session.getHostSourceId(),
       permissions: session.getPermissions(),
       // COMPAT(desktopManaged): added in v0.1.X, remove optional parsing after 2027-01-16.
@@ -3195,6 +3232,8 @@ export class VoiceAssistantWebSocketServer {
         threadSpots: this.filesThreadsInFolders(),
         // COMPAT(folderPlacesPerMachine): added 2026-12-23; retain until the client floor includes it; drop after 2027-06-23.
         folderPlacesPerMachine: this.filesThreadsInFolders(),
+        // COMPAT(archiveLossCheck): added 2026-12-22; retain until the client floor includes it.
+        archiveLossCheck: true,
         // COMPAT(scheduleEvents): added 2026-11-30; retain until the client floor includes it.
         scheduleEvents: true,
         checklistReviewStatus: true,

@@ -1,3 +1,4 @@
+import { shallow } from "zustand/shallow";
 import {
   folderViewThreadKey,
   type FolderViewThread,
@@ -12,11 +13,14 @@ import {
 import type { SidebarWorkspaceEntry } from "@/hooks/sidebar-workspaces-view-model";
 import type { Agent } from "@/stores/session-store";
 import {
+  buildWorkspaceHelperRows,
   buildWorkspaceThreadRows,
   type WorkspaceThreadRow,
 } from "@/utils/workspace-agent-activity";
 
 export interface FolderSidebarThread extends FolderViewThread {
+  /** The workspace the thread runs in: its Space's, or one that Space's row also lists. */
+  workspaceId: string;
   row: WorkspaceThreadRow;
 }
 
@@ -44,10 +48,15 @@ export function toFolderSidebarThreads({
       ...(managedWorkspaceIdsByKey?.get(entry.workspaceKey) ?? []),
     ];
     const pending = pendingArchiveByServer?.get(entry.serverId);
-    const rows = workspaceIds.flatMap((workspaceId) =>
-      buildWorkspaceThreadRows(agents, workspaceId, pending),
-    );
-    for (const row of rows) {
+    const rowsBy = (build: typeof buildWorkspaceThreadRows) =>
+      workspaceIds.flatMap((workspaceId) =>
+        build(agents, workspaceId, pending).map((row) => ({ workspaceId, row })),
+      );
+    const own = rowsBy(buildWorkspaceThreadRows);
+    // Threads started by another thread of the same Space: drawn only under that thread.
+    const helpers = new Set(rowsBy(buildWorkspaceHelperRows));
+    for (const item of [...own, ...helpers]) {
+      const { workspaceId, row } = item;
       const agent = agents.get(row.agentId);
       if (!agent) continue;
       threads.push({
@@ -60,12 +69,22 @@ export function toFolderSidebarThreads({
         directoryKey: entry.projectViewKey,
         worktree: entry.workspaceKind === "worktree",
         starterId: agent.parentAgentId,
+        helperOnly: helpers.has(item),
         archived: false,
+        workspaceId,
         row,
       });
     }
   }
   return threads;
+}
+
+/** Whether a thread is filed, ordered and drawn the same. */
+export function sameFolderSidebarThread(
+  { row, labels, ...thread }: FolderSidebarThread,
+  { row: otherRow, labels: otherLabels, ...other }: FolderSidebarThread,
+): boolean {
+  return shallow(thread, other) && shallow(labels, otherLabels) && shallow(row, otherRow);
 }
 
 /**

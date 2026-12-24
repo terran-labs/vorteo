@@ -10,7 +10,7 @@ import {
   buildSettingsRoute,
   buildSettingsSectionRoute,
 } from "@/utils/host-routes";
-import { gotoAppShell, openSettings } from "../support/helpers/app";
+import { DESKTOP_SETTINGS_URL, gotoAppShell, openSettings } from "../support/helpers/app";
 import { getE2EDaemonPort } from "../support/helpers/daemon-port";
 import {
   closeCompactSettings,
@@ -49,7 +49,6 @@ import {
   expectDirectHostUriHidden,
   expectDiagnosticsContent,
   expectAboutContent,
-  expectGeneralContent,
   expectAppearanceContent,
   seedSavedSettingsHosts,
   openSettingsHostSection,
@@ -88,9 +87,9 @@ async function openWorkspace(
   await expect(page.getByTestId("menu-button")).toBeVisible();
 }
 
-// Short enough that the sidebar overflows by more than 60px, now that Notifications & privacy
-// and Environments are no longer sidebar sections.
-const SHORT_SETTINGS_VIEWPORT = { width: 1000, height: 300 };
+// Short enough that the sidebar's eleven sections overflow by more than 60px. A click scrolls a hidden
+// section into view, so these tests open sections that show at the current end of the list.
+const SHORT_SETTINGS_VIEWPORT = { width: 1000, height: 500 };
 
 test.describe("Settings sidebar scroll position", () => {
   test.use({ viewport: SHORT_SETTINGS_VIEWPORT });
@@ -102,7 +101,7 @@ test.describe("Settings sidebar scroll position", () => {
     await page.setViewportSize({ width: 1000, height: 1100 });
     await expectSettingsSidebarScrollOffset(page, 0);
     await page.setViewportSize(SHORT_SETTINGS_VIEWPORT);
-    await openSettingsSection(page, "appearance");
+    await openSettingsHostSection(page, getServerId(), "providers");
     await expectSettingsSidebarScrollOffset(page, 0);
     await scrollSettingsSidebarToEnd(page);
     await clickSettingsBackToWorkspace(page);
@@ -116,8 +115,9 @@ test.describe("Settings sidebar scroll position", () => {
     await openSettingsSection(page, "appearance");
     const offset = await scrollSettingsSidebarToEnd(page);
     await changeSettingsInterfaceFontSize(page, 20);
-    await expectSettingsSidebarScrollOffset(page, offset);
-    await openSettingsHostSection(page, getServerId(), "providers");
+    // The rows take their new height first; a click in that instant scrolls to the old position.
+    await expectSettingsSidebarScrollSettled(page, offset);
+    await openSettingsHostSection(page, getServerId(), "connections");
     await expectSettingsSidebarScrollOffset(page, offset);
   });
 
@@ -125,8 +125,9 @@ test.describe("Settings sidebar scroll position", () => {
     await gotoAppShell(page);
     await openSettings(page);
     const sidebarOffset = await scrollSettingsSidebarToEnd(page);
-    await openSettingsHostSection(page, getServerId(), "providers");
-    await expect(page.getByTestId("host-page-providers-card")).toBeVisible();
+    // Each section is its own page now, so scroll one that is longer than the window.
+    await openSettingsSection(page, "appearance");
+    await expect(page.getByTestId("settings-page-section-appearance")).toBeVisible();
     const detailOffset = await scrollSettingsDetailDown(page);
     await expectSettingsSidebarScrollOffset(page, sidebarOffset);
 
@@ -156,27 +157,20 @@ test.describe("Settings sidebar scroll position", () => {
     const hostScrollTop = await scrollSettingsSidebarToEnd(page);
     await expect(page.getByTestId("settings-section-system")).toBeInViewport();
 
-    for (const section of [
-      "providers",
-      "terminals",
-      "providers",
-      "terminals",
-      "providers",
-    ] as const) {
-      await openSettingsHostSection(page, getServerId(), section);
-      await expect(
-        page.getByTestId(
-          section === "providers"
-            ? "settings-pane-accounts.providers"
-            : "settings-pane-terminal.profiles",
-        ),
-      ).toBeVisible();
+    for (let round = 0; round < 3; round += 1) {
+      await openSettingsHostSection(page, getServerId(), "connections");
+      await expect(page.getByTestId("settings-page-section-connection")).toBeVisible();
+      await expectSettingsSidebarScrollOffset(page, hostScrollTop);
+      await openSettingsSection(page, "appearance");
+      await expect(page.getByTestId("settings-page-section-appearance")).toBeVisible();
       await expectSettingsSidebarScrollOffset(page, hostScrollTop);
     }
 
     const sidebar = page.getByTestId("settings-sidebar");
     const appScrollTop = await revealSettingsSidebarSection(page, "diagnostics");
-    await expect(sidebar.getByRole("button", { name: "System", exact: true })).toBeInViewport();
+    await expect(
+      sidebar.getByRole("button", { name: "Host & Updates", exact: true }),
+    ).toBeInViewport();
 
     await openSettingsSection(page, "about");
     await expectAboutContent(page);
@@ -204,7 +198,7 @@ test.describe("Settings sidebar navigation", () => {
 
     const modifier = process.platform === "darwin" ? "Meta" : "Control";
     await page.keyboard.press(`${modifier}+,`);
-    await expect(page).toHaveURL(/\/settings\/general$/);
+    await expect(page).toHaveURL(DESKTOP_SETTINGS_URL);
     await page.screenshot({ path: testInfo.outputPath("settings-after-model-selector.png") });
     await expect(popover).toHaveCount(0);
 
@@ -238,7 +232,7 @@ test.describe("Settings sidebar navigation", () => {
 
       const modifier = process.platform === "darwin" ? "Meta" : "Control";
       await page.keyboard.press(`${modifier}+,`);
-      await expect(page).toHaveURL(/\/settings\/general$/);
+      await expect(page).toHaveURL(DESKTOP_SETTINGS_URL);
       await page.screenshot({
         path: testInfo.outputPath("settings-after-existing-model-selector.png"),
       });
@@ -269,28 +263,37 @@ test.describe("Settings sidebar navigation", () => {
       return sectionIds;
     });
     expect(ids).toEqual([
-      "settings-section-interface",
-      "settings-section-general",
-      "settings-section-providers",
-      "settings-section-agents",
+      "settings-section-profiles",
+      "settings-section-accounts",
       "settings-section-voice",
+      "settings-section-nodes",
       "settings-section-projects",
+      "settings-section-tools",
+      "settings-section-appearance",
+      "settings-section-chat",
+      "settings-section-connection",
       "settings-section-system",
+      "settings-section-about",
     ]);
     await expect(sidebar.getByTestId("settings-section-pair-device")).toHaveCount(0);
-    const generalBox = await sidebar.getByTestId("settings-section-general").boundingBox();
-    const accountsBox = await sidebar.getByTestId("settings-section-providers").boundingBox();
-    expect(accountsBox!.y - generalBox!.y - generalBox!.height).toBeLessThanOrEqual(8);
+    // Sections of one group sit close together.
+    const profilesBox = await sidebar.getByTestId("settings-section-profiles").boundingBox();
+    const accountsBox = await sidebar.getByTestId("settings-section-accounts").boundingBox();
+    expect(accountsBox!.y - profilesBox!.y - profilesBox!.height).toBeLessThanOrEqual(8);
     await openSettingsSection(page, "editor");
     await expect(page.getByText(/Press i to enter Insert mode/)).toBeVisible();
+    await expect(page.getByTestId("settings-pane-chat.sending")).toHaveCount(1);
+
+    await revealSettingsLocation(page, "general.hosts");
+    await expectSettingsHeader(page, "Connected hosts");
 
     await openSettingsSection(page, "diagnostics");
-    await expectSettingsHeader(page, "Connected hosts");
     await expectDiagnosticsContent(page);
+    await expect(page.getByTestId("settings-pane-system.health")).toHaveCount(1);
 
+    // General is gone; its old address opens Profiles.
     await openSettingsSection(page, "general");
-    await expectSettingsHeader(page, "General");
-    await expectGeneralContent(page);
+    await expectSettingsHeader(page, "Profiles");
     await openSettingsSection(page, "about");
     await expectAboutContent(page);
 
@@ -440,7 +443,7 @@ test.describe("Settings — compact master-detail", () => {
     await expectCompactSettingsList(page);
 
     await test.step("open app details and return to the list", async () => {
-      // Diagnostics lives in System's Connected hosts pane.
+      // Diagnostics lives in Host & Updates.
       await openSettingsSection(page, "diagnostics");
       await expectAppRoute(page, buildSettingsSectionRoute("system"));
       await expectDiagnosticsContent(page);
@@ -475,8 +478,8 @@ test.describe("Settings — compact master-detail", () => {
     await openWorkspace(page, workspace);
     await openCompactSettings(page, workspaceRoute);
     await openSettingsHostSection(page, getServerId(), "host");
-    // Environments is a group in System, and each environment edits in its own dialog.
-    await expectAppRoute(page, buildSettingsSectionRoute("system"));
+    // Nodes lists the environments, and each one edits in its own dialog.
+    await expectAppRoute(page, buildSettingsSectionRoute("nodes"));
     await expect(settingsEnvironmentDetails(page, getServerId())).toBeVisible();
 
     await closeSettingsDialog(page);
@@ -635,7 +638,7 @@ for (const width of [1280, 390]) {
       await expect(sidebar).toBeVisible();
       await expect(sidebar).toHaveCSS("border-top-width", "0px");
       await expect(sidebar).toHaveCSS("box-shadow", "none");
-      await page.getByTestId("settings-section-interface").click();
+      await page.getByTestId("settings-section-appearance").click();
       await expect(input).toBeVisible();
       await page.getByTestId("settings-scroll-page").hover();
       await page.mouse.wheel(0, 700);

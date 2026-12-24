@@ -142,7 +142,7 @@ function SupportedRelatedWorkspaces({
             variant="ghost"
             size="sm"
             onPress={dismiss}
-            accessibilityLabel="Hide related workspaces"
+            accessibilityLabel="Hide related threads"
             testID="related-workspaces-dismiss"
           >
             Dismiss
@@ -173,7 +173,7 @@ function SupportedRelatedWorkspaces({
 
 function resolveHeading(deciding: boolean, hasMatches: boolean): string {
   if (!deciding) return "Already working on this?";
-  return hasMatches ? "Continue in an existing workspace?" : "Create a new workspace?";
+  return hasMatches ? "Continue in an existing thread?" : "Create a new thread?";
 }
 
 /**
@@ -271,7 +271,7 @@ const styles = StyleSheet.create((theme) => ({
     padding: theme.spacing[3],
     borderRadius: theme.borderRadius.lg,
     borderWidth: theme.borderWidth[1],
-    borderColor: theme.colors.border,
+    borderColor: theme.colors.controlBorder,
     backgroundColor: theme.colors.surface1,
   },
   header: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },

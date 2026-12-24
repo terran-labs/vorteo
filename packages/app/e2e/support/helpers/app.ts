@@ -12,7 +12,7 @@ export const gotoHome = async (page: Page) => {
   const entryButton = page
     .getByText("Add a project", { exact: true })
     .or(page.getByText("Add project", { exact: true }))
-    .or(page.getByText("New agent", { exact: true }))
+    .or(page.getByText("New thread", { exact: true }))
     .first();
 
   await expect
@@ -30,6 +30,9 @@ export const gotoHome = async (page: Page) => {
 
   await expect(composer).toBeVisible({ timeout: 30_000 });
 };
+
+/** Where Settings opens on a wide window: its first section. Phones stay on the section list. */
+export const DESKTOP_SETTINGS_URL = /\/settings\/profiles$/;
 
 export const openSettings = async (page: Page) => {
   if ((page.viewportSize()?.width ?? 1280) < 600) {
@@ -65,7 +68,7 @@ export const openSettings = async (page: Page) => {
     await expect(settingsButton).toBeVisible();
     await settingsButton.click();
   }
-  await expect(page).toHaveURL(/\/settings(?:\/general)?$/);
+  await expect(page).toHaveURL(/\/settings(?:\/profiles)?$/);
 };
 
 export const setWorkingDirectory = async (page: Page, directory: string) => {

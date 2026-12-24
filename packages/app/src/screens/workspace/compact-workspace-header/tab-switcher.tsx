@@ -69,6 +69,9 @@ function getFallbackTabOptionLabel(
   if (tab.target.kind === "shared_files") {
     return labels.sharedFiles;
   }
+  if (tab.target.kind === "artifact_preview") {
+    return tab.target.title;
+  }
   if (tab.target.kind === "commit_diff") {
     return tab.target.sha.slice(0, 7);
   }
@@ -125,6 +128,9 @@ function getFallbackTabOptionDescription(
   }
   if (tab.target.kind === "shared_files") {
     return labels.sharedFiles;
+  }
+  if (tab.target.kind === "artifact_preview") {
+    return tab.target.title;
   }
   if (tab.target.kind === "plugin") {
     return tab.target.panelId;

@@ -4,6 +4,7 @@ import type { Command } from "commander";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { connectToDaemon, getDaemonHost } from "../../utils/client.js";
 import { buildWorktreeListRequest, type WorktreeRepoOptions } from "./ls.js";
+import { describeKeptDirectory } from "../workspace/archive.js";
 import type {
   CommandOptions,
   SingleResult,
@@ -16,6 +17,7 @@ export interface WorktreeArchiveResult {
   name: string;
   status: "archived";
   removedAgents: string[];
+  keptDirectory?: string;
 }
 
 /** Schema for archive command output */
@@ -28,12 +30,14 @@ export const archiveSchema: OutputSchema<WorktreeArchiveResult> = {
       header: "REMOVED AGENTS",
       field: (item) => (item.removedAgents.length > 0 ? item.removedAgents.join(", ") : "-"),
     },
+    { header: "KEPT DIRECTORY", field: (item) => item.keptDirectory ?? "-" },
   ],
 };
 
 export interface WorktreeArchiveOptions extends CommandOptions, WorktreeRepoOptions {
   host?: string;
   cwd?: string;
+  force?: boolean;
 }
 
 export type WorktreeArchiveCommandResult = SingleResult<WorktreeArchiveResult>;
@@ -105,10 +109,12 @@ export async function runArchiveCommandWithDeps(
     }
 
     // Archive the worktree. scope:"worktree" archives every active workspace on
-    // the directory and then removes the directory (Paseo-owned gated).
+    // the directory and then removes the directory (Paseo-owned gated). Without --force the
+    // daemon refuses, naming the files, when that would lose something.
     const response = await client.archivePaseoWorktree({
       worktreePath: worktree.worktreePath,
       scope: "worktree",
+      worktreeFiles: options.force ? "discard" : "require_safe",
     });
 
     await client.close();
@@ -117,6 +123,7 @@ export async function runArchiveCommandWithDeps(
       const error: CommandError = {
         code: "WORKTREE_ARCHIVE_FAILED",
         message: `Failed to archive worktree: ${response.error.message}`,
+        ...(options.force ? {} : { details: "If it would lose files, --force deletes them too" }),
       };
       throw error;
     }
@@ -129,6 +136,7 @@ export async function runArchiveCommandWithDeps(
         name: worktreeName,
         status: "archived",
         removedAgents: response.removedAgents ?? [],
+        keptDirectory: describeKeptDirectory(response.directoryLeftBehind),
       },
       schema: archiveSchema,
     };

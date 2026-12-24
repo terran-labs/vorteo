@@ -58,9 +58,46 @@ function familyRank(definitions: readonly InstallationProvider[], familyId: stri
 }
 
 /**
- * Moves an account one place up (-1) or down (1) inside its family. Reorders the family's
- * definitions within the slots they already hold and restamps their order; other families and
- * removed definitions keep their places. Null when the account cannot move that way.
+ * Puts the named accounts of a family in the given order, as a drag does. The named accounts take
+ * the places they already hold between them, so a list that shows only part of a long family
+ * reorders just that part. Reorders the family's definitions within the slots they already hold
+ * and restamps their order; other families and removed definitions keep their places. Null when
+ * nothing would change or an id is not one of the family's accounts.
+ */
+export function reorderAccounts(
+  definitions: readonly InstallationProvider[],
+  familyId: string,
+  orderedAccountIds: readonly string[],
+  sources: readonly ProviderDetectionSource[] = [],
+): InstallationProvider[] | null {
+  const family = groupInstallationProviders(inSettingsOrder(definitions), "active", sources).find(
+    (entry) => entry.id === familyId,
+  );
+  if (!family) return null;
+  const byId = new Map(family.accounts.map((account) => [account.id, account]));
+  const named = new Set(orderedAccountIds);
+  if (named.size !== orderedAccountIds.length) return null;
+  if (orderedAccountIds.some((id) => !byId.has(id))) return null;
+  let taken = 0;
+  const accounts = family.accounts.map((account) =>
+    named.has(account.id) ? byId.get(orderedAccountIds[taken++]!)! : account,
+  );
+  if (accounts.every((account, place) => account === family.accounts[place])) return null;
+  const rank = familyRank(definitions, familyId);
+  const sequence = accounts.flatMap((account, place) =>
+    account.definitions.map((definition) => ({
+      ...definition,
+      policy: { ...definition.policy, order: rankedOrder(rank, place) },
+    })),
+  );
+  const ids = new Set(sequence.map((definition) => definition.id));
+  let next = 0;
+  return definitions.map((definition) => (ids.has(definition.id) ? sequence[next++]! : definition));
+}
+
+/**
+ * Moves an account one place up (-1) or down (1) inside its family: the keyboard and screen
+ * reader path to the order a drag sets. Null when the account cannot move that way.
  */
 export function moveAccount(
   definitions: readonly InstallationProvider[],
@@ -73,21 +110,12 @@ export function moveAccount(
     (entry) => entry.id === familyId,
   );
   if (!family) return null;
-  const from = family.accounts.findIndex((account) => account.id === accountId);
+  const ids = family.accounts.map((account) => account.id);
+  const from = ids.indexOf(accountId);
   const to = from + offset;
-  if (from < 0 || to < 0 || to >= family.accounts.length) return null;
-  const accounts = [...family.accounts];
-  [accounts[from], accounts[to]] = [accounts[to]!, accounts[from]!];
-  const rank = familyRank(definitions, familyId);
-  const sequence = accounts.flatMap((account, place) =>
-    account.definitions.map((definition) => ({
-      ...definition,
-      policy: { ...definition.policy, order: rankedOrder(rank, place) },
-    })),
-  );
-  const ids = new Set(sequence.map((definition) => definition.id));
-  let next = 0;
-  return definitions.map((definition) => (ids.has(definition.id) ? sequence[next++]! : definition));
+  if (from < 0 || to < 0 || to >= ids.length) return null;
+  [ids[from], ids[to]] = [ids[to]!, ids[from]!];
+  return reorderAccounts(definitions, familyId, ids, sources);
 }
 
 /** The account order of one family, as moves follow it: names in order. */

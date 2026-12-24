@@ -106,6 +106,75 @@ export function linkedProfiles(library: ProfileLibrary, target: AgentProfile): s
     .map((profile) => profile.name);
 }
 
+/** What Settings knows points at a profile. Threads and schedules keep ids it cannot count. */
+export interface ProfileReferences {
+  /** Earlier ids and aliases that older threads, schedules and roles still open it with. */
+  earlierIds: string[];
+  /** Names of the profiles that use it as a helper. */
+  linkedFrom: string[];
+  isDefault: boolean;
+}
+
+export function profileReferences(
+  library: ProfileLibrary,
+  target: AgentProfile,
+): ProfileReferences {
+  const aliases = Object.keys(library.aliases).filter((id) => library.aliases[id] === target.id);
+  return {
+    earlierIds: [...new Set([...(target.legacyIds ?? []), ...aliases])],
+    linkedFrom: linkedProfiles(library, target),
+    isDefault: library.defaultProfileId === target.id,
+  };
+}
+
+export function hasReferences(references: ProfileReferences): boolean {
+  return references.isDefault || references.earlierIds.length + references.linkedFrom.length > 0;
+}
+
+/** One plain line for each kind of reference, with its count. */
+export function referenceLines(references: ProfileReferences): string[] {
+  const lines: string[] = [];
+  const { earlierIds, linkedFrom } = references;
+  if (references.isDefault) lines.push("It is the default agent profile.");
+  if (linkedFrom.length)
+    lines.push(
+      `${linkedFrom.length} ${linkedFrom.length === 1 ? "profile uses" : "profiles use"} it as a helper: ${linkedFrom.join(", ")}.`,
+    );
+  if (earlierIds.length)
+    lines.push(
+      `${earlierIds.length} earlier profile ${earlierIds.length === 1 ? "ID leads" : "IDs lead"} to it, so older threads, schedules and roles still open with it.`,
+    );
+  return lines;
+}
+
+/**
+ * Where a deleted profile's references can go: every other profile. The default comes first as
+ * the suggestion, or the next profile when the default is the one being deleted.
+ */
+export function replacementChoices(library: ProfileLibrary, target: AgentProfile): AgentProfile[] {
+  const others = library.profiles.filter((profile) => profile.id !== target.id);
+  const preferred = others.find((profile) => profile.id === library.defaultProfileId);
+  return preferred ? [preferred, ...others.filter((profile) => profile !== preferred)] : others;
+}
+
+/**
+ * A profile with helpers of its own cannot be a helper. Moving helper links to one removes them
+ * instead; a link back to the deleted profile does not count, since it goes away too.
+ */
+export function cannotBeHelper(
+  library: ProfileLibrary,
+  heir: AgentProfile,
+  target: AgentProfile,
+): boolean {
+  return [heir.workerProfileId, ...(heir.workerProfileIds ?? [])].some(
+    (id) =>
+      id &&
+      id !== target.id &&
+      library.aliases[id] !== target.id &&
+      !target.legacyIds?.includes(id),
+  );
+}
+
 function names(items: { name: string }[]) {
   return items.map((item) => item.name).join(", ") || "none";
 }

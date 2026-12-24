@@ -147,7 +147,7 @@ describe("resolveWorkspaceRouteState", () => {
     ).toEqual({
       kind: "recoveryUnavailable",
       hostName: "Laptop",
-      message: "Update Vorteo to recover this workspace.",
+      message: "Update Vorteo to recover this thread.",
     });
   });
 

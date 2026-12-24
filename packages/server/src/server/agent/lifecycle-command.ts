@@ -5,6 +5,7 @@ import { getParentAgentIdFromLabels } from "@getpaseo/protocol/agent-labels";
 import {
   AgentRunCancellationError,
   type AgentConfigEditOptions,
+  type AgentMetadataUpdate,
   type AgentRunCancellationResult,
   type ManagedAgent,
 } from "./agent-manager.js";
@@ -17,7 +18,7 @@ export type LifecycleAgentSnapshot = Pick<ManagedAgent, "id" | "cwd" | "lifecycl
   labels?: Record<string, string>;
   config?: Pick<
     ManagedAgent["config"],
-    "nodePolicy" | "attachedNodeIds" | "attachedNodeFingerprints"
+    "nodePolicy" | "attachedNodeIds" | "attachedNodeFingerprints" | "toolAccess"
   >;
 };
 
@@ -35,6 +36,8 @@ export interface LifecycleAgentManager {
   ): Promise<AgentRunCancellationResult>;
   clearAgentAttention(agentId: string): Promise<void>;
   assertAgentArchiveAllowed(agentId: string, options?: ArchiveAgentOptions): Promise<void>;
+  /** Keeps idle release off the agent until the returned function is called. */
+  beginArchive(agentId: string): () => void;
   archiveAgent(agentId: string, options?: ArchiveAgentOptions): Promise<{ archivedAt: string }>;
   archiveSnapshot(
     agentId: string,
@@ -56,16 +59,7 @@ export interface LifecycleAgentManager {
   ): Promise<AgentProviderNotice | null>;
   updateAgentMetadata(
     agentId: string,
-    updates: {
-      title?: string;
-      labels?: Record<string, string>;
-      nodePolicy?: ManagedAgent["config"]["nodePolicy"];
-      attachedNodeIds?: string[];
-      attachedNodeFingerprints?: Record<string, string>;
-      primaryNodeId?: string | null;
-      hostExcluded?: boolean;
-      repinnedNodeIds?: string[];
-    },
+    change: AgentMetadataUpdate | (() => Promise<AgentMetadataUpdate>),
   ): Promise<{ labelWriteSkipped: boolean } | void>;
 }
 
@@ -154,6 +148,20 @@ export interface ArchiveAgentResult {
 }
 
 export async function archiveAgentCommand(
+  dependencies: AgentLifecycleCommandDependencies,
+  agentId: string,
+  options?: ArchiveAgentOptions,
+): Promise<ArchiveAgentResult> {
+  // Before the first wait, so idle release cannot close the thread while archive is under way.
+  const endArchive = dependencies.agentManager.beginArchive(agentId);
+  try {
+    return await archiveAgentUnderGuard(dependencies, agentId, options);
+  } finally {
+    endArchive();
+  }
+}
+
+async function archiveAgentUnderGuard(
   dependencies: AgentLifecycleCommandDependencies,
   agentId: string,
   options?: ArchiveAgentOptions,
@@ -274,6 +282,8 @@ interface AgentNodeScope {
   parentAgentId: string | null;
   detached?: boolean;
   creatorId?: string | null;
+  /** Has no tools, so it may let go of Nodes but not take one. */
+  chatOnly?: boolean;
 }
 
 async function loadAgentNodeScope(
@@ -292,6 +302,7 @@ async function loadAgentNodeScope(
       detached: Boolean(
         liveAgent.createdByAgentId && !getParentAgentIdFromLabels(liveAgent.labels),
       ),
+      chatOnly: liveAgent.config.toolAccess === "none",
     };
   }
   const stored = agentStorage ? await agentStorage.get(agentId) : null;
@@ -302,6 +313,7 @@ async function loadAgentNodeScope(
     parentAgentId: nodeParent(stored),
     creatorId: stored.createdByAgentId,
     detached: Boolean(stored.createdByAgentId && !getParentAgentIdFromLabels(stored.labels)),
+    chatOnly: stored.config?.toolAccess === "none",
   };
 }
 
@@ -392,8 +404,17 @@ function checkPrimaryAndRepinMembership(
 
 function resolveNodeAccess(
   existing: AgentNodeScope,
-  nodeFields: Pick<ReturnType<typeof normalizeNodeUpdateFields>, "nodePolicy" | "attachedNodeIds">,
+  nodeFields: Pick<
+    ReturnType<typeof normalizeNodeUpdateFields>,
+    "nodePolicy" | "attachedNodeIds" | "primaryNodeId" | "repinNodeIds"
+  >,
 ): { error: string } | { parentId: string | null } {
+  const asksForNode =
+    Boolean(nodeFields.attachedNodeIds?.length) ||
+    Boolean(nodeFields.repinNodeIds?.length) ||
+    Boolean(nodeFields.primaryNodeId);
+  if (existing.chatOnly && asksForNode)
+    return { error: "Execution nodes cannot be attached to a chat-only thread." };
   if (nodeFields.nodePolicy && !nodeFields.attachedNodeIds)
     return { error: "Apply Node access with an explicit selection." };
   if (nodeFields.nodePolicy?.independent && !existing.detached)
@@ -533,6 +554,11 @@ function buildMetadataUpdatePayload(
   };
 }
 
+/** A Node change the thread may not make. The message is written for the person who asked. */
+class NodeUpdateRefusedError extends Error {
+  override readonly name = "NodeUpdateRefusedError";
+}
+
 export async function updateAgentCommand(
   dependencies: Pick<AgentLifecycleCommandDependencies, "agentManager"> & {
     agentStorage?: Pick<LifecycleAgentStorage, "get">;
@@ -562,23 +588,35 @@ export async function updateAgentCommand(
     };
   }
 
-  const validation = nodeFields.hasNodeUpdates
-    ? await validateNodeUpdateTargets(
-        dependencies.agentManager,
-        dependencies.agentStorage,
-        input.agentId,
-        nodeFields,
-        dependencies.executionNodes,
-      )
-    : {};
-  if (validation.error) {
-    return { accepted: false, error: validation.error };
+  let validation: NodeValidationResult = {};
+  // Runs at this change's turn in the thread's queue, so a parent that has lost a Node since the
+  // request, or another change to this thread, is taken into account before anything is saved.
+  async function planNodeUpdate() {
+    validation = await validateNodeUpdateTargets(
+      dependencies.agentManager,
+      dependencies.agentStorage,
+      input.agentId,
+      nodeFields,
+      dependencies.executionNodes,
+    );
+    if (validation.error) throw new NodeUpdateRefusedError(validation.error);
+    return buildMetadataUpdatePayload(title, labels, nodeFields, validation);
   }
 
-  const outcome = await dependencies.agentManager.updateAgentMetadata(
-    input.agentId,
-    buildMetadataUpdatePayload(title, labels, nodeFields, validation),
-  );
+  let outcome: { labelWriteSkipped: boolean } | void;
+  try {
+    outcome = await dependencies.agentManager.updateAgentMetadata(
+      input.agentId,
+      nodeFields.hasNodeUpdates
+        ? planNodeUpdate
+        : buildMetadataUpdatePayload(title, labels, nodeFields, validation),
+    );
+  } catch (error) {
+    if (error instanceof NodeUpdateRefusedError) {
+      return { accepted: false, error: error.message };
+    }
+    throw error;
+  }
 
   return {
     accepted: true,

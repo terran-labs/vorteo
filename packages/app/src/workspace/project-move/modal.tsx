@@ -93,7 +93,7 @@ function ProjectMoveModal({
           disabled={!supported || !selected || isPending}
           testID="project-move-confirm"
         >
-          {isPending ? "Moving..." : "Move workspace"}
+          {isPending ? "Moving..." : "Move thread"}
         </Button>
       </ActionFooter>
     ),
@@ -122,7 +122,7 @@ function ProjectMoveModal({
           triggerTestID="project-move-project"
         />
         {!supported ? (
-          <Alert variant="warning" title="Update this environment to move workspaces." />
+          <Alert variant="warning" title="Update this environment to move threads." />
         ) : null}
       </View>
     </AdaptiveModalSheet>

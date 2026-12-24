@@ -41,7 +41,14 @@ import { settingsStyles } from "@/styles/settings";
 import { Button } from "@/components/ui/button";
 import { clearDataSaverOverride, useDataSaver, useDataSaverOverride } from "@/network-preferences";
 import { ThemePreviewGrid } from "./theme-preview-grid";
+import {
+  EDITOR_MAX,
+  SAMPLE_WIDTH,
+  sampleFitsBeside,
+  useCombinedSettings,
+} from "../combined-layout";
 import { AppearancePreview } from "./appearance-preview";
+import { MessageSample } from "./message-sample";
 import { ResetGroupButton } from "./reset-group-button";
 import { LayoutSettingRows } from "./layout-setting-rows";
 import { BrowserTitleBarRow } from "./browser-title-bar-row";
@@ -81,13 +88,13 @@ function sizeDraftToOverride(value: string): number | undefined {
 // ---------------------------------------------------------------------------
 
 /**
- * The theme bubbles (built-in and plugin themes together), as in the sidebar menu. The section
- * heading already says "Theme", so the row has no title of its own.
+ * Every theme by name, built-in and plugin themes together. The section heading already says
+ * "Theme", so the row has no title of its own.
  */
 function ThemeRow() {
   return (
     <View style={[settingsStyles.row, styles.themeRow]}>
-      <ThemePreviewGrid />
+      <ThemePreviewGrid named />
     </View>
   );
 }
@@ -372,6 +379,7 @@ function SyntaxRow({ value, onChange }: SyntaxRowProps) {
 // ---------------------------------------------------------------------------
 
 export function AppearanceSection() {
+  const beside = sampleFitsBeside(useCombinedSettings());
   const { t } = useTranslation();
   const { settings, updateSettings } = useAppSettings();
   const showInterfaceFontFamilyRow = !isNative;
@@ -527,111 +535,122 @@ export function AppearanceSection() {
     [codeSizeDraft, contentSizeDraft, monoFontDraft],
   );
 
+  const sample = (
+    <MessageSample contentFontSize={previewOverrides.contentFontSize} withQuestion={beside} />
+  );
+  // One tree for both layouts, so a resize or a search keeps what is typed in a field.
   return (
-    <View>
-      <SettingsSection title={t("settings.appearance.theme.title")} trailing={themeReset}>
-        <View style={settingsStyles.card}>
-          <ThemeRow />
-        </View>
-      </SettingsSection>
-      <SettingsSection title={t("settings.appearance.layout.title")} trailing={layoutReset}>
-        <View style={settingsStyles.card}>
-          <ContentWidthRow
-            value={settings.contentMaxWidth}
-            onChange={handleContentMaxWidthChange}
-          />
-          {isWeb ? (
-            <View style={settingsStyles.rowBorder}>
-              <BrowserTitleBarRow />
-            </View>
-          ) : null}
-          <LayoutSettingRows />
-          <View style={settingsStyles.rowBorder}>
-            <ProviderMarkRow value={settings.providerMark} onChange={handleProviderMarkChange} />
+    <View style={beside ? styles.panes : undefined}>
+      <View style={beside ? styles.controls : undefined}>
+        <SettingsSection title={t("settings.appearance.theme.title")} trailing={themeReset}>
+          <View style={settingsStyles.card}>
+            <ThemeRow />
           </View>
-        </View>
-      </SettingsSection>
-      <SettingsSection title={t("settings.appearance.fonts.title")} trailing={fontsReset}>
-        <View style={settingsStyles.card}>
-          {showInterfaceFontFamilyRow ? (
-            <ThemedInterfaceFontRow
-              uniProps={interfaceFontDefaults}
-              title={t("settings.appearance.fonts.interfaceFont")}
-              hint={
-                dataSaver ? dataSaverFontHint : t("settings.appearance.fonts.interfaceFontHint")
-              }
-              accessibilityLabel={t("settings.appearance.fonts.interfaceFontAccessibility")}
-              value={settings.uiFontFamily}
-              draft={uiFontDraft}
-              withBorder={false}
-              onChangeDraft={setUiFontDraft}
-              onCommit={commitUiFontFamily}
+        </SettingsSection>
+        <SettingsSection title={t("settings.appearance.layout.title")} trailing={layoutReset}>
+          <View style={settingsStyles.card}>
+            <ContentWidthRow
+              value={settings.contentMaxWidth}
+              onChange={handleContentMaxWidthChange}
             />
-          ) : null}
-          <FontSizeRow
-            title={t("settings.appearance.fonts.interfaceSize")}
-            hint={t("settings.appearance.fonts.interfaceSizeHint")}
-            accessibilityLabel={t("settings.appearance.fonts.interfaceSizeAccessibility")}
-            value={settings.uiBaseFontSize}
-            min={MIN_UI_BASE_FONT_SIZE}
-            max={MAX_UI_BASE_FONT_SIZE}
-            draft={uiBaseSizeDraft}
-            withBorder={showInterfaceFontFamilyRow}
-            onChangeDraft={handleUiBaseSizeChange}
-            onCommit={commitUiBaseSize}
-          />
-          <FontSizeRow
-            title={t("settings.appearance.fonts.contentSize")}
-            hint={t("settings.appearance.fonts.contentSizeHint")}
-            accessibilityLabel={t("settings.appearance.fonts.contentSizeAccessibility")}
-            value={settings.contentFontSize}
-            min={MIN_CONTENT_FONT_SIZE}
-            max={MAX_CONTENT_FONT_SIZE}
-            draft={contentSizeDraft}
-            onChangeDraft={handleContentSizeChange}
-            onCommit={commitContentSize}
-          />
-          <FontFamilyRow
-            title={t("settings.appearance.fonts.codeFont")}
-            hint={dataSaver ? dataSaverFontHint : t("settings.appearance.fonts.codeFontHint")}
-            accessibilityLabel={t("settings.appearance.fonts.codeFontAccessibility")}
-            placeholder={monoFontPlaceholder}
-            value={settings.monoFontFamily}
-            draft={monoFontDraft}
-            withBorder
-            onChangeDraft={setMonoFontDraft}
-            onCommit={commitMonoFontFamily}
-          />
-          <FontSizeRow
-            title={t("settings.appearance.fonts.codeSize")}
-            hint={t("settings.appearance.fonts.codeSizeHint")}
-            accessibilityLabel={t("settings.appearance.fonts.codeSizeAccessibility")}
-            value={settings.codeFontSize}
-            min={MIN_CODE_FONT_SIZE}
-            max={MAX_CODE_FONT_SIZE}
-            draft={codeSizeDraft}
-            onChangeDraft={handleCodeSizeChange}
-            onCommit={commitCodeSize}
-          />
-          <DataSaverOverrideRow />
-        </View>
-      </SettingsSection>
-      <SettingsSection title={t("settings.appearance.statusLine.title")} trailing={statusLineReset}>
-        <SettingsCard>
-          <WorkspaceStatusLineRow
-            value={settings.workspaceStatusLine}
-            onChange={handleWorkspaceStatusLineChange}
-          />
-        </SettingsCard>
-      </SettingsSection>
-      <SettingsSection title={t("settings.appearance.syntax.title")} trailing={syntaxReset}>
-        <View style={settingsStyles.card}>
-          <SyntaxRow value={settings.syntaxTheme} onChange={handleSyntaxThemeChange} />
-        </View>
-        <View style={styles.preview}>
-          <AppearancePreview overrides={previewOverrides} />
-        </View>
-      </SettingsSection>
+            {isWeb ? (
+              <View style={settingsStyles.rowBorder}>
+                <BrowserTitleBarRow />
+              </View>
+            ) : null}
+            <LayoutSettingRows />
+            <View style={settingsStyles.rowBorder}>
+              <ProviderMarkRow value={settings.providerMark} onChange={handleProviderMarkChange} />
+            </View>
+          </View>
+        </SettingsSection>
+        <SettingsSection title={t("settings.appearance.fonts.title")} trailing={fontsReset}>
+          <View style={settingsStyles.card}>
+            {showInterfaceFontFamilyRow ? (
+              <ThemedInterfaceFontRow
+                uniProps={interfaceFontDefaults}
+                title={t("settings.appearance.fonts.interfaceFont")}
+                hint={
+                  dataSaver ? dataSaverFontHint : t("settings.appearance.fonts.interfaceFontHint")
+                }
+                accessibilityLabel={t("settings.appearance.fonts.interfaceFontAccessibility")}
+                value={settings.uiFontFamily}
+                draft={uiFontDraft}
+                withBorder={false}
+                onChangeDraft={setUiFontDraft}
+                onCommit={commitUiFontFamily}
+              />
+            ) : null}
+            <FontSizeRow
+              title={t("settings.appearance.fonts.interfaceSize")}
+              hint={t("settings.appearance.fonts.interfaceSizeHint")}
+              accessibilityLabel={t("settings.appearance.fonts.interfaceSizeAccessibility")}
+              value={settings.uiBaseFontSize}
+              min={MIN_UI_BASE_FONT_SIZE}
+              max={MAX_UI_BASE_FONT_SIZE}
+              draft={uiBaseSizeDraft}
+              withBorder={showInterfaceFontFamilyRow}
+              onChangeDraft={handleUiBaseSizeChange}
+              onCommit={commitUiBaseSize}
+            />
+            <FontSizeRow
+              title={t("settings.appearance.fonts.contentSize")}
+              hint={t("settings.appearance.fonts.contentSizeHint")}
+              accessibilityLabel={t("settings.appearance.fonts.contentSizeAccessibility")}
+              value={settings.contentFontSize}
+              min={MIN_CONTENT_FONT_SIZE}
+              max={MAX_CONTENT_FONT_SIZE}
+              draft={contentSizeDraft}
+              onChangeDraft={handleContentSizeChange}
+              onCommit={commitContentSize}
+            />
+            <FontFamilyRow
+              title={t("settings.appearance.fonts.codeFont")}
+              hint={dataSaver ? dataSaverFontHint : t("settings.appearance.fonts.codeFontHint")}
+              accessibilityLabel={t("settings.appearance.fonts.codeFontAccessibility")}
+              placeholder={monoFontPlaceholder}
+              value={settings.monoFontFamily}
+              draft={monoFontDraft}
+              withBorder
+              onChangeDraft={setMonoFontDraft}
+              onCommit={commitMonoFontFamily}
+            />
+            <FontSizeRow
+              title={t("settings.appearance.fonts.codeSize")}
+              hint={t("settings.appearance.fonts.codeSizeHint")}
+              accessibilityLabel={t("settings.appearance.fonts.codeSizeAccessibility")}
+              value={settings.codeFontSize}
+              min={MIN_CODE_FONT_SIZE}
+              max={MAX_CODE_FONT_SIZE}
+              draft={codeSizeDraft}
+              onChangeDraft={handleCodeSizeChange}
+              onCommit={commitCodeSize}
+            />
+            <DataSaverOverrideRow />
+          </View>
+        </SettingsSection>
+        {beside ? null : sample}
+        <SettingsSection
+          title={t("settings.appearance.statusLine.title")}
+          trailing={statusLineReset}
+        >
+          <SettingsCard>
+            <WorkspaceStatusLineRow
+              value={settings.workspaceStatusLine}
+              onChange={handleWorkspaceStatusLineChange}
+            />
+          </SettingsCard>
+        </SettingsSection>
+        <SettingsSection title={t("settings.appearance.syntax.title")} trailing={syntaxReset}>
+          <View style={settingsStyles.card}>
+            <SyntaxRow value={settings.syntaxTheme} onChange={handleSyntaxThemeChange} />
+          </View>
+          <View style={styles.preview}>
+            <AppearancePreview overrides={previewOverrides} />
+          </View>
+        </SettingsSection>
+      </View>
+      {beside ? <View style={styles.sampleColumn}>{sample}</View> : null}
     </View>
   );
 }
@@ -744,6 +763,14 @@ function ProviderMarkRow({
 }
 
 const styles = StyleSheet.create((theme) => ({
+  panes: { flexDirection: "row", gap: theme.spacing[6] },
+  controls: { flex: 1, minWidth: 0, maxWidth: EDITOR_MAX },
+  // On web the sample stays in view while the controls scroll past it.
+  sampleColumn: {
+    width: SAMPLE_WIDTH - theme.spacing[6],
+    alignSelf: "flex-start",
+    ...(isWeb ? { position: "sticky" as "relative", top: theme.spacing[6] } : {}),
+  },
   themeRow: {
     flexWrap: "wrap",
     alignItems: "center",

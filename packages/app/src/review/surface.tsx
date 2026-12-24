@@ -556,7 +556,7 @@ const styles = StyleSheet.create((theme) => ({
   commentBlock: {
     backgroundColor: theme.colors.surface2,
     borderWidth: theme.borderWidth[1],
-    borderColor: theme.colors.borderAccent,
+    borderColor: theme.colors.controlBorderAccent,
     borderRadius: theme.borderRadius.lg,
     paddingHorizontal: theme.spacing[3],
     paddingVertical: theme.spacing[2],
@@ -592,18 +592,22 @@ const styles = StyleSheet.create((theme) => ({
       : {}),
   },
   iconButtonHovered: {
-    backgroundColor: theme.colors.surface3,
+    backgroundColor: theme.appearance ? theme.colors.hoverFill : theme.colors.surface3,
   },
   iconButtonDestructiveHovered: {
-    backgroundColor: theme.colors.surface3,
+    backgroundColor: theme.appearance ? theme.colors.hoverFill : theme.colors.surface3,
   },
-  iconButtonHover: hoverStyle({ backgroundColor: theme.colors.surface3 }),
-  iconButtonDestructiveHover: hoverStyle({ backgroundColor: theme.colors.surface3 }),
+  iconButtonHover: hoverStyle({
+    backgroundColor: theme.appearance ? theme.colors.hoverFill : theme.colors.surface3,
+  }),
+  iconButtonDestructiveHover: hoverStyle({
+    backgroundColor: theme.appearance ? theme.colors.hoverFill : theme.colors.surface3,
+  }),
   editorBlock: {
     minHeight: INLINE_REVIEW_EDITOR_HEIGHT,
     backgroundColor: theme.colors.surface2,
     borderWidth: theme.borderWidth[1],
-    borderColor: theme.colors.borderAccent,
+    borderColor: theme.colors.controlBorderAccent,
     borderRadius: theme.borderRadius.lg,
     paddingHorizontal: theme.spacing[3],
     paddingVertical: theme.spacing[3],

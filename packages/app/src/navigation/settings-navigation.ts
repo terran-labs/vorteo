@@ -23,7 +23,8 @@ export type SettingsView =
   | { kind: "plugin"; serverId: string; pluginId: string; screenId: string }
   | { kind: "root" }
   | { kind: "section"; section: SettingsSectionSlug; focus?: SettingsFocus }
-  | { kind: "project"; serverId: string; projectId: string };
+  | { kind: "project"; serverId: string; projectId: string }
+  | { kind: "folder"; folderId: string };
 
 export function openHostOverview(serverId: string): void {
   router.push(buildSettingsHostSectionRoute(serverId, "host"));
@@ -52,5 +53,11 @@ export function returnFromSettings(view: SettingsView): void {
     parent = buildSettingsSectionRoute(pluginProviderId(view.pluginId) ? "accounts" : "projects");
   }
   if (view.kind === "project") parent = buildSettingsSectionRoute("projects");
+  // A folder's settings open from the sidebar: closing them returns there, not to Settings.
+  if (view.kind === "folder") {
+    if (router.canGoBack()) router.back();
+    else if (!navigateToLastWorkspace()) router.replace(buildOpenProjectRoute());
+    return;
+  }
   router.dismissTo(parent as Href);
 }

@@ -464,6 +464,30 @@ describe("workspace thread rows", () => {
     ]);
   });
 
+  it("moves a thread when its state changes, not while it works", () => {
+    const at = (minute: number) => `2026-01-01T00:${String(minute).padStart(2, "0")}:00.000Z`;
+    const working = (id: string, minute: number) =>
+      agent({ id, workspaceId: "order", status: "running", updatedAt: at(minute) });
+    const order = (...threads: Agent[]) =>
+      buildWorkspaceThreadRows(new Map(threads.map((entry) => [entry.id, entry])), "order").map(
+        (row) => row.agentId,
+      );
+    const first = order(working("order-a", 1), working("order-b", 2), working("order-c", 3));
+    // New output from the last thread in the list leaves it last.
+    const last = first.at(-1)!;
+    const others = first.slice(0, -1).map((id) => working(id, 4));
+    expect(order(...others, working(last, 30))).toEqual(first);
+    // Finishing moves it: Ready to review lists above Working.
+    const finished = agent({
+      id: last,
+      workspaceId: "order",
+      updatedAt: at(31),
+      requiresAttention: true,
+      attentionReason: "finished",
+    });
+    expect(order(...others, finished)[0]).toBe(last);
+  });
+
   describe("keeps confirmed waits apart from unfinished tasks, in priority order", () => {
     const openTask = { id: "t1", text: "Ship", status: "pending", completed: false } as const;
     const blockedTask = { ...openTask, status: "blocked", source: "vorteo" } as const;
@@ -941,20 +965,6 @@ describe("workspace thread rows shared across a sidebar", () => {
       name: "archived",
       edit: (m) => patch(m, "10", { archivedAt: new Date(160_000) }),
       changed: 2,
-    },
-    {
-      name: "attention order",
-      edit: (m) => patch(m, "47", { attentionTimestamp: new Date(230_000) }),
-      changed: 1,
-    },
-    {
-      // Equal times: the order falls to the thread id, so 21 moves up beside 1.
-      name: "equal timestamps",
-      edit: (m) => {
-        patch(m, "1", { updatedAt: new Date(240_000) });
-        patch(m, "21", { updatedAt: new Date(240_000) });
-      },
-      changed: 1,
     },
     {
       name: "new agent",

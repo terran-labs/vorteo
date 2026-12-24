@@ -1,7 +1,12 @@
 import { expect, it } from "vitest";
 import type { QueueChangeOperation } from "@getpaseo/protocol/message-queue";
 import type { AttachmentMetadata, SaveAttachmentInput } from "../attachments/types";
-import { captureQueueEdit, captureQueueSubmission, type QueueAttachmentCapturePort } from "./stage";
+import {
+  captureQueueEdit,
+  captureQueueSubmission,
+  uploadLocation,
+  type QueueAttachmentCapturePort,
+} from "./stage";
 
 const image: AttachmentMetadata = {
   id: "original",
@@ -161,4 +166,12 @@ it("includes retained bytes in the total and cleans only partial new copies on o
     "50 MB",
   );
   expect(removed).toEqual(["copy-1"]);
+});
+
+it("reads a queued upload from its own folder, since the thread's folder refuses it", () => {
+  expect(uploadLocation("/home/state/uploads/upload_1/Notes.pdf")).toEqual({
+    root: "/home/state/uploads/upload_1",
+    name: "Notes.pdf",
+  });
+  expect(uploadLocation("C:\\state\\uploads\\upload_1\\Notes.pdf").name).toBe("Notes.pdf");
 });

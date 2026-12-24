@@ -9,7 +9,7 @@ const { data } = JSON.parse(readFileSync(snapshotPath, "utf8"));
 const buttons = data.nodes.filter((node) => node.type === "android.widget.Button");
 const pill = buttons.find((node) => node.label === pillLabel);
 assert(pill?.rect, `Composer pill '${pillLabel}' must be visible`);
-for (const label of ["Copy turn", "Fork chat from here"]) {
+for (const label of ["Copy turn", "Fork thread from here"]) {
   const button = buttons.find((node) => node.label === label);
   assert(button?.rect, `Completed-turn action '${label}' must be visible`);
   const bottom = button.rect.y + button.rect.height;

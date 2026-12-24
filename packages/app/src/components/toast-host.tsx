@@ -7,7 +7,7 @@ import {
 } from "@/components/floating-header";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { Platform, Pressable, StyleSheet as NativeStyleSheet, Text, View } from "react-native";
+import { Platform, StyleSheet as NativeStyleSheet, Text, View } from "react-native";
 import Animated, { FadeIn, FadeOut } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
@@ -237,7 +237,8 @@ function ToastViewportContent({
             exiting={toastExiting}
             style={animatedStyles.surface}
             testID={toast.testID ?? "app-toast"}
-            accessibilityRole="alert"
+            role={toast.variant === "error" ? "alert" : "status"}
+            aria-live={toast.variant === "error" ? "assertive" : "polite"}
           >
             <ToastCard toast={toast} onHoverIn={pauseDismiss} onHoverOut={resumeDismiss} />
           </Animated.View>
@@ -275,10 +276,9 @@ function ToastCard({
   const icon = toast.icon ?? defaultIcon;
 
   return (
-    <Pressable
-      accessible={false}
-      onHoverIn={onHoverIn}
-      onHoverOut={onHoverOut}
+    <View
+      onPointerEnter={onHoverIn}
+      onPointerLeave={onHoverOut}
       style={[
         styles.toast,
         toast.variant === "info" ? styles.toastInfo : null,
@@ -296,7 +296,7 @@ function ToastCard({
           {toast.content}
         </View>
       )}
-    </Pressable>
+    </View>
   );
 }
 

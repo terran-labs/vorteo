@@ -1412,9 +1412,23 @@ test("a managed worker follows its supervisor to another account of the same pro
     await expect(launch(sameType.id, oversized, worker.id, recording)).rejects.toThrow(
       anotherAccount,
     );
-    expect(records).toEqual([expect.objectContaining({ refusalCode: "another-account" })]);
+    // The managed-worker record carries codes only; the launch record adds the stage and the
+    // message the caller was given, and neither carries the title.
+    expect(records).toEqual([
+      expect.objectContaining({ refusalCode: "another-account", workerProfileId: worker.id }),
+      {
+        event: "launch_refused",
+        path: "create_agent",
+        callerAgentId: sameType.id,
+        requestedProfileId: worker.id,
+        requestedProvider: oversized.slice(0, 200),
+        stage: "resolve",
+        refusalCode: "another-account",
+        errorName: "ProfileLaunchError",
+        refusalMessage: anotherAccount,
+      },
+    ]);
     expect(JSON.stringify(records).length).toBeLessThan(2000);
-    expect(JSON.stringify(records)).not.toContain(anotherAccount);
 
     const followed = await launch(sameType.id, "two/requested-model", worker.id);
     expect(followed.snapshot.provider).toBe("two");

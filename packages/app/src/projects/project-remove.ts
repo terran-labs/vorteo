@@ -80,7 +80,7 @@ interface ProjectRemoveInput {
 function assertProjectUnprotected(input: ProjectRemoveInput): void {
   const sessionState = useSessionStore.getState();
   const protectionError =
-    "This project contains a protected workspace. Remove protection before removing the project.";
+    "This project contains a protected thread. Remove protection before removing the project.";
   for (const workspace of input.workspaces ?? []) {
     if (
       systemWorkspaceKind(
@@ -141,7 +141,10 @@ export async function removeProjectFromHosts(
 
   for (const workspace of workspaceClients) {
     if (!workspace.client) continue;
-    const result = await workspace.client.archiveWorkspace(workspace.workspaceId);
+    // The confirmation promises that files on disk stay.
+    const result = await workspace.client.archiveWorkspace(workspace.workspaceId, undefined, {
+      worktreeFiles: "keep",
+    });
     if (result.error) return { kind: "failed", serverIds: [workspace.serverId] };
   }
 

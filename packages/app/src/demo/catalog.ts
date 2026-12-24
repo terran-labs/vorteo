@@ -125,6 +125,6 @@ export const DEMO_STORIES = [
     ],
     journal:
       "Sample decision: use relative paths so the exported notebook can be moved as a folder.",
-    next: "All tasks in this sample are complete. Compare its progress indicator with a workspace awaiting review.",
+    next: "All tasks in this sample are complete. Compare its progress indicator with a thread awaiting review.",
   },
 ] as const;

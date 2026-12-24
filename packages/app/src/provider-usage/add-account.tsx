@@ -460,7 +460,7 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.spacing[1],
     padding: theme.spacing[3],
     borderWidth: 1,
-    borderColor: theme.colors.border,
+    borderColor: theme.colors.controlBorder,
     borderRadius: theme.borderRadius.lg,
     backgroundColor: theme.colors.surface2,
   },

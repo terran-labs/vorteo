@@ -153,18 +153,18 @@ async function createCodexRestoreJourney(page: Page, client: SeedDaemonClient, i
       const row = page.getByTestId(`agent-row-${getServerId()}-${created().agentId}`);
       await expect(row).toContainText("Archived");
       await row.click();
-      await expect(page.getByText("Workspace archived", { exact: true })).toBeVisible();
+      await expect(page.getByText("Thread archived", { exact: true })).toBeVisible();
     },
     async restoreWorkspace() {
       await page.getByRole("button", { name: "Restore", exact: true }).click();
-      await expect(page.getByText("Workspace archived", { exact: true })).toHaveCount(0, {
+      await expect(page.getByText("Thread archived", { exact: true })).toHaveCount(0, {
         timeout: 60_000,
       });
     },
     async expectWorktreeRestoredWithArchivedAgentSelected() {
       await expect.poll(() => existsSync(created().cwd), { timeout: 30_000 }).toBe(true);
       await expectSelected();
-      await expect(page.getByText("This agent is archived", { exact: true })).toBeVisible();
+      await expect(page.getByText("This thread is archived", { exact: true })).toBeVisible();
       await info.attach("after-workspace-restore", {
         body: JSON.stringify(await client.fetchAgent({ agentId: created().agentId }), null, 2),
         contentType: "application/json",
@@ -172,7 +172,7 @@ async function createCodexRestoreJourney(page: Page, client: SeedDaemonClient, i
     },
     async expectArchivedAgentSelectedWithHistory() {
       await expectSelected();
-      await expect(page.getByText("This agent is archived", { exact: true })).toBeVisible();
+      await expect(page.getByText("This thread is archived", { exact: true })).toBeVisible();
       await expect(page.getByTestId("assistant-message")).toContainText(REPLY);
     },
     async reloadWithoutAgentCache() {
@@ -194,7 +194,7 @@ async function createCodexRestoreJourney(page: Page, client: SeedDaemonClient, i
     },
     async unarchiveAgent() {
       await page.getByRole("button", { name: "Unarchive", exact: true }).click({ timeout: 30_000 });
-      await expect(page.getByText("This agent is archived", { exact: true })).toHaveCount(0, {
+      await expect(page.getByText("This thread is archived", { exact: true })).toHaveCount(0, {
         timeout: 60_000,
       });
     },

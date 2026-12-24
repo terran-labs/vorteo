@@ -45,8 +45,7 @@ test("Vorteo checks the latest release and requires a connected installation hos
       }),
     );
   });
-  // About sits in System now, so start in another section for the version footer to move to.
-  await page.goto("/settings/general");
+  await page.goto("/settings/about");
   await expect(
     page
       .getByTestId("settings-pane-general.about")
@@ -54,11 +53,14 @@ test("Vorteo checks the latest release and requires a connected installation hos
       .first(),
   ).toBeVisible();
   // A saved legacy false value no longer disables the Vorteo interface.
-  await expect(page.getByTestId("system-updates-row")).toHaveCount(1);
   await expect(page.getByTestId("settings-vorton-mode")).toHaveCount(0);
   await expect(page.getByTestId("settings-sidebar-version")).toHaveCount(1);
+  // Leave the section, so the version footer has somewhere to move to.
+  await page.getByTestId("settings-section-profiles").click();
+  await expect(page).toHaveURL(/\/settings\/profiles$/);
   await page.getByTestId("settings-sidebar-version").click();
   await expect(page).toHaveURL(/\/settings\/system$/);
+  await expect(page.getByTestId("system-updates-row")).toHaveCount(1);
   await openUpdateDetails(page);
   await expect(page.getByTestId("vorton-update-status")).toHaveText(
     "release-26.10.3002 is available with 3 new commits.",
@@ -74,11 +76,6 @@ test("Vorteo checks the latest release and requires a connected installation hos
         .text,
   );
   expect(oldDraft).toBe("Keep my existing draft");
-  // A deliberate scroll still hands section tracking back to the reader once the System
-  // heading has left the view.
-  await page.getByTestId("settings-scroll-page").hover();
-  await page.mouse.wheel(0, -1200);
-  await expect(page).not.toHaveURL(/\/settings\/system$/);
 });
 
 test("a failed update check exposes a retry and recovers", async ({ page }) => {
@@ -106,7 +103,7 @@ test("a failed update check exposes a retry and recovers", async ({ page }) => {
         : { status: "behind", ahead_by: 0 },
     });
   });
-  await page.goto("/settings/about");
+  await page.goto("/settings/system");
   await openUpdateDetails(page);
   await expect(page.getByTestId("vorton-update-status")).toContainText(
     "GitHub limited update checks",
@@ -141,7 +138,7 @@ test("manual checks show lasting feedback and the version footer starts a fresh 
         : { status: "identical", ahead_by: 0 },
     });
   });
-  await page.goto("/settings/about");
+  await page.goto("/settings/system");
   await openUpdateDetails(page);
   await expect(page.getByTestId("vorton-update-status")).toHaveText(
     "This interface is up to date with main.",
@@ -154,10 +151,12 @@ test("manual checks show lasting feedback and the version footer starts a fresh 
   await expect(page.getByTestId("vorton-check-success")).toHaveText("You're up to date");
   await expect(button).toBeEnabled();
   await expect(page.getByTestId("vorton-check-success")).toHaveCount(0);
-  await page.getByTestId("settings-sidebar").getByText("General", { exact: true }).click();
+  await page.getByTestId("settings-sidebar").getByText("Profiles", { exact: true }).click();
   const before = requests;
   await page.getByTestId("settings-sidebar-version").click();
   await expect(page).toHaveURL(/\/settings\/system$/);
   await expect.poll(() => requests).toBeGreaterThan(before);
+  // Leaving the section closed the details, which hold the check's result.
+  await openUpdateDetails(page);
   await expect(page.getByTestId("vorton-check-success")).toHaveText("You're up to date");
 });

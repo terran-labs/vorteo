@@ -236,6 +236,14 @@ describe("wrapSessionProvider", () => {
     expect(wrapped.initialTimeline).toEqual(session.initialTimeline);
   });
 
+  test("reports a hosted session's current status, so a lost host is never taken for a local one", () => {
+    const session = new FakeSession();
+    const wrapped = wrapSessionProvider("custom-claude", session);
+    expect(wrapped.hostedStatus).toBeUndefined();
+    Object.defineProperty(session, "hostedStatus", { value: "lost", configurable: true });
+    expect(wrapped.hostedStatus).toBe("lost");
+  });
+
   test("propagates steering failure without interrupting or replacing the turn", async () => {
     const error = new Error("Provider steer transport failed");
     class RejectingSession extends FakeSession {

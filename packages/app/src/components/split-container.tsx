@@ -57,8 +57,11 @@ import {
   SupportingViewCards,
 } from "@/screens/workspace/supporting-view-cards";
 import { SupportingCardsContext } from "@/screens/workspace/supporting-cards-context";
-import { COLUMN_BREAKPOINT } from "@/agent-stream/columns/geometry";
-import { SupportingCardGroup } from "@/screens/workspace/supporting-card-group";
+import {
+  SupportingCardGroup,
+  resolveCardsAgentId,
+  shouldShowSupportingCardGroup,
+} from "@/screens/workspace/supporting-card-group";
 import { resolveRequestedRightSidebarWidth, usePanelStore } from "@/stores/panel-store";
 import { FLOATING_PANEL_INSET } from "@/styles/floating-panel";
 import { useIsDockedChrome, useThemeDimension } from "@/appearance/shape";
@@ -283,13 +286,12 @@ export function SplitContainer({
     pane: focusedMainPane,
     tabs: uiTabs,
   }).activeTab?.descriptor.target;
-  const cardsAgentId = focusedTarget?.kind === "agent" ? focusedTarget.agentId : null;
+  const cardsAgentId = useCardsAgentId(focusedTarget, uiTabs);
   const cardHostName = `workspace-cards-${useId()}`;
   const renderExplorerSidebarDock = shouldShowSupportingCardGroup({
     collapsed: supportingCardsCollapsed,
     supportingViewsVisible,
     cardsAgentId,
-    workspaceShellWidth,
   });
   useEffect(() => {
     onSupportingCardsVisibilityChange?.(renderExplorerSidebarDock);
@@ -1131,6 +1133,23 @@ function SharedToolbarActions({
   return renderActions?.(visible);
 }
 
+/** A file or terminal tab has no cards of its own, so the column keeps the thread last looked at. */
+function useCardsAgentId(
+  focusedTarget: WorkspaceTab["target"] | undefined,
+  uiTabs: WorkspaceTab[],
+): string | null {
+  const focusedAgentId = focusedTarget?.kind === "agent" ? focusedTarget.agentId : null;
+  const [lastFocusedAgentId, setLastFocusedAgentId] = useState(focusedAgentId);
+  if (focusedAgentId && focusedAgentId !== lastFocusedAgentId) {
+    setLastFocusedAgentId(focusedAgentId);
+  }
+  const openAgentIds = useMemo(
+    () => uiTabs.flatMap(({ target }) => (target.kind === "agent" ? [target.agentId] : [])),
+    [uiTabs],
+  );
+  return resolveCardsAgentId({ focusedAgentId, lastFocusedAgentId, openAgentIds });
+}
+
 const renderToolbarSpacer = () => null;
 
 const styles = StyleSheet.create((theme) => ({
@@ -1245,22 +1264,3 @@ const styles = StyleSheet.create((theme) => ({
     flexShrink: 1,
   },
 }));
-
-interface SupportingCardGroupVisibility {
-  collapsed?: boolean;
-  supportingViewsVisible: boolean;
-  cardsAgentId: string | null;
-  workspaceShellWidth: number;
-}
-
-function shouldShowSupportingCardGroup({
-  collapsed,
-  supportingViewsVisible,
-  cardsAgentId,
-  workspaceShellWidth,
-}: SupportingCardGroupVisibility): boolean {
-  if (collapsed) return false;
-  if (supportingViewsVisible) return true;
-  if (!cardsAgentId) return false;
-  return workspaceShellWidth >= COLUMN_BREAKPOINT;
-}

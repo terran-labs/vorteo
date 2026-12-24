@@ -67,14 +67,14 @@ export function useFolderFocus<T extends FolderViewThread>(input: {
   const { focus } = controller;
   const folderId = focusedFolderId(focus, projectFolders);
   const thread = useMemo(() => focusedThreadNode(tree, focus), [tree, focus]);
-  const folded = useFolderThreadFoldStore((state) => state.folded);
+  const opened = useFolderThreadFoldStore((state) => state.opened);
   const shown = useMemo(() => {
     const drawn = thread
       ? focusedThreadRows(tree, thread)
       : (focusedFolderRows(tree, folderId) ?? rows);
     // The focused thread is the list's top, so it stays open, as a focused folder does.
-    return hideFoldedThreadRows(drawn, (key) => folded[key] === true && key !== thread?.key);
-  }, [tree, thread, folderId, rows, folded]);
+    return hideFoldedThreadRows(drawn, (key) => opened[key] !== true && key !== thread?.key);
+  }, [tree, thread, folderId, rows, opened]);
   const trail = useMemo(
     () =>
       focus

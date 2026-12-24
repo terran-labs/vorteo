@@ -4,7 +4,7 @@ import { retainAttachmentForGarbageCollection } from "@/attachments/gc-retention
 import { splitComposerAttachmentsForSubmit } from "@/composer/attachments/submit";
 import { generateMessageId } from "@/types/stream";
 import { queueAttachmentStore } from "./attachment-store";
-import { captureQueueSubmission } from "./stage";
+import { captureQueueSubmission, uploadLocation } from "./stage";
 import { flushMessageOutbox, messageOutbox, requireQueueClient } from "./runtime";
 
 export async function commitComposerQueue(input: {
@@ -29,15 +29,12 @@ export async function commitComposerQueue(input: {
       {
         original: await getAttachmentStore(),
         owned: queueAttachmentStore,
-        download: async (file) =>
-          (
-            await requireQueueClient(input.serverId).readFile(
-              input.cwd,
-              file.path,
-              undefined,
-              file.size + 1,
-            )
-          ).bytes,
+        download: async (file) => {
+          const { root, name } = uploadLocation(file.path);
+          return (
+            await requireQueueClient(input.serverId).readFile(root, name, undefined, file.size + 1)
+          ).bytes;
+        },
       },
     );
     await messageOutbox.commit({

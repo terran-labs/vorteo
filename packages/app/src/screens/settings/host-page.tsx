@@ -631,7 +631,7 @@ function AutoArchiveMergedWorkspacesCard({ serverId }: { serverId: string }) {
           value={config?.autoArchiveAfterMerge === true}
           onValueChange={handleValueChange}
           disabled={mutation.isPending}
-          accessibilityLabel="Archive merged PR workspaces"
+          accessibilityLabel="Archive merged PR threads"
           testID="host-page-auto-archive-merged-workspaces-switch"
         />
       </View>
@@ -1438,7 +1438,7 @@ const styles = StyleSheet.create((theme) => ({
     paddingVertical: 4,
     borderRadius: theme.borderRadius.full,
     borderWidth: 1,
-    borderColor: theme.colors.border,
+    borderColor: theme.colors.controlBorder,
     backgroundColor: theme.colors.surface3,
     maxWidth: 200,
   },

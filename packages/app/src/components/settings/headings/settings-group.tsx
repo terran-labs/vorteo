@@ -66,6 +66,8 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     justifyContent: "space-between",
     gap: theme.spacing[2],
+    // Space above the title even when the block before it has no bottom margin.
+    marginTop: theme.spacing[3],
     marginBottom: theme.spacing[3],
   },
   titleRow: {

@@ -5,7 +5,7 @@ import { hoverStyle } from "@/styles/hover";
 import { ChevronRight } from "lucide-react-native";
 import { useTranslation } from "react-i18next";
 import { ProjectIconView } from "@/components/project-icon-view";
-import { LoadingSpinner } from "@/components/ui/loading-spinner";
+import { SkeletonRows } from "@/components/ui/skeleton-rows";
 import { useProjects, type ProjectHostError } from "@/hooks/use-projects";
 import { useProjectIcons } from "@/projects/icons";
 import { createProjectIconTarget } from "@/projects/icon-target";
@@ -29,6 +29,9 @@ interface HostProject {
 export default function ProjectsScreen({ serverId }: ProjectsScreenProps) {
   const { t } = useTranslation();
   const { projects, hostErrors, isLoading } = useProjects();
+  // The loaded project row's own box. Read here, not at module scope, so no style resolves
+  // before the saved theme loads.
+  const skeletonRowStyle = useMemo(() => [settingsStyles.row, styles.row], []);
   // One row per project. Placements in a shared Projects folder edit the same paseo.json, so
   // the installation-wide list opens the Host placement, else the first.
   const hostProjects = useMemo<HostProject[]>(
@@ -64,8 +67,16 @@ export default function ProjectsScreen({ serverId }: ProjectsScreenProps) {
 
   if (isLoading && hostProjects.length === 0) {
     return (
-      <View style={styles.centered} testID="projects-list">
-        <LoadingSpinner size="large" color={styles.spinnerColor.color} />
+      <View testID="projects-list" style={settingsStyles.section}>
+        <SkeletonRows
+          label={t("settings.projects")}
+          count={3}
+          style={settingsStyles.card}
+          rowStyle={skeletonRowStyle}
+          leadingSize={16}
+          trailingWidth={16}
+          testID="projects-loading"
+        />
       </View>
     );
   }
@@ -225,7 +236,8 @@ const styles = StyleSheet.create((theme) => ({
   },
   errorsBanner: {
     borderWidth: 1,
-    borderColor: theme.colors.border,
+    borderColor: theme.colors.controlBorder,
+    backgroundColor: theme.appearance ? theme.colors.surface2 : "transparent",
     borderRadius: theme.borderRadius.lg,
     padding: theme.spacing[3],
     marginBottom: theme.spacing[3],
@@ -257,8 +269,5 @@ const styles = StyleSheet.create((theme) => ({
   },
   iconFallbackText: {
     fontSize: theme.fontSize.sm,
-  },
-  spinnerColor: {
-    color: theme.colors.foregroundMuted,
   },
 }));

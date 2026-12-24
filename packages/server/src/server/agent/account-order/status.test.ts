@@ -144,6 +144,17 @@ describe("account order status", () => {
     expect(status.rows.map(({ threads }) => threads)).toEqual([2, 0, 0, 0, 0, 0, 0]);
   });
 
+  it("counts accounts that would take a thread on a model no account lists any more", async () => {
+    const retired = options(order);
+    retired.readProviders = async () =>
+      ACCOUNTS.map((id) => snapshot(id, ["another-model"])) as never;
+    const status = await readAccountOrderStatus(retired);
+    expect(status.model).toBe(MODEL);
+    expect(
+      status.rows.filter(({ eligible }) => eligible).map(({ providerId }) => providerId),
+    ).toEqual(["claude-home", "claude-endgame", "claude-studio"]);
+  });
+
   it("judges rows for a requested model and reports an order that is off", async () => {
     const status = await readAccountOrderStatus(options({ ...order, enabled: false }), "other");
     expect(status.enabled).toBe(false);
@@ -158,7 +169,7 @@ describe("account order status", () => {
     expect(status.next).toBeNull();
   });
 
-  it("reports billing the reading does not establish as unknown, never as a plan or extra usage", async () => {
+  it("takes a Max reading silent on extra usage, and names a confirmed plan or extra usage", async () => {
     const studio = (
       planLabel: string,
       details: { id: string; label: string; value: string }[],
@@ -176,8 +187,8 @@ describe("account order status", () => {
       );
       return row?.routeCause ? `${row.reason}: ${row.routeCause}` : row?.reason;
     };
-    // A Max plan whose reading does not say whether extra usage is on.
-    expect(await judged(studio("Max 20x", []))).toBe("unmeasured");
+    // A Max plan whose reading does not say whether extra usage is on takes a thread.
+    expect(await judged(studio("Max 20x", []))).toBe("room");
     // A reading that shows another plan, or extra usage on, is a confirmed skip, and the row
     // names that cause from the same reading.
     expect(await judged(studio("Team", []))).toBe("route: plan");

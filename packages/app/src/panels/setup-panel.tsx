@@ -583,7 +583,8 @@ const styles = StyleSheet.create((theme) => ({
   commandItem: {
     borderRadius: theme.borderRadius.lg,
     borderWidth: theme.borderWidth[1],
-    borderColor: theme.colors.border,
+    borderColor: theme.colors.controlBorder,
+    backgroundColor: theme.appearance ? theme.colors.surface2 : "transparent",
     overflow: "hidden",
   },
   commandRow: {

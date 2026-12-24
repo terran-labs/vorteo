@@ -9,6 +9,7 @@ import {
 import { prepareMove } from "@/folders-view/dialogs/move-policy";
 import { createFolderSidebarActions, type EntryPosition } from "./actions";
 import { buildFolderTree, folderTreeEntries, type FolderViewThread } from "./rows";
+import { findTidyCandidates, planTidy, planTidyUndo, type TidyUndo } from "./tidy";
 import { readTreeState, treeThreadEntry, type ThreadSpot, type TreePatch } from "./tree-wire";
 
 const JOBS = "jobs";
@@ -94,7 +95,7 @@ function sidebar({ keepsSpots = true, state = withFolders() } = {}) {
     entries: (folderId) => folderTreeEntries(built(), folderId),
     pinned: () => built().pinned,
     keepsSpots: () => keepsSpots,
-    sortsAroundSpots: () => keepsSpots && built().sorted,
+    sorts: () => built().sorted,
     folderOfThread: (thread) => built().folderOfThread.get(entryOf(thread.threadId)) ?? null,
     labelOfThread: (thread) => labels.get(thread.threadId) ?? null,
     commit: (patch) => {
@@ -108,6 +109,36 @@ function sidebar({ keepsSpots = true, state = withFolders() } = {}) {
     newId: () => `id-${(nextId += 1)}`,
     now: () => "2026-12-22T00:00:00.000Z",
   });
+
+  let undo: TidyUndo | null = null;
+  /** Folds every folder that holds one thread, as the tidy runner commits it. */
+  function tidy(): void {
+    const tree = readTreeState(stored);
+    const listed = findTidyCandidates(built(), tree, { complete: true });
+    const choices = {
+      complete: true,
+      listed,
+      naming: "thread",
+      at: "now",
+      editId: "tidy",
+    } as const;
+    const plan = planTidy(built(), tree, choices);
+    undo = plan.undo;
+    for (const patch of plan.patches) {
+      if (patch.removeExpecting) actions.removeFolders(patch);
+      else stored = applySidebarStatePatch(stored, patch);
+    }
+  }
+  function undoTidy(): void {
+    const plan = planTidyUndo({
+      state: readTreeState(stored),
+      undo: undo!,
+      currentTitle: () => null,
+      takesPlace: ({ threadId }) => times.has(threadId) && !pinned.has(threadId),
+      editId: "undo",
+    });
+    for (const patch of plan.patches) stored = applySidebarStatePatch(stored, patch);
+  }
 
   /** What one folder shows, top to bottom. */
   function drawn(folderId = JOBS): string {
@@ -129,6 +160,8 @@ function sidebar({ keepsSpots = true, state = withFolders() } = {}) {
     apply: (patch: TreePatch) => {
       stored = applySidebarStatePatch(stored, patch);
     },
+    tidy,
+    undoTidy,
     remove: (id: string) => times.delete(id),
     touch: (id: string, active: number) => {
       times.get(id)!.active = active;
@@ -393,6 +426,57 @@ const CASES: { name: string; steps: [(it: Sidebar) => unknown, string][] }[] = [
       [(it) => (it.add("x", 5, "other"), it.moveTo("x", JOBS).apply()), "a b c x deck kitchen"],
       [(it) => it.actions.newFolder({ parentId: JOBS, name: "New" }), "id-2 a b c x deck kitchen"],
       [(it) => it.urgent.add("x"), "id-2 x a b c deck kitchen"],
+    ],
+  },
+  {
+    name: "a dragged thread keeps its place when its folder goes",
+    steps: [
+      [(it) => (it.add("x", 8, "deck"), it.add("y", 5, "deck")), "a b c kitchen deck"],
+      [(it) => it.drag("y", "x", "deck"), "a b c kitchen deck"],
+      [(it) => it.actions.removeFolder("deck"), "a b c kitchen y x"],
+      [(it) => it.add("z", 50), "z a b c kitchen y x"],
+    ],
+  },
+  {
+    name: "Tidy keeps a dragged thread in its place, and its Undo gives every place back",
+    steps: [
+      [(it) => (it.drag("c", "deck"), it.add("k", 99, "kitchen")), "a b kitchen c deck"],
+      [(it) => (it.add("x", 60, "deck"), it.drag("x", null, "deck")), "a b kitchen c deck"],
+      [(it) => it.tidy(), "k a b c x"],
+      [(it) => it.drag("b", "a"), "k b a c x"],
+      [(it) => it.undoTidy(), "b a kitchen c deck"],
+      [(it) => it.add("e", 1, "deck"), "b a kitchen c deck"],
+      [(it) => it.actions.removeFolder("deck"), "b a kitchen c x e"],
+    ],
+  },
+  {
+    name: "Undo of a tidy counts no pinned thread, above the folder or below it",
+    steps: [
+      [(it) => (it.drag("c", "b"), it.add("k", 15, "kitchen")), "a c b kitchen deck"],
+      [(it) => (it.add("d", 9), it.add("e", 8), it.add("f", 19)), "a c b f d e kitchen deck"],
+      [(it) => it.dragFolder("kitchen", "d"), "a c b f kitchen d e deck"],
+      [(it) => it.drag("e", "deck"), "a c b f kitchen d e deck"],
+      [(it) => it.pinned.add("a"), "a b c f kitchen d e deck"],
+      [(it) => it.tidy(), "a b c f k d e deck"],
+      [(it) => it.undoTidy(), "a b c f kitchen d e deck"],
+      [(it) => it.pinned.delete("a"), "a c b f kitchen d e deck"],
+      [(it) => (it.remove("f"), it.dragFolder("kitchen", "a")), "kitchen a c b d e deck"],
+    ],
+  },
+  {
+    name: "a dragged row takes no thread along whose computer is asleep",
+    steps: [
+      [(it) => it.dragFolder("deck", "c"), "a b deck c kitchen"],
+      [(it) => (it.remove("a"), it.drag("b", null)), "deck c kitchen b"],
+      [(it) => it.add("a", 30), "a deck c kitchen b"],
+    ],
+  },
+  {
+    name: "a thread dropped in from another folder lands where the line showed, beside a placed one",
+    steps: [
+      [(it) => (it.add("d", 5), it.add("e", 4)), "a b c d e kitchen deck"],
+      [(it) => it.drag("d", "e"), "a b c d e kitchen deck"],
+      [(it) => (it.add("x", 99, "other"), it.drag("x", "c")), "a b x d c e kitchen deck"],
     ],
   },
   {

@@ -74,6 +74,39 @@ function sameReading(entry: Placement, readingAt: number | null, nowMs: number):
 /** The daemon's ledger. Tests pass their own. */
 export const workerSpreadLedger = new WorkerSpreadLedger();
 
+/**
+ * One launch with no router walk: the usable account with the most room per worker already
+ * placed there, counted at once so launches that start together divide. Null when no account
+ * has a reading with room, which leaves the choice to the picker.
+ */
+export function placeByHeadroom(
+  candidates: readonly WorkerSpreadCandidate[],
+  ledger: WorkerSpreadLedger,
+  nowMs: number,
+): { provider: string; release(): void } | null {
+  const usable = candidates.filter(
+    (candidate) => candidate.exclusionReason === null && candidate.eligibility === "eligible",
+  );
+  const [first] = spreadByHeadroom(
+    usable,
+    (candidate) => candidate.provider,
+    usable,
+    ledger,
+    nowMs,
+  );
+  if (!first) return null;
+  const readingAt = readingTimeOf(first, nowMs);
+  ledger.record(first.provider, readingAt, nowMs);
+  let held = true;
+  return {
+    provider: first.provider,
+    release: () => {
+      if (held) ledger.release(first.provider, readingAt, nowMs);
+      held = false;
+    },
+  };
+}
+
 function readingTimeOf(candidate: WorkerSpreadCandidate, nowMs: number): number | null {
   return candidate.readingAgeMs === null ? null : nowMs - candidate.readingAgeMs;
 }
@@ -125,10 +158,13 @@ export interface WorkerSpread {
   release(): void;
 }
 
-const heldByLaunch = new WeakMap<object, WorkerSpread>();
+const heldByLaunch = new WeakMap<object, Pick<WorkerSpread, "release">>();
 
 /** Ties a launch's spread to its request, so a failure anywhere in the create can release it. */
-export function holdWorkerSpread(launch: object, spread: WorkerSpread | null): void {
+export function holdWorkerSpread(
+  launch: object,
+  spread: Pick<WorkerSpread, "release"> | null,
+): void {
   if (spread) heldByLaunch.set(launch, spread);
 }
 

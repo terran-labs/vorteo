@@ -99,6 +99,35 @@ export function withoutWorkerLink(
   return { workerProfileIds, workerProfileId: workerProfileIds[0] ?? "" };
 }
 
+/** The fields to save once one worker link is added. */
+export function withWorkerLink(
+  profile: Pick<AgentProfile, "workerProfileId" | "workerProfileIds">,
+  reference: string,
+): Required<Pick<AgentProfile, "workerProfileId" | "workerProfileIds">> {
+  const workerProfileIds = [...new Set([...workerLinks(profile), reference])];
+  return { workerProfileIds, workerProfileId: workerProfileIds[0] ?? "" };
+}
+
+/**
+ * The profiles a profile can still link as workers. The Host refuses a worker that is the
+ * profile itself, has worker links of its own, or names no model, so those are left out.
+ */
+export function workerLinkCandidates(
+  library: ProfileLibrary,
+  profile: Pick<AgentProfile, "id" | "workerProfileId" | "workerProfileIds">,
+): AgentProfile[] {
+  const linked = new Set(
+    workerLinks(profile).map((reference) => workerLinkTarget(library, reference)?.id ?? reference),
+  );
+  return library.profiles.filter(
+    (candidate) =>
+      candidate.id !== profile.id &&
+      !linked.has(candidate.id) &&
+      workerLinks(candidate).length === 0 &&
+      Boolean(candidate.model?.trim()),
+  );
+}
+
 /** The profile a worker link names, by its id, an earlier id or an alias. */
 export function workerLinkTarget(
   library: ProfileLibrary,

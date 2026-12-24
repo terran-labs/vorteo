@@ -126,7 +126,7 @@ describe("openProjectDirectly", () => {
     expect(result).toEqual({
       ok: false,
       errorCode: null,
-      error: "Update the host to add projects without creating a workspace.",
+      error: "Update the host to add projects without creating a thread.",
     });
     expect(session.projects).toEqual([]);
     expect(session.hydrated).toEqual([]);

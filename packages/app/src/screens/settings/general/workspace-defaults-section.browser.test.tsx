@@ -165,9 +165,9 @@ async function mountSections() {
   });
 }
 
-test("retires Default environment, Default account and per-account Default profile while keeping Suggest an existing workspace and New threads open on", async () => {
+test("retires Default environment, Default account and per-account Default profile while keeping Suggest an existing thread and New threads open on", async () => {
   await mountSections();
-  await expect.element(page.getByText("Suggest an existing workspace")).toBeVisible();
+  await expect.element(page.getByText("Suggest an existing thread")).toBeVisible();
   await expect.element(page.getByText("New threads open on")).toBeVisible();
   expect(container!.textContent).not.toContain("Default environment");
   expect(container!.textContent).not.toContain("Default account");

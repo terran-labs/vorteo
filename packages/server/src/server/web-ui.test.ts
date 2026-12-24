@@ -276,6 +276,19 @@ describe("daemon web UI route module", () => {
     expect(gunzipSync(res.rawBody).toString()).toBe(payload);
     expect(res.headers.vary).toBe("Accept-Encoding");
     expect(res.headers["cache-control"]).toBe("no-cache");
+    // A file revalidated on every use answers 304 for the copy the browser already holds,
+    // and sends the bytes again once the file is replaced.
+    const validator = res.headers.etag;
+    expect(typeof validator).toBe("string");
+    const headers = { "accept-encoding": "gzip", "if-none-match": String(validator) };
+    const unchanged = await request(app, "GET", "/gzip-only.js", headers);
+    expect(unchanged.status).toBe(304);
+    expect(unchanged.rawBody.length).toBe(0);
+    const replaced = "console.log('gzip-only, published again');";
+    await writeFile(path.join(distDir, "gzip-only.js.gz"), gzipSync(replaced));
+    const changed = await request(app, "GET", "/gzip-only.js", headers);
+    expect(changed.status).toBe(200);
+    expect(gunzipSync(changed.rawBody).toString()).toBe(replaced);
   });
 
   test.each(["GET", "HEAD"])(

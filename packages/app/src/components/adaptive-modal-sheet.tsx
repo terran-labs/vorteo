@@ -122,7 +122,7 @@ const styles = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.surface0,
     borderRadius: theme.borderRadius.xl,
     borderWidth: 1,
-    borderColor: theme.colors.surface2,
+    borderColor: theme.appearance ? "transparent" : theme.colors.surface2,
   },
   headerContainer: {
     flexShrink: 0,

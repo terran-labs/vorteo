@@ -73,6 +73,7 @@ describe("SidebarSkeletonReveal", () => {
     const skeletonLayer = container.querySelector('[data-sidebar-reveal="skeleton"]');
     expect(contentLayer).not.toBeNull();
     expect(skeletonLayer).not.toBeNull();
+    const content = container.querySelector('[data-testid="mock-content"]');
     expect(getComputedStyle(contentLayer as HTMLElement).animationName).toBe(
       "vorteo-sidebar-mask-sweep",
     );
@@ -86,7 +87,8 @@ describe("SidebarSkeletonReveal", () => {
         expect(container.querySelector('[data-sidebar-reveal="content"]')).toBeNull();
         expect(container.querySelector('[data-sidebar-reveal="skeleton"]')).toBeNull();
         expect(container.querySelector('[data-testid="mock-skeleton"]')).toBeNull();
-        expect(container.querySelector('[data-testid="mock-content"]')).not.toBeNull();
+        // The same element: a new one means the whole list was built a second time.
+        expect(container.querySelector('[data-testid="mock-content"]')).toBe(content);
       },
       { timeout: SIDEBAR_REVEAL_DURATION_MS + 1000 },
     );

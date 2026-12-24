@@ -8,12 +8,14 @@ nav: 技能
 
 技能为你的 Agent 提供可复用的指令，用于委派、移交和审查。你也可以不安装技能，[直接要求执行这些工作流](/docs/orchestration-workflows)。
 
-| 技能               | 用途                                               |
-| ------------------ | -------------------------------------------------- |
-| `/paseo`           | 查阅如何管理 Agent、工作区、定时任务和 heartbeat。 |
-| `/paseo-handoff`   | 把任务及其上下文移交给另一个 Agent。               |
-| `/paseo-committee` | 对一个难题获取两份独立分析。                       |
-| `/paseo-advisor`   | 对你当前的工作获取第二意见。                       |
+| 技能                 | 用途                                               |
+| -------------------- | -------------------------------------------------- |
+| `/paseo`             | 查阅如何管理 Agent、工作区、定时任务和 heartbeat。 |
+| `/paseo-handoff`     | 把任务及其上下文移交给另一个 Agent。               |
+| `/paseo-committee`   | 对一个难题获取两份独立分析。                       |
+| `/paseo-advisor`     | 对你当前的工作获取第二意见。                       |
+| `/paseo-coordinator` | 主导跨多个线程的工作。                             |
+| `/vorteo-drawing`    | 制作选项图、界面模型和前后对比图。                 |
 
 ## 安装 {#installation}
 
@@ -51,3 +53,15 @@ nav: 技能
 > /paseo-advisor 这份迁移计划我有没有遗漏什么？
 
 顾问只返回第二意见，不编辑文件。
+
+## `/paseo-coordinator`：协调者 {#paseo-coordinator-coordinator}
+
+主导跨多个线程的工作。技能会给每个线程一份完整的简报和各自独立的文件，自行回答技术问题，并把需要你决定的事项交给“Open questions”卡片。
+
+> /paseo-coordinator 把设置页面的重新设计分给一个设计线程、两个实现线程和一个审查线程
+
+## `/vorteo-drawing`：图示与模型 {#vorteo-drawing-drawings-and-mockups}
+
+制作一眼就能看出变化的图片：每个选项一张，前后并排，模拟界面内使用真实感的示例数据，所有说明都放在界面之外。
+
+> /vorteo-drawing 给我看三种筛选栏的布局方式

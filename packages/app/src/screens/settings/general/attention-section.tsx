@@ -1,9 +1,18 @@
-import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
+import {
+  Children,
+  isValidElement,
+  useCallback,
+  useEffect,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
 import { useMessageHoldNotice } from "@/execution-installation/maintenance-hold-notice";
 import { View } from "react-native";
-import { SettingsCard, SettingsRow, SettingsSection } from "@/components/settings";
+import { SettingsRow } from "@/components/settings";
 import { OwnerUnlockDialog } from "@/components/settings/owner-lock";
 import { Button } from "@/components/ui/button";
+import { settingsStyles } from "@/styles/settings";
 import { isWeb } from "@/constants/platform";
 import {
   useInstallationOwnerClient,
@@ -105,17 +114,15 @@ function AttentionRow({
 }
 
 // The list is a labelled region, so focus moved here by "System needs attention" reads its name.
-// The page lands a region that starts with its own heading at the top, without extra room.
-const HEADING_ANCHOR = { settingsJump: "top" } as const;
 const regionProps = isWeb
   ? ({ role: "region", "aria-label": "System health" } as const)
   : ({ accessibilityLabel: "System health" } as const);
 
 /**
- * Everything that needs the owner, item by item, at the top of System. Each row names the
- * problem, its current status, and a Fix that jumps to the control that resolves it. It always
- * renders so System never shifts when checks finish: checking, one quiet "All good" row, or the
- * items. "System needs attention" lands on and focuses this list.
+ * Everything that needs the owner, item by item, as the last rows of the status card. Each row
+ * names the problem, its current status, and a Fix that jumps to the control that resolves it.
+ * Nothing draws while checking or when all is well. "System needs attention" lands on and focuses
+ * this list.
  */
 export function SystemHealthSection({ onFix }: { onFix: (target: SettingsJumpTarget) => void }) {
   const locked = useOwnerAccess().status === "locked";
@@ -173,15 +180,11 @@ export function SystemHealthSection({ onFix }: { onFix: (target: SettingsJumpTar
     if (extraIds !== undefined)
       publishHealthExtras(extraIds ? extraIds.split("|") : [], queryClient);
   }, [extraIds, queryClient]);
-  let rows;
-  if (items === null)
-    rows = (
-      <SettingsRow
-        label="Checking..."
-        hint="Looking for anything that needs you."
-        testID="settings-attention-checking"
-      />
-    );
+  // Still checking, or all is well: the status card says nothing more. The empty markers keep
+  // the three states distinct to assistive tooling and tests without drawing a row.
+  let rows: ReactNode = null;
+  let quiet: "checking" | "clear" | null = null;
+  if (items === null) quiet = "checking";
   else if (items.length === 0 && !locked && holdNotice)
     rows = (
       <SettingsRow
@@ -190,29 +193,37 @@ export function SystemHealthSection({ onFix }: { onFix: (target: SettingsJumpTar
         testID="settings-attention-maintenance"
       />
     );
-  else if (items.length === 0 && !locked)
-    rows = (
-      <SettingsRow
-        label="All good"
-        hint="Nothing needs your attention."
-        testID="settings-attention-clear"
-      />
-    );
-  else rows = items.map((item) => <AttentionRow key={item.id} item={item} onFix={fix} />);
+  else if (items.length === 0 && !locked) quiet = "clear";
+  else if (items.length > 0)
+    rows = items.map((item) => <AttentionRow key={item.id} item={item} onFix={fix} />);
   // While locked, say what is hidden instead of claiming all is well.
   const lockedRow = locked && items !== null ? <LockedHealthRow key="locked" /> : null;
-  // The anchor holds the Health heading too: "System needs attention" lands it at the top.
   return (
-    <View {...regionProps} nativeID={SYSTEM_HEALTH_ANCHOR_ID} dataSet={HEADING_ANCHOR}>
-      <SettingsSection title="Health" testID="settings-attention">
-        <View testID="settings-health-list">
-          <SettingsCard>
-            {rows}
-            {lockedRow}
-          </SettingsCard>
-          <OwnerUnlockDialog visible={unlockOpen} onClose={closeUnlock} />
+    <View {...regionProps} nativeID={SYSTEM_HEALTH_ANCHOR_ID} testID="settings-health-list">
+      {quiet ? <View testID={`settings-attention-${quiet}`} /> : null}
+      {rows ? (
+        <View style={settingsStyles.rowBorder} testID="settings-attention">
+          <DividedRows>{rows}</DividedRows>
         </View>
-      </SettingsSection>
+      ) : null}
+      {lockedRow ? <View style={settingsStyles.rowBorder}>{lockedRow}</View> : null}
+      <OwnerUnlockDialog visible={unlockOpen} onClose={closeUnlock} />
     </View>
+  );
+}
+
+/** Rows divided as a settings card divides them, without the card around them. */
+function DividedRows({ children }: { children: ReactNode }) {
+  return (
+    <>
+      {Children.toArray(children).map((child, index) => (
+        <View
+          key={isValidElement(child) ? child.key : index}
+          style={index ? settingsStyles.rowBorder : undefined}
+        >
+          {child}
+        </View>
+      ))}
+    </>
   );
 }

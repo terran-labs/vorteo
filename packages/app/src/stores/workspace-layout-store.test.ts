@@ -1514,6 +1514,85 @@ describe("workspace-layout-store actions", () => {
     expect(state.explorerSidebarPaneIdByWorkspace[workspaceKey]).toBe(explorerSidebarPaneId);
   });
 
+  it("going to a thread shows it alone, and each thread keeps the tabs opened beside it", async () => {
+    await AsyncStorage.removeItem("workspace-layout-state");
+    await AsyncStorage.removeItem("workspace-thread-views");
+    const workspaceKey = createWorkspaceKey();
+    type Store = ReturnType<typeof createWorkspaceLayoutStore>;
+    // The main strip: every tab outside the Explorer sidebar.
+    const strip = (store: Store) =>
+      contentTabs(collectAllTabs(store.getState().layoutByWorkspace[workspaceKey].root)).map(
+        (tab) => (tab.target.kind === "agent" ? tab.target.agentId : tab.target.kind),
+      );
+    const goTo = (store: Store, agentId: string) =>
+      store.getState().openTab({
+        workspaceKey,
+        target: { kind: "agent", agentId },
+        intent: "reveal",
+        slot: "navigation",
+      });
+    const openBeside = (store: Store, target: WorkspaceTab["target"]) =>
+      store.getState().openTab({ workspaceKey, target, intent: "reveal" });
+
+    // A layout saved by a build that added a tab for every thread visited.
+    const source = createWorkspaceLayoutStore(createDeterministicWorkspaceLayoutIds());
+    await source.persist.rehydrate();
+    openBeside(source, { kind: "agent", agentId: "old-1" });
+    openBeside(source, { kind: "terminal", terminalId: "term-1" });
+    openBeside(source, { kind: "agent", agentId: "old-2" });
+    expect(strip(source)).toEqual(["old-1", "terminal", "old-2"]);
+
+    // The pile leaves the strip on the next visit, to a thread already in it or to a new one.
+    goTo(source, "old-1");
+    expect(strip(source)).toEqual(["old-1", "terminal"]);
+    goTo(source, "a");
+    expect(strip(source)).toEqual(["a"]);
+    const tabB = goTo(source, "b");
+    expect(strip(source)).toEqual(["b"]);
+    expect(
+      findPaneById(source.getState().layoutByWorkspace[workspaceKey].root, "main")?.focusedTabId,
+    ).toBe(tabB);
+
+    // Tabs opened beside a thread stay while the owner is there, and do not follow them away.
+    openBeside(source, { kind: "agent", agentId: "beside" });
+    const splitTabId = openBeside(source, { kind: "terminal", terminalId: "term-b" });
+    source
+      .getState()
+      .splitPane(workspaceKey, { tabId: splitTabId!, targetPaneId: "main", position: "right" });
+    goTo(source, "b");
+    expect(strip(source)).toEqual(["b", "beside", "terminal"]);
+    goTo(source, "c");
+    expect(strip(source)).toEqual(["c"]);
+    expect(collectAllPanes(source.getState().layoutByWorkspace[workspaceKey].root)).toHaveLength(1);
+
+    // Returning brings the view back as it was left, split included, and the first one too.
+    goTo(source, "b");
+    expect(strip(source)).toEqual(["b", "beside", "terminal"]);
+    expect(collectAllPanes(source.getState().layoutByWorkspace[workspaceKey].root)).toHaveLength(2);
+    goTo(source, "old-1");
+    expect(strip(source)).toEqual(["old-1", "terminal"]);
+
+    // A thread opened beside another still gets its own view from the sidebar, new or saved.
+    goTo(source, "beside");
+    expect(strip(source)).toEqual(["beside"]);
+    openBeside(source, { kind: "agent", agentId: "c" });
+    goTo(source, "c");
+    expect(strip(source)).toEqual(["c"]);
+    goTo(source, "beside");
+    expect(strip(source)).toEqual(["beside", "c"]);
+
+    // Views survive a reload, and the layout blob stays readable by a build without them.
+    await vi.waitFor(async () => {
+      expect(await AsyncStorage.getItem("workspace-thread-views")).toContain("term-b");
+      expect(await AsyncStorage.getItem("workspace-layout-state")).toContain("beside");
+    });
+    const reloaded = createWorkspaceLayoutStore(createDeterministicWorkspaceLayoutIds());
+    await reloaded.persist.rehydrate();
+    expect(strip(reloaded)).toEqual(["beside", "c"]);
+    goTo(reloaded, "b");
+    expect(strip(reloaded)).toEqual(["b", "beside", "terminal"]);
+  });
+
   it("persists and rehydrates independent Changes state through validated storage", async () => {
     await AsyncStorage.removeItem("workspace-layout-state");
     const workspaceKey = createWorkspaceKey();

@@ -391,6 +391,17 @@ and container measurement while forwarding the same modal queue. Compact
 wide layouts keep local geometry. That export is
 what `patches/@gorhom+bottom-sheet+*.patch` adds.
 
+On the web, focus enters a sheet while it is still below the screen. The browser scrolls every
+box around a focused control to show it, and `overflow: hidden` does not stop that. The same patch
+therefore gives Gorhom's hosting container `overflow: clip`, which nothing can scroll. Without it a
+sheet rests above the bottom edge, with a gap under its buttons. Do not work around this in a
+screen with a delay or `preventScroll`: the container covers every sheet and every focus call,
+`autoFocus` included.
+
+Below its tallest height a sheet holds its list: a finger drags the sheet, not the list. When the
+finger lifts, Gorhom's web scroll handler used to send the held list to its top, so a tap landed on
+another row. The patch keeps the list where the touch found it, as Gorhom does on native.
+
 A sheet whose owner may veto the close (unsaved work) passes `enableDismissOnClose={false}`. Every
 close path then parks the sheet at index -1 with its content mounted; the owner hears
 `onChange(-1)`, runs its guard, and either snaps back to 0 or drops its state, which unmounts the

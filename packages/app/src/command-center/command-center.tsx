@@ -1079,7 +1079,7 @@ const styles = StyleSheet.create((theme) => ({
     paddingHorizontal: theme.spacing[2],
     borderRadius: theme.borderRadius.md,
     borderWidth: 1,
-    borderColor: theme.colors.borderAccent,
+    borderColor: theme.colors.controlBorderAccent,
     backgroundColor: theme.colors.surface2,
   },
   scopeChipLabel: {

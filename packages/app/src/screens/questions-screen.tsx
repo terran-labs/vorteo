@@ -1,17 +1,19 @@
 import { router } from "expo-router";
 import { useIsFocused } from "expo-router/react-navigation";
-import { Search, X } from "lucide-react-native";
+import { Minimize2, Search, X } from "lucide-react-native";
 import { useCallback, useMemo, useRef, useState, type ReactElement } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { MenuHeader } from "@/components/headers/menu-header";
 import { Button } from "@/components/ui/button";
 import { PressHighlight } from "@/components/ui/press-highlight";
+import { Tooltip, TooltipContent, TooltipText, TooltipTrigger } from "@/components/ui/tooltip";
 import { EditingTextInput, type EditingTextInputHandle } from "@/components/ui/text-input";
 import {
   computeExpandedQuestionsSubtitle,
   ExpandedOpenQuestionsWorkspace,
 } from "@/open-questions/expanded-modal";
+import { useQuestionFocusRequest } from "@/open-questions/focus-request";
 import { useGlobalOpenQuestionsFeed } from "@/open-questions/global-card";
 import type { Theme } from "@/styles/theme";
 
@@ -57,13 +59,54 @@ function QuestionsScreenContent(): ReactElement {
     [approvals.length, entries],
   );
 
+  // Back to the window over the page the owner came from, opened on the first waiting question.
+  const firstKey = entries[0]?.key ?? null;
+  const returnToWindow = useCallback(() => {
+    goBack();
+    if (firstKey) useQuestionFocusRequest.setState({ requestedKey: firstKey });
+  }, [firstKey, goBack]);
+
   const headerRight = useMemo(
     () => (
-      <Text style={styles.subtitleBadge} numberOfLines={1} testID="questions-screen-subtitle">
-        {subtitleText}
-      </Text>
+      <View style={styles.headerRight}>
+        <Text style={styles.subtitleBadge} numberOfLines={1} testID="questions-screen-subtitle">
+          {subtitleText}
+        </Text>
+        {firstKey ? (
+          <Tooltip enabledOnDesktop enabledOnMobile={false}>
+            <TooltipTrigger asChild>
+              <Button
+                variant="ghost"
+                size="sm"
+                leftIcon={Minimize2}
+                onPress={returnToWindow}
+                accessibilityLabel="Return questions to a window"
+                testID="questions-screen-return-to-window"
+              />
+            </TooltipTrigger>
+            <TooltipContent side="bottom">
+              <TooltipText label="Back to window" />
+            </TooltipContent>
+          </Tooltip>
+        ) : null}
+        <Tooltip enabledOnDesktop enabledOnMobile={false}>
+          <TooltipTrigger asChild>
+            <Button
+              variant="ghost"
+              size="sm"
+              leftIcon={X}
+              onPress={goBack}
+              accessibilityLabel="Close questions"
+              testID="questions-screen-close"
+            />
+          </TooltipTrigger>
+          <TooltipContent side="bottom">
+            <TooltipText label="Close" />
+          </TooltipContent>
+        </Tooltip>
+      </View>
     ),
-    [subtitleText],
+    [firstKey, goBack, returnToWindow, subtitleText],
   );
 
   const emptyAction = useMemo(
@@ -127,7 +170,13 @@ const styles = StyleSheet.create((theme) => ({
     minHeight: 0,
     backgroundColor: theme.colors.surface0,
   },
+  headerRight: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[1],
+  },
   subtitleBadge: {
+    marginRight: theme.spacing[2],
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.sm,
     fontWeight: theme.fontWeight.medium,

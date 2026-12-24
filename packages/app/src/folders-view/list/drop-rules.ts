@@ -4,6 +4,7 @@ import {
   DROP_HOST_KEEPS_NO_SPOTS,
   DROP_HOST_OFFLINE,
   MOVE_FAILED,
+  MOVE_HELPER_STAYS,
   MOVE_INTO_ITSELF,
   MOVE_TARGET_GONE,
 } from "@/folders-view/dialogs/words";
@@ -12,11 +13,7 @@ import type {
   MoveFolderInput,
   MoveThreadInput,
 } from "@/folders-view/model/actions";
-import {
-  threadWithHelpers,
-  type FolderViewRow,
-  type FolderViewThread,
-} from "@/folders-view/model/rows";
+import type { FolderViewRow, FolderViewThread } from "@/folders-view/model/rows";
 import { parseTreeFolderEntry } from "@/folders-view/model/tree-wire";
 import type { SidebarAcknowledgement } from "@/folders-view/state/sidebar-acknowledgement";
 import {
@@ -103,7 +100,7 @@ export function folderDropPlacement(input: {
 
 /** A drop as the owner's own moves, or the words that say why it is refused. */
 export type FolderDrop =
-  /** The dragged thread first, then the subagents drawn under it, which go with it. */
+  /** The dragged thread. The threads drawn under it follow it by themselves. */
   | { kind: "thread"; moves: MoveThreadInput[] }
   | { kind: "folder"; from: string | null; move: MoveFolderInput }
   | { kind: "refused"; words: string };
@@ -131,11 +128,11 @@ function staysPut(entries: readonly string[], key: string, beforeKey: string | n
 /**
  * What a drop does, judged against the tree as it is when the row lands, which may have changed
  * while it was dragged. A thread dropped in another folder is re-filed by its label and then
- * placed, and the subagents drawn under it go with it; a thread or folder dropped in its own
+ * placed, and the threads drawn under it show there with it; a thread or folder dropped in its own
  * container is only arranged; a folder dropped in another folder is a structural move. A drag
- * never says "chosen": it files a thread only when the thread lands somewhere else. Null when
- * there is nothing to send: the row would land where it is, or a subagent was dragged within its
- * starter's folder, where it is always drawn under its starter.
+ * never says "chosen": it files a thread only when the thread lands somewhere else. A thread drawn
+ * under its starter stays there: it leaves by Detach, so its drag is refused in those words. Null
+ * when there is nothing to send: the row would land where it is.
  */
 export function planFolderDrop<T extends FolderViewThread>(input: {
   dragged: FolderViewRow<T>;
@@ -155,7 +152,7 @@ export function planFolderDrop<T extends FolderViewThread>(input: {
   const position = { before: placement.beforeKey };
   if (dragged.kind === "thread") {
     const { node, under } = dragged;
-    if (under !== null && to === node.folderId) return null;
+    if (under !== null) return { kind: "refused", words: MOVE_HELPER_STAYS };
     const refusal = checkMove({ parents, moving: { kind: "thread" }, from: node.folderId, to });
     if (refusal === "target-gone") return { kind: "refused", words: REFUSAL_WORDS[refusal] };
     // Dropped on a folder's own row, the thread was given a folder and no place in it.
@@ -165,17 +162,13 @@ export function planFolderDrop<T extends FolderViewThread>(input: {
     if (placed && to === node.folderId && !node.pinned && !input.threadsStay) {
       return { kind: "refused", words: DROP_HOST_KEEPS_NO_SPOTS };
     }
-    const carried = to === node.folderId ? [node] : threadWithHelpers(node);
-    const moves = carried.map(({ thread }, index) => {
-      const move: MoveThreadInput = {
-        thread: { serverId: thread.serverId, threadId: thread.id },
-        targetFolderId: to,
-        position,
-      };
-      if (!placed || index > 0) move.sorts = true;
-      return move;
-    });
-    return { kind: "thread", moves };
+    const move: MoveThreadInput = {
+      thread: { serverId: node.thread.serverId, threadId: node.thread.id },
+      targetFolderId: to,
+      position,
+    };
+    if (!placed) move.sorts = true;
+    return { kind: "thread", moves: [move] };
   }
   const folderId = dragged.node.folder.id;
   const parent = parents.get(folderId) ?? null;
@@ -232,7 +225,6 @@ export async function applyFolderDrop(
   if (ports.paused()) return null;
   if (!ports.hostOnline()) return DROP_HOST_OFFLINE;
   if (drop.kind === "folder") return moveFolderAndCheck(drop, ports);
-  // The subagents follow their starter only once it has moved.
   for (const move of drop.moves) {
     if (!(await settleMove(ports.actions.moveThread(move)))) return MOVE_FAILED;
   }

@@ -12,6 +12,8 @@ import {
 import { PublishedImages } from "./published-images.web";
 import { useArtifactLinkOpener } from "./artifact-link-context";
 import { ArtifactLinkProvider } from "./inline-artifact";
+import { PreviewWindow } from "./preview-window";
+import { useOverlayRegistration } from "@/keyboard";
 import { previewsQueryKey } from "./use-previews";
 
 const mocks = vi.hoisted(() => ({
@@ -22,6 +24,7 @@ const mocks = vi.hoisted(() => ({
   go: vi.fn(),
   error: vi.fn(),
   markSeen: vi.fn(),
+  split: vi.fn(),
   direct: true,
 }));
 
@@ -83,6 +86,8 @@ vi.mock("@/hooks/use-action-error", () => ({ useReportActionError: () => mocks.e
 vi.mock("./use-artifact-review", () => ({
   useArtifactReview: () => ({ markSeen: mocks.markSeen }),
 }));
+// The real helper reaches the workspace layout and router, which this page does not load.
+vi.mock("./open-in-split", () => ({ useOpenPreviewInSplit: () => mocks.split }));
 vi.mock("./zoom", () => ({
   PreviewZoom: ({ initialVersionId }: { initialVersionId: string }) => initialVersionId,
 }));
@@ -242,8 +247,11 @@ it("keeps a sandboxed page mounted as review controls move and compare versions"
     expect(frame.contentWindow).toBe(browsingContext);
     await click("Open in browser");
     expect(actions.openInBrowser).toHaveBeenCalledWith(newest.id);
-    await click("Close preview");
+    await click("Open in split tab");
+    expect(mocks.split).toHaveBeenCalledWith(newest);
     expect(close).toHaveBeenCalledOnce();
+    await click("Close preview");
+    expect(close).toHaveBeenCalledTimes(2);
   } finally {
     root.unmount();
   }
@@ -331,6 +339,58 @@ it("expands the clicked publication and swipes in gallery order before measureme
     await page.getByTestId("attachment-lightbox-close").click();
     expect(close).toHaveBeenCalledOnce();
   } finally {
+    root.unmount();
+    container.remove();
+  }
+});
+
+function DialogWithPreview({ preview }: { preview: boolean }) {
+  const setScope = useOverlayRegistration({
+    keys: [],
+    active: true,
+    layer: 20,
+    onKeyDown: () => false,
+  });
+  return (
+    <div ref={setScope} tabIndex={-1}>
+      <button type="button">In dialog</button>
+      {preview ? (
+        <PreviewWindow title="Mock-up" canOpen onOpen={noop} onClose={noop} review={null}>
+          {null}
+        </PreviewWindow>
+      ) : null}
+    </div>
+  );
+}
+const noop = () => {};
+
+it("opens a preview window over a dialog without the two fighting for focus", async () => {
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  let moves = 0;
+  const count = () => {
+    moves += 1;
+  };
+  document.addEventListener("focusin", count, true);
+  try {
+    const render = (preview: boolean) =>
+      act(async () =>
+        root.render(
+          <SafeAreaProvider>
+            <DialogWithPreview preview={preview} />
+          </SafeAreaProvider>,
+        ),
+      );
+    // The dialog is open first, as the full Questions view is when a link in it is clicked.
+    await render(false);
+    await render(true);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const preview = page.getByTestId("preview-zoom").element();
+    expect(preview.contains(document.activeElement)).toBe(true);
+    expect(moves).toBeLessThan(10);
+  } finally {
+    document.removeEventListener("focusin", count, true);
     root.unmount();
     container.remove();
   }

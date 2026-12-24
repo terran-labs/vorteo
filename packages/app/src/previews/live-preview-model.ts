@@ -10,6 +10,8 @@ export type LivePreviewFilterOption = "all" | "running" | "stopped";
 
 export interface LivePreviewRowItem {
   destinations?: LivePreviewRowItem[];
+  /** Link publications are historical metadata, never proof of a running revision. */
+  publications?: PreviewVersion[];
   key: string;
   serverId: string;
   workspaceId: string | null;
@@ -593,9 +595,9 @@ function buildOrphanedReservationRow({
     workspaceId: orphan.workspaceId,
     script,
     title: orphan.service,
-    description: "Archived workspace reservation",
+    description: "Archived thread reservation",
     url: orphan.origin ?? "",
-    projectLabel: "Archived workspace",
+    projectLabel: "Archived thread",
     workspaceTitle: orphan.workspaceId,
     hostLabel,
     createdAtMs: stoppedMs,
@@ -634,7 +636,7 @@ export function collectHostLivePreviews(
     }
   }
 
-  attachServiceLinks(entry, hostLabel, rows, latestByLineage, consumedLineageKeys);
+  attachServiceLinks(entry, hostLabel, rows, latestByLineage, consumedLineageKeys, metaVersions);
 
   for (const orphan of orphanedReservations) {
     if (entry.workspaces.has(orphan.workspaceId)) continue;
@@ -650,12 +652,23 @@ function attachServiceLinks(
   rows: LivePreviewRowItem[],
   latestByLineage: ReadonlyMap<string, PreviewVersion>,
   consumed: ReadonlySet<string>,
+  versions: readonly PreviewVersion[],
 ): void {
   const services = new Map<string, LivePreviewRowItem>();
   const key = (workspaceId: string, origin: string) => JSON.stringify([workspaceId, origin]);
   for (const row of rows) {
     const origin = normalizeOrigin(row.url);
     if (row.workspaceId && origin) services.set(key(row.workspaceId, origin), row);
+  }
+  for (const version of versions) {
+    if (version.kind !== "url" || !version.workspaceId) continue;
+    const origin = normalizeOrigin(version.liveUrl);
+    if (!origin) continue;
+    const service = services.get(key(version.workspaceId, origin));
+    if (service) (service.publications ??= []).push(version);
+  }
+  for (const row of rows) {
+    row.publications?.sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.number - a.number);
   }
   for (const [lineageKey, version] of latestByLineage) {
     if (consumed.has(lineageKey) || !version.workspaceId) continue;

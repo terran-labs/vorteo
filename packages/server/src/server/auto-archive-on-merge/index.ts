@@ -17,9 +17,12 @@ export interface AutoArchiveOnMergeDependencies {
   archiveIfSafe: typeof archiveIfSafe;
   archiveThreadsIfSafe: typeof archiveThreadsIfSafe;
   resolvePath: typeof resolve;
+  now?: () => number;
 }
 
 const OPEN_PULL_REQUEST_LATCH_MAX = 1_024;
+// A stray file deleted meanwhile changes none of what a refusal is remembered by.
+const KEPT_FOR_FILES_RECHECK_MS = 10 * 60_000;
 
 const defaultDependencies: AutoArchiveOnMergeDependencies = {
   archiveIfSafe,
@@ -36,6 +39,13 @@ export function setupAutoArchiveOnMerge(
   const openPullRequestUrlsByCwd = new LRUCache<string, string>({
     max: OPEN_PULL_REQUEST_LATCH_MAX,
   });
+  // A refused loss check is not asked again until the pull request or the head commit changes,
+  // or the wait has passed.
+  const keptForFilesByCwd = new LRUCache<string, { key: string; at: number }>({
+    max: OPEN_PULL_REQUEST_LATCH_MAX,
+  });
+  const now = deps.now ?? Date.now;
+  const refusalKey = (url: string, headSha: string | undefined) => `${url}\n${headSha ?? ""}`;
 
   return options.workspaceGitService.onSnapshotUpdated((snapshot) => {
     const snapshotCwd = deps.resolvePath(snapshot.cwd);
@@ -55,6 +65,13 @@ export function setupAutoArchiveOnMerge(
     }
     if (openPullRequestUrlsByCwd.get(snapshotCwd) !== pullRequest.url) {
       openPullRequestUrlsByCwd.delete(snapshotCwd);
+      return;
+    }
+    const kept = keptForFilesByCwd.get(snapshotCwd);
+    if (
+      kept?.key === refusalKey(pullRequest.url, snapshot.git.headSha) &&
+      now() - kept.at < KEPT_FOR_FILES_RECHECK_MS
+    ) {
       return;
     }
     if (inFlightCwds.has(snapshotCwd)) {
@@ -103,12 +120,18 @@ export function setupAutoArchiveOnMerge(
           });
           if (outcome.kind === "archived") archivedThreads = true;
         } else {
-          await deps.archiveIfSafe({
+          const outcome = await deps.archiveIfSafe({
             workspaceId: workspace.workspaceId,
             snapshot: freshSnapshot,
             options,
             log,
           });
+          if (outcome === "kept-for-files") {
+            keptForFilesByCwd.set(snapshotCwd, {
+              key: refusalKey(pullRequest.url, freshSnapshot?.git.headSha),
+              at: now(),
+            });
+          }
         }
       }
       // A merged pull request acts once: a thread brought back at the merged head stays.

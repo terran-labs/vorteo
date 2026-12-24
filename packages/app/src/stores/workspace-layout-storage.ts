@@ -30,6 +30,12 @@ const WorkspaceTabTargetStorageSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("pull_request") }),
   z.strictObject({ kind: z.literal("shared_files") }),
   z.strictObject({
+    kind: z.literal("artifact_preview"),
+    agentId: z.string(),
+    versionId: z.string(),
+    title: z.string(),
+  }),
+  z.strictObject({
     kind: z.literal("file"),
     path: z.string(),
     lineStart: z.number().int().positive().optional(),
@@ -91,7 +97,7 @@ const SplitNodeStorageSchema: z.ZodType<SplitNode> = z.lazy(() =>
     }),
   ]),
 );
-const WorkspaceLayoutStorageSchema: z.ZodType<WorkspaceLayout> = z.strictObject({
+export const WorkspaceLayoutStorageSchema: z.ZodType<WorkspaceLayout> = z.strictObject({
   root: SplitNodeStorageSchema,
   focusedPaneId: z.string().nullable(),
   parentTabIdByTabId: z.record(z.string(), z.string()).optional(),

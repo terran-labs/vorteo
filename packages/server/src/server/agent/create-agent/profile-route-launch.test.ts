@@ -25,6 +25,8 @@ import {
   routeNewThreadProfile,
 } from "./profile-route-launch.js";
 import { ProfileLaunchError } from "./profile.js";
+import { projectLibraryToProviders } from "../../execution-installation/profiles/library.js";
+import { launchDelegationOff } from "../worker-limit.js";
 import { WorkerSpreadLedger, spreadWorkerLaunch } from "./worker-spread.js";
 import { pickWorkerAccount } from "../account-pool/worker-account.js";
 
@@ -1029,6 +1031,28 @@ describe("N4: a profile that crosses provider type runs the chosen entry", () =>
     },
   );
 
+  it("a saved profile with delegation off starts a thread that cannot start workers", async () => {
+    const saved = { ...reviewer, delegation: "off", workerProfileIds: [] };
+    // The Host's own conversion from the saved list to the per-provider data launches read.
+    const [workflow] = projectLibraryToProviders({ ...library, profiles: [saved] }, {}).claude!
+      .workflows;
+    expect(workflow).toMatchObject({ delegation: "off" });
+    const created = await createThroughCommand({
+      options: world({
+        order: ["claude-work"],
+        providers: [entry("claude-work", [OPUS])],
+        readings: [claudeReading("claude-work", 10, 0)],
+      }),
+      provider: "claude-work",
+      routeProfile: true,
+      workflow: workflow!,
+      profile: saved,
+    });
+    expect(created.profileLaunch?.profile.delegation).toBe("off");
+    expect(launchDelegationOff(created.profileLaunch)).toBe(true);
+    expect(created.systemPrompt).toContain("Delegation is disabled for this thread.");
+  });
+
   it("the Claude entry is out, so the Codex entry runs with its own settings and metadata", async () => {
     const options = world({
       order: ["claude-work", "codex-work"],
@@ -1307,6 +1331,10 @@ describe("helpers: a saved profile with no provider, and the owner's default pro
     withConfig?: boolean;
     /** Usage per account, and the ledger of workers already placed: spreading is wired. */
     spread?: { used: Used; ledger: WorkerSpreadLedger; gate?: () => Promise<void> };
+    /** The bare "claude" provider is switched off; its accounts are separate providers. */
+    claudeOff?: boolean;
+    /** The launch fails after its account is chosen, before a thread exists. */
+    failsAfterRouting?: boolean;
   }) {
     const options = helperWorld(input.workOut, input.claudeOut, input.spread?.used);
     const workdir = mkdtempSync(join(tmpdir(), "profile-route-helper-"));
@@ -1314,7 +1342,10 @@ describe("helpers: a saved profile with no provider, and the owner's default pro
     mkdirSync(join(workdir, "other"), { recursive: true });
     const base = MutableDaemonConfigSchema.parse({
       mcp: { injectIntoAgents: false },
-      providers: options.getSettings().providers,
+      providers: {
+        ...options.getSettings().providers,
+        ...(input.claudeOff ? { claude: { enabled: false } } : {}),
+      },
     });
     const revisions = input.revisions ?? [input.profiles ?? [reviewer]];
     let reads = 0;
@@ -1341,10 +1372,10 @@ describe("helpers: a saved profile with no provider, and the owner's default pro
       logger,
     });
     const snapshots = createProviderSnapshotManagerStub();
-    snapshots.resolveCreateConfig.mockImplementation(async ({ requestedMode, featureValues }) => ({
-      modeId: requestedMode,
-      featureValues,
-    }));
+    snapshots.resolveCreateConfig.mockImplementation(async ({ requestedMode, featureValues }) => {
+      if (input.failsAfterRouting) throw new Error("The account is not ready.");
+      return { modeId: requestedMode, featureValues };
+    });
     const dependencies: CreateAgentCommandDependencies = {
       agentManager,
       agentStorage,
@@ -1511,6 +1542,26 @@ describe("helpers: a saved profile with no provider, and the owner's default pro
         placed[provider ?? "refused"] = (placed[provider ?? "refused"] ?? 0) + 1;
       }
       expect(placed).toEqual({ "claude-work": 8, "claude-home": 4 });
+    });
+
+    it("a provider type that is switched off goes to its account with the most room", async () => {
+      // No profile: the thread names "claude" and a model, as the tool description allows.
+      const named = { profileId: undefined, provider: `claude/${OPUS}`, claudeOff: true };
+      expect(await worker(named)).toMatchObject({ provider: "claude-home", model: OPUS });
+      // A launch that fails after its account was chosen leaves no count behind. Opus left:
+      // Work 50%, Home 80%; a count left on Home would rank it below Work.
+      const close = {
+        used: { work: [50, 10], home: [20, 10] } as Used,
+        ledger: new WorkerSpreadLedger(),
+      };
+      expect(await worker({ ...named, spread: close, failsAfterRouting: true })).toMatchObject({
+        error: "The account is not ready.",
+      });
+      expect(await worker({ ...named, spread: close })).toMatchObject({ provider: "claude-home" });
+      // A named account is still that account.
+      expect(await worker({ ...named, provider: `claude-work/${OPUS}` })).toMatchObject({
+        provider: "claude-work",
+      });
     });
 
     it("launches that start at the same instant divide the same way", async () => {

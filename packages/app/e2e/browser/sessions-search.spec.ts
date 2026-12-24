@@ -100,7 +100,7 @@ async function verifyEmptySearchAndRecovery(page: Page): Promise<void> {
   await test.step("distinguishes no matches from empty history", async () => {
     await search(page, `${NONCE} kubernetes`);
     await expect(page.getByTestId("sessions-empty")).toBeVisible({ timeout: 30_000 });
-    await expect(page.getByText("No sessions match")).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByText("No threads match")).toBeVisible({ timeout: 30_000 });
 
     await page.getByText("Clear search").click();
     await expectVisibleTitles(page, [TITLES.unbilled, TITLES.billing, TITLES.terminal]);

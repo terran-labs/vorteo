@@ -1,0 +1,124 @@
+import { z } from "zod";
+
+/**
+ * The moves of a run, one per line of its record, in the order they were written. Vorteo writes
+ * a move down before making it, so a record read after a crash says what was about to happen.
+ */
+export const RUN_RECORD_FORMAT_VERSION = 1;
+
+/** A place in a graph: item indexes, with the path, side or entry taken inside a shape. */
+const place = z.string().min(1);
+
+/** Names one start of one step. No two starts in a run share a ticket. */
+export const ticketSchema = z.strictObject({
+  place,
+  try: z.number().int().min(1),
+  attempt: z.number().int().min(1),
+});
+export type Ticket = z.infer<typeof ticketSchema>;
+
+export const stepResultSchema = z.strictObject({
+  summary: z.string(),
+  /** Named values the step hands on. A list value is an array of strings. */
+  values: z.record(z.string(), z.union([z.string(), z.array(z.string())])),
+  commit: z.string().nullable(),
+  /** Files the step left behind, named from the step's own directory in the record. */
+  attachments: z.array(z.string()),
+});
+export type StepResult = z.infer<typeof stepResultSchema>;
+
+/** What a started step is tied to outside the record. */
+const stepLink = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("thread"), agentId: z.string().min(1) }),
+  z.strictObject({ kind: z.literal("queue"), agentId: z.string().min(1) }),
+  z.strictObject({ kind: z.literal("question"), questionId: z.string().min(1) }),
+  z.strictObject({ kind: z.literal("run"), runId: z.string().min(1) }),
+  z.strictObject({ kind: z.literal("command") }),
+]);
+export type StepLink = z.infer<typeof stepLink>;
+
+/** What You chose when a run waited on trouble nothing in the graph took care of. */
+const troubleAnswer = z.discriminatedUnion("choice", [
+  z.strictObject({ choice: z.literal("redo") }),
+  z.strictObject({ choice: z.literal("carry-on"), path: z.string().nullable() }),
+  z.strictObject({ choice: z.literal("more-tries"), added: z.number().int().min(1) }),
+  z.strictObject({ choice: z.literal("skip-side") }),
+]);
+export type TroubleAnswer = z.infer<typeof troubleAnswer>;
+
+const moveBody = z.discriminatedUnion("move", [
+  z.strictObject({ move: z.literal("about-to-start"), ticket: ticketSchema }),
+  z.strictObject({ move: z.literal("started"), ticket: ticketSchema, link: stepLink }),
+  z.strictObject({ move: z.literal("brief-received"), ticket: ticketSchema }),
+  z.strictObject({
+    move: z.literal("finished"),
+    ticket: ticketSchema,
+    outcome: z.string().min(1),
+    result: stepResultSchema,
+  }),
+  /** The ticket is closed with no result. A finish call that names it is refused from here on. */
+  z.strictObject({
+    move: z.literal("closed"),
+    ticket: ticketSchema,
+    why: z.enum(["stop", "stop-others"]),
+  }),
+  /**
+   * What the ticket was tied to has been told to stop. Without this, a restart would stop it
+   * again, and by then the thread may be doing something else.
+   */
+  z.strictObject({ move: z.literal("stop-made"), ticket: ticketSchema }),
+  /** The Repeat starts again at its first item. `from` is the start whose outcome carried "again". */
+  z.strictObject({
+    move: z.literal("again"),
+    repeat: place,
+    try: z.number().int().min(1),
+    from: ticketSchema,
+  }),
+  z.strictObject({
+    move: z.literal("entries-fixed"),
+    forEach: place,
+    entries: z.array(z.string()),
+  }),
+  /** A side of a Together goes no further because another side settled first. */
+  z.strictObject({ move: z.literal("side-stopped"), side: place }),
+  z.strictObject({ move: z.literal("asked-you"), place }),
+  z.strictObject({ move: z.literal("you-answered"), place, answer: troubleAnswer }),
+  z.strictObject({ move: z.literal("paused") }),
+  z.strictObject({ move: z.literal("resumed") }),
+  z.strictObject({ move: z.literal("stop-pressed") }),
+  z.strictObject({ move: z.literal("ended"), end: z.string().min(1) }),
+]);
+export type MoveBody = z.infer<typeof moveBody>;
+
+/**
+ * A line of the record: a move with its number and the time it was written. Unknown keys are
+ * refused, so a record written by a newer Vorteo is never half understood.
+ */
+export const moveSchema = z
+  .looseObject({ n: z.number().int().min(1), at: z.string().min(1) })
+  .transform(({ n, at, ...rest }, context) => {
+    const body = moveBody.safeParse(rest);
+    if (body.success) return { n, at, ...body.data };
+    for (const issue of body.error.issues) {
+      context.addIssue({ code: "custom", message: issue.message, path: [...issue.path] });
+    }
+    return z.NEVER;
+  });
+export type Move = z.infer<typeof moveSchema>;
+
+/** Written once when a run starts and never changed. */
+export const runStartSchema = z.strictObject({
+  format: z.literal(RUN_RECORD_FORMAT_VERSION),
+  runId: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/u),
+  startedAt: z.string().min(1),
+  request: z.string(),
+  directory: z.string().min(1),
+  fromCommit: z.string().nullable(),
+  /** The thread that started the run. Its questions reach You through that thread. */
+  startedBy: z.strictObject({ agentId: z.string().min(1) }),
+  /** The outer step this run does, when another run started it. */
+  inner: z.strictObject({ runId: z.string().min(1), ticket: ticketSchema }).nullable(),
+  graph: z.strictObject({ id: z.string().min(1), version: z.number().int().positive() }),
+  spendingLimitTokens: z.number().int().positive().nullable(),
+});
+export type RunStart = z.infer<typeof runStartSchema>;

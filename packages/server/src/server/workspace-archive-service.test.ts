@@ -51,6 +51,7 @@ import {
   type ArchiveDependencies,
   type ArchiveResult,
   resolveWorkspaceIdAtPath,
+  type WorktreeFilesPolicy,
 } from "./workspace-archive-service.js";
 
 import { WorkspaceAutomationBlockedError } from "./workspace-automation-gate.js";
@@ -130,6 +131,14 @@ function createGitRepo(): { tempDir: string; repoDir: string } {
     stdio: "pipe",
   });
   return { tempDir, repoDir };
+}
+
+function runGit(cwd: string, ...args: string[]): string {
+  const identity = ["-c", "user.name=Test", "-c", "user.email=test@example.com"];
+  return execFileSync("git", [...identity, "-c", "commit.gpgsign=false", ...args], {
+    cwd,
+    stdio: "pipe",
+  }).toString();
 }
 
 async function createPaseoOwnedWorktree(
@@ -301,6 +310,159 @@ describe("archiveByScope", () => {
       removedDirectory: true,
     });
     expect(existsSync(worktree.worktreePath)).toBe(false);
+  });
+
+  // A tracked "a.txt", and ignored places to put things in.
+  async function createWorktreeWithIgnoreRules() {
+    const { tempDir, repoDir } = createGitRepo();
+    writeFileSync(path.join(repoDir, ".gitignore"), ".env\nnode_modules/\ntarget/\nvenv/\n");
+    writeFileSync(path.join(repoDir, "a.txt"), "a");
+    runGit(repoDir, "add", ".");
+    runGit(repoDir, "commit", "-m", "files");
+    const paseoHome = path.join(tempDir, ".paseo");
+    const { worktreePath } = await createPaseoOwnedWorktree(repoDir, paseoHome, "work");
+    const deps = createArchiveDeps({
+      paseoHome,
+      activeWorkspaces: [{ workspaceId: "ws", cwd: worktreePath, kind: "worktree" }],
+    });
+    const archive = (worktreeFiles?: WorktreeFilesPolicy) =>
+      archiveByScope(deps, {
+        scope: { kind: "workspace", workspaceId: "ws" },
+        requestId: "req-loss",
+        worktreeFiles,
+      });
+    return { deps, repoDir, worktreePath, archive };
+  }
+
+  test.each<[string, string, (worktree: string) => void]>([
+    ["an ignored file", ".env", (worktree) => writeFileSync(path.join(worktree, ".env"), "A=1")],
+    ["a new file", "new.txt", (worktree) => writeFileSync(path.join(worktree, "new.txt"), "x")],
+    ["an edit", "a.txt", (worktree) => writeFileSync(path.join(worktree, "a.txt"), "changed")],
+    [
+      "an edit Git was told to overlook",
+      "a.txt",
+      (worktree) => {
+        runGit(worktree, "update-index", "--skip-worktree", "a.txt");
+        writeFileSync(path.join(worktree, "a.txt"), "local");
+      },
+    ],
+    [
+      "a commit on no branch",
+      "1 commit(s) on no branch",
+      (worktree) => {
+        runGit(worktree, "checkout", "--detach");
+        runGit(worktree, "commit", "--allow-empty", "-m", "only here");
+      },
+    ],
+    [
+      "a repository of its own",
+      ".git/",
+      (worktree) => {
+        rmSync(path.join(worktree, ".git"));
+        runGit(worktree, "init");
+        runGit(worktree, "add", ".");
+        runGit(worktree, "commit", "-m", "only here");
+      },
+    ],
+    [
+      "an ignored file beside a branch without commits",
+      ".env",
+      (worktree) => {
+        runGit(worktree, "checkout", "--orphan", "empty");
+        writeFileSync(path.join(worktree, ".env"), "A=1");
+      },
+    ],
+    [
+      "changes a merge set aside",
+      "autostash",
+      (worktree) => {
+        runGit(worktree, "commit", "--allow-empty", "-m", "ours");
+        runGit(worktree, "branch", "theirs", "HEAD~1");
+        runGit(worktree, "checkout", "theirs");
+        runGit(worktree, "commit", "--allow-empty", "-m", "theirs");
+        runGit(worktree, "checkout", "work");
+        writeFileSync(path.join(worktree, "a.txt"), "set aside");
+        runGit(worktree, "merge", "--autostash", "--no-commit", "-s", "ours", "theirs");
+      },
+    ],
+    [
+      "an ignored folder whose cache mark is not the standard's",
+      "target/",
+      (worktree) => {
+        mkdirSync(path.join(worktree, "target"));
+        writeFileSync(path.join(worktree, "target", "CACHEDIR.TAG"), "mine");
+      },
+    ],
+    [
+      "a repository inside it",
+      "tool/",
+      (worktree) => {
+        const nested = path.join(worktree, "tool");
+        mkdirSync(nested);
+        runGit(nested, "init");
+        writeFileSync(path.join(nested, "file"), "x");
+      },
+    ],
+  ])("archives the record and keeps a worktree with %s", async (_what, named, arrange) => {
+    const { worktreePath, archive } = await createWorktreeWithIgnoreRules();
+    arrange(worktreePath);
+
+    const result = await archive();
+
+    assertArchiveResult(result, { archivedWorkspaceIds: ["ws"], removedDirectory: false });
+    expect(result.directoryLeftBehind?.reason).toContain(named);
+    expect(existsSync(worktreePath)).toBe(true);
+  });
+
+  test("removes a worktree that holds only what a tool makes again and keeps its branch", async () => {
+    const { repoDir, worktreePath, archive } = await createWorktreeWithIgnoreRules();
+    for (const [directory, file, content] of [
+      ["node_modules", "index.js", "x"],
+      ["target", "CACHEDIR.TAG", "Signature: 8a477f597d28d172789f06886806bc55\n"],
+      ["target", "program", "x"],
+      ["venv", "pyvenv.cfg", "home = /usr/bin\nversion = 3.14.0\n"],
+      ["venv", "python", "x"],
+    ] as const) {
+      mkdirSync(path.join(worktreePath, directory), { recursive: true });
+      writeFileSync(path.join(worktreePath, directory, file), content);
+    }
+    // A submodule left out by a sparse checkout has no folder.
+    const head = runGit(worktreePath, "rev-parse", "HEAD").trim();
+    runGit(worktreePath, "update-index", "--add", "--cacheinfo", `160000,${head},library`);
+    runGit(worktreePath, "commit", "-m", "submodule");
+    runGit(worktreePath, "update-index", "--skip-worktree", "library");
+
+    assertArchiveResult(await archive("require_safe"), {
+      archivedWorkspaceIds: ["ws"],
+      removedDirectory: true,
+    });
+    expect(existsSync(worktreePath)).toBe(false);
+    expect(runGit(repoDir, "branch", "--list", "work")).toContain("work");
+  });
+
+  test("refuses before archiving anything, and deletes the files only when told to", async () => {
+    const { deps, worktreePath, archive } = await createWorktreeWithIgnoreRules();
+    writeFileSync(path.join(worktreePath, ".env"), "A=1");
+
+    await expect(archive("require_safe")).rejects.toThrow(/\.env.*nothing was archived/);
+    expect(deps.activeWorkspaces).toHaveLength(1);
+    expect(existsSync(path.join(worktreePath, ".env"))).toBe(true);
+
+    assertArchiveResult(await archive("discard"), {
+      archivedWorkspaceIds: ["ws"],
+      removedDirectory: true,
+    });
+    expect(existsSync(worktreePath)).toBe(false);
+  });
+
+  test("keeps even a clean worktree when asked to", async () => {
+    const { worktreePath, archive } = await createWorktreeWithIgnoreRules();
+
+    assertArchiveResult(await archive("keep"), {
+      archivedWorkspaceIds: ["ws"],
+      removedDirectory: false,
+    });
+    expect(existsSync(worktreePath)).toBe(true);
   });
 
   test("workspace scope archives the record but leaves a plugin-placed directory whose marker is gone", async () => {

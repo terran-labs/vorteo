@@ -9,7 +9,10 @@ import { hasCreditsBalance, paidModeReadable } from "@getpaseo/protocol/paid-usa
 export { hasCreditsBalance, paidModeReadable };
 
 /** A model gateway account: every turn is paid per use. */
-export function isGatewayAccount(providerId: string, settings: MutableDaemonConfig): boolean {
+export function isGatewayAccount(
+  providerId: string,
+  settings: Pick<MutableDaemonConfig, "providers">,
+): boolean {
   const override = settings.providers?.[providerId] as { gateway?: unknown } | undefined;
   return override?.gateway !== undefined || providerId.startsWith("gateway-account-");
 }

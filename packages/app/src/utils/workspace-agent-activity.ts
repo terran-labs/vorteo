@@ -11,6 +11,7 @@ import {
   type SidebarStateBucket,
   type SidebarStatusKeyState,
 } from "./sidebar-agent-state";
+import { createThreadStateEntryTracker } from "./thread-state-entry";
 
 export interface WorkspaceAgentActivity {
   agentId: string;
@@ -87,13 +88,19 @@ export interface WorkspaceThreadRow {
   state: SidebarStatusKeyState;
   openQuestions: number;
   migratedFromDev?: boolean;
-  /** When it entered its state, as far as the app knows: newest first within a state. */
+  /**
+   * When it entered its state (`thread-state-entry`): newest first within a state. Work inside a
+   * state does not change it, so a working thread keeps its place.
+   */
   enteredAt: Date;
   /** When the usage limit of a `quota_held` thread resets, when the provider said. */
   quotaResetsAt?: string | null;
   /** The account a `quota_held` thread waits on. */
   quotaProvider?: string | null;
 }
+
+/** Holds each thread line in its place within its state while the thread works. */
+const threadRowEntries = createThreadStateEntryTracker();
 
 const NO_PENDING_ARCHIVE: ReadonlySet<string> = new Set();
 const NO_THREAD_ROWS: readonly WorkspaceThreadRow[] = [];
@@ -157,7 +164,7 @@ function threadRow(
     state,
     openQuestions: openQuestionCount(agent.questions),
     migratedFromDev: isMigratedFromDevAgent(agent),
-    enteredAt: agent.attentionTimestamp ?? agent.updatedAt,
+    enteredAt: threadRowEntries.enteredAt(agent.id, state, agent),
     ...(held
       ? { quotaResetsAt: agent.usageLimitHold?.resetsAt ?? null, quotaProvider: agent.provider }
       : {}),
@@ -174,7 +181,19 @@ function compareThreadRows(left: WorkspaceThreadRow, right: WorkspaceThreadRow):
 
 type ThreadRowsByWorkspace = ReadonlyMap<string, readonly WorkspaceThreadRow[]>;
 
-const threadRowIndexes = new WeakMap<ReadonlyMap<string, Agent>, ThreadRowsByWorkspace>();
+interface ThreadRowIndex {
+  threads: ThreadRowsByWorkspace;
+  /** The threads started by another thread of their own workspace, which have no row of their own. */
+  helpers: ThreadRowsByWorkspace;
+}
+
+const threadRowIndexes = new WeakMap<ReadonlyMap<string, Agent>, ThreadRowIndex>();
+
+function addToWorkspace(byWorkspace: Map<string, Agent[]>, workspaceId: string, agent: Agent) {
+  const list = byWorkspace.get(workspaceId);
+  if (list) list.push(agent);
+  else byWorkspace.set(workspaceId, [agent]);
+}
 
 /*
  * Every workspace row in the sidebar asks for its threads: the count on the row, the lines under
@@ -186,10 +205,11 @@ const threadRowIndexes = new WeakMap<ReadonlyMap<string, Agent>, ThreadRowsByWor
  * Pending archives are left out of the index on purpose. Each asker holds its own pending set,
  * so keying on it would rebuild the index per asker; `buildWorkspaceThreadRows` filters instead.
  */
-function threadRowsByWorkspace(agents: ReadonlyMap<string, Agent>): ThreadRowsByWorkspace {
+function threadRowIndex(agents: ReadonlyMap<string, Agent>): ThreadRowIndex {
   const cached = threadRowIndexes.get(agents);
   if (cached) return cached;
   const threads = new Map<string, Agent[]>();
+  const helpers = new Map<string, Agent[]>();
   const workingSubagents: Agent[] = [];
   const safetyStopSubagents: Agent[] = [];
   const waitingCreators = new Set<string>();
@@ -202,9 +222,9 @@ function threadRowsByWorkspace(agents: ReadonlyMap<string, Agent>): ThreadRowsBy
     if (!agent.workspaceId) continue;
     const parentAgent = agent.parentAgentId ? agents.get(agent.parentAgentId) : undefined;
     if (isWorkspaceRootAgent(agent, parentAgent)) {
-      const workspaceThreads = threads.get(agent.workspaceId);
-      if (workspaceThreads) workspaceThreads.push(agent);
-      else threads.set(agent.workspaceId, [agent]);
+      addToWorkspace(threads, agent.workspaceId, agent);
+    } else {
+      addToWorkspace(helpers, agent.workspaceId, agent);
     }
     if (agent.parentAgentId) {
       if (hasPendingSafetyStop(agent)) safetyStopSubagents.push(agent);
@@ -224,9 +244,9 @@ function threadRowsByWorkspace(agents: ReadonlyMap<string, Agent>): ThreadRowsBy
       withSafetyStopSubagents.add(thread.id);
     }
   }
-  const index = new Map<string, readonly WorkspaceThreadRow[]>();
+  const threadRows = new Map<string, readonly WorkspaceThreadRow[]>();
   for (const [workspaceId, workspaceThreads] of threads) {
-    index.set(
+    threadRows.set(
       workspaceId,
       workspaceThreads
         .map((agent) =>
@@ -240,6 +260,17 @@ function threadRowsByWorkspace(agents: ReadonlyMap<string, Agent>): ThreadRowsBy
         .sort(compareThreadRows),
     );
   }
+  // A helper's row shows its own state: the threads under it have rows of their own beside it.
+  const helperRows = new Map<string, readonly WorkspaceThreadRow[]>();
+  for (const [workspaceId, workspaceHelpers] of helpers) {
+    helperRows.set(
+      workspaceId,
+      workspaceHelpers
+        .map((agent) => threadRow(agent, false, false, waitingCreators.has(agent.id)))
+        .sort(compareThreadRows),
+    );
+  }
+  const index = { threads: threadRows, helpers: helperRows };
   threadRowIndexes.set(agents, index);
   return index;
 }
@@ -256,7 +287,22 @@ export function buildWorkspaceThreadRows(
   workspaceId: string,
   pendingArchive: ReadonlySet<string> = NO_PENDING_ARCHIVE,
 ): readonly WorkspaceThreadRow[] {
-  const rows = threadRowsByWorkspace(agents).get(workspaceId) ?? NO_THREAD_ROWS;
+  const rows = threadRowIndex(agents).threads.get(workspaceId) ?? NO_THREAD_ROWS;
+  if (pendingArchive.size === 0) return rows;
+  return rows.filter((row) => !pendingArchive.has(row.agentId));
+}
+
+/**
+ * The threads of a workspace that another thread of the same workspace started, each in its own
+ * state. They are not the workspace's own threads; a list that draws them puts each under the
+ * thread that started it. Read-only, from the same walk as `buildWorkspaceThreadRows`.
+ */
+export function buildWorkspaceHelperRows(
+  agents: ReadonlyMap<string, Agent>,
+  workspaceId: string,
+  pendingArchive: ReadonlySet<string> = NO_PENDING_ARCHIVE,
+): readonly WorkspaceThreadRow[] {
+  const rows = threadRowIndex(agents).helpers.get(workspaceId) ?? NO_THREAD_ROWS;
   if (pendingArchive.size === 0) return rows;
   return rows.filter((row) => !pendingArchive.has(row.agentId));
 }

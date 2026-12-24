@@ -38,7 +38,7 @@ export function DevelopmentConsoleErrorNotice() {
       title="Development console error"
       description={reports[reports.length - 1].split("\n")[0].slice(0, 180)}
       onDismiss={dismissConsoleErrors}
-      actions={[{ label: "Open workspace", onPress: openDraft }]}
+      actions={[{ label: "Open thread", onPress: openDraft }]}
       testID="development-console-error"
     />
   );

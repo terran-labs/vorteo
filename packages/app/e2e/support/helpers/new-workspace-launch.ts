@@ -141,7 +141,7 @@ export async function expectLaunchTriggerLabel(page: Page, label: string): Promi
 }
 
 export async function expectChatLaunchSelected(page: Page): Promise<void> {
-  await expectLaunchTriggerLabel(page, "Chat");
+  await expectLaunchTriggerLabel(page, "Thread");
   await expectChatComposerActive(page);
 }
 
