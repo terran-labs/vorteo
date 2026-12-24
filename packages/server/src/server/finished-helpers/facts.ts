@@ -126,6 +126,17 @@ function ownerTookPart(thread: StoredAgentRecord, index: HelperIndex): boolean {
   );
 }
 
+/**
+ * Which handling of the last result the quiet hours start from. Null while nobody has dealt with
+ * it, and another value starts the hours again. This is the only place that decides it. Today a
+ * result is dealt with once it was read. No record says when that was, so the hours start when
+ * this daemon first sees it.
+ */
+function resultHandled(thread: StoredAgentRecord, live: LiveThread | undefined): string | null {
+  const unread = live ? live.attention.requiresAttention : thread.requiresAttention;
+  return unread ? null : "read";
+}
+
 /** A label alone proves nothing: anybody can write one. The daemon recorded the creator itself. */
 function starterOf(thread: StoredAgentRecord, serverId: string): HelperThread["startedBy"] {
   const parent = getParentAddressFromLabels(thread.labels, serverId);
@@ -217,7 +228,7 @@ export function takePicture(
       startedBy: starterOf(thread, sources.serverId),
       ownerTookPart: ownerTookPart(thread, index),
       hold: holdOf(thread, loaded, sources.hasInFlightRun(id)),
-      unread: Boolean(loaded ? loaded.attention.requiresAttention : thread.requiresAttention),
+      resultHandled: resultHandled(thread, loaded) !== null,
       lastTurn: turn?.ended,
       goal,
       openTasks: openItems(thread.tasks) + openItems(loaded?.tasks) + (openProviderTasks ?? 1),
@@ -260,9 +271,12 @@ export function takePicture(
     signsOfLife(agentId) {
       const thread = records.get(agentId);
       const answers = (thread?.questions ?? []).map(({ answeredAt }) => answeredAt ?? "");
-      return [memory.seen(agentId).turn?.at, ...answers, ...(thread ? runEndsOf(thread) : [])].join(
-        " ",
-      );
+      return [
+        memory.seen(agentId).turn?.at,
+        thread && resultHandled(thread, live.get(agentId)),
+        ...answers,
+        ...(thread ? runEndsOf(thread) : []),
+      ].join(" ");
     },
   };
 }

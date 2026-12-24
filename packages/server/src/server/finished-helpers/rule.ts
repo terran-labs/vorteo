@@ -13,8 +13,8 @@ export interface HelperThread {
   ownerTookPart: boolean;
   /** Vorteo's shared rule for a finished worker, as Clear finished uses it. */
   hold: WorkerHold | null;
-  /** It ended or asked something that nobody has looked at yet. */
-  unread: boolean;
+  /** Its result was dealt with. See `resultHandled` for what counts, and when. */
+  resultHandled: boolean;
   /** How its last turn ended. Undefined when this daemon did not see it end. */
   lastTurn: "completed" | "canceled" | "failed" | undefined;
   /** Undefined when nobody knows. */
@@ -39,7 +39,7 @@ export type KeepReason =
   | "not-a-helper"
   | "owner-took-part"
   | "not-finished"
-  | "unread"
+  | "result-open"
   | "turn-not-completed"
   | "open-tasks"
   | "open-goal"
@@ -60,7 +60,7 @@ export function reasonToKeep(thread: HelperThread): KeepReason | null {
   if (thread.startedBy !== "thread") return "not-a-helper";
   if (thread.ownerTookPart) return "owner-took-part";
   if (thread.hold !== null) return "not-finished";
-  if (thread.unread) return "unread";
+  if (!thread.resultHandled) return "result-open";
   if (thread.lastTurn !== "completed") return "turn-not-completed";
   if (thread.openTasks > 0) return "open-tasks";
   if (thread.goal !== "none" && thread.goal !== "complete") return "open-goal";

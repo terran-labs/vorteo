@@ -7,7 +7,7 @@ const finished: HelperThread = {
   startedBy: "thread",
   ownerTookPart: false,
   hold: null,
-  unread: false,
+  resultHandled: true,
   lastTurn: "completed",
   goal: "none",
   openTasks: 0,
@@ -36,7 +36,7 @@ test.each<[string, Partial<HelperThread>, KeepReason | null]>([
   ["it is working", { hold: "working" }, "not-finished"],
   ["it failed", { hold: "failed" }, "not-finished"],
   ["it waits for a usage limit", { hold: "waiting" }, "not-finished"],
-  ["its result is not read yet", { unread: true }, "unread"],
+  ["its result is still open", { resultHandled: false }, "result-open"],
   ["its last turn was stopped", { lastTurn: "canceled" }, "turn-not-completed"],
   ["nobody saw its last turn end", { lastTurn: undefined }, "turn-not-completed"],
   // 4. Checklist and goal are complete.
