@@ -3,7 +3,7 @@ import type { Logger } from "pino";
 import { z } from "zod";
 import { writeJsonFileAtomic } from "../../atomic-file.js";
 import type { ProviderUsage } from "../../messages.js";
-import { KEPT_READING_DETAIL } from "../../../services/quota-fetcher/last-good-readings.js";
+import { KEPT_READING_DETAIL } from "../../../services/quota-fetcher/kept-reading.js";
 
 /**
  * The turn-failure code a provider stamps when the account's sign-in itself was rejected. Claude

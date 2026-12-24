@@ -4,7 +4,7 @@ import type { ProviderOverride } from "@getpaseo/protocol/provider-config";
 import type { StoredAgentRecord } from "../agent-storage.js";
 import { hasAccountOrderCandidate, type AccountOrderTurnOptions } from "./owner-send.js";
 import { readSharedAccountOrder } from "./shared-order.js";
-import { KEPT_READING_DETAIL } from "../../../services/quota-fetcher/last-good-readings.js";
+import { KEPT_READING_DETAIL } from "../../../services/quota-fetcher/kept-reading.js";
 
 // The money boundary: with the thread's own account out, the mover picks the next account in the
 // order only when it is a Claude web sign-in on Anthropic's address with a measured Pro or Max
