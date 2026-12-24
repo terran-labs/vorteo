@@ -631,6 +631,7 @@ function createSessionForWorkspaceTests(
     generateWorkspaceName?: () => Promise<GeneratedWorkspaceName | null>;
     workspaceLock?: SessionOptions["workspaceLock"];
     principalId?: SessionOptions["principalId"];
+    clientId?: string;
     clientType?: SessionOptions["clientType"];
     executionNodes?: SessionOptions["executionNodes"];
   } = {},
@@ -720,7 +721,7 @@ function createSessionForWorkspaceTests(
       messageReceipts: createMessageReceiptsStub(),
       agentMessages: createAgentMessageDeliveryStub(),
       creationService: createTestCreationService(),
-      clientId: "test-client",
+      clientId: options.clientId ?? "test-client",
       ...(options.principalId !== undefined ? { principalId: options.principalId } : {}),
       clientType: options.clientType,
       executionNodes: options.executionNodes,
@@ -4196,6 +4197,191 @@ test("legacy unscoped fetch_agents keeps global workspace behavior", async () =>
     "legacy-active",
     "legacy-archived-workspace",
   ]);
+});
+
+describe("the Nova bridge's repeated full listing", () => {
+  const bridge = { clientId: "nova-bridge-1", clientType: "mcp" as const };
+  const thread = (id: string, minute: number, extra: Partial<AgentSnapshotPayload> = {}) => ({
+    ...makeAgent({
+      id,
+      cwd: REPO_CWD,
+      workspaceId: "ws-repo-running",
+      status: "idle",
+      updatedAt: `2026-03-01T12:0${minute}:00.000Z`,
+    }),
+    ...extra,
+  });
+
+  /** A session over the given threads. Each socket's answers come back to the caller that asked. */
+  function openListing(
+    client: { clientId: string; clientType: "mcp" | "cli" },
+    threads: { current: AgentSnapshotPayload[] },
+  ) {
+    const answers = new Map<string, { ids: string[]; nextCursor: string | null }>();
+    const receive = (message: SessionOutboundMessage) => {
+      if (message.type !== "fetch_agents_response") return;
+      const { requestId, entries, pageInfo } = message.payload;
+      answers.set(requestId, {
+        ids: entries.map((entry) => entry.agent.id),
+        nextCursor: pageInfo.hasMore ? pageInfo.nextCursor : null,
+      });
+    };
+    const session = createSessionForWorkspaceTests({
+      ...client,
+      onMessage: receive,
+      onMessageToSource: (_source, message) => receive(message),
+    });
+    session.buildProjectPlacementForWorkspaceId = async () => ({
+      projectKey: REPO_CWD,
+      projectName: "repo",
+      checkout: { cwd: REPO_CWD, isGit: false },
+    });
+    session.listAgentPayloads = async () => threads.current;
+    let requests = 0;
+    const ask = async (socket: object, cursor?: string, limit = 2) => {
+      const requestId = `list-${++requests}`;
+      await session.handleMessage(
+        {
+          type: "fetch_agents_request",
+          requestId,
+          filter: { includeArchived: true },
+          page: { limit, ...(cursor ? { cursor } : {}) },
+        },
+        socket,
+      );
+      return answers.get(requestId)!;
+    };
+    /** Reads pages the way the bridge does, until the Host says there are no more. */
+    const walk = async (socket: object, limit = 2) => {
+      const ids: string[] = [];
+      let cursor: string | undefined;
+      do {
+        const page = await ask(socket, cursor, limit);
+        ids.push(...page.ids);
+        cursor = page.nextCursor ?? undefined;
+      } while (cursor);
+      return ids;
+    };
+    return { session, ask, walk };
+  }
+
+  const three = () => [thread("a", 3), thread("b", 2), thread("c", 1)];
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  test("a repeat carries every new, changed, moved, asking or archived thread and nothing else", async () => {
+    const threads = { current: three() };
+    const { walk } = openListing(bridge, threads);
+    const socket = {};
+    expect(await walk(socket)).toEqual(["a", "b", "c"]);
+    expect(await walk(socket)).toEqual([]);
+
+    threads.current = [...three(), thread("new", 0)];
+    expect(await walk(socket)).toEqual(["new"]);
+
+    // None of these moves the thread's updated time, so only the thread itself shows the change.
+    const permission = makeAgent({
+      id: "b",
+      cwd: REPO_CWD,
+      status: "idle",
+      updatedAt: "2026-03-01T12:02:00.000Z",
+      pendingPermissions: 1,
+    }).pendingPermissions;
+    const changes: Partial<AgentSnapshotPayload>[] = [
+      { pendingPermissions: permission },
+      { workspaceId: "ws-elsewhere" },
+      { archivedAt: "2026-03-01T12:09:00.000Z" },
+      { tasks: [{ id: "t", text: "Ship", completed: false }] },
+      { attentionReason: "error", attentionTimestamp: "2026-03-01T12:09:00.000Z" },
+    ];
+    for (const change of changes) {
+      threads.current = [thread("a", 3), thread("b", 2, change), thread("c", 1)];
+      expect(await walk(socket)).toEqual(["b"]);
+      expect(await walk(socket)).toEqual([]);
+    }
+
+    // A deleted thread is in neither answer; the next full list simply no longer has it.
+    threads.current = [thread("a", 3), thread("c", 1)];
+    expect(await walk(socket)).toEqual([]);
+    expect(await walk({})).toEqual(["a", "c"]);
+  });
+
+  test("a reconnect, a second bridge and every other caller still get the full list", async () => {
+    const threads = { current: three() };
+    const first = openListing(bridge, threads);
+    const socket = {};
+    await first.walk(socket);
+    expect(await first.walk(socket)).toEqual([]);
+
+    // Asked right after the first bridge finished, and on the same socket object, so only the
+    // session keeps the two apart.
+    const second = openListing({ ...bridge, clientId: "nova-bridge-2" }, threads);
+    expect(await second.walk(socket)).toEqual(["a", "b", "c"]);
+    expect(await first.walk(socket)).toEqual([]);
+    expect(await first.walk({})).toEqual(["a", "b", "c"]);
+
+    // The installation's restart check sends the same request to find running threads.
+    for (const client of [
+      { clientId: "installation-1", clientType: "cli" as const },
+      { clientId: "nova-bridge-1", clientType: "cli" as const },
+      { clientId: "other-tool", clientType: "mcp" as const },
+    ]) {
+      const other = openListing(client, threads);
+      await other.walk(socket);
+      expect(await other.walk(socket)).toEqual(["a", "b", "c"]);
+    }
+  });
+
+  test("any doubt about what the bridge received brings the full list back", async () => {
+    const threads = { current: three() };
+    const { session, ask, walk } = openListing(bridge, threads);
+    const socket = {};
+
+    // It stopped after the first page.
+    await ask(socket);
+    expect(await walk(socket)).toEqual(["a", "b", "c"]);
+    expect(await walk(socket)).toEqual([]);
+
+    // Another page size.
+    expect(await walk(socket, 3)).toEqual(["a", "b", "c"]);
+    expect(await walk(socket, 3)).toEqual([]);
+
+    // More changes than fit on one page: the unchanged first thread is listed again too.
+    expect(await walk(socket)).toEqual(["a", "b", "c"]);
+    threads.current = [
+      thread("a", 3),
+      thread("b", 2, { status: "running" }),
+      thread("c", 1, { status: "running" }),
+      thread("d", 0),
+    ];
+    expect(await walk(socket)).toEqual(["a", "b", "c", "d"]);
+    expect(await walk(socket)).toEqual([]);
+
+    // Two reads at once: the bridge gave up on the first, whose late answer must not count.
+    let releaseFirst = () => {};
+    const held = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    session.listAgentPayloads = async () => {
+      session.listAgentPayloads = async () => threads.current;
+      await held;
+      return threads.current;
+    };
+    const abandoned = ask(socket);
+    const retried = await ask(socket);
+    expect(retried.ids).toEqual(["a", "b"]);
+    releaseFirst();
+    await abandoned;
+    expect(await walk(socket)).toEqual(["a", "b", "c", "d"]);
+    expect(await walk(socket)).toEqual([]);
+
+    // Five minutes after the last full list began.
+    const now = Date.now();
+    vi.spyOn(Date, "now").mockReturnValue(now + 5 * 60_000);
+    expect(await walk(socket)).toEqual(["a", "b", "c", "d"]);
+  });
 });
 
 test("fetch_agent_history_request pages archived historical rows separately", async () => {
