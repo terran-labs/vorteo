@@ -1168,9 +1168,10 @@ test("prepareProviderAccounts requires genericAccountCreation and dispatches gen
 
     client.createProviderAccount.mockClear();
     genericSupported = false;
-    await expect(environment.prepareProviderAccounts([withOptions])).rejects.toThrow(
-      "Update the daemon before creating shared account bindings.",
-    );
+    // A daemon too old for one account names that account; it no longer refuses the others.
+    await expect(environment.prepareProviderAccounts([withOptions])).resolves.toEqual([
+      withOptions.id,
+    ]);
     expect(client.createProviderAccount).not.toHaveBeenCalled();
 
     // Unbound environments do not block or require genericAccountCreation.

@@ -1,0 +1,14 @@
+### Fixes
+
+- One managed account that cannot be prepared on a computer no longer stops the other accounts and shared settings there. The account is named once per revision in the coordinator log, the environment reports an unavailable account, and the others are prepared and applied.
+- A plugin provider whose id a local account already uses no longer stops every shared setting on that computer. That provider is left out of the shared list there and named in the log.
+- A metadata account chosen while it was unusable on a computer is used again as soon as it returns, without waiting for another settings change.
+
+### Known limitations
+
+- When an account cannot be prepared but its local connection already matches its definition, nothing is written to that computer until it prepares. Shared settings are never written to a connection that preparation refused, so that one case still holds the computer back.
+- Settings does not yet name the account or plugin provider, or offer to exclude it on that computer. The log and the existing unavailable-account status are the only signs.
+
+## Maintenance review
+
+Server only; no protocol, app or storage change. Follows the provider-skip fix and closes the two routes its note left open, plus the metadata gap its reader found. `SettingsEnvironment.prepareProviderAccounts` now resolves with the ids of the definitions it could not prepare and rejects only when the environment could prepare none; the runtime catches per definition and rechecks readiness after each failure. `prepareAccounts` in `execution-installation/settings/service.ts` keeps the retry delay, records the unprepared accounts with it, and lets the pass continue; a switched-off account that cannot be prepared is retried but not reported. `unappliedStatus` names unprepared and skipped definitions together and returns "hold" when an unprepared account's local entry would still receive policy, which records `account_binding_unavailable` and writes nothing. A true per-definition hold is not possible without a daemon change: the daemon applies the whole definition list it is sent and its admission check compares the result with the installation's own projection. `enrollInstallationPluginProviders` leaves out a registration whose id a local account, another runtime or another shared identity already holds and reports it through `onConflict` instead of throwing; leaving it out adds no binding, and an unclaimed local entry is switched off by projection as before. `environmentCopiesSettled` also compares the raw metadata provider ids, since a placeholder and the real local id read as the same shared reference. Tests extend `service.test.ts`, `providers.test.ts` and `runtime.test.ts`; three assertions that expected the old refusals now expect the registration or account to be left out. Inventory: "Shared installation settings". README overview and onboarding are unchanged.

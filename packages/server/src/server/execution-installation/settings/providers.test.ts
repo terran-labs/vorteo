@@ -487,10 +487,9 @@ test("only authenticated built-ins enroll without a configured source or local o
   expect(
     enrollInstallationPluginProviders({ ...input, providers: { grok: { removed: true } } }),
   ).toEqual([]);
+  // A local account already uses the built-in's id: the registration is left out, not refused.
   for (const grok of [{ extends: "codex" }, { installationAccountId: accountId }]) {
-    expect(() => enrollInstallationPluginProviders({ ...input, providers: { grok } })).toThrow(
-      "conflicting local account",
-    );
+    expect(enrollInstallationPluginProviders({ ...input, providers: { grok } })).toEqual([]);
   }
   settings.resourceExclusions.host = {
     terminalProfileIds: [],
@@ -542,18 +541,22 @@ test("plugin enrollment requires an approved running source and rejects local ac
       plugins: [{ ...plugin, installation: undefined }],
     }),
   ).toEqual([]);
-  expect(() =>
-    enrollInstallationPluginProviders({
-      ...input,
-      providers: { "plugin-runtime": { extends: "codex", label: "Different account" } },
-    }),
-  ).toThrow("conflicting local account");
-  expect(() =>
-    enrollInstallationPluginProviders({
-      ...input,
-      providers: { "plugin-runtime": { installationAccountId: accountId } },
-    }),
-  ).toThrow("conflicting local account");
+  // A local account that already uses the plugin provider's id is left out and named. It
+  // once failed the whole environment, which then received no shared settings.
+  const conflicts: string[] = [];
+  for (const shadow of [
+    { extends: "codex", label: "Different account" },
+    { installationAccountId: accountId },
+  ]) {
+    expect(
+      enrollInstallationPluginProviders({
+        ...input,
+        providers: { "plugin-runtime": shadow },
+        onConflict: (id) => conflicts.push(id),
+      }),
+    ).toEqual([]);
+  }
+  expect(conflicts).toEqual(["plugin/approved/plugin-runtime", "plugin/approved/plugin-runtime"]);
   settings.resourceExclusions.host = {
     terminalProfileIds: [],
     metadataProviderIds: [],
