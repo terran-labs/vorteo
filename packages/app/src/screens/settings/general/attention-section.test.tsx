@@ -93,6 +93,7 @@ vi.mock("@/execution-installation/settings", () => ({ useInstallationSettings: (
 vi.mock("@/screens/settings/shared-providers-model", () => ({
   providersNeedingAttention: () => state.providerItems,
 }));
+vi.mock("../system/use-slow-shells", () => ({ useSlowShells: () => [] }));
 vi.mock("@/screens/settings/use-provider-detection", () => ({ useProviderDetection: () => [] }));
 import { SystemHealthSection } from "./attention-section";
 import { act, render as mount, cleanup } from "@testing-library/react";

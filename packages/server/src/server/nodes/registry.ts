@@ -1,4 +1,4 @@
-import { NodePowerSchema } from "@getpaseo/protocol/nodes";
+import { NodePowerSchema, ShellStartSchema } from "@getpaseo/protocol/nodes";
 import { HOST_NODE_RELEASE, pinnedUpdate } from "./host-release.js";
 import { randomBytes } from "node:crypto";
 import { access, readFile } from "node:fs/promises";
@@ -51,6 +51,8 @@ function buildStatusOptionalFields(st: NodeWireStatus): Partial<NodeSummary> {
   if (st.updateState) fields.updateState = st.updateState;
   if (st.updateError) fields.updateError = st.updateError;
   if (st.tailscaleKey?.warning) fields.tailscaleWarning = st.tailscaleKey.warning;
+  const shellStart = ShellStartSchema.safeParse(st.shellStart);
+  if (shellStart.success) fields.shellStart = shellStart.data;
   if (st.desktop) fields.desktop = st.desktop;
   return fields;
 }

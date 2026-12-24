@@ -1,5 +1,7 @@
 # Vorteo customizations beyond Paseo
 
+Maintenance review (2026-12-24): Scope: Nodes and the Host time how long the account's shell takes to open and name the start-up file line that makes it slow. The wire gains the optional `shellStart` on node summaries and Host telemetry; older apps and daemons ignore it. The Workers entry is updated. README overview and onboarding are unchanged.
+
 Maintenance review (2026-12-24): Scope: the published configuration schema, regenerated from the daemon's schema. It now lists the optional `delegation` field of a saved profile, which the profile schema gained earlier without the file being regenerated. Nothing the daemon accepts or refuses changes. No wire change and no inventory entry affected. README is unchanged.
 
 Maintenance review (2026-12-24): follow-ups to the Build queue row. The row no longer counts jobs on a computer that stopped answering, a line break in a thread's title no longer reaches the spoken Go to thread label, and the expanded Questions window keeps the size main already gives it.
@@ -6985,6 +6987,8 @@ Threads with attached Nodes gain an owner-only **Computer Use** toggle (`compute
 An owner can [rename a linked Node](nodes.md#host-websocket-rpcs-packagesprotocolsrcnodests) from Settings or with `vorteo node rename`. The name is the Host's own label, so it changes while the Node is offline and leaves the Node id and pinned fingerprint alone. Settings also explains in plain words why a Node could not update itself and which command to run on that machine; the wording is matched in the interface from the Node's existing error text, so Nodes already installed are covered. Limitation: a Host older than `features.executionNodeRename` hides Rename.
 
 [Node status](nodes.md#agent-tools-packagesserversrcservernodesagent-toolsts) reports power source, battery activity and queue holds separately. Agents can distinguish a plugged-in Mac at a charge limit from one running on battery. Linux requires an online mains reading to confirm AC power.
+
+Each Node and the Host [time how long their shell takes to open](nodes.md#shell-start-check), at install, at daemon start and every six hours. A slow start-up file, such as one that loads nvm, is named by file, line number and tool in the installer, `vorteo-node doctor`, Node status, Settings and System needs attention. The file's contents are never reported. Limitations: the suspects come from a list of known tools, nothing is changed for the owner, and Windows is not checked.
 
 Owners can [share pinned Nodes](nodes.md) with current and future direct workers. Detached threads can manage access independently. Revocation reaches live and closed descendants until it meets an independent thread.
 

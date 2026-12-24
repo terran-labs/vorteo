@@ -84,6 +84,7 @@ export interface NodeWireStatus {
     expiringInSeconds?: number;
     warning?: string;
   };
+  shellStart?: unknown;
   desktop?: NodeDesktopInfo;
   observedAt: number;
 }
