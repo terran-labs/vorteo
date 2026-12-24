@@ -401,6 +401,7 @@ function PinnedThreadLine({
       selected={openThread.agentId === thread.agentId}
       onBeforeNavigate={onBeforeNavigate}
       projectName={thread.projectName}
+      quietState
     />
   );
 }
@@ -478,6 +479,7 @@ export function WorkspaceThreadLine({
   disclosure = null,
   onBeforeNavigate,
   projectName,
+  quietState = false,
   contextMenu,
 }: {
   serverId: string;
@@ -494,6 +496,11 @@ export function WorkspaceThreadLine({
   onBeforeNavigate?: () => void;
   /** Set where the line is listed away from its project, as under Pinned. */
   projectName?: string;
+  /**
+   * The mark alone gives the state, as on the list's own rows; the word stays in the hover text
+   * and the accessibility label. A docked frame keeps its word.
+   */
+  quietState?: boolean;
   /** Optional custom right-click menu content (shared with the hover ⋮ menu in the folder sidebar). */
   contextMenu?: {
     content: ReactNode;
@@ -525,6 +532,7 @@ export function WorkspaceThreadLine({
         disclosure={disclosure}
         onBeforeNavigate={onBeforeNavigate}
         projectName={projectName}
+        quietState={quietState}
         showPinMarker={isPinned && !projectName}
       />
       <ContextMenuContent
@@ -605,6 +613,12 @@ function useThreadLineDescription({
   return { tooltipLabel, a11yLabel, description };
 }
 
+/** An outlined line never prints its state; a quiet stock line prints it only in a docked frame. */
+function showsStateWord(outlined: boolean, quietState: boolean, docked: boolean): boolean {
+  if (outlined) return false;
+  return docked || !quietState;
+}
+
 function WorkspaceThreadLineBody({
   serverId,
   row,
@@ -615,6 +629,7 @@ function WorkspaceThreadLineBody({
   disclosure,
   onBeforeNavigate,
   projectName,
+  quietState,
   showPinMarker,
 }: {
   serverId: string;
@@ -626,6 +641,7 @@ function WorkspaceThreadLineBody({
   disclosure: ThreadRowDisclosure | null;
   onBeforeNavigate?: () => void;
   projectName?: string;
+  quietState: boolean;
   showPinMarker: boolean;
 }) {
   // Right click on the web and a long press on touch open the line's menu.
@@ -639,6 +655,7 @@ function WorkspaceThreadLineBody({
   const outlined = lit !== null;
   const docked = useIsDockedChrome();
   const isSelected = outlined ? lit : selected && !docked;
+  const showsWord = showsStateWord(outlined, quietState, docked);
   const lineStyles = threadLineStyles(
     lit,
     selected,
@@ -737,11 +754,11 @@ function WorkspaceThreadLineBody({
             testID={`sidebar-workspace-thread-pinned-${row.agentId}`}
           />
         ) : null}
-        {outlined ? null : (
+        {showsWord ? (
           <Text style={styles.word} numberOfLines={1}>
             {word}
           </Text>
-        )}
+        ) : null}
       </PressHighlight>
     </View>
   );
