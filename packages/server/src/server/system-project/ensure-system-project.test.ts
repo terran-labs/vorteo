@@ -110,6 +110,7 @@ describe("startup seeding", () => {
       adopted: [],
       retitled: [],
       retired: [],
+      leftToFactory: [],
       absorbed: [],
       archivedProjects: [],
     });
@@ -747,5 +748,28 @@ describe("Vorteo :: Builds role", () => {
     expect(
       (await workspaces.list()).filter((w) => w.title === "Vorteo :: Builds" && !w.archivedAt),
     ).toHaveLength(1);
+  });
+
+  test("leaves a Builds workspace that Factory owns alone and finishes setup", async () => {
+    // A Host where Factory ran Builds in the System project before the standing role existed.
+    const first = await ensure("host");
+    const { systemMembership: _dropped, ...preUpgrade } = await buildsWorkspace();
+    await workspaces.writeSystemWorkspace(preUpgrade);
+    const installationId = `project-factory:${first.projectId}`;
+    const factoryBuilds = await workspaces.setProjectFactoryMember(
+      preUpgrade.workspaceId,
+      { installationId, projectId: first.projectId, serverId: "srv_test", role: "builds" },
+      installationId,
+    );
+
+    open();
+    const upgraded = await ensure("host");
+    expect(upgraded).toMatchObject({
+      adopted: [],
+      created: [],
+      leftToFactory: [preUpgrade.workspaceId],
+    });
+    expect(await workspaces.get(preUpgrade.workspaceId)).toEqual(factoryBuilds);
+    expect((await workspaces.list()).filter((w) => !w.archivedAt)).toHaveLength(2);
   });
 });
