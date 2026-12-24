@@ -5641,7 +5641,7 @@ export class Session {
         { agentManager: this.agentManager, agentStorage: this.agentStorage },
         { agentId, parentAgentId, subscribe: msg.subscribe, serverId: this.serverId },
       );
-      if (msg.subscribe && result.attached && !result.subscribed)
+      if (msg.subscribe && !result.subscribed)
         this.sessionLogger.warn(
           { agentId, parentAgentId, requestId },
           "Thread attached but its parent's finish watch was not restored",

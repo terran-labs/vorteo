@@ -3025,8 +3025,9 @@ export async function createPaseoDaemon(
         callerAgentId,
         childAgentId,
         requireParentOwnership: true,
-        // A thread at rest was already reported so; one that is loaded may yet stop unreported.
-        notRunningNoticeSent: !agentManager.getAgent(childAgentId),
+        // No notice is marked as sent: a detach removed the watch that would have reported a
+        // thread that finished meanwhile, so the parent hears once that it is at rest. The cost
+        // is an occasional repeat for a thread it was already told about.
       });
     },
   });

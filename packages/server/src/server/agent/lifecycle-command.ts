@@ -779,15 +779,19 @@ export async function attachAgentCommand(
     (await loadAttachThread(dependencies, parentAgentId))?.archived !== false
   ) {
     // The sweep may have archived this thread already; then it stays as the sweep left it.
-    if ((await loadAttachThread(dependencies, agentId))?.archived === false)
-      await dependencies.agentManager.detachAgent(agentId);
+    const swept = (await loadAttachThread(dependencies, agentId))?.archived !== false;
+    if (!swept) await dependencies.agentManager.detachAgent(agentId);
     throw new AgentAttachRefusal(
       "changed",
-      "The thread that started this one was archived meanwhile. This thread was not put back.",
+      swept
+        ? "The thread that started this one was archived meanwhile, and this thread with it."
+        : "The thread that started this one was archived meanwhile. This thread was not put back.",
     );
   }
+  // Also for a thread found already attached: a retry after a stop between the label and the
+  // watch, or a second request that adds the watch. A watch already held is left as it is.
   const subscribed =
-    input.subscribe === true && result.attached
+    input.subscribe === true
       ? await dependencies.agentManager.restoreParentWatch(parentAgentId, agentId)
       : false;
   return { agentId, ...result, subscribed };

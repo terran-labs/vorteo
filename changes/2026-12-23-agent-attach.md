@@ -4,7 +4,7 @@
 
 ### Improvements
 
-- Detaching a thread ends its former parent's finish watch at once and reports the former parent, so a later undo can restore both.
+- Detaching a thread ends the finish watch its former parent got when it started the thread, and reports the former parent, so a later undo can restore both. A watch the parent asked for with a later prompt stays, as before.
 
 ## Maintenance review
 

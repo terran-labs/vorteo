@@ -843,6 +843,22 @@ test("a subscription armed before a restart delivers the adopted child's complet
   expect(daemon.delivery.prompts).toHaveLength(1);
 });
 
+test("a watch registered for a child already at rest reports it once", async () => {
+  // A re-attach restores the parent's watch this way: a child that finished while detached
+  // has no one left to report it, so the new watch must.
+  const daemon = await restartedDaemon("close", false);
+  await daemon.store.remove("durable");
+  const service = await daemon.start();
+  await daemon.settle();
+  expect(daemon.delivery.prompts).toHaveLength(0);
+  await service.register({ callerAgentId: "parent", childAgentId: daemon.child.id });
+  await until(() => daemon.delivery.prompts.length === 1);
+  expect(daemon.delivery.prompts[0]).toContain("is not running");
+  daemon.delivery.acknowledgments[0]!.resolve("steered");
+  await daemon.settle();
+  expect(daemon.delivery.prompts).toHaveLength(1);
+});
+
 test("a restart-time close reports the child is not running once and keeps the subscription", async () => {
   const daemon = await restartedDaemon("close", false);
   const first = await daemon.start();

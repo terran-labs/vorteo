@@ -1305,10 +1305,6 @@ export class DaemonConnectionError extends Error {
   }
 }
 
-/**
- * A dictation failure the daemon reported, or one the client can attribute to a known cause.
- * `reasonCode` is the daemon's stable reason when it sent one; older daemons send none.
- */
 /** What a detach reported for a later undo. Fields are absent from older daemons. */
 export interface AgentDetachOutcome {
   previousParentAgentId?: string | null;
@@ -1326,6 +1322,10 @@ export class AgentAttachRefusedError extends Error {
   }
 }
 
+/**
+ * A dictation failure the daemon reported, or one the client can attribute to a known cause.
+ * `reasonCode` is the daemon's stable reason when it sent one; older daemons send none.
+ */
 export class DictationStreamError extends Error {
   readonly reasonCode?: string;
   readonly retryable: boolean;

@@ -8,7 +8,11 @@ export type AgentAttachRefusalCode =
   | "not-creator"
   | "changed";
 
-/** An attach that was not made. The thread and the parent are exactly as they were. */
+/**
+ * An attach that was not made. The thread has no new parent; `changed` after the parent was
+ * archived mid-attach may leave it detached again, with its open-tab labels cleared as a detach
+ * clears them.
+ */
 export class AgentAttachRefusal extends Error {
   constructor(
     readonly code: AgentAttachRefusalCode,
