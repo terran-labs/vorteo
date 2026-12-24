@@ -1551,6 +1551,15 @@ export const SETTINGS_ENTRIES: readonly SettingsEntryDefinition[] = [
     scope: environment,
   },
   {
+    id: "system.overview.bypassApprovals",
+    pane: "system.overview",
+    label: "Approve harmless commands in Bypass mode",
+    labelKey: "settings.host.agents.bypassApprovals.title",
+    hint: "On by default. Commands that delete still ask you.",
+    keywords: ["permission", "approval", "prompt", "bypass", "shell", "delete", "rm"],
+    scope: environment,
+  },
+  {
     id: "maintenance.installation.access",
     pane: "maintenance.installation",
     label: "Installation owner",

@@ -4571,6 +4571,10 @@ export const en = {
           title: "Find questions typed in a reply",
           hint: "Off by default. When an agent asks you something only in its reply, it is added to your open questions. This takes at most one short model call per turn.",
         },
+        bypassApprovals: {
+          title: "Approve harmless commands in Bypass mode",
+          hint: "On by default. Claude Code sometimes stops a command it cannot fully read. When nothing in it deletes, it runs and the thread notes it. Commands that may delete still ask you.",
+        },
       },
       workspaces: {
         unavailable: "Connect to this host to manage threads",

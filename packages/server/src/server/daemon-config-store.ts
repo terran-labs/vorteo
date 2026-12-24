@@ -12,6 +12,7 @@ import { writeAccountOrderMovesFile } from "./agent/account-order/moves-file.js"
 import { writePaidUsageFile } from "./agent/account-order/paid-usage-file.js";
 import { writeUsageRolloverFile } from "./agent/account-order/usage-rollover-file.js";
 import { writeQuestionExtractionFile } from "./agent/questions/extraction-file.js";
+import { writeBypassApprovalsFile } from "./agent/providers/claude/bypass-approvals.js";
 import {
   UNSET_ACCOUNT_ORDER_MOVES,
   UNSET_PAID_USAGE,
@@ -108,6 +109,8 @@ interface SupportedMutableConfigPatch {
   usage?: { enabled: boolean };
   /** Kept in memory and in its own file (questions/extraction-file.ts); never in config.json. */
   questionExtraction?: MutableDaemonConfig["questionExtraction"];
+  /** Kept in memory and in its own file (providers/claude/bypass-approvals.ts). */
+  bypassApprovals?: MutableDaemonConfig["bypassApprovals"];
   browserTools?: { enabled?: boolean };
   providers?: MutableDaemonConfig["providers"];
   removeProviders?: string[];
@@ -524,19 +527,39 @@ function pickUsageRolloverPatch(
   };
 }
 
-/** How to save a changed choice about typed questions and how to put the earlier one back. */
-function questionExtractionChange(
+interface OwnFileChange {
+  save: () => void;
+  undo: () => void;
+}
+
+/** How to save a changed choice kept in its own file, and how to put the earlier one back. */
+function ownFileChange<K extends "questionExtraction" | "bypassApprovals">(
+  key: K,
+  write: (paseoHome: string, choice: NonNullable<MutableDaemonConfig[K]>) => void,
   paseoHome: string,
-  { questionExtraction: previous }: MutableDaemonConfig,
-  { questionExtraction: next }: MutableDaemonConfig,
-): { save: () => void; undo: () => void } | null {
-  if (!next || isEqualValue(next, previous)) return null;
-  return {
-    save: () => writeQuestionExtractionFile(paseoHome, next),
-    undo: () => {
-      if (previous) writeQuestionExtractionFile(paseoHome, previous);
+  { [key]: previous }: MutableDaemonConfig,
+  { [key]: next }: MutableDaemonConfig,
+): OwnFileChange[] {
+  if (!next || isEqualValue(next, previous)) return [];
+  return [
+    {
+      save: () => write(paseoHome, next),
+      undo: () => {
+        if (previous) write(paseoHome, previous);
+      },
     },
-  };
+  ];
+}
+
+function ownFileChanges(
+  paseoHome: string,
+  current: MutableDaemonConfig,
+  next: MutableDaemonConfig,
+): OwnFileChange[] {
+  return [
+    ...ownFileChange("questionExtraction", writeQuestionExtractionFile, paseoHome, current, next),
+    ...ownFileChange("bypassApprovals", writeBypassApprovalsFile, paseoHome, current, next),
+  ];
 }
 
 function pickProjectPolicies(patch: MutableDaemonConfigPatch): SupportedMutableConfigPatch {
@@ -591,6 +614,7 @@ function pickSupportedPatchFields(patch: MutableDaemonConfigPatch): SupportedMut
     ...pickRelayPatch(patch.relay),
     usage: patch.usage,
     questionExtraction: patch.questionExtraction,
+    bypassApprovals: patch.bypassApprovals,
     ...(patch.mcp?.injectIntoAgents !== undefined
       ? { mcp: { injectIntoAgents: patch.mcp.injectIntoAgents } }
       : {}),
@@ -1407,7 +1431,7 @@ export class DaemonConfigStore {
         let movesWritten = false;
         let paidUsageWritten = false;
         let rolloverWritten = false;
-        const extraction = questionExtractionChange(this.paseoHome, this.current, next);
+        const ownFiles = ownFileChanges(this.paseoHome, this.current, next);
         try {
           // Inside the rollback: a failed setting write restores config.json too.
           if (movesChanged) {
@@ -1422,7 +1446,7 @@ export class DaemonConfigStore {
             rolloverWritten = true;
             writeUsageRolloverFile(this.paseoHome, next.usageRollover!);
           }
-          extraction?.save();
+          for (const change of ownFiles) change.save();
           this.applyReplacement(
             next,
             { removedProviders },
@@ -1438,7 +1462,7 @@ export class DaemonConfigStore {
               writePaidUsageFile(this.paseoHome, previousPaidUsage);
             if (previousRollover && rolloverWritten)
               writeUsageRolloverFile(this.paseoHome, previousRollover);
-            extraction?.undo();
+            for (const change of ownFiles) change.undo();
           } catch (rollbackError) {
             throw new ConfigWriterError("uncertain", true, {
               cause: new AggregateError([error, rollbackError], "Configuration rollback failed"),
@@ -1499,6 +1523,7 @@ export class DaemonConfigStore {
           providers: { ...this.registeredProviderDefaults, ...resolved.mutable.providers },
           usageRollover: this.current.usageRollover,
           questionExtraction: this.current.questionExtraction,
+          bypassApprovals: this.current.bypassApprovals,
           plugins: this.current.plugins,
           accountOrderMoves: this.current.accountOrderMoves,
           paidUsage: this.current.paidUsage,
