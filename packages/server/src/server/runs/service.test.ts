@@ -305,6 +305,16 @@ it("starts a run only with its lock, and ends it when the lock is lost", async (
   // Planned files are paths inside the repository.
   const outside = { ...START, runKey: "third", expectedFiles: ["../elsewhere"] };
   expect((await first.service.startRun(outside)).kind).toBe("refused");
+  // More of them than a claim may carry is refused before any lock is taken, never cut short.
+  const release: WorkItem = { ...workItem, name: "release" };
+  for (const expectedFiles of [
+    Array.from({ length: 201 }, (_, index) => `src/${index}.ts`),
+    Array.from({ length: 200 }, (_, index) => `src/${"long".repeat(20)}/${index}.ts`),
+  ]) {
+    const tooMany = { ...START, runKey: "fourth", workItem: release, expectedFiles };
+    expect((await first.service.startRun(tooMany)).kind).toBe("refused");
+  }
+  expect([...state.held.keys()]).toEqual([workItemKey(workItem)]);
   expect(first.starts).toHaveLength(1);
   await first.service.close();
   // A shutdown gives nothing back, so the next daemon finds the lock still held.

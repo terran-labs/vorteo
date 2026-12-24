@@ -4,6 +4,7 @@ import { z } from "zod";
 import {
   CLAIM_TTL_MS,
   createClaimLock,
+  isDatedAhead,
   type ClaimFormat,
   type ClaimStore,
   type EncodedClaim,
@@ -13,6 +14,15 @@ import type { HoldVerdict, WorkClaims } from "./work-claims.js";
 import { sameRepository, type JobItem, type WorkItem } from "./work-item.js";
 
 /** Claims on jobs that run one at a time in a repository, such as merge, release and intake. */
+
+/**
+ * How far ahead of the reader's clock a job claim may be dated. A holder renews with an hour left,
+ * so a clock up to an hour slow never makes its claim look run out to others. This gives a clock
+ * that is fast the same hour, and covers a missed change to or from summer time. The five minutes
+ * are for ordinary drift on top. Shorter would cost a live holder its claim over such a mistake.
+ * Longer would only make others wait longer for a claim nobody renews.
+ */
+const MAX_AHEAD_MS = CLAIM_TTL_MS / 2 + 5 * 60 * 1000;
 
 /**
  * What a Host writes when it holds a job. Hosts of different versions read each other's claims,
@@ -45,9 +55,11 @@ const signedSchema = z.strictObject({
   signature: z.string().regex(/^[A-Za-z0-9+/]{86}==$/),
 });
 const unsignedSchema = z.strictObject({ kind: z.literal("unsigned-job"), ...subject });
+const newerSchema = z.object({ record: z.object({ version: z.number().int().min(2) }) });
 
 type JobRecord = z.infer<typeof recordSchema>;
-type JobFields = Pick<JobRecord, "generation" | "expiresAt" | "released" | "extensions">;
+type JobFields = Pick<JobRecord, "generation" | "expiresAt" | "released" | "extensions"> &
+  Partial<Pick<JobRecord, "durationSeconds">>;
 
 export interface JobClaimOptions {
   /** `owner/name`. Items of any other repository are refused. */
@@ -80,6 +92,29 @@ function signingBytes(repository: string, job: string, record: JobRecord): Uint8
   );
 }
 
+/** The claim is known to be wrong. Any other error means this Host could not check it. */
+class InvalidClaimError extends Error {}
+
+function parseJson(body: string): unknown {
+  try {
+    return JSON.parse(body);
+  } catch (cause) {
+    throw new InvalidClaimError("It is not a job claim.", { cause });
+  }
+}
+
+function parseClaim(body: string, hasKeys: boolean) {
+  const content = parseJson(body);
+  const signed = signedSchema.safeParse(content);
+  const unsigned = unsignedSchema.safeParse(content);
+  if (hasKeys && signed.success) return signed.data;
+  if (!hasKeys && unsigned.success) return unsigned.data;
+  if (signed.success) throw new Error("It is signed, and this Host has no keys to check it with.");
+  if (unsigned.success) throw new InvalidClaimError("The job claim is not signed.");
+  if (newerSchema.safeParse(content).success) throw new Error("A newer Vorteo wrote it.");
+  throw new InvalidClaimError("It is not a job claim.");
+}
+
 function jobFormat(
   options: Pick<JobClaimOptions, "repository" | "installation" | "keys">,
 ): ClaimFormat<JobRecord, JobFields> {
@@ -94,14 +129,15 @@ function jobFormat(
 
   return {
     async decode(item, body) {
-      const parsed = (keys ? signedSchema : unsignedSchema).parse(JSON.parse(body));
+      const job = jobOf(item).name;
+      const parsed = parseClaim(body, keys !== null);
       const { record } = parsed;
-      if (parsed.repository !== repository || parsed.job !== jobOf(item).name)
-        throw new Error("The claim belongs to a different job or repository.");
+      if (parsed.repository !== repository || parsed.job !== job)
+        throw new InvalidClaimError("The claim belongs to a different job or repository.");
       if (keys && parsed.kind === "signed-job") {
         const bytes = signingBytes(repository, parsed.job, record);
         if (!(await isSignedBy(keys, record.installation, bytes, parsed.signature)))
-          throw new Error("The job claim's signature is invalid.");
+          throw new InvalidClaimError("The job claim's signature is invalid.");
       }
       return record;
     },
@@ -136,6 +172,7 @@ function jobFormat(
     },
 
     lastsMs: (record) => record.durationSeconds * 1000,
+    maxAheadMs: MAX_AHEAD_MS,
   };
 }
 
@@ -208,11 +245,12 @@ export function createJobClaims(options: JobClaimOptions): WorkClaims {
     async push(item, generation, { ref, expectedHead, head, sourceGitDirectory, authorize }) {
       const held = await lock.own(item, generation);
       if (!held) return "lost";
-      const { expiresAt, extensions } = held.claim.record;
+      // The claim runs out when it did before, so it must also say it was made to last as long.
+      const { expiresAt, durationSeconds, extensions } = held.claim.record;
       const outcome = await lock.push(
         item,
         held,
-        { generation, expiresAt, released: false, extensions },
+        { generation, expiresAt, durationSeconds, released: false, extensions },
         {
           ref,
           expectedHead,
@@ -230,29 +268,91 @@ export function createJobClaims(options: JobClaimOptions): WorkClaims {
   };
 }
 
+/** What the repair found and did. The message is for the person who asked for it. */
+export interface JobClaimRepair {
+  kind:
+    | "removed"
+    /** This Host can read the claim, so there is nothing to repair. */
+    | "valid"
+    /** Valid, but dated too far ahead. Nobody holds it, and a Host can take it over by itself. */
+    | "dated-ahead"
+    /** It is no longer the claim that was looked at. */
+    | "changed"
+    /** This Host could not find out whether the claim is valid. */
+    | "not-checked"
+    /** The claim is invalid, and it is not known whether its removal went through. */
+    | "not-confirmed";
+  message: string;
+}
+
+const CHANGED: JobClaimRepair = {
+  kind: "changed",
+  message: "The claim is no longer the one you looked at, so nothing was removed. Look again.",
+};
+
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+type RepairOptions = Pick<
+  JobClaimOptions,
+  "repository" | "installation" | "keys" | "store" | "now"
+>;
+
+/** Throws when this Host cannot tell whether the claim is valid. */
+async function judge(options: RepairOptions, job: JobItem, body: string) {
+  const { installation, keys, now } = options;
+  const format = jobFormat(options);
+  try {
+    const record = await format.decode(job, body);
+    const runsOut = `It is from ${record.installation} and runs out at ${new Date(record.expiresAt * 1000).toISOString()}`;
+    if (!record.released && isDatedAhead(format, record, now().getTime())) {
+      const message = `The claim is dated too far ahead, so one of the clocks is wrong. ${runsOut}. It was left alone. Nobody holds it, and another Host can take the job after seeing the claim unchanged for ${record.durationSeconds / 60} minutes.`;
+      return { kind: "dated-ahead", message } as const;
+    }
+    const end = record.released ? "It was given back, so the job is free." : `${runsOut}.`;
+    return { kind: "valid", message: `The claim is valid and was left alone. ${end}` } as const;
+  } catch (error) {
+    if (!(error instanceof InvalidClaimError)) throw error;
+    // A list of keys without this Host's own did not load properly, and would call any claim wrong.
+    if (keys && !(await signFor(keys, installation, Buffer.from("vorteo/lock/own-key/v1"))))
+      throw new Error("This Host's own key is not in the list of keys.", { cause: error });
+    return { kind: "invalid", message: error.message } as const;
+  }
+}
+
 /**
- * A repair for a person to ask for, never something a run does. A claim this Host cannot read is
- * never taken over, so it blocks its job for good. That happens when its Host left the list of
- * keys, or when it was written unsigned before there were keys. A claim by a newer Vorteo can look
- * the same, and its holder may be at work.
+ * A repair for a person to ask for, never something a run does. A claim that is invalid to this
+ * Host is never taken over, so it blocks its job for good. That happens when its Host left the list
+ * of keys, or when it was written unsigned before there were keys.
  *
- * Read the claim from the store and find out first that its holder has stopped: this Host cannot
- * tell. Only the claim at `revision`, the one that was looked at, is deleted.
+ * Find out first that the claim's holder has stopped: this Host cannot tell. Only the claim at
+ * `revision`, the one that was looked at, is deleted, and only when it is known to be invalid. A
+ * claim this Host could not check, or one by a newer Vorteo, is left alone. Never throws.
  */
 export async function removeUnreadableJobClaim(
-  options: Pick<JobClaimOptions, "repository" | "installation" | "keys" | "store">,
+  options: RepairOptions,
   name: string,
   revision: string,
-): Promise<"removed" | "readable" | "changed"> {
-  const job: JobItem = { kind: "job", repository: options.repository, name };
-  const stored = await options.store.read(job);
-  if (stored?.revision !== revision) return "changed";
-  const readable = await jobFormat(options)
-    .decode(job, stored.body)
-    .then(
-      () => true,
-      () => false,
-    );
-  if (readable) return "readable";
-  return (await options.store.compareAndSwap(job, revision, null)) ? "removed" : "changed";
+): Promise<JobClaimRepair> {
+  const { store, repository } = options;
+  const job: JobItem = { kind: "job", repository, name };
+  let reason: string;
+  try {
+    const stored = await store.read(job);
+    if (stored?.revision !== revision) return CHANGED;
+    const { kind, message } = await judge(options, job, stored.body);
+    if (kind !== "invalid") return { kind, message };
+    reason = message;
+  } catch (error) {
+    const message = `The claim could not be checked, so it was left alone. ${messageOf(error)}`;
+    return { kind: "not-checked", message };
+  }
+  try {
+    if (!(await store.compareAndSwap(job, revision, null))) return CHANGED;
+  } catch (error) {
+    const message = `The claim is invalid, but its removal could not be confirmed. Look at it again. ${messageOf(error)}`;
+    return { kind: "not-confirmed", message };
+  }
+  return { kind: "removed", message: `The invalid claim was removed. ${reason}` };
 }

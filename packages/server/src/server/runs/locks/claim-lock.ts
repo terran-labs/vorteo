@@ -42,6 +42,11 @@ export interface ClaimFormat<R extends ClaimBase, F> {
   encode(item: WorkItem, fields: F): Promise<EncodedClaim<R>>;
   /** How long this claim was made to last. Left out, every claim lasts `CLAIM_TTL_MS`. */
   lastsMs?(record: R): number;
+  /**
+   * How far ahead of the reader's clock a claim may be dated. See `isDatedAhead`. Left out, every
+   * date is believed, as Lean Factory's issue claims always did.
+   */
+  maxAheadMs?: number;
 }
 
 /** A change to one branch that lands together with a change to the claim, or not at all. */
@@ -124,14 +129,30 @@ export interface ClaimLockOptions<R extends ClaimBase, F> {
 }
 
 /**
- * Expired, and seen unchanged for a whole expiry period by this reader's own clock. The second
- * half is what protects a live holder from a reader whose clock runs fast.
+ * Whether the claim was made further ahead of this reader's clock than its kind allows. One of the
+ * two clocks is then wrong. Nobody holds such a claim, or a Host whose clock is years ahead would
+ * keep an item from everyone until then.
  */
-export function mayTakeOver(
-  { expiresAtMs, since, lastsMs }: { expiresAtMs: number; since: number; lastsMs?: number },
+export function isDatedAhead<R extends ClaimBase>(
+  { lastsMs, maxAheadMs }: Pick<ClaimFormat<R, never>, "lastsMs" | "maxAheadMs">,
+  record: R,
   nowMs: number,
 ): boolean {
-  return expiresAtMs <= nowMs && since + (lastsMs ?? CLAIM_TTL_MS) <= nowMs;
+  if (maxAheadMs === undefined) return false;
+  const madeAtMs = record.expiresAt * 1000 - (lastsMs?.(record) ?? CLAIM_TTL_MS);
+  return madeAtMs - nowMs > maxAheadMs;
+}
+
+/**
+ * Expired or dated too far ahead, and seen unchanged for a whole expiry period by this reader's own
+ * clock. The second half is what protects a live holder from a reader whose clock is wrong.
+ */
+export function mayTakeOver(
+  claim: { expiresAtMs: number; since: number; lastsMs?: number; datedAhead?: boolean },
+  nowMs: number,
+): boolean {
+  const over = claim.datedAhead === true || claim.expiresAtMs <= nowMs;
+  return over && claim.since + (claim.lastsMs ?? CLAIM_TTL_MS) <= nowMs;
 }
 
 export type ClaimLock<R extends ClaimBase, F> = ReturnType<typeof createClaimLock<R, F>>;
@@ -141,8 +162,10 @@ export function createClaimLock<R extends ClaimBase, F>(options: ClaimLockOption
   const observations = new Map<string, { revision: string; head: string | null; since: number }>();
   const now = () => options.now().getTime();
 
-  function isActive(record: ClaimBase): boolean {
-    return !record.released && record.expiresAt * 1000 > now();
+  function isActive(record: R): boolean {
+    return (
+      !record.released && record.expiresAt * 1000 > now() && !isDatedAhead(format, record, now())
+    );
   }
 
   /** A new claim, or a renewed one, runs out at this time. */
@@ -221,7 +244,8 @@ export function createClaimLock<R extends ClaimBase, F>(options: ClaimLockOption
     writeWithWork,
 
     /**
-     * Takes a claim that is free, released, or lapsed and seen unchanged for a whole period.
+     * Takes a claim that is free or released, or one that lapsed or is dated too far ahead and was
+     * seen unchanged for a whole period.
      * `write` makes the change, so a kind of claim can create its branch in the same push.
      */
     async take(
@@ -233,9 +257,13 @@ export function createClaimLock<R extends ClaimBase, F>(options: ClaimLockOption
       if (claim && !claim.record.released) {
         const { record } = claim;
         if (isMine(record, generation) && isActive(record)) return { kind: "held", claim };
-        const expiresAtMs = record.expiresAt * 1000;
         const lapsed = mayTakeOver(
-          { expiresAtMs, since, lastsMs: format.lastsMs?.(record) },
+          {
+            expiresAtMs: record.expiresAt * 1000,
+            since,
+            lastsMs: format.lastsMs?.(record),
+            datedAhead: isDatedAhead(format, record, now()),
+          },
           now(),
         );
         if (!lapsed) return { kind: "foreign", record, since };

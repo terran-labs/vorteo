@@ -11,6 +11,7 @@ import { CLAIM_TTL_MS, type ClaimStore } from "./claim-lock.js";
 import type { ClaimKeys } from "./claim-signature.js";
 import { createWorkItemStore } from "./git-refs.js";
 import { createJobClaims, removeUnreadableJobClaim } from "./job-claims.js";
+import { whyLeanMayNotTurnOn, whyRunMayNotClaim } from "./lean-guard.js";
 import { createRunLocks, type RunClaim, type RunLocksOptions } from "./run-locks.js";
 import type { WorkClaims } from "./work-claims.js";
 import { claimRefOf, type JobItem } from "./work-item.js";
@@ -51,6 +52,11 @@ const now = () => new Date();
 
 function jobClaims(store: ClaimStore, installation: string, keys: ClaimKeys | null = null) {
   return createJobClaims({ repository, installation, store, now, keys });
+}
+
+function repairAt(revision: string, store: ClaimStore, keys: ClaimKeys | null) {
+  const options = { repository, installation: "host_b", store, now, keys };
+  return removeUnreadableJobClaim(options, "merge", revision);
 }
 
 const seal = (payload: Uint8Array) => createHash("sha512").update(payload).digest("base64");
@@ -165,13 +171,73 @@ describe("claims held by runs", () => {
     await expect(host(signed).take(claimOf("run-a"))).rejects.toThrow();
 
     // Only a person's repair clears it, and only the very claim that was looked at.
-    const options = { repository, installation: "host_a", store, keys: testKeys };
-    const repair = (at: string) => removeUnreadableJobClaim(options, "merge", at);
     const unreadable = refs.get(claimRefOf(merge))!.revision;
-    expect(await repair("another")).toBe("changed");
-    expect(await repair(unreadable)).toBe("removed");
+    expect(await repairAt("another", store, testKeys)).toMatchObject({ kind: "changed" });
+    expect(await repairAt(unreadable, store, testKeys)).toMatchObject({ kind: "removed" });
     expect(await host(signed).take(claimOf("run-a"))).toMatchObject({ kind: "taken" });
-    expect(await repair(refs.get(claimRefOf(merge))!.revision)).toBe("readable");
+    const valid = refs.get(claimRefOf(merge))!.revision;
+    expect(await repairAt(valid, store, testKeys)).toMatchObject({ kind: "valid" });
+  });
+
+  it("never removes a claim it could not check", async () => {
+    const { refs, store } = sharedRefs();
+    const ref = claimRefOf(merge);
+    await host(jobClaims(store, "host_a", testKeys)).take(claimOf("run-a"));
+    const claim = refs.get(ref)!;
+    const throwing = async () => {
+      throw new Error("The list of keys did not load.");
+    };
+    const cases: [ClaimStore, ClaimKeys | null][] = [
+      [store, { ...testKeys, verify: throwing }],
+      // Factory's own check answers false for every key when it has no list.
+      [store, { ...testKeys, verify: () => false }],
+      [store, null],
+      [{ ...store, read: throwing }, testKeys],
+    ];
+    for (const [from, keys] of cases)
+      expect(await repairAt(claim.revision, from, keys)).toMatchObject({ kind: "not-checked" });
+    const newer = { ...claim, body: claim.body.replace('"version":1', '"version":2') };
+    refs.set(ref, newer);
+    expect(await repairAt(claim.revision, store, testKeys)).toMatchObject({ kind: "not-checked" });
+    expect(refs.get(ref)).toBe(newer);
+
+    // Known to be invalid, but nobody can say whether the removal went through.
+    refs.set(ref, { ...claim, body: claim.body.replace("host_a", "host_c") });
+    const cut = { ...store, compareAndSwap: throwing };
+    expect(await repairAt(claim.revision, cut, testKeys)).toMatchObject({ kind: "not-confirmed" });
+    expect(await repairAt(claim.revision, store, testKeys)).toMatchObject({ kind: "removed" });
+  });
+
+  it("lets nobody hold a claim dated far ahead, and another Host take it over", async () => {
+    const { refs, store } = sharedRefs();
+    const generation = "0b9a3c52-8a0e-4d6b-9c1f-2f7a4f0c9e11";
+    const other = host(jobClaims(store, "host_b"));
+    // The Host's clock is ahead when it takes the claim, and is then set right.
+    const holder = jobClaims(store, "host_a");
+    async function takeAhead(ms: number) {
+      refs.clear();
+      const clock = () => new Date(Date.now() + ms);
+      const options = { repository, installation: "host_a", store, now: clock, keys: null };
+      expect(await createJobClaims(options).take(merge, generation)).toMatchObject({
+        kind: "taken",
+      });
+      return refs.get(claimRefOf(merge))!.revision;
+    }
+    // A clock an hour ahead, as after a missed change of summer time, costs nobody a claim.
+    await takeAhead(60 * MINUTE);
+    expect(await holder.check(merge, generation)).toMatchObject({ kind: "held" });
+    expect(await other.take(claimOf("run-b"))).toMatchObject({ kind: "elsewhere" });
+    vi.advanceTimersByTime(CLAIM_TTL_MS + MINUTE);
+    expect(await other.take(claimOf("run-b"))).toMatchObject({ kind: "elsewhere" });
+
+    const revision = await takeAhead(1000 * 24 * 60 * MINUTE);
+    expect(await holder.check(merge, generation)).toEqual({ kind: "lost" });
+    // The wrong clock may be this Host's, so it must first see that nobody renews the claim.
+    expect(await other.take(claimOf("run-b"))).toMatchObject({ kind: "elsewhere" });
+    expect(await repairAt(revision, store, null)).toMatchObject({ kind: "dated-ahead" });
+    vi.advanceTimersByTime(CLAIM_TTL_MS);
+    expect(await other.take(claimOf("run-b"))).toMatchObject({ kind: "taken" });
+    await other.close();
   });
 
   it("reports a lost claim although its renewal never answers", async () => {
@@ -273,7 +339,21 @@ describe("claims held by runs", () => {
 
     vi.setSystemTime(expiresAt * 1000 - MINUTE);
     refs.set(ref, { revision: "first", body });
-    const holder = jobClaims(store, "host_a", testKeys);
+    const holder = jobClaims(
+      {
+        ...store,
+        compareAndSwapWork: (item, expected, next) => store.compareAndSwap(item, expected, next),
+      },
+      "host_a",
+      testKeys,
+    );
+    // A push keeps the claim's end, so it must keep the duration that end came from.
+    const work = { ref: "refs/heads/main", expectedHead: null, head: "a".repeat(40) };
+    expect(await holder.push(merge, generation, work)).toBe("pushed");
+    expect(JSON.parse(refs.get(ref)!.body).record).toMatchObject({
+      durationSeconds: fourHours,
+      expiresAt,
+    });
     expect(await holder.renew(merge, generation)).toMatchObject({ kind: "held" });
     expect(JSON.parse(refs.get(ref)!.body).record.extensions).toEqual({ files: ["a.ts"] });
     refs.set(ref, { revision: "first", body: body.replace("a.ts", "b.ts") });
@@ -345,6 +425,18 @@ describe("claims held by runs", () => {
   });
 });
 
+it("keeps Lean Factory and a run off the same issue on one Host", () => {
+  const issue = { kind: "issue", repository, number: 3 } as const;
+  expect(whyRunMayNotClaim(issue, true)).not.toBeNull();
+  expect(whyRunMayNotClaim(issue, false)).toBeNull();
+  expect(whyRunMayNotClaim(merge, true)).toBeNull();
+
+  const elsewhere = { ...issue, repository: "owner/other" };
+  // GitHub does not tell capital letters apart in a repository's name.
+  expect(whyLeanMayNotTurnOn("Owner/Repo", [merge, elsewhere, issue])).not.toBeNull();
+  expect(whyLeanMayNotTurnOn("Owner/Repo", [merge, elsewhere])).toBeNull();
+});
+
 // The proof that a push cannot outlive its claim has to come from Git itself. The hook is a shell
 // script, so this does not run on Windows.
 it.skipIf(process.platform === "win32")(
@@ -362,7 +454,7 @@ it.skipIf(process.platform === "win32")(
         },
       ).trim();
     let ahead = 0;
-    function gitHost(installation: string) {
+    function gitHost(installation: string, clock = now) {
       const cwd = join(directory, installation);
       git("init", "--quiet", "--bare", cwd);
       git("-C", cwd, "remote", "add", "origin", remote);
@@ -372,13 +464,12 @@ it.skipIf(process.platform === "win32")(
         localRemote: remote,
         chargeMutation: async () => {},
       });
-      const clock = () => new Date(Date.now() + ahead);
       return host(createJobClaims({ repository, installation, store, now: clock, keys: null }));
     }
     try {
       git("init", "--quiet", "--bare", remote);
       const a = gitHost("host_a");
-      const b = gitHost("host_b");
+      const b = gitHost("host_b", () => new Date(Date.now() + ahead));
       const source = join(directory, "host_a");
       const tree = git("-C", source, "mktree");
       const commit = (message: string, ...parents: string[]) =>
@@ -401,7 +492,6 @@ it.skipIf(process.platform === "win32")(
           // The holder has passed every check. Its clock stands still while another Host's moves on.
           ahead = CLAIM_TTL_MS + MINUTE;
           expect(await b.take(claimOf("run-b"))).toMatchObject({ kind: "taken" });
-          ahead = 0;
         },
       });
       expect(await stale).toBe("lost");

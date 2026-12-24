@@ -1,6 +1,10 @@
 /** Signs claims with this installation's key and checks them against the keys of every one. */
 export interface ClaimKeys {
   sign(payload: Uint8Array): string | Promise<string>;
+  /**
+   * False means the signature is known to be wrong. Throw when that could not be found out, such as
+   * when the list of keys did not load: a person's repair deletes a claim that is known to be wrong.
+   */
   verify(installation: string, payload: Uint8Array, signature: string): boolean | Promise<boolean>;
 }
 

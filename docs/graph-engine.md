@@ -175,6 +175,7 @@ All of it is under `packages/server/src/server/runs/locks/`, except the issue cl
 | `claim-signature.ts`                         | Signs a claim and checks a signature                                                           |
 | `git-refs.ts`                                | Claims as Git refs, and the one push that moves a claim and a branch together                  |
 | `job-claims.ts`                              | Claims on jobs such as merge, release and intake, under `refs/vorteo/jobs/<name>`              |
+| `lean-guard.ts`                              | Says when Lean Factory and a run would share an issue on one Host. Nothing calls it yet        |
 | `work-claims.ts`                             | What a run needs from any kind of claim                                                        |
 | `run-locks.ts`                               | Holds the claims of this daemon's runs, renews them on a timer, and says when one is lost      |
 | `overlap.ts`                                 | The question "does other work touch these files?". Its only answer today is that none is known |
@@ -193,7 +194,9 @@ All of it is under `packages/server/src/server/runs/locks/`, except the issue cl
 
 ### How a run holds a claim
 
-- **A takeover needs two things:** the claim has expired, and the new holder has seen it unchanged for two hours by its own clock. The second protects a live holder from a Host whose clock runs fast. A daemon restart starts that wait again.
+- **A takeover needs two things:** the claim has expired, and the new holder has seen it unchanged for two hours by its own clock. The second protects a live holder from a Host whose clock is wrong. A daemon restart starts that wait again.
+- **A job claim dated more than 65 minutes ahead is held by nobody.** One of the two clocks is then wrong. Another Host may take the claim over without waiting for its date, but still only after seeing it unchanged for as long as it was made to last, since a live holder renews. A holder renews with an hour left, so a clock an hour slow does no harm. The limit gives a fast clock the same hour, which also covers a missed change to or from summer time, and five minutes for drift. A Host whose own clock is set back by more than that loses its job claims, and their runs end.
+- **An issue claim's date is always believed**, as Lean Factory has always done. One dated years ahead keeps its issue from every other Host until its own Host gives it back or a person deletes it.
 - **A holding is one run's, not the whole Host's.** Each claim carries an id worked out from the run, the item and the step. Two runs on one Host exclude each other, and a run knows its own claim after a crash. Lean's own calls do not name a holding, so for them any claim of this Host counts, as before.
 - **A claim that ran out is lost, even when nobody took it.** `resume` then says so and the run must end. A Host that sleeps for more than two hours loses the claims of all its runs.
 - **"Could not find out" is neither held nor lost.** Renewal starts an hour before the end and tries again every five minutes. Only when the claim runs out is it reported lost. `resume` throws when the claim cannot be read; ask again.
@@ -208,17 +211,21 @@ All of it is under `packages/server/src/server/runs/locks/`, except the issue cl
 - **An effect outside Git starts only with at least ten minutes left on the claim.** The claim is renewed first if needed.
 - **A job claim states how long it lasts**, and every Host goes by that. A Host may take it over only after it has run out and been seen unchanged for that long.
 - **New facts go into a job claim's `extensions`**, which older Hosts ignore. The version is raised only for a change an older Host must not ignore; it then leaves the claim alone.
-- **Renaming a repository makes its job claims unreadable.** The repair function clears them.
-- **A job claim this Host cannot read is never taken over.** A person can remove it with the repair function, after making sure its holder has stopped. A claim from a newer Vorteo can look the same. Nothing calls the repair function yet.
+- **Renaming a repository makes its job claims invalid.** The repair function clears them.
+- **A job claim this Host cannot read is never taken over.** A person can remove it with the repair function, after making sure its holder has stopped. Nothing calls the repair function yet.
+- **The repair deletes only a claim it knows to be invalid**, and says in words what it found. It deletes nothing when Git or the list of keys fails, when this Host's own key is not in that list, when the claim is signed and this Host has no keys, or when a newer Vorteo wrote it. It also says when a claim is dated too far ahead, and leaves it to be taken over. It calls a claim invalid when the list of keys loaded and does not know the claim's Host, so a list that is out of date can still mislead it.
+- **A run may name at most 200 planned files, and 16 KB of them together.** More is refused when the run starts, before it takes a claim. Git output is read up to 64 KB, and Windows takes a command of up to 32 KB, so a claim that carries them stays well inside both. The limit applies only with a work item, since planned files are kept only then.
 
 ### Before a Host supplies claims
 
 No Host supplies claims today, so none of this can go wrong yet. Each must be settled first.
 
-- **Lean and a run must not share an issue on one Host.** Lean treats any claim of its own Host as its own, so it would push on, renew and release a run's claim. `claimsFor` must refuse issue items while Lean is on for that repository on this Host, and turning Lean on must be refused while a run holds an issue there.
-- **Planned files need a size limit** before anything writes them onto a claim. Git output is read up to 64 KB.
-- **The repair must tell "invalid" from "could not check".** If the key list fails to load, a live claim counts as unreadable and the repair would delete it.
-- **A claim dated far ahead must be refused.** A Host whose clock was set years ahead writes a claim nobody can take over, and the repair calls it readable.
+- **Lean and a run must not share an issue on one Host.** Lean treats any claim of its own Host as its own, so it would push on, renew and release a run's claim. `lean-guard.ts` holds the two decisions: whether a run may be given a claim on an item, and whether Lean may be turned on for a repository. Jobs are not affected. **Neither is wired.** Still to do:
+  - `claimsFor` must ask the first when a claim is taken, and refuse with its reason. It must still answer for claims a run already holds, or the run could not give them back.
+  - Turning Lean on for a repository must ask the second and be refused with its reason. Lean that is paused counts as on.
+  - Each question and what follows from it must happen in one turn, or a run and Lean could start at the same moment.
+  - Something must list the issues runs hold on this Host. A claim counts from before it is asked for until it is known to be given back or has run out, also when its run has ended or was never written down.
+- **Whoever supplies the keys must throw when their list cannot be loaded.** Lean's own check answers "wrong signature" when it has no list. The repair catches that by looking for this Host's own key. Taking a claim does not, and only fails.
 - **Not tried:** real GitHub, including whether it accepts refs under `refs/vorteo/jobs/`, and two real Hosts.
 - **A run can name the files it plans to change.** They are kept in the run's record only when it also names a work item, and `OverlapCheck` is asked about them before the claim is taken. The only check today answers that nothing is known to overlap.
 - **A job's push never drops commits.** It is refused unless the new commit contains the branch's current one. An issue's push leaves that check to its caller, as before.

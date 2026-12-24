@@ -9,6 +9,7 @@ import type { SavedGraph } from "./graph/schema.js";
 import { createGraphStore, type SaveVerdict } from "./graph/store.js";
 import {
   plannedFileSchema,
+  whyTooManyPlannedFiles,
   type Move,
   type RunStart,
   type StepLink,
@@ -117,7 +118,10 @@ export interface StartRunInput {
    * starts and gives it back when it ends.
    */
   workItem?: WorkItem;
-  /** Paths from the repository's root that the run plans to change. */
+  /**
+   * Paths from the repository's root that the run plans to change. Kept only with a work item, and
+   * then more than `whyTooManyPlannedFiles` allows is refused, never cut short.
+   */
   expectedFiles?: string[];
 }
 
@@ -192,10 +196,11 @@ const ASK_CLAIM_AGAIN_MS = 5 * 60_000;
 
 /** Why this caller may not start this graph as asked. Null when it may. */
 function whyNotStart(graph: SavedGraph, input: StartRunInput): string | null {
-  const unplanned = (input.expectedFiles ?? []).find(
-    (file) => !plannedFileSchema.safeParse(file).success,
-  );
+  const { workItem, expectedFiles = [] } = input;
+  const unplanned = expectedFiles.find((file) => !plannedFileSchema.safeParse(file).success);
   if (unplanned !== undefined) return `"${unplanned}" is not a path from the repository's root.`;
+  const tooMany = workItem ? whyTooManyPlannedFiles(expectedFiles) : null;
+  if (tooMany) return tooMany;
   const commands = commandSteps(graph);
   if (commands.length && !input.callerRunsCommandsFreely) {
     return `These steps run commands, which this thread may not do without being asked: ${commands.join(", ")}.`;

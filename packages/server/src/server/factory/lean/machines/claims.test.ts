@@ -155,6 +155,19 @@ describe("machine leases", () => {
     expect(await f.b.readSubmission(3, work)).toBeNull();
   });
 
+  // The graph engine refuses a job claim like this. A live Factory claim must not change meaning.
+  it("believes a claim's date however far ahead it is", async () => {
+    const f = fixture();
+    const year = 365 * 24 * 60 * 60 * 1000;
+    f.advance(year);
+    await f.a.acquire(3);
+    f.advance(-year);
+    expect(await f.b.acquire(3)).toMatchObject({ outcome: "foreign" });
+    f.advance(CLAIM_TTL_MS);
+    expect(await f.b.acquire(3)).toMatchObject({ outcome: "foreign" });
+    expect(await f.a.acquire(3)).toMatchObject({ outcome: "held" });
+  });
+
   it("holds the claim through a failed save and releases only after the expected push", async () => {
     const f = fixture();
     await f.a.acquire(3);
