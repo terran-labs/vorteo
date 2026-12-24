@@ -13,6 +13,10 @@ import { addJsonAndDaemonHostOptions } from "../../utils/command-options.js";
 import { describeDaemonTarget, type DaemonTarget } from "../../utils/daemon-target.js";
 import type { ServerInfoStatusPayload } from "@getpaseo/protocol/messages";
 
+// Connecting includes the daemon's password check, a deliberately slow hash that can take over a
+// second on a busy machine. A daemon that is not listening still refuses at once.
+const STATUS_CONNECT_TIMEOUT_MS = 5_000;
+
 export function daemonStatusCommand(): Command {
   return addJsonAndDaemonHostOptions(
     new Command("status").description("Observe the selected daemon and its published endpoint"),
@@ -59,7 +63,11 @@ async function probeDaemonStatus(
   let live: Record<string, unknown> = {};
   let client: Awaited<ReturnType<typeof connectToDaemon>> | undefined;
   try {
-    client = await connectToDaemon({ target, instance: instance ?? undefined, timeout: 1_500 });
+    client = await connectToDaemon({
+      target,
+      instance: instance ?? undefined,
+      timeout: STATUS_CONNECT_TIMEOUT_MS,
+    });
   } catch (error) {
     const failure = buildDaemonConnectionCommandError({ target, error });
     if (target.kind === "endpoint") throw failure;
