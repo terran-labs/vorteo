@@ -9,8 +9,10 @@ import { useHostBadges } from "@/hosts/use-host-badges";
 import { Portal } from "@gorhom/portal";
 import { SharedWorkspaceToolbarContext, useSharedToolbarInset } from "./shared-toolbar-context";
 import {
+  WorkspaceMenuMarkedIcon,
   WorkspaceToolbarToggleContext,
   WorkspaceOverflowItemsContext,
+  workspaceMenuLabelKey,
 } from "./workspace-header-menu";
 import { CARD_NO_SHADOW } from "@/styles/depth";
 import { floatingControlSurface } from "@/styles/floating-control";
@@ -63,6 +65,7 @@ import {
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem } from "@/components/ui/dropdown-menu";
+import { FadingSingleLineText } from "@/components/ui/fading-single-line-text";
 import { Tooltip, TooltipContent, TooltipText, TooltipTrigger } from "@/components/ui/tooltip";
 import { useShortcutKeys } from "@/hooks/use-shortcut-keys";
 import { useIsCompactFormFactor } from "@/constants/layout";
@@ -354,14 +357,7 @@ function WorkspacePaneToolbarActions({
 
   const menu = (
     <DropdownMenu>
-      <ToolbarButton
-        kind="menu"
-        label={t("workspace.git.actions.moreActions")}
-        style={styles.workspaceMenuTarget}
-        testID="workspace-split-pane-menu"
-      >
-        <ThemedMoreVertical size={14} uniProps={extraMutedColorMapping} />
-      </ToolbarButton>
+      <WorkspacePaneMenuButton />
       <DropdownMenuContent
         side="bottom"
         align="end"
@@ -426,6 +422,22 @@ function WorkspacePaneToolbarActions({
       {!sharedToolbar && paneId === "main" ? sidebarToggle : null}
       {splitActionsVisible ? <SharedToolbarMenu paneId={paneId}>{menu}</SharedToolbarMenu> : null}
     </ToolbarControls>
+  );
+}
+
+function WorkspacePaneMenuButton() {
+  const mark = useContext(WorkspaceOverflowItemsContext)?.mark;
+  const { t } = useTranslation();
+  const icon = <ThemedMoreVertical size={14} uniProps={extraMutedColorMapping} />;
+  return (
+    <ToolbarButton
+      kind="menu"
+      label={t(mark ? workspaceMenuLabelKey(mark) : "workspace.git.actions.moreActions")}
+      style={styles.workspaceMenuTarget}
+      testID="workspace-split-pane-menu"
+    >
+      {mark ? <WorkspaceMenuMarkedIcon mark={mark}>{icon}</WorkspaceMenuMarkedIcon> : icon}
+    </ToolbarButton>
   );
 }
 
@@ -740,9 +752,7 @@ function TabHandleContent({
               {workspaceName}
             </Text>
           ) : null}
-          <Text style={tabLabelStyle} selectable={false} numberOfLines={1} ellipsizeMode="tail">
-            {presentation.label}
-          </Text>
+          <FadingSingleLineText style={tabLabelStyle}>{presentation.label}</FadingSingleLineText>
         </View>
       ) : null}
       {/* The dot is a laid-out sibling of the label, not an overlay, so a truncated label ends

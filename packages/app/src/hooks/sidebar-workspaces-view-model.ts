@@ -319,6 +319,8 @@ export function deriveProjectStatusBucket(input: {
                 workspace.id,
                 NO_PENDING_ARCHIVE,
               ).length,
+              factoryWorker:
+                session.workspaceAgentActivity.get(workspace.id)?.factoryIssue !== undefined,
             })
           : bucket,
       );

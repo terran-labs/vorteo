@@ -19,6 +19,9 @@ import type { ZoomableViewportProps } from "./types";
 
 const DEFAULT_MAX_SCALE = 8;
 const DEFAULT_MIN_SCALE = 0.25;
+const MOUSE_DRAG_SLOP_PX = 3;
+// A fingertip rolls while it taps, so a tap may move further than a click.
+const TOUCH_DRAG_SLOP_PX = 8;
 
 interface DragGesture {
   type: "drag";
@@ -194,7 +197,8 @@ export function ZoomableViewport({
       }
       if (gesture?.type !== "drag" || gesture.pointerId !== event.pointerId) return;
       const delta = { x: point.x - gesture.startPoint.x, y: point.y - gesture.startPoint.y };
-      if (Math.hypot(delta.x, delta.y) > 3) {
+      const dragSlop = event.pointerType === "mouse" ? MOUSE_DRAG_SLOP_PX : TOUCH_DRAG_SLOP_PX;
+      if (Math.hypot(delta.x, delta.y) > dragSlop) {
         suppressClickRef.current = true;
         lastTap.current = null;
       }

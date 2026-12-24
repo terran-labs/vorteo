@@ -1,5 +1,6 @@
 import { useSidebarSync } from "@/sidebar-state/use-sidebar-sync";
 import { useHostFeatureMap } from "@/runtime/host-features";
+import { useWorkspaceRowStates } from "@/workspace-status/use-workspace-row-states";
 import { useProjectExpansion } from "./use-project-expansion";
 import React, { createContext, useContext, useMemo, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
@@ -154,6 +155,10 @@ export function SidebarModelProvider({
     [filteredWorkspaceEntriesByKey],
   );
   const factorySupportedHosts = useHostFeatureMap(factoryHostIds, "factoryWorkspaceMembership");
+  const workspaceRowStates = useWorkspaceRowStates(
+    filteredWorkspaceEntriesByKey,
+    modelActive && groupMode === "status",
+  );
   const projectionInput = useMemo(
     () => ({
       projects: filteredProjects,
@@ -167,6 +172,7 @@ export function SidebarModelProvider({
       collapsedWorkspaceGroupKeys,
       factorySupportedHosts,
       folderState,
+      workspaceRowStates,
       workspaceItemOrder: manualSort ? ("saved" as const) : ("given" as const),
       t,
     }),
@@ -183,6 +189,7 @@ export function SidebarModelProvider({
       pinnedWorkspaceOrder,
       filteredWorkspaceEntriesByKey,
       factorySupportedHosts,
+      workspaceRowStates,
       t,
     ],
   );

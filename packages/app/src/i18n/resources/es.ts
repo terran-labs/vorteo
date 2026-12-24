@@ -1433,7 +1433,10 @@ export const es: TranslationResources = {
     header: {
       actions: {
         workspaceActions: "AccionesWorkspace",
+        workspaceTools: "Herramientas del workspace",
         workspaceActionsUnhealthy: "Acciones del workspace, hay un servicio con problemas",
+        workspaceActionsRunning: "Acciones del workspace, hay un script en ejecución",
+        workspaceActionsChanged: "Acciones del workspace, hay archivos modificados",
         newAgent: "Nuevo hilo",
         newTerminal: "Nueva terminal",
         newBrowser: "Nueva pestaña del navegador",

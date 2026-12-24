@@ -410,7 +410,6 @@ function resolveHoverQuotaHold(
 export function WorkspaceHoverIconRows({
   workspace,
   loading,
-  showProjectIcon,
   showPinMarker = false,
   showThreadFold = false,
   hasFactoryReview = false,
@@ -418,7 +417,6 @@ export function WorkspaceHoverIconRows({
 }: {
   workspace: SidebarWorkspaceEntry;
   loading?: boolean;
-  showProjectIcon?: boolean;
   showPinMarker?: boolean;
   /**
    * Whether the row this card belongs to has the thread count that folds its threads out. Only
@@ -433,11 +431,10 @@ export function WorkspaceHoverIconRows({
     serverId: workspace.serverId,
     workspaceId: workspace.workspaceId,
     bucket: loading ? "running" : workspace.statusBucket,
+    factoryWorker: workspace.factoryIssue !== undefined,
   });
-  // A row shown with its project icon reports the workspace's own status, without the wait.
-  const shown = showProjectIcon && state === "waiting" ? workspace.statusBucket : state;
-  // The row draws the held clock from the Host's report before threads load; the card follows it.
-  const workspaceCurrent = shown === "done" && workspace.usageLimitHeld ? "quota_held" : shown;
+  // The row draws the held clock from the Host's report first; the card follows it.
+  const workspaceCurrent = workspace.usageLimitHeld && !loading ? "quota_held" : state;
   const current = thread ? thread.state : workspaceCurrent;
   // The sidebar entry carries only whether it is held; the Host's hold names the account.
   const workspaceQuotaHold = useSessionStore(

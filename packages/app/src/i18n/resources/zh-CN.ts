@@ -1363,7 +1363,10 @@ export const zhCN: TranslationResources = {
     header: {
       actions: {
         workspaceActions: "Workspace 操作",
+        workspaceTools: "Workspace 工具",
         workspaceActionsUnhealthy: "Workspace 操作，有服务异常",
+        workspaceActionsRunning: "Workspace 操作，有脚本正在运行",
+        workspaceActionsChanged: "Workspace 操作，有文件更改",
         newAgent: "新建对话",
         newTerminal: "新建 Terminal",
         newBrowser: "新建浏览器标签",

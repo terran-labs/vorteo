@@ -2,7 +2,10 @@ import { UnifiedComposerSelector } from "./unified-composer-selector";
 import { useHostFeature } from "@/runtime/host-features";
 import type { AgentProfile } from "@getpaseo/protocol/messages";
 import { useAccountOrderStatus } from "@/provider-usage/use-account-order";
-import { chooseNewThreadStart } from "@/agent-profiles/library/new-thread-start";
+import {
+  chooseNewThreadStart,
+  missingProfileNote,
+} from "@/agent-profiles/library/new-thread-start";
 import { newThreadStartFor } from "./new-thread-start-wiring";
 import {
   profileFitsAccount,
@@ -2376,6 +2379,14 @@ export function DraftAgentControls({
     standing?.seen && standing.key === `${modelSelectorServerId}:${selectedProvider}`
       ? standingAccountNote(standing)
       : undefined;
+  const profileNote =
+    profileFallback?.serverId === modelSelectorServerId
+      ? missingProfileNote({
+          profileId: profileFallback.profileId,
+          savedProfiles,
+          currentProfileId: selectedProfileId,
+        })
+      : undefined;
   const profileActions = resolveAgentProfileEditorActions(agentProfiles !== null, profileEditor);
 
   const modeControl = useMemo<AgentModeControlValue | null>(
@@ -2489,11 +2500,7 @@ export function DraftAgentControls({
             ? useCurrentAccountDefaults
             : undefined
         }
-        standingAccountNote={
-          profileFallback && profileFallback.serverId === modelSelectorServerId
-            ? "The last-used profile is unavailable in this environment."
-            : accountNote
-        }
+        standingAccountNote={profileNote ?? accountNote}
         onEditProfiles={handleEditAgentProfiles}
         onOpenAccountOrder={openAccountOrderSettings}
         onSaveOwnSettings={profileEditor.openCreateFromModel}

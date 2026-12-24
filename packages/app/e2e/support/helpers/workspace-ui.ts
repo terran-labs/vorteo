@@ -90,7 +90,7 @@ export async function waitForWorkspaceInSidebar(
 }
 
 /**
- * Phones show a workspace header with the workspace title and its project. Desktop has no
+ * Phones show a workspace header with the open tab over the workspace title and its project. Desktop has no
  * workspace header (60f4899a6), so there the selected sidebar row names the workspace under
  * its project row.
  */
@@ -109,7 +109,10 @@ export async function expectWorkspaceHeader(
   await expect(titleLocator.or(routeRow).first()).toBeVisible({ timeout: 30_000 });
   if ((await titleLocator.count()) > 0) {
     await expect(titleLocator.first()).toHaveText(input.title, { timeout: 30_000 });
-    await expect(subtitleLocator.first()).toHaveText(input.subtitle, { timeout: 30_000 });
+    // With a tab open the workspace's name stands before its project, and alone when they agree.
+    if (input.subtitle !== input.title) {
+      await expect(subtitleLocator.first()).toHaveText(input.subtitle, { timeout: 30_000 });
+    }
     return;
   }
   await expect(page).toHaveURL(/\/h\/[^/]+\/workspace\/[^/?#]+/, { timeout: 30_000 });

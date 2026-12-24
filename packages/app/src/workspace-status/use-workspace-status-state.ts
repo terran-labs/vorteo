@@ -16,8 +16,10 @@ export function useWorkspaceStatusState(input: {
   serverId: string;
   workspaceId: string;
   bucket: SidebarStateBucket;
+  /** Every agent in the workspace works one Factory issue. */
+  factoryWorker?: boolean;
 }): { state: SidebarStatusKeyState; reviewTasks: TodoEntry[] } {
-  const { serverId, workspaceId, bucket } = input;
+  const { serverId, workspaceId, bucket, factoryWorker } = input;
   const reviewTasks = useWorkspaceReviewTasks(serverId, workspaceId);
   const threads = useWorkspaceThreadRows(serverId, workspaceId);
   const state = useMemo(
@@ -26,8 +28,9 @@ export function useWorkspaceStatusState(input: {
         bucket,
         threadStates: threads.map((thread) => thread.state),
         reviewTaskCount: reviewTasks.length,
+        factoryWorker,
       }),
-    [bucket, reviewTasks.length, threads],
+    [bucket, reviewTasks.length, factoryWorker, threads],
   );
   return { state, reviewTasks };
 }
