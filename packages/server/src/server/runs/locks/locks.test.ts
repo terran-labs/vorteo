@@ -351,6 +351,66 @@ describe("claims held by runs", () => {
     await a.close();
   });
 
+  it("keeps a healthy run at work over a slow connection, with few writes", async () => {
+    const claims = jobClaims(sharedRefs().store, "host_a");
+    let writes = 0;
+    async function slowly<T>(answer: Promise<T>): Promise<T> {
+      writes += 1;
+      await new Promise((resolve) => setTimeout(resolve, 130_000));
+      return answer;
+    }
+    const a = host({
+      ...claims,
+      take: (item, generation) => slowly(claims.take(item, generation)),
+      renew: (item, generation) => slowly(claims.renew(item, generation)),
+    });
+    const taken = a.take(claimOf("run-a"));
+    await vi.advanceTimersByTimeAsync(3 * MINUTE);
+    await taken;
+    let unsure = 0;
+    for (let minute = 0; minute < 6 * 60; minute += 1) {
+      await vi.advanceTimersByTimeAsync(MINUTE);
+      if (!a.isSure(claimOf("run-a"))) unsure += 1;
+    }
+    expect({ unsure, lost: a.lost }).toEqual({ unsure: 0, lost: [] });
+    expect(writes).toBeLessThan(10);
+    await a.close();
+  });
+
+  it("tries again soon after a gap, and then less often", async () => {
+    const a = hostWithClock(sharedRefs().store, "host_a");
+    await a.take(claimOf("run-a"));
+    // The computer wakes, and its network comes back a little later.
+    a.aheadMs = 10 * MINUTE;
+    a.online = false;
+    expect(a.isSure(claimOf("run-a"))).toBe(false);
+    await vi.advanceTimersByTimeAsync(MINUTE);
+    a.online = true;
+    await vi.advanceTimersByTimeAsync(MINUTE);
+    expect(a.isSure(claimOf("run-a"))).toBe(true);
+
+    a.problems.length = 0;
+    a.aheadMs = 20 * MINUTE;
+    a.online = false;
+    expect(a.isSure(claimOf("run-a"))).toBe(false);
+    await vi.advanceTimersByTimeAsync(30 * MINUTE);
+    expect(a.problems.length).toBeLessThan(12);
+    await a.close();
+  });
+
+  it("takes a clock that was set back for a gap", async () => {
+    const { refs, store } = sharedRefs();
+    const a = hostWithClock(store, "host_a");
+    await a.take(claimOf("run-a"));
+    const { revision } = refs.get(claimRefOf(merge))!;
+    a.aheadMs = -10 * MINUTE;
+    expect(a.isSure(claimOf("run-a"))).toBe(false);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(a.isSure(claimOf("run-a"))).toBe(true);
+    expect(refs.get(claimRefOf(merge))!.revision).not.toBe(revision);
+    await a.close();
+  });
+
   it("does not trust a renewal that was under way during a gap", async () => {
     const claims = jobClaims(sharedRefs().store, "host_a");
     let answer = () => {};

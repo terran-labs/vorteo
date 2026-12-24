@@ -96,13 +96,18 @@ const ACT_BEFORE_END_MS = 10 * 60 * 1000;
  * cannot wait longer than 24.8 days: beyond that it fires at once.
  */
 const LOOK_EVERY_MS = 60 * 1000;
-/** Two looks further apart than this, by either clock, mean that this process stood still. */
+/**
+ * This process stood still when two looks were further apart than this by either clock, or when the
+ * two clocks moved apart by more than this.
+ */
 const GAP_MS = 2 * LOOK_EVERY_MS;
+/** The waits before each renewal after a gap, since no step begins until one gets through. */
+const AFTER_GAP_MS = [0, 15_000, 30_000, 60_000, 120_000];
 
-/** One moment, by each clock. */
-interface Reading {
-  elapsedMs: number;
-  nowMs: number;
+/** The call that wrote a claim: when it began, and how many gaps there had been by then. */
+interface Write {
+  startedAtMs: number;
+  gaps: number;
 }
 
 interface Hold {
@@ -111,10 +116,10 @@ interface Hold {
   writtenAtMs: number;
   /** The claim's own date. A paused virtual machine may show the time it lost only here. */
   expiresAtMs: number;
-  /** When this hold was last looked at, or the call that wrote its claim began. */
-  lookedAt: Reading;
-  /** There was a gap, and the claim has not been renewed since. */
-  unsure: boolean;
+  /** How many gaps there had been when the call that last wrote the claim began. */
+  gaps: number;
+  /** Renewals begun since a later gap. Null while there was none. */
+  triesAfterGap: number | null;
   renewal: NodeJS.Timeout | null;
   /** Runs apart from the claim's turns, so a call that never answers cannot hide the end. */
   end: NodeJS.Timeout | null;
@@ -140,7 +145,10 @@ export function createRunLocks(options: RunLocksOptions): RunLocks {
   let closed = false;
   const now = () => options.now().getTime();
   const elapsed = options.elapsedMs ?? elapsedMs;
-  const readClocks = (): Reading => ({ elapsedMs: elapsed(), nowMs: now() });
+  let gaps = 0;
+  let lookedAt = { elapsedMs: elapsed(), nowMs: now() };
+  /** How far the two clocks were apart after the last gap. */
+  let apartMs = lookedAt.nowMs - lookedAt.elapsedMs;
 
   /** One change to a claim at a time, so a renewal never moves it under a push. */
   function inTurn<T>(claim: RunClaim, action: () => Promise<T>): Promise<T> {
@@ -208,18 +216,43 @@ export function createRunLocks(options: RunLocksOptions): RunLocks {
   }
 
   /**
-   * Renews a hold after a gap. While a virtual machine is paused both clocks may stop, and only one
-   * of them may be put right later. So the time left cannot be trusted after a gap until the claim
-   * was written anew.
+   * How often this process stood still so far. While a virtual machine is paused both clocks may
+   * stop, and only one of them may be put right later. So the time left on a hold cannot be trusted
+   * after a gap until its claim was written anew.
+   *
+   * It must be asked every minute while a hold or a write is under way, or the time in between
+   * counts as a gap. A slow answer from GitHub is none.
    */
-  function noticeGap(hold: Hold): void {
-    const before = hold.lookedAt;
-    hold.lookedAt = readClocks();
-    const byElapsed = hold.lookedAt.elapsedMs - before.elapsedMs;
-    const byDate = hold.lookedAt.nowMs - before.nowMs;
-    if (Math.max(byElapsed, byDate) <= GAP_MS || hold.unsure) return;
-    hold.unsure = true;
-    renewIn(hold, 0);
+  function countGaps(): number {
+    const before = lookedAt;
+    lookedAt = { elapsedMs: elapsed(), nowMs: now() };
+    const byElapsed = lookedAt.elapsedMs - before.elapsedMs;
+    const byDate = lookedAt.nowMs - before.nowMs;
+    const nowApartMs = lookedAt.nowMs - lookedAt.elapsedMs;
+    if (Math.max(byElapsed, byDate, Math.abs(nowApartMs - apartMs)) > GAP_MS) {
+      gaps += 1;
+      apartMs = nowApartMs;
+    }
+    return gaps;
+  }
+
+  /** Makes a call that writes a claim, and keeps looking for gaps until it answers. */
+  async function writing<T>(call: () => Promise<T>): Promise<{ verdict: T; write: Write }> {
+    const write = { gaps: countGaps(), startedAtMs: elapsed() };
+    const looks = setInterval(countGaps, LOOK_EVERY_MS);
+    looks.unref();
+    try {
+      return { verdict: await call(), write };
+    } finally {
+      clearInterval(looks);
+    }
+  }
+
+  /** Soon at first, and then as seldom as any other renewal that failed. */
+  function renewAfterGap(hold: Hold): void {
+    const tries = hold.triesAfterGap ?? 0;
+    hold.triesAfterGap = tries + 1;
+    renewIn(hold, AFTER_GAP_MS[tries] ?? RETRY_AFTER_MS);
   }
 
   /** Loses a hold that has run out. True while it can be relied on. */
@@ -228,8 +261,9 @@ export function createRunLocks(options: RunLocksOptions): RunLocks {
       lose(hold.claim);
       return false;
     }
-    noticeGap(hold);
-    return !hold.unsure;
+    if (countGaps() === hold.gaps) return true;
+    if (hold.triesAfterGap === null) renewAfterGap(hold);
+    return false;
   }
 
   function watchEnd(hold: Hold): void {
@@ -241,22 +275,22 @@ export function createRunLocks(options: RunLocksOptions): RunLocks {
     hold.end = closed ? null : timerIn(Math.min(timeLeft(hold), LOOK_EVERY_MS), lookAgain);
   }
 
-  /** `startedAt` is when the call that wrote the claim began. A gap may have come since. */
-  function keep(claim: RunClaim, startedAt: Reading, expiresAtMs: number): void {
-    const before = holds.get(keyOf(claim));
-    const wasUnsure = before?.unsure === true;
-    const hold: Hold = Object.assign(before ?? { renewal: null, end: null }, {
+  function keep(claim: RunClaim, write: Write, expiresAtMs: number): void {
+    const before = holds.get(keyOf(claim)) ?? { renewal: null, end: null, triesAfterGap: null };
+    const hold: Hold = Object.assign(before, {
       claim,
-      writtenAtMs: startedAt.elapsedMs,
+      writtenAtMs: write.startedAtMs,
       expiresAtMs,
-      lookedAt: startedAt,
-      unsure: false,
+      gaps: write.gaps,
     });
     holds.set(keyOf(claim), hold);
-    renewIn(hold, timeLeft(hold) - RENEW_BEFORE_END_MS);
     watchEnd(hold);
-    noticeGap(hold);
-    if (wasUnsure && !hold.unsure) tell(() => options.onSureAgain?.(claim));
+    // A gap during the call may have come after the write.
+    if (countGaps() !== hold.gaps) return renewAfterGap(hold);
+    renewIn(hold, timeLeft(hold) - RENEW_BEFORE_END_MS);
+    const wasUnsure = hold.triesAfterGap !== null;
+    hold.triesAfterGap = null;
+    if (wasUnsure) tell(() => options.onSureAgain?.(claim));
   }
 
   /** Call in turn. Never throws. */
@@ -265,14 +299,15 @@ export function createRunLocks(options: RunLocksOptions): RunLocks {
     // Once the run was told the claim is lost, or gave it back, a late answer changes nothing.
     const over = () => holds.get(keyOf(claim)) !== hold;
     if (closed || over()) return;
-    const startedAt = readClocks();
     try {
-      const verdict = await claimsOf(claim).renew(claim.item, generationOf(claim));
+      const claims = claimsOf(claim);
+      const { verdict, write } = await writing(() => claims.renew(claim.item, generationOf(claim)));
       if (over()) return;
       if (verdict.kind === "lost") lose(claim);
-      else keep(claim, startedAt, verdict.expiresAtMs);
+      else keep(claim, write, verdict.expiresAtMs);
     } catch (error) {
-      if (!over()) renewIn(hold, RETRY_AFTER_MS);
+      if (!over() && hold.triesAfterGap !== null) renewAfterGap(hold);
+      else if (!over()) renewIn(hold, RETRY_AFTER_MS);
       tell(() => options.onProblem(claim, error));
     }
   }
@@ -290,10 +325,9 @@ export function createRunLocks(options: RunLocksOptions): RunLocks {
       const verdict = await claims.check(claim.item, generationOf(claim));
       if (verdict.kind === "lost") return false;
     } else {
-      const startedAt = readClocks();
-      const verdict = await claims.renew(claim.item, generationOf(claim));
+      const { verdict, write } = await writing(() => claims.renew(claim.item, generationOf(claim)));
       if (verdict.kind === "lost") return false;
-      if (stillHeld()) keep(claim, startedAt, verdict.expiresAtMs);
+      if (stillHeld()) keep(claim, write, verdict.expiresAtMs);
     }
     if (stillHeld() && !look(hold) && stillHeld())
       throw new Error("The computer stood still while the claim was looked at. Try again.");
@@ -316,22 +350,25 @@ export function createRunLocks(options: RunLocksOptions): RunLocks {
         if (closed) return { kind: "refused", reason: "Vorteo is shutting down." };
         const claims = options.claimsFor(claim.item);
         if (!claims) return { kind: "refused", reason: "This Host cannot claim this work item." };
-        const startedAt = readClocks();
-        const verdict = await claims.take(claim.item, generationOf(claim));
-        if (verdict.kind === "taken") keep(claim, startedAt, verdict.expiresAtMs);
+        const { verdict, write } = await writing(() =>
+          claims.take(claim.item, generationOf(claim)),
+        );
+        if (verdict.kind === "taken") keep(claim, write, verdict.expiresAtMs);
         return verdict;
       });
     },
     resume(claim) {
       return inTurn(claim, async () => {
-        const startedAt = readClocks();
-        const verdict = await claimsOf(claim).renew(claim.item, generationOf(claim));
+        const claims = claimsOf(claim);
+        const { verdict, write } = await writing(() =>
+          claims.renew(claim.item, generationOf(claim)),
+        );
         if (verdict.kind === "lost") {
           // This answer tells the caller, so `onLost` must not tell it again later.
           drop(claim);
           return false;
         }
-        keep(claim, startedAt, verdict.expiresAtMs);
+        keep(claim, write, verdict.expiresAtMs);
         return true;
       });
     },
