@@ -43,7 +43,10 @@ function threadKey(agent: AgentSnapshotPayload): string {
   ]);
 }
 
-/** Exactly the request the bridge repeats. Any other field, known or new, disqualifies it. */
+/**
+ * Exactly the request the bridge repeats. Any other field this Host knows disqualifies it. A field
+ * it does not know is dropped by parsing before this runs, so it cannot ask for the full list.
+ */
 function isRepeatedRequest(request: FetchAgentsRequest): boolean {
   const { type: _type, requestId: _requestId, filter, page, ...others } = request;
   const { includeArchived, ...otherFilters } = filter ?? {};

@@ -321,8 +321,10 @@ normal response whose `pageInfo.hasMore` is false. The wire shape is unchanged.
 This is the one listing whose content depends on the client's name. Installed bridges advertise no
 capability, and other callers, such as the installation's restart check, send the identical request
 and must see every thread. The short answer therefore needs an `mcp` client whose ID starts with
-`nova-bridge-` and exactly that request; a field the daemon does not expect disqualifies it. The
-record of what was sent belongs to one session and one socket. A reconnect, an unfinished list,
+`nova-bridge-` and exactly that request; any other request field the daemon knows disqualifies it. A
+field it does not know is dropped by parsing first and changes nothing, so a future bridge that needs
+the full list from these daemons must use another client name. The record of what was sent belongs to
+one session and one socket. A reconnect, an unfinished list,
 another page size, overlapping reads, more changes than one page holds, or five minutes since the
 last full list began all bring the full list back.
 

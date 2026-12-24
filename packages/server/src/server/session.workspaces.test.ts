@@ -4245,13 +4245,13 @@ describe("the Nova bridge's repeated full listing", () => {
     });
     session.listAgentPayloads = async () => threads.current;
     let requests = 0;
-    const ask = async (socket: object, cursor?: string, limit = 2) => {
+    const ask = async (socket: object, cursor?: string, limit = 2, includeArchived = true) => {
       const requestId = `list-${++requests}`;
       await session.handleMessage(
         {
           type: "fetch_agents_request",
           requestId,
-          filter: { includeArchived: true },
+          filter: { includeArchived },
           page: { limit, ...(cursor ? { cursor } : {}) },
         },
         socket,
@@ -4259,11 +4259,11 @@ describe("the Nova bridge's repeated full listing", () => {
       return answers.get(requestId)!;
     };
     /** Reads pages the way the bridge does, until the Host says there are no more. */
-    const walk = async (socket: object, limit = 2) => {
+    const walk = async (socket: object, limit = 2, includeArchived = true) => {
       const ids: string[] = [];
       let cursor: string | undefined;
       do {
-        const page = await ask(socket, cursor, limit);
+        const page = await ask(socket, cursor, limit, includeArchived);
         ids.push(...page.ids);
         cursor = page.nextCursor ?? undefined;
       } while (cursor);
@@ -4320,6 +4320,10 @@ describe("the Nova bridge's repeated full listing", () => {
     const first = openListing(bridge, threads);
     const socket = {};
     await first.walk(socket);
+    expect(await first.walk(socket)).toEqual([]);
+
+    // Nova's own thread list uses the bridge's connection, and leaves the bridge's record alone.
+    expect(await first.walk(socket, 2, false)).toEqual(["a", "b", "c"]);
     expect(await first.walk(socket)).toEqual([]);
 
     // Asked right after the first bridge finished, and on the same socket object, so only the
