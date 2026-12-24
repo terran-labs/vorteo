@@ -1,5 +1,5 @@
 import { movedOnSince, type MovingEntry } from "@/folders-view/dialogs/move-policy";
-import type { ThreadRef } from "@/folders-view/model/actions";
+import type { SpotsSaved, ThreadRef } from "@/folders-view/model/actions";
 import type { FolderViewRow, FolderViewThread } from "@/folders-view/model/rows";
 import type { ThreadSpot, TreePatch, TreeState } from "@/folders-view/model/tree-wire";
 import { applyFolderDrop, type FolderDrop, type FolderDropPorts } from "./drop-rules";
@@ -83,22 +83,43 @@ function sameSpot(left: ThreadSpot | undefined, right: ThreadSpot | undefined): 
   return left.container === right.container && left.below === right.below && left.at === right.at;
 }
 
+/** Carries out a drop, and hands back the spots around its own save; null when it saved none. */
+async function applyAndWatch(
+  drop: FolderDrop,
+  ports: FolderDropPorts,
+): Promise<{ words: string | null; saved: SpotsSaved | null }> {
+  let saved: SpotsSaved | null = null;
+  function onSaved(spots: SpotsSaved) {
+    saved = spots;
+  }
+  const { actions } = ports;
+  const words = await applyFolderDrop(drop, {
+    ...ports,
+    actions: {
+      moveThread: (move) => actions.moveThread({ ...move, onSaved }),
+      moveFolder: (move) => actions.moveFolder({ ...move, onSaved }),
+    },
+  });
+  return { words, saved };
+}
+
 /**
  * The spots as they were before the drop. Dropping a row, and putting it back, moves the placed
- * threads it lands on; each one gets its old spot again, unless it was moved in between.
+ * threads it lands on; each one gets its old spot again, unless something else moved it since the
+ * drop was saved.
  */
 function spotsBefore(input: {
-  before: Spots;
-  dropped: Spots;
-  untilUndo: Spots;
+  drop: SpotsSaved;
+  undo: SpotsSaved;
   now: Spots;
 }): NonNullable<TreePatch["treeSpots"]> {
-  const { before, dropped, untilUndo, now } = input;
+  const { drop, undo, now } = input;
   const restored: Record<string, ThreadSpot | null> = {};
-  for (const entry of new Set([before, now].flatMap((spots) => Object.keys(spots)))) {
-    const movedSince = !sameSpot(dropped[entry], untilUndo[entry]);
-    if (!movedSince && !sameSpot(now[entry], before[entry]))
-      restored[entry] = before[entry] ?? null;
+  for (const entry of new Set([drop.before, now].flatMap((spots) => Object.keys(spots)))) {
+    const movedSince =
+      !sameSpot(drop.after[entry], undo.before[entry]) || !sameSpot(undo.after[entry], now[entry]);
+    if (!movedSince && !sameSpot(now[entry], drop.before[entry]))
+      restored[entry] = drop.before[entry] ?? null;
   }
   return restored;
 }
@@ -112,19 +133,18 @@ export async function dropWithUndo<T extends FolderViewThread>(input: {
   const { dragged, drop, ports } = input;
   const back = ports.paused() ? null : wayBack(dragged, drop, ports.entries);
   const place = back && ports.placeOf(back.moving, back.thread);
-  const before = ports.spots();
-  const words = await applyFolderDrop(drop, ports);
+  const { words, saved } = await applyAndWatch(drop, ports);
   if (words !== null || back === null) return { words, undo: null };
-  const dropped = ports.spots();
   const { moving, thread, to } = back;
   return {
     words: null,
     async undo() {
       if (ports.paused()) return false;
       if (movedOnSince({ now: ports.placeOf(moving, thread), to, before: place })) return false;
-      const untilUndo = ports.spots();
-      if ((await applyFolderDrop(back.drop(), ports)) !== null) return false;
-      const spots = spotsBefore({ before, dropped, untilUndo, now: ports.spots() });
+      const undone = await applyAndWatch(back.drop(), ports);
+      if (undone.words !== null) return false;
+      if (saved === null || undone.saved === null) return true;
+      const spots = spotsBefore({ drop: saved, undo: undone.saved, now: ports.spots() });
       if (Object.keys(spots).length > 0) ports.restoreSpots(spots);
       return true;
     },

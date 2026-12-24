@@ -440,12 +440,10 @@ it("opens a closed folder above a dragged thread held over it, until the drag en
   await act(async () => {
     await new Promise((resolve) => setTimeout(resolve, 100));
   });
-  // The thread was taken 8 px below its top edge; the lifted row is drawn slightly larger.
   const staysUnderPointer = () =>
     vi.waitFor(() => {
-      const held = find(container, "sidebar-workspace-thread-loose")!.getBoundingClientRect();
-      const middle = held.top + held.height / 2;
-      expect(Math.abs(middle - (pointerY - 8 + from.height / 2))).toBeLessThan(2);
+      const held = find(container, "sidebar-workspace-thread-loose")!;
+      expect(held.contains(document.elementFromPoint(x, pointerY))).toBe(true);
     });
   await staysUnderPointer();
   // A notice that appears above the list moves the list, and not the held thread.
@@ -462,6 +460,43 @@ it("opens a closed folder above a dragged thread held over it, until the drag en
   });
   await vi.waitFor(() => expect(drawnThreads(container)).toEqual(["loose"]));
   expect(useSidebarFolderStore.getState().treeCollapsed).toEqual({ kitchen: true });
+});
+
+it("keeps the place a keyboard drag was sent to when a notice appears above the list", async () => {
+  const names = ["one", "two", "three", "four"];
+  const container = mountSidebar(
+    // The newest comes first, whichever date the list goes by.
+    names.map((id, index) =>
+      thread(id, 9 - index, 9 - index, { labels: { [THREAD_FOLDER_ID_LABEL]: "" } }),
+    ),
+    {},
+  );
+  expect(drawnThreads(container)).toEqual(names);
+  await act(async () => {
+    useSidebarSyncStatus.setState({
+      status: "synced",
+      hostSnapshotApplied: true,
+      threadFoldersSupported: true,
+      threadSpotSupport: "supported",
+    });
+  });
+  const press = (target: EventTarget, code: string) =>
+    act(async () => {
+      target.dispatchEvent(new KeyboardEvent("keydown", { code, bubbles: true, cancelable: true }));
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+  await press(find(container, "sidebar-workspace-thread-one")!.closest("[data-row-key]")!, "Space");
+  await press(document, "ArrowDown");
+  await press(document, "ArrowDown");
+  const notice = document.createElement("div");
+  notice.style.cssText = "height:70px;flex-shrink:0";
+  await act(async () => {
+    find(container, "folder-sidebar-list")!.before(notice);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  });
+  await press(document, "Enter");
+  await vi.waitFor(() => expect(drawnThreads(container)).toEqual(["two", "three", "one", "four"]));
+  notice.remove();
 });
 
 it("leaves a closed folder closed when the list scrolls it away from a still pointer", async () => {

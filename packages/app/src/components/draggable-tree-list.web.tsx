@@ -454,9 +454,10 @@ export function DraggableTreeList<T, P extends DraggableTreePlacement>({
     setIndicator((current) => (sameIndicator(current, next) ? current : next));
   }, []);
 
+  // A drag by keyboard goes from row to row: only an arrow key gives it another place.
   const schedule = useCallback(() => {
     const gesture = gestureRef.current;
-    if (!gesture || gesture.frame !== null) return;
+    if (!gesture || gesture.keyboardKey !== null || gesture.frame !== null) return;
     gesture.frame = requestAnimationFrame(update);
   }, [update]);
 
@@ -507,11 +508,8 @@ export function DraggableTreeList<T, P extends DraggableTreePlacement>({
   // A list that scrolls under a still pointer brings another row to it.
   useEffect(() => {
     if (activeId === null) return;
-    const onScroll = () => {
-      if (gestureRef.current?.keyboardKey === null) schedule();
-    };
-    document.addEventListener("scroll", onScroll, { capture: true, passive: true });
-    return () => document.removeEventListener("scroll", onScroll, { capture: true });
+    document.addEventListener("scroll", schedule, { capture: true, passive: true });
+    return () => document.removeEventListener("scroll", schedule, { capture: true });
   }, [activeId, schedule]);
 
   const onDragStart = useCallback(
@@ -635,7 +633,7 @@ export function DraggableTreeList<T, P extends DraggableTreePlacement>({
     (event: DragEndEvent) => {
       const gesture = gestureRef.current;
       if (gesture?.frame != null) cancelAnimationFrame(gesture.frame);
-      update();
+      if (gesture?.keyboardKey === null) update();
       const overId = event.over ? String(event.over.id) : null;
       const item = itemFor(String(event.active.id));
       const { externalDrop: external, treeDrop: drop } = latest.current;

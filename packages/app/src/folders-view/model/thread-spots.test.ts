@@ -59,6 +59,8 @@ function sidebar({ keepsSpots = true, state = withFolders() } = {}) {
   /** With the stock setting these come first, as threads that ask for something do. */
   const urgent = new Set<string>();
   const sent: TreePatch[] = [];
+  /** What happens elsewhere while the Host is asked to file the next thread. */
+  let meanwhile: (() => unknown) | null = null;
 
   function add(id: string, created: number, folderId = JOBS): void {
     times.set(id, { created, active: created });
@@ -114,6 +116,9 @@ function sidebar({ keepsSpots = true, state = withFolders() } = {}) {
     commit,
     fileThread: (thread, folderId) => {
       labels.set(thread.threadId, folderId ?? "");
+      const act = meanwhile;
+      meanwhile = null;
+      act?.();
       return Promise.resolve();
     },
     newId: () => `id-${(nextId += 1)}`,
@@ -177,6 +182,9 @@ function sidebar({ keepsSpots = true, state = withFolders() } = {}) {
     },
     tidy,
     undoTidy,
+    whileFiling: (act: () => unknown) => {
+      meanwhile = act;
+    },
     remove: (id: string) => times.delete(id),
     touch: (id: string, active: number) => {
       times.get(id)!.active = active;
@@ -572,6 +580,26 @@ describe("a thread you drag keeps the spot you put it in", () => {
     expect(it.read().treeSpots).toEqual(spots);
     // A thread drawn under the dragged one stays filed where it was.
     expect(it.filedIn("helper")).toBe("kitchen");
+  });
+
+  test("Undo of a drag leaves alone what else was dragged while the Host was asked", async () => {
+    const it = sidebar();
+    for (const [id, folderId] of [
+      ["x", "other"],
+      ["k", "kitchen"],
+      ["l", "kitchen"],
+      ["m", "deck"],
+      ["n", "deck"],
+    ] as const)
+      it.add(id, 5, folderId);
+    it.whileFiling(() => it.drag("l", "k", "kitchen"));
+    const undo = await it.dragAway("a", "x", "other");
+    it.whileFiling(() => it.drag("n", "m", "deck"));
+    await expect(undo()).resolves.toBe(true);
+    expect(it.drawn()).toBe("a b c kitchen deck");
+    expect(it.drawn("kitchen")).toBe("l k");
+    expect(it.drawn("deck")).toBe("n m");
+    expect(Object.keys(it.read().treeSpots ?? {}).toSorted()).toEqual(["l", "n"].map(entryOf));
   });
 
   test("a thread dragged between two subfolders stays there", async () => {

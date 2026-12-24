@@ -123,6 +123,8 @@ interface FolderRowProps {
    * then opens the folder elsewhere, and the row is not one that expands.
    */
   foldsOut?: boolean;
+  /** The row is not dragged, so a finger held on it may open its menu, where the browser says so. */
+  holdOpensMenu?: boolean;
   /** The row stands for what the list shows now, and is lit as the open thread's row is. */
   selected?: boolean;
   /** Opens the row's menu on native, where nothing can right click. */
@@ -133,12 +135,16 @@ interface FolderRowProps {
 }
 
 /**
- * A right click with the mouse on the row itself. The row's open menu and sheets are portals below
- * it, so their right clicks reach it too; and a finger held on a row lifts it to drag.
+ * A right click on the row itself. The row's open menu and sheets are portals below it, so their
+ * right clicks reach it too.
  */
-function isRightClickOnRow({ currentTarget, target, nativeEvent }: MouseEvent<Element>): boolean {
-  const touch = nativeEvent instanceof PointerEvent && nativeEvent.pointerType === "touch";
-  return !touch && target instanceof Node && currentTarget.contains(target);
+function isOnRow({ currentTarget, target }: MouseEvent<Element>): boolean {
+  return target instanceof Node && currentTarget.contains(target);
+}
+
+/** The browser sends a right click for a held finger too. */
+function isTouch({ nativeEvent }: MouseEvent<Element>): boolean {
+  return nativeEvent instanceof PointerEvent && nativeEvent.pointerType === "touch";
 }
 
 const MENU_CLOSED = { open: false, anchorRect: null };
@@ -147,7 +153,8 @@ const MENU_CLOSED = { open: false, anchorRect: null };
 function useFolderRowMenu({
   renderMenu,
   onMenuOpenChange,
-}: Pick<FolderRowProps, "renderMenu" | "onMenuOpenChange">) {
+  holdOpensMenu,
+}: Pick<FolderRowProps, "renderMenu" | "onMenuOpenChange" | "holdOpensMenu">) {
   const [menu, setMenu] = useState<Pick<FolderMenuState, "open" | "anchorRect">>(MENU_CLOSED);
   const onOpenChange = useCallback(
     (open: boolean) => {
@@ -158,13 +165,14 @@ function useFolderRowMenu({
   );
   const openAtMouse = useCallback(
     (event: MouseEvent<Element>) => {
-      if (!isRightClickOnRow(event)) return;
+      // A finger held on a row that can be dragged lifts it instead.
+      if (!isOnRow(event) || (isTouch(event) && !holdOpensMenu)) return;
       const anchorRect = takeContextMenuEvent(event);
       if (anchorRect === null) return;
       setMenu({ open: true, anchorRect });
       onMenuOpenChange?.(true);
     },
-    [onMenuOpenChange],
+    [holdOpensMenu, onMenuOpenChange],
   );
   return {
     menuOpen: menu.open,
@@ -200,6 +208,7 @@ export function FolderRow({
   onToggle,
   onOpen,
   foldsOut = true,
+  holdOpensMenu = false,
   selected = false,
   onLongPress,
   newButton,
@@ -209,7 +218,11 @@ export function FolderRow({
   const density = useSidebarRowDensity();
   const touch = useVortonTouch();
   const compact = useIsCompactFormFactor();
-  const { menuOpen, menuNode, rightClick } = useFolderRowMenu({ renderMenu, onMenuOpenChange });
+  const { menuOpen, menuNode, rightClick } = useFolderRowMenu({
+    renderMenu,
+    onMenuOpenChange,
+    holdOpensMenu,
+  });
   const inlineActions = touch || compact || isNative;
   const scrimBackdrop = folderScrimBackdrop(selected, menuOpen);
   // Floating, the whole row is one surface and its button fills it. Docked, the button is the row's

@@ -57,6 +57,29 @@ function hasOpenTurn(agent: Agent): boolean {
   );
 }
 
+function filedPath(serverId: string, session: ArchiveSession, agent: Agent, tree: TreeState) {
+  const spaceId = agent.workspaceId;
+  const workspace = spaceId ? session.workspaces.get(spaceId) : undefined;
+  const projectKey = workspace ? resolveWorkspaceProjectViewKey(serverId, workspace) : null;
+  return drawnThreadFolderPath({ serverId, spaceId, projectKey, labels: agent.labels }, tree);
+}
+
+/** The thread at the top of the chain this one is drawn in; itself when its starter is not drawn. */
+function topThreadOf(agent: Agent, session: ArchiveSession): Agent {
+  const seen = new Set([agent.id]);
+  let top = agent;
+  while (top.parentAgentId) {
+    const starter = session.agents.get(top.parentAgentId);
+    const drawn = starter?.workspaceId && session.workspaces.has(starter.workspaceId);
+    if (!starter || starter.archivedAt || !drawn) return top;
+    // A loop of starters has no top, and each of its threads has a row of its own.
+    if (seen.has(starter.id)) return agent;
+    seen.add(starter.id);
+    top = starter;
+  }
+  return top;
+}
+
 /**
  * The threads that go when a Space is archived: its own and those of the environments archived
  * with it, also those drawn under the thread that started them. "unknown" while a daemon has not
@@ -73,18 +96,15 @@ export function countSpaceArchiveThreads(
     const projectKey = workspace
       ? resolveWorkspaceProjectViewKey(reference.serverId, workspace)
       : null;
-    return { reference, session, projectKey, home: homeFolderOf(reference, projectKey, tree) };
+    return { reference, session, home: homeFolderOf(reference, projectKey, tree) };
   });
   const homes = members.map((member) => member.home);
   const threads: SpaceArchiveThreads = { count: 0, elsewhere: 0, running: 0 };
-  for (const { reference, session, projectKey } of members) {
+  for (const { reference, session } of members) {
     if (!session?.hasHydratedAgents) return "unknown";
     const { serverId, workspaceId } = reference;
     for (const agent of recordedWorkspaceAgents(session.agents, workspaceId)) {
-      const path = drawnThreadFolderPath(
-        { serverId, spaceId: workspaceId, projectKey, labels: agent.labels },
-        tree,
-      );
+      const path = filedPath(serverId, session, topThreadOf(agent, session), tree);
       threads.count += 1;
       if (!isAtHome(path, homes)) threads.elsewhere += 1;
       if (hasOpenTurn(agent)) threads.running += 1;

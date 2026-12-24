@@ -156,6 +156,7 @@ function PinnedFolderLine({ row, onPress, ...line }: PinnedFolderLineProps) {
       placeKey={row.placeKey}
       placeName={row.placeName}
       foldsOut={false}
+      holdOpensMenu
       onToggle={onPress}
       onLongPress={openMenu}
       {...line}

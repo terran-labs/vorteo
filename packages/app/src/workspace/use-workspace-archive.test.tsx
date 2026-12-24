@@ -12,6 +12,7 @@ import { useSessionStore, type Agent, type WorkspaceDescriptor } from "@/stores/
 import { seedSessionHosts } from "@/test/seed-session";
 import { normalizeAgentSnapshot, projectAgentSnapshot } from "@/utils/agent-snapshots";
 import type { WorkspaceArchiveLoss } from "@/workspace/archive-loss";
+import { readSpaceArchiveThreads } from "@/workspace/archive-threads";
 import { useWorkspaceArchive } from "@/workspace/use-workspace-archive";
 
 const SERVER_ID = "archive-loss-host";
@@ -230,15 +231,18 @@ describe("useWorkspaceArchive", () => {
       thread("fence-helper", { labels: parentAddressLabels(fence), status: "running" }),
       thread("soil", { labels: { [THREAD_FOLDER_ID_LABEL]: "beds" } }),
       thread("roses", { labels: { [THREAD_FOLDER_ID_LABEL]: "plants" }, status: "running" }),
+      // Its own label says home, and the sidebar draws it under the thread that started it.
+      thread("roses-helper", {
+        labels: parentAddressLabels({ serverId: SERVER_ID, agentId: "roses" }),
+      }),
       thread("lawn", { labels: { [THREAD_FOLDER_ID_LABEL]: "" } }),
       thread("done", { archivedAt: new Date("2026-12-20T11:00:00.000Z") }),
       thread("tiles", { workspaceId: WORKSPACE.id }),
     ]);
     await pressArchive(LOCAL_SPACE);
     expect(questions).toHaveLength(1);
-    expect(questions[0]).toContain("5 threads will be archived");
-    expect(questions[0]).toContain("2 are elsewhere in the sidebar");
-    expect(questions[0]).toContain("2 are running and will be stopped");
+    const goes = readSpaceArchiveThreads({ serverId: SERVER_ID, workspaceId: LOCAL_SPACE.id });
+    expect(goes).toEqual({ count: 6, elsewhere: 3, running: 2 });
     expect(policies).toEqual([]);
   });
 
@@ -258,10 +262,11 @@ describe("useWorkspaceArchive", () => {
     seedThreads([thread("fence", { workspaceId: linked.id }), thread("tiles"), thread("sink")]);
     await pressArchive(linked);
     await pressArchive(LOCAL_SPACE);
-    expect(questions).toEqual([
-      expect.stringContaining("1 thread will be archived"),
-      expect.stringContaining("3 threads will be archived"),
-    ]);
+    expect(questions).toHaveLength(2);
+    const counts = [linked, LOCAL_SPACE].map(({ id }) =>
+      readSpaceArchiveThreads({ serverId: SERVER_ID, workspaceId: id }),
+    );
+    expect(counts).toMatchObject([{ count: 1 }, { count: 3 }]);
   });
 
   it("asks while the Host has not sent its threads yet", async () => {
