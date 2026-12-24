@@ -14612,6 +14612,7 @@ const DIRECT_SESSION_EVENT_CATEGORIES = new Set<SessionEventSubscription>([
   "sidebar.state.changed",
   "schedule.changed",
   "previews.changed",
+  "provider.usage.changed",
 ]);
 
 const STATUS_SESSION_EVENT_CATEGORIES: Readonly<Record<string, SessionEventSubscription>> = {
@@ -14647,6 +14648,7 @@ function legacyWantsEvent(
       return capabilities.has(CLIENT_CAPS.providerSubagents);
     case "sidebar.state.changed":
     case "schedule.changed":
+    case "provider.usage.changed":
       return false;
     default:
       return true;

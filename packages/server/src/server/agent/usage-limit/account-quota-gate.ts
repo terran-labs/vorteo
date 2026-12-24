@@ -11,6 +11,9 @@ import {
 } from "../account-pool/model-windows.js";
 import { stopEndedEarly, type UsageStop } from "./early-reset.js";
 
+/** Stops remembered per bucket for the early-reset check; repeats of one limit add nothing. */
+const MAX_REMEMBERED_STOPS = 8;
+
 /** Fallback hold duration when a usage stop reports no reset timestamp. */
 export const USAGE_LIMIT_UNKNOWN_RESET_MS = 60 * 60 * 1000;
 /** Grace period after a reported reset timestamp to match `UsageLimitResumeService`. */
@@ -52,6 +55,8 @@ export interface AccountQuotaGateOptions {
     usage: ProviderUsage;
     ownerPicked: boolean;
   }) => boolean;
+  /** When the account last had a reset that Vorteo made or saw confirmed. */
+  knownResetAt?: (provider: string) => number | null;
   now?: () => number;
   graceMs?: number;
   forceRefreshCooldownMs?: number;
@@ -62,8 +67,11 @@ interface LiveStopEntry {
   bucket: QuotaBucketKey;
   untilMs: number;
   resetsAt?: string;
-  /** The newest stop on this bucket, which a later reading may show has ended early. */
-  stop: UsageStop;
+  /**
+   * Every stop on this bucket still standing. A later reading may show they ended early, and
+   * only when it shows that of each: a session stop after a weekly one does not replace it.
+   */
+  stops: UsageStop[];
 }
 
 interface WaitingAgentEntry {
@@ -161,6 +169,23 @@ function latestFutureReset(
   return latestIso;
 }
 
+/** Whether a reset Vorteo made or saw confirmed came after the hold's stop. */
+export function resetSinceStop(hold: UsageLimitHold, knownResetAtMs: number | null): boolean {
+  return knownResetAtMs !== null && Date.parse(hold.stoppedAt) <= knownResetAtMs;
+}
+
+/**
+ * The wait after a hold's reset time, which gives the provider time to roll the window over. A
+ * reset known to have happened since the stop needs none.
+ */
+export function holdGraceMs(
+  hold: UsageLimitHold,
+  knownResetAtMs: number | null,
+  graceMs: number,
+): number {
+  return resetSinceStop(hold, knownResetAtMs) ? 0 : graceMs;
+}
+
 function resolveHoldEndMs(hold: UsageLimitHold, graceMs: number): number {
   if (hold.resetsAt) {
     const parsedReset = Date.parse(hold.resetsAt);
@@ -219,8 +244,9 @@ export class AccountQuotaGate {
       claudeModelFamily: stop.usageLimit?.claudeModelFamily,
     };
     const existing = this.liveStops.get(key);
+    const stops = [...(existing?.stops ?? []), latest].slice(-MAX_REMEMBERED_STOPS);
     if (existing && existing.untilMs > untilMs) {
-      this.liveStops.set(key, { ...existing, stop: latest });
+      this.liveStops.set(key, { ...existing, stops });
       return;
     }
     this.liveStops.set(key, {
@@ -228,17 +254,19 @@ export class AccountQuotaGate {
       bucket,
       untilMs,
       ...(hasValidReset && resetsAt ? { resetsAt } : {}),
-      stop: latest,
+      stops,
     });
   }
 
   /** Forgets the stops this reading shows were reset ahead of time. */
   clearStopsEndedEarly(reading: ProviderUsage): boolean {
     const providerType = this.options.resolveProviderType(reading.providerId);
+    const knownResetAt = this.knownResetAt(reading.providerId);
     let cleared = false;
     for (const [key, entry] of this.liveStops) {
       if (entry.provider !== reading.providerId) continue;
-      if (stopEndedEarly(reading, providerType, entry.stop))
+      const { stops } = entry;
+      if (stops.every((stop) => stopEndedEarly(reading, providerType, stop, knownResetAt)))
         cleared = this.liveStops.delete(key) || cleared;
     }
     return cleared;
@@ -281,6 +309,13 @@ export class AccountQuotaGate {
       ...(options?.accountOrder ? { accountOrder: true } : {}),
       ...(options?.ownerPicked ? { ownerPicked: true } : {}),
     });
+  }
+
+  /** Threads whose message queue waits for this account's usage. */
+  waitingAgentIds(provider: string): string[] {
+    return [...this.waitingAgents].flatMap(([agentId, entry]) =>
+      entry.provider === provider ? [agentId] : [],
+    );
   }
 
   clearWaitingAgent(agentId: string): void {
@@ -386,6 +421,11 @@ export class AccountQuotaGate {
     return this.checkCachedTelemetry(provider, providerType, model, now, options);
   }
 
+  /** When the account last had a reset that Vorteo made or saw confirmed; null when unknown. */
+  knownResetAt(provider: string): number | null {
+    return this.options.knownResetAt?.(provider) ?? null;
+  }
+
   /** The usage readings already in hand, never a fresh fetch; null when there are none. */
   async cachedUsage(): Promise<ProviderUsageListResult | null> {
     try {
@@ -479,6 +519,7 @@ export class AccountQuotaGate {
       providerType === "claude" &&
       heldThreads.some(({ hold }) => !hold.releasedAt && !hold.claudeModelFamily);
     const usage = unscoped ? await this.cachedUsage() : null;
+    const knownResetAt = this.knownResetAt(provider);
     let latestHoldMs = Number.NEGATIVE_INFINITY;
     let latestHoldEnd: string | undefined;
     for (const entry of heldThreads) {
@@ -495,7 +536,8 @@ export class AccountQuotaGate {
       ) {
         continue;
       }
-      const endMs = resolveHoldEndMs(entry.hold, this.graceMs);
+      const graceMs = holdGraceMs(entry.hold, knownResetAt, this.graceMs);
+      const endMs = resolveHoldEndMs(entry.hold, graceMs);
       if (!Number.isFinite(endMs) || endMs <= now) continue;
       if (endMs > latestHoldMs) {
         latestHoldMs = endMs;
@@ -544,7 +586,9 @@ function isWindowExhausted(
   now: number,
   graceMs: number,
 ): boolean {
-  const depleted = (window.usedPct ?? 0) >= 100 || window.remainingPct === 0;
+  // A used-up window that a reset may not have cleared still holds work until it is read.
+  const unconfirmed = window.updating === true && typeof window.usedPct !== "number";
+  const depleted = unconfirmed || (window.usedPct ?? 0) >= 100 || window.remainingPct === 0;
   if (!depleted) return false;
   if (!window.resetsAt) return true;
   const resetMs = Date.parse(window.resetsAt);

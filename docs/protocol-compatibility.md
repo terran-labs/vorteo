@@ -1129,6 +1129,15 @@ Daemons advertise `features.previewsChangedEvents` when `previews.changed` is a 
 - Old app, new daemon: clients without owned subscriptions receive the notice implicitly, because `legacyWantsEvent` returns `true` by default for unlisted categories. Their schema accepts the payload because `subscriptionId` is optional.
 - New app, old daemon: a broadcast-era daemon broadcasts the notice and the app's existing listener reads it. An owned-subscription daemon without `previewsChangedEvents` receives no subscription request; cards update on mount and after their own actions.
 
+## Account usage change notices
+
+Daemons advertise `features.providerUsageChangedEvents` when `provider.usage.changed` is a session event category. The notice carries no readings: it says that usage changed outside polling, when a reset credit is accepted and when its new balances arrive, and the app reads usage and reset credits again. `observeEvents(["provider.usage.changed"])` refuses before transmission when the capability is absent. `COMPAT(providerUsageChangedEvents)`, added 2026-12-24, marks the schema entry, the capability, the client guard and the app's subscription. Remove the gate after 2027-06-24.
+
+Optional fields arrive with it: `updating` on a usage window, `resetAppliedAt` on a usage reading, and `balancesPending` and `threads` on a reset result.
+
+- Old app, new daemon: `legacyWantsEvent` returns `false` for the notice, so an app without owned subscriptions never receives it. The app ignores the optional fields and shows a cleared window as unused and an unconfirmed one as having no reported level.
+- New app, old daemon: the app sends no subscription request and relies on its own polls. Without `threads` the result says nothing about threads.
+
 ## Prose question extraction
 
 `COMPAT(questionExtraction)`, added December 2026: `MutableDaemonConfig` accepts optional `questionExtraction: { enabled: boolean }`. Absence means disabled (opt-in); `enabled: true` in the live config enables the post-turn model pass that extracts unfiled owner decisions into Open questions cards (strictly tool-less, lean-isolated, and skipped for `importHold` threads). A daemon that can store the choice always reports the key, off until switched on, and `set_daemon_config_request` carries it as a patch. The daemon keeps it in `question-extraction.json` beside config.json. Never write it into `config.json`, which is parsed strictly: a daemon with `questionExtraction` in it does not start. A missing or unreadable file means off; an unreadable one is also logged. An older daemon never reads the file. Released ones never run the check, because it was opt-in and nothing could store that choice. Clients hide the switch (Settings, System, **Find questions typed in a reply**) when the key is absent. Older clients ignore the optional key. Remove the compatibility note after 2027-06-19.

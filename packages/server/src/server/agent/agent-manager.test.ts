@@ -4436,7 +4436,10 @@ test("a usage limit holds a standalone thread for its reset without pausing it",
 
     // A reset credit ends the wait; Don't resume and Resume now are the owner's controls.
     const creditAt = new Date().toISOString();
-    await manager.recoverQuotaAfterReset("claude", creditAt);
+    expect(await manager.recoverQuotaAfterReset("claude", creditAt)).toEqual({
+      waiting: 1,
+      continuing: 1,
+    });
     expect(manager.getAgent(agent.id)?.config.usageLimitHold?.resetsAt).toBe(creditAt);
 
     // So does a later usage reading that shows the owner reset the account with the provider.
@@ -4458,8 +4461,53 @@ test("a usage limit holds a standalone thread for its reset without pausing it",
     const seenAt = inMinutes(31);
     await manager.recoverFromEarlyResets([readingAt(seenAt, 0)]);
     expect(manager.getAgent(agent.id)?.config.usageLimitHold?.resetsAt).toBe(seenAt);
+
+    // A credit that names its limits ends only the stops whose limits then show room.
+    await manager.updateUsageLimitHold(
+      agent.id,
+      (hold) => hold && { ...hold, resetsAt: announced },
+    );
+    const partialAt = inMinutes(32);
+    let shown = readingAt(partialAt, 100);
+    let knownResetAt: number | null = null;
+    manager.setAccountQuotaGate(
+      new AccountQuotaGate({
+        readCachedUsage: async () => ({ fetchedAt: shown.fetchedAt, providers: [shown] }),
+        knownResetAt: () => knownResetAt,
+        readHeldThreads: async () => [],
+        resolveProviderType: () => "claude",
+      }),
+      () => true,
+    );
+    const recoverPartly = () =>
+      manager.recoverQuotaAfterReset("claude", partialAt, {
+        scope: "windows",
+        windowIds: ["weekly"],
+      });
+    expect(await recoverPartly()).toEqual({ waiting: 1, continuing: 0 });
+    expect(manager.getAgent(agent.id)?.config.usageLimitHold?.resetsAt).toBe(announced);
+    shown = readingAt(partialAt, 0);
+    expect(await recoverPartly()).toEqual({ waiting: 1, continuing: 1 });
+    expect(manager.getAgent(agent.id)?.config.usageLimitHold?.resetsAt).toBe(partialAt);
+
+    // A hold whose early try failed waits for its announced reset, unless a reset is known since.
+    await manager.updateUsageLimitHold(
+      agent.id,
+      (hold) => hold && { ...hold, resetsAt: announced, attempts: 1 },
+    );
+    const laterAt = inMinutes(33);
+    await manager.recoverFromEarlyResets([readingAt(laterAt, 0)]);
+    expect(manager.getAgent(agent.id)?.config.usageLimitHold?.resetsAt).toBe(announced);
+    knownResetAt = Date.parse(partialAt);
+    await manager.recoverFromEarlyResets([readingAt(laterAt, 0)]);
+    expect(manager.getAgent(agent.id)?.config.usageLimitHold?.resetsAt).toBe(laterAt);
+    await manager.updateUsageLimitHold(agent.id, (hold) => hold && { ...hold, attempts: 0 });
     await manager.setUsageLimitResume(agent.id, "dont_resume");
     expect(manager.getAgent(agent.id)?.config.usageLimitHold?.optOut).toBe(true);
+    expect(await manager.recoverQuotaAfterReset("claude", creditAt)).toEqual({
+      waiting: 1,
+      continuing: 0,
+    });
     const released = await manager.setUsageLimitResume(agent.id, "resume_now");
     expect(released).toMatchObject({ attempts: 0, releasedAt: expect.any(String) });
     expect(queued).toEqual([
@@ -19594,9 +19642,14 @@ test("confirmed reset unlocks the same provider durably without restarting work"
     );
     const stale = await storage.get(agent.id);
     if (!stale) throw new Error("Missing task");
-    await manager.recoverQuotaAfterReset("other-account", resetAt);
+    expect(await manager.recoverQuotaAfterReset("other-account", resetAt)).toMatchObject({
+      waiting: 0,
+    });
     expect(() => manager.assertQuotaNotPaused(agent.id)).toThrow("paused");
-    await manager.recoverQuotaAfterReset("codex", resetAt);
+    expect(await manager.recoverQuotaAfterReset("codex", resetAt)).toEqual({
+      waiting: 1,
+      continuing: 0,
+    });
     expect(() => manager.assertQuotaNotPaused(agent.id)).not.toThrow();
     expect(() => manager.assertQuotaNotPaused(newer.id)).toThrow("paused");
     expect(manager.hasInFlightRun(agent.id)).toBe(false);

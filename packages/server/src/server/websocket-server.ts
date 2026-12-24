@@ -259,6 +259,13 @@ interface WebSocketConnectionIdentity {
   appVersion?: string;
 }
 
+/** The daemon's own store when it has one, so its quota checks and this service agree. */
+function resetCreditsFor(wsConfig: WebSocketServerConfig, paseoHome: string): ResetCreditStore {
+  return (
+    wsConfig.resetCredits ?? new ResetCreditStore(join(paseoHome, "provider-reset-operations"))
+  );
+}
+
 function ownerCommandLedgerFor(config: WebSocketServerConfig, paseoHome: string) {
   return config.ownerCommandLedger ?? new OwnerCommandLedger(paseoHome);
 }
@@ -282,6 +289,8 @@ interface WebSocketServerConfig {
   readProfileRouteFacts?: SessionOptions["readProfileRouteFacts"];
   /** A sign-in started from this daemon finished on the account. */
   onAccountConnected?: (providerId: string) => void;
+  /** Loaded by the daemon, whose quota checks read the same resets. */
+  resetCredits?: ResetCreditStore;
 }
 
 type WebSocketRuntimeMetrics = SessionRuntimeMetrics & CheckoutDiffMetrics;
@@ -1242,19 +1251,16 @@ export class VoiceAssistantWebSocketServer {
     });
     this.providerResetService = new ProviderResetService({
       logger: this.logger,
-      store: new ResetCreditStore(join(paseoHome, "provider-reset-operations")),
+      store: resetCreditsFor(wsConfig, paseoHome),
       getClient: (providerId) => {
         const state = this.providerSnapshotManager.getAgentManagerProviderState();
         if (state.providerDefinitions[providerId]?.enabled !== true) return null;
         return state.clients[providerId] ?? null;
       },
-      onResetApplied: (providerId, resetAt) =>
-        this.agentManager.recoverQuotaAfterReset(providerId, resetAt),
-      refreshUsage: async (providerId) => {
-        // Only this account changed; the others keep their readings and their waits.
-        this.providerUsageService.invalidate(providerId);
-        await this.providerUsageService.listUsage();
-      },
+      onResetApplied: (providerId, resetAt, clears) =>
+        this.agentManager.recoverQuotaAfterReset(providerId, resetAt, clears),
+      refreshUsage: (providerId, clears) =>
+        this.providerUsageService.refreshAfterReset(providerId, clears),
     });
 
     this.wss = this.createWebSocketServer(server, wsConfig, auth);
@@ -3275,6 +3281,8 @@ export class VoiceAssistantWebSocketServer {
         artifactsV2: this.agentManager.previews !== null,
         // COMPAT(previewsChangedEvents): added December 2026; retain until the client floor includes it.
         previewsChangedEvents: this.agentManager.previews !== null,
+        // COMPAT(providerUsageChangedEvents): added 2026-12-24; retain until the client floor includes it.
+        providerUsageChangedEvents: true,
         // COMPAT(previewsGlobalDelete): added December 2026; requires password-authenticated owner authority.
         previewsGlobalDelete: this.agentManager.previews !== null && Boolean(this.passwordHash),
         // COMPAT(projectedSubagentTimeline): added after v0.8.0, remove gates after 2027-03-14; retain advertisement.

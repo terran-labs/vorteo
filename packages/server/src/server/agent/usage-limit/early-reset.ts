@@ -7,7 +7,8 @@ import { usageForLaunchModel } from "../account-pool/model-windows.js";
  * thread left: whether it got its allowance back before the reset the provider announced.
  *
  * 1. The reading is taken after the stop, and measures every window that could have caused it.
- *    A reading that leaves such a window out proves nothing.
+ *    A reading that leaves such a window out proves nothing. (One gap for a thread's return:
+ *    see the KNOWN-LIMITATION on `measuresEveryWindow`.)
  * 2. Every one of those windows has room: at least RESET_ROOM_PCT left. Use of a window only
  *    grows until the window resets, and a reading trails a refusal by a few points at most.
  * 3. The reading is at least RESET_EVIDENCE_DELAY_MS newer than the stop, because one taken close
@@ -55,7 +56,7 @@ export function modelRecoveredSince(
   const windows = usageForLaunchModel(reading, target.providerType, target.model).windows;
   return (
     readWellAfter(reading, target.sinceMs, target.knownResetAtMs ?? null) &&
-    measuresEveryWindow(windows, target.providerType) &&
+    measuresEveryWindow(reading, windows, target.providerType) &&
     allHaveRoom(windows)
   );
 }
@@ -75,14 +76,25 @@ function readWellAfter(
 
 /**
  * Whether the windows include every one a refusal could name. Claude refuses on its session or
- * its weekly allowance, so a reading without either says nothing about a thread that left; other
- * providers name no window, and every window their reading has is asked for room.
+ * its weekly allowance, so a reading without either says nothing about a thread that left. A
+ * reading that lists the windows its plan has (`reserveWindowIds`, Codex) must carry each of
+ * them. Elsewhere every window the reading has is asked for room.
+ *
+ * KNOWN-LIMITATION(early-reset-family-window): a departure records neither the window nor the
+ * model family that refused the thread, so a Claude reading that leaves out the cap of the
+ * thread's own model family still proves a return; accepted because the family's live stop
+ * covers it while the daemon runs and the cost afterwards is one refused turn, at most once per
+ * ten minutes; to close: store the stop's window and family on the departure as optional fields.
  */
-function measuresEveryWindow(windows: readonly ProviderUsageWindow[], providerType: string) {
-  if (providerType !== "claude") return true;
-  const shared = (id: string) =>
+function measuresEveryWindow(
+  reading: ProviderUsage,
+  windows: readonly ProviderUsageWindow[],
+  providerType: string,
+): boolean {
+  const has = (id: string) =>
     windows.some((window) => window.id === id && !window.claudeModelFamily);
-  return shared("five_hour") && shared("weekly");
+  if (providerType === "claude") return has("five_hour") && has("weekly");
+  return (reading.reserveWindowIds ?? []).every(has);
 }
 
 function allHaveRoom(windows: readonly ProviderUsageWindow[]): boolean {

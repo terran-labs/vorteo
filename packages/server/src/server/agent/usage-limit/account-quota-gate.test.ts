@@ -157,6 +157,36 @@ describe("AccountQuotaGate", () => {
     expect((await gate.check("claude-work", "claude-fable-5-2")).allowed).toBe(row.clears);
   });
 
+  // A turn already running can be refused on the session after the weekly stop was recorded.
+  it("keeps a weekly stop when a later session stop on the same account ends early", async () => {
+    let now = T0;
+    const gate = new AccountQuotaGate({
+      readCachedUsage: async () => ({ fetchedAt: new Date(now).toISOString(), providers: [] }),
+      readHeldThreads: async () => [],
+      resolveProviderType: () => "claude",
+      now: () => now,
+    });
+    const stop = (window: string, minutes: number) =>
+      gate.recordLiveStop(
+        "claude-work",
+        { usageLimit: { resetsAt: new Date(T0 + minutes * MINUTE).toISOString(), window } },
+        "claude-opus-5-6",
+      );
+    stop("seven_day", 4 * 24 * 60);
+    stop("five_hour", 3 * 60);
+    now += 15 * MINUTE;
+    const reading = (ids: string[]) => ({
+      ...makeUsage(
+        "claude-work",
+        ids.map((id) => ({ id, label: id, usedPct: 0 })),
+      ),
+      fetchedAt: new Date(now).toISOString(),
+    });
+    expect(gate.clearStopsEndedEarly(reading(["five_hour"]))).toBe(false);
+    expect((await gate.check("claude-work", "claude-opus-5-6")).allowed).toBe(false);
+    expect(gate.clearStopsEndedEarly(reading(["five_hour", "weekly"]))).toBe(true);
+  });
+
   // The one rule's remaining terms, for a thread's return to an account it left.
   it("asks a return for both of Claude's windows, room in each, and ten minutes unless a reset is known", () => {
     const leftAt = T0;
@@ -186,6 +216,41 @@ describe("AccountQuotaGate", () => {
     expect(returns(reading(11, 91))).toBe(false);
     expect(returns(reading(11, 0, 91))).toBe(false);
     expect(returns(reading(0, 0), leftAt)).toBe(false);
+    // A plan that lists its windows must show each: session room says nothing about the week.
+    const codex = (windows: string[]) =>
+      modelRecoveredSince(
+        {
+          ...makeUsage(
+            "codex-work",
+            windows.map((id) => ({ id, label: id, usedPct: 0 })),
+          ),
+          reserveWindowIds: ["session", "weekly"],
+          fetchedAt: new Date(leftAt + 11 * MINUTE).toISOString(),
+        },
+        { providerType: "codex", model: "gpt-test", sinceMs: leftAt },
+      );
+    expect(codex(["session", "weekly"])).toBe(true);
+    expect(codex(["session"])).toBe(false);
+  });
+
+  it("ends a hold at once after a known reset, and keeps the grace for a later stop", async () => {
+    const resetAt = T0 - 5_000;
+    const stoppedAt = (ms: number) => new Date(ms).toISOString();
+    let hold: UsageLimitHold = {
+      stoppedAt: stoppedAt(T0 - 5 * MINUTE),
+      resetsAt: stoppedAt(resetAt),
+      attempts: 0,
+    };
+    const gate = new AccountQuotaGate({
+      readCachedUsage: async () => ({ fetchedAt: stoppedAt(T0), providers: [] }),
+      readHeldThreads: async () => [{ hold }],
+      resolveProviderType: () => "claude",
+      knownResetAt: () => resetAt,
+      now: () => T0,
+    });
+    expect(await gate.check("claude")).toEqual({ allowed: true });
+    hold = { ...hold, stoppedAt: stoppedAt(T0 - 1_000) };
+    expect(await gate.check("claude")).toMatchObject({ allowed: false, source: "usage_hold" });
   });
 
   it("blocks on exhausted 0% telemetry windows including missing resetsAt and allows past resetsAt", async () => {
@@ -221,6 +286,13 @@ describe("AccountQuotaGate", () => {
     // Past resetsAt is treated as stale/recovered even if cached remainingPct is 0.
     usage = makeUsage("codex", [{ id: "5h", label: "5h", remainingPct: 0, resetsAt: pastReset }]);
     expect(await gate.check("codex")).toEqual({ allowed: true });
+
+    // After a reset, a limit it cleared admits work and one it may not have cleared does not.
+    const updating = { id: "5h", label: "5h", resetsAt: futureReset, updating: true };
+    usage = makeUsage("codex", [{ ...updating, usedPct: 0, remainingPct: 100 }]);
+    expect(await gate.check("codex")).toEqual({ allowed: true });
+    usage = makeUsage("codex", [{ ...updating, usedPct: null, remainingPct: null }]);
+    expect(await gate.check("codex")).toMatchObject({ allowed: false });
   });
 
   it("scopes Antigravity gemini vs third_party buckets while holding orchestrator conservatively", async () => {

@@ -206,6 +206,7 @@ import { applyPendingDevRegistryImportOnHostStartup } from "./migrations/dev-reg
 import { reconcileQuotaReserveStartup } from "./agent/quota-reserve/reconcile-startup.js";
 import { QuotaReservePolling } from "./agent/quota-reserve/polling.js";
 import { ProviderUsageService } from "../services/quota-fetcher/service.js";
+import { ResetCreditStore } from "../services/quota-fetcher/reset-store.js";
 import { withProvidersOff } from "../services/quota-fetcher/manifest.js";
 import { attachAgentStoragePersistence } from "./persistence-hooks.js";
 import { createAgentMcpServer, serveStatelessAgentMcpRequest } from "./agent/mcp-server.js";
@@ -1653,6 +1654,11 @@ export async function createPaseoDaemon(
       });
     },
     overlay: (reading) => signedOutAccounts.overlay(reading),
+    onChanged: () =>
+      wsServer?.broadcast({
+        type: "session",
+        message: { type: "provider.usage.changed", payload: {} },
+      }),
     // A provider out of use gets no built-in reader, so its account is never read.
     getProviderConfigs: () =>
       withProvidersOff(
@@ -1667,7 +1673,13 @@ export async function createPaseoDaemon(
   // The owner's one account order: the Settings order and the shared "Move threads in this
   // order" setting.
   const accountOrderStore = createSharedAccountOrder(() => daemonConfigStore.get());
+  // Read before any thread is judged, so a restart right after a reset still counts it.
+  const resetCredits = new ResetCreditStore(
+    path.join(config.paseoHome, "provider-reset-operations"),
+  );
+  await resetCredits.load();
   const accountQuotaGate = new AccountQuotaGate({
+    knownResetAt: (provider) => resetCredits.knownResetAt(provider),
     readCachedUsage: async (options) => {
       if (options?.forceRefresh) {
         return providerUsageService.listUsage({ forceRefresh: true });
@@ -2147,6 +2159,7 @@ export async function createPaseoDaemon(
     readUsage: () => providerUsageService.peekCachedUsage(),
     readProviders: (cwd: string) => providerSnapshotManager.listProviders({ cwd, wait: false }),
     switchDependencies: { ...createAgentCommandDependencies, providerSnapshotManager },
+    knownResetAt: (provider) => resetCredits.knownResetAt(provider),
   };
   // New threads on a saved profile (session create requests, agents' helpers and scheduled runs)
   // start where the profile's model order and the owner's account order say; the facts are read
@@ -2547,6 +2560,7 @@ export async function createPaseoDaemon(
       notifyScheduleQuotaRecovered?.(provider);
     },
     recheckWaitingQueues: () => accountQuotaGate.recheckWaitingAgents(),
+    knownResetAt: (provider) => resetCredits.knownResetAt(provider),
   });
   quotaReservePolling.start();
   // Hosted sessions still running a turn are attached and registered for adoption before any
@@ -3393,6 +3407,7 @@ export async function createPaseoDaemon(
                 readProfileRouteFacts: createAgentCommandDependencies.readProfileRouteFacts,
                 onAccountConnected: (providerId) =>
                   signedOutAccounts.confirmSignedIn(providerId, "sign-in"),
+                resetCredits,
               },
               workspaceAutoName,
               workspaceRuntimeStore,

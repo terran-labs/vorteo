@@ -660,6 +660,45 @@ describe("ProviderUsageService", () => {
     }
   });
 
+  it("spreads accounts across their poll interval and waits as long as a refusal asks", async () => {
+    vi.useFakeTimers();
+    try {
+      const start = Date.parse("2026-12-24T00:00:00.000Z");
+      vi.setSystemTime(start);
+      const minutes: Record<string, number[]> = { first: [], second: [] };
+      let refuseFirstUntil: number | undefined;
+      const fetcher = (providerId: string) => ({
+        providerId,
+        displayName: providerId,
+        minPollIntervalMs: 3 * 60_000 - 5_000,
+        retryAtMs: () => (providerId === "first" ? refuseFirstUntil : undefined),
+        fetchUsage: async (): Promise<ProviderUsage> => {
+          minutes[providerId]!.push((Date.now() - start) / 60_000);
+          if (providerId === "first" && refuseFirstUntil) throw new Error("returned 429");
+          return { providerId, displayName: providerId, status: "available", windows: [] };
+        },
+      });
+      const service = new ProviderUsageService({
+        logger: createLogger(),
+        historyFile: null,
+        fetchers: [fetcher("first"), fetcher("second")],
+      });
+      await service.listUsage();
+      service.startHistorySampling();
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      expect(minutes).toEqual({ first: [0, 3], second: [0, 2, 5] });
+
+      refuseFirstUntil = start + 26 * 60_000;
+      await vi.advanceTimersByTimeAsync(20 * 60_000);
+      expect(minutes.first).toEqual([0, 3, 6]);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(minutes.first).toEqual([0, 3, 6, 26]);
+      await service.stopHistorySampling();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("respects back-off on automated forceRefresh calls and preserves reused reading timestamps", async () => {
     let now = Date.parse("2026-06-19T00:00:00.000Z");
     let calls = 0;
