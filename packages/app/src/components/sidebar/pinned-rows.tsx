@@ -185,7 +185,6 @@ function PinnedPlaceRow({
   name,
   selected,
   onPress,
-  onLongPress,
   onUnpin,
   mark,
   testID,
@@ -195,7 +194,6 @@ function PinnedPlaceRow({
   name: string;
   selected: boolean;
   onPress: () => void;
-  onLongPress?: () => void;
   onUnpin: () => void;
   mark?: ReactNode;
   testID: string;
@@ -216,7 +214,7 @@ function PinnedPlaceRow({
   );
   return (
     <View style={styles.row}>
-      {/* On a phone or tablet app a long press starts a drag, and the unpin button always shows. */}
+      {/* Holding a row on a touch screen starts its drag; there the unpin button always shows. */}
       <ContextMenu>
         <ContextMenuTrigger
           enabledOnMobile={false}
@@ -224,7 +222,6 @@ function PinnedPlaceRow({
           accessibilityLabel={name}
           accessibilityState={selected ? SELECTED_STATE : undefined}
           onPress={onPress}
-          onLongPress={onLongPress}
           style={rowStyle}
           highlightStyle={sidebarContainerRowStyles.rowPressed}
           testID={testID}
@@ -262,10 +259,9 @@ function PinnedPlaceRow({
 interface PlaceRowProps {
   group: PinnedGroup;
   name: string;
-  onLongPress?: () => void;
 }
 
-function PinnedFolderRow({ group, name, onLongPress }: PlaceRowProps) {
+function PinnedFolderRow({ group, name }: PlaceRowProps) {
   const toast = useOptionalToast();
   const folderId = group.place.id;
   const selected = useSidebarFocusStore(
@@ -281,7 +277,6 @@ function PinnedFolderRow({ group, name, onLongPress }: PlaceRowProps) {
       name={name}
       selected={selected}
       onPress={open}
-      onLongPress={onLongPress}
       onUnpin={unpin}
       testID={`global-pinned-folder-${folderId}`}
       menuTestID={`global-pinned-folder-context-${folderId}`}
@@ -293,7 +288,6 @@ function PinnedWorkspaceRow({
   group,
   name,
   entry,
-  onLongPress,
   onBeforeNavigate,
 }: PlaceRowProps & { entry: SidebarWorkspaceEntry; onBeforeNavigate?: () => void }) {
   const togglePin = useSidebarWorkspacePinController();
@@ -321,7 +315,6 @@ function PinnedWorkspaceRow({
       name={name}
       selected={false}
       onPress={open}
-      onLongPress={onLongPress}
       onUnpin={unpin}
       mark={mark}
       testID={`global-pinned-workspace-${entry.workspaceKey}`}
@@ -330,43 +323,25 @@ function PinnedWorkspaceRow({
   );
 }
 
-/** Names the place of the pinned threads below it, when the place itself is not pinned. */
-function PlaceHeading({ group, name, onLongPress }: PlaceRowProps) {
+/**
+ * Names the place of the pinned threads below it, when the place itself is not pinned. It opens
+ * nothing, so it is plain text.
+ */
+function PlaceHeading({ group, name }: PlaceRowProps) {
   const headingStyle = useMemo(() => [styles.heading, sidebarIndentStyle(0)], []);
-  const testID = `global-pinned-place-${group.place.key}`;
-  const content = (
-    <>
+  return (
+    <View
+      {...PLACE_HEADING_LEVEL}
+      accessibilityRole="header"
+      accessibilityLabel={name}
+      style={headingStyle}
+      testID={`global-pinned-place-${group.place.key}`}
+    >
       {group.project ? <PlaceIcon group={group} /> : null}
       <Text style={styles.headingText} numberOfLines={1}>
         {name}
       </Text>
-    </>
-  );
-  // It opens nothing. Only a native drag starts with a press, so elsewhere it is plain text.
-  if (!onLongPress) {
-    return (
-      <View
-        {...PLACE_HEADING_LEVEL}
-        accessibilityRole="header"
-        accessibilityLabel={name}
-        style={headingStyle}
-        testID={testID}
-      >
-        {content}
-      </View>
-    );
-  }
-  return (
-    <PressHighlight
-      accessibilityRole="header"
-      accessibilityLabel={name}
-      onLongPress={onLongPress}
-      style={headingStyle}
-      highlightStyle={sidebarContainerRowStyles.rowPressed}
-      testID={testID}
-    >
-      {content}
-    </PressHighlight>
+    </View>
   );
 }
 
@@ -403,35 +378,29 @@ interface NamedGroup {
 
 function PinnedGroupRows({
   item: { group, name, entry },
-  drag,
   dragHandleProps,
   showHeading,
   onBeforeNavigate,
 }: {
   item: NamedGroup;
-  drag: () => void;
   dragHandleProps?: DraggableListDragHandleProps;
   showHeading: boolean;
   onBeforeNavigate?: () => void;
 }) {
-  const onLongPress = isNative ? drag : undefined;
   let heading: ReactNode = null;
   if (!group.pinned) {
-    heading = showHeading ? (
-      <PlaceHeading group={group} name={name} onLongPress={onLongPress} />
-    ) : null;
+    heading = showHeading ? <PlaceHeading group={group} name={name} /> : null;
   } else if (entry) {
     heading = (
       <PinnedWorkspaceRow
         group={group}
         name={name}
         entry={entry}
-        onLongPress={onLongPress}
         onBeforeNavigate={onBeforeNavigate}
       />
     );
   } else {
-    heading = <PinnedFolderRow group={group} name={name} onLongPress={onLongPress} />;
+    heading = <PinnedFolderRow group={group} name={name} />;
   }
   return (
     <View testID={`global-pinned-group-${group.place.key}`}>
@@ -525,7 +494,12 @@ function saveGroupOrder(items: readonly NamedGroup[]): void {
   if (hasVisibleOrderChanged(change)) setPinnedWorkspaceOrder(mergeWithRemainder(change));
 }
 
-/** The pins under the places they live in. Dragging a place's heading moves it with its threads. */
+type GroupRenderInfo = DraggableRenderItemInfo<NamedGroup>;
+
+/**
+ * The pins under the places they live in. On the web, dragging a place's heading moves it with its
+ * threads.
+ */
 export function PinnedGroups({
   folders,
   workspaces,
@@ -541,10 +515,10 @@ export function PinnedGroups({
   // Threads outside every folder need no heading while nothing else is listed beside them.
   const showTop = groups.length > 1;
   const renderGroup = useCallback(
-    ({ item, drag, dragHandleProps }: DraggableRenderItemInfo<NamedGroup>) => (
+    ({ item, dragHandleProps }: Pick<GroupRenderInfo, "item" | "dragHandleProps">) => (
       <PinnedGroupRows
+        key={groupKey(item)}
         item={item}
-        drag={drag}
         dragHandleProps={dragHandleProps}
         showHeading={showTop || item.group.place.kind !== "top"}
         onBeforeNavigate={onBeforeNavigate}
@@ -552,6 +526,10 @@ export function PinnedGroups({
     ),
     [onBeforeNavigate, showTop],
   );
+  // Dragging inside the drawer's own scroll and swipe is not tried on a phone or tablet yet.
+  if (isNative) {
+    return <View testID="global-pinned-groups">{groups.map((item) => renderGroup({ item }))}</View>;
+  }
   return (
     <SidebarDraggableList
       testID="global-pinned-groups"

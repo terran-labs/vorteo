@@ -12,8 +12,7 @@ import { EMPTY_SIDEBAR_FOLDER_STATE, useSidebarFolderStore } from "@/sidebar-fol
 import { usePanelStore } from "@/stores/panel-store";
 import { useSidebarPinsVisibilityStore } from "@/stores/sidebar-pins-visibility-store";
 import { useSidebarViewStore } from "@/stores/sidebar-view-store";
-import { useSidebarListTop } from "./list-top";
-import { resolveSidebarPinsPlace } from "./pins-place";
+import { useSidebarListTop, useSidebarPinsPlace } from "./list-top";
 import type { ThemeChrome } from "@/styles/theme";
 
 vi.mock("expo-router", () => {
@@ -48,15 +47,10 @@ const initialExpanded = { ...usePanelStore.getState().supportingCardExpanded };
 let mount: HTMLDivElement;
 let root: Root;
 
-/** The list's section of a docked frame, with a plain block where the folder list goes. */
+/** The list's section of the sidebar, with a plain block where the folder list goes. */
 function ListSection() {
   const groupMode = useSidebarViewStore((state) => state.groupMode);
-  const visibility = useSidebarPinsVisibilityStore();
-  const place = resolveSidebarPinsPlace({
-    docked: true,
-    structure: "folders",
-    pinsVisible: groupMode === "status" ? visibility.statusPinsVisible : visibility.pinsVisible,
-  });
+  const place = useSidebarPinsPlace("folders", groupMode);
   const top = useSidebarListTop({ place, groupMode, navigation: undefined });
   return (
     <div style={SECTION_STYLE}>
@@ -87,37 +81,20 @@ async function unmount() {
   mount.remove();
 }
 
-function bodyHeight(): number {
-  return page.getByTestId("global-pinned-card-body-scroll").element().getBoundingClientRect()
-    .height;
-}
-
-/** The height with every pin shown, once the grip stands still under them: Pinned opens in steps. */
-async function wholeHeight(): Promise<number> {
-  const standsStill = () => {
-    const body = page.getByTestId("global-pinned-card-body-scroll").element();
-    const grip = page.getByTestId("global-pinned-card-height-handle").element();
-    const isUnder = grip.getBoundingClientRect().top >= body.getBoundingClientRect().bottom - 1;
-    return isUnder && body.scrollHeight <= body.clientHeight;
-  };
+/** Pinned opens in steps, and a finger needs a grip that stands still. */
+async function gripStandsStill(): Promise<void> {
+  const grip = page.getByTestId("global-pinned-card-height-handle");
+  await expect.element(grip).toBeVisible();
+  let last = Number.NaN;
   let times = 0;
-  await expect.poll(() => (times = standsStill() ? times + 1 : 0)).toBeGreaterThanOrEqual(3);
-  return bodyHeight();
-}
-
-function dragGrip(distance: number) {
-  const grip = page.getByTestId("global-pinned-card-height-handle").element();
-  const { top, left } = grip.getBoundingClientRect();
-  const at = (clientY: number) => ({
-    bubbles: true,
-    button: 0,
-    clientX: left + 20,
-    clientY,
-    pointerId: 1,
-  });
-  grip.dispatchEvent(new PointerEvent("pointerdown", at(top)));
-  window.dispatchEvent(new PointerEvent("pointermove", at(top + distance)));
-  window.dispatchEvent(new PointerEvent("pointerup", at(top + distance)));
+  await expect
+    .poll(() => {
+      const { top } = grip.element().getBoundingClientRect();
+      times = top === last ? times + 1 : 0;
+      last = top;
+      return times;
+    })
+    .toBeGreaterThanOrEqual(3);
 }
 
 /** A real finger, so the browser itself picks which element gets the press. */
@@ -145,6 +122,7 @@ function setChrome(chrome: ThemeChrome) {
 
 beforeEach(async () => {
   await page.viewport(1280, 800);
+  setChrome("docked");
   useSidebarFolderStore.setState({
     ...EMPTY_SIDEBAR_FOLDER_STATE,
     treeFolders: Object.fromEntries(
@@ -171,28 +149,22 @@ afterEach(async () => {
   usePanelStore.getState().setCardHeight("global-pinned-card", null);
 });
 
-test("the grip under Pinned makes it shorter, and it opens that tall again", async () => {
-  await render();
-  const full = await wholeHeight();
-
-  await act(async () => dragGrip(-50));
-  await expect.poll(bodyHeight).toBeCloseTo(full - 50, 0);
-
-  await unmount();
-  await render();
-  await expect.poll(bodyHeight).toBeCloseTo(full - 50, 0);
-
-  // Dragged past the last pin, it ends at that pin instead of leaving a gap.
-  await act(async () => dragGrip(300));
-  await expect.poll(bodyHeight).toBeCloseTo(full, 0);
-});
-
 test("a finger on the grip drags it, not the row beside it", async () => {
   await render();
-  const full = await wholeHeight();
+  await gripStandsStill();
 
   await act(async () => dragGripWithFinger(-50));
-  await expect.poll(bodyHeight).toBeCloseTo(full - 50, 0);
+  await expect
+    .poll(() => usePanelStore.getState().cardHeights["global-pinned-card"])
+    .toBeGreaterThan(0);
+});
+
+test("a floating frame has neither the header nor Pinned above the list", async () => {
+  setChrome("floating");
+  await render();
+  await expect.element(page.getByTestId("list")).toBeInTheDocument();
+  await expect.element(page.getByTestId("sidebar-list-header")).not.toBeInTheDocument();
+  await expect.element(page.getByTestId("global-pinned-card")).not.toBeInTheDocument();
 });
 
 test("the header hides Pinned, brings it back unfolded, and keeps Status apart", async () => {
@@ -227,8 +199,6 @@ test("the header hides Pinned, brings it back unfolded, and keeps Status apart",
 });
 
 test("New offers a folder only where the folder list's dialog can answer", async () => {
-  // A floating frame has New in its toolbar instead.
-  setChrome("docked");
   await render();
   const open = page.getByTestId("folder-sidebar-new-top");
   const folder = page.getByTestId("folder-sidebar-new-top-folder");

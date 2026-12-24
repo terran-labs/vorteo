@@ -5,7 +5,7 @@ import { create } from "zustand";
 import { persist, type StateStorage } from "zustand/middleware";
 import type { SidebarGroupMode } from "./sidebar-view-store";
 
-export const SIDEBAR_PINS_VISIBILITY_STORAGE_KEY = "sidebar-pins-visibility";
+const SIDEBAR_PINS_VISIBILITY_STORAGE_KEY = "sidebar-pins-visibility";
 const SIDEBAR_PINS_VISIBILITY_STORE_VERSION = 1;
 
 const PersistedSidebarPinsVisibilitySchema = z.strictObject({

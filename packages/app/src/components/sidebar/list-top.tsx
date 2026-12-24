@@ -13,10 +13,19 @@ import { GLOBAL_CARD_HEADER_HEIGHT } from "./global-card-budget";
 import { GlobalCardLayoutContext, SidebarHeightContext } from "./global-card-shell";
 import { GlobalPinnedCard } from "./global-pinned-card";
 import { SidebarListHeader } from "./list-header";
-import { resolveSidebarPinsPlace, type SidebarPinsPlace } from "./pins-place";
 
 /** The share of the list's room Pinned may fill, so the folders under it always keep the rest. */
 const PINNED_SHARE = 0.6;
+
+/** Where a docked frame draws Pinned. A floating one keeps it with the global cards. */
+interface SidebarPinsPlace {
+  /** The folder sidebar's header row, with its Pinned button, is drawn. */
+  header: boolean;
+  /** Pinned stands between that header and the list. */
+  aboveList: boolean;
+  /** Today's list draws its own Pinned section, which no button hides. */
+  inTodaysList: boolean;
+}
 
 export function useSidebarPinsPlace(
   structure: SidebarStructure,
@@ -24,9 +33,10 @@ export function useSidebarPinsPlace(
 ): SidebarPinsPlace {
   const docked = useIsDockedChrome();
   const pinsVisible = useSidebarPinsVisibilityStore((state) => selectPinsVisible(state, groupMode));
+  const header = docked && structure === "folders";
   return useMemo(
-    () => resolveSidebarPinsPlace({ docked, structure, pinsVisible }),
-    [docked, pinsVisible, structure],
+    () => ({ header, aboveList: header && pinsVisible, inTodaysList: docked && !header }),
+    [docked, header, pinsVisible],
   );
 }
 
@@ -111,7 +121,7 @@ function SidebarListTop({
         <SidebarListHeader groupMode={groupMode} onBeforeNavigate={onBeforeNavigate} />
         {pinned ? (
           <GlobalCardLayoutContext.Provider value={layout}>
-            <GlobalPinnedCard onBeforeNavigate={onBeforeNavigate} endRule />
+            <GlobalPinnedCard onBeforeNavigate={onBeforeNavigate} aboveList />
           </GlobalCardLayoutContext.Provider>
         ) : null}
       </View>

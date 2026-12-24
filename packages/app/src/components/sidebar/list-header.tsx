@@ -3,7 +3,6 @@ import { useTranslation } from "react-i18next";
 import { Text, View } from "react-native";
 import { CircleDashed, Clock, Pin } from "lucide-react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { useIsDockedChrome } from "@/appearance/shape";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { Tooltip, TooltipContent, TooltipText, TooltipTrigger } from "@/components/ui/tooltip";
 import { NewButton } from "@/folders-view/dialogs/new-button";
@@ -148,8 +147,9 @@ function HeaderNewButton({ onBeforeNavigate }: { onBeforeNavigate?: () => void }
 }
 
 /**
- * The folder sidebar's header row: which list is shown, and one press each for Pinned, thread
- * order, folders or status, and New where the toolbar has none. It stays above Pinned, so no button moves under the pointer.
+ * The header row of a docked frame's folder sidebar: which list is shown, and one press each for
+ * Pinned, thread order, folders or status, and New. It stays above Pinned, so no button moves
+ * under the pointer.
  */
 export function SidebarListHeader({
   groupMode,
@@ -159,7 +159,6 @@ export function SidebarListHeader({
   onBeforeNavigate?: () => void;
 }) {
   const { t } = useTranslation();
-  const docked = useIsDockedChrome();
   return (
     <View style={styles.row} testID="sidebar-list-header">
       <Text style={styles.title} numberOfLines={1}>
@@ -170,8 +169,7 @@ export function SidebarListHeader({
       <PinsToggle groupMode={groupMode} />
       <ThreadOrderToggle groupMode={groupMode} />
       <StatusToggle groupMode={groupMode} />
-      {/* A floating frame has the same button in its toolbar. */}
-      {docked ? <HeaderNewButton onBeforeNavigate={onBeforeNavigate} /> : null}
+      <HeaderNewButton onBeforeNavigate={onBeforeNavigate} />
     </View>
   );
 }

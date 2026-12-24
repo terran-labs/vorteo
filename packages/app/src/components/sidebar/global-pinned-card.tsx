@@ -48,11 +48,11 @@ function usePinnedSidebarFolders(): TreeFolder[] {
  */
 export function GlobalPinnedCard({
   onBeforeNavigate,
-  endRule,
+  aboveList,
 }: {
   onBeforeNavigate?: () => void;
-  /** Draws a rule under the card, as long as it has a pin to show. */
-  endRule?: boolean;
+  /** Stands above a docked frame's list, instead of with the global cards. */
+  aboveList?: boolean;
 }) {
   const sidebarModel = useOptionalSidebarModel();
   const workspaceEntriesByKey = sidebarModel?.workspaceEntriesByKey ?? EMPTY_WORKSPACE_ENTRIES;
@@ -64,7 +64,7 @@ export function GlobalPinnedCard({
       (chat) => workspaceEntriesByKey.get(chat.workspaceKey) ?? [],
     );
     const beside = foldersBesideWorkspaces(pinnedFolders, entries);
-    if (endRule) return { folders: beside, workspaces: entries };
+    if (aboveList) return { folders: beside, workspaces: entries };
     // A flat list leaves out a workspace that a pinned thread of it speaks for, unless the
     // workspace also speaks for its own pinned folder.
     const withPinnedThread = new Set(pinnedThreads.map((thread) => thread.workspaceKey));
@@ -75,14 +75,14 @@ export function GlobalPinnedCard({
         folderIds.has(treeFolderIdForSpace(serverId, workspaceId)),
     );
     return { folders: beside, workspaces: listed };
-  }, [endRule, pinnedChats, pinnedFolders, pinnedThreads, workspaceEntriesByKey]);
+  }, [aboveList, pinnedChats, pinnedFolders, pinnedThreads, workspaceEntriesByKey]);
   return (
     <PinnedCard
       threads={pinnedThreads}
       folders={folders}
       workspaces={workspaces}
       onBeforeNavigate={onBeforeNavigate}
-      endRule={endRule}
+      aboveList={aboveList}
     />
   );
 }
@@ -92,7 +92,7 @@ interface PinnedCardProps {
   folders: readonly TreeFolder[];
   workspaces: readonly SidebarWorkspaceEntry[];
   onBeforeNavigate?: () => void;
-  endRule?: boolean;
+  aboveList?: boolean;
 }
 
 /** The sidebar's model changes with every thread; the card redraws only when a pin does. */
@@ -102,7 +102,7 @@ function samePins(left: PinnedCardProps, right: PinnedCardProps): boolean {
     shallow(left.folders, right.folders) &&
     shallow(left.workspaces, right.workspaces) &&
     left.onBeforeNavigate === right.onBeforeNavigate &&
-    left.endRule === right.endRule
+    left.aboveList === right.aboveList
   );
 }
 
@@ -111,7 +111,7 @@ const PinnedCard = memo(function PinnedCard({
   folders,
   workspaces,
   onBeforeNavigate,
-  endRule,
+  aboveList,
 }: PinnedCardProps) {
   const { t } = useTranslation();
   const sidebarInset = useContext(SidebarInsetContext);
@@ -124,7 +124,7 @@ const PinnedCard = memo(function PinnedCard({
   if (count === 0) return null;
 
   const title = t("sidebar.pinned.title");
-  const Rows = endRule ? PinnedGroups : PinnedRows;
+  const Rows = aboveList ? PinnedGroups : PinnedRows;
   return (
     <>
       <GlobalCard
@@ -144,7 +144,7 @@ const PinnedCard = memo(function PinnedCard({
           />
         </View>
       </GlobalCard>
-      {endRule ? <SidebarSectionRule testID="global-pinned-end-rule" /> : null}
+      {aboveList ? <SidebarSectionRule testID="global-pinned-end-rule" /> : null}
     </>
   );
 }, samePins);

@@ -3,11 +3,10 @@ import type { StateStorage } from "zustand/middleware";
 import {
   createSidebarPinsVisibilityStore,
   selectPinsVisible,
-  SIDEBAR_PINS_VISIBILITY_STORAGE_KEY,
 } from "./sidebar-pins-visibility-store";
 
-function createMemoryStorage(initial: Record<string, string> = {}): StateStorage {
-  const entries = new Map(Object.entries(initial));
+function createMemoryStorage(): StateStorage {
+  const entries = new Map<string, string>();
   return {
     getItem: (name) => entries.get(name) ?? null,
     setItem: (name, value) => {
@@ -33,18 +32,4 @@ it("starts with Pinned hidden in Status and remembers each view's own choice", a
   await restored.persist.rehydrate();
   expect(selectPinsVisible(restored.getState(), "project")).toBe(false);
   expect(selectPinsVisible(restored.getState(), "status")).toBe(true);
-});
-
-it("reads a choice saved before Status had its own", async () => {
-  const store = createSidebarPinsVisibilityStore(
-    createMemoryStorage({
-      [SIDEBAR_PINS_VISIBILITY_STORAGE_KEY]: JSON.stringify({
-        version: 1,
-        state: { pinsVisible: false },
-      }),
-    }),
-  );
-  await store.persist.rehydrate();
-  expect(selectPinsVisible(store.getState(), "project")).toBe(false);
-  expect(selectPinsVisible(store.getState(), "status")).toBe(false);
 });

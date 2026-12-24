@@ -1598,14 +1598,11 @@ function MobileSidebar({
           testID="home-globals-panel"
         >
           <SidebarNavRows onBeforeNavigate={closeSidebar} />
-          <SidebarGlobalCards
-            onBeforeNavigate={closeSidebar}
-            showPinned={pinsPlace.inGlobalCards}
-          />
+          <SidebarGlobalCards onBeforeNavigate={closeSidebar} />
           {threadSections ? <ThreadSectionHeadings /> : null}
         </View>
       ),
-    [closeSidebar, pinsPlace.inGlobalCards, placement.footerGlobals, threadSections],
+    [closeSidebar, placement.footerGlobals, threadSections],
   );
   useEffect(() => () => reportSidebarTopBlockEnd(0), []);
   const listTop = useSidebarListTop({
@@ -2102,11 +2099,11 @@ function DesktopSidebar({
         testID="home-globals-panel"
       >
         <SidebarNavRows />
-        <SidebarGlobalCards showPinned={pinsPlace.inGlobalCards} />
+        <SidebarGlobalCards />
         <ThreadSectionHeadings />
       </View>
     );
-  }, [pinsPlace.inGlobalCards, placement.fixedPanel, placement.footerGlobals]);
+  }, [placement.fixedPanel, placement.footerGlobals]);
   // Only this floating layout scrolls every page row and global section away with the list.
   const stickyShortcuts = !placement.fixedPanel && !placement.footerGlobals;
   useEffect(() => {
