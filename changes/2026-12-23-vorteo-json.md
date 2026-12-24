@@ -1,0 +1,7 @@
+### Improvements
+
+- A project's settings file is now `vorteo.json`. An existing `paseo.json` keeps working and is never renamed: Vorteo reads `vorteo.json` when a directory has one and `paseo.json` otherwise, and saves to the file it read. The same goes for `vorteo.local.json` and `paseo.local.json`.
+
+## Maintenance review
+
+Scope: the daemon's project config funnel (`paseo-config-file.ts`), the worktree seed copy, the committed-setup comparison, the project settings read response, nine app locale files and the docs. Result: one resolver picks `vorteo.json`, else `paseo.json`, for every daemon reader and writer; the snapshot cache key includes the file name, so a `vorteo.json` appearing beside a `paseo.json` is noticed and a save based on the earlier read is refused as stale. A new file is created as `vorteo.json`. Internal names, RPC names and schemas are unchanged. Wire: `read_project_config_response` gains an optional informational `configFileName`; no capability. Errors name the file that failed. A new worktree is seeded only when it checked out neither file, and the uncommitted-setup check compares against whichever file the commit holds. App strings changed only by replacing the file name in the project settings messages; the app does not yet read `configFileName`. Tests extend the existing config-file table, and two project settings assertions gain the new field. README is unchanged: it does not name the file.

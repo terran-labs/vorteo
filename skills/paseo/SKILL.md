@@ -33,7 +33,7 @@ Choose `baseBranch` explicitly: `origin/main` selects the remote-tracking branch
 
 ## Workspace scripts
 
-Configured `paseo.json` scripts use the same supervised lifecycle from tools and the CLI (`paseo script ls|start|stop <name> [--cwd <path> | --workspace <workspace-id>]`):
+Configured `vorteo.json` or `paseo.json` scripts use the same supervised lifecycle from tools and the CLI (`paseo script ls|start|stop <name> [--cwd <path> | --workspace <workspace-id>]`):
 
 - **`list_workspace_scripts`** — `{ workspaceId }`. Lists configured scripts with lifecycle, service port, proxy URLs, health, exit code, and terminal ID.
 - **`start_workspace_script`** — `{ workspaceId, scriptName }`. Starts one configured script through Vorteo's managed launcher and returns its status metadata.

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { brokerClient, printPublishedStatus } from "./preview-broker-client.mjs";
+import { brokerClient, printPublishedStatus, projectConfigPath } from "./preview-broker-client.mjs";
 const brokerArgs = process.argv.slice(2);
 if (printPublishedStatus(brokerArgs) || (await brokerClient(brokerArgs)))
   process.exit(process.exitCode ?? 0);
@@ -90,7 +90,7 @@ function daemonIdentity() {
   ).trim();
 }
 function config(entry) {
-  const file = join(entry.cwd, "paseo.json");
+  const file = projectConfigPath(entry.cwd);
   const text = readFileSync(file, "utf8");
   const value = JSON.parse(text);
   const script = value.scripts?.[entry.scriptName];

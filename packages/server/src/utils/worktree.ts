@@ -11,7 +11,11 @@ import {
   buildStringCommandShellInvocation,
   createStringCommandShellEnv,
 } from "./string-command-shell.js";
-import { readPaseoConfig } from "./paseo-config-file.js";
+import {
+  hasPaseoConfigFile,
+  readPaseoConfig,
+  resolvePaseoConfigFileName,
+} from "./paseo-config-file.js";
 export {
   PaseoConfigRawSchema,
   PaseoLifecycleCommandRawSchema,
@@ -262,9 +266,12 @@ export { readPaseoConfig, type ReadPaseoConfigResult } from "./paseo-config-file
 
 export function paseoConfigParseError(failure: { configPath: string; error: unknown }): Error {
   const detail = failure.error instanceof Error ? failure.error.message : String(failure.error);
-  return new Error(`Failed to parse paseo.json at ${failure.configPath}: ${detail}`, {
-    cause: failure.error,
-  });
+  return new Error(
+    `Failed to parse ${basename(failure.configPath)} at ${failure.configPath}: ${detail}`,
+    {
+      cause: failure.error,
+    },
+  );
 }
 
 async function readPaseoConfigOrThrow(repoRoot: string): Promise<PaseoConfig | null> {
@@ -640,7 +647,7 @@ export async function runWorktreeSetupCommands(options: {
   signal?: AbortSignal;
   onEvent?: (event: WorktreeSetupCommandProgressEvent) => void;
 }): Promise<WorktreeSetupCommandResult[]> {
-  // Read paseo.json from the worktree (it will have the same content as the source repo)
+  // Read the project config from the worktree (it will have the same content as the source repo)
   const setupCommands = await getWorktreeSetupCommands(options.worktreePath);
   if (setupCommands.length === 0 || !repositoryCommandsAllowed()) {
     return [];
@@ -799,8 +806,12 @@ export async function seedPaseoConfigFile(options: {
   sourceCwd: string;
   targetCwd: string;
 }): Promise<void> {
-  const sourceConfigPath = join(options.sourceCwd, "paseo.json");
-  const targetConfigPath = join(options.targetCwd, "paseo.json");
+  // Config the worktree checked out wins, under either name: copying a vorteo.json beside a
+  // committed paseo.json would silently replace it.
+  if (await hasPaseoConfigFile(options.targetCwd)) return;
+  const fileName = await resolvePaseoConfigFileName(options.sourceCwd);
+  const sourceConfigPath = join(options.sourceCwd, fileName);
+  const targetConfigPath = join(options.targetCwd, fileName);
   await copyFile(sourceConfigPath, targetConfigPath, fsConstants.COPYFILE_EXCL).catch((error) => {
     const code = (error as NodeJS.ErrnoException).code;
     if (code !== "EEXIST" && code !== "ENOENT") throw error;

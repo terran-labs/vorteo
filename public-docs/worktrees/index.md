@@ -12,7 +12,7 @@ Git worktrees are one kind of workspace.
 
 A [workspace](/docs/workspaces) is the place where a task happens. When that workspace is backed by a git worktree, Vorteo creates a separate directory on a separate branch so parallel agents never step on each other.
 
-This page covers the git-specific details: where worktrees live, how branches are chosen, and how to configure setup hooks, scripts, terminals, and long-running services through `paseo.json`.
+This page covers the git-specific details: where worktrees live, how branches are chosen, and how to configure setup hooks, scripts, terminals, and long-running services through `vorteo.json`.
 
 ## Layout and workflow
 
@@ -86,9 +86,9 @@ Add `--forge <name>` when Vorteo cannot infer the forge from the source checkout
 
 Use [`.worktreeinclude`](/docs/worktrees/worktreeinclude) to copy selected gitignored files, such as `.env`, from your source checkout before setup runs.
 
-## paseo.json
+## vorteo.json {#paseojson}
 
-Drop a `paseo.json` in your repo root. Vorteo reads it from the committed version of the base branch you picked, so uncommitted changes in other branches don't apply.
+Drop a `vorteo.json` in your repo root. A repository that already has a `paseo.json` needs no change: Vorteo reads `vorteo.json` when it exists and `paseo.json` otherwise, never both, and saves settings back to the file it read. Vorteo reads it from the committed version of the base branch you picked, so uncommitted changes in other branches don't apply.
 
 ```json
 {
@@ -163,7 +163,7 @@ Omit `port` to let Vorteo auto-assign one. Bind your process to `$PASEO_PORT` ra
 ### Dynamic port allocation
 
 By default, Vorteo asks the OS for an available ephemeral port. Configure a range globally in
-`~/.paseo/config.json` or per project in `paseo.json`:
+`~/.paseo/config.json` or per project in `vorteo.json`:
 
 ```json
 // ~/.paseo/config.json
@@ -175,7 +175,7 @@ By default, Vorteo asks the OS for an available ephemeral port. Configure a rang
 ```
 
 ```json
-// paseo.json
+// vorteo.json
 {
   "worktree": {
     "servicePorts": { "range": "3000-4000" }
