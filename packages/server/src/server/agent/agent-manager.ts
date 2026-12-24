@@ -1084,6 +1084,9 @@ function pickPermissionContext(
   return context as NonNullable<AgentPermissionRequest["metadata"]>;
 }
 
+/** Waits before each retry of queueing a saved answer whose first queueing failed. */
+const ANSWER_DELIVERY_RETRY_DELAYS_MS: readonly number[] = [5_000, 30_000, 120_000];
+
 export interface AgentManagerOptions {
   /**
    * Providers nothing may read or use beyond the registry's own switch: on an installation, a
@@ -1134,6 +1137,8 @@ export interface AgentManagerOptions {
   /** What the running release was built as; a Lab tells its threads to use the quick checks. */
   installationType?: InstallationType;
   agentStreamCoalesceWindowMs?: number;
+  /** Waits (ms) before each retry of queueing a saved answer; overridable in tests. */
+  answerDeliveryRetryDelaysMs?: readonly number[];
   rescueTimeouts?: AgentManagerRescueTimeouts;
   beforeSteerUnavailableFallback?: (input: {
     agentId: string;
@@ -3188,6 +3193,7 @@ export class AgentManager {
   private readonly subscribers = new Set<SubscriptionRecord>();
   private readonly idFactory: () => string;
   private readonly registry?: AgentStorage;
+  private readonly answerDeliveryRetryDelaysMs?: readonly number[];
   private readonly durableTimelineStore?: AgentTimelineStore;
   private readonly savedTimelineReads = new ConcurrencyLimit(SAVED_TIMELINE_CONCURRENT_READS);
   private readonly previousStatuses = new Map<string, AgentLifecycleStatus>();
@@ -3371,6 +3377,7 @@ export class AgentManager {
     this.ownerTimeZone = options.ownerTimeZone ?? null;
     this.installationType = options.installationType;
     this.logger = options.logger.child({ module: "agent", component: "agent-manager" });
+    this.answerDeliveryRetryDelaysMs = options.answerDeliveryRetryDelaysMs;
     this.rescueTimeouts = this.resolveRescueTimeouts(options);
     this.beforeSteerUnavailableFallback = options.beforeSteerUnavailableFallback;
     this.holdProviderStart = options.holdProviderStart;
@@ -13298,11 +13305,20 @@ export class AgentManager {
       attachments?: import("@getpaseo/protocol/agent-questions").QuestionAnswerUpload[];
       uploadsHome?: string;
     },
+    hooks: {
+      /** Loads the thread. Called only for an answer that starts a lead, which needs it live. */
+      ensureLoaded?: () => Promise<unknown>;
+      /** Called once the answer is saved and broadcast, before it is queued for the thread. */
+      onSaved?: (questions: import("@getpaseo/protocol/agent-questions").AgentQuestion[]) => void;
+    } = {},
   ): Promise<import("@getpaseo/protocol/agent-questions").AgentQuestion[]> {
-    const agent = this.requireAgent(agentId);
+    const startedAt = performance.now();
     if (!this.messageQueueControl?.queueQuestionAnswer)
       throw new QuestionError("unavailable", "This daemon cannot deliver answers to the thread.");
     const launch = await this.requireRegistry().readLeadLaunch(agentId, input.questionId);
+    // An ordinary answer is saved without loading its thread: reloading an idle thread first
+    // made the owner wait for a provider start. The queue loads the thread when it delivers.
+    if (launch) await hooks.ensureLoaded?.();
     await this.validateAnswerLeadLaunch(agentId, launch, input);
     const existing = (await this.readQuestions(agentId)).find(
       (item) => item.id === input.questionId,
@@ -13328,20 +13344,72 @@ export class AgentManager {
         newlyFrozenIds,
       );
       this.clearQuestionEscalationTimer(agentId, input.questionId);
-      agent.questions = questions;
-      this.emitState(agent, { persist: false });
+      const loaded = this.agents.has(agentId);
+      await this.syncQuestionState(agentId, questions);
       this.onQuestionChanged?.(agentId, answered.id);
       // The owner sees only questions that are theirs; ones under supervisor review stay out.
       const cloneSnapshot = (list: import("@getpaseo/protocol/agent-questions").AgentQuestion[]) =>
         structuredClone(snapshotQuestions(list) ?? []);
+      // The answer is durable from here. The caller may reply now; queueing follows, and a
+      // failure after this point is recovered when the thread loads or the daemon starts.
+      const savedMs = Math.round(performance.now() - startedAt);
+      this.acknowledgeSavedAnswer(agentId, hooks.onSaved, cloneSnapshot(questions));
       if (answered.answerDeliveredAt) return cloneSnapshot(questions);
       if (launch && (await this.runConfirmedLeadLaunch(agentId, answered)) === "already-claimed")
         // Another answer request owns this launch and delivers its outcome.
         return cloneSnapshot(questions);
-      return cloneSnapshot(await this.deliverAnswer(agentId, answered));
+      return cloneSnapshot(
+        await this.queueSavedAnswer(agentId, answered, { loaded, savedMs, startedAt }),
+      );
     } finally {
       if (guarded) this.leadLaunchesInFlight.delete(guarded);
     }
+  }
+
+  private acknowledgeSavedAnswer(
+    agentId: string,
+    onSaved:
+      | ((questions: import("@getpaseo/protocol/agent-questions").AgentQuestion[]) => void)
+      | undefined,
+    questions: import("@getpaseo/protocol/agent-questions").AgentQuestion[],
+  ): void {
+    try {
+      onSaved?.(questions);
+    } catch (error) {
+      // A reply that could not be sent must not leave the saved answer unqueued.
+      this.logger.warn({ err: error, agentId }, "Open question answer acknowledgement failed");
+    }
+  }
+
+  /** Queue an answer that is already saved, and retry in the background when that fails. */
+  private async queueSavedAnswer(
+    agentId: string,
+    answered: import("@getpaseo/protocol/agent-questions").AgentQuestion,
+    timing: { loaded: boolean; savedMs: number; startedAt: number },
+  ): Promise<import("@getpaseo/protocol/agent-questions").AgentQuestion[]> {
+    let queued: import("@getpaseo/protocol/agent-questions").AgentQuestion[];
+    try {
+      queued = await this.deliverAnswer(agentId, answered);
+    } catch (error) {
+      // The owner was told the answer is saved, so queueing is tried again while the daemon
+      // stays up instead of waiting for the thread's next load.
+      this.retryAnswerDelivery(agentId, answered.id, 0);
+      throw error;
+    }
+    // A thread that finished loading meanwhile may have read its questions before the save.
+    if (!timing.loaded && this.agents.has(agentId))
+      await this.syncQuestionState(agentId, await this.readQuestions(agentId));
+    this.logger.info(
+      {
+        agentId,
+        questionId: answered.id,
+        loaded: timing.loaded,
+        savedMs: timing.savedMs,
+        queuedMs: Math.round(performance.now() - timing.startedAt),
+      },
+      "Open question answer saved and queued",
+    );
+    return queued;
   }
 
   private async commitAnswerWithRollback(
@@ -13451,6 +13519,11 @@ export class AgentManager {
       agent.questions = questions;
       this.emitState(agent, { persist: false });
     }
+    if (question?.answeredAt)
+      this.logger.info(
+        { agentId, questionId, waitedMs: Date.now() - Date.parse(question.answeredAt) },
+        "Open question answer delivered",
+      );
     if (!question) return structuredClone(questions);
     try {
       await registry.appendJournal(agentId, {
@@ -13473,14 +13546,77 @@ export class AgentManager {
     return structuredClone(questions);
   }
 
+  private storedQuestionsOr<Fallback>(agentId: string, fallback: Fallback) {
+    return this.registry?.getLoadedRecord(agentId)?.questions ?? fallback;
+  }
+
   /** Recover answers saved before a crash or failure prevented their delivery. */
-  private async deliverPendingAnswers(agentId: string): Promise<void> {
-    const pending = (this.agents.get(agentId)?.questions ?? []).filter(
+  private async deliverPendingAnswers(
+    agentId: string,
+    questions = this.agents.get(agentId)?.questions ?? [],
+  ): Promise<void> {
+    const pending = questions.filter(
       (question) => question.status === "answered" && !question.answerDeliveredAt,
     );
     for (const question of pending) {
       await this.settleInterruptedLeadLaunch(agentId, question.id);
       await this.deliverAnswer(agentId, question);
+    }
+  }
+
+  /** Queue a saved answer again after a failure, a bounded number of times. */
+  private retryAnswerDelivery(agentId: string, questionId: string, attempt: number): void {
+    const delay = (this.answerDeliveryRetryDelaysMs ?? ANSWER_DELIVERY_RETRY_DELAYS_MS)[attempt];
+    if (delay === undefined) {
+      this.logger.warn(
+        { agentId, questionId, attempts: attempt },
+        "Open question answer was not queued; it waits for the thread's next load or a daemon start",
+      );
+      return;
+    }
+    const timer = setTimeout(() => {
+      void (async () => {
+        try {
+          const question = (await this.readQuestions(agentId)).find(
+            (item) => item.id === questionId,
+          );
+          if (question?.status !== "answered" || question.answerDeliveredAt) return;
+          await this.deliverAnswer(agentId, question);
+        } catch (error) {
+          this.logger.warn(
+            { err: error, agentId, questionId, attempt: attempt + 1 },
+            "Open question answer delivery is pending",
+          );
+          this.retryAnswerDelivery(agentId, questionId, attempt + 1);
+        }
+      })();
+    }, delay);
+    timer.unref?.();
+  }
+
+  /**
+   * On startup, queue every saved answer that was never queued, for threads that are not loaded
+   * too. A lead launch request the daemon closed as expired is left for its thread's next load,
+   * so a start does not wake a dormant coordinator. An answer is saved before it is queued, so a stop between the two leaves it here. The
+   * answer's stable message ID makes a repeat harmless.
+   */
+  async deliverSavedAnswers(): Promise<void> {
+    if (!this.registry || !this.messageQueueControl?.queueQuestionAnswer) return;
+    for (const record of await this.registry.list()) {
+      if (record.archivedAt) continue;
+      try {
+        await this.deliverPendingAnswers(
+          record.id,
+          (record.questions ?? []).filter(
+            (question) => question.answeredBy !== LEAD_LAUNCH_EXPIRY_ACTOR,
+          ),
+        );
+      } catch (error) {
+        this.logger.warn(
+          { err: error, agentId: record.id },
+          "Open question answer delivery is pending",
+        );
+      }
     }
   }
 
@@ -16023,6 +16159,9 @@ export class AgentManager {
       // cascade sees the child.
       this.narrowChildNodesAgainstLiveAncestors(managed);
       if (launchCaller) this.narrowChildNodesAgainstLiveLaunchCaller(managed, launchCaller);
+      // An answer saved while this thread was loading is in its record, not in the copy read
+      // earlier. Nothing is awaited between this read and listing the thread.
+      managed.questions = this.storedQuestionsOr(resolvedAgentId, managed.questions);
       this.agents.set(resolvedAgentId, managed);
       registered = true;
       void this.deliverPendingAnswers(resolvedAgentId).catch((error: unknown) => {
