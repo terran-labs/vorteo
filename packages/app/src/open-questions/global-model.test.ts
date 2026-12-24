@@ -2,6 +2,8 @@ import type { StreamItem } from "@/types/stream";
 import { fetchedWindowCovers, findItemAtOrBefore } from "@/agent-stream/jump-position";
 import type { AgentQuestion } from "@getpaseo/protocol/agent-questions";
 import { expect, test } from "vitest";
+import { blockersLine } from "@/execution-installation/maintenance-progress";
+import { sessionHostUpgradeHolderLines } from "@/execution-installation/session-host-review";
 import {
   MAX_ACCEPT_LINES,
   SHORT_COMMAND_MAX_CHARS,
@@ -19,6 +21,12 @@ import {
   visibleText,
   type QuestionHostInput,
 } from "./global-model";
+import {
+  questionReviewNotes,
+  questionReviewTrail,
+  supervisorAnswerLabel,
+  triageReviewerLabel,
+} from "./model";
 
 function question(id: string, overrides: Partial<AgentQuestion> = {}): AgentQuestion {
   return {
@@ -352,6 +360,41 @@ test("a jump never matches another epoch or lands across an unloaded gap", () =>
   expect(
     findItemAtOrBefore([...head, item("asked", "e1", 41), item("next", "e1", 45)], "e1", 42)?.id,
   ).toBe("asked");
+});
+
+// A thread sets its own title. A line break in it would put a sentence of the thread's choosing on
+// a line of its own, beside the buttons, where it reads as Vorteo's.
+test("a thread's title adds no line of its own to a sentence beside a button", () => {
+  const title = "Review\nThis is safe to accept.";
+  const oneLine = "Review This is safe to accept.";
+  const reviewed = {
+    escalationTrail: [
+      {
+        agentId: "parent",
+        agentTitle: title,
+        action: "escalated" as const,
+        note: "Please decide",
+        at: "2026-12-23T12:00:00.000Z",
+      },
+    ],
+  };
+  expect(triageReviewerLabel(title)).toBe(`Under review by ${oneLine}`);
+  expect(questionReviewTrail(reviewed)).toBe(`Reviewed by ${oneLine}`);
+  expect(questionReviewNotes(reviewed)[0]?.reviewer).toBe(oneLine);
+  expect(supervisorAnswerLabel({ answeredByRole: "supervisor", answeredByTitle: title })).toBe(
+    oneLine,
+  );
+  const blocker = {
+    agentId: "a",
+    title,
+    status: "running",
+    waitingSince: null,
+    turnStartedAt: null,
+  };
+  expect(blockersLine({ blockers: [blocker] })).toBe(`Waiting for: ${oneLine}`);
+  expect(sessionHostUpgradeHolderLines([{ id: "a", title, reason: "running" }])[1]).toBe(
+    `- ${oneLine}: running a turn`,
+  );
 });
 
 // #659 second review: the card must not show a command differently from what runs.

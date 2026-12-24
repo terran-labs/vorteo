@@ -13,10 +13,14 @@ import { StyleSheet } from "react-native-unistyles";
 import type { AgentPermissionResponse } from "@getpaseo/protocol/agent-types";
 import { taskCardStyles } from "@/agent-stream/task-card-styles";
 import { Button } from "@/components/ui/button";
+import { FadeText } from "@/components/ui/fade-text";
 import { LinkedText } from "@/components/ui/linked-text";
 import { isNative, isWeb } from "@/constants/platform";
 import { useSessionStore } from "@/stores/session-store";
 import { navigateToAgent } from "@/utils/navigate-to-agent";
+import { onOneLine } from "@/utils/one-line";
+import { filledHoverStyle, hoverStyle } from "@/styles/hover";
+import { useVortonTouch } from "@/vorton-touch";
 import { openConversationTarget } from "./conversation-target";
 import { onGoToThreadFromGlobal } from "./single-slot";
 import {
@@ -49,6 +53,7 @@ export function ApprovalItem({
   onBeforeNavigate?: () => void;
 }) {
   const { request } = approval;
+  const touchSize = useVortonTouch() ? styles.touch : undefined;
   const client = useSessionStore((state) => state.sessions[approval.serverId]?.client ?? null);
   const command = useMemo(() => approvalCommand(request.input), [request.input]);
   // A short, clean command is shown in full at once, so Accept is ready; anything
@@ -120,6 +125,7 @@ export function ApprovalItem({
       navigateToAgent,
     );
   }, [approval.agentId, approval.serverId, onBeforeNavigate, request.id, request.metadata]);
+  const denyStyle = useMemo(() => [styles.deny, touchSize], [touchSize]);
   const canAccept = answerableHere && !tooLong && (isShortCommand || seenFull);
   const lineCount = lines.length === 1 ? "1 line" : `${lines.length} lines`;
   return (
@@ -127,7 +133,7 @@ export function ApprovalItem({
       style={[styles.item, taskCardStyles.proseInset, !first && taskCardStyles.separator]}
       testID={`global-approval-${request.id}`}
     >
-      <ApprovalContext approval={approval} />
+      <ApprovalContext approval={approval} onGoToThread={canAccept ? openThread : undefined} />
       <ApprovalCommand
         requestId={request.id}
         shown={shown}
@@ -148,7 +154,7 @@ export function ApprovalItem({
       />
       {isError ? (
         <Text style={styles.error} accessibilityRole="alert">
-          The answer did not reach the thread. Try again, or open the thread.
+          The answer did not reach the thread. Try again, or go to the thread.
         </Text>
       ) : null}
       <View style={styles.actions}>
@@ -156,6 +162,7 @@ export function ApprovalItem({
           <Button
             variant="default"
             size="md"
+            style={touchSize}
             onPress={accept}
             disabled={isPending}
             testID={`global-approval-accept-${request.id}`}
@@ -166,33 +173,26 @@ export function ApprovalItem({
           <Button
             variant="default"
             size="md"
+            style={touchSize}
             leftIcon={ArrowUpRight}
             onPress={openThread}
+            accessibilityLabel={goToThreadLabel(approval)}
             testID={`global-approval-open-${request.id}`}
           >
-            Open thread
+            Go to thread
           </Button>
         )}
         {answerableHere ? (
           <Button
             variant="secondary"
             size="md"
+            style={denyStyle}
+            textStyle={styles.denyText}
             onPress={deny}
             disabled={isPending}
             testID={`global-approval-deny-${request.id}`}
           >
             Deny
-          </Button>
-        ) : null}
-        {canAccept ? (
-          <Button
-            variant="ghost"
-            size="md"
-            leftIcon={ArrowUpRight}
-            onPress={openThread}
-            testID={`global-approval-open-${request.id}`}
-          >
-            Open thread
           </Button>
         ) : null}
       </View>
@@ -268,26 +268,55 @@ function ApprovalCommand({
   );
 }
 
+function goToThreadLabel(approval: ThreadApproval): string {
+  return `Go to thread: ${onOneLine(visibleText(approval.threadTitle))}`;
+}
+
 /** Which thread is stopped, in what mode and where, and why it asks. */
-function ApprovalContext({ approval }: { approval: ThreadApproval }) {
+function ApprovalContext({
+  approval,
+  onGoToThread,
+}: {
+  approval: ThreadApproval;
+  /** Absent while going to the thread is the row's main action, below the command. */
+  onGoToThread: (() => void) | undefined;
+}) {
+  const touch = useVortonTouch();
+  const goToThreadStyle = useMemo(() => [styles.goToThread, touch && styles.touch], [touch]);
   // A safety check's reason stands out, and so does what Vorteo's own scan found that deletes
   // (#659, part B).
   const { isSafetyStop, safetyReason, deleteFinding } = extractSafetyDetails(approval.request);
   return (
     <>
-      {/* The title is the agent's own: quoted and on one line, so it can't read as reassurance. */}
-      <Text selectable={isNative || undefined} style={styles.title} numberOfLines={1}>
-        {`Thread “${visibleText(approval.threadTitle)}” is stopped until you answer.`}
-      </Text>
+      <View style={styles.header}>
+        {/* The title is the agent's own: quoted and without line breaks, so it can't read as
+            reassurance. */}
+        <Text selectable={isNative || undefined} style={styles.title} numberOfLines={2}>
+          {`Thread “${onOneLine(visibleText(approval.threadTitle))}” is stopped until you answer.`}
+        </Text>
+        {onGoToThread ? (
+          <Button
+            variant="outline"
+            size={touch ? "md" : "sm"}
+            style={goToThreadStyle}
+            leftIcon={ArrowUpRight}
+            onPress={onGoToThread}
+            accessibilityLabel={goToThreadLabel(approval)}
+            testID={`global-approval-open-${approval.request.id}`}
+          >
+            Go to thread
+          </Button>
+        ) : null}
+      </View>
       {approval.modeLabel ? (
         <Text selectable={isNative || undefined} style={styles.muted}>
           {`This thread is in ${approval.modeLabel} mode.`}
         </Text>
       ) : null}
       {approval.cwd ? (
-        <Text selectable={isNative || undefined} style={styles.muted} numberOfLines={1}>
+        <FadeText selectable={isNative || undefined} style={styles.muted}>
           {`Working directory: ${approval.cwd}`}
-        </Text>
+        </FadeText>
       ) : null}
       <ApprovalReason
         requestId={approval.request.id}
@@ -353,12 +382,12 @@ function ApprovalNotices(props: {
       ) : null}
       {answerableHere && tooLong ? (
         <Text style={styles.muted}>
-          {`This command is longer than ${MAX_ACCEPT_LINES} lines. Open the thread to answer it.`}
+          {`This command is longer than ${MAX_ACCEPT_LINES} lines. Go to the thread to answer it.`}
         </Text>
       ) : null}
       {answerableHere ? null : (
         <Text style={styles.muted}>
-          This kind of approval has choices only the thread shows. Open the thread to answer it.
+          This kind of approval has choices only the thread shows. Go to the thread to answer it.
         </Text>
       )}
       {answerableHere && awaitingScroll && !tooLong ? (
@@ -370,7 +399,10 @@ function ApprovalNotices(props: {
 
 const styles = StyleSheet.create((theme) => ({
   item: { gap: theme.spacing[1.5], paddingVertical: theme.spacing[2] },
+  header: { flexDirection: "row", alignItems: "center", gap: theme.spacing[2] },
   title: {
+    flex: 1,
+    minWidth: 0,
     color: theme.colors.foreground,
     fontSize: theme.fontSize.base,
     fontWeight: theme.fontWeight.medium,
@@ -423,4 +455,26 @@ const styles = StyleSheet.create((theme) => ({
     ...(isWeb ? { userSelect: "text" as const } : {}),
   },
   actions: { flexDirection: "row", flexWrap: "wrap", gap: theme.spacing[2] },
+  touch: { minHeight: 44 },
+  goToThread: {
+    flexShrink: 0,
+    borderWidth: theme.borderWidth[1],
+    borderColor: theme.colors.controlBorder,
+    borderRadius: theme.borderRadius.lg,
+    paddingHorizontal: theme.spacing[3],
+    ...filledHoverStyle(theme, theme.colors.surface3, {
+      borderColor: theme.colors.controlBorderAccent,
+    }),
+  },
+  deny: {
+    borderWidth: theme.borderWidth[1],
+    borderColor: theme.appearance ? "transparent" : theme.colors.statusDanger,
+    backgroundColor: theme.colors.statusDangerTint,
+    ...hoverStyle({
+      borderColor: theme.appearance ? "transparent" : theme.colors.statusDanger,
+      backgroundColor: theme.colors.statusDangerTint,
+      opacity: 0.9,
+    }),
+  },
+  denyText: { color: theme.colors.statusDanger },
 }));

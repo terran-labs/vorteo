@@ -10,6 +10,7 @@ import {
   resolveDesktopAppChromeLayout,
   resolveDesktopAppContentMinimum,
   desktopSidebarHasRoomToExpand,
+  isAppChromePage,
   resolveDesktopSidebarCompact,
   resolveDesktopSidebarPanels,
   resolveDesktopSidebarVisibility,
@@ -27,6 +28,13 @@ describe("desktop sidebar layout", () => {
         canShare: true,
       }),
     ).toBe(false);
+  });
+
+  it("keeps app chrome on the pages the sidebar's own rows open", () => {
+    for (const page of ["/questions", "/build-queue", "/sessions", "/schedules", "/dashboard"]) {
+      expect(isAppChromePage(page), page).toBe(true);
+    }
+    expect(isAppChromePage("/welcome")).toBe(false);
   });
 
   it("keeps the sidebar toggle window-owned beside left window controls", () => {
