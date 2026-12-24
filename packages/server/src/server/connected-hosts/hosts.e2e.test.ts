@@ -2421,10 +2421,11 @@ test("a pre-write host budget rejection leaves sibling routes connected", async 
   ]);
 }, 30000);
 
-test.each([false, true])(
-  "remote prompt to a closed agent (archived=%s) reports its new turn instead of stale closure",
+// An archived thread refuses the prompt instead (agent_archived, covered in mcp-server.test.ts).
+test(
+  "remote prompt to a closed agent reports its new turn instead of stale closure",
   { timeout: 30000 },
-  async (archived) => {
+  async () => {
     const parentPrompts: string[] = [];
     const started = Promise.withResolvers<void>();
     const finish = Promise.withResolvers<void>();
@@ -2458,8 +2459,7 @@ test.each([false, true])(
       config: { provider: "claude/claude-test", modeId: "full-access" },
       title: "Closed target",
     });
-    if (archived) await child.archive();
-    else await b.daemon.agentManager.closeAgent(child.id);
+    await b.daemon.agentManager.closeAgent(child.id);
     expect((await destination.client.fetchAgent(child.id))?.agent.status).toBe("closed");
     const mcp = new Client({ name: "closed-target-caller", version: "1" });
     await mcp.connect(
