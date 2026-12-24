@@ -3322,7 +3322,11 @@ test("saved timeline reads return the Lost background work from the closing upda
   }
 });
 
-test("timeline polling reads saved history without resuming and backs off failed reads", async () => {
+// After a second failure the owner's app may retry in 30 seconds. Any other client waits longer.
+test.each([
+  ["browser", 30_000],
+  ["mcp", 60_000],
+] as const)("timeline polling never resumes and backs off (%s)", async (clientType, wait) => {
   const record = makeStoredAgent({
     id: "00000000-0000-4000-8000-000000000116",
     cwd: process.cwd(),
@@ -3347,6 +3351,7 @@ test("timeline polling reads saved history without resuming and backs off failed
   providers.manager.readSessionHistory = readHistory;
   const emitted: SessionOutboundMessage[] = [];
   const session = createSessionForWorkspaceTests({
+    clientType,
     liveAgentManager: manager,
     providerSnapshotManager: providers.manager,
     agentStorage: { get: async () => record },
@@ -3373,7 +3378,9 @@ test("timeline polling reads saved history without resuming and backs off failed
       "Native history still unavailable",
     );
     expect(readHistory).toHaveBeenCalledTimes(2);
-    vi.advanceTimersByTime(30_000);
+    vi.advanceTimersByTime(wait - 1);
+    expect((await read("within-cooldown"))?.error).toBe("Native history still unavailable");
+    vi.advanceTimersByTime(1);
     expect(await read("after-cooldown")).toMatchObject({
       error: null,
       entries: [{ item: { type: "assistant_message", text: "Saved answer" } }],
