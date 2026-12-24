@@ -319,33 +319,60 @@ describe("startOptimizerAgent", () => {
       createdAt: T0,
       archivedAt: null,
     } as unknown as StoredAgentRecord;
+    // Factory's stamp on one of its workspaces is how the daemon knows Factory is on.
+    const installationId = "project-factory:prj_system";
+    await workspaces.upsert(
+      createPersistedWorkspaceRecord({
+        workspaceId: "wks_factory_lead",
+        projectId: "prj_system",
+        cwd: home,
+        kind: "directory",
+        displayName: "lead",
+        createdAt: T0,
+        updatedAt: T0,
+      }),
+    );
+    await workspaces.setProjectFactoryMember(
+      "wks_factory_lead",
+      { installationId, projectId: "prj_system", serverId: "srv_test", role: "factory" },
+      installationId,
+    );
     const createAgent = vi.fn();
-    const createSchedule = vi.fn();
+    const createSchedule = vi.fn(async () => ({ id: "sch_review" }));
+    const start = () =>
+      startOptimizerAgent({
+        paseoHome: home,
+        environment: "host",
+        workspaceRegistry: workspaces,
+        agentStorage: {
+          list: async () => [factoryMechanic],
+          get: async (id) => (id === factoryMechanic.id ? factoryMechanic : null),
+        },
+        providers: Object.assign(new EventEmitter(), { listProviders: () => readyProviders() }),
+        readUsage: async () => ({ providers: [] }),
+        getSettings: () => ({ defaultProvider: "codex" }) as unknown as MutableDaemonConfig,
+        onSettingsChange: () => () => {},
+        createAgent: createAgent as unknown as BoundCreateAgentCommand,
+        schedules: { create: createSchedule as never },
+        logger,
+      });
 
-    const handle = startOptimizerAgent({
-      paseoHome: home,
-      environment: "host",
-      workspaceRegistry: workspaces,
-      agentStorage: {
-        list: async () => [factoryMechanic],
-        get: async (id) => (id === factoryMechanic.id ? factoryMechanic : null),
-      },
-      providers: Object.assign(new EventEmitter(), { listProviders: () => readyProviders() }),
-      readUsage: async () => ({ providers: [] }),
-      getSettings: () => ({ defaultProvider: "codex" }) as unknown as MutableDaemonConfig,
-      onSettingsChange: () => () => {},
-      createAgent: createAgent as unknown as BoundCreateAgentCommand,
-      schedules: { create: createSchedule },
-      logger,
-    });
+    let handle = start();
     await flushAsync();
     handle.stop();
-
     // No second Mechanic, no first review prompt and no daily review beside Factory's hourly one.
     expect(createAgent).not.toHaveBeenCalled();
     expect(createSchedule).not.toHaveBeenCalled();
     const persistedState = JSON.parse(readFileSync(systemPaths(home).state, "utf8"));
     expect(persistedState.optimizer).toEqual({ agentId: "agt_factory_mechanic", createdAt: T0 });
+
+    // Factory turned off: the next start gives the recorded Mechanic its daily review.
+    await workspaces.setProjectFactoryMember("wks_factory_lead", null, installationId);
+    handle = start();
+    await flushAsync();
+    handle.stop();
+    expect(createAgent).not.toHaveBeenCalled();
+    expect(createSchedule).toHaveBeenCalledTimes(1);
   });
 });
 

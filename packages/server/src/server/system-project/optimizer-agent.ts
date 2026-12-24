@@ -7,6 +7,7 @@ import type { BoundCreateAgentCommand } from "../agent/create-agent/create.js";
 import { PROJECT_FACTORY_ROLE_LABEL, roleLabelValue } from "../factory/project/roles.js";
 import type { ProviderSnapshotManager } from "../agent/provider-snapshot-manager.js";
 import type { ScheduleService } from "../schedule/service.js";
+import { activeFactoryMembership } from "../workspace-lifecycle/policy.js";
 import type { WorkspaceRegistry } from "../workspace-registry.js";
 import {
   launchAttempts,
@@ -243,10 +244,17 @@ async function ensureSchedule(
   const agent = await input.agentStorage.get(optimizer.agentId);
   // Archived or deleted by the owner: leave it that way.
   if (!agent || agent.archivedAt) return true;
-  // Factory reviews its own Mechanic hourly and pauses only a daily review it already
-  // knows, so a Mechanic that Factory created gets none from here.
-  if (agent.labels?.[PROJECT_FACTORY_ROLE_LABEL] && !agent.labels[OPTIMIZER_AGENT_LABEL])
-    return true;
+  // While Factory is on it reviews its own Mechanic hourly, and it pauses a daily review
+  // only when it is turned on. Factory's workspaces carry its stamp exactly while it is on,
+  // so the review is added on the first start after Factory is turned off.
+  const factoryLabel = agent.labels?.[PROJECT_FACTORY_ROLE_LABEL];
+  const factoryOn = (await input.workspaceRegistry.list()).some(
+    (workspace) =>
+      !workspace.archivedAt &&
+      activeFactoryMembership(workspace) &&
+      roleLabelValue(workspace.projectId, "factory-mechanic") === factoryLabel,
+  );
+  if (factoryOn && !agent.labels?.[OPTIMIZER_AGENT_LABEL]) return true;
   const schedule = await input.schedules.create({
     name: OPTIMIZER_SCHEDULE_NAME,
     prompt: OPTIMIZER_REVIEW_PROMPT,
