@@ -134,9 +134,6 @@ export interface ClaimLockOptions<R extends ClaimBase, F> {
   createdTogether?: boolean;
 }
 
-/** Runs on when somebody sets the clock. On Linux it stands still while the computer sleeps. */
-export const elapsedMs = (): number => performance.now();
-
 /**
  * Expired, and seen unchanged for a whole expiry period by this reader's own clock. The second
  * half is what protects a live holder from a reader whose clock runs fast.

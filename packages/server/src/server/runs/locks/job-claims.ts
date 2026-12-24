@@ -4,12 +4,12 @@ import { z } from "zod";
 import {
   CLAIM_TTL_MS,
   createClaimLock,
-  elapsedMs,
   type ClaimFormat,
   type ClaimStore,
   type EncodedClaim,
 } from "./claim-lock.js";
 import { isSignedBy, readClaimKeys, signFor, type KeySource } from "./claim-signature.js";
+import { elapsedMs } from "./elapsed-clock.js";
 import type { HoldVerdict, WorkClaims } from "./work-claims.js";
 import { sameRepository, type JobItem, type WorkItem } from "./work-item.js";
 

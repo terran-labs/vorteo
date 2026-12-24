@@ -31,7 +31,8 @@ import {
   type DoerPort,
 } from "./ports/router.js";
 import type { RunQuestions } from "./ports/router.js";
-import { CLAIM_TTL_MS, elapsedMs } from "./locks/claim-lock.js";
+import { CLAIM_TTL_MS } from "./locks/claim-lock.js";
+import { elapsedMs } from "./locks/elapsed-clock.js";
 import { createRunLocks, type RunClaim } from "./locks/run-locks.js";
 import { createNoOverlapCheck, type OverlapCheck } from "./locks/overlap.js";
 import type { WorkClaims } from "./locks/work-claims.js";
@@ -343,6 +344,10 @@ export function createRunService(options: RunServiceOptions): RunService {
         .loseClaim(claim.runId)
         .catch((error: unknown) => failed(claim.runId, error));
     },
+    onSureAgain({ runId }) {
+      if (closed || !holding.has(runId)) return;
+      recoverRun(runId).catch((error: unknown) => failed(runId, error));
+    },
     onProblem: (claim, error) => onProblem({ kind: "claim-problem", runId: claim.runId, error }),
   });
   const ports = createRunPorts({
@@ -367,7 +372,10 @@ export function createRunService(options: RunServiceOptions): RunService {
       },
     },
     onError: (runId, error) => failed(runId, error),
-    mayWork: (run) => !run.workItem || holding.has(run.runId),
+    mayWork(run) {
+      const claim = claimOf(run);
+      return !claim || (holding.has(run.runId) && locks.isSure(claim));
+    },
   });
   const runs = driver;
 

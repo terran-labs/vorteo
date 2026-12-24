@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import os, { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -9,6 +9,7 @@ import { createUnsignedHostLeasePort } from "../../factory/lean/machines/claims.
 import { createIssueWorkClaims } from "../../factory/lean/machines/issue-work-claims.js";
 import { CLAIM_TTL_MS, type ClaimStore } from "./claim-lock.js";
 import type { KeySource } from "./claim-signature.js";
+import { elapsedClockOf } from "./elapsed-clock.js";
 import { createWorkItemStore } from "./git-refs.js";
 import { createJobClaimRepair, createJobClaims } from "./job-claims.js";
 import { whyLeanMayNotTurnOn, whyRunMayNotClaim } from "./lean-guard.js";
@@ -49,14 +50,23 @@ function sharedRefs() {
 }
 
 const now = () => new Date();
+/** The clock that runs with the fake timers. The real one differs from system to system. */
+const elapsedMs = () => performance.now();
 
 function jobClaims(store: ClaimStore, installation: string, keys: KeySource | null = null) {
-  return createJobClaims({ repository, installation, store, now, keys });
+  return createJobClaims({ repository, installation, store, now, elapsedMs, keys });
 }
 
 /** Host B's repair. It has to see a claim for a while before it may remove it. */
 function repairOf(store: ClaimStore, keys: KeySource | null) {
-  return createJobClaimRepair({ repository, installation: "host_b", store, now, keys });
+  return createJobClaimRepair({
+    repository,
+    installation: "host_b",
+    store,
+    now,
+    elapsedMs,
+    keys,
+  });
 }
 
 const seal = (payload: Uint8Array) => createHash("sha512").update(payload).digest("base64");
@@ -79,6 +89,7 @@ function host(claims: WorkClaims, listeners: Partial<RunLocksOptions> = {}) {
   const locks = createRunLocks({
     claimsFor: () => claims,
     now,
+    elapsedMs,
     onLost: (claim) => lost.push(claim),
     onProblem: (_claim, error) => problems.push(error),
     ...listeners,
@@ -102,7 +113,7 @@ function hostWithClock(store: ClaimStore, installation: string) {
     read: (item) => connected().then(() => store.read(item)),
     compareAndSwap: (...change) => connected().then(() => store.compareAndSwap(...change)),
   };
-  const options = { repository, installation, store: ownStore, now: clock, keys: null };
+  const options = { repository, installation, store: ownStore, now: clock, elapsedMs, keys: null };
   return Object.assign(state, host(createJobClaims(options), { now: clock }));
 }
 
@@ -111,6 +122,7 @@ describe("claims held by runs", () => {
     vi.useFakeTimers({ now: Date.parse("2026-12-24T12:00:00Z") });
   });
   afterEach(() => {
+    vi.restoreAllMocks();
     vi.useRealTimers();
   });
 
@@ -305,12 +317,92 @@ describe("claims held by runs", () => {
     await b.close();
   });
 
+  it("counts the sleep of a Linux computer whose clock was set back meanwhile", async () => {
+    let sleptMs = 0;
+    vi.spyOn(os, "uptime").mockImplementation(() => (performance.now() + sleptMs) / 1000);
+    const claims = jobClaims(sharedRefs().store, "host_a");
+    const a = host(claims, { elapsedMs: elapsedClockOf("linux") });
+    await a.take(claimOf("run-a"));
+    expect(a.isSure(claimOf("run-a"))).toBe(true);
+    // Neither the time of day nor `performance.now` shows that the computer slept.
+    sleptMs = CLAIM_TTL_MS;
+    expect(a.isSure(claimOf("run-a"))).toBe(false);
+    expect(a.lost).toEqual([claimOf("run-a")]);
+  });
+
+  it("renews before the next step after a gap that one clock shows", async () => {
+    const { refs, store } = sharedRefs();
+    const a = hostWithClock(store, "host_a");
+    await a.take(claimOf("run-a"));
+    await vi.advanceTimersByTimeAsync(10 * MINUTE);
+    expect(a.isSure(claimOf("run-a"))).toBe(true);
+    const { revision } = refs.get(claimRefOf(merge))!;
+    // A paused virtual machine: no timer ran late, and then its time of day is put right.
+    a.aheadMs = 30 * MINUTE;
+    a.online = false;
+    expect(a.isSure(claimOf("run-a"))).toBe(false);
+    await vi.advanceTimersByTimeAsync(MINUTE);
+    expect(a.isSure(claimOf("run-a"))).toBe(false);
+    a.online = true;
+    await vi.advanceTimersByTimeAsync(5 * MINUTE);
+    expect(a.isSure(claimOf("run-a"))).toBe(true);
+    expect(refs.get(claimRefOf(merge))!.revision).not.toBe(revision);
+    expect(a.lost).toEqual([]);
+    await a.close();
+  });
+
+  it("does not trust a renewal that was under way during a gap", async () => {
+    const claims = jobClaims(sharedRefs().store, "host_a");
+    let answer = () => {};
+    let late = true;
+    let aheadMs = 0;
+    const onSureAgain = vi.fn();
+    const a = host(
+      {
+        ...claims,
+        async renew(item, generation) {
+          const verdict = await claims.renew(item, generation);
+          if (late) await new Promise<void>((resolve) => (answer = resolve));
+          return verdict;
+        },
+      },
+      { now: () => new Date(Date.now() + aheadMs), onSureAgain },
+    );
+    await a.take(claimOf("run-a"));
+    await vi.advanceTimersByTimeAsync(CLAIM_TTL_MS / 2);
+    late = false;
+    aheadMs = 30 * MINUTE;
+    // The claim was written before the computer stood still. Only a second renewal is new enough.
+    answer();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onSureAgain.mock.calls).toEqual([[claimOf("run-a")]]);
+    expect(a.isSure(claimOf("run-a"))).toBe(true);
+    await a.close();
+  });
+
   it("ends a hold after a sleep that its timers and the other clock left out", async () => {
     const a = hostWithClock(sharedRefs().store, "host_a");
     await a.take(claimOf("run-a"));
     a.aheadMs = CLAIM_TTL_MS;
     await vi.advanceTimersByTimeAsync(MINUTE);
     expect(a.lost).toEqual([claimOf("run-a")]);
+  });
+
+  it("does nothing more on a claim once the run was told that it is lost", async () => {
+    const { refs, store } = sharedRefs();
+    // Its hold ends with the clock nobody can set, and the claim on GitHub still looks live.
+    const a = hostWithClock(store, "host_a");
+    await a.take(claimOf("run-a"));
+    a.online = false;
+    await vi.advanceTimersByTimeAsync(CLAIM_TTL_MS);
+    expect(a.lost).toEqual([claimOf("run-a")]);
+    a.online = true;
+    a.aheadMs = -CLAIM_TTL_MS;
+    const { revision } = refs.get(claimRefOf(merge))!;
+    const effect = vi.fn(async () => {});
+    expect(await a.actWhileHeld(claimOf("run-a"), effect)).toEqual({ kind: "lost" });
+    expect(effect).not.toHaveBeenCalled();
+    expect(refs.get(claimRefOf(merge))!.revision).toBe(revision);
   });
 
   it("does not take a live claim because its own clock was set forward", async () => {
@@ -592,7 +684,7 @@ it.skipIf(process.platform === "win32")(
         },
       ).trim();
     let ahead = 0;
-    function gitHost(installation: string, clock = now, elapsedMs = () => performance.now()) {
+    function gitHost(installation: string, clock = now, elapsed = elapsedMs) {
       const cwd = join(directory, installation);
       git("init", "--quiet", "--bare", cwd);
       git("-C", cwd, "remote", "add", "origin", remote);
@@ -602,8 +694,9 @@ it.skipIf(process.platform === "win32")(
         localRemote: remote,
         chargeMutation: async () => {},
       });
-      const options = { repository, installation, store, now: clock, elapsedMs, keys: null };
-      return host(createJobClaims(options), { now: clock, elapsedMs });
+      const options = { repository, installation, store, now: clock, elapsedMs: elapsed };
+      const claims = createJobClaims({ ...options, keys: null });
+      return host(claims, { now: clock, elapsedMs: elapsed });
     }
     try {
       git("init", "--quiet", "--bare", remote);
