@@ -1,5 +1,78 @@
 # Vorteo changelog
 
+## 26.12.2401 - 2026-12-24
+
+### Maintenance
+
+- Opening a workspace by its name, folding the other workspaces, bold workspace names, project logos on folders and Focus on projects only now apply to the Strata themes. Starship, Dark Star and Ember keep their folder rows as they were.
+- The Questions card's browser tests load again after the card began listing sub-thread questions. Test setup only; nothing in the app changes.
+- Brought the folder sidebar branch up to date with release 26.12.2400.
+
+### Fixes
+
+- Upgrading a busy Host no longer fails because saving its threads takes too long. The save used to read every thread's queue twice, closed threads included; it now touches only the busy ones. With 1,500 queues and a slowed Host, it went from 75 seconds to under one.
+- Cancelling an upgrade while the Host is still saving stops the save, so the Host accepts messages again instead of holding them until the save ends.
+- The coordinator waits 60 seconds instead of 5 for a Host to save, hold or release its threads.
+- The Nova bridge no longer asks the Host for an unreadable thread history on every scan. It waits longer after each failure, up to an hour, tries again as soon as the thread changes, and keeps listing the gap in its status. One Host with 109 such threads was answering about 100 failed requests a minute.
+- When the live development server misses a newly added file, the live page stops loading. `live-dev commit` and `live-dev served --refresh` now find such files, including ones an edited file imports, and make the server notice them. They also name an import whose file does not exist.
+- The test for newly added files the live development server missed now passes on Linux, where a file's time can read back a fraction of a millisecond off.
+- Settings search now finds "Test worker launches".
+- The Quotas Hour view's lost-connection error uses the translated text the rest of the app uses.
+- Expand all and Collapse all in the folder sidebar work on every folder again, also on those closed because you went to another workspace.
+- Reloading the app keeps the sidebar's Focus when the open thread is outside it.
+- Pressing a thread in the Pinned section no longer scrolls the list away from it.
+- Unfolding a thread by hand no longer makes the list jump to a thread that was opened earlier.
+- On a phone, the arrow that folds a workspace is as wide as a fingertip needs.
+- The folder sidebar draws a very deep chain of folders without a long pause. The time to work out where each folder is now grows with the number of folders, not with its square.
+- Cancelling a restart or an install reaches the Host at once, even while the coordinator still waits for it to save its threads. Two of the three cancel paths used to wait for that save, which can now take up to a minute.
+- The sidebar scrolls to the thread you open from a question, a link or search, so its row is never off screen.
+- A closed folder that opened because you opened a thread in it closes again when you go to another thread.
+- With the sidebar focused on one folder or on one thread, opening a thread that Focus would hide leaves Focus, so the thread shows.
+- Pressing Open on a question shows its thread in the sidebar again, also after you closed the folder.
+- A project's folder shows the project's own logo in the folder sidebar, its collapsed rail and a thread's Move to project entry, instead of the first letter of its name. A project without a logo keeps its letter.
+- A Project in the sidebar shows its Focus button (») again without pointing at it, set apart by a thin line. In the docked themes.
+- A subfolder in a folder's preview offers Focus where its row in the list does.
+- State marks inside the frame around the open Space match the frame's fill, and pointing at a thread there shows.
+- A Lab no longer shows a blank page when its live development server is down or cannot build the app. The owner gets the last installed interface with a warning instead, and the live interface returns by itself once it builds again.
+- A folder's name in the sidebar is bright again when something in it waits for you, and grey otherwise. In the docked themes.
+- The number of threads in a folder stands in one column at the sidebar's right edge again, instead of behind each name. In the docked themes.
+- Every folder that has something in it shows its arrow again without pointing at it, beside its icon, on desktop and phone. In the docked themes; in the others, a Space's folder shows it on touch.
+- A folded folder in the sidebar says again what is in it: the number of open questions, queued messages and working helpers, the date and the checklist mark of its threads. When you open it, its threads show them. In the docked themes.
+- Opening the phone's drawer scrolls to the open thread in the native apps too, and with reduced motion.
+- In the web Demo, a second tap on the open Space no longer scrolls the folder list when its row is already in view.
+- In the Demo, the folder list shows the thread you open also when another folder closes above it.
+
+### Features
+
+- Rename a linked Node from Settings → Nodes, or with `vorteo node rename <nodeId> <name>`. Only the name this Host shows changes; the Node's id and pinned fingerprint stay, and it works while the Node is offline.
+- Settings, Profiles has a "Test worker launches" button. Pick a thread, and the Host checks whether it could start a worker on each saved profile and account, showing OK or the exact refusal and where it stopped. No prompt is sent and no quota is used unless you choose to start a real worker on a row, which is then archived. Only the owner's app, signed in with the Host password, may run it.
+- The Host can send each usage window's last three hours of readings at the one-minute resolution it already records, when a client asks for them. This is what an hour-scale quota chart needs; the week charts and their data are unchanged.
+
+### Live tweaks
+
+- Settings > Accounts shows a one-line health summary, each account's plan and open threads, and a Reconnect button only where it is needed; provider actions moved into a menu, and the page is much tighter on phones.
+- The Questions browser spec checks that a folded sidebar section hides its questions, now that the rows stay loaded behind the fold.
+- In Settings, Profiles, a profile with no icon now shows its provider's icon in the list, as the composer's profile selector does on Starship, Dark Star and Ember.
+- A thread's Questions card now also lists the waiting questions of every thread beneath it, at any depth. Answer them in place or open the thread that asked; the answer goes to that thread.
+- The double-caret button is gone from the desktop sidebar, where the icon row that appears on scroll already returns to the top. The phone drawer has no icon row and keeps the button.
+
+### Improvements
+
+- The Quotas Hour view draws your last three hours from the Host's one-minute readings, so recent use shows minute by minute. It needs a Host with this update; with an older one it keeps the widely spaced readings.
+- In Strata, pointing at a thread in the folder sidebar opens the hover card with its whole title, state, folder, branch and path, as it does in the other themes. A thread line drawn with a mark names its whole title on hover too.
+- In the folder sidebar, tapping a Space's name opens its last thread and closes the other Spaces, so the list stays short. Its arrow only opens or closes that one folder.
+- These closed folders stay on the device where you tapped: a tap on the phone does not rearrange the desktop.
+- In Strata, an open folder no longer repeats the state of the threads listed right below it, and a folder whose threads are all idle shows no grey dot. A closed folder still shows its most urgent state.
+- The Space that holds the open thread has a bold name in the sidebar, and with the docked look a frame around it and its threads.
+- In Strata, a closed folder is highlighted while the open thread is inside it, or the open workspace when a file, diff or draft is in front.
+- In the folder sidebar the Focus button stands on Projects only. Every other folder keeps Focus in its menu.
+
+### Tests
+
+- The phone drawer test waits after the list is drawn.
+- The folder list test opens a thread far down after a folder above it closed.
+- The phone drawer test asks for the open thread.
+
 ## 26.12.2400 - 2026-12-24
 
 Beta release that opens long thread lists and closed threads faster, keeps an idle thread's background work running, reopens threads that got stuck after an account change, gives Quotas an hour-by-hour view with reset times, and adds a switch for moving threads only onto accounts with extra usage off.
