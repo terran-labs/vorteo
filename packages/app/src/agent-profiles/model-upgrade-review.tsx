@@ -270,7 +270,7 @@ function UpgradeCompletion({
       ) : null}
       {results.workspaceResults.length ? (
         <View style={styles.completionCard}>
-          <Text style={settingsStyles.rowTitle}>Existing workspaces</Text>
+          <Text style={settingsStyles.rowTitle}>Existing threads</Text>
           {results.workspaceResults.map(({ id: resultId, line, warning }) => (
             <Text key={resultId} style={warning ? styles.warningLine : settingsStyles.rowHint}>
               {line}
@@ -367,9 +367,9 @@ function WorkspaceUpgradeSection({
   return (
     <View style={styles.section}>
       <View style={styles.heading}>
-        <Text style={settingsStyles.rowTitle}>Existing workspaces</Text>
+        <Text style={settingsStyles.rowTitle}>Existing threads</Text>
         <DetailsButton
-          title="Existing workspaces"
+          title="Existing threads"
           info="Review idle and closed conversations using older versions in this family. The scan skips modified profiles, workers, active turns and unavailable accounts."
         />
       </View>
@@ -383,7 +383,7 @@ function WorkspaceUpgradeSection({
       ))}
       {workspaceIds.length ? (
         <Checklist
-          label="Select all workspaces"
+          label="Select all threads"
           ids={workspaceIds}
           selected={workspaces}
           onChange={onChange}
@@ -812,7 +812,7 @@ function ReviewForm({
               serverId: scopeId,
               label,
               plans,
-              message: plans.length + " eligible workspaces · " + skipped + " threads skipped",
+              message: plans.length + " eligible threads · " + skipped + " threads skipped",
             };
           } catch (reason) {
             return { serverId: scopeId, label, plans: [], message: toErrorMessage(reason) };

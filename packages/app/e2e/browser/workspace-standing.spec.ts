@@ -115,7 +115,7 @@ test("workspace schedule creation, pause, resume and deletion update the Schedul
       catalog.labels.length > 0 ? 1 : 0,
     );
     await labelsItem(page, agent.workspaceId, "schedules").click();
-    await expect(page.getByText("Workspace schedules", { exact: true })).toBeVisible();
+    await expect(page.getByText("Thread schedules", { exact: true })).toBeVisible();
     await page.getByTestId("schedules-empty-new").click();
     await page.getByTestId("schedule-name-input").fill("Workspace review");
     await page.getByTestId("schedule-prompt-input").fill("Review pending changes");

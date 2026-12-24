@@ -246,7 +246,7 @@ const styles = StyleSheet.create((theme) => ({
     borderRadius: 11,
     backgroundColor: theme.colors.surface2,
     borderWidth: theme.borderWidth[1],
-    borderColor: theme.colors.border,
+    borderColor: theme.colors.controlBorder,
     alignItems: "center",
     justifyContent: "center",
     zIndex: 1,

@@ -1,3 +1,4 @@
+import { useThreadCapabilitiesReview } from "@/thread-capabilities/review-modal";
 import * as Clipboard from "expo-clipboard";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Text, View } from "react-native";
@@ -13,6 +14,7 @@ import { Button } from "@/components/ui/button";
 import { EditingTextInput } from "@/components/ui/text-input";
 import { useHostRuntimeClient } from "@/runtime/host-runtime";
 import { settingsStyles } from "@/styles/settings";
+import { describeNodeUpdateProblem } from "./node-update-errors";
 import { pruneAttachedNodes, removeAttachedNode } from "@/task-environments/attached-nodes-store";
 import { confirmDialog } from "@/utils/confirm-dialog";
 
@@ -343,6 +345,49 @@ function RegisterNodePanel({
   );
 }
 
+function NodeUpdateFailure({ raw, title }: { raw: string; title: string }) {
+  const problem = describeNodeUpdateProblem(raw);
+  if (!problem) {
+    return (
+      <Text style={styles.warnText} selectable>
+        {title}: {raw}
+      </Text>
+    );
+  }
+  return (
+    <View style={styles.updateFailure} accessibilityRole="alert">
+      <Text style={styles.warnText}>
+        {title}. {problem.summary}
+      </Text>
+      <Text style={styles.updateFix} selectable>
+        {problem.fix}
+      </Text>
+      <Text style={styles.subHint} selectable>
+        Details: {problem.detail}
+      </Text>
+    </View>
+  );
+}
+
+function NodeUpdateFailures({
+  requestFailure,
+  lastError,
+}: {
+  requestFailure: string | null;
+  lastError: string | undefined;
+}) {
+  return (
+    <>
+      {requestFailure ? (
+        <NodeUpdateFailure raw={requestFailure} title="Could not update this node" />
+      ) : null}
+      {lastError && lastError !== requestFailure ? (
+        <NodeUpdateFailure raw={lastError} title="The last update did not finish" />
+      ) : null}
+    </>
+  );
+}
+
 function NodeListItem({
   node,
   hostId,
@@ -352,6 +397,7 @@ function NodeListItem({
   canUpdate,
   updating,
   updateNotice,
+  updateFailure,
   onToggleAudit,
   onToggleDrain,
   onTriggerUpdate,
@@ -367,6 +413,7 @@ function NodeListItem({
   canUpdate: boolean;
   updating: boolean;
   updateNotice: string | null;
+  updateFailure: string | null;
   onToggleAudit: (nodeId: string) => void;
   onToggleDrain: (node: NodeSummary) => void;
   onTriggerUpdate: (node: NodeSummary) => void;
@@ -400,9 +447,7 @@ function NodeListItem({
           {node.endpoint} · Audit seq #{node.auditHeadSeq} · FP {node.fingerprint.slice(0, 12)}
         </Text>
         {updateNotice ? <Text style={styles.pairHint}>{updateNotice}</Text> : null}
-        {node.updateError ? (
-          <Text style={styles.warnText}>Last update error: {node.updateError}</Text>
-        ) : null}
+        <NodeUpdateFailures requestFailure={updateFailure} lastError={node.updateError} />
         {node.tailscaleWarning ? (
           <Text style={styles.warnText}>{node.tailscaleWarning}</Text>
         ) : null}
@@ -417,7 +462,7 @@ function NodeListItem({
             disabled={isUpdating || node.status !== "online"}
             testID={`settings-node-update-btn-${node.nodeId}`}
           >
-            {isUpdating ? "Updating..." : "Update"}
+            {isUpdating ? "Updating node software..." : "Update node software"}
           </Button>
         ) : null}
         <Button size="sm" variant="ghost" onPress={handleAudit}>
@@ -507,6 +552,7 @@ export function ExecutionNodesSection({
   const [confirmRemoveNodeId, setConfirmRemoveNodeId] = useState<string | null>(null);
   const [updatingNodeId, setUpdatingNodeId] = useState<string | null>(null);
   const [updateNotices, setUpdateNotices] = useState<Record<string, string>>({});
+  const [updateFailures, setUpdateFailures] = useState<Record<string, string>>({});
 
   const serverEpochRef = useRef(0);
   const loadRequestIdRef = useRef(0);
@@ -537,6 +583,7 @@ export function ExecutionNodesSection({
     setConfirmRemoveNodeId(null);
     setUpdatingNodeId(null);
     setUpdateNotices({});
+    setUpdateFailures({});
     resetRegisterForm();
 
     return () => {
@@ -659,7 +706,7 @@ export function ExecutionNodesSection({
       const epoch = serverEpochRef.current;
       void (async () => {
         const confirmed = await confirmDialog({
-          title: `Update ${node.label}?`,
+          title: `Update the node software on ${node.label}?`,
           message:
             "This asks the node to verify the latest signed release on its configured channel, drain active jobs (aborting if jobs remain after 60 seconds), restart its background service, and roll back automatically if live health verification fails.",
           confirmLabel: "Check & update",
@@ -667,6 +714,11 @@ export function ExecutionNodesSection({
         if (!confirmed || serverEpochRef.current !== epoch) return;
         setError(null);
         setUpdatingNodeId(node.nodeId);
+        setUpdateFailures((prev) => {
+          const next = { ...prev };
+          delete next[node.nodeId];
+          return next;
+        });
         setUpdateNotices((prev) => ({
           ...prev,
           [node.nodeId]: "Checking signed release manifest...",
@@ -688,7 +740,11 @@ export function ExecutionNodesSection({
             delete next[node.nodeId];
             return next;
           });
-          setError(err instanceof Error ? err.message : String(err));
+          // Shown on the node's own row, where it can say what to do about it.
+          setUpdateFailures((prev) => ({
+            ...prev,
+            [node.nodeId]: err instanceof Error ? err.message : String(err),
+          }));
         } finally {
           if (serverEpochRef.current === epoch) {
             setUpdatingNodeId((prev) => (prev === node.nodeId ? null : prev));
@@ -765,6 +821,8 @@ export function ExecutionNodesSection({
     [client, auditNodeId],
   );
 
+  const capabilitiesReview = useThreadCapabilitiesReview();
+
   if (!serverId || !supported) return null;
 
   const card = (
@@ -787,6 +845,15 @@ export function ExecutionNodesSection({
         >
           {loading ? "Refreshing..." : "Refresh"}
         </Button>
+        <Button
+          variant="ghost"
+          size="sm"
+          onPress={capabilitiesReview.open}
+          testID="settings-nodes-review-threads-btn"
+        >
+          Review thread capabilities…
+        </Button>
+        {capabilitiesReview.modal}
       </View>
 
       {error ? (
@@ -832,6 +899,7 @@ export function ExecutionNodesSection({
             canUpdate={Boolean(client?.supportsExecutionNodeUpdate())}
             updating={updatingNodeId === node.nodeId}
             updateNotice={updateNotices[node.nodeId] ?? null}
+            updateFailure={updateFailures[node.nodeId] ?? null}
             onToggleAudit={handleViewAudit}
             onToggleDrain={handleToggleDrain}
             onTriggerUpdate={handleTriggerUpdate}
@@ -969,5 +1037,13 @@ const styles = StyleSheet.create((theme) => ({
   warnText: {
     fontSize: theme.fontSize.code,
     color: theme.colors.statusWarning,
+  },
+  updateFailure: {
+    gap: 2,
+    paddingTop: theme.spacing[1],
+  },
+  updateFix: {
+    fontSize: theme.fontSize.code,
+    color: theme.colors.foreground,
   },
 }));

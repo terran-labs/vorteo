@@ -333,7 +333,7 @@ const styles = StyleSheet.create((theme) => ({
   rowDragging: {
     backgroundColor: theme.colors.surface2,
     borderWidth: 1,
-    borderColor: theme.colors.border,
+    borderColor: theme.colors.controlBorder,
     zIndex: 3,
     ...theme.shadow.md,
   },

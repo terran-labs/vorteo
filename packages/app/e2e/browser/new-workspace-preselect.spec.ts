@@ -38,7 +38,7 @@ async function expectProjectPreselectedWithin(
   projectDisplayName: string,
   timeout: number,
 ): Promise<void> {
-  const projectPicker = page.getByRole("button", { name: "Workspace project" });
+  const projectPicker = page.getByRole("button", { name: "Thread project" });
   await expect(projectPicker).toContainText(projectDisplayName, { timeout });
 }
 
@@ -46,17 +46,17 @@ async function expectAnyProjectPreselectedWithin(
   page: import("@playwright/test").Page,
   timeout: number,
 ): Promise<void> {
-  const projectPicker = page.getByRole("button", { name: "Workspace project" });
+  const projectPicker = page.getByRole("button", { name: "Thread project" });
   await expect(projectPicker).toBeVisible({ timeout });
   await expect
     .poll(
       async () => {
         const label = ((await projectPicker.textContent()) ?? "").trim();
-        return label || "Choose project";
+        return label || "No project";
       },
       { timeout },
     )
-    .not.toBe("Choose project");
+    .not.toBe("No project");
 }
 
 async function openColdRestoredWorkspaceWithOfflineHostFirst(

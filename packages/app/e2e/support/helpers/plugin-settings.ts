@@ -55,7 +55,7 @@ async function openPluginScreen(page: Page) {
 }
 export async function groupByWorkspace(page: Page) {
   await page.getByRole("button", { name: /^Group agents by:/ }).click();
-  await page.getByRole("menuitem", { name: "Workspace", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Top-level thread", exact: true }).click();
   await expect(page.getByText("Grouped by workspace", { exact: true })).toBeVisible();
 }
 export async function hideMetadata(page: Page) {
@@ -112,8 +112,7 @@ export async function returnAndReopenSettings(page: Page) {
 }
 export async function returnToPluginsPage(page: Page) {
   await page.getByRole("dialog").getByRole("button", { name: "Close", exact: true }).click();
-  // Plugins now belongs to Projects & integrations on the continuous Settings page.
-  await expect(page).toHaveURL(/\/settings\/projects$/);
+  await expect(page).toHaveURL(/\/settings\/plugins$/);
   await expect(
     page
       .getByRole("button", { name: "Actions for settings-example", exact: true })

@@ -96,6 +96,11 @@ export function usePaneContext(): PaneContextValue {
   return value;
 }
 
+/** For surfaces that also render outside a workspace tab, such as the full Questions view. */
+export function useOptionalPaneContext(): PaneContextValue | null {
+  return useContext(PaneContext);
+}
+
 export function usePaneFocus(): PaneFocusContextValue {
   const value = useContext(PaneFocusContext);
   invariant(value, "PaneFocusContext is required");

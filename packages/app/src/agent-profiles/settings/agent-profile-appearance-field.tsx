@@ -1,9 +1,9 @@
 import { useCallback, useMemo, useRef, useState, type ReactElement } from "react";
-import { Pressable, View, type PressableStateCallbackType } from "react-native";
+import { Pressable, Text, View, type PressableStateCallbackType } from "react-native";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { Check, ChevronDown } from "lucide-react-native";
+import { Ban, Check, ChevronDown } from "lucide-react-native";
 import { Combobox, type ComboboxOption } from "@/components/ui/combobox";
 import { isWeb } from "@/constants/platform";
 import {
@@ -38,6 +38,7 @@ const SWATCH_SIZE = 20;
 const EMPTY_COMBOBOX_OPTIONS: ComboboxOption[] = [];
 const ThemedChevronDown = withUnistyles(ChevronDown);
 const ThemedCheck = withUnistyles(Check);
+const ThemedBan = withUnistyles(Ban);
 
 const foregroundMutedMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 const onIdentityMapping = (theme: Theme) => ({ color: theme.colors.background });
@@ -95,6 +96,48 @@ function IconCell({
         color={color}
         size={ICON_SIZE.lg}
       />
+    </Pressable>
+  );
+}
+
+/** The first and default choice: no icon of its own, so the provider's icon shows instead. */
+function NoIconRow({
+  selected,
+  onSelect,
+}: {
+  selected: boolean;
+  onSelect: (iconKey: AgentProfileIconKey | null) => void;
+}) {
+  const handlePress = useCallback(() => onSelect(null), [onSelect]);
+  const accessibilityState = useMemo(() => ({ checked: selected }), [selected]);
+  const webChecked = useMemo(
+    () => (isWeb ? ({ "aria-checked": selected } as const) : null),
+    [selected],
+  );
+  const rowStyle = useCallback(
+    ({ pressed }: PressableStateCallbackType) => [
+      styles.noIconRow,
+      pressed && styles.cellPressed,
+      selected && styles.noIconRowSelected,
+    ],
+    [selected],
+  );
+  return (
+    <Pressable
+      {...webChecked}
+      onPress={handlePress}
+      style={rowStyle}
+      accessibilityRole="radio"
+      accessibilityState={accessibilityState}
+      accessibilityLabel={iconName(null)}
+      testID="agent-profile-icon-cell-default"
+    >
+      <ThemedBan size={ICON_SIZE.md} uniProps={foregroundMutedMapping} />
+      <View style={styles.noIconText}>
+        <Text style={styles.noIconTitle}>No icon</Text>
+        <Text style={styles.noIconHint}>{"Shows the provider's icon"}</Text>
+      </View>
+      {selected ? <ThemedCheck size={ICON_SIZE.sm} uniProps={foregroundMutedMapping} /> : null}
     </Pressable>
   );
 }
@@ -235,11 +278,11 @@ export function AgentProfileAppearanceField({
           accessibilityLabel={`${label}: ${iconName(selectedIcon)}, ${colorLabel(t, selectedColor)}`}
           testID={triggerTestID}
         >
-          <AgentProfileGlyph
-            {...(selectedIcon ? { icon: selectedIcon } : {})}
-            color={selectedColor}
-            size={ICON_SIZE.md}
-          />
+          {selectedIcon ? (
+            <AgentProfileGlyph icon={selectedIcon} color={selectedColor} size={ICON_SIZE.md} />
+          ) : (
+            <ThemedBan size={ICON_SIZE.md} uniProps={foregroundMutedMapping} />
+          )}
           <ThemedChevronDown size={ICON_SIZE.sm} uniProps={foregroundMutedMapping} />
         </Pressable>
       </View>
@@ -267,22 +310,19 @@ export function AgentProfileAppearanceField({
               />
             ))}
           </View>
-          <View style={styles.grid} accessibilityRole="radiogroup" accessibilityLabel="Icon">
-            <IconCell
-              iconKey={null}
-              selected={selectedIcon === null}
-              color={selectedColor}
-              onSelect={handleIconSelect}
-            />
-            {AGENT_PROFILE_ICON_KEYS.map((key) => (
-              <IconCell
-                key={key}
-                iconKey={key}
-                selected={key === selectedIcon}
-                color={selectedColor}
-                onSelect={handleIconSelect}
-              />
-            ))}
+          <View style={styles.icons} accessibilityRole="radiogroup" accessibilityLabel="Icon">
+            <NoIconRow selected={selectedIcon === null} onSelect={handleIconSelect} />
+            <View style={styles.grid}>
+              {AGENT_PROFILE_ICON_KEYS.map((key) => (
+                <IconCell
+                  key={key}
+                  iconKey={key}
+                  selected={key === selectedIcon}
+                  color={selectedColor}
+                  onSelect={handleIconSelect}
+                />
+              ))}
+            </View>
           </View>
         </View>
       </Combobox>
@@ -292,9 +332,9 @@ export function AgentProfileAppearanceField({
 
 function noop() {}
 
-/** "folder-git" and "TestTube" read as "Folder git" and "Test Tube"; no icon is "Default icon". */
+/** "folder-git" and "TestTube" read as "Folder git" and "Test Tube"; none is "No icon". */
 function iconName(iconKey: AgentProfileIconKey | null): string {
-  if (!iconKey) return "Default icon";
+  if (!iconKey) return "No icon";
   const words = iconKey.replace(/([a-z])([A-Z])/g, "$1 $2").replace(/[-_]+/g, " ");
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
@@ -349,6 +389,20 @@ const styles = StyleSheet.create((theme) => {
       justifyContent: "center",
       borderRadius: theme.borderRadius.md,
     },
+    icons: { gap: theme.spacing[2] },
+    noIconRow: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: theme.spacing[2],
+      paddingHorizontal: theme.spacing[2],
+      paddingVertical: theme.spacing[2],
+      borderRadius: theme.borderRadius.md,
+      ...hoverStyle({ backgroundColor: theme.colors.hoverFill }),
+    },
+    noIconRowSelected: { backgroundColor: theme.colors.surface2 },
+    noIconText: { flex: 1, minWidth: 0 },
+    noIconTitle: { color: theme.colors.foreground, fontSize: theme.fontSize.sm },
+    noIconHint: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },
     grid: {
       flexDirection: "row",
       flexWrap: "wrap",

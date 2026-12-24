@@ -12,6 +12,17 @@ export interface QueueAttachmentCapturePort {
   download(file: UploadedFileAttachment): Promise<Uint8Array>;
 }
 
+/**
+ * An upload lives in the Host's own uploads folder, never in the thread's folder, and a file read
+ * is refused outside the folder it names. So the upload is read from its own folder.
+ */
+export function uploadLocation(filePath: string): { root: string; name: string } {
+  const cut = Math.max(filePath.lastIndexOf("/"), filePath.lastIndexOf("\\"));
+  return cut < 0
+    ? { root: ".", name: filePath }
+    : { root: filePath.slice(0, cut) || "/", name: filePath.slice(cut + 1) };
+}
+
 // Outbox bytes live outside draft garbage collection. The returned references
 // become owned by the durable operation when its local commit succeeds.
 export async function captureQueueSubmission(

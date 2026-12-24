@@ -3612,6 +3612,14 @@ describe("create_agent MCP tool", () => {
       });
       workspaceGitService.getSnapshot.mockClear();
 
+      const onlyCopy = join(createdWorktreePath, ".env");
+      await writeFile(onlyCopy, "A=1\n");
+      await expect(
+        archiveTool.handler({ workspaceId: "ws-archive-tool-worktree" }),
+      ).rejects.toThrow(".env");
+      expect(archiveWorkspaceRecord).not.toHaveBeenCalled();
+      await rm(onlyCopy);
+
       await archiveTool.handler({
         workspaceId: "ws-archive-tool-worktree",
       });
@@ -4018,6 +4026,59 @@ describe("create_agent MCP tool", () => {
       },
     );
     await rm(baseDir, { recursive: true, force: true });
+  });
+
+  it("a thread's worker on a profile with Nodes gets the Node its parent holds", async () => {
+    const { agentManager, agentStorage, spies } = createTestDeps();
+    spies.agentManager.getAgent.mockReturnValue({
+      id: "parent-agent",
+      config: { attachedNodeIds: ["node_a"], attachedNodeFingerprints: { node_a: "fp_a" } },
+      cwd: existingCwd,
+      workspaceId: "wks_parent",
+      provider: "codex",
+      currentModeId: "full-access",
+    } as ManagedAgent);
+    spies.agentManager.createAgent.mockResolvedValue({
+      id: "child-agent",
+      cwd: existingCwd,
+      lifecycle: "idle",
+      currentModeId: null,
+      availableModes: [],
+      config: { title: "Child" },
+    } as ManagedAgent);
+    // As bootstrap.ts supplies it: a getter, because the registry starts after the tools.
+    let registry: { listNodes: () => Promise<unknown[]> } | undefined;
+    const server = await createAgentMcpServer({
+      agentManager,
+      agentStorage,
+      providerSnapshotManager: createOpenCodeManager().manager,
+      daemonConfigStore: daemonConfigStoreStub([
+        {
+          id: "remote",
+          name: "Remote",
+          provider: "codex",
+          model: "gpt-5.4",
+          nodeAccess: { mode: "selected", nodeIds: ["node_a"] },
+        },
+      ]),
+      executionNodes: () => registry as never,
+      callerAgentId: "parent-agent",
+      logger,
+    });
+    registry = { listNodes: async () => [{ nodeId: "node_a", fingerprint: "fp_a" }] };
+
+    await registeredTool(server, "create_agent").handler({
+      ...subagentCurrentWorkspace(),
+      title: "Child",
+      profileId: "remote",
+      provider: "codex",
+      initialPrompt: "Do work",
+    });
+
+    expect(spies.agentManager.createAgent.mock.calls[0]?.[0]).toMatchObject({
+      attachedNodeIds: ["node_a"],
+      attachedNodeFingerprints: { node_a: "fp_a" },
+    });
   });
 
   it("rejects background from caller agents and defaults notify-on-finish on", async () => {
@@ -6958,25 +7019,33 @@ describe("preset fence (#360)", () => {
   });
 
   it("refuses team launches on a governance read failure and keeps the legacy fence in report mode", async () => {
-    const empty = {
-      ...supervisor,
-      id: "empty-team",
-      config: {
-        ...supervisor.config,
-        profileLaunch: { ...supervisor.config.profileLaunch!, workers: [] },
-      },
-    };
+    const withLaunch = (id: string, profileLaunch: object) =>
+      ({ ...supervisor, id, config: { ...supervisor.config, profileLaunch } }) as ManagedAgent;
+    const profile = { id: "lead", name: "Lead", provider: "codex" };
+    const linked = withLaunch("linked-team", { profile, workers: [worker] });
+    // No links, saved as an linked list or not saved at all: the thread chooses freely.
+    const free = [
+      withLaunch("empty-links", { profile: { ...profile, workerProfileIds: [] }, workers: [] }),
+      withLaunch("absent-links", { profile }),
+    ];
+    const off = withLaunch("delegation-off", {
+      profile: { ...profile, delegation: "off" },
+      workers: [],
+    });
+    const extra = Object.fromEntries([linked, off, ...free].map((agent) => [agent.id, agent]));
     const lookup = {
-      getAgent: (id: string) => (id === empty.id ? empty : agents[id]),
+      getAgent: (id: string) => extra[id] ?? agents[id],
       getStored: async () => {
         throw new Error("Storage unavailable");
       },
       logger: createTestLogger(),
     };
     const launch = { kind: "launch" as const, profileId: worker.id };
-    await expect(checkPresetFence(lookup, "create_agent", empty.id, launch)).rejects.toMatchObject({
-      code: "worker-governance-unavailable",
-    });
+    await expect(checkPresetFence(lookup, "create_agent", linked.id, launch)).rejects.toMatchObject(
+      {
+        code: "worker-governance-unavailable",
+      },
+    );
     await expect(
       checkPresetFence(lookup, "create_agent", agents.child!.id, launch),
     ).resolves.toBeUndefined();
@@ -6999,10 +7068,18 @@ describe("preset fence (#360)", () => {
     await expect(
       checkPresetFence(movedLookup, "create_agent", moved.id, launch),
     ).rejects.toMatchObject({ code: "worker-governance-unavailable" });
+    const stored = { ...lookup, getStored: async () => null };
     for (const path of ["create_agent", "remote_create_agent", "session_create_agent"] as const) {
-      await expect(
-        checkPresetFence({ ...lookup, getStored: async () => null }, path, empty.id, launch),
-      ).rejects.toMatchObject({ code: "delegation-disabled" });
+      await expect(checkPresetFence(stored, path, off.id, launch)).rejects.toMatchObject({
+        code: "delegation-disabled",
+      });
+      for (const chooser of free) {
+        for (const profileId of [worker.id, "any-other-profile", null]) {
+          await expect(
+            checkPresetFence(stored, path, chooser.id, { kind: "launch", profileId }),
+          ).resolves.toBeUndefined();
+        }
+      }
     }
   });
 

@@ -574,7 +574,7 @@ test("deleting an unreferenced profile from the list after confirming", async ()
     .not.toBeInTheDocument();
 });
 
-test("deleting the only profile, which is the default, goes back to the empty list", async () => {
+test("the only remaining profile cannot be deleted", async () => {
   resetCoordinator();
   coordinator.library = {
     ...seed(),
@@ -582,9 +582,11 @@ test("deleting the only profile, which is the default, goes back to the empty li
   };
   vi.stubGlobal("confirm", () => true);
   await openSettings("profiles", 1280, 900);
-  await page.getByTestId("profile-library-row-shared-profile/claude/deep-work-delete").click();
-  await expect.poll(() => coordinator.librarySaves).toBe(1);
-  expect(coordinator.library.profiles).toEqual([]);
-  expect(coordinator.library.defaultProfileId).toBeNull();
-  await expect.element(page.getByTestId("profile-library-add-profile")).toBeVisible();
+  await expect
+    .element(page.getByTestId("profile-library-row-shared-profile/claude/deep-work-delete"))
+    .toBeDisabled();
+  expect(coordinator.librarySaves).toBe(0);
+  expect(coordinator.library.profiles.map((profile) => profile.id)).toEqual([
+    "shared-profile/claude/deep-work",
+  ]);
 });

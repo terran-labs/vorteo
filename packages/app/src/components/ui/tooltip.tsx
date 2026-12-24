@@ -66,6 +66,13 @@ interface TooltipContextValue {
 
 const TooltipContext = createContext<TooltipContextValue | null>(null);
 
+/**
+ * Where web tooltips are drawn. The shared overlay root sits below React Native's web Modal, so
+ * a full-window Modal provides an element of its own; otherwise its tooltips paint behind it.
+ */
+const TooltipHostContext = createContext<HTMLElement | null>(null);
+export const TooltipHostProvider = TooltipHostContext.Provider;
+
 function useTooltipContext(componentName: string): TooltipContextValue {
   const ctx = useContext(TooltipContext);
   if (!ctx) {
@@ -560,6 +567,7 @@ export function TooltipContent({
   maxWidth?: number;
 }>): ReactElement | null {
   const ctx = useTooltipContext("TooltipContent");
+  const host = useContext(TooltipHostContext);
   const { width: screenWidth, height: screenHeight } = useWindowDimensions();
   const handleOverlayKey = useCallback(
     (event: KeyboardInputEvent) => {
@@ -707,7 +715,7 @@ export function TooltipContent({
           {children}
         </FloatingSurface>
       </View>,
-      getOverlayRoot(),
+      host ?? getOverlayRoot(),
     );
   }
 

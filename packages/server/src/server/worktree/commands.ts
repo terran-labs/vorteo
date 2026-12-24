@@ -6,6 +6,7 @@ import {
   resolveWorkspaceIdAtPath,
   type ArchiveDependencies,
   type ArchiveScope,
+  type WorktreeFilesPolicy,
 } from "../workspace-archive-service.js";
 import type {
   CreatePaseoWorktreeInput,
@@ -104,6 +105,7 @@ export interface ArchiveCommandInput {
   branchName?: string;
   workspaceId?: string;
   scope?: ArchiveScope["kind"];
+  worktreeFiles?: WorktreeFilesPolicy;
 }
 
 export type ArchiveCommandResult =
@@ -142,6 +144,7 @@ export async function archiveCommand(
     const result = await archiveByScope(dependencies, {
       scope: { kind: "worktree", targetPath },
       requestId: input.requestId,
+      worktreeFiles: input.worktreeFiles,
     });
 
     return {
@@ -167,6 +170,7 @@ export async function archiveCommand(
   const result = await archiveByScope(dependencies, {
     scope: { kind: "workspace", workspaceId },
     requestId: input.requestId,
+    worktreeFiles: input.worktreeFiles,
   });
 
   return {

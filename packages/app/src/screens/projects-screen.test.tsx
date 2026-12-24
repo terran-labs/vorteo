@@ -348,12 +348,14 @@ describe("ProjectsScreen", () => {
     ).toBeNull();
   });
 
-  it("renders a centered loading spinner before the first response", () => {
+  it("holds the list's place with placeholder rows before the first response", () => {
     setProjectsState({ isLoading: true, projects: [] });
 
     render();
 
-    expect(container?.querySelector('[data-testid="projects-loading-spinner"]')).not.toBeNull();
+    expect(
+      container?.querySelector('[data-testid="projects-list"] [data-testid="projects-loading"]'),
+    ).not.toBeNull();
   });
 
   it("renders the empty state when there are no projects", () => {

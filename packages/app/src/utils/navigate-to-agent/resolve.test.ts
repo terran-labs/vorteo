@@ -58,6 +58,7 @@ describe("resolveNavigateToAgent", () => {
         workspaceId: WORKSPACE_ID,
         target: { kind: "agent", agentId: AGENT_ID },
         pin: true,
+        slot: "navigation",
       },
     ]);
   });
@@ -82,6 +83,7 @@ describe("resolveNavigateToAgent", () => {
         workspaceId: WORKSPACE_ID,
         target: { kind: "agent", agentId: AGENT_ID },
         pin: undefined,
+        slot: "navigation",
       },
     ]);
   });
@@ -121,6 +123,7 @@ it("opens the original task workspace even when a worker execution workspace was
       workspaceId: "origin-task",
       target: { kind: "agent", agentId: "worker" },
       pin: true,
+      slot: "navigation",
     },
   ]);
 });

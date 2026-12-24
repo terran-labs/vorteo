@@ -18,19 +18,11 @@ import {
   type InstallationSettingsSnapshot,
   type InstallationSettingsUpdate,
 } from "@getpaseo/protocol/installation-settings";
-import { Button } from "@/components/ui/button";
-import { FadeText } from "@/components/ui/fade-text";
 import { SegmentedControl } from "@/components/ui/segmented-control";
-import { SettingsExpansionHeader } from "@/components/settings/settings-expansion";
 import { accountOrderSettingsReason } from "@/provider-usage/account-order-line";
 import { useAccountOrderStatus } from "@/provider-usage/use-account-order";
 import { settingsStyles } from "@/styles/settings";
-import { moveAccount } from "./account-order-model";
-import type {
-  ProviderAccount,
-  ProviderDetectionSource,
-  ProviderFamily,
-} from "./shared-providers-model";
+import type { ProviderAccount, ProviderFamily } from "./shared-providers-model";
 
 /** A disclosure heading, not a setting of its own, so the settings search does not index it. */
 const ADVANCED_LABEL = "Advanced";
@@ -105,7 +97,7 @@ export function AccountOrderMovesCard({
       <View style={settingsStyles.card}>
         {paid}
         {moves ? (
-          <View style={snapshot.settings?.paidUsage ? settingsStyles.rowBorder : undefined}>
+          <View>
             <SettingsRow
               label={t("settings.rollover.moves")}
               hint={t("settings.rollover.orderHint")}
@@ -197,7 +189,7 @@ function DaemonChoices({
   // COMPAT(usageRollover): older daemons omit the key. Each supporting daemon owns its choice.
   if (!current) return null;
   return (
-    <View style={settingsStyles.rowBorder}>
+    <View>
       {showEnvironment ? (
         <View style={settingsStyles.row}>
           <Text style={settingsStyles.rowTitle}>{environmentLabel(environment)}</Text>
@@ -238,70 +230,24 @@ function DaemonChoices({
 }
 
 /**
- * A family's account order inside its provider drill-in. The order is the one the account picker
- * shows; there is no second list. While installation-wide rollover moves are on, each account says
- * why threads do not move onto it, when something the owner can change stops them.
+ * Why threads do not move onto an account, for its row in the provider's connections. The rows'
+ * own order is the account order, set by dragging them. A reason shows only while
+ * installation-wide rollover moves are on, and only when something the owner can change stops
+ * the moves.
  */
-export function AccountOrderSettings({
-  family,
-  snapshot,
-  hostId,
-  detection = [],
-  busy,
-  save,
-}: {
-  family: ProviderFamily;
-  snapshot: InstallationSettingsSnapshot & { settings: InstallationSettings };
+export function useAccountOrderReasons(
+  family: ProviderFamily,
+  snapshot: InstallationSettingsSnapshot & { settings: InstallationSettings },
   /** The Host environment, whose daemon reports what its move rule sees. */
-  hostId: string | null;
-  /** Host snapshots so reordering follows the same visible accounts as Settings. */
-  detection?: readonly ProviderDetectionSource[];
-  busy: boolean;
-  save(update: InstallationSettingsUpdate): void;
-}) {
+  hostId: string | null,
+): (account: ProviderAccount) => string | null {
   const moves = snapshot.settings.accountOrderMoves;
-  const movesHere = family.id === MOVING_FAMILY && moves !== undefined;
-  const movesOn = movesHere && moves?.enabled === true;
+  const movesOn = family.id === MOVING_FAMILY && moves?.enabled === true;
   // Read only while moves are on: the reasons explain nothing while they are off.
-  const statusHost = movesOn ? hostId : null;
-  const { status } = useAccountOrderStatus(statusHost);
-  const move = useCallback(
-    (accountId: string, offset: -1 | 1) => {
-      const providerDefinitions = moveAccount(
-        snapshot.settings.providerDefinitions ?? [],
-        family.id,
-        accountId,
-        offset,
-        detection,
-      );
-      if (providerDefinitions)
-        save({
-          expectedRevision: snapshot.revision,
-          settings: { providerDefinitions },
-        });
-    },
-    [detection, family.id, save, snapshot],
-  );
-  if (family.accounts.length < 2) return null;
-  return (
-    <View testID={`settings-account-order-${family.id}`}>
-      <SettingsExpansionHeader
-        title="Order"
-        info="The account picker lists these accounts in this order."
-        testID={`settings-account-order-header-${family.id}`}
-      />
-      {family.accounts.map((account, index) => (
-        <OrderRow
-          key={account.id}
-          account={account}
-          place={index}
-          last={index === family.accounts.length - 1}
-          busy={busy}
-          onMove={move}
-          reason={movesOn ? reasonFor(account, hostId, status) : null}
-        />
-      ))}
-    </View>
+  const { status } = useAccountOrderStatus(movesOn ? hostId : null);
+  return useCallback(
+    (account: ProviderAccount) => (movesOn ? reasonFor(account, hostId, status) : null),
+    [movesOn, hostId, status],
   );
 }
 
@@ -322,61 +268,4 @@ function reasonFor(
     setupToken: definition?.accountSetup?.provider === "claude" && !definition.accountSetup.signIn,
     row: localId ? status?.rows.find((row) => row.providerId === localId) : undefined,
   });
-}
-
-function OrderRow({
-  account,
-  place,
-  last,
-  busy,
-  onMove,
-  reason,
-}: {
-  account: ProviderAccount;
-  place: number;
-  last: boolean;
-  busy: boolean;
-  onMove(accountId: string, offset: -1 | 1): void;
-  reason: string | null;
-}) {
-  const up = useCallback(() => onMove(account.id, -1), [onMove, account.id]);
-  const down = useCallback(() => onMove(account.id, 1), [onMove, account.id]);
-  return (
-    <View
-      style={[settingsStyles.row, settingsStyles.rowBorder]}
-      testID={`settings-account-order-row-${account.id}`}
-    >
-      <View style={settingsStyles.rowContent}>
-        <FadeText style={settingsStyles.rowTitle}>{`${place + 1}. ${account.name}`}</FadeText>
-        {reason ? (
-          <Text
-            style={settingsStyles.rowHint}
-            testID={`settings-account-order-reason-${account.id}`}
-          >
-            {reason}
-          </Text>
-        ) : null}
-      </View>
-      <Button
-        size="sm"
-        variant="ghost"
-        disabled={busy || place === 0}
-        onPress={up}
-        accessibilityLabel={`Move ${account.name} up`}
-        testID={`settings-account-order-up-${account.id}`}
-      >
-        ↑
-      </Button>
-      <Button
-        size="sm"
-        variant="ghost"
-        disabled={busy || last}
-        onPress={down}
-        accessibilityLabel={`Move ${account.name} down`}
-        testID={`settings-account-order-down-${account.id}`}
-      >
-        ↓
-      </Button>
-    </View>
-  );
 }

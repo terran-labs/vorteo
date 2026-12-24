@@ -459,7 +459,7 @@ const styles = StyleSheet.create((theme) => ({
     overflow: "hidden",
     backgroundColor: theme.colors.surface1,
     borderWidth: theme.borderWidth[1],
-    borderColor: theme.colors.border,
+    borderColor: theme.colors.controlBorder,
     borderRadius: theme.borderRadius["2xl"],
     padding: theme.spacing[3],
     gap: theme.spacing[2],

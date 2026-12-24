@@ -267,7 +267,7 @@ run_chat_baseline() {
   snapshot_json "${ARTIFACTS_DIR}/command-popover.json"
   node "${ASSERT}" above-y \
     "${ARTIFACTS_DIR}/command-popover.json" \
-    "/exit, Archive the current agent" \
+    "/exit, Archive the current thread" \
     "$((input_y - baseline_input_height / 2))"
   adb shell input keyevent 67
   ad wait 'label="Message, @files, /commands"' 10000

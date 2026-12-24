@@ -664,17 +664,6 @@ function WorkspaceThreadLineBody({
   const handleLongPress = useCallback(() => {
     if (!isWeb) menu.setOpen(true);
   }, [menu]);
-  const handleToggleChildren = useCallback(
-    (event: GestureResponderEvent) => {
-      event.stopPropagation();
-      disclosure?.onToggle();
-    },
-    [disclosure],
-  );
-  const handleToggleChildrenPressIn = useCallback(
-    (event: GestureResponderEvent) => event.stopPropagation(),
-    [],
-  );
   const statusMark = (
     <StatusMark
       state={row.state}
@@ -683,83 +672,83 @@ function WorkspaceThreadLineBody({
       testID={`sidebar-workspace-thread-mark-${row.state}`}
     />
   );
-  const button = (
-    <PressHighlight
-      accessibilityRole="button"
-      accessibilityLabel={a11yLabel}
-      accessibilityState={isSelected ? SELECTED_LINE : undefined}
-      onPress={handlePress}
-      onLongPress={handleLongPress}
-      style={lineStyles.line}
-      highlightStyle={styles.linePressed}
-      testID={`sidebar-workspace-thread-${row.agentId}`}
-    >
+  const line = (
+    <View style={lineStyles.line}>
       {disclosure ? (
-        // A switch, not a button: the line around it is the button, and buttons do not nest.
         <PressHighlight
-          accessibilityRole="switch"
+          accessibilityRole="button"
           accessibilityLabel={disclosure.label}
-          aria-checked={disclosure.chevron === "collapse"}
-          onPressIn={handleToggleChildrenPressIn}
-          onPress={handleToggleChildren}
-          style={styles.markSlot}
+          aria-expanded={disclosure.chevron === "collapse"}
+          onPress={disclosure.onToggle}
+          onLongPress={handleLongPress}
+          style={styles.disclosureSlot}
           highlightStyle={styles.linePressed}
         >
           <SidebarLeadingSlot chevron={disclosure.chevron} cssHover>
             {statusMark}
           </SidebarLeadingSlot>
         </PressHighlight>
-      ) : (
-        <View style={styles.markSlot}>{statusMark}</View>
-      )}
-      {outlined ? (
-        <FadingSingleLineText
-          containerStyle={styles.titleClip}
-          style={lineStyles.title}
-          testID={`sidebar-workspace-thread-title-${row.agentId}`}
-        >
-          {title}
-        </FadingSingleLineText>
-      ) : (
-        <Text style={lineStyles.title} numberOfLines={1}>
-          {title}
-        </Text>
-      )}
-      {row.migratedFromDev ? (
-        <View
-          style={styles.migratedBadge}
-          testID={`sidebar-workspace-thread-migrated-${row.agentId}`}
-        >
-          <Text style={styles.migratedText}>{migratedBadge}</Text>
-        </View>
       ) : null}
-      {row.openQuestions > 0 ? (
-        <View style={styles.questionBadge}>
-          <ThemedQuestion size={12} uniProps={warningColor} />
-          <Text style={styles.questionText}>{row.openQuestions}</Text>
-        </View>
-      ) : null}
-      {showPinMarker ? (
-        <ThemedPin
-          size={12}
-          uniProps={mutedColor}
-          testID={`sidebar-workspace-thread-pinned-${row.agentId}`}
-        />
-      ) : null}
-      {outlined ? null : (
-        <Text style={styles.word} numberOfLines={1}>
-          {word}
-        </Text>
-      )}
-    </PressHighlight>
+      <PressHighlight
+        accessibilityRole="button"
+        accessibilityLabel={a11yLabel}
+        accessibilityState={isSelected ? SELECTED_LINE : undefined}
+        onPress={handlePress}
+        onLongPress={handleLongPress}
+        style={styles.navigation}
+        highlightStyle={styles.linePressed}
+        testID={`sidebar-workspace-thread-${row.agentId}`}
+      >
+        {disclosure ? null : <View style={styles.markSlot}>{statusMark}</View>}
+        {outlined ? (
+          <FadingSingleLineText
+            containerStyle={styles.titleClip}
+            style={lineStyles.title}
+            testID={`sidebar-workspace-thread-title-${row.agentId}`}
+          >
+            {title}
+          </FadingSingleLineText>
+        ) : (
+          <Text style={lineStyles.title} numberOfLines={1}>
+            {title}
+          </Text>
+        )}
+        {row.migratedFromDev ? (
+          <View
+            style={styles.migratedBadge}
+            testID={`sidebar-workspace-thread-migrated-${row.agentId}`}
+          >
+            <Text style={styles.migratedText}>{migratedBadge}</Text>
+          </View>
+        ) : null}
+        {row.openQuestions > 0 ? (
+          <View style={styles.questionBadge}>
+            <ThemedQuestion size={12} uniProps={warningColor} />
+            <Text style={styles.questionText}>{row.openQuestions}</Text>
+          </View>
+        ) : null}
+        {showPinMarker ? (
+          <ThemedPin
+            size={12}
+            uniProps={mutedColor}
+            testID={`sidebar-workspace-thread-pinned-${row.agentId}`}
+          />
+        ) : null}
+        {outlined ? null : (
+          <Text style={styles.word} numberOfLines={1}>
+            {word}
+          </Text>
+        )}
+      </PressHighlight>
+    </View>
   );
   return (
     <ContextMenuTrigger contextOnly style={outlined ? styles.outlinedTrigger : undefined}>
       {insideHoverCard ? (
-        button
+        line
       ) : (
         <Tooltip enabledOnMobile={false}>
-          <TooltipTrigger asChild>{button}</TooltipTrigger>
+          <TooltipTrigger asChild>{line}</TooltipTrigger>
           {/* Explains the line's mark with the same mark, as every sidebar icon is explained. */}
           <TooltipContent>
             <View style={styles.tip}>
@@ -797,10 +786,17 @@ const styles = StyleSheet.create((theme) => ({
   line: {
     flexDirection: "row",
     alignItems: "center",
-    gap: theme.spacing[2],
     minHeight: theme.docked ? 28 : 32,
     paddingRight: theme.spacing[2],
     borderRadius: theme.borderRadius.lg,
+  },
+  navigation: {
+    flex: 1,
+    minWidth: 0,
+    alignSelf: "stretch",
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[2],
   },
   lineHoverable: hoverSurface(theme.colors.surfaceSidebar, theme.colors.surfaceSidebarHover),
   lineSelected: {
@@ -813,7 +809,15 @@ const styles = StyleSheet.create((theme) => ({
   linePressed: {
     backgroundColor: theme.colors.surfaceSidebarHover,
   },
+  disclosureSlot: {
+    alignSelf: "stretch",
+    width: 16 + theme.spacing[2],
+    paddingRight: theme.spacing[2],
+    alignItems: "center",
+    justifyContent: "center",
+  },
   markSlot: {
+    alignSelf: "stretch",
     width: 16,
     alignItems: "center",
     justifyContent: "center",

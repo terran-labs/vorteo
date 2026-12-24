@@ -99,7 +99,7 @@ const styles = StyleSheet.create((theme) => ({
     color: theme.colors.foreground,
   }),
   buttonHovered: {
-    backgroundColor: theme.colors.surface2,
+    backgroundColor: theme.colors.hoverFill,
     _web: { color: theme.colors.foreground },
   },
 }));

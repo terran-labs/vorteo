@@ -124,7 +124,7 @@ export function InstallationSettingsContent({
       );
     case "workspaces":
       return (
-        <InstallationSettingsStatus title="Workspaces">
+        <InstallationSettingsStatus title="Threads">
           <HostWorkspacesPage serverId={serverId} />
         </InstallationSettingsStatus>
       );

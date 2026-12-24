@@ -40,28 +40,28 @@ export interface QuotaCellSeries {
   models: ModelLimitLane[];
 }
 
-/** A cell as drawn: one account, or a provider family shown by its riskiest account. */
+/** A cell as drawn: always one account, never a merged group. */
 export interface QuotaCell {
   key: string;
   label: string;
   series: QuotaCellSeries;
-  /** Accounts the cell stands for; above 1 for a family cell. */
-  count: number;
 }
 
 export interface QuotaCellLayout {
   cells: QuotaCell[];
   cellWidth: number;
-  /** Families left out for lack of room; shown as +N only when above zero. */
-  overflow: number;
+  /** Beside the installation name, or on rows of their own beneath it. */
+  placement: "beside" | "below";
+  /** Cells per row; with more accounts than this, they tile onto further rows. */
+  columns: number;
+  /** The width the rows of cells take. */
+  width: number;
 }
 
 /** Filled lanes need more air between them than line charts did. */
 export const QUOTA_CELL_GAP = 5;
 /** Below this a cell cannot show its meter, a slope and a mark legibly. */
 export const QUOTA_CELL_MIN_WIDTH = 22;
-/** Room the +N count takes, including its gap. */
-export const QUOTA_OVERFLOW_WIDTH = 24;
 
 /** `claude-account-…` belongs to the Claude family. */
 export function quotaProviderFamily(providerId: string): string {
@@ -128,22 +128,6 @@ function footerSummary(account: QuotaAccount, runway: Runway, now: number): stri
   return `${summary} · ${change} around ${time}`;
 }
 
-const SPENT_NOW = -1;
-
-/** When the account stops being able to work on its plan: now, at a run-out, or never. */
-function spentAt(runway: Runway): number {
-  if (runway.state === "out" || runway.state === "credits") return SPENT_NOW;
-  return runway.events.find((event) => event.kind === "runsOut")?.at ?? Infinity;
-}
-
-/** Soonest out first, then least left: the order cells give way in when room runs short. */
-function riskOrder(left: QuotaCellSeries, right: QuotaCellSeries): number {
-  const leftOut = spentAt(left.runway);
-  const rightOut = spentAt(right.runway);
-  if (leftOut !== rightOut) return leftOut - rightOut;
-  return (left.runway.segments[0]?.from ?? 0) - (right.runway.segments[0]?.from ?? 0);
-}
-
 function cellsFit(count: number, width: number): boolean {
   return count > 0 && (width - QUOTA_CELL_GAP * (count - 1)) / count >= QUOTA_CELL_MIN_WIDTH;
 }
@@ -172,51 +156,52 @@ export function quotaChartWidth(
   return cellsFit(series.length, preferred) ? preferred : room;
 }
 
+const EMPTY_LAYOUT: QuotaCellLayout = {
+  cells: [],
+  cellWidth: 0,
+  placement: "beside",
+  columns: 0,
+  width: 0,
+};
+
 /**
- * Every account shares the width while each cell stays legible. When they do not fit, each
- * provider family (or lab, when accounts show by lab) takes one cell showing its riskiest
- * account. Only when even those do not fit do the riskiest stay and the rest become a +N count.
+ * Every account always has its own cell: none is merged, dropped or clipped. While they all fit
+ * beside the installation name they share that room. When they do not, they move beneath it,
+ * and tile onto as many rows as they need, filling each from the left at one width.
+ *
+ * `besideRoom` is what the name leaves on its row and `belowRoom` a full row of their own. Both
+ * come from the footer's width and the name's steady width, neither of which this choice
+ * changes, so it cannot flip back and forth while the sidebar is dragged.
  */
 export function quotaCellLayout(
   series: readonly QuotaCellSeries[],
-  width: number,
+  rowWidth: number,
+  besideRoom: number,
+  belowRoom: number,
 ): QuotaCellLayout {
-  if (series.length === 0 || width <= 0) return { cells: [], cellWidth: 0, overflow: 0 };
-  if (cellsFit(series.length, width)) {
-    const cells = series.map((entry) => ({
-      key: entry.key,
-      label: entry.label,
-      series: entry,
-      count: 1,
-    }));
-    return { cells, cellWidth: cellWidthFor(cells.length, width), overflow: 0 };
+  if (series.length === 0 || rowWidth <= 0) return EMPTY_LAYOUT;
+  const cells = series.map((entry) => ({ key: entry.key, label: entry.label, series: entry }));
+  if (cellsFit(cells.length, besideRoom)) {
+    const width = quotaChartWidth(series, rowWidth, besideRoom);
+    return {
+      cells,
+      cellWidth: cellWidthFor(cells.length, width),
+      placement: "beside",
+      columns: cells.length,
+      width,
+    };
   }
-  const families = new Map<string, QuotaCellSeries[]>();
-  for (const entry of series)
-    families.set(entry.group, [...(families.get(entry.group) ?? []), entry]);
-  const groups = [...families.entries()]
-    .map(([group, members]): QuotaCell => {
-      const worst = [...members].sort(riskOrder)[0]!;
-      return {
-        key: group,
-        label: members.length > 1 ? `${worst.letter}·${members.length}` : worst.label,
-        series: worst,
-        count: members.length,
-      };
-    })
-    .sort((left, right) => riskOrder(left.series, right.series));
-  if (cellsFit(groups.length, width)) {
-    return { cells: groups, cellWidth: cellWidthFor(groups.length, width), overflow: 0 };
-  }
-  const room = width - QUOTA_OVERFLOW_WIDTH;
-  const fit = Math.max(
-    1,
-    Math.floor((room + QUOTA_CELL_GAP) / (QUOTA_CELL_MIN_WIDTH + QUOTA_CELL_GAP)),
+  const columns = Math.min(
+    cells.length,
+    Math.max(1, Math.floor((belowRoom + QUOTA_CELL_GAP) / (QUOTA_CELL_MIN_WIDTH + QUOTA_CELL_GAP))),
   );
-  const shown = groups.slice(0, fit);
+  // Whole pixels, so a row never rounds up past its room and sheds its last cell.
+  const cellWidth = Math.floor(cellWidthFor(columns, belowRoom));
   return {
-    cells: shown,
-    cellWidth: cellWidthFor(shown.length, room),
-    overflow: groups.length - shown.length,
+    cells,
+    cellWidth,
+    placement: "below",
+    columns,
+    width: columns * cellWidth + (columns - 1) * QUOTA_CELL_GAP,
   };
 }

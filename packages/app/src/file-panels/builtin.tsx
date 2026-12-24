@@ -51,7 +51,7 @@ function MarkdownPreview({ text, params, workspaceId, host }: TextFilePreviewPro
           />
         </View>
       </ScrollView>
-      {rendered ? null : <FilePanelLoading />}
+      {rendered ? null : <FilePanelLoading shape="markdown" />}
     </View>
   );
 }

@@ -2100,6 +2100,14 @@ export async function createPaseoDaemon(
     getSharedProviderConfig: () => daemonConfigStore.get(),
     validateSharedConfiguration: (selection) =>
       providerSnapshotManager.validateAgentConfiguration(selection),
+    // The registry belongs to the websocket server, created further down: read it on use. A
+    // confirmed lead launch on a profile with Nodes pins them through this.
+    executionNodes: {
+      listNodes: async () => {
+        if (!wsServer) throw new Error("Execution node registry is unavailable on this daemon.");
+        return wsServer.executionNodes.listNodes();
+      },
+    },
     agentManager,
     agentStorage,
     logger,

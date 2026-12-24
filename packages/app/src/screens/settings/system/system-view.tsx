@@ -110,10 +110,13 @@ export function SystemView({
   environments,
   services,
   servicesReason,
+  children,
 }: {
   environments: readonly SystemEnvironmentRow[];
   services?: SystemStatus | null;
   servicesReason?: string;
+  /** Further rows of the same status card: updates, then anything that needs the owner. */
+  children?: ReactNode;
 }) {
   // Zero until services first report, so a card without them reserves no empty row; once shown,
   // the slot keeps its tallest height so readiness polling cannot move the next section.
@@ -155,6 +158,7 @@ export function SystemView({
           ) : null}
         </View>
       ) : null}
+      {children}
     </View>
   );
 }

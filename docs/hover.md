@@ -40,6 +40,14 @@ Never guess a hover background token by name — inspect an existing sibling on 
 | Sidebar rows, navigation rows, accordion headers, sidebar card rows | `theme.colors.surfaceSidebarHover`  | Use `hoverSurface(theme.colors.surfaceSidebar, theme.colors.surfaceSidebarHover)` when knockout marks sit inside the row. |
 | Header and toolbar icon controls                                    | `theme.colors.interactionHighlight` | Translucent overlay for chrome controls only — **do not** use on sidebar rows.                                            |
 
+| Small actions inside a row, icon buttons, ghost controls anywhere | `theme.colors.hoverFill` | The same lift as a sidebar row on Starship, Dark Star and Ember; the `surface2` step on plugin themes. |
+| Controls with their own neutral fill (outline, secondary, pills) | `filledHoverStyle(theme, pluginFill)` | Keeps the resting fill and lays `hoverFill` over it. `pluginFill` is the step plugin themes hover to. |
+| Accent-filled controls | `theme.colors.accentHover` | The accent stepped 10% darker (light) or 14% lighter (dark) by `filledHover`, unless the theme sets it. |
+| Destructive-filled controls | `theme.colors.destructiveHover` | Same step. Read it only when `theme.appearance` is set; plugin themes dim the control to 90% instead. |
+| Accent-tinted selected chips and tiles | `theme.colors.accentSubtleHovered` | Rest is `accentSubtle`. |
+
+One rule covers every state: hover lifts a control by the theme's tint (or steps a saturated fill), pressed dims it to 85% or holds the hover fill, selected uses `surfaceSidebarSelected` or `accentSubtle`, disabled drops to half opacity, and focus rings are separate from all of them. Do not pick a neighbouring surface step, a hex colour or an opacity for a hover fill.
+
 In dark themes, `surfaceSidebarHover` resolves to the subtle tinted `surface1` step, whereas `interactionHighlight` (`rgba(255, 255, 255, 0.08)`) and `surface2` read noticeably brighter. Using either on a sidebar row breaks visual uniformity with adjacent workspace rows and disclosure headers.
 
 ### Multi-line hover surface breathing room

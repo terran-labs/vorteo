@@ -248,6 +248,7 @@ export function HostChooserModal() {
                 ref={inputRef}
                 initialValue={query}
                 onChangeText={handleQueryChange}
+                accessibilityLabel="Search hosts"
                 placeholder="Search hosts..."
                 placeholderTextColor={theme.colors.foregroundMuted}
                 style={styles.input}

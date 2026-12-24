@@ -690,7 +690,7 @@ test.skipIf(process.platform !== "darwin").each(["no-tool-effects", "checkout-wr
 );
 
 test("a profile with delegation off also switches Codex's own sub-agents off", async () => {
-  const startedWith = async (workers: [] | undefined) => {
+  const startedWith = async (delegation: "off" | undefined) => {
     const appServer = createFakeCodexAppServer({
       "thread/start": () => ({ thread: { id: "thread-1" } }),
       "turn/start": () => ({ turn: { id: "turn-1" } }),
@@ -703,7 +703,11 @@ test("a profile with delegation off also switches Codex's own sub-agents off", a
     internals.spawnAppServer = spawn;
     const session = await provider.createSession(
       createConfig({
-        profileLaunch: { profile: { id: "solo", name: "Solo", provider: "codex" }, workers },
+        // An empty list of worker links never switches helpers off; only the setting does.
+        profileLaunch: {
+          profile: { id: "solo", name: "Solo", provider: "codex", delegation },
+          workers: [],
+        },
       }),
     );
     try {
@@ -716,7 +720,7 @@ test("a profile with delegation off also switches Codex's own sub-agents off", a
     }
   };
 
-  expect(await startedWith([])).toMatchObject({
+  expect(await startedWith("off")).toMatchObject({
     spawn: { helpersDisabled: true },
     features: { multi_agent: false, multi_agent_v2: false },
   });

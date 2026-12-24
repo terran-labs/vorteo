@@ -664,7 +664,7 @@ const styles = StyleSheet.create((theme) => ({
     ...hoverStyle({ backgroundColor: theme.colors.hoverFill }),
   },
   splitButtonPrimaryHovered: {
-    backgroundColor: theme.colors.surface2,
+    backgroundColor: theme.colors.hoverFill,
   },
   splitButtonText: {
     fontSize: theme.fontSize.base,

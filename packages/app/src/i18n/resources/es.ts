@@ -1145,6 +1145,8 @@ export const es: TranslationResources = {
           "Restaura {{workspaceName}} para volver a sus agentes. Se creará una rama nueva desde la base guardada o la rama predeterminada del repositorio.",
         unarchiveDescription:
           "{{workspaceName}} está archivado. Desarchívalo para volver a abrirlo.",
+        keptFiles: "Se conservaron sus archivos.",
+        keptNamedFiles: "Se conservaron sus archivos: {{files}}",
         restoreAction: "Restaurar",
         unarchiveAction: "Desarchivar",
         restoringTitle: "Restaurando espacio de trabajo",
@@ -1645,6 +1647,12 @@ export const es: TranslationResources = {
           deletedLines: "{{count}}líneas eliminadas",
           unpushedCommit: "Confirmación no enviada de{{count}}",
           unpushedCommits: "Confirmaciones no enviadas de{{count}}",
+          uncommittedFiles: "{{changes}}: {{files}}",
+          ignoredFiles: "Archivos que Git ignora: {{files}}",
+          filesAndMore: "{{files}} y {{count}} más",
+          detachedCommit: "{{count}} commit que no está en ninguna rama",
+          detachedCommits: "{{count}} commits que no están en ninguna rama",
+          unchecked: "No se pudo comprobar todo, así que podría perderse algo más",
         },
       },
       diff: {
@@ -1882,6 +1890,7 @@ export const es: TranslationResources = {
   },
   sidebar: {
     factoryCard: en.sidebar.factoryCard,
+    threadFamily: en.sidebar.threadFamily,
     statusGroupAccessibility: "Grupo {{label}}",
     statusBucket: {
       unfinished: "Sin terminar",
@@ -1908,6 +1917,7 @@ export const es: TranslationResources = {
       migratedFromDevTooltip: "Conversación importada",
       pin: "Fijar hilo",
       unpin: "Desfijar hilo",
+      sortAutomatically: "Ordenar automáticamente",
       archive: "Archivar hilo",
       archivedTitled: "Se archivó “{{title}}”",
       archived: "Hilo archivado",

@@ -82,7 +82,7 @@ export function executionNodesGuidance(config: {
 }
 
 /** Launch guidance steering sub-tasks toward Vorteo threads rather than hidden program helpers. */
-export const DELEGATION_GUIDANCE = `When delegating work to another agent, launch a Vorteo thread (create_agent or paseo run) with a saved profile rather than a provider's hidden built-in sub-agent helper so the owner can see, budget, and stop every thread. Profiles with delegation turned off disable native sub-agent helpers too.`;
+export const DELEGATION_GUIDANCE = `When delegating work to another agent, launch a Vorteo thread (create_agent or paseo run) rather than a provider's hidden built-in sub-agent helper so the owner can see, budget, and stop every thread. Unless your profile links worker profiles, choose each worker yourself: any saved profile from list_profiles, whose notes say when to use it, or a provider and model you name. Match the model to how hard the task is. Profiles with delegation turned off disable native sub-agent helpers too.`;
 
 /** Daemon-owned guidance prepended to every non-internal agent launch. */
 export const AGENT_LAUNCH_GUIDANCE = `${TASK_CHECKLIST_GUIDANCE}\n\n${PROGRESS_VISIBILITY_GUIDANCE}\n\n${PREVIEW_LINK_GUIDANCE}\n\n${DELEGATION_GUIDANCE}`;

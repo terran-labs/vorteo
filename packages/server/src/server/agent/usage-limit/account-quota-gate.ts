@@ -1,10 +1,11 @@
 import type { ProviderUsage } from "@getpaseo/protocol/messages";
-import { ClaudeModelFamilySchema, type UsageLimitHold } from "@getpaseo/protocol/usage-limit";
+import type { UsageLimitHold } from "@getpaseo/protocol/usage-limit";
 import type { UsageLimitReport } from "../agent-sdk-types.js";
 import type { ProviderUsageListResult } from "../../../services/quota-fetcher/service.js";
 import {
   antigravityTargetGroup,
   isGoogleThirdPartyWindow,
+  claudeHoldFamily,
   claudeModelFamily,
   usageForLaunchModel,
 } from "../account-pool/model-windows.js";
@@ -120,14 +121,15 @@ function stopBucketKey(
 
 function holdBucketKey(
   providerType: string,
+  provider: string,
   model: string | null | undefined,
   hold: UsageLimitHold,
+  usage: ProviderUsageListResult | null,
 ): QuotaBucketKey {
   if (providerType !== "claude") return reportedBucket(providerType, model, hold.window);
   // A continuation copied to a teammate still represents the original stop's family.
-  const family = ClaudeModelFamilySchema.safeParse(hold.claudeModelFamily);
-  if (!family.success) return "*";
-  return `claude:${family.data}`;
+  const family = claudeHoldFamily(hold, usage, provider);
+  return family ? `claude:${family}` : "*";
 }
 
 function bucketsOverlap(a: QuotaBucketKey, b: QuotaBucketKey): boolean {
@@ -360,6 +362,15 @@ export class AccountQuotaGate {
     return this.checkCachedTelemetry(provider, providerType, model, now, options);
   }
 
+  /** The usage readings already in hand, never a fresh fetch; null when there are none. */
+  async cachedUsage(): Promise<ProviderUsageListResult | null> {
+    try {
+      return await this.options.readCachedUsage();
+    } catch {
+      return null;
+    }
+  }
+
   private invalidateCompletionMarkers(provider: string, bucket: QuotaBucketKey): void {
     const prefix = `${provider}::`;
     for (const [key] of this.clearedBucketsAt) {
@@ -439,11 +450,16 @@ export class AccountQuotaGate {
     now: number,
   ): Promise<AccountQuotaCheck | null> {
     const heldThreads = await this.options.readHeldThreads(provider);
+    // Only a Claude hold saved without a model family needs the reading to scope it.
+    const unscoped =
+      providerType === "claude" &&
+      heldThreads.some(({ hold }) => !hold.releasedAt && !hold.claudeModelFamily);
+    const usage = unscoped ? await this.cachedUsage() : null;
     let latestHoldMs = Number.NEGATIVE_INFINITY;
     let latestHoldEnd: string | undefined;
     for (const entry of heldThreads) {
       if (entry.hold.releasedAt) continue;
-      const holdBucket = holdBucketKey(providerType, entry.model, entry.hold);
+      const holdBucket = holdBucketKey(providerType, provider, entry.model, entry.hold, usage);
       if (!bucketsOverlap(targetBucket, holdBucket)) continue;
       if (
         this.isSupersededByCompletion(

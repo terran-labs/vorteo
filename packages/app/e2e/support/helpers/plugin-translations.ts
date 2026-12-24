@@ -17,9 +17,8 @@ async function chooseChinese(page: Page) {
 }
 
 async function chooseEnglish(page: Page) {
-  await page.getByTestId("sidebar-settings").click();
-  await page.getByRole("button", { name: "简体中文", exact: true }).click();
-  await page.getByRole("menuitem", { name: "English - 英语", exact: true }).click();
+  await openSettings(page);
+  await chooseSettingsLanguage(page, "English - 英语", "简体中文");
   await page.goBack();
 }
 
@@ -131,7 +130,7 @@ export async function verifyPluginToolTranslations(page: Page, info: TestInfo) {
     await commandCenter.getByTestId("command-center-input").fill("Show notes tools");
     await commandCenter.getByRole("button", { name: "Show notes tools", exact: true }).click();
     const tools = page
-      .getByRole("toolbar", { name: "Workspace actions", exact: true })
+      .getByRole("toolbar", { name: "Thread actions", exact: true })
       .getByRole("button", { name: "Notes tools", exact: true });
     await tools.hover();
     await expect(page.getByRole("tooltip")).toContainText("Notes tools");

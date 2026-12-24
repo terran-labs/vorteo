@@ -953,6 +953,24 @@ export function hoverLift(surface: string, hover: string, alpha: number): string
   return `rgba(${r}, ${g}, ${b}, ${alpha})`;
 }
 
+/**
+ * Hover for a saturated fill such as an accent or destructive button: the fill itself one step
+ * further from the page, darker on a light theme and lighter on a dark one. The neutral hover lift
+ * would grey a saturated colour, so every filled control steps its own colour by this one rule.
+ */
+export function filledHover(fill: string, light: boolean): string {
+  if (!/^#[0-9a-f]{6}$/i.test(fill)) return fill;
+  const toward = light ? 0 : 255;
+  const amount = light ? 0.1 : 0.14;
+  const channels = [0, 1, 2].map((index) => {
+    const from = parseInt(fill.slice(1 + index * 2, 3 + index * 2), 16);
+    return Math.round(from + (toward - from) * amount)
+      .toString(16)
+      .padStart(2, "0");
+  });
+  return `#${channels.join("")}`;
+}
+
 function buildAppearanceTheme(id: AppearanceId) {
   const appearance = getAppearanceDefinition(id);
   const p = APPEARANCE_PALETTES[id];
@@ -972,7 +990,7 @@ function buildAppearanceTheme(id: AppearanceId) {
     borderAccent: p.strong,
     accent: p.accent,
     accentBright: p.bright,
-    accentHover: p.accentHover,
+    accentHover: p.accentHover ?? filledHover(p.accent, light),
     accentText: p.accentText ?? (light ? p.accent : p.bright),
     // Starship light's darker accent carries white text.
     accentForeground: id === "starship-light" ? "#ffffff" : "#000000",
@@ -1016,7 +1034,8 @@ function buildAppearanceTheme(id: AppearanceId) {
     fontFamily: {
       ...base.fontFamily,
       ui: appearanceFont(appearance.previewBodyFont),
-      display: appearanceFont(appearance.previewDisplayFont),
+      // Headings use the body font: the condensed display face read as a different app.
+      display: appearanceFont(appearance.previewBodyFont),
     },
   };
 }
@@ -1138,10 +1157,15 @@ function affordanceColors(base: BaseTheme) {
  * Hover fills and menu surfaces. The built-in appearances lift a control with a translucent
  * overlay and float menus on their popover shade; plugin themes step through their own surfaces.
  */
-function pointerColors({ appearance, colors }: BaseTheme) {
+function pointerColors({ appearance, colors, colorScheme }: BaseTheme) {
   return {
     hoverFill: appearance ? colors.interactionHighlight : colors.surface2,
     hoverFillSubtle: appearance ? colors.interactionHighlight : colors.surface1,
+    // Filled destructive controls step their own colour, as the accent does through `accentHover`.
+    // Plugin themes dim the control instead and do not read this.
+    destructiveHover: appearance
+      ? filledHover(colors.destructive, colorScheme === "light")
+      : colors.destructive,
     menuBackground: appearance ? colors.popover : colors.surface1,
   };
 }

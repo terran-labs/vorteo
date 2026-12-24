@@ -23,6 +23,7 @@ import type { Logger } from "pino";
 
 import type { AgentMode, AgentProvider, AgentSessionConfig } from "../agent-sdk-types.js";
 import type { AgentManager } from "../agent-manager.js";
+import { delegationDisabled } from "../program-helpers.js";
 import {
   AgentProfileSwitchResultSchema,
   type AgentProfileSwitchResult,
@@ -74,6 +75,7 @@ import {
   type CreateAgentCommandDependencies,
   type CreateAgentFromMcpInput,
 } from "../create-agent/create.js";
+import { logLaunchFailure, type LaunchPath } from "../create-agent/launch-log.js";
 import {
   leadLaunchQuestion,
   type LeadLaunchBinding,
@@ -1014,6 +1016,34 @@ function createToolCatalog(
     component: "paseo-tool-catalog",
   });
   const callerContext = resolveToolCallerContext(callerAgentId, resolveCallerContext);
+  /**
+   * Records a launch tool's failure in the daemon log. The create command records its own with
+   * the stage; this adds what fails before it, such as a provider that is switched off.
+   */
+  const loggingLaunchFailures =
+    <Input, Context, Result>(
+      path: LaunchPath,
+      handler: (input: Input, context: Context) => Promise<Result>,
+    ) =>
+    async (input: Input, context: Context): Promise<Result> => {
+      try {
+        return await handler(input, context);
+      } catch (error) {
+        const requested = (input ?? {}) as { profileId?: unknown; provider?: unknown };
+        logLaunchFailure(
+          childLogger,
+          {
+            path,
+            callerAgentId,
+            profileId: typeof requested.profileId === "string" ? requested.profileId : null,
+            provider: typeof requested.provider === "string" ? requested.provider : null,
+            stage: "request",
+          },
+          error,
+        );
+        throw error;
+      }
+    };
   // Report-only access ceiling (#530): logs, never refuses, never awaited. See admit.ts.
   // Every hook below runs inside guardCeiling, including reading its own arguments.
   const ceilingReport = (operation: CeilingOperation) =>
@@ -2339,10 +2369,14 @@ function createToolCatalog(
     {
       title: "Archive workspace",
       description:
-        "Archive a workspace and its threads (and stop its terminals); may remove its managed worktree. Pass onlyIfEmpty to refuse if any thread or terminal remains.",
+        "Archive a workspace and its threads (and stop its terminals); may remove its managed worktree. Refuses, naming the files, if that would lose work that exists nowhere else. Pass onlyIfEmpty to refuse if any thread or terminal remains.",
       inputSchema: {
         workspaceId: z.string().min(1),
         onlyIfEmpty: z.boolean().optional().describe("Refuse if any thread or terminal remains."),
+        discardFiles: z
+          .boolean()
+          .optional()
+          .describe("Delete the named files for good. Ask the user first."),
       },
       outputSchema: {
         workspaceId: z.string(),
@@ -2350,7 +2384,7 @@ function createToolCatalog(
         removedDirectory: z.boolean(),
       },
     },
-    async ({ workspaceId, onlyIfEmpty }) => {
+    async ({ workspaceId, onlyIfEmpty, discardFiles }) => {
       if (!options.listActiveWorkspaces) {
         throw new Error("Active workspace lister is required to archive workspaces");
       }
@@ -2390,6 +2424,7 @@ function createToolCatalog(
           {
             requestId: "mcp:archive_workspace",
             scope: { kind: "workspace", workspaceId: workspace.workspaceId },
+            worktreeFiles: discardFiles === true ? "discard" : "require_safe",
             ...(onlyIfEmpty ? { assertEmpty: async () => assertEmpty(await readContents()) } : {}),
           },
         ),
@@ -2590,7 +2625,7 @@ function createToolCatalog(
     {
       title: "Create agent",
       description:
-        "Launch a subagent from a thread or a root agent from the top level. Inspect unfamiliar providers for required modeId.",
+        "Launch a subagent from a thread or a root agent from the top level. Unless your profile links worker profiles, choose the worker yourself for each task: pass profileId for any saved profile (list_profiles gives each one's notes on when to use it), or pass provider as account/model to name a model directly. Match the model to how hard the task is. Inspect unfamiliar providers for required modeId.",
       inputSchema: createAgentInputSchema,
       outputSchema: {
         agentId: z.string(),
@@ -2605,7 +2640,7 @@ function createToolCatalog(
         accountChoiceCode: z.string().optional(),
       },
     },
-    async (args: unknown) => {
+    loggingLaunchFailures("create_agent", async (args: unknown) => {
       const resolvedArgs = await resolveCreateAgentToolArgs(args);
       const { parsedArgs } = resolvedArgs;
       // Agent-scoped calls always carry a value; top-level calls default to no notification.
@@ -2676,7 +2711,7 @@ function createToolCatalog(
         }),
       };
       return response;
-    },
+    }),
   );
 
   registerTool(
@@ -2704,82 +2739,96 @@ function createToolCatalog(
         options: z.array(z.object({ optionId: z.string(), label: z.string() })),
       },
     },
-    async ({ workspaceId, profileId, provider, title, initialPrompt, reason }) => {
-      if (!callerAgentId)
-        throw new PaseoToolInputError("request_lead_launch requires an agent-scoped session");
-      const caller = resolveCallerAgent()!;
-      if ((await agentStorage.get(callerAgentId))?.workerGovernance)
-        throw new PaseoToolInputError(
-          "Team workers cannot request lead launches. Ask your supervisor.",
+    loggingLaunchFailures<
+      {
+        workspaceId: string;
+        profileId: string;
+        provider: string;
+        title: string;
+        initialPrompt: string;
+        reason: string;
+      },
+      PaseoToolExecutionContext,
+      PaseoToolResult
+    >(
+      "request_lead_launch",
+      async ({ workspaceId, profileId, provider, title, initialPrompt, reason }) => {
+        if (!callerAgentId)
+          throw new PaseoToolInputError("request_lead_launch requires an agent-scoped session");
+        const caller = resolveCallerAgent()!;
+        if ((await agentStorage.get(callerAgentId))?.workerGovernance)
+          throw new PaseoToolInputError(
+            "Team workers cannot request lead launches. Ask your supervisor.",
+          );
+        const launch = caller.config.profileLaunch;
+        if (delegationDisabled(caller.config))
+          throw new PaseoToolInputError("This profile has delegation turned off.");
+        const worker = launch?.workers?.[0] ?? launch?.worker;
+        if (!worker)
+          throw new PaseoToolInputError(
+            "Your profile links no worker profiles, so create_agent already accepts any profile or provider/model.",
+          );
+        const placement = await resolveCreateAgentWorkspace(
+          { kind: "existing", workspaceId },
+          undefined,
         );
-      const launch = caller.config.profileLaunch;
-      if (launch?.workers?.length === 0)
-        throw new PaseoToolInputError("This preset disables delegation.");
-      const worker = launch?.workers?.[0] ?? launch?.worker;
-      if (!worker)
-        throw new PaseoToolInputError(
-          "You have no worker preset, so create_agent already accepts any preset.",
-        );
-      const placement = await resolveCreateAgentWorkspace(
-        { kind: "existing", workspaceId },
-        undefined,
-      );
-      if (!placement.cwd || !placement.workspaceId)
-        throw new PaseoToolInputError(`Workspace ${workspaceId} has no directory`);
-      const launchId = randomUUID();
-      const dependencies = createAgentDependencies();
-      const prepare = (candidateProfileId: string, account: string) =>
-        prepareLeadLaunch(
-          dependencies,
-          leadLaunchCreateInput({
-            callerAgentId,
-            launchId,
-            profileId: candidateProfileId,
-            provider: account,
-            title,
-            initialPrompt,
-            cwd: placement.cwd!,
-            workspaceId: placement.workspaceId!,
-            leadLaunch: { phase: "prepare" },
+        if (!placement.cwd || !placement.workspaceId)
+          throw new PaseoToolInputError(`Workspace ${workspaceId} has no directory`);
+        const launchId = randomUUID();
+        const dependencies = createAgentDependencies();
+        const prepare = (candidateProfileId: string, account: string) =>
+          prepareLeadLaunch(
+            dependencies,
+            leadLaunchCreateInput({
+              callerAgentId,
+              launchId,
+              profileId: candidateProfileId,
+              provider: account,
+              title,
+              initialPrompt,
+              cwd: placement.cwd!,
+              workspaceId: placement.workspaceId!,
+              leadLaunch: { phase: "prepare" },
+            }),
+          );
+        const { launchOptions, workerBinding } = await buildLeadLaunchOptions({
+          worker,
+          profileId,
+          provider,
+          prepare,
+        });
+        const now = new Date().toISOString();
+        const record: LeadLaunchRecord = {
+          id: launchId,
+          callerAgentId,
+          requestedAt: now,
+          title,
+          reason,
+          initialPrompt,
+          options: launchOptions,
+          status: "pending",
+        };
+        await agentManager.requestLeadLaunch(
+          callerAgentId,
+          record,
+          leadLaunchQuestion({
+            record,
+            callerTitle: caller.config.title ?? "A coordinator",
+            workerBinding,
+            workspaceLabel: basename(placement.cwd) || placement.workspaceId,
+            now,
           }),
         );
-      const { launchOptions, workerBinding } = await buildLeadLaunchOptions({
-        worker,
-        profileId,
-        provider,
-        prepare,
-      });
-      const now = new Date().toISOString();
-      const record: LeadLaunchRecord = {
-        id: launchId,
-        callerAgentId,
-        requestedAt: now,
-        title,
-        reason,
-        initialPrompt,
-        options: launchOptions,
-        status: "pending",
-      };
-      await agentManager.requestLeadLaunch(
-        callerAgentId,
-        record,
-        leadLaunchQuestion({
-          record,
-          callerTitle: caller.config.title ?? "A coordinator",
-          workerBinding,
-          workspaceLabel: basename(placement.cwd) || placement.workspaceId,
-          now,
-        }),
-      );
-      return {
-        content: [],
-        structuredContent: ensureValidJson({
-          status: "awaiting_owner",
-          questionId: launchId,
-          options: launchOptions.map(({ optionId, label }) => ({ optionId, label })),
-        }),
-      };
-    },
+        return {
+          content: [],
+          structuredContent: ensureValidJson({
+            status: "awaiting_owner",
+            questionId: launchId,
+            options: launchOptions.map(({ optionId, label }) => ({ optionId, label })),
+          }),
+        };
+      },
+    ),
   );
 
   /**
@@ -2836,6 +2885,9 @@ function createToolCatalog(
       agentStorage,
       pickTeamWorkerAccount: options.pickTeamWorkerAccount,
       readProfileRouteFacts: options.readProfileRouteFacts,
+      // Read on each call: the registry belongs to the websocket server, which starts after
+      // these tools are registered. A worker on a profile with Nodes cannot start without it.
+      executionNodes: options.executionNodes?.(),
       finishSubscriptions: options.finishSubscriptions?.(),
       logger: childLogger,
       paseoHome: options.paseoHome,
@@ -4541,7 +4593,7 @@ function createToolCatalog(
     {
       title: "List agent profiles",
       description:
-        "List agent presets. Pass profileId and a compatible account/model to create_agent. Supervisors use their worker presets.",
+        "List saved profiles with their notes on when to use each. Pass a profileId to create_agent; provider is optional and must be compatible when given. A thread whose profile links worker profiles uses only those.",
       inputSchema: {},
       outputSchema: {
         profiles: z.array(AgentProfileSchema),

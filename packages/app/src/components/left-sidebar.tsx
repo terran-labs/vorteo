@@ -93,6 +93,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import type { Theme } from "@/styles/theme";
 import { Button } from "@/components/ui/button";
+import { useThreadCapabilitiesReview } from "@/thread-capabilities/review-modal";
 import { CompactProjectRail } from "./sidebar/compact-project-rail";
 import {
   resolveSidebarToolbarBesideWindow,
@@ -120,7 +121,8 @@ import {
 import { useSidebarDisplayPreferenceSection } from "@/components/sidebar/display-preferences/menu";
 import { SidebarInsetContext, SidebarSeparator } from "@/components/sidebar/sidebar-separator";
 import { DesktopSidebarSections } from "@/components/sidebar/desktop-sidebar-sections";
-import { useSidebarScrollTop } from "@/components/sidebar/list-reach";
+import { reportSidebarTopBlockEnd, useSidebarScrollTop } from "@/components/sidebar/list-reach";
+import { SidebarStickyShortcuts } from "@/components/sidebar/sticky-shortcuts";
 import { SidebarNavRows } from "@/components/sidebar/sidebar-nav-rows";
 import { SidebarGlobalCards } from "@/components/sidebar/global-cards";
 import {
@@ -205,6 +207,7 @@ function isSidebarSkeletonLoading({
 }
 
 // Live dev already shows its floating marker at lower right, so the sidebar omits that label.
+const WATCH_THREAD_CAPABILITIES = { watch: true };
 const RAW_DEV_BUILD_LABEL = process.env.EXPO_PUBLIC_PASEO_DEV_BUILD_LABEL?.trim() || null;
 const DEV_BUILD_LABEL = RAW_DEV_BUILD_LABEL === "Live dev" ? null : RAW_DEV_BUILD_LABEL;
 
@@ -1040,6 +1043,7 @@ function SidebarToolbar({
     handleAddHost();
   }, [onBeforeNavigate, handleAddHost]);
   const openSetupGuide = useOpenVorteoSetupGuide();
+  const capabilitiesReview = useThreadCapabilitiesReview(WATCH_THREAD_CAPABILITIES);
   const menuIcons = useMemo(
     () => ({
       settings: <Settings size={16} color={theme.colors.foregroundMuted} />,
@@ -1159,6 +1163,7 @@ function SidebarToolbar({
     () => (
       <View>
         {display.modal}
+        {capabilitiesReview.modal}
         <DropdownMenu>
           <Tooltip>
             <TooltipTrigger asChild>
@@ -1169,6 +1174,13 @@ function SidebarToolbar({
                 testID="sidebar-footer-overflow"
               >
                 <MoreVertical size={theme.iconSize.md} color={theme.colors.foregroundMuted} />
+                {capabilitiesReview.missingCount > 0 ? (
+                  <View
+                    style={styles.capabilitiesDot}
+                    testID="sidebar-thread-capabilities-dot"
+                    accessibilityLabel={`${capabilitiesReview.missingCount} threads are missing nodes`}
+                  />
+                ) : null}
               </DropdownMenuTrigger>
             </TooltipTrigger>
             <TooltipContent side={rail ? "right" : "bottom"}>
@@ -1189,7 +1201,7 @@ function SidebarToolbar({
               openSchedules={openSchedules}
               openHistory={openHistory}
             />
-            <DropdownMenuLabel>Workspace</DropdownMenuLabel>
+            <DropdownMenuLabel>Thread</DropdownMenuLabel>
             <DropdownMenuItem
               testID="sidebar-add-project"
               onSelect={handleOpenProject}
@@ -1229,6 +1241,15 @@ function SidebarToolbar({
                 {t("vorteoSetup.reopen")}
               </DropdownMenuItem>
             ) : null}
+            <DropdownMenuItem
+              testID="sidebar-review-thread-capabilities"
+              onSelect={capabilitiesReview.open}
+              leading={menuIcons.settings}
+            >
+              {capabilitiesReview.missingCount > 0
+                ? `Review thread capabilities… (${capabilitiesReview.missingCount} missing nodes)`
+                : "Review thread capabilities…"}
+            </DropdownMenuItem>
             <DropdownMenuSeparator />
             <DropdownMenuLabel>Appearance</DropdownMenuLabel>
             <View style={styles.themeMenu}>
@@ -1265,6 +1286,7 @@ function SidebarToolbar({
       handleOpenProject,
       openAddHost,
       openSetupGuide,
+      capabilitiesReview,
       handleNewWorkspace,
       handleNewFolder,
       labels.addProject,
@@ -1763,6 +1785,12 @@ function DesktopSidebarTopRow({
   );
 }
 
+/** The scrolling page rows and global sections end here, in the list's content coordinates. */
+function reportScrollingTopBlock(event: LayoutChangeEvent) {
+  const { y, height } = event.nativeEvent.layout;
+  reportSidebarTopBlockEnd(y + height);
+}
+
 function DesktopSidebar({
   theme,
   statusWidth,
@@ -2024,13 +2052,23 @@ function DesktopSidebar({
     if (placement.fixedPanel) return undefined;
     if (placement.footerGlobals) return <SidebarNavRows style={styles.scrollingNavGroup} />;
     return (
-      <View style={styles.scrollingNavGroup} testID="home-globals-panel">
+      <View
+        style={styles.scrollingNavGroup}
+        onLayout={reportScrollingTopBlock}
+        testID="home-globals-panel"
+      >
         <SidebarNavRows />
         <SidebarGlobalCards />
         {/* The Build queue row joins the panel here once its page exists. */}
       </View>
     );
   }, [placement.fixedPanel, placement.footerGlobals]);
+  // Only this floating layout scrolls every page row and global section away with the list.
+  const stickyShortcuts = !placement.fixedPanel && !placement.footerGlobals;
+  useEffect(() => {
+    if (!stickyShortcuts || compact) reportSidebarTopBlockEnd(0);
+    return () => reportSidebarTopBlockEnd(0);
+  }, [compact, stickyShortcuts]);
   const sidebarTop = (
     <View style={styles.sidebarDragArea}>
       <DesktopSidebarTopRow toolbar={toolbar} controlHeight={theme.shape.sidebarControlHeight}>
@@ -2061,6 +2099,7 @@ function DesktopSidebar({
   );
   const desktopWorkspaceSection = (
     <View style={styles.workspaceSection}>
+      {stickyShortcuts ? <SidebarStickyShortcuts /> : null}
       <SidebarSkeletonReveal
         loading={isSidebarSkeletonLoading({
           isInitialLoad,
@@ -2350,7 +2389,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   footerIconButtonHairline: {
     borderWidth: theme.borderWidth[1],
-    borderColor: theme.colors.border,
+    borderColor: theme.colors.controlBorder,
   },
   sidebarToolbarHairline: {
     gap: SIDEBAR_TOOLBAR_HAIRLINE_GAP,
@@ -2367,6 +2406,16 @@ const styles = StyleSheet.create((theme) => ({
   touchIconButton: { width: SIDEBAR_TOUCH_CONTROL_HEIGHT, height: SIDEBAR_TOUCH_CONTROL_HEIGHT },
   // The rows' quiet hover and selected fills, so toolbar icons never outshine the list.
   footerIconHoverable: hoverStyle({ backgroundColor: theme.colors.surfaceSidebarHover }),
+  capabilitiesDot: {
+    position: "absolute",
+    top: theme.spacing[1],
+    right: theme.spacing[1],
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: theme.colors.statusWarning,
+    pointerEvents: "none",
+  },
   footerIconTint: hoverStyle(
     { color: theme.colors.foreground },
     { color: theme.colors.foregroundMuted },

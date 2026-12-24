@@ -175,7 +175,9 @@ Acceptance includes threshold equality, multiple windows, stale data, manual sto
 
 ### Delegation off disables native helpers
 
-A profile with delegation turned off (`workers: []`) also turns off each provider's own built-in helper agents (Claude Code's `Agent`, `Task` and `Workflow` tools, Codex's `multi_agent` and `multi_agent_v2` features, OpenCode's `task` permission), so delegated work stays visible as Vorteo threads. Every non-internal launch also tells the agent to delegate through Vorteo threads with a saved profile rather than a provider's hidden helper.
+A profile's worker links are optional. With no links, whether the saved list is absent or empty, each thread on the profile chooses its workers itself: any saved profile, or a provider and model it names. With links, its threads start workers only on the linked profiles. Only the profile's own `delegation: "off"` setting stops its threads from starting workers; an empty list of links never does.
+
+A profile with delegation turned off also turns off each provider's own built-in helper agents (Claude Code's `Agent`, `Task` and `Workflow` tools, Codex's `multi_agent` and `multi_agent_v2` features, OpenCode's `task` permission), so delegated work stays visible as Vorteo threads. Every non-internal launch also tells the agent to delegate through Vorteo threads rather than a provider's hidden helper, and to match each worker's profile or model to its task unless the profile links workers.
 
 ### Explicit worker accounts
 

@@ -1,5 +1,6 @@
 import { useShallow } from "zustand/shallow";
 import { useSessionStore } from "@/stores/session-store";
+import { recordedWorkspaceAgents } from "@/utils/workspace-agent-membership";
 import { usePendingArchiveAgentIds } from "@/hooks/use-archive-agent";
 import { selectSystemManaged } from "@/workspace/lifecycle/system-membership";
 import type { TodoEntry } from "@/types/stream";
@@ -15,7 +16,11 @@ export function useWorkspaceReviewTasks(serverId: string, workspaceId: string): 
       const session = state.sessions[serverId];
       if (!session?.serverInfo?.features?.agentTaskSnapshots) return NO_TASKS;
       if (selectSystemManaged(state, serverId, workspaceId)) return NO_TASKS;
-      return workspaceReviewTasks(session.agents.values(), workspaceId, pending);
+      return workspaceReviewTasks(
+        recordedWorkspaceAgents(session.agents, workspaceId),
+        workspaceId,
+        pending,
+      );
     }),
   );
 }

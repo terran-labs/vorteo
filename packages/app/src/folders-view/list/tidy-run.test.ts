@@ -118,6 +118,7 @@ it("leaves a title alone on undo when the thread was renamed after the tidy", as
     undo,
     currentTitle: (thread) =>
       thread.threadId === "cabinets" ? "Island lighting layout" : "Elm Ave Bathroom",
+    takesPlace: () => true,
     editId: "undo-edit",
     effects,
   });
@@ -214,6 +215,7 @@ function runnerHarness() {
     },
     isStored: (folderId) => stored.has(folderId),
     currentTitle: (thread) => shown.get(thread.threadId) ?? null,
+    takesPlace: () => true,
     readState: () => readTreeState({}),
     newEditId: () => "undo-edit",
     whenSetupSettled: () => (setupHeld ? setupHold.promise : Promise.resolve()),

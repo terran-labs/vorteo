@@ -179,8 +179,18 @@ export const AgentProfileSchema = z
     /** Selected automatically for new Vorton drafts on this host. */
     isDefault: z.boolean().optional(),
     workerProfileId: z.string().optional(),
-    /** An empty team explicitly disables delegation. */
+    /**
+     * Worker links: threads on this profile start workers only on these profiles. An empty list
+     * means the same as an absent one: no links, so each thread chooses its workers' profile or
+     * model itself. COMPAT(workerFreeChoice): before 2026-12-23 an empty list switched
+     * delegation off; `delegation: "off"` now says that.
+     */
     workerProfileIds: z.array(z.string()).optional(),
+    /**
+     * `"off"` stops this profile's threads from starting workers. A string, not an enum, so a
+     * later word is read as "on" by an older build. COMPAT(workerFreeChoice): added 2026-12-23.
+     */
+    delegation: z.string().optional(),
     /** Explicit local account or portable installation account reference for this worker. */
     workerAccount: z.string().optional(),
     /** Explicitly remove the managed-worker count limit; omission retains the finite default. */
@@ -196,6 +206,21 @@ export const AgentProfileSchema = z
   .passthrough();
 
 export type AgentProfile = z.infer<typeof AgentProfileSchema>;
+
+/** Whether the profile's threads are stopped from starting workers. Only its own setting says so. */
+export function profileDelegationOff(
+  profile: Pick<AgentProfile, "delegation"> | null | undefined,
+): boolean {
+  return profile?.delegation === "off";
+}
+
+/** The profile's worker links, or undefined when it has none (an empty list is none). */
+export function profileWorkerLinks(
+  profile: Pick<AgentProfile, "workerProfileIds"> | null | undefined,
+): string[] | undefined {
+  const links = profile?.workerProfileIds;
+  return links?.length ? links : undefined;
+}
 
 /** A profile's acceptable models in order. Version 1 profiles have exactly one. */
 export function profileModels(profile: AgentProfile): ProfileModelEntry[] {

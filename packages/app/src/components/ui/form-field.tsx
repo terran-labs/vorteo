@@ -10,7 +10,6 @@ import {
   type ReactNode,
 } from "react";
 import {
-  Pressable,
   StyleSheet as RNStyleSheet,
   Text,
   View,
@@ -282,7 +281,7 @@ export const FormTextInput = forwardRef<EditingTextInputHandle, FormTextInputPro
     );
 
     return (
-      <Pressable disabled={isDisabled} style={chromeStyle}>
+      <View style={chromeStyle}>
         <AdaptiveTextInput
           ref={setInputRef}
           editable={editable}
@@ -292,7 +291,7 @@ export const FormTextInput = forwardRef<EditingTextInputHandle, FormTextInputPro
           onFocus={handleFocus}
           style={inputStyle}
         />
-      </Pressable>
+      </View>
     );
   },
 );

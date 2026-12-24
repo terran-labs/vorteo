@@ -34,6 +34,7 @@ export const archiveSchema: OutputSchema<WorktreeArchiveResult> = {
 export interface WorktreeArchiveOptions extends CommandOptions, WorktreeRepoOptions {
   host?: string;
   cwd?: string;
+  force?: boolean;
 }
 
 export type WorktreeArchiveCommandResult = SingleResult<WorktreeArchiveResult>;
@@ -105,10 +106,12 @@ export async function runArchiveCommandWithDeps(
     }
 
     // Archive the worktree. scope:"worktree" archives every active workspace on
-    // the directory and then removes the directory (Paseo-owned gated).
+    // the directory and then removes the directory (Paseo-owned gated). Without --force the
+    // daemon refuses, naming the files, when that would lose something.
     const response = await client.archivePaseoWorktree({
       worktreePath: worktree.worktreePath,
       scope: "worktree",
+      worktreeFiles: options.force ? "discard" : "require_safe",
     });
 
     await client.close();
@@ -117,6 +120,7 @@ export async function runArchiveCommandWithDeps(
       const error: CommandError = {
         code: "WORKTREE_ARCHIVE_FAILED",
         message: `Failed to archive worktree: ${response.error.message}`,
+        ...(options.force ? {} : { details: "If it would lose files, --force deletes them too" }),
       };
       throw error;
     }

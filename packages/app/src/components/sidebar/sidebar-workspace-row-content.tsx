@@ -161,7 +161,11 @@ export function SidebarWorkspaceRowFrame({
   } = useAppSettings();
   const service = selectWorkspaceServiceSummary(workspace.scripts);
   const optional = width >= SIDEBAR_OPTIONAL_MARKS_WIDTH;
-  const checklist = useWorkspaceChecklistProgress(workspace.serverId, workspace.workspaceId);
+  const checklist = useWorkspaceChecklistProgress(
+    workspace.serverId,
+    workspace.workspaceId,
+    sidebarRowItems.activityBadges,
+  );
   const checklistShown = sidebarRowItems.activityBadges && checklist && checklist.total > 0;
   const optionalWidth = optional ? [service, checklistShown].filter(Boolean).length * 24 : 0;
   const depth = rootDepth.logical + indentLevel;
@@ -191,7 +195,7 @@ export function SidebarWorkspaceRowFrame({
       optionalWidth,
     ],
   );
-  const systemProtectionLabel = systemManaged ? SYSTEM_MANAGED_EXPLANATION : "Protected workspace";
+  const systemProtectionLabel = systemManaged ? SYSTEM_MANAGED_EXPLANATION : "Protected thread";
   const protectionLabel = membership ? FACTORY_MANAGED_EXPLANATION : systemProtectionLabel;
   const budget = useMemo(() => {
     const infoLabels = {
@@ -631,7 +635,7 @@ export const sidebarWorkspaceRowStyles = StyleSheet.create((theme) => ({
     justifyContent: "center",
     borderRadius: theme.borderRadius.sm,
     borderWidth: 1,
-    borderColor: theme.colors.surface2,
+    borderColor: theme.appearance ? "transparent" : theme.colors.surface2,
     backgroundColor: theme.colors.surface0,
     flexShrink: 0,
   },

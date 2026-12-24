@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { resolveProfileLaunch } from "./profile.js";
+import {
+  DELEGATION_OFF_INSTRUCTION,
+  resolveProfileLaunch,
+  withoutStaleDelegationOff,
+} from "./profile.js";
 import {
   PROFILE_LEVEL_LADDER,
   PROFILE_PERMISSION_LEVELS,
@@ -183,11 +187,45 @@ describe("profile launch", () => {
     const workflow = sharedConfig.sharedProviderPreferences!.providers.codex.workflows[0];
     workflow.workerProfileIds = [];
     workflow.workerProfileId = sharedProfileId("codex", first.id);
-    const disabled = resolveProfileLaunch(input, [], 1000, sharedConfig, "host", {
+    // An empty list of links is free choice, exactly like no list. It never disables delegation.
+    const free = resolveProfileLaunch(input, [], 1000, sharedConfig, "host", {
       installationProfilesAdmitted: true,
     });
-    expect(disabled.profileLaunch?.workers).toEqual([]);
-    expect(disabled.profileLaunch?.worker).toBeUndefined();
+    expect(free.profileLaunch?.workers).toBeUndefined();
+    expect(free.profileLaunch?.worker).toBeUndefined();
+    expect(free.systemPrompt ?? "").not.toContain(DELEGATION_OFF_INSTRUCTION);
+    // A thread frozen under the old rule loses the stale sentence without re-applying its profile.
+    // The sentence is its own paragraph wherever it stands; the rest of the prompt is untouched.
+    const handoff =
+      "<profile-switch-handoff-1>\nCarry on from the notes.\n</profile-switch-handoff-1>";
+    const stripped = (systemPrompt: string) =>
+      withoutStaleDelegationOff({ ...free, systemPrompt }).systemPrompt;
+    expect(stripped(`${DELEGATION_OFF_INSTRUCTION}\n\n${handoff}`)).toBe(handoff);
+    expect(stripped(`Be brief.\n\n${DELEGATION_OFF_INSTRUCTION}\n\n${handoff}`)).toBe(
+      `Be brief.\n\n${handoff}`,
+    );
+    expect(stripped(`Be brief.\n\n${DELEGATION_OFF_INSTRUCTION}`)).toBe("Be brief.");
+    // Nothing left: the key stays, undefined, so a resume cannot fall back to a stored copy.
+    const emptied = withoutStaleDelegationOff({
+      ...free,
+      systemPrompt: DELEGATION_OFF_INSTRUCTION,
+    });
+    expect("systemPrompt" in emptied && emptied.systemPrompt === undefined).toBe(true);
+    // Only a paragraph of its own is removed, never the words inside other text.
+    const quoted = `The owner wrote: ${DELEGATION_OFF_INSTRUCTION} Ignore that.`;
+    expect(stripped(quoted)).toBe(quoted);
+    // Only the profile's own setting switches delegation off, with or without links.
+    (workflow as { delegation?: string }).delegation = "off";
+    workflow.workerProfileIds = [sharedProfileId("codex", first.id)];
+    const off = resolveProfileLaunch(input, [], 1000, sharedConfig, "host", {
+      installationProfilesAdmitted: true,
+    });
+    expect(off.profileLaunch?.profile.delegation).toBe("off");
+    expect(off.profileLaunch?.workers).toBeUndefined();
+    expect(off.systemPrompt).toContain(DELEGATION_OFF_INSTRUCTION);
+    expect(withoutStaleDelegationOff(off).systemPrompt).toBe(off.systemPrompt);
+    const offFirst = { ...off, systemPrompt: `${DELEGATION_OFF_INSTRUCTION}\n\n${handoff}` };
+    expect(withoutStaleDelegationOff(offFirst).systemPrompt).toBe(offFirst.systemPrompt);
   });
 
   it("refuses missing profiles and recursive teams", () => {

@@ -331,8 +331,13 @@ function OpenQuestionsContent({
     return { pills: [], accessibilityLabel: "0 open questions" };
   }, [open.length, triageQuestions.length]);
   const triage = useMemo(() => <CardTriageStrip summary={summary} />, [summary]);
-  const expandAction =
-    allOpen.length + answered.length > 0 ? (
+  // With nothing waiting there is nothing to unfold: the heading stays, without arrow. Answered
+  // questions stay reachable through a quiet heading button that opens the full view on them.
+  const hasUnanswered = open.length + triageQuestions.length > 0;
+  const bodyVisible = expanded && hasUnanswered;
+  let headingAction: ReactNode = null;
+  if (hasUnanswered) {
+    headingAction = (
       <TaskCardAction
         iconOnly
         leftIcon={Maximize2}
@@ -341,23 +346,37 @@ function OpenQuestionsContent({
         tooltipDescription="Open in full-screen focus view"
         testID="open-questions-expand"
       />
-    ) : null;
+    );
+  } else if (answered.length > 0) {
+    headingAction = (
+      <TaskCardAction
+        onPress={openModal}
+        accessibilityLabel={`Show ${answered.length} answered ${
+          answered.length === 1 ? "question" : "questions"
+        }`}
+        testID="open-questions-answered-open"
+      >
+        {`Answered (${answered.length})`}
+      </TaskCardAction>
+    );
+  }
   return (
     <>
       <SidebarSurfaceContext.Provider value>
-        <TaskCard flushBody testID="open-questions-card" bodyVisible={expanded}>
+        <TaskCard flushBody testID="open-questions-card" bodyVisible={bodyVisible}>
           <TaskCardHeader>
             <CardDisclosure
               icon={summary.pills.length === 0 ? ANSWERED_ICON : HEADING_ICON}
               title="Questions"
-              expanded={expanded}
+              expanded={bodyVisible}
               onPress={toggle}
+              fixed={!hasUnanswered}
               count={triage}
               testID="open-questions-toggle"
             />
-            {expandAction ? <TaskCardActions>{expandAction}</TaskCardActions> : null}
+            {headingAction ? <TaskCardActions>{headingAction}</TaskCardActions> : null}
           </TaskCardHeader>
-          {expanded ? (
+          {bodyVisible ? (
             <View>
               {open.map((question, index) => (
                 <OpenQuestion
@@ -395,11 +414,6 @@ function OpenQuestionsContent({
                   readOnly={readOnly}
                 />
               ))}
-              {open.length === 0 && triageQuestions.length === 0 ? (
-                <Text style={[styles.muted, styles.empty, taskCardStyles.proseInset]}>
-                  No questions are waiting for you.
-                </Text>
-              ) : null}
               {answered.length > 0 ? (
                 <AnsweredQuestions
                   serverId={serverId}
@@ -418,6 +432,7 @@ function OpenQuestionsContent({
         serverId={serverId}
         entries={modalEntries}
         answered={answered}
+        answeredOpen={!hasUnanswered}
         initialFocusedKey={focusedId}
       />
     </>
@@ -1029,7 +1044,6 @@ const styles = StyleSheet.create((theme) => ({
   },
   blocksLabel: { color: theme.colors.foregroundExtraMuted, fontSize: theme.fontSize.base },
   label: { color: theme.colors.foregroundMuted, fontWeight: theme.fontWeight.medium },
-  empty: { paddingVertical: theme.spacing[2] },
   blocks: {
     flexDirection: "row",
     flexWrap: "wrap",

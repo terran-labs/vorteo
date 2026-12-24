@@ -1,6 +1,7 @@
 import { describe, expect, test, vi } from "vitest";
 import { withProviderHome } from "../providers/test-utils/provider-home.js";
 import { MutableDaemonConfigSchema } from "@getpaseo/protocol/messages";
+import type { ProviderOverride } from "@getpaseo/protocol/provider-config";
 import {
   withProfileModels as withRoutedProfileModels,
   type AgentProfile,
@@ -53,6 +54,7 @@ import { createStub } from "../../test-utils/class-mocks.js";
 import type { ExecutionNodeRegistry } from "../../nodes/registry.js";
 import { resolveAndValidateCreateAgentMode } from "../create-agent-mode.js";
 import { AgentManager } from "../agent-manager.js";
+import { validateAgentConfigurationAgainstProvider } from "../agent-configuration-validator.js";
 import {
   formatAgentMessage,
   formatOwnerCommandBody,
@@ -724,6 +726,23 @@ test.each([
     }
   },
 );
+
+test("a thread that never chose shares its Nodes with workers, and an explicit Off stays Off", async () => {
+  const { sharedWorkerBinding } = await import("../node-sharing.js");
+  const parent = {
+    attachedNodeIds: ["node_a"],
+    attachedNodeFingerprints: { node_a: "a".repeat(64) },
+  };
+  expect(sharedWorkerBinding(parent, {})?.attachedNodeIds).toEqual(["node_a"]);
+  expect(
+    sharedWorkerBinding(
+      { ...parent, nodePolicy: { independent: false, shareWithWorkers: false } },
+      {},
+    ),
+  ).toBeNull();
+  // A worker launched with its own selection keeps it.
+  expect(sharedWorkerBinding(parent, { nodeSelectionAtCreate: true })).toBeNull();
+});
 
 test.each([
   { configured: undefined, runtime: "high" },
@@ -4712,6 +4731,35 @@ test.each([false, true, null])(
   },
 );
 
+// The daemon adds Computer Use to a thread with Nodes; no provider lists it, and a switch keeps it.
+test("a thread carrying the daemon's Computer Use feature can switch account", async () => {
+  const { workdir, storage, manager, codex, second, cleanup } = await fixture();
+  try {
+    const agent = await manager.createAgent(
+      {
+        provider: codex.provider,
+        cwd: workdir,
+        model: "model",
+        featureValues: { computer_use: false },
+      },
+      undefined,
+      { workspaceId: undefined },
+    );
+    const result = await switchAgentProfileCommand(
+      switchDependencies(manager, storage),
+      { agentId: agent.id, provider: second.provider, explanation: "Continue execution" },
+      { includeResult: true },
+    );
+    expect(result).toMatchObject({ outcome: "switched" });
+    expect(manager.getAgent(agent.id)?.config.featureValues).toMatchObject({
+      computer_use: false,
+    });
+    await manager.closeAgent(agent.id);
+  } finally {
+    cleanup();
+  }
+});
+
 test("profile switch clears usageLimitHold and wakes waiting queued messages on the new account", async () => {
   const { workdir, storage, manager, codex, second, cleanup } = await fixture();
   const wakes: string[] = [];
@@ -5570,6 +5618,196 @@ test("an idle owner send moves a connected account at 1% to the next with usage 
     expect(manager.getAgent(agent.id)?.journal?.at(-1)?.text).toContain("1% left");
     studio.sessions[0]?.completeTurn();
     await manager.waitForAgentEvent(agent.id);
+    await manager.closeAgent(agent.id);
+    await manager.flush();
+  } finally {
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+// Claude Code drops older models from its list and still runs them. A thread on one keeps it, and
+// its level, on another subscription; nothing else gets a model the account does not list.
+const UNLISTED = "claude-opus-5-5";
+const LISTED = {
+  provider: "claude-studio",
+  id: UNLISTED,
+  label: "Opus 5.5",
+  thinkingOptions: [{ id: "xhigh", label: "Extra High" }],
+};
+test.each<{
+  scenario: string;
+  /** Moved by the account order at a usage limit, instead of by an agent. */
+  automatic?: boolean;
+  chosen?: string;
+  profile?: boolean;
+  studio?: Partial<ProviderOverride>;
+  studioModels?: AgentModelDefinition[];
+  homeLists?: boolean;
+  /** Started from a shared profile: its launch is checked against the live catalog on a move. */
+  savedLaunch?: boolean;
+  fastOff?: boolean;
+  /** The name it was started with, when Claude Code reports the model under another. */
+  startedAs?: string;
+  moves: boolean;
+}>([
+  { scenario: "the account order moves it", automatic: true, moves: true },
+  {
+    scenario: "the account order moves it and it was started by a dated name",
+    automatic: true,
+    startedAs: `${UNLISTED}-20260901`,
+    moves: true,
+  },
+  {
+    scenario: "it was started by a dated name and the other account lists the undated one",
+    startedAs: `${UNLISTED}-20260901`,
+    studioModels: [LISTED],
+    moves: true,
+  },
+  {
+    scenario: "it was started by a dated name and a gateway lists the undated one",
+    startedAs: `${UNLISTED}-20260901`,
+    studio: { gateway: {} },
+    studioModels: [LISTED],
+    moves: false,
+  },
+  {
+    scenario: "it was started by a dated name and only the other account's plan lacks it",
+    startedAs: `${UNLISTED}-20260901`,
+    homeLists: true,
+    moves: false,
+  },
+  {
+    scenario: "the account order moves it and a shared profile started it",
+    automatic: true,
+    savedLaunch: true,
+    moves: true,
+  },
+  {
+    scenario: "its saved fast mode is off and no account offers the toggle for it",
+    automatic: true,
+    fastOff: true,
+    moves: true,
+  },
+  { scenario: "an agent switches it", moves: true },
+  { scenario: "an agent chooses another unlisted model", chosen: "claude-opus-4-9", moves: false },
+  { scenario: "a saved profile names the model", profile: true, moves: false },
+  {
+    scenario: "the other account is a gateway",
+    studio: { gateway: {} },
+    moves: false,
+  },
+  {
+    scenario: "the other account pays per use",
+    studio: { env: { CLAUDE_CONFIG_DIR: "/tmp/fixture/key", ANTHROPIC_API_KEY: "fixture" } },
+    moves: false,
+  },
+  { scenario: "the other account's catalog has not loaded", studioModels: [], moves: false },
+  {
+    scenario: "the order finds the other account's catalog not loaded",
+    automatic: true,
+    studioModels: [],
+    moves: false,
+  },
+  { scenario: "only the other account's plan lacks it", homeLists: true, moves: false },
+  {
+    scenario: "the order finds that only the other account's plan lacks it",
+    automatic: true,
+    homeLists: true,
+    moves: false,
+  },
+])("a thread on a model no account lists, when $scenario", async (row) => {
+  const setup = await ownerSendFixture();
+  const { workdir, home, studio, manager, turns } = setup;
+  try {
+    const settings = turns.getSettings();
+    turns.switchDependencies.validateSharedConfiguration = async (input) =>
+      validateAgentConfigurationAgainstProvider({
+        input,
+        provider: { provider: input.provider, enabled: true, status: "ready", ...studio.catalog },
+      });
+    Object.assign(settings.providers["claude-studio"], row.studio);
+    if (row.studioModels) studio.catalog.models = row.studioModels;
+    if (row.homeLists)
+      home.catalog.models.push({ provider: "claude", id: UNLISTED, label: "Opus 5.5" });
+    if (row.profile)
+      settings.profileLibrary = {
+        version: 2,
+        profiles: [{ id: "saved", name: "Saved", provider: "claude", model: UNLISTED }],
+        defaultProfileId: null,
+        aliases: {},
+      };
+    if (row.startedAs) home.runtimeModel = UNLISTED;
+    // The order asks for the name Claude Code reports; an agent's switch keeps the saved one.
+    const keeps = row.automatic ? UNLISTED : (row.startedAs ?? UNLISTED);
+    const agent = await manager.createAgent(
+      {
+        provider: "claude",
+        cwd: workdir,
+        model: row.startedAs ?? UNLISTED,
+        thinkingOptionId: "xhigh",
+        ...(row.fastOff ? { featureValues: { fast_mode: false } } : {}),
+        ...(row.savedLaunch
+          ? {
+              profileLaunch: {
+                profile: { id: "saved", name: "Saved", provider: "claude", model: UNLISTED },
+                configurationRevision: 3,
+              },
+            }
+          : {}),
+      },
+      undefined,
+      {},
+    );
+    await manager.flush();
+    if (row.automatic) await manager.prepareAccountOrderTurn(agent.id);
+    else {
+      const result = await switchAgentProfileCommand(
+        turns.switchDependencies,
+        {
+          agentId: agent.id,
+          provider: "claude-studio",
+          explanation: "Account is out",
+          ...(row.chosen ? { model: row.chosen } : {}),
+          ...(row.profile ? { profileId: "saved" } : {}),
+        },
+        { includeResult: true },
+      );
+      expect(result).toMatchObject(
+        row.moves
+          ? { outcome: "switched", model: keeps }
+          : { outcome: "refused", refusalCode: "incompatible-target" },
+      );
+      if (!row.moves) expect(result.error).toContain("the model is not advertised");
+    }
+    expect(manager.getAgent(agent.id)?.provider).toBe(row.moves ? "claude-studio" : "claude");
+    expect(studio.created).toHaveLength(row.moves ? 1 : 0);
+    if (row.moves)
+      expect(studio.created[0]).toMatchObject({ model: keeps, thinkingOptionId: "xhigh" });
+    await manager.closeAgent(agent.id);
+    await manager.flush();
+  } finally {
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test("the account order passes over an account that lacks the thread's level", async () => {
+  const { workdir, home, studio, work, model, manager } = await ownerSendFixture({
+    withWork: true,
+  });
+  try {
+    const levels = (...ids: string[]) => ids.map((id) => ({ id, label: id }));
+    for (const client of [home, work])
+      client.catalog.models[0]!.thinkingOptions = levels("high", "max");
+    studio.catalog.models[0]!.thinkingOptions = levels("high");
+    const agent = await manager.createAgent(
+      { provider: "claude", cwd: workdir, model, thinkingOptionId: "max" },
+      undefined,
+      {},
+    );
+    await manager.flush();
+    await manager.prepareAccountOrderTurn(agent.id);
+    expect(manager.getAgent(agent.id)?.provider).toBe("claude-work");
+    expect(work.created[0]).toMatchObject({ model, thinkingOptionId: "max" });
     await manager.closeAgent(agent.id);
     await manager.flush();
   } finally {

@@ -14,6 +14,7 @@ import { WorkerLaunchRefusal } from "../agent-manager.js";
 import { logRefusal } from "../create-agent/create.js";
 import { HISTORY_LABEL_PREFIX } from "../move/history.js";
 import { LEAD_LAUNCH_ID_LABEL, LEAD_LAUNCH_REQUESTED_BY_LABEL } from "./model.js";
+import { launchDelegationOff, linkedWorkers } from "../worker-limit.js";
 
 /**
  * The preset fence (#360). A coordinator launched with a worker preset may start or reshape
@@ -35,7 +36,12 @@ export interface FenceAgent {
   createdByAgentId?: string | null;
   labels: Record<string, string>;
   config?: {
-    profileLaunch?: { worker?: { id: string } | null; workers?: readonly { id: string }[] } | null;
+    profileLaunch?: {
+      worker?: { id: string } | null;
+      workers?: readonly { id: string }[];
+      /** Only `delegation` is read: `"off"` refuses every launch. */
+      profile?: { delegation?: string } | null;
+    } | null;
   } | null;
   /** Stored records only: the governance a Host forwarded with this thread's creation (C2). */
   forwardedGovernance?: ForwardedGovernance | null;
@@ -246,10 +252,21 @@ export async function governanceToForward(
   }
 }
 
+/**
+ * A thread governs its launches when its profile links workers or switches delegation off. A
+ * thread with no links, absent or empty, is not governed: it chooses its workers itself.
+ */
 function ownGovernance(caller: FenceAgent): FenceGovernance {
-  return caller.config?.profileLaunch?.worker || caller.config?.profileLaunch?.workers !== undefined
+  const launch = caller.config?.profileLaunch;
+  return launch?.worker || linkedWorkers(launch) || launchDelegationOff(launch)
     ? { kind: "supervisor", supervisor: caller }
     : { kind: "none" };
+}
+
+/** Linked workers or delegation off: decisions the daemon enforces before dispatch. */
+function governsTeam(agent: FenceAgent | null | undefined): boolean {
+  const launch = agent?.config?.profileLaunch;
+  return linkedWorkers(launch) !== undefined || launchDelegationOff(launch);
 }
 
 /**
@@ -290,7 +307,7 @@ function teamChangeReason(
   request: Extract<PresetFenceRequest, { kind: "change" }>,
   supervisor: FenceAgent | null,
 ): string | null {
-  if (supervisor?.config?.profileLaunch?.workers === undefined) return null;
+  if (!supervisor || !governsTeam(supervisor)) return null;
   if (request.labels && PARENT_SERVER_ID_LABEL in request.labels) return "governance-label";
   const workerChangingSelf = target?.id === caller.id && caller.id !== supervisor.id;
   const changingTeammate = target?.labels[PARENT_AGENT_ID_LABEL] === supervisor.id;
@@ -305,10 +322,12 @@ function launchReason(
   supervisor: FenceAgent | null,
 ): string | null {
   const launch = supervisor?.config?.profileLaunch;
-  if (launch?.workers !== undefined) {
+  // Only the profile's own setting switches delegation off. An empty list of links never does.
+  if (launchDelegationOff(launch)) return "delegation-disabled";
+  const team = linkedWorkers(launch);
+  if (team) {
     if (caller.id !== supervisor?.id) return "team-worker-launch";
-    if (!launch.workers.length) return "delegation-disabled";
-    if (!launch.workers.some((worker) => worker.id === request.profileId)) return "preset-required";
+    if (!team.some((worker) => worker.id === request.profileId)) return "preset-required";
     return request.detached ? "detached" : null;
   }
   if (request.profileId !== launch?.worker?.id) return "preset-required";
@@ -402,7 +421,7 @@ function hasKnownTeamGovernance(dependencies: FenceLookup, callerAgentId: string
     const agent: FenceAgent | null = dependencies.getAgent(id) ?? cached;
     if (!agent) return false;
     if (cached?.workerGovernance ?? agent.workerGovernance) return true;
-    if (agent.config?.profileLaunch?.workers !== undefined) return true;
+    if (governsTeam(agent)) return true;
     id = governanceParentId(agent, cached);
   }
   return false;
@@ -467,7 +486,7 @@ async function resolveFenceDecision(
   if (!caller) return null;
   const governance = await governingSupervisor(caller, dependencies);
   const supervisor = governance.kind === "supervisor" ? governance.supervisor : null;
-  const team = supervisor?.config?.profileLaunch?.workers !== undefined;
+  const team = governsTeam(supervisor);
   // Local legacy supervisor launches still use the original direct preset check.
   if (isLocalLegacySupervisor(dependencies.directLegacyPresetCheck, team, caller, supervisor))
     return null;
@@ -515,13 +534,13 @@ function teamRefusalText(reason: string): string | undefined {
     case "team-worker-launch":
       return "Team workers cannot launch agents. Ask your supervisor.";
     case "delegation-disabled":
-      return "This preset disables delegation.";
+      return "This profile has delegation turned off, so this thread cannot start workers.";
     case "team-local-dispatch":
       return "Launch team workers through local create_agent.";
     case "governance-label":
       return "Team governance labels are fixed by the daemon.";
     case "preset-required":
-      return "Choose a preset from your frozen worker team. Use request_lead_launch to request a peer lead on another preset.";
+      return "Start workers only on this profile's linked profiles. Use request_lead_launch to request a peer lead on another profile.";
     case "detached":
       return "Managed workers must stay attached to their supervisor.";
     case "settings-change":

@@ -34,8 +34,9 @@ export function createWorktreeCommand(): Command {
   addJsonAndDaemonHostOptions(
     worktree
       .command("archive")
-      .description("Archive a worktree (removes worktree and associated branch)")
+      .description("Archive a worktree (removes its directory, keeps its branch)")
       .argument("<name>", "Worktree name or branch name")
+      .option("--force", "Also delete files that exist nowhere else")
       .option("--cwd <path>", "Directory inside the repository (default: current)")
       .option("--repo <path>", "Repository root (overrides --cwd)"),
   ).action(withOutput(runArchiveCommand));

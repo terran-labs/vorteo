@@ -225,7 +225,7 @@ const styles = StyleSheet.create((theme) => ({
   previewFrame: {
     borderRadius: theme.borderRadius.md,
     borderWidth: theme.borderWidth[1],
-    borderColor: theme.colors.border,
+    borderColor: theme.colors.controlBorder,
     overflow: "hidden",
   },
   label: {

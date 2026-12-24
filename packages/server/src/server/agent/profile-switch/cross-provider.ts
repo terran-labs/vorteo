@@ -12,6 +12,8 @@ export type CrossProviderRescueReason = "usage-limit-hold" | "provider-unavailab
 export interface CrossProviderRescueContext {
   sourceConfig?: Pick<AgentSessionConfig, "usageLimitHold" | "quotaPausedAt" | "profileLaunch">;
   sourcePersistenceProvider?: string;
+  /** The model the thread runs now; a move inside its family may keep it (keepsRunningModel). */
+  sourceModel?: string | null;
   explicitTargetSelected?: boolean;
   sharedProviders?: MutableDaemonConfig["providers"];
 }

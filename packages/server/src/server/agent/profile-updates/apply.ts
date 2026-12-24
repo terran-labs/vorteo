@@ -43,6 +43,7 @@ import type { AgentSessionConfig } from "../agent-sdk-types.js";
 import { launchAntigravityHome, launchCodexHome } from "../create-agent/create.js";
 import { ProfileLaunchError, resolveWorkerProfile } from "../create-agent/profile.js";
 import { managedWorkerLimit } from "../worker-limit.js";
+import { profileDelegationOff, profileWorkerLinks } from "@getpaseo/protocol/agent-profile";
 
 const DEFAULT_SKILL_POLICY: SkillPolicy = { mode: "inherit", include: [], exclude: [] };
 
@@ -60,6 +61,8 @@ export interface EvaluatedHelperCapsUpdate {
   readonly uncappedWorkers: boolean | undefined;
   readonly workerProfileId: string | undefined;
   readonly workerProfileIds: string[] | undefined;
+  /** The saved profile's delegation setting; `"off"` stops the thread starting workers. */
+  readonly delegation: string | undefined;
   readonly worker: AgentProfile | undefined;
   readonly workers: AgentProfile[] | undefined;
 }
@@ -159,14 +162,15 @@ type NormalizedWorkerTeam =
   | { kind: "team"; ids: string[] };
 
 function normalizeWorkerTeam(profile: AgentProfile): NormalizedWorkerTeam {
-  if (profile.workerProfileIds !== undefined) {
-    const ids = [
-      ...new Set(profile.workerProfileIds.map((id) => id.trim()).filter(Boolean)),
-    ].sort();
-    if (ids.length === 0) return { kind: "disabled" };
-    return { kind: "team", ids };
-  }
-  const single = profile.workerProfileId?.trim();
+  // Only the profile's own setting disables. An empty list of links equals an absent one.
+  if (profileDelegationOff(profile)) return { kind: "disabled" };
+  const ids = [
+    ...new Set((profile.workerProfileIds ?? []).map((id) => id.trim()).filter(Boolean)),
+  ].sort();
+  if (ids.length > 0) return { kind: "team", ids };
+  // A saved list, even an empty one, replaces the older single slot.
+  const single =
+    profile.workerProfileIds === undefined ? profile.workerProfileId?.trim() : undefined;
   if (single) return { kind: "single", id: single };
   return { kind: "none" };
 }
@@ -445,11 +449,15 @@ function buildNextHelperCaps(
     worker = undefined;
     const candidates = settings?.agentProfiles ?? [];
     try {
-      if (savedProfile.workerProfileIds !== undefined) {
-        workers = savedProfile.workerProfileIds.map((id) =>
-          resolveWorkerProfile(savedProfile, id, candidates, settings),
-        );
-      } else if (savedProfile.workerProfileId?.trim()) {
+      const links = profileWorkerLinks(savedProfile);
+      if (profileDelegationOff(savedProfile)) {
+        // Delegation off freezes no workers.
+      } else if (links) {
+        workers = links.map((id) => resolveWorkerProfile(savedProfile, id, candidates, settings));
+      } else if (
+        savedProfile.workerProfileIds === undefined &&
+        savedProfile.workerProfileId?.trim()
+      ) {
         worker = resolveWorkerProfile(
           savedProfile,
           savedProfile.workerProfileId.trim(),
@@ -470,6 +478,7 @@ function buildNextHelperCaps(
     workerProfileIds: savedProfile.workerProfileIds
       ? [...savedProfile.workerProfileIds]
       : undefined,
+    delegation: savedProfile.delegation,
     worker,
     workers,
   };
@@ -1024,7 +1033,9 @@ function applyHelperCapsToConfig(
   } else {
     delete launch.profile.workerProfileIds;
   }
-  if (caps.workers !== undefined) {
+  if (caps.delegation !== undefined) launch.profile.delegation = caps.delegation;
+  else delete launch.profile.delegation;
+  if (caps.workers?.length) {
     launch.workers = structuredClone(caps.workers);
     delete launch.worker;
   } else if (caps.worker !== undefined) {

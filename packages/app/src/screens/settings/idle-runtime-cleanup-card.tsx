@@ -36,7 +36,7 @@ export function IdleRuntimeCleanupCard({ serverId }: { serverId: string }) {
   if (!isConnected || !isSupported || !config) return null;
 
   return (
-    <View style={settingsStyles.card} testID="host-page-idle-runtime-cleanup-card">
+    <View testID="host-page-idle-runtime-cleanup-card">
       <View style={settingsStyles.row}>
         <View style={settingsStyles.rowContent}>
           <View style={styles.titleRow}>

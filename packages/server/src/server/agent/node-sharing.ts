@@ -30,9 +30,19 @@ export function isManagedWorker(thread: Thread, parentId: string): boolean {
   );
 }
 
+/**
+ * Whether a thread passes its Nodes to its workers. A thread shares unless its owner stored a
+ * choice: an explicit Off stays Off, and a thread that never chose shares.
+ */
+export function sharesNodesWithWorkers(
+  policy: Pick<NonNullable<Binding["nodePolicy"]>, "shareWithWorkers"> | null | undefined,
+): boolean {
+  return policy?.shareWithWorkers ?? true;
+}
+
 /** An additive grant for workers without a launch selection. Existing certificate pins stay. */
 export function sharedWorkerBinding(parent: Binding, child: Binding) {
-  if (!parent.nodePolicy?.shareWithWorkers || child.nodeSelectionAtCreate) return null;
+  if (!sharesNodesWithWorkers(parent.nodePolicy) || child.nodeSelectionAtCreate) return null;
   const ids = new Set(child.attachedNodeIds);
   const fingerprints = { ...child.attachedNodeFingerprints };
   for (const id of parent.attachedNodeIds ?? []) {

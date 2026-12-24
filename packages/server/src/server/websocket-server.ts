@@ -7,6 +7,7 @@ import {
   type WorkspaceLifecycleLock,
 } from "./workspace-lifecycle/lock.js";
 import { cachedPreviewBrokerSupportsRetire } from "./preview-broker-status.js";
+import { resolveBuildRevision, type BuildRevision } from "./build-revision.js";
 import { dashboardScopedHistoryAvailable } from "./dashboard-scope-history.js";
 import { bootstrapReviewFeatures } from "./execution-installation/coordinator-bootstrap-session.js";
 import { serializeLegacyChecklistMessage } from "./agent/task-checklist/compatibility.js";
@@ -715,6 +716,8 @@ export class VoiceAssistantWebSocketServer {
   private readonly pluginSocketCleanup = new WeakMap<WebSocketLike, () => void>();
   private readonly serverId: string;
   private readonly daemonVersion: string;
+  // Read once at startup; a client that connects first sees no build, as on older daemons.
+  private buildRevision: BuildRevision | null = null;
   private readonly daemonRuntimeConfig: DaemonRuntimeConfig | undefined;
   private readonly agentManager: AgentManager;
   /** Shared across sessions: one copy of a session's message text serves every connected client. */
@@ -898,6 +901,10 @@ export class VoiceAssistantWebSocketServer {
     this.connectionLifecycle = wsConfig.startPaused === true ? "starting" : "accepting";
     this.serverId = serverId;
     this.daemonVersion = requireDaemonVersion(daemonVersion);
+    void resolveBuildRevision().then((revision) => {
+      this.buildRevision = revision;
+      return undefined;
+    });
     this.credentialSource = auth;
     this.daemonRuntimeConfig = daemonRuntimeConfig;
     this.browserToolsBroker = browserToolsBroker ?? null;
@@ -2845,6 +2852,10 @@ export class VoiceAssistantWebSocketServer {
       executionNodesLiveAttach: true,
       // COMPAT(workerNodeSharing): added 2026-12-15, remove gate after 2027-06-15 when all supported Hosts advertise it.
       workerNodeSharing: true,
+      // COMPAT(workerNodeSharingDefault): added 2026-12-23, remove gate after 2027-06-23 when all supported Hosts advertise it.
+      workerNodeSharingDefault: true,
+      // COMPAT(agentFeatureKeepProfile): added 2026-12-23, remove gate after 2027-06-23 when all supported Hosts advertise it.
+      agentFeatureKeepProfile: true,
       // COMPAT(agentProfileNodeAccess): added 2026-12-19, remove gate after 2027-06-19 when all supported Hosts advertise it.
       agentProfileNodeAccess: true,
       // COMPAT(executionNodesLiveAttach): added in 26.12.1500, remove after 2027-06-15 once daemon floor >= 26.12.1500.
@@ -2880,6 +2891,8 @@ export class VoiceAssistantWebSocketServer {
       serverId: this.serverId,
       hostname: getHostName(),
       version: this.daemonVersion,
+      // COMPAT(serverBuildRevision): added 2026-12-23; display only.
+      ...(this.buildRevision ? { build: this.buildRevision } : {}),
       sourceId: session.getHostSourceId(),
       permissions: session.getPermissions(),
       // COMPAT(desktopManaged): added in v0.1.X, remove optional parsing after 2027-01-16.
@@ -3195,6 +3208,8 @@ export class VoiceAssistantWebSocketServer {
         threadFolders: this.filesThreadsInFolders(),
         // COMPAT(threadSpots): added 2026-12-22; retain until the client floor includes it.
         threadSpots: this.filesThreadsInFolders(),
+        // COMPAT(archiveLossCheck): added 2026-12-22; retain until the client floor includes it.
+        archiveLossCheck: true,
         // COMPAT(scheduleEvents): added 2026-11-30; retain until the client floor includes it.
         scheduleEvents: true,
         checklistReviewStatus: true,
@@ -3298,6 +3313,9 @@ export class VoiceAssistantWebSocketServer {
         accountIndependentProfiles: Boolean(this.daemonConfigStore.get().sharedProviderPreferences),
         explicitWorkerAccounts: true,
         workerTeams: true,
+        // COMPAT(workerFreeChoice): an empty list of worker links means free choice, and only
+        // a profile's `delegation: "off"` stops its threads starting workers.
+        workerFreeChoice: true,
         uncappedManagedWorkers: true,
         profileWorkflowAliases: Boolean(this.daemonConfigStore.get().sharedProviderPreferences),
         installationProfileAuthority: Boolean(

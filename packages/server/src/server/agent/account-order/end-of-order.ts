@@ -1,6 +1,6 @@
 import type { Logger } from "pino";
 import type { AgentQuestion } from "@getpaseo/protocol/agent-questions";
-import type { EndOfOrderListener } from "./owner-send.js";
+import type { EndOfOrderListener, PassedOverReason } from "./owner-send.js";
 
 /**
  * What happens when every account in the owner's order is out: the thread waits for the first
@@ -49,6 +49,18 @@ function billingReason({
   return `${account} would now bill per use, ${rest}`;
 }
 
+/** Why an account did not take the thread, as the wait line says it. */
+const PASSED_OVER: Record<PassedOverReason, string> = {
+  "not-ready": "not signed in or not ready",
+  model: "does not offer this model",
+  "billing-unknown": "its reading shows no plan",
+  "extra-usage": "extra usage is on",
+  plan: "not a Pro or Max plan",
+  "no-fresh-reading": "no fresh usage reading",
+  out: "out",
+  "left-earlier": "left earlier, not back yet",
+};
+
 export class EndOfOrderWaits implements EndOfOrderListener {
   /** Threads already told about their current wait, keyed by thread and expected return. */
   private readonly explained = new Set<string>();
@@ -87,7 +99,10 @@ export class EndOfOrderWaits implements EndOfOrderListener {
     const why = input.modelOnlyElsewhere
       ? `no other account in your order offers ${input.modelLabel}`
       : "every account in your order is out";
-    return `Waiting: ${why}. ${until}`;
+    const accounts = (input.passedOver ?? [])
+      .map(({ account, reason }) => `${account}: ${PASSED_OVER[reason]}`)
+      .join("; ");
+    return `Waiting: ${why}. ${until}${accounts ? ` (${accounts}.)` : ""}`;
   }
 }
 

@@ -1024,6 +1024,8 @@ export const ja: TranslationResources = {
           "{{workspaceName}} を復元してエージェントに戻ります。保存されたベース、またはリポジトリのデフォルトブランチから新しいブランチを作成します。",
         unarchiveDescription:
           "{{workspaceName}} はアーカイブされています。再度開くにはアーカイブを解除してください。",
+        keptFiles: "ファイルは残されています。",
+        keptNamedFiles: "ファイルは残されています: {{files}}",
         restoreAction: "復元",
         unarchiveAction: "アーカイブを解除",
         restoringTitle: "ワークスペースを復元中",
@@ -1504,6 +1506,12 @@ export const ja: TranslationResources = {
           deletedLines: "{{count}}行削除",
           unpushedCommit: "{{count}}件の未プッシュコミット",
           unpushedCommits: "{{count}}件の未プッシュコミット",
+          uncommittedFiles: "{{changes}}: {{files}}",
+          ignoredFiles: "Git が無視するファイル: {{files}}",
+          filesAndMore: "{{files}} ほか{{count}}件",
+          detachedCommit: "どのブランチにもないコミット{{count}}件",
+          detachedCommits: "どのブランチにもないコミット{{count}}件",
+          unchecked: "すべてを確認できなかったため、ほかにも失われる可能性があります",
         },
       },
       diff: {
@@ -1741,6 +1749,7 @@ export const ja: TranslationResources = {
   },
   sidebar: {
     factoryCard: en.sidebar.factoryCard,
+    threadFamily: en.sidebar.threadFamily,
     statusGroupAccessibility: "{{label}} グループ",
     statusBucket: {
       unfinished: "未完了",
@@ -1766,6 +1775,7 @@ export const ja: TranslationResources = {
       migratedFromDevTooltip: "インポートした会話",
       pin: "スレッドをピン留め",
       unpin: "スレッドのピン留めを解除",
+      sortAutomatically: "自動で並べ替え",
       archive: "スレッドをアーカイブ",
       archivedTitled: "「{{title}}」をアーカイブしました",
       archived: "スレッドをアーカイブしました",

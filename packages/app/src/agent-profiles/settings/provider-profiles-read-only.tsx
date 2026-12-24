@@ -70,14 +70,14 @@ export function ProviderProfilesReadOnly({
         testID="shared-provider-profiles-header"
       />
       {profiles.length === 0 ? (
-        <View style={[settingsStyles.row, settingsStyles.rowBorder]}>
+        <View style={settingsStyles.row}>
           <Text style={settingsStyles.rowHint}>No profiles use this provider yet.</Text>
         </View>
       ) : null}
       {profiles.map((profile) => (
         <View
           key={profile.id}
-          style={[settingsStyles.row, settingsStyles.rowBorder]}
+          style={settingsStyles.row}
           testID={`shared-provider-profile-${profile.id}`}
         >
           <View style={settingsStyles.rowContent}>
@@ -89,7 +89,7 @@ export function ProviderProfilesReadOnly({
         </View>
       ))}
       {/* Its own row, so the heading keeps its width on a phone. */}
-      <View style={[settingsStyles.row, settingsStyles.rowBorder, styles.linkRow]}>
+      <View style={[settingsStyles.row, styles.linkRow]}>
         <Button variant="outline" onPress={openProfiles} testID="shared-provider-edit-in-profiles">
           Edit in Settings › Profiles
         </Button>

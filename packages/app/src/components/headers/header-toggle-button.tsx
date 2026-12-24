@@ -62,15 +62,22 @@ export function HeaderToggleButton({
       active: expandedState,
     });
     return (
-      <View style={frameStyle} pointerEvents="none">
-        {typeof children === "function" ? children(state) : children}
-      </View>
+      <>
+        {hitArea}
+        <View style={frameStyle} pointerEvents="none">
+          {typeof children === "function" ? children(state) : children}
+        </View>
+      </>
     );
   }
-  const renderPlain =
-    typeof children === "function"
-      ? (state: HeaderToggleButtonState) => children({ pressed: state.pressed })
-      : children;
+  function renderPlain(state: HeaderToggleButtonState) {
+    return (
+      <>
+        {hitArea}
+        {typeof children === "function" ? children({ pressed: state.pressed }) : children}
+      </>
+    );
+  }
   const buttonContent = framed ? renderFramed : renderPlain;
 
   return (
@@ -93,6 +100,10 @@ export function HeaderToggleButton({
     </Tooltip>
   );
 }
+
+// Rounded corners cut a browser's hit area to the curve. This square child fills the corners, so
+// a press anywhere in the button's box reaches it; the hover shape stays rounded.
+const hitArea = isWeb ? <View style={StyleSheet.absoluteFill} /> : null;
 
 const styles = StyleSheet.create((theme) => ({
   tooltipRow: {

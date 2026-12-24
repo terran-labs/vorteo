@@ -7,6 +7,7 @@ import {
   archiveByScope,
   type ActiveWorkspaceRef,
   killTerminalsForWorkspace,
+  WorktreeLossError,
 } from "../workspace-archive-service.js";
 import type {
   WorkspaceGitRuntimeSnapshot,
@@ -127,6 +128,7 @@ export async function archiveIfSafe(input: {
       {
         scope: { kind: "workspace", workspaceId },
         requestId: "auto-archive-on-merge",
+        worktreeFiles: "require_safe",
       },
     );
     log.info(
@@ -134,6 +136,10 @@ export async function archiveIfSafe(input: {
       "Auto-archived worktree after PR merge",
     );
   } catch (error) {
+    if (error instanceof WorktreeLossError) {
+      log.info({ workspaceId, cwd }, "Kept after PR merge: archiving would lose files");
+      return;
+    }
     log.warn({ err: error, cwd }, "Auto-archive after merge failed");
   }
 }

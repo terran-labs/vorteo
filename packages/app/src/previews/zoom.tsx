@@ -15,12 +15,14 @@ import { annotationLocation, thumbnailUrl, snapshotUrl, type PreviewLineage } fr
 import { LivePreviewStatus, useLivePreview } from "./live-preview";
 import { kindLabel, PreviewThumb, StarRating } from "./parts";
 import { SNAPSHOT_FRAME_AVAILABLE, SnapshotFrame } from "./snapshot-frame";
+import { useOpenPreviewInSplit } from "./open-in-split";
 import { PreviewWindow } from "./preview-window";
 import type { PreviewsActions } from "./use-previews";
 
 /** One artifact, large, with its versions, comments and the owner's controls. */
 export function PreviewZoom({
   serverId,
+  agentId,
   lineage,
   initialVersionId,
   httpBase,
@@ -29,6 +31,8 @@ export function PreviewZoom({
   onClose,
 }: {
   serverId: string;
+  /** The thread whose gallery lists this artifact. Without it the page cannot move to a tab. */
+  agentId?: string;
   lineage: PreviewLineage;
   /** The version to show first; the newest when absent. */
   initialVersionId?: string;
@@ -75,6 +79,11 @@ export function PreviewZoom({
     [actions, selected.id],
   );
   const live = useLivePreview(serverId, selected);
+  const openInSplit = useOpenPreviewInSplit(agentId);
+  const split = useCallback(() => {
+    openInSplit?.(selected);
+    onClose();
+  }, [onClose, openInSplit, selected]);
 
   const header = useMemo(
     () => ({
@@ -177,6 +186,7 @@ export function PreviewZoom({
         canOpen={actions.canAct}
         onOpen={openInBrowser}
         onClose={onClose}
+        onSplit={openInSplit ? split : undefined}
         review={review}
         stageRef={stageRef}
       >
@@ -467,7 +477,7 @@ const styles = StyleSheet.create((theme) => ({
     minHeight: 320,
     borderRadius: theme.borderRadius.md,
     borderWidth: 1,
-    borderColor: theme.colors.border,
+    borderColor: theme.colors.controlBorder,
     overflow: "hidden",
     backgroundColor: theme.colors.surface1,
   },

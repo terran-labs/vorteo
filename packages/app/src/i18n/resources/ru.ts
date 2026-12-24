@@ -1059,6 +1059,8 @@ export const ru: TranslationResources = {
           "Восстановите «{{workspaceName}}», чтобы вернуться к его агентам. Новая ветка будет создана от сохранённой базовой или ветки репозитория по умолчанию.",
         unarchiveDescription:
           "Рабочее пространство «{{workspaceName}}» находится в архиве. Разархивируйте его, чтобы снова открыть.",
+        keptFiles: "Файлы сохранены.",
+        keptNamedFiles: "Файлы сохранены: {{files}}",
         restoreAction: "Восстановить",
         unarchiveAction: "Разархивировать",
         restoringTitle: "Восстановление рабочего пространства",
@@ -1544,6 +1546,12 @@ export const ru: TranslationResources = {
           deletedLines: "Удалено строк: {{count}}",
           unpushedCommit: "Неотправленных коммитов: {{count}}",
           unpushedCommits: "Неотправленных коммитов: {{count}}",
+          uncommittedFiles: "{{changes}}: {{files}}",
+          ignoredFiles: "Файлы, которые игнорирует Git: {{files}}",
+          filesAndMore: "{{files}} и ещё {{count}}",
+          detachedCommit: "Коммитов вне веток: {{count}}",
+          detachedCommits: "Коммитов вне веток: {{count}}",
+          unchecked: "Не всё удалось проверить, поэтому может быть потеряно что-то ещё",
         },
       },
       diff: {
@@ -1781,6 +1789,7 @@ export const ru: TranslationResources = {
   },
   sidebar: {
     factoryCard: en.sidebar.factoryCard,
+    threadFamily: en.sidebar.threadFamily,
     statusGroupAccessibility: "Группа «{{label}}»",
     statusBucket: {
       unfinished: "Не завершено",
@@ -1808,6 +1817,7 @@ export const ru: TranslationResources = {
       migratedFromDevTooltip: "Импортированный диалог",
       pin: "Закрепить поток",
       unpin: "Открепить поток",
+      sortAutomatically: "Сортировать автоматически",
       archive: "Архивировать поток",
       archivedTitled: "«{{title}}» в архиве",
       archived: "Поток в архиве",

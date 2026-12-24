@@ -6,6 +6,7 @@ import {
   inSettingsOrder,
   moveAccount,
   rankedOrder,
+  reorderAccounts,
 } from "./account-order-model";
 import { groupInstallationProviders, type ProviderDetectionSource } from "./shared-providers-model";
 
@@ -60,6 +61,18 @@ describe("account order model", () => {
     expect(moved!.find((entry) => entry.id === "codex")?.policy.order).toBe(1);
     expect(moved!.find((entry) => entry.id === "claude-studio")?.policy.order).toBe(0.01);
     expect(moved!.find((entry) => entry.id === "claude-spare")?.policy.order).toBe(0.02);
+  });
+
+  it("saves a dragged order, moving only the accounts the list showed", () => {
+    const [personal, spare, studio] = ["Personal", "Spare", "Studio"].map(accountIdOf);
+    const dragged = reorderAccounts(definitions, "claude", [studio!, personal!, spare!]);
+    expect(familyAccountOrder(dragged!, "claude")).toEqual(["Studio", "Personal", "Spare"]);
+    expect(dragged!.find((entry) => entry.id === "codex")?.policy.order).toBe(1);
+    // A list showing only the last two swaps them and leaves the first in place.
+    const partial = reorderAccounts(definitions, "claude", [studio!, spare!]);
+    expect(familyAccountOrder(partial!, "claude")).toEqual(["Personal", "Studio", "Spare"]);
+    // Dropping a row where it started saves nothing.
+    expect(reorderAccounts(definitions, "claude", [personal!, spare!, studio!])).toBeNull();
   });
 
   it("refuses a move past either end of the family", () => {

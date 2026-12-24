@@ -19,6 +19,13 @@ import {
 } from "./project-selection";
 
 const PROJECT_OPTION_PREFIX = "project:";
+/** The picker row that starts a top-level thread belonging to no project. */
+export const NO_PROJECT_OPTION_ID = "no-project";
+/**
+ * Where a thread with no project starts. It has no folder of its own, so it starts in the home
+ * folder of the node it runs on; the node resolves the path.
+ */
+export const NO_PROJECT_DIRECTORY = "~";
 
 interface NewWorkspaceProjectPickerInput {
   selectedServerId: string;
@@ -177,14 +184,25 @@ export function useNewWorkspaceProjectPicker({
     setProjectSelection((current) => reconcileProjectSelection(current, selectionContext));
   }, [selectionContext]);
 
+  // The owner chose No project by hand; it holds until they pick a project again.
+  const [noProject, setNoProject] = useState(false);
   const activeSelection = reconcileProjectSelection(projectSelection, selectionContext);
-  const selectedProject = resolveProjectSelection(activeSelection, selectionContext);
-  const { options: projectPickerOptions, projectByOptionId } = useMemo(
-    () => computeProjectOptionData(selectableProjects),
-    [selectableProjects],
-  );
+  const selectedProject = noProject
+    ? null
+    : resolveProjectSelection(activeSelection, selectionContext);
+  const { options: projectPickerOptions, projectByOptionId } = useMemo(() => {
+    const data = computeProjectOptionData(selectableProjects);
+    return {
+      options: [{ id: NO_PROJECT_OPTION_ID, label: "No project" }, ...data.options],
+      projectByOptionId: data.projectByOptionId,
+    };
+  }, [selectableProjects]);
   const handleSelectProjectOption = useCallback(
     (id: string) => {
+      if (id === NO_PROJECT_OPTION_ID) {
+        setNoProject(true);
+        return;
+      }
       const project = projectByOptionId.get(id);
       if (!project) return;
       if (
@@ -192,6 +210,7 @@ export function useNewWorkspaceProjectPicker({
         !project.hosts.some((host) => host.worktreeSupport !== "unsupported")
       )
         return;
+      setNoProject(false);
       setProjectSelection({
         contextKey: manualSelectionContextKey,
         project,
@@ -210,8 +229,10 @@ export function useNewWorkspaceProjectPicker({
       : null,
     projectPickerOptions,
     projectByOptionId,
-    selectedProjectOptionId: selectedProject ? projectOptionId(selectedProject.viewKey) : "",
-    projectTriggerLabel: selectedProject?.projectName ?? "Choose project",
+    selectedProjectOptionId: selectedProject
+      ? projectOptionId(selectedProject.viewKey)
+      : NO_PROJECT_OPTION_ID,
+    projectTriggerLabel: selectedProject?.projectName ?? "No project",
     handleSelectProjectOption,
   };
 }

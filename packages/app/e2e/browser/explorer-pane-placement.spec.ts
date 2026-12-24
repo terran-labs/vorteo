@@ -73,7 +73,9 @@ async function moveOnlyDraftIntoRightSplit(page: Page): Promise<void> {
 
 async function expectNewLauncher(page: Page): Promise<void> {
   await expect(
-    page.getByTestId("workspace-new-tab-panel").getByRole("button", { name: "Agent", exact: true }),
+    page
+      .getByTestId("workspace-new-tab-panel")
+      .getByRole("button", { name: "Thread", exact: true }),
   ).toBeVisible();
   await expect(draftTabChip(page)).toHaveCount(0);
   await expect(page.getByRole("textbox", { name: "Message agent..." })).toHaveCount(0);
@@ -84,7 +86,7 @@ async function openAgentDraftFromLauncher(page: Page): Promise<void> {
   await expectNewLauncher(page);
   await page
     .getByTestId("workspace-new-tab-panel")
-    .getByRole("button", { name: "Agent", exact: true })
+    .getByRole("button", { name: "Thread", exact: true })
     .click();
   await expect(page.getByRole("textbox", { name: "Message agent..." })).toBeVisible();
 }

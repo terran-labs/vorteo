@@ -21,6 +21,7 @@ import {
 } from "@/components/attachment-pill";
 import { MarkdownRenderer } from "@/components/markdown/renderer";
 import { FinishedReplyScope } from "@/composer/reply-command";
+import { useWebAnimationActive } from "@/utils/web-animation-active";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { FadedMessage } from "@/components/rewind/timeline";
 import { RewindMenu, type RewindMode } from "@/components/rewind/rewind-menu";
@@ -42,6 +43,7 @@ import { formatDuration, formatMessageTimestamp } from "@/utils/time";
 import { resolveToolCallIcon } from "@/utils/tool-call-icon";
 import { useToolCallExpanded } from "@/tool-calls/expansion-context";
 import { useTargetAgentTitle } from "@/tool-calls/use-target-agent-title";
+import type { ToolCallHelper } from "@/subagents/tool-call-helper";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { AgentMessage } from "@getpaseo/protocol/agent-message";
 import type { AgentCapabilityFlags, ToolCallDetail } from "@getpaseo/protocol/agent-types";
@@ -1009,7 +1011,7 @@ const expandableBadgeStylesheet = StyleSheet.create((theme) => ({
     borderBottomRightRadius: theme.borderRadius.lg,
     borderWidth: theme.borderWidth[1],
     borderTopWidth: 0,
-    borderColor: theme.colors.border,
+    borderColor: theme.colors.controlBorder,
     padding: 0,
     gap: 0,
     flexShrink: 1,
@@ -1834,6 +1836,7 @@ function computeShimmerMetrics(input: {
   label: string;
   secondaryLabel: string | undefined;
   isLoading: boolean;
+  webAnimationActive: boolean;
   labelRowWidth: number;
   labelRowHeight: number;
   labelOffsetX: number;
@@ -1851,7 +1854,7 @@ function computeShimmerMetrics(input: {
     32,
     Math.min(120, input.labelRowWidth > 0 ? input.labelRowWidth * 0.28 : 0),
   );
-  const isWebShimmer = input.isLoading && isWeb;
+  const isWebShimmer = input.isLoading && isWeb && input.webAnimationActive;
   // React Native Web only observes a node when onLayout exists at mount. Keep
   // measuring while idle so a retained badge has dimensions when it starts loading.
   const shouldMeasureWebShimmer = isWeb;
@@ -1996,6 +1999,7 @@ export const ExpandableBadge = memo(function ExpandableBadge({
     webShimmerTrackStart,
     webShimmerTrackEnd,
   } = computeShimmerMetrics({
+    webAnimationActive: useWebAnimationActive(),
     label,
     secondaryLabel,
     isLoading,
@@ -2294,6 +2298,19 @@ function areExpandableBadgePropsEqual(previous: ExpandableBadgeProps, next: Expa
   return true;
 }
 
+/** A row that launched a helper follows the helper, which can outlive the launching call. */
+function toolCallBadgeState(
+  status: ToolCallProps["status"],
+  helper: ToolCallHelper | null | undefined,
+): "running" | "failed" | "settled" {
+  if (helper) {
+    if (helper.status === "running") return "running";
+    return helper.status === "failed" ? "failed" : "settled";
+  }
+  if (status === "running" || status === "executing") return "running";
+  return status === "failed" ? "failed" : "settled";
+}
+
 interface ToolCallProps {
   agentMessage?: AgentMessage;
   serverId?: string;
@@ -2316,6 +2333,8 @@ interface ToolCallProps {
   itemId: string;
   /** Shown as its own row rather than inside a tool call group. */
   standalone?: boolean;
+  /** The helper this row launched: the row follows its state and opens its activity. */
+  helper?: ToolCallHelper | null;
 }
 
 export const ToolCall = memo(function ToolCall({
@@ -2339,6 +2358,7 @@ export const ToolCall = memo(function ToolCall({
   maxDetailHeight = 400,
   itemId,
   standalone = true,
+  helper,
 }: ToolCallProps) {
   const { openToolCall } = useToolCallSheet();
   const { expanded: isExpanded, toggle: toggleExpanded } = useToolCallExpanded({
@@ -2463,6 +2483,9 @@ export const ToolCall = memo(function ToolCall({
     maxDetailHeight,
   ]);
 
+  const inlineDetails = shouldRenderInline && !helper;
+  const badgeState = toolCallBadgeState(status, helper);
+
   if (presentation.isPlan && effectiveDetail?.type === "plan") {
     return (
       <PlanCard
@@ -2478,14 +2501,14 @@ export const ToolCall = memo(function ToolCall({
     <ExpandableBadge
       testID="tool-call-badge"
       label={presentation.displayName}
-      secondaryLabel={presentation.summary}
+      secondaryLabel={presentation.summary ?? helper?.title ?? undefined}
       icon={presentation.icon}
-      isExpanded={shouldRenderInline && isExpanded}
-      onToggle={presentation.canOpenDetails ? handleToggle : undefined}
+      isExpanded={inlineDetails && isExpanded}
+      onToggle={helper?.open ?? (presentation.canOpenDetails ? handleToggle : undefined)}
       onOpenFile={handleOpenFile}
-      renderDetails={presentation.canOpenDetails && shouldRenderInline ? renderDetails : undefined}
-      isLoading={status === "running" || status === "executing"}
-      isError={status === "failed"}
+      renderDetails={inlineDetails && presentation.canOpenDetails ? renderDetails : undefined}
+      isLoading={badgeState === "running"}
+      isError={badgeState === "failed"}
       isLastInSequence={isLastInSequence}
       disableOuterSpacing={disableOuterSpacing}
       onDetailHoverChange={onInlineDetailsHoverChange}
@@ -2512,5 +2535,6 @@ function areToolCallPropsEqual(previous: ToolCallProps, next: ToolCallProps) {
   if (previous.maxDetailHeight !== next.maxDetailHeight) return false;
   if (previous.itemId !== next.itemId) return false;
   if (previous.standalone !== next.standalone) return false;
+  if (previous.helper !== next.helper) return false;
   return true;
 }

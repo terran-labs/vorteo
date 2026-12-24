@@ -65,12 +65,12 @@ test("inspects skills and preserves an edit made after removal preview", async (
 }) => {
   await gotoAppShell(page);
   await openSettings(page);
-  // Skills is a pane of Agent behavior on the single settings page.
+  // Skills opens as its own page from Tools & Skills.
   await revealSettingsLocation(page, "skills");
   await page.getByPlaceholder("Name, provider, ownership, or environment").fill("browser-example");
   await expect(page.getByText("browser-example", { exact: true })).toBeVisible();
   await page
-    .getByTestId("settings-pane-agents.skills")
+    .getByTestId("settings-tools-drillin-skills")
     .filter({ visible: true })
     .first()
     .getByRole("button", { name: "Details for browser-example", exact: true })
@@ -108,7 +108,7 @@ test("groups provider links and keeps removal scoped to the selected path", asyn
   await page.getByPlaceholder("Name, provider, ownership, or environment").fill("claude");
   await expect(page.getByText("linked-example", { exact: true })).toHaveCount(1);
   await page
-    .getByTestId("settings-pane-agents.skills")
+    .getByTestId("settings-tools-drillin-skills")
     .filter({ visible: true })
     .first()
     .getByRole("button", { name: "Details for linked-example", exact: true })
@@ -139,7 +139,7 @@ test.describe("Legacy product preference migration", () => {
     await expect(page.getByText("Orchestration skills", { exact: true }).first()).toBeVisible();
     await expect(
       page
-        .getByTestId("settings-pane-agents.skills")
+        .getByTestId("settings-tools-drillin-skills")
         .getByPlaceholder("Name, provider, ownership, or environment"),
     ).toBeVisible();
   });

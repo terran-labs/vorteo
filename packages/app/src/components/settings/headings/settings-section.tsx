@@ -113,6 +113,9 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     justifyContent: "space-between",
     gap: theme.spacing[2],
+    // Every title carries its own space above, so it never sits tight against a block that has
+    // no bottom margin, such as a locked card.
+    marginTop: theme.spacing[4],
     marginBottom: theme.spacing[2],
     marginLeft: theme.spacing[1],
   },

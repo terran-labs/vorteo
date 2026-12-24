@@ -268,6 +268,19 @@ function palette(theme: Theme) {
   };
 }
 
+/** The ring alone, for a caller that explains the reading itself beside it. */
+export function RemainingRingGlyph({
+  ring,
+  stale = false,
+  size = DEFAULT_SIZE,
+}: {
+  ring: RingReading;
+  stale?: boolean;
+  size?: number;
+}) {
+  return <ThemedRing ring={ring} stale={stale} size={size} uniProps={palette} />;
+}
+
 /**
  * The ring's detail: opened by hovering on a computer, or by a held press on a touch screen. The
  * held press is offered on touch screens only: React Native Web would turn a slow mouse click into

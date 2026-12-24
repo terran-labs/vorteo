@@ -26,7 +26,8 @@ function connected(label: string, order: number): ProviderOverride {
 interface Destination {
   binding: ProviderOverride;
   planLabel?: string;
-  extraUsage?: string;
+  /** Null: the reading does not say, as Claude's usage reply often does not. */
+  extraUsage?: string | null;
 }
 
 function options(destination: Destination): AccountOrderTurnOptions {
@@ -44,7 +45,10 @@ function options(destination: Destination): AccountOrderTurnOptions {
     planLabel: plan.planLabel ?? "Max 20x",
     fetchedAt: at(-1),
     windows: [{ id: "weekly", label: "Weekly", remainingPct, resetsAt: at(20 * 60) }],
-    details: [{ id: "extra_usage", label: "Extra usage", value: plan.extraUsage ?? "Disabled" }],
+    details:
+      plan.extraUsage === null
+        ? []
+        : [{ id: "extra_usage", label: "Extra usage", value: plan.extraUsage ?? "Disabled" }],
   });
   return {
     store: { read: async () => readSharedAccountOrder(config) },
@@ -79,6 +83,12 @@ const plain = connected("Next", 0.01);
 describe("where a thread may move when its account is out", () => {
   it("moves to the next connected Claude account with a measured plan and extra usage off", async () => {
     expect(await hasAccountOrderCandidate(options({ binding: plain }), onHome)).toBe(true);
+  });
+
+  it("moves to a Pro or Max account whose reading does not say whether extra usage is on", async () => {
+    expect(
+      await hasAccountOrderCandidate(options({ binding: plain, extraUsage: null }), onHome),
+    ).toBe(true);
   });
 
   it.each<[string, Destination]>([

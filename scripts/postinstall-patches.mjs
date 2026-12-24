@@ -69,6 +69,10 @@ const patchedPackages = [
   // modal stack (see packages/app/src/components/ui/isolated-bottom-sheet-modal/host-scope.tsx), and
   // keeps a dismissing modal's status through its final onChange(-1), so a modal with
   // enableDismissOnClose=false that unmounts while presented still leaves the portal.
+  // On web it also clips the sheet's container with `clip`, which focus cannot scroll, so a control
+  // focused while the sheet slides in leaves the sheet at the bottom of the screen.
+  // Also on web, a list the sheet holds keeps its place when a finger lifts, as it does on native.
+  // The library sent it to its top, and the tap opened the row that landed under the finger.
   // Dimensions subscription cleanup: https://github.com/gorhom/react-native-bottom-sheet/issues/2734
   // and https://github.com/gorhom/react-native-bottom-sheet/pull/2751. Remove the useAnimatedLayout
   // hunks once an installed release includes the cleanup; retain the other local hunks.

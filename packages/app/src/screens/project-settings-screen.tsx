@@ -107,12 +107,21 @@ export interface ProjectSettingsScreenProps {
   serverId: string;
   projectId: string;
   onBackToProjects: () => void;
+  /** Set when a folder opened these settings: the page is titled and introduced as the folder's. */
+  folder?: ProjectSettingsFolderContext;
+}
+
+export interface ProjectSettingsFolderContext {
+  title: string;
+  /** Says which directory the settings belong to and which other folders share it. */
+  notice: ReactNode;
 }
 
 export default function ProjectSettingsScreen({
   serverId,
   projectId,
   onBackToProjects,
+  folder,
 }: ProjectSettingsScreenProps) {
   const { projects } = useProjects();
   const project = useMemo(
@@ -160,7 +169,12 @@ export default function ProjectSettingsScreen({
 
   if (!project || !selectedHost || !client) {
     return (
-      <ProjectSettingsSheet title={project?.projectName} onClose={onBackToProjects}>
+      <ProjectSettingsSheet
+        title={project?.projectName}
+        folder={folder}
+        showFolderNotice
+        onClose={onBackToProjects}
+      >
         <NoEditableTarget projectName={project?.projectName ?? null} reason={target} />
       </ProjectSettingsSheet>
     );
@@ -173,23 +187,33 @@ export default function ProjectSettingsScreen({
       client={client}
       isHostGone={isHostGone}
       onBackToProjects={onBackToProjects}
+      folder={folder}
     />
   );
 }
 
 function ProjectSettingsSheet({
   title,
+  folder,
+  showFolderNotice = false,
   onClose,
   children,
   footer,
 }: {
   title?: string;
+  /** A folder's name titles the sheet in place of the project's. */
+  folder?: ProjectSettingsFolderContext;
+  /** Draws the folder's notice above the content, for a sheet with no header block of its own. */
+  showFolderNotice?: boolean;
   onClose: () => void;
   children: ReactNode;
   footer?: ReactNode;
 }) {
   const { t } = useTranslation();
-  const header = useMemo(() => ({ title: title ?? t("settings.projects") }), [title, t]);
+  const header = useMemo(
+    () => ({ title: folder?.title ?? title ?? t("settings.projects") }),
+    [folder?.title, title, t],
+  );
   return (
     <AdaptiveModalSheet
       visible
@@ -199,6 +223,7 @@ function ProjectSettingsSheet({
       desktopMaxWidth={720}
       testID="project-settings-modal"
     >
+      {folder && showFolderNotice ? <View style={styles.folderNotice}>{folder.notice}</View> : null}
       {children}
     </AdaptiveModalSheet>
   );
@@ -245,6 +270,7 @@ interface ProjectSettingsBodyProps {
   client: DaemonClient;
   isHostGone: boolean;
   onBackToProjects: () => void;
+  folder?: ProjectSettingsFolderContext;
 }
 
 function ProjectSettingsBody({
@@ -253,6 +279,7 @@ function ProjectSettingsBody({
   client,
   isHostGone,
   onBackToProjects,
+  folder,
 }: ProjectSettingsBodyProps) {
   const { t } = useTranslation();
   const [isEditSheetOpen, setIsEditSheetOpen] = useState(false);
@@ -323,11 +350,13 @@ function ProjectSettingsBody({
   const renderSheet: RenderProjectSheet = (content, footer) => (
     <ProjectSettingsSheet
       title={selectedHost.projectName}
+      folder={folder}
       onClose={onBackToProjects}
       footer={footer}
     >
       <View role="main" style={styles.body}>
         <View style={styles.headerBlock}>
+          {folder?.notice}
           <View style={styles.titleRow}>
             <ProjectTitleIcon
               iconDataUri={projectIconDataUri}
@@ -1185,6 +1214,10 @@ const styles = StyleSheet.create((theme) => ({
     padding: theme.spacing[4],
     alignItems: "flex-start",
     gap: theme.spacing[3],
+  },
+  folderNotice: {
+    paddingHorizontal: theme.spacing[4],
+    paddingTop: theme.spacing[4],
   },
   noTargetText: {
     color: theme.colors.foregroundMuted,

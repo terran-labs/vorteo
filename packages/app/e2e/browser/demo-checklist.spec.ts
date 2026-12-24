@@ -60,6 +60,20 @@ test.describe("compact theme surfaces", () => {
     await page
       .getByRole("button", { name: "Details for Approve release copy", exact: true })
       .click();
+    // Focus enters the sheet while it is still below the screen. The browser must not scroll the
+    // sheet's container to show it, or the sheet rests too high with a gap under it.
+    const sheet = page.getByRole("dialog", { name: "Task details", exact: true });
+    await expect(sheet.getByRole("button", { name: "Close", exact: true }).first()).toBeFocused();
+    let lastBottom = Number.NaN;
+    await expect
+      .poll(async () => {
+        const box = await sheet.boundingBox();
+        const bottom = box ? Math.round(box.y + box.height) : Number.NaN;
+        const settled = bottom === lastBottom;
+        lastBottom = bottom;
+        return settled ? bottom : "moving";
+      })
+      .toBe(844);
     const title = page.getByTestId("checklist-title");
     await title.fill("");
     await expect(page.getByTestId("checklist-save")).toBeDisabled();
@@ -90,5 +104,27 @@ test.describe("compact theme surfaces", () => {
     ).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
     await page.screenshot({ path: info.outputPath(`${theme}-compact-file.png`) });
+  });
+
+  test("a finger tap picks the row it touched in a scrolled sheet list", async ({ page }) => {
+    await page.addInitScript(() => sessionStorage.setItem("vorteo:demo:owner-unlocked", "1"));
+    await page.goto("/settings/system?demo=1&setting=general.installation.timeZone");
+    const select = page.getByTestId("settings-time-zone-select");
+    await select.tap();
+    const firstZone = page.getByRole("button", { name: "Africa/Abidjan", exact: true });
+    await firstZone.hover();
+    await page.mouse.wheel(0, 2000);
+    await expect(firstZone).not.toBeInViewport();
+    // The sheet is at its first height, where it holds the list while a finger is down.
+    const point = { x: 120, y: 640 };
+    const touched = await page.evaluate(
+      ({ x, y }) =>
+        document.elementFromPoint(x, y)?.closest('[role="button"]')?.getAttribute("aria-label"),
+      point,
+    );
+    expect(touched).toContain("/");
+    await page.touchscreen.tap(point.x, point.y);
+    await expect(firstZone).toBeHidden();
+    await expect(select).toContainText(touched!);
   });
 });

@@ -905,6 +905,8 @@ function hasTree(state: SidebarState): boolean {
 export function applyOrdinaryTreeEdits(input: {
   state: SidebarState;
   patch: SidebarStatePatch;
+  /** The spots before the patch. */
+  spots: SidebarState["treeSpots"];
 }): SidebarState {
   const { state, patch } = input;
   const touchesTree =
@@ -915,6 +917,7 @@ export function applyOrdinaryTreeEdits(input: {
   const work = startTreeWork(state);
   renameFolders(work, patch.treeFolderEdits ?? {});
   arrangeLists(work, sentLists(patch.treeOrder));
+  keepSpotsInUse(work, input.spots);
   dropThreadEntries(work, patch.dropEntries ?? []);
   return finishTreeWork(state, work);
 }
@@ -998,6 +1001,18 @@ function keepTreeInvariants(work: TreeWork): void {
   for (const record of [work.pinned, work.collapsed, work.archived])
     for (const id of Object.keys(record)) if (!has(work.folders, id)) delete record[id];
   dropLostSpots(work);
+}
+
+/**
+ * A spot sent for a folder that does not list the thread changes nothing: it follows a folder edit
+ * this Host refused, so the thread is where it was and keeps the spot it had there.
+ */
+function keepSpotsInUse(work: TreeWork, spots: SidebarState["treeSpots"]): void {
+  for (const [entry, spot] of Object.entries(spots ?? {})) {
+    const next = has(work.spots, entry) ? work.spots[entry]! : null;
+    if (next === null || next.container === spot.container) continue;
+    if (!listOf(work, next.container).includes(entry)) work.spots[entry] = spot;
+  }
 }
 
 /** A spot goes with its saved entry: one whose container no longer lists the thread is dropped. */

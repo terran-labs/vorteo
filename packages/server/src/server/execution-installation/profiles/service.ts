@@ -28,6 +28,7 @@ import {
 } from "./migration.js";
 import { ProfileSaveRefused, ProfileSharingConflict } from "./merge.js";
 import {
+  ProviderPreferencesValidationError,
   validateProviderPreferences,
   brokenWorkerLinkKeys,
 } from "../../agent/provider-preferences/validation.js";
@@ -640,6 +641,7 @@ export class InstallationProfiles {
       ...status,
       preserveWorkerSettings: true,
       profileUnlink,
+      profileReassign: profileUnlink,
       ...(profileUnlink && last?.revision === this.state.revision
         ? { profileUndo: { operationId: last.operationId, target: { ...last.target } } }
         : {}),
@@ -701,8 +703,27 @@ export class InstallationProfiles {
 
   private deletionPlan(input: ProfileDeleteRequest) {
     const { state, current } = this.deletionContext(input.expectedRevision);
-    const { next, library: submitted, impact } = planDeletion(state, current, input.profileId);
-    this.validateDefinitions(next, submitted);
+    const heir = input.replacementProfileId;
+    const plan = (moveHelperLinks: boolean) => {
+      const planned = planDeletion(state, current, input.profileId, heir, moveHelperLinks);
+      // A move must not be refused over some other profile's link that was already broken.
+      this.validateDefinitions(
+        planned.next,
+        planned.library,
+        heir === undefined ? undefined : state,
+      );
+      return planned;
+    };
+    let planned: ReturnType<typeof planDeletion>;
+    try {
+      planned = plan(true);
+    } catch (error) {
+      // A profile with helpers of its own, or without a model, cannot be a helper. Everything
+      // else still moves to it; the helper links are removed and the impact says so.
+      if (heir === undefined || !(error instanceof ProviderPreferencesValidationError)) throw error;
+      planned = plan(false);
+    }
+    const { next, library: submitted, impact } = planned;
     const library = this.reconciledList(state, next, submitted);
     if (
       library.profiles.some((p) => p.id === input.profileId) ||
@@ -796,6 +817,9 @@ export class InstallationProfiles {
         if (before.workflowWorkerBindings)
           source.projection.workflowWorkerBindings = before.workflowWorkerBindings;
         else delete source.projection.workflowWorkerBindings;
+        // A deletion that moved earlier ids to another profile also re-pointed these.
+        if (before.workflowAliases) source.projection.workflowAliases = before.workflowAliases;
+        else delete source.projection.workflowAliases;
       }
       this.validateDefinitions(next, record.library);
       assertNoConsolidation(record.library, state.providers, next.providers);

@@ -7,18 +7,38 @@ import { safeProviderType } from "../../system-project/launch-selection.js";
 import { usageForLaunchModel } from "../account-pool/model-windows.js";
 import { ProfileSwitchError, type ManagedAgent } from "../agent-manager.js";
 import type { SerializableAgentConfig, StoredAgentRecord } from "../agent-storage.js";
-import { filterSelectableAgentModels, type ProviderSnapshotEntry } from "../agent-sdk-types.js";
+import {
+  filterSelectableAgentModels,
+  findAgentModel,
+  type ProviderSnapshotEntry,
+} from "../agent-sdk-types.js";
 import {
   switchAgentProfileCommand,
   type ProfileSwitchDependencies,
 } from "../profile-switch/command.js";
 import { normalizeClaudeManifestModelId } from "../providers/claude/model-manifest.js";
-import { claudeSignInMode } from "../providers/claude/sign-in-mode.js";
 import { USAGE_LIMIT_UNKNOWN_RESET_MS } from "../usage-limit/account-quota-gate.js";
 import { hasManagedWorkers } from "../worker-limit.js";
 import type { AccountOrderReading, AccountOrderSource } from "./shared-order.js";
 import { isGatewayAccount } from "./paid-usage.js";
+import { isDirectClaudeBinding, keepsRunningModel } from "./running-model.js";
 import { capacityOf, decideMove, type MoveDecision, type RowFacts } from "./walk.js";
+
+/** Why an account in the order did not take a waiting thread. */
+export type PassedOverReason =
+  | "not-ready"
+  | "model"
+  | "billing-unknown"
+  | "extra-usage"
+  | "plan"
+  | "no-fresh-reading"
+  | "out"
+  | "left-earlier";
+
+export interface PassedOverAccount {
+  account: string;
+  reason: PassedOverReason;
+}
 
 /** Told about each ordinary thread that waits because every account in the order is out. */
 export interface EndOfOrderListener {
@@ -33,6 +53,8 @@ export interface EndOfOrderListener {
     modelOnlyElsewhere: boolean;
     /** The order chose the thread's account, and its newest reading would bill per use. */
     billing?: { account: string; cause: "plan" | "extra-usage" | "unknown" };
+    /** Why each other account in the order did not take the thread, in order. */
+    passedOver?: readonly PassedOverAccount[];
   }): Promise<void>;
 }
 
@@ -66,6 +88,7 @@ export interface ThreadView {
     SerializableAgentConfig,
     | "usageLimitHold"
     | "featureValues"
+    | "thinkingOptionId"
     | "controllerExecutionId"
     | "quotaReserve"
     | "quotaPausedAt"
@@ -96,7 +119,11 @@ export function storedView(record: StoredAgentRecord): ThreadView {
     provider: record.provider,
     cwd: record.cwd,
     model: record.runtimeInfo?.model ?? record.config?.model,
-    config: { ...record.config, featureValues: record.config?.featureValues ?? undefined },
+    config: {
+      ...record.config,
+      featureValues: record.config?.featureValues ?? undefined,
+      thinkingOptionId: record.config?.thinkingOptionId ?? undefined,
+    },
     internal: record.internal,
     managed: Boolean(record.owner || record.workerGovernance),
     profileSwitches: record.profileSwitches,
@@ -347,7 +374,8 @@ function withKnownBilling(
       memory.delete(providerId);
   }
   for (const row of rows) {
-    if (row.route === "unknown") continue;
+    // A reading that is silent on extra usage establishes nothing to remember.
+    if (row.route === "unknown" || row.routeAssumed) continue;
     const known = memory.get(row.providerId);
     if (known && Date.parse(known.fetchedAt) >= Date.parse(sampleAt)) continue;
     memory.set(row.providerId, {
@@ -358,8 +386,13 @@ function withKnownBilling(
   }
   return rows.map((row) => {
     const known = memory.get(row.providerId);
-    if (row.route !== "unknown" || known?.route !== "manual") return row;
-    return Object.assign({}, row, { route: known.route, routeCause: known.routeCause });
+    const silent = row.route === "unknown" || row.routeAssumed === true;
+    if (!silent || known?.route !== "manual") return row;
+    return Object.assign({}, row, {
+      route: known.route,
+      routeCause: known.routeCause,
+      routeAssumed: undefined,
+    });
   });
 }
 
@@ -376,7 +409,9 @@ interface FamilyRules {
   /** The thread itself stays where it is (Claude fast mode). */
   threadStays(view: ThreadView): boolean;
   /** What the account's own reading establishes about billing. */
-  billing(reading: ProviderUsage | undefined): Pick<RowFacts, "route" | "routeCause">;
+  billing(
+    reading: ProviderUsage | undefined,
+  ): Pick<RowFacts, "route" | "routeCause" | "routeAssumed">;
   /**
    * Moves early, on a reading at 1% left. Only where the provider carries the session itself to
    * the next account. A move that starts a new session from a summary waits until the provider
@@ -466,6 +501,7 @@ export function accountOrderReservationHold(
     const known = memory.get(view.provider);
     if (
       measured.route !== "unknown" &&
+      !measured.routeAssumed &&
       (!known || Date.parse(known.fetchedAt) < Date.parse(usage.fetchedAt))
     )
       memory.set(view.provider, {
@@ -644,11 +680,7 @@ async function noteEndOfOrder(
 ) {
   const { view, model, rows, providers } = judged;
   const nowMs = (options.now ?? Date.now)();
-  const modelLabel =
-    providers
-      .find((entry) => entry.provider === view.provider)
-      ?.models?.find(({ id }) => id === model)?.label ?? model;
-  const modelOnlyElsewhere = rows.some(
+  const lacking = rows.filter(
     (row) =>
       row.providerId !== view.provider &&
       row.ready &&
@@ -656,14 +688,37 @@ async function noteEndOfOrder(
       row.exactModel !== model &&
       capacityOf(row, nowMs).kind === "room",
   );
+  const listedBy = (providerId: string) => {
+    const entry = providers.find(({ provider }) => provider === providerId);
+    return findAgentModel(filterSelectableAgentModels(entry?.models), model);
+  };
+  const own = listedBy(view.provider);
+  const { thinkingOptionId: level } = view.config;
+  // An account with room that lists the model lacks the thread's level for it.
+  const atLevel = lacking.some(({ providerId }) => listedBy(providerId))
+    ? ` at ${own?.thinkingOptions?.find(({ id }) => id === level)?.label ?? level}`
+    : "";
+  const leftUntil = accountCooldowns(view, nowMs);
+  const passedOver = rows
+    .filter((row) => row.providerId !== view.provider)
+    .map((row) => ({
+      account: accountLabel(judged.settings, row.providerId),
+      reason: passedOverReason(row, model, nowMs, leftUntil),
+    }));
+  // The wait line is written once per wait; the log keeps every judgement's reasons.
+  options.switchDependencies.logger?.info(
+    { agentId: view.id, model, earliestResetAt: decision.earliestResetAt, passedOver },
+    "Account order has no destination",
+  );
   try {
     await options.endOfOrder?.noteWaiting({
       agentId: view.id,
       provider: view.provider,
       model,
-      modelLabel,
+      modelLabel: `${own?.label ?? model}${atLevel}`,
       earliestResetAt: decision.earliestResetAt,
-      modelOnlyElsewhere,
+      modelOnlyElsewhere: lacking.length > 0,
+      passedOver,
       ...(decision.billing
         ? {
             billing: {
@@ -681,11 +736,30 @@ async function noteEndOfOrder(
   }
 }
 
+/** The first check a row fails as a destination, in the order the mover applies them. */
+function passedOverReason(
+  row: RowFacts,
+  model: string,
+  nowMs: number,
+  leftUntil: ReadonlyMap<string, number>,
+): PassedOverReason {
+  if (!row.ready) return "not-ready";
+  if (row.exactModel !== model) return "model";
+  if (row.route === "unknown") return "billing-unknown";
+  if (row.route === "manual") return row.routeCause === "plan" ? "plan" : "extra-usage";
+  const capacity = capacityOf(row, nowMs);
+  if (capacity.kind === "unmeasured") return "no-fresh-reading";
+  if (capacity.kind === "limited") return "out";
+  return (leftUntil.get(row.providerId) ?? 0) > nowMs ? "left-earlier" : "out";
+}
+
 interface OwnerSendRowsInput {
   options: Pick<AccountOrderTurnOptions, "switchDependencies">;
   references: readonly string[];
   /** The thread being moved, or null when describing the order without one. */
   thread: ThreadView | null;
+  /** Without a thread: an account that runs `model` now (see keepsRunningModel). */
+  runningOn?: string;
   /** The provider family judged: a thread moves only inside its own. Absent: Claude. */
   providerType?: string;
   model: string;
@@ -713,6 +787,8 @@ export async function readOrderRows(
   const providerType = input.providerType ?? "claude";
   const rules = familyRules(providerType);
   const overrides = settings.providers ?? {};
+  const runningOn = thread?.provider ?? input.runningOn;
+  const running = providers.find((entry) => entry.provider === runningOn);
   return Promise.all(
     references.map(async (ref): Promise<RowFacts | ExcludedRow> => {
       const providerId = localInstallationProvider(ref, overrides);
@@ -735,7 +811,7 @@ export async function readOrderRows(
         measurement?.credentialsMissing !== true;
       // Rows that reach here are accounts their family's rules let move; only one whose reading
       // establishes a plan that does not bill per use takes a moved thread.
-      const { route, routeCause } = rules.billing(measurement);
+      const { route, routeCause, routeAssumed } = rules.billing(measurement);
       const stop =
         thread && providerId === thread.provider
           ? sourceStop(thread, nowMs)
@@ -745,14 +821,17 @@ export async function readOrderRows(
               model,
               ready && route === "subscription",
             );
+      const level = thread?.config.thinkingOptionId;
+      const offered = takesModel(provider, { model, level, source: running, settings });
       return {
         ref,
         providerId,
         providerType,
         ready,
-        exactModel: offersModel(provider, model) ? model : null,
+        exactModel: offered ? model : null,
         route,
         routeCause,
+        routeAssumed,
         usage: modelUsage(measurement, providerType, model),
         stop,
       };
@@ -760,8 +839,27 @@ export async function readOrderRows(
   );
 }
 
-export function offersModel(provider: ProviderSnapshotEntry, model: string): boolean {
-  return filterSelectableAgentModels(provider.models).some(({ id }) => id === model);
+/**
+ * Whether an account takes this model: it lists it, or the thread keeps it (keepsRunningModel).
+ * For a thread's own model `level` is the level it runs at. The switch refuses an account that
+ * lists the model without that level, so automatic moves pass over it. The account the thread is
+ * on needs no switch, so its level is not asked.
+ */
+export function takesModel(
+  provider: ProviderSnapshotEntry,
+  thread: {
+    model: string;
+    level?: string;
+    source: ProviderSnapshotEntry | undefined;
+    settings: MutableDaemonConfig;
+  },
+): boolean {
+  const { model, level, source, settings } = thread;
+  const listed = findAgentModel(filterSelectableAgentModels(provider.models), model);
+  if (!listed)
+    return keepsRunningModel({ model, source, target: provider, providers: settings.providers });
+  if (!level || provider.provider === source?.provider) return true;
+  return listed.thinkingOptions?.some(({ id }) => id === level) ?? false;
 }
 
 /** Why the mover leaves a row out before judging it, or null when it judges it. */
@@ -807,39 +905,24 @@ function modelUsage(
   return {
     fetchedAt: reading.fetchedAt,
     windows: usageForLaunchModel(reading, providerType, model).windows,
+    ...(reading.details?.some(({ id }) => id.endsWith("-rate-limited")) ? { throttled: true } : {}),
   };
 }
 
 /**
- * A Claude web sign-in with its own config folder on Anthropic's own address. Accounts connected
- * through Settings carry no `installationAccountId`; their identity is the shared definition, so
- * the binding's own sign-in is what counts.
- */
-export function isDirectClaudeBinding(
-  override: ProviderOverride | undefined,
-): override is ProviderOverride {
-  const env = override?.env;
-  return Boolean(
-    override &&
-    !override.removed &&
-    override.enabled !== false &&
-    !override.command &&
-    env?.CLAUDE_CONFIG_DIR &&
-    claudeSignInMode(env) === "full" &&
-    (!env.ANTHROPIC_BASE_URL || env.ANTHROPIC_BASE_URL === "https://api.anthropic.com"),
-  );
-}
-
-/**
  * What the account's own reading establishes about billing, and why a manual route is manual,
- * from that same reading; unknown when it does not say.
+ * from that same reading; unknown when it shows no plan.
  */
-function billingRoute(reading: ProviderUsage | undefined): Pick<RowFacts, "route" | "routeCause"> {
+function billingRoute(
+  reading: ProviderUsage | undefined,
+): Pick<RowFacts, "route" | "routeCause" | "routeAssumed"> {
   if (reading?.status !== "available" || !reading.planLabel) return { route: "unknown" };
   if (!/^(?:Pro|Max)(?: |$)/.test(reading.planLabel))
     return { route: "manual", routeCause: "plan" };
   const extra = reading.details?.find(({ id }) => id === "extra_usage")?.value;
-  if (extra === undefined) return { route: "unknown" };
+  // Claude's usage reply often leaves extra usage out. A Pro or Max plan then counts as a
+  // subscription; only a reading that says extra usage is on refuses the account.
+  if (extra === undefined) return { route: "subscription", routeAssumed: true };
   return extra === "Disabled"
     ? { route: "subscription" }
     : { route: "manual", routeCause: "extra-usage" };

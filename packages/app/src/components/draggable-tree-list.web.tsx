@@ -351,14 +351,15 @@ export function DraggableTreeList<T, P extends DraggableTreePlacement>({
   ListEmptyComponent,
   useDragHandle = false,
   touchActivation = "hold",
-  pickup = "atOnce",
+  pickup: pickupSetting,
   onDragBegin,
 }: DraggableListProps<T, P> & { treeDrop: DraggableListTreeDrop<T, P> }) {
+  const pickup = pickupSetting ?? "atOnce";
   const liftCard = pickup === "pressAndHold";
   const { start: startDampedScroll, stop: stopDampedScroll } = useDampedDragScroll(pickup);
-  const activation = getDragActivationConstraints(useDragHandle && touchActivation === "hold", {
+  const activation = getDragActivationConstraints(touchActivation === "hold", {
     ...DRAG_ACTIVATION_CONFIG,
-    pickup,
+    pickup: pickupSetting,
   });
   const keys = useMemo(
     () => data.map((item, index) => keyExtractor(item, index)),

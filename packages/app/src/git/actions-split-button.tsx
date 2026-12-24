@@ -297,7 +297,7 @@ const styles = StyleSheet.create((theme) => ({
   // Hairline themes outline the split button and the menu-only trigger at rest.
   hairlineFrame: {
     borderWidth: theme.borderWidth[1],
-    borderColor: theme.colors.border,
+    borderColor: theme.colors.controlBorder,
   },
   splitButton: {
     height: theme.shape.splitButtonHeight,

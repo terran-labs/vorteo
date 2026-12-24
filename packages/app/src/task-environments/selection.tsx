@@ -68,7 +68,7 @@ export function TaskEnvironmentSelection({
         <Text style={styles.text}>Connecting to environment...</Text>
       ) : null}
       {state.status === "folder" ? (
-        <Text style={styles.text}>{`Choose this workspace's folder in ${label}.`}</Text>
+        <Text style={styles.text}>{`Choose this thread's folder in ${label}.`}</Text>
       ) : null}
       {canChooseFolder && state.directory ? (
         <Text style={styles.text} numberOfLines={1}>

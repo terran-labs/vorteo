@@ -48,9 +48,9 @@ export class ImportSessionFlow {
   async openFromWorkspaceHeader() {
     await openWorkspaceActionsMenu(this.page);
     await this.page.getByTestId("workspace-header-import-agent").click();
-    await this.expectScope("This workspace");
+    await this.expectScope("This thread");
     await expect(this.page.getByTestId("import-session-show-all")).toBeVisible();
-    await expect(this.page.getByText("Workspace actions", { exact: true })).not.toBeVisible();
+    await expect(this.page.getByText("Thread actions", { exact: true })).not.toBeVisible();
   }
   async expectScope(text: string, exact = true) {
     const scope = this.page.getByTestId("import-session-scope");

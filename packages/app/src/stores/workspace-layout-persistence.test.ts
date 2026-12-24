@@ -6,6 +6,7 @@ import {
   collectAllTabs,
   selectExplorerSidebarPaneId,
 } from "./workspace-layout-store";
+import { WorkspaceLayoutPersistedStateSchema } from "./workspace-layout-storage";
 import { deriveWorkspacePaneState } from "../screens/workspace/workspace-pane-state";
 import { selectVisibleAgentIds } from "../screens/workspace/visible-agent-ids";
 
@@ -154,3 +155,29 @@ it.each([1, 2])(
     expect(visible).toEqual(["agent-a"]);
   },
 );
+
+it("accepts a saved layout that holds an artifact preview tab", () => {
+  // The schema is strict: a tab kind it does not list discards the whole saved layout.
+  const tab = {
+    tabId: "artifact_preview_version-a",
+    target: {
+      kind: "artifact_preview",
+      agentId: "agent-a",
+      versionId: "version-a",
+      title: "Mockup",
+    },
+    createdAt: 1,
+  };
+  const result = WorkspaceLayoutPersistedStateSchema.safeParse({
+    layoutByWorkspace: {
+      "server:workspace": {
+        root: {
+          kind: "pane",
+          pane: { id: "main", tabIds: [tab.tabId], focusedTabId: tab.tabId, tabs: [tab] },
+        },
+        focusedPaneId: "main",
+      },
+    },
+  });
+  expect(result.success).toBe(true);
+});

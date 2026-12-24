@@ -1009,6 +1009,8 @@ export const ko: TranslationResources = {
         restoreWithoutBranchDescription:
           "{{workspaceName}}를 복원하여 에이전트로 돌아갑니다. 저장된 기반 브랜치 또는 저장소 기본 브랜치에서 새 브랜치를 만듭니다.",
         unarchiveDescription: "{{workspaceName}}가 보관되었습니다. 다시 열려면 보관을 취소하세요.",
+        keptFiles: "파일은 보존되었습니다.",
+        keptNamedFiles: "파일은 보존되었습니다: {{files}}",
         restoreAction: "복원",
         unarchiveAction: "보관 취소",
         restoringTitle: "워크스페이스 복원 중",
@@ -1488,6 +1490,12 @@ export const ko: TranslationResources = {
           deletedLines: "삭제된 줄 {{count}}개",
           unpushedCommit: "푸시되지 않은 커밋 {{count}}개",
           unpushedCommits: "푸시되지 않은 커밋 {{count}}개",
+          uncommittedFiles: "{{changes}}: {{files}}",
+          ignoredFiles: "Git이 무시하는 파일: {{files}}",
+          filesAndMore: "{{files}} 외 {{count}}개",
+          detachedCommit: "어느 브랜치에도 없는 커밋 {{count}}개",
+          detachedCommits: "어느 브랜치에도 없는 커밋 {{count}}개",
+          unchecked: "모두 확인할 수 없어 더 많은 내용이 사라질 수 있습니다",
         },
       },
       diff: {
@@ -1725,6 +1733,7 @@ export const ko: TranslationResources = {
   },
   sidebar: {
     factoryCard: en.sidebar.factoryCard,
+    threadFamily: en.sidebar.threadFamily,
     statusGroupAccessibility: "{{label}} 그룹",
     statusBucket: {
       unfinished: "미완료",
@@ -1752,6 +1761,7 @@ export const ko: TranslationResources = {
       migratedFromDevTooltip: "가져온 대화",
       pin: "스레드 고정",
       unpin: "스레드 고정 해제",
+      sortAutomatically: "자동으로 정렬",
       archive: "스레드 보관",
       archivedTitled: "“{{title}}” 보관됨",
       archived: "스레드 보관됨",

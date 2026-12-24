@@ -25,7 +25,7 @@ export function demoReply(input: {
 }): string {
   const heading = `**Simulated reply**\n\nThis is a scripted preview of ${input.title}.`;
   if (/\b(theme|appearance|color|colour)\b/i.test(input.text)) {
-    return `${heading}\n\nOpen the sidebar's three-dot menu to try Starship, Dark Star, Scriptorium, Midas, Ember or Neon. The same sample workspace stays open while you compare them.`;
+    return `${heading}\n\nOpen the sidebar's three-dot menu to try Starship, Dark Star, Scriptorium, Midas, Ember or Neon. The same sample thread stays open while you compare them.`;
   }
   if (/\b(file|files|change|changes|diff)\b/i.test(input.text)) {
     return `${heading}\n\n${input.files.length ? `Sample files with changes:\n${input.files.map((path) => `- ${path}`).join("\n")}` : "There are no changes in this sample workspace."}\n\nOpen Files to edit a sample or Changes to inspect its diff. These edits stay in this browser tab.`;

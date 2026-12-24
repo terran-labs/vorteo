@@ -103,7 +103,7 @@ describe("settings catalog", () => {
     expect(pane("general.help.shortcuts")).toBe("general.about");
     expect(pane("general.help.discord")).toBe("general.about");
     expect(pane("general.help.github")).toBe("general.about");
-    expect(pane("maintenance.installation.deliveryMode")).toBe("system.overview");
+    expect(pane("maintenance.installation.deliveryMode")).toBe("development.development");
   });
   it("lists every section once, in order", () => {
     expect(SETTINGS_SECTIONS.map((section) => section.id)).toEqual([...SETTINGS_SECTION_IDS]);
@@ -189,8 +189,8 @@ describe("settings catalog", () => {
       pane: "environments.connections",
     });
     expect(resolveSettingsTarget("diagnostics")).toEqual({
-      section: "system",
-      pane: "maintenance.installation",
+      section: "about",
+      pane: "about.diagnostics",
     });
     expect(resolveSettingsTarget("about")).toEqual({ section: "about", pane: "general.about" });
     expect(resolveSettingsTarget("host-updates")).toEqual({ section: "system", pane: null });
@@ -235,21 +235,26 @@ it("offers keyboard shortcuts for hardware keyboards independently of Electron",
   };
   expect(isAvailable(pane, context)).toBe(false);
   expect(isAvailable(pane, { ...context, hardwareKeyboardPresent: true })).toBe(true);
+  // Development is a Lab-only page: a Stable installation never lists it.
+  const development = { requiresInstallation: true, labOnly: true };
+  expect(isAvailable(development, { ...context, hasInstallation: true })).toBe(false);
+  expect(isAvailable(development, { ...context, hasInstallation: true, isLab: true })).toBe(true);
 });
 
-it("groups the 11 sections across 4 plain-English groups and preserves legacy links", () => {
+it("groups the 12 sections across 4 plain-English groups and preserves legacy links", () => {
   expect(SETTINGS_SECTIONS.map(({ label, group }) => [group, label])).toEqual([
     ["AI", "Profiles"],
     ["AI", "Accounts"],
     ["AI", "Voice"],
     ["Work", "Nodes"],
-    ["Work", "Projects"],
+    ["Work", "Threads"],
     ["Work", "Tools & Skills"],
     ["This Device", "Appearance"],
     ["This Device", "Chat & Input"],
     ["This Device", "Host Connection"],
-    ["System", "Host & Updates"],
     ["System", "About & Help"],
+    ["System", "Host & Updates"],
+    ["System", "Development"],
   ]);
   // Retired sections keep their addresses: Privacy in Chat & Input, Environments/Workers in Nodes,
   // and the old General status row in Host & Updates.

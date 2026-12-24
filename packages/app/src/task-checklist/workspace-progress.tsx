@@ -1,5 +1,6 @@
 import { useShallow } from "zustand/shallow";
 import { useSessionStore } from "@/stores/session-store";
+import { recordedWorkspaceAgents } from "@/utils/workspace-agent-membership";
 import { usePendingArchiveAgentIds } from "@/hooks/use-archive-agent";
 import { selectSystemManaged } from "@/workspace/lifecycle/system-membership";
 import { workspaceChecklistProgress, type ChecklistProgress } from "./progress";
@@ -18,7 +19,11 @@ export function useWorkspaceChecklistProgress(
       if (!session?.serverInfo?.features?.agentTaskSnapshots) return null;
       // System-managed workspaces stay out of completion progress.
       if (selectSystemManaged(state, serverId, workspaceId)) return null;
-      return workspaceChecklistProgress(session.agents.values(), workspaceId, pending);
+      return workspaceChecklistProgress(
+        recordedWorkspaceAgents(session.agents, workspaceId),
+        workspaceId,
+        pending,
+      );
     }),
   );
 }

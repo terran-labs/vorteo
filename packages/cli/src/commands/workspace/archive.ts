@@ -19,7 +19,11 @@ const workspaceArchiveSchema: OutputSchema<WorkspaceArchiveResult> = {
 
 export async function runArchiveCommand(
   workspaceId: string,
-  options: { host?: string; daemonTarget: import("../../utils/daemon-target.js").DaemonTarget },
+  options: {
+    host?: string;
+    daemonTarget: import("../../utils/daemon-target.js").DaemonTarget;
+    force?: boolean;
+  },
   _command: Command,
 ): Promise<SingleResult<WorkspaceArchiveResult>> {
   const host = getDaemonHost({ target: options.daemonTarget });
@@ -31,9 +35,15 @@ export async function runArchiveCommand(
     } satisfies CommandError;
   });
   try {
-    const payload = await client.archiveWorkspace(workspaceId);
+    const payload = await client.archiveWorkspace(workspaceId, undefined, {
+      worktreeFiles: options.force ? "discard" : "require_safe",
+    });
     if (payload.error) {
-      throw new Error(payload.error);
+      throw {
+        code: "WORKSPACE_ARCHIVE_FAILED",
+        message: payload.error,
+        ...(options.force ? {} : { details: "If it would lose files, --force deletes them too" }),
+      } satisfies CommandError;
     }
     if (!payload.archivedAt) {
       throw new Error("Workspace archive did not return an archive timestamp");

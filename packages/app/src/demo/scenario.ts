@@ -63,7 +63,7 @@ const DEMO_QUESTIONS: Record<
   ],
   2: [
     {
-      question: "Pin archived workspaces to the bottom?",
+      question: "Pin archived threads to the bottom?",
       why: "Sample question. Yes keeps archived workspaces out of the way; No keeps them in activity order.",
       answer: "Yes",
       blocks: [],

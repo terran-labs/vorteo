@@ -60,6 +60,13 @@ function normalizeSimpleWorkspaceTabTarget(value: WorkspaceTabTarget): Workspace
     case "pull_request":
     case "shared_files":
       return { kind: value.kind };
+    case "artifact_preview": {
+      const agentId = trimNonEmpty(value.agentId);
+      const versionId = trimNonEmpty(value.versionId);
+      if (!agentId || !versionId) return null;
+      const title = trimNonEmpty(value.title) ?? "Artifact";
+      return { kind: "artifact_preview", agentId, versionId, title };
+    }
     case "setup": {
       const workspaceId = trimNonEmpty(value.workspaceId);
       return workspaceId ? { kind: "setup", workspaceId } : null;
@@ -125,6 +132,13 @@ function workspaceTabContentsEqual(left: WorkspaceTabTarget, right: WorkspaceTab
   return secondaryWorkspaceTabTargetsEqual(left, right);
 }
 
+const FIELDLESS_KINDS: ReadonlySet<WorkspaceTabTarget["kind"]> = new Set([
+  "files",
+  "shared_files",
+  "changes_tree",
+  "pull_request",
+]);
+
 function secondaryWorkspaceTabTargetsEqual(
   left: WorkspaceTabTarget,
   right: WorkspaceTabTarget,
@@ -138,17 +152,13 @@ function secondaryWorkspaceTabTargetsEqual(
   if (left.kind === "working_diff" && right.kind === "working_diff") {
     return left.focusPath === right.focusPath && left.focusRequestId === right.focusRequestId;
   }
-  if (left.kind === "files" && right.kind === "files") {
+  // Both sides already share a kind, and these kinds carry nothing else.
+  if (FIELDLESS_KINDS.has(left.kind)) {
     return true;
   }
-  if (left.kind === "shared_files" && right.kind === "shared_files") {
-    return true;
-  }
-  if (left.kind === "changes_tree" && right.kind === "changes_tree") {
-    return true;
-  }
-  if (left.kind === "pull_request" && right.kind === "pull_request") {
-    return true;
+  if (left.kind === "artifact_preview" && right.kind === "artifact_preview") {
+    // The title is a label, not identity: one version opens one tab.
+    return left.versionId === right.versionId;
   }
   if (left.kind === "setup" && right.kind === "setup") {
     return left.workspaceId === right.workspaceId;
@@ -220,6 +230,9 @@ export function buildDeterministicWorkspaceTabId(target: WorkspaceTabTarget): st
   }
   if (target.kind === "commit_diff") {
     return `commit_diff_${target.sha}`;
+  }
+  if (target.kind === "artifact_preview") {
+    return `artifact_preview_${target.versionId}`;
   }
   if (target.kind === "working_diff") {
     return "working_diff";

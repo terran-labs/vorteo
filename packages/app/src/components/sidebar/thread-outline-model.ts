@@ -3,6 +3,7 @@ import type { Agent } from "@/stores/session-store";
 import { isWorkspaceRootAgent } from "@/subagents/policies";
 import { openQuestionCount } from "@/open-questions/model";
 import { STATUS_KEY_ORDER, type SidebarStatusKeyState } from "@/utils/sidebar-agent-state";
+import { createThreadStateEntryTracker } from "@/utils/thread-state-entry";
 import { deriveThreadStateBucket } from "@/utils/workspace-agent-activity";
 
 /**
@@ -36,6 +37,9 @@ export const EMPTY_ROOT_SUBAGENT_SUMMARY: RootSubagentSummary = {
 };
 
 const NO_PENDING_ARCHIVE: ReadonlySet<string> = new Set();
+
+/** Holds each helper in its place within its state while it works. */
+const outlineEntries = createThreadStateEntryTracker();
 
 function compareSubagentNodes(left: SubagentTreeNode, right: SubagentTreeNode): number {
   return (
@@ -117,7 +121,7 @@ function buildSubtree(
       title: child.title ?? null,
       state,
       openQuestions: openQuestionCount(child.questions),
-      enteredAt: child.attentionTimestamp ?? child.updatedAt,
+      enteredAt: outlineEntries.enteredAt(child.id, state, child),
       children: nested.nodes,
     };
     nodes.push(node);

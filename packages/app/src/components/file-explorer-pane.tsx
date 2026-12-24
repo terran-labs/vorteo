@@ -42,6 +42,7 @@ import {
   WORKSPACE_TREE_LOADING_ICON_SIZE,
 } from "@/components/tree-primitives";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
+import { TreeRowsSkeleton } from "@/components/tree-skeleton";
 import {
   PaneContentToolbar,
   paneContentToolbarIconSize,
@@ -178,6 +179,10 @@ function EntryNameInputRow({
 }: EntryNameInputRowProps) {
   const { t } = useTranslation();
   const [name, setName] = useState(initialName);
+  const createLabel =
+    kind === "directory"
+      ? t("workspace.fileActions.newFolder")
+      : t("workspace.fileActions.newFile");
   const settledRef = useRef(false);
 
   const commit = useCallback(() => {
@@ -215,6 +220,9 @@ function EntryNameInputRow({
         </View>
         <TextInput
           autoFocus
+          accessibilityLabel={
+            initialName ? `${t("workspace.fileActions.rename")} ${initialName}` : createLabel
+          }
           initialValue={name}
           onChangeText={setName}
           onSubmitEditing={commit}
@@ -353,6 +361,8 @@ function TreeRowItem({
         onLongPress={handleSelect}
         onContextMenu={handleSelect}
         style={pressableStyle}
+        accessibilityRole="button"
+        aria-expanded={isDirectory ? isExpanded : undefined}
         accessibilityState={accessibilityState}
         aria-selected={isSelected}
         testID={testID}
@@ -1217,11 +1227,15 @@ function FileExplorerPaneContent(props: FileExplorerPaneContentProps) {
         <Text style={styles.errorText}>{error}</Text>
         <View style={styles.errorActions}>
           {showBackFromError ? (
-            <Pressable style={styles.retryButton} onPress={handleBackFromError}>
+            <Pressable
+              accessibilityRole="button"
+              style={styles.retryButton}
+              onPress={handleBackFromError}
+            >
               <Text style={styles.retryButtonText}>{t("workspace.fileExplorer.actions.back")}</Text>
             </Pressable>
           ) : null}
-          <Pressable style={styles.retryButton} onPress={handleRetry}>
+          <Pressable accessibilityRole="button" style={styles.retryButton} onPress={handleRetry}>
             <Text style={styles.retryButtonText}>{t("workspace.fileExplorer.actions.retry")}</Text>
           </Pressable>
         </View>
@@ -1229,28 +1243,35 @@ function FileExplorerPaneContent(props: FileExplorerPaneContentProps) {
     );
   }
 
+  const paneHeaderStyle = [
+    styles.paneHeader,
+    {
+      paddingRight: paneContentToolbarTrailingPadding(isCompact, "glyph"),
+      height: Math.max(24, smallIconButtonChromeFrameSize(isCompact)) + 1,
+    },
+  ];
+
   if (showInitialLoading) {
+    // The toolbar's box holds its place; its controls act on a listing that is not here yet.
     return (
-      <View style={styles.centerState}>
-        <ThemedLoadingSpinner size="small" uniProps={foregroundMutedColorMapping} />
-        <Text style={styles.loadingText}>{t("workspace.fileExplorer.states.loading")}</Text>
+      <View style={[styles.treePane, styles.treePaneFill]}>
+        <PaneContentToolbar style={paneHeaderStyle} testID="files-pane-header">
+          {null}
+        </PaneContentToolbar>
+        <TreeRowsSkeleton
+          label={t("workspace.fileExplorer.states.loading")}
+          testID="file-explorer-loading"
+        />
       </View>
     );
   }
 
   return (
     <View style={[styles.treePane, styles.treePaneFill]}>
-      <PaneContentToolbar
-        style={[
-          styles.paneHeader,
-          {
-            paddingRight: paneContentToolbarTrailingPadding(isCompact, "glyph"),
-            height: Math.max(24, smallIconButtonChromeFrameSize(isCompact)) + 1,
-          },
-        ]}
-        testID="files-pane-header"
-      >
+      <PaneContentToolbar style={paneHeaderStyle} testID="files-pane-header">
         <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`${t("sidebar.display.sort.label")} · ${currentSortLabel}`}
           onPress={handleSortCycle}
           style={sortTriggerStyleProp}
           testID="files-sort-trigger"
@@ -1728,10 +1749,6 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.spacing[2],
     padding: theme.spacing[4],
   },
-  loadingText: {
-    color: theme.colors.foregroundMuted,
-    fontSize: theme.fontSize.base,
-  },
   errorText: {
     color: theme.colors.destructive,
     fontSize: theme.fontSize.base,
@@ -1740,7 +1757,8 @@ const styles = StyleSheet.create((theme) => ({
   retryButton: {
     borderRadius: theme.borderRadius.full,
     borderWidth: theme.borderWidth[1],
-    borderColor: theme.colors.border,
+    borderColor: theme.colors.controlBorder,
+    backgroundColor: theme.appearance ? theme.colors.surface2 : "transparent",
     paddingHorizontal: theme.spacing[3],
     paddingVertical: theme.spacing[1],
   },

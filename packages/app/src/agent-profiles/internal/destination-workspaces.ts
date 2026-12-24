@@ -18,7 +18,7 @@ export async function createDestinationWorkspace(input: NewDestinationWorkspace)
   const result = await input.client.createWorkspace({
     source: { kind: "directory", path: input.directory },
     projectMembership: input.project,
-    title: input.title.trim() || "New workspace",
+    title: input.title.trim() || "New thread",
     idempotencyKey: input.idempotencyKey,
   });
   if (result.error) throw new Error(result.error);

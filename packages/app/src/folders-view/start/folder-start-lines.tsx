@@ -9,11 +9,13 @@ export function FolderStartLines(props: {
   isolation: "local" | "worktree";
   multiplicity: boolean;
   folderModeLost: boolean;
+  projectScreensShown?: boolean;
 }) {
   const lines = folderStartLines({
     folderStart: props.folderStart,
     createsWorktree: !props.multiplicity || props.isolation === "worktree",
     folderModeLost: props.folderModeLost,
+    projectScreensShown: props.projectScreensShown,
   });
   if (lines.length === 0) return null;
   return (

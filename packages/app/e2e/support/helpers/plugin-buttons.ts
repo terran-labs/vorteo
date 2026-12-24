@@ -156,7 +156,7 @@ async function press(page: Page, title: string) {
 
 async function openHeaderOverflow(page: Page) {
   await page
-    .getByRole("toolbar", { name: "Workspace actions", exact: true })
+    .getByRole("toolbar", { name: "Thread actions", exact: true })
     .getByRole("button", { name: "More actions", exact: true })
     .click();
 }
@@ -181,7 +181,7 @@ async function commandFromCompact(page: Page, title: string) {
 
 async function expectSurfaceVisible(
   page: Page,
-  subject: Locator = page.getByRole("toolbar", { name: "Workspace actions", exact: true }),
+  subject: Locator = page.getByRole("toolbar", { name: "Thread actions", exact: true }),
 ) {
   await expect(subject).toBeInViewport();
 }
@@ -260,7 +260,7 @@ async function expectHeaderTextTruncated(page: Page) {
   const titleBox = await title.boundingBox();
   const subtitleBox = await subtitle.boundingBox();
   const actionsBox = await page
-    .getByRole("button", { name: "Workspace actions", exact: true })
+    .getByRole("button", { name: "Thread actions", exact: true })
     .boundingBox();
   expect(titleBox).not.toBeNull();
   expect(subtitleBox).not.toBeNull();
@@ -357,7 +357,7 @@ export async function withButtonShowcase(
             page,
             info,
             "desktop-wide-header",
-            page.getByRole("toolbar", { name: "Workspace actions", exact: true }),
+            page.getByRole("toolbar", { name: "Thread actions", exact: true }),
           );
           await press(page, "Header checks");
           await expect(
@@ -464,7 +464,7 @@ export async function withButtonShowcase(
             page,
             info,
             "desktop-icon-only-header",
-            page.getByRole("toolbar", { name: "Workspace actions", exact: true }),
+            page.getByRole("toolbar", { name: "Thread actions", exact: true }),
           );
           await command(page, "Hide review button");
           await expect(page.getByRole("button", { name: "Run review", exact: true })).toHaveCount(
@@ -495,7 +495,7 @@ export async function withButtonShowcase(
           );
           await expectHeaderTextTruncated(page);
           const headerActions = page.getByRole("toolbar", {
-            name: "Workspace actions",
+            name: "Thread actions",
             exact: true,
           });
           // Compact workspace actions live in the menu rather than a separate toolbar.

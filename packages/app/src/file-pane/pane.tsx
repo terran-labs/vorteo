@@ -10,7 +10,7 @@ import { useFileDownload } from "@/hooks/use-file-download";
 import { Button } from "@/components/ui/button";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { useFileHandle, useFileHandleSnapshot } from "@/file-panels/file";
-import { FilePanelLoading } from "@/file-panels/loading";
+import { FilePanelLoading, filePanelLoadingShape } from "@/file-panels/loading";
 import { FilePanelPicker, FilePanelView, useFilePanelChoice, type FilePanel } from "@/file-panels";
 import { resolveFilePreviewReadTarget } from "@/file-explorer/preview-target";
 import { useAppActivelyVisible } from "@/hooks/use-app-visible";
@@ -86,7 +86,7 @@ export function FilePane({
   } else if (!handle || snapshot.status === "loading") {
     return (
       <View style={styles.container} testID="workspace-file-pane">
-        <FilePanelLoading />
+        <FilePanelLoading shape={filePanelLoadingShape(path)} />
       </View>
     );
   } else if (snapshot.status === "missing" || snapshot.status === "error") {

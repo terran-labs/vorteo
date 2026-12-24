@@ -292,7 +292,7 @@ export const en = {
     disable: "Turn off Factory",
     repository: "GitHub repository",
     invalid: "Enter a GitHub repository as owner/name.",
-    retained: "Factory heartbeats will be removed. Workspaces, agents and history stay.",
+    retained: "Factory heartbeats will be removed. Threads and history stay.",
     enableLeanMenu: "Turn on Lean Factory…",
     enableLean: "Turn on Lean Factory",
     leanWhereHost:
@@ -545,7 +545,7 @@ export const en = {
       daemonClientUnavailable: "Daemon client unavailable",
       daemonClientDisconnected: "Daemon client is disconnected",
       noFileFound: "No file found for {{token}}",
-      folderOutsideWorkspace: "{{path}} is outside this workspace",
+      folderOutsideWorkspace: "{{path}} is outside this thread's folder",
       unexpectedDictationError: "An unexpected error occurred while handling dictation.",
       hostConnectionLost: "Lost connection to the host. Try again once it reconnects.",
       hostRequestTimeout: "The Host did not answer in time. Check the connection and try again.",
@@ -567,13 +567,13 @@ export const en = {
       close: "Close menu",
     },
     commandCenter: {
-      placeholder: "Search commands, files, workspaces, and agents...",
+      placeholder: "Search commands, files and threads...",
       filePlaceholder: "Search files...",
       searchingFiles: "Searching files...",
       noMatches: "No matches",
       actions: "Actions",
       files: "Files",
-      workspaces: "Workspaces",
+      workspaces: "Top-level threads",
       agents: "Threads",
       newAgent: "New thread",
       open: "Open {{name}}",
@@ -895,9 +895,9 @@ export const en = {
       copyMessage: "Copy message",
       forkMenu: "Fork thread from here",
       forkInNewTab: "Fork in a new tab",
-      forkInNewWorkspace: "Fork in a new workspace",
+      forkInNewWorkspace: "Fork in a new thread",
       forkUnavailable: "Update the host to use this.",
-      forkMissingWorkspace: "This agent is not in a workspace.",
+      forkMissingWorkspace: "This thread cannot be forked from here.",
       forkFailed: "Failed to fork thread",
       openFile: "Open file",
       copied: "Copied",
@@ -1500,7 +1500,7 @@ export const en = {
     searchPlaceholder: "Search sessions...",
     scope: {
       host: "Sessions on {{host}}",
-      workspace: "This workspace",
+      workspace: "This thread",
     },
     filters: {
       all: "All",
@@ -1534,30 +1534,32 @@ export const en = {
   },
   workspace: {
     route: {
-      loading: "Loading workspace",
+      loading: "Loading thread",
       connecting: "Connecting",
       hostOffline: "{{hostName}} is offline",
       cannotReachHost: "Cannot reach {{hostName}}",
       hostStatus: "Host status: {{status}}",
-      needsHostUpgrade: "Update your host to restore this workspace",
+      needsHostUpgrade: "Update your host to restore this thread",
       manageHost: "Manage host",
       recovery: {
-        archivedTitle: "Workspace archived",
+        archivedTitle: "Thread archived",
         restoreDescription:
           "Restore {{workspaceName}} to return to its agents. Its worktree will use branch {{branch}}.",
         restoreWithoutBranchDescription:
           "Restore {{workspaceName}} to return to its agents. A new branch will start from the saved base or the repository default.",
         unarchiveDescription: "{{workspaceName}} is archived. Unarchive it to open it again.",
+        keptFiles: "Its files were kept.",
+        keptNamedFiles: "Its files were kept: {{files}}",
         restoreAction: "Restore",
         unarchiveAction: "Unarchive",
-        restoringTitle: "Restoring workspace",
+        restoringTitle: "Restoring thread",
         restoringAction: "Restoring...",
-        unavailableTitle: "Workspace unavailable",
-        checkFailedTitle: "Couldn't check workspace",
+        unavailableTitle: "Thread unavailable",
+        checkFailedTitle: "Couldn't check thread",
       },
     },
     hoverCard: {
-      scriptsAccessibility: "Workspace scripts",
+      scriptsAccessibility: "Thread scripts",
       copyPath: "Copy path",
       copyBranchName: "Copy branch name",
       copied: "Copied",
@@ -1617,7 +1619,7 @@ export const en = {
         noVisibleFiles: "No visible files",
       },
       states: {
-        unavailable: "Workspace is unavailable",
+        unavailable: "Thread is unavailable",
         loading: "Loading files...",
       },
       errors: {
@@ -1634,12 +1636,12 @@ export const en = {
       },
     },
     setup: {
-      updateHost: "Update the host to view workspace setup details",
+      updateHost: "Update the host to view thread setup details",
       descriptor: {
         label: "Setup",
         completed: "Setup completed",
         failed: "Setup failed",
-        workspace: "Workspace setup",
+        workspace: "Thread setup",
         blocked: "Setup blocked",
       },
       status: {
@@ -1649,20 +1651,20 @@ export const en = {
         waiting: "Waiting for setup output",
         blocked: "Blocked",
       },
-      waiting: "Setting up workspace...",
+      waiting: "Setting up thread...",
       blocked: {
         title: "Setup was not run",
         description:
           "This PR comes from {{repository}}, a different repository. Its setup and scripts could run code you have not reviewed.",
         run: "Run setup",
-        runFailed: "Failed to run workspace setup",
+        runFailed: "Failed to run thread setup",
       },
       empty: {
-        noCommands: "No setup commands ran for this workspace.",
+        noCommands: "No setup commands ran for this thread.",
       },
       accessibility: {
-        noCommands: "No setup commands ran for this workspace",
-        log: "Workspace setup log",
+        noCommands: "No setup commands ran for this thread",
+        log: "Thread setup log",
       },
       log: {
         noOutput: "No output",
@@ -1671,7 +1673,7 @@ export const en = {
     browser: {
       unavailable: {
         title: "Browser is desktop-only",
-        subtitle: "Open this workspace in Electron to use the built-in browser.",
+        subtitle: "Open this thread in Electron to use the built-in browser.",
       },
       session: "Browser session {{browserId}}",
       controls: {
@@ -1726,15 +1728,15 @@ export const en = {
       fallback: {
         newAgent: "New thread",
         setup: "Setup",
-        workspaceSetup: "Workspace setup",
+        workspaceSetup: "Thread setup",
         terminal: "Terminal",
         browser: "Browser",
         agent: "Thread",
-        workspace: "Workspace",
+        workspace: "Thread",
       },
       switcher: {
         trigger: "Switch tabs ({{count}} open)",
-        title: "Workspace tabs",
+        title: "Thread tabs",
         searchPlaceholder: "Search tabs",
       },
       menu: {
@@ -1830,21 +1832,21 @@ export const en = {
     },
     header: {
       actions: {
-        workspaceActions: "Workspace actions",
-        workspaceActionsUnhealthy: "Workspace actions, a service is unhealthy",
+        workspaceActions: "Thread actions",
+        workspaceActionsUnhealthy: "Thread actions, a service is unhealthy",
         newAgent: "New thread",
         newTerminal: "New terminal",
         newBrowser: "New browser tab",
         importSession: "Import session",
-        copyPath: "Copy workspace path",
+        copyPath: "Copy thread path",
         copyBranchName: "Copy branch name",
         showSetup: "Show setup",
       },
       toasts: {
-        workspacePathUnavailable: "Workspace path is not available yet",
+        workspacePathUnavailable: "Thread path is not available yet",
         branchNameUnavailable: "Branch name not available",
-        terminalQueued: "Preparing workspace, opening terminal when ready...",
-        workspacePathCopiedLabel: "Workspace path",
+        terminalQueued: "Preparing thread, opening terminal when ready...",
+        workspacePathCopiedLabel: "Thread path",
         branchNameCopiedLabel: "Branch name",
       },
     },
@@ -1860,7 +1862,7 @@ export const en = {
         view: "View terminal",
       },
       accessibility: {
-        trigger: "Workspace scripts",
+        trigger: "Thread scripts",
         openService: "View {{scriptName}} service",
         viewTerminal: "View {{scriptName}} terminal",
         runScript: "Run {{scriptName}} script",
@@ -1932,7 +1934,7 @@ export const en = {
           success: "Updated",
         },
         archive: {
-          label: "Archive workspace",
+          label: "Archive thread",
           pending: "Archiving...",
           success: "Archived",
         },
@@ -1994,7 +1996,7 @@ export const en = {
             "Update isn't available because this branch is already up to date with {{baseRef}}",
           mergePrNoGithub: "Merge PR isn't available right now because GitHub isn't connected",
           archiveNotWorktree:
-            "Archive isn't available here because this workspace was not created as a Vorteo worktree",
+            "Archive isn't available here because this thread was not created as a Vorteo worktree",
           mergePrNoForge:
             "Merge {{noun}} isn't available right now because {{brand}} isn't connected",
           mergePrMissing: "Merge PR isn't available because there isn't a pull request yet",
@@ -2032,6 +2034,12 @@ export const en = {
           deletedLines: "{{count}} deleted lines",
           unpushedCommit: "{{count}} unpushed commit",
           unpushedCommits: "{{count}} unpushed commits",
+          uncommittedFiles: "{{changes}}: {{files}}",
+          ignoredFiles: "Files Git ignores: {{files}}",
+          filesAndMore: "{{files}} and {{count}} more",
+          detachedCommit: "{{count}} commit on no branch",
+          detachedCommits: "{{count}} commits on no branch",
+          unchecked: "Not everything could be checked, so more may be lost",
         },
       },
       diff: {
@@ -2078,7 +2086,7 @@ export const en = {
         modifiedFile: "Modified",
         commits: {
           title: "Commits",
-          countLabel: "{{count}} workspace commits",
+          countLabel: "{{count}} commits in this thread",
           noneAhead: "No commits ahead of {{baseRef}} yet",
           fileDiffEmpty: "No changes to display",
           fileDiffError: "Failed to load file diff",
@@ -2090,9 +2098,9 @@ export const en = {
       openInEditor: {
         open: "Open",
         chooseEditor: "Choose editor",
-        openIn: "Open workspace in {{target}}",
+        openIn: "Open thread in {{target}}",
         openFileIn: "Open {{fileName}} in {{target}}",
-        failedOpen: "Failed to open workspace",
+        failedOpen: "Failed to open thread",
       },
       pr: {
         actions: {
@@ -2248,8 +2256,8 @@ export const en = {
       save: "Save",
       delete: "Delete",
       deleteTitle: "Delete {{name}}?",
-      deleteMessage_one: "This removes the label from {{count}} workspace on this host.",
-      deleteMessage_other: "This removes the label from {{count}} workspaces on this host.",
+      deleteMessage_one: "This removes the label from {{count}} thread on this host.",
+      deleteMessage_other: "This removes the label from {{count}} threads on this host.",
       offline: "This host is offline.",
       updateHost: "Update this host to manage labels.",
     },
@@ -2311,11 +2319,11 @@ export const en = {
       statusAge: "{{line}} · {{age}}",
       openRole: "Open {{role}}",
       openRunner: "Open #{{number}} {{title}}",
-      archiveFinished: "Archive finished issue workspaces",
-      archiveFinishedTitle_one: "Archive {{count}} finished issue workspace?",
-      archiveFinishedTitle_other: "Archive {{count}} finished issue workspaces?",
+      archiveFinished: "Archive finished issue threads",
+      archiveFinishedTitle_one: "Archive {{count}} finished issue thread?",
+      archiveFinishedTitle_other: "Archive {{count}} finished issue threads?",
       archiveFinishedBody:
-        "These issues are closed and their pull requests are merged. Each workspace is checked for uncommitted work first, and any that has some is skipped.",
+        "These issues are closed and their pull requests are merged. Each thread is checked for uncommitted work first, and any that has some is skipped.",
       archiveFinishedConfirm: "Archive",
       archiveFinishedResult: "Archived {{archived}}. Skipped {{skipped}} with uncommitted work.",
       agentStatus: "{{role}}: {{status}}",
@@ -2347,12 +2355,13 @@ export const en = {
       show: "Show {{count}} threads",
       hide: "Hide threads",
       untitled: "Untitled thread",
-      foldHint: "{{count}} threads. Press the count to fold them out under this workspace.",
+      foldHint: "{{count}} threads. Press the count to fold them out under this thread.",
       openQuestions: "{{count}} open questions",
       migratedFromDevBadge: "Imported",
       migratedFromDevTooltip: "Imported conversation",
       pin: "Pin thread",
       unpin: "Unpin thread",
+      sortAutomatically: "Sort automatically",
       archive: "Archive thread",
       archivedTitled: "Archived “{{title}}”",
       archived: "Thread archived",
@@ -2360,6 +2369,25 @@ export const en = {
       notArchived: "“{{title}}” was not archived: {{reason}}",
       undo: "Undo",
       undoArchive: "Undo archive",
+    },
+    threadFamily: {
+      started_one: "Started {{count}} thread",
+      started_other: "Started {{count}} threads",
+      needYou: "{{count}} need you",
+      working: "{{count}} working",
+      finished: "{{count}} finished",
+      showFinished: "Show finished threads",
+      hideFinished: "Hide finished threads",
+      archiveFinished: "Archive finished threads",
+      archiveFinishedTitle_one: "Archive {{count}} finished thread?",
+      archiveFinishedTitle_other: "Archive {{count}} finished threads?",
+      archiveFinishedMessage: "They leave the sidebar, with any finished threads under them.",
+      archiveFinishedFailed_one: "{{count}} thread was not archived.",
+      archiveFinishedFailed_other: "{{count}} threads were not archived.",
+      show: "Show the threads it started",
+      hide: "Hide the threads it started",
+      detach: "Detach from {{parent}}",
+      detachUntitled: "Detach from its starter",
     },
     display: {
       showBackground: "Show background",
@@ -2371,7 +2399,7 @@ export const en = {
         created: "Created",
         manual: "Manual",
         lastPrompt: "Last prompt",
-        updateHost: "Update hosts to sort workspaces",
+        updateHost: "Update hosts to sort threads",
       },
       grouping: {
         label: "Grouping",
@@ -2412,8 +2440,8 @@ export const en = {
       },
     },
     filterEmpty: {
-      title: "No workspaces match",
-      description: "Change or clear the sidebar filters to see workspaces.",
+      title: "No threads match",
+      description: "Change or clear the sidebar filters to see threads.",
       clear: "Clear filters",
     },
     pinned: {
@@ -2426,7 +2454,7 @@ export const en = {
     },
     actions: {
       addProject: "Add project",
-      newWorkspace: "New workspace",
+      newWorkspace: "New thread",
       hosts: "Hosts",
       settings: "Settings",
       closeSidebar: "Close sidebar",
@@ -2459,7 +2487,7 @@ export const en = {
       actions: {
         menu: "Folder actions",
         newFolder: "New folder",
-        newWorkspaceFolder: "New workspace folder",
+        newWorkspaceFolder: "New thread folder",
         newSubfolder: "New folder inside",
         rename: "Rename folder",
         delete: "Delete folder",
@@ -2495,7 +2523,7 @@ export const en = {
         remove: "Remove project",
         removing: "Removing...",
         removeBlockedSystem:
-          "Vorteo System holds this installation's own source and upkeep workspaces, so it can't be removed.",
+          "Vorteo System holds this installation's own source and upkeep threads, so it can't be removed.",
       },
       confirmations: {
         removeTitle: "Remove project?",
@@ -2506,7 +2534,7 @@ export const en = {
       },
       toasts: {
         hostDisconnected: "Host is not connected",
-        removeFailed: "Failed to remove some workspaces",
+        removeFailed: "Failed to remove some threads",
         updateHostToRemove: "Update the host to remove projects.",
       },
       empty: {
@@ -2529,46 +2557,46 @@ export const en = {
         pending: "Pending: {{count}}",
       },
       actions: {
-        menu: "Workspace actions",
-        newWorkspace: "New workspace",
+        menu: "Thread actions",
+        newWorkspace: "New thread",
         showMore: "Show more",
         showLess: "Show less",
-        createWorkspaceFor: "Create a new workspace for {{projectName}}",
+        createWorkspaceFor: "Create a new thread for {{projectName}}",
         copyPath: "Copy path",
         copyBranchName: "Copy branch name",
-        rename: "Rename workspace",
+        rename: "Rename thread",
         pin: "Pin to top",
         unpin: "Unpin",
         archive: "Archive",
-        archiveWorkspace: "Archive workspace",
+        archiveWorkspace: "Archive thread",
         hideFromSidebar: "Hide from sidebar",
         archiving: "Archiving...",
         hiding: "Hiding...",
       },
       confirmations: {
-        hideTitle: "Hide workspace?",
+        hideTitle: "Hide thread?",
         hideMessage:
           'Hide "{{workspaceName}}" from the sidebar?\n\nFiles on disk will not be changed.',
         hideConfirm: "Hide",
         cancel: "Cancel",
       },
       rename: {
-        title: "Rename workspace",
+        title: "Rename thread",
         submit: "Rename",
         invalidBranchName: "Invalid branch name",
       },
       toasts: {
-        workspacePathUnavailable: "Workspace path not available",
+        workspacePathUnavailable: "Thread path not available",
         pathCopied: "Path copied",
         branchNameCopied: "Branch name copied",
         hostDisconnected: "Host is not connected",
-        hideFailed: "Failed to hide workspace",
-        archiveFailed: "Failed to archive workspace",
+        hideFailed: "Failed to hide thread",
+        archiveFailed: "Failed to archive thread",
       },
     },
   },
   newWorkspace: {
-    title: "New workspace",
+    title: "New thread",
     create: "Create",
     isolation: {
       local: "Local",
@@ -2838,7 +2866,7 @@ export const en = {
     openPath: "Open path",
   },
   branchSwitcher: {
-    triggerTooltip: "Switch workspace branch",
+    triggerTooltip: "Switch thread branch",
     currentBranch: "Current branch: {{branchName}}. Press to switch branch.",
     placeholder: "Switch branch...",
     searchPlaceholder: "Filter branches...",
@@ -2857,7 +2885,7 @@ export const en = {
     stashRestored: "Stashed changes restored",
   },
   agentAutocomplete: {
-    searchingWorkspace: "Searching workspace...",
+    searchingWorkspace: "Searching thread...",
     loadingCommands: "Loading commands...",
     noFiles: "No files or directories found",
     noCommands: "No commands found",
@@ -2877,14 +2905,14 @@ export const en = {
     dialogFilterName: "Images",
   },
   workspaceSetup: {
-    title: "Create workspace",
+    title: "Create thread",
     errors: {
       failedCreateWorktree: "Failed to create worktree",
       failedOpenProject: "Failed to open project",
       selectModel: "Select a model",
       hostDisconnected: "Host is not connected",
-      pendingRequired: "No workspace setup is pending",
-      composerStateRequired: "Workspace setup composer state is required",
+      pendingRequired: "No thread setup is pending",
+      composerStateRequired: "Thread setup composer state is required",
     },
   },
   onboarding: {
@@ -2925,7 +2953,7 @@ export const en = {
         orchestration: {
           label: "Orchestration",
           title: "Let agents use Vorteo",
-          description: "Let your agents create workspaces and talk to other agents",
+          description: "Let your agents create threads and talk to other agents",
         },
         phone: {
           label: "Mobile",
@@ -3012,7 +3040,7 @@ export const en = {
       noProviders: "No available providers on the selected host",
       modelDefaultsLoading: "Model defaults are still loading",
       noModelAvailable: "No model is available for the selected provider",
-      workspaceDirectoryNotFound: "Workspace directory not found",
+      workspaceDirectoryNotFound: "Thread directory not found",
       hostDisconnected: "Host is not connected",
     },
   },
@@ -3334,7 +3362,7 @@ export const en = {
           source: "Source",
         },
       },
-      directoryMissing: "Workspace directory not found.",
+      directoryMissing: "Thread directory not found.",
       loading: "Loading file...",
       noPreview: "No preview available",
       binaryPreviewUnavailable: "Binary preview unavailable",
@@ -3368,15 +3396,15 @@ export const en = {
     },
     files: {
       label: "Files",
-      subtitle: "Workspace files",
-      tooltip: "Browse workspace files",
+      subtitle: "Thread files",
+      tooltip: "Browse thread files",
       chooseFile: "Choose a file",
     },
     sharedFiles: {
       incomplete: "Some thread histories could not be read.",
       label: "Shared files",
-      subtitle: "Files shared in this workspace",
-      tooltip: "Browse files shared in this workspace's threads",
+      subtitle: "Files shared in this thread",
+      tooltip: "Browse files shared in this thread",
       filterLabel: "Kind",
       filterAll: "All",
       filterImages: "Images",
@@ -3411,7 +3439,7 @@ export const en = {
       commitSubtitle: "Commit diff",
       uncommittedSubtitle: "Uncommitted changes",
       baseSubtitle: "Compared with {{baseRef}}",
-      directoryMissing: "Workspace directory not found.",
+      directoryMissing: "Thread directory not found.",
       empty: "No changes",
       loadError: "Failed to load diff",
       capabilityMissing: "Update the host to view commit diffs.",
@@ -3527,7 +3555,7 @@ export const en = {
   contextWindow: {
     noData: "No context data",
     accessibilityNoData: "Context window: No context data",
-    title: "Context window",
+    title: "Context",
     used: "{{percentage}}% used",
     tokens: "{{used}} / {{max}} tokens",
     sessionCost: "Session cost {{cost}}",
@@ -3553,7 +3581,7 @@ export const en = {
       sending: "Sending feedback ({{count}})",
       chooseAgent: "Choose a thread",
       sent: "Feedback sent to {{recipient}}",
-      "no-agents": "Open an agent tab in this workspace to send feedback.",
+      "no-agents": "Open a thread tab here to send feedback.",
       disconnected: "Connect to the host to send feedback.",
       "no-context": "Saved comments no longer match this diff.",
       failed: "Failed to send feedback. Try again.",
@@ -3787,7 +3815,7 @@ export const en = {
       agents: "Agents",
       metadata: "Metadata",
       voice: "Voice",
-      workspaces: "Workspaces",
+      workspaces: "Threads",
       providers: "Providers",
       usage: "Usage",
       terminals: "Terminals",
@@ -3860,12 +3888,12 @@ export const en = {
     metadataGeneration: {
       title: "Metadata generation",
       description:
-        "Choose the model Vorteo uses for workspace titles, branch names, commit messages, and pull request drafts",
+        "Choose the model Vorteo uses for thread titles, branch names, commit messages, and pull request drafts",
       selection: "Model selection",
       automatic: "Automatic",
       preferred: "Manual",
       automaticHint:
-        "Haiku names Claude threads using the thread’s own account. Other threads keep their first line. New workspace titles and branch names use the first thread’s account.",
+        "Haiku names Claude threads using the thread’s own account. Other threads keep their first line. A new thread’s title and branch name use that thread’s account.",
       preferredHint:
         "Your configured models write names and metadata for threads on every account. Automatic thread naming uses only models that can run without tools.",
       model: "Model",
@@ -4133,7 +4161,7 @@ export const en = {
     appearance: {
       statusLine: {
         title: "Sidebar",
-        label: "Workspace status line",
+        label: "Thread status line",
         hint: "Latest reports from Factory roles and the optimization runner.",
         off: "Off",
         hover: "Hover",
@@ -4225,7 +4253,7 @@ export const en = {
         },
         rowDrag: {
           label: "Dragging rows",
-          hint: "Pick a row up as soon as you drag, or after a short press and hold.",
+          hint: "A mouse picks a row up at once or after a press and hold; touch always uses press and hold.",
           atOnce: "Drag at once",
           pressAndHold: "Press and hold",
         },
@@ -4299,7 +4327,7 @@ export const en = {
       },
       sections: {
         general: "General",
-        workspaces: "Projects & Workspaces",
+        workspaces: "Projects & Threads",
         tabsPanes: "Tabs & Panes",
         layout: "Layout",
         agentInput: "Agent Input",
@@ -4307,15 +4335,15 @@ export const en = {
       help: {
         toggleFocusMode: "Toggle focus mode",
         openProject: "Open project",
-        newWorkspace: "New workspace",
+        newWorkspace: "New thread",
         newWorktree: "New worktree",
-        archiveWorkspace: "Archive workspace",
+        archiveWorkspace: "Archive thread",
         newTab: "New tab",
         closeCurrentTab: "Close current tab",
-        jumpToWorkspace: "Jump to workspace",
+        jumpToWorkspace: "Jump to thread",
         jumpToTab: "Jump to tab",
-        previousWorkspace: "Previous workspace",
-        nextWorkspace: "Next workspace",
+        previousWorkspace: "Previous thread",
+        nextWorkspace: "Next thread",
         previousTab: "Previous tab",
         nextTab: "Next tab",
         splitPaneRight: "Split pane right",
@@ -4422,7 +4450,7 @@ export const en = {
           },
         },
         preview: {
-          workspaceName: "my-workspace",
+          workspaceName: "my-thread",
         },
       },
       notFound: "Host not found",
@@ -4533,7 +4561,7 @@ export const en = {
         },
       },
       workspaces: {
-        unavailable: "Connect to this host to manage workspaces",
+        unavailable: "Connect to this host to manage threads",
       },
       terminalProfiles: {
         unavailable: "Connect to this host to manage terminal profiles",
@@ -4768,7 +4796,7 @@ export const en = {
       system: {
         title: "About Vorteo System",
         description:
-          "This project is for evolving this Vorteo installation. It is backed by the checkout the installation was built from, and it also holds upkeep workspaces the daemon manages, such as the Vorteo :: Mechanic. The daemon recreates and relies on it, so it can't be removed or renamed.",
+          "This project is for evolving this Vorteo installation. It is backed by the checkout the installation was built from, and it also holds upkeep threads the daemon manages, such as the Vorteo :: Mechanic. The daemon recreates and relies on it, so it can't be removed or renamed.",
       },
       readFailures: {
         invalidTitle: "paseo.json couldn't be parsed",
@@ -4886,7 +4914,7 @@ export const en = {
     signInUnknown:
       "Sign-in is not verified. Open Providers settings to check this connection or update Host for shared sign-in.",
     profilesHint:
-      "Ready accounts work without a saved profile. Existing starter profiles and your saved workflows stay available in the workspace chooser.",
+      "Ready accounts work without a saved profile. Existing starter profiles and your saved workflows stay available when you start a thread.",
     offline: "Offline, verification pending",
     unknown: "Readiness unavailable. Update this host to check provider accounts.",
     noAccounts:

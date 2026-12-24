@@ -331,13 +331,19 @@ export function computeExpandedQuestionsSubtitle({
 
 function EmptyQuestionsState({
   hasEntries,
+  answersLead,
+  answeredCount,
   onResetFilters,
   emptyAction,
 }: {
   hasEntries: boolean;
+  /** Opened to read answers with nothing waiting: the answers lead, without the notice. */
+  answersLead: boolean;
+  answeredCount: number;
   onResetFilters: () => void;
   emptyAction?: ReactNode;
 }) {
+  if (answersLead && answeredCount > 0 && !hasEntries) return null;
   return (
     <View style={styles.emptyBox}>
       <Text style={styles.emptyTitle}>
@@ -356,6 +362,36 @@ function EmptyQuestionsState({
   );
 }
 
+/** The answered questions under the waiting ones, folded unless the view was opened to read them. */
+function AnsweredSection({
+  serverId,
+  answered,
+  open,
+  active,
+}: {
+  serverId?: string;
+  answered: readonly AgentQuestion[];
+  open?: boolean;
+  active: boolean;
+}) {
+  const [visible, setVisible] = useState(open === true);
+  useEffect(() => {
+    if (active && open) setVisible(true);
+  }, [active, open]);
+  const toggle = useCallback(() => setVisible((v) => !v), []);
+  if (answered.length === 0) return null;
+  return (
+    <View style={styles.answeredSection}>
+      <AnsweredQuestions
+        serverId={serverId}
+        answered={answered}
+        visible={visible}
+        onToggle={toggle}
+      />
+    </View>
+  );
+}
+
 /**
  * Shared full-width Open Questions workspace body (filter pills, desktop outline rail, wide
  * decision cards, approvals, and calm empty state) rendered inside both `ExpandedOpenQuestionsModal`
@@ -365,6 +401,7 @@ export function ExpandedOpenQuestionsWorkspace({
   serverId,
   entries,
   answered = EMPTY_ANSWERED,
+  answeredOpen,
   leadingContent,
   leadingCount = 0,
   initialFocusedKey,
@@ -378,6 +415,8 @@ export function ExpandedOpenQuestionsWorkspace({
   serverId?: string;
   entries: readonly ExpandedQuestionEntry[];
   answered?: readonly AgentQuestion[];
+  /** Opens with the answered list unfolded, for a view opened to read answers. */
+  answeredOpen?: boolean;
   leadingContent?: ReactNode;
   leadingCount?: number;
   initialFocusedKey?: string | null;
@@ -393,7 +432,6 @@ export function ExpandedOpenQuestionsWorkspace({
   const compact = useIsCompactFormFactor();
   const [bucket, setBucket] = useState<FilterBucket>("all");
   const [activeKey, setActiveKey] = useState<string | null>(initialFocusedKey ?? null);
-  const [showAnswered, setShowAnswered] = useState(false);
   const mainScrollRef = useRef<ScrollView>(null);
   const cardOffsetsRef = useRef<Map<string, number>>(new Map());
   const pendingScrollKeyRef = useRef<string | null>(initialFocusedKey ?? null);
@@ -447,8 +485,6 @@ export function ExpandedOpenQuestionsWorkspace({
     setBucket("all");
     onResetFilterText?.();
   }, [onResetFilterText]);
-
-  const toggleAnswered = useCallback(() => setShowAnswered((v) => !v), []);
 
   const handleCardLayout = useCallback((key: string, y: number) => {
     cardOffsetsRef.current.set(key, y);
@@ -540,21 +576,19 @@ export function ExpandedOpenQuestionsWorkspace({
             {filtered.length === 0 && leadingCount === 0 ? (
               <EmptyQuestionsState
                 hasEntries={entries.length > 0}
+                answersLead={answeredOpen === true}
+                answeredCount={answered.length}
                 onResetFilters={resetFilters}
                 emptyAction={emptyAction}
               />
             ) : null}
 
-            {answered.length > 0 ? (
-              <View style={styles.answeredSection}>
-                <AnsweredQuestions
-                  serverId={answeredServerId}
-                  answered={answered}
-                  visible={showAnswered}
-                  onToggle={toggleAnswered}
-                />
-              </View>
-            ) : null}
+            <AnsweredSection
+              serverId={answeredServerId}
+              answered={answered}
+              open={answeredOpen}
+              active={active}
+            />
           </MainColumn>
         </ScrollView>
       </View>
@@ -574,6 +608,7 @@ export function ExpandedOpenQuestionsModal({
   serverId,
   entries,
   answered = EMPTY_ANSWERED,
+  answeredOpen,
   leadingContent,
   leadingCount = 0,
   initialFocusedKey,
@@ -588,6 +623,7 @@ export function ExpandedOpenQuestionsModal({
   serverId?: string;
   entries: readonly ExpandedQuestionEntry[];
   answered?: readonly AgentQuestion[];
+  answeredOpen?: boolean;
   /** Optional leading items rendered above questions (e.g. pending approvals in global mode). */
   leadingContent?: ReactNode;
   leadingCount?: number;
@@ -658,6 +694,7 @@ export function ExpandedOpenQuestionsModal({
         serverId={serverId}
         entries={entries}
         answered={answered}
+        answeredOpen={answeredOpen}
         leadingContent={leadingContent}
         leadingCount={leadingCount}
         initialFocusedKey={initialFocusedKey}
@@ -705,7 +742,7 @@ const styles = StyleSheet.create((theme) => ({
     paddingVertical: theme.spacing[1],
     borderRadius: theme.borderRadius.full,
     borderWidth: 1,
-    borderColor: theme.colors.border,
+    borderColor: theme.colors.controlBorder,
     backgroundColor: theme.colors.surface1,
   },
   filterPillActive: {
@@ -840,7 +877,7 @@ const styles = StyleSheet.create((theme) => ({
   decisionCard: {
     borderRadius: theme.borderRadius.lg,
     borderWidth: 1,
-    borderColor: theme.colors.border,
+    borderColor: theme.colors.controlBorder,
     backgroundColor: theme.colors.surface1,
     paddingVertical: theme.spacing[2],
     paddingHorizontal: theme.spacing[2],

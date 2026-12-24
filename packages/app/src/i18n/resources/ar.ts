@@ -1040,6 +1040,8 @@ export const ar: TranslationResources = {
         restoreWithoutBranchDescription:
           "استعد {{workspaceName}} للعودة إلى وكلائها. سيبدأ فرع جديد من الفرع الأساسي المحفوظ أو الفرع الافتراضي للمستودع.",
         unarchiveDescription: "{{workspaceName}} مؤرشفة. ألغِ أرشفتها لفتحها مجددًا.",
+        keptFiles: "تم الاحتفاظ بملفاتها.",
+        keptNamedFiles: "تم الاحتفاظ بملفاتها: {{files}}",
         restoreAction: "استعادة",
         unarchiveAction: "إلغاء الأرشفة",
         restoringTitle: "جارٍ استعادة مساحة العمل",
@@ -1513,6 +1515,12 @@ export const ar: TranslationResources = {
           deletedLines: "الخطوط المحذوفة{{count}}",
           unpushedCommit: "التزام{{count}}غير المدفوعة",
           unpushedCommits: "التزامات{{count}}غير المدفوعة",
+          uncommittedFiles: "{{changes}}: {{files}}",
+          ignoredFiles: "ملفات يتجاهلها Git: {{files}}",
+          filesAndMore: "{{files}} و{{count}} أخرى",
+          detachedCommit: "{{count}} commit غير موجود في أي فرع",
+          detachedCommits: "{{count}} commits غير موجودة في أي فرع",
+          unchecked: "تعذّر التحقق من كل شيء، لذا قد يُفقد المزيد",
         },
       },
       diff: {
@@ -1747,6 +1755,7 @@ export const ar: TranslationResources = {
   },
   sidebar: {
     factoryCard: en.sidebar.factoryCard,
+    threadFamily: en.sidebar.threadFamily,
     statusGroupAccessibility: "مجموعة {{label}}",
     statusBucket: {
       unfinished: "غير مكتمل",
@@ -1772,6 +1781,7 @@ export const ar: TranslationResources = {
       migratedFromDevTooltip: "محادثة مستوردة",
       pin: "تثبيت المحادثة",
       unpin: "إلغاء تثبيت المحادثة",
+      sortAutomatically: "ترتيب تلقائي",
       archive: "أرشفة المحادثة",
       archivedTitled: "تمت أرشفة “{{title}}”",
       archived: "تمت أرشفة المحادثة",

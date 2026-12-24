@@ -158,7 +158,7 @@ for (const entry of [
     settled: async (_creation: Awaited<ReturnType<typeof createCreationScenario>>) => {},
   },
   {
-    name: "new workspace",
+    name: "new thread",
     open: (creation: Awaited<ReturnType<typeof createCreationScenario>>) =>
       creation.openWorkspaceForm("local"),
     button: "Create",

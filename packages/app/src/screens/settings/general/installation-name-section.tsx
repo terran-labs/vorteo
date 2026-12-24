@@ -6,7 +6,6 @@ import { OwnerSettingsGate } from "@/components/settings/owner-lock";
 import { useMemo } from "react";
 import { SettingsCard, SettingsRow, SettingsSection } from "@/components/settings";
 import { AutoSaveField } from "@/components/settings/auto-save-field";
-import { SettingsAdvancedGroup } from "@/components/settings/advanced-group";
 import {
   DEFAULT_INSTALLATION_NAME,
   saveInstallationName,
@@ -54,13 +53,8 @@ function UnlockedInstallationNameSection() {
           />
         </SettingsRow>
         <TimeZoneRow />
+        <InstallationTypeRow />
       </SettingsCard>
-      {/* Stable or Lab is chosen once, so it waits behind Advanced. */}
-      <SettingsAdvancedGroup testID="settings-installation-advanced">
-        <SettingsCard>
-          <InstallationTypeRow />
-        </SettingsCard>
-      </SettingsAdvancedGroup>
     </SettingsSection>
   );
 }

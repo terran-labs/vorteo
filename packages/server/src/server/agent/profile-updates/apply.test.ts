@@ -457,7 +457,16 @@ describe("applying a saved profile's changes to its threads", () => {
     expect(config.model).toBe("claude-sonnet-4-6");
     expect(config.thinkingOptionId).toBe("high");
     expect(config.profileLaunch?.profile.uncappedWorkers).toBe(true);
-    expect(config.profileLaunch?.workers).toEqual([]);
+    // An empty list of links freezes no team: the thread keeps choosing its workers itself.
+    expect(config.profileLaunch?.workers).toBeUndefined();
+    const off = await evaluateThreadProfileUpdate({
+      agentId: "estimator-1",
+      config,
+      savedProfile: { ...savedProfile, delegation: "off" },
+    });
+    expect(off.item.helperCapsChanged).toBe(true);
+    applyEvaluatedProfileUpdateToConfig(config, off);
+    expect(config.profileLaunch?.profile.delegation).toBe("off");
     expect(config.quotaReserve).toEqual({
       policy: { kind: "off" },
       state: {

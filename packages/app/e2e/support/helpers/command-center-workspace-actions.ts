@@ -35,10 +35,10 @@ export async function openWorkspaceFromCommandCenter(
 }
 
 export async function expectDefaultWorkspaceActions(panel: Locator): Promise<void> {
-  await expect(panel.getByText("Workspace actions", { exact: true })).toBeVisible({
+  await expect(panel.getByText("Thread actions", { exact: true })).toBeVisible({
     timeout: 30_000,
   });
-  await expect(action(panel, "New agent")).toBeVisible();
+  await expect(action(panel, "New thread")).toBeVisible();
   await expect(action(panel, "Commit")).toBeVisible();
   await expect(action(panel, "Push")).toHaveCount(0);
   await expect(action(panel, "New terminal")).toHaveCount(0);

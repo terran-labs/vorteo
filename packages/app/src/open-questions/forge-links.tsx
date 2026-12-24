@@ -145,7 +145,7 @@ const styles = StyleSheet.create((theme) => ({
     paddingVertical: 3,
     borderRadius: theme.borderRadius.full,
     borderWidth: theme.borderWidth[1],
-    borderColor: theme.colors.border,
+    borderColor: theme.colors.controlBorder,
     backgroundColor: theme.colors.surface1,
   },
   chipPr: {

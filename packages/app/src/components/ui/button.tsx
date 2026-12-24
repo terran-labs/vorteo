@@ -29,7 +29,7 @@ import {
 } from "@/components/ui/control-geometry";
 import { isWeb } from "@/constants/platform";
 import { useIsOnSidebarSurface } from "@/styles/surface-backdrop";
-import { groupHoverStyle, hoverGroup, hoverStyle } from "@/styles/hover";
+import { filledHoverStyle, groupHoverStyle, hoverGroup, hoverStyle } from "@/styles/hover";
 import type { Theme } from "@/styles/theme";
 
 /** Hover is browser-owned CSS on this group, so it clears when the button moves away. */
@@ -142,8 +142,7 @@ const styles = StyleSheet.create((theme) => {
       borderColor: "transparent",
     },
     group: hoverGroup(BUTTON_HOVER_GROUP),
-    hoveredSolidOutline: hoverStyle({
-      backgroundColor: theme.colors.surface3,
+    hoveredSolidOutline: filledHoverStyle(theme, theme.colors.surface3, {
       borderColor: theme.colors.buttonOutlineBorder,
     }),
     hoveredGhost: hoverStyle({
@@ -158,14 +157,13 @@ const styles = StyleSheet.create((theme) => {
       backgroundColor: theme.colors.accentHover,
       borderColor: "transparent",
     }),
-    hoveredSolidSecondary: hoverStyle({
-      backgroundColor: theme.colors.surface4,
+    hoveredSolidSecondary: filledHoverStyle(theme, theme.colors.surface4, {
       borderColor: "transparent",
     }),
-    hoveredSolidDestructive: hoverStyle({
-      opacity: 0.9,
-      borderColor: "transparent",
-    }),
+    // Built-in appearances step the destructive colour as the accent does; plugin themes dim.
+    hoveredSolidDestructive: theme.appearance
+      ? hoverStyle({ backgroundColor: theme.colors.destructiveHover, borderColor: "transparent" })
+      : hoverStyle({ opacity: 0.9, borderColor: "transparent" }),
     pressed: {
       opacity: 0.85,
     },

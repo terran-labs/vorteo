@@ -68,6 +68,25 @@ nor send it, and updated clients ignore it from older daemons. A request from an
 workspace records that carry the flag still load, and the next write drops it. Remove the field
 after 2027-06-23 once the supported daemon and app floors omit it.
 
+### Daemon build revision
+
+`COMPAT(serverBuildRevision)`, added 2026-12-23: the optional `server_info.build` object carries
+the source `commit` a daemon was built from and, when its builder could count them, `ahead`, the
+commits it carries after the commit that set its version. It is display only and gates nothing:
+clients show the commit or count beside the Host version when present. Older daemons, checkouts
+and installer-built releases omit it, and older clients strip the unknown field. Keep it optional.
+
+### Optional worker links and explicit delegation off
+
+`COMPAT(workerFreeChoice)`, added 2026-12-23: the optional `server_info.features.workerFreeChoice`
+flag means the daemon reads a profile's empty `workerProfileIds` list like an absent one (no worker
+links, so each thread chooses its workers' profile or model) and stops a profile's threads from
+starting workers only when its optional `delegation` field is `"off"`. Older daemons ignore
+`delegation` and still read an empty list as delegation off, so clients offer the delegation
+switch, and describe an empty list as free choice, only when the flag is present. Threads frozen
+with an empty list before the change choose freely on an updated daemon without re-applying their
+profile. Remove the gate after 2027-06-23 once the supported daemon floor advertises the flag.
+
 ### Lean Factory discovery and owner actions
 
 The optional `server_info.features.factoryLean` flag means the daemon has native Lean read handlers
@@ -386,6 +405,8 @@ Only when the owner snapshot advertises `profileUnlink: true` can the editor POS
 - Confirm every deletion in a dialog that names the profile. Show the current impact before asking the owner to confirm. `requiresConfirmation: false` means only that no additional defaults or links change. A missing flag also requires confirmation. Discard the confirmation when the revision changes.
 - `delete` accepts those same inputs plus the confirmation. The coordinator recomputes the change and rejects a mismatch. It keeps true launch aliases protected. Removing the last member sets an explicit empty team, so the thread cannot acquire a wider choice of helpers.
 - The app shows no Undo control. The private owner recovery route `undo-delete` accepts the current `expectedRevision` and `operationId` from the optional `profileUndo` on the snapshot. Both writes return the updated snapshot including the list. A later edit closes the recovery window. A conflict requires a new read and confirmation.
+
+`COMPAT(profileReassign)`, added 2026-12-23. Only when the owner snapshot advertises `profileReassign: true` may `delete-preview` and `delete` carry the optional `replacementProfileId`; older coordinators parse those bodies strictly and refuse the key. With it, one save deletes the profile and moves its earlier ids, helper links and default to the replacement, and the deleted id becomes an earlier id of the replacement. The impact then carries the optional `replacement`, `movedEarlierIds` and, when the replacement cannot be a helper and the links are removed instead, `helperLinksRemoved`. The preview and the delete must name the same replacement, since the confirmation covers it. Without the flag, keep the original deletion and its refusal for a profile with earlier ids.
 
 The private record in `shared-profiles/deletions` precedes the pending list write. Only the corresponding committed state can activate the record. The coordinator keeps up to 50 receipts, pruning the oldest inactive receipts first and preserving the current recovery. Recovery checks the source bindings as well as the ordered list and groups. Restore affected profiles before rolling back to a daemon that cannot enforce empty teams.
 
@@ -800,9 +821,12 @@ folder and the next, pinned threads aside.
 - When `below` is no longer the folder above the entry, the saved order says where it stands. An
   edit that did not know the spot, such as an older client's, came between.
 - A folder made, moved or removed changes which folder some placed threads stand below. The client
-  that makes the edit also saves their spots, as drawn after it. A thread that a short list draws
-  above its number stays as many places short of it. A structural patch cannot carry spots, so
-  they follow in a patch of their own.
+  first saves the drawn order of every list the edit touches, then sends the edit, then the spots it
+  changes: a structural patch cannot carry them. A thread keeps the place it had among its
+  neighbours, also in the list it moves up to when its folder is removed. One that a short list
+  draws above its number stays as many places short of it, unless a thread that sorts follows it.
+- A spot sent for a list that does not name the thread changes nothing, and the thread keeps the
+  spot it had. That is what follows a removal the Host refused.
 - A client that knows no spots can drag a placed thread within its folder. It sees that move, while
   a client that knows spots keeps showing the old spot.
 
@@ -1080,3 +1104,7 @@ Daemons advertise `features.previewsChangedEvents` when `previews.changed` is a 
 ## Provider harness update notices
 
 `COMPAT(providerHarnessUpdates)`, added 2026-12-22: `ProviderCliUpdateSchema` gains optional `latestVersion` and `checkedAt` strings so the Host daemon can report upstream CLI harness updates across providers without hardcoding per-model minimum versions (`affectedModels` may be empty when an update is a general harness release). Older clients ignore the optional fields and continue rendering `cli`, `installedVersion`, and `instructions`; older daemons omit them and newer clients fall back to `affectedModels`. Remove the compatibility note after 2027-06-22.
+
+## Files an archive would lose
+
+`COMPAT(archiveLossCheck)`, added 2026-12-22: daemons advertise `features.archiveLossCheck` when they check a worktree for files that exist nowhere else before deleting it. It gates `workspace.archive.inspect.request`, a read-only question that answers with file names and counts, never contents, and the optional `worktreeFiles` on `archive_workspace_request` and `paseo_worktree_archive_request`: `keep` leaves the directory, `require_safe` refuses the archive when something would be lost, and `discard` deletes it anyway. Without the field, a daemon archives the record and leaves the directory on disk when something would be lost, so older clients cannot delete such files. Older daemons ignore the field and delete the directory as before; newer clients then warn only about uncommitted changes and unpushed commits. Remove the compatibility note after 2027-06-22.

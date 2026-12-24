@@ -108,14 +108,16 @@ afterEach(() => {
 it("checks both update sources and preserves the disclosure through polling", () => {
   const { rerender } = render(<SystemUpdatesRow />);
   expect(screen.queryByText("Vorteo update details")).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "Check" }));
+  fireEvent.click(screen.getByRole("button", { name: "Check for updates" }));
   expect(mocks.check).toHaveBeenCalledOnce();
   expect(mocks.checkApp).toHaveBeenCalledOnce();
   fireEvent.click(screen.getByRole("button", { name: "Updates" }));
   mocks.fetching = true;
   rerender(<SystemUpdatesRow />);
   expect(screen.getByText("Vorteo update details")).toBeTruthy();
-  expect(screen.getByRole("button", { name: "Check" }).hasAttribute("disabled")).toBe(true);
+  expect(screen.getByRole("button", { name: "Check for updates" }).hasAttribute("disabled")).toBe(
+    true,
+  );
   fireEvent.click(screen.getByRole("button", { name: "Release channel" }));
   expect(mocks.settings).toHaveBeenCalledWith({ releaseChannel: "beta" });
 });
@@ -133,7 +135,7 @@ it("requires confirmation before installing the app", async () => {
 it("checks the installation policy instead of the device channel when available", () => {
   mocks.policy = true;
   render(<SystemUpdatesRow />);
-  fireEvent.click(screen.getByRole("button", { name: "Check" }));
+  fireEvent.click(screen.getByRole("button", { name: "Check for updates" }));
   expect(mocks.checkInstallation).toHaveBeenCalledOnce();
   expect(mocks.check).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: "Updates" }));

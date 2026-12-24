@@ -109,7 +109,7 @@ function CombinedDashboard({
           ? ", most recently " + new Date(combined.latestObservedAt).toLocaleString()
           : "") +
         ". A project registered in both environments counts once in each. Lighter bars show " +
-        "partial environment coverage. Choose an environment to filter by workspace or thread."
+        "partial environment coverage. Choose an environment to filter by top-level thread or thread."
       }
     />
   );

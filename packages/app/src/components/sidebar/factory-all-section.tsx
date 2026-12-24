@@ -196,11 +196,7 @@ export const AllFactoriesSection = memo(function AllFactoriesSection({
   const anyQueue = summary.hasQueue;
   const selected = routeTarget !== null && routeTarget.projectId === null;
   return (
-    <PressHighlight
-      onPress={openOverview}
-      accessibilityRole="link"
-      accessibilityLabel={t("sidebar.factoryCard.allTitle")}
-      accessibilityState={selected ? SELECTED_STATE : undefined}
+    <View
       // One surface for the whole block: the folder row's geometry, hover and selected fills.
       style={[
         sidebarContainerRowStyles.row,
@@ -209,38 +205,46 @@ export const AllFactoriesSection = memo(function AllFactoriesSection({
         styles.summary,
         selected ? styles.selected : !touch && styles.hoverable,
       ]}
-      highlightStyle={sidebarContainerRowStyles.rowPressed}
-      testID="factory-global-summary"
     >
-      <View style={styles.heading}>
-        <SidebarLeadingSlot chevron={null}>{factoryIcon}</SidebarLeadingSlot>
-        <Text
-          style={[
-            sidebarContainerRowStyles.title,
-            selected ? styles.selectedTitle : sidebarContainerRowStyles.calmTitle,
-            styles.title,
-          ]}
-          numberOfLines={1}
-        >
-          {t("sidebar.factoryCard.allTitle")}
-        </Text>
-        <ThemedArrowRight size={14} uniProps={calmColor} />
-      </View>
-      <View style={styles.details}>
-        <Text style={styles.counts} numberOfLines={1}>
-          {t("projectFactory.scope.sidebarSummary", summary)}
-        </Text>
-        <Text style={styles.counts} numberOfLines={1}>
-          {anyQueue ? t("projectFactory.scope.pipelineSummary", pipeline) : null}
-        </Text>
-        {degraded ? <Text style={styles.counts}>{degraded}</Text> : null}
-        {errors.length > 0 ? (
-          <PressHighlight onPress={retry} accessibilityRole="button">
-            <Text style={styles.counts}>{t("projectFactory.scope.queueRetry")}</Text>
-          </PressHighlight>
-        ) : null}
-      </View>
-    </PressHighlight>
+      <PressHighlight
+        onPress={openOverview}
+        accessibilityRole="link"
+        accessibilityLabel={t("sidebar.factoryCard.allTitle")}
+        accessibilityState={selected ? SELECTED_STATE : undefined}
+        style={styles.overview}
+        highlightStyle={sidebarContainerRowStyles.rowPressed}
+        testID="factory-global-summary"
+      >
+        <View style={styles.heading}>
+          <SidebarLeadingSlot chevron={null}>{factoryIcon}</SidebarLeadingSlot>
+          <Text
+            style={[
+              sidebarContainerRowStyles.title,
+              selected ? styles.selectedTitle : sidebarContainerRowStyles.calmTitle,
+              styles.title,
+            ]}
+            numberOfLines={1}
+          >
+            {t("sidebar.factoryCard.allTitle")}
+          </Text>
+          <ThemedArrowRight size={14} uniProps={calmColor} />
+        </View>
+        <View style={styles.details}>
+          <Text style={styles.counts} numberOfLines={1}>
+            {t("projectFactory.scope.sidebarSummary", summary)}
+          </Text>
+          <Text style={styles.counts} numberOfLines={1}>
+            {anyQueue ? t("projectFactory.scope.pipelineSummary", pipeline) : null}
+          </Text>
+          {degraded ? <Text style={styles.counts}>{degraded}</Text> : null}
+        </View>
+      </PressHighlight>
+      {errors.length > 0 ? (
+        <PressHighlight style={styles.details} onPress={retry} accessibilityRole="button">
+          <Text style={styles.counts}>{t("projectFactory.scope.queueRetry")}</Text>
+        </PressHighlight>
+      ) : null}
+    </View>
   );
 });
 
@@ -264,6 +268,7 @@ const styles = StyleSheet.create((theme) => ({
     ...rowSurface(theme.colors.surfaceSidebarSelected),
   },
   selectedTitle: { color: theme.colors.foreground },
+  overview: { gap: theme.spacing[0.5] },
   heading: { flexDirection: "row", alignItems: "center", gap: theme.spacing[2] },
   title: { flex: 1 },
   // Lines start under the title: the leading slot plus the heading's gap.

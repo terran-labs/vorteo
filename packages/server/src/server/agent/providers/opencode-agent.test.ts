@@ -2753,7 +2753,9 @@ describe("OpenCode adapter startTurn error handling", () => {
         provider: "opencode",
         cwd,
         providerOptions: { permission: { task: "allow" } },
-        profileLaunch: { profile: { id: "solo", name: "Solo", provider: "opencode" }, workers: [] },
+        profileLaunch: {
+          profile: { id: "solo", name: "Solo", provider: "opencode", delegation: "off" },
+        },
       });
       try {
         const created = openCode.calls.sessionCreate[1] as {

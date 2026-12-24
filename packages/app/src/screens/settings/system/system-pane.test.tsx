@@ -10,7 +10,6 @@ const mocks = vi.hoisted(() => ({
   jobs: [] as { id: string; target: string; status: string; createdAt: string }[],
 }));
 vi.mock("../service-access-section", () => ({ ServiceAccessSection: () => null }));
-vi.mock("../blocked-work-review-card", () => ({ BlockedWorkReviewCard: () => null }));
 vi.mock("@/components/ui/scroll-view", () => ({
   ScrollView: ({ children }: { children: ReactNode }) => <div>{children}</div>,
 }));
@@ -89,12 +88,6 @@ vi.mock("@/components/adaptive-modal-sheet", () => ({
   AdaptiveModalSheet: ({ children, visible }: { children: ReactNode; visible: boolean }) =>
     visible ? <div>{children}</div> : null,
 }));
-vi.mock("@/components/ui/dropdown-menu", () => ({
-  DropdownMenu: ({ children }: { children: ReactNode }) => <div>{children}</div>,
-  DropdownMenuContent: () => null,
-  DropdownMenuItem: () => null,
-}));
-vi.mock("@/components/ui/dropdown-trigger", () => ({ DropdownTrigger: () => <span>More</span> }));
 vi.mock("@/desktop/components/desktop-updates-section", () => ({
   LocalDaemonSection: () => <span>Local controls</span>,
 }));

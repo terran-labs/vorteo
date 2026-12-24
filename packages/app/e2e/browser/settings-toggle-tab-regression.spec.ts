@@ -1,3 +1,4 @@
+import { DESKTOP_SETTINGS_URL } from "../support/helpers/app";
 import { revealSettingsLocation } from "../support/helpers/settings";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
 import { buildHostAgentDetailRoute, buildHostWorkspaceRoute } from "@/utils/host-routes";
@@ -143,7 +144,7 @@ test.describe("Settings toggle tab regression", () => {
       await expectAgentTabActive(page, secondAgent.id);
 
       await pressSettingsToggleShortcut(page);
-      await expect(page).toHaveURL(/\/settings(?:\/general)?$/);
+      await expect(page).toHaveURL(DESKTOP_SETTINGS_URL);
 
       await revealSettingsLocation(page, "chat.sending");
       const modifierLabel = process.platform === "darwin" ? "⌘" : "Ctrl";
@@ -210,7 +211,7 @@ test.describe("Settings toggle tab regression", () => {
 
       await startComposerFrameCapture(page);
       await pressSettingsToggleShortcut(page);
-      await expect(page).toHaveURL(/\/settings(?:\/general)?$/);
+      await expect(page).toHaveURL(DESKTOP_SETTINGS_URL);
       await pressSettingsToggleShortcut(page);
       await expect(page).not.toHaveURL(/\/settings(\/|$)/);
       await expect(input).toHaveValue("Keep this short draft in the composer");

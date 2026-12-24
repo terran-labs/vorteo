@@ -88,7 +88,7 @@ function SystemHostRow({
       <View style={settingsStyles.rowContent}>
         {labelled ? <Text style={settingsStyles.rowTitle}>{summary.label}</Text> : null}
         {summary.managed.length === 0 ? (
-          <Text style={settingsStyles.rowHint}>No system workspaces yet.</Text>
+          <Text style={settingsStyles.rowHint}>No system threads yet.</Text>
         ) : (
           summary.managed.map((link) => (
             <WorkspaceLink key={link.workspaceId} serverId={serverId} link={link} touch={touch} />

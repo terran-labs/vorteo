@@ -136,7 +136,7 @@ const SHORTCUT_HELP_SECTION_ORDER: readonly ShortcutSectionId[] = [
 
 const SHORTCUT_HELP_SECTION_TITLES: Record<ShortcutSectionId, string> = {
   general: "General",
-  workspaces: "Projects & Workspaces",
+  workspaces: "Projects & Threads",
   "tabs-panes": "Tabs & Panes",
   layout: "Layout",
   "agent-input": "Agent Input",
@@ -297,7 +297,7 @@ const SHORTCUT_BINDINGS: readonly ShortcutBinding[] = [
     help: {
       id: "new-workspace",
       section: "workspaces",
-      label: "New workspace",
+      label: "New thread",
     },
   },
   {
@@ -308,7 +308,7 @@ const SHORTCUT_BINDINGS: readonly ShortcutBinding[] = [
     help: {
       id: "new-workspace",
       section: "workspaces",
-      label: "New workspace",
+      label: "New thread",
     },
   },
 
@@ -347,7 +347,7 @@ const SHORTCUT_BINDINGS: readonly ShortcutBinding[] = [
     help: {
       id: "archive-workspace",
       section: "workspaces",
-      label: "Archive workspace",
+      label: "Archive thread",
     },
   },
   {
@@ -360,7 +360,7 @@ const SHORTCUT_BINDINGS: readonly ShortcutBinding[] = [
     help: {
       id: "archive-workspace",
       section: "workspaces",
-      label: "Archive workspace",
+      label: "Archive thread",
     },
   },
 
@@ -545,7 +545,7 @@ const SHORTCUT_BINDINGS: readonly ShortcutBinding[] = [
     help: {
       id: "workspace-jump-index",
       section: "workspaces",
-      label: "Jump to workspace",
+      label: "Jump to thread",
       defaultDisplayKeys: ["mod", "1-9"],
     },
   },
@@ -558,7 +558,7 @@ const SHORTCUT_BINDINGS: readonly ShortcutBinding[] = [
     help: {
       id: "workspace-jump-index",
       section: "workspaces",
-      label: "Jump to workspace",
+      label: "Jump to thread",
       defaultDisplayKeys: ["mod", "1-9"],
     },
   },
@@ -571,7 +571,7 @@ const SHORTCUT_BINDINGS: readonly ShortcutBinding[] = [
     help: {
       id: "workspace-jump-index",
       section: "workspaces",
-      label: "Jump to workspace",
+      label: "Jump to thread",
       defaultDisplayKeys: ["alt", "1-9"],
     },
   },
@@ -627,7 +627,7 @@ const SHORTCUT_BINDINGS: readonly ShortcutBinding[] = [
     help: {
       id: "workspace-prev",
       section: "workspaces",
-      label: "Previous workspace",
+      label: "Previous thread",
     },
   },
   {
@@ -639,7 +639,7 @@ const SHORTCUT_BINDINGS: readonly ShortcutBinding[] = [
     help: {
       id: "workspace-prev",
       section: "workspaces",
-      label: "Previous workspace",
+      label: "Previous thread",
     },
   },
   {
@@ -651,7 +651,7 @@ const SHORTCUT_BINDINGS: readonly ShortcutBinding[] = [
     help: {
       id: "workspace-next",
       section: "workspaces",
-      label: "Next workspace",
+      label: "Next thread",
     },
   },
   {
@@ -663,7 +663,7 @@ const SHORTCUT_BINDINGS: readonly ShortcutBinding[] = [
     help: {
       id: "workspace-next",
       section: "workspaces",
-      label: "Next workspace",
+      label: "Next thread",
     },
   },
   {
@@ -675,7 +675,7 @@ const SHORTCUT_BINDINGS: readonly ShortcutBinding[] = [
     help: {
       id: "workspace-prev",
       section: "workspaces",
-      label: "Previous workspace",
+      label: "Previous thread",
     },
   },
   {
@@ -687,7 +687,7 @@ const SHORTCUT_BINDINGS: readonly ShortcutBinding[] = [
     help: {
       id: "workspace-next",
       section: "workspaces",
-      label: "Next workspace",
+      label: "Next thread",
     },
   },
 

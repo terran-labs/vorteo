@@ -1,10 +1,10 @@
 import { useMemo } from "react";
 import { Animated, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
-import { projectIconRadius } from "@/components/project-icon-view";
+import { sidebarIndentStyle } from "@/components/sidebar/indent";
+import { useSidebarRowDensity } from "@/components/sidebar/use-sidebar-row-density";
 import { SkeletonPulse, useSkeletonPulse } from "@/components/ui/skeleton";
-
-const PROJECT_ICON_SIZE = 16;
+import { useVortonTouch } from "@/vorton-touch";
 
 const SECTION_OPACITIES: readonly number[] = [1, 0.7, 0.4];
 const SECTION_KEYS = SECTION_OPACITIES.map((_, i) => `skeleton-section-${i}`);
@@ -13,38 +13,49 @@ const ROW_KEYS_BY_SECTION: readonly (readonly string[])[] = SECTION_OPACITIES.ma
 );
 const ROW_TITLE_STYLE_KEYS = ["rowTitleLong", "rowTitleMedium", "rowTitleWide"] as const;
 
+// The loaded rows' own indents: a root folder row, and the thread lines one level inside it.
+const HEADER_INDENT = sidebarIndentStyle(0);
+const ROW_INDENT = sidebarIndentStyle(1);
+
 function SkeletonSection({
   pulse,
   sectionOpacity,
   sectionIdx,
+  touch,
 }: {
   pulse: Animated.Value;
   sectionOpacity: number;
   sectionIdx: number;
+  touch: boolean;
 }) {
+  // The folder row's density: its height and the space under it, as the loaded row reads them.
+  const density = useSidebarRowDensity();
   const sectionStyle = useMemo(
     () => [styles.section, { opacity: sectionOpacity }],
     [sectionOpacity],
   );
+  const headerStyle = useMemo(() => [styles.sectionHeader, density, HEADER_INDENT], [density]);
+  const rowStyle = useMemo(() => [styles.row, touch && styles.rowTouch, ROW_INDENT], [touch]);
   return (
     <View style={sectionStyle}>
-      <View style={styles.sectionHeader}>
-        <SkeletonPulse pulse={pulse} style={styles.chevron} />
-        <SkeletonPulse pulse={pulse} style={styles.projectIcon} />
+      <View style={headerStyle}>
+        <View style={styles.leadingSlot}>
+          <SkeletonPulse pulse={pulse} style={styles.folderIcon} />
+        </View>
         <SkeletonPulse pulse={pulse} style={styles.sectionTitle} />
       </View>
 
-      <View style={styles.rows}>
-        {ROW_KEYS_BY_SECTION[sectionIdx]?.map((key, rowIdx) => (
-          <View key={key} style={styles.row}>
+      {ROW_KEYS_BY_SECTION[sectionIdx]?.map((key, rowIdx) => (
+        <View key={key} style={rowStyle}>
+          <View style={styles.markSlot}>
             <SkeletonPulse pulse={pulse} style={styles.rowDot} />
-            <SkeletonPulse
-              pulse={pulse}
-              style={styles[ROW_TITLE_STYLE_KEYS[rowIdx % ROW_TITLE_STYLE_KEYS.length]]}
-            />
           </View>
-        ))}
-      </View>
+          <SkeletonPulse
+            pulse={pulse}
+            style={styles[ROW_TITLE_STYLE_KEYS[rowIdx % ROW_TITLE_STYLE_KEYS.length]]}
+          />
+        </View>
+      ))}
     </View>
   );
 }
@@ -58,6 +69,7 @@ export function SidebarAgentListSkeleton({
   testID?: string;
 } = {}) {
   const pulse = useSkeletonPulse();
+  const touch = useVortonTouch();
   const count = Math.max(1, Math.min(SECTION_OPACITIES.length, sections));
   const compact = count < SECTION_OPACITIES.length;
 
@@ -69,6 +81,7 @@ export function SidebarAgentListSkeleton({
           pulse={pulse}
           sectionOpacity={sectionOpacity}
           sectionIdx={sectionIdx}
+          touch={touch}
         />
       ))}
     </View>
@@ -90,26 +103,24 @@ const styles = StyleSheet.create((theme) => ({
     marginHorizontal: theme.spacing[2],
     marginBottom: theme.spacing[2],
   },
+  // A folder row: the density hook supplies its height, right padding and bottom margin.
   sectionHeader: {
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[2],
-    paddingVertical: theme.spacing[1.5],
-    paddingHorizontal: theme.spacing[2],
-    marginTop: theme.spacing[1],
-    marginBottom: theme.spacing[1],
   },
-  chevron: {
-    width: 12,
-    height: 12,
+  // The container rows' leading slot, holding the 14px folder glyph.
+  leadingSlot: {
+    width: theme.iconSize.md,
+    height: 20,
+    flexShrink: 0,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  folderIcon: {
+    width: 14,
+    height: 14,
     borderRadius: theme.borderRadius.sm,
-    backgroundColor: theme.colors.surface2,
-  },
-  projectIcon: {
-    width: PROJECT_ICON_SIZE,
-    height: PROJECT_ICON_SIZE,
-    // Matches the real icon it stands in for, so the skeleton doesn't change shape on load.
-    borderRadius: projectIconRadius(PROJECT_ICON_SIZE),
     backgroundColor: theme.colors.surface2,
   },
   sectionTitle: {
@@ -118,16 +129,22 @@ const styles = StyleSheet.create((theme) => ({
     borderRadius: theme.borderRadius.sm,
     backgroundColor: theme.colors.surface2,
   },
-  rows: {
-    gap: theme.spacing[1],
-  },
+  // A thread line: 28px in a docked frame, 32px floating, 44px on touch.
   row: {
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[2],
-    paddingVertical: theme.spacing[1.5],
-    paddingHorizontal: theme.spacing[2],
-    marginLeft: theme.spacing[2],
+    minHeight: theme.docked ? 28 : 32,
+    paddingRight: theme.spacing[2],
+  },
+  rowTouch: {
+    minHeight: 44,
+  },
+  markSlot: {
+    alignSelf: "stretch",
+    width: 16,
+    alignItems: "center",
+    justifyContent: "center",
   },
   rowDot: {
     width: 7,

@@ -85,7 +85,7 @@ export function WorkspaceLifecycleIndicators({
           <View
             style={styles.badgeSlot}
             accessible
-            accessibilityLabel={systemManaged ? SYSTEM_MANAGED_EXPLANATION : "Protected workspace"}
+            accessibilityLabel={systemManaged ? SYSTEM_MANAGED_EXPLANATION : "Protected thread"}
             testID={`workspace-shield-${workspace.workspaceId}`}
             tabIndex={focusPassiveMarks ? 0 : -1}
           >
@@ -100,7 +100,7 @@ export function WorkspaceLifecycleIndicators({
         <IndicatorTooltip label={label}>
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel={`${label} workspace. Open schedules`}
+            accessibilityLabel={`${label} thread. Open schedules`}
             style={[styles.badgeSlot, touch && styles.touchTarget]}
             testID={`workspace-scheduled-${workspace.workspaceId}`}
             onPress={openSchedules}

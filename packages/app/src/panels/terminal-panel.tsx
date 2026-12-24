@@ -99,7 +99,7 @@ function TerminalPanel() {
   if (!workspaceDirectory) {
     return (
       <View style={CENTERED_PADDED_STYLE}>
-        <Text>Workspace directory not found.</Text>
+        <Text>Thread directory not found.</Text>
       </View>
     );
   }

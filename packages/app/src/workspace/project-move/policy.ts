@@ -8,9 +8,9 @@ export function projectMoveBlockedReason(
 ): string | null {
   if (systemManaged) return `${SYSTEM_MANAGED_EXPLANATION}. It stays in the Vorteo System project.`;
   if (workspace?.factoryMembership)
-    return "This workspace is managed by Factory and belongs to its installed project. It cannot be moved independently.";
+    return "This thread is managed by Factory and belongs to its installed project. It cannot be moved independently.";
   if (workspace?.protected)
-    return "This workspace is protected. Turn off protection in Workspace actions before moving it.";
+    return "This thread is protected. Turn off protection in Thread actions before moving it.";
   return null;
 }
 

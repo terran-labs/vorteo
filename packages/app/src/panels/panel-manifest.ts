@@ -124,6 +124,14 @@ const manifests = {
     compactSheet: null,
     resourceKey: () => "shared_files",
   },
+  artifact_preview: {
+    kind: "artifact_preview",
+    supportedHosts: ["main"],
+    showCloseButton: true,
+    singleton: false,
+    compactSheet: null,
+    resourceKey: (target) => target.versionId,
+  },
   file: {
     kind: "file",
     supportedHosts: ["main", "explorer"],

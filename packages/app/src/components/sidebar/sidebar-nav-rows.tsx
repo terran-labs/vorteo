@@ -44,27 +44,43 @@ interface SidebarNavRowsProps extends SidebarNavRowProps {
   firstRowTrailing?: ReactNode;
 }
 
-/**
- * Global dashboard, history, and schedules navigation plus any configured plugin header items.
- */
-export function SidebarNavRows({ style, onBeforeNavigate, firstRowTrailing }: SidebarNavRowsProps) {
+export type SidebarPageId = "dashboard" | "history" | "schedules";
+
+/** The global page rows the sidebar lists, in order. */
+export function useSidebarPageRows(): readonly SidebarPageId[] {
   const { items } = useSidebarNavItems("header");
   // A docked frame keeps History and Schedules in its toolbar.
   const docked = useIsDockedChrome();
   // With Home links as icons, Dashboard, History and Schedules are icons in the Home bar.
   const { dashboardRow } = resolveHomeLinksParts({ homeLinks: useLayoutSetting("homeLinks") });
+  return useMemo(() => {
+    if (!dashboardRow) return [];
+    const hidden = (id: BuiltinSidebarNavId) =>
+      items.some((item) => item.kind === "builtin" && item.id === id && !item.visible);
+    const pages: SidebarPageId[] = ["dashboard"];
+    if (!docked && !hidden("history")) pages.push("history");
+    if (!docked && !hidden("schedules")) pages.push("schedules");
+    return pages;
+  }, [dashboardRow, docked, items]);
+}
+
+const PAGE_ROWS: Record<SidebarPageId, ComponentType<SidebarNavRowProps>> = {
+  dashboard: DashboardSidebarRow,
+  history: HistoryPageRow,
+  schedules: SchedulesPageRow,
+};
+
+/**
+ * Global dashboard, history, and schedules navigation plus any configured plugin header items.
+ */
+export function SidebarNavRows({ style, onBeforeNavigate, firstRowTrailing }: SidebarNavRowsProps) {
+  const { items } = useSidebarNavItems("header");
+  const pages = useSidebarPageRows();
 
   const visibleItems = useMemo(
     () => items.filter((item) => item.visible && !(item.kind === "builtin")),
     [items],
   );
-  const hiddenBuiltinIds = useMemo(() => {
-    const hidden = new Set<BuiltinSidebarNavId>();
-    for (const item of items) {
-      if (item.kind === "builtin" && !item.visible) hidden.add(item.id);
-    }
-    return hidden;
-  }, [items]);
   const groupRef = useRef<View | null>(null);
 
   const rows = visibleItems.map((item) => {
@@ -82,14 +98,9 @@ export function SidebarNavRows({ style, onBeforeNavigate, firstRowTrailing }: Si
     const Row = BUILTIN_ROWS[item.id];
     return <Row key={item.key} onBeforeNavigate={onBeforeNavigate} />;
   });
-  if (dashboardRow) {
-    rows.push(<DashboardSidebarRow key="dashboard" onBeforeNavigate={onBeforeNavigate} />);
-    if (!docked && !hiddenBuiltinIds.has("history")) {
-      rows.push(<HistoryPageRow key="history" onBeforeNavigate={onBeforeNavigate} />);
-    }
-    if (!docked && !hiddenBuiltinIds.has("schedules")) {
-      rows.push(<SchedulesPageRow key="schedules" onBeforeNavigate={onBeforeNavigate} />);
-    }
+  for (const page of pages) {
+    const Row = PAGE_ROWS[page];
+    rows.push(<Row key={page} onBeforeNavigate={onBeforeNavigate} />);
   }
   if (rows.length === 0) return null;
   const [firstRow, ...restRows] = rows;

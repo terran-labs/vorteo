@@ -50,7 +50,7 @@ test.describe("New tab keyboard launcher", () => {
 
       const launcher = visibleNewTabPanel(page);
       await expect(launcher).toBeVisible({ timeout: 30_000 });
-      await expectLauncherSelection(launcher, "Agent");
+      await expectLauncherSelection(launcher, "Thread");
 
       await page.keyboard.press("ArrowDown");
       await expectLauncherSelection(launcher, "Terminal");

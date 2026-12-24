@@ -3,8 +3,6 @@ import type { ProfileLibrary } from "@getpaseo/protocol/agent-profile";
 import {
   InstallationProfilesSnapshotSchema,
   ProfileDeleteImpactSchema,
-  type InstallationProfilesSnapshot,
-  type ProfileDeleteImpact,
 } from "@getpaseo/protocol/execution-installation";
 import { OwnerAccessExpired } from "./client";
 
@@ -35,7 +33,18 @@ export class ProfileLibraryRefused extends Error {
 
 const ErrorBody = z.object({ error: z.string(), profileId: z.string().optional() });
 
-export type DeletionImpact = ProfileDeleteImpact;
+// COMPAT(profileReassign): added 2026-12-23. A Host that can move a deleted profile's
+// references to another profile says so on the list; older Hosts leave these fields out.
+const SnapshotSchema = InstallationProfilesSnapshotSchema.extend({
+  profileReassign: z.boolean().optional(),
+});
+const ImpactSchema = ProfileDeleteImpactSchema.extend({
+  helperLinksRemoved: z.boolean().optional(),
+});
+export type ProfileLibrarySnapshot = z.infer<typeof SnapshotSchema>;
+
+/** What a deletion changes, with the profile its references move to when one was chosen. */
+export type DeletionImpact = z.infer<typeof ImpactSchema> & { replacementProfileId?: string };
 
 /** The coordinator cannot answer now (503); a later read may succeed. */
 export class ProfileLibraryUnavailable extends Error {}
@@ -79,9 +88,9 @@ async function request(
 export async function requestProfileLibrary(
   save?: { expectedRevision: number; library: ProfileLibrary; preserveWorkerSettings?: true },
   fetcher: typeof fetch = fetch,
-): Promise<InstallationProfilesSnapshot> {
+): Promise<ProfileLibrarySnapshot> {
   const answer = await request(save ? "library" : "read", save ?? {}, fetcher);
-  return InstallationProfilesSnapshotSchema.parse(answer);
+  return SnapshotSchema.parse(answer);
 }
 
 /** COMPAT(profileUnlink): only called when the snapshot advertises `profileUnlink`. */
@@ -89,25 +98,29 @@ export async function previewProfileDeletion(
   profileId: string,
   expectedRevision: number,
   fetcher: typeof fetch = fetch,
+  /** Only for a Host that advertises `profileReassign`; an older one refuses the request. */
+  replacementProfileId?: string,
 ): Promise<DeletionImpact> {
-  const answer = await request("delete-preview", { profileId, expectedRevision }, fetcher);
-  const impact = ProfileDeleteImpactSchema.parse(answer);
+  const move = replacementProfileId ? { replacementProfileId } : {};
+  const answer = await request("delete-preview", { profileId, expectedRevision, ...move }, fetcher);
+  const impact = ImpactSchema.parse(answer);
   if (impact.target.id !== profileId || impact.revision !== expectedRevision) {
     throw new ProfileLibraryChanged();
   }
-  return impact;
+  return { ...impact, ...move };
 }
 
 export async function commitProfileDeletion(
   impact: DeletionImpact,
   fetcher: typeof fetch = fetch,
-): Promise<InstallationProfilesSnapshot> {
+): Promise<ProfileLibrarySnapshot> {
   const body = {
     profileId: impact.target.id,
     expectedRevision: impact.revision,
     confirmation: impact.confirmation,
+    ...(impact.replacementProfileId ? { replacementProfileId: impact.replacementProfileId } : {}),
   };
-  const saved = InstallationProfilesSnapshotSchema.parse(await request("delete", body, fetcher));
+  const saved = SnapshotSchema.parse(await request("delete", body, fetcher));
   if (!saved.profileLibrary) {
     throw new ProfileLibraryUnavailable("Reload agent profiles to check the deletion.");
   }

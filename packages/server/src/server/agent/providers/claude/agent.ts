@@ -113,6 +113,7 @@ import {
 import {
   type ClaudeAdvertisedModel,
   getCachedDiscoveredClaudeModels,
+  getDiscoveredClaudeModelInfo,
   loadClaudeDiscoveryCache,
   recordObservedClaudeContextWindow,
 } from "./discovery-cache.js";
@@ -3249,7 +3250,10 @@ class ClaudeAgentSession implements AgentSession {
 
   constructor(config: ClaudeAgentConfig, options: ClaudeAgentSessionOptions) {
     this.config = config;
-    assertClaudeThinkingOptionSupported(config.model, config.thinkingOptionId);
+    // A saved thread opens even at a level its model has since lost; its next start replaces it.
+    if (!options.handle) {
+      assertClaudeThinkingOptionSupported(config.model, config.thinkingOptionId);
+    }
     this.launchEnv = options.launchEnv;
     this.agentId = options.agentId;
     this.defaults = options.defaults;
@@ -3675,7 +3679,7 @@ class ClaudeAgentSession implements AgentSession {
     }
 
     this.config.thinkingOptionId = resolution.fallbackThinkingOptionId;
-    this.queryRestartNeeded = true;
+    if (this.query) this.queryRestartNeeded = true;
     this.pushEvent({
       type: "thinking_option_changed",
       provider: "claude",
@@ -4599,6 +4603,9 @@ class ClaudeAgentSession implements AgentSession {
     await this.ensureHistoryReady();
     this.assertOpen();
     this.adoptUpgradedSignIn();
+    // Until Claude Code has reported the model, its options are a guess: keep the saved level.
+    if (getDiscoveredClaudeModelInfo(this.config.model))
+      this.reconcileThinkingOptionForModel(this.config.model ?? null);
     const launchCredential = await this.resolveLaunchCredential();
     this.assertOpen();
     const credentialDigest = launchCredential.digest;
@@ -4773,11 +4780,13 @@ class ClaudeAgentSession implements AgentSession {
     effort: ClaudeOptions["effort"];
     ultracode: boolean;
   } {
-    const thinkingOptionId =
-      this.config.thinkingOptionId && this.config.thinkingOptionId !== "default"
-        ? this.config.thinkingOptionId
-        : undefined;
-    assertClaudeThinkingOptionSupported(this.config.model, thinkingOptionId);
+    const { thinkingOptionId: saved } = this.config;
+    let thinkingOptionId = saved && saved !== "default" ? saved : undefined;
+    // This start only: ensureQuery replaces the saved level once the model's options are known.
+    if (thinkingOptionId === CLAUDE_DISABLED_THINKING_OPTION_ID) {
+      const off = resolveClaudeDisabledThinkingForModel(this.config.model);
+      if (!off.supported) thinkingOptionId = off.fallbackThinkingOptionId;
+    }
     if (thinkingOptionId === CLAUDE_DISABLED_THINKING_OPTION_ID) {
       return { thinking: { type: "disabled" }, effort: undefined, ultracode: false };
     }

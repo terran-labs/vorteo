@@ -683,7 +683,7 @@ const styles = StyleSheet.create((theme) => {
     },
     diffContainer: {
       borderWidth: theme.borderWidth[1],
-      borderColor: theme.colors.border,
+      borderColor: theme.colors.controlBorder,
       borderRadius: theme.borderRadius.base,
       overflow: "hidden",
       backgroundColor: theme.colors.surface2,
@@ -709,7 +709,7 @@ const styles = StyleSheet.create((theme) => {
     },
     scrollArea: {
       borderWidth: theme.borderWidth[1],
-      borderColor: theme.colors.border,
+      borderColor: theme.colors.controlBorder,
       borderRadius: theme.borderRadius.base,
       backgroundColor: theme.colors.surface2,
     },
@@ -733,7 +733,7 @@ const styles = StyleSheet.create((theme) => {
     },
     jsonScroll: {
       borderWidth: theme.borderWidth[1],
-      borderColor: theme.colors.border,
+      borderColor: theme.colors.controlBorder,
       borderRadius: theme.borderRadius.base,
       backgroundColor: theme.colors.surface2,
     },

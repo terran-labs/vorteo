@@ -38,6 +38,7 @@ import {
   type PreviewBrokerStatus,
 } from "./preview-broker-status.js";
 import { readWorkspacePreviewOriginsChecked } from "./workspace-preview-origin.js";
+import { describeWorktreeLoss, findWorktreeLoss, type WorktreeLoss } from "./worktree-loss.js";
 
 export type ActiveWorkspaceRef = Pick<
   PersistedWorkspaceRecord,
@@ -113,14 +114,22 @@ export interface ArchiveResult {
   archivedWorkspaceIds: string[];
   removedDirectory: boolean;
   // Set when the record archived but its worktree directory was left on
-  // disk because no ownership proof held for it. The directory is never
-  // deleted in that case; the path and reason surface here and in the log.
+  // disk because no ownership proof held for it, or because deleting it would
+  // lose something. The path and reason surface here and in the log.
   directoryLeftBehind?: { path: string; reason: string };
 }
+
+// What happens to the worktree directory once no workspace uses it. Without one, the directory
+// is deleted only when that loses nothing, and otherwise left on disk.
+// - "keep": leave it on disk.
+// - "require_safe": archive nothing and throw WorktreeLossError when deleting it loses something.
+// - "discard": delete it whatever it holds. Only after a person or an explicit option said so.
+export type WorktreeFilesPolicy = "keep" | "require_safe" | "discard";
 
 export interface ArchiveByScopeRequest {
   scope: ArchiveScope;
   requestId: string;
+  worktreeFiles?: WorktreeFilesPolicy;
   assertEmpty?: () => Promise<void>;
   // Runs inside each target record's lifecycle lock, before any of its threads, terminals or
   // the record itself are archived. A throw refuses that record. Unlike assertEmpty, a record
@@ -136,6 +145,17 @@ export class ArchiveChecksConflictError extends Error {
       "An archive request may carry assertEmpty or assertNoThreads, not both, so nothing was archived.",
     );
     this.name = "ArchiveChecksConflictError";
+  }
+}
+
+export class WorktreeLossError extends Error {
+  readonly code = "worktree_loss";
+  readonly loss: WorktreeLoss;
+
+  constructor(loss: WorktreeLoss) {
+    super(`${describeWorktreeLoss(loss)}, so nothing was archived.`);
+    this.name = "WorktreeLossError";
+    this.loss = loss;
   }
 }
 
@@ -255,6 +275,13 @@ async function archiveByScopeWithPriority(
   const target = await resolveArchiveTarget(dependencies, request.scope);
   const targetWorkspaceIds = target.workspaceIds;
 
+  if (request.worktreeFiles === "require_safe") {
+    const loss = await findTargetLoss(dependencies, target);
+    if (loss) {
+      throw new WorktreeLossError(loss);
+    }
+  }
+
   await stopWorkspaceSetups(dependencies, target.setupWorkspaceIds, request.requestId);
 
   if (targetWorkspaceIds.length > 0) {
@@ -298,7 +325,7 @@ async function archiveByScopeWithPriority(
       }
     }
 
-    if (target.backing !== null) {
+    if (target.backing !== null && request.worktreeFiles !== "keep") {
       const removal = await maybeRemoveDirectory(
         dependencies,
         request,
@@ -321,6 +348,63 @@ async function archiveByScopeWithPriority(
       await dependencies.emitWorkspaceUpdatesForWorkspaceIds(targetWorkspaceIds);
     }
   }
+}
+
+type ArchiveInspectionDependencies = Pick<
+  ArchiveDependencies,
+  "paseoHome" | "paseoWorktreesBaseRoot" | "getWorkspace" | "listActiveWorkspaces" | "sessionLogger"
+>;
+
+/** What archiving this workspace would delete for good, or null when nothing. Changes nothing. */
+export async function inspectWorkspaceArchive(
+  dependencies: ArchiveInspectionDependencies,
+  workspaceId: string,
+): Promise<WorktreeLoss | null> {
+  const workspace = await dependencies.getWorkspace?.(workspaceId);
+  if (!workspace) {
+    throw new Error(`Workspace not found: ${workspaceId}`);
+  }
+  // A person is waiting for the answer.
+  return runWithGitCommandPriority("high", async () =>
+    findTargetLoss(dependencies, {
+      backing: await resolveWorkspaceBackingDirectory(workspace, dependencies),
+      workspaceIds: [workspaceId],
+    }),
+  );
+}
+
+// Null as well when the archive leaves the directory alone: it is not Vorteo's to delete, or
+// another workspace keeps using it.
+async function findTargetLoss(
+  dependencies: ArchiveInspectionDependencies,
+  target: Pick<ArchiveTarget, "backing" | "workspaceIds">,
+): Promise<WorktreeLoss | null> {
+  const { backing } = target;
+  if (!backing?.isPaseoOwnedWorktree) {
+    return null;
+  }
+  const remaining = (await dependencies.listActiveWorkspaces()).filter(
+    (workspace) => !target.workspaceIds.includes(workspace.workspaceId),
+  );
+  if (!(await isDirectoryUnreferenced(remaining, backing.path, dependencies))) {
+    return null;
+  }
+  return findBackingLoss(dependencies, backing);
+}
+
+function findBackingLoss(
+  dependencies: Pick<ArchiveDependencies, "sessionLogger">,
+  backing: BackingDirectory,
+): Promise<WorktreeLoss | null> {
+  return findWorktreeLoss({
+    worktree: backing.path,
+    mainCheckout: backing.mainRepoRoot,
+    onError: (error) =>
+      dependencies.sessionLogger?.debug(
+        { err: error, targetPath: backing.path },
+        "Worktree files could not all be checked",
+      ),
+  });
 }
 
 async function resolveWorkspaceArchiveTarget(
@@ -853,7 +937,7 @@ async function archiveTargetRecords(
 
 async function maybeRemoveDirectory(
   dependencies: ArchiveDependencies,
-  request: Pick<ArchiveByScopeRequest, "requestId">,
+  request: Pick<ArchiveByScopeRequest, "requestId" | "worktreeFiles">,
   target: ArchiveTarget,
   archivedWorkspaceIds: string[],
 ): Promise<{
@@ -920,14 +1004,28 @@ async function maybeRemoveDirectory(
 
 async function removeUnreferencedDirectory(
   dependencies: ArchiveDependencies,
-  request: Pick<ArchiveByScopeRequest, "requestId">,
+  request: Pick<ArchiveByScopeRequest, "requestId" | "worktreeFiles">,
   backing: BackingDirectory,
-): Promise<{ removedDirectory: boolean }> {
+): Promise<Pick<ArchiveResult, "removedDirectory" | "directoryLeftBehind">> {
   await assertBackingNotFactoryManaged(dependencies, backing);
   // Every active workspace on this folder keeps it, one restored since the archive included.
   const remainingActive = await dependencies.listActiveWorkspaces();
   if (!(await isDirectoryUnreferenced(remainingActive, backing.path, dependencies))) {
     return { removedDirectory: false };
+  }
+
+  // After teardown, so a file it wrote counts too, and whatever the caller asked first.
+  const loss =
+    request.worktreeFiles === "discard" ? null : await findBackingLoss(dependencies, backing);
+  if (loss) {
+    dependencies.sessionLogger?.warn(
+      { targetPath: backing.path, requestId: request.requestId },
+      "Worktree directory left in place during archive: deleting it would lose files",
+    );
+    return {
+      removedDirectory: false,
+      directoryLeftBehind: { path: backing.path, reason: describeWorktreeLoss(loss) },
+    };
   }
 
   try {

@@ -4,6 +4,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useSyncExternalStore,
   type ReactNode,
 } from "react";
@@ -25,11 +26,18 @@ import {
   setAllFoldersCollapsedPatch,
   type FolderSidebarActions,
 } from "@/folders-view/model/actions";
-import type { FolderTree, FolderTreeFolderNode } from "@/folders-view/model/rows";
+import {
+  folderViewThreadKey,
+  threadsWithHelpers,
+  type FolderTree,
+  type FolderTreeFolderNode,
+} from "@/folders-view/model/rows";
 import { findTidyCandidates, type TidyPlan } from "@/folders-view/model/tidy";
 import {
   readTreeState,
+  treeContainerKey,
   treeFolderIdForProject,
+  treeThreadEntry,
   type ThreadRef,
   type TreeState,
 } from "@/folders-view/model/tree-wire";
@@ -37,6 +45,11 @@ import type {
   SidebarProjectEntry,
   SidebarWorkspaceEntry,
 } from "@/hooks/sidebar-workspaces-view-model";
+import {
+  readThreadPinnedAtLabel,
+  resolveEffectiveThreadPinnedAt,
+  usePinnedThreadOptimisticStore,
+} from "@/hooks/use-sidebar-thread-pins";
 import { canCreateWorktreeForProjectKind } from "@/projects/host-projects";
 import {
   readExecutionInstallation,
@@ -73,7 +86,11 @@ import {
   useFolderTidyNoticeState,
   useTidyNoticeDismissal,
 } from "./folder-requests";
-import { FolderThreadContextMenuBody, FolderThreadMenu } from "./folder-thread-menu";
+import {
+  FolderThreadContextMenuBody,
+  FolderThreadMenu,
+  type FolderThreadFamily,
+} from "./folder-thread-menu";
 import type { FolderThreadMenuState } from "./folder-thread-line";
 import { MoveThreadButton } from "./move-thread-button";
 import { archiveAwareToasts, liveArchiveToasts, showHeld } from "./toast-wait";
@@ -247,6 +264,18 @@ function currentTitle(thread: ThreadRef): string | null {
   return agent?.title ?? null;
 }
 
+function takesPlace({ serverId, threadId }: ThreadRef): boolean {
+  const agent = useSessionStore.getState().sessions[serverId]?.agents.get(threadId);
+  if (!agent || agent.archivedAt) return false;
+  const pinnedAt = resolveEffectiveThreadPinnedAt({
+    serverId,
+    agentId: threadId,
+    serverPinnedAt: readThreadPinnedAtLabel(agent.labels),
+    overrides: usePinnedThreadOptimisticStore.getState().overrides,
+  });
+  return pinnedAt === null;
+}
+
 function isStoredFolder(folderId: string): boolean {
   return useSidebarFolderStore.getState().treeFolders?.[folderId] !== undefined;
 }
@@ -265,6 +294,7 @@ const liveUndoPorts: UndoLastTidyPorts = {
   waitForAnswer: waitForSidebarSynced,
   isStored: isStoredFolder,
   currentTitle,
+  takesPlace,
   readState: () => readTreeState(useSidebarFolderStore.getState()),
   newEditId,
   whenSetupSettled: whenFolderSetupSettled,
@@ -275,14 +305,22 @@ const liveUndoPorts: UndoLastTidyPorts = {
   readKept: readLastTidyUndo,
 };
 
-function tidyRunPorts(toast: ToastApi): TidyRunPorts {
+function tidyRunPorts(toast: ToastApi, actions: FolderSidebarActions): TidyRunPorts {
   // Every message waits behind a thread archive's Undo, in the order it was asked for.
   const messages = archiveAwareToasts(toast);
   return {
-    effects: liveUndoPorts.effects,
+    effects: {
+      ...liveTidyEffects,
+      commit(patch) {
+        // The removal goes the way of every folder edit, so no thread around it changes places.
+        if (patch.removeExpecting === undefined) liveTidyEffects.commit(patch);
+        else if (!actions.removeFolders(patch)) throw new Error("The folder edits are on hold");
+      },
+    },
     waitForAnswer: liveUndoPorts.waitForAnswer,
     isStored: liveUndoPorts.isStored,
     currentTitle: liveUndoPorts.currentTitle,
+    takesPlace: liveUndoPorts.takesPlace,
     readState: liveUndoPorts.readState,
     newEditId: liveUndoPorts.newEditId,
     whenSetupSettled: liveUndoPorts.whenSetupSettled,
@@ -387,6 +425,24 @@ export interface FolderRequestControls {
   notices: ReactNode;
 }
 
+/** Each thread's place among the threads drawn with it: what it holds and what it is under. */
+function folderThreadFamilies(
+  tree: FolderTree<FolderSidebarThread>,
+): Map<string, FolderThreadFamily> {
+  const families = new Map<string, FolderThreadFamily>();
+  for (const [key, { node }] of threadsWithHelpers(tree)) {
+    families.set(key, { ...families.get(key), threadKey: key, holdsThreads: true });
+    for (const helper of node.helpers) {
+      families.set(helper.key, {
+        ...families.get(helper.key),
+        threadKey: helper.key,
+        starter: { title: node.thread.title?.trim() ?? "" },
+      });
+    }
+  }
+  return families;
+}
+
 /** A failed edit's error toast, except while a set-up holds edits: the paused line says why. */
 function useEditFailedToast(): () => void {
   const toast = useToast();
@@ -447,6 +503,8 @@ export function useFolderRequestControls({
     }
     return { collapsibleIds, anyExpanded };
   }, [tree.folders]);
+  const latestTree = useRef(tree);
+  latestTree.current = tree;
   const setAllFoldersCollapsed = useCallback(
     (collapsed: boolean) => {
       if (isFolderSetupInFlight()) return;
@@ -457,7 +515,9 @@ export function useFolderRequestControls({
       );
       if (patch) commitSidebarPatch(patch);
       useSidebarSubagentFoldStore.getState().setAllOverrides(!collapsed);
-      if (!collapsed) useFolderThreadFoldStore.getState().clear();
+      const folds = useFolderThreadFoldStore.getState();
+      if (collapsed) folds.foldAll();
+      else folds.unfold([...threadsWithHelpers(latestTree.current).keys()]);
       if (collapsed) {
         useSidebarThreadFoldStore.getState().clearAllWorkspaceThreads();
       }
@@ -530,7 +590,22 @@ export function useFolderRequestControls({
     (parentId: string | null) => <NewButton parentId={parentId} onNew={handlers.onNew} />,
     [handlers],
   );
+  const threadSorter = useCallback(
+    (thread: FolderSidebarThread) => {
+      const ref = { serverId: thread.serverId, threadId: thread.id };
+      const entry = treeThreadEntry(ref.serverId, ref.threadId);
+      const container = treeContainerKey(tree.folderOfThread.get(entry) ?? null);
+      // A pinned thread stands first whatever its spot; the spot waits until it is unpinned.
+      if (tree.pinned.has(entry) || treeState.treeSpots[entry]?.container !== container)
+        return undefined;
+      return () => {
+        if (!actions.sortThread(ref)) onFailed();
+      };
+    },
+    [actions, onFailed, tree, treeState.treeSpots],
+  );
   const docked = useIsDockedChrome();
+  const threadFamilies = useMemo(() => folderThreadFamilies(tree), [tree]);
   const renderThreadMenu = useCallback(
     (thread: FolderSidebarThread, title: string, state: FolderThreadMenuState) => {
       if (thread.archived) return null;
@@ -547,6 +622,7 @@ export function useFolderRequestControls({
       const workspace = workspaceBySpaceKey.get(`${thread.serverId}:${thread.spaceId}`);
       const projectKey = thread.projectKey ?? workspace?.projectViewKey ?? null;
       const projectName = projectKey ? (projectNames.get(projectKey) ?? "") : "";
+      const family = threadFamilies.get(folderViewThreadKey(thread));
       return (
         <FolderThreadMenu
           serverId={thread.serverId}
@@ -555,20 +631,31 @@ export function useFolderRequestControls({
           workspace={workspace}
           projectKey={projectKey}
           projectName={projectName}
-          canMoveToFolder={threadFoldersSupported}
+          canMoveToFolder={threadFoldersSupported && !family?.starter}
           onMoveToFolder={handlers.onMoveThread}
+          onSortAutomatically={family?.starter ? undefined : threadSorter(thread)}
+          family={family}
           open={state.open}
           onOpenChange={state.onOpenChange}
         />
       );
     },
-    [docked, handlers, projectNames, threadFoldersSupported, workspaceBySpaceKey],
+    [
+      docked,
+      handlers,
+      projectNames,
+      threadFamilies,
+      threadFoldersSupported,
+      threadSorter,
+      workspaceBySpaceKey,
+    ],
   );
   const renderThreadContextMenu = useCallback(
     (thread: FolderSidebarThread, title: string) => {
       const workspace = workspaceBySpaceKey.get(`${thread.serverId}:${thread.spaceId}`);
       const projectKey = thread.projectKey ?? workspace?.projectViewKey ?? null;
       const projectName = projectKey ? (projectNames.get(projectKey) ?? "") : "";
+      const family = threadFamilies.get(folderViewThreadKey(thread));
       return {
         workspace,
         width: workspace ? 260 : 220,
@@ -580,13 +667,22 @@ export function useFolderRequestControls({
             workspace={workspace}
             projectKey={projectKey}
             projectName={projectName}
-            canMoveToFolder={threadFoldersSupported && !thread.archived}
+            canMoveToFolder={threadFoldersSupported && !thread.archived && !family?.starter}
             onMoveToFolder={handlers.onMoveThread}
+            onSortAutomatically={family?.starter ? undefined : threadSorter(thread)}
+            family={family}
           />
         ),
       };
     },
-    [handlers, projectNames, threadFoldersSupported, workspaceBySpaceKey],
+    [
+      handlers,
+      projectNames,
+      threadFamilies,
+      threadFoldersSupported,
+      threadSorter,
+      workspaceBySpaceKey,
+    ],
   );
   const notices = useMemo(() => (setupInFlight ? <PausedEditsLine /> : null), [setupInFlight]);
   return {
@@ -627,7 +723,10 @@ export function useFolderDialogHost({
     (result: { undo: () => Promise<boolean> }) => showMoveUndo(toast, result),
     [toast],
   );
-  const tidyRunner = useMemo(() => createTidyRunner(tidyRunPorts(toast)), [toast]);
+  const tidyRunner = useMemo(
+    () => createTidyRunner(tidyRunPorts(toast, actions)),
+    [actions, toast],
+  );
   const onTidyApply = useCallback(
     (plan: TidyPlan): "started" | "busy" => {
       // Asked before the run, so the dialog answers at once instead of when the tidy settles.

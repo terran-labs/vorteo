@@ -6,6 +6,7 @@ import { PortalProvider } from "@gorhom/portal";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ToastProvider } from "@/contexts/toast-context";
 import { FolderSidebarList } from "@/folders-view/list/folder-sidebar-list";
+import { useFolderThreadFoldStore } from "@/folders-view/state/thread-fold-store";
 import { createSidebarWorkspaceEntry } from "@/hooks/sidebar-workspaces-view-model";
 import { EMPTY_SIDEBAR_FOLDER_STATE, useSidebarFolderStore } from "@/sidebar-folders/store";
 import { useSessionStore, type Agent, type WorkspaceDescriptor } from "@/stores/session-store";
@@ -144,6 +145,7 @@ afterEach(async () => {
   mount?.remove();
   useSessionStore.setState({ sessions: initialSessions });
   useSidebarFolderStore.setState(EMPTY_SIDEBAR_FOLDER_STATE);
+  useFolderThreadFoldStore.setState({ opened: {}, finishedShown: {} });
   modelState.hasPendingHostLoad = false;
   vi.clearAllMocks();
 });
@@ -229,7 +231,7 @@ test("hides unhydrated orphaned subagents and shows a skeleton until the connect
   await expect.element(page.getByText("Threads Card Sample One")).not.toBeInTheDocument();
 });
 
-test("a thread with threads under it folds them away and can be focused, as a folder can", async () => {
+test("a thread holds the threads it started, folded until opened, and can be focused as a folder can", async () => {
   await page.viewport(1280, 800);
   const leadSpace = makeSpace("ws-lead", "Vorteo", "/work/vorteo");
   const childSpace = makeSpace("ws-child", "Vorteo", "/work/vorteo-child");
@@ -243,6 +245,7 @@ test("a thread with threads under it folds them away and can be focused, as a fo
   // A thread started from another workspace keeps a row of its own, drawn under its starter.
   const child = makeAgent(HOST_SERVER, childSpace.id, "child", "Design the relay", "lead");
   const other = makeAgent(HOST_SERVER, leadSpace.id, "other", "Unrelated work");
+  const sameSpace = makeAgent(HOST_SERVER, leadSpace.id, "same-space", "Check the build", "lead");
 
   const store = useSessionStore.getState();
   store.initializeSession(HOST_SERVER, null);
@@ -259,6 +262,7 @@ test("a thread with threads under it folds them away and can be focused, as a fo
       [lead.id, lead],
       [child.id, child],
       [other.id, other],
+      [sameSpace.id, sameSpace],
     ]),
   );
   store.setHasHydratedWorkspaces(HOST_SERVER, true);
@@ -285,14 +289,17 @@ test("a thread with threads under it folds them away and can be focused, as a fo
     ),
   );
 
-  await expect.element(page.getByText("Design the relay")).toBeVisible();
-
-  await page.getByRole("switch", { name: "Collapse" }).click();
-  await expect.element(page.getByText("Design the relay")).not.toBeInTheDocument();
+  // A thread starts folded over the threads it started, in its own Space or another.
   await expect.element(page.getByText("Unrelated work")).toBeVisible();
+  await expect.element(page.getByText("Design the relay")).not.toBeInTheDocument();
+  await expect.element(page.getByText("Check the build")).not.toBeInTheDocument();
 
-  await page.getByRole("switch", { name: "Expand" }).click();
+  await page.getByRole("button", { name: "Show the threads it started", exact: true }).click();
   await expect.element(page.getByText("Design the relay")).toBeVisible();
+  await expect.element(page.getByText("Check the build")).toBeVisible();
+
+  await page.getByRole("button", { name: "Hide the threads it started", exact: true }).click();
+  await expect.element(page.getByText("Design the relay")).not.toBeInTheDocument();
 
   // Focused, the list holds only the thread and what is under it.
   await act(async () => {

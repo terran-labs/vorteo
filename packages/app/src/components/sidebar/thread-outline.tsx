@@ -26,7 +26,7 @@ import { navigateToAgent } from "@/utils/navigate-to-agent";
 import { agentStateWord } from "@/utils/sidebar-agent-state";
 import { useVortonTouch } from "@/vorton-touch";
 import { SidebarDisclosureBody } from "./disclosure-body";
-import { SIDEBAR_ROW_INSET, sidebarIndentStyle } from "./indent";
+import { SIDEBAR_INDENT_UNIT, SIDEBAR_ROW_INSET, sidebarIndentStyle } from "./indent";
 import { SIDEBAR_LEADING_HOVER_GROUP, SidebarLeadingSlot } from "./leading-slot";
 import {
   EMPTY_ROOT_SUBAGENT_SUMMARY,
@@ -245,34 +245,18 @@ function HelperBranch({
   );
 }
 
-function HelperLeadingMark({
-  showHoverChevron,
+function HelperDisclosure({
   expanded,
   childCount,
   onToggleChildren,
   children,
 }: {
-  showHoverChevron: boolean;
   expanded: boolean;
   childCount: number;
   onToggleChildren: () => void;
   children: ReactNode;
 }) {
   const { t } = useTranslation();
-  const handleChevronPress = useCallback(
-    (event: GestureResponderEvent) => {
-      event.stopPropagation();
-      onToggleChildren();
-    },
-    [onToggleChildren],
-  );
-  const handleChevronPressIn = useCallback(
-    (event: GestureResponderEvent) => event.stopPropagation(),
-    [],
-  );
-  if (!showHoverChevron) {
-    return <View style={styles.markSlot}>{children}</View>;
-  }
   const label = t(
     expanded
       ? "settings.appearance.layoutSettings.sidebarRows.hideSubagents"
@@ -284,9 +268,8 @@ function HelperLeadingMark({
       accessibilityRole="button"
       accessibilityLabel={label}
       aria-expanded={expanded}
-      onPressIn={handleChevronPressIn}
-      onPress={handleChevronPress}
-      style={styles.markSlot}
+      onPress={onToggleChildren}
+      style={styles.disclosureSlot}
       highlightStyle={styles.pressed}
     >
       <SidebarLeadingSlot chevron={expanded ? "collapse" : "expand"} cssHover>
@@ -294,6 +277,15 @@ function HelperLeadingMark({
       </SidebarLeadingSlot>
     </PressHighlight>
   );
+}
+
+function helperLineStyle(lit: boolean, touch: boolean, showHoverChevron: boolean) {
+  return [
+    styles.helperLine,
+    showHoverChevron && styles.leadingHoverGroup,
+    lit ? styles.lineLit : styles.helperLineHover,
+    touch && styles.lineTouch,
+  ];
 }
 
 /** One helper: its state as a mark, its title, and the full status on hover and to a reader. */
@@ -333,6 +325,14 @@ function HelperLine({
     navigateToAgent({ serverId, agentId: node.agentId });
   }, [node.agentId, onBeforeNavigate, serverId]);
   const showHoverChevron = !docked && hasChildren;
+  const mark = (
+    <StatusMark
+      state={node.state}
+      surface={lit ? "surfaceSidebarSelected" : "surfaceSidebar"}
+      tone={lit || wantsYou ? "lit" : "calm"}
+      testID={`sidebar-subagent-mark-${node.state}`}
+    />
+  );
   return (
     <View
       testID={lit ? `sidebar-selected-guide-${node.agentId}` : `sidebar-guide-${node.agentId}`}
@@ -340,48 +340,41 @@ function HelperLine({
     >
       <Tooltip delayDuration={350} enabledOnMobile={false}>
         <TooltipTrigger asChild>
-          <PressHighlight
-            accessibilityRole="button"
-            accessibilityLabel={[title, ...details].join(", ")}
-            accessibilityState={lit ? SELECTED : undefined}
-            onPress={handlePress}
-            style={[
-              styles.helperLine,
-              showHoverChevron && styles.leadingHoverGroup,
-              !lit && styles.helperLineHover,
-              lit && styles.lineLit,
-              touch && styles.lineTouch,
-            ]}
-            highlightStyle={styles.pressed}
-            testID={`sidebar-subagent-row-${node.agentId}`}
-          >
-            <HelperLeadingMark
-              showHoverChevron={showHoverChevron}
-              expanded={expanded}
-              childCount={node.children.length}
-              onToggleChildren={onToggleChildren}
-            >
-              <StatusMark
-                state={node.state}
-                surface={lit ? "surfaceSidebarSelected" : "surfaceSidebar"}
-                tone={lit || wantsYou ? "lit" : "calm"}
-                testID={`sidebar-subagent-mark-${node.state}`}
-              />
-            </HelperLeadingMark>
-            <FadingSingleLineText
-              containerStyle={styles.titleClip}
-              style={[styles.helperTitle, wantsYou && styles.titleLit, lit && styles.titleOpen]}
-              testID={`sidebar-subagent-title-${node.agentId}`}
-            >
-              {title}
-            </FadingSingleLineText>
-            {node.openQuestions > 0 ? (
-              <View style={styles.questionBadge}>
-                <ThemedQuestion size={12} uniProps={warningColor} />
-                <Text style={styles.questionText}>{node.openQuestions}</Text>
-              </View>
+          <View style={helperLineStyle(lit, touch, showHoverChevron)}>
+            {showHoverChevron ? (
+              <HelperDisclosure
+                expanded={expanded}
+                childCount={node.children.length}
+                onToggleChildren={onToggleChildren}
+              >
+                {mark}
+              </HelperDisclosure>
             ) : null}
-          </PressHighlight>
+            <PressHighlight
+              accessibilityRole="button"
+              accessibilityLabel={[title, ...details].join(", ")}
+              accessibilityState={lit ? SELECTED : undefined}
+              onPress={handlePress}
+              style={styles.navigation}
+              highlightStyle={styles.pressed}
+              testID={`sidebar-subagent-row-${node.agentId}`}
+            >
+              {showHoverChevron ? null : <View style={styles.markSlot}>{mark}</View>}
+              <FadingSingleLineText
+                containerStyle={styles.titleClip}
+                style={[styles.helperTitle, wantsYou && styles.titleLit, lit && styles.titleOpen]}
+                testID={`sidebar-subagent-title-${node.agentId}`}
+              >
+                {title}
+              </FadingSingleLineText>
+              {node.openQuestions > 0 ? (
+                <View style={styles.questionBadge}>
+                  <ThemedQuestion size={12} uniProps={warningColor} />
+                  <Text style={styles.questionText}>{node.openQuestions}</Text>
+                </View>
+              ) : null}
+            </PressHighlight>
+          </View>
         </TooltipTrigger>
         <TooltipContent side="right">
           <View style={styles.tip}>
@@ -417,6 +410,7 @@ export function ThreadOutlineRow({
   overlay,
   rowTestID,
   rowStyle,
+  familyFolded,
   onBeforeNavigate,
   children,
 }: {
@@ -425,6 +419,11 @@ export function ThreadOutlineRow({
   agentId: string;
   indentLevel: number;
   open: OpenThread;
+  /**
+   * Set where the threads this one started have rows of their own, as in the folder sidebar: no
+   * count or outline is drawn here, and the line is lit for a thread under it only while folded.
+   */
+  familyFolded?: boolean;
   /** False for a thread with nothing above it to hang from: no tree line is drawn. */
   rail?: boolean;
   trailing?: ReactNode;
@@ -437,20 +436,26 @@ export function ThreadOutlineRow({
 }) {
   const { t } = useTranslation();
   // Helper outlines open only while the sidebar is focused on one project, as the room for them.
-  const outlines = Boolean(useSidebarFocus()?.focus);
+  const focused = Boolean(useSidebarFocus()?.focus);
+  const outlines = focused && familyFolded === undefined;
   const docked = useIsDockedChrome();
   const helpers = useThreadHelpers(serverId, workspaceId, agentId, outlines);
   const unfolded = useSidebarSubagentFoldStore(
     (state) => state.overridesByParent.get(agentId) ?? null,
   );
   const setExpanded = useSidebarSubagentFoldStore((state) => state.setParentExpanded);
-  const { lit, pill, expanded } = resolveThreadLineOutline({
+  const outline = resolveThreadLineOutline({
     agentId,
     open,
     outlines,
     unfolded,
     helperCount: helpers.totalCount,
   });
+  const { pill, expanded } = outline;
+  const lit =
+    familyFolded === undefined
+      ? outline.lit
+      : open.agentId === agentId || (familyFolded && open.ancestorIds.has(agentId));
   const disclosure = useMemo<ThreadRowDisclosure | null>(() => {
     if (!pill || docked) return null;
     return {
@@ -473,7 +478,8 @@ export function ThreadOutlineRow({
           rowStyle,
           disclosure !== null && styles.leadingHoverGroup,
           ...outlineRowSurface({ docked, lit, trailing: trailing !== undefined }),
-          rail && sidebarIndentStyle(indentLevel),
+          // The rail column adds the row inset where a theme draws its line.
+          rail && sidebarIndentStyle(indentLevel, 0),
         ]}
       >
         {rail ? <ThreadRail agentId={agentId} lit={lit} /> : null}
@@ -540,9 +546,10 @@ export const threadOutlineLineStyles = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.surfaceSidebarSelected,
   },
   lineLitDocked: { borderColor: theme.colors.border },
+  // Classic themes show the open thread by its fill and lit title alone; Strata also bolds it.
   titleOpen: {
     color: theme.colors.foreground,
-    fontWeight: theme.fontWeight.semibold,
+    fontWeight: theme.appearance ? theme.fontWeight.normal : theme.fontWeight.semibold,
   },
 }));
 
@@ -563,9 +570,13 @@ const styles = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.surfaceSidebarSelected,
     ...rowSurface(theme.colors.surfaceSidebarSelected),
   },
+  // Classic themes draw no hierarchy line, so they reserve no gutter for one: a thread's mark
+  // then sits one indent unit inside its parent's icon, as folder and project rows do.
   railColumn: {
     position: "relative",
-    width: 10,
+    width: theme.appearance ? 0 : 10,
+    marginLeft: theme.appearance ? 0 : SIDEBAR_ROW_INSET,
+    overflow: "hidden",
     alignSelf: "stretch",
     flexShrink: 0,
   },
@@ -628,12 +639,20 @@ const styles = StyleSheet.create((theme) => ({
   pillCountWarning: { color: theme.colors.statusWarning },
   pillCountDanger: { color: theme.colors.statusDanger },
   outlineInset: { paddingRight: theme.spacing[2] },
-  outlineGroup: { marginLeft: theme.spacing[1], paddingBottom: theme.spacing[1] },
-  outlineRoot: { marginLeft: theme.spacing[4], marginVertical: theme.spacing[1] },
+  // Without lines each helper level steps in by one indent unit, and the first level lines its
+  // marks up with thread marks at that level (the helper line's own border and inset cancel).
+  outlineGroup: {
+    marginLeft: theme.appearance ? SIDEBAR_INDENT_UNIT : theme.spacing[1],
+    paddingBottom: theme.spacing[1],
+  },
+  outlineRoot: {
+    marginLeft: theme.appearance ? -(SIDEBAR_ROW_INSET + theme.borderWidth[1]) : theme.spacing[4],
+    marginVertical: theme.spacing[1],
+  },
   outlineGuide: {
-    borderLeftWidth: theme.borderWidth[1],
+    borderLeftWidth: theme.appearance ? 0 : theme.borderWidth[1],
     borderLeftColor: outlineGuideColor(theme),
-    paddingLeft: theme.spacing[2] - theme.borderWidth[1],
+    paddingLeft: theme.appearance ? 0 : theme.spacing[2] - theme.borderWidth[1],
   },
   outlineGuideLit: {
     borderLeftColor: theme.appearance ? "transparent" : theme.colors.foreground,
@@ -645,7 +664,6 @@ const styles = StyleSheet.create((theme) => ({
     minWidth: 0,
     flexDirection: "row",
     alignItems: "center",
-    gap: theme.spacing[2],
     minHeight: 28,
     borderWidth: theme.borderWidth[1],
     borderColor: "transparent",
@@ -653,20 +671,38 @@ const styles = StyleSheet.create((theme) => ({
     paddingRight: theme.spacing[1],
     borderRadius: theme.borderRadius.lg,
   },
+  navigation: {
+    flex: 1,
+    minWidth: 0,
+    alignSelf: "stretch",
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[2],
+  },
   helperLineHover: hoverStyle({ backgroundColor: theme.colors.surfaceSidebarHover }),
   lineLit: {
     backgroundColor: theme.colors.surfaceSidebarSelected,
     borderColor: theme.docked ? theme.colors.border : "transparent",
   },
   lineTouch: { minHeight: 44 },
-  markSlot: { width: 16, alignItems: "center", justifyContent: "center" },
+  disclosureSlot: {
+    alignSelf: "stretch",
+    width: 16 + theme.spacing[2],
+    paddingRight: theme.spacing[2],
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  markSlot: { alignSelf: "stretch", width: 16, alignItems: "center", justifyContent: "center" },
   titleClip: { flex: 1, minWidth: 0 },
   helperTitle: {
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.base * (12.5 / 14),
   },
   titleLit: { color: theme.colors.foreground },
-  titleOpen: { color: theme.colors.foreground, fontWeight: theme.fontWeight.semibold },
+  titleOpen: {
+    color: theme.colors.foreground,
+    fontWeight: theme.appearance ? theme.fontWeight.normal : theme.fontWeight.semibold,
+  },
   questionBadge: {
     flexDirection: "row",
     alignItems: "center",

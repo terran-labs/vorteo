@@ -17,6 +17,7 @@ const fake = vi.hoisted(() => ({
   saves: 0,
   listeners: new Set<() => void>(),
   locked: false,
+  reassign: false,
   unlink: undefined as
     | { preview: ReturnType<typeof vi.fn>; remove: ReturnType<typeof vi.fn> }
     | undefined,
@@ -139,6 +140,7 @@ vi.mock("@/execution-installation/profile-library", async () => {
         library,
         revision: fake.revision,
         unlink: fake.unlink,
+        data: { profileReassign: fake.reassign },
         save: async (_revision: number, next: ProfileLibrary) => {
           expect(_revision).toBe(fake.revision);
           fake.revision += 1;
@@ -201,6 +203,7 @@ afterEach(() => {
   vi.restoreAllMocks();
   fake.locked = false;
   fake.unlink = undefined;
+  fake.reassign = false;
 });
 
 function makeBounds(width: number) {
@@ -354,6 +357,40 @@ test("even a simple preview asks first and a replacement preview shows the chang
   for (const name of ["Site Planner", "Reviewer", "codex"])
     expect(confirm).toHaveBeenLastCalledWith(expect.stringContaining(name));
   expect(remove).toHaveBeenCalledExactlyOnceWith(updated);
+  expect(fake.saves).toBe(0);
+});
+
+test("deleting on a Host that can move references sends the profile chosen to take them", async () => {
+  const target = seed().profiles[1];
+  const impact = {
+    revision: 1,
+    target: { id: target.id, name: target.name },
+    affected: [],
+    providerDefaults: [],
+    defaultChanged: false,
+    nextDefault: null,
+    confirmation: "moved",
+  };
+  const fetcher = vi
+    .spyOn(globalThis, "fetch")
+    .mockImplementation(async () => new Response(JSON.stringify(impact), { status: 200 }));
+  const remove = vi.fn().mockResolvedValue({});
+  fake.unlink = { preview: vi.fn(), remove };
+  fake.reassign = true;
+  // The phone sheet is stubbed out in this suite, so the dialog is checked as the desktop modal.
+  await mount(1440);
+  const confirm = vi.spyOn(window, "confirm");
+  await byId(reviewer + "-delete").click();
+  await byId("profile-delete-confirm").click();
+  await vi.waitFor(() => expect(remove).toHaveBeenCalledOnce());
+  // The default profile is suggested, and the preview and the commit both name it.
+  const moved = { profileId: target.id, replacementProfileId: seed().defaultProfileId };
+  expect(JSON.parse(String(fetcher.mock.calls[0]?.[1]?.body))).toMatchObject(moved);
+  expect(remove.mock.calls[0]?.[0]).toMatchObject({
+    confirmation: "moved",
+    replacementProfileId: seed().defaultProfileId,
+  });
+  expect(confirm).not.toHaveBeenCalled();
   expect(fake.saves).toBe(0);
 });
 

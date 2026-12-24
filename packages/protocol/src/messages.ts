@@ -3205,6 +3205,10 @@ export const SetAgentFeatureRequestMessageSchema = z.object({
   agentId: z.string(),
   featureId: z.string(),
   value: z.unknown(),
+  // COMPAT(agentFeatureKeepProfile): added 2026-12-23, advertised by
+  // server_info.features.agentFeatureKeepProfile. The owner is re-applying the thread's own
+  // profile, so the thread stays on that profile. Older Hosts ignore it and detach the thread.
+  keepProfile: z.boolean().optional(),
   requestId: z.string(),
 });
 
@@ -3942,6 +3946,12 @@ export const PaseoWorktreeListRequestSchema = z.object({
   requestId: z.string(),
 });
 
+// COMPAT(archiveLossCheck): added 2026-12-22; older daemons ignore it and delete the directory.
+// What happens to a worktree directory no other workspace uses. Omitted: deleted when that loses
+// nothing, otherwise left on disk. "keep" leaves it, "require_safe" refuses the archive when
+// something would be lost, and "discard" deletes it: send that only after the user confirmed.
+export const WorktreeFilesPolicySchema = z.enum(["keep", "require_safe", "discard"]);
+
 export const PaseoWorktreeArchiveRequestSchema = z.object({
   type: z.literal("paseo_worktree_archive_request"),
   worktreePath: z.string().optional(),
@@ -3963,6 +3973,7 @@ export const PaseoWorktreeArchiveRequestSchema = z.object({
   // (disk removal derived from scope + last-reference + ownership); field
   // retained for wire parse-compat, drop when floor >= v0.1.97.
   deleteWorktreeFromDisk: z.boolean().optional().default(false),
+  worktreeFiles: WorktreeFilesPolicySchema.optional(),
   requestId: z.string(),
 });
 
@@ -4082,6 +4093,15 @@ export const ArchiveWorkspaceRequestSchema = z.object({
   // COMPAT(threadFolders): added 2026-12-20; older daemons ignore it and archive.
   // Refuse with `record_not_empty` when an unarchived thread is filed in the record.
   requireEmpty: z.boolean().optional(),
+  worktreeFiles: WorktreeFilesPolicySchema.optional(),
+});
+
+// Read-only: what archiving the workspace would delete for good. Send only when
+// `features.archiveLossCheck` is advertised.
+export const WorkspaceArchiveInspectRequestSchema = z.object({
+  type: z.literal("workspace.archive.inspect.request"),
+  requestId: z.string(),
+  workspaceId: z.string(),
 });
 
 // Create a new workspace record. Unlike open_project, this never deduplicates by
@@ -4800,6 +4820,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   WorkspaceLabelUpdateRequestSchema,
   WorkspaceLabelDeleteRequestSchema,
   WorkspaceLabelDeleteInspectRequestSchema,
+  WorkspaceArchiveInspectRequestSchema,
   WorkspaceRecoveryInspectRequestSchema,
   WorkspaceRecoveryRestoreRequestSchema,
   SetVoiceModeMessageSchema,
@@ -5231,6 +5252,15 @@ export const ServerInfoStatusPayloadSchema = z
     // `features.ownerCommand`.
     ownerCommandAccount: z.string().optional(),
     capabilities: ServerCapabilitiesFromUnknownSchema.optional(),
+    // COMPAT(serverBuildRevision): added 2026-12-23. The source commit the daemon was built
+    // from and, when its builder could count them, the commits it carries after its version's
+    // release commit. Display only; absent on older daemons and on builds without a record.
+    build: z
+      .object({
+        commit: z.string().regex(/^[a-f0-9]{40}$/),
+        ahead: z.number().int().nonnegative().optional(),
+      })
+      .optional(),
     // COMPAT(providersSnapshot): added in v0.1.48, remove gating when all clients use snapshot
     features: z
       .object({
@@ -5278,6 +5308,12 @@ export const ServerInfoStatusPayloadSchema = z
         executionNodesLiveAttach: z.boolean().optional(),
         // COMPAT(workerNodeSharing): added 2026-12-15, remove gate after 2027-06-15 when all supported Hosts advertise it.
         workerNodeSharing: z.boolean().optional(),
+        // COMPAT(workerNodeSharingDefault): added 2026-12-23, remove gate after 2027-06-23. A thread
+        // with no stored nodePolicy shares its Nodes with workers on this Host; older Hosts do not.
+        workerNodeSharingDefault: z.boolean().optional(),
+        // COMPAT(agentFeatureKeepProfile): added 2026-12-23, remove gate after 2027-06-23. The Host
+        // honours set_agent_feature_request.keepProfile.
+        agentFeatureKeepProfile: z.boolean().optional(),
         // COMPAT(agentProfileNodeAccess): added 2026-12-19, remove gate after 2027-06-19 when all supported Hosts advertise it.
         // The daemon applies a profile's optional `nodeAccess` (chat-only, or a starting Node selection) to new threads.
         agentProfileNodeAccess: z.boolean().optional(),
@@ -5603,6 +5639,8 @@ export const ServerInfoStatusPayloadSchema = z
         threadFolders: z.boolean().optional(),
         // COMPAT(threadSpots): added 2026-12-22; gate the spots of dragged threads until the daemon floor includes them.
         threadSpots: z.boolean().optional(),
+        // COMPAT(archiveLossCheck): added 2026-12-22; gate the archive inspection until the daemon floor includes it.
+        archiveLossCheck: z.boolean().optional(),
         // COMPAT(scheduleEvents): added 2026-11-30; remove 15s polling fallback after 2027-05-30 once daemon floor includes schedule push events.
         scheduleEvents: z.boolean().optional(),
         checklistReviewStatus: z.boolean().optional(),
@@ -5793,6 +5831,9 @@ export const ServerInfoStatusPayloadSchema = z
         conversationImportCancel: z.boolean().optional(),
         // COMPAT(workerTeams): gate worker team editing on daemon support.
         workerTeams: z.boolean().optional(),
+        // COMPAT(workerFreeChoice): added 2026-12-23. An empty list of worker links means free
+        // choice; `delegation: "off"` on the profile is the only way to stop its workers.
+        workerFreeChoice: z.boolean().optional(),
         // COMPAT(agentProviderRecovery): added in Vorteo 2026-10, remove gate after 2027-04-28.
         agentProviderRecovery: z.boolean().optional(),
         // COMPAT(agentNativeSessionCopy): added 2026-12-07, remove gate after 2027-06-07.
@@ -6793,6 +6834,27 @@ export const WorkspaceLabelDeleteInspectResponseSchema = z.object({
   payload: z.object({
     requestId: z.string(),
     affectedWorkspaceCount: z.number().int().nonnegative(),
+  }),
+});
+
+export const WorkspaceArchiveInspectResponseSchema = z.object({
+  type: z.literal("workspace.archive.inspect.response"),
+  payload: z.object({
+    requestId: z.string(),
+    // Null when archiving loses nothing.
+    loss: z
+      .object({
+        // The first few names of each kind, never contents. A wholly ignored folder is one name.
+        changedFiles: z.array(z.string()),
+        changedFileCount: z.number().int().nonnegative(),
+        ignoredFiles: z.array(z.string()),
+        ignoredFileCount: z.number().int().nonnegative(),
+        // Commits on a detached head that no branch, tag or remote holds.
+        detachedCommitCount: z.number().int().nonnegative(),
+        // Something could not be checked, so it may be lost too.
+        incomplete: z.boolean(),
+      })
+      .nullable(),
   }),
 });
 
@@ -9731,6 +9793,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   WorkspaceLabelUpdateResponseSchema,
   WorkspaceLabelDeleteResponseSchema,
   WorkspaceLabelDeleteInspectResponseSchema,
+  WorkspaceArchiveInspectResponseSchema,
   ProjectUpdateMessageSchema,
   ProjectListResponseMessageSchema,
   ProjectSuggestionsResponseSchema,

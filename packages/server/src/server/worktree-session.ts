@@ -222,6 +222,7 @@ export async function handlePaseoWorktreeArchiveRequest(
       branchName: msg.branchName,
       workspaceId: msg.workspaceId,
       scope: msg.scope,
+      worktreeFiles: msg.worktreeFiles,
     });
     if (!result.ok) {
       dependencies.emit({

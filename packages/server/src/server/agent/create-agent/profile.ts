@@ -1,5 +1,10 @@
 import { managedWorkerLimit } from "../worker-limit.js";
-import { profileModels, type ProfileModelEntry } from "@getpaseo/protocol/agent-profile";
+import {
+  profileDelegationOff,
+  profileModels,
+  profileWorkerLinks,
+  type ProfileModelEntry,
+} from "@getpaseo/protocol/agent-profile";
 import { resolveProfileLineMode } from "@getpaseo/protocol/profile-permission-level";
 import type {
   AgentProfile,
@@ -358,7 +363,10 @@ function resolveProfileWorkers({
   environment,
   installationProfile,
 }: ProfileWorkerResolution): ProfileWorkers {
-  const teamIds = profile.workerProfileIds;
+  // Delegation off freezes no workers; switching it back on resolves them from the saved profile.
+  if (profileDelegationOff(profile)) return {};
+  // No links, whether the list is absent or empty: the thread chooses its workers itself.
+  const teamIds = profileWorkerLinks(profile);
   if (teamIds !== undefined && !installationProfile) {
     throw new ProfileLaunchError(
       profile.id,
@@ -367,8 +375,9 @@ function resolveProfileWorkers({
   }
   const legacyId = profile.workerProfileId?.trim();
   const workers = teamIds?.map((id) => resolveWorkerProfile(profile, id, candidates, settings));
+  // A saved list, even an empty one, replaces the older single slot.
   const worker =
-    !teamIds && legacyId
+    profile.workerProfileIds === undefined && legacyId
       ? resolveWorkerProfile(profile, legacyId, candidates, settings)
       : undefined;
   if (workers) {
@@ -385,12 +394,47 @@ function resolveProfileWorkers({
   return { worker, workers };
 }
 
+/** Frozen into a thread's instructions when its profile has delegation off. */
+export const DELEGATION_OFF_INSTRUCTION = "Delegation is disabled for this thread.";
+
+/** The sentence standing as a paragraph of its own: at the start, between paragraphs or last. */
+const STALE_DELEGATION_OFF = new RegExp(
+  `(^|\\n[ \\t]*\\n)${DELEGATION_OFF_INSTRUCTION.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}[ \\t]*(?=\\n[ \\t]*\\n|\\s*$)`,
+  "g",
+);
+
+/**
+ * COMPAT(workerFreeChoice): a thread launched before 2026-12-23 on a profile with an empty list
+ * of worker links was told delegation is disabled. It now chooses its workers freely, so the
+ * frozen sentence is dropped unless the profile's own setting still switches delegation off.
+ * The sentence is not always last: a profile switch appends its handoff after it, and a profile
+ * with no instructions puts it first. The rest of the prompt is kept as it is.
+ */
+export function withoutStaleDelegationOff<
+  T extends Pick<AgentSessionConfig, "systemPrompt" | "profileLaunch">,
+>(config: T): T {
+  const prompt = config.systemPrompt;
+  if (
+    !prompt?.includes(DELEGATION_OFF_INSTRUCTION) ||
+    !config.profileLaunch ||
+    profileDelegationOff(config.profileLaunch.profile)
+  )
+    return config;
+  const stripped = prompt.replace(STALE_DELEGATION_OFF, "");
+  if (stripped === prompt) return config;
+  const rest = stripped.replace(/^(?:[ \t]*\n)+/, "").trimEnd();
+  // Kept as an explicit undefined when nothing is left: a resume merges this config over the
+  // provider's stored copy of the prompt, and an absent key would let the stale copy through.
+  return { ...config, systemPrompt: rest || undefined };
+}
+
 function supervisionInstructions(
   profile: AgentProfile,
   { worker, workers }: ProfileWorkers,
 ): string {
   // A chat-only thread has no create_agent tool to supervise anyone with.
   if (profile.nodeAccess?.mode === "none") return "";
+  if (profileDelegationOff(profile)) return DELEGATION_OFF_INSTRUCTION;
   const limit = managedWorkerLimit(profile);
   const count =
     limit === null
@@ -406,7 +450,7 @@ function supervisionInstructions(
     const choices = workers.map((member) => `${member.id} (${member.model})`).join(", ");
     return (
       tool +
-      `Choose a profileId from your frozen team: ${choices}. ` +
+      `Start workers only on your linked profiles: ${choices}. Pass one as profileId. ` +
       "Omit provider to let the daemon choose an eligible account using quota. Workers stay attached to this thread. " +
       "If a worker stops for a usage limit, reopen_worker_after_usage_limit can reopen the same thread on another eligible account. " +
       "To launch a peer lead, use request_lead_launch for owner confirmation. " +
@@ -414,7 +458,7 @@ function supervisionInstructions(
       "If no eligible account has quota, preserve progress and report the refusal."
     );
   }
-  if (workers) return "Delegation is disabled for this thread.";
+  // No links: DELEGATION_GUIDANCE and create_agent say the thread chooses its workers itself.
   if (!worker) return "";
   return (
     tool +

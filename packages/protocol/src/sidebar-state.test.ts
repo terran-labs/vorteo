@@ -1270,6 +1270,11 @@ describe("the spots of dragged threads", () => {
     ["go when the thread is listed elsewhere", { treeOrder: { "folder:other": [one] } }, {}],
     ["go when the thread is archived", { dropEntries: [one] }, {}],
     ["go with their folder", edit({ treeFolders: { jobs: null } }), {}],
+    [
+      "stay when a move up follows a removal that was refused",
+      { treeSpots: { [one]: { container: "root", below: null, at: 0 } } },
+      { [one]: spot },
+    ],
   ])("%s", (_name, patch, kept) => {
     expect(applySidebarStatePatch(placed, patch).treeSpots).toEqual(kept);
   });

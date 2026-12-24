@@ -28,6 +28,11 @@ export interface FolderViewThread {
   worktree: boolean;
   /** The thread that started this one, on the same daemon. */
   starterId: string | null;
+  /**
+   * The thread is drawn only under the thread that started it: it works in its starter's own
+   * Space, so it has no row of its own. Left out while its starter is not drawn.
+   */
+  helperOnly?: boolean;
   archived: boolean;
 }
 
@@ -43,10 +48,8 @@ export interface FolderTreeThreadNode<T extends FolderViewThread> {
   thread: T;
   folderId: string | null;
   pinned: boolean;
-  /** Subagents filed in the same folder as this thread, which show under it. */
+  /** The threads this one started, which show under it wherever they are filed. */
   helpers: FolderTreeThreadNode<T>[];
-  /** Set on a subagent with a row of its own: the thread it reports to, filed somewhere else. */
-  reportsTo: FolderViewThreadKey | null;
 }
 
 export interface FolderTreeFolderNode<T extends FolderViewThread> {
@@ -69,7 +72,7 @@ export interface FolderTree<T extends FolderViewThread> {
   folders: ReadonlyMap<string, FolderTreeFolderNode<T>>;
   /** Each drawn folder's parent as drawn (`drawnFolderParents`), built once with the tree. */
   parents: ReadonlyMap<string, string | null>;
-  /** Where each unarchived thread is filed; null is the top. */
+  /** Where each drawn thread shows: its own folder, or its starter's when drawn under it; null is the top. */
   folderOfThread: ReadonlyMap<FolderViewThreadKey, string | null>;
   /** Every pinned entry, threads and folders. */
   pinned: ReadonlySet<string>;
@@ -87,6 +90,8 @@ export interface BuildFolderTreeInput<T extends FolderViewThread> {
    * the owner dragged, which keep their spots. Absent, the order given is the sorted one.
    */
   threadOrder?: (left: T, right: T) => number;
+  /** The order of the threads under their starter; absent, they follow `threadOrder`. */
+  helperOrder?: (left: T, right: T) => number;
   /**
    * The Host stores spots. Absent, a list without a comparator keeps the saved order instead,
    * below the threads it does not mention.
@@ -134,12 +139,12 @@ function orderEntries(input: {
 }
 
 /**
- * Which subagents are drawn under their starter: those filed in the same folder as it. A loop of
- * starters has no top row to hang from, so each of its threads gets a row of its own.
+ * Which threads are drawn under their starter: every one whose starter is drawn, wherever each is
+ * filed. A loop of starters has no top row to hang from, so each of its threads gets a row of its
+ * own.
  */
 function nestedHelpers(
   starterOf: ReadonlyMap<FolderViewThreadKey, FolderViewThreadKey>,
-  folderOfThread: ReadonlyMap<FolderViewThreadKey, string | null>,
 ): Set<FolderViewThreadKey> {
   const inLoop = new Set<FolderViewThreadKey>();
   const settled = new Set<FolderViewThreadKey>();
@@ -158,11 +163,60 @@ function nestedHelpers(
     for (const visited of path) settled.add(visited);
   }
   const nested = new Set<FolderViewThreadKey>();
-  for (const [key, starterKey] of starterOf) {
-    if (inLoop.has(key)) continue;
-    if (folderOfThread.get(starterKey) === folderOfThread.get(key)) nested.add(key);
+  for (const key of starterOf.keys()) {
+    if (!inLoop.has(key)) nested.add(key);
   }
   return nested;
+}
+
+/**
+ * Takes out the threads that show only under their starter and have none drawn to show under,
+ * and with each the same kind of thread below it. Another thread below one of them keeps its row.
+ */
+function dropStrandedHelpers<T extends FolderViewThread>(
+  threadByKey: Map<FolderViewThreadKey, T>,
+  starterOf: Map<FolderViewThreadKey, FolderViewThreadKey>,
+  nested: Set<FolderViewThreadKey>,
+): void {
+  const startedBy = new Map<FolderViewThreadKey, FolderViewThreadKey[]>();
+  for (const [key, starterKey] of starterOf) pushTo(startedBy, starterKey, key);
+  const stranded: FolderViewThreadKey[] = [];
+  for (const [key, thread] of threadByKey) {
+    if (thread.helperOnly === true && !nested.has(key)) stranded.push(key);
+  }
+  while (stranded.length > 0) {
+    const key = stranded.pop()!;
+    if (!threadByKey.delete(key)) continue;
+    starterOf.delete(key);
+    nested.delete(key);
+    for (const started of startedBy.get(key) ?? []) {
+      starterOf.delete(started);
+      nested.delete(started);
+      if (threadByKey.get(started)?.helperOnly === true) stranded.push(started);
+    }
+  }
+}
+
+/** Each thread drawn under a starter shows where the top of its chain is filed. */
+function followStarterFolders(
+  folderOfThread: Map<FolderViewThreadKey, string | null>,
+  starterOf: ReadonlyMap<FolderViewThreadKey, FolderViewThreadKey>,
+  nested: ReadonlySet<FolderViewThreadKey>,
+): void {
+  const settled = new Set<FolderViewThreadKey>();
+  for (const start of nested) {
+    const path: FolderViewThreadKey[] = [];
+    let current = start;
+    while (nested.has(current) && !settled.has(current)) {
+      path.push(current);
+      current = starterOf.get(current)!;
+    }
+    const folderId = folderOfThread.get(current) ?? null;
+    for (const key of path) {
+      folderOfThread.set(key, folderId);
+      settled.add(key);
+    }
+  }
 }
 
 function sortsThreads<T extends FolderViewThread>(input: BuildFolderTreeInput<T>): boolean {
@@ -171,8 +225,7 @@ function sortsThreads<T extends FolderViewThread>(input: BuildFolderTreeInput<T>
 
 /**
  * The folder sidebar as a tree: folders and threads in one order at every level, pinned first,
- * subagents under their starter while both are filed in one folder, archived threads and archived
- * folders left out. Pure: the same input gives the same tree. It is built without recursion, so
+ * every thread under the thread that started it, archived threads and archived folders left out. Pure: the same input gives the same tree. It is built without recursion, so
  * a tree of any depth is drawn.
  */
 export function buildFolderTree<T extends FolderViewThread>(
@@ -186,29 +239,34 @@ export function buildFolderTree<T extends FolderViewThread>(
     if (!thread.archived) threadByKey.set(folderViewThreadKey(thread), thread);
   }
 
-  const folderOfThread = new Map<FolderViewThreadKey, string | null>();
-  for (const [key, thread] of threadByKey) {
-    const folderId = resolveThreadFolder(thread, tree);
-    // A thread filed in an archived folder that was not archived with it shows at the top.
-    folderOfThread.set(key, folderId !== null && parents.has(folderId) ? folderId : null);
-  }
-
   const starterOf = new Map<FolderViewThreadKey, FolderViewThreadKey>();
   for (const [key, thread] of threadByKey) {
     if (!thread.starterId) continue;
     const starterKey = treeThreadEntry(thread.serverId, thread.starterId);
     if (starterKey !== key && threadByKey.has(starterKey)) starterOf.set(key, starterKey);
   }
-  const nested = nestedHelpers(starterOf, folderOfThread);
+  const nested = nestedHelpers(starterOf);
+  dropStrandedHelpers(threadByKey, starterOf, nested);
+
+  const folderOfThread = new Map<FolderViewThreadKey, string | null>();
+  for (const [key, thread] of threadByKey) {
+    const folderId = resolveThreadFolder(thread, tree);
+    // A thread filed in an archived folder that was not archived with it shows at the top.
+    folderOfThread.set(key, folderId !== null && parents.has(folderId) ? folderId : null);
+  }
+  followStarterFolders(folderOfThread, starterOf, nested);
 
   function isPinnedThread(key: FolderViewThreadKey): boolean {
     return pinnedThreads?.has(key) === true;
   }
-  function sortThreads(keys: readonly FolderViewThreadKey[]): FolderViewThreadKey[] {
-    if (!threadOrder) return [...keys];
+  function sortThreads(
+    keys: readonly FolderViewThreadKey[],
+    order = threadOrder,
+  ): FolderViewThreadKey[] {
+    if (!order) return [...keys];
     const unpinned = keys
       .filter((key) => !isPinnedThread(key))
-      .toSorted((left, right) => threadOrder(threadByKey.get(left)!, threadByKey.get(right)!));
+      .toSorted((left, right) => order(threadByKey.get(left)!, threadByKey.get(right)!));
     return [...keys.filter(isPinnedThread), ...unpinned];
   }
 
@@ -226,13 +284,15 @@ export function buildFolderTree<T extends FolderViewThread>(
       folderId: folderOfThread.get(key) ?? null,
       pinned: isPinnedThread(key),
       helpers: [],
-      reportsTo: starterKey !== undefined && !under ? starterKey : null,
     });
     if (under && starterKey !== undefined) pushTo(helperKeys, starterKey, key);
     else pushTo(ownRows, folderOfThread.get(key) ?? null, key);
   }
   for (const [starterKey, keys] of helperKeys) {
-    const helpers = pinnedFirst(sortThreads(keys), isPinnedThread);
+    const helpers = pinnedFirst(
+      sortThreads(keys, input.helperOrder ?? threadOrder),
+      isPinnedThread,
+    );
     threadNodes.get(starterKey)!.helpers = helpers.map((key) => threadNodes.get(key)!);
   }
 
@@ -460,4 +520,104 @@ export function threadsWithHelpers<T extends FolderViewThread>(
     for (const helper of node.helpers) pending.push({ node: helper, under: node.key });
   }
   return found;
+}
+
+/** Fewer finished threads than this under one starter keep their rows. */
+export const FINISHED_FOLD_MINIMUM = 3;
+
+/** The one line that stands for the finished threads under a starter. */
+export interface FolderViewFinishedRow<T extends FolderViewThread> {
+  kind: "finished";
+  key: string;
+  depth: number;
+  /** The starter whose finished threads the line holds. */
+  under: FolderViewThreadKey;
+  /** The finished threads it stands for, each without what is under it. */
+  threads: T[];
+  open: boolean;
+}
+
+export type FolderListRow<T extends FolderViewThread> = FolderViewRow<T> | FolderViewFinishedRow<T>;
+
+export function finishedRowKey(starterKey: FolderViewThreadKey): string {
+  return `finished:${starterKey}`;
+}
+
+/**
+ * The finished threads each starter folds into one line: those directly under it that are done,
+ * with everything under them done too. A pinned thread keeps its row, and so do a few.
+ */
+export function finishedHelperFolds<T extends FolderViewThread>(
+  tree: FolderTree<T>,
+  isFinished: (thread: T) => boolean,
+): Map<FolderViewThreadKey, ReadonlySet<FolderViewThreadKey>> {
+  const folds = new Map<FolderViewThreadKey, ReadonlySet<FolderViewThreadKey>>();
+  for (const [key, { node }] of threadsWithHelpers(tree)) {
+    const finished = node.helpers.filter(
+      (helper) =>
+        !helper.pinned && threadWithHelpers(helper).every((row) => isFinished(row.thread)),
+    );
+    if (finished.length >= FINISHED_FOLD_MINIMUM) {
+      folds.set(key, new Set(finished.map((helper) => helper.key)));
+    }
+  }
+  return folds;
+}
+
+/**
+ * The rows with each starter's finished threads gathered after its other threads, behind one
+ * line that opens them. Rows already hidden by a folded starter stay hidden.
+ */
+export function foldFinishedHelpers<T extends FolderViewThread>(
+  rows: readonly FolderViewRow<T>[],
+  folds: ReadonlyMap<FolderViewThreadKey, ReadonlySet<FolderViewThreadKey>>,
+  isOpen: (starterKey: FolderViewThreadKey) => boolean,
+): FolderListRow<T>[] {
+  if (folds.size === 0) return [...rows];
+  const shown: FolderListRow<T>[] = [];
+  function endOf(index: number, limit: number): number {
+    const { depth } = rows[index]!;
+    let end = index + 1;
+    while (end < limit && rows[end]!.depth > depth) end += 1;
+    return end;
+  }
+  function walk(from: number, to: number): void {
+    let index = from;
+    while (index < to) {
+      const row = rows[index]!;
+      shown.push(row);
+      const fold = row.kind === "thread" ? folds.get(row.key) : undefined;
+      if (fold === undefined) {
+        index += 1;
+        continue;
+      }
+      const end = endOf(index, to);
+      const finished: [number, number][] = [];
+      let child = index + 1;
+      while (child < end) {
+        const childEnd = endOf(child, end);
+        if (fold.has(rows[child]!.key)) finished.push([child, childEnd]);
+        else walk(child, childEnd);
+        child = childEnd;
+      }
+      if (finished.length > 0) {
+        const open = isOpen(row.key);
+        shown.push({
+          kind: "finished",
+          key: finishedRowKey(row.key),
+          depth: row.depth + 1,
+          under: row.key,
+          threads: finished.flatMap(([start]) => {
+            const helper = rows[start]!;
+            return helper.kind === "thread" ? [helper.node.thread] : [];
+          }),
+          open,
+        });
+        if (open) for (const [start, stop] of finished) walk(start, stop);
+      }
+      index = end;
+    }
+  }
+  walk(0, rows.length);
+  return shown;
 }

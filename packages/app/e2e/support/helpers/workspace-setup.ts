@@ -92,7 +92,7 @@ export async function openHomeWithProject(page: Page, repoPath: string): Promise
 
 function createWorkspaceButton(page: Page, repoPath: string) {
   return page.getByRole("button", {
-    name: `Create a new workspace for ${projectNameFromPath(repoPath)}`,
+    name: `Create a new thread for ${projectNameFromPath(repoPath)}`,
   });
 }
 
@@ -208,7 +208,7 @@ export async function expectSetupLogContains(page: Page, text: string): Promise<
 
 export async function expectNoSetupMessage(page: Page): Promise<void> {
   await expect(
-    page.getByText("No setup commands ran for this workspace.", { exact: true }),
+    page.getByText("No setup commands ran for this thread.", { exact: true }),
   ).toBeVisible({
     timeout: 30_000,
   });

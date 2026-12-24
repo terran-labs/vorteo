@@ -1172,6 +1172,88 @@ test("team dispatch uses the chosen account and preserves the frozen worker sett
   }
 });
 
+test("a thread with no worker links starts workers on any profile or named model; only delegation off refuses", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "worker-free-choice-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const agentManager = new AgentManager({
+    clients: { codex: createTestAgentClient("codex"), claude: createTestAgentClient("claude") },
+    registry: storage,
+    logger,
+  });
+  const lead = { id: "lead", name: "Lead", provider: "codex", model: "lead-model" };
+  const other = { id: "other", name: "Other", provider: "claude", model: "other-model" };
+  const settings = MutableDaemonConfigSchema.parse({
+    mcp: { injectIntoAgents: false },
+    profileLibrary: { version: 2, profiles: [lead, other], defaultProfileId: null, aliases: {} },
+  });
+  const dependencies = {
+    agentManager,
+    agentStorage: storage,
+    logger,
+    providerSnapshotManager: createProviderSnapshotManagerStub().manager,
+    getSharedProviderConfig: () => settings,
+    serverId: "host",
+  };
+  const parentOn = (profile: object, workers?: []) =>
+    agentManager.createAgent(
+      {
+        cwd: workdir,
+        provider: "codex",
+        profileLaunch: { profile: { ...lead, ...profile }, ...(workers ? { workers } : {}) },
+      },
+      undefined,
+      { workspaceId: "ws-free" },
+    );
+  try {
+    // Saved as an empty list (uncapped, as frozen before this rule) and not saved at all.
+    const parents = [
+      await parentOn({ workerProfileIds: [], uncappedWorkers: true }, []),
+      await parentOn({}),
+    ];
+    for (const parent of parents) {
+      const launch = { kind: "mcp" as const, callerAgentId: parent.id, notifyOnFinish: false };
+      const started = [
+        // Its own profile, twice: a thread may run several workers on one profile.
+        await createAgentCommand(dependencies, { ...launch, title: "A", profileId: lead.id }),
+        await createAgentCommand(dependencies, { ...launch, title: "B", profileId: lead.id }),
+        // Another saved profile, on another provider.
+        await createAgentCommand(dependencies, { ...launch, title: "C", profileId: other.id }),
+        // A provider and model it names, with no profile.
+        await createAgentCommand(dependencies, {
+          ...launch,
+          title: "D",
+          provider: "claude/hand-picked",
+        }),
+      ];
+      expect(
+        started.map(({ snapshot }) => [snapshot.config.provider, snapshot.config.model]),
+      ).toEqual([
+        ["codex", "lead-model"],
+        ["codex", "lead-model"],
+        ["claude", "other-model"],
+        ["claude", "hand-picked"],
+      ]);
+      for (const { snapshot } of started)
+        expect(snapshot.labels[PARENT_AGENT_ID_LABEL]).toBe(parent.id);
+    }
+    // Delegation off is its own setting and still refuses every launch, with or without links.
+    const off = await parentOn({ delegation: "off" });
+    for (const request of [{ profileId: lead.id }, { provider: "claude/hand-picked" }]) {
+      await expect(
+        createAgentCommand(dependencies, {
+          kind: "mcp",
+          callerAgentId: off.id,
+          title: "Refused",
+          notifyOnFinish: false,
+          ...request,
+        }),
+      ).rejects.toMatchObject({ code: "delegation-disabled" });
+    }
+  } finally {
+    await removeRealAgentManagerWorkdir({ agentManager, storage, workdir });
+  }
+});
+
 test("a shared supervisor retains frozen worker values after inspecting installation context", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "shared-worker-test-"));
   const storage = new AgentStorage(join(workdir, "agents"), logger);
@@ -1330,9 +1412,23 @@ test("a managed worker follows its supervisor to another account of the same pro
     await expect(launch(sameType.id, oversized, worker.id, recording)).rejects.toThrow(
       anotherAccount,
     );
-    expect(records).toEqual([expect.objectContaining({ refusalCode: "another-account" })]);
+    // The managed-worker record carries codes only; the launch record adds the stage and the
+    // message the caller was given, and neither carries the title.
+    expect(records).toEqual([
+      expect.objectContaining({ refusalCode: "another-account", workerProfileId: worker.id }),
+      {
+        event: "launch_refused",
+        path: "create_agent",
+        callerAgentId: sameType.id,
+        requestedProfileId: worker.id,
+        requestedProvider: oversized.slice(0, 200),
+        stage: "resolve",
+        refusalCode: "another-account",
+        errorName: "ProfileLaunchError",
+        refusalMessage: anotherAccount,
+      },
+    ]);
     expect(JSON.stringify(records).length).toBeLessThan(2000);
-    expect(JSON.stringify(records)).not.toContain(anotherAccount);
 
     const followed = await launch(sameType.id, "two/requested-model", worker.id);
     expect(followed.snapshot.provider).toBe("two");

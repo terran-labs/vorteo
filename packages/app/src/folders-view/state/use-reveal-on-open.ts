@@ -62,6 +62,8 @@ export function useRevealOnOpen<T extends FolderViewThread>(input: {
   tree: FolderTree<T>;
   treeState: TreeState;
   setupInFlight: boolean;
+  /** Each starter's finished threads, which sit behind one line until shown. */
+  finished?: ReadonlyMap<string, ReadonlySet<string>>;
 }): void {
   const open = useOpenThread();
   const supported = useThreadFoldersSupported();
@@ -74,13 +76,22 @@ export function useRevealOnOpen<T extends FolderViewThread>(input: {
 
   useEffect(() => {
     if (serverId === null || threadId === null || !holdsOpen) return;
-    const { tree, treeState } = latest.current;
+    const { tree, treeState, finished } = latest.current;
     const { revealed, remember } = useRevealedThreads.getState();
+    const above = openKey === null ? [] : startersAbove(tree, openKey);
     if (openKey !== null && !revealed.has(openKey)) {
-      useFolderThreadFoldStore.getState().unfold(startersAbove(tree, openKey));
+      const folds = useFolderThreadFoldStore.getState();
+      folds.unfold(above);
+      const starter = above[0];
+      if (starter !== undefined && finished?.get(starter)?.has(openKey)) {
+        folds.setFinishedShown(starter, true);
+      }
     }
+    // A thread drawn under another shows where the top of its chain is filed.
+    const top = above.length > 0 ? threadsWithHelpers(tree).get(above.at(-1)!)?.node.thread : null;
     const outcome = revealOnOpen({
       open: { serverId, threadId },
+      filedAs: top ? { serverId: top.serverId, threadId: top.id } : undefined,
       threads: threadsBelow(tree),
       tree: treeState,
       parents: tree.parents,

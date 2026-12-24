@@ -2,6 +2,7 @@ import { ActionFooter } from "@/components/ui/action-footer";
 import { Buffer } from "buffer";
 import { Check } from "lucide-react-native";
 import { useCallback, useMemo, useState, useSyncExternalStore } from "react";
+import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
@@ -54,6 +55,11 @@ export interface ProjectEditSheetProps {
 const SWATCH_SIZE_DESKTOP = 28;
 const SWATCH_SIZE_TOUCH = 34;
 
+/** The colours keep their own names; "no colour" is a sentence of the app and is translated. */
+function projectColorLabel(t: TFunction, name: ProjectBadgePaintName): string {
+  return name === "neutral" ? t("settings.project.edit.colorNone") : PROJECT_COLOR_RING[name].label;
+}
+
 function ProjectColorSwatchButton({
   colorName,
   selected,
@@ -71,7 +77,8 @@ function ProjectColorSwatchButton({
 }) {
   const appearance = resolveProjectBadgeAppearance(colorName, colorScheme);
   const swatchSize = touch ? SWATCH_SIZE_TOUCH : SWATCH_SIZE_DESKTOP;
-  const label = PROJECT_COLOR_RING[colorName].label;
+  const { t } = useTranslation();
+  const label = projectColorLabel(t, colorName);
   const handlePress = useCallback(() => onSelect(colorName), [colorName, onSelect]);
 
   const fillStyle = useMemo(
@@ -128,7 +135,7 @@ function ProjectColorPickerField({
   const touch = useVortonTouch();
   const colorScheme = useThemeColorScheme();
   const activeLabel = selectedColor
-    ? PROJECT_COLOR_RING[selectedColor].label
+    ? projectColorLabel(t, selectedColor)
     : t("settings.project.edit.colorAutomatic");
 
   return (

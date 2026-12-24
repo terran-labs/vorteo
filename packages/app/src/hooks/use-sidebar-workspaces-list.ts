@@ -73,17 +73,34 @@ export function useSidebarProjectStatusBucket(input: {
     workspaceEqualityFns.deep,
   );
 
-  const selector = useCallback(
-    (state: { sessions: Record<string, ProjectStatusSession | undefined> }) => {
+  // The store runs this on every write, including each streamed update, and the status reads
+  // only these three maps per host. Reuse the last answer until one of them is replaced.
+  const selector = useMemo(() => {
+    let lastInputs: readonly unknown[] | null = null;
+    let lastBucket: SidebarStatusKeyState | null = null;
+    return (state: { sessions: Record<string, ProjectStatusSession | undefined> }) => {
       if (!enabled) return null;
-      return deriveProjectStatusBucket({
+      const inputs: unknown[] = [];
+      for (const [serverId, session] of Object.entries(state.sessions)) {
+        if (!session) continue;
+        inputs.push(serverId, session.workspaces, session.workspaceAgentActivity, session.agents);
+      }
+      if (
+        lastInputs &&
+        lastInputs.length === inputs.length &&
+        lastInputs.every((previous, index) => previous === inputs[index])
+      ) {
+        return lastBucket;
+      }
+      lastInputs = inputs;
+      lastBucket = deriveProjectStatusBucket({
         workspaces,
         sessions: state.sessions,
         pendingCreateAttempts,
       });
-    },
-    [enabled, pendingCreateAttempts, workspaces],
-  );
+      return lastBucket;
+    };
+  }, [enabled, pendingCreateAttempts, workspaces]);
 
   return useStoreWithEqualityFn(useSessionStore, selector, Object.is);
 }

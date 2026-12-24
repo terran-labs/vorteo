@@ -359,9 +359,23 @@ it("letters the footer's accounts by their app, or by the lab that makes it when
     ]);
   }
 
-  // Too narrow for a cell each: one cell per app, or per lab, counting its accounts.
-  const grouped = (letter: "app" | "lab") =>
-    quotaCellLayout(quotaCellSeries(accounts, now, letter), 120).cells.map((cell) => cell.label);
-  expect(grouped("app")).toEqual(["C·2", "X1", "A1", "Z1"]);
-  expect(grouped("lab")).toEqual(["A·2", "O1", "G1", "Z1"]);
+  // Every account keeps its own cell: beside the name while they fit, beneath it once they do
+  // not, and tiled onto further rows when one row cannot hold them.
+  const series = quotaCellSeries(accounts, now);
+  const placed = (count: number, besideRoom: number, belowRoom: number) => {
+    const many = Array.from({ length: count }, (_, index) => ({
+      ...series[index % series.length]!,
+      key: `account-${index}`,
+    }));
+    const layout = quotaCellLayout(many, 300, besideRoom, belowRoom);
+    expect(layout.cells.map((cell) => cell.key)).toEqual(many.map((entry) => entry.key));
+    return {
+      placement: layout.placement,
+      rows: Math.ceil(layout.cells.length / layout.columns),
+      fits: layout.width <= (layout.placement === "beside" ? besideRoom : belowRoom),
+    };
+  };
+  expect(placed(5, 170, 260)).toEqual({ placement: "beside", rows: 1, fits: true });
+  expect(placed(8, 170, 260)).toEqual({ placement: "below", rows: 1, fits: true });
+  expect(placed(30, 170, 260)).toEqual({ placement: "below", rows: 4, fits: true });
 });

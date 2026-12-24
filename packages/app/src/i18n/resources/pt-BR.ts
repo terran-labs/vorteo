@@ -1065,6 +1065,8 @@ export const ptBR: TranslationResources = {
           "Restaure {{workspaceName}} para voltar aos seus agentes. Uma nova branch partirá da base salva ou da branch padrão do repositório.",
         unarchiveDescription:
           "{{workspaceName}} está arquivado. Desarquive-o para abri-lo novamente.",
+        keptFiles: "Os arquivos dele foram mantidos.",
+        keptNamedFiles: "Os arquivos dele foram mantidos: {{files}}",
         restoreAction: "Restaurar",
         unarchiveAction: "Desarquivar",
         restoringTitle: "Restaurando workspace",
@@ -1556,6 +1558,12 @@ export const ptBR: TranslationResources = {
           deletedLines: "{{count}} linhas removidas",
           unpushedCommit: "{{count}} commit não enviado",
           unpushedCommits: "{{count}} commits não enviados",
+          uncommittedFiles: "{{changes}}: {{files}}",
+          ignoredFiles: "Arquivos ignorados pelo Git: {{files}}",
+          filesAndMore: "{{files}} e mais {{count}}",
+          detachedCommit: "{{count}} commit que não está em nenhuma branch",
+          detachedCommits: "{{count}} commits que não estão em nenhuma branch",
+          unchecked: "Não foi possível verificar tudo, então mais coisas podem ser perdidas",
         },
       },
       diff: {
@@ -1793,6 +1801,7 @@ export const ptBR: TranslationResources = {
   },
   sidebar: {
     factoryCard: en.sidebar.factoryCard,
+    threadFamily: en.sidebar.threadFamily,
     statusGroupAccessibility: "Grupo {{label}}",
     statusBucket: {
       unfinished: "Inacabado",
@@ -1819,6 +1828,7 @@ export const ptBR: TranslationResources = {
       migratedFromDevTooltip: "Conversa importada",
       pin: "Fixar conversa",
       unpin: "Desafixar conversa",
+      sortAutomatically: "Ordenar automaticamente",
       archive: "Arquivar conversa",
       archivedTitled: "“{{title}}” arquivada",
       archived: "Conversa arquivada",

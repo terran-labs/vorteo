@@ -7,7 +7,9 @@ import { foldersToReveal } from "./reveal";
 import { rollUpFolders } from "./rollup";
 import {
   buildFolderTree,
+  finishedHelperFolds,
   flattenFolderTree,
+  foldFinishedHelpers,
   folderViewThreadKey,
   hideFoldedThreadRows,
   threadsBelow,
@@ -178,8 +180,9 @@ describe("the folder sidebar's rows", () => {
     expect(outline(tree, threads)).toEqual(["busy", "  working", "    asking", "quiet"]);
   });
 
-  test("a subagent sits under its starter in the same folder and gets its own row elsewhere", () => {
+  test("a thread sits under its starter wherever it is filed; one with no starter drawn keeps its row or, in its starter's own Space, is left out", () => {
     const tree = treeOf([folder("lead"), folder("theme")]);
+    const coordinator = folderViewThreadKey({ serverId: "host", id: "coordinator" });
     const built = buildFolderTree({
       tree,
       threads: [
@@ -187,18 +190,51 @@ describe("the folder sidebar's rows", () => {
         filed("same-folder", "lead", { starterId: "coordinator" }),
         filed("other-folder", "theme", { starterId: "coordinator" }),
         filed("orphan", "theme", { starterId: "archived-or-unknown" }),
+        filed("stranded", "theme", { starterId: "archived-or-unknown", helperOnly: true }),
+        filed("below-stranded", "theme", { starterId: "stranded", helperOnly: true }),
       ],
     });
     const rows = flattenFolderTree(built).filter((row) => row.kind === "thread");
     const byId = new Map(rows.map((row) => [row.node.thread.id, row]));
-    expect(byId.get("same-folder")?.under).toBe(
-      folderViewThreadKey({ serverId: "host", id: "coordinator" }),
-    );
-    expect(byId.get("other-folder")?.under).toBeNull();
-    expect(byId.get("other-folder")?.node.reportsTo).toBe(
-      folderViewThreadKey({ serverId: "host", id: "coordinator" }),
-    );
-    expect(byId.get("orphan")?.node.reportsTo).toBeNull();
+    expect(byId.get("same-folder")?.under).toBe(coordinator);
+    expect(byId.get("other-folder")?.under).toBe(coordinator);
+    // It shows, and counts, where its starter is filed.
+    expect(byId.get("other-folder")?.node.folderId).toBe("lead");
+    expect(byId.get("orphan")?.under).toBeNull();
+    expect(byId.has("stranded")).toBe(false);
+    expect(byId.has("below-stranded")).toBe(false);
+  });
+
+  test("a starter's finished threads fold into one line after the others, and open again", () => {
+    const built = buildFolderTree({
+      tree: treeOf([folder("lead")]),
+      threads: [
+        filed("coordinator", "lead"),
+        filed("done-1", "lead", { starterId: "coordinator" }),
+        filed("busy", "lead", { starterId: "coordinator", state: "running" }),
+        filed("done-2", "lead", { starterId: "coordinator" }),
+        filed("done-3", "lead", { starterId: "coordinator" }),
+        filed("done-but-busy-below", "lead", { starterId: "coordinator" }),
+        filed("deep", "lead", { starterId: "done-but-busy-below", state: "running" }),
+      ],
+    });
+    const folds = finishedHelperFolds(built, (entry) => entry.state === "done");
+    const rows = flattenFolderTree(built);
+    const closed = foldFinishedHelpers(rows, folds, () => false);
+    expect(closed.map((row) => (row.kind === "finished" ? "3 finished" : row.key))).toEqual([
+      "folder:lead",
+      key("coordinator"),
+      key("busy"),
+      key("done-but-busy-below"),
+      key("deep"),
+      "3 finished",
+    ]);
+    const open = foldFinishedHelpers(rows, folds, () => true);
+    expect(open.map((row) => row.key).slice(-3)).toEqual([
+      key("done-1"),
+      key("done-2"),
+      key("done-3"),
+    ]);
   });
 
   test("one order for folders and threads: saved order, pinned first, an archived folder left out", () => {

@@ -1,12 +1,17 @@
-import { View } from "react-native";
+import { View, type Animated } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { SkeletonPulse, useSkeletonPulse } from "@/components/ui/skeleton";
 
 const ROW_KEYS = [0, 1, 2].map((i) => `pr-activity-skeleton-row-${i}`);
 
+/** Activity loading on its own, under a pull request that is already on screen. */
 export function PrActivitySkeleton() {
   const pulse = useSkeletonPulse();
+  return <PrActivitySkeletonRows pulse={pulse} />;
+}
 
+/** The activity rows alone, for a skeleton that already owns a pulse. */
+export function PrActivitySkeletonRows({ pulse }: { pulse: Animated.Value }) {
   return (
     <View style={styles.container} testID="pr-pane-activity-skeleton">
       {ROW_KEYS.map((key) => (

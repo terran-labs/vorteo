@@ -5,6 +5,7 @@ import {
   buildWorktreeArchiveRiskReasons,
   toWorktreeArchiveRisk,
 } from "@/git/worktree-archive-warning";
+import { inspectArchiveLoss } from "@/workspace/archive-loss";
 
 describe("workspace archive warning for worktree backing", () => {
   it("does not require a confirmation for clean and pushed worktrees", () => {
@@ -46,6 +47,38 @@ describe("workspace archive warning for worktree backing", () => {
         diffStat: null,
       }),
     ).toEqual(["2 unpushed commits"]);
+  });
+
+  it("names the uncommitted and the ignored files that would be lost", () => {
+    const [uncommitted, ignored, ...others] = buildWorktreeArchiveRiskReasons({
+      isDirty: false,
+      aheadOfOrigin: 0,
+      loss: {
+        changedFiles: ["plan.md"],
+        changedFileCount: 1,
+        ignoredFiles: [".env", "notes.md", "local.db"],
+        ignoredFileCount: 5,
+        detachedCommitCount: 0,
+        incomplete: false,
+      },
+    });
+    expect(uncommitted).toContain("plan.md");
+    expect(ignored).toContain(".env, notes.md, local.db");
+    expect(others).toEqual([]);
+  });
+
+  it("asks before archiving when the Host cannot say what would be lost", async () => {
+    const loss = await inspectArchiveLoss(
+      {
+        inspectWorkspaceArchive: async () => {
+          throw new Error("Timed out");
+        },
+      },
+      "workspace-1",
+    );
+    expect(
+      buildWorktreeArchiveRiskReasons({ isDirty: false, aheadOfOrigin: 0, loss }),
+    ).toHaveLength(1);
   });
 
   it("includes every archive risk in the confirmation copy", () => {

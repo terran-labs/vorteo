@@ -32,6 +32,39 @@ function createFakeDaemonClient(
 // worktree-session.test.ts prove real filesystem removal end-to-end.
 
 describe("runArchiveCommand", () => {
+  it.each([
+    { force: undefined, worktreeFiles: "require_safe" },
+    { force: true, worktreeFiles: "discard" },
+  ])("lets the Host delete lost files only with --force: %j", async ({ force, worktreeFiles }) => {
+    const policies: unknown[] = [];
+    const fakeClient = createFakeDaemonClient({
+      getPaseoWorktreeList: async () => ({
+        worktrees: [
+          {
+            worktreePath: "/tmp/paseo-home/worktrees/repo/feature",
+            branchName: "feature",
+            head: "abc123",
+            createdAt: "2026-04-12T00:00:00.000Z",
+          },
+        ],
+        error: null,
+        requestId: "req-list",
+      }),
+      archivePaseoWorktree: async (input) => {
+        policies.push(input.worktreeFiles);
+        return { success: true, removedAgents: [], error: null, requestId: "req-archive" };
+      },
+    });
+
+    await runArchiveCommandWithDeps(
+      "feature",
+      { daemonTarget, force },
+      { connectToDaemon: async () => fakeClient },
+    );
+
+    expect(policies).toEqual([worktreeFiles]);
+  });
+
   it("sends scope worktree when archiving by worktree path", async () => {
     const worktreePath = "/tmp/paseo-home/worktrees/repo/feature";
     const archiveCalls: Array<{

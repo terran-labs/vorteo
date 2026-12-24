@@ -47,6 +47,7 @@ async function expectExternalPage(
 test("opens troubleshooting and support destinations from Settings", async ({ page }) => {
   await gotoAppShell(page);
   await openSettings(page);
+  await revealSettingsLocation(page, "about");
 
   await test.step("opens diagnostics and keyboard shortcuts", async () => {
     await page.getByTestId("settings-help-diagnostics").click();
@@ -96,6 +97,7 @@ test("renders the changelog from Settings and links the Vorteo repository", asyn
   await gotoAppShell(page);
 
   await openSettings(page);
+  await revealSettingsLocation(page, "about");
   await page.getByTestId("settings-whats-new").click();
   const sheet = page.getByTestId("changelog-sheet");
   await expect(sheet).toBeVisible();
@@ -119,24 +121,25 @@ test("searches keyboard shortcuts from Settings help", async ({ page }) => {
   });
   await gotoAppShell(page);
   await openSettings(page);
+  await revealSettingsLocation(page, "about");
   await page.getByTestId("settings-help-shortcuts").click();
 
   const dialog = page.getByTestId("keyboard-shortcuts-dialog");
   const search = page.getByPlaceholder("Search shortcuts");
 
   await search.fill("command+n");
-  await expect(dialog.getByText("New workspace", { exact: true })).toBeVisible();
+  await expect(dialog.getByText("New thread", { exact: true })).toBeVisible();
 
   await search.fill("interrupt");
 
   await expect(dialog.getByText("Interrupt agent", { exact: true })).toBeVisible();
-  await expect(dialog.getByText("New workspace", { exact: true })).toHaveCount(0);
+  await expect(dialog.getByText("New thread", { exact: true })).toHaveCount(0);
 
   await search.fill("no matching shortcut");
   await expect(dialog.getByText("No results found", { exact: true })).toBeVisible();
 
   await search.fill("");
-  await expect(dialog.getByText("New workspace", { exact: true })).toBeVisible();
+  await expect(dialog.getByText("New thread", { exact: true })).toBeVisible();
 });
 
 test("keeps diagnostics available from Settings after globalizing the sheet", async ({ page }) => {
@@ -226,6 +229,7 @@ test("automatically reveals older interleaved release notes while scrolling", as
   ]);
   await gotoAppShell(page);
   await openSettings(page);
+  await revealSettingsLocation(page, "about");
   await page.getByTestId("settings-whats-new").click();
   const sheet = page.getByTestId("changelog-sheet");
   const entries = sheet.locator('[data-testid^="changelog-release-"]');
@@ -263,6 +267,7 @@ test("keeps Vorteo notes readable when Paseo fails and retries upstream", async 
   await page.route(url, (route) => route.fulfill({ status: 503, body: "Unavailable" }));
   await gotoAppShell(page);
   await openSettings(page);
+  await revealSettingsLocation(page, "about");
   await page.getByTestId("settings-whats-new").click();
   const sheet = page.getByTestId("changelog-sheet");
   await expect(sheet).toBeVisible();

@@ -16,6 +16,16 @@ import { settingsStyles } from "@/styles/settings";
 import { useReportActionError } from "@/hooks/use-action-error";
 import { METADATA_SETTING_UNDER_ADVANCED } from "@/settings-catalog/catalog";
 
+/** Mounted only while the configuration loads, so the pulse stops with it. */
+function MetadataGenerationLoading() {
+  const pulse = useSkeletonPulse();
+  return (
+    <View style={styles.loading} aria-busy testID="metadata-generation-loading">
+      <SkeletonPulse pulse={pulse} style={styles.skeleton} />
+    </View>
+  );
+}
+
 const METADATA_GENERATION_DOCS_URL = "https://paseo.sh/docs/metadata-generation";
 type SelectionMode = "automatic" | "preferred";
 
@@ -32,7 +42,6 @@ export function MetadataGenerationPage({ serverId }: { serverId: string }) {
   const savedMode: SelectionMode = configuredProvider ? "preferred" : "automatic";
   const [draftMode, setDraftMode] = useState<SelectionMode | null>(null);
   const [isSaving, setIsSaving] = useState(false);
-  const pulse = useSkeletonPulse();
   const mode = draftMode ?? savedMode;
 
   useEffect(() => {
@@ -114,9 +123,7 @@ export function MetadataGenerationPage({ serverId }: { serverId: string }) {
     >
       <View style={[settingsStyles.card, styles.card]}>
         {!config ? (
-          <View style={styles.loading} testID="metadata-generation-loading">
-            <SkeletonPulse pulse={pulse} style={styles.skeleton} />
-          </View>
+          <MetadataGenerationLoading />
         ) : (
           <>
             <DescriptionRow />
@@ -193,5 +200,10 @@ function selectionRowStyle() {
 const styles = StyleSheet.create((theme) => ({
   card: { minHeight: 184 },
   loading: { minHeight: 184, padding: theme.spacing[3], justifyContent: "center" },
-  skeleton: { height: 24, width: "60%", borderRadius: theme.borderRadius.md },
+  skeleton: {
+    height: 24,
+    width: "60%",
+    borderRadius: theme.borderRadius.md,
+    backgroundColor: theme.colors.surface2,
+  },
 }));

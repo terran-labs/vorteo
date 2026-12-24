@@ -1,6 +1,7 @@
 import { useCallback, useMemo, useState, type ReactNode } from "react";
 import { SettingsAdvancedGroup } from "@/components/settings/advanced-group";
 import { Text, View, StyleSheet } from "react-native";
+import { useTranslation } from "react-i18next";
 import { ScrollView } from "@/components/ui/scroll-view";
 import { isWeb } from "@/constants/platform";
 import type { AgentFeature } from "@getpaseo/protocol/agent-types";
@@ -411,6 +412,7 @@ export function AgentProfileForm({
   ownerLocked: boolean;
   modelDetails?: (disabled: boolean) => ReactNode;
 }) {
+  const { t } = useTranslation();
   useAgentProfileFormCatalog({ serverId, model, sharedScope });
   useAgentProfileFormFeatures({ serverId, model, state });
   const { config } = useDaemonConfig(serverId);
@@ -515,7 +517,7 @@ export function AgentProfileForm({
           <TextField
             label="When to use"
             testID="agent-profile-notes-field"
-            hint="Helps agents choose this profile when starting another agent."
+            hint={t("settings.host.agentProfiles.notesHint")}
             value={state.notes}
             onChange={model.setNotes}
             multiline

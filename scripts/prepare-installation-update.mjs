@@ -7,6 +7,7 @@ import { writeSync } from "node:fs";
 import { createHash } from "node:crypto";
 import {
   assertIntegratedSource,
+  commitsSinceRelease,
   readLiveState,
   snapshotSource,
   sealArtifact,
@@ -116,6 +117,8 @@ try {
         env,
       ),
   );
+  // Counted in the full build repository; the snapshot below it has no history.
+  const ahead = commitsSinceRelease(repository, fetched);
   // The same entry preloads and build metadata as the guarded web build, so a Host
   // install never republishes the interface without them.
   const indexPath = path.join(exported, "index.html");
@@ -124,6 +127,7 @@ try {
     preloadWebEntry(await fs.readFile(indexPath, "utf8"), {
       sourceCommit: fetched,
       version: manifest.version,
+      ahead,
     }),
   );
   await sealArtifact(exported, {
@@ -137,6 +141,13 @@ try {
       repository,
     },
   });
+  // Read by the daemon for `server_info.build`. A file of its own, so the source receipt
+  // below, which installation controls read and digest, keeps its exact shape.
+  await fs.writeFile(
+    path.join(root, ".build-revision.json"),
+    JSON.stringify({ sourceCommit: fetched, ...(ahead === null ? {} : { ahead }) }),
+    { mode: 0o600, flag: "wx" },
+  );
   await fs.writeFile(
     path.join(root, ".installation-source.json"),
     JSON.stringify({ sourceCommit: fetched, sha256: update.sha256 }),

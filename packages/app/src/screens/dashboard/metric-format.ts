@@ -1,5 +1,5 @@
 const titles: Record<string, string> = {
-  workspaces: "Active workspaces",
+  workspaces: "Active threads",
   projects: "Active projects",
   projectRegistrations: "Active project registrations",
   tokens: "Latest reported token counts",

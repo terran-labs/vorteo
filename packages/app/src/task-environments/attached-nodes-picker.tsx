@@ -326,7 +326,7 @@ const styles = StyleSheet.create((theme) => ({
   }),
   primaryPillInactive: {
     backgroundColor: theme.colors.surface2,
-    borderColor: theme.colors.border,
+    borderColor: theme.colors.controlBorder,
   },
   primaryPillInactiveHoverable: hoverStyle({
     backgroundImage: `linear-gradient(${theme.colors.interactionHighlight}, ${theme.colors.interactionHighlight})`,

@@ -191,7 +191,7 @@ export function launchBinding(params: {
     title: config.title ?? null,
     promptDigest: promptDigest(params.prompt),
     workerPresetId: config.profileLaunch?.worker?.id ?? null,
-    ...(config.profileLaunch?.workers
+    ...(config.profileLaunch?.workers?.length
       ? { workerPresetIds: config.profileLaunch.workers.map((worker) => worker.id) }
       : {}),
     configDigest: launchConfigDigest(config),

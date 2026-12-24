@@ -68,12 +68,12 @@ export async function openMostRecentAssistantForkMenu(page: Page): Promise<void>
     .poll(
       async () => {
         await scrollAgentChatToBottom(page);
-        return page.getByRole("button", { name: "Fork chat" }).count();
+        return page.getByRole("button", { name: "Fork thread" }).count();
       },
       { timeout: 30_000 },
     )
     .toBeGreaterThan(0);
-  const trigger = page.getByRole("button", { name: "Fork chat" }).last();
+  const trigger = page.getByRole("button", { name: "Fork thread" }).last();
   await expect(trigger).toBeVisible({ timeout: 30_000 });
   await openForkMenu(page, trigger);
 }
@@ -84,20 +84,20 @@ export async function forkMostRecentAssistantTurnToNewTab(page: Page): Promise<v
 }
 
 export async function expectInFlightForkAvailable(page: Page): Promise<void> {
-  const trigger = inFlightTurn(page).getByRole("button", { name: "Fork chat" });
+  const trigger = inFlightTurn(page).getByRole("button", { name: "Fork thread" });
   await expect(trigger).toHaveCount(1, { timeout: 30_000 });
   await expect(trigger).toBeVisible();
 }
 
 export async function forkInFlightTurnToNewTab(page: Page): Promise<void> {
-  const trigger = inFlightTurn(page).getByRole("button", { name: "Fork chat" });
+  const trigger = inFlightTurn(page).getByRole("button", { name: "Fork thread" });
   await openForkMenu(page, trigger);
   await page.getByRole("menuitem", { name: "Fork in a new tab" }).click();
 }
 
 export async function forkMostRecentAssistantTurnToNewWorkspace(page: Page): Promise<void> {
   await openMostRecentAssistantForkMenu(page);
-  await page.getByRole("menuitem", { name: "Fork in a new workspace" }).click();
+  await page.getByRole("menuitem", { name: "Fork in a new thread" }).click();
 }
 
 export async function expectChatHistoryAttachment(page: Page): Promise<void> {

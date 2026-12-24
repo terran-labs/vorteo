@@ -478,7 +478,7 @@ test("protected workspace drop explains the block", async ({ page }) => {
     await expect(page.getByTestId("project-drop-blocked")).toBeVisible();
     await expect(
       page.getByText(
-        "This workspace is protected. Turn off protection in Workspace actions before moving it.",
+        "This thread is protected. Turn off protection in Thread actions before moving it.",
         { exact: true },
       ),
     ).toBeVisible();

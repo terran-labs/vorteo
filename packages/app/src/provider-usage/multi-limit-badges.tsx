@@ -347,7 +347,7 @@ const styles = StyleSheet.create((theme) => ({
     marginBottom: theme.spacing[1],
     borderRadius: theme.borderRadius.md,
     borderWidth: theme.borderWidth[1],
-    borderColor: theme.colors.divider,
+    borderColor: theme.appearance ? "transparent" : theme.colors.divider,
     backgroundColor: theme.colors.surface1,
   },
   routeRow: {

@@ -165,7 +165,7 @@ test("compact opens files and subagents in a sheet, leaving the tabs for agents"
         .getByRole("button", { name: /Switch tabs/ })
         .filter({ visible: true })
         .click();
-      await expect(page.getByText("Workspace tabs", { exact: true })).toBeVisible();
+      await expect(page.getByText("Thread tabs", { exact: true })).toBeVisible();
       const menuBase = `workspace-tab-menu-agent_${child.id}`;
       await page.getByTestId(`${menuBase}-trigger`).click();
       await page.getByTestId(`${menuBase}-close`).click();

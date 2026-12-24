@@ -202,7 +202,7 @@ it.each([true, false])(
           : [target({ workspaceId: ordinary.id })],
         getClient: () => ({ archiveWorkspace, removeProject }),
       }),
-    ).rejects.toThrow("protected workspace");
+    ).rejects.toThrow("protected thread");
     expect(archiveWorkspace).not.toHaveBeenCalled();
     expect(removeProject).not.toHaveBeenCalled();
   },
@@ -329,6 +329,34 @@ it("archives explicitly bound environments before the visible workspace", async 
   } finally {
     getClient.mockRestore();
   }
+});
+
+it("deletes lost files only in the workspace the user was asked about", async () => {
+  getHostRuntimeStore().acceptWorkspaceSnapshots(SERVER_ID, [workspace()]);
+  useSessionStore.getState().initializeSession(SECOND_SERVER_ID, {} as DaemonClient);
+  getHostRuntimeStore().acceptWorkspaceSnapshots(SECOND_SERVER_ID, [
+    workspace({
+      id: "workspace-2",
+      projectMembership: { key: "project-1", name: "Project", environmentOwner: target() },
+    }),
+  ]);
+  const policies = new Map<string, unknown>();
+  const client = createClient(async (id, _requestId, options) => {
+    policies.set(id, options?.worktreeFiles);
+    return archivePayload({ workspaceId: id });
+  });
+  await archiveWorkspaceOptimistically({
+    workspace: target(),
+    client,
+    worktreeFiles: "discard",
+    getCompanionClient: () => client,
+  });
+  expect(policies).toEqual(
+    new Map([
+      ["workspace-2", undefined],
+      ["workspace-1", "discard"],
+    ]),
+  );
 });
 
 it("keeps the visible workspace when its other environment cannot be archived", async () => {

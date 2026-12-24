@@ -563,7 +563,7 @@ function names(workers: readonly ArchiveFinishedWorker[]): string {
 function describeFailure(failure: ArchiveFinishedResult["failures"][number]): string {
   if (failure.message.includes(SCHEDULE_RULE)) {
     const them = failure.workers.length === 1 ? "it" : "them";
-    return `${names(failure.workers)}: the workspace has a schedule, and while it stands no thread in it can be archived. Complete or remove the schedule to clear ${them}`;
+    return `${names(failure.workers)}: their top-level thread has a schedule, and while it stands no thread under it can be archived. Complete or remove the schedule to clear ${them}`;
   }
   return `${names(failure.workers)}: ${failure.message.replace(/\.$/, "")}`;
 }

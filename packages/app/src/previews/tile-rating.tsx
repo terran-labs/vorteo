@@ -177,7 +177,7 @@ const styles = StyleSheet.create((theme) => {
     borderRadius: theme.borderRadius.full,
     backgroundColor: theme.colors.surface0,
     borderWidth: 1,
-    borderColor: theme.colors.border,
+    borderColor: theme.colors.controlBorder,
     ...theme.shadow.sm,
   };
   return {

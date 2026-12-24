@@ -3,7 +3,7 @@ import { claudeProviderConnectsToInstallation } from "./claude-setup-login";
 import { ProviderLoginPanel, StatusLine, type ConnectionOutcome } from "./login-panel";
 import type { ConnectionStatus } from "./claude-connection-status";
 import { useClaudeAccountNeedsSignIn, useSharedInstallationSignIn } from "./use-provider-login";
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { Text, View, type GestureResponderEvent } from "react-native";
 import { AlertTriangle } from "lucide-react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
@@ -46,6 +46,14 @@ type CheckState =
   | { kind: "pending" }
   | { kind: "result"; tone: "success" | "error"; message: string };
 
+/** The control's action for a caller that offers it from its own menu instead of a button. */
+export interface ReconnectTrigger {
+  label: "Connect" | "Reconnect" | "Connection";
+  /** The account cannot be used until this runs. */
+  needed: boolean;
+  open(): void;
+}
+
 export function ProviderReconnectControl({
   usage,
   serverId,
@@ -54,7 +62,13 @@ export function ProviderReconnectControl({
   onFinished,
   open: openProp,
   onOpenChange,
+  renderTrigger,
 }: {
+  /**
+   * Draws the caller's own control in place of the button, such as a row menu holding the
+   * action. Receives null when there is no connection dialog to offer.
+   */
+  renderTrigger?: (trigger: ReconnectTrigger | null) => ReactNode;
   usage: ProviderUsage | undefined;
   serverId: string | null;
   name: string;
@@ -137,19 +151,31 @@ export function ProviderReconnectControl({
     ),
     [close, opened, connectedResult],
   );
+  const offersDialog =
+    (action !== null || shared || isGenericAccountBinding) &&
+    // This default connection offers Add account instead, which the caller has elsewhere.
+    !(claude && shared && serverId && !claudeProviderConnectsToInstallation(providerId));
+  const trigger = useMemo<ReconnectTrigger | null>(
+    () => (offersDialog ? { label: action ?? "Connection", needed: action !== null, open } : null),
+    [offersDialog, action, open],
+  );
   return (
     <>
-      <ConnectionButton
-        claude={claude}
-        serverId={serverId}
-        action={action}
-        shared={shared}
-        genericAccount={isGenericAccountBinding}
-        name={name}
-        providerId={providerId}
-        keep={used}
-        onPress={open}
-      />
+      {renderTrigger ? (
+        renderTrigger(trigger)
+      ) : (
+        <ConnectionButton
+          claude={claude}
+          serverId={serverId}
+          action={action}
+          shared={shared}
+          genericAccount={isGenericAccountBinding}
+          name={name}
+          providerId={providerId}
+          keep={used}
+          onPress={open}
+        />
+      )}
       {opened !== null && (!controlled || openProp) ? (
         <AdaptiveModalSheet
           visible
@@ -305,8 +331,8 @@ function useDialogSession({
     else if (openProp === false && session.current) finish();
   }, [openProp, begin, finish]);
   const open = useCallback(
-    (event: GestureResponderEvent) => {
-      event.stopPropagation();
+    (event?: GestureResponderEvent) => {
+      event?.stopPropagation();
       if (controlled) onOpenChange?.(true);
       else begin();
     },

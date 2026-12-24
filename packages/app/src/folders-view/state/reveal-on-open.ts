@@ -38,6 +38,8 @@ const NOTHING: RevealOnOpen = { remember: null, patch: null };
  */
 export function revealOnOpen(input: {
   open: ThreadRef | null;
+  /** The thread whose folders are opened: the top starter of one drawn under another. */
+  filedAs?: ThreadRef;
   threads: readonly FolderViewThread[];
   tree: TreeState;
   /** `FolderTree.parents`. */
@@ -51,8 +53,9 @@ export function revealOnOpen(input: {
   if (open === null || !input.supported || input.setupInFlight) return NOTHING;
   const key = treeThreadEntry(open.serverId, open.threadId);
   if (input.revealed.has(key)) return NOTHING;
+  const filed = input.filedAs ?? open;
   const thread = input.threads.find(
-    (candidate) => candidate.serverId === open.serverId && candidate.id === open.threadId,
+    (candidate) => candidate.serverId === filed.serverId && candidate.id === filed.threadId,
   );
   if (!thread) return NOTHING;
   const folderIds = foldersToReveal(thread, input.tree, input.parents);

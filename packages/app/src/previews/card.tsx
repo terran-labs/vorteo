@@ -410,6 +410,7 @@ function ArtifactsContent({
       {zoomed ? (
         <PreviewZoom
           serverId={serverId}
+          agentId={agentId}
           lineage={zoomed}
           httpBase={httpBase}
           actions={actions}
@@ -716,7 +717,7 @@ function ClearArtifactsButton({
   disabled: boolean;
   onPress: () => void;
 }) {
-  const label = scope === "all" ? "Clear workspace artifacts" : "Clear thread artifacts";
+  const label = scope === "all" ? "Clear artifacts for all threads here" : "Clear thread artifacts";
   return (
     <Tooltip enabledOnDesktop enabledOnMobile={false}>
       <TooltipTrigger asChild>
@@ -755,10 +756,10 @@ function ClearArtifactsModal({
   onCancel: () => void;
   onConfirm: () => void;
 }) {
-  const scopeNoun = scope === "all" ? "this workspace" : "this thread";
+  const scopeNoun = scope === "all" ? "this thread and the threads under it" : "this thread";
   const header = useMemo(
     () => ({
-      title: scope === "all" ? "Clear workspace artifacts?" : "Clear thread artifacts?",
+      title: scope === "all" ? "Clear artifacts for all threads here?" : "Clear thread artifacts?",
     }),
     [scope],
   );
@@ -777,7 +778,7 @@ function ClearArtifactsModal({
           onPress={onConfirm}
           testID="artifacts-clear-confirm"
         >
-          {scope === "all" ? "Clear workspace" : "Clear all"}
+          {scope === "all" ? "Clear for all threads" : "Clear all"}
         </Button>
       </ActionFooter>
     ),
@@ -967,7 +968,7 @@ const styles = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.surface2,
     borderRadius: theme.borderRadius.md,
     borderWidth: 1,
-    borderColor: theme.colors.divider,
+    borderColor: theme.appearance ? "transparent" : theme.colors.divider,
     padding: 2,
     gap: 2,
   },
@@ -986,14 +987,14 @@ const styles = StyleSheet.create((theme) => ({
     justifyContent: "center",
     backgroundColor: theme.colors.surface0,
     borderWidth: 1,
-    borderColor: theme.colors.border,
+    borderColor: theme.colors.controlBorder,
   },
   toolbarIconButton: {
     width: 28,
     height: 28,
     borderRadius: theme.borderRadius.md,
     borderWidth: 1,
-    borderColor: theme.colors.divider,
+    borderColor: theme.appearance ? "transparent" : theme.colors.divider,
     backgroundColor: theme.colors.surface2,
     alignItems: "center",
     justifyContent: "center",
@@ -1110,7 +1111,7 @@ const styles = StyleSheet.create((theme) => ({
     borderRadius: theme.borderRadius.full,
     backgroundColor: theme.colors.surface0,
     borderWidth: 1,
-    borderColor: theme.colors.border,
+    borderColor: theme.colors.controlBorder,
     alignItems: "center",
     justifyContent: "center",
     ...theme.shadow.sm,
@@ -1125,7 +1126,7 @@ const styles = StyleSheet.create((theme) => ({
     borderRadius: theme.borderRadius.full,
     backgroundColor: theme.colors.surface0,
     borderWidth: 1,
-    borderColor: theme.colors.border,
+    borderColor: theme.colors.controlBorder,
     alignItems: "center",
     justifyContent: "center",
     ...theme.shadow.sm,
@@ -1140,7 +1141,7 @@ const styles = StyleSheet.create((theme) => ({
     borderRadius: theme.borderRadius.full,
     backgroundColor: theme.colors.surface0,
     borderWidth: 1,
-    borderColor: theme.colors.border,
+    borderColor: theme.colors.controlBorder,
     alignItems: "center",
     justifyContent: "center",
     ...theme.shadow.sm,

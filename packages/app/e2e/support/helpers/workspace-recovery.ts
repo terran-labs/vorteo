@@ -2,11 +2,11 @@ import { expect, type Page } from "@playwright/test";
 import { openChangesPanel } from "./branch-switcher";
 
 export async function restoreArchivedWorkspace(page: Page): Promise<void> {
-  await expect(page.getByText("Workspace archived", { exact: true })).toBeVisible({
+  await expect(page.getByText("Thread archived", { exact: true })).toBeVisible({
     timeout: 30_000,
   });
   await page.getByRole("button", { name: "Restore", exact: true }).click();
-  await expect(page.getByText("Workspace archived", { exact: true })).toHaveCount(0, {
+  await expect(page.getByText("Thread archived", { exact: true })).toHaveCount(0, {
     timeout: 30_000,
   });
 }

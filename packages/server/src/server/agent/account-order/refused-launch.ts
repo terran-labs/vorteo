@@ -164,8 +164,13 @@ export function createRefusedLaunchRecovery(
     if (!readFacts || !thread || !launched) return null;
     const { agent, model } = thread;
     const { settings, profile, models, exclusions } = launched;
+    const level = agent.config.thinkingOptionId;
     const facts = await readFacts({
-      choices: models.models,
+      choices: models.models.map((choice) => ({
+        model: choice.model,
+        provider: choice.provider,
+        level: choice.model === model ? level : undefined,
+      })),
       cwd: agent.cwd,
       explicitAccount: null,
       excludedAccounts: exclusions?.accounts ?? [],
@@ -291,7 +296,14 @@ export function createRefusedLaunchRecovery(
     const models = profileModelsForRoute(current);
     if (!models) return true;
     const facts = await readFacts({
-      choices: models.models,
+      choices: [
+        {
+          provider: family,
+          model: sourceModel,
+          runningOn: agent.provider,
+          level: agent.config.thinkingOptionId,
+        },
+      ],
       cwd: agent.cwd,
       explicitAccount: null,
       excludedAccounts: launched.exclusions?.accounts ?? [],

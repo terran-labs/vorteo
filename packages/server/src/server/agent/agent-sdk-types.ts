@@ -153,6 +153,24 @@ export function filterSelectableAgentModels(
   return models?.filter((model) => model.isSelectable !== false) ?? [];
 }
 
+// Provider API ids can carry a release date that the catalog's ids and aliases leave out.
+const RELEASE_DATE = /-\d{8}$/;
+
+export function withoutReleaseDate(name: string): string {
+  return name.replace(RELEASE_DATE, "");
+}
+
+/** The listed model a name stands for: its id, else an alias. */
+export function findAgentModel<T extends Pick<AgentModelDefinition, "id" | "aliases">>(
+  models: readonly T[],
+  name: string,
+): T | undefined {
+  return (
+    models.find((model) => model.id === name) ??
+    models.find((model) => model.aliases?.includes(name))
+  );
+}
+
 export interface ProviderSnapshotEntry {
   cliUpdate?: ProviderCliUpdate;
   provider: AgentProvider;

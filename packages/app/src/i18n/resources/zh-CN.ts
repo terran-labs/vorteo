@@ -1079,6 +1079,8 @@ export const zhCN: TranslationResources = {
         restoreWithoutBranchDescription:
           "恢复 {{workspaceName}} 以返回其中的代理。新分支将从保存的基准分支或仓库默认分支创建。",
         unarchiveDescription: "{{workspaceName}} 已归档。取消归档以重新打开。",
+        keptFiles: "其文件已保留。",
+        keptNamedFiles: "其文件已保留：{{files}}",
         restoreAction: "恢复",
         unarchiveAction: "取消归档",
         restoringTitle: "正在恢复 workspace",
@@ -1545,6 +1547,12 @@ export const zhCN: TranslationResources = {
           deletedLines: "删除 {{count}} 行",
           unpushedCommit: "{{count}} 个未 push 的 commit",
           unpushedCommits: "{{count}} 个未 push 的 commit",
+          uncommittedFiles: "{{changes}}：{{files}}",
+          ignoredFiles: "Git 忽略的文件：{{files}}",
+          filesAndMore: "{{files}} 以及另外 {{count}} 个",
+          detachedCommit: "{{count}} 个不在任何分支上的 commit",
+          detachedCommits: "{{count}} 个不在任何分支上的 commit",
+          unchecked: "未能检查全部内容，可能还会丢失其他内容",
         },
       },
       diff: {
@@ -1779,6 +1787,7 @@ export const zhCN: TranslationResources = {
   },
   sidebar: {
     factoryCard: en.sidebar.factoryCard,
+    threadFamily: en.sidebar.threadFamily,
     statusGroupAccessibility: "{{label}} 分组",
     statusBucket: {
       unfinished: "未完成",
@@ -1804,6 +1813,7 @@ export const zhCN: TranslationResources = {
       migratedFromDevTooltip: "已导入的对话",
       pin: "固定线程",
       unpin: "取消固定线程",
+      sortAutomatically: "自动排序",
       archive: "归档线程",
       archivedTitled: "已归档“{{title}}”",
       archived: "线程已归档",

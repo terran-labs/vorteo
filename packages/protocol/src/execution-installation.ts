@@ -848,6 +848,9 @@ export type ProfileSharingStatus = z.infer<typeof ProfileSharingStatusSchema>;
 export const ProfileDeleteRequestSchema = z.strictObject({
   expectedRevision: z.number().int().positive(),
   profileId: z.string().min(1),
+  // COMPAT(profileReassign): added 2026-12-23. Older coordinators refuse the unknown key, so
+  // only send it when the list snapshot advertises `profileReassign`.
+  replacementProfileId: z.string().min(1).optional(),
 });
 export const ProfileDeleteConfirmationSchema = ProfileDeleteRequestSchema.extend({
   confirmation: z.string().length(64),
@@ -888,6 +891,11 @@ export const ProfileDeleteImpactSchema = z.object({
   requiresConfirmation: z.boolean().optional(),
   outgoingHelpers: z.array(ProfileNameSchema).optional(),
   nextDefault: ProfileNameSchema.nullable(),
+  // COMPAT(profileReassign): the profile that takes over everything that named the deleted one.
+  replacement: ProfileNameSchema.optional(),
+  movedEarlierIds: z.array(z.string()).optional(),
+  // The replacement cannot be a helper, so links to the deleted profile are removed instead.
+  helperLinksRemoved: z.boolean().optional(),
   confirmation: z.string(),
 });
 export type ProfileDeleteImpact = z.infer<typeof ProfileDeleteImpactSchema>;
@@ -898,6 +906,8 @@ export type ProfileDeleteUndo = z.infer<typeof ProfileDeleteUndoSchema>;
 export const InstallationProfilesSnapshotSchema = ProfileSharingStatusSchema.extend({
   preserveWorkerSettings: z.boolean().optional(),
   profileUnlink: z.boolean().optional(),
+  // COMPAT(profileReassign): added 2026-12-23. Deleting can move references to another profile.
+  profileReassign: z.boolean().optional(),
   profileUndo: z.object({ operationId: z.string().uuid(), target: ProfileNameSchema }).optional(),
   workerAccounts: z.boolean().optional(),
   // COMPAT(workerTeams): older installation authorities do not store worker teams.

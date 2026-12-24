@@ -8,7 +8,7 @@ import type { MutableDaemonConfig, ProviderUsage } from "@getpaseo/protocol/mess
 import { safeProviderType } from "../../system-project/launch-selection.js";
 import { usageForLaunchModel } from "../account-pool/model-windows.js";
 import type { ProviderSnapshotEntry } from "../agent-sdk-types.js";
-import { destinationStop, offersModel, type AccountOrderTurnOptions } from "./owner-send.js";
+import { destinationStop, takesModel, type AccountOrderTurnOptions } from "./owner-send.js";
 import type { ProviderUsageListResult } from "../../../services/quota-fetcher/service.js";
 import { hasCreditsBalance, isGatewayAccount, paidModeReadable } from "./paid-usage.js";
 import type {
@@ -106,7 +106,8 @@ export function claudeMeasuredSubscription(reading: ProviderUsage | undefined): 
   return (
     reading?.status === "available" &&
     /^(?:Pro|Max)(?: |$)/.test(reading.planLabel ?? "") &&
-    reading.details?.some(({ id, value }) => id === "extra_usage" && value === "Disabled") === true
+    // Silence on extra usage is the usual reply; only a reading that says it is on refuses.
+    !reading.details?.some(({ id, value }) => id === "extra_usage" && value !== "Disabled")
   );
 }
 
@@ -439,7 +440,10 @@ async function accountFacts(input: {
         (choice.provider === providerId || choice.provider === input.ref),
     );
     const catalogUnknown = !ready && (!gateway || pinnedModel) && provider.status !== "ready";
-    if (!catalogUnknown && !offersModel(provider, model)) continue;
+    const { runningOn, level } = input.choices.find((choice) => choice.model === model) ?? {};
+    const source = input.providers.find((entry) => entry.provider === runningOn);
+    const offered = takesModel(provider, { model, level, source, settings });
+    if (!catalogUnknown && !offered) continue;
     models.push({
       model,
       // A gateway may serve another model under the same name unless the choice itself pins it

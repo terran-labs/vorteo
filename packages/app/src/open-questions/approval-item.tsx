@@ -396,7 +396,7 @@ const styles = StyleSheet.create((theme) => ({
   error: { color: theme.colors.statusDanger, fontSize: theme.fontSize.base },
   safetyCallout: {
     backgroundColor: theme.colors.statusWarningTint,
-    borderColor: theme.colors.statusWarning,
+    borderColor: theme.appearance ? "transparent" : theme.colors.statusWarning,
     borderWidth: theme.borderWidth[1],
     borderRadius: theme.borderRadius.md,
     paddingHorizontal: theme.spacing[3],
@@ -410,7 +410,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   deletesCallout: {
     backgroundColor: theme.colors.statusDangerTint,
-    borderColor: theme.colors.statusDanger,
+    borderColor: theme.appearance ? "transparent" : theme.colors.statusDanger,
     borderWidth: theme.borderWidth[1],
     borderRadius: theme.borderRadius.md,
     paddingHorizontal: theme.spacing[3],

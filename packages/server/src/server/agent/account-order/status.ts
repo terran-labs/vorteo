@@ -50,6 +50,7 @@ export async function readAccountOrderStatus(
     options,
     references,
     thread: null,
+    runningOn: threads.find((thread) => thread.model === model)?.provider,
     model: model ?? "",
     settings,
     source: null,

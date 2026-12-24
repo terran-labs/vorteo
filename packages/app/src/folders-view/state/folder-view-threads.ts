@@ -12,6 +12,7 @@ import {
 import type { SidebarWorkspaceEntry } from "@/hooks/sidebar-workspaces-view-model";
 import type { Agent } from "@/stores/session-store";
 import {
+  buildWorkspaceHelperRows,
   buildWorkspaceThreadRows,
   type WorkspaceThreadRow,
 } from "@/utils/workspace-agent-activity";
@@ -44,10 +45,14 @@ export function toFolderSidebarThreads({
       ...(managedWorkspaceIdsByKey?.get(entry.workspaceKey) ?? []),
     ];
     const pending = pendingArchiveByServer?.get(entry.serverId);
-    const rows = workspaceIds.flatMap((workspaceId) =>
+    const own = workspaceIds.flatMap((workspaceId) =>
       buildWorkspaceThreadRows(agents, workspaceId, pending),
     );
-    for (const row of rows) {
+    // Threads started by another thread of the same Space: drawn only under that thread.
+    const helpers = new Set(
+      workspaceIds.flatMap((workspaceId) => buildWorkspaceHelperRows(agents, workspaceId, pending)),
+    );
+    for (const row of [...own, ...helpers]) {
       const agent = agents.get(row.agentId);
       if (!agent) continue;
       threads.push({
@@ -60,6 +65,7 @@ export function toFolderSidebarThreads({
         directoryKey: entry.projectViewKey,
         worktree: entry.workspaceKind === "worktree",
         starterId: agent.parentAgentId,
+        helperOnly: helpers.has(row),
         archived: false,
         row,
       });

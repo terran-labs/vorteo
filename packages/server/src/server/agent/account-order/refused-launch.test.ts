@@ -42,12 +42,20 @@ const settings = {
   },
   profileLibrary: library,
 };
-const catalog = (provider: string, model: string) => ({
+const catalog = (provider: string, model: string, alias?: string, levels: string[] = []) => ({
   provider,
   status: "ready",
   enabled: true,
   label: provider,
-  models: [{ provider, id: model, label: model }],
+  models: [
+    {
+      provider,
+      id: model,
+      label: model,
+      ...(alias ? { aliases: [alias] } : {}),
+      thinkingOptions: levels.map((id) => ({ id, label: id })),
+    },
+  ],
 });
 const claudeWithRoom = {
   providerId: "claude-work",
@@ -73,6 +81,14 @@ function world(input: {
   nextModel?: boolean;
   gateways?: "never" | "profile";
   gateway?: "named" | "unnamed";
+  /** Both accounts are Claude web sign-ins. */
+  claude?: boolean;
+  /** A model no account lists any more, though the thread or the profile names it. */
+  unlisted?: string;
+  /** Every account lists the thread's model under a newer name, with this one as its alias. */
+  renamed?: boolean;
+  /** The thread runs at Max, and only these accounts offer that level for its model. */
+  maxOn?: string[];
   /** Profiles live with the installation coordinator, as on a Host + Dev installation. */
   installation?: boolean;
   /** When the stopped accounts reset, in minutes from now; null when the stop names no reset. */
@@ -81,7 +97,7 @@ function world(input: {
   const stopped = new Set(input.stopped);
   const destination = input.gateway ? "gateway-account-studio" : "claude-work";
   const profile = withProfileModels(planner, [
-    { provider: "antigravity", model: GEMINI },
+    { provider: input.claude ? "claude" : "antigravity", model: GEMINI },
     { provider: input.gateway === "named" ? destination : "claude", model: OPUS },
   ]);
   const installation = { installationId: "installation-1", environment: "host", revision: 3 };
@@ -96,6 +112,7 @@ function world(input: {
     profileSwitches: [],
     config: {
       model: GEMINI,
+      ...(input.maxOn ? { thinkingOptionId: "max" } : {}),
       usageLimitHold: { stoppedAt: iso(0), resetsAt: iso(108), attempts: 0 },
       profileLaunch: { profile: planner },
     },
@@ -117,7 +134,15 @@ function world(input: {
     },
     getSettings: () => {
       const { profileLibrary: _, ...local } = settings;
-      const providers = { ...settings.providers, [destination]: { extends: "claude" } };
+      const signIn = (name: string) => ({
+        extends: "claude",
+        env: { VORTEO_CLAUDE_SIGN_IN: "full", CLAUDE_CONFIG_DIR: `/tmp/fixture/${name}` },
+      });
+      const providers = {
+        ...settings.providers,
+        ...(input.claude ? { [ONE]: signIn("home"), [TWO]: signIn("studio") } : {}),
+        [destination]: { extends: "claude" },
+      };
       // An installation daemon's own settings never hold the list; its coordinator does.
       return input.installation
         ? { ...local, usageRollover, providers, sharedProviderPreferences: { installation } }
@@ -138,13 +163,18 @@ function world(input: {
               windows: [{ ...claudeWithRoom.windows[0], remainingPct: 1, usedPct: 99 }],
             },
           ]
-        : [claudeWithRoom],
+        : [claudeWithRoom, ...(input.claude ? [{ ...claudeWithRoom, providerId: TWO }] : [])],
     }),
-    readProviders: async () => [
-      catalog(ONE, GEMINI),
-      catalog(TWO, GEMINI),
-      catalog(destination, OPUS),
-    ],
+    readProviders: async () => {
+      const listed = (model: string) => (model === input.unlisted ? "another-model" : model);
+      if (input.renamed)
+        return [ONE, TWO].map((provider) => catalog(provider, "newer-name", GEMINI));
+      return [
+        catalog(ONE, listed(GEMINI), undefined, input.maxOn?.includes(ONE) ? ["max"] : ["high"]),
+        catalog(TWO, listed(GEMINI), undefined, input.maxOn?.includes(TWO) ? ["max"] : ["high"]),
+        catalog(destination, listed(OPUS)),
+      ];
+    },
     now: () => now,
     switchDependencies: {
       logger: { info() {}, warn() {} },
@@ -216,6 +246,19 @@ describe("a new thread refused at its usage limit before any work", () => {
     });
   });
 
+  it("finds the model on accounts that list it under a newer name", async () => {
+    const { recovery } = world({ stopped: [ONE], renamed: true });
+    await expect(recovery.plan("thread-1", launch)).resolves.toEqual({
+      provider: TWO,
+      model: GEMINI,
+    });
+  });
+
+  it("passes over an account that lacks the thread's thinking level", async () => {
+    const { recovery } = world({ stopped: [ONE], maxOn: [ONE] });
+    await expect(recovery.plan("thread-1", launch)).resolves.toBeNull();
+  });
+
   it("does not send a refused launch to a last-resort account", async () => {
     const { recovery } = world({ stopped: [ONE, "claude-work"], low: true });
     await expect(recovery.plan("thread-1", launch)).resolves.toBeNull();
@@ -262,6 +305,7 @@ describe("a held thread that has no account move", () => {
     { moves: true, nextModel: false },
     { moves: true, gateway: "named" },
     { moves: true, gateway: "unnamed", gateways: "profile" },
+    { moves: true, unlisted: OPUS },
   ] as const)("waits under %o", async (input) => {
     const { recovery } = world({ stopped: [ONE, TWO], ...input });
     await expect(recovery.planNextModel("thread-1")).resolves.toBeNull();
@@ -299,6 +343,21 @@ describe("a ready subscription with the same model beats the next model", () => 
       gateway: "named",
       gateways: "profile",
     });
+    await expect(recovery.planNextModel("thread-1")).resolves.toBeNull();
+  });
+
+  it("holds for a model no account lists any more, which the thread keeps", async () => {
+    const { recovery } = world({ stopped: [ONE], moves: true, claude: true, unlisted: GEMINI });
+    await expect(recovery.planNextModel("thread-1")).resolves.toBeNull();
+  });
+
+  it("moves on when the only account with room lacks the thread's thinking level", async () => {
+    const { recovery } = world({ stopped: [ONE], moves: true, maxOn: [ONE] });
+    await expect(recovery.planNextModel("thread-1")).resolves.toMatchObject({ model: OPUS });
+  });
+
+  it("holds when the thread's own account has room, though no account lists its level", async () => {
+    const { recovery } = world({ stopped: [], moves: true, maxOn: [] });
     await expect(recovery.planNextModel("thread-1")).resolves.toBeNull();
   });
 

@@ -2,6 +2,7 @@
 // Change an installation's live checkout safely. See docs/live-dev-mode.md.
 //
 //   node scripts/live-dev.mjs status
+//   node scripts/live-dev.mjs served [--refresh --by <thread>] [<file>...]
 //   node scripts/live-dev.mjs console-errors [--all] [--since-bundle] [--ack]
 //   node scripts/live-dev.mjs claim --by <thread> <file>...
 //   node scripts/live-dev.mjs release --by <thread> [<file>...]
@@ -34,6 +35,7 @@ import {
   readLiveConsoleErrors,
   summarizeLiveConsoleErrors,
 } from "./lib/live-dev-console-errors.mjs";
+import { checkServed, resolveDevServer } from "./lib/live-dev-served.mjs";
 
 const LIVE_BRANCH = "live/main";
 const LIVE_SYNC_BACKUP_PREFIX = "refs/vorteo/live-sync-backups/";
@@ -76,6 +78,7 @@ export function livePaths(checkout) {
     claims: path.join(root, "claims.json"),
     restartRequest: path.join(root, "restart-request"),
     preparedKey: path.join(root, "prepared-key"),
+    preparedNode: path.join(root, "prepared-node"),
     mergeBuildPending: path.join(root, "merge-build-pending"),
     mergeAttributes: path.join(root, "merge-attributes"),
   };
@@ -744,6 +747,81 @@ function installAndBuild(paths, log, { clean = false } = {}) {
   execFileSync("npm", ["run", clean ? "build:app-deps:clean" : "build:app-deps"], options);
   // Recorded only after success, so a failed install is retried next time.
   writeFileSync(paths.preparedKey, `${dependencyKey(paths.checkout, "worktree")}\n`);
+  writeFileSync(paths.preparedNode, `${process.version}\n${process.execPath}\n`);
+}
+
+/**
+ * The dependency key includes the Node version, so a command run under another Node than the one
+ * that prepared the checkout sees "changed dependencies", reinstalls every package and takes the
+ * live dev server down while it copies them. Agents' shells do not all resolve the same `node`.
+ * A command that can reinstall therefore runs again under the Node that prepared the checkout,
+ * or refuses when that Node is gone.
+ */
+const REINSTALLING_COMMANDS = new Set(["commit", "promote", "sync"]);
+function runUnderPreparedNode(paths, command) {
+  if (!REINSTALLING_COMMANDS.has(command) || !existsSync(paths.preparedNode)) return false;
+  const [version, execPath] = readFileSync(paths.preparedNode, "utf8").trim().split("\n");
+  if (!version || version === process.version) return false;
+  if (!execPath || !existsSync(execPath))
+    throw new LiveDevRefusal(
+      `The live checkout was prepared with Node ${version}; this shell runs ${process.version}. ` +
+        `Run this command with Node ${version} so it does not reinstall every package.`,
+    );
+  try {
+    execFileSync(execPath, process.argv.slice(1), { stdio: "inherit" });
+  } catch (error) {
+    // The command already printed its own refusal or failure.
+    process.exit(typeof error.status === "number" ? error.status : 1);
+  }
+  return true;
+}
+
+/** Files changed by commits made since the dev server started, and every uncommitted edit. */
+function changedSinceDevServerStart(paths) {
+  const { startedAt } = resolveDevServer(paths);
+  const committed = startedAt
+    ? git(paths.checkout, ["log", `--since=${startedAt}`, "--name-only", "--format="])
+        .split("\n")
+        .filter(Boolean)
+    : [];
+  return [...new Set([...committed, ...dirtyFiles(paths.checkout)])];
+}
+
+/**
+ * Reports whether the dev server serves the named files as they are on disk; by default the
+ * files changed since it started. `refresh` touches a stale file so Metro reads it again, but
+ * leaves a file another thread has claimed to that thread.
+ */
+export async function served(paths, by, files, refresh) {
+  const claims = readClaims(paths);
+  const wanted = files.length
+    ? files.map((file) => normalize(paths.checkout, file))
+    : changedSinceDevServerStart(paths);
+  return checkServed(paths, wanted, {
+    refresh,
+    skip: (file) => (claimOwner(claims, file) ?? by) !== by,
+  });
+}
+
+/**
+ * A commit ends with its hook's builds and checks, when file events are most likely to be lost.
+ * Says so on stderr when the dev server still serves an older version of a committed file after
+ * being nudged; stdout stays the commit hash.
+ */
+async function reportCommittedServed(paths) {
+  const files = git(paths.checkout, ["diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD"])
+    .split("\n")
+    .filter(Boolean);
+  const result = await checkServed(paths, files, { refresh: true });
+  if (result.refreshed.length)
+    console.error(
+      `The live dev server had missed ${result.refreshed.length} committed file(s); they are current now: ${result.refreshed.join(", ")}`,
+    );
+  if (result.stale.length)
+    console.error(
+      `Warning: the live dev server still serves an older version of: ${result.stale.join(", ")}. ` +
+        "The owner sees old code for these until they change again. Run live-dev served --refresh.",
+    );
 }
 
 export function prepare(paths, by, log = console.log) {
@@ -773,6 +851,7 @@ function parse(argv) {
     all: false,
     sinceBundle: false,
     ack: false,
+    refresh: false,
     positional: [],
   };
   for (let index = 0; index < rest.length; index += 1) {
@@ -784,12 +863,13 @@ function parse(argv) {
     else if (value === "--all") options.all = true;
     else if (value === "--since-bundle") options.sinceBundle = true;
     else if (value === "--ack") options.ack = true;
+    else if (value === "--refresh") options.refresh = true;
     else options.positional.push(value);
   }
   return { command, ...options };
 }
 
-function main() {
+async function main() {
   const args = parse(process.argv.slice(2));
   const paths = livePaths(path.resolve(args.checkout ?? defaultCheckout()));
   if (!existsSync(paths.checkout))
@@ -798,9 +878,31 @@ function main() {
     if (!args.by) throw new LiveDevRefusal("Say who you are with --by <thread title>.");
     return args.by;
   };
+  if (runUnderPreparedNode(paths, args.command)) return;
   switch (args.command) {
-    case "status":
-      console.log(JSON.stringify(status(paths), null, 2));
+    case "status": {
+      const report = status(paths);
+      // Is each uncommitted edit what the owner's tab is being served?
+      const edits = await checkServed(
+        paths,
+        report.edits.map((edit) => edit.file),
+      );
+      report.devServer = {
+        ...resolveDevServer(paths),
+        staleEdits: edits.stale,
+        ...(edits.unavailable ? { unavailable: edits.unavailable } : {}),
+      };
+      console.log(JSON.stringify(report, null, 2));
+      return;
+    }
+    case "served":
+      console.log(
+        JSON.stringify(
+          await served(paths, args.refresh ? requireBy() : args.by, args.positional, args.refresh),
+          null,
+          2,
+        ),
+      );
       return;
     case "console-errors":
       if (args.ack) {
@@ -823,6 +925,7 @@ function main() {
       return;
     case "commit":
       console.log(commit(paths, requireBy(), args.message, args.note));
+      await reportCommittedServed(paths);
       return;
     case "promote":
       console.log(promote(paths, requireBy(), args.positional[0]));
@@ -845,7 +948,7 @@ function main() {
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
-    main();
+    await main();
   } catch (error) {
     console.error(error instanceof LiveDevRefusal ? `Refused: ${error.message}` : error);
     process.exit(1);

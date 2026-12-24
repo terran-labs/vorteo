@@ -1,13 +1,14 @@
 import type { AgentSessionConfig } from "./agent-sdk-types.js";
+import { launchDelegationOff } from "./worker-limit.js";
 
 /**
  * A program's own helper agents (Claude Code's Agent tool, Codex sub-agents, OpenCode's task
  * tool) run inside the parent thread, where Vorteo cannot stop, cap or cost them. A profile with
- * delegation off (an explicitly empty worker team) refuses Vorteo launches, so each provider
- * switches its own helpers off for that thread too.
+ * delegation off (its own setting, never an empty list of worker links) refuses Vorteo launches,
+ * so each provider switches its own helpers off for that thread too.
  */
 export function delegationDisabled(config: Pick<AgentSessionConfig, "profileLaunch">): boolean {
-  return config.profileLaunch?.workers?.length === 0;
+  return launchDelegationOff(config.profileLaunch);
 }
 
 /** Claude Code's helper tools: Agent, its older name Task, and Workflow, which launches agents. */

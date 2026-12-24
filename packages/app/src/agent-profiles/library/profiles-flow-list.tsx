@@ -313,7 +313,11 @@ const styles = StyleSheet.create((theme) => {
   };
   const hover = hoverStyle({ backgroundColor: theme.colors.hoverFill });
   return {
-    list: { borderRadius: theme.borderRadius.md, borderWidth: 1, borderColor: theme.colors.border },
+    list: {
+      borderRadius: theme.borderRadius.md,
+      borderWidth: 1,
+      borderColor: theme.colors.controlBorder,
+    },
     item: { borderBottomColor: theme.colors.border, borderBottomWidth: 1 },
     row,
     selected: { ...row, backgroundColor: theme.colors.accentSubtle },

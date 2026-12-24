@@ -28,7 +28,8 @@ import type { Theme } from "@/styles/theme";
 import { useSidebarFocusAction } from "@/sidebar-focus/context";
 import { useActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
 import { confirmDialog } from "@/utils/confirm-dialog";
-import { buildProjectSettingsRoute } from "@/utils/host-routes";
+import { FOLDER_SETTINGS_LABEL } from "@/folders-view/settings/words";
+import { buildFolderSettingsRoute, buildProjectSettingsRoute } from "@/utils/host-routes";
 import { useWorkspaceLabelMenuPages } from "@/workspace-labels/picker";
 import { useWorkspaceMenuActions } from "@/workspace/use-workspace-menu-actions";
 import { useWorkspaceSessionMenu } from "@/workspace/use-workspace-session-menu";
@@ -170,6 +171,7 @@ function FolderMenuView({
     collapse: COLLAPSE_LABEL,
     focus: FOCUS_LABEL,
     "project-settings": t("sidebar.project.actions.openSettings"),
+    "folder-settings": FOLDER_SETTINGS_LABEL,
     rename: t("sidebar.folders.dialogs.rename"),
     move: t("sidebar.folders.actions.moveToFolder"),
     pin: PIN_LABEL,
@@ -215,6 +217,9 @@ function FolderMenuView({
               buildProjectSettingsRoute(settingsTarget.serverId, settingsTarget.projectId),
             );
           }
+          break;
+        case "folder-settings":
+          router.navigate(buildFolderSettingsRoute(id));
           break;
         case "pin":
         case "unpin":

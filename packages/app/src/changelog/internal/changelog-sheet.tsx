@@ -15,7 +15,8 @@ import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-moda
 import { MarkdownRenderer } from "@/components/markdown/renderer";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
-import { LoadingSpinner } from "@/components/ui/loading-spinner";
+import { SkeletonPulse, useSkeletonPulse } from "@/components/ui/skeleton";
+import { VisuallyHiddenText } from "@/components/ui/visually-hidden";
 import {
   iconButtonChromeGlyphSize,
   iconButtonChromeStyle,
@@ -38,7 +39,6 @@ const WEBSITE_CHANGELOG_URL = "https://github.com/terran-labs/vorteo/blob/main/V
 
 const ThemedGift = withUnistyles(Gift);
 const ThemedExternalLink = withUnistyles(ExternalLink);
-const ThemedLoadingSpinner = withUnistyles(LoadingSpinner);
 const mutedColorMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 const sheetLeadingIcon = <ThemedGift size={ICON_SIZE.md} uniProps={mutedColorMapping} />;
 // The chrome's hover is CSS `:hover`, so only the press state feeds it.
@@ -131,6 +131,33 @@ export function ChangelogSheet({ visible, onClose }: ChangelogSheetProps) {
 
 const SNAP_POINTS = ["85%", "95%"];
 
+const SKELETON_RELEASES = ["first", "second"] as const;
+const SKELETON_LINES = ["skeletonLineLong", "skeletonLineFull", "skeletonLineMedium"] as const;
+
+/** Two releases in the loaded layout: a ruled heading, a section title and its entries. */
+function ChangelogSkeleton() {
+  const pulse = useSkeletonPulse();
+  return SKELETON_RELEASES.map((release) => (
+    <View key={release} style={styles.release}>
+      <View style={styles.releaseHeading}>
+        <View style={styles.skeletonVersionLine}>
+          <SkeletonPulse pulse={pulse} style={styles.skeletonVersion} />
+        </View>
+        <View style={styles.headingSpacer} />
+        <SkeletonPulse pulse={pulse} style={styles.skeletonDate} />
+      </View>
+      <View style={styles.section}>
+        <SkeletonPulse pulse={pulse} style={styles.skeletonSectionTitle} />
+        {SKELETON_LINES.map((line) => (
+          <View key={line} style={styles.skeletonLine}>
+            <SkeletonPulse pulse={pulse} style={styles[line]} />
+          </View>
+        ))}
+      </View>
+    </View>
+  ));
+}
+
 interface ChangelogStatusProps {
   state: ChangelogState;
   onRetry: () => void;
@@ -141,8 +168,9 @@ function ChangelogStatus({ state, onRetry }: ChangelogStatusProps) {
 
   if (state.status === "loading") {
     return (
-      <View style={styles.centered}>
-        <ThemedLoadingSpinner size="large" uniProps={mutedColorMapping} />
+      <View style={styles.releaseList} aria-busy testID="changelog-loading">
+        <VisuallyHiddenText live>{t("changelog.title")}</VisuallyHiddenText>
+        <ChangelogSkeleton />
       </View>
     );
   }
@@ -278,6 +306,52 @@ const styles = StyleSheet.create((theme) => ({
   },
   section: {
     gap: theme.spacing[2],
+  },
+  // Line boxes for the heading and entry text, so the bars keep the loaded rows' heights.
+  skeletonVersionLine: {
+    height: Math.round(theme.fontSize.lg * 1.2),
+    justifyContent: "center",
+  },
+  skeletonVersion: {
+    width: 96,
+    height: 14,
+    borderRadius: theme.borderRadius.sm,
+    backgroundColor: theme.colors.surface2,
+  },
+  skeletonDate: {
+    width: 72,
+    height: 10,
+    borderRadius: theme.borderRadius.sm,
+    backgroundColor: theme.colors.surface2,
+  },
+  skeletonSectionTitle: {
+    width: 88,
+    height: 10,
+    marginVertical: 2,
+    borderRadius: theme.borderRadius.sm,
+    backgroundColor: theme.colors.surface2,
+  },
+  skeletonLine: {
+    height: 20,
+    justifyContent: "center",
+  },
+  skeletonLineLong: {
+    width: "82%",
+    height: 12,
+    borderRadius: theme.borderRadius.sm,
+    backgroundColor: theme.colors.surface2,
+  },
+  skeletonLineFull: {
+    width: "96%",
+    height: 12,
+    borderRadius: theme.borderRadius.sm,
+    backgroundColor: theme.colors.surface2,
+  },
+  skeletonLineMedium: {
+    width: "58%",
+    height: 12,
+    borderRadius: theme.borderRadius.sm,
+    backgroundColor: theme.colors.surface2,
   },
   sectionTitle: {
     fontSize: theme.fontSize.sm,

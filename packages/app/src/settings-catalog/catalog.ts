@@ -31,8 +31,9 @@ export const SETTINGS_SECTION_IDS = [
   "appearance",
   "chat",
   "connection",
-  "system",
   "about",
+  "system",
+  "development",
 ] as const;
 
 export type SettingsSectionId = (typeof SETTINGS_SECTION_IDS)[number];
@@ -54,6 +55,10 @@ export interface SettingsAvailability {
   requiresHost?: boolean;
   /** Needs a configured execution installation. */
   requiresInstallation?: boolean;
+  /** Lab installations only: the tools for developing Vorteo itself. */
+  labOnly?: boolean;
+  /** A screen that names projects: offered only while "Show project screens" is on. */
+  projectScreensOnly?: boolean;
   /** Replaced by an installation-wide page when an installation exists. */
   withoutInstallation?: boolean;
 }
@@ -155,10 +160,11 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDefinition[] = [
     ],
   },
   {
+    // The id and its routes keep "projects"; folders stand in for projects on screen.
     id: "projects",
     group: "Work",
-    label: "Projects",
-    subtitle: "Repos · Import chats · Workspaces",
+    label: "Threads",
+    subtitle: "New thread · Import chats · Archive",
     keywords: [
       "projects",
       "repositories",
@@ -236,6 +242,22 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDefinition[] = [
     ],
   },
   {
+    id: "about",
+    group: "System",
+    label: "About & Help",
+    subtitle: "Version · What's new · Shortcuts · Diagnostics",
+    keywords: [
+      "about",
+      "help",
+      "version",
+      "what's new",
+      "support",
+      "shortcuts",
+      "feedback",
+      "diagnostics",
+    ],
+  },
+  {
     id: "system",
     group: "System",
     label: "Host & Updates",
@@ -250,17 +272,16 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDefinition[] = [
       "name",
       "time zone",
       "maintenance",
-      "upstream",
-      "diagnostics",
       "advanced",
     ],
   },
   {
-    id: "about",
+    // Shown only on a Lab installation, whose owner develops Vorteo on it.
+    id: "development",
     group: "System",
-    label: "About & Help",
-    subtitle: "Version · What's new · Shortcuts · Support",
-    keywords: ["about", "help", "version", "what's new", "support", "shortcuts", "feedback"],
+    label: "Development",
+    subtitle: "Live development · Upstream merges · System project",
+    keywords: ["development", "lab", "live development", "upstream", "merge", "system project"],
   },
 ];
 
@@ -337,6 +358,7 @@ export const SETTINGS_PANES: readonly SettingsPaneDefinition[] = [
     label: "Projects",
     legacySlugs: ["workspaces.projects", "projects"],
     requiresHost: true,
+    projectScreensOnly: true,
   },
   {
     // Opens the Bring in conversations sheet; conversations land in projects, so it sits by them.
@@ -350,16 +372,24 @@ export const SETTINGS_PANES: readonly SettingsPaneDefinition[] = [
   {
     id: "workspaces.newWorkspace",
     section: "projects",
-    label: "New workspace",
+    label: "New thread",
     legacySlugs: ["workspaces.newWorkspace"],
-    keywords: ["default", "new chat", "suggest", "existing workspace"],
+    keywords: ["default", "new chat", "suggest", "existing thread"],
   },
   {
     id: "workspaces.workspaces",
     section: "projects",
-    label: "Workspaces",
+    label: "Threads",
     legacySlugs: ["workspaces.workspaces", "workspaces"],
     requiresHost: true,
+  },
+  {
+    // The one switch that brings the screens naming projects back, while folders stand in.
+    id: "workspaces.projectScreens",
+    section: "projects",
+    label: "Project screens",
+    requiresHost: true,
+    keywords: ["projects", "folders", "repositories", "group by project", "project picker"],
   },
   {
     // Libraries hub (Skills library › & Plugins › drill-ins) sits at the top of Tools & Skills.
@@ -559,11 +589,28 @@ export const SETTINGS_PANES: readonly SettingsPaneDefinition[] = [
   {
     id: "maintenance.installation",
     section: "system",
-    label: "Domain, development and diagnostics",
-    // Automation, domain, live development, upstream merges, the system project and diagnostics,
-    // drawn in line at the end of Host & Updates.
-    legacySlugs: ["maintenance.installation", "maintenance", "diagnostics"],
-    keywords: ["installation controls", "diagnostics", "audio", "owner", "advanced"],
+    label: "Automation and domain",
+    // Automation and the custom domain, drawn in line at the end of Host & Updates.
+    legacySlugs: ["maintenance.installation", "maintenance"],
+    requiresInstallation: true,
+    keywords: ["installation controls", "owner", "advanced"],
+  },
+  {
+    // This device's troubleshooting tools, beside Help, which links to them.
+    id: "about.diagnostics",
+    section: "about",
+    label: "Diagnostics",
+    legacySlugs: ["diagnostics"],
+    keywords: ["diagnostics", "audio", "logs", "script access", "troubleshoot"],
+  },
+  {
+    // Live development, upstream merges and the system project: only for developing Vorteo.
+    id: "development.development",
+    section: "development",
+    label: "Development",
+    requiresInstallation: true,
+    labOnly: true,
+    keywords: ["live development", "lab", "upstream", "merge", "system project"],
   },
 ];
 
@@ -742,7 +789,7 @@ export const SETTINGS_ENTRIES: readonly SettingsEntryDefinition[] = [
   },
   {
     id: "general.hosts.app",
-    pane: "maintenance.installation",
+    pane: "about.diagnostics",
     label: "App diagnostic",
     labelKey: "settings.diagnostics.app.rowTitle",
     keywords: ["logs", "debug", "troubleshoot", "support"],
@@ -750,7 +797,7 @@ export const SETTINGS_ENTRIES: readonly SettingsEntryDefinition[] = [
   },
   {
     id: "general.hosts.audio",
-    pane: "maintenance.installation",
+    pane: "about.diagnostics",
     label: "Test audio",
     labelKey: "settings.diagnostics.testAudio",
     keywords: ["sound", "speaker", "voice"],
@@ -1260,7 +1307,7 @@ export const SETTINGS_ENTRIES: readonly SettingsEntryDefinition[] = [
   {
     id: "appearance.workspaceStatusLine",
     pane: "appearance.appearance",
-    label: "Workspace status line",
+    label: "Thread status line",
     labelKey: "settings.appearance.statusLine.label",
     hintKey: "settings.appearance.statusLine.hint",
     keywords: ["sidebar", "factory", "status", "second line", "hover"],
@@ -1297,7 +1344,7 @@ export const SETTINGS_ENTRIES: readonly SettingsEntryDefinition[] = [
   {
     id: "workspaces.newWorkspace.relatedSuggestions",
     pane: "workspaces.newWorkspace",
-    label: "Suggest an existing workspace",
+    label: "Suggest an existing thread",
     keywords: ["duplicate", "related", "new chat", "same subject", "merge"],
     scope: installation,
   },
@@ -1321,9 +1368,16 @@ export const SETTINGS_ENTRIES: readonly SettingsEntryDefinition[] = [
   {
     id: "workspaces.archiveMerged",
     pane: "workspaces.workspaces",
-    label: "Archive merged PR workspaces",
+    label: "Archive merged PR threads",
     keywords: ["auto archive", "pull request", "cleanup"],
     scope: environment,
+  },
+  {
+    id: "workspaces.projectScreens.show",
+    pane: "workspaces.projectScreens",
+    label: "Show project screens",
+    keywords: ["projects", "folders", "repositories", "project picker", "group by project"],
+    scope: device,
   },
 
   // Environments
@@ -1519,7 +1573,7 @@ export const SETTINGS_ENTRIES: readonly SettingsEntryDefinition[] = [
   },
   {
     id: "maintenance.installation.deliveryMode",
-    pane: "system.overview",
+    pane: "development.development",
     label: "Live development",
     keywords: ["live dev", "delivery mode", "fast refresh", "hot reload", "lab", "live checkout"],
     requiresInstallation: true,
@@ -1551,7 +1605,7 @@ export const SETTINGS_ENTRIES: readonly SettingsEntryDefinition[] = [
   },
   {
     id: "maintenance.upstream.merge",
-    pane: "system.overview",
+    pane: "development.development",
     label: "Paseo upstream updates",
     labelKey: "settings.about.upstreamUpdates.title",
     keywords: ["upstream merge", "host merge task", "copy host prompt"],
@@ -1595,6 +1649,10 @@ export interface SettingsAvailabilityContext {
   isNative: boolean;
   hasHosts: boolean;
   hasInstallation: boolean;
+  /** Absent means not a Lab. */
+  isLab?: boolean;
+  /** The device's "Show project screens" setting. Absent means off. */
+  projectScreens?: boolean;
 }
 
 export function isAvailable(
@@ -1609,6 +1667,13 @@ export function isAvailable(
   if (item.requiresHost && !context.hasHosts) return false;
   if (item.requiresInstallation && !context.hasInstallation) return false;
   if (item.withoutInstallation && context.hasInstallation) return false;
+  return isOptedIn(item, context);
+}
+
+/** Screens shown only where the installation or the device has asked for them. */
+function isOptedIn(item: SettingsAvailability, context: SettingsAvailabilityContext): boolean {
+  if (item.labOnly && !context.isLab) return false;
+  if (item.projectScreensOnly && !context.projectScreens) return false;
   return true;
 }
 

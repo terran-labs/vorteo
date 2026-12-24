@@ -162,34 +162,49 @@ export function spotsAfterDrop(input: {
   return changed;
 }
 
+/** Containers' unpinned entries, by container key. */
+export type ContainerEntries = ReadonlyMap<string, readonly string[]>;
+
 /**
- * The spots to save after a folder came into a container, moved in it or left it: a thread whose
- * run changed with that keeps the place it is drawn at now, counted in its new run. One that a
- * short list drew above its number stays as many places short of it.
+ * The spots to save after a folder was made, moved or taken away: a thread whose run changed with
+ * that keeps the place it had among its neighbours, counted in the run it is in now, and in the
+ * container it moved up to when its folder is gone. One that a short list drew above its number
+ * stays as many places short of it, unless a thread that sorts follows it now.
  */
 export function spotsAfterFolderEdit(input: {
-  container: string;
-  /** The folder made, moved or taken away. */
-  folderId: string;
-  /** The container's unpinned entries as they are drawn before the edit, and after it. */
-  before: readonly string[];
-  entries: readonly string[];
+  /** The changed containers as they are drawn before the edit, and in the order it leaves. */
+  before: ContainerEntries;
+  after: ContainerEntries;
   spots: Spots;
 }): Record<string, ThreadSpot> {
-  const { container, folderId, spots } = input;
-  const short = new Map<string, number>();
-  for (const { below, threads } of runsOf(input.before)) {
-    for (const [at, entry] of threads.entries()) {
-      const spot = spotOf(spots, container, entry);
-      if (spot?.below === below) short.set(entry, Math.max(0, spot.at - at));
+  const { before, spots } = input;
+  /** How many places short of its spot each placed thread is drawn. */
+  const placed = new Map<string, number>();
+  for (const [container, entries] of before) {
+    for (const { below, threads } of runsOf(entries)) {
+      for (const [at, entry] of threads.entries()) {
+        const spot = spotOf(spots, container, entry);
+        if (spot) placed.set(entry, spot.below === below ? Math.max(0, spot.at - at) : 0);
+      }
     }
   }
   const changed: Record<string, ThreadSpot> = {};
-  for (const { below, threads } of runsOf(input.entries)) {
-    for (const [at, entry] of threads.entries()) {
-      const spot = spotOf(spots, container, entry);
-      if (spot && (spot.below !== below || below === folderId))
-        changed[entry] = { container, below, at: at + (short.get(entry) ?? 0) };
+  for (const [container, entries] of input.after) {
+    const runsBefore = new Map(
+      runsOf(before.get(container) ?? []).map((run) => [run.below, run.threads]),
+    );
+    for (const { below, threads } of runsOf(entries)) {
+      const was = runsBefore.get(below);
+      if (was?.length === threads.length && was.every((entry, at) => entry === threads[at]))
+        continue;
+      const lastSorted = threads.findLastIndex((entry) => !placed.has(entry));
+      let taken = -1;
+      for (const [index, entry] of threads.entries()) {
+        const short = placed.get(entry);
+        if (short === undefined) continue;
+        taken = Math.max(taken + 1, index + (index < lastSorted ? 0 : short));
+        changed[entry] = { container, below, at: taken };
+      }
     }
   }
   return changed;

@@ -138,10 +138,12 @@ vi.mock("@/components/ui/text-input", () => ({
     {
       initialValue,
       onChangeText,
+      onKeyPress,
       accessibilityLabel,
     }: {
       initialValue?: string;
       onChangeText?: (text: string) => void;
+      onKeyPress?: (event: { nativeEvent: KeyboardEvent; preventDefault(): void }) => void;
       accessibilityLabel?: string;
     },
     ref: React.Ref<unknown>,
@@ -152,12 +154,21 @@ vi.mock("@/components/ui/text-input", () => ({
       (event: React.ChangeEvent<HTMLTextAreaElement>) => onChangeText?.(event.target.value),
       [onChangeText],
     );
+    const handleKeyDown = React.useCallback(
+      (event: React.KeyboardEvent<HTMLTextAreaElement>) =>
+        onKeyPress?.({
+          nativeEvent: event.nativeEvent,
+          preventDefault: () => event.preventDefault(),
+        }),
+      [onKeyPress],
+    );
     return (
       <textarea
         ref={elRef}
         aria-label={accessibilityLabel}
         defaultValue={initialValue}
         onChange={handleChange}
+        onKeyDown={handleKeyDown}
       />
     );
   }),
@@ -167,6 +178,7 @@ vi.mock("@/components/ui/tooltip", () => ({
   TooltipTrigger: ({ children }: { children?: React.ReactNode }) => children ?? null,
   TooltipContent: () => null,
 }));
+vi.mock("@/components/ui/shortcut", () => ({ Shortcut: () => null }));
 vi.mock("@/components/attachment-lightbox", () => ({
   AttachmentLightbox: ({ source }: { source: { uri?: string } | null }) =>
     source?.uri ? <img data-testid="edit-lightbox" src={source.uri} alt="" /> : null,
@@ -237,6 +249,8 @@ const baseDraft: QueueEditDraft = {
   localAttachments: [],
   submissionId: null,
 };
+
+const editedDraft: QueueEditDraft = { ...baseDraft, text: "Edited message" };
 
 const draftWithLocal: QueueEditDraft = {
   ...baseDraft,
@@ -315,6 +329,22 @@ describe("QueueEditEditor", () => {
       "This draft could not be saved on this device.",
     );
     expect(container.textContent).toContain("Retry saving draft");
+  });
+
+  it("saves an edited message on Command or Control with Enter, and not on Enter alone", async () => {
+    await act(async () => root.render(<QueueEditEditor draft={editedDraft} current={baseItem} />));
+    const textarea = container.querySelector("textarea")!;
+    const press = (init: KeyboardEventInit) =>
+      act(async () => {
+        textarea.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, ...init }));
+      });
+
+    await press({ key: "Enter" });
+    expect(state.save).not.toHaveBeenCalled();
+    await press({ key: "Enter", metaKey: true });
+    expect(state.save).toHaveBeenCalledTimes(1);
+    await press({ key: "Enter", ctrlKey: true });
+    expect(state.save).toHaveBeenCalledTimes(2);
   });
 
   it("renders newly added local images as clickable thumbnails with lightbox preview", async () => {

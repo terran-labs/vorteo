@@ -10,11 +10,13 @@ import {
   useOpenThread,
   type ThreadRowDisclosure,
 } from "@/components/sidebar/thread-outline";
+import { SidebarCountBadge } from "@/components/sidebar/sidebar-count-badge";
 import {
   SidebarRowFullHeightActions,
   sidebarTrailingActionStyles,
 } from "@/components/sidebar/trailing-actions";
 import { WorkspaceThreadLine } from "@/components/sidebar/workspace-thread-rows";
+import { PressHighlight } from "@/components/ui/press-highlight";
 import { SCRIM_FADE_WIDTH, TrailingActionScrim } from "@/components/ui/trailing-action-scrim";
 import {
   WorkspaceHoverCard,
@@ -24,7 +26,6 @@ import { useIsCompactFormFactor } from "@/constants/layout";
 import { isNative } from "@/constants/platform";
 import type { SidebarWorkspaceEntry } from "@/hooks/sidebar-workspaces-view-model";
 import { useThreadPinState } from "@/hooks/use-sidebar-thread-pins";
-import { COLLAPSE_LABEL, EXPAND_LABEL } from "@/folders-view/dialogs/words";
 import { useFolderThreadFoldStore } from "@/folders-view/state/thread-fold-store";
 import { useLayoutSetting } from "@/layout-settings/use-layout-setting";
 import { useSidebarFocusAction } from "@/sidebar-focus/context";
@@ -57,10 +58,15 @@ export interface FolderThreadParent {
   folded: boolean;
   /** The thread is the focused top of the list: it stays open and offers no Focus button. */
   focused: boolean;
+  /** Every thread under it, at any depth, and how many of those need the owner or are working. */
+  count: number;
+  needYou: number;
+  working: number;
 }
 
 /** The fold arrow a parent thread's leading mark swaps to on hover; null for any other thread. */
 function useThreadFold(parent: FolderThreadParent | undefined): ThreadRowDisclosure | null {
+  const { t } = useTranslation();
   const setFolded = useFolderThreadFoldStore((state) => state.setFolded);
   const threadKey = parent?.threadKey ?? null;
   const folded = parent?.folded === true;
@@ -70,9 +76,61 @@ function useThreadFold(parent: FolderThreadParent | undefined): ThreadRowDisclos
     return {
       chevron: folded ? "expand" : "collapse",
       onToggle: () => setFolded(threadKey, !folded),
-      label: folded ? EXPAND_LABEL : COLLAPSE_LABEL,
+      label: folded ? t("sidebar.threadFamily.show") : t("sidebar.threadFamily.hide"),
     };
-  }, [focused, folded, setFolded, threadKey]);
+  }, [focused, folded, setFolded, t, threadKey]);
+}
+
+const COUNT_HIT_SLOP = 12;
+
+/**
+ * How many threads a thread started, on its own row. It says what they need on hover, and
+ * pressing it folds them out or away, so a folded thread still shows what waits under it.
+ */
+function ThreadFamilyCount({
+  parent,
+  agentId,
+  fold,
+}: {
+  parent: FolderThreadParent;
+  agentId: string;
+  fold: ThreadRowDisclosure | null;
+}) {
+  const { t } = useTranslation();
+  const { count, needYou, working } = parent;
+  const label = t("sidebar.threadFamily.started", { count });
+  const parts: string[] = [];
+  if (needYou > 0) parts.push(t("sidebar.threadFamily.needYou", { count: needYou }));
+  if (working > 0) parts.push(t("sidebar.threadFamily.working", { count: working }));
+  if (fold) parts.push(fold.label);
+  const hint = useMemo(
+    () => ({ label, description: parts.length > 0 ? parts.join(" · ") : undefined }),
+    // The parts are built from these values.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [label, needYou, working, fold?.label],
+  );
+  const badge = (
+    <SidebarCountBadge
+      label={String(count)}
+      accessibilityLabel={label}
+      hint={hint}
+      testID={`folder-thread-count-${agentId}`}
+    />
+  );
+  if (!fold) return badge;
+  return (
+    <PressHighlight
+      accessibilityRole="button"
+      accessibilityLabel={`${label}. ${fold.label}`}
+      hitSlop={COUNT_HIT_SLOP}
+      onPress={fold.onToggle}
+      style={styles.countPress}
+      highlightStyle={styles.countPressed}
+      testID={`folder-thread-count-toggle-${agentId}`}
+    >
+      {badge}
+    </PressHighlight>
+  );
 }
 
 /** Focus for a parent thread, beside its ⋮ menu as a folder's is. */
@@ -187,7 +245,12 @@ function DockedFolderThreadLine({
   const line = { serverId, row, indentLevel, onBeforeNavigate, contextMenu };
   if (outlined) {
     return (
-      <DockedOutlinedThread {...line} nested={nested} fold={fold}>
+      <DockedOutlinedThread
+        {...line}
+        nested={nested}
+        fold={fold}
+        familyFolded={parent?.folded === true && !parent.focused}
+      >
         {controls}
       </DockedOutlinedThread>
     );
@@ -206,11 +269,13 @@ function DockedFolderThreadLine({
 function DockedOutlinedThread({
   nested,
   fold,
+  familyFolded,
   children,
   ...line
 }: Pick<FolderThreadLineProps, "serverId" | "row" | "indentLevel" | "onBeforeNavigate"> & {
   contextMenu: ReturnType<typeof useThreadContextMenu>;
   nested: boolean;
+  familyFolded: boolean;
   fold: ThreadRowDisclosure | null;
   /** The controls beside the line. */
   children: ReactNode;
@@ -230,6 +295,7 @@ function DockedOutlinedThread({
       rail={nested}
       trailing={children}
       rowStyle={styles.leadingGroup}
+      familyFolded={familyFolded}
       onBeforeNavigate={onBeforeNavigate}
     >
       {({ lit, disclosure }) => (
@@ -300,11 +366,12 @@ function FloatingFolderThreadLine({
           touch && sidebarTrailingActionStyles.railTouch,
         ]}
       >
+        {parent ? <ThreadFamilyCount parent={parent} agentId={row.agentId} fold={fold} /> : null}
         <ThreadChecklistMark serverId={serverId} agentId={row.agentId} />
         {inlineMenu ? menuNode : null}
       </View>
     ),
-    [inlineMenu, menuNode, row.agentId, serverId, touch],
+    [fold, inlineMenu, menuNode, parent, row.agentId, serverId, touch],
   );
   const classic = useIsClassicTheme();
   const rename = useThreadRename({
@@ -388,6 +455,7 @@ function FloatingFolderThreadLine({
       overlay={overlayMenu}
       rowTestID={`folder-thread-row-${row.agentId}`}
       rowStyle={styles.rowGroup}
+      familyFolded={parent?.folded === true && !parent.focused}
       onBeforeNavigate={onBeforeNavigate}
     >
       {({ lit, disclosure }) => (
@@ -476,5 +544,7 @@ const styles = StyleSheet.create((theme) => ({
   menuOverlaySolid: (backdrop: SidebarSurfaceBackdrop) => followRowSurface(theme.colors[backdrop]),
   kebabReveal: revealOnGroupHover(FOLDER_THREAD_ROW_HOVER_GROUP),
   dockedRow: { flexDirection: "row", alignItems: "center", gap: theme.spacing[1] },
+  countPress: { borderRadius: theme.borderRadius.md, flexShrink: 0 },
+  countPressed: { opacity: 0.6 },
   line: { flex: 1, minWidth: 0 },
 }));

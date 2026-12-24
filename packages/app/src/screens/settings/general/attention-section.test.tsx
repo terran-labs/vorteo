@@ -25,8 +25,6 @@ const state = vi.hoisted(() => ({
   dialog: { visible: false, onClose: () => {} } as { visible: boolean; onClose: () => void },
 }));
 vi.mock("@/components/settings", () => ({
-  SettingsCard: ({ children }: { children: ReactNode }) => <div>{children}</div>,
-  SettingsSection: ({ children }: { children: ReactNode }) => <div>{children}</div>,
   SettingsRow: ({ children, testID }: { children?: ReactNode; testID?: string }) => (
     <div data-testid={testID}>{children}</div>
   ),
@@ -47,8 +45,11 @@ vi.mock("@/components/ui/button", () => ({
   ),
 }));
 vi.mock("react-native", () => ({
-  View: ({ children }: { children: ReactNode }) => <div>{children}</div>,
+  View: ({ children, testID }: { children?: ReactNode; testID?: string }) => (
+    <div data-testid={testID}>{children}</div>
+  ),
 }));
+vi.mock("@/styles/settings", () => ({ settingsStyles: {} }));
 vi.mock("@/constants/platform", () => ({ isWeb: false }));
 vi.mock("@/hooks/use-daemon-primary-connection", () => ({
   useDaemonPrimaryConnection: () => state.standalone,

@@ -32,6 +32,23 @@ export function hoverStyle(hover: PseudoStyle, web?: WebStyle): { _web?: WebStyl
 }
 
 /**
+ * Hover for a control that has its own resting fill (outline and secondary buttons, pills, chips).
+ * On the built-in appearances the control keeps its fill and the shared hover lift is laid over
+ * it, so every filled control lifts by the same tint as a row or a ghost button. Plugin themes
+ * step to `pluginFill`, the surface the control used before the shared lift existed.
+ */
+export function filledHoverStyle(
+  theme: { appearance: unknown; colors: { hoverFill: string } },
+  pluginFill: string,
+  hover?: PseudoStyle,
+  web?: WebStyle,
+): { _web?: WebStyle } {
+  if (!theme.appearance) return hoverStyle({ backgroundColor: pluginFill, ...hover }, web);
+  const lift = theme.colors.hoverFill;
+  return hoverStyle({ backgroundImage: `linear-gradient(${lift}, ${lift})`, ...hover }, web);
+}
+
+/**
  * Marks an element as a named hover group, so a descendant can react to the whole row being
  * hovered with {@link groupHoverStyle}. Name groups by role, such as "row", so a reveal inside
  * nested groups follows the group it belongs to. Pass several names for an element in several groups.

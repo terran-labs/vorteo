@@ -59,7 +59,7 @@ test("touch workspace rows have no kebab and the title menu contains workspace a
     await expect(page.getByRole("button", { name: "Bottom sheet backdrop" }).first()).toBeVisible({
       timeout: 10_000,
     });
-    await expect(page.getByText("Workspace actions", { exact: true })).toBeVisible();
+    await expect(page.getByText("Thread actions", { exact: true })).toBeVisible();
     const rowInset = await page.getByTestId("workspace-header-copy-path").evaluate((row) => {
       const menuPage = row.parentElement!;
       return {

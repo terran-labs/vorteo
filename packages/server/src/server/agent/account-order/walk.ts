@@ -12,7 +12,15 @@ export const NATURAL_RESET_WAIT_MS = 15 * 60_000;
 const GOOGLE_READING_MAX_AGE_MS =
   ANTIGRAVITY_MIN_POLL_INTERVAL_MS + HISTORY_SAMPLE_INTERVAL_MS + ANTIGRAVITY_USAGE_TIMEOUT_MS;
 
-function readingMaxAgeMs(providerType: string): number {
+/**
+ * How old a last good reading may be while its provider throttles usage checks. Claude asks for
+ * waits of tens of minutes; within this, room on that reading still takes a thread. A reading
+ * that has since run out costs one refused turn, which records a stop and moves the thread on.
+ */
+export const THROTTLED_READING_MAX_AGE_MS = 30 * 60_000;
+
+function readingMaxAgeMs(providerType: string, throttled: boolean): number {
+  if (throttled) return THROTTLED_READING_MAX_AGE_MS;
   return providerType === "antigravity" ? GOOGLE_READING_MAX_AGE_MS : ACCOUNT_READING_MAX_AGE_MS;
 }
 
@@ -32,10 +40,17 @@ export interface RowFacts {
   readonly route: "subscription" | "manual" | "unknown";
   /** For a manual route, what the same reading shows. */
   readonly routeCause?: "plan" | "extra-usage";
+  /**
+   * The subscription route rests on a Pro or Max plan whose reading does not say whether extra
+   * usage is on. It takes a thread, but never replaces a reading that said it would bill.
+   */
+  readonly routeAssumed?: true;
   /** Freshness is checked here. Windows must already be scoped to the thread's model. */
   readonly usage: {
     readonly fetchedAt: string;
     readonly windows: readonly ProviderUsageWindow[];
+    /** The last good reading, standing in while the provider throttles usage checks. */
+    readonly throttled?: boolean;
   } | null;
   /** An active recorded stop or hold scoped to this thread's model. */
   readonly stop: { readonly resetsAt: string | null } | null;
@@ -251,7 +266,8 @@ function measuredWindows(usage: RowFacts["usage"], nowMs: number, providerType: 
   if (!usage) return [];
   const observedAt = Date.parse(usage.fetchedAt);
   const age = nowMs - observedAt;
-  if (!Number.isFinite(age) || age < 0 || age > readingMaxAgeMs(providerType)) return [];
+  const maxAge = readingMaxAgeMs(providerType, usage.throttled === true);
+  if (!Number.isFinite(age) || age < 0 || age > maxAge) return [];
 
   const measured: Binding[] = [];
   for (const { id, label, remainingPct, usedPct, resetsAt } of usage.windows) {

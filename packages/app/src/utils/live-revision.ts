@@ -1,4 +1,6 @@
 /// <reference types="expo/types/metro-require" />
+import type { BuildIdentity } from "./build-version";
+import { readWebBuildAhead, readWebBuildCommit } from "./web-build-metadata";
 
 /**
  * Live dev's record of committed work since the build the app's version names. `live-dev.mjs`
@@ -39,12 +41,14 @@ export function resolveLiveRevision(): LiveRevision | null {
 }
 
 /**
- * `v26.11.302+53` when the live branch carries commits past the running version's release
- * commit. A record written for another version is stale, so it adds nothing.
+ * This interface's build. In Live dev the record above supplies the count and commit; a
+ * record written for another version is stale and supplies nothing. A published interface
+ * reads what its builder stamped into the page. Both count the same thing: commits after
+ * the commit that set the running version.
  */
-export function formatLiveVersionSuffix(appVersion: string | null): string {
+export function resolveInterfaceBuild(appVersion: string | null): BuildIdentity {
   const live = resolveLiveRevision();
-  if (!live || live.ahead <= 0 || !appVersion) return "";
-  if (live.version !== appVersion.replace(/^v/i, "")) return "";
-  return `+${live.ahead}`;
+  if (live && appVersion && live.version === appVersion.replace(/^v/i, ""))
+    return { version: appVersion, ahead: live.ahead, commit: live.head ?? null };
+  return { version: appVersion, ahead: readWebBuildAhead(), commit: readWebBuildCommit() };
 }

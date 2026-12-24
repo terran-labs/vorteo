@@ -1,4 +1,5 @@
 import type { WorkspaceRecoveryState as AuthoritativeWorkspaceRecoveryState } from "@getpaseo/protocol/messages";
+import type { WorkspaceArchiveLoss } from "@/workspace/archive-loss";
 
 type AuthoritativeRecoverableWorkspace = Extract<
   AuthoritativeWorkspaceRecoveryState,
@@ -19,6 +20,8 @@ export type WorkspaceRecoveryModel =
       kind: "recoverable";
       recovery: SupportedRecoverableWorkspace;
       phase: "ready" | "restoring" | "failed";
+      /** What the archive left on disk because deleting it would have lost it. */
+      keptFiles?: WorkspaceArchiveLoss;
     }
   | { kind: "unsupportedAction"; action: string }
   | {

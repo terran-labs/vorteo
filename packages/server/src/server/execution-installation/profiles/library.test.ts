@@ -12,6 +12,7 @@ import {
   type ProfileLibrary,
 } from "@getpaseo/protocol/agent-profile";
 import type { ProviderPreferences, SharedProviderPreferences } from "@getpaseo/protocol/messages";
+import { resolveProfileReference } from "@getpaseo/protocol/profile-library-migration";
 import { resolveProfileLaunch } from "../../agent/create-agent/profile.js";
 import { routeNewThreadProfile } from "../../agent/create-agent/profile-route-launch.js";
 import { profileModelsForRoute } from "../../agent/account-order/profile-route.js";
@@ -1833,4 +1834,79 @@ test("recovery digest ignores source key order but detects changed bindings", ()
     claude: { planner: "shared-profile/claude/fast-worker" },
   };
   expect(profileDigest(state, library)).not.toBe(digest);
+});
+
+test("deleting with a replacement moves earlier ids, helper links and the default in one save, and undo restores them", async () => {
+  const journal = new RecoveryJournal();
+  const planner = "shared-profile/claude/planner";
+  const fast = "shared-profile/claude/fast-worker";
+  const coder = "shared-profile/codex/coder";
+  const { claude, codex } = journal.state.providers;
+  const lead = "shared-profile/claude/lead";
+  // One of each kind of reference: a group's default helper (which Coder inherits), the
+  // default, and the fixture's earlier id (planner-on-work-account).
+  codex.defaults = { workerProfileId: planner };
+  claude.workflows.push({
+    id: "lead",
+    name: "Lead",
+    provider: "claude",
+    model: "claude-opus-5-5",
+    workerProfileIds: [fast],
+  });
+  const { open } = openRecoveryJournal(journal);
+  const service = open();
+  const request = { expectedRevision: 1, profileId: planner };
+  await expect(service.previewDeletion(request)).rejects.toThrow();
+  await expect(
+    service.previewDeletion({ ...request, replacementProfileId: planner }),
+  ).rejects.toThrow();
+  expect(service.snapshot()?.profileReassign).toBe(true);
+  // A profile with helpers of its own cannot be a helper: the links are removed, the rest moves.
+  const toLead = await service.previewDeletion({ ...request, replacementProfileId: lead });
+  expect(toLead.helperLinksRemoved).toBe(true);
+  expect(toLead.movedEarlierIds).toEqual(["planner-on-work-account"]);
+  const move = { ...request, replacementProfileId: fast };
+  const impact = ProfileDeleteImpactSchema.parse(await service.previewDeletion(move));
+  expect(impact.replacement?.id).toBe(fast);
+  expect(impact.movedEarlierIds).toEqual(["planner-on-work-account"]);
+  expect(journal.read().revision).toBe(1);
+  const saved = InstallationProfilesSnapshotSchema.parse(
+    await service.deleteProfile({ ...move, confirmation: impact.confirmation }),
+  );
+  const library = saved.profileLibrary!;
+  expect(impact.helperLinksRemoved).toBeUndefined();
+  expect(library.profiles.map((p) => p.id)).toEqual([fast, lead, coder]);
+  expect(library.defaultProfileId).toBe(fast);
+  expect(saved.providers.claude.defaultWorkflowId).toBe("fast-worker");
+  expect(library.aliases).toMatchObject({ [planner]: fast, "planner-on-work-account": fast });
+  expect(saved.providers.codex.defaults.workerProfileId).toBe(fast);
+  // A thread, schedule or role saved with either id still launches, now as the heir.
+  const daemon = service.profileLibrary("host")!;
+  for (const id of [planner, "planner-on-work-account"])
+    expect(resolveProfileReference(daemon, id)?.id).toBe(fast);
+  expect(service.admission("host").legacyProfiles["planner-on-work-account"]).toMatchObject({
+    providerType: "claude",
+    workflowId: "fast-worker",
+  });
+
+  // A heir of another provider: the groups cannot name it, so the list's alias carries the ids.
+  const again = { expectedRevision: saved.revision, profileId: fast, replacementProfileId: coder };
+  const second = await service.previewDeletion(again);
+  const moved = await service.deleteProfile({ ...again, confirmation: second.confirmation });
+  expect(moved.profileLibrary?.profiles.map((p) => p.id)).toEqual([lead, coder]);
+  expect(moved.profileLibrary?.defaultProfileId).toBe(coder);
+  for (const id of [planner, fast, "planner-on-work-account"])
+    expect(resolveProfileReference(service.profileLibrary("host")!, id)?.id).toBe(coder);
+  // Lead's helper is now Coder, and Coder never becomes its own helper.
+  expect(moved.providers.claude.workflows[0].workerProfileIds).toEqual([coder]);
+  expect(moved.providers.codex.workflows[0].workerProfileIds).toEqual([]);
+  expect(service.admission("host").legacyProfiles["planner-on-work-account"]).toBeUndefined();
+
+  const restored = await open().undoDeletion({
+    expectedRevision: moved.revision,
+    operationId: moved.profileUndo!.operationId,
+  });
+  expect(restored.profileLibrary).toEqual(library);
+  expect(restored.providers).toEqual(saved.providers);
+  expect(service.admission("host").legacyProfiles).toBeDefined();
 });

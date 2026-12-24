@@ -485,7 +485,7 @@ function OpenWorkspaceActionButton({
           onPress={handlePress}
           style={[styles.neutralActionButton, sizeStyle]}
           accessibilityRole="button"
-          accessibilityLabel={`Open workspace for ${item.title}`}
+          accessibilityLabel={`Open thread for ${item.title}`}
           testID={`${testIDPrefix}-open-workspace-${item.key}`}
         >
           {isWeb ? (
@@ -496,7 +496,7 @@ function OpenWorkspaceActionButton({
         </PressHighlight>
       </TooltipTrigger>
       <TooltipContent side="top" offset={6}>
-        <TooltipText label="Open workspace" description={destination} />
+        <TooltipText label="Open thread" description={destination} />
       </TooltipContent>
     </Tooltip>
   );
@@ -979,7 +979,7 @@ const styles = StyleSheet.create((theme) => ({
     height: 30,
     borderRadius: theme.borderRadius.sm,
     borderWidth: 1,
-    borderColor: theme.colors.border,
+    borderColor: theme.colors.controlBorder,
     backgroundColor: theme.colors.surface2,
     overflow: "hidden",
     position: "relative",

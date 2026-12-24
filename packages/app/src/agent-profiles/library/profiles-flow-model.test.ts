@@ -2,6 +2,10 @@ import { describe, expect, it } from "vitest";
 import type { UnifiedProviderCatalog } from "./unified-model-picker-model";
 import {
   linkedProfiles,
+  cannotBeHelper,
+  hasReferences,
+  profileReferences,
+  replacementChoices,
   effortSelectOptions,
   providerDisplay,
   filterCatalogModels,
@@ -70,6 +74,36 @@ describe("profiles-flow-model", () => {
         planner,
       ),
     ).toEqual([reviewer.name]);
+  });
+
+  it("finds each kind of reference to a profile and where they can move", () => {
+    const planner = { id: "planner", name: "Planner", provider: "claude", legacyIds: ["first"] };
+    const lead = { id: "lead", name: "Lead", provider: "claude", workerProfileIds: ["prior"] };
+    const solo = { id: "solo", name: "Solo", provider: "codex", workerProfileId: "planner" };
+    const spare = { id: "spare", name: "Spare", provider: "codex" };
+    const library = {
+      version: 2 as const,
+      profiles: [planner, lead, solo, spare],
+      defaultProfileId: planner.id,
+      aliases: { prior: planner.id, first: planner.id },
+    };
+    expect(profileReferences(library, planner)).toEqual({
+      earlierIds: ["first", "prior"],
+      linkedFrom: [lead.name, solo.name],
+      isDefault: true,
+    });
+    expect(hasReferences(profileReferences(library, spare))).toBe(false);
+    // The default is suggested first, or the next profile when the default is being deleted.
+    expect(replacementChoices(library, planner).map((profile) => profile.id)).toEqual([
+      "lead",
+      "solo",
+      "spare",
+    ]);
+    expect(replacementChoices(library, spare)[0]?.id).toBe(planner.id);
+    // A link back to the deleted profile goes away with it; any other helper disqualifies.
+    expect(cannotBeHelper(library, lead, planner)).toBe(false);
+    expect(cannotBeHelper(library, lead, spare)).toBe(true);
+    expect(cannotBeHelper(library, spare, planner)).toBe(false);
   });
 
   it("keeps gateways distinct and scopes effort to the chosen model", () => {

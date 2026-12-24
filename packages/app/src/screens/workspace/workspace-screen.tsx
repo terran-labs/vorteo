@@ -21,7 +21,6 @@ import {
   WorkspaceComposerEditingSessionsProvider,
   useComposerTabFullscreen,
 } from "@/composer/editing-session";
-import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { SheetHostScope } from "@/components/ui/isolated-bottom-sheet-modal";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import { getOpenAgentTabLabel } from "@getpaseo/protocol/agent-labels";
@@ -44,8 +43,7 @@ import { useRouter, type Href } from "expo-router";
 import * as Clipboard from "expo-clipboard";
 import { useTranslation } from "react-i18next";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import type { Theme } from "@/styles/theme";
+import { StyleSheet } from "react-native-unistyles";
 import invariant from "tiny-invariant";
 import { SidebarMenuToggle } from "@/components/headers/sidebar-menu-toggle";
 import { ScreenHeader } from "@/components/headers/screen-header";
@@ -282,10 +280,6 @@ function buildWorkspaceFileLocation(
   }
   return { path: fields.path, lineStart: fields.lineStart, lineEnd: fields.lineEnd };
 }
-
-const ThemedLoadingSpinner = withUnistyles(LoadingSpinner);
-
-const mutedColorMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 
 interface WorkspaceScreenProps {
   serverId: string;
@@ -599,6 +593,8 @@ function parsePaneDirection(actionId: string): PaneDirection | null {
 }
 
 interface RenderWorkspaceContentInput {
+  /** The hydrating workspace will show a thread, so its loading state is thread-shaped. */
+  opensThread: boolean;
   isMissingWorkspaceDirectory: boolean;
   activeTabDescriptor: WorkspaceTabDescriptor | null;
   hasHydratedAgents: boolean;
@@ -640,11 +636,12 @@ function renderWorkspaceContent(input: RenderWorkspaceContentInput): React.React
     );
   }
   if (!activeTabDescriptor && (!hasHydratedAgents || !hasLoadedTerminals)) {
+    if (input.opensThread) {
+      return <StartupStatus phase="workspace" skeleton="thread" />;
+    }
     return (
       <View style={styles.emptyState}>
-        <StartupStatus phase="workspace">
-          <ThemedLoadingSpinner uniProps={mutedColorMapping} />
-        </StartupStatus>
+        <StartupStatus phase="workspace" />
       </View>
     );
   }
@@ -813,6 +810,11 @@ function shouldInspectWorkspaceRecovery(
   pendingOpenTarget: WorkspaceTabTarget | null,
 ): boolean {
   return pendingOpenTarget?.kind === "agent" && hasHydratedWorkspaces && workspace === null;
+}
+
+/** A workspace opens on a thread unless the route asked for another kind of tab. */
+function opensThreadTab(pendingOpenTarget: WorkspaceTabTarget | null): boolean {
+  return pendingOpenTarget === null || pendingOpenTarget.kind === "agent";
 }
 
 function WorkspaceScreenGateFrame({ children }: { children: ReactNode }) {
@@ -1196,6 +1198,7 @@ function WorkspaceScreenContent({
     hasHydratedWorkspaces,
     workspaceExists: workspaceDescriptor !== null,
   });
+  const opensThread = opensThreadTab(pendingOpenTarget);
   const workspaceRecovery = useWorkspaceRecovery({
     serverId: normalizedServerId,
     workspaceId: normalizedWorkspaceId,
@@ -3189,6 +3192,7 @@ function WorkspaceScreenContent({
   });
   const content = renderWorkspaceContent({
     isMissingWorkspaceDirectory,
+    opensThread,
     activeTabDescriptor,
     hasHydratedAgents,
     hasLoadedTerminals: terminalsQuery.isSuccess,
@@ -3311,6 +3315,7 @@ function WorkspaceScreenContent({
 
   const workspaceScreenGate = renderWorkspaceRouteGate({
     state: workspaceRouteState,
+    opensThread,
     actions: {
       onRetryHost: handleRetryHost,
       onManageHost: handleManageHost,
@@ -4043,7 +4048,7 @@ const styles = StyleSheet.create((theme) => ({
     height: 30,
     borderRadius: theme.borderRadius.md,
     borderWidth: theme.borderWidth[1],
-    borderColor: theme.colors.border,
+    borderColor: theme.colors.controlBorder,
     backgroundColor: theme.colors.surface1,
     alignItems: "center",
     justifyContent: "center",

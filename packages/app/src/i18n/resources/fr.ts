@@ -1042,6 +1042,8 @@ export const fr: TranslationResources = {
         restoreWithoutBranchDescription:
           "Restaurez {{workspaceName}} pour retrouver ses agents. Une nouvelle branche partira de la base enregistrée ou de la branche par défaut du dépôt.",
         unarchiveDescription: "{{workspaceName}} est archivé. Désarchivez-le pour le rouvrir.",
+        keptFiles: "Ses fichiers ont été conservés.",
+        keptNamedFiles: "Ses fichiers ont été conservés : {{files}}",
         restoreAction: "Restaurer",
         unarchiveAction: "Désarchiver",
         restoringTitle: "Restauration de l’espace de travail",
@@ -1535,6 +1537,12 @@ export const fr: TranslationResources = {
           deletedLines: "{{count}} lignes supprimées",
           unpushedCommit: "{{count}} commit non poussé",
           unpushedCommits: "{{count}} commits non poussés",
+          uncommittedFiles: "{{changes}} : {{files}}",
+          ignoredFiles: "Fichiers ignorés par Git : {{files}}",
+          filesAndMore: "{{files}} et {{count}} de plus",
+          detachedCommit: "{{count}} commit sur aucune branche",
+          detachedCommits: "{{count}} commits sur aucune branche",
+          unchecked: "Tout n’a pas pu être vérifié : d’autres éléments peuvent être perdus",
         },
       },
       diff: {
@@ -1772,6 +1780,7 @@ export const fr: TranslationResources = {
   },
   sidebar: {
     factoryCard: en.sidebar.factoryCard,
+    threadFamily: en.sidebar.threadFamily,
     statusGroupAccessibility: "Groupe {{label}}",
     statusBucket: {
       unfinished: "Inachevé",
@@ -1799,6 +1808,7 @@ export const fr: TranslationResources = {
       migratedFromDevTooltip: "Conversation importée",
       pin: "Épingler le fil",
       unpin: "Désépingler le fil",
+      sortAutomatically: "Trier automatiquement",
       archive: "Archiver le fil",
       archivedTitled: "« {{title}} » archivé",
       archived: "Fil archivé",

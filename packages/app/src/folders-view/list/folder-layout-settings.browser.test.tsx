@@ -1,11 +1,13 @@
 // The folder sidebar under the layout settings, drawn from seeded stores with no daemon.
 import React, { act, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { Dimensions } from "react-native";
 import { PortalProvider } from "@gorhom/portal";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { THREAD_FOLDER_ID_LABEL } from "@getpaseo/protocol/agent-labels";
 import { I18nextProvider } from "react-i18next";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { page } from "vitest/browser";
 import { ToastProvider } from "@/contexts/toast-context";
 import { DEFAULT_CLIENT_SETTINGS, type AppSettings } from "@/hooks/use-settings";
 import { APP_SETTINGS_QUERY_KEY } from "@/hooks/use-settings/storage";
@@ -219,6 +221,7 @@ afterEach(async () => {
     act(() => root.unmount());
     container.remove();
   }
+  await page.viewport(414, 896);
   await setClock("created");
   route.params = {};
   useWorkspaceLayoutStore.setState({ pendingOpenByWorkspace: {} });
@@ -241,6 +244,39 @@ it("sorts a folder's threads newest first, or by recent activity, below pins and
   await setClock("recent");
   expect(drawnThreads(container)).toEqual(["pinned", "busy", "asking", "placed", "newest"]);
 });
+
+it.each([
+  {
+    name: "a right click",
+    row: "sidebar-workspace-thread",
+    menu: "sidebar-thread-context",
+    open: (line: HTMLElement) =>
+      line.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })),
+  },
+  {
+    name: "its menu button",
+    row: "folder-sidebar-thread-menu",
+    menu: "folder-sidebar-thread-menu-content",
+    open: (button: HTMLElement) => button.click(),
+  },
+])(
+  "offers Sort automatically after $name for a dragged thread alone, and it then sorts with the others",
+  async ({ row, menu, open }) => {
+    // Wide enough for the menu to open beside the row; a phone shows it as a sheet.
+    await page.viewport(1280, 800);
+    await expect.poll(() => Dimensions.get("window").width).toBe(1280);
+    const container = mountSidebar(orderedThreads, { threadOrder: "newest" });
+    async function sortItem(id: string): Promise<HTMLElement | null> {
+      await act(async () => void open(find(container, `${row}-${id}`)!));
+      await vi.waitFor(() => expect(find(document.body, `${menu}-${id}`)).toBeTruthy());
+      return find(document.body, `folder-sidebar-thread-menu-${id}-sort`);
+    }
+    expect(await sortItem("busy")).toBeNull();
+    const item = await sortItem("placed");
+    await act(async () => item!.click());
+    expect(drawnThreads(container)).toEqual(["pinned", "placed", "newest", "busy", "asking"]);
+  },
+);
 
 it("keeps the most urgent thread first until the setting asks for newest first", async () => {
   const container = mountSidebar(orderedThreads, {});
@@ -267,7 +303,7 @@ function openThread(agentId: string): void {
   });
 }
 
-function find(container: HTMLDivElement, testId: string): HTMLElement | null {
+function find(container: HTMLElement, testId: string): HTMLElement | null {
   return container.querySelector(`[data-testid="${testId}"]`);
 }
 

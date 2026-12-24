@@ -108,7 +108,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   rows: {
     borderWidth: theme.borderWidth[1],
-    borderColor: theme.colors.surface2,
+    borderColor: theme.appearance ? "transparent" : theme.colors.surface2,
     borderRadius: theme.borderRadius.lg,
     overflow: "hidden",
   },

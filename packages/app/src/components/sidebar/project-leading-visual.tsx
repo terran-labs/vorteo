@@ -71,7 +71,7 @@ export function ProjectLeadingVisual({
   // Pointing at a folded project hides its status badge behind the arrow, so the arrow says it.
   const inside =
     chevron === "expand" && statusBucket && statusBucket !== "done"
-      ? `Workspace status: ${getStatusBucketLabel(statusBucket, t)}.`
+      ? `Thread status: ${getStatusBucketLabel(statusBucket, t)}.`
       : undefined;
   return (
     <SidebarLeadingSlot

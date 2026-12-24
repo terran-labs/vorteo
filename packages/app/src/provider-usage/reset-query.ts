@@ -9,13 +9,21 @@ export function resetProviderIds(
   return (entries ?? []).filter((entry) => entry.enabled).map((entry) => entry.provider);
 }
 
+const RESET_POLL = { activeMs: 60_000, idleMs: 300_000 };
+/**
+ * Each read opens a provider session, and a credit's dates only change when one is granted or
+ * used, so a view that only watches for expiring credits reads far less often. A reset applied
+ * here invalidates these queries itself.
+ */
+const RESET_SLOW_POLL = { activeMs: 15 * 60_000, idleMs: 60 * 60_000 };
+
 export function providerResetQueryOptions(input: {
   serverId: string | null;
   providerId: string;
   clientGeneration: number | undefined;
   client: Pick<DaemonClient, "readProviderReset"> | null;
   enabled: boolean;
-  poll?: boolean;
+  poll?: boolean | "slow";
 }) {
   return {
     queryKey: ["providerReset", input.serverId, input.providerId, input.clientGeneration],
@@ -26,7 +34,7 @@ export function providerResetQueryOptions(input: {
     enabled: input.enabled,
     refetchInterval:
       input.enabled && input.poll
-        ? pollingInterval({ activeMs: 60_000, idleMs: 300_000 })
+        ? pollingInterval(input.poll === "slow" ? RESET_SLOW_POLL : RESET_POLL)
         : (false as const),
     dataShape: "value" as const,
     staleTimeMs: 60_000,

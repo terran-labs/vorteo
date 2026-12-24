@@ -86,7 +86,34 @@ describe("get_account_usage quota aggregation", () => {
     expect(
       report({ ...google, fetchedAt: new Date(nowMs - 376_000).toISOString() }).accounts[0],
     ).toMatchObject({ reason: "stale", status: "unknown" });
-    expect(stale.accounts[0]).toMatchObject({ ageMs: 900_000, reason: "stale", weekly: null });
+    // An old reading keeps its numbers, marked stale, and still does not vouch for the account.
+    expect(stale.accounts[0]).toMatchObject({
+      ageMs: 900_000,
+      reason: "stale",
+      status: "unknown",
+      stale: true,
+      weeklyHeadroomPct: 99,
+    });
+    // So does the last good reading that stands in while Claude throttles usage checks.
+    const throttled = report({
+      ...reading("claude", [
+        weekly(75),
+        { ...weekly(100), id: "weekly_model_fable", claudeModelFamily: "fable" },
+      ]),
+      fetchedAt: new Date(nowMs - 120_000).toISOString(),
+      details: [{ id: "claude-rate-limited", label: "Updates", value: "fixture" }],
+    });
+    for (const row of [throttled.accounts[0], throttled.pools[0]])
+      expect(row).toMatchObject({
+        status: "unknown",
+        reason: "rate_limited",
+        stale: true,
+        ageMs: 120_000,
+        weeklyHeadroomPct: 25,
+      });
+    expect(throttled.accounts[0]?.modelCaps).toMatchObject([
+      { modelFamily: "fable", utilizationPct: 100 },
+    ]);
     const observed = report({
       ...reading("claude", [weekly(100)]),
       details: [{ id: "claude-limit-observation", label: "Source", value: "fixture" }],
@@ -119,6 +146,28 @@ describe("get_account_usage quota aggregation", () => {
     expect(
       summarizeAccountUsage({ ...input, limits: new Map([["antigravity", nearReset]]) }).pools[0],
     ).toMatchObject({ holdUntil: nearReset, status: "waiting" });
+
+    // A hold on one Claude model family is that family's cap, not a hold on the account.
+    const claude = summarizeAccountUsage({
+      accountIds: ["claude"],
+      settings: defaultSettings,
+      nowMs,
+      snapshot: { fetchedAt, providers: [reading("claude", [weekly(75)])] },
+      limits: new Map([["claude", { claudeFamilies: { fable: laterReset } }]]),
+    });
+    expect(claude.pools).toMatchObject([{ holdUntil: null, status: "ok" }]);
+    expect(claude.accounts).toMatchObject([
+      {
+        holdUntil: null,
+        status: "ok",
+        reason: "model_cap",
+        stale: false,
+        weeklyHeadroomPct: 25,
+        modelCaps: [
+          { modelFamily: "fable", utilizationPct: 100, resetsAt: laterReset, source: "usage_hold" },
+        ],
+      },
+    ]);
   });
 
   it("reports exhaustion even when only the five-hour window is measured", () => {
@@ -222,13 +271,12 @@ describe("get_account_usage quota aggregation", () => {
       },
       { provider: "codex", status: "out" },
     ]);
-    expect(usage.accounts.slice(3)).toMatchObject(
-      Array.from({ length: 3 }, () => ({
-        status: "unknown",
-        weekly: null,
-        weeklyHeadroomPct: null,
-      })),
-    );
+    // The stale reading keeps its last known numbers; none of the three vouches for its account.
+    expect(usage.accounts.slice(3)).toMatchObject([
+      { status: "unknown", reason: "stale", stale: true, weeklyHeadroomPct: 15 },
+      { status: "unknown", weekly: null, weeklyHeadroomPct: null },
+      { status: "unknown", weekly: null, weeklyHeadroomPct: null },
+    ]);
   });
 
   it("reports model quota and verified balances without exposing raw usage metadata", () => {
