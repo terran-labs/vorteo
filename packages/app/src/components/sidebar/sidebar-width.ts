@@ -4,6 +4,8 @@ import { createContext, useContext } from "react";
 // Measured panel width also follows an in-progress drag, without changing preferences.
 export const SidebarWidthContext = createContext(Infinity);
 export const SIDEBAR_OPTIONAL_MARKS_WIDTH = 280;
+/** Below this, a page row and the threads heading keep their words whole and drop their counts. */
+export const SIDEBAR_COUNTS_WIDTH = 220;
 
 /**
  * Whether the window leaves the sidebar room to expand. False where it forces the rail, so the

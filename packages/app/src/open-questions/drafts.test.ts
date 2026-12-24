@@ -11,7 +11,7 @@ import {
   questionDraftKey,
   useQuestionDraftStore,
 } from "./drafts";
-import { useHeldAnswerStore } from "./held-answers";
+import { useHeldAnswerStore, type QuestionLists } from "./held-answers";
 import { acceptQueuedAnswers, sendQuestionAnswer, type AnswerTarget } from "./send-answer";
 
 const DRAFT_TEST_HOST = "draft-test-host";
@@ -152,6 +152,7 @@ test("a rewritten or withdrawn question drops its draft and releases its photos"
 function slowHost() {
   const reply = Promise.withResolvers<AgentQuestion[]>();
   const failures: unknown[] = [];
+  const reading = Promise.withResolvers<QuestionLists>();
   let sends = 0;
   const target: AnswerTarget = {
     serverId: DRAFT_TEST_HOST,
@@ -164,10 +165,10 @@ function slowHost() {
       dismissAgentQuestion: () => reply.promise,
       uploadFile: () => Promise.reject(new Error("Unexpected upload")),
     },
-    refresh: () => {},
+    refresh: () => reading.promise,
     onFailed: (error) => failures.push(error),
   };
-  return { reply, failures, target, sends: () => sends };
+  return { reply, reading, failures, target, sends: () => sends };
 }
 
 function shownQuestion(): AgentQuestion | undefined {
@@ -207,7 +208,10 @@ test("an answer shows at once, and no older snapshot reopens the question", asyn
   expect(kept()).toBe("open");
   host.reply.resolve([saved]);
   await sending;
-  store.setAgents(DRAFT_TEST_HOST, threadWithQuestions([{ ...open }]));
+  // However a device's clock is set, an open copy was read before the answer was saved.
+  const later = threadWithQuestions([{ ...open }]);
+  later.get("thread-a")!.updatedAt = new Date(Date.now() + 60 * 60_000);
+  store.setAgents(DRAFT_TEST_HOST, later);
   expect(shownQuestion()).toEqual(saved);
   expect(kept()).toBe("answered");
   expect(host.failures).toEqual([]);
@@ -232,6 +236,7 @@ test("a refused answer reopens the question with the typed words, until its queu
     draftKey,
   });
   host.reply.reject(new Error("The daemon is busy."));
+  host.reading.resolve({ questions: [open] });
   await sending;
   expect(shownQuestion()).toEqual(open);
   expect(useQuestionDraftStore.getState().drafts[draftKey]?.composerText?.value).toBe(
@@ -255,3 +260,36 @@ test("a refused answer reopens the question with the typed words, until its queu
   store.setAgents(DRAFT_TEST_HOST, threadWithQuestions([{ ...open }]));
   expect(shownQuestion()).toMatchObject({ status: "answered", answer });
 });
+
+// The M2 took 56 seconds over one answer; the app gives up at 60, often after it was saved.
+test.each([
+  ["saved it", "answered", "Right", undefined],
+  ["has another device's answer", "answered", "Left", { certain: true }],
+  ["still has it open", "open", undefined, { certain: false }],
+] as const)(
+  "when no reply comes, the question waits for the Host, which %s",
+  async (_case, status, answer, unsaved) => {
+    const store = useSessionStore.getState();
+    store.initializeSession(DRAFT_TEST_HOST, null);
+    const open = question({});
+    store.setAgents(DRAFT_TEST_HOST, threadWithQuestions([open]));
+    const host = slowHost();
+    const sending = sendQuestionAnswer(host.target, {
+      questionId: open.id,
+      answer: "Right",
+      source: "edited",
+    });
+    host.reply.reject(new Error("Timeout waiting for message (60000ms)"));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(shownQuestion()?.status).toBe("answered");
+    expect(host.failures).toEqual([]);
+
+    host.reading.resolve({ questions: [{ ...open, status, answer }] });
+    await sending;
+    expect(shownQuestion()).toMatchObject({ status, ...(answer ? { answer } : {}) });
+    const [kept] = useHeldAnswerStore.getState().unsaved.values();
+    if (unsaved) expect(kept).toMatchObject(unsaved);
+    else expect(kept).toBeUndefined();
+    expect(host.failures).toHaveLength(unsaved ? 1 : 0);
+  },
+);

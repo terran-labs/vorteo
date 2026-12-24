@@ -4,14 +4,7 @@ import { Text, View, type GestureResponderEvent } from "react-native";
 import { useTranslation } from "react-i18next";
 import { useStoreWithEqualityFn } from "zustand/traditional";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import {
-  Archive,
-  ChevronDown,
-  ChevronRight,
-  MessageCircleQuestion,
-  Pin,
-  PinOff,
-} from "lucide-react-native";
+import { Archive, ChevronDown, ChevronRight, Pin, PinOff } from "lucide-react-native";
 import { StatusMark } from "@/components/status-mark";
 import {
   ContextMenu,
@@ -49,6 +42,7 @@ import {
 } from "./undoable-archive";
 import { toErrorMessage } from "@/utils/error-messages";
 import type { SidebarWorkspaceEntry } from "@/hooks/use-sidebar-workspaces-list";
+import { OpenQuestionCountBadge } from "@/open-questions/workspace-count";
 import { useSessionStore } from "@/stores/session-store";
 import { useSidebarThreadFoldStore } from "@/stores/sidebar-thread-fold-store";
 import type { Theme } from "@/styles/theme";
@@ -117,12 +111,10 @@ export function useWorkspaceThreadCount(serverId: string, workspaceId: string): 
 
 const ThemedChevronDown = withUnistyles(ChevronDown);
 const ThemedChevronRight = withUnistyles(ChevronRight);
-const ThemedQuestion = withUnistyles(MessageCircleQuestion);
 const ThemedPin = withUnistyles(Pin);
 const ThemedPinOff = withUnistyles(PinOff);
 const ThemedArchive = withUnistyles(Archive);
 const mutedColor = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
-const warningColor = (theme: Theme) => ({ color: theme.colors.statusWarning });
 const PIN_THREAD_ICON = <ThemedPin size={14} uniProps={mutedColor} />;
 const UNPIN_THREAD_ICON = <ThemedPinOff size={14} uniProps={mutedColor} />;
 const ARCHIVE_THREAD_ICON = <ThemedArchive size={14} uniProps={mutedColor} />;
@@ -389,9 +381,17 @@ function PinnedThreadLine({
       title: thread.title,
       state: thread.state,
       openQuestions: thread.openQuestions,
+      questionsSince: thread.questionsSince,
       enteredAt: new Date(thread.pinnedAt),
     }),
-    [thread.agentId, thread.openQuestions, thread.pinnedAt, thread.state, thread.title],
+    [
+      thread.agentId,
+      thread.openQuestions,
+      thread.pinnedAt,
+      thread.questionsSince,
+      thread.state,
+      thread.title,
+    ],
   );
   return (
     <WorkspaceThreadLine
@@ -742,10 +742,7 @@ function WorkspaceThreadLineBody({
           </View>
         ) : null}
         {row.openQuestions > 0 ? (
-          <View style={styles.questionBadge}>
-            <ThemedQuestion size={12} uniProps={warningColor} />
-            <Text style={styles.questionText}>{row.openQuestions}</Text>
-          </View>
+          <OpenQuestionCountBadge slim count={row.openQuestions} since={row.questionsSince} />
         ) : null}
         {showPinMarker ? (
           <ThemedPin
@@ -860,18 +857,6 @@ const styles = StyleSheet.create((theme) => ({
   titleClip: {
     flex: 1,
     minWidth: 0,
-  },
-  questionBadge: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 2,
-    paddingHorizontal: theme.spacing[1],
-    borderRadius: theme.borderRadius.md,
-    backgroundColor: theme.colors.statusWarningTint,
-  },
-  questionText: {
-    color: theme.colors.statusWarning,
-    fontSize: theme.fontSize.sm,
   },
   migratedBadge: {
     paddingHorizontal: theme.spacing[1],

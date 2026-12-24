@@ -129,6 +129,9 @@ type FeatureRule =
 export const FEATURE_TABLE: Readonly<Record<string, FeatureRule>> = {
   auto_accept: "unattended-when-true", // OpenCode and ACP: approves every tool permission prompt.
   chrome: "owner-only-when-true", // Claude and Codex: hands the agent the owner's logged-in browser.
+  // The daemon's own toggle on a thread with Nodes: sees and controls a desktop. Without an entry
+  // every such thread was unmapped, so a saved-profile switch could never be judged a narrowing.
+  computer_use: "owner-only-when-true",
   fast_mode: "neutral", // Claude and OMP: model speed only.
   service_tier: "neutral", // Codex: billing tier only.
   plan_mode: "neutral", // Codex: planning collaboration mode; sandbox and approvals unchanged.
@@ -295,6 +298,16 @@ function lookupMode(
   if (!row) return { unmapped: "permission:mode-unmapped" };
   if (row.tier === "unresolved") return { unmapped: "permission:mode-unresolved" };
   return { tier: row.tier };
+}
+
+/** Whether the table rates a provider family's mode read-only. Unknown modes are not. */
+export function isReadOnlyMode(
+  provider: string | null,
+  modeId: string | null | undefined,
+): boolean {
+  if (!provider) return false;
+  const mode = lookupMode(provider, modeId);
+  return "tier" in mode && mode.tier === "read-only";
 }
 
 function presentFeatures(values: Readonly<Record<string, unknown>> | undefined) {

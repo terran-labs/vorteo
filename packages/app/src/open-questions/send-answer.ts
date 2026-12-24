@@ -16,10 +16,13 @@ import {
   setHeldAnswer,
   setUnsavedAnswer,
   unsavedAnswerKey,
+  unsavedMessage,
   useHeldAnswerStore,
   withQuestion,
   type AnswerInput,
   type HeldAnswer,
+  type QuestionLists,
+  type UnsavedAnswer,
 } from "./held-answers";
 
 /**
@@ -31,8 +34,8 @@ export interface AnswerTarget {
   serverId: string;
   agentId: string;
   client: Pick<DaemonClient, "answerAgentQuestion" | "dismissAgentQuestion" | "uploadFile">;
-  /** Reads the thread again after a failure, in case the Host did take the answer. */
-  refresh: () => void;
+  /** Reads the thread's questions from the Host again, to learn what became of an answer. */
+  refresh: () => Promise<QuestionLists>;
   onFailed: (error: unknown) => void;
 }
 
@@ -144,28 +147,34 @@ function hold(
   }
   const shown = input ? answeredVersion(question, input) : null;
   setUnsavedAnswer(unsavedAnswerKey(serverId, question), null);
-  setHeldAnswer(key, { serverId, agentId, questionId, shown, open: question, confirmedAt: null });
+  setHeldAnswer(key, { serverId, agentId, questionId, shown, open: question, state: "sending" });
   updateThread(serverId, agentId, (thread) => withQuestion(thread, questionId, shown));
   return question;
 }
 
 type ThreadAddress = Pick<AnswerTarget, "serverId" | "agentId">;
 
+function heldAnswer({ serverId, agentId }: ThreadAddress, questionId: string) {
+  return useHeldAnswerStore.getState().held.get(heldAnswerKey(serverId, agentId, questionId));
+}
+
+/** Settles an answer as closed: with the Host's version, null when it is gone, or as shown. */
 function confirm(
-  { serverId, agentId }: ThreadAddress,
+  address: ThreadAddress,
   questionId: string,
-  saved: AgentQuestion | undefined,
+  saved: AgentQuestion | null | undefined,
 ): void {
-  const key = heldAnswerKey(serverId, agentId, questionId);
-  const entry = useHeldAnswerStore.getState().held.get(key);
+  const { serverId, agentId } = address;
+  const entry = heldAnswer(address, questionId);
   // A snapshot can bring the saved answer before the reply does.
-  if (!entry || entry.confirmedAt !== null) return;
+  if (!entry || entry.state === "saved") return;
   const previous = entry.shown;
-  const shown = previous && (saved ?? { ...previous });
-  setHeldAnswer(key, { ...entry, shown, confirmedAt: Date.now() });
-  if (!previous) return;
+  // A new object, so everything that reads the thread sees that it is saved now.
+  const shown = saved === undefined ? previous && { ...previous } : saved;
+  setHeldAnswer(heldAnswerKey(serverId, agentId, questionId), { ...entry, shown, state: "saved" });
+  if (!previous && !shown) return;
   updateThread(serverId, agentId, (thread) =>
-    findQuestion(thread, questionId) === previous
+    findQuestion(thread, questionId) === (previous ?? undefined)
       ? withQuestion(thread, questionId, shown)
       : thread,
   );
@@ -176,36 +185,63 @@ function putBack({ serverId, agentId }: ThreadAddress, entry: HeldAnswer): void 
   updateThread(serverId, agentId, (thread) => withQuestion(thread, entry.questionId, entry.open));
 }
 
-function fail(
+/** Long enough for a dropped connection to come back between two reads. */
+const READ_AGAIN_DELAY_MS = 3_000;
+
+/** Asks the Host what became of an answer, and settles it if the question is closed there. */
+async function checkWithHost(
+  target: AnswerTarget,
+  questionId: string,
+  attempts: number,
+): Promise<void> {
+  const entry = heldAnswer(target, questionId);
+  if (entry?.state !== "sending") return;
+  const key = heldAnswerKey(target.serverId, target.agentId, questionId);
+  setHeldAnswer(key, { ...entry, state: "checking" });
+  for (let attempt = 1; attempt <= attempts; attempt += 1) {
+    if (attempt > 1) await new Promise((resolve) => setTimeout(resolve, READ_AGAIN_DELAY_MS));
+    try {
+      const current = findQuestion(await target.refresh(), questionId);
+      if (current?.status !== "open") confirm(target, questionId, current ?? null);
+      return;
+    } catch {
+      // The next attempt, or the question opening again, covers a read that failed.
+    }
+  }
+}
+
+/** Whether the Host closed the question with this very answer, or deleted it as asked. */
+function wasTaken(entry: HeldAnswer | undefined, input: AnswerInput | null): boolean {
+  if (entry?.state !== "saved") return false;
+  return input ? entry.shown?.answer === input.answer : !entry.shown;
+}
+
+/**
+ * Nothing says the answer was saved. The Host is asked before the question opens again: the reply
+ * may be all that was lost, or another device may have answered first.
+ */
+async function settleFailure(
   target: AnswerTarget,
   question: AgentQuestion,
-  input: AnswerInput | null,
-  error: unknown,
-): void {
-  const { serverId, agentId, onFailed, refresh } = target;
-  const refused = classifyHostError(error) === "other";
-  const reason = toErrorMessage(error);
-  const entry = useHeldAnswerStore
-    .getState()
-    .held.get(heldAnswerKey(serverId, agentId, question.id));
-  const closedMeanwhile = entry?.confirmedAt !== null;
-  // The reply was lost, but a snapshot already brought this very answer back as saved.
-  if (closedMeanwhile && !refused && input && entry?.shown?.answer === input.answer) return;
-  setUnsavedAnswer(unsavedAnswerKey(serverId, question), {
+  { input, error, sent }: { input: AnswerInput | null; error: unknown; sent: boolean },
+): Promise<void> {
+  const refused = !sent || classifyHostError(error) === "other";
+  if (sent) await checkWithHost(target, question.id, refused ? 1 : 2);
+  const entry = heldAnswer(target, question.id);
+  if (!refused && wasTaken(entry, input)) return;
+  const waiting = entry && entry.state !== "saved" ? entry : null;
+  const unsaved: UnsavedAnswer = {
     input,
     fingerprint: questionFingerprint(question),
-    refused,
-    reason,
-  });
-  if (closedMeanwhile) {
-    onFailed(error);
-    return;
-  }
-  putBack(target, entry);
-  onFailed(
-    new Error(`${input ? "Your answer was not saved." : "Question not deleted."} ${reason}`),
-  );
-  refresh();
+    // Closed on the Host with another answer settles it as surely as a refusal does. A question
+    // that is simply gone does not: nothing is left there to say whose answer closed it.
+    certain: refused || (entry?.state === "saved" && entry.shown !== null),
+    reason: toErrorMessage(error),
+  };
+  setUnsavedAnswer(unsavedAnswerKey(target.serverId, question), unsaved);
+  if (waiting) putBack(target, waiting);
+  const what = input ? "Your answer" : "Deleting the question";
+  target.onFailed(new Error(unsavedMessage(what, unsaved)));
 }
 
 /** The Host queues each saved answer for its thread under this id, followed by the question's. */
@@ -253,7 +289,7 @@ function acceptQueuedAnswer(address: ThreadAddress, questionId: string, text: st
   if (open?.status !== "open") return;
   const sent = unsaved.get(unsavedAnswerKey(serverId, open))?.input?.answer;
   const shown = queuedAnswer(open, text, sent);
-  setHeldAnswer(key, { ...address, questionId, shown, open, confirmedAt: Date.now() });
+  setHeldAnswer(key, { ...address, questionId, shown, open, state: "saved" });
   updateThread(serverId, agentId, (thread) => withQuestion(thread, questionId, shown));
 }
 
@@ -263,8 +299,10 @@ export async function sendQuestionAnswer(target: AnswerTarget, input: AnswerInpu
   const { questionId, answer, attachments, draftKey, ...details } = input;
   const question = hold(target, questionId, input);
   if (!question) return;
+  let sent = false;
   try {
     const uploaded = attachments?.length ? await uploadAnswerAttachments(target, attachments) : [];
+    sent = true;
     const questions = await client
       .answerAgentQuestion(agentId, questionId, answer, {
         ...details,
@@ -283,7 +321,7 @@ export async function sendQuestionAnswer(target: AnswerTarget, input: AnswerInpu
       questions.find((item) => item.id === questionId && item.status !== "open"),
     );
   } catch (error) {
-    fail(target, question, input, error);
+    await settleFailure(target, question, { input, error, sent });
   }
 }
 
@@ -296,6 +334,6 @@ export async function deleteQuestion(target: AnswerTarget, questionId: string): 
     clearQuestionDraftAttachments(questionDraftKey(target.serverId, question));
     confirm(target, questionId, undefined);
   } catch (error) {
-    fail(target, question, null, error);
+    await settleFailure(target, question, { input: null, error, sent: true });
   }
 }

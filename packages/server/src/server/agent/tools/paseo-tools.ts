@@ -2497,7 +2497,7 @@ function createToolCatalog(
     {
       title: "Switch thread account",
       description:
-        "Switch one thread or workspace/project threads on sourceProvider to accountId[/model]. dryRun checks source eligibility only.",
+        "Switch one thread or workspace/project threads on sourceProvider to accountId[/model]. dryRun checks source eligibility only. A feature that is on and that the target does not offer is turned off and listed in droppedFeatures; strictFeatures refuses instead.",
       inputSchema: {
         agentId: z.string().min(1).optional(),
         workspaceId: z.string().min(1).optional(),
@@ -2507,6 +2507,7 @@ function createToolCatalog(
         profileId: z.string().min(1).optional(),
         reason: z.string().trim().min(1),
         dryRun: z.boolean().optional().default(false),
+        strictFeatures: z.boolean().optional(),
       },
       outputSchema: { results: z.array(AgentProfileSwitchResultSchema) },
     },
@@ -2519,6 +2520,7 @@ function createToolCatalog(
       profileId,
       reason,
       dryRun,
+      strictFeatures,
     }) => {
       const caller = resolveCallerAgent();
       if (!caller)
@@ -2585,6 +2587,7 @@ function createToolCatalog(
                 profileId,
                 explanation: reason,
                 dryRun,
+                strictFeatures,
               },
               {
                 includeResult: true,
