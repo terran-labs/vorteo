@@ -32,7 +32,7 @@ export function WorkspaceHeaderProjectRow({
     return null;
   }
   return (
-    <View style={styles.row}>
+    <View style={workspaceName ? styles.crowdedRow : styles.row}>
       {workspaceName ? (
         <Text
           testID="workspace-header-title"
@@ -44,11 +44,16 @@ export function WorkspaceHeaderProjectRow({
       ) : null}
       {workspaceName && showProject ? <Text style={styles.separator}>·</Text> : null}
       {showProject ? (
-        <Text testID="workspace-header-subtitle" style={styles.project} numberOfLines={1}>
+        <Text
+          testID="workspace-header-subtitle"
+          style={workspaceName ? styles.projectBesideName : styles.project}
+          numberOfLines={1}
+        >
           {subtitle}
         </Text>
       ) : null}
-      {(workspaceName || showProject) && hostBadge ? <Text style={styles.separator}>·</Text> : null}
+      {/* After two names the badge's own icon sets it apart; a dot would cost their letters. */}
+      {!workspaceName && showProject && hostBadge ? <Text style={styles.separator}>·</Text> : null}
       {hostBadge ? <HostBadge badge={hostBadge} /> : null}
     </View>
   );
@@ -73,13 +78,28 @@ const styles = StyleSheet.create((theme) => ({
     flexShrink: 1,
     minWidth: 0,
   },
-  // The workspace's name stays whole up to this share of the line; the host's name gives way
-  // first, then the project's.
+  crowdedRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[1],
+    minWidth: 0,
+    flexShrink: 1,
+    overflow: "hidden",
+  },
+  // The workspace's name has up to this share of the line. The host's name gives way first, then
+  // the project's down to a few letters, and only then this one.
   nameBesideOthers: {
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.sm,
-    flexShrink: 0,
+    flexShrink: 1,
+    minWidth: 0,
     maxWidth: "60%",
+  },
+  projectBesideName: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.sm,
+    flexShrink: 1_000,
+    minWidth: 28,
   },
   separator: {
     color: theme.colors.foregroundExtraMuted,
