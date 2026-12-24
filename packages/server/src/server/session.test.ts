@@ -9315,7 +9315,8 @@ test("only the owner's own app may name a folder from outside Vorteo, bring it i
     type: "graph.run.changed",
     payload: { run: { runId: "run-1", state: "working" } },
   });
-  expect(heard).toEqual([ownerApp]);
+  expect(heard).toHaveLength(1);
+  expect(heard[0]).toBe(ownerApp);
 
   // The command-line tool is not the owner's app, even holding the daemon password.
   const cliMessages: SessionOutboundMessage[] = [];
