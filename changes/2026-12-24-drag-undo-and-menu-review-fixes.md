@@ -2,7 +2,7 @@
 
 - Undo after dragging a thread or folder no longer moves another thread that was placed somewhere else while the first move was being saved.
 - While you drag with the keyboard, a notice that appears above the list no longer changes where the row lands.
-- Holding a finger on a pinned folder or workspace opens its menu again, in browsers that report a long press.
+- Holding a finger on a pinned folder or workspace opens its menu, in browsers that report a long press.
 - The question before archiving a workspace now counts threads as elsewhere in the sidebar when the thread that started them is.
 
 ## Maintenance review

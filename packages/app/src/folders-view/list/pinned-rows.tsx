@@ -138,11 +138,8 @@ interface PinnedFolderLineProps {
 
 /** The list's own folder row, standing alone. */
 function PinnedFolderLine({ row, onPress, ...line }: PinnedFolderLineProps) {
-  // Native has no right click, so a long press opens the row's menu.
   const menu = useContextMenu();
-  const openMenu = useCallback(() => {
-    if (!isWeb) menu.setOpen(true);
-  }, [menu]);
+  const openMenu = useCallback(() => menu.setOpen(true), [menu]);
   return (
     <FolderRow
       folder={row.folder}
@@ -159,7 +156,9 @@ function PinnedFolderLine({ row, onPress, ...line }: PinnedFolderLineProps) {
       foldsOut={false}
       holdOpensMenu
       onToggle={onPress}
-      onLongPress={openMenu}
+      // Native has no right click. On the web a long press handler would keep a held finger's right
+      // click from the row, which opens its menu for it.
+      onLongPress={isWeb ? undefined : openMenu}
       {...line}
     />
   );
