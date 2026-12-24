@@ -441,16 +441,70 @@ it("opens a closed folder above a dragged thread held over it, until the drag en
     await new Promise((resolve) => setTimeout(resolve, 100));
   });
   // The thread was taken 8 px below its top edge; the lifted row is drawn slightly larger.
-  await vi.waitFor(() => {
-    const held = find(container, "sidebar-workspace-thread-loose")!.getBoundingClientRect();
-    const middle = held.top + held.height / 2;
-    expect(Math.abs(middle - (pointerY - 8 + from.height / 2))).toBeLessThan(2);
-  });
+  const staysUnderPointer = () =>
+    vi.waitFor(() => {
+      const held = find(container, "sidebar-workspace-thread-loose")!.getBoundingClientRect();
+      const middle = held.top + held.height / 2;
+      expect(Math.abs(middle - (pointerY - 8 + from.height / 2))).toBeLessThan(2);
+    });
+  await staysUnderPointer();
+  // A notice that appears above the list moves the list, and not the held thread.
+  const list = find(container, "folder-sidebar-list")!;
+  const listTop = list.getBoundingClientRect().top;
+  const notice = document.createElement("div");
+  notice.style.cssText = "height:40px;flex-shrink:0";
+  list.before(notice);
+  expect(list.getBoundingClientRect().top).toBeGreaterThan(listTop);
+  await staysUnderPointer();
+  notice.remove();
   await act(async () => {
     document.dispatchEvent(new KeyboardEvent("keydown", { code: "Escape", bubbles: true }));
   });
   await vi.waitFor(() => expect(drawnThreads(container)).toEqual(["loose"]));
   expect(useSidebarFolderStore.getState().treeCollapsed).toEqual({ kitchen: true });
+});
+
+it("leaves a closed folder closed when the list scrolls it away from a still pointer", async () => {
+  useSidebarFolderStore.setState({ treeCollapsed: { kitchen: true } });
+  const others = Array.from({ length: 60 }, (_, index) =>
+    thread(`other-${index}`, 3, 3, { labels: { [THREAD_FOLDER_ID_LABEL]: "" } }),
+  );
+  const container = mountSidebar([asking, ...others], {});
+  const key = (agent: Agent) => `thread:host:${agent.id}`;
+  await act(async () => {
+    useSidebarFolderStore.setState({
+      treeOrder: {
+        root: [...others.slice(0, 30).map(key), "folder:kitchen", ...others.slice(30).map(key)],
+      },
+    });
+  });
+  const folder = find(container, "folder-sidebar-folder-kitchen")!;
+  const scroller = find(container, "folder-sidebar-scroll")!;
+  // The middle of the list, where the drag does not scroll it by itself.
+  folder.scrollIntoView({ block: "center" });
+  const { left, top, height } = folder.getBoundingClientRect();
+  const row = document
+    .elementFromPoint(left + 60, top + height * 2.5)!
+    .closest('[data-testid^="sidebar-workspace-thread-"]')!;
+  const from = row.getBoundingClientRect();
+  await act(async () => {
+    const at = { clientX: left + 30, clientY: from.top + 8, button: 0, bubbles: true };
+    row.dispatchEvent(new MouseEvent("mousedown", at));
+  });
+  await moveMouse(left + 30, from.top + 18);
+  await moveMouse(left + 30, top + height / 2);
+  await vi.waitFor(() => expect(find(container, "draggable-tree-into")).not.toBeNull());
+  const before = scroller.scrollTop;
+  scroller.scrollTop = before + height * 3;
+  expect(scroller.scrollTop).toBeGreaterThan(before);
+  // Longer than a folder waits before it opens.
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 900));
+  });
+  expect(drawnThreads(container)).not.toContain("asking");
+  await act(async () => {
+    document.dispatchEvent(new KeyboardEvent("keydown", { code: "Escape", bubbles: true }));
+  });
 });
 
 /** The browser tests' stand-in for Unistyles has one theme object and no way to update it. */

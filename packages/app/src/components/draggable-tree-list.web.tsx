@@ -132,7 +132,7 @@ interface TreeGesture<P> {
   keyboardKey: string | null;
   startX: number;
   activeDepth: number;
-  startOffsetTop: number;
+  startTop: number;
   /** Where the held row stood once the drag had started, for dnd-kit to go on using. */
   heldRect: ClientRect | null;
   pointerX: number;
@@ -157,6 +157,17 @@ function sameIndicator(left: TreeIndicator | null, right: TreeIndicator | null):
     return left.top === right.top && left.height === right.height;
   }
   return false;
+}
+
+/** Where an element is laid out on the page, whatever is scrolled and however a row is dragged. */
+function layoutTop(node: HTMLElement): number {
+  let top = 0;
+  let at: Element | null = node;
+  while (at instanceof HTMLElement) {
+    top += at.offsetTop;
+    at = at.offsetParent;
+  }
+  return top;
 }
 
 /** dnd-kit's own measure for a dragged row: where it stands without its drag transform. */
@@ -465,19 +476,21 @@ export function DraggableTreeList<T, P extends DraggableTreePlacement>({
 
   useEffect(() => () => listenerRef.current?.(), []);
 
-  // Rows that fold, open or change places above the dragged one move it.
+  // Rows that fold, open or change places above the dragged one move it, and so does a notice or a
+  // section that appears above the list.
   const followLayout = useCallback(() => {
     const gesture = gestureRef.current;
     const node = gesture ? nodes.current.get(gesture.activeKey) : undefined;
     if (!gesture || !node) return;
-    setLayoutShift(gesture.startOffsetTop - node.offsetTop);
+    setLayoutShift(gesture.startTop - layoutTop(node));
     schedule();
   }, [schedule]);
 
   // Other rows first, before paint: a row that passes the dragged one leaves the height as it was.
   useLayoutEffect(followLayout, [followLayout, keys]);
 
-  // A row that grows or shrinks changes the height alone.
+  // A row that grows or shrinks changes the list's height alone, and what stands above the list
+  // changes the height of something around it.
   useLayoutEffect(() => {
     const container = containerRef.current;
     if (activeId === null || !container || typeof ResizeObserver === "undefined") return;
@@ -485,16 +498,29 @@ export function DraggableTreeList<T, P extends DraggableTreePlacement>({
     const held = nodes.current.get(activeId);
     if (started && held) started.heldRect = measureRow(held);
     const observer = new ResizeObserver(followLayout);
-    observer.observe(container);
+    for (let around: Element | null = container; around; around = around.parentElement) {
+      observer.observe(around);
+    }
     return () => observer.disconnect();
   }, [activeId, followLayout]);
+
+  // A list that scrolls under a still pointer brings another row to it.
+  useEffect(() => {
+    if (activeId === null) return;
+    const onScroll = () => {
+      if (gestureRef.current?.keyboardKey === null) schedule();
+    };
+    document.addEventListener("scroll", onScroll, { capture: true, passive: true });
+    return () => document.removeEventListener("scroll", onScroll, { capture: true });
+  }, [activeId, schedule]);
 
   const onDragStart = useCallback(
     (event: DragStartEvent) => {
       const activeKey = String(event.active.id);
       const item = itemFor(activeKey);
       const keyboard = isKeyboardEvent(event.activatorEvent);
-      const rect = nodes.current.get(activeKey)?.getBoundingClientRect();
+      const held = nodes.current.get(activeKey);
+      const rect = held?.getBoundingClientRect();
       const start =
         keyboard && rect
           ? { x: rect.left, y: rect.top + rect.height / 2 }
@@ -505,7 +531,7 @@ export function DraggableTreeList<T, P extends DraggableTreePlacement>({
         keyboardKey: keyboard ? activeKey : null,
         startX: start.x,
         activeDepth: latest.current.treeDrop.depthOf(item),
-        startOffsetTop: nodes.current.get(activeKey)?.offsetTop ?? 0,
+        startTop: held ? layoutTop(held) : 0,
         heldRect: null,
         pointerX: start.x,
         pointerY: start.y,
