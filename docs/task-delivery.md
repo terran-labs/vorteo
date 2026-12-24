@@ -196,3 +196,13 @@ node scripts/worktree-cleanup.mjs [--apply] [--idle-hours 24] [--prune-missing]
 ```
 
 Without `--apply` it only reports. It removes a worktree only when the archive check passes and its index has been idle for the window, then deletes the branch if all its work is on `origin/main`. It keeps dirty, unpublished, recently used and protected-branch worktrees, and those locked for any reason other than Vorteo's own task lock, which it lifts only to remove the worktree and restores if Git refuses. Worktrees from other environments, such as Dev, look missing from here and stay unless you pass `--prune-missing`; a locked worktree whose directory is missing stays even then. Run `--apply` only on worktrees your task owns or with the owner's approval.
+
+To see what could be freed, run the storage report. It removes and changes nothing and does not fetch, so "merged" means merged as this machine last fetched it:
+
+```sh
+npm run storage:report -- [--measure] [--minutes 10] [--idle-days 7] [--repo <dir>] [--home <dir>] [--json]
+```
+
+For each worktree of the Host's projects it says whether it is clean and merged, when it was last used, which threads worked in it and the one reason it must stay. It reads saved records, so it cannot see open terminals, or a thread that works in a worktree from another folder.
+
+`--measure` also counts files and adds up sizes, with `node_modules` apart, and totals conversation files and saved step output of runs. That walks the disk, so nothing runs it by itself. It runs at low priority, two walks at a time, and ends after `--minutes` or on Ctrl-C with what it has by then. Worktrees with the same installed packages share one walk. Their file count is real, because every copy has all its files. Their size is an upper bound: Vorteo clones installs on macOS, so several worktrees can use the same disk blocks, and local Time Machine snapshots hold deleted files until they expire.

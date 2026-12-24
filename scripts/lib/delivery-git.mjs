@@ -2,6 +2,10 @@ import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import {
+  findUnpublishedCommits,
+  parseWorktreeList,
+} from "../../packages/server/src/utils/published-work.ts";
 
 // Shared Git checks for the agent lifecycle scripts: task worktrees,
 // publication, archive readiness, cleanup and Host delivery. Each check reads
@@ -44,28 +48,19 @@ export function workingTreeChanges(cwd) {
   return { tracked, untracked };
 }
 
-/**
- * Commits on `head` whose changes are not on `target`. `git cherry` compares
- * patch IDs, so a commit that reached the target by cherry-pick or rebase
- * counts as published. A squashed commit does not match by patch ID, so a
- * branch whose combined diff is already on the target also counts.
- */
+/** Runs the Git commands a shared check asks for. */
+function answer(cwd, steps) {
+  let step = steps.next();
+  while (!step.done) {
+    const { args, mayFail } = step.value;
+    step = steps.next(git(cwd, args, { allowFailure: mayFail }));
+  }
+  return step.value;
+}
+
+/** Commits on `head` whose changes are not on `target`, however they would have arrived. */
 export function unpublishedCommits(cwd, target, head = "HEAD") {
-  const output = git(cwd, ["cherry", target, head]);
-  const pending = output
-    .split("\n")
-    .filter((line) => line.startsWith("+ "))
-    .map((line) => line.slice(2).trim());
-  if (pending.length === 0) return [];
-  // Squash or merge equivalence: merging the branch into the target changes nothing.
-  const merged = git(cwd, ["merge-tree", "--write-tree", target, head], { allowFailure: true });
-  const mergedTree = merged?.split("\n")[0];
-  const targetTree = git(cwd, ["rev-parse", `${target}^{tree}`]);
-  if (mergedTree && mergedTree === targetTree) return [];
-  return pending.map((sha) => ({
-    sha,
-    subject: git(cwd, ["log", "-1", "--format=%s", sha]),
-  }));
+  return answer(cwd, findUnpublishedCommits(target, head));
 }
 
 export function isAncestor(cwd, ancestor, descendant) {
@@ -94,25 +89,7 @@ export const VORTEO_WORKTREE_LOCK_REASON =
 
 /** Worktrees from `git worktree list --porcelain`. */
 export function listWorktrees(cwd) {
-  const output = git(cwd, ["worktree", "list", "--porcelain"]);
-  const worktrees = [];
-  let current = null;
-  for (const line of output.split("\n")) {
-    if (line.startsWith("worktree ")) {
-      current = { path: line.slice(9), head: null, branch: null, locked: false, prunable: false };
-      worktrees.push(current);
-    } else if (!current) {
-      continue;
-    } else if (line.startsWith("HEAD ")) current.head = line.slice(5);
-    else if (line.startsWith("branch "))
-      current.branch = line.slice(7).replace(/^refs\/heads\//, "");
-    else if (line.startsWith("locked")) {
-      current.locked = true;
-      current.lockReason = line.slice("locked".length).trim();
-    } else if (line.startsWith("prunable")) current.prunable = true;
-    else if (line === "bare") current.bare = true;
-  }
-  return worktrees;
+  return parseWorktreeList(git(cwd, ["worktree", "list", "--porcelain"]));
 }
 
 /**

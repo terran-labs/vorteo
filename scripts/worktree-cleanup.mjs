@@ -20,9 +20,8 @@ import {
   repositoryRoot,
   unpublishedCommits,
 } from "./lib/delivery-git.mjs";
+import { PROTECTED_BRANCHES } from "../packages/server/src/utils/published-work.ts";
 import { isMainModule } from "./is-main-module.mjs";
-
-const PROTECTED_BRANCHES = new Set(["main", "next", "installation-integration"]);
 
 function lastActivity(worktreePath) {
   const gitDir = path.resolve(worktreePath, git(worktreePath, ["rev-parse", "--git-dir"]));
