@@ -141,9 +141,21 @@ export class ScheduleStore {
     await mkdir(this.dir, { recursive: true });
   }
 
+  async list(): Promise<StoredSchedule[]> {
+    return (await this.readAll()).schedules;
+  }
+
+  /** For a caller that acts on what is missing: throws when any schedule cannot be read. */
+  async listComplete(): Promise<StoredSchedule[]> {
+    const { schedules, invalidFiles } = await this.readAll();
+    if (invalidFiles.size > 0)
+      throw new Error(`${invalidFiles.size} schedule file(s) cannot be read`);
+    return schedules;
+  }
+
   // The service lists schedules on every tick, so a file that is not a valid schedule is
   // reported when it first appears rather than once per second.
-  async list(): Promise<StoredSchedule[]> {
+  private async readAll(): Promise<{ schedules: StoredSchedule[]; invalidFiles: Set<string> }> {
     await this.ensureDir();
     const entries = await readdir(this.dir, { withFileTypes: true });
     const files = await Promise.all(
@@ -167,7 +179,8 @@ export class ScheduleStore {
       }
     }
     this.reportedInvalidFiles = invalidFiles;
-    return schedules.sort((left, right) => left.createdAt.localeCompare(right.createdAt));
+    schedules.sort((left, right) => left.createdAt.localeCompare(right.createdAt));
+    return { schedules, invalidFiles };
   }
 
   async get(id: string): Promise<StoredSchedule | null> {

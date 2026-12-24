@@ -394,6 +394,7 @@ export const fr: TranslationResources = {
     },
     badges: {
       archived: "Archivé",
+      finishedHelper: "Assistant terminé",
       pending: "{{count}} en attente",
       attention: "Attention",
       hosted: "Survit aux redémarrages",

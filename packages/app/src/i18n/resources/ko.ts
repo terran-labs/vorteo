@@ -385,6 +385,7 @@ export const ko: TranslationResources = {
     },
     badges: {
       archived: "보관됨",
+      finishedHelper: "완료된 도우미",
       pending: "대기 {{count}}개",
       attention: "주의",
       hosted: "재시작 후에도 유지",

@@ -335,6 +335,8 @@ export class AgentStorage {
   // Appends are refused and the journal file is never written until a later load succeeds.
   private unavailableJournals: Map<string, AgentJournalEntry[] | undefined> = new Map();
   private loaded = false;
+  /** A record or a folder of records was there and could not be read. */
+  private recordsMissing = false;
   private baseDir: string;
   private loadPromise: Promise<StoredAgentRecord[]> | null = null;
   private logger: Logger;
@@ -362,6 +364,16 @@ export class AgentStorage {
   async list(): Promise<StoredAgentRecord[]> {
     await this.load();
     return Array.from(this.cache.values());
+  }
+
+  /** What `list` returns, without waiting. Empty until the records are loaded. */
+  loadedRecords(): StoredAgentRecord[] {
+    return Array.from(this.cache.values());
+  }
+
+  /** False when a record could not be read, so nobody knows what it says. */
+  hasEveryRecord(): boolean {
+    return this.loaded && !this.recordsMissing;
   }
 
   async get(agentId: string): Promise<StoredAgentRecord | null> {
@@ -1661,6 +1673,7 @@ export class AgentStorage {
     this.persistedJournalLength.clear();
     this.writtenRecordDigests.clear();
     this.unavailableJournals.clear();
+    this.recordsMissing = false;
 
     try {
       const records = await this.scanDisk();
@@ -1672,6 +1685,7 @@ export class AgentStorage {
         return [];
       }
       this.logger.error({ err: error }, "Failed to load agents");
+      this.recordsMissing = true;
       this.loaded = true;
       return [];
     }
@@ -1705,6 +1719,7 @@ export class AgentStorage {
             .filter((file) => file.isFile() && file.name.endsWith(".json"))
             .map((file) => path.join(projectDir, file.name));
         } catch {
+          this.recordsMissing = true;
           return [];
         }
       }),
@@ -1737,6 +1752,7 @@ export class AgentStorage {
       const parsed = JSON.parse(content);
       return await this.attachJournal(parseStoredAgentRecord(parsed));
     } catch (error) {
+      this.recordsMissing = true;
       this.logger.error({ err: error, filePath }, "Skipping invalid agent record");
       return null;
     }

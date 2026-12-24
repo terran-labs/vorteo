@@ -503,6 +503,7 @@ export const es: TranslationResources = {
     },
     badges: {
       archived: "Archivado",
+      finishedHelper: "Ayudante terminado",
       pending: "{{count}}pendiente",
       attention: "Atención",
       hosted: "Sobrevive a reinicios",

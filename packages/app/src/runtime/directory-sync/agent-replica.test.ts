@@ -6,6 +6,8 @@ import {
   selectAgentTurnPresentation,
   useSessionStore,
 } from "@/stores/session-store";
+import { buildDraftStoreKey } from "@/stores/draft-keys";
+import { useDraftStore } from "@/stores/draft-store";
 import { normalizeAgentSnapshot } from "@/utils/agent-snapshots";
 import type { DirectoryReplicaMutation } from "@/runtime/replica-cache";
 import { AgentDirectoryReplica } from "./agent-replica";
@@ -457,6 +459,37 @@ describe("AgentDirectoryReplica", () => {
     ).toEqual(directoryPlacement);
     store.clearSession(serverId);
   });
+
+  it.each(["update", "refresh"] as const)(
+    "a finished helper hidden by %s keeps its draft and its place in the directory",
+    (hiddenBy) => {
+      const serverId = `agent-replica-hidden-${hiddenBy}`;
+      const store = useSessionStore.getState();
+      store.initializeSession(serverId, null as unknown as DaemonClient);
+      const replica = new AgentDirectoryReplica(
+        serverId,
+        () => undefined,
+        () => undefined,
+      );
+      replica.commitSnapshot([entry(payload("helper"))], []);
+      const draftKey = buildDraftStoreKey({ serverId, agentId: "agent" });
+      useDraftStore
+        .getState()
+        .saveDraftInput({ draftKey, draft: { text: "Not sent yet", attachments: [] } });
+
+      const hidden = { ...payload("helper"), finishedHelperSince: "2026-12-24T00:00:00.000Z" };
+      if (hiddenBy === "refresh") replica.commitSnapshot([entry(hidden)], []);
+      else {
+        const { project } = entry(hidden);
+        replica.applyDelta({ kind: "upsert", agent: hidden, project });
+      }
+
+      const agent = store.getSession(serverId)?.agents.get("agent");
+      expect(agent?.finishedHelperSince).toBe(hidden.finishedHelperSince);
+      expect(useDraftStore.getState().getDraftInput(draftKey)?.text).toBe("Not sent yet");
+      store.clearSession(serverId);
+    },
+  );
 
   it("keeps a timeline-hydrated agent when a sequenced catch-up carries no entries", () => {
     const serverId = "agent-replica-timeline-membership";

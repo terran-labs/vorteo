@@ -359,6 +359,28 @@ test("the Host files threads unless daemon.threadFolders is false", async () => 
   ).toBe(false);
 });
 
+test("finished helpers are hidden after 24 quiet hours unless the configuration says otherwise", async () => {
+  const paseoHome = await mkdtemp(path.join(os.tmpdir(), "paseo-config-finished-helpers-"));
+  roots.push(paseoHome);
+  const persisted = loadPersistedConfig(paseoHome);
+  const quietHours = (hideFinishedHelpers?: { enabled?: boolean; quietHours?: number }) =>
+    resolveConfigFromPersisted(
+      paseoHome,
+      {
+        ...persisted,
+        daemon: {
+          ...persisted.daemon,
+          ...PersistedConfigSchema.parse({ daemon: { hideFinishedHelpers } }).daemon,
+        },
+      },
+      { env: { PASEO_PASSWORD: "synthetic-audit-password" } },
+    ).finishedHelperQuietHours;
+  expect(quietHours()).toBe(24);
+  expect(quietHours({ quietHours: 48 })).toBe(48);
+  expect(quietHours({ enabled: false, quietHours: 48 })).toBeNull();
+  expect(() => quietHours({ quietHours: 0 })).toThrow();
+});
+
 test("plugin registry opt-in accepts only a persisted boolean", () => {
   expect(PersistedConfigSchema.parse({ pluginRegistryEnabled: true }).pluginRegistryEnabled).toBe(
     true,

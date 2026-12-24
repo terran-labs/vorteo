@@ -6,6 +6,7 @@ import { isWorkspaceRootAgent } from "@/subagents/policies";
 import { isBypassSafetyStop } from "@/open-questions/global-model";
 import { oldestOwnerWait } from "@/open-questions/long-wait";
 import { openQuestionCount } from "@/open-questions/model";
+import { isInLiveList } from "@/utils/live-list";
 import { taskState } from "@/task-checklist/review-wait";
 import {
   STATUS_KEY_ORDER,
@@ -235,7 +236,7 @@ function threadIndexOf(agents: ReadonlyMap<string, Agent>): ThreadIndex {
   const safetyStopSubagents: Agent[] = [];
   const waitingCreators = new Set<string>();
   for (const agent of agents.values()) {
-    if (agent.archivedAt) continue;
+    if (!isInLiveList(agent)) continue;
     // A watched child confirms its creator waits for it to finish, even from another workspace.
     if (agent.permissionWatchedByCreator === true && agent.createdByAgentId) {
       waitingCreators.add(agent.createdByAgentId);

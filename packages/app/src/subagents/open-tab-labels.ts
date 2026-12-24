@@ -16,6 +16,8 @@ export function getAgentTabsNeedingOpenLabel(input: {
     const agent = input.getAgent(tab.target.agentId);
     if (
       agent?.parentAgentId &&
+      // Looking at a finished helper changes nothing about it, so it stays out of the live list.
+      !agent.finishedHelperSince &&
       agent.labels[input.label] !== "true" &&
       !input.pendingAgentIds.has(agent.id)
     ) {

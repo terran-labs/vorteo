@@ -867,6 +867,7 @@ export const en = {
     },
     badges: {
       archived: "Archived",
+      finishedHelper: "Finished helper",
       pending: "{{count}} pending",
       attention: "Attention",
       hosted: "Survives restarts",

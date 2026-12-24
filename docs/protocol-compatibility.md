@@ -1173,3 +1173,7 @@ Optional fields arrive with it: `updating` on a usage window, `resetAppliedAt` o
 ## Saved graphs
 
 `COMPAT(savedGraphs)`, added 2026-12-24: daemons advertise `features.savedGraphs` beside `features.graphRuns`, on the same setting. It is a capability of its own because a daemon may have the runs and not these. It gates `graph.list.request`, `graph.get.request`, `graph.check.request`, `graph.save.request`, `graph.get_statistics.request` and the `graph.changed` event, and the client refuses all of them before sending when it is absent. Graphs and drafts are plain JSON on the wire, so an app must read them with `graphSchema` and say so when it does not know the format. Codes, rules and ends are plain strings. Remove the compatibility note after 2027-06-24.
+
+## Finished helpers
+
+`COMPAT(finishedHelpers)`, added 2026-12-24: agent snapshots gain optional `finishedHelperSince`, the time a finished helper's last turn ended, and daemons that hide such threads advertise `features.finishedHelpers`. The field is present only while the thread is hidden, and a snapshot without it lists the thread again. Clients leave marked threads out of the sidebar's rows and keep them everywhere else. Older clients ignore the field and keep listing the thread; older daemons never send it. Remove the gate after 2027-06-24.

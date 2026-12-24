@@ -40,6 +40,7 @@ describe("a thread's helpers as an outline", () => {
       }),
       agent("nested", { parentAgentId: "quiet" }),
       agent("gone", { parentAgentId: "thread", archivedAt: new Date() }),
+      agent("hidden", { parentAgentId: "thread", finishedHelperSince: "2026-01-01T00:00:00.000Z" }),
       agent("elsewhere", { parentAgentId: "thread", workspaceId: "other" }),
     ]);
     const tree = buildWorkspaceSubagentTree(agents, "w", "thread");

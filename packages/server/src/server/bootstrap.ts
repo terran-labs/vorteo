@@ -56,6 +56,8 @@ import {
 import { assertWorkspaceUnprotected } from "./workspace-lifecycle/policy.js";
 import { createWorkspaceLifecycleLock } from "./workspace-lifecycle/lock.js";
 import { createRestartRecovery } from "./agent/restart-recovery/index.js";
+import { openFinishedHelpers } from "./finished-helpers/open.js";
+import { NO_FINISHED_HELPERS, type FinishedHelpers } from "./finished-helpers/service.js";
 import { createIdleRuntimeCleanup } from "./agent/idle-runtime-cleanup/index.js";
 import {
   createFinishSubscriptions,
@@ -599,6 +601,8 @@ export interface PaseoDaemonConfig {
   threadFolders?: boolean;
   /** `true` lets the Host run saved graphs. Absent means off. */
   graphRuns?: boolean;
+  /** Quiet hours before a finished helper leaves the live list. Absent or null hides none. */
+  finishedHelperQuietHours?: number | null;
   enableTerminalAgentHooks?: boolean;
   appendSystemPrompt?: string;
   terminalProfiles?: TerminalProfile[];
@@ -1111,6 +1115,7 @@ export async function createPaseoDaemon(
     appBaseUrl = typeof value === "string" ? value : "https://app.paseo.sh";
   });
   let wsServer: VoiceAssistantWebSocketServer | null = null;
+  let finishedHelpers: FinishedHelpers = NO_FINISHED_HELPERS;
   let serviceProxyListenTarget: ListenTarget | null = null;
   const emitScriptStatus = createScriptStatusEmitter({
     sessions: () =>
@@ -1228,11 +1233,13 @@ export async function createPaseoDaemon(
     },
     // Saved workspace membership is available while the thread is unloaded.
     describeStoredAgent: (agentId) => agentStorage.getLoadedRecord(agentId),
-    onChanged: (revision) =>
+    onChanged: (revision) => {
+      finishedHelpers.changed("previewing");
       wsServer?.broadcast({
         type: "session",
         message: { type: "previews.changed", payload: { revision } },
-      }),
+      });
+    },
     renderThumbnail,
     loopbackBaseUrl: () =>
       boundListenTarget?.type === "tcp" ? `http://127.0.0.1:${boundListenTarget.port}` : null,
@@ -3082,9 +3089,26 @@ export async function createPaseoDaemon(
     idleRuntimeCleanup,
   );
 
+  finishedHelpers = openFinishedHelpers({
+    quietHours: config.finishedHelperQuietHours,
+    paseoHome: config.paseoHome,
+    serverId,
+    agentManager,
+    agentStorage,
+    schedules: archiveScheduleStore,
+    workspaces: archiveWorkspaceRegistry,
+    previews,
+    finishSubscriptions,
+    server: () => wsServer,
+    announce: (agentIds) => wsServer?.resendThreads(agentIds),
+    logger: logger.child({ module: "finished-helpers" }),
+  });
+  scheduleService.onChange(() => finishedHelpers.changed("schedules"));
+
   const createAgentToolHostDependencies = (
     runtime: PaseoToolRuntimeContext,
   ): PaseoToolHostDependencies => ({
+    onRemoteChild: (parentId) => finishedHelpers.noteRemoteChild(parentId),
     finishSubscriptions: () => finishSubscriptions,
     agentMessages: () => {
       if (!wsServer) throw new Error("Daemon is not accepting agent messages");
@@ -3405,6 +3429,7 @@ export async function createPaseoDaemon(
                 workspaceLock,
                 maintenanceRestart: config.maintenanceRestart,
                 threadFolders: config.threadFolders,
+                finishedHelpers,
                 getAllowedOrigins: () => allowedOrigins,
                 getHostnames: () => configuredHostnames,
                 daemonStatusRpc: dependencies.serverFeatureOverrides?.daemonStatusRpc,
@@ -3551,6 +3576,7 @@ export async function createPaseoDaemon(
             leanFactory?.activate();
             // Not awaited: a slow provider must not delay startup. It reports its own problems.
             recoverGraphRuns();
+            void finishedHelpers.start();
             checklistMonitoring = true;
             checklistWakes.start();
             await wsServer.reconcileSidebarState().catch((error: unknown) => {
@@ -3655,6 +3681,7 @@ export async function createPaseoDaemon(
       await dashboard.stop();
       checklistMonitoring = false;
       checklistWakes.stop();
+      await finishedHelpers.stop();
       await closeGraphRuns();
       blockedTaskReviews.stop();
       questionDefaultTimes.stop();
@@ -3826,6 +3853,8 @@ export async function createPaseoDaemon(
       );
       await agentStorage.flush().catch(() => undefined);
     }
+    // After the records are saved: what was seen of a thread belongs to its record as it is now.
+    await finishedHelpers.stop();
     // Closing the connection never waits on the host and leaves its sessions running.
     sessionHostConnector.close();
     step("plugins");

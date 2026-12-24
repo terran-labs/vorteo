@@ -14,10 +14,16 @@ function tab(agentId: string, createdAt: number): WorkspaceTab {
   return { tabId: `agent_${agentId}`, target: { kind: "agent", agentId }, createdAt };
 }
 
-function agent(input: { id: string; parentAgentId?: string | null; open?: boolean }): Agent {
+function agent(input: {
+  id: string;
+  parentAgentId?: string | null;
+  open?: boolean;
+  finishedHelperSince?: string;
+}): Agent {
   return {
     id: input.id,
     parentAgentId: input.parentAgentId ?? null,
+    finishedHelperSince: input.finishedHelperSince,
     labels: input.open ? { [label]: "true" } : {},
   } as Agent;
 }
@@ -40,15 +46,23 @@ describe("getAgentTabsNeedingOpenLabel", () => {
     ).toEqual(["background-child", "focused-child"]);
   });
 
-  it("skips tabs already marked or currently being marked", () => {
+  it("skips tabs already marked or being marked, and hidden finished helpers", () => {
     const agents = new Map([
       ["marked", agent({ id: "marked", parentAgentId: "parent", open: true })],
       ["pending", agent({ id: "pending", parentAgentId: "parent" })],
+      [
+        "hidden",
+        agent({
+          id: "hidden",
+          parentAgentId: "parent",
+          finishedHelperSince: "2026-12-24T00:00:00.000Z",
+        }),
+      ],
     ]);
 
     expect(
       getAgentTabsNeedingOpenLabel({
-        tabs: [tab("marked", 1), tab("pending", 2)],
+        tabs: [tab("marked", 1), tab("pending", 2), tab("hidden", 3)],
         getAgent: (agentId) => agents.get(agentId),
         label,
         pendingAgentIds: new Set(["pending"]),

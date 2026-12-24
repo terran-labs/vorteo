@@ -1496,6 +1496,10 @@ const agentSnapshotPayloadShape = {
   hostExcluded: z.boolean().optional(),
   // COMPAT(executionNodesLiveAttach): added in 26.12.1500, remove after 2027-06-15 once daemon floor >= 26.12.1500. Attached node IDs whose registered certificate fingerprint changed since pinning.
   mismatchedNodeIds: z.array(z.string()).optional(),
+  // COMPAT(finishedHelpers): added 2026-12-24, advertised by server_info.features.finishedHelpers;
+  // remove the gate after 2027-06-24. When a finished helper thread's last turn ended. Present
+  // while the live list leaves the thread out; the daemon works it out anew for every snapshot.
+  finishedHelperSince: z.string().optional(),
 };
 
 /**
@@ -5742,6 +5746,8 @@ export const ServerInfoStatusPayloadSchema = z
         sidebarPlacement: z.boolean().optional(),
         // COMPAT(threadFolders): added 2026-12-19; gate filing a thread in a folder and the place writes until the daemon floor includes them.
         threadFolders: z.boolean().optional(),
+        // COMPAT(finishedHelpers): added 2026-12-24; snapshots may carry finishedHelperSince.
+        finishedHelpers: z.boolean().optional(),
         // COMPAT(threadSpots): added 2026-12-22; gate the spots of dragged threads until the daemon floor includes them.
         threadSpots: z.boolean().optional(),
         // COMPAT(archiveLossCheck): added 2026-12-22; gate the archive inspection until the daemon floor includes it.

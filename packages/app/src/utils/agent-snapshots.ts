@@ -190,6 +190,7 @@ export function projectAgentSnapshot(agent: Agent): AgentSnapshotPayload {
     attentionReason: agent.attentionReason ?? null,
     attentionTimestamp: agent.attentionTimestamp?.toISOString() ?? null,
     archivedAt: agent.archivedAt?.toISOString() ?? null,
+    ...(agent.finishedHelperSince ? { finishedHelperSince: agent.finishedHelperSince } : {}),
   };
 }
 
@@ -272,6 +273,8 @@ export function normalizeAgentSnapshot(
     attentionReason: snapshot.attentionReason ?? null,
     attentionTimestamp,
     archivedAt,
+    // COMPAT(finishedHelpers): added 2026-12-24; older daemons omit it, which lists the thread.
+    finishedHelperSince: snapshot.finishedHelperSince,
     parentAgentId,
     labels: snapshot.labels,
     ...(options?.summary ? { isSummary: true } : {}),

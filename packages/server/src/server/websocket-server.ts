@@ -83,6 +83,7 @@ import type { GraphSummary } from "@getpaseo/protocol/graphs";
 import type { RunService } from "./runs/service.js";
 import { openRunFeed } from "./runs/view/run-feed.js";
 import type { ScheduleChangeEvent } from "./schedule/store.js";
+import type { FinishedHelpers } from "./finished-helpers/service.js";
 import type { CheckoutDiffManager, CheckoutDiffMetrics } from "./checkout-diff-manager.js";
 import type { DaemonConfigStore, MutableDaemonConfig } from "./daemon-config-store.js";
 import { accountLabel } from "./agent/account-order/owner-send.js";
@@ -281,6 +282,8 @@ interface WebSocketServerConfig {
   maintenanceRestart?: SessionOptions["maintenanceRestart"];
   /** The Host's `daemon.threadFolders` line. `false` withholds the capability; absent means on. */
   threadFolders?: boolean;
+  /** Which threads are finished helpers, unless the Host turned that off. */
+  finishedHelpers?: Pick<FinishedHelpers, "enabled" | "hiddenSince">;
   coordinatorBootstrap?: SessionOptions["coordinatorBootstrap"];
   allowedOrigins?: Set<string>;
   hostnames?: HostnamesConfig;
@@ -808,6 +811,7 @@ export class VoiceAssistantWebSocketServer {
   private readonly coordinatorBootstrap: SessionOptions["coordinatorBootstrap"];
   private readonly maintenanceRestart: SessionOptions["maintenanceRestart"];
   private readonly threadFoldersConfigured: boolean;
+  private readonly finishedHelpers: WebSocketServerConfig["finishedHelpers"];
   private readonly readAccountOrderStatus:
     | ((model?: string) => Promise<AccountOrderStatus>)
     | undefined;
@@ -916,6 +920,7 @@ export class VoiceAssistantWebSocketServer {
     this.coordinatorBootstrap = wsConfig.coordinatorBootstrap;
     this.maintenanceRestart = wsConfig.maintenanceRestart;
     this.threadFoldersConfigured = wsConfig.threadFolders !== false;
+    this.finishedHelpers = wsConfig.finishedHelpers;
     this.readAccountOrderStatus = wsConfig.readAccountOrderStatus;
     this.readProfileRouteFacts = wsConfig.readProfileRouteFacts;
     this.graphRuns = wsConfig.graphRuns;
@@ -1523,6 +1528,19 @@ export class VoiceAssistantWebSocketServer {
       }),
     );
     return failed;
+  }
+
+  private hidesFinishedHelpers(): boolean {
+    return this.finishedHelpers?.enabled === true;
+  }
+
+  /** Sends these threads again to every client, from what is true of them now. */
+  public resendThreads(agentIds: readonly string[]): void {
+    for (const session of this.listSessions()) session.resendThreads(agentIds);
+  }
+
+  public queuedMessageCount(agentId: string): number {
+    return this.messageQueue.queuedCountSync(agentId);
   }
 
   public listSessions(): Session[] {
@@ -2454,6 +2472,7 @@ export class VoiceAssistantWebSocketServer {
     return new Session({
       sidebarState: this.supportsSidebarState() ? this.sidebarState : undefined,
       workspaceLock: this.workspaceLock,
+      finishedHelpers: this.finishedHelpers,
       coordinatorBootstrap: this.coordinatorBootstrap,
       maintenanceRestart: this.maintenanceRestart,
       connectedHosts: this.connectedHosts,
@@ -3291,6 +3310,8 @@ export class VoiceAssistantWebSocketServer {
         sidebarPlacement: this.supportsSidebarState(),
         // COMPAT(threadFolders): added 2026-12-19; retain until the client floor includes it.
         threadFolders: this.filesThreadsInFolders(),
+        // COMPAT(finishedHelpers): added 2026-12-24, remove gate after 2027-06-24.
+        finishedHelpers: this.hidesFinishedHelpers(),
         // COMPAT(threadSpots): added 2026-12-22; retain until the client floor includes it.
         threadSpots: this.filesThreadsInFolders(),
         // COMPAT(archiveLossCheck): added 2026-12-22; retain until the client floor includes it.

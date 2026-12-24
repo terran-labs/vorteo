@@ -393,6 +393,7 @@ export const ru: TranslationResources = {
     },
     badges: {
       archived: "В архиве",
+      finishedHelper: "Помощник завершил работу",
       pending: "На рассмотрении: {{count}}",
       attention: "Внимание",
       hosted: "Переживает перезапуски",

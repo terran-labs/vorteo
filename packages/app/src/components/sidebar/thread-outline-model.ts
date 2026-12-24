@@ -2,6 +2,7 @@ import { create } from "zustand";
 import type { Agent } from "@/stores/session-store";
 import { isWorkspaceRootAgent } from "@/subagents/policies";
 import { openQuestionCount } from "@/open-questions/model";
+import { isInLiveList } from "@/utils/live-list";
 import { STATUS_KEY_ORDER, type SidebarStatusKeyState } from "@/utils/sidebar-agent-state";
 import { createThreadStateEntryTracker } from "@/utils/thread-state-entry";
 import { threadStatusState } from "@/utils/workspace-agent-activity";
@@ -72,7 +73,7 @@ function buildChildrenByParent(
 ): Map<string, Map<string, Agent[]>> {
   const byWorkspace = new Map<string, Map<string, Agent[]>>();
   for (const agent of agents.values()) {
-    if (agent.archivedAt || !agent.workspaceId) continue;
+    if (!isInLiveList(agent) || !agent.workspaceId) continue;
     if (workspaceId !== null && agent.workspaceId !== workspaceId) continue;
     if (pendingArchive.has(agent.id)) continue;
     const parentAgent = agent.parentAgentId ? agents.get(agent.parentAgentId) : undefined;

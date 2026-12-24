@@ -335,6 +335,7 @@ import {
   type AgentSessionConfig,
 } from "./agent/agent-sdk-types.js";
 import type { StoredAgentRecord } from "./agent/agent-storage.js";
+import type { FinishedHelpers } from "./finished-helpers/service.js";
 import type { StoredAgentAvailabilityBatch } from "./agent/stored-agent-availability.js";
 import type { AgentStorage } from "./agent/agent-storage.js";
 import {
@@ -835,6 +836,8 @@ export interface SessionOptions {
    */
   workspaceMatchSuggestions?: WorkspaceMatchSuggestions;
   workspaceLock?: WorkspaceLifecycleLock;
+  /** Which threads the live list leaves out. */
+  finishedHelpers?: Pick<FinishedHelpers, "hiddenSince">;
   sidebarState?: SidebarStateStore;
   daemonConfigStore: DaemonConfigStore;
   pluginRuntime?: {
@@ -1215,6 +1218,7 @@ export class Session {
   private readonly workspaceRecovery: WorkspaceRecoveryService;
   private readonly sidebarState: SidebarStateStore | undefined;
   private readonly workspaceLock: WorkspaceLifecycleLock | undefined;
+  private readonly finishedHelpers: SessionOptions["finishedHelpers"];
   private readonly daemonConfigStore: DaemonConfigStore;
   private readonly pushNotifications: PushNotifications;
   private readonly webPush: WebPush | undefined;
@@ -1307,6 +1311,7 @@ export class Session {
   constructor(options: SessionOptions) {
     this.sidebarState = options.sidebarState;
     this.workspaceLock = options.workspaceLock;
+    this.finishedHelpers = options.finishedHelpers;
     this.coordinatorBootstrap = options.coordinatorBootstrap;
     this.maintenanceRestart = options.maintenanceRestart;
     const {
@@ -1735,7 +1740,7 @@ export class Session {
       enrichAgentPayload: (payload) => this.enrichAgentPayload(payload),
       buildStoredAgentPayload: (record, validProviders) =>
         this.buildStoredAgentPayload(record, validProviders),
-      refreshPayloadCounts: (payload) => this.attachBadgeCounts(payload),
+      refreshPayloadCounts: (payload) => this.attachDerivedFacts(payload),
       isProviderVisibleToClient: (provider) => this.isProviderVisibleToClient(provider),
       buildProjectPlacementForWorkspaceId: (workspaceId) =>
         this.buildProjectPlacementForWorkspaceId(workspaceId),
@@ -2864,7 +2869,19 @@ export class Session {
     return mismatched.length > 0 ? mismatched : undefined;
   }
 
-  private attachBadgeCounts(payload: AgentSnapshotPayload): void {
+  /** Sends these threads again as they are now, for a fact that is not part of any record. */
+  resendThreads(agentIds: readonly string[]): void {
+    for (const agentId of agentIds)
+      void this.emitBadgeCountAgentUpdate(agentId).catch((error: unknown) => {
+        this.sessionLogger.error({ err: error, agentId }, "Failed to send a thread again");
+      });
+  }
+
+  /** What no record says: badge counts, and whether the live list leaves the thread out. */
+  private attachDerivedFacts(payload: AgentSnapshotPayload): void {
+    const finishedSince = this.finishedHelpers?.hiddenSince(payload.id);
+    if (finishedSince) payload.finishedHelperSince = finishedSince;
+    else delete payload.finishedHelperSince;
     if (this.messageQueue && typeof this.messageQueue.queuedCountSync === "function") {
       payload.queuedMessageCount = this.messageQueue.queuedCountSync(payload.id);
     }
@@ -2892,7 +2909,7 @@ export class Session {
     if (mismatched) {
       payload.mismatchedNodeIds = mismatched;
     }
-    this.attachBadgeCounts(payload);
+    this.attachDerivedFacts(payload);
     return payload;
   }
 
@@ -2914,7 +2931,7 @@ export class Session {
     if (mismatched) {
       payload.mismatchedNodeIds = mismatched;
     }
-    this.attachBadgeCounts(payload);
+    this.attachDerivedFacts(payload);
     return payload;
   }
 
