@@ -117,6 +117,15 @@ async function readRefusal(response: Response): Promise<Error> {
   return new Error(message);
 }
 
+/** Just past the coordinator's next pass after a save. */
+const SKILL_REVIEW_RECHECK_MS = 6_000;
+
+function holdsSkillReview(snapshot: InstallationSettingsSnapshot): boolean {
+  return Object.values(snapshot.sources).some(
+    (source) => source.error === "skill_removal_review_required",
+  );
+}
+
 function isInstallationSettingsSyncPending(
   snapshot: InstallationSettingsSnapshot | undefined,
 ): boolean {
@@ -178,6 +187,15 @@ export function useInstallationSettings(enabled = true) {
       try {
         const saved = await requestInstallationSettings(update);
         syncInstallationSettingsCache(queryClient, installationId, saved);
+        // Confirming a review without changing the selection comes back still held; the
+        // coordinator clears it on its next pass, which the slow poll would miss for a minute.
+        if (holdsSkillReview(saved)) {
+          setTimeout(() => {
+            void queryClient.invalidateQueries({
+              queryKey: ["installation-settings", installationId],
+            });
+          }, SKILL_REVIEW_RECHECK_MS);
+        }
         return saved;
       } catch (error) {
         if (error instanceof InstallationSettingsConflictError) {

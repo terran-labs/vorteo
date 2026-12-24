@@ -2397,6 +2397,11 @@ export const en = {
       archiveFinishedTitle_one: "Archive {{count}} finished thread?",
       archiveFinishedTitle_other: "Archive {{count}} finished threads?",
       archiveFinishedMessage: "They leave the sidebar, with any finished threads under them.",
+      archiveWaitingTitle: "Archive with questions waiting?",
+      archiveWaiting_one:
+        "{{count}} question is still waiting for your answer here. Archiving removes it from your Questions list unanswered.",
+      archiveWaiting_other:
+        "{{count}} questions are still waiting for your answer here. Archiving removes them from your Questions list unanswered.",
       archiveFinishedFailed_one: "{{count}} thread was not archived.",
       archiveFinishedFailed_other: "{{count}} threads were not archived.",
       show: "Show the threads it started",
