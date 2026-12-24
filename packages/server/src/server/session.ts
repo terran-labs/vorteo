@@ -438,6 +438,7 @@ import {
   matchesAgentUpdatesFilter,
   type AgentUpdatesService,
 } from "./session/agent-updates/agent-updates-service.js";
+import { NovaBridgeListing } from "./session/agent-updates/nova-bridge-listing.js";
 import { areEquivalentPaths, expandTilde } from "../utils/path.js";
 import {
   searchDirectoryEntries,
@@ -612,6 +613,14 @@ type FetchAgentHistoryRequestMessage = Extract<
   { type: "fetch_agent_history_request" }
 >;
 type AgentDirectoryRequestMessage = FetchAgentsRequestMessage | FetchAgentHistoryRequestMessage;
+
+/** A copy the caller may sort, narrowed when it wants only some of the threads. */
+function selectAgents(
+  agents: AgentSnapshotPayload[],
+  only: ((agent: AgentSnapshotPayload) => boolean) | undefined,
+): AgentSnapshotPayload[] {
+  return only ? agents.filter(only) : [...agents];
+}
 
 /**
  * Only history carries a query. The active-agents directory filters on
@@ -1227,6 +1236,7 @@ export class Session {
   >();
   private unsubscribeTerminalWorkspaceContributionEvents: (() => void) | null = null;
   private readonly agentUpdates: AgentUpdatesService;
+  private readonly novaBridgeListing: NovaBridgeListing;
   private readonly workspaceUpdatesSubscriptions = new Map<
     string,
     WorkspaceUpdatesSubscriptionState
@@ -1690,6 +1700,7 @@ export class Session {
           new Set(this.providerSnapshotManager.listRegisteredProviderIds()),
         ),
     });
+    this.novaBridgeListing = new NovaBridgeListing(this.clientId);
     this.agentUpdates = createAgentUpdatesService({
       includesWorkspace: (agent, includeBackground) =>
         this.agentDirectory.includes(agent, includeBackground),
@@ -10409,7 +10420,10 @@ export class Session {
     return { query: search, index: this.transcriptTextIndex };
   }
 
-  private async listFetchAgentsEntries(request: AgentDirectoryRequestMessage): Promise<{
+  private async listFetchAgentsEntries(
+    request: AgentDirectoryRequestMessage,
+    only?: (agent: AgentSnapshotPayload) => boolean,
+  ): Promise<{
     entries: FetchAgentsResponseEntry[];
     pageInfo: FetchAgentsResponsePageInfo;
     searchTruncated?: boolean;
@@ -10463,7 +10477,7 @@ export class Session {
 
     const search = agentDirectorySearchQuery(request);
     const messageSearch = this.resolveMessageSearch(request, search);
-    let candidates = [...agents];
+    let candidates = selectAgents(agents, only);
     candidates.sort((left, right) => this.agentsPager.compare(left, right, sort));
     const cursorToken = request.page?.cursor;
     if (cursorToken) {
@@ -11214,7 +11228,16 @@ export class Session {
       const rawPayload =
         request.sync || isDirectorySyncPageCursor(request.page?.cursor)
           ? await this.readAgentDirectorySync(request)
-          : await this.listFetchAgentsEntries(request);
+          : // COMPAT(novaBridgeListing): added 2026-12-24, remove after 2027-06-24 once supported
+            // Nova bridges ask for changes themselves, in a request field or by capability.
+            // Installed bridges advertise nothing and send the same request as other callers, so
+            // their client name is the only signal. Every other caller gets the full list.
+            await this.novaBridgeListing.answer({
+              request,
+              clientType: this.currentClientType(),
+              source: this.delivery.currentSource,
+              list: (only) => this.listFetchAgentsEntries(request, only),
+            });
       const payload =
         request.projection === "summary"
           ? {

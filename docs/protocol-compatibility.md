@@ -311,6 +311,25 @@ retain their legacy event delivery. A new app makes no setup event demand on old
 requires a host update to view details. Subscription-capable older hosts honor that absence of
 demand; broadcast-era hosts require an update before wire silence is guaranteed.
 
+## The Nova bridge's repeated listing
+
+`COMPAT(novaBridgeListing)`, added 2026-12-24: installed Nova bridges read the whole thread
+directory, archived threads included, again five seconds after each read ends. Once a socket has
+received the full list, the daemon answers that repeat with only the threads that changed, in a
+normal response whose `pageInfo.hasMore` is false. The wire shape is unchanged.
+
+This is the one listing whose content depends on the client's name. Installed bridges advertise no
+capability, and other callers, such as the installation's restart check, send the identical request
+and must see every thread. The short answer therefore needs an `mcp` client whose ID starts with
+`nova-bridge-` and exactly that request; a field the daemon does not expect disqualifies it. The
+record of what was sent belongs to one session and one socket. A reconnect, an unfinished list,
+another page size, overlapping reads, more changes than one page holds, or five minutes since the
+last full list began all bring the full list back.
+
+Do not copy this for new clients: gate them on a capability. A bridge that asks for changes
+explicitly, in an optional request field or through an advertised capability, retires the name
+check. Remove it after 2027-06-24, once every supported bridge does.
+
 ## Every shim is tagged and dated
 
 A shim that exists for old-app or old-daemon support carries a comment naming it, the version it arrived in, and when it can go:
