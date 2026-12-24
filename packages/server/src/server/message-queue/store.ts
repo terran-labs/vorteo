@@ -431,6 +431,34 @@ export class MessageQueueStore {
     });
   }
 
+  /**
+   * Claim one named item for the turn that is already running. Only the item at the front
+   * qualifies, so an answer never overtakes a message queued before it. Refused whenever
+   * another delivery could be under way.
+   */
+  claimForRunningTurn(agentId: string, messageId: string): Promise<QueueItem | null> {
+    return this.serial(agentId, async () => {
+      const record = await this.load(agentId);
+      const { snapshot } = record;
+      if (record.restartContinuation?.phase === "held") return null;
+      if (snapshot.pendingProfileSwitch || snapshot.paused || snapshot.deliveryError) return null;
+      if (snapshot.items.some((entry) => entry.delivery.status !== "queued" || entry.sendNow))
+        return null;
+      const item = snapshot.items[0];
+      if (item?.id !== messageId || activeEditHold(item, this.now())) return null;
+      delete item.editHold;
+      item.delivery = {
+        status: "dispatching",
+        attemptId: randomUUID(),
+        startedAt: new Date().toISOString(),
+      };
+      item.revision += 1;
+      snapshot.revision += 1;
+      await this.commit(record);
+      return item;
+    });
+  }
+
   // Only the admission owner may release an attempt, and only before invoking
   // the provider. Recovery never calls this method.
   release(agentId: string, claimed: QueueItem): Promise<QueueSnapshot> {

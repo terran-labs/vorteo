@@ -143,6 +143,7 @@ export class MessageQueueService {
     const messageId = answerMessageId(questionId);
     if (!attachments?.length) {
       await this.queueOwnerMessage(agentId, messageId, text, options);
+      this.joinRunningTurn(agentId, messageId);
       return;
     }
     // Photos are copied from their frozen answer files, so a restart never depends on the
@@ -162,6 +163,15 @@ export class MessageQueueService {
         options,
       );
     });
+    this.joinRunningTurn(agentId, messageId);
+  }
+
+  /**
+   * An answer the owner just gave goes into the turn that is already running when its provider
+   * takes input mid-turn. Otherwise it stays queued and is delivered at the next turn.
+   */
+  private joinRunningTurn(agentId: string, messageId: string): void {
+    void this.delivery?.joinRunningTurn(agentId, messageId);
   }
 
   /**

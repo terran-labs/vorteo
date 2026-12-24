@@ -1,6 +1,6 @@
 import type { Logger } from "pino";
 import type { QueueAttachmentStore } from "./attachments.js";
-import type { AgentManager } from "../agent/agent-manager.js";
+import { SteerNotAdmittedError, type AgentManager } from "../agent/agent-manager.js";
 import type { AgentStorage, StoredAgentRecord } from "../agent/agent-storage.js";
 import { ensureUnarchivedAgentLoaded } from "../agent/agent-loading.js";
 import type { AgentStreamEvent } from "../agent/agent-sdk-types.js";
@@ -158,6 +158,43 @@ export function createAgentQueueDelivery(
       // A pause or edit during that check withdraws the admission: nothing reaches the provider.
       if (!canStart()) return null;
       return agentManager.startQueuedMessage(agentId, prompt, item, clientMessageId);
+    },
+    canJoin(agentId) {
+      const agent = agentManager.getAgent(agentId);
+      return Boolean(agent?.session?.steerActiveTurn) && agentManager.hasInFlightRun(agentId);
+    },
+    async join(agentId, item, prompt, clientMessageId) {
+      const agent = agentManager.getAgent(agentId);
+      if (!agent?.session?.steerActiveTurn || !agentManager.hasInFlightRun(agentId)) return null;
+      const messageId = clientMessageId ?? item.id;
+      try {
+        // A message the provider cannot take is left for ordinary delivery to report.
+        agent.session.assertPromptFits?.(prompt, {
+          clientMessageId: messageId,
+          queuedMessage: item,
+        });
+      } catch {
+        return null;
+      }
+      const turnId = agent.activeForegroundTurnId ?? agent.activeTurnId;
+      if (!turnId) return null;
+      let result: Awaited<ReturnType<AgentManager["steerOrReplaceActiveTurn"]>>;
+      try {
+        // "defer" never cancels or replaces the turn: a refusal comes back as busy or inactive.
+        result = await agentManager.steerOrReplaceActiveTurn(
+          agentId,
+          prompt,
+          { clientMessageId: messageId },
+          "defer",
+        );
+      } catch (error) {
+        // Refused at admission, before the provider was asked.
+        if (error instanceof SteerNotAdmittedError) return null;
+        throw error;
+      }
+      if (result.status !== "steered") return null;
+      logger.info({ agentId, messageId: item.id, turnId }, "Queued answer joined the running turn");
+      return { turnId };
     },
     failed(error, agentId) {
       logger.error({ err: error, agentId }, "Queued message delivery stopped");

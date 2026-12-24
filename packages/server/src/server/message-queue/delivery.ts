@@ -39,6 +39,18 @@ export interface QueueDeliveryPort {
     clientMessageId?: string,
     options?: { strictTurnMatch?: boolean },
   ): AsyncGenerator<AgentStreamEvent> | null | Promise<AsyncGenerator<AgentStreamEvent> | null>;
+  /** Cheap check, before any claim: a turn is running and its provider takes input mid-turn. */
+  canJoin?(agentId: string): boolean;
+  /**
+   * Hand the item to the turn that is already running, never ending or replacing that turn.
+   * Null means the provider was not given the message; a throw means it may have been.
+   */
+  join?(
+    agentId: string,
+    item: QueueItem,
+    prompt: AgentPromptInput,
+    clientMessageId?: string,
+  ): Promise<{ turnId: string } | null>;
   changed(snapshot: QueueSnapshot): void;
   failed(error: unknown, agentId: string): void;
 }
@@ -63,6 +75,7 @@ export class QueueDeliveryWorker {
   private readonly requested = new Set<string>();
   private readonly halted = new Set<string>();
   private readonly immediate = new Map<string, Promise<void>>();
+  private readonly joining = new Set<string>();
   private closed = false;
   private readonly suspensions = new Map<string, number>();
   private readonly admissionVersions = new Map<string, number>();
@@ -171,6 +184,68 @@ export class QueueDeliveryWorker {
         void this.wake(agentId);
       });
     this.immediate.set(agentId, run);
+    return run;
+  }
+
+  /**
+   * Deliver the item at the front of the queue into the turn that is already running. A refusal
+   * leaves it queued, so it is delivered at the next turn as before. Resolves true only when
+   * the running turn took it.
+   */
+  joinRunningTurn(agentId: string, messageId: string): Promise<boolean> {
+    const { join } = this.port;
+    if (!join || this.unavailable(agentId) || !this.port.canJoin?.(agentId))
+      return Promise.resolve(false);
+    if (this.immediate.has(agentId) || this.joining.has(agentId)) return Promise.resolve(false);
+    const run = (async () => {
+      const item = await this.store.claimForRunningTurn(agentId, messageId);
+      if (!item || item.delivery.status !== "dispatching") return false;
+      const attemptId = item.delivery.attemptId;
+      this.port.changed(await this.store.read(agentId));
+      let joined: { turnId: string } | null = null;
+      let called = false;
+      try {
+        const prompt = await this.port.load(item);
+        const clientMessageId = await this.store.dispatchClientMessageId(agentId, item.id);
+        called = true;
+        joined = await join.call(this.port, agentId, item, prompt, clientMessageId);
+      } catch (error) {
+        if (called) {
+          // The provider may hold the message. The history check at the front settles which.
+          this.port.changed(
+            await this.store.settle({
+              agentId,
+              messageId: item.id,
+              attemptId,
+              outcome: unacceptedOutcome(error),
+            }),
+          );
+          return false;
+        }
+      }
+      if (!joined) {
+        this.port.changed(await this.store.release(agentId, item));
+        return false;
+      }
+      this.port.changed(
+        await this.store.settle({
+          agentId,
+          messageId: item.id,
+          attemptId,
+          outcome: { status: "accepted", turnId: joined.turnId },
+        }),
+      );
+      return true;
+    })()
+      .catch(async (error: unknown) => {
+        await this.reportFailure(error, agentId);
+        return false;
+      })
+      .finally(() => {
+        this.joining.delete(agentId);
+        void this.wake(agentId);
+      });
+    this.joining.add(agentId);
     return run;
   }
 

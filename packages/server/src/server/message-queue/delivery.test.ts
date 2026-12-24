@@ -925,3 +925,81 @@ it("reports failure when requeueQuotaRejected refuses at the 100-item capacity",
     await rm(root, { recursive: true, force: true });
   }
 });
+
+it("hands an answer at the front of the queue to the running turn, once", async () => {
+  const root = await mkdtemp(join(tmpdir(), "paseo-delivery-join-"));
+  try {
+    const store = new MessageQueueStore(root);
+    const add = (messageId: string) =>
+      store.mutate("agent", {
+        kind: "enqueue",
+        operationId: messageId,
+        messageId,
+        text: messageId,
+        attachments: [],
+      });
+    const queue = async () =>
+      (await store.read("agent")).items.map((item) => [item.id, item.delivery.status]);
+    await add("earlier");
+    await add("answer");
+    const outcomes: Array<{ turnId: string } | null | Error> = [null, { turnId: "running" }];
+    const joined: string[] = [];
+    const started: string[] = [];
+    const worker = new QueueDeliveryWorker(store, {
+      load: async (item) => item.text,
+      // The turn is running, so ordinary delivery starts nothing.
+      prepare: async () => false,
+      start: (_agentId, item) => {
+        started.push(item.id);
+        return null;
+      },
+      canJoin: () => true,
+      join: async (_agentId, item) => {
+        joined.push(item.id);
+        const outcome = outcomes.shift() ?? null;
+        if (outcome instanceof Error) throw outcome;
+        return outcome;
+      },
+      changed: () => {},
+      failed: () => {},
+    });
+
+    // A message queued earlier keeps its turn: the answer behind it is not handed over.
+    expect(await worker.joinRunningTurn("agent", "answer")).toBe(false);
+    expect(joined).toEqual([]);
+    await store.mutate("agent", {
+      kind: "delete",
+      operationId: "drop",
+      messageId: "earlier",
+      expectedRevision: 0,
+    });
+
+    // Refused by the provider: still plainly queued, never failed.
+    expect(await worker.joinRunningTurn("agent", "answer")).toBe(false);
+    expect(await queue()).toEqual([["answer", "queued"]]);
+
+    // Taken: accepted through the store.
+    expect(await worker.joinRunningTurn("agent", "answer")).toBe(true);
+    expect(await queue()).toEqual([]);
+    expect((await store.acceptedHistory("agent")).map((entry) => entry.item.id)).toEqual([
+      "answer",
+    ]);
+    // A repeat of the same answer is a no-op, so the thread never receives it twice.
+    await add("answer");
+    expect(await worker.joinRunningTurn("agent", "answer")).toBe(false);
+    expect(joined).toEqual(["answer", "answer"]);
+
+    // A failure after the provider was asked is left uncertain for the existing history
+    // check; it is never handed over a second time.
+    await add("second-answer");
+    outcomes.push(new Error("connection lost"));
+    expect(await worker.joinRunningTurn("agent", "second-answer")).toBe(false);
+    expect(await queue()).toEqual([["second-answer", "uncertain"]]);
+    expect(await worker.joinRunningTurn("agent", "second-answer")).toBe(false);
+    expect(joined).toEqual(["answer", "answer", "second-answer"]);
+    expect(started).toEqual([]);
+    worker.close();
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
