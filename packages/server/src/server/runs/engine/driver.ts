@@ -107,6 +107,8 @@ export interface RunDriver {
   pause(runId: string): Promise<void>;
   resume(runId: string): Promise<void>;
   stop(runId: string): Promise<void>;
+  /** The run no longer holds its lock: its steps are stopped and it ends. */
+  loseClaim(runId: string): Promise<void>;
   /** After a restart: makes again every effect whose move is in the record, then carries on. */
   recover(runId: string): Promise<Decision>;
   /** Waits until nothing more is being made for the run. */
@@ -121,6 +123,13 @@ export interface RunDriverOptions {
    * the next `advance` makes it again. Without this, `settled` throws the failure.
    */
   onError?: (runId: string, error: unknown) => void;
+  /**
+   * Whether the run may begin steps and look at steps at work now. Asked each time, and never
+   * remembered. While it says no, as when a run is not known to hold its lock, nothing is begun
+   * and no step at work is looked at; stops, questions and ends are made as ever. Call `recover`
+   * once it says yes again. Left out, every run may.
+   */
+  mayWork?: (run: RunStart) => boolean;
 }
 
 type StartAction = Extract<Action, { kind: "start-step" }>;
@@ -169,9 +178,12 @@ function stopMade(moves: Move[], ticket: Ticket): boolean {
   return moves.some((move) => move.move === "stop-made" && sameTicket(move.ticket, ticket));
 }
 
-/** Whether the run is being stopped: its open steps are about to be closed, and none may begin. */
+/**
+ * Whether the run is being stopped, by Stop or by losing its lock: its open steps are about to be
+ * closed, and none may begin.
+ */
 function isStopping(moves: Move[]): boolean {
-  return moves.some((move) => move.move === "stop-pressed");
+  return moves.some((move) => move.move === "stop-pressed" || move.move === "claim-lost");
 }
 
 /** Tickets whose stop is in the record and has not been made: closed, or out of time. */
@@ -211,7 +223,12 @@ function actionsBefore(graph: SavedGraph, moves: Move[], n: number): Action[] {
   ).actions;
 }
 
-export function createRunDriver({ store, ports, onError }: RunDriverOptions): RunDriver {
+export function createRunDriver({
+  store,
+  ports,
+  onError,
+  mayWork = () => true,
+}: RunDriverOptions): RunDriver {
   const turns = new Map<string, Promise<void>>();
   const following = new Map<string, Set<Promise<void>>>();
   /**
@@ -300,12 +317,15 @@ export function createRunDriver({ store, ports, onError }: RunDriverOptions): Ru
     for (let round = 0; round < MOST_ROUNDS; round += 1) {
       const record = await store.read(runId);
       const decision = decide(await graphOf(record), record.moves);
+      const due = mayWork(record.start)
+        ? decision.actions
+        : decision.actions.filter((action) => action.kind !== "start-step");
       const effects: Effect[] = [];
-      for (const action of decision.actions) {
+      for (const action of due) {
         const effect = await write(runId, action);
         if (effect) effects.push(effect);
       }
-      if (effects.length || !decision.actions.length) {
+      if (effects.length || !due.length) {
         reserveStarts(runId, effects);
         return { decision, effects };
       }
@@ -372,6 +392,8 @@ export function createRunDriver({ store, ports, onError }: RunDriverOptions): Ru
       // stays open after Stop until its own stop is written, so Stop is looked for by itself.
       const { open, ended } = decide(await graphOf(record), record.moves);
       if (ended !== null || isStopping(record.moves)) return null;
+      // Not while its lock is in doubt. The start stays owed, and recovery makes it later.
+      if (!mayWork(record.start)) return null;
       if (!open.some((candidate) => sameTicket(candidate, ticket))) return null;
       let link: Promise<StepLink>;
       try {
@@ -510,6 +532,9 @@ export function createRunDriver({ store, ports, onError }: RunDriverOptions): Ru
       );
       if (action) effects.push({ kind: "ask", action, askedN: asked.n });
     }
+    // Not known to hold its lock: nothing is begun, and no step at work is looked at, since
+    // looking at a command means running it again.
+    if (!mayWork(run)) return { effects, checks };
     for (const ticket of open) {
       const begun = moves.find(
         (move): move is Extract<Move, { move: "about-to-start" }> =>
@@ -632,6 +657,17 @@ export function createRunDriver({ store, ports, onError }: RunDriverOptions): Ru
           { move: "stop-pressed" },
           (record, decision) =>
             decision.ended === null && !record.moves.some((move) => move.move === "stop-pressed"),
+        ),
+      );
+      follow(runId);
+    },
+    async loseClaim(runId) {
+      await inTurn(runId, () =>
+        appendWhen(
+          runId,
+          { move: "claim-lost" },
+          (record, decision) =>
+            decision.ended === null && !record.moves.some((move) => move.move === "claim-lost"),
         ),
       );
       follow(runId);

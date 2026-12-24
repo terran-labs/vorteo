@@ -286,12 +286,15 @@ describe("the folder sidebar's rows", () => {
         thread("loose"),
       ],
     });
-    // `homes` holds two places, so its preferred place decides; `mixed` has none and shows no icon.
+    // The preferred place of `homes` decides; `mixed` has none, holds two places and shows no icon.
     const marks = markDirectories(built, (folderId) => (folderId === "homes" ? "kitchen" : null));
     expect([...marks.folders]).toEqual([["homes", "kitchen"]]);
     expect([...marks.threads].sort()).toEqual(
       [key("permit"), key("one"), key("two"), key("loose")].sort(),
     );
+    // A preferred place decides even when no thread below works there.
+    const chosen = markDirectories(built, (folderId) => (folderId === "mixed" ? "garden" : null));
+    expect(chosen.folders.get("mixed")).toBe("garden");
     // Without a preferred place a folder of two places shows the plain folder icon.
     expect([...markDirectories(built).folders]).toEqual([["kitchen-jobs", "kitchen"]]);
     // The rail shows the top-level folders with the same icons.

@@ -86,6 +86,8 @@ const moveBody = z.discriminatedUnion("move", [
   z.strictObject({ move: z.literal("paused") }),
   z.strictObject({ move: z.literal("resumed") }),
   z.strictObject({ move: z.literal("stop-pressed") }),
+  /** The run no longer holds its lock. Its steps are stopped and it ends, as when Stop is pressed. */
+  z.strictObject({ move: z.literal("claim-lost") }),
   z.strictObject({ move: z.literal("ended"), end: z.string().min(1) }),
 ]);
 export type MoveBody = z.infer<typeof moveBody>;
@@ -106,6 +108,36 @@ export const moveSchema = z
   });
 export type Move = z.infer<typeof moveSchema>;
 
+/** What a run holds a lock on: an issue, or a job only one Host may do at a time. */
+export const workItemSchema = z.discriminatedUnion("kind", [
+  z.strictObject({
+    kind: z.literal("issue"),
+    repository: z.string().min(1),
+    number: z.number().int().positive(),
+  }),
+  z.strictObject({
+    kind: z.literal("job"),
+    repository: z.string().min(1),
+    name: z.string().min(1),
+  }),
+]);
+
+/**
+ * A path from the repository's root, with forward slashes, that names a file or a directory. No
+ * path that starts at the disk's root or climbs out with `..`.
+ */
+export const plannedFileSchema = z
+  .string()
+  .min(1)
+  .max(500)
+  .refine(
+    (file) =>
+      !file.startsWith("/") &&
+      !file.includes("\\") &&
+      !file.split("/").some((part) => part === "" || part === "." || part === ".."),
+    "Give a path from the repository's root, such as packages/app/src.",
+  );
+
 /** Written once when a run starts and never changed. */
 export const runStartSchema = z.strictObject({
   format: z.literal(RUN_RECORD_FORMAT_VERSION),
@@ -120,5 +152,9 @@ export const runStartSchema = z.strictObject({
   inner: z.strictObject({ runId: z.string().min(1), ticket: ticketSchema }).nullable(),
   graph: z.strictObject({ id: z.string().min(1), version: z.number().int().positive() }),
   spendingLimitTokens: z.number().int().positive().nullable(),
+  /** The lock the run took before it started, and keeps until it ends. Absent when it has none. */
+  workItem: workItemSchema.optional(),
+  /** The files the run plans to change. Advice for other work, never a limit on this run. */
+  expectedFiles: z.array(plannedFileSchema).max(200).optional(),
 });
 export type RunStart = z.infer<typeof runStartSchema>;

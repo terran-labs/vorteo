@@ -1,7 +1,13 @@
 import { questionOptions, type AgentQuestion } from "@getpaseo/protocol/agent-questions";
-import { Clock, Image as ImageIcon, ListTodo } from "lucide-react-native";
+import { ChevronDown, ChevronUp, Clock, Image as ImageIcon, ListTodo } from "lucide-react-native";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Text, View, type LayoutChangeEvent } from "react-native";
+import {
+  Text,
+  View,
+  type LayoutChangeEvent,
+  type NativeScrollEvent,
+  type NativeSyntheticEvent,
+} from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { TaskCardIcon } from "@/agent-stream/task-card-icon";
 import { AdaptiveModalSheet, FULL_SHEET_SNAP_POINTS } from "@/components/adaptive-modal-sheet";
@@ -10,10 +16,14 @@ import { Button } from "@/components/ui/button";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { ScrollView } from "@/components/ui/scroll-view";
 import { useIsCompactFormFactor } from "@/constants/layout";
+import { isWeb } from "@/constants/platform";
 import { ArtifactLinkContext, useArtifactLinkOpener } from "@/previews/artifact-link-context";
 import { ArtifactLinkProvider } from "@/previews/inline-artifact";
+import { hoverStyle } from "@/styles/hover";
 import { SidebarSurfaceContext } from "@/styles/surface-backdrop";
 import type { Theme } from "@/styles/theme";
+import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
+import { VORTON_INLINE_PILL } from "@/vorton-touch";
 import type { TodoEntry } from "@/types/stream";
 import {
   AnsweredQuestions,
@@ -35,6 +45,14 @@ const MODAL_ICON = <TaskCardIcon kind="question" />;
 const ThemedImageIcon = withUnistyles(ImageIcon);
 const ThemedClockIcon = withUnistyles(Clock);
 const ThemedTodoIcon = withUnistyles(ListTodo);
+const ThemedChevronUp = withUnistyles(ChevronUp);
+const ThemedChevronDown = withUnistyles(ChevronDown);
+const foregroundIcon = (theme: Theme) => ({ color: theme.colors.foreground });
+/** The gap left above a card a jump lands on, and the slack for calling a card "at the top". */
+const JUMP_MARGIN = 12;
+const TOP_LINE_SLACK = 24;
+/** How long a jump's own scrolling is kept from moving the highlight off its target. */
+const JUMP_SETTLE_MS = 900;
 const mutedIcon = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 const accentIcon = (theme: Theme) => ({ color: theme.colors.accent });
 
@@ -149,9 +167,11 @@ function FilterPill({
   return (
     <PressHighlight
       onPress={press}
-      style={[styles.filterPill, active && styles.filterPillActive]}
+      style={[styles.filterPill, active ? styles.filterPillActive : styles.filterPillHoverable]}
       accessibilityRole="button"
       accessibilityState={accessibilityState}
+      // Keeps the chip its own height on touch; a centred 44px target still takes the tap.
+      dataSet={VORTON_INLINE_PILL}
       testID={`open-questions-modal-filter-${id}`}
     >
       <Text style={[styles.filterPillText, active && styles.filterPillTextActive]}>
@@ -160,6 +180,84 @@ function FilterPill({
     </PressHighlight>
   );
 }
+
+/**
+ * The filters worth showing: each must narrow the list. A filter that matches every question, or
+ * none, does nothing, and "All" alone is no choice, so a list they cannot narrow shows no chips.
+ */
+export function narrowingBuckets(
+  counts: Record<FilterBucket, number>,
+): ReadonlyArray<{ id: FilterBucket; label: string }> {
+  const narrowing = BUCKET_DEFS.filter(
+    (item) => item.id !== "all" && counts[item.id] > 0 && counts[item.id] < counts.all,
+  );
+  return narrowing.length > 0 ? [BUCKET_DEFS[0]!, ...narrowing] : [];
+}
+
+function FilterStrip({
+  buckets,
+  counts,
+  bucket,
+  onSelect,
+  inset,
+}: {
+  buckets: ReadonlyArray<{ id: FilterBucket; label: string }>;
+  counts: Record<FilterBucket, number>;
+  bucket: FilterBucket;
+  onSelect: (bucket: FilterBucket) => void;
+  /** Inside the scrolling list the strip bleeds to the screen edges. */
+  inset?: boolean;
+}) {
+  if (buckets.length === 0) return null;
+  return (
+    <ScrollView
+      horizontal
+      showsHorizontalScrollIndicator={false}
+      style={inset ? styles.filterStripInset : styles.filterStripInline}
+      contentContainerStyle={styles.filterStripContent}
+      keyboardShouldPersistTaps="handled"
+    >
+      {buckets.map((item) => (
+        <FilterPill
+          key={item.id}
+          id={item.id}
+          label={item.label}
+          count={counts[item.id]}
+          active={bucket === item.id}
+          onSelect={onSelect}
+        />
+      ))}
+    </ScrollView>
+  );
+}
+
+/** The filter a workspace view shows and the chips that drive it, owned by whoever draws the header. */
+export function useQuestionFilter(entries: readonly ExpandedQuestionEntry[]) {
+  const [bucket, setBucket] = useState<FilterBucket>("all");
+  const counts = useMemo(() => computeBucketCounts(entries), [entries]);
+  const buckets = useMemo(() => narrowingBuckets(counts), [counts]);
+  // A filter that stopped narrowing, because its questions were answered, falls back to All.
+  const live = buckets.some((item) => item.id === bucket) ? bucket : "all";
+  useEffect(() => {
+    if (live !== bucket) setBucket(live);
+  }, [bucket, live]);
+  const reset = useCallback(() => setBucket("all"), []);
+  const strip = useCallback(
+    (inset?: boolean) => (
+      <FilterStrip
+        buckets={buckets}
+        counts={counts}
+        bucket={live}
+        onSelect={setBucket}
+        inset={inset}
+      />
+    ),
+    [buckets, counts, live],
+  );
+  return { bucket: live, reset, strip, hasFilters: buckets.length > 0 };
+}
+
+export type QuestionFilter = ReturnType<typeof useQuestionFilter>;
 
 function RailItem({
   entry,
@@ -244,12 +342,14 @@ function ModalQuestionCard({
   total,
   active,
   onLayoutCard,
+  onCardNode,
 }: {
   entry: ExpandedQuestionEntry;
   index: number;
   total: number;
   active: boolean;
-  onLayoutCard: (key: string, y: number) => void;
+  onLayoutCard: (key: string, y: number, height: number) => void;
+  onCardNode: (key: string, node: View | null) => void;
 }) {
   const localAnswer = useQuestionAnswer(entry.serverId, entry.agentId, entry.readOnly);
   const localDismiss = useQuestionDismiss(entry.serverId, entry.agentId, entry.readOnly);
@@ -269,12 +369,18 @@ function ModalQuestionCard({
   const position = useMemo(() => ({ index, total, active }), [active, index, total]);
   const handleLayout = useCallback(
     (event: LayoutChangeEvent) => {
-      onLayoutCard(entry.key, event.nativeEvent.layout.y);
+      const { y, height } = event.nativeEvent.layout;
+      onLayoutCard(entry.key, y, height);
     },
     [entry.key, onLayoutCard],
   );
+  const setNode = useCallback(
+    (node: View | null) => onCardNode(entry.key, node),
+    [entry.key, onCardNode],
+  );
   return (
     <View
+      ref={setNode}
       onLayout={handleLayout}
       style={[styles.decisionCard, active && styles.decisionCardActive]}
       testID={`open-questions-modal-item-${entry.question.id}`}
@@ -305,9 +411,111 @@ function ModalQuestionCard({
   );
 }
 
-/** The card column: the modal keeps its width, the full page uses a wider one. */
-function MainColumn({ wide, children }: { wide?: boolean; children: ReactNode }) {
-  return <View style={wide ? styles.mainInnerWide : styles.mainInner}>{children}</View>;
+/**
+ * The phone's jump control: the outline rail has no room there, so a small pill over the foot of
+ * the list says which question is in view and steps to the one before or after it.
+ */
+function QuestionPager({
+  index,
+  total,
+  onStep,
+  testID,
+}: {
+  index: number;
+  total: number;
+  onStep: (delta: number) => void;
+  testID: string;
+}) {
+  const previous = useCallback(() => onStep(-1), [onStep]);
+  const next = useCallback(() => onStep(1), [onStep]);
+  const atStart = index <= 0;
+  const atEnd = index >= total - 1;
+  const previousState = useMemo(() => ({ disabled: atStart }), [atStart]);
+  const nextState = useMemo(() => ({ disabled: atEnd }), [atEnd]);
+  return (
+    <View style={styles.pagerDock} pointerEvents="box-none">
+      <View style={styles.pager} testID={testID}>
+        <PressHighlight
+          onPress={previous}
+          disabled={atStart}
+          style={[styles.pagerButton, atStart && styles.pagerButtonDisabled]}
+          accessibilityRole="button"
+          accessibilityLabel="Previous question"
+          accessibilityState={previousState}
+          testID={`${testID}-previous`}
+        >
+          <ThemedChevronUp size={18} uniProps={foregroundIcon} />
+        </PressHighlight>
+        <Text style={styles.pagerText} accessibilityLiveRegion="polite">
+          {`${index + 1} / ${total}`}
+        </Text>
+        <PressHighlight
+          onPress={next}
+          disabled={atEnd}
+          style={[styles.pagerButton, atEnd && styles.pagerButtonDisabled]}
+          accessibilityRole="button"
+          accessibilityLabel="Next question"
+          accessibilityState={nextState}
+          testID={`${testID}-next`}
+        >
+          <ThemedChevronDown size={18} uniProps={foregroundIcon} />
+        </PressHighlight>
+      </View>
+    </View>
+  );
+}
+
+interface ScrollerHandle {
+  scrollTo: (options: { y: number; animated?: boolean }) => void;
+  getScrollableNode?: () => unknown;
+  getInnerViewRef?: () => unknown;
+}
+
+/**
+ * Where a card's top is inside the scrolling list right now. Read from the card itself when
+ * asked, never from a remembered offset: a card above that changes height (an answered
+ * question leaving, a note box opening, a picture loading) moves every card under it without
+ * telling them.
+ */
+function measureCardTop(
+  scroller: ScrollerHandle,
+  card: View,
+  onTop: (y: number) => void,
+  fallback: number | undefined,
+): void {
+  if (isWeb) {
+    const scrollNode = scroller.getScrollableNode?.() as HTMLElement | undefined;
+    const cardNode = card as unknown as HTMLElement;
+    if (scrollNode?.getBoundingClientRect && cardNode.getBoundingClientRect) {
+      onTop(
+        cardNode.getBoundingClientRect().top -
+          scrollNode.getBoundingClientRect().top +
+          scrollNode.scrollTop,
+      );
+      return;
+    }
+  } else {
+    const inner = scroller.getInnerViewRef?.();
+    if (inner) {
+      card.measureLayout(
+        inner as Parameters<View["measureLayout"]>[0],
+        (_x, y) => onTop(y),
+        () => {
+          if (fallback !== undefined) onTop(fallback);
+        },
+      );
+      return;
+    }
+  }
+  if (fallback !== undefined) onTop(fallback);
+}
+
+/**
+ * The card column fills the view. Cards span it so choices and their pictures get the room;
+ * each card caps its own prose to a readable line (see `OpenQuestion`).
+ */
+function MainColumn({ children }: { children: ReactNode }) {
+  return <View style={styles.mainInner}>{children}</View>;
 }
 
 export function computeExpandedQuestionsSubtitle({
@@ -393,6 +601,173 @@ function AnsweredSection({
 }
 
 /**
+ * Jumping between the question cards of one list: scrolls to a card by measuring it, keeps the
+ * active question in step with scrolling, and steps to the previous or next one.
+ */
+function useQuestionJumps({
+  active,
+  initialFocusedKey,
+  entries,
+  filtered,
+}: {
+  active: boolean;
+  initialFocusedKey?: string | null;
+  entries: readonly ExpandedQuestionEntry[];
+  filtered: readonly ExpandedQuestionEntry[];
+}) {
+  const [activeKey, setActiveKey] = useState<string | null>(initialFocusedKey ?? null);
+  const mainScrollRef = useRef<ScrollView>(null);
+  const cardNodesRef = useRef<Map<string, View>>(new Map());
+  // Native only: `onLayout` there reports moves as well as resizes, so these stay current
+  // enough to follow scrolling. Jumps measure the card itself.
+  const cardOffsetsRef = useRef<Map<string, number>>(new Map());
+  const pendingScrollKeyRef = useRef<string | null>(initialFocusedKey ?? null);
+  const jumpSettlingUntilRef = useRef(0);
+
+  const scrollToCard = useCallback((key: string, animated: boolean): boolean => {
+    const scroller = mainScrollRef.current as unknown as ScrollerHandle | null;
+    const card = cardNodesRef.current.get(key);
+    if (!scroller || !card) return false;
+    jumpSettlingUntilRef.current = Date.now() + JUMP_SETTLE_MS;
+    measureCardTop(
+      scroller,
+      card,
+      (y) => scroller.scrollTo({ y: Math.max(0, y - JUMP_MARGIN), animated }),
+      cardOffsetsRef.current.get(key),
+    );
+    return true;
+  }, []);
+
+  // Opening on a question scrolls to it once. It must not run again when the list of questions
+  // is rebuilt, which happens on every answer and store update: that used to pull the view back
+  // to the opening question after the owner had jumped elsewhere.
+  const hasInitialTarget = Boolean(
+    initialFocusedKey && entries.some((entry) => entry.key === initialFocusedKey),
+  );
+  useEffect(() => {
+    if (!active) {
+      setActiveKey(null);
+      pendingScrollKeyRef.current = null;
+      return;
+    }
+    if (!initialFocusedKey || !hasInitialTarget) return;
+    setActiveKey(initialFocusedKey);
+    pendingScrollKeyRef.current = scrollToCard(initialFocusedKey, true) ? null : initialFocusedKey;
+  }, [active, hasInitialTarget, initialFocusedKey, scrollToCard]);
+
+  const registerCardNode = useCallback((key: string, node: View | null) => {
+    if (node) cardNodesRef.current.set(key, node);
+    else {
+      cardNodesRef.current.delete(key);
+      cardOffsetsRef.current.delete(key);
+    }
+  }, []);
+
+  // Room under the last card, so a jump to it can bring its top to the list's top like any other.
+  const [viewportHeight, setViewportHeight] = useState(0);
+  const [lastCardHeight, setLastCardHeight] = useState(0);
+  const lastKey = filtered[filtered.length - 1]?.key;
+  const handleListLayout = useCallback(
+    (event: LayoutChangeEvent) => setViewportHeight(event.nativeEvent.layout.height),
+    [],
+  );
+  const cardHeightsRef = useRef<Map<string, number>>(new Map());
+  useEffect(() => {
+    // Filtering or answering makes another card the last one without laying it out again.
+    setLastCardHeight(lastKey ? (cardHeightsRef.current.get(lastKey) ?? 0) : 0);
+  }, [lastKey]);
+  const endSpace =
+    filtered.length > 1 && lastCardHeight > 0
+      ? Math.max(0, viewportHeight - lastCardHeight - JUMP_MARGIN)
+      : 0;
+
+  const handleCardLayout = useCallback(
+    (key: string, y: number, height: number) => {
+      cardOffsetsRef.current.set(key, y);
+      cardHeightsRef.current.set(key, height);
+      if (key === lastKey) setLastCardHeight(height);
+      if (pendingScrollKeyRef.current === key && scrollToCard(key, false)) {
+        pendingScrollKeyRef.current = null;
+      }
+    },
+    [lastKey, scrollToCard],
+  );
+
+  const jumpToEntry = useCallback(
+    (key: string) => {
+      setActiveKey(key);
+      scrollToCard(key, true);
+    },
+    [scrollToCard],
+  );
+
+  // The highlighted link follows the card on the list's top line as the owner scrolls.
+  const filteredKeys = useMemo(() => filtered.map((entry) => entry.key), [filtered]);
+  const handleScroll = useCallback(
+    (event: NativeSyntheticEvent<NativeScrollEvent>) => {
+      if (Date.now() < jumpSettlingUntilRef.current) return;
+      const keys = filteredKeys;
+      if (keys.length === 0) return;
+      const offset = event.nativeEvent.contentOffset.y;
+      const scroller = mainScrollRef.current as unknown as ScrollerHandle | null;
+      const scrollNode = isWeb
+        ? (scroller?.getScrollableNode?.() as HTMLElement | undefined)
+        : null;
+      const scrollTop = scrollNode?.getBoundingClientRect?.().top;
+      let current = keys[0]!;
+      for (const key of keys) {
+        let top: number | undefined;
+        if (scrollTop !== undefined) {
+          const node = cardNodesRef.current.get(key) as unknown as HTMLElement | undefined;
+          top = node?.getBoundingClientRect
+            ? node.getBoundingClientRect().top - scrollTop
+            : undefined;
+        } else {
+          const y = cardOffsetsRef.current.get(key);
+          top = y === undefined ? undefined : y - offset;
+        }
+        if (top === undefined) continue;
+        if (top > TOP_LINE_SLACK) break;
+        current = key;
+      }
+      setActiveKey((previous) => (previous === current ? previous : current));
+    },
+    [filteredKeys],
+  );
+
+  const resolvedActiveKey =
+    activeKey && filtered.some((item) => item.key === activeKey)
+      ? activeKey
+      : (filtered[0]?.key ?? null);
+  const activeIndex = Math.max(
+    0,
+    filtered.findIndex((item) => item.key === resolvedActiveKey),
+  );
+  const stepQuestion = useCallback(
+    (delta: number) => {
+      const keys = filteredKeys;
+      const from = Math.max(0, keys.indexOf(resolvedActiveKey ?? ""));
+      const target = keys[Math.min(keys.length - 1, Math.max(0, from + delta))];
+      if (target) jumpToEntry(target);
+    },
+    [filteredKeys, jumpToEntry, resolvedActiveKey],
+  );
+
+  return {
+    mainScrollRef,
+    registerCardNode,
+    handleCardLayout,
+    handleListLayout,
+    endSpace,
+    jumpToEntry,
+    handleScroll,
+    resolvedActiveKey,
+    activeIndex,
+    stepQuestion,
+  };
+}
+
+/**
  * Shared full-width Open Questions workspace body (filter pills, desktop outline rail, wide
  * decision cards, approvals, and calm empty state) rendered inside both `ExpandedOpenQuestionsModal`
  * (the thread's expanded view) and the full-page `/questions` screen.
@@ -409,7 +784,7 @@ export function ExpandedOpenQuestionsWorkspace({
   filterText = "",
   onResetFilterText,
   emptyAction,
-  wide,
+  filter: filterProp,
   testID = "open-questions-modal",
 }: {
   serverId?: string;
@@ -424,43 +799,21 @@ export function ExpandedOpenQuestionsWorkspace({
   filterText?: string;
   onResetFilterText?: () => void;
   emptyAction?: ReactNode;
-  /** The full page uses a wider card column than the modal. */
-  wide?: boolean;
+  /**
+   * The filter state, when the caller draws the chips in its own header. Without it the
+   * workspace owns the filter and draws the chips at the top of its list.
+   */
+  filter?: QuestionFilter;
   testID?: string;
 }) {
   const answeredServerId = serverId ?? entries[0]?.serverId;
   const compact = useIsCompactFormFactor();
-  const [bucket, setBucket] = useState<FilterBucket>("all");
-  const [activeKey, setActiveKey] = useState<string | null>(initialFocusedKey ?? null);
-  const mainScrollRef = useRef<ScrollView>(null);
-  const cardOffsetsRef = useRef<Map<string, number>>(new Map());
-  const pendingScrollKeyRef = useRef<string | null>(initialFocusedKey ?? null);
-
-  useEffect(() => {
-    if (!active) {
-      setActiveKey(null);
-      pendingScrollKeyRef.current = null;
-      return;
-    }
-    if (initialFocusedKey && entries.some((entry) => entry.key === initialFocusedKey)) {
-      setActiveKey(initialFocusedKey);
-      pendingScrollKeyRef.current = initialFocusedKey;
-      const y = cardOffsetsRef.current.get(initialFocusedKey);
-      if (y !== undefined) {
-        mainScrollRef.current?.scrollTo({ y: Math.max(0, y - 12), animated: true });
-        pendingScrollKeyRef.current = null;
-      }
-    }
-  }, [active, entries, initialFocusedKey]);
-
-  useEffect(() => {
-    const liveKeys = new Set(entries.map((entry) => entry.key));
-    for (const key of cardOffsetsRef.current.keys()) {
-      if (!liveKeys.has(key)) cardOffsetsRef.current.delete(key);
-    }
-  }, [entries]);
-
-  const bucketCounts = useMemo(() => computeBucketCounts(entries), [entries]);
+  const ownFilter = useQuestionFilter(entries);
+  const filter = filterProp ?? ownFilter;
+  const { bucket } = filter;
+  // Wide layouts with a header put the chips there; otherwise they lead the list and scroll
+  // away with it, so they never hold a fixed band above the first question.
+  const chipsInList = compact || !filterProp;
   const needle = filterText.trim().toLowerCase();
   const filtered = useMemo(
     () =>
@@ -470,67 +823,28 @@ export function ExpandedOpenQuestionsWorkspace({
     [bucket, entries, needle],
   );
 
-  const visibleBuckets = useMemo(
-    () => BUCKET_DEFS.filter((item) => item.id === "all" || bucketCounts[item.id] > 0),
-    [bucketCounts],
-  );
-
-  useEffect(() => {
-    if (bucket !== "all" && bucketCounts[bucket] === 0) {
-      setBucket("all");
-    }
-  }, [bucket, bucketCounts]);
-
+  const resetBucket = filter.reset;
   const resetFilters = useCallback(() => {
-    setBucket("all");
+    resetBucket();
     onResetFilterText?.();
-  }, [onResetFilterText]);
+  }, [onResetFilterText, resetBucket]);
 
-  const handleCardLayout = useCallback((key: string, y: number) => {
-    cardOffsetsRef.current.set(key, y);
-    if (pendingScrollKeyRef.current === key) {
-      mainScrollRef.current?.scrollTo({ y: Math.max(0, y - 12), animated: false });
-      pendingScrollKeyRef.current = null;
-    }
-  }, []);
-
-  const jumpToEntry = useCallback((key: string) => {
-    setActiveKey(key);
-    const y = cardOffsetsRef.current.get(key);
-    if (y !== undefined) {
-      mainScrollRef.current?.scrollTo({ y: Math.max(0, y - 12), animated: true });
-    }
-  }, []);
-
+  const {
+    mainScrollRef,
+    registerCardNode,
+    handleCardLayout,
+    handleListLayout,
+    endSpace,
+    jumpToEntry,
+    handleScroll,
+    resolvedActiveKey,
+    activeIndex,
+    stepQuestion,
+  } = useQuestionJumps({ active, initialFocusedKey, entries, filtered });
   const showRail = !compact && filtered.length > 1;
-  const resolvedActiveKey =
-    activeKey && filtered.some((item) => item.key === activeKey)
-      ? activeKey
-      : (filtered[0]?.key ?? null);
-
+  const showPager = compact && filtered.length > 1;
   return (
     <View style={styles.root}>
-      {visibleBuckets.length > 1 ? (
-        <View style={styles.filterStrip}>
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            contentContainerStyle={styles.filterStripContent}
-          >
-            {visibleBuckets.map((item) => (
-              <FilterPill
-                key={item.id}
-                id={item.id}
-                label={item.label}
-                count={bucketCounts[item.id]}
-                active={bucket === item.id}
-                onSelect={setBucket}
-              />
-            ))}
-          </ScrollView>
-        </View>
-      ) : null}
-
       <View style={styles.workspace}>
         {showRail ? (
           <View style={styles.rail}>
@@ -555,11 +869,15 @@ export function ExpandedOpenQuestionsWorkspace({
         <ScrollView
           ref={mainScrollRef}
           style={styles.paneScroll}
-          contentContainerStyle={styles.mainContent}
+          contentContainerStyle={showPager ? styles.mainContentWithPager : styles.mainContent}
           keyboardShouldPersistTaps="handled"
+          onLayout={handleListLayout}
+          onScroll={handleScroll}
+          scrollEventThrottle={64}
           testID={`${testID}-list`}
         >
-          <MainColumn wide={wide}>
+          <MainColumn>
+            {chipsInList ? filter.strip(true) : null}
             {leadingContent}
 
             {filtered.map((entry, idx) => (
@@ -570,6 +888,7 @@ export function ExpandedOpenQuestionsWorkspace({
                 total={filtered.length}
                 active={entry.key === resolvedActiveKey && showRail}
                 onLayoutCard={handleCardLayout}
+                onCardNode={registerCardNode}
               />
             ))}
 
@@ -589,8 +908,17 @@ export function ExpandedOpenQuestionsWorkspace({
               open={answeredOpen}
               active={active}
             />
+            {endSpace > 0 ? <View style={inlineUnistylesStyle({ height: endSpace })} /> : null}
           </MainColumn>
         </ScrollView>
+        {showPager ? (
+          <QuestionPager
+            index={activeIndex}
+            total={filtered.length}
+            onStep={stepQuestion}
+            testID={`${testID}-pager`}
+          />
+        ) : null}
       </View>
     </View>
   );
@@ -632,6 +960,8 @@ export function ExpandedOpenQuestionsModal({
 }) {
   const [filterText, setFilterText] = useState("");
   const [filterResetKey, setFilterResetKey] = useState(0);
+  const compact = useIsCompactFormFactor();
+  const filter = useQuestionFilter(entries);
 
   const resetFilterText = useCallback(() => {
     setFilterText("");
@@ -648,20 +978,42 @@ export function ExpandedOpenQuestionsModal({
     [answered.length, entries, leadingCount],
   );
 
+  // One row: the counts sit beside the title, the chips fill the middle on a wide window, and
+  // search is an icon until it is wanted. With one question there is nothing to search or filter.
+  const searchable = entries.length > 1;
+  const inlineChips = !compact && filter.hasFilters ? filter.strip() : null;
   const header = useMemo(
     () => ({
+      layout: "compact" as const,
       leading: MODAL_ICON,
-      title,
-      subtitle: <Text style={styles.headerSubtitle}>{subtitleText}</Text>,
+      // A phone's row has room for the name and one count; the cards carry the rest.
+      title: compact ? "Questions" : title,
+      subtitle: compact ? `${entries.length + leadingCount} waiting` : subtitleText,
+      ...(inlineChips ? { inline: inlineChips } : {}),
       ...(headerActions ? { actions: headerActions } : {}),
-      search: {
-        placeholder: "Filter questions, descriptions, or options...",
-        onChange: setFilterText,
-        resetKey: filterResetKey,
-        testID: `${testID}-search`,
-      },
+      ...(searchable
+        ? {
+            search: {
+              placeholder: "Filter questions",
+              onChange: setFilterText,
+              resetKey: filterResetKey,
+              testID: `${testID}-search`,
+            },
+          }
+        : {}),
     }),
-    [filterResetKey, headerActions, subtitleText, testID, title],
+    [
+      compact,
+      entries.length,
+      filterResetKey,
+      headerActions,
+      inlineChips,
+      leadingCount,
+      searchable,
+      subtitleText,
+      testID,
+      title,
+    ],
   );
 
   const openArtifactLink = useArtifactLinkOpener();
@@ -683,8 +1035,9 @@ export function ExpandedOpenQuestionsModal({
       onClose={onClose}
       header={header}
       snapPoints={FULL_SHEET_SNAP_POINTS}
-      desktopMaxWidth={1240}
-      desktopHeight="92%"
+      desktopMaxWidth={1680}
+      desktopHeight="100%"
+      desktopEdgePadding="compact"
       scrollable={false}
       contentStyle={styles.sheetContentFlush}
       contextBridge={contextBridge}
@@ -701,6 +1054,7 @@ export function ExpandedOpenQuestionsModal({
         active={visible}
         filterText={filterText}
         onResetFilterText={resetFilterText}
+        filter={filter}
         testID={testID}
       />
     </AdaptiveModalSheet>
@@ -720,38 +1074,42 @@ const styles = StyleSheet.create((theme) => ({
     flex: 1,
     minHeight: 0,
   },
-  headerSubtitle: {
-    color: theme.colors.foregroundMuted,
-    fontSize: theme.fontSize.sm,
+  filterStripInline: {
+    flexGrow: 0,
+    flexShrink: 1,
+    minWidth: 0,
   },
-  filterStrip: {
-    flexShrink: 0,
-    borderBottomWidth: 1,
-    borderBottomColor: theme.colors.divider,
-    backgroundColor: theme.colors.surface0,
+  // Leads the list on phones: it cancels the list's side padding so chips scroll edge to edge.
+  filterStripInset: {
+    flexGrow: 0,
+    marginHorizontal: { xs: -theme.spacing[2], md: -theme.spacing[4] },
   },
   filterStripContent: {
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[1.5],
-    paddingHorizontal: theme.spacing[6],
-    paddingVertical: theme.spacing[2],
+    paddingHorizontal: { xs: theme.spacing[2], md: theme.spacing[4] },
   },
+  // The built-in appearances tell chips apart by fill; plugin themes keep their outline.
   filterPill: {
+    height: 28,
     paddingHorizontal: theme.spacing[3],
-    paddingVertical: theme.spacing[1],
     borderRadius: theme.borderRadius.full,
     borderWidth: 1,
-    borderColor: theme.colors.controlBorder,
-    backgroundColor: theme.colors.surface1,
+    borderColor: theme.appearance ? "transparent" : theme.colors.controlBorder,
+    backgroundColor: theme.appearance ? theme.colors.surface2 : theme.colors.surface1,
+    alignItems: "center",
+    justifyContent: "center",
   },
+  filterPillHoverable: hoverStyle({ backgroundColor: theme.colors.surface3 }),
   filterPillActive: {
-    borderColor: theme.colors.accent,
+    borderColor: theme.appearance ? "transparent" : theme.colors.accent,
     backgroundColor: theme.colors.accentSubtle,
   },
   filterPillText: {
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.sm,
+    lineHeight: 18,
     fontWeight: theme.fontWeight.medium,
   },
   filterPillTextActive: {
@@ -787,7 +1145,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   railItemActive: {
     backgroundColor: theme.colors.surface1,
-    borderColor: theme.colors.border,
+    borderColor: theme.appearance ? "transparent" : theme.colors.border,
   },
   railItemTop: {
     flexDirection: "row",
@@ -859,31 +1217,61 @@ const styles = StyleSheet.create((theme) => ({
     fontSize: 11,
     fontWeight: theme.fontWeight.medium,
   },
+  // Phones give the question the screen: a narrow gutter, and the first card starts at the top.
   mainContent: {
-    padding: theme.spacing[4],
+    padding: { xs: theme.spacing[2], md: theme.spacing[4] },
     paddingBottom: theme.spacing[8],
+  },
+  mainContentWithPager: {
+    padding: { xs: theme.spacing[2], md: theme.spacing[4] },
+    // Clears the floating pager, so the last card's buttons are never under it.
+    paddingBottom: theme.spacing[16],
+  },
+  pagerDock: {
+    position: "absolute",
+    left: 0,
+    right: 0,
+    bottom: theme.spacing[3],
     alignItems: "center",
+  },
+  pager: {
+    flexDirection: "row",
+    alignItems: "center",
+    borderRadius: theme.borderRadius.full,
+    backgroundColor: theme.colors.surface3,
+    ...theme.shadow.md,
+  },
+  pagerButton: {
+    width: 44,
+    height: 44,
+    borderRadius: theme.borderRadius.full,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  pagerButtonDisabled: { opacity: theme.opacity[50] },
+  pagerText: {
+    minWidth: 48,
+    textAlign: "center",
+    color: theme.colors.foreground,
+    fontSize: theme.fontSize.sm,
+    fontWeight: theme.fontWeight.medium,
+    fontVariant: ["tabular-nums"],
   },
   mainInner: {
     width: "100%",
-    maxWidth: 820,
-    gap: theme.spacing[4],
-  },
-  mainInnerWide: {
-    width: "100%",
-    maxWidth: 1080,
-    gap: theme.spacing[4],
+    gap: { xs: theme.spacing[2], md: theme.spacing[4] },
   },
   decisionCard: {
     borderRadius: theme.borderRadius.lg,
     borderWidth: 1,
-    borderColor: theme.colors.controlBorder,
+    borderColor: theme.appearance ? "transparent" : theme.colors.controlBorder,
     backgroundColor: theme.colors.surface1,
     paddingVertical: theme.spacing[2],
-    paddingHorizontal: theme.spacing[2],
+    paddingHorizontal: { xs: 0, md: theme.spacing[2] },
   },
+  // The outline link carries the highlight; only plugin themes also outline the card.
   decisionCardActive: {
-    borderColor: theme.colors.accent,
+    borderColor: theme.appearance ? "transparent" : theme.colors.accent,
   },
   emptyBox: {
     paddingVertical: theme.spacing[8],

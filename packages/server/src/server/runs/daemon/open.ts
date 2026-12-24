@@ -40,6 +40,9 @@ export function openGraphRuns({
     now: () => new Date(),
     // No built-in action is built yet, so a graph that names one is refused when saved.
     actions: new Set(),
+    // Lean Factory builds its claim stores for itself and shares none yet, so a run that names
+    // a work item is refused.
+    claimsFor: () => null,
     onProblem(problem) {
       if (problem.kind === "run-damaged") {
         logger.error(

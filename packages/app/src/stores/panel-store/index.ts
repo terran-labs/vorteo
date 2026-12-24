@@ -88,6 +88,9 @@ export interface PanelState {
   /** Quota accounts the owner opened or closed; others follow whether they need attention. */
   quotaAccountExpanded: Record<string, boolean>;
   setQuotaAccountExpanded: (providerId: string, expanded: boolean) => void;
+  /** The quota charts' time span: the week, or three hours either side of now. */
+  quotaScale: QuotaScale;
+  setQuotaScale: (scale: QuotaScale) => void;
 
   // Mobile: React's durable target plus the generation that owns it.
   mobilePanel: MobilePanelSelection;
@@ -161,6 +164,9 @@ function setMobilePanelTargetPatch(
   return mobilePanel === state.mobilePanel ? state : { mobilePanel };
 }
 
+/** How much time the quota charts cover. */
+export type QuotaScale = "week" | "hour";
+
 export const usePanelStore = create<PanelState>()(
   persist(
     (set) => ({
@@ -193,6 +199,9 @@ export const usePanelStore = create<PanelState>()(
             ? state
             : { quotaAccountExpanded: { ...state.quotaAccountExpanded, [providerId]: expanded } },
         ),
+      quotaScale: "week",
+      setQuotaScale: (quotaScale) =>
+        set((state) => (state.quotaScale === quotaScale ? state : { quotaScale })),
       // Mobile always starts at agent view
       mobilePanel: { target: "agent", revision: 0 },
 
@@ -379,6 +388,7 @@ export const usePanelStore = create<PanelState>()(
         inlineCardExpanded: state.inlineCardExpanded,
         cardHeights: state.cardHeights,
         quotaAccountExpanded: state.quotaAccountExpanded,
+        quotaScale: state.quotaScale,
         desktop: state.desktop,
         explorerTab: state.explorerTab,
         explorerTabByCheckout: state.explorerTabByCheckout,

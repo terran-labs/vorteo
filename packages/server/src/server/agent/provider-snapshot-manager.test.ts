@@ -1672,6 +1672,68 @@ describe("ProviderSnapshotManager public surface", () => {
     }
   });
 
+  test("a new thread on another account of the same provider type inherits its parent's mode", async () => {
+    // As Claude reports them: bypass is not marked unattended, so nothing else carries it over.
+    const modes: AgentMode[] = [
+      { id: "default", label: "Default" },
+      { id: "bypassPermissions", label: "Bypass" },
+    ];
+    const client = (provider: string, offered = modes) =>
+      createExtraClient(provider, {
+        async isAvailable() {
+          return true;
+        },
+        async fetchCatalog() {
+          return { models: [] as AgentModelDefinition[], modes: offered };
+        },
+      });
+    const manager = new ProviderSnapshotManager({
+      logger: createTestLogger(),
+      providerOverrides: {
+        "claude-work": { extends: "claude", label: "Work", enabled: true },
+        "claude-home": { extends: "claude", label: "Home", enabled: true },
+        "claude-silent": { extends: "claude", label: "Silent", enabled: true },
+        copilot: { enabled: false },
+        opencode: { enabled: false },
+        pi: { enabled: false },
+      },
+      extraClients: {
+        "claude-work": client("claude-work"),
+        "claude-home": client("claude-home"),
+        "claude-silent": client("claude-silent", []),
+        codex: client("codex"),
+      },
+    });
+    const start = (provider: string, currentModeId: string) =>
+      manager.resolveCreateConfig({
+        cwd: "/tmp/project",
+        provider,
+        requestedMode: undefined,
+        featureValues: undefined,
+        parent: {
+          ...CLOSED_PARENT,
+          id: "parent-agent",
+          provider: "claude-work",
+          currentModeId,
+          availableModes: modes,
+          config: { provider: "claude-work", cwd: "/tmp/project" },
+        } as ManagedAgent,
+        unattended: false,
+      });
+    try {
+      expect(await start("claude-home", "bypassPermissions")).toMatchObject({
+        modeId: "bypassPermissions",
+      });
+      expect(await start("claude-home", "default")).toMatchObject({ modeId: "default" });
+      // An account that reports no modes must not fall to its own, looser, default.
+      expect(await start("claude-silent", "plan")).toMatchObject({ modeId: "plan" });
+      // Another provider type still needs an explicit mode, even when a mode id matches.
+      await expect(start("codex", "default")).rejects.toThrow("cannot inherit mode");
+    } finally {
+      manager.destroy();
+    }
+  });
+
   test("resolveCreateConfig passes explicit unattended intent to provider policy", async () => {
     const resolverInputs: ResolveAgentCreateConfigInput[] = [];
     const modes: AgentMode[] = [{ id: "worker", label: "Worker", isUnattended: true }];

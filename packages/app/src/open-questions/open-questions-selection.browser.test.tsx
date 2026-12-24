@@ -88,6 +88,25 @@ const MULTI_QUESTION: AgentQuestion = {
   },
 };
 
+const MEDIA_QUESTION: AgentQuestion = {
+  id: "q-media-1",
+  question: "Which layouts should the notes show?",
+  why: "Pick every layout worth a screenshot.",
+  recommendedDefault: "Side navigation",
+  recommendedOptionIds: ["side"],
+  status: "open",
+  askedBy: "agent-1",
+  askedAt: "2026-12-06T20:00:00.000Z",
+  input: {
+    kind: "multi",
+    options: [
+      { id: "side", label: "Side navigation", media: [{ id: "media_side_0000000001" }] },
+      { id: "top", label: "Top bar", media: [{ id: "media_top_00000000001" }] },
+      { id: "none", label: "None is enough" },
+    ],
+  },
+};
+
 const TASKS = [
   {
     id: "task-380",
@@ -373,6 +392,43 @@ describe("OpenQuestion answers carry their own words", () => {
       await expect
         .poll(() => document.activeElement?.getAttribute("data-testid"))
         .toBe("open-question-note-q-review-3-drop");
+    } finally {
+      act(() => root.unmount());
+    }
+  });
+  it("selects a picture answer from its tile, and opening the picture does not select it", async () => {
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const onAnswer = vi.fn();
+    try {
+      act(() => {
+        root.render(
+          <OpenQuestion
+            serverId="srv-1"
+            question={MEDIA_QUESTION}
+            tasks={TASKS}
+            first
+            canAnswer
+            pending={false}
+            onAnswer={onAnswer}
+          />,
+        );
+      });
+      const topBar = page.getByRole("checkbox", { name: "Top bar" });
+      await expect.element(topBar).toHaveAttribute("aria-checked", "false");
+
+      await page.getByRole("button", { name: "View Top bar full size" }).click();
+      await expect.element(topBar).toHaveAttribute("aria-checked", "false");
+
+      await topBar.click();
+      await expect.element(topBar).toHaveAttribute("aria-checked", "true");
+      expect(onAnswer).not.toHaveBeenCalled();
+
+      await page.getByRole("button", { name: "Send selection" }).click();
+      expect(onAnswer).toHaveBeenLastCalledWith(
+        expect.objectContaining({ questionId: "q-media-1", optionIds: ["side", "top"] }),
+      );
     } finally {
       act(() => root.unmount());
     }

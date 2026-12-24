@@ -1,9 +1,10 @@
 import { useCallback, useMemo, useState, type ReactNode } from "react";
-import { type PressableStateCallbackType } from "react-native";
+import { useWindowDimensions, type PressableStateCallbackType } from "react-native";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { StyleSheet } from "react-native-unistyles";
 import { hoverStyle } from "@/styles/hover";
 import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
+import { useIsStrataTheme } from "@/styles/use-is-strata-theme";
 import {
   SidebarPopoverRoot,
   SidebarPopoverSurface,
@@ -160,12 +161,24 @@ function FooterQuotaPopover({
   view: ProviderUsageView;
   now: number;
 }) {
+  const { width: windowWidth } = useWindowDimensions();
+  const strata = useIsStrataTheme();
+  // One fixed width, so the lanes do not change with the text around them, but never wider than
+  // the window: the rows give the room back from the lane first.
+  const size = useMemo(() => {
+    const preferred = strata ? POPOVER_WIDTH_STRATA : POPOVER_WIDTH;
+    const width = Math.max(
+      POPOVER_MIN_WIDTH,
+      Math.min(preferred, windowWidth - POPOVER_WINDOW_MARGIN * 2),
+    );
+    return { minWidth: width, maxWidth: width, maxHeight: POPOVER_MAX_HEIGHT };
+  }, [strata, windowWidth]);
   return (
     <SidebarPopoverSurface
       section="footer"
       title={accounts.length === 1 ? "Quota" : "Quotas"}
       testID="sidebar-footer-quota-popover"
-      size={POPOVER_SIZE}
+      size={size}
     >
       <QuotaAccountList accounts={accounts} serverId={serverId} view={view} now={now} />
       <QuotaFooter view={view} />
@@ -175,12 +188,18 @@ function FooterQuotaPopover({
 
 /**
  * Each account is a full runway row, so the quotas need more room than a plugin popover's
- * default: tall enough to show most accounts without scrolling, and a little wider for the lanes.
- * The width is fixed: a day name needs 22px of lane, and at 460px the lanes gave it exactly that,
- * so the names came and went with the length of the text around them. It leaves each lane about
- * 24px a day beside the row's arrow, name and trailing text.
+ * default: tall enough to show most accounts without scrolling, and wide enough that a lane is
+ * about 330px beside the row's arrow, name and trailing text: 47px a day, or 55px an hour in the
+ * Hour view. The Strata themes' whole-name rows take more of the row, so their panel is wider to
+ * leave the same lane. The width is fixed per theme and capped to the window.
  */
-const POPOVER_SIZE = { minWidth: 500, maxWidth: 500, maxHeight: 760 } as const;
+const POPOVER_WIDTH = 740;
+const POPOVER_WIDTH_STRATA = 840;
+/** Below this the rows drop to their narrow columns; a window narrower still is a sheet. */
+const POPOVER_MIN_WIDTH = 320;
+/** Room kept between the popover and the window's edges. */
+const POPOVER_WINDOW_MARGIN = 16;
+const POPOVER_MAX_HEIGHT = 760;
 
 /** Inner room between the highlight's edge and the cells, as on the identity button. */
 const TRIGGER_PADDING = 12;

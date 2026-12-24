@@ -737,20 +737,23 @@ export function OpenQuestion({
       accessibilityState={highlighted ? HIGHLIGHTED_STATE : undefined}
     >
       {context}
-      <QuestionMetaStrip question={question} position={position} testIDPrefix={testIDPrefix} />
-      <QuestionReviewTrail question={question} testIDPrefix={testIDPrefix} />
-      <LinkedText selectable={isNative || undefined} style={styles.title} shorthand={shorthand}>
-        {question.question}
-      </LinkedText>
-      <QuestionForgeLinks links={forgeLinks} testIDPrefix={testIDPrefix} />
-      <QuestionDescription
-        why={question.why}
-        shorthand={shorthand}
-        testID={`${testIDPrefix}-why-${question.id}`}
-      />
-      {blocks.length > 0 ? (
-        <BlockedTasks blocks={blocks} onShowTasks={onShowTasks} testIDPrefix={testIDPrefix} />
-      ) : null}
+      {/* The words keep a readable line in a wide view; everything else uses the full width. */}
+      <View style={styles.prose}>
+        <QuestionMetaStrip question={question} position={position} testIDPrefix={testIDPrefix} />
+        <QuestionReviewTrail question={question} testIDPrefix={testIDPrefix} />
+        <LinkedText selectable={isNative || undefined} style={styles.title} shorthand={shorthand}>
+          {question.question}
+        </LinkedText>
+        <QuestionForgeLinks links={forgeLinks} testIDPrefix={testIDPrefix} />
+        <QuestionDescription
+          why={question.why}
+          shorthand={shorthand}
+          testID={`${testIDPrefix}-why-${question.id}`}
+        />
+        {blocks.length > 0 ? (
+          <BlockedTasks blocks={blocks} onShowTasks={onShowTasks} testIDPrefix={testIDPrefix} />
+        ) : null}
+      </View>
       <QuestionAnswerControls
         serverId={serverId}
         question={question}
@@ -1019,6 +1022,7 @@ const HIGHLIGHTED_STATE = { selected: true };
 
 const styles = StyleSheet.create((theme) => ({
   question: { gap: theme.spacing[1.5], paddingVertical: theme.spacing[2] },
+  prose: { gap: theme.spacing[1.5], width: "100%", maxWidth: 760 },
   highlighted: { backgroundColor: theme.colors.accentSubtle },
   title: {
     color: theme.colors.foreground,
