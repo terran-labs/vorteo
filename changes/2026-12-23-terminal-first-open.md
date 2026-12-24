@@ -1,0 +1,8 @@
+### Fixes
+
+- In Live dev mode, the first terminal, file or search opens without waiting for its code to be built and downloaded. Once that code is there, a terminal or file no longer waits an extra 0.3 seconds behind a loading circle. A restart after a new commit also reuses the saved build, so the page is ready sooner.
+- A tab that lost its connection to the dev server after it had settled no longer reloads the whole page when you first open a terminal, a file or search.
+
+## Maintenance review
+
+`metro-lazy-parts.cjs` wraps Expo's serializer for web development servers and leaves modules of the page's first build, while still in the page, out of a `modulesOnly` part; production exports, native bundles and a server that has not built the page are unchanged. A shortened part names no source map, since Metro would make it from the whole graph. `PartsPreload` imports the terminal, both file source views and the Command Center after a Live dev page has settled, and ends once the tab was hidden, because Expo reloads a page whose connection was lost when a part arrives; published pages and browser tests are unchanged. The retry screens are unchanged. `lazyPanelBody` gained `preload`: a panel opened after it renders the loaded body directly, because React keeps a shown Suspense fallback for 300 ms; an open panel keeps the body it mounted with. `scripts/live-dev-server.mjs` requests the page and those parts after Metro answers, through the existing `warmMetro` helper, which gained optional limits. A live dev manifest omits version and commit, as the approved Host export does, so `resolveBuildCommit` falls back to the coordinator's live revision tag. No wire, daemon or coordinator change. README is unchanged.

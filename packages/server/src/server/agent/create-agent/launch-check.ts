@@ -1,5 +1,5 @@
 import type { AgentLaunchCheckResult } from "@getpaseo/protocol/messages";
-import type { PaseoToolCatalog } from "../tools/types.js";
+import { PaseoToolInputError, type PaseoToolCatalog } from "../tools/types.js";
 import { LAUNCH_CHECK_NEVER_COVERED, LAUNCH_CHECK_NOT_COVERED } from "./create.js";
 import { launchFailureStageOf, launchRefusalCode } from "./launch-log.js";
 
@@ -38,7 +38,22 @@ export type LaunchCheckOutcome = Verdict &
 
 const PASSED: Verdict = { ok: true, stage: null, code: null, message: null };
 
+/** One sentence per problem the tool's input check found, naming the field if its text does not. */
+function inputProblems(issues: NonNullable<PaseoToolInputError["issues"]>): string {
+  return issues
+    .map((issue) => {
+      const field = issue.path.map(String).join(".");
+      const text =
+        field && !issue.message.includes(field) ? `${issue.message} at ${field}` : issue.message;
+      return /[.!?]$/.test(text) ? text : `${text}.`;
+    })
+    .join(" ");
+}
+
 function messageOf(error: unknown): string {
+  // An input error's own text is its issues as JSON.
+  if (error instanceof PaseoToolInputError && error.issues?.length)
+    return inputProblems(error.issues);
   return error instanceof Error ? error.message : String(error);
 }
 
@@ -104,7 +119,7 @@ async function startAndArchive(
 /**
  * Whether `callerAgentId` could start a worker, by running its own create_agent tool up to
  * registration. A refusal is a result, not an error: it comes back with its stage and the text
- * the thread would be given. `start` then runs one real worker, only when the dry run passed.
+ * the thread would be given, or that text as sentences when the input check refused. `start` then runs one real worker, only when the dry run passed.
  */
 export async function runLaunchCheck(
   dependencies: LaunchCheckDependencies,

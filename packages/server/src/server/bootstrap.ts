@@ -16,6 +16,7 @@ import { loadPersistedConfig } from "./persisted-config.js";
 import { isRestartHoldError, RestartHoldError } from "./agent/restart-hold.js";
 import { createProseQuestionExtractor } from "./agent/questions/prose-extractor.js";
 import { readQuestionExtractionFile } from "./agent/questions/extraction-file.js";
+import { readBypassApprovalsFile } from "./agent/providers/claude/bypass-approvals.js";
 import { BlockedTaskReviewService } from "./agent/task-checklist/review-service.js";
 import { ChecklistWakeService } from "./agent/task-checklist/wake-service.js";
 import { AccountQuotaGate } from "./agent/usage-limit/account-quota-gate.js";
@@ -924,6 +925,10 @@ export async function createPaseoDaemon(
     usageRollover: await readUsageRolloverFile(config.paseoHome, (message) => logger.warn(message)),
     // Kept outside config.json; see questions/extraction-file.ts.
     questionExtraction: await readQuestionExtractionFile(config.paseoHome, (message) =>
+      logger.warn(message),
+    ),
+    // Kept outside config.json; see providers/claude/bypass-approvals.ts.
+    bypassApprovals: await readBypassApprovalsFile(config.paseoHome, (message) =>
       logger.warn(message),
     ),
   };
@@ -3490,6 +3495,10 @@ export async function createPaseoDaemon(
               });
             });
             await agentManager.restoreQuestionEscalationTimers();
+            // Not awaited: it reads every thread record and must not delay startup.
+            void agentManager.deliverSavedAnswers().catch((error: unknown) => {
+              logger.warn({ err: error }, "Saved open question answers were not re-queued");
+            });
             startingLeanOwnerBridge = openLeanOwnerBridge();
             await startingLeanOwnerBridge;
             leanFactory?.activate();

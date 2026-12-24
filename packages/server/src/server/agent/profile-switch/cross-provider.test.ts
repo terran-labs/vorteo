@@ -318,6 +318,16 @@ describe("cross-provider rescue pure rules", () => {
       }),
     ).toEqual({});
 
+    // Plan mode restricts the thread, so it is refused, not dropped like other neutral features.
+    expect(() =>
+      resolveCrossProviderFeatures({
+        sourceFamily: "codex",
+        sourceFeatureValues: { plan_mode: true },
+        targetSupportedFeatures: [],
+        sourceIsUnattended: true,
+      }),
+    ).toThrow(CrossProviderRescueError);
+
     expect(() =>
       resolveCrossProviderFeatures({
         sourceFamily: "claude",
