@@ -1,0 +1,7 @@
+### Fixes
+
+- A new question now notifies your subscribed browsers and installed web apps while Vorteo is open on another thread. Before, a device with Vorteo on screen was skipped whatever it showed. Nobody is notified while the asking thread itself is on screen on a device you used in the last three minutes. In the desktop app any use of the computer counts, so a thread left visible there also keeps notifications quiet while you work in another app.
+
+## Maintenance review
+
+Scope: the presence rule for question notifications in `websocket-server.ts`, now one check for the asking thread across all connected devices, and the per-device skip list that `push/web/index.ts` no longer needs. The daemon smoke case and the web push case that asserted the old rule are updated. Finished, permission and signed-out notices are unchanged. The desktop and native apps still get no question notifications. No protocol or stored-data change. The time of last use comes from the device's own clock and counts only within three minutes of the Host's, in either direction; a device whose clock is wrong can still shift or lengthen the quiet period by a few minutes. The Host is not told whether the Vorteo window has keyboard focus, which is why the desktop app cannot yet tell a visible window from one in use. Reverting this branch's two commits restores the old rule. The inventory entry, notifications guide and protocol compatibility guide are updated; the README overview is unaffected.
