@@ -189,6 +189,14 @@ describe("returning to an account the thread left earlier", () => {
       [[{ account: "Next", reason: "left-earlier" }]],
     ],
   ])("%s", async (_name, switchedAt, moves, waits) => {
+    // A floor asks more of a return: the reading (90% left) must be ten points above it.
+    const floored = (moveOnAtPct: number) =>
+      hasAccountOrderCandidate(
+        options({ binding: { ...plain, moveOnAtPct } as ProviderOverride }),
+        leftNext(at(-30)),
+      );
+    expect(await floored(75)).toBe(true);
+    expect(await floored(85)).toBe(false);
     const order = options({ binding: plain });
     const passedOver: unknown[] = [];
     Object.assign(order.switchDependencies, {

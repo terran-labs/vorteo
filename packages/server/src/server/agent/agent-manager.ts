@@ -2006,7 +2006,7 @@ export class AgentManager {
   private refusedLaunchRecovery?: RefusedLaunchRecovery;
   private accountQuotaGate: AccountQuotaGate | null = null;
   private signedOutAccounts: SignedOutAccounts | null = null;
-  private accountOrderTurnPreparer?: (agentId: string) => Promise<"ready" | "hold">;
+  private accountOrderTurnPreparer?: (agentId: string) => Promise<"ready" | "hold" | "floor-wait">;
   private accountOrderClosedThreads?: AccountOrderClosedThreads;
   /** One load per stop or hold episode keeps closed-thread checks from loading every pass. */
   private readonly accountOrderLoadAttempts = new Set<string>();
@@ -2099,7 +2099,7 @@ export class AgentManager {
   }
 
   setAccountOrderTurnPreparer(
-    prepare: (agentId: string) => Promise<"ready" | "hold">,
+    prepare: (agentId: string) => Promise<"ready" | "hold" | "floor-wait">,
     closedThreads?: AccountOrderClosedThreads,
   ): void {
     this.accountOrderTurnPreparer = prepare;
@@ -2109,9 +2109,11 @@ export class AgentManager {
   /**
    * The owner's account order admits the turn about to start, moving the thread first when it
    * should. "hold" means the turn must not go out now: the account the order chose would bill per
-   * use and no other account in the order can take it.
+   * use and no other account in the order can take it. "floor-wait" means the thread's account
+   * is at the owner's floor with nowhere to move: a turn Vorteo starts by itself waits, and the
+   * owner's own message goes out.
    */
-  async prepareAccountOrderTurn(agentId: string): Promise<"ready" | "hold"> {
+  async prepareAccountOrderTurn(agentId: string): Promise<"ready" | "hold" | "floor-wait"> {
     return (await this.accountOrderTurnPreparer?.(agentId)) ?? "ready";
   }
 

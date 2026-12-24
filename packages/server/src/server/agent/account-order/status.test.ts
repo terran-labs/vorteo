@@ -144,6 +144,19 @@ describe("account order status", () => {
     expect(status.rows.map(({ threads }) => threads)).toEqual([2, 0, 0, 0, 0, 0, 0]);
   });
 
+  it("names a row held back by the floor its owner set", async () => {
+    const floored = options(order);
+    floored.getSettings = () =>
+      ({
+        providers: {
+          ...settings.providers,
+          "claude-home": { ...connected("Home"), moveOnAtPct: 40 },
+        },
+      }) as never;
+    const home = (await readAccountOrderStatus(floored)).rows[0]!;
+    expect(home).toMatchObject({ eligible: false, reason: "floor", floorPct: 40 });
+  });
+
   it("counts accounts that would take a thread on a model no account lists any more", async () => {
     const retired = options(order);
     retired.readProviders = async () =>

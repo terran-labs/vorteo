@@ -313,3 +313,29 @@ test("a thread that went back and was refused leaves again and needs new proof t
   const afterLast = accountCooldowns(thread(leftAgain), NOW, recovered(Date.parse(at(-0.5))));
   expect(afterLast.has("home")).toBe(false);
 });
+
+test("a connection with a floor is left at the floor, never picked at it, and waits when last", () => {
+  const floored = (ref: string, left: number, floorPct: number) => account(ref, left, { floorPct });
+  // Without a floor, 25% left is room and the thread stays, as before floors.
+  expect(select([account("home", 25), account("next", 80)])).toEqual({
+    kind: "stay",
+    reason: "room",
+  });
+  expect(select([floored("home", 25, 25), account("next", 80)])).toMatchObject({
+    kind: "move",
+    toProviderId: "next",
+  });
+  // A family whose move starts a new session moves at a floor too: the owner asked for it.
+  expect(
+    select([floored("home", 25, 25), account("next", 80)], { movesBeforeRefusal: false }),
+  ).toMatchObject({ kind: "move", toProviderId: "next" });
+  // A row at its own floor is passed over for the next one with room.
+  expect(
+    select([floored("home", 25, 25), floored("second", 15, 15), account("third", 80)]),
+  ).toMatchObject({ kind: "move", toProviderId: "third" });
+  // Nowhere to go: the thread waits at its floor instead of draining what is kept back.
+  expect(select([floored("home", 20, 25), floored("next", 10, 15)])).toMatchObject({
+    kind: "wait",
+    floorPct: 25,
+  });
+});

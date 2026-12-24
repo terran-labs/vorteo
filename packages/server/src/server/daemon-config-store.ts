@@ -791,6 +791,9 @@ export class DaemonConfigStore {
       // Always present, so the coordinator sees this daemon follows the setting. Startup reads
       // the daemon's own file into `initial`; see moves-file.ts.
       accountOrderMoves: initial.accountOrderMoves ?? { ...UNSET_ACCOUNT_ORDER_MOVES },
+      // Always present, so the coordinator sends an account's floor (`moveOnAtPct`) only to a
+      // daemon that reads it. Never stored: it says what this build understands.
+      accountOrderFloor: true,
       // Same: always present, read at startup from paid-usage.json (paid-usage-file.ts).
       // A daemon under a coordinator fails closed to Wait until the coordinator projects it.
       paidUsage:
@@ -1528,6 +1531,7 @@ export class DaemonConfigStore {
           bypassApprovals: this.current.bypassApprovals,
           plugins: this.current.plugins,
           accountOrderMoves: this.current.accountOrderMoves,
+          accountOrderFloor: true,
           paidUsage: this.current.paidUsage,
           ...(this.current.sharedProviderPreferences?.installation
             ? {

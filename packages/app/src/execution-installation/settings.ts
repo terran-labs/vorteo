@@ -51,7 +51,14 @@ export type GatewayAwareInstallationSettings = InstallationSettingsSnapshot & {
   gatewayAccountsSupported?: true;
   /** Saved gateways are paused until the coordinator restarts with a readable definitions file. */
   gatewayDefinitionsPaused?: true;
+  /** COMPAT(accountOrderFloor): the coordinator stores a floor on a connection's policy. */
+  accountOrderFloorSupported?: true;
 };
+
+/** Whether this installation stores account order floors, so the control has somewhere to save. */
+export function supportsAccountOrderFloor(snapshot: InstallationSettingsSnapshot): boolean {
+  return "accountOrderFloorSupported" in snapshot && snapshot.accountOrderFloorSupported === true;
+}
 
 export async function requestInstallationSettings(
   update?: InstallationSettingsUpdate,
@@ -72,6 +79,8 @@ export async function requestInstallationSettings(
       // COMPAT(paidUsage): "When a plan runs out" (Settings › Accounts).
       "X-Vorteo-Paid-Usage": "1",
       "X-Vorteo-Automatic-Primary": "1",
+      // COMPAT(accountOrderFloor): a connection's "Move threads on at" floor.
+      "X-Vorteo-Account-Order-Floor": "1",
       ...GATEWAY_SETTINGS_READER_HEADERS,
     },
     body: JSON.stringify(update ?? {}),
@@ -100,10 +109,14 @@ function withGatewaySettings(
   snapshot: InstallationSettingsSnapshot,
   headers: Headers,
 ): GatewayAwareInstallationSettings {
-  if (!supportsManagedGatewaySettings(headers)) return snapshot;
+  const floors: GatewayAwareInstallationSettings =
+    headers.get("X-Vorteo-Account-Order-Floor") === "1"
+      ? { ...snapshot, accountOrderFloorSupported: true }
+      : snapshot;
+  if (!supportsManagedGatewaySettings(headers)) return floors;
   return gatewayDefinitionsPaused(headers)
-    ? { ...snapshot, gatewayAccountsSupported: true, gatewayDefinitionsPaused: true }
-    : { ...snapshot, gatewayAccountsSupported: true };
+    ? { ...floors, gatewayAccountsSupported: true, gatewayDefinitionsPaused: true }
+    : { ...floors, gatewayAccountsSupported: true };
 }
 
 async function readRefusal(response: Response): Promise<Error> {

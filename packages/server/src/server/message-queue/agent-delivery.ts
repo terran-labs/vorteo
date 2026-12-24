@@ -58,7 +58,8 @@ async function readSavedHistory(
 /** An ordinary queued turn follows the owner's account order before quota admission holds it. */
 async function admitOrdinaryQueuedTurn(agentManager: AgentManager, agentId: string) {
   // A turn the order holds stays queued; the gate wakes it when the order admits it.
-  if ((await agentManager.prepareAccountOrderTurn(agentId)) === "hold") {
+  // "floor-wait" holds it too: a queued turn is one Vorteo starts by itself.
+  if ((await agentManager.prepareAccountOrderTurn(agentId)) !== "ready") {
     agentManager.holdForAccountOrder(agentId);
     return false;
   }
@@ -151,7 +152,7 @@ export function createAgentQueueDelivery(
       // by a second quota check on the new account; accepted because the move rule only picks an
       // account with room and the normal limit handling stops and moves the turn if it runs out;
       // to close: admit quota again after a move, before the reservation.
-      if ((await agentManager.prepareAccountOrderTurn(agentId)) === "hold") {
+      if ((await agentManager.prepareAccountOrderTurn(agentId)) !== "ready") {
         agentManager.holdForAccountOrder(agentId);
         return null;
       }

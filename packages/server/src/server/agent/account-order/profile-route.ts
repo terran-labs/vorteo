@@ -55,6 +55,8 @@ export interface ProfileAccountFacts {
    * past its plan (Keep going, or Per account with this account on "use").
    */
   readonly pastPlanByItself?: boolean;
+  /** The owner's floor for this connection (see RowFacts.floorPct); absent when none is set. */
+  readonly floorPct?: number;
 }
 
 /**
@@ -132,6 +134,7 @@ export type AccountRejection =
   | "low"
   | "past-plan"
   | "metered-unknown"
+  | "floor"
   | "out";
 
 export interface ModelOutcome {
@@ -208,7 +211,7 @@ export function resolveProfileRoute(input: ProfileRouteInput): ProfileRoute {
         payer: account.payer,
         ready: account.ready,
         guaranteed,
-        capacity: capacityOf(rowFacts(account, offer), input.nowMs),
+        capacity: capacityOf(rowFacts(account, offer, explicit), input.nowMs),
         pickedByOwner: explicit,
         namedByProfile,
         excludedByProject: account.excludedByProject === true,
@@ -412,6 +415,9 @@ function limitedVerdict(
   capacity: Extract<Capacity, { kind: "limited" }>,
   chosen: boolean,
 ): AccountVerdict {
+  // At the owner's floor the connection takes no thread placed automatically, whatever is left
+  // or could be paid for: it is a hold with a reason, never a last resort.
+  if (capacity.atFloor) return skipFor("floor", capacity.resetAtMs);
   const pastPlan = input.pastPlanReadable === true && input.stopped !== true;
   // KNOWN-LIMITATION(paid-usage-free-room-first): an account the setting lets past its plan is a
   // last resort, behind every account that can run any of the profile's models on its plan (and
@@ -568,7 +574,11 @@ function orderedAccounts(
   return order.rows.flatMap(({ account }) => byRef.get(account) ?? []);
 }
 
-function rowFacts(account: ProfileAccountFacts, offer: OfferedModel): RowFacts {
+function rowFacts(
+  account: ProfileAccountFacts,
+  offer: OfferedModel,
+  pickedByOwner: boolean,
+): RowFacts {
   return {
     ref: account.ref,
     providerId: account.providerId,
@@ -579,6 +589,8 @@ function rowFacts(account: ProfileAccountFacts, offer: OfferedModel): RowFacts {
     route: account.payer === "plan" ? "subscription" : "manual",
     usage: offer.usage,
     stop: offer.stop,
+    // The floor keeps usage back from automatic placement only: the owner's own pick ignores it.
+    ...(account.floorPct !== undefined && !pickedByOwner ? { floorPct: account.floorPct } : {}),
   };
 }
 

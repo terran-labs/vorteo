@@ -8,7 +8,12 @@ import type { MutableDaemonConfig, ProviderUsage } from "@getpaseo/protocol/mess
 import { safeProviderType } from "../../system-project/launch-selection.js";
 import { usageForLaunchModel } from "../account-pool/model-windows.js";
 import type { ProviderSnapshotEntry } from "../agent-sdk-types.js";
-import { destinationStop, takesModel, type AccountOrderTurnOptions } from "./owner-send.js";
+import {
+  destinationStop,
+  floorOf,
+  takesModel,
+  type AccountOrderTurnOptions,
+} from "./owner-send.js";
 import type { ProviderUsageListResult } from "../../../services/quota-fetcher/service.js";
 import { hasCreditsBalance, isGatewayAccount, paidModeReadable } from "./paid-usage.js";
 import type {
@@ -486,6 +491,7 @@ async function accountFacts(input: {
     payer: payer.payer,
     models,
     pinnedByProfile: payer.pinnedByProfile,
+    ...floorOf(settings.providers?.[providerId]),
     // "When a plan runs out" (Settings › Accounts). A gateway never takes part.
     pastPlanReadable: !gateway && paidModeReadable(reading, providerType),
     pastPlanByItself: paidUsageAllowedByDefault({

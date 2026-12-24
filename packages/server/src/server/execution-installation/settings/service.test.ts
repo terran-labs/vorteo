@@ -1771,6 +1771,9 @@ test("with Automatic everywhere an upgrade chooses nothing; older daemons keep t
   const codex = definitions.find((entry) => entry.accountId === codexAccount);
   if (!codex) throw new Error("Expected the Codex connection");
   codex.policy.automaticPrimary = false;
+  // The same goes for an account's floor: Host says it reads floors, Dev does not.
+  codex.policy.moveOnAtPct = 15;
+  host.config.accountOrderFloor = true;
   container.patches = [];
   await service.update({
     expectedRevision: upgraded.revision,
@@ -1779,11 +1782,14 @@ test("with Automatic everywhere an upgrade chooses nothing; older daemons keep t
   const projected = await service.reconcile();
   expect(host.config.providers["codex-account"]?.automaticPrimary).toBe(false);
   expect(container.config.providers["dev-codex"]).not.toHaveProperty("automaticPrimary");
+  expect(host.config.providers["codex-account"]?.moveOnAtPct).toBe(15);
+  expect(container.config.providers["dev-codex"]).not.toHaveProperty("moveOnAtPct");
   const devPolicies = container.patches.flatMap(
     (patch) => patch.installationProviderPolicy?.definitions.map((entry) => entry.policy) ?? [],
   );
   expect(devPolicies).toHaveLength(2);
   expect(devPolicies.some((policy) => "automaticPrimary" in policy)).toBe(false);
+  expect(devPolicies.some((policy) => "moveOnAtPct" in policy)).toBe(false);
   expect(projected.sources).toMatchObject({ host: { error: null }, container: { error: null } });
 });
 

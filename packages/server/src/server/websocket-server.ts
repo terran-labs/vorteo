@@ -3157,6 +3157,8 @@ export class VoiceAssistantWebSocketServer {
         providerResetCreditSelection: true,
         // COMPAT(accountOrderStatus): added 2026-12-09, remove gate after 2027-06-09.
         accountOrderStatus: this.readAccountOrderStatus !== undefined,
+        // COMPAT(accountOrderFloor): added 2026-12-24, remove gate after 2027-06-24.
+        accountOrderFloor: true,
         codexAccountCreation: true,
         claudeAccountCreation: true,
         gatewayAccountCreation: true,

@@ -25,7 +25,13 @@ import { hasManagedWorkers } from "../worker-limit.js";
 import type { AccountOrderReading, AccountOrderSource } from "./shared-order.js";
 import { isGatewayAccount } from "./paid-usage.js";
 import { isDirectClaudeBinding, keepsRunningModel } from "./running-model.js";
-import { capacityOf, decideMove, type MoveDecision, type RowFacts } from "./walk.js";
+import {
+  capacityOf,
+  decideMove,
+  FLOOR_RETURN_MARGIN_PCT,
+  type MoveDecision,
+  type RowFacts,
+} from "./walk.js";
 
 /** Why an account in the order did not take a waiting thread. */
 export type PassedOverReason =
@@ -36,6 +42,7 @@ export type PassedOverReason =
   | "plan"
   | "no-fresh-reading"
   | "out"
+  | "floor"
   | "left-earlier";
 
 export interface PassedOverAccount {
@@ -58,15 +65,22 @@ export interface EndOfOrderListener {
     billing?: { account: string; cause: "plan" | "extra-usage" | "unknown" };
     /** Why each other account in the order did not take the thread, in order. */
     passedOver?: readonly PassedOverAccount[];
+    /**
+     * The thread's own connection is at the owner's floor, with this percent kept back: the
+     * thread waits there for turns Vorteo starts by itself, though the connection is not out.
+     */
+    floor?: { account: string; pct: number };
   }): Promise<void>;
 }
 
 /**
  * What the owner's account order says about the turn about to start: it goes out, or it waits in
  * the thread's queue because the account the order chose would now bill per use and no other
- * account in the order can take it.
+ * account in the order can take it. "floor-wait": the thread's connection is at the owner's floor
+ * and no other account can take it, so a turn Vorteo starts by itself waits in the queue, while
+ * the owner's own message still goes out.
  */
-export type AccountOrderTurnDisposition = "ready" | "hold";
+export type AccountOrderTurnDisposition = "ready" | "hold" | "floor-wait";
 
 export interface AccountOrderTurnOptions {
   store: AccountOrderSource;
@@ -268,6 +282,15 @@ export function accountCooldowns(
 }
 
 /**
+ * The row as a thread that left it must find it before returning: clearly above its floor, by
+ * FLOOR_RETURN_MARGIN_PCT, so a reading that hovers at the floor moves nothing back and forth.
+ */
+function aboveFloorMargin(row: RowFacts): RowFacts {
+  if (row.floorPct === undefined) return row;
+  return Object.assign({}, row, { floorPct: row.floorPct + FLOOR_RETURN_MARGIN_PCT });
+}
+
+/**
  * The admission every turn the order handles passes at its commit point, the last step before
  * the turn is handed to the provider: owner sends and ordinary queued messages, continuations
  * included, after session reload, reserve, quota, claim and attachment loading. It judges on the
@@ -301,6 +324,10 @@ async function prepareAccountOrderTurn(
       await noteEndOfOrder(options, judged, decision);
       return "hold";
     }
+    if (decision.kind === "wait" && decision.floorPct !== undefined) {
+      await noteEndOfOrder(options, judged, decision);
+      return "floor-wait";
+    }
     if (decision.kind !== "move") return "ready";
     // At most one further move per turn, and only away from an account that would bill.
     if (pass > 0 && decision.why !== "billing") return "ready";
@@ -323,7 +350,8 @@ export async function accountOrderTurnAdmits(
 ): Promise<boolean> {
   if (record.archivedAt) return true;
   const judged = await judgeMove(options, storedView(record));
-  return !(judged?.decision.kind === "wait" && judged.decision.billing);
+  const decision = judged?.decision;
+  return !(decision?.kind === "wait" && (decision.billing || decision.floorPct !== undefined));
 }
 
 /**
@@ -595,7 +623,8 @@ async function judgeMove(
   const rows = withKnownBilling(options, settings, sampled, usage.fetchedAt, inOrder);
   // An account the thread left takes it back ahead of its recorded reset only on the one rule
   // for what a reading proves (early-reset.ts), and only while the reading is also one the
-  // order would move on: fresh enough, and with room by the test every destination passes.
+  // order would move on: fresh enough, and with room by the test every destination passes,
+  // clearly above the account's own floor where it has one.
   const leftUntil = accountCooldowns(view, nowMs, (provider, sinceMs) => {
     const measured = usage.providers.find(({ providerId }) => providerId === provider);
     const row = rows.find(({ providerId }) => providerId === provider);
@@ -603,7 +632,7 @@ async function judgeMove(
     const knownResetAtMs = options.knownResetAt?.(provider) ?? null;
     return (
       modelRecoveredSince(measured, { providerType, model, sinceMs, knownResetAtMs }) &&
-      capacityOf(row, nowMs).kind === "room"
+      capacityOf(aboveFloorMargin(row), nowMs).kind === "room"
     );
   });
   // A thread put back by hand on an account it left stays until that account refuses it.
@@ -761,6 +790,14 @@ async function noteEndOfOrder(
       earliestResetAt: decision.earliestResetAt,
       modelOnlyElsewhere: lacking.length > 0,
       passedOver,
+      ...(decision.floorPct !== undefined
+        ? {
+            floor: {
+              account: accountLabel(judged.settings, view.provider),
+              pct: decision.floorPct,
+            },
+          }
+        : {}),
       ...(decision.billing
         ? {
             billing: {
@@ -791,7 +828,7 @@ function passedOverReason(
   if (row.route === "manual") return row.routeCause === "plan" ? "plan" : "extra-usage";
   const capacity = capacityOf(row, nowMs);
   if (capacity.kind === "unmeasured") return "no-fresh-reading";
-  if (capacity.kind === "limited") return "out";
+  if (capacity.kind === "limited") return capacity.atFloor ? "floor" : "out";
   return (leftUntil.get(row.providerId) ?? 0) > nowMs ? "left-earlier" : "out";
 }
 
@@ -871,7 +908,7 @@ export async function readOrderRows(
             );
       const level = thread?.config.thinkingOptionId;
       const offered = takesModel(provider, { model, level, source: running, settings });
-      return {
+      const facts: RowFacts = {
         ref,
         providerId,
         providerType,
@@ -883,8 +920,20 @@ export async function readOrderRows(
         usage: modelUsage(measurement, providerType, model),
         stop,
       };
+      return Object.assign(facts, floorOf(overrides[providerId]));
     }),
   );
+}
+
+/**
+ * The owner's floor for a connection, as the move rule reads it. The value arrives through the
+ * shared settings and is checked again here; anything but a whole percent from 0 to 90 is no
+ * floor.
+ */
+export function floorOf(override: ProviderOverride | undefined): { floorPct?: number } {
+  const floor = override?.moveOnAtPct;
+  const valid = typeof floor === "number" && Number.isInteger(floor) && floor >= 0 && floor <= 90;
+  return valid ? { floorPct: floor } : {};
 }
 
 /**

@@ -4915,6 +4915,17 @@ export const en = {
     saved: "System threads now use Automatic.",
     eligible: "Automatic may use this account",
   },
+  accountOrderFloor: {
+    label: "Move threads on at",
+    unit: "% left",
+    fieldLabel: "Percent left at which threads move on",
+    unset:
+      "When it runs out. Enter a percent to keep that much back from work Vorteo starts by itself.",
+    set: "Threads that move by themselves leave at {{percent}}% left. Your own messages still go out here.",
+    newSession:
+      "A thread moved to another account of this provider starts a new session there with a summary of the conversation.",
+    refused: "Enter a whole number from 0 to 90, or leave it empty.",
+  },
   vorteoSetup: {
     title: "Set up Vorteo",
     reopen: "Show setup again",

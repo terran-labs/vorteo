@@ -30,7 +30,7 @@ export type AgentRunController = Pick<
   | "streamAgent"
 > & {
   reloadAgentSession(agentId: string): Promise<unknown>;
-  prepareAccountOrderTurn?(agentId: string): Promise<"ready" | "hold">;
+  prepareAccountOrderTurn?(agentId: string): Promise<"ready" | "hold" | "floor-wait">;
   queueOwnerMessage?(agentId: string, messageId: string, text: string): Promise<void>;
   appendDaemonJournal?(agentId: string, text: string): Promise<void>;
 };
@@ -69,6 +69,8 @@ async function accountOrderHolds(
   options: StartAgentRunOptions | undefined,
 ): Promise<boolean> {
   if (!options?.applyAccountOrder) return false;
+  // Only "hold" stops the owner's own message: at a connection's floor ("floor-wait") it goes
+  // out, because the floor keeps usage back from automatic work, not from the owner.
   return (await agentManager.prepareAccountOrderTurn?.(agentId)) === "hold";
 }
 

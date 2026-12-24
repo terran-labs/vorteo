@@ -582,6 +582,7 @@ const REASONS: Record<string, readonly [string, string]> = {
   "not-ready:signed-out": ["is signed out", "are signed out"],
   "not-ready:turned-off": ["is turned off", "are turned off"],
   "not-ready:error": ["has an error", "have errors"],
+  floor: ["is at the floor you set for it", "are at the floors you set for them"],
   out: ["is out", "are out"],
 };
 
