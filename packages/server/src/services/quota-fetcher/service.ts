@@ -7,6 +7,7 @@ import {
   type UsageLimitStop,
 } from "../../server/agent/providers/claude/limit-observation.js";
 import type { ProviderApiFetch, ProviderUsageConfigMap, ProviderUsageFetcher } from "./provider.js";
+import { LastGoodReadings } from "./last-good-readings.js";
 import { unavailableUsage } from "./usage.js";
 import { ProviderUsageHistory } from "./usage-history.js";
 
@@ -61,6 +62,11 @@ export interface ProviderUsageServiceOptions {
   now?: () => number;
   /** Where usage history persists across restarts; null keeps it in memory only. */
   historyFile?: string | null;
+  /**
+   * Where each account's last good reading persists, so a failed check right after a restart
+   * still has one to show; null keeps them in memory only.
+   */
+  lastGoodFile?: string | null;
   /** Replaces the history store; tests use it to hold the first load. */
   history?: ProviderUsageHistory;
   /**
@@ -102,6 +108,8 @@ export class ProviderUsageService {
   private readonly backoff = new Map<string, ProviderBackoff>();
   /** Each provider's latest reading, served while it backs off or waits for its minimum interval. */
   private readonly lastReading = new Map<string, ProviderUsage>();
+  /** Each provider's last good reading, shown in place of a failed check while it is young. */
+  private readonly lastGood: LastGoodReadings;
   /** Timestamp of each provider's last executed fetch, for fetchers with a minimum poll interval. */
   private readonly lastFetchedAt = new Map<string, number>();
   private readonly getProviderConfigs?: () => ProviderUsageConfigMap | undefined;
@@ -162,6 +170,9 @@ export class ProviderUsageService {
     this.generation += 1;
     this.cached = null;
     this.inFlight = null;
+    // Whatever changed (a sign-in, a usage reset, a switch), a reading from before it must not
+    // stand in for a failed check after it.
+    this.lastGood.forget(providerId);
     if (providerId !== undefined) {
       this.lastFetchedAt.delete(providerId);
       invalidateAntigravityUsageCache(providerId);
@@ -195,6 +206,10 @@ export class ProviderUsageService {
     this.cacheTtlMs = options.cacheTtlMs ?? DEFAULT_PROVIDER_USAGE_CACHE_TTL_MS;
     this.now = options.now ?? Date.now;
     this.sampleIntervalMs = HISTORY_SAMPLE_INTERVAL_MS;
+    this.lastGood = new LastGoodReadings({
+      file: options.lastGoodFile ?? null,
+      logger: this.logger,
+    });
     this.history =
       options.history ??
       new ProviderUsageHistory({
@@ -227,7 +242,7 @@ export class ProviderUsageService {
   async stopHistorySampling(): Promise<void> {
     if (this.sampler) clearInterval(this.sampler);
     this.sampler = null;
-    await this.history.flush();
+    await Promise.all([this.history.flush(), this.lastGood.flush()]);
   }
 
   /**
@@ -329,8 +344,9 @@ export class ProviderUsageService {
         return { kind: "read", usage };
       }),
     );
-    // The last await before the check: history loads once, possibly from disk.
-    await this.history.load();
+    // The last await before the check: history and the last good readings load once, possibly
+    // from disk.
+    await Promise.all([this.history.load(), this.lastGood.load()]);
     // One check, against the switches as they are now, with no await between it and the response
     // or the history record: a provider that is off, or whose switch changed while its reader ran,
     // contributes nothing and keeps nothing.
@@ -368,16 +384,19 @@ export class ProviderUsageService {
       if (usage.status === "available" && !usage.fetchedAt) {
         usage = { ...usage, fetchedAt: new Date(nowMs).toISOString() };
       }
-      this.lastReading.set(fetcher.providerId, usage);
       if (fetcher.cachesPollResults && result.status === "fulfilled") {
         this.lastFetchedAt.delete(fetcher.providerId);
       } else {
         this.lastFetchedAt.set(fetcher.providerId, nowMs);
       }
+      // Observers, the back-off and the history get the check as it was answered.
       taken.push(usage);
       if (this.updateBackoff(fetcher.providerId, usage, nowMs)) fresh.push(usage);
-      return [usage];
+      const shown = this.throughFailedCheck(usage, nowMs);
+      this.lastReading.set(fetcher.providerId, shown);
+      return [shown];
     });
+    void this.lastGood.flush();
 
     // Loaded above, so recording does not wait: nothing runs between the check and the response.
     try {
@@ -401,6 +420,21 @@ export class ProviderUsageService {
       this.logger.warn({ err: error }, "A usage readings observer failed");
     }
     return result;
+  }
+
+  /**
+   * What a check shows. A good reading is remembered. A check that failed (an error, not a
+   * missing or dead sign-in) shows the account's last good reading instead, marked and with the
+   * time it was taken, while that reading is young enough; a dead sign-in forgets it.
+   */
+  private throughFailedCheck(usage: ProviderUsage, nowMs: number): ProviderUsage {
+    if (usage.status === "error") return this.lastGood.standIn(usage.providerId, nowMs) ?? usage;
+    if (usage.status !== "available" || usage.authRecovery) {
+      this.lastGood.forget(usage.providerId);
+    } else if (!failedReading(usage) && usage.fetchedAt) {
+      this.lastGood.keep(usage);
+    }
+    return usage;
   }
 
   /**

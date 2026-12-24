@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import { localInstallationProvider } from "@getpaseo/protocol/installation-settings";
 import type { MutableDaemonConfig, ProviderUsage } from "@getpaseo/protocol/messages";
 import type { ProviderOverride } from "@getpaseo/protocol/provider-config";
+import { isKeptReading } from "../../../services/quota-fetcher/last-good-readings.js";
 import type { ProviderUsageListResult } from "../../../services/quota-fetcher/service.js";
 import { safeProviderType } from "../../system-project/launch-selection.js";
 import { usageForLaunchModel } from "../account-pool/model-windows.js";
@@ -944,7 +945,10 @@ function modelUsage(
   return {
     fetchedAt: reading.fetchedAt,
     windows: usageForLaunchModel(reading, providerType, model).windows,
-    ...(reading.details?.some(({ id }) => id.endsWith("-rate-limited")) ? { throttled: true } : {}),
+    // A reading kept through a failed check stands in like one kept through throttling.
+    ...(isKeptReading(reading) || reading.details?.some(({ id }) => id.endsWith("-rate-limited"))
+      ? { throttled: true }
+      : {}),
   };
 }
 

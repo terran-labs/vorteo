@@ -1650,6 +1650,7 @@ export async function createPaseoDaemon(
         providerSnapshotManager.providersOutOfUse(),
       ),
     historyFile: path.join(config.paseoHome, "provider-usage-history.json"),
+    lastGoodFile: path.join(config.paseoHome, "provider-usage-last-good.json"),
   });
   providerUsageService.startHistorySampling();
   let notifyScheduleQuotaRecovered: ((provider: string) => void) | null = null;

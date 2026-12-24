@@ -23,6 +23,7 @@ import { GrokQuotaProvider } from "./providers/grok.js";
 import { KimiQuotaProvider } from "./providers/kimi.js";
 import { MiniMaxQuotaProvider } from "./providers/minimax.js";
 import { ZaiQuotaProvider } from "./providers/zai.js";
+import { isKeptReading } from "./last-good-readings.js";
 import { ProviderUsageService } from "./service.js";
 import { windowFromUsedPct } from "./usage.js";
 import { ProviderUsageHistory } from "./usage-history.js";
@@ -716,6 +717,70 @@ describe("ProviderUsageService", () => {
     expect(calls).toBe(3);
     expect(manual.fetchedAt).toBe(manualAt);
     expect(manual.providers[0]?.fetchedAt).toBe(manualAt);
+  });
+
+  it("shows the last good reading, with its own time, through a failed check and a restart", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "usage-last-good-"));
+    const lastGoodFile = join(dir, "provider-usage-last-good.json");
+    let now = Date.parse("2026-06-19T00:00:00.000Z");
+    const readAt = new Date(now).toISOString();
+    let failing = false;
+    const start = () =>
+      new ProviderUsageService({
+        logger: createLogger(),
+        now: () => now,
+        historyFile: null,
+        lastGoodFile,
+        fetchers: [
+          {
+            providerId: "claude-one",
+            displayName: "Claude 1",
+            fetchUsage: async () => {
+              if (failing) throw new Error("socket hang up");
+              return {
+                providerId: "claude-one",
+                displayName: "Claude 1",
+                status: "available",
+                planLabel: "Max 20x",
+                windows: [{ id: "weekly", label: "Weekly", usedPct: 20 }],
+              };
+            },
+          },
+        ],
+      });
+    const read = async (service: ProviderUsageService) =>
+      (await service.listUsage({ forceRefresh: true, userRefresh: true })).providers[0];
+    try {
+      const first = start();
+      expect(await read(first)).toMatchObject({ status: "available", fetchedAt: readAt });
+      await first.stopHistorySampling();
+
+      // The check fails: the plan and usage stay, dated when they were read and marked as kept.
+      failing = true;
+      now += 4 * 60_000;
+      const kept = await read(first);
+      expect(kept).toMatchObject({ status: "available", planLabel: "Max 20x", fetchedAt: readAt });
+      expect(kept && isKeptReading(kept)).toBe(true);
+
+      // After a restart the first check fails too, and the saved reading still stands in.
+      now += 10 * 60_000;
+      const restarted = start();
+      expect(await read(restarted)).toMatchObject({ status: "available", fetchedAt: readAt });
+
+      // Past half an hour it is no evidence of anything: the failure shows.
+      now += 17 * 60_000;
+      expect(await read(restarted)).toMatchObject({ status: "error", windows: [] });
+
+      // A usage reset or a new sign-in voids it at once.
+      failing = false;
+      expect(await read(restarted)).toMatchObject({ status: "available" });
+      restarted.invalidate("claude-one");
+      failing = true;
+      expect(await read(restarted)).toMatchObject({ status: "error" });
+      await restarted.stopHistorySampling();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("serves cached usage for two minutes by default", async () => {
