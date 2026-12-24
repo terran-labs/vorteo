@@ -28,6 +28,8 @@ import { buildDemoFolderTree } from "@/folders-view/model/demo";
 import {
   buildFolderTree,
   foldFinishedHelpers,
+  limitStartedThreads,
+  moreRowKey,
   type FolderListRow as SidebarListRow,
 } from "@/folders-view/model/rows";
 import type { SetupProject, SetupSpace } from "@/folders-view/model/setup";
@@ -48,6 +50,7 @@ import { chooseFold } from "../state/choose-fold";
 import { useRevealOnOpen } from "../state/use-reveal-on-open";
 import { useFolderSidebar } from "../state/folder-sidebar-provider";
 import { useFolderSummaries, type FolderSummaries } from "../state/folder-summaries";
+import { threadNeedGroup } from "../state/folder-status";
 import { presentFolderSidebar } from "../state/use-folder-sidebar";
 import {
   createDrawnRowKeeper,
@@ -62,6 +65,7 @@ import { FolderRow } from "./folder-row";
 import { FolderPreviewProvider, FolderRowHoverCard } from "./folder-rail-preview";
 import { useFolderRequestControls } from "./folder-sidebar-controls";
 import { FinishedThreadsLine } from "./finished-threads-line";
+import { MoreThreadsLine, ThreadFilterLine } from "./started-thread-lines";
 import { FolderThreadLine, type FolderThreadMenuState } from "./folder-thread-line";
 import { useFolderTreeDrop } from "./folder-tree-drop";
 import { archiveAwareToasts } from "./toast-wait";
@@ -72,16 +76,44 @@ import { useSpaceTap } from "./use-space-tap";
 
 type SidebarRow = SidebarListRow<FolderSidebarThread>;
 
-/** The rows as drawn: each starter's finished threads behind their one line. */
+/** How many rows one group under a starter shows before the rest go behind a line. */
+const STARTED_GROUP_LIMIT = 8;
+/** A starter with fewer threads than this has no line of choices: its rows fit as they are. */
+const STARTED_FILTER_MINIMUM = 9;
+
+function needsYou(thread: FolderSidebarThread): boolean {
+  return threadNeedGroup(thread) <= 1;
+}
+
+function isWorking(thread: FolderSidebarThread): boolean {
+  return thread.row.state === "running";
+}
+
+/**
+ * The rows as drawn: each starter's finished threads behind their one line and, on the standard
+ * themes, each group under an open starter cut to its newest few and narrowed to the owner's choice.
+ */
 function useListRows(
   focus: FolderFocus<FolderSidebarThread>,
   finished: ReturnType<typeof presentFolderSidebar>["finished"],
 ): SidebarRow[] {
   const finishedShown = useFolderThreadFoldStore((state) => state.finishedShown);
-  return useMemo(
-    () => foldFinishedHelpers(focus.rows, finished, (key) => finishedShown[key] === true),
-    [finished, finishedShown, focus.rows],
-  );
+  const groupsShown = useFolderThreadFoldStore((state) => state.groupsShown);
+  const filters = useFolderThreadFoldStore((state) => state.filters);
+  const limits = !useIsDockedChrome();
+  return useMemo(() => {
+    const rows = foldFinishedHelpers(focus.rows, finished, (key) => finishedShown[key] === true);
+    if (!limits) return rows;
+    return limitStartedThreads(rows, {
+      groupOf: threadNeedGroup,
+      needsYou,
+      isWorking,
+      limit: STARTED_GROUP_LIMIT,
+      filterMinimum: STARTED_FILTER_MINIMUM,
+      filterOf: (starterKey) => filters[starterKey] ?? "all",
+      showsAll: (starterKey, group) => groupsShown[moreRowKey(starterKey, group)] === true,
+    });
+  }, [filters, finished, finishedShown, focus.rows, groupsShown, limits]);
 }
 
 interface FolderSidebarRenderers {
@@ -214,11 +246,31 @@ const FolderListRow = memo(function FolderListRow({
       indentLevel: row.level,
     });
   }
+  if (row.kind === "filter") {
+    return createElement(ThreadFilterLine, {
+      starterKey: row.starterKey,
+      filter: row.filter,
+      counts: { all: row.all, needYou: row.needYou, working: row.working },
+      indentLevel: row.level,
+    });
+  }
+  if (row.kind === "more") {
+    return createElement(MoreThreadsLine, {
+      lineKey: row.key,
+      hidden: row.hidden,
+      indentLevel: row.level,
+    });
+  }
   const own = row.thread.row;
+  // Folded, a thread's row also counts what waits for the owner in the threads under it.
+  const openQuestions = own.openQuestions + (row.fold === "folded" ? row.questionsBelow : 0);
   return createElement(FolderThreadLine, {
     serverId: row.thread.serverId,
     workspaceId: row.thread.workspaceId,
-    row: row.state === own.state ? own : { ...own, state: row.state },
+    row:
+      row.state === own.state && openQuestions === own.openQuestions
+        ? own
+        : { ...own, state: row.state, openQuestions },
     pinned: row.pinned,
     isDragging,
     open: row.open,

@@ -106,9 +106,10 @@ function ThreadFamilyCount({
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [label, needYou, working, fold?.label],
   );
+  // What is moving says more than how many there are; the total is in the hover and the Done line.
   const badge = (
     <SidebarCountBadge
-      label={String(count)}
+      label={working > 0 ? t("sidebar.threadFamily.working", { count: working }) : String(count)}
       accessibilityLabel={label}
       hint={hint}
       testID={`folder-thread-count-${agentId}`}

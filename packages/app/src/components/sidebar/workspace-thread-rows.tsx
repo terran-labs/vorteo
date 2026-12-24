@@ -55,7 +55,7 @@ import type { Theme } from "@/styles/theme";
 import { useIsDockedChrome } from "@/appearance/shape";
 import { hoverSurface, rowSurface } from "@/styles/hover";
 import { navigateToAgent } from "@/utils/navigate-to-agent";
-import { agentStateWord } from "@/utils/sidebar-agent-state";
+import { threadRowStateWord } from "@/utils/sidebar-agent-state";
 import { STATUS_EXPLANATION } from "./explanations";
 import {
   buildWorkspaceThreadRows,
@@ -649,7 +649,7 @@ function WorkspaceThreadLineBody({
   const { t } = useTranslation();
   const touch = useVortonTouch();
   const insideHoverCard = useInsideWorkspaceHoverCard();
-  const word = agentStateWord(row.state, t);
+  const word = threadRowStateWord(row, t);
   const title = resolveAgentLabel(row.title) ?? t("sidebar.threads.untitled");
   const wantsYou = threadWantsYou(row.state);
   const outlined = lit !== null;

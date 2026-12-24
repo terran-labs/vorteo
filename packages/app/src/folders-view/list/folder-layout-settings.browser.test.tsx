@@ -280,9 +280,10 @@ const orderedThreads = [
 
 it("sorts a folder's threads newest first, or by recent activity, below pins and around a thread dragged to third", async () => {
   const container = mountSidebar(orderedThreads, { threadOrder: "newest" });
-  expect(drawnThreads(container)).toEqual(["pinned", "newest", "busy", "placed", "asking"]);
+  // The one that stopped with a problem leads either order: need comes before the clock.
+  expect(drawnThreads(container)).toEqual(["pinned", "asking", "newest", "placed", "busy"]);
   await setClock("recent");
-  expect(drawnThreads(container)).toEqual(["pinned", "busy", "asking", "placed", "newest"]);
+  expect(drawnThreads(container)).toEqual(["pinned", "asking", "busy", "placed", "newest"]);
 });
 
 it.each([
@@ -314,7 +315,7 @@ it.each([
     expect(await sortItem("busy")).toBeNull();
     const item = await sortItem("placed");
     await act(async () => item!.click());
-    expect(drawnThreads(container)).toEqual(["pinned", "placed", "newest", "busy", "asking"]);
+    expect(drawnThreads(container)).toEqual(["pinned", "asking", "placed", "newest", "busy"]);
   },
 );
 
