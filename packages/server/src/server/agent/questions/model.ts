@@ -768,6 +768,34 @@ export function markAnswerDelivered(
   return retainQuestions(replaceQuestion(questions, { ...question, answerDeliveredAt: now }));
 }
 
+/** How long a question waits for the owner before the Host reminds them, once. */
+export const QUESTION_REMINDER_AFTER_MS = 30 * 60_000;
+
+/**
+ * Whether the owner is due the one reminder for this question: it is open, it is theirs, it
+ * reached them at or after `since` (when reminders were last switched on) and it has waited
+ * `QUESTION_REMINDER_AFTER_MS` since then without a reminder. A question a supervisor is still
+ * reviewing has not reached the owner; its wait starts when it is passed up.
+ */
+export function ownerReminderDue(question: AgentQuestion, now: number, since: string): boolean {
+  if (question.status !== "open" || question.audience === "supervisor") return false;
+  if (question.ownerRemindedAt) return false;
+  const reachedOwnerAt = Date.parse(question.escalatedToOwnerAt ?? question.askedAt);
+  return reachedOwnerAt >= Date.parse(since) && now - reachedOwnerAt >= QUESTION_REMINDER_AFTER_MS;
+}
+
+/** Marks a due question as reminded; the same list when it is not due. */
+export function markOwnerReminded(
+  questions: AgentQuestion[],
+  questionId: string,
+  now: number,
+  since: string,
+): AgentQuestion[] {
+  const question = questions.find((entry) => entry.id === questionId);
+  if (!question || !ownerReminderDue(question, now, since)) return questions;
+  return replaceQuestion(questions, { ...question, ownerRemindedAt: new Date(now).toISOString() });
+}
+
 const ANSWER_MESSAGE_PREFIX = "question-answer-";
 
 /** The stable queue message ID makes a retried answer enqueue and deliver at most once. */

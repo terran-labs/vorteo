@@ -1,0 +1,15 @@
+### Features
+
+- A Host with browser push sends one reminder when a question has waited 30 minutes for the owner. The wait starts when the question reached the owner, so a question a supervisor reviewed first is counted from when it was passed up.
+- The reminder alerts again on a device still showing the first notice, and replaces a first notice that was never delivered.
+- `questionReminder.enabled` in the daemon configuration switches reminders off. They are on by default.
+
+### Known limitations
+
+- Questions already waiting when this is installed, or when reminders are switched back on, are not reminded.
+- A provider's own question prompts are not stored and are not reminded.
+- There is no switch in Settings yet; the configuration key is ready for one.
+
+## Maintenance review
+
+Scope: one optional question field (`ownerRemindedAt`), one optional daemon configuration key (`questionReminder`) stored in its own file beside config.json, a one-minute check in the websocket server that runs only when browser push is loaded, and a storage claim that saves the mark before the notice is sent. Older clients ignore both additions; older daemons omit them and never read the file, so config.json stays readable by a daemon from before the change. Tests extend three existing files: the rule for when a reminder is due, one pass that waits while the thread is on screen and then reminds once even when sending fails, the claim across a storage reopen and on an archived thread, and the configuration key staying out of config.json. Not checked: delivery to a real browser or phone. The inventory gains "One reminder for a question that keeps waiting" and the compatibility guide a subsection under Browser push. README overview and onboarding are unchanged. Rollback: revert this commit; `question-reminder.json` and the stored field are then ignored.

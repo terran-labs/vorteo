@@ -12,7 +12,9 @@ import {
   answerQuestion,
   escalateQuestion,
   markAnswerDelivered,
+  markOwnerReminded,
   mutateQuestions,
+  ownerReminderDue,
   pendingQuestionBlockReason,
   QUESTION_GUIDANCE,
   QuestionError,
@@ -31,6 +33,8 @@ import {
   questionReviewMessageId,
 } from "./escalation.js";
 import { AGENT_LAUNCH_GUIDANCE } from "../system-prompt.js";
+import type { StoredAgentRecord } from "../agent-storage.js";
+import { remindWaitingQuestions } from "./reminder.js";
 import { createQuestionTools } from "./tools.js";
 
 test("every owner question uses the card when question tools are available", () => {
@@ -712,4 +716,79 @@ test("escalation cannot reverse the recommendation of a question with options", 
   expect(escalateQuestion(routed, { ...escalate, why: "Clearer reason." }).escalated.why).toBe(
     "Clearer reason.",
   );
+});
+
+test("the owner's reminder is due once, thirty minutes after the question reached them", () => {
+  const at = (minutes: number) => Date.parse(context.now) + minutes * 60_000;
+  const since = "2026-10-18T09:00:00.000Z";
+  const [open] = asked();
+  expect(ownerReminderDue(open!, at(29), since)).toBe(false);
+  expect(ownerReminderDue(open!, at(30), since)).toBe(true);
+  // Asked before reminders were switched on: left alone.
+  expect(ownerReminderDue(open!, at(30), "2026-10-18T10:00:01.000Z")).toBe(false);
+
+  const reminded = markOwnerReminded(asked(), id, at(30), since);
+  expect(reminded[0]).toMatchObject({ ownerRemindedAt: new Date(at(30)).toISOString() });
+  expect(markOwnerReminded(reminded, id, at(90), since)).toBe(reminded);
+
+  const withdrawn = mutateQuestions(asked(), { operation: "withdraw", id }, context);
+  expect(ownerReminderDue(withdrawn[0]!, at(30), since)).toBe(false);
+
+  // A question a supervisor is reviewing has not reached the owner; the wait starts when it does.
+  const routed = mutateQuestions([], ask, {
+    ...context,
+    routing: { audience: "supervisor" as const, reviewerAgentId: "supervisor" },
+  });
+  expect(ownerReminderDue(routed[0]!, at(60), since)).toBe(false);
+  const passedUp = escalateQuestion(routed, {
+    questionId: id,
+    reviewerAgentId: "supervisor",
+    nextReviewerAgentId: null,
+    now: new Date(at(20)).toISOString(),
+  }).questions;
+  expect(ownerReminderDue(passedUp[0]!, at(49), since)).toBe(false);
+  expect(ownerReminderDue(passedUp[0]!, at(50), since)).toBe(true);
+});
+
+test("a reminder pass waits while the thread is on screen, then reminds once even when sending fails", async () => {
+  const since = "2026-10-18T09:00:00.000Z";
+  let now = Date.parse(context.now) + 30 * 60_000;
+  let onScreen = true;
+  let questions = asked();
+  const sent: string[] = [];
+  const failures: unknown[] = [];
+  const pass = () =>
+    remindWaitingQuestions({
+      setting: async () => ({ enabled: true, since }),
+      records: async () =>
+        [
+          { id: "asks", questions },
+          { id: "archived", archivedAt: context.now, questions: asked() },
+          { id: "internal", internal: true, questions: asked() },
+        ] as unknown as StoredAgentRecord[],
+      threadOnScreen: () => onScreen,
+      // Stands in for storage: the mark is saved before anything is sent.
+      claim: async (agentId, questionId, at, from) => {
+        const marked = markOwnerReminded(questions, questionId, at, from);
+        if (agentId !== "asks" || marked === questions) return null;
+        questions = marked;
+        return marked[0]!;
+      },
+      send: async ({ agentId }) => {
+        sent.push(agentId);
+        throw new Error("push service unreachable");
+      },
+      now: () => now,
+      warn: (error) => failures.push(error),
+    });
+  await pass();
+  expect(sent).toEqual([]);
+  expect(questions[0]).not.toHaveProperty("ownerRemindedAt");
+
+  onScreen = false;
+  await pass();
+  now += 60_000;
+  await pass();
+  expect(sent).toEqual(["asks"]);
+  expect(failures).toHaveLength(1);
 });

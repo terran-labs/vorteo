@@ -16,6 +16,7 @@ import { loadPersistedConfig } from "./persisted-config.js";
 import { isRestartHoldError, RestartHoldError } from "./agent/restart-hold.js";
 import { createProseQuestionExtractor } from "./agent/questions/prose-extractor.js";
 import { readQuestionExtractionFile } from "./agent/questions/extraction-file.js";
+import { loadQuestionReminderSetting } from "./agent/questions/reminder.js";
 import { readBypassApprovalsFile } from "./agent/providers/claude/bypass-approvals.js";
 import { BlockedTaskReviewService } from "./agent/task-checklist/review-service.js";
 import { ChecklistWakeService } from "./agent/task-checklist/wake-service.js";
@@ -931,6 +932,14 @@ export async function createPaseoDaemon(
     bypassApprovals: await readBypassApprovalsFile(config.paseoHome, (message) =>
       logger.warn(message),
     ),
+    // Kept outside config.json; see questions/reminder.ts.
+    questionReminder: {
+      enabled: (
+        await loadQuestionReminderSetting(config.paseoHome, Date.now(), (message) =>
+          logger.warn(message),
+        )
+      ).enabled,
+    },
   };
   const speechService = createSpeechService({
     logger,

@@ -1987,6 +1987,14 @@ describe("DaemonConfigStore", () => {
     writeFileSync(path.join(home, QUESTION_EXTRACTION_FILE), "{");
     expect((await start()).get().questionExtraction).toEqual({ enabled: false });
     expect(warnings).toHaveLength(1);
+
+    // The reminder for a waiting question is stored the same way, outside config.json.
+    const { loadQuestionReminderSetting } = await import("./agent/questions/reminder.js");
+    await store.patchFromClient({ questionReminder: { enabled: false } });
+    expect(readFileSync(path.join(home, "config.json"), "utf8")).not.toContain("questionReminder");
+    expect(await loadQuestionReminderSetting(home, Date.now(), () => {})).toEqual({
+      enabled: false,
+    });
   });
 
   // Two owner screens each change one
