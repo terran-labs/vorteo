@@ -5,6 +5,7 @@ import { useFetchQueries } from "@/data/query";
 import { getHostRuntimeStore, type HostRuntimeSnapshot } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
 import { dashboardHistoryKey, fetchAuthorizedDashboardHistory } from "./cache";
+import { pollingInterval } from "@/runtime/polling";
 
 export const DASHBOARD_AVAILABILITY = {
   connecting: "Connecting to environment...",
@@ -85,7 +86,7 @@ export function useDashboardSources(hosts: readonly { serverId: string; label: s
         enabled: availability === "available" && Boolean(client),
         gcTime: Infinity,
         staleTimeMs: 60_000,
-        refetchInterval: 60_000,
+        refetchInterval: pollingInterval({ activeMs: 60_000, idleMs: 300_000 }),
         retry: false,
         queryFn: async () => {
           if (!client) throw new Error("Reconnect to load dashboard data.");

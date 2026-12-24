@@ -54,6 +54,7 @@ import { Gesture } from "react-native-gesture-handler";
 import Animated, { runOnJS, useAnimatedStyle, useSharedValue } from "react-native-reanimated";
 import { scheduleOnRN } from "react-native-worklets";
 import { ScrollView } from "@/components/ui/scroll-view";
+import { SkeletonRows } from "@/components/ui/skeleton-rows";
 import { useFocusEffect, useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { StyleSheet, useUnistyles } from "react-native-unistyles";
@@ -1951,7 +1952,14 @@ export default function SettingsScreen({
   if (settingsLoading) {
     return (
       <View style={styles.loadingContainer}>
-        <Text style={styles.loadingText}>{t("settings.loading")}</Text>
+        <SkeletonRows
+          label={t("settings.loading")}
+          count={8}
+          style={styles.loadingRows}
+          lineHeights={SETTINGS_SKELETON_LINES}
+          trailingWidth={48}
+          testID="settings-loading-skeleton"
+        />
       </View>
     );
   }
@@ -2086,16 +2094,20 @@ export default function SettingsScreen({
 // Styles
 // ---------------------------------------------------------------------------
 
+// A settings row: a label line over a description line.
+const SETTINGS_SKELETON_LINES: readonly number[] = [20, 16];
+
 const styles = StyleSheet.create((theme) => ({
   loadingContainer: {
     flex: 1,
     backgroundColor: theme.colors.surface0,
     alignItems: "center",
-    justifyContent: "center",
   },
-  loadingText: {
-    color: theme.colors.foreground,
-    fontSize: theme.fontSize.base,
+  loadingRows: {
+    width: "100%",
+    maxWidth: 720,
+    padding: theme.spacing[6],
+    gap: theme.spacing[4],
   },
   container: {
     flex: 1,
