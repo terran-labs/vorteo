@@ -186,6 +186,17 @@ describe("AccountQuotaGate", () => {
     expect(gate.clearStopsEndedEarly(reading(["five_hour"]))).toBe(false);
     expect((await gate.check("claude-work", "claude-opus-5-6")).allowed).toBe(false);
     expect(gate.clearStopsEndedEarly(reading(["five_hour", "weekly"]))).toBe(true);
+
+    // A stop that names no limit is never shown to end early, so it counts only for its own hour.
+    // A weekly repeat without a reset time keeps the wait the first one announced.
+    stop("seven_day", 4 * 24 * 60);
+    gate.recordLiveStop("claude-work", { usageLimit: { window: "seven_day" } }, "claude-opus-5-6");
+    gate.recordLiveStop("claude-work", { usageLimit: {} }, "claude-opus-5-6");
+    now += 15 * MINUTE;
+    expect(gate.clearStopsEndedEarly(reading(["five_hour", "weekly"]))).toBe(false);
+    now += 50 * MINUTE;
+    expect(gate.clearStopsEndedEarly(reading(["five_hour"]))).toBe(false);
+    expect(gate.clearStopsEndedEarly(reading(["five_hour", "weekly"]))).toBe(true);
   });
 
   // The one rule's remaining terms, for a thread's return to an account it left.
@@ -218,7 +229,7 @@ describe("AccountQuotaGate", () => {
     expect(returns(reading(11, 0, 91))).toBe(false);
     expect(returns(reading(0, 0), leftAt)).toBe(false);
     // Standing in after a reset of the weekly limit alone, the session value is still the old one.
-    const [session, weekly] = reading(3, 0).windows;
+    const [weekly, session] = reading(3, 0).windows;
     const marked = (window: ProviderUsage["windows"][number]) => ({ ...window, updating: true });
     const standIn = (windows: ProviderUsage["windows"]) =>
       returns(
@@ -227,6 +238,8 @@ describe("AccountQuotaGate", () => {
       );
     expect(standIn([session, marked(weekly)])).toBe(false);
     expect(standIn([marked(session), marked(weekly)])).toBe(true);
+    const cap = { id: "opus", label: "Opus", usedPct: 95, claudeModelFamily: "opus" as const };
+    expect(standIn([marked(session), marked(weekly), cap])).toBe(false);
     // A plan that lists its windows must show each: session room says nothing about the week.
     const codex = (windows: string[]) =>
       modelRecoveredSince(
