@@ -1,3 +1,4 @@
+import { bypassApprovalSetting } from "./providers/claude/bypass-approvals.js";
 import path from "node:path";
 import { getProviderProbeCwd } from "../../utils/provider-probe-cwd.js";
 import type { Logger } from "pino";
@@ -294,6 +295,7 @@ const PROVIDER_CLIENT_FACTORIES: Record<string, ProviderClientFactory> = {
       runtimeSettings,
       ...(gateway ? { gateway } : {}),
       paseoHome: options?.paseoHome,
+      autoAnswerSetting: bypassApprovalSetting(options?.paseoHome),
     });
     // Durable sessions phase 1 hosts Claude only; the wrapper defers to the setting per session.
     // KNOWN-LIMITATION(gateway-no-session-host): gateway threads run in the daemon process, so they do not survive a daemon restart; accepted because an older session host would launch them without their key and the credential guard; to close: teach the session host the gateway launch and its guard, behind a capability.

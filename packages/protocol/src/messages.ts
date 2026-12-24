@@ -498,6 +498,10 @@ export const MutableDaemonConfigSchema = z
     // model call that looks for questions asked in plain text at the end of a turn. Daemons that
     // can store the choice always report the key. Stored beside config.json, never in it.
     questionExtraction: z.object({ enabled: z.boolean() }).optional(),
+    // COMPAT(bypassApprovals): added December 2026; absent means the daemon has no such setting.
+    // Whether Vorteo answers Claude Code's removal prompt in Bypass mode when nothing in the
+    // command deletes. Stored beside config.json, never in it.
+    bypassApprovals: z.object({ enabled: z.boolean() }).optional(),
     browserTools: MutableBrowserToolsConfigSchema.default({ enabled: false }),
     providers: z.record(z.string(), MutableDaemonProviderConfigSchema).default({}),
     metadataGeneration: MutableMetadataGenerationConfigSchema.default({ providers: [] }),
@@ -574,6 +578,7 @@ export const MutableDaemonConfigPatchSchema = z
     mcp: z.object({ injectIntoAgents: z.boolean().optional() }).passthrough().optional(),
     usage: z.object({ enabled: z.boolean() }).optional(),
     questionExtraction: z.object({ enabled: z.boolean() }).optional(),
+    bypassApprovals: z.object({ enabled: z.boolean() }).optional(),
     browserTools: MutableBrowserToolsConfigSchema.partial().optional(),
     providers: z
       .record(z.string(), MutableDaemonProviderConfigSchema.partial().passthrough())
