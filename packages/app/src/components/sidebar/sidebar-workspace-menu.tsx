@@ -166,11 +166,13 @@ export interface SidebarWorkspaceMenuProps {
    */
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
+  /** Leads the menu: what a row without room for it has to say about itself. */
+  children?: ReactNode;
 }
 
 export interface SidebarWorkspaceMenuItemsProps extends Omit<
   SidebarWorkspaceMenuProps,
-  "onArchive" | "open" | "onOpenChange"
+  "onArchive" | "open" | "onOpenChange" | "children"
 > {
   onArchive?: () => void;
   testIDPrefix?: string;
@@ -690,6 +692,7 @@ export function SidebarWorkspaceMenu({
   openInFileManagerPath,
   open,
   onOpenChange,
+  children,
 }: SidebarWorkspaceMenuProps) {
   const actionSize = useSidebarActionSize();
   // Laid over a row's end, the button fills the row's height as a thread's own menu does there.
@@ -741,6 +744,7 @@ export function SidebarWorkspaceMenu({
         pages={pages}
         sheetTitle={t("sidebar.workspace.actions.menu")}
       >
+        {children}
         <WorkspaceMenuItems
           onImportSession={onImportSession}
           importSessionDisabled={importSessionDisabled}

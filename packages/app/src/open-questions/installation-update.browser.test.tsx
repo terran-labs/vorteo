@@ -84,6 +84,12 @@ vi.mock("@/execution-installation/panel", () => ({
   }),
   useOpenSystemHealth: () => () => {},
 }));
+// The installation's own rows have their own table test; here the list holds only the update.
+vi.mock("./use-system-rows", () => ({
+  useSystemRows: () => ({ rows: [], count: 0, fault: false }),
+  useOpenSystemRow: () => ({ open: () => {}, unlockVisible: false, closeUnlock: () => {} }),
+}));
+vi.mock("@/components/settings/owner-lock", () => ({ OwnerUnlockDialog: () => null }));
 vi.mock("@/execution-installation/maintenance-status", () => ({
   MaintenanceSidebarRow: () => null,
 }));

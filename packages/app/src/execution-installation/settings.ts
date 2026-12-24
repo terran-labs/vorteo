@@ -122,7 +122,11 @@ function isInstallationSettingsSyncPending(
 ): boolean {
   if (!snapshot) return false;
   if (snapshot.settings === null && !snapshot.conflicts) return true;
-  return Object.values(snapshot.sources).some((source) => source.pendingRevision !== null);
+  // A change held for the owner's skill review is not syncing: it moves only when they decide,
+  // so it must not keep every open app on the fast poll.
+  return Object.values(snapshot.sources).some(
+    (source) => source.pendingRevision !== null && source.error !== "skill_removal_review_required",
+  );
 }
 
 export function useInstallationSettings(enabled = true) {

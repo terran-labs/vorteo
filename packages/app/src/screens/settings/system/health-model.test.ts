@@ -72,6 +72,11 @@ describe("collectSystemRows", () => {
     ],
     ["checks only Settings can name", rows([], { extras: 2 }), ["more:-"]],
     [
+      "a skill review, named beside the checks that are not",
+      rows([], { extras: 1, skillReviews: [{ serverId: "host", label: "Host" }] }),
+      ["decision:-", "more:-"],
+    ],
+    [
       "a few locked items, each named",
       rows([restart, blocked, live], { locked: true }),
       ["decision:restarts:unlock", "fault:blocked-host:unlock", "fault:live-dev"],

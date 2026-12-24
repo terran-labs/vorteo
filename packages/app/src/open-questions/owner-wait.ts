@@ -1,5 +1,6 @@
 import type { Agent } from "@/stores/session-store";
 import { ownerPendingRequests } from "./global-model";
+import { ownerWaitingSince } from "./long-wait";
 import { isOwnerOpenQuestion } from "./model";
 
 /** What is waiting for the owner, counted the way the global Questions list counts it. */
@@ -8,7 +9,7 @@ export interface OwnerWait {
   questions: number;
   /** Pending approvals and provider prompts that are the owner's to answer. */
   approvals: number;
-  /** When the oldest of those questions was asked; null when only approvals wait. */
+  /** Since when the oldest of those questions has waited for the owner: when it was passed up to them, else when asked. Null when only approvals wait. */
   oldestAskedAt: string | null;
 }
 
@@ -73,7 +74,7 @@ export function buildOwnerWaitIndex(input: {
       questions: open.length,
       approvals,
       oldestAskedAt: open.reduce<string | null>(
-        (oldest, question) => older(oldest, question.askedAt),
+        (oldest, question) => older(oldest, ownerWaitingSince(question)),
         null,
       ),
     };
@@ -104,4 +105,39 @@ export function ownerWaitTotal(wait: OwnerWait | undefined): number {
 /** Whether this thread, or any thread beneath it, is waiting for the owner. */
 export function isWaitingForOwner(wait: ThreadOwnerWait | undefined): boolean {
   return ownerWaitTotal(wait?.withDescendants) > 0;
+}
+
+/**
+ * How many questions and approvals wait for the owner on these threads and every thread started
+ * beneath them, counted as the global Questions list counts them. An archive takes the threads
+ * beneath with it, so what waits there leaves the list too.
+ */
+export function ownerWaitUnderThreads(input: {
+  agents: Iterable<OwnerWaitAgent>;
+  threadIds: readonly string[];
+  questionsSupported?: boolean;
+  approvalsSupported?: boolean;
+}): number {
+  const agents = [...input.agents];
+  const parents = new Map(agents.map((agent) => [agent.id, agent.parentAgentId ?? null]));
+  const chosen = new Set(input.threadIds);
+  const index = buildOwnerWaitIndex({
+    agents,
+    questionsSupported: input.questionsSupported,
+    approvalsSupported: input.approvalsSupported,
+  });
+  let total = 0;
+  for (const id of chosen) {
+    // A chosen thread beneath another chosen one is already in that one's total.
+    let above = parents.get(id) ?? null;
+    const seen = new Set([id]);
+    while (above && !chosen.has(above) && !seen.has(above)) {
+      seen.add(above);
+      above = parents.get(above) ?? null;
+    }
+    if (above && chosen.has(above)) continue;
+    const wait = index.get(id);
+    if (wait) total += ownerWaitTotal(wait.withDescendants);
+  }
+  return total;
 }
