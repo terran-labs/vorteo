@@ -1351,7 +1351,10 @@ export const ptBR: TranslationResources = {
     header: {
       actions: {
         workspaceActions: "Ações do workspace",
+        workspaceTools: "Ferramentas do workspace",
         workspaceActionsUnhealthy: "Ações do workspace, há um serviço com problema",
+        workspaceActionsRunning: "Ações do workspace, há um script em execução",
+        workspaceActionsChanged: "Ações do workspace, há arquivos alterados",
         newAgent: "Nova conversa",
         newTerminal: "Novo terminal",
         newBrowser: "Nova aba de navegador",
@@ -3811,6 +3814,10 @@ export const ptBR: TranslationResources = {
         typedQuestions: {
           title: "Encontrar perguntas escritas em uma resposta",
           hint: "Desativado por padrão. Quando um agente pergunta algo só na resposta, a pergunta entra nas perguntas abertas. Isso usa no máximo uma chamada curta ao modelo por turno.",
+        },
+        bypassApprovals: {
+          title: "Aprovar comandos inofensivos no modo Bypass",
+          hint: "Ativado por padrão. Às vezes o Claude Code para um comando que não consegue ler por completo. Quando nada nele apaga dados, ele é executado e a conversa registra isso. Comandos que podem apagar ainda pedem sua aprovação.",
         },
       },
       workspaces: {

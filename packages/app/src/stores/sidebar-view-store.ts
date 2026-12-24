@@ -104,6 +104,11 @@ const SidebarViewPersistedStateSchema = z.strictObject({
 
 type SidebarViewStorageState = z.infer<typeof SidebarViewPersistedStateSchema>;
 
+/** A saved grouping, with anything this build cannot show read as the list of every thread. */
+function readGroupMode(saved: unknown): SidebarGroupMode {
+  return saved === "status" ? "status" : "project";
+}
+
 function readLegacyGroupMode(persistedState: SidebarViewStorageState): SidebarGroupMode | null {
   const groupModeByServerId = persistedState.groupModeByServerId;
   if (!groupModeByServerId) {
@@ -156,7 +161,7 @@ export function migrateSidebarViewState(persistedState: unknown): SidebarViewPer
 
   return {
     showBackground: state.showBackground ?? false,
-    groupMode: state.groupMode === "status" ? "status" : "project",
+    groupMode: readGroupMode(state.groupMode),
     workspaceSort: state.workspaceSort ?? "created",
     hostFilters: readHostFilters(state),
     projectFilters: state.projectFilters ?? [],
@@ -277,9 +282,31 @@ export const useSidebarViewStore = create<SidebarViewStoreState>()(
         labelFilter: state.labelFilter,
       }),
       migrate: migrateSidebarViewState,
+      // A state saved at this version skips `migrate`, so its grouping is read here as well.
+      merge: (saved, current) => {
+        const state = { ...current, ...(saved as Partial<SidebarViewPersistedState> | undefined) };
+        return { ...state, groupMode: readGroupMode(state.groupMode) };
+      },
     },
   ),
 );
+
+/** The two lists a floating sidebar chooses between: threads by status, and every thread in place. */
+export type ThreadSection = "active" | "all";
+
+/**
+ * Which of the two lists is open. The grouping is the only record of it, so exactly one is chosen
+ * whatever was saved, and the choice cannot disagree with anything else that reads the grouping.
+ */
+export function openThreadSection(groupMode: SidebarGroupMode): ThreadSection {
+  return readGroupMode(groupMode) === "status" ? "active" : "all";
+}
+
+export function showThreadSection(section: ThreadSection): void {
+  const { groupMode, setGroupMode } = useSidebarViewStore.getState();
+  if (openThreadSection(groupMode) !== section)
+    setGroupMode(section === "active" ? "status" : "project");
+}
 
 function emptyLabelFilter(): SidebarLabelFilter {
   return { labels: [] };

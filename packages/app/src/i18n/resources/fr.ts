@@ -1330,8 +1330,12 @@ export const fr: TranslationResources = {
     header: {
       actions: {
         workspaceActions: "Actions de l’espace de travail",
+        workspaceTools: "Outils de l’espace de travail",
         workspaceActionsUnhealthy:
           "Actions de l’espace de travail, un service est en mauvaise santé",
+        workspaceActionsRunning:
+          "Actions de l’espace de travail, un script est en cours d’exécution",
+        workspaceActionsChanged: "Actions de l’espace de travail, des fichiers ont été modifiés",
         newAgent: "Nouveau fil",
         newTerminal: "Nouveau terminal",
         newBrowser: "Nouvel onglet de navigateur",
@@ -3814,6 +3818,10 @@ export const fr: TranslationResources = {
         typedQuestions: {
           title: "Trouver les questions écrites dans une réponse",
           hint: "Désactivé par défaut. Quand un agent vous demande quelque chose seulement dans sa réponse, la question est ajoutée aux questions ouvertes. Cela prend au plus un court appel au modèle par tour.",
+        },
+        bypassApprovals: {
+          title: "Approuver les commandes sans danger en mode Bypass",
+          hint: "Activé par défaut. Claude Code arrête parfois une commande qu'il ne peut pas lire entièrement. Si rien n'y supprime de données, elle s'exécute et la conversation le note. Les commandes qui peuvent supprimer demandent toujours votre accord.",
         },
       },
       workspaces: {

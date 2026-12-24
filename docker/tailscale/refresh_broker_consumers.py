@@ -11,7 +11,8 @@ Validates all Python source files and verifies the candidate host_config.load() 
 the installed host-config.json before acquiring the lock. Backs up every target file
 before replacing any file, copies the ledger into the same backup folder before a new
 https_broker.py can run, handles BaseException and SIGTERM with rollback, and reports
-incomplete rollback honestly.
+incomplete rollback honestly. A broker whose login job still runs in macOS background
+priority is reloaded at normal priority (see _normal_priority_job).
 """
 import argparse
 import hashlib
@@ -19,10 +20,12 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import plistlib
 import re
 import shutil
 import signal
 import stat
+import subprocess
 import sys
 import time
 
@@ -60,6 +63,10 @@ def _load_module_from_path(module_name, module_path):
 channel_identity = _load_module_from_path(
     '_vorteo_channel_identity',
     Path(__file__).resolve().parent / 'channel_identity.py',
+)
+launch_agent = _load_module_from_path(
+    '_vorteo_launch_agent',
+    Path(__file__).resolve().parent / 'launch_agent.py',
 )
 
 
@@ -334,6 +341,66 @@ def _planned_native_targets(root, home_dir):
     return targets, skipped
 
 
+LAUNCH_AGENT = 'launch agent'
+# Every broker installed before this refresh carries both. macOS then runs the broker and each
+# daemon CLI call it makes at its lowest priority, so on a busy Mac a call outlasts its limit:
+# starts fail and healthy previews are withdrawn.
+BACKGROUND_KEYS = ('ProcessType', 'LowPriorityIO')
+
+
+def _normal_priority_job(root, home):
+    """This broker's own login job as (directory, current, wanted), or None to leave it alone.
+
+    None when there is no job, it already runs at normal priority, or it is not this broker's.
+    """
+    if home is None or not _is_safe_dir_chain(home, ('Library', 'LaunchAgents')):
+        return None
+    directory = home / 'Library' / 'LaunchAgents'
+    label = launch_agent.label_for('https-preview-broker', root)
+    try:
+        path = launch_agent.owned_plist(label, root / 'https_broker.py', directory)
+    except (ValueError, plistlib.InvalidFileException):
+        return None
+    if path is None:
+        return None
+    current = plistlib.loads(path.read_bytes())
+    if current.get('ProcessType') != 'Background' and not current.get('LowPriorityIO'):
+        return None
+    wanted = {key: value for key, value in current.items() if key not in BACKGROUND_KEYS}
+    return directory, current, wanted
+
+
+def _reload_job(root, job, run=subprocess.run, pause=time.sleep):
+    """Reload the login job. Call under the broker lock, so no broker pass is interrupted.
+
+    launchd can refuse a load while it still clears the old job, so each load is retried. The
+    previous job is loaded again if the new one never loads.
+    """
+    directory, current, wanted = job
+
+    def load(content):
+        for attempt in range(5):
+            if attempt:
+                pause(1)
+            try:
+                launch_agent.install(content, root / 'https_broker.py', [], directory, run)
+                return True
+            except (OSError, subprocess.SubprocessError):
+                continue
+        return False
+
+    try:
+        if load(wanted):
+            return
+    except BaseException:
+        # Interrupted between unload and load: never leave the broker without its job.
+        load(current)
+        raise
+    if load(current):
+        raise ValueError('the login job would not load at normal priority; the previous one is loaded again')
+    raise ValueError('the login job would not load; run the preview broker installer again')
+
+
 def _acquire_broker_lock(root, timeout_seconds):
     deadline = time.monotonic() + max(0.0, timeout_seconds)
     while True:
@@ -446,6 +513,8 @@ def refresh_broker_consumers(
             existing = _read_regular_if_exists(dest)
             if existing is None or _sha256(existing) != _sha256(candidate):
                 pending.append(label)
+        if _normal_priority_job(root, home) is not None:
+            pending.append(LAUNCH_AGENT)
 
         if not pending:
             return {
@@ -482,7 +551,8 @@ def refresh_broker_consumers(
             if 'host-config.json' not in applied_labels:
                 cli_change = None
 
-            if not to_apply:
+            job = _normal_priority_job(root, home)
+            if not to_apply and job is None:
                 return {
                     'status': 'up-to-date',
                     'root': str(root),
@@ -567,6 +637,9 @@ def refresh_broker_consumers(
                         detail = str(error) if isinstance(error, ValueError) else type(error).__name__
                         raise ValueError(f'the broker would refuse its repointed configuration: {detail}') from None
                 check()
+                if job is not None:
+                    # Last, so a file that could not be replaced never leaves a reloaded job.
+                    _reload_job(root, job)
             except BaseException as error:
                 rollback_errors = _rollback_applied(applied)
                 if isinstance(error, (KeyboardInterrupt, SystemExit, _RefreshTerminated)):
@@ -593,7 +666,10 @@ def refresh_broker_consumers(
                 'status': 'updated',
                 'root': str(root),
                 'runtime': 'native',
-                'updated': [label for label, _, _, _, _, _ in prepared],
+                'updated': [
+                    *(label for label, _, _, _, _, _ in prepared),
+                    *([LAUNCH_AGENT] if job is not None else []),
+                ],
                 'backup': str(backup),
                 **({'ledgerBackup': str(ledger_backup)} if ledger_backup is not None else {}),
                 **({'cliCommand': cli_change} if cli_change is not None else {}),

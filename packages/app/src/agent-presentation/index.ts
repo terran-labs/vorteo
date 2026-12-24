@@ -3,7 +3,7 @@ import { useShallow } from "zustand/shallow";
 import { useProviderIcon } from "@/components/provider-icons";
 import type { PanelDescriptor } from "@/panels/panel-registry";
 import { useSessionStore, selectAgentTurnPresentation, type Agent } from "@/stores/session-store";
-import { deriveSidebarStateBucket } from "@/utils/sidebar-agent-state";
+import { threadStatusState } from "@/utils/workspace-agent-activity";
 
 function formatProviderLabel(provider: Agent["provider"]): string {
   if (!provider) {
@@ -31,7 +31,7 @@ export function resolveAgentLabel(title: string | null | undefined): string | nu
 }
 
 /** A running Rewind keeps the tab active, also when the thread was opened from its details. */
-function isTabTurnActive(
+export function isTabTurnActive(
   session: Parameters<typeof selectAgentTurnPresentation>[0],
   agent: { rewind?: unknown } | null,
   agentId: string,
@@ -51,11 +51,15 @@ export function useAgentDescriptor(
       return {
         provider: agent?.provider ?? "codex",
         title: agent?.title ?? null,
-        status: agent?.status ?? null,
-        pendingPermissionCount: agent?.pendingPermissions.length ?? 0,
-        requiresAttention: agent?.requiresAttention ?? false,
-        attentionReason: agent?.attentionReason ?? null,
-        isTurnActive: isTabTurnActive(session, agent, target.agentId),
+        // Only the resulting state is selected, so another thread's update redraws nothing here.
+        statusBucket:
+          session && agent
+            ? threadStatusState(
+                session.agents,
+                agent,
+                isTabTurnActive(session, agent, target.agentId),
+              )
+            : null,
         migratedFromDev: agent ? isMigratedFromDevAgent(agent) : false,
       };
     }),
@@ -67,11 +71,7 @@ export function useAgentDescriptor(
 export function buildAgentDescriptor(input: {
   provider: Agent["provider"];
   title: string | null;
-  status: Agent["status"] | null;
-  pendingPermissionCount: number;
-  requiresAttention: boolean;
-  attentionReason: Agent["attentionReason"];
-  isTurnActive: boolean;
+  statusBucket: PanelDescriptor["statusBucket"];
   migratedFromDev?: boolean;
   icon: PanelDescriptor["icon"];
 }): PanelDescriptor {
@@ -88,13 +88,6 @@ export function buildAgentDescriptor(input: {
     tooltip,
     titleState: label ? "ready" : "loading",
     icon: input.icon,
-    statusBucket: input.status
-      ? deriveSidebarStateBucket({
-          status: input.isTurnActive ? "running" : input.status,
-          pendingPermissionCount: input.pendingPermissionCount,
-          requiresAttention: input.requiresAttention,
-          attentionReason: input.attentionReason,
-        })
-      : null,
+    statusBucket: input.statusBucket,
   };
 }

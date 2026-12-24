@@ -1,10 +1,14 @@
 import { router, usePathname } from "expo-router";
 import {
+  Activity,
   CalendarClock,
+  ChartGantt,
+  Factory,
   Globe,
   History,
   LayoutDashboard,
   MessageCircleQuestion,
+  MessagesSquare,
   Pin,
   type LucideIcon,
 } from "lucide-react-native";
@@ -12,15 +16,18 @@ import { useCallback, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import { useBuildQueueLink } from "@/build-queue/sidebar-row";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { isWeb } from "@/constants/platform";
+import { showThreadSection, type ThreadSection } from "@/stores/sidebar-view-store";
 import { builtinSidebarNavLabelKey } from "@/sidebar-nav/model";
 import { hoverStyle } from "@/styles/hover";
 import type { Theme } from "@/styles/theme";
 import { buildSchedulesRoute, buildSessionsRoute } from "@/utils/host-routes";
 import { useVortonTouch } from "@/vorton-touch";
 import { sidebarContainerRowStyles } from "./container-row";
+import { useAllFactoriesLink } from "./factory-page-row";
 import {
   GLOBAL_CARD_KINDS,
   expandGlobalCard,
@@ -29,6 +36,7 @@ import {
 } from "./global-card-shell";
 import { useSidebarScrollTop } from "./list-reach";
 import { useSidebarPageRows, type SidebarPageId } from "./sidebar-nav-rows";
+import { THREAD_SECTION_TITLES, useOpenThreadSection } from "./thread-sections";
 
 /** The glyph each row leads with in its own heading, at that heading's size. */
 const ICON_SIZE = 14;
@@ -42,10 +50,21 @@ const SECTION_ICONS: Partial<Record<GlobalCardKind, LucideIcon>> = {
   globalPreviews: Globe,
   globalQuestions: MessageCircleQuestion,
 };
+const THREAD_SECTION_ICONS: Record<ThreadSection, LucideIcon> = {
+  active: Activity,
+  all: MessagesSquare,
+};
+const THREAD_SECTIONS: readonly ThreadSection[] = ["active", "all"];
+const BUILD_QUEUE_ICON = ChartGantt;
+const FACTORY_ICON = Factory;
 const THEMED_ICONS = new Map(
-  [...Object.values(PAGE_ICONS), ...Object.values(SECTION_ICONS)].map(
-    (icon) => [icon, withUnistyles(icon)] as const,
-  ),
+  [
+    ...Object.values(PAGE_ICONS),
+    BUILD_QUEUE_ICON,
+    FACTORY_ICON,
+    ...Object.values(SECTION_ICONS),
+    ...Object.values(THREAD_SECTION_ICONS),
+  ].map((icon) => [icon, withUnistyles(icon)] as const),
 );
 const SELECTED = { selected: true } as const;
 const mutedColor = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
@@ -134,6 +153,36 @@ function PageShortcut({ page, toTop }: { page: SidebarPageId; toTop: () => void 
   );
 }
 
+/** The build queue's icon, here only while its row is. */
+function BuildQueueShortcut({ toTop }: { toTop: () => void }) {
+  const { shown, selected, label, open } = useBuildQueueLink({ onBeforeNavigate: toTop });
+  if (!shown) return null;
+  return (
+    <ShortcutButton
+      icon={BUILD_QUEUE_ICON}
+      label={label}
+      selected={selected}
+      onPress={open}
+      testID="sidebar-shortcut-build-queue"
+    />
+  );
+}
+
+/** The Factories' icon, here only while their row is. */
+function AllFactoriesShortcut({ toTop }: { toTop: () => void }) {
+  const { shown, selected, label, open } = useAllFactoriesLink({ onBeforeNavigate: toTop });
+  if (!shown) return null;
+  return (
+    <ShortcutButton
+      icon={FACTORY_ICON}
+      label={label}
+      selected={selected}
+      onPress={open}
+      testID="sidebar-shortcut-all-factories"
+    />
+  );
+}
+
 function SectionShortcut({
   kind,
   icon,
@@ -156,23 +205,47 @@ function SectionShortcut({
   );
 }
 
-/** The page rows and global sections the pinned icon row stands in for; null when there are none. */
+/**
+ * One of the two thread lists: the open one is marked. Opening the other brings the heading to the
+ * top with it, so only the open one's icon has to scroll there itself.
+ */
+function ThreadSectionShortcut({ section, toTop }: { section: ThreadSection; toTop: () => void }) {
+  const selected = useOpenThreadSection() === section;
+  const scrollToThreads = useSidebarScrollTop((state) => state.scrollToThreads);
+  const open = useCallback(() => {
+    if (selected) (scrollToThreads ?? toTop)();
+    else showThreadSection(section);
+  }, [scrollToThreads, section, selected, toTop]);
+  return (
+    <ShortcutButton
+      icon={THREAD_SECTION_ICONS[section]}
+      label={THREAD_SECTION_TITLES[section]}
+      selected={selected}
+      onPress={open}
+      testID={`sidebar-shortcut-threads-${section}`}
+    />
+  );
+}
+
+/** The page rows and global sections the pinned icon row stands in for. */
 function useStickyShortcutItems() {
   const pages = useSidebarPageRows();
   const shown = useGlobalCardsPresence((state) => state.shown);
   return useMemo(() => {
     const sections = GLOBAL_CARD_KINDS.filter((kind) => shown.has(kind) && SECTION_ICONS[kind]);
-    return pages.length + sections.length > 0 ? { pages, sections } : null;
+    return { pages, sections };
   }, [pages, shown]);
 }
 
-/** Whether a scrolled floating sidebar shows the pinned icon row, which leads back to its top. */
+/** Whether the pinned icon row leads back to the sidebar's very top, as a page or section does. */
 export function useHasStickyShortcuts(): boolean {
-  return useStickyShortcutItems() !== null;
+  const { pages, sections } = useStickyShortcutItems();
+  return pages.length + sections.length > 0;
 }
 
 /**
- * A fixed row of icons for the page rows and global sections that scroll with the sidebar list.
+ * A fixed row of icons for the page rows, global sections and thread lists that scroll with the
+ * sidebar.
  * It overlays the top of the list once the last of them has scrolled out of view, so nothing
  * shifts when it appears. Each icon returns the list to its top, then opens its page or section.
  */
@@ -181,14 +254,19 @@ export function SidebarStickyShortcuts() {
   const scrollToTop = useSidebarScrollTop((state) => state.scrollToTop);
   const items = useStickyShortcutItems();
   const toTop = useCallback(() => scrollToTop?.(), [scrollToTop]);
-  if (!pastTopBlock || !items) return null;
+  if (!pastTopBlock) return null;
   return (
     <View style={styles.row} testID="sidebar-sticky-shortcuts">
       {items.pages.map((page) => (
         <PageShortcut key={page} page={page} toTop={toTop} />
       ))}
+      <BuildQueueShortcut toTop={toTop} />
+      <AllFactoriesShortcut toTop={toTop} />
       {items.sections.map((kind) => (
         <SectionShortcut key={kind} kind={kind} icon={SECTION_ICONS[kind] ?? Pin} toTop={toTop} />
+      ))}
+      {THREAD_SECTIONS.map((section) => (
+        <ThreadSectionShortcut key={section} section={section} toTop={toTop} />
       ))}
     </View>
   );

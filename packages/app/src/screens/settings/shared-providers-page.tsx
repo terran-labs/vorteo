@@ -1005,7 +1005,10 @@ function ProviderCatalog({
       </SettingsSectionHeaderActions>
       {compact ? <View style={styles.compactActions}>{actions}</View> : null}
       {health ? (
-        <Text style={styles.health} testID="shared-providers-health">
+        <Text
+          style={compact ? styles.health : styles.healthUnderTitle}
+          testID="shared-providers-health"
+        >
           {health}
         </Text>
       ) : null}
@@ -1227,6 +1230,15 @@ const styles = StyleSheet.create((theme) => ({
     fontSize: theme.fontSize.sm,
     marginLeft: theme.spacing[1],
     marginBottom: theme.spacing[3],
+  },
+  // Beside a title row the line belongs to the title: pulled up against it, with the title's
+  // own gap below, so what follows starts where it does on every other settings page.
+  healthUnderTitle: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.sm,
+    marginLeft: theme.spacing[1],
+    marginTop: theme.spacing[1] - theme.spacing[4],
+    marginBottom: theme.spacing[4],
   },
   // The info tip stays beside the title; everything after it sits at the row's end.
   infoTip: { marginRight: "auto" },

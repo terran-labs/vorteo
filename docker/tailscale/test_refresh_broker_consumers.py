@@ -2,6 +2,7 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import plistlib
 import shutil
 import stat
 import subprocess
@@ -103,6 +104,62 @@ class RefreshBrokerConsumersTests(unittest.TestCase):
         self.assertEqual(second['status'], 'up-to-date')
         self.assertEqual(second['updated'], [])
         self.assertEqual(sorted((root / 'backups').iterdir()), backups_before)
+
+    def _background_job(self, root, home, script=None):
+        jobs = home / 'Library' / 'LaunchAgents'
+        jobs.mkdir(parents=True)
+        label = refresh.launch_agent.label_for('https-preview-broker', root)
+        path = jobs / f'{label}.plist'
+        path.write_bytes(plistlib.dumps({
+            'Label': label,
+            'ProgramArguments': ['/usr/bin/python3', '-I', str(script or root / 'https_broker.py')],
+            'StartInterval': 10,
+            'ProcessType': 'Background',
+            'LowPriorityIO': True,
+        }))
+        return path
+
+    def test_reloads_the_brokers_own_background_job_at_normal_priority(self):
+        for name, refused_loads, script, outcome in (
+            ('loads', 0, None, 'normal'),
+            ('launchd is still clearing the old job', 2, None, 'normal'),
+            ('never loads', 5, None, 'restored'),
+            ('another installation owns the job', 0, '/elsewhere/https_broker.py', 'untouched'),
+        ):
+            with self.subTest(name):
+                shutil.rmtree(self.base / 'host', ignore_errors=True)
+                shutil.rmtree(self.base / 'home', ignore_errors=True)
+                root, home = self._make_native_broker()
+                path = self._background_job(root, home, script)
+                before = plistlib.loads(path.read_bytes())
+                loads = []
+
+                def launchctl(args, **_options):
+                    if args[1] == 'bootstrap':
+                        loads.append(plistlib.loads(Path(args[-1]).read_bytes()))
+                        if len(loads) <= refused_loads:
+                            raise subprocess.CalledProcessError(5, args)
+                    return subprocess.CompletedProcess(args, 0)
+
+                with mock.patch.object(refresh._reload_job, '__defaults__', (launchctl, lambda _seconds: None)):
+                    if outcome == 'restored':
+                        with self.assertRaisesRegex(ValueError, 'previous one is loaded again'):
+                            refresh.refresh_broker_consumers(self.source, root, home_dir=home)
+                        self.assertEqual((root / 'https_broker.py').read_text(), '# old https_broker.py\n')
+                    else:
+                        result = refresh.refresh_broker_consumers(self.source, root, home_dir=home)
+                        self.assertEqual(result['status'], 'updated')
+                        self.assertEqual('launch agent' in result['updated'], outcome == 'normal')
+                        again = refresh.refresh_broker_consumers(self.source, root, home_dir=home)
+                        self.assertEqual(again['status'], 'up-to-date')
+                after = plistlib.loads(path.read_bytes())
+                if outcome == 'normal':
+                    self.assertEqual(after, {
+                        key: value for key, value in before.items()
+                        if key not in ('ProcessType', 'LowPriorityIO')
+                    })
+                else:
+                    self.assertEqual(after, before)
 
     def test_refuses_downgrade_when_installed_broker_is_from_newer_release(self):
         root, home = self._make_native_broker()

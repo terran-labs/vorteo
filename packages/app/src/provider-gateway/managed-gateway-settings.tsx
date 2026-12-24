@@ -30,6 +30,7 @@ import {
   isManagedGatewayDefinition,
   type GatewayEnvironmentRuntime,
 } from "./owner-gateway-transport";
+import { pollingInterval } from "@/runtime/polling";
 
 interface ManagedGatewaySettingsProps {
   snapshot: GatewayAwareInstallationSettings;
@@ -83,7 +84,7 @@ export function ManagedGatewaySettings({
     queryKey,
     queryFn: () => requestProviderSecrets("read", { kind: "gateway" }),
     enabled: ownerUnlocked && coordinatorSupported && hostSupported,
-    refetchInterval: 5000,
+    refetchInterval: pollingInterval({ activeMs: 5000, idleMs: 60_000 }),
     retry: false,
     dataShape: "value",
     staleTimeMs: 5000,

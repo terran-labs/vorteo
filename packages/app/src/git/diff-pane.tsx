@@ -1,3 +1,4 @@
+import { useIsDockedChrome } from "@/appearance/shape";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { floatingActionsClearance } from "@/components/ui/floating-action-button";
 import { useState, useCallback, useMemo, type ReactElement, type ReactNode } from "react";
@@ -504,10 +505,10 @@ interface ChangesHeaderProps {
 interface BuildChangesHeaderModelInput {
   branchName: string | null;
   committedDescription?: string;
-  compact: boolean;
   cwd: string;
   diffMode: "uncommitted" | "base" | "all";
-  gitActions: GitActions;
+  /** Null where the workspace's top bar has the button. */
+  gitActions: GitActions | null;
   mode: ChangesToolbarMode;
   onOpenPullRequest: () => void;
   onSelectBase: () => void;
@@ -519,6 +520,12 @@ interface BuildChangesHeaderModelInput {
   workspaceId?: string | null;
 }
 
+/** On desktop only a docked theme has the git button here; the others have it in the top bar. */
+function usePaneGitActions(gitActions: GitActions, compact: boolean): GitActions | null {
+  const docked = useIsDockedChrome();
+  return docked || compact ? gitActions : null;
+}
+
 function buildChangesHeaderModel(input: BuildChangesHeaderModelInput): {
   repository: ChangesRepositoryToolbarModel;
   comparison: ChangesComparisonToolbarModel;
@@ -527,7 +534,7 @@ function buildChangesHeaderModel(input: BuildChangesHeaderModelInput): {
     repository: {
       branchName: input.branchName,
       cwd: input.cwd,
-      gitActions: input.compact ? input.gitActions : null,
+      gitActions: input.gitActions,
       pullRequest: input.pullRequest
         ? { ...input.pullRequest, onOpen: input.onOpenPullRequest }
         : null,
@@ -668,7 +675,9 @@ function ChangesRepositoryToolbar({
             <ChangesPullRequestExternalLink compact={compact} model={model.pullRequest} />
           </>
         ) : null}
-        {model.gitActions ? <GitActionsSplitButton gitActions={model.gitActions} menuOnly /> : null}
+        {model.gitActions ? (
+          <GitActionsSplitButton gitActions={model.gitActions} menuOnly={compact} />
+        ) : null}
       </ChangesToolbarTrailing>
     </ChangesToolbarRow>
   );
@@ -1808,6 +1817,7 @@ export function ChangesSurface({
     cwd,
     icons: GIT_ACTION_ICONS,
   });
+  const paneGitActions = usePaneGitActions(gitActions, isMobile);
   const committedDiffDescription = useMemo(
     () => computeCommittedDiffDescription(branchLabel, baseRefLabel),
     [baseRefLabel, branchLabel],
@@ -1935,10 +1945,9 @@ export function ChangesSurface({
       buildChangesHeaderModel({
         branchName: currentBranchName,
         committedDescription: committedDiffDescription,
-        compact: isMobile,
         cwd,
         diffMode,
-        gitActions,
+        gitActions: paneGitActions,
         mode: toolbarMode,
         onOpenPullRequest: handleOpenPullRequest,
         onSelectBase: handleSelectBase,
@@ -1954,12 +1963,11 @@ export function ChangesSurface({
       currentBranchName,
       cwd,
       diffMode,
-      gitActions,
+      paneGitActions,
       handleOpenPullRequest,
       handleSelectBase,
       handleSelectAll,
       handleSelectUncommitted,
-      isMobile,
       forge,
       pullRequestStatus,
       selectedDiffStat,

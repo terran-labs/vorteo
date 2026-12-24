@@ -1363,7 +1363,10 @@ export const zhCN: TranslationResources = {
     header: {
       actions: {
         workspaceActions: "Workspace 操作",
+        workspaceTools: "Workspace 工具",
         workspaceActionsUnhealthy: "Workspace 操作，有服务异常",
+        workspaceActionsRunning: "Workspace 操作，有脚本正在运行",
+        workspaceActionsChanged: "Workspace 操作，有文件更改",
         newAgent: "新建对话",
         newTerminal: "新建 Terminal",
         newBrowser: "新建浏览器标签",
@@ -3738,6 +3741,10 @@ export const zhCN: TranslationResources = {
         typedQuestions: {
           title: "查找回复中写出的问题",
           hint: "默认关闭。当代理只在回复中向你提问时，该问题会加入待回答问题。每轮最多使用一次简短的模型调用。",
+        },
+        bypassApprovals: {
+          title: "在 Bypass 模式下批准无害命令",
+          hint: "默认开启。Claude Code 有时会拦下无法完全读懂的命令。如果命令中没有任何删除操作，它会直接运行，并在会话中留下记录。可能删除内容的命令仍会询问你。",
         },
       },
       workspaces: {

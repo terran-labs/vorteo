@@ -300,10 +300,8 @@ interface ControlsProps {
   serverId?: string;
   question: AgentQuestion;
   canAnswer: boolean;
-  pending: boolean;
   onAnswer: (answer: ComposedAnswer) => void;
   canDismiss?: boolean;
-  dismissing?: boolean;
   onRequestDismiss?: () => void;
   shorthand?: ForgeShorthand | null;
   testIDPrefix: string;
@@ -372,14 +370,12 @@ export function QuestionAnswerControls(props: ControlsProps) {
 function TextAnswerActions({
   questionId,
   canAnswer,
-  pending,
   processing,
   hasAnswer,
   edited,
   mediaSupported,
   attachDisabled,
   canDismiss,
-  dismissing,
   onSend,
   onPickPhoto,
   onReset,
@@ -388,14 +384,12 @@ function TextAnswerActions({
 }: {
   questionId: string;
   canAnswer: boolean;
-  pending: boolean;
   processing: boolean;
   hasAnswer: boolean;
   edited: boolean;
   mediaSupported: boolean;
   attachDisabled: boolean;
   canDismiss: boolean;
-  dismissing: boolean;
   onSend: () => void;
   onPickPhoto: () => void;
   onReset: () => void;
@@ -407,8 +401,7 @@ function TextAnswerActions({
       <Button
         variant="default"
         size="md"
-        disabled={!canAnswer || pending || processing || !hasAnswer}
-        loading={pending}
+        disabled={!canAnswer || processing || !hasAnswer}
         onPress={onSend}
         testID={`${testIDPrefix}-send-${questionId}`}
       >
@@ -434,7 +427,7 @@ function TextAnswerActions({
       {onRequestDismiss ? (
         <DeleteQuestionButton
           questionId={questionId}
-          disabled={!canDismiss || pending || dismissing}
+          disabled={!canDismiss}
           onPress={onRequestDismiss}
           testIDPrefix={testIDPrefix}
         />
@@ -447,10 +440,8 @@ function TextAnswer({
   serverId,
   question,
   canAnswer,
-  pending,
   onAnswer,
   canDismiss = false,
-  dismissing = false,
   onRequestDismiss,
   testIDPrefix,
 }: ControlsProps) {
@@ -471,7 +462,7 @@ function TextAnswer({
   const photos = useDraftAnswerPhotos({
     draftKey,
     enabled: mediaSupported,
-    disabled: !canAnswer || pending,
+    disabled: !canAnswer,
     attachments,
     addAttachments,
   });
@@ -482,7 +473,7 @@ function TextAnswer({
     recommended.includes("\n");
   const composed = composeTextAnswer(question, draft, attachments);
   const edited = composed.source === "edited" || attachments.length > 0;
-  const busy = !canAnswer || pending || photos.processing;
+  const busy = !canAnswer || photos.processing;
   const send = useCallback(() => {
     if (composed.answer && !photos.processing) onAnswer(composed);
   }, [composed, onAnswer, photos.processing]);
@@ -525,14 +516,12 @@ function TextAnswer({
         <TextAnswerActions
           questionId={question.id}
           canAnswer={canAnswer}
-          pending={pending}
           processing={photos.processing}
           hasAnswer={Boolean(composed.answer)}
           edited={edited}
           mediaSupported={mediaSupported}
           attachDisabled={busy || attachments.length >= QUESTION_ANSWER_MAX_ATTACHMENTS}
           canDismiss={canDismiss}
-          dismissing={dismissing}
           onSend={send}
           onPickPhoto={photos.pickPhotos}
           onReset={reset}
@@ -561,7 +550,6 @@ function AnswerComposerFooter({
   onSend,
   onCancel,
   ready,
-  pending,
   sendLabel,
   testID,
 }: {
@@ -570,7 +558,6 @@ function AnswerComposerFooter({
   onSend?: () => void;
   onCancel?: () => void;
   ready: boolean;
-  pending: boolean;
   sendLabel?: string;
   testID: string;
 }) {
@@ -607,7 +594,6 @@ function AnswerComposerFooter({
         variant="default"
         size="md"
         disabled={!ready}
-        loading={pending}
         onPress={onSend}
         testID={`${testID}-send`}
       >
@@ -645,7 +631,6 @@ function AnswerComposer({
   maxLength = NOTE_MAX_LENGTH,
   autoFocus,
   canAnswer,
-  pending,
   onChangeText,
   onSend,
   onCancel,
@@ -661,14 +646,13 @@ function AnswerComposer({
   maxLength?: number;
   autoFocus: boolean;
   canAnswer: boolean;
-  pending: boolean;
   onChangeText: (value: string) => void;
   onSend?: () => void;
   onCancel?: () => void;
   media?: ComposerMediaProps;
   testID: string;
 }) {
-  const busy = !canAnswer || pending || media.processing;
+  const busy = !canAnswer || media.processing;
   const hasContent = value.trim().length > 0 || media.attachments.length > 0;
   const ready = !busy && (!required || hasContent);
   const submit = useCallback(() => {
@@ -719,7 +703,6 @@ function AnswerComposer({
           onSend={onSend ? submit : undefined}
           onCancel={onCancel}
           ready={ready}
-          pending={pending}
           sendLabel={sendLabel}
           testID={testID}
         />
@@ -735,7 +718,6 @@ interface ComposerState {
   text: string;
   resetKey: string;
   canAnswer: boolean;
-  pending: boolean;
   onChangeText: (value: string) => void;
   onClose: () => void;
   media: ComposerMediaProps;
@@ -745,10 +727,8 @@ function OptionAnswer({
   serverId,
   question,
   canAnswer,
-  pending,
   onAnswer,
   canDismiss = false,
-  dismissing = false,
   onRequestDismiss,
   shorthand,
   testIDPrefix,
@@ -787,7 +767,7 @@ function OptionAnswer({
   const photos = useDraftAnswerPhotos({
     draftKey,
     enabled: mediaSupported,
-    disabled: !canAnswer || pending,
+    disabled: !canAnswer,
     attachments,
     addAttachments,
   });
@@ -883,7 +863,7 @@ function OptionAnswer({
     [toggleComposer],
   );
 
-  const disabled = !canAnswer || pending || photos.processing;
+  const disabled = !canAnswer || photos.processing;
   const media = useMemo<ComposerMediaProps>(
     () => ({
       supported: mediaSupported,
@@ -913,7 +893,6 @@ function OptionAnswer({
       text,
       resetKey: draft.composerResetKey,
       canAnswer,
-      pending,
       onChangeText: setComposerText,
       onClose: closeComposer,
       media,
@@ -925,7 +904,6 @@ function OptionAnswer({
       draft.composerOpenedHere,
       draft.composerResetKey,
       media,
-      pending,
       setComposerText,
       text,
     ],
@@ -970,7 +948,6 @@ function OptionAnswer({
           initialIndex={galleryIndex}
           httpBase={httpBase}
           canAnswer={canAnswer}
-          pending={pending}
           selectedOptionIds={selected}
           onSelectOption={choose}
           onToggleMultiOption={toggle}
@@ -1005,7 +982,6 @@ function OptionAnswer({
         question={question}
         disabled={disabled}
         canDismiss={canDismiss}
-        dismissing={dismissing}
         onRequestDismiss={onRequestDismiss}
         composerState={composerState}
         onOpenOther={openOther}
@@ -1046,7 +1022,6 @@ function SelectionActions({
           variant="default"
           size="md"
           disabled={disabled || !fits}
-          loading={composerState.pending}
           onPress={onSubmit}
           testID={`${testIDPrefix}-submit-${question.id}`}
         >
@@ -1071,7 +1046,6 @@ function SelectionActions({
           required={false}
           autoFocus={composerState.autoFocus}
           canAnswer={composerState.canAnswer}
-          pending={composerState.pending}
           onChangeText={composerState.onChangeText}
           media={composerState.media}
           testID={`${testIDPrefix}-note-${question.id}`}
@@ -1111,7 +1085,6 @@ function PickedAnswerActions({
           size="md"
           // One filled button per card: an open box's Send takes over.
           disabled={disabled || !option || composer !== null}
-          loading={composerState.pending}
           onPress={onSend}
           testID={`${testIDPrefix}-submit-${question.id}`}
         >
@@ -1147,7 +1120,6 @@ function OtherAnswerFooter({
   question,
   disabled,
   canDismiss,
-  dismissing,
   onRequestDismiss,
   composerState,
   onOpenOther,
@@ -1157,7 +1129,6 @@ function OtherAnswerFooter({
   question: AgentQuestion;
   disabled: boolean;
   canDismiss: boolean;
-  dismissing: boolean;
   onRequestDismiss?: () => void;
   composerState: ComposerState;
   onOpenOther: () => void;
@@ -1187,7 +1158,7 @@ function OtherAnswerFooter({
         {onRequestDismiss ? (
           <DeleteQuestionButton
             questionId={question.id}
-            disabled={!canDismiss || disabled || dismissing}
+            disabled={!canDismiss || disabled}
             onPress={onRequestDismiss}
             testIDPrefix={testIDPrefix}
           />
@@ -1203,7 +1174,6 @@ function OtherAnswerFooter({
           maxLength={ANSWER_MAX_LENGTH}
           autoFocus={composerState.autoFocus}
           canAnswer={composerState.canAnswer}
-          pending={composerState.pending}
           onChangeText={composerState.onChangeText}
           onSend={onSendOther}
           onCancel={composerState.onClose}
@@ -1292,7 +1262,6 @@ function OptionNoteBox({
       required={option.needsNote === true}
       autoFocus={composerState.autoFocus}
       canAnswer={composerState.canAnswer}
-      pending={composerState.pending}
       onChangeText={composerState.onChangeText}
       onSend={onSendNote}
       onCancel={composerState.onClose}

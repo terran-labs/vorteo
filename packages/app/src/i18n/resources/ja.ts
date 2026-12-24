@@ -1309,7 +1309,10 @@ export const ja: TranslationResources = {
     header: {
       actions: {
         workspaceActions: "ワークスペースアクション",
+        workspaceTools: "ワークスペースツール",
         workspaceActionsUnhealthy: "ワークスペースアクション、異常なサービスがあります",
+        workspaceActionsRunning: "ワークスペースアクション、スクリプトを実行中です",
+        workspaceActionsChanged: "ワークスペースアクション、変更されたファイルがあります",
         newAgent: "新しいスレッド",
         newTerminal: "新しいターミナル",
         newBrowser: "新しいブラウザタブ",
@@ -3755,6 +3758,10 @@ export const ja: TranslationResources = {
         typedQuestions: {
           title: "返信に書かれた質問を見つける",
           hint: "既定ではオフです。エージェントが返信の中だけで質問した場合、未回答の質問に追加します。モデルの短い呼び出しは1ターンにつき最大1回です。",
+        },
+        bypassApprovals: {
+          title: "Bypass モードで無害なコマンドを承認",
+          hint: "既定ではオンです。Claude Code は完全に読み取れないコマンドを止めることがあります。削除する内容がなければ実行し、会話に記録します。削除の可能性があるコマンドは、引き続き承認を求めます。",
         },
       },
       workspaces: {

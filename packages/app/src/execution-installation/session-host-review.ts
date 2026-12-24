@@ -3,6 +3,7 @@ import type {
   SessionHostOperation,
   SessionHostStatus,
 } from "@getpaseo/protocol/session-host-maintenance";
+import { onOneLine } from "@/utils/one-line";
 import { byTargetAndOperation, recordsNeedingReview } from "./failure-review";
 
 /** The owner query result: every job the coordinator retains and what it observes now. */
@@ -305,7 +306,9 @@ export function sessionHostUpgradeHolderLines(
     waiting
       ? "The upgrade waits for these agents. Answer their requests, or let their turns finish:"
       : "The upgrade waits for these agents to finish:",
-    ...holders.map((holder) => `- ${holder.title}: ${HOLDING_REASON_TEXT[holder.reason]}`),
+    ...holders.map(
+      (holder) => `- ${onOneLine(holder.title)}: ${HOLDING_REASON_TEXT[holder.reason]}`,
+    ),
     "Idle hosted agents leave on their own after about five quiet minutes.",
   ];
 }

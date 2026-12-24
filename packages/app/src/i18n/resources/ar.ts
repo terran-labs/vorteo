@@ -1327,7 +1327,10 @@ export const ar: TranslationResources = {
     header: {
       actions: {
         workspaceActions: "إجراءات Workspace",
+        workspaceTools: "أدوات Workspace",
         workspaceActionsUnhealthy: "إجراءات Workspace، توجد خدمة غير سليمة",
+        workspaceActionsRunning: "إجراءات Workspace، يوجد سكربت قيد التشغيل",
+        workspaceActionsChanged: "إجراءات Workspace، توجد ملفات تم تغييرها",
         newAgent: "محادثة جديدة",
         newTerminal: "محطة جديدة",
         newBrowser: "علامة تبويب متصفح جديدة",
@@ -3778,6 +3781,10 @@ export const ar: TranslationResources = {
         typedQuestions: {
           title: "العثور على الأسئلة المكتوبة في الرد",
           hint: "معطّل افتراضيًا. عندما يسألك وكيل شيئًا في رده فقط، يُضاف السؤال إلى الأسئلة المفتوحة. يستهلك ذلك استدعاءً قصيرًا واحدًا للنموذج على الأكثر في كل دور.",
+        },
+        bypassApprovals: {
+          title: "الموافقة على الأوامر غير الضارة في وضع Bypass",
+          hint: "مفعّل افتراضيًا. يوقف Claude Code أحيانًا أمرًا لا يستطيع قراءته بالكامل. إذا لم يكن فيه ما يحذف شيئًا، فإنه يعمل وتُسجَّل الموافقة في المحادثة. الأوامر التي قد تحذف تظل تطلب موافقتك.",
         },
       },
       workspaces: {

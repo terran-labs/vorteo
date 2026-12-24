@@ -3,7 +3,16 @@ export interface LaunchTestTarget {
   key: string;
   label: string;
   profileId?: string;
+  /** `provider/model`: create_agent refuses an account alone unless a profile is named. */
   provider?: string;
+  /** Why there is nothing to ask the Host about this target. */
+  untestable?: string;
+}
+
+interface LaunchTestAccount {
+  provider: string;
+  label?: string;
+  models?: readonly { id: string; label: string; isDefault?: boolean; isSelectable?: boolean }[];
 }
 
 /** What the Host said about one real worker it started and archived. */
@@ -46,10 +55,24 @@ interface CallerCandidate {
 
 const DEFAULT_TARGET: LaunchTestTarget = { key: "default", label: "Default profile" };
 
-/** Every saved profile, then the thread's default profile, then each connected account alone. */
+function accountTarget(account: LaunchTestAccount): LaunchTestTarget {
+  const key = `account:${account.provider}`;
+  const label = `No profile, account ${account.label ?? account.provider}`;
+  const models = (account.models ?? []).filter((model) => model.isSelectable !== false);
+  const model = models.find((item) => item.isDefault) ?? models[0];
+  if (!model)
+    return { key, label, untestable: "this account offers no model to start a worker on" };
+  return {
+    key,
+    label: `${label}, model ${model.label}`,
+    provider: `${account.provider}/${model.id}`,
+  };
+}
+
+/** Every saved profile, then the thread's default profile, then each account on its default model. */
 export function launchTestTargets(
   profiles: readonly { id: string; name: string }[],
-  accounts: readonly { provider: string; label?: string }[],
+  accounts: readonly LaunchTestAccount[],
 ): LaunchTestTarget[] {
   return [
     ...profiles.map((profile) => ({
@@ -58,12 +81,15 @@ export function launchTestTargets(
       profileId: profile.id,
     })),
     DEFAULT_TARGET,
-    ...accounts.map((account) => ({
-      key: `account:${account.provider}`,
-      label: `No profile, account ${account.label ?? account.provider}`,
-      provider: account.provider,
-    })),
+    ...accounts.map(accountTarget),
   ];
+}
+
+/** A target's row before the Host is asked; one with nothing to ask already has its answer. */
+export function waitingLaunchTestRow(target: LaunchTestTarget): LaunchTestRow {
+  return target.untestable
+    ? { target, state: "failed", message: target.untestable }
+    : { target, state: "waiting" };
 }
 
 /**

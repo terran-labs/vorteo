@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   chooseNewThreadStart,
+  missingProfileNote,
   newThreadConfigurationReady,
   orderedProvidersFromStatus,
 } from "./new-thread-start";
@@ -173,5 +174,37 @@ describe("a brand-new install and model gateways", () => {
         availableProviders: [gateway],
       }),
     ).toEqual({ kind: "profile", profileId: "shared-profile/claude/gateway-planner" });
+  });
+});
+
+describe("the note when a new thread cannot start on the last profile", () => {
+  const savedProfiles = [
+    { id: "shared-profile/claude/site-lead", name: "Site Lead" },
+    {
+      id: "shared-profile/codex/field-estimator",
+      name: "Field Estimator",
+      legacyIds: ["estimator"],
+    },
+  ];
+
+  it("names the profile and what the thread uses instead", () => {
+    expect(
+      missingProfileNote({
+        profileId: "shared-profile/codex/field-estimator",
+        savedProfiles,
+        currentProfileId: "shared-profile/claude/site-lead",
+      }),
+    ).toBe('Last profile "Field Estimator" isn\'t available here — using Site Lead.');
+    expect(missingProfileNote({ profileId: "estimator", savedProfiles })).toBe(
+      'Last profile "Field Estimator" isn\'t available here — using defaults.',
+    );
+  });
+
+  it("says a profile was removed only once the saved profiles are known", () => {
+    const profileId = "shared-profile/claude/retired-crew";
+    expect(missingProfileNote({ profileId, savedProfiles })).toBe(
+      "Last profile was removed — using defaults.",
+    );
+    expect(missingProfileNote({ profileId, savedProfiles: null })).toBeUndefined();
   });
 });

@@ -23363,6 +23363,8 @@ test("an answer saved before a failed delivery is delivered once when its thread
     clients: { codex: client },
     registry: new AgentStorage(storagePath, logger),
     logger,
+    // One retry, so the test sees both a retry that fails and the retries ending.
+    answerDeliveryRetryDelaysMs: [20],
   });
   const queue = new MessageQueueService(
     new MessageQueueStore(queuePath),
@@ -23385,21 +23387,30 @@ test("an answer saved before a failed delivery is delivered once when its thread
       why: "Release notes wait for this decision.",
       recommendedDefault: "Ship tomorrow",
     });
+    let queueAttempts = 0;
     queue.queueQuestionAnswer = async () => {
+      queueAttempts += 1;
       throw new Error("daemon stopped before enqueue");
     };
+    // The thread is not loaded: the answer is saved and acknowledged without loading it.
+    await manager.closeAgent(agent.id);
+    await manager.flush();
+    const acknowledged: unknown[] = [];
     await expect(
-      manager.answerQuestion(agent.id, {
-        questionId,
-        answer: "Ship tomorrow",
-        answeredBy: "mobile:owner-app",
-      }),
+      manager.answerQuestion(
+        agent.id,
+        { questionId, answer: "Ship tomorrow", answeredBy: "mobile:owner-app" },
+        { onSaved: (questions) => acknowledged.push(questions[0]) },
+      ),
     ).rejects.toThrow("daemon stopped before enqueue");
+    expect(acknowledged).toMatchObject([{ id: questionId, status: "answered" }]);
+    expect(manager.getAgent(agent.id)).toBeNull();
     const saved = (await manager.readQuestions(agent.id))[0];
     expect(saved).toMatchObject({ status: "answered", answeredBy: "mobile:owner-app" });
     expect(saved?.answerDeliveredAt).toBeUndefined();
     expect((await queue.read(agent.id)).items).toEqual([]);
-    await manager.closeAgent(agent.id);
+    // Queueing is tried again while the daemon stays up, a bounded number of times.
+    await expect.poll(() => queueAttempts).toBe(2);
     await manager.flush();
     queue.close();
 
@@ -23408,6 +23419,12 @@ test("an answer saved before a failed delivery is delivered once when its thread
     const attachments = new QueueAttachmentStore(queuePath);
     nextQueue = new MessageQueueService(new MessageQueueStore(queuePath), attachments);
     reopened.setMessageQueueControl(nextQueue);
+    // A daemon start queues the saved answer while its thread is still not loaded.
+    await reopened.deliverSavedAnswers();
+    expect((await nextQueue.read(agent.id)).items.map((item) => item.id)).toEqual([
+      `question-answer-${questionId}`,
+    ]);
+    // Loading the thread repeats the recovery; the stable ID keeps one queued message.
     await reopened.resumeAgentFromPersistence(
       { provider: "codex", sessionId: "question-delivery" },
       { cwd: workdir },
@@ -23452,6 +23469,49 @@ test("an answer saved before a failed delivery is delivered once when its thread
     if (agentId) await reopened?.closeAgent(agentId);
     await manager.flush();
     await reopened?.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test("a daemon start does not wake a thread for a lead launch request that expired", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "question-expiry-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const manager = new AgentManager({
+    clients: { codex: new TestAgentClient() },
+    registry: storage,
+    logger,
+  });
+  const queuePath = join(workdir, "queue");
+  const queue = new MessageQueueService(
+    new MessageQueueStore(queuePath),
+    new QueueAttachmentStore(queuePath),
+  );
+  manager.setMessageQueueControl(queue);
+  try {
+    const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    const questionId = randomUUID();
+    await manager.mutateQuestions(agent.id, {
+      operation: "ask",
+      id: questionId,
+      question: "Start the lead on the stronger model?",
+      why: "The launch waits for this choice.",
+      recommendedDefault: "Start it",
+    });
+    await manager.closeAgent(agent.id);
+    await manager.flush();
+    // The daemon closed the request itself; its notice waits for the thread's next load.
+    await storage.answerQuestion(agent.id, {
+      questionId,
+      answer: "Expired",
+      answeredBy: "daemon:lead-launch-expiry",
+    });
+    await manager.deliverSavedAnswers();
+    expect((await queue.read(agent.id)).items).toEqual([]);
+  } finally {
+    queue.close();
+    await manager.flush();
     rmSync(workdir, { recursive: true, force: true });
   }
 });

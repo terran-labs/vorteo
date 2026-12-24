@@ -48,10 +48,24 @@ export function showDrawnRow({ key, top }: RowToShow, animated: boolean): (() =>
   if (drawn === null) return null;
   const { row, scroller } = drawn;
   if (top === null && showsAmongPins(key, scroller)) return null;
-  const view = scroller.getBoundingClientRect();
   // The interface zoom scales what is measured, and not the scroll position.
+  const view = scroller.getBoundingClientRect();
   const scale = view.height / scroller.offsetHeight || 1;
   if (top !== null) scroller.scrollTop += (row.getBoundingClientRect().top - top) / scale;
+  return bringRowIntoView(row, scroller, animated);
+}
+
+/**
+ * Scrolls just far enough to show a row with one more row's height beside it; a row that already
+ * shows leaves the list still. Returns the cancel of a running scroll. Web only.
+ */
+export function bringRowIntoView(
+  row: HTMLElement,
+  scroller: HTMLElement,
+  animated: boolean,
+): (() => void) | null {
+  const view = scroller.getBoundingClientRect();
+  const scale = view.height / scroller.offsetHeight || 1;
   const box = row.getBoundingClientRect();
   const room = Math.min(box.height, view.height / 3);
   let distance = 0;
@@ -71,9 +85,11 @@ export function showDrawnRow({ key, top }: RowToShow, animated: boolean): (() =>
  * not drawn it, or is hidden. Null for a row that is not a thread's: the page cannot tell where that
  * one is. Web only.
  */
-export function showListedRowOnPage(key: string, scroller: HTMLElement): boolean | null {
+export function showListedRowOnPage(key: string, list: HTMLElement): boolean | null {
   const threadId = parseTreeThreadEntry(key)?.threadId;
   if (threadId === undefined) return null;
+  // The list may stand inside the scroller it shares with the sections above it.
+  const scroller = list.closest<HTMLElement>(`[data-testid="${FOLDER_LIST_SCROLL_ID}"]`) ?? list;
   if (showsAmongPins(key, scroller)) return true;
   const rows = scroller.querySelectorAll(
     `[data-testid="sidebar-workspace-thread-${CSS.escape(threadId)}"]`,

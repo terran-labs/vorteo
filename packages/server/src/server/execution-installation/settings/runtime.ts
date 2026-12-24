@@ -757,7 +757,7 @@ export function createInstallationSettings(
       }
     },
   }));
-  return new InstallationSettingsService(journal, environments, Date.now, retiringDevId);
+  return new InstallationSettingsService(journal, environments, Date.now, retiringDevId, warn);
 }
 
 export function installationHostInstructions(

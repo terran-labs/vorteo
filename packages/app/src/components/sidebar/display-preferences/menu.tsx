@@ -38,6 +38,7 @@ import { useHosts } from "@/runtime/host-runtime";
 import { useProjectScreensShown } from "@/projects/project-screens";
 import { useThreadFoldersSupported } from "@/sidebar-folders/actions";
 import { useSidebarModel } from "@/components/sidebar/sidebar-model";
+import { useHasThreadSections } from "@/components/sidebar/thread-sections";
 import { ProjectIconView } from "@/components/project-icon-view";
 import { useProjectIcons } from "@/projects/icons";
 import { resolveSidebarProjectIconTargets } from "@/utils/sidebar-project-row-model";
@@ -184,6 +185,8 @@ export function useSidebarDisplayPreferenceSection(): {
   const openManager = useCallback(() => setManagerOpen(true), []);
   const closeManager = useCallback(() => setManagerOpen(false), []);
 
+  // The headings of the two thread lists choose between them, so only a frame without them asks.
+  const offersGrouping = !useHasThreadSections();
   const showHostFilter = hosts.length > 1;
   // Where the folder sidebar is drawn and project screens are off, grouping reads "Folder" and
   // the project filter is not offered, unless one is still set and needs a way to be cleared.
@@ -201,21 +204,6 @@ export function useSidebarDisplayPreferenceSection(): {
 
   const pages = useMemo<MenuPageDefinition[]>(() => {
     const definitions: MenuPageDefinition[] = [
-      {
-        id: "grouping",
-        title: t("sidebar.display.grouping.label"),
-        content: (
-          <OptionList
-            values={GROUPING_MODES}
-            icons={GROUPING_ICONS}
-            labelKeys={GROUPING_LABEL_KEYS}
-            labels={groupingLabels}
-            selectedValue={preferences.grouping}
-            onSelect={preferences.setGrouping}
-            testIDPrefix="sidebar-grouping"
-          />
-        ),
-      },
       {
         id: "titleSource",
         title: t("sidebar.display.titleSource.label"),
@@ -250,6 +238,24 @@ export function useSidebarDisplayPreferenceSection(): {
         ),
       },
     ];
+
+    if (offersGrouping) {
+      definitions.push({
+        id: "grouping",
+        title: t("sidebar.display.grouping.label"),
+        content: (
+          <OptionList
+            values={GROUPING_MODES}
+            icons={GROUPING_ICONS}
+            labelKeys={GROUPING_LABEL_KEYS}
+            labels={groupingLabels}
+            selectedValue={preferences.grouping}
+            onSelect={preferences.setGrouping}
+            testIDPrefix="sidebar-grouping"
+          />
+        ),
+      });
+    }
 
     if (preferences.grouping === "project") {
       definitions.push({
@@ -294,6 +300,7 @@ export function useSidebarDisplayPreferenceSection(): {
   }, [
     t,
     preferences,
+    offersGrouping,
     workspaceSortSupported,
     hosts,
     showHostFilter,
@@ -308,15 +315,17 @@ export function useSidebarDisplayPreferenceSection(): {
 
   const rows = (
     <>
-      <MenuSubTrigger
-        id="grouping"
-        value={
-          groupingLabels?.[preferences.grouping] ?? t(GROUPING_LABEL_KEYS[preferences.grouping])
-        }
-        testID="sidebar-display-grouping"
-      >
-        {t("sidebar.display.grouping.label")}
-      </MenuSubTrigger>
+      {offersGrouping ? (
+        <MenuSubTrigger
+          id="grouping"
+          value={
+            groupingLabels?.[preferences.grouping] ?? t(GROUPING_LABEL_KEYS[preferences.grouping])
+          }
+          testID="sidebar-display-grouping"
+        >
+          {t("sidebar.display.grouping.label")}
+        </MenuSubTrigger>
+      ) : null}
       {preferences.grouping === "project" ? (
         <MenuSubTrigger
           id="sort"

@@ -37,6 +37,7 @@ import {
   type RecipePreview,
   type ReleaseAction,
 } from "./releases-model";
+import { pollingInterval } from "@/runtime/polling";
 
 interface LeanReleasesProps {
   serverId: string;
@@ -55,7 +56,7 @@ export function LeanReleases({ serverId, projectId, invoke }: LeanReleasesProps)
     staleTimeMs: 30_000,
     queryKey: ["factoryLeanReleases", serverId, projectId],
     queryFn: () => loadLeanReleases(invoke, projectId),
-    refetchInterval: 60_000,
+    refetchInterval: pollingInterval({ activeMs: 60_000, idleMs: 300_000 }),
   });
   const history = releases.data;
   const ready = ownerHost && history?.actionsReady === true;

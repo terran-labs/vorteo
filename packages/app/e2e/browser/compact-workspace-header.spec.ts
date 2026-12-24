@@ -37,6 +37,7 @@ async function openNamedWorkspace(page: Page, names: typeof labels.long) {
       model: "e2e-fast-stream",
     });
     await openAgentRoute(page, { workspaceId: workspace.workspaceId, agentId: agent.id });
+    await expect(page.getByTestId("workspace-header-open-tab")).toHaveText("Header layout check");
     await expect(page.getByTestId("workspace-header-title")).toHaveText(names.title);
     await expect(page.getByTestId("workspace-header-subtitle")).toHaveText(names.project);
     await expect(
@@ -51,12 +52,14 @@ async function openNamedWorkspace(page: Page, names: typeof labels.long) {
 
 async function expectHeaderContentsFit(page: Page, info: TestInfo, long: boolean) {
   const menu = page.getByTestId("menu-button").filter({ visible: true });
+  const thread = page.getByTestId("workspace-header-open-tab-clip");
   const title = page.getByTestId("workspace-header-title");
   const project = page.getByTestId("workspace-header-subtitle");
   const badge = page.getByTestId(`host-badge-${getServerId()}`).filter({ visible: true });
   const trigger = page.getByRole("button", { name: /Switch tabs/ });
   const measure = async () => ({
     menu: await menu.boundingBox(),
+    thread: await thread.boundingBox(),
     title: await title.boundingBox(),
     project: await project.boundingBox(),
     badge: await badge.boundingBox(),
@@ -69,6 +72,7 @@ async function expectHeaderContentsFit(page: Page, info: TestInfo, long: boolean
   await expect(async () => {
     const bounds = await measure();
     expect(bounds.menu).not.toBeNull();
+    expect(bounds.thread).not.toBeNull();
     expect(bounds.title).not.toBeNull();
     expect(bounds.project).not.toBeNull();
     expect(bounds.badge).not.toBeNull();
@@ -76,8 +80,14 @@ async function expectHeaderContentsFit(page: Page, info: TestInfo, long: boolean
     expect(bounds.trigger).not.toBeNull();
     // The labels sit between the menu button and the actions without overlapping either.
     expect(bounds.title!.x).toBeGreaterThan(bounds.menu!.x + bounds.menu!.width);
-    expect(bounds.project!.x).toBe(bounds.title!.x);
-    for (const box of [bounds.title!, bounds.project!, bounds.badge!, bounds.icon!]) {
+    expect(bounds.project!.x).toBeGreaterThan(bounds.title!.x + bounds.title!.width);
+    for (const box of [
+      bounds.thread!,
+      bounds.title!,
+      bounds.project!,
+      bounds.badge!,
+      bounds.icon!,
+    ]) {
       expect(box.x + box.width).toBeLessThan(bounds.trigger!.x);
     }
     expect(bounds.project!.width).toBeGreaterThan(20);

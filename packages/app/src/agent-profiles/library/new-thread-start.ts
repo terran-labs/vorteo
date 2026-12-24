@@ -1,3 +1,4 @@
+import type { AgentProfile } from "@getpaseo/protocol/messages";
 import { isPayPerUseProvider } from "@/create-agent-preferences/preferences";
 
 /**
@@ -15,6 +16,8 @@ export type NewThreadStart =
   | { kind: "last-provider"; provider: string }
   | { kind: "first-account"; provider: string }
   | { kind: "none" };
+
+type SavedProfileName = Pick<AgentProfile, "id" | "name" | "legacyIds">;
 
 export interface NewThreadStartInput {
   /** The remembered last-used profile id, if one is stored. */
@@ -71,4 +74,26 @@ export function orderedProvidersFromStatus(
 ): string[] {
   if (!rows) return [];
   return rows.flatMap((row) => (row.providerId ? [row.providerId] : []));
+}
+
+/**
+ * Says which remembered profile a new thread could not start on and what it starts on instead, so
+ * the owner never lands on a substitute unawares. Undefined until the saved profiles are known.
+ */
+export function missingProfileNote(input: {
+  /** The remembered profile, with aliases resolved, that cannot start here. */
+  profileId: string;
+  savedProfiles: readonly SavedProfileName[] | null;
+  /** The profile the draft is on now; none means the account's own defaults. */
+  currentProfileId?: string;
+}): string | undefined {
+  const { profileId, savedProfiles, currentProfileId } = input;
+  if (!savedProfiles) return undefined;
+  const missing = savedProfiles.find(
+    ({ id, legacyIds }) => id === profileId || legacyIds?.includes(profileId),
+  );
+  const current = savedProfiles.find(({ id }) => id === currentProfileId);
+  const instead = `using ${current?.name ?? "defaults"}`;
+  if (!missing) return `Last profile was removed — ${instead}.`;
+  return `Last profile "${missing.name}" isn't available here — ${instead}.`;
 }

@@ -1295,7 +1295,10 @@ export const ko: TranslationResources = {
     header: {
       actions: {
         workspaceActions: "워크스페이스 작업",
+        workspaceTools: "워크스페이스 도구",
         workspaceActionsUnhealthy: "워크스페이스 작업, 비정상 서비스가 있습니다",
+        workspaceActionsRunning: "워크스페이스 작업, 스크립트가 실행 중입니다",
+        workspaceActionsChanged: "워크스페이스 작업, 변경된 파일이 있습니다",
         newAgent: "새 스레드",
         newTerminal: "새 터미널",
         newBrowser: "새 브라우저 탭",
@@ -3733,6 +3736,10 @@ export const ko: TranslationResources = {
         typedQuestions: {
           title: "답변에 적힌 질문 찾기",
           hint: "기본값은 꺼짐입니다. 에이전트가 답변 안에서만 질문하면 열린 질문에 추가합니다. 턴마다 짧은 모델 호출을 최대 한 번 사용합니다.",
+        },
+        bypassApprovals: {
+          title: "Bypass 모드에서 무해한 명령 승인",
+          hint: "기본값은 켜짐입니다. Claude Code는 완전히 읽을 수 없는 명령을 멈출 때가 있습니다. 삭제하는 내용이 없으면 명령을 실행하고 대화에 기록합니다. 삭제할 수 있는 명령은 계속 승인을 요청합니다.",
         },
       },
       workspaces: {

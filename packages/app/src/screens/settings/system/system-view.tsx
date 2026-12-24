@@ -4,6 +4,7 @@ import { StyleSheet } from "react-native-unistyles";
 import { Button } from "@/components/ui/button";
 import { StatusBadge, type StatusBadgeVariant } from "@/components/ui/status-badge";
 import { SettingsDisclosure } from "@/components/settings/disclosure";
+import { Tooltip, TooltipContent, TooltipText, TooltipTrigger } from "@/components/ui/tooltip";
 import { settingsStyles } from "@/styles/settings";
 import { useOnHealthCardReveal } from "@/execution-installation/health-cards";
 import {
@@ -21,6 +22,15 @@ const badgeVariants: Record<SystemStatus, StatusBadgeVariant> = {
   healthy: "success",
   updating: "muted",
   attention: "warning",
+};
+/** What the row's main button does, in the owner's words, so it is not mistaken for Restart…. */
+const actionHints: Record<SystemAction["kind"], string> = {
+  "approve-upgrade":
+    "Installs the update that is waiting, then restarts the Host on the new version. You confirm first.",
+  "approve-restart":
+    "Lets the restart that is waiting go ahead. You see what it does and confirm first.",
+  update: "Prepares this update. The Host restarts on the new version once it is approved.",
+  reconnect: "Connects this app to the Host again. Nothing is restarted or installed.",
 };
 export interface SystemEnvironmentRow {
   name: "Host";
@@ -79,25 +89,37 @@ function EnvironmentRow({ row, first }: { row: SystemEnvironmentRow; first: bool
         actions={
           <>
             {displayedAction ? (
-              <Button
-                onPress={act}
-                disabled={row.disabled || !row.action}
-                testID={
-                  displayedAction.kind === "update"
-                    ? "host-page-update-button"
-                    : `system-primary-${row.name.toLowerCase()}`
-                }
-              >
-                {displayedAction.label}
-              </Button>
+              <Tooltip delayDuration={300}>
+                <TooltipTrigger asChild>
+                  <Button
+                    onPress={act}
+                    disabled={row.disabled || !row.action}
+                    testID={
+                      displayedAction.kind === "update"
+                        ? "host-page-update-button"
+                        : `system-primary-${row.name.toLowerCase()}`
+                    }
+                  >
+                    {displayedAction.label}
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent side="bottom">
+                  <TooltipText
+                    label={displayedAction.label}
+                    description={actionHints[displayedAction.kind]}
+                  />
+                </TooltipContent>
+              </Tooltip>
             ) : null}
             {row.restartMenu ? <View style={styles.menu}>{row.restartMenu}</View> : null}
           </>
         }
         belowHeader={
           <>
-            {row.reason ? <Text style={styles.reason}>{row.reason}</Text> : null}
-            <MaintenanceOperationDetail target={target} />
+            {row.reason ? <Text style={[styles.reason, styles.inset]}>{row.reason}</Text> : null}
+            <View style={styles.inset}>
+              <MaintenanceOperationDetail target={target} />
+            </View>
           </>
         }
       >
@@ -165,11 +187,13 @@ export function SystemView({
 
 // Content drives height so status explanations remain readable at phone and tablet widths.
 const styles = StyleSheet.create((theme) => ({
+  // The disclosure header pads itself to the card's rail, so "Host" and its buttons line up with
+  // the Updates row below; only what sits under the header needs the same inset here.
   row: {
     paddingVertical: theme.spacing[2],
     gap: theme.spacing[1],
-    paddingHorizontal: theme.spacing[3],
   },
+  inset: { paddingHorizontal: theme.spacing[3] },
   servicesTitle: { flexGrow: 1, flexShrink: 1 },
   servicesReason: { width: "100%" },
   reason: { lineHeight: 20, color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },

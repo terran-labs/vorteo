@@ -8,6 +8,7 @@ import {
   useLayoutEffect,
   useMemo,
   useState,
+  type ComponentProps,
   type ReactNode,
 } from "react";
 import { View, type LayoutChangeEvent } from "react-native";
@@ -57,10 +58,6 @@ interface GlobalCardLayout {
   /** Expanded cards whose body currently overflows and scrolls. */
   scrolling: ReadonlySet<GlobalCardKind>;
   setScrolling: (kind: GlobalCardKind, scrolling: boolean) => void;
-  /** Trailing non-collapsible update rows rendered inside the global section stack. */
-  setTrailingContentShown: (shown: boolean) => void;
-  /** Their measured height, which the sections' shared budget gives up. */
-  reportTrailingContentHeight: (height: number) => void;
   /** A card's own cap as a share of the sidebar height, replacing the default share. */
   reportBodyShare: (kind: GlobalCardKind, share: number | undefined) => void;
   /** Per-card allocated height ceiling and drag limit from the shared sidebar budget. */
@@ -75,8 +72,6 @@ export const GlobalCardLayoutContext = createContext<GlobalCardLayout>({
   setShown: () => {},
   scrolling: new Set(),
   setScrolling: () => {},
-  setTrailingContentShown: () => {},
-  reportTrailingContentHeight: () => {},
   reportBodyShare: () => {},
   allocations: {},
   reportDraggedHeight: () => {},
@@ -164,6 +159,38 @@ function headerParts(input: {
       </>
     ),
   };
+}
+
+/**
+ * The one heading row of every foldable sidebar section: the disclosure, then whatever trails it,
+ * inside one full-width hover fill.
+ */
+export function GlobalSectionHeader({
+  testID,
+  trailing,
+  ...disclosure
+}: Pick<
+  ComponentProps<typeof CardDisclosure>,
+  "icon" | "title" | "expanded" | "onPress" | "count" | "countPlacement" | "titleTag"
+> & {
+  /** The section's test ID; the row and its button derive theirs from it. */
+  testID: string;
+  trailing?: ReactNode;
+}) {
+  const touch = useVortonTouch();
+  return (
+    <View
+      style={[
+        styles.headerRow,
+        touch ? styles.headerRowTouch : styles.headerRowDesktop,
+        styles.headerRowHoverable,
+      ]}
+      testID={`${testID}-header-row`}
+    >
+      <CardDisclosure {...disclosure} sidebarRow hoverless testID={`${testID}-toggle`} />
+      {trailing ? <View style={styles.headerTrailing}>{trailing}</View> : null}
+    </View>
+  );
 }
 
 const SectionContext = createContext(false);
@@ -359,30 +386,17 @@ export function GlobalCard({
       <SidebarSurfaceContext.Provider value>
         <TaskCard scrollBody={false} flushBody flushFrame testID={testID} style={styles.section}>
           <TaskCardHeader hoverless>
-            <View
-              style={[
-                styles.headerRow,
-                touch ? styles.headerRowTouch : styles.headerRowDesktop,
-                styles.headerRowHoverable,
-              ]}
-              testID={`${testID}-header-row`}
-            >
-              <CardDisclosure
-                icon={icon}
-                title={title}
-                expanded={expanded}
-                onPress={toggle}
-                sidebarRow
-                hoverless
-                count={header.disclosureCount}
-                countPlacement={countPlacement}
-                titleTag={expanded ? undefined : foldedTag}
-                testID={`${testID}-toggle`}
-              />
-              {header.trailing ? (
-                <View style={styles.headerTrailing}>{header.trailing}</View>
-              ) : null}
-            </View>
+            <GlobalSectionHeader
+              icon={icon}
+              title={title}
+              expanded={expanded}
+              onPress={toggle}
+              count={header.disclosureCount}
+              countPlacement={countPlacement}
+              titleTag={expanded ? undefined : foldedTag}
+              trailing={header.trailing}
+              testID={testID}
+            />
           </TaskCardHeader>
           <SidebarDisclosureBody expanded={expanded}>
             <SectionBody

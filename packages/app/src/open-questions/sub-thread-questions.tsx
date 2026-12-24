@@ -188,10 +188,8 @@ function SubThreadQuestion({
       tasks={thread.tasks}
       first={first}
       canAnswer={answering.canAnswer}
-      pending={answering.pendingId === question.id}
       onAnswer={answering.answer}
       canDismiss={dismissal.canDismiss}
-      dismissing={dismissal.pendingId === question.id}
       onDismiss={dismissal.supported ? dismissal.dismiss : undefined}
       onShowTasks={onShowTasks}
       context={context}

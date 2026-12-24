@@ -7,17 +7,25 @@ import { checkWebBoot } from "./live-dev-boot-smoke.mjs";
 test("a cold anonymous browser distinguishes a mounted app from boot failures", async (t) => {
   let content;
   let bundleRequests = 0;
+  // How many bundle answers still hold the code from before the promotion.
+  let oldAnswers = 0;
+  let failedAnswers = 0;
   const server = createServer((request, response) => {
     assert.equal(request.headers.cookie, undefined);
     assert.equal(request.headers.authorization, undefined);
     if (request.url === "/entry.bundle") {
       bundleRequests++;
+      if (failedAnswers-- > 0) {
+        response.writeHead(500).end();
+        return;
+      }
       response.writeHead(bundleRequests === 1 ? 503 : 200, {
         "Content-Type": "application/javascript",
       });
       // Simulate a watcher invalidating the graph after the warm-up GET.
-      if (bundleRequests === 3) setTimeout(() => response.end(), 1600);
-      else response.end();
+      const body = oldAnswers-- > 0 ? '"previous"' : '"candidate"';
+      if (bundleRequests === 3) setTimeout(() => response.end(body), 1600);
+      else response.end(body);
       return;
     }
     response.writeHead(200, { "Content-Type": "text/html" });
@@ -37,6 +45,26 @@ test("a cold anonymous browser distinguishes a mounted app from boot failures", 
   // already shows that the late entry bundle was waited for.
   await boot(1400);
   assert.equal(bundleRequests, 3);
+
+  // Metro has not heard of the merge yet: its instant answer is the previous app, which
+  // could never show the marker. The page opens only once the bundle carries it.
+  oldAnswers = 3;
+  await boot(1400);
+  assert.equal(bundleRequests, 8);
+  // Half-way through noticing, Metro cannot resolve a new file. Only a lasting error refuses.
+  failedAnswers = 2;
+  await boot(1400);
+  failedAnswers = Infinity;
+  await assert.rejects(
+    checkWebBoot({ port, nonce: "candidate", errorGraceMs: 300 }),
+    /returned HTTP 500/,
+  );
+  failedAnswers = 0;
+  oldAnswers = Infinity;
+  await assert.rejects(
+    checkWebBoot({ port, nonce: "candidate", noticeTimeoutMs: 300 }),
+    /still serves the previous code/,
+  );
 
   content =
     mounted +

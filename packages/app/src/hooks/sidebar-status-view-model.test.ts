@@ -1,11 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { i18n } from "@/i18n/i18next";
+import type { Agent } from "@/stores/session-store";
+import { STATUS_BUCKET_ORDER } from "@/utils/sidebar-agent-state";
 import type { SidebarWorkspaceEntry } from "./sidebar-workspaces-view-model";
 import {
   buildStatusGroups,
   buildStatusShortcutIndex,
   getStatusBucketLabel,
-  STATUS_BUCKET_ORDER,
+  workspaceRowState,
   type StatusGroup,
 } from "./sidebar-status-view-model";
 
@@ -192,6 +194,65 @@ describe("buildStatusGroups", () => {
       expect(group.rows).toHaveLength(1);
       expect(group.rows[0]?.statusBucket).toBe(group.bucket);
     }
+  });
+});
+
+describe("Spaces that ask nothing of you but are not idle", () => {
+  const at = d("2026-12-20T10:00:00Z");
+  function thread(workspaceId: string, rest: Partial<Agent>): Agent {
+    return {
+      serverId: "srv",
+      id: `${workspaceId}-thread`,
+      workspaceId,
+      status: "idle",
+      turn: { phase: "idle" },
+      parentAgentId: null,
+      archivedAt: null,
+      createdAt: at,
+      updatedAt: at,
+      attentionTimestamp: null,
+      pendingPermissions: [],
+      labels: {},
+      ...rest,
+    } as unknown as Agent;
+  }
+
+  it("stand under Waiting, Usage limit and Unfinished, as their own marks say", () => {
+    const task = { id: "tiles", text: "Order the tiles", completed: false, source: "vorteo" };
+    const question = { id: "q", status: "open", prompt: "Which tile?", blocks: ["tiles"] };
+    const agents = new Map(
+      [
+        thread("bath", { tasks: [task], questions: [question] } as unknown as Partial<Agent>),
+        thread("attic", { tasks: [task] } as unknown as Partial<Agent>),
+        thread("garden", {}),
+        thread("issue", { requiresAttention: true, attentionReason: "finished" }),
+      ].map((agent) => [agent.id, agent]),
+    );
+    const workspaces = [
+      ws({ workspaceKey: "srv:garden", name: "garden" }),
+      ws({ workspaceKey: "srv:attic", name: "attic", statusBucket: "attention" }),
+      { ...ws({ workspaceKey: "srv:roof", name: "roof" }), usageLimitHeld: true as const },
+      // A Factory issue worker's finished turn is not news for the owner.
+      {
+        ...ws({ workspaceKey: "srv:issue", name: "issue" }),
+        factoryIssue: { issue: 7, installation: null },
+      },
+      ws({ workspaceKey: "srv:bath", name: "bath", statusBucket: "attention" }),
+    ];
+    const rowStates = new Map(
+      workspaces.map((workspace) => [
+        workspace.workspaceKey,
+        workspaceRowState({ workspace, agents }),
+      ]),
+    );
+    const groups = buildStatusGroups(workspaces, emptyProjectNames, i18n.t, rowStates);
+    const names = (rows: SidebarWorkspaceEntry[]) => rows.map((row) => row.name).join(", ");
+    expect(groups.map(({ label, rows }) => [label, names(rows)])).toEqual([
+      ["Waiting", "bath"],
+      ["Usage limit", "roof"],
+      ["Unfinished", "attic"],
+      ["Idle", "garden, issue"],
+    ]);
   });
 });
 

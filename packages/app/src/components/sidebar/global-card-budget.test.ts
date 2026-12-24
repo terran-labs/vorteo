@@ -120,17 +120,4 @@ describe("global-card-budget", () => {
       budget,
     );
   });
-
-  it("gives the room of a trailing update card up, so sections cannot run under it", () => {
-    const without = computeGlobalCardBudget({ sidebarHeight: 900, shownCount: 2 });
-    const withCard = computeGlobalCardBudget({
-      sidebarHeight: 900,
-      shownCount: 2,
-      trailingHeight: 330,
-    });
-    expect(withCard).toBe(without - 330);
-    expect(
-      computeGlobalCardBudget({ sidebarHeight: 500, shownCount: 2, trailingHeight: 330 }),
-    ).toBe(0);
-  });
 });

@@ -32,6 +32,11 @@ export interface RevealState {
   /** Threads whose starters were unfolded for them once: one folded since stays folded on a return. */
   startersUnfolded: ReadonlySet<FolderViewThreadKey>;
   toShow: RowToShow | null;
+  /**
+   * The thread that was already open when the app started, as after a reload. Undefined until that
+   * is known, and null once another thread, or this one again, was opened.
+   */
+  openAtStart: FolderViewThreadKey | null | undefined;
 }
 
 const NOTHING_HELD: readonly string[] = [];
@@ -42,7 +47,15 @@ export const NOTHING_SHOWN: RevealState = {
   foldedByHand: new Set(),
   startersUnfolded: new Set(),
   toShow: null,
+  openAtStart: undefined,
 };
+
+/** Notes the thread open when the app starts, and forgets it when another one opens. */
+export function noteOpenAtStart(state: RevealState, open: FolderViewThreadKey | null): RevealState {
+  const { openAtStart } = state;
+  if (openAtStart === null || openAtStart === open) return state;
+  return { ...state, openAtStart: openAtStart === undefined ? open : null };
+}
 
 /**
  * What opening a thread does: the folders above it are held open and its row is to be shown. The
@@ -70,6 +83,7 @@ export function openThread(
     foldedByHand,
     startersUnfolded,
     toShow: keepFolded ? null : { key, top },
+    openAtStart: null,
   };
 }
 
@@ -106,14 +120,11 @@ export function enterSpaceByName(
   },
 ): RevealState {
   const { leaving, isBelow, row } = input;
-  const { startersUnfolded } = state;
   const foldedByHand = new Set([...state.foldedByHand].filter((key) => !isBelow(key)));
-  if (leaving) {
-    return { shown: null, heldOpen: NOTHING_HELD, foldedByHand, startersUnfolded, toShow: row };
-  }
+  const entered = { ...state, foldedByHand, toShow: row, openAtStart: null };
+  if (leaving) return { ...entered, shown: null, heldOpen: NOTHING_HELD };
   const { shown } = state;
-  const heldOpen = shown && isBelow(shown.key) ? shown.folders : state.heldOpen;
-  return { shown, heldOpen, foldedByHand, startersUnfolded, toShow: row };
+  return { ...entered, heldOpen: shown && isBelow(shown.key) ? shown.folders : state.heldOpen };
 }
 
 /** The list is on screen again, as when the phone's drawer opens: the open thread's row is due. */

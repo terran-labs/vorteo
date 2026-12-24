@@ -9222,19 +9222,18 @@ export class Session {
         type: "agent.questions.answer.response",
         payload: { agentId: msg.agentId, requestId: msg.requestId, questions, error },
       });
+    let replied = false;
     try {
       const answer = msg.answer.trim();
       if (!answer) throw new Error("Write an answer before sending it.");
       // Agent bridges, tools and hubs share the daemon credential but never speak for the owner.
       if (!isOwnerAppClient(this.currentClientType()))
         throw new Error("Answer open questions from the Vorteo app.");
-      await ensureUnarchivedAgentLoaded(msg.agentId, {
-        agentManager: this.agentManager,
-        agentStorage: this.agentStorage,
-        logger: this.sessionLogger,
-      });
-      reply(
-        await this.agentManager.answerQuestion(msg.agentId, {
+      // The reply goes out as soon as the answer is saved. Loading the thread and queueing the
+      // answer for it follow; the owner does not wait for either.
+      const questions = await this.agentManager.answerQuestion(
+        msg.agentId,
+        {
           questionId: msg.questionId,
           answer,
           answeredBy: `${this.currentClientType()}:${this.clientId}`,
@@ -9245,10 +9244,30 @@ export class Session {
             ? { attachments: msg.attachments, uploadsHome: this.paseoHome }
             : {}),
           ...(msg.shownFingerprint ? { shownFingerprint: msg.shownFingerprint } : {}),
-        }),
-        null,
+        },
+        {
+          ensureLoaded: () =>
+            ensureUnarchivedAgentLoaded(msg.agentId, {
+              agentManager: this.agentManager,
+              agentStorage: this.agentStorage,
+              logger: this.sessionLogger,
+            }),
+          onSaved: (saved) => {
+            replied = true;
+            reply(saved, null);
+          },
+        },
       );
+      if (!replied) reply(questions, null);
     } catch (error) {
+      if (replied) {
+        // Saved and already acknowledged. The thread's next load or a daemon start queues it.
+        this.sessionLogger.warn(
+          { err: error, agentId: msg.agentId, questionId: msg.questionId },
+          "Open question answer saved; delivery is pending",
+        );
+        return;
+      }
       reply(null, error instanceof Error ? error.message : "The answer could not be saved.");
     }
   }
@@ -13382,6 +13401,7 @@ export class Session {
     agentId: string,
     saved: StoredAgentRecord,
     retryHistory: boolean,
+    polling = false,
   ): {
     loadLegacyRows: () => Promise<
       import("./agent/agent-timeline-store-types.js").AgentTimelineRow[]
@@ -13412,6 +13432,7 @@ export class Session {
             return rows;
           },
           retryHistory,
+          { polling, version: saved.updatedAt },
         ),
       // A thread closed in this process (idle release, upgrade drain) still holds its complete
       // timeline. Serving it keeps the epoch clients follow and the one the thread resumes
@@ -13428,10 +13449,14 @@ export class Session {
     readSaved: (
       saved: StoredAgentRecord,
       registeredProviders: readonly AgentSnapshotPayload["provider"][],
+      polling: boolean,
     ) => Promise<T>;
     readLive: (agent: ManagedAgent) => Promise<T>;
   }): Promise<T> {
     const { agentId, retryHistory, readSaved, readLive } = params;
+    // Read before the first await, while the request's source is current. A bridge or tool that
+    // keeps asking for a history that cannot be read is refused for longer each time.
+    const polling = !isOwnerAppClient(this.currentClientType());
     const { live, record } = await this.readControlTimelineSource(agentId);
     const registeredProviders = this.providerSnapshotManager.listRegisteredProviderIds({
       enabledOnly: true,
@@ -13449,7 +13474,7 @@ export class Session {
       !this.agentManager.hasCompleteRetainedTimeline(agentId);
     if (!live && record && !loadsForHistory) {
       try {
-        return await readSaved(record, registeredProviders);
+        return await readSaved(record, registeredProviders, polling);
       } catch (error) {
         // A thread created and never prompted, or whose transcript is gone, replays nothing.
         // The saved reader refuses that so an account switch never treats a lost transcript
@@ -13467,13 +13492,18 @@ export class Session {
         logger: this.sessionLogger,
       });
     const needsHistory = live ? this.agentManager.needsTimelineHydration(agentId) : Boolean(record);
+    // The stored record names the thread's state whether or not it is loaded, so a load or an
+    // idle release does not restart the growing wait.
     const agent = needsHistory
-      ? await loadTimelineHistory(this.agentManager, agentId, "native", load, retryHistory)
+      ? await loadTimelineHistory(this.agentManager, agentId, "native", load, retryHistory, {
+          polling,
+          version: (record ?? (await this.agentStorage.get(agentId)))?.updatedAt,
+        })
       : await load();
     if (!agent) {
       const latest = await this.agentStorage.get(agentId);
       if (!latest) throw new AgentNotFoundError(agentId);
-      return readSaved(latest, registeredProviders);
+      return readSaved(latest, registeredProviders, polling);
     }
     return readLive(agent);
   }
@@ -13491,11 +13521,11 @@ export class Session {
     return this.resolveControlTimeline({
       agentId,
       retryHistory,
-      readSaved: async (saved, registeredProviders) => {
+      readSaved: async (saved, registeredProviders, polling) => {
         const agentPayload = includeAgent
           ? this.buildStoredAgentPayload(saved, new Set(registeredProviders))
           : null;
-        const savedSource = this.buildSavedTimelineSource(agentId, saved, retryHistory);
+        const savedSource = this.buildSavedTimelineSource(agentId, saved, retryHistory, polling);
         const fetchedControlTimeline = await this.agentManager.fetchSavedTimeline(
           agentId,
           options,

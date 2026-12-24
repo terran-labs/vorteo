@@ -55,6 +55,28 @@ describe("a thread's helpers as an outline", () => {
     expect(buildWorkspaceSubagentTree(agents, "w", "nested")).toBe(EMPTY_ROOT_SUBAGENT_SUMMARY);
   });
 
+  it("tells a helper that waits, or stopped with open tasks, from an idle one", () => {
+    const openTask = { id: "t1", text: "Ship", status: "pending", completed: false } as const;
+    const agents = hostOf([
+      agent("thread"),
+      agent("idle", { parentAgentId: "thread" }),
+      agent("unfinished", { parentAgentId: "thread", tasks: [openTask] }),
+      agent("waiting", { parentAgentId: "thread", tasks: [openTask] }),
+      agent("watched", {
+        workspaceId: "other",
+        createdByAgentId: "waiting",
+        permissionWatchedByCreator: true,
+      }),
+    ]);
+    const tree = buildWorkspaceSubagentTree(agents, "w", "thread");
+    expect(tree.children.map((node) => [node.agentId, node.state])).toEqual([
+      ["waiting", "waiting"],
+      ["unfinished", "unfinished"],
+      ["idle", "done"],
+    ]);
+    expect(tree.highestUrgency).toBe("waiting");
+  });
+
   it("survives a parent loop without walking forever", () => {
     const agents = hostOf([
       agent("thread"),

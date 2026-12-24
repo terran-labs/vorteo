@@ -39,7 +39,11 @@ import {
 } from "@/components/sidebar/workspace-meta-row";
 import { StatusMark } from "@/components/status-mark";
 import { useWorkspaceQueueCount } from "@/message-queue/workspace-queue-count";
-import { useWorkspaceOpenQuestionCount } from "@/open-questions/workspace-count";
+import { useIsLongWait } from "@/open-questions/long-wait";
+import {
+  useWorkspaceOldestQuestion,
+  useWorkspaceOpenQuestionCount,
+} from "@/open-questions/workspace-count";
 import { useWorkspaceSubagentCount } from "@/subagents/workspace-count";
 import {
   ChecklistProgressFlower,
@@ -80,6 +84,7 @@ export interface WorkspaceHoverThreadInfo {
   title: string;
   state: SidebarStatusKeyState;
   openQuestions: number;
+  questionsSince?: string | null;
   quotaResetsAt?: string | null;
   quotaProvider?: string | null;
   migratedFromDev?: boolean;
@@ -276,6 +281,8 @@ function ActivityIconRows({
     workspace.workspaceId,
   );
   const openQuestions = thread ? thread.openQuestions : workspaceOpenQuestions;
+  const workspaceOldest = useWorkspaceOldestQuestion(workspace.serverId, workspace.workspaceId);
+  const longWait = useIsLongWait(thread ? thread.questionsSince : workspaceOldest);
   const queuedMessages = useWorkspaceQueueCount(workspace.serverId, workspace.workspaceId);
   const activeSubagents = useWorkspaceSubagentCount(workspace.serverId, workspace.workspaceId);
   const workspaceChecklistProgress = useWorkspaceChecklistProgress(
@@ -297,6 +304,7 @@ function ActivityIconRows({
       {badgesVisible && openQuestions > 0 ? (
         <IconLegendRow
           label={`${openQuestions} open ${openQuestions === 1 ? "question" : "questions"}`}
+          description={longWait ? "Waiting for you for over 30 minutes." : undefined}
           testID="hover-card-icon-open-questions"
         >
           <ThemedQuestion size={12} uniProps={warningColor} />
@@ -410,7 +418,6 @@ function resolveHoverQuotaHold(
 export function WorkspaceHoverIconRows({
   workspace,
   loading,
-  showProjectIcon,
   showPinMarker = false,
   showThreadFold = false,
   hasFactoryReview = false,
@@ -418,7 +425,6 @@ export function WorkspaceHoverIconRows({
 }: {
   workspace: SidebarWorkspaceEntry;
   loading?: boolean;
-  showProjectIcon?: boolean;
   showPinMarker?: boolean;
   /**
    * Whether the row this card belongs to has the thread count that folds its threads out. Only
@@ -433,11 +439,10 @@ export function WorkspaceHoverIconRows({
     serverId: workspace.serverId,
     workspaceId: workspace.workspaceId,
     bucket: loading ? "running" : workspace.statusBucket,
+    factoryWorker: workspace.factoryIssue !== undefined,
   });
-  // A row shown with its project icon reports the workspace's own status, without the wait.
-  const shown = showProjectIcon && state === "waiting" ? workspace.statusBucket : state;
-  // The row draws the held clock from the Host's report before threads load; the card follows it.
-  const workspaceCurrent = shown === "done" && workspace.usageLimitHeld ? "quota_held" : shown;
+  // The row draws the held clock from the Host's report first; the card follows it.
+  const workspaceCurrent = workspace.usageLimitHeld && !loading ? "quota_held" : state;
   const current = thread ? thread.state : workspaceCurrent;
   // The sidebar entry carries only whether it is held; the Host's hold names the account.
   const workspaceQuotaHold = useSessionStore(

@@ -1037,6 +1037,12 @@ export const en = {
         existing: "The destination already has a goal. Check it before continuing.",
         unavailable: "Could not transfer the goal. Check the original account before continuing.",
       },
+      notKept: {
+        mode: "{{to}} does not offer the permission mode {{name}}, so the thread uses that account's default.",
+        thinking:
+          "{{to}} does not offer the thinking level {{name}} for this model, so the thread uses the default.",
+        feature: "{{to}} does not offer {{name}}, so this thread no longer has it.",
+      },
       confirm: {
         title: "Switch to {{name}}",
         lead: {
@@ -1833,7 +1839,10 @@ export const en = {
     header: {
       actions: {
         workspaceActions: "Thread actions",
+        workspaceTools: "Thread tools",
         workspaceActionsUnhealthy: "Thread actions, a service is unhealthy",
+        workspaceActionsRunning: "Thread actions, a script is running",
+        workspaceActionsChanged: "Thread actions, files have changed",
         newAgent: "New thread",
         newTerminal: "New terminal",
         newBrowser: "New browser tab",
@@ -2375,7 +2384,13 @@ export const en = {
       started_other: "Started {{count}} threads",
       needYou: "{{count}} need you",
       working: "{{count}} working",
-      finished: "{{count}} finished",
+      done: "Done",
+      finished: "Done · {{count}}",
+      showMore: "Show {{count}} more",
+      showFewer: "Show fewer",
+      filterNeedYou: "Needs you",
+      filterWorking: "Working",
+      filterAll: "All",
       showFinished: "Show finished threads",
       hideFinished: "Hide finished threads",
       archiveFinished: "Archive finished threads",
@@ -4567,6 +4582,10 @@ export const en = {
         typedQuestions: {
           title: "Find questions typed in a reply",
           hint: "Off by default. When an agent asks you something only in its reply, it is added to your open questions. This takes at most one short model call per turn.",
+        },
+        bypassApprovals: {
+          title: "Approve harmless commands in Bypass mode",
+          hint: "On by default. Claude Code sometimes stops a command it cannot fully read. When nothing in it deletes, it runs and the thread notes it. Commands that may delete still ask you.",
         },
       },
       workspaces: {

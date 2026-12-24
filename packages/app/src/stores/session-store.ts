@@ -53,6 +53,7 @@ import {
   buildWorkspaceAgentActivityIndex,
   type WorkspaceAgentActivity,
 } from "@/utils/workspace-agent-activity";
+import { applyHeldAnswers } from "@/open-questions/held-answers";
 import {
   resolveTurnPresentation,
   TURN_LIVENESS_IDLE,
@@ -1619,10 +1620,11 @@ export const useSessionStore = create<SessionStore>()(
           if (!session) {
             return prev;
           }
-          const nextAgents = typeof agents === "function" ? agents(session.agents) : agents;
-          if (session.agents === nextAgents) {
+          const updated = typeof agents === "function" ? agents(session.agents) : agents;
+          if (session.agents === updated) {
             return prev;
           }
+          const nextAgents = applyHeldAnswers(serverId, updated);
           return {
             ...prev,
             sessions: {
@@ -1646,10 +1648,11 @@ export const useSessionStore = create<SessionStore>()(
           if (!session) {
             return prev;
           }
-          const nextAgents = typeof agents === "function" ? agents(session.agentDetails) : agents;
-          if (session.agentDetails === nextAgents) {
+          const updated = typeof agents === "function" ? agents(session.agentDetails) : agents;
+          if (session.agentDetails === updated) {
             return prev;
           }
+          const nextAgents = applyHeldAnswers(serverId, updated);
           return {
             ...prev,
             sessions: {

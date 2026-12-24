@@ -216,6 +216,7 @@ const IdleRow = memo(function IdleRow({
             serverId={workspace.serverId}
             workspaceId={workspace.workspaceId}
             bucket={workspace.statusBucket}
+            factoryWorker={workspace.factoryIssue !== undefined}
             muted
           />
         </View>

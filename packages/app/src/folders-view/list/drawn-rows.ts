@@ -11,6 +11,7 @@ import {
   type FolderListRow,
   type FolderTreeThreadNode,
   type FolderViewThreadRow,
+  type StartedThreadFilter,
 } from "@/folders-view/model/rows";
 import type { TreeFolder } from "@/folders-view/model/tree-wire";
 import type {
@@ -77,6 +78,8 @@ interface ThreadsBelow {
   count: number;
   needYou: number;
   working: number;
+  /** What waits for the owner in the threads under it, at any depth; its own is on its row already. */
+  questionsBelow: number;
   /**
    * The thread's own state or, while it is folded, the most urgent one among it and the threads
    * under it, so a folded thread never hides one that waits for the owner.
@@ -107,8 +110,29 @@ export interface DrawnFinishedRow extends DrawnRow {
   open: boolean;
 }
 
+/** The choices at the top of an open starter with many threads. */
+export interface DrawnFilterRow extends DrawnRow {
+  kind: "filter";
+  starterKey: string;
+  filter: StartedThreadFilter;
+  all: number;
+  needYou: number;
+  working: number;
+}
+
+/** The line that shows the rest of one group under a starter, or takes them back. */
+export interface DrawnMoreRow extends DrawnRow {
+  kind: "more";
+  hidden: number;
+}
+
 /** One row with everything it draws. Every field is compared, so a row is new only when it changed. */
-export type DrawnFolderListRow = DrawnFolderRow | DrawnThreadRow | DrawnFinishedRow;
+export type DrawnFolderListRow =
+  | DrawnFolderRow
+  | DrawnThreadRow
+  | DrawnFinishedRow
+  | DrawnFilterRow
+  | DrawnMoreRow;
 
 export interface OpenThreadInList {
   selection: ActiveWorkspaceSelection | null;
@@ -141,7 +165,7 @@ function threadsBelow(
 ): ThreadsBelow {
   const own = node.thread.row.state;
   if (node.helpers.length === 0) {
-    return { fold: null, count: 0, needYou: 0, working: 0, state: own };
+    return { fold: null, count: 0, needYou: 0, working: 0, questionsBelow: 0, state: own };
   }
   let fold: ThreadsBelow["fold"] = openedThreads[key] === true ? "open" : "folded";
   if (key === focusedThread?.key) fold = "focused";
@@ -153,6 +177,8 @@ function threadsBelow(
     count: states.length,
     needYou: states.filter(threadWantsYou).length,
     working: states.filter((state) => state === "running").length,
+    // Each thread's count already holds what is under it.
+    questionsBelow: node.helpers.reduce((sum, helper) => sum + (helper.thread.ownerWait ?? 0), 0),
     state: fold === "folded" ? rollUpFolderStatus([own, ...states]) : own,
   };
 }
@@ -204,6 +230,11 @@ export function drawFolderRows(input: DrawFolderRowsInput): DrawnFolderListRow[]
       const { under: starterKey, threads, open } = row;
       return { kind: "finished", key, depth, level, starterKey, threads, open };
     }
+    if (row.kind === "filter") {
+      const { under: starterKey, filter, counts } = row;
+      return { kind: "filter", key, depth, level, starterKey, filter, ...counts };
+    }
+    if (row.kind === "more") return { kind: "more", key, depth, level, hidden: row.hidden };
     const { thread, pinned } = row.node;
     const placeKey = marks.threads.has(key) ? thread.directoryKey : null;
     const workspace = input.workspaceBySpaceKey.get(`${thread.serverId}:${thread.spaceId}`);
