@@ -117,8 +117,13 @@ const answeredMark = () => page.getByTestId("task-card-icon-questionsAnswered");
 
 it("leaves a question another thread still reviews out of the count waiting for the owner", async () => {
   const kitchen = thread("kitchen", [question("own")]);
-  mountCard([{ ...kitchen, triageQuestions: [question("under-review")] }]);
-  await expect.element(page.getByTestId("open-questions-count")).toHaveTextContent("1");
+  // The thread beneath lends the question that waits for the owner, and not the one under review.
+  const tiles = {
+    ...thread("tiles", [question("beneath"), question("reviewed", { audience: "supervisor" })]),
+    parentAgentId: "kitchen",
+  };
+  mountCard([{ ...kitchen, triageQuestions: [question("under-review")] }, tiles]);
+  await expect.element(page.getByTestId("open-questions-count")).toHaveTextContent(/^2$/);
 
   mountCard([{ ...kitchen, questions: [], triageQuestions: [question("under-review")] }]);
   await expect.element(page.getByTestId("open-questions-count")).not.toBeInTheDocument();
