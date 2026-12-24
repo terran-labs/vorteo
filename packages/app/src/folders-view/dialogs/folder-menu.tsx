@@ -24,6 +24,7 @@ import type {
   SidebarProjectEntry,
   SidebarWorkspaceEntry,
 } from "@/hooks/sidebar-workspaces-view-model";
+import { useSidebarWorkspacePinController } from "@/hooks/use-sidebar-workspace-pin";
 import type { Theme } from "@/styles/theme";
 import { useSidebarFocusAction } from "@/sidebar-focus/context";
 import { useActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
@@ -64,8 +65,6 @@ interface FolderMenuProps {
   actions: FolderSidebarActions;
   onRequest: (request: FolderMenuRequest) => void;
   onFailed?: (item: FolderMenuItemId) => void;
-  /** What Unpin does where something other than the folder is pinned, as a Space in Pinned is. */
-  onUnpin?: () => void;
   /** The Project this folder stands for: its settings join the menu. */
   project?: SidebarProjectEntry;
   /** The Space this folder stands for, while the sidebar lists it: its own actions join the menu. */
@@ -161,6 +160,12 @@ function SpaceFolderMenu({
     canPin: false,
     onToggleWorkspacePin: NO_PIN,
   });
+  const toggleSpacePin = useSidebarWorkspacePinController();
+  // Unpinning the Space takes the pin of this folder along.
+  const unpin = useMemo(
+    () => (space.pinnedAt == null ? undefined : () => toggleSpacePin(space)),
+    [space, toggleSpacePin],
+  );
   const session = useWorkspaceSessionMenu(space.serverId, space.workspaceId);
   const labelTarget = useMemo(
     () => ({
@@ -174,7 +179,7 @@ function SpaceFolderMenu({
   return (
     <>
       {session.sheet}
-      <FolderMenuView {...props} pages={pages}>
+      <FolderMenuView {...props} onUnpin={unpin} pages={pages}>
         <WorkspaceMenuItems
           surface="dropdown"
           spaceActionsOnly
@@ -209,6 +214,8 @@ interface FolderMenuContentProps extends Omit<
 }
 
 interface FolderMenuViewProps extends Omit<FolderMenuContentProps, "space"> {
+  /** What Unpin does where the folder's Space is pinned too. */
+  onUnpin?: () => void;
   /** The Space's own actions, drawn before Delete folder. */
   children?: ReactNode;
   pages?: readonly MenuPageDefinition[];

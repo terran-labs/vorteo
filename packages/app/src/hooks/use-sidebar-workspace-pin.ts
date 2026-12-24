@@ -2,6 +2,8 @@ import { useCallback } from "react";
 import { useTranslation } from "react-i18next";
 import { useMutation } from "@tanstack/react-query";
 import { useToast } from "@/contexts/toast-context";
+import { treeFolderIdForSpace } from "@/folders-view/model/tree-wire";
+import { unpinFolder } from "@/folders-view/state/unpin-folder";
 import type { SidebarWorkspaceEntry } from "@/hooks/use-sidebar-workspaces-list";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 
@@ -53,7 +55,11 @@ export function useSidebarWorkspacePinController(): ToggleSidebarWorkspacePin {
         return;
       }
       pendingWorkspaceKeys.add(workspace.workspaceKey);
-      mutate({ workspace, pinned: workspace.pinnedAt == null });
+      const pinned = workspace.pinnedAt == null;
+      // Setting the folders up copied this pin onto the workspace's own folder, and Pinned lists
+      // the two as one.
+      if (!pinned) unpinFolder(treeFolderIdForSpace(workspace.serverId, workspace.workspaceId));
+      mutate({ workspace, pinned });
     },
     [mutate],
   );

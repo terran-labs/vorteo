@@ -11,10 +11,8 @@ import {
 } from "@/components/ui/context-menu";
 import { isWeb } from "@/constants/platform";
 import { UNPIN_LABEL } from "@/folders-view/dialogs/words";
-import { setFolderPinnedPatch } from "@/folders-view/model/actions";
 import type { FolderListRow, FolderTree } from "@/folders-view/model/rows";
 import {
-  readTreeState,
   treeFolderEntry,
   treeFolderIdForSpace,
   treeThreadEntry,
@@ -24,13 +22,11 @@ import type { SidebarWorkspaceEntry } from "@/hooks/sidebar-workspaces-view-mode
 import type { PinnedSidebarThread } from "@/hooks/use-sidebar-thread-pins";
 import { useSidebarWorkspacePinController } from "@/hooks/use-sidebar-workspace-pin";
 import { useSidebarFocusStore } from "@/sidebar-focus/store";
-import { useSidebarFolderStore } from "@/sidebar-folders/store";
-import { commitSidebarPatch } from "@/sidebar-state/local";
 import { navigateToWorkspace } from "@/stores/navigation-active-workspace-store";
 import type { Theme } from "@/styles/theme";
 import { useFolderSidebar } from "../state/folder-sidebar-provider";
 import type { FolderSidebarThread } from "../state/folder-view-threads";
-import { isFolderSetupInFlight } from "../state/use-folder-setup";
+import { unpinFolder } from "../state/unpin-folder";
 import {
   createDrawnRowKeeper,
   drawFolderRows,
@@ -130,16 +126,6 @@ function threadRowOf(tree: Tree, pin: PinnedSidebarThread): Row {
   };
 }
 
-function unpinFolder(folderId: string): void {
-  // Folder edits wait while the sidebar's folders are still being set up, as in the folder menu.
-  if (isFolderSetupInFlight()) return;
-  const patch = setFolderPinnedPatch(readTreeState(useSidebarFolderStore.getState()), {
-    folderId,
-    pinned: false,
-  });
-  if (patch) commitSidebarPatch(patch);
-}
-
 interface PinnedFolderLineProps {
   row: DrawnFolderRow;
   selected: boolean;
@@ -230,7 +216,9 @@ const PinnedFolder = memo(function PinnedFolder({
       ancestors: [],
     });
   }, [id]);
-  const unpin = useCallback(() => unpinFolder(id), [id]);
+  const unpin = useCallback(() => {
+    unpinFolder(id);
+  }, [id]);
   const renderMenu = useCallback(
     (state: { open: boolean; onOpenChange: (open: boolean) => void }) =>
       renderFolderMenu({ ...row, hasChildren: false }, state),
@@ -276,8 +264,8 @@ const PinnedSpace = memo(function PinnedSpace({
   }, [entry, togglePin]);
   const renderMenu = useCallback(
     (state: { open: boolean; onOpenChange: (open: boolean) => void }) =>
-      renderFolderMenu({ ...row, hasChildren: false }, state, unpin),
-    [renderFolderMenu, row, unpin],
+      renderFolderMenu({ ...row, hasChildren: false }, state),
+    [renderFolderMenu, row],
   );
   const newButton = useMemo(
     () => (hasFolder ? renderNewButton(row.folder.id) : null),

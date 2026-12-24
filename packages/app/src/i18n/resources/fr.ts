@@ -1880,6 +1880,13 @@ export const fr: TranslationResources = {
     pinned: {
       title: "Épinglés",
     },
+    listHeader: {
+      folders: "Dossiers",
+      showPinned: "Afficher les épinglés",
+      hidePinned: "Masquer les épinglés",
+      showStatus: "Afficher par statut",
+      showFolders: "Afficher les dossiers",
+    },
     host: {
       noHost: "Aucun hôte",
       switchTitle: "Changer d’hôte",

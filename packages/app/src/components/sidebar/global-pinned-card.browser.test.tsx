@@ -1,15 +1,17 @@
-import React, { act } from "react";
+import React, { act, Profiler } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, expect, test, vi } from "vitest";
 import { page } from "vitest/browser";
 import { PortalProvider } from "@gorhom/portal";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { FloatingPanelPortalHost } from "@/components/ui/floating-panel-portal";
+import { THREAD_FOLDER_ID_LABEL } from "@getpaseo/protocol/agent-labels";
 import { ToastProvider } from "@/contexts/toast-context";
 import { usePanelStore } from "@/stores/panel-store";
 import { useSessionStore, type Agent } from "@/stores/session-store";
 import { EMPTY_SIDEBAR_FOLDER_STATE, useSidebarFolderStore } from "@/sidebar-folders/store";
 import { useSidebarFocusStore } from "@/sidebar-focus/store";
+import { treeFolderIdForSpace } from "@/folders-view/model/tree-wire";
 import { FolderSidebarProvider } from "@/folders-view/state/folder-sidebar-provider";
 import {
   createSidebarWorkspaceEntry,
@@ -18,7 +20,9 @@ import {
 import {
   THREAD_PINNED_AT_LABEL,
   usePinnedThreadOptimisticStore,
+  type PinnedSidebarThread,
 } from "@/hooks/use-sidebar-thread-pins";
+import { PinnedGroups } from "./pinned-rows";
 import { SidebarNavRows } from "./sidebar-nav-rows";
 import { SidebarGlobalCards } from "./global-cards";
 
@@ -39,7 +43,10 @@ vi.mock("expo-router", () => {
   };
 });
 
-const updateAgent = vi.hoisted(() => vi.fn(async () => undefined));
+const { updateAgent, setWorkspacePinned } = vi.hoisted(() => ({
+  updateAgent: vi.fn(async () => undefined),
+  setWorkspacePinned: vi.fn(async () => undefined),
+}));
 
 vi.mock("@/runtime/host-runtime", () => ({
   getHostRuntimeStore: () => {
@@ -52,7 +59,7 @@ vi.mock("@/runtime/host-runtime", () => ({
       subscribeAll: () => unsubscribe,
       subscribeHostList: () => unsubscribe,
       acquireDirectoryDemand: () => unsubscribe,
-      getClient: () => ({ updateAgent }),
+      getClient: () => ({ updateAgent, setWorkspacePinned }),
     };
   },
   getHostRuntimeConnectionStatusSince: () => null,
@@ -80,7 +87,7 @@ const model = vi.hoisted(() => {
   return {
     allProjects: [],
     projects: [],
-    pinnedGroups: { pinnedChats: [] },
+    pinnedGroups: { pinnedChats: [] as SidebarWorkspaceEntry[] },
     workspaceEntriesByKey: spaces,
     allWorkspaceEntriesByKey: spaces,
   };
@@ -114,6 +121,8 @@ const space = createSidebarWorkspaceEntry({
 let mount: HTMLDivElement | undefined;
 let root: Root | undefined;
 const initialSessions = useSessionStore.getState().sessions;
+const NO_PINS: never[] = [];
+const onPinnedDrawn = vi.fn();
 const initialExpanded = { ...usePanelStore.getState().supportingCardExpanded };
 
 afterEach(async () => {
@@ -124,6 +133,7 @@ afterEach(async () => {
   useSessionStore.setState({ sessions: initialSessions });
   usePinnedThreadOptimisticStore.getState().reset();
   model.workspaceEntriesByKey.clear();
+  model.pinnedGroups.pinnedChats = [];
   usePanelStore.setState({ supportingCardExpanded: initialExpanded });
   vi.clearAllMocks();
 });
@@ -163,19 +173,19 @@ function rightClick(element: Element): Promise<MouseEvent> {
   });
 }
 
-async function renderSidebarTop(threads: Agent[] = []) {
+async function renderSidebarTop(threads: Agent[] = [], pinnedFolderId = "folder-1") {
   await page.viewport(1280, 800);
   useSidebarFolderStore.setState({
     ...EMPTY_SIDEBAR_FOLDER_STATE,
     treeFolders: {
-      "folder-1": {
-        id: "folder-1",
+      [pinnedFolderId]: {
+        id: pinnedFolderId,
         name: "Release work",
         parentId: null,
         createdAt: "2026-12-20T00:00:00.000Z",
       },
     },
-    treePinned: { "folder-1": true },
+    treePinned: { [pinnedFolderId]: true },
   });
   const askingAgent = thread("agent-1", {
     title: "Check deploy",
@@ -193,10 +203,13 @@ async function renderSidebarTop(threads: Agent[] = []) {
       },
     ],
   });
+  useSessionStore.getState().initializeSession("host-1", null);
+  const session = useSessionStore.getState().sessions["host-1"]!;
   useSessionStore.setState({
     sessions: {
       ...initialSessions,
       "host-1": {
+        ...session,
         agents: new Map([askingAgent, ...threads].map((agent) => [agent.id, agent])),
         hasHydratedAgents: true,
         agentDetails: new Map(),
@@ -234,6 +247,101 @@ async function renderSidebarTop(threads: Agent[] = []) {
     ),
   );
 }
+
+const treeFolder = (id: string, name: string) => ({
+  id,
+  name,
+  parentId: null,
+  createdAt: "2026-12-20T00:00:00.000Z",
+});
+
+/** What a message does to a thread's record: new objects, whether or not they say something new. */
+function receiveThread(labels: Record<string, string>): void {
+  const at = new Date("2026-12-22T00:00:00.000Z");
+  const agent: Agent = {
+    serverId: "host-1",
+    id: "agent-1",
+    workspaceId: "ws-1",
+    parentAgentId: null,
+    provider: "claude",
+    status: "idle",
+    turn: { phase: "idle", cancellationRequestId: null },
+    createdAt: at,
+    updatedAt: at,
+    lastUserMessageAt: null,
+    lastActivityAt: at,
+    capabilities: {
+      supportsStreaming: true,
+      supportsSessionPersistence: true,
+      supportsDynamicModes: false,
+      supportsMcpServers: false,
+      supportsReasoningStream: false,
+      supportsToolInvocations: false,
+    },
+    currentModeId: null,
+    availableModes: [],
+    pendingPermissions: [],
+    persistence: null,
+    title: "Plan the beds",
+    cwd: "/work",
+    model: null,
+    labels,
+  };
+  useSessionStore.getState().setAgents("host-1", new Map([["agent-1", agent]]));
+}
+
+test("Pinned is not drawn again by a message, and follows its thread to another folder", async () => {
+  await page.viewport(1280, 800);
+  useSidebarFolderStore.setState({
+    ...EMPTY_SIDEBAR_FOLDER_STATE,
+    treeFolders: { garden: treeFolder("garden", "Garden"), roof: treeFolder("roof", "Roof") },
+  });
+  useSessionStore.getState().initializeSession("host-1", null);
+  receiveThread({ [THREAD_FOLDER_ID_LABEL]: "garden" });
+  const threads = [
+    {
+      key: "host-1:agent-1",
+      serverId: "host-1",
+      agentId: "agent-1",
+      workspaceId: "ws-1",
+      workspaceKey: "host-1:ws-1",
+      projectViewKey: "project-1",
+      projectName: "House",
+      workspaceEntry: { title: "House", projectName: "House" },
+      title: "Plan the beds",
+      state: "done",
+      openQuestions: 0,
+      pinnedAt: "2026-12-22T00:00:00.000Z",
+    } as unknown as PinnedSidebarThread,
+  ];
+  mount = document.createElement("div");
+  document.body.appendChild(mount);
+  const componentRoot = createRoot(mount);
+  root = componentRoot;
+  await act(async () =>
+    componentRoot.render(
+      <QueryClientProvider client={new QueryClient()}>
+        <ToastProvider>
+          <Profiler id="pinned" onRender={onPinnedDrawn}>
+            <PinnedGroups folders={NO_PINS} workspaces={NO_PINS} threads={threads} />
+          </Profiler>
+        </ToastProvider>
+      </QueryClientProvider>,
+    ),
+  );
+  await expect.element(page.getByTestId("global-pinned-group-folder:garden")).toBeVisible();
+
+  // Rows measure themselves once they are on the page; that is not the message's doing.
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  });
+  onPinnedDrawn.mockClear();
+  await act(async () => receiveThread({ [THREAD_FOLDER_ID_LABEL]: "garden" }));
+  expect(onPinnedDrawn).not.toHaveBeenCalled();
+
+  await act(async () => receiveThread({ [THREAD_FOLDER_ID_LABEL]: "roof" }));
+  await expect.element(page.getByTestId("global-pinned-group-folder:roof")).toBeVisible();
+});
 
 test("renders Pinned as a collapsible top section matching History, Schedules, and Open questions font sizes", async () => {
   await renderSidebarTop();
@@ -297,6 +405,23 @@ test("right click on a pinned folder offers Unpin, which takes it out of Pinned"
 
   await page.getByTestId("global-pinned-folder-context-folder-1-unpin").click();
   await expect.poll(() => useSidebarFolderStore.getState().treePinned?.["folder-1"]).not.toBe(true);
+});
+
+test("a workspace pinned with its own folder is listed once, and Unpin clears both pins", async () => {
+  const pinned = { ...space, pinnedAt: "2026-12-20T00:00:00.000Z" };
+  model.workspaceEntriesByKey.set(space.workspaceKey, pinned);
+  model.pinnedGroups.pinnedChats = [pinned];
+  const ownFolder = treeFolderIdForSpace("host-1", "ws-1");
+  await renderSidebarTop([], ownFolder);
+
+  const row = page.getByTestId("global-pinned-workspace-host-1:ws-1");
+  await expect.element(row).toBeVisible();
+  expect(page.getByTestId(`global-pinned-folder-${ownFolder}`).query()).toBeNull();
+
+  await rightClick(row.element());
+  await page.getByTestId("global-pinned-workspace-context-host-1:ws-1-unpin").click();
+  await expect.poll(() => setWorkspacePinned.mock.calls).toEqual([["ws-1", false]]);
+  expect(useSidebarFolderStore.getState().treePinned?.[ownFolder]).not.toBe(true);
 });
 
 test("a pinned thread counts the threads it started without folding them out, and right click unpins it", async () => {

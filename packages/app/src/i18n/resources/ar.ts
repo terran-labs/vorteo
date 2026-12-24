@@ -1851,6 +1851,13 @@ export const ar: TranslationResources = {
     pinned: {
       title: "المثبتة",
     },
+    listHeader: {
+      folders: "المجلدات",
+      showPinned: "إظهار المثبتة",
+      hidePinned: "إخفاء المثبتة",
+      showStatus: "العرض حسب الحالة",
+      showFolders: "إظهار المجلدات",
+    },
     host: {
       noHost: "لا مضيف",
       switchTitle: "تبديل المضيف",

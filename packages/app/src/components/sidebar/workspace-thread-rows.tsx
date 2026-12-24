@@ -364,7 +364,7 @@ export function PinnedThreadLines({
   );
 }
 
-function PinnedThreadLine({
+export function PinnedThreadLine({
   thread,
   indentLevel,
   onBeforeNavigate,

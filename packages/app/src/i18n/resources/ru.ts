@@ -1888,6 +1888,13 @@ export const ru: TranslationResources = {
     pinned: {
       title: "Закреплённые",
     },
+    listHeader: {
+      folders: "Папки",
+      showPinned: "Показать закреплённые",
+      hidePinned: "Скрыть закреплённые",
+      showStatus: "Показать по статусу",
+      showFolders: "Показать папки",
+    },
     host: {
       noHost: "Нет хоста",
       switchTitle: "Сменить хост",

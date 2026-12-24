@@ -1898,6 +1898,13 @@ export const ptBR: TranslationResources = {
     pinned: {
       title: "Fixados",
     },
+    listHeader: {
+      folders: "Pastas",
+      showPinned: "Mostrar fixados",
+      hidePinned: "Ocultar fixados",
+      showStatus: "Mostrar por status",
+      showFolders: "Mostrar pastas",
+    },
     host: {
       noHost: "Nenhum host",
       switchTitle: "Trocar host",

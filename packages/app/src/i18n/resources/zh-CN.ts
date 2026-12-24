@@ -1883,6 +1883,13 @@ export const zhCN: TranslationResources = {
     pinned: {
       title: "已置顶",
     },
+    listHeader: {
+      folders: "文件夹",
+      showPinned: "显示已置顶",
+      hidePinned: "隐藏已置顶",
+      showStatus: "按状态显示",
+      showFolders: "显示文件夹",
+    },
     host: {
       noHost: "没有 Host",
       switchTitle: "切换 Host",

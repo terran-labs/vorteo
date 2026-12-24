@@ -201,7 +201,7 @@ function useTidyBlock(setupInFlight: boolean): TidyBlock | null {
 }
 
 /** The sidebar's New > Thread: the start sheet as the existing New control opens it, in a folder. */
-function useStartThreadInFolder(onBeforeNavigate?: () => void) {
+export function useStartThreadInFolder(onBeforeNavigate?: () => void) {
   const selection = useActiveWorkspaceSelection();
   const serverId = selection?.serverId ?? null;
   const workspace = useWorkspace(serverId, selection?.workspaceId ?? null);
@@ -413,8 +413,6 @@ export interface FolderRowControls {
   renderFolderMenu: (
     row: FolderMenuRow,
     state?: { open: boolean; onOpenChange: (open: boolean) => void },
-    /** What Unpin does where something other than the folder is pinned. */
-    onUnpin?: () => void,
   ) => ReactNode;
   renderNewButton: (parentId: string | null) => ReactNode;
   renderThreadMenu: (row: DrawnThreadRow, title: string, state: FolderThreadMenuState) => ReactNode;
@@ -589,7 +587,6 @@ export function useFolderRowControls({
     (
       { project, space, hasPlace, folder, pinned, hasChildren, collapsed }: FolderMenuRow,
       state?: { open: boolean; onOpenChange: (open: boolean) => void },
-      onUnpin?: () => void,
     ) => (
       <FolderMenu
         folder={folder}
@@ -600,7 +597,6 @@ export function useFolderRowControls({
         actions={menuActions}
         onRequest={handlers.onMenuRequest}
         onFailed={onFailed}
-        onUnpin={onUnpin}
         project={project}
         space={space}
         open={state?.open}
