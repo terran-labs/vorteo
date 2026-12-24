@@ -30,6 +30,7 @@ import { resolveShortcutKeysForAction } from "@/keyboard/keyboard-shortcuts";
 import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
 import { usePanelStore } from "@/stores/panel-store";
 import { useSidebarViewStore } from "@/stores/sidebar-view-store";
+import { THREAD_SECTION_TITLES, useHasThreadSections } from "@/components/sidebar/thread-sections";
 import { setSidebarViewMode } from "@/folders-view/directories/view-mode";
 import { buildViewModeContributions } from "@/folders-view/directories/view-mode-contribution";
 import { VIEW_MODE_WORDS } from "@/folders-view/directories/words";
@@ -143,6 +144,7 @@ export function CommandCenterRootActions() {
   // each time host filters are reconciled.
   const groupMode = useSidebarViewStore((state) => state.groupMode);
   const setGroupMode = useSidebarViewStore((state) => state.setGroupMode);
+  const threadSections = useHasThreadSections();
   const threadFoldersSupported = useThreadFoldersSupported();
   const sidebarStructure = useSidebarStructure();
   const isCompact = useIsCompactFormFactor();
@@ -367,8 +369,12 @@ export function CommandCenterRootActions() {
         groupMode,
         labels: {
           section: t("shell.commandCenter.actions"),
-          groupByProject: t("shell.commandCenter.groupByProject"),
-          groupByStatus: t("shell.commandCenter.groupByStatus"),
+          groupByProject: threadSections
+            ? `Show ${THREAD_SECTION_TITLES.all.toLowerCase()}`
+            : t("shell.commandCenter.groupByProject"),
+          groupByStatus: threadSections
+            ? `Show ${THREAD_SECTION_TITLES.active.toLowerCase()}`
+            : t("shell.commandCenter.groupByStatus"),
         },
         icons: { project: FolderIcon, status: CircleDashedIcon },
         setGroupMode,
@@ -400,6 +406,7 @@ export function CommandCenterRootActions() {
     setGroupMode,
     setShortcutsDialogOpen,
     settingsRoute,
+    threadSections,
     shortcutPlatform,
     shortcutsAvailable,
     sidebarStructure,

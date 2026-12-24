@@ -373,8 +373,25 @@ function escalatedToOwner(request: AgentPermissionRequest): boolean {
 }
 
 /**
- * Every pending approval the owner has to answer, across hosts: tool, plan, mode and other kinds. Only hosts that record
- * creators take part; elsewhere approvals stay in their own threads, as before.
+ * The pending requests on one thread that are the owner's to answer. A provider's own question
+ * prompt counts like any other kind: nothing else lists it outside its thread, so leaving it out
+ * would hide a waiting question from the owner. The global list, its count and the sidebar's
+ * waiting flag all read this one rule.
+ */
+export function ownerPendingRequests(
+  agent: Pick<Agent, "id"> & Partial<Pick<Agent, "pendingPermissions">>,
+  agents: ReadonlyMap<string, RoutingAgent>,
+): AgentPermissionRequest[] {
+  const pending = agent.pendingPermissions ?? [];
+  if (pending.length === 0) return [];
+  if (approvalBelongsToOwner(agent.id, agents)) return pending;
+  return pending.filter((request) => escalatedToOwner(request) || isBypassSafetyStop(request));
+}
+
+/**
+ * Every pending approval the owner has to answer, across hosts: tool, plan, mode, a provider's
+ * own question prompt and other kinds. Only hosts that record creators take part; elsewhere
+ * approvals stay in their own threads, as before.
  */
 export function collectThreadApprovals(hosts: readonly QuestionHostInput[]): ThreadApproval[] {
   const approvals: ThreadApproval[] = [];
@@ -384,15 +401,7 @@ export function collectThreadApprovals(hosts: readonly QuestionHostInput[]): Thr
     const byId = new Map(agents.map((agent) => [agent.id, agent]));
     for (const agent of agents) {
       if (agent.archivedAt || host.pendingArchive.has(agent.id)) continue;
-      // Every kind except a question blocks the thread the same way; questions have their own card.
-      const blocking = (agent.pendingPermissions ?? []).filter(
-        (request) => request.kind !== "question",
-      );
-      if (blocking.length === 0) continue;
-      const ownersThread = approvalBelongsToOwner(agent.id, byId);
-      const requests = ownersThread
-        ? blocking
-        : blocking.filter((request) => escalatedToOwner(request) || isBypassSafetyStop(request));
+      const requests = ownerPendingRequests(agent, byId);
       if (requests.length === 0) continue;
       const workspace = agent.workspaceId ? host.workspaces.get(agent.workspaceId) : undefined;
       const modeLabel = agent.currentModeId

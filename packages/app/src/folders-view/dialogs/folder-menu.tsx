@@ -64,6 +64,8 @@ interface FolderMenuProps {
   actions: FolderSidebarActions;
   onRequest: (request: FolderMenuRequest) => void;
   onFailed?: (item: FolderMenuItemId) => void;
+  /** What Unpin does where something other than the folder is pinned, as a Space in Pinned is. */
+  onUnpin?: () => void;
   /** The Project this folder stands for: its settings join the menu. */
   project?: SidebarProjectEntry;
   /** The Space this folder stands for, while the sidebar lists it: its own actions join the menu. */
@@ -221,6 +223,7 @@ function FolderMenuView({
   actions,
   onRequest,
   onFailed,
+  onUnpin,
   settingsTarget = null,
   children,
   pages,
@@ -287,7 +290,9 @@ function FolderMenuView({
           break;
         case "pin":
         case "unpin":
-          if (!actions.setFolderPinned({ folderId: id, pinned: kind === "pin" })) onFailed?.(kind);
+          if (kind === "unpin" && onUnpin) onUnpin();
+          else if (!actions.setFolderPinned({ folderId: id, pinned: kind === "pin" }))
+            onFailed?.(kind);
           break;
         case "clear-place":
           if (!actions.setFolderPlace(id, null)) onFailed?.(kind);
@@ -299,7 +304,7 @@ function FolderMenuView({
           onRequest({ kind, folderId: id });
       }
     },
-    [actions, focus, id, onFailed, onRequest, removeFolder, settingsTarget],
+    [actions, focus, id, onFailed, onRequest, onUnpin, removeFolder, settingsTarget],
   );
 
   return (

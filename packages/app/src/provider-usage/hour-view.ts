@@ -4,7 +4,7 @@ import {
   type QuotaAccount,
   type QuotaWindowRow,
 } from "./global-quota";
-import { shortWindowTag } from "./multi-limit";
+import { burstWindowTag } from "./multi-limit";
 import {
   accountRunway,
   formatShortMoment,
@@ -34,7 +34,7 @@ type Sample = QuotaWindowRow["history"][number];
 
 /** What one account's row draws in the Hour view. */
 export interface HourPlot {
-  /** "5h" or "7d": the allowance the lane plots, for the row's text. Null when none is read. */
+  /** "5h": the short window the lane plots, for the row's text. Null for a weekly allowance. */
   tag: string | null;
   /** The plotted allowance in words, for speech: "5-hour window" or "Weekly". */
   label: string | null;
@@ -227,7 +227,7 @@ export function hourPlot(account: QuotaAccount, now: number, timeZone?: string):
   }
 
   const named = burst ?? wide[0] ?? null;
-  const tag = named ? shortWindowTag(named) : null;
+  const tag = named ? burstWindowTag(named) : null;
   return {
     tag,
     label: named?.label ?? null,

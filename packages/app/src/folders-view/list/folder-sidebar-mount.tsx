@@ -2,6 +2,7 @@ import { useCallback, useContext, useEffect, useMemo, type ReactNode } from "rea
 import { StyleSheet } from "react-native-unistyles";
 import { useIsDockedChrome } from "@/appearance/shape";
 import { SidebarAgentListSkeleton } from "@/components/sidebar-agent-list-skeleton";
+import { SidebarListHostedContext } from "@/components/sidebar/list-host";
 import {
   useSidebarListReachReporter,
   useSidebarScrollTopController,
@@ -191,6 +192,10 @@ function DirectoryList({
  * list does. By directory's rows are plain views, so it always needs one.
  */
 function SidebarScroll({ children }: { children: ReactNode }) {
+  return useContext(SidebarListHostedContext) ? children : <OwnScroll>{children}</OwnScroll>;
+}
+
+function OwnScroll({ children }: { children: ReactNode }) {
   const reach = useSidebarListReachReporter();
   const { setScrollRef, onScroll } = useSidebarScrollTopController();
   return (

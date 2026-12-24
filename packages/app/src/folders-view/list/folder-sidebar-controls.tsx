@@ -390,17 +390,21 @@ function removeAndReport(
   return true;
 }
 
-interface FolderRequestControlsInput {
+interface FolderRowControlsInput {
   treeState: TreeState;
   tree: FolderTree<FolderSidebarThread>;
   actions: FolderSidebarActions;
-  setupInFlight: boolean;
   /** Every Project, filtered or not, so a Project's folder offers its settings under a filter. */
   projects: readonly SidebarProjectEntry[];
   onBeforeNavigate?: () => void;
 }
 
-export interface FolderRequestControls {
+interface FolderRequestControlsInput extends FolderRowControlsInput {
+  setupInFlight: boolean;
+}
+
+/** What one row offers, wherever it is drawn: its menus, its New button and what they depend on. */
+export interface FolderRowControls {
   /** What each row's menu depends on, which the list keeps with the row. */
   folderMenuFacts: (folderId: string) => FolderMenuFacts;
   isPlacedByHand: (thread: FolderSidebarThread) => boolean;
@@ -409,6 +413,8 @@ export interface FolderRequestControls {
   renderFolderMenu: (
     row: FolderMenuRow,
     state?: { open: boolean; onOpenChange: (open: boolean) => void },
+    /** What Unpin does where something other than the folder is pinned. */
+    onUnpin?: () => void,
   ) => ReactNode;
   renderNewButton: (parentId: string | null) => ReactNode;
   renderThreadMenu: (row: DrawnThreadRow, title: string, state: FolderThreadMenuState) => ReactNode;
@@ -416,6 +422,9 @@ export interface FolderRequestControls {
     row: DrawnThreadRow,
     title: string,
   ) => { content: ReactNode; width?: number };
+}
+
+export interface FolderRequestControls extends FolderRowControls {
   /** The tidy notice and the paused-edits line, drawn under the top New button. */
   notices: ReactNode;
 }
@@ -449,22 +458,15 @@ function useEditFailedToast(): () => void {
 }
 
 /**
- * The list's controls: the folder menu, the New buttons, a thread's Move to folder and the notices.
- * They only open requests; the one dialog host draws the dialogs.
+ * The list's controls: every row's own (`useFolderRowControls`) and the notices. It also tells the
+ * sidebar around the list what can be tidied and folded, so only the one list calls it.
  */
 export function useFolderRequestControls({
-  treeState,
-  tree,
-  actions,
   setupInFlight,
-  projects,
-  onBeforeNavigate,
+  ...input
 }: FolderRequestControlsInput): FolderRequestControls {
-  const toast = useToast();
-  const open = useFolderSidebarRequest((state) => state.open);
-  const startThread = useStartThreadInFolder(onBeforeNavigate);
-  const handlers = useMemo(() => folderRequestHandlers({ open, startThread }), [open, startThread]);
-  const threadFoldersSupported = useThreadFoldersSupported();
+  const { treeState, tree } = input;
+  const rowControls = useFolderRowControls(input);
   const tidyBlocked = useTidyBlock(setupInFlight);
   const tidyReady = tidyBlocked === null;
   const dismissed = useTidyNoticeDismissal((state) => state.dismissed);
@@ -533,6 +535,27 @@ export function useFolderRequestControls({
     setAllFoldersCollapsed,
   ]);
   useEffect(() => () => clearCollapseAll(), [clearCollapseAll]);
+  const notices = useMemo(() => (setupInFlight ? <PausedEditsLine /> : null), [setupInFlight]);
+  return { ...rowControls, notices };
+}
+
+/**
+ * What a row of the folder sidebar offers, in the list or in the Pinned section: the folder menu,
+ * the New button and a thread's menus. They only open requests; the one dialog host draws the
+ * dialogs.
+ */
+export function useFolderRowControls({
+  treeState,
+  tree,
+  actions,
+  projects,
+  onBeforeNavigate,
+}: FolderRowControlsInput): FolderRowControls {
+  const toast = useToast();
+  const open = useFolderSidebarRequest((state) => state.open);
+  const startThread = useStartThreadInFolder(onBeforeNavigate);
+  const handlers = useMemo(() => folderRequestHandlers({ open, startThread }), [open, startThread]);
+  const threadFoldersSupported = useThreadFoldersSupported();
   const onFailed = useEditFailedToast();
   const menuActions = useMemo<FolderSidebarActions>(
     () => ({
@@ -566,6 +589,7 @@ export function useFolderRequestControls({
     (
       { project, space, hasPlace, folder, pinned, hasChildren, collapsed }: FolderMenuRow,
       state?: { open: boolean; onOpenChange: (open: boolean) => void },
+      onUnpin?: () => void,
     ) => (
       <FolderMenu
         folder={folder}
@@ -576,6 +600,7 @@ export function useFolderRequestControls({
         actions={menuActions}
         onRequest={handlers.onMenuRequest}
         onFailed={onFailed}
+        onUnpin={onUnpin}
         project={project}
         space={space}
         open={state?.open}
@@ -669,7 +694,6 @@ export function useFolderRequestControls({
     },
     [handlers, sortAutomatically, threadFoldersSupported],
   );
-  const notices = useMemo(() => (setupInFlight ? <PausedEditsLine /> : null), [setupInFlight]);
   return {
     folderMenuFacts,
     isPlacedByHand,
@@ -678,7 +702,6 @@ export function useFolderRequestControls({
     renderNewButton,
     renderThreadMenu,
     renderThreadContextMenu,
-    notices,
   };
 }
 

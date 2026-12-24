@@ -104,6 +104,11 @@ const SidebarViewPersistedStateSchema = z.strictObject({
 
 type SidebarViewStorageState = z.infer<typeof SidebarViewPersistedStateSchema>;
 
+/** A saved grouping, with anything this build cannot show read as the list of every thread. */
+function readGroupMode(saved: unknown): SidebarGroupMode {
+  return saved === "status" ? "status" : "project";
+}
+
 function readLegacyGroupMode(persistedState: SidebarViewStorageState): SidebarGroupMode | null {
   const groupModeByServerId = persistedState.groupModeByServerId;
   if (!groupModeByServerId) {
@@ -156,7 +161,7 @@ export function migrateSidebarViewState(persistedState: unknown): SidebarViewPer
 
   return {
     showBackground: state.showBackground ?? false,
-    groupMode: state.groupMode === "status" ? "status" : "project",
+    groupMode: readGroupMode(state.groupMode),
     workspaceSort: state.workspaceSort ?? "created",
     hostFilters: readHostFilters(state),
     projectFilters: state.projectFilters ?? [],
@@ -277,9 +282,38 @@ export const useSidebarViewStore = create<SidebarViewStoreState>()(
         labelFilter: state.labelFilter,
       }),
       migrate: migrateSidebarViewState,
+      // A state saved at this version skips `migrate`, so its grouping is read here as well.
+      merge: (saved, current) => {
+        const state = { ...current, ...(saved as Partial<SidebarViewPersistedState> | undefined) };
+        return { ...state, groupMode: readGroupMode(state.groupMode) };
+      },
     },
   ),
 );
+
+/** The two foldable lists of a floating sidebar: threads by status, and every thread in place. */
+export type ThreadSection = "active" | "all";
+
+/**
+ * Which of the two lists is open. The grouping is the only record of it, so exactly one is open
+ * whatever was saved, and the sections cannot disagree with anything else that reads the grouping.
+ */
+export function openThreadSection(groupMode: SidebarGroupMode): ThreadSection {
+  return readGroupMode(groupMode) === "status" ? "active" : "all";
+}
+
+export function showThreadSection(section: ThreadSection): void {
+  const { groupMode, setGroupMode } = useSidebarViewStore.getState();
+  if (openThreadSection(groupMode) !== section)
+    setGroupMode(section === "active" ? "status" : "project");
+}
+
+/** Pressing a heading: a folded section opens, and the open one gives way to the other. */
+export function toggleThreadSection(section: ThreadSection): void {
+  const open = openThreadSection(useSidebarViewStore.getState().groupMode) === section;
+  const other = section === "active" ? "all" : "active";
+  showThreadSection(open ? other : section);
+}
 
 function emptyLabelFilter(): SidebarLabelFilter {
   return { labels: [] };

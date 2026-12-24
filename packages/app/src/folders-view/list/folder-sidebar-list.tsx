@@ -147,7 +147,7 @@ const notPlacedByHand = () => false;
 const noStarterTitle = () => null;
 
 /** The thread on screen, read once for the list, so opening one redraws only the rows it changes. */
-function useOpenThreadInList(): OpenThreadInList {
+export function useOpenThreadInList(): OpenThreadInList {
   const selection = useActiveWorkspaceSelection();
   const thread = useOpenThread({
     serverId: selection?.serverId ?? "",

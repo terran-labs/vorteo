@@ -1,5 +1,5 @@
 import { LabPageStatus, labPageDescription } from "./lab-page-status";
-import { disclosureProps } from "@/components/settings/disclosure";
+import { disclosureProps, SettingsDisclosure } from "@/components/settings/disclosure";
 import { toErrorMessage } from "@/utils/error-messages";
 import { publishMaintenanceSource } from "./maintenance-model-source";
 import { SettingsStatusLine } from "@/components/settings/settings-status-line";
@@ -32,6 +32,11 @@ import { RecoveryBookmark } from "./recovery-bookmark";
 import { MaintenanceProvisioning } from "./maintenance-provisioning";
 import { ClaimedRepairProvisioning } from "./claimed-repair-provisioning";
 import { SettingsExpansion } from "@/components/settings/settings-expansion";
+import { SettingsInfoTip, SettingsRow } from "@/components/settings";
+import { NestedSettingsRows } from "@/components/settings/row-density";
+import { Switch } from "@/components/ui/switch";
+import { plainReadiness } from "./maintenance-readiness-text";
+import type { MaintenanceDelegationStatus } from "@getpaseo/protocol/maintenance-approval";
 import type { PreviewMonitorJob } from "@getpaseo/protocol/preview-monitor-maintenance";
 import {
   monitorActionDisabledReason,
@@ -97,7 +102,7 @@ import {
   type ReactNode,
 } from "react";
 import { Pressable, Text, View } from "react-native";
-import { CheckSquare, CircleDot, Square, Info, Copy, TriangleAlert } from "lucide-react-native";
+import { CircleDot, Copy, TriangleAlert } from "lucide-react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { isWeb } from "@/constants/platform";
 import { Field, FormTextInput } from "@/components/ui/form-field";
@@ -1469,83 +1474,101 @@ function DecidedLine({
   );
 }
 
-const permissionRowStyle = {
-  flexDirection: "row",
-  alignItems: "center",
-  flex: 1,
-  gap: 8,
-  minHeight: 44,
-} as const;
-const permissionInfoStyle = {
-  minHeight: 44,
-  minWidth: 44,
-  alignItems: "center",
-  justifyContent: "center",
-} as const;
+/**
+ * A card's saving, saved or error line. It takes no room while there is nothing to say; the live
+ * region stays mounted, so its first message is announced.
+ */
+function CardStatus({
+  message,
+  error = false,
+  testID,
+}: {
+  message: string | null;
+  error?: boolean;
+  testID?: string;
+}) {
+  return (
+    <View accessibilityLiveRegion="polite" aria-live="polite">
+      {message ? (
+        <Text
+          testID={testID}
+          style={[error ? settingsStyles.rowError : settingsStyles.rowHint, styles.cardNote]}
+        >
+          {message}
+        </Text>
+      ) : null}
+    </View>
+  );
+}
+
 function MaintenancePermission({
   service,
-  label,
+  title,
   explanation,
   model,
   checked,
   disabled,
+  delegated,
   readiness,
 }: {
   service: MaintenanceService;
-  label: string;
+  title: string;
   explanation: string;
   model: InstallationPanelModel;
   checked: boolean;
   disabled: boolean;
+  /** Full delegation already covers this service, so its own switch is on and locked. */
+  delegated: boolean;
   readiness: string;
 }) {
   const change = useCallback(
-    () => void model.changeDaemonAutomation(!checked, service),
-    [model, checked, service],
+    (next: boolean) => void model.changeDaemonAutomation(next, service),
+    [model, service],
   );
-  const accessibilityState = useMemo(() => ({ checked, disabled }), [checked, disabled]);
-  const Icon = checked ? CheckSquare : Square;
-  return (
-    <View>
-      <View style={styles.requestHeader}>
-        <Pressable
-          accessibilityRole="checkbox"
-          accessibilityLabel={`Automatically authorize ${label} maintenance`}
-          accessibilityState={accessibilityState}
-          aria-checked={checked}
-          disabled={disabled}
-          testID={`maintenance-permission-${service}`}
-          style={permissionRowStyle}
-          onPress={change}
-        >
-          <Icon size={20} color={styles.text.color} />
-          <Text style={styles.text}>{label} maintenance</Text>
-        </Pressable>
-        <Tooltip enabledOnMobile>
-          <TooltipTrigger
-            accessibilityRole="button"
-            accessibilityLabel={`About ${label} maintenance`}
-            style={permissionInfoStyle}
-            testID={`maintenance-info-${service}`}
-          >
-            <Info size={18} color={styles.text.color} />
-          </TooltipTrigger>
-          <TooltipContent maxWidth={360} testID={`maintenance-info-${service}-tooltip`}>
-            <Text style={styles.text}>
-              {explanation} Only authenticated Host threads qualify; container requests and
-              mixed-origin source batches always need your approval. Requests remain visible and
-              cancellable before dispatch. Turning this off revokes undispatched automatic grants;
-              it does not stop an operation already running. Uncertain identity or exhausted
-              recovery stops automation for the affected operation.
-            </Text>
-          </TooltipContent>
-        </Tooltip>
-      </View>
-      <Text style={styles.text} testID={`maintenance-readiness-${service}`}>
-        {readiness}
+  const tip = useMemo(
+    () => (
+      <SettingsInfoTip
+        title={title}
+        info={`${explanation}\n\n${MAINTENANCE_PERMISSION_LIMITS}`}
+        testID={`maintenance-info-${service}`}
+      />
+    ),
+    [title, explanation, service],
+  );
+  const hint = useMemo(
+    () => (
+      <Text style={settingsStyles.rowHint} testID={`maintenance-readiness-${service}`}>
+        {delegated ? `Included in full maintenance delegation. ${readiness}` : readiness}
       </Text>
-    </View>
+    ),
+    [delegated, readiness, service],
   );
+  return (
+    <SettingsRow label={title} labelAccessory={tip} hint={hint}>
+      <Switch
+        value={checked}
+        onValueChange={change}
+        disabled={disabled}
+        accessibilityLabel={`${title} automatically`}
+        testID={`maintenance-permission-${service}`}
+      />
+    </SettingsRow>
+  );
+}
+
+type MaintenancePath = NonNullable<
+  ReturnType<InstallationPanelModel["getState"]>["maintenanceStatus"]
+>["paths"][number];
+
+function maintenancePathLabel(path: MaintenancePath): string {
+  const requester = path.requester === "host-agent" ? "Host" : "Legacy container";
+  const target = path.target === "host" ? "Host" : "legacy container";
+  return `${requester} agents ${path.operation === "restart" ? "restarting" : "updating"} the ${target}`;
+}
+
+function maintenancePathOutcome(path: MaintenancePath): string {
+  if (path.readiness === "blocked") return "Blocked";
+  return path.authorization === "automatic" ? "Automatic" : "Needs your approval";
 }
 
 /**
@@ -1559,97 +1582,120 @@ function RequestReadiness({
 }) {
   const [open, setOpen] = useState(false);
   const toggle = useCallback(() => setOpen((value) => !value), []);
-  if (!status) {
-    return (
-      <Text style={styles.text}>Detailed maintenance readiness requires a coordinator update.</Text>
-    );
-  }
   return (
-    <View>
-      <Button
-        variant="ghost"
-        size="sm"
-        onPress={toggle}
-        {...disclosureProps(open)}
-        testID="maintenance-readiness-toggle"
-      >
-        {open ? "Hide request readiness" : "Request readiness"}
-      </Button>
-      {open ? (
-        <SettingsExpansion testID="maintenance-readiness">
-          {status.paths.map((item) => (
-            <Text key={`${item.requester}-${item.target}-${item.operation}`} style={styles.text}>
-              {item.requester === "host-agent" ? "Host" : "Legacy container"} request for{" "}
-              {item.target === "host" ? "Host" : "Legacy container"}{" "}
-              {item.operation === "restart" ? "restart" : "update"}:{" "}
-              {item.readiness === "blocked" ? "blocked" : item.authorization}. {item.reason}
-            </Text>
-          ))}
-        </SettingsExpansion>
+    <SettingsDisclosure
+      label="Request readiness"
+      summary="Which requests run on their own right now, and which wait for you."
+      expanded={open}
+      onToggle={toggle}
+      testID="maintenance-readiness-toggle"
+      bodyTestID="maintenance-readiness"
+    >
+      <NestedSettingsRows>
+        {status ? (
+          status.paths.map((item) => (
+            <SettingsRow
+              key={`${item.requester}-${item.target}-${item.operation}`}
+              label={maintenancePathLabel(item)}
+              hint={plainReadiness(item.reason)}
+            >
+              <Text style={settingsStyles.rowHint}>{maintenancePathOutcome(item)}</Text>
+            </SettingsRow>
+          ))
+        ) : (
+          <Text style={[settingsStyles.rowHint, styles.cardNote]}>
+            Checking. If this stays, update System services: the installed version cannot report it.
+          </Text>
+        )}
+      </NestedSettingsRows>
+    </SettingsDisclosure>
+  );
+}
+
+/** What full delegation covers, what it never covers, and what turning it off does. */
+function FullDelegationInfo({ delegation }: { delegation: MaintenanceDelegationStatus }) {
+  return (
+    <>
+      {
+        "While this is on, requests from trusted Host threads for any supported update, restart or recovery plan are approved for you. Each plan is still checked, you can cancel a request before it starts, and work that fails stops for you to inspect.\n\nIf Docker is failing, recovering it can interrupt work Vorteo cannot see.\n\n"
+      }
+      {delegation.managementAvailable ? (
+        <Text testID="installation-management-status">
+          {delegation.managementEnabled
+            ? "Host agents can also cancel"
+            : "This permission also lets Host agents cancel"}
+          {
+            " requests that are waiting or queued, and each cancellation is recorded. That does not let them approve requests that need your review, stop work that has started, or change this permission, accounts, credentials or settings.\n\n"
+          }
+        </Text>
       ) : null}
-    </View>
+      Turning it off withdraws approvals for work that has not started. The permissions below keep
+      their own settings.
+    </>
   );
 }
 
 function FullMaintenanceDelegation({
   model,
   state,
+  delegation,
 }: {
   model: InstallationPanelModel;
   state: ReturnType<InstallationPanelModel["getState"]>;
+  delegation: MaintenanceDelegationStatus;
 }) {
-  const delegation = state.maintenanceDelegation;
   const change = useCallback(
-    () => void model.changeMaintenanceDelegation(!delegation?.enabled),
-    [model, delegation?.enabled],
+    (next: boolean) => void model.changeMaintenanceDelegation(next),
+    [model],
   );
-  if (!delegation?.available) return null;
+  const info = useMemo(() => <FullDelegationInfo delegation={delegation} />, [delegation]);
+  const tip = useMemo(
+    () => (
+      <SettingsInfoTip
+        title="Full maintenance delegation"
+        info={info}
+        testID="maintenance-delegation-info"
+      />
+    ),
+    [info],
+  );
   return (
-    <View>
-      <Text style={styles.text}>
-        {delegation.enabled
-          ? "Full maintenance delegation is enabled."
-          : "Full maintenance delegation is off."}{" "}
-        Trusted Host requests can cover all supported updates, restarts and exact recovery plans.
-        Degraded Docker recovery may interrupt unknown work. Plan checks and cancellation remain;
-        failed operations stop for inspection.
-      </Text>
-      <Button
-        size="md"
+    <SettingsRow
+      label="Full maintenance delegation"
+      labelAccessory={tip}
+      hint={
+        delegation.enabled
+          ? "Trusted Host agents can update, restart and recover this installation without asking you first."
+          : "Host agents ask you before each update, restart or recovery, except what you allow below."
+      }
+    >
+      <Switch
+        value={delegation.enabled}
+        onValueChange={change}
         disabled={state.busy || Boolean(state.maintenanceDelegationError)}
-        onPress={change}
+        accessibilityLabel="Full maintenance delegation"
         testID="maintenance-delegation-change"
-      >
-        {delegation.enabled
-          ? "Revoke full maintenance delegation"
-          : "Delegate all supported maintenance"}
-      </Button>
-      {delegation.managementAvailable ? (
-        <Text style={styles.text} testID="installation-management-status">
-          {delegation.managementEnabled
-            ? "Installation management is enabled by this grant."
-            : "This grant also enables installation management."}{" "}
-          Trusted Host agents can cancel pending or queued requests, with durable receipts. They
-          cannot approve requests that need your review, stop claimed work, or change this grant,
-          accounts, credentials or settings.
-        </Text>
-      ) : null}
-    </View>
+      />
+    </SettingsRow>
   );
 }
 
 const MAINTENANCE_PERMISSIONS = [
   [
     "host",
-    "Host",
-    "Allows routine Host updates, build scripts and Host restarts without another approval. Current turns finish before replacement; Host connections may briefly disconnect.",
+    "Maintain the Host",
+    "Approves routine Host updates, their build scripts and Host restarts for you. Current turns finish first. Connections to the Host may drop briefly.",
   ],
   [
     "coordinator",
-    "System services",
-    "Allows maintenance of the service that manages installation requests. Maintenance controls may briefly be unavailable. Execution requires verified independent recovery and an exact compatible rollback plan.",
+    "Maintain System services",
+    "Approves maintenance of System services, the part of Vorteo that handles installation requests. These controls may be unavailable briefly. The work runs only with a separate recovery that has been verified and an exact plan for going back to a compatible version.",
   ],
 ] as const;
+
+/** The limits both permissions share. */
+const MAINTENANCE_PERMISSION_LIMITS =
+  "Only Host threads that prove their identity qualify. Requests from containers, and updates that include a container agent's changes, always need your approval. You can see every request, and cancel it before it starts.\n\nTurning this off withdraws approvals for work that has not started. Work already running continues. If Vorteo cannot tell who asked, or recovery attempts run out, it stops approving that operation for you.";
 
 export function DaemonAutomationControl({
   model,
@@ -1658,60 +1704,55 @@ export function DaemonAutomationControl({
   model: InstallationPanelModel;
   state: ReturnType<InstallationPanelModel["getState"]>;
 }) {
-  if (!state.daemonAutomation)
+  const automation = state.daemonAutomation;
+  if (!automation)
     return (
-      <View style={styles.cardBody} testID="daemon-automation-unavailable">
-        <Text style={settingsStyles.rowTitle}>Automatic updates and restarts</Text>
-        <Text style={styles.text}>
-          Update System services before changing this preference. Existing approval rules remain in
-          effect.
-        </Text>
-      </View>
+      <SettingsRow
+        label="Automatic updates and restarts"
+        hint="Update System services to change this. Your current approval rules stay in effect."
+        testID="daemon-automation-unavailable"
+      />
     );
+  const delegation = state.maintenanceDelegation?.available ? state.maintenanceDelegation : null;
+  const delegated = Boolean(state.maintenanceDelegation?.enabled);
+  const error = state.maintenanceDelegationError ?? state.daemonAutomationError;
   return (
-    // First in its card, so it draws no divider above itself.
-    <View style={styles.cardBody} testID="daemon-automation-preference">
-      <Text style={settingsStyles.rowTitle}>Automatic maintenance authorization</Text>
-      <FullMaintenanceDelegation model={model} state={state} />
-      {MAINTENANCE_PERMISSIONS.map(([service, label, explanation]) => {
-        return (
+    <View testID="daemon-automation-preference">
+      {delegation ? (
+        <FullMaintenanceDelegation model={model} state={state} delegation={delegation} />
+      ) : null}
+      {MAINTENANCE_PERMISSIONS.map(([service, title, explanation], index) => (
+        // The first row in the card draws no divider above itself.
+        <View key={service} style={delegation || index ? settingsStyles.rowBorder : undefined}>
           <MaintenancePermission
-            key={service}
             service={service}
-            label={label}
+            title={title}
             explanation={explanation}
             model={model}
-            checked={Boolean(
-              state.maintenanceDelegation?.enabled || state.daemonAutomation?.services?.[service],
-            )}
-            disabled={
-              state.busy ||
-              Boolean(state.maintenanceDelegation?.enabled) ||
-              !state.daemonAutomation?.services
-            }
-            readiness={
+            checked={delegated || Boolean(automation.services?.[service])}
+            disabled={state.busy || delegated || !automation.services}
+            delegated={delegated}
+            readiness={plainReadiness(
               state.maintenanceStatus?.services?.find((item) => item.service === service)?.reason ??
-              "Checking maintenance readiness..."
-            }
+                "Checking whether this is ready…",
+            )}
           />
-        );
-      })}
-      {!state.daemonAutomation.services ? (
-        <Text style={styles.text}>
-          Update System services to configure separate permissions. Existing permissions remain in
-          effect.
+        </View>
+      ))}
+      {!automation.services ? (
+        <Text style={[settingsStyles.rowHint, styles.cardNote]}>
+          Update System services to set these separately. Your current permissions stay in effect.
         </Text>
       ) : null}
-      {state.daemonAutomation.legacyHostOnly && !state.maintenanceDelegation?.enabled ? (
-        <Text style={styles.text}>
-          Existing Host-only permissions are retained. System services require separate
-          authorization.
+      {automation.legacyHostOnly && !delegated ? (
+        <Text style={[settingsStyles.rowHint, styles.cardNote]}>
+          Your earlier Host-only permission still applies. System services need their own.
         </Text>
       ) : null}
-      <RequestReadiness status={state.maintenanceStatus} />
-      <SettingsStatusLine
-        message={state.maintenanceDelegationError ?? state.daemonAutomationError ?? state.notice}
-      />
+      <CardStatus message={error ?? state.notice} error={Boolean(error)} />
+      <View style={settingsStyles.rowBorder}>
+        <RequestReadiness status={state.maintenanceStatus} />
+      </View>
     </View>
   );
 }
@@ -2583,13 +2624,18 @@ function DeliveryModeCard({ state }: { state: ReturnType<InstallationPanelModel[
   );
 }
 
-// React Native's types omit `aria-level`; without it React Native Web renders the heading as h1.
-const CUSTOM_DOMAIN_HEADING = { "aria-level": 5 } as object;
+const CUSTOM_DOMAIN_TIP = (
+  <SettingsInfoTip
+    title="Custom domain"
+    info="An extra HTTPS address for this installation, beside its main one. Saving restarts only System services: agents keep running and this page reconnects in a few seconds. If they do not come back, the previous address is restored."
+    testID="custom-domain-info"
+  />
+);
 
 const CUSTOM_DOMAIN_CHANGE_TEXT = {
-  running: "The coordinator is restarting with this domain. Agents keep running.",
-  succeeded: "The coordinator restarted with this domain.",
-  "rolled-back": "The coordinator failed on this domain and its previous settings were restored.",
+  running: "System services are restarting with this domain. Agents keep running.",
+  succeeded: "System services restarted with this domain.",
+  "rolled-back": "System services failed on this domain and their previous settings were restored.",
   failed: "This change failed.",
 } as const;
 
@@ -2601,6 +2647,33 @@ function normalizeCustomDomain(value: string): string {
 function customDomainChangeText(last: NonNullable<CustomDomainStatus["lastChange"]>): string {
   const text = CUSTOM_DOMAIN_CHANGE_TEXT[last.status];
   return last.status === "running" || last.status === "succeeded" ? text : `${text} ${last.detail}`;
+}
+
+/** Where this installation answers now, then what to do before saving or why it cannot change. */
+function customDomainHint(status: CustomDomainStatus): string {
+  const address = status.origin
+    ? `This installation also answers at ${status.origin}.`
+    : "This installation answers only at its main address.";
+  if (status.available)
+    return `${address} Point the domain's DNS and HTTPS proxy at this Host before you save.`;
+  return status.reason ? `${address} ${status.reason}` : address;
+}
+
+function CustomDomainStatusLine({
+  error,
+  last,
+}: {
+  error: string | null;
+  last: CustomDomainStatus["lastChange"];
+}) {
+  const failed = last?.status === "failed" || last?.status === "rolled-back";
+  return (
+    <CardStatus
+      message={error ?? (last ? customDomainChangeText(last) : null)}
+      error={Boolean(error) || failed}
+      testID="custom-domain-last-change"
+    />
+  );
 }
 
 /**
@@ -2624,7 +2697,7 @@ function CustomDomainCard({
     if (value === "" && origin) {
       const confirmed = await confirmDialog({
         title: "Remove the custom domain?",
-        message: `This installation stops answering at ${origin}. Saving restarts the coordinator; agents keep running.`,
+        message: `This installation stops answering at ${origin}. Saving restarts System services; agents keep running.`,
         confirmLabel: "Remove domain",
         destructive: true,
       });
@@ -2638,21 +2711,17 @@ function CustomDomainCard({
   const last = status.lastChange;
   const running = last?.status === "running";
   const unchanged = value === (status.origin ?? "");
+  const removing = value === "" && Boolean(status.origin);
   return (
-    <View style={[styles.cardBody, settingsStyles.rowBorder]} testID="custom-domain-card">
-      <Text style={settingsStyles.rowTitle} accessibilityRole="header" {...CUSTOM_DOMAIN_HEADING}>
-        Custom domain
-      </Text>
-      <Text style={styles.text}>
-        {status.origin
-          ? `This installation also answers at ${status.origin}.`
-          : "This installation answers only at its main address."}
-      </Text>
-      {!status.available && status.reason ? <Text style={styles.text}>{status.reason}</Text> : null}
-      {status.available ? (
-        <>
-          <Field label="Domain">
-            {/* Saving restarts the coordinator, so it stays an explicit submit. */}
+    <View style={settingsStyles.rowBorder} testID="custom-domain-card">
+      <SettingsRow
+        label="Custom domain"
+        labelAccessory={CUSTOM_DOMAIN_TIP}
+        hint={customDomainHint(status)}
+      >
+        {status.available ? (
+          // Saving restarts System services, so it stays an explicit submit.
+          <View style={styles.domainField}>
             <JoinedField
               size="md"
               label="Custom domain"
@@ -2663,23 +2732,17 @@ function CustomDomainCard({
               initialValue={status.origin ?? ""}
               onChangeText={setDraft}
               onSubmit={submit}
-              submitLabel={value === "" && status.origin ? "Remove domain" : "Save domain"}
+              submitLabel={removing ? "Remove" : "Save"}
+              submitAccessibilityLabel={removing ? "Remove domain" : "Save domain"}
               submitDisabled={unchanged}
               disabled={state.busy || running}
               testID="custom-domain-input"
               submitTestID="custom-domain-save"
             />
-          </Field>
-          <Text style={styles.text}>
-            Point the domain&apos;s DNS and HTTPS proxy at this Host first. Saving restarts only the
-            coordinator; this page reconnects in a few seconds.
-          </Text>
-        </>
-      ) : null}
-      <SettingsStatusLine
-        message={state.customDomainError ?? (last ? customDomainChangeText(last) : null)}
-        testID="custom-domain-last-change"
-      />
+          </View>
+        ) : null}
+      </SettingsRow>
+      <CustomDomainStatusLine error={state.customDomainError} last={last} />
     </View>
   );
 }
@@ -3572,6 +3635,14 @@ const styles = StyleSheet.create((theme) => ({
   passwordInput: { flexGrow: 1, flexBasis: 200 },
   textInset: { padding: theme.spacing[4] },
   cardBody: { padding: theme.spacing[4], gap: theme.spacing[2] },
+  // A line under a settings row, on the row's own left and right edges.
+  cardNote: {
+    marginTop: 0,
+    paddingHorizontal: { xs: theme.spacing[4], md: theme.spacing[3] },
+    paddingBottom: theme.spacing[3],
+  },
+  // On phones the field has its own line; the limit cuts this width to that line.
+  domainField: { width: { xs: 480, md: 320 }, maxWidth: "100%" },
   welcomeForm: { gap: theme.spacing[4] },
   welcomeFormWide: { flexDirection: "row", gap: theme.spacing[6], alignItems: "stretch" },
   welcomeSignIn: { flex: 1, minWidth: 0, gap: theme.spacing[4] },
