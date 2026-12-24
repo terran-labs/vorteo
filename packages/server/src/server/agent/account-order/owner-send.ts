@@ -20,6 +20,7 @@ import {
 } from "../profile-switch/command.js";
 import { normalizeClaudeManifestModelId } from "../providers/claude/model-manifest.js";
 import { USAGE_LIMIT_UNKNOWN_RESET_MS } from "../usage-limit/account-quota-gate.js";
+import { modelRecoveredSince } from "../usage-limit/early-reset.js";
 import { hasManagedWorkers } from "../worker-limit.js";
 import type { AccountOrderReading, AccountOrderSource } from "./shared-order.js";
 import { isGatewayAccount } from "./paid-usage.js";
@@ -74,6 +75,11 @@ export interface AccountOrderTurnOptions {
   readUsage: () => ProviderUsageListResult | null;
   readProviders: (cwd: string) => Promise<ProviderSnapshotEntry[]>;
   switchDependencies: ProfileSwitchDependencies;
+  /**
+   * When Vorteo last carried out a usage reset on this account, or saw one confirmed, if it
+   * knows of one: a reading taken at or after it proves a recovery without the usual wait.
+   */
+  knownResetAt?: (providerId: string) => number | null;
   now?: () => number;
 }
 
@@ -225,13 +231,11 @@ export function ordinaryIdleThread(agent: ManagedAgent): boolean {
  * Accounts a thread left automatically and when it may return. A thread never moves back just
  * because an earlier account recovered: it moves again only when its current account runs low,
  * and then to the first account in the order with usage left, which may be the earlier one once
- * its recorded reset has passed, or sooner on a reading taken after the thread left that shows
- * room for its model (`readings`: an owner's usage reset, or a limit the provider lifted early).
- * Such a reading is judged like any destination's, so a stale or missing one never counts, and
- * only a reading newer than the latest departure does: a thread that returns and is refused
- * leaves again with a new departure, and waits for the next reading before it may return.
- * A move the order made back onto an account ends that account's earlier departure, so the
- * order still governs the thread there. A departure with no recorded reset is not lifted.
+ * its recorded reset has passed, or sooner once `recoveredSince` says the account got its usage
+ * back after the thread's latest departure from it (an owner's usage reset, or a limit the
+ * provider lifted early). A thread that returns and is refused leaves again with a new departure
+ * and needs new proof. A move the order made back onto an account ends that account's earlier
+ * departure, so the order still governs the thread there.
  * KNOWN-LIMITATION(account-order-no-move-back): there is no move back up the order while the
  * current account still has usage; accepted because such a move would spend the earlier
  * account's fresh usage behind the owner's back and could bounce threads; to close: an
@@ -240,31 +244,25 @@ export function ordinaryIdleThread(agent: ManagedAgent): boolean {
 export function accountCooldowns(
   thread: ThreadView,
   nowMs: number,
-  readings: readonly RowFacts[] = [],
+  recoveredSince: (provider: string, leftAtMs: number) => boolean = () => false,
 ): ReadonlyMap<string, number> {
   const cooldowns = new Map<string, number>();
-  const leftAt = new Map<string, number>();
   for (const { marker, accountOrderReturnAfter, switchedAt } of thread.profileSwitches ?? []) {
-    if (marker.reason !== "auto" || accountOrderReturnAfter === undefined) continue;
+    if (marker.reason !== "auto") continue;
+    // The order brought the thread back here, so its earlier reason to stay away is over.
+    cooldowns.delete(marker.to.provider);
+    if (accountOrderReturnAfter === undefined) continue;
     const provider = marker.from.provider;
-    if (marker.to.provider !== provider) {
-      cooldowns.delete(marker.to.provider);
-      leftAt.delete(marker.to.provider);
+    // Judged against this, its latest, departure: a thread that returned and was refused left
+    // again, and only a reading that proves a recovery since then lets it return once more.
+    if (recoveredSince(provider, Date.parse(switchedAt))) {
+      cooldowns.delete(provider);
+      continue;
     }
     // Without a verified reset, the earlier account can still be selected manually.
     const reset = accountOrderReturnAfter === null ? Infinity : Date.parse(accountOrderReturnAfter);
     if (!(reset > nowMs)) continue;
     cooldowns.set(provider, Math.max(reset, cooldowns.get(provider) ?? 0));
-    const left = accountOrderReturnAfter === null ? Infinity : Date.parse(switchedAt);
-    leftAt.set(
-      provider,
-      Math.max(Number.isFinite(left) ? left : Infinity, leftAt.get(provider) ?? 0),
-    );
-  }
-  for (const row of readings) {
-    const left = leftAt.get(row.providerId);
-    if (left === undefined || !row.usage || !(Date.parse(row.usage.fetchedAt) > left)) continue;
-    if (capacityOf(row, nowMs).kind === "room") cooldowns.delete(row.providerId);
   }
   return cooldowns;
 }
@@ -353,6 +351,8 @@ interface Judgement {
   sampleAt: string | null;
   providers: readonly ProviderSnapshotEntry[];
   rows: RowFacts[];
+  /** Accounts the thread left automatically and may not return to yet. */
+  leftUntil: ReadonlyMap<string, number>;
   decision: MoveDecision;
 }
 
@@ -574,12 +574,9 @@ async function judgeMove(
       ...(known.routeCause ? { cause: known.routeCause } : {}),
     };
     const base = { view, order: reading, settings, source, model, sampleAt: null };
-    return { ...base, providers: [], rows: [], decision };
+    return { ...base, providers: [], rows: [], leftUntil: new Map(), decision };
   }
   const nowMs = (options.now ?? Date.now)();
-  const leftUntil = accountCooldowns(view, nowMs);
-  if (leftUntil.has(view.provider)) return null;
-
   const providers = await options.readProviders(view.cwd);
   const ordered = await readOrderRows({
     options,
@@ -596,17 +593,33 @@ async function judgeMove(
   const sampled = ordered.filter((row): row is RowFacts => !("excluded" in row));
   const inOrder = new Set(ordered.flatMap(({ providerId }) => (providerId ? [providerId] : [])));
   const rows = withKnownBilling(options, settings, sampled, usage.fetchedAt, inOrder);
+  // An account the thread left takes it back ahead of its recorded reset only on the one rule
+  // for what a reading proves (early-reset.ts), and only while the reading is also one the
+  // order would move on: fresh enough, and with room by the test every destination passes.
+  const leftUntil = accountCooldowns(view, nowMs, (provider, sinceMs) => {
+    const measured = usage.providers.find(({ providerId }) => providerId === provider);
+    const row = rows.find(({ providerId }) => providerId === provider);
+    if (!measured || !row) return false;
+    const knownResetAtMs = options.knownResetAt?.(provider) ?? null;
+    return (
+      modelRecoveredSince(measured, { providerType, model, sinceMs, knownResetAtMs }) &&
+      capacityOf(row, nowMs).kind === "room"
+    );
+  });
+  // A thread put back by hand on an account it left stays until that account refuses it.
+  if (leftUntil.has(view.provider) && !sourceStop(view, nowMs)) return null;
   const thread = {
     providerId: view.provider,
     providerType,
     model,
-    leftUntil: accountCooldowns(view, nowMs, rows),
+    leftUntil,
     chosenByOrder: chosenByOrder(view),
     movesBeforeRefusal: rules.movesBeforeRefusal,
   };
   const decision = decideMove({ order: reading.order, rows, thread, nowMs });
   const sampleAt = usage.fetchedAt;
-  return { view, order: reading, settings, source, model, sampleAt, providers, rows, decision };
+  const base = { view, order: reading, settings, source, model, sampleAt };
+  return { ...base, providers, rows, leftUntil, decision };
 }
 
 /** Samples kept changing through every judgement: not the same as no evidence. */
@@ -708,7 +721,7 @@ async function noteEndOfOrder(
   judged: Judgement,
   decision: Extract<MoveDecision, { kind: "wait" }>,
 ) {
-  const { view, model, rows, providers } = judged;
+  const { view, model, rows, providers, leftUntil } = judged;
   const nowMs = (options.now ?? Date.now)();
   const lacking = rows.filter(
     (row) =>
@@ -728,7 +741,6 @@ async function noteEndOfOrder(
   const atLevel = lacking.some(({ providerId }) => listedBy(providerId))
     ? ` at ${own?.thinkingOptions?.find(({ id }) => id === level)?.label ?? level}`
     : "";
-  const leftUntil = accountCooldowns(view, nowMs, rows);
   const passedOver = rows
     .filter((row) => row.providerId !== view.provider)
     .map((row) => ({
