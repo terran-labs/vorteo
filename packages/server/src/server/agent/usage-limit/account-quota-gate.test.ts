@@ -10,6 +10,7 @@ import {
   USAGE_LIMIT_GRACE_MS,
   USAGE_LIMIT_UNKNOWN_RESET_MS,
 } from "./account-quota-gate.js";
+import { modelRecoveredSince } from "./early-reset.js";
 
 const MINUTE = 60_000;
 const T0 = Date.parse("2026-11-30T10:00:00.000Z");
@@ -99,6 +100,92 @@ describe("AccountQuotaGate", () => {
       source: "usage_hold",
       resetsAt: futureReset,
     });
+  });
+
+  it.each<{
+    reading: string;
+    /** Minutes from the stop to the reading. */
+    after: number;
+    weekly: number;
+    fable: number | null;
+    clears: boolean;
+  }>([
+    { reading: "shows the account was reset", after: 50, weekly: 0, fable: 0, clears: true },
+    { reading: "is too close to the stop", after: 9, weekly: 0, fable: 0, clears: false },
+    { reading: "only lags the refusal", after: 50, weekly: 70, fable: 97, clears: false },
+    { reading: "leaves out the refused window", after: 50, weekly: 0, fable: null, clears: false },
+  ])("a later reading that $reading ends a live stop: $clears", async (row) => {
+    let now = T0;
+    const resetsAt = new Date(T0 + 4 * 24 * 60 * MINUTE).toISOString();
+    const gate = new AccountQuotaGate({
+      readCachedUsage: async () => ({ fetchedAt: new Date(now).toISOString(), providers: [] }),
+      readHeldThreads: async () => [],
+      resolveProviderType: () => "claude",
+      now: () => now,
+    });
+    gate.recordLiveStop(
+      "claude-work",
+      {
+        usageLimit: {
+          resetsAt,
+          window: "seven_day_overage_included",
+          claudeModelFamily: "fable",
+        },
+      },
+      "claude-fable-5-2",
+    );
+    now += row.after * MINUTE;
+    const reading = {
+      ...makeUsage("claude-work", [
+        { id: "weekly", label: "Weekly", usedPct: row.weekly, resetsAt },
+        ...(row.fable === null
+          ? []
+          : [
+              {
+                id: "weekly_model_fable",
+                label: "Fable",
+                usedPct: row.fable,
+                resetsAt,
+                claudeModelFamily: "fable" as const,
+              },
+            ]),
+      ]),
+      fetchedAt: new Date(now).toISOString(),
+    };
+    expect(gate.clearStopsEndedEarly({ ...reading, providerId: "claude-other" })).toBe(false);
+    expect(gate.clearStopsEndedEarly(reading)).toBe(row.clears);
+    expect((await gate.check("claude-work", "claude-fable-5-2")).allowed).toBe(row.clears);
+  });
+
+  // The one rule's remaining terms, for a thread's return to an account it left.
+  it("asks a return for both of Claude's windows, room in each, and ten minutes unless a reset is known", () => {
+    const leftAt = T0;
+    const reading = (minutesAfter: number, session: number | null, weekly = 0) => ({
+      ...makeUsage("claude-work", [
+        { id: "weekly", label: "Weekly", usedPct: weekly },
+        ...(session === null ? [] : [{ id: "five_hour", label: "Session", usedPct: session }]),
+      ]),
+      fetchedAt: new Date(leftAt + minutesAfter * MINUTE).toISOString(),
+    });
+    const returns = (usage: ProviderUsage, knownResetAtMs: number | null = null) =>
+      modelRecoveredSince(usage, {
+        providerType: "claude",
+        model: "claude-opus-5-6",
+        sinceMs: leftAt,
+        knownResetAtMs,
+      });
+    expect(returns(reading(11, 0))).toBe(true);
+    // Under ten minutes proves nothing, unless Vorteo knows of a reset between the two.
+    expect(returns(reading(3, 0))).toBe(false);
+    expect(returns(reading(3, 0), leftAt + 2 * MINUTE)).toBe(true);
+    // A reset from before the thread left, or a reading from before the reset, waives nothing.
+    expect(returns(reading(3, 0), leftAt - MINUTE)).toBe(false);
+    expect(returns(reading(3, 0), leftAt + 5 * MINUTE)).toBe(false);
+    // A reading without the session window, or with under 10 percent left in either, is no proof.
+    expect(returns(reading(11, null))).toBe(false);
+    expect(returns(reading(11, 91))).toBe(false);
+    expect(returns(reading(11, 0, 91))).toBe(false);
+    expect(returns(reading(0, 0), leftAt)).toBe(false);
   });
 
   it("blocks on exhausted 0% telemetry windows including missing resetsAt and allows past resetsAt", async () => {

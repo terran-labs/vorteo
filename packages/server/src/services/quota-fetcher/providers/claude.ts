@@ -673,11 +673,14 @@ export class ClaudeQuotaProvider implements ProviderUsageFetcher {
     const backoff = usageBackoff.get(this.providerId);
     if (backoff?.limitedUntil !== undefined && backoff.limitedUntil > this.now())
       return this.rateLimitedUsage(backoff);
+    const startedAt = this.now();
     const resp = await this.callClaudeApi(oauth.accessToken);
+    // Another check of this account can finish while this one waits, such as one after a reset.
+    const latest = usageBackoff.get(this.providerId);
     if (typeof resp === "object" && "rateLimitedForMs" in resp) {
       const state = {
+        ...latest,
         limitedUntil: this.now() + (resp.rateLimitedForMs ?? DEFAULT_RATE_LIMIT_WAIT_MS),
-        lastGood: backoff?.lastGood,
       };
       usageBackoff.set(this.providerId, state);
       return this.rateLimitedUsage(state);
@@ -738,7 +741,8 @@ export class ClaudeQuotaProvider implements ProviderUsageFetcher {
       details,
       error: null,
     };
-    usageBackoff.set(this.providerId, { lastGood: usage });
+    if (startedAt >= (latest?.lastGoodStartedAt ?? -Infinity))
+      usageBackoff.set(this.providerId, { lastGood: usage, lastGoodStartedAt: startedAt });
     return usage;
   }
 
@@ -859,6 +863,11 @@ interface UsageBackoff {
   /** Until when Claude asked this account not to be polled. */
   limitedUntil?: number;
   lastGood?: ProviderUsage;
+  /**
+   * When the check behind `lastGood` began, or when `lastGood` was forgotten. A check that began
+   * earlier and finishes later is ignored.
+   */
+  lastGoodStartedAt?: number;
 }
 
 /**
@@ -867,6 +876,18 @@ interface UsageBackoff {
  * and last good reading live here, keyed by provider ID.
  */
 const usageBackoff = new Map<string, UsageBackoff>();
+
+/**
+ * Drops an account's saved reading (every account's when none is named) after a reset or a sign-in
+ * change, so a refused check cannot bring the old balances back. Claude's requested wait stays, so
+ * this causes no extra check, and a check that began before now cannot save its reading.
+ */
+export function forgetClaudeUsageReading(providerId: string | undefined, nowMs: number): void {
+  for (const id of providerId === undefined ? [...usageBackoff.keys()] : [providerId]) {
+    const limitedUntil = usageBackoff.get(id)?.limitedUntil;
+    usageBackoff.set(id, { limitedUntil, lastGoodStartedAt: nowMs });
+  }
+}
 
 /** Used when a 429 carries no Retry-After. */
 const DEFAULT_RATE_LIMIT_WAIT_MS = 5 * 60_000;

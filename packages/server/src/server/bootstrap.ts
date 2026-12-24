@@ -1646,7 +1646,12 @@ export async function createPaseoDaemon(
   });
   const providerUsageService = new ProviderUsageService({
     logger,
-    onReadings: (readings) => signedOutAccounts.observeUsage(readings),
+    onReadings: (readings) => {
+      signedOutAccounts.observeUsage(readings);
+      void agentManager.recoverFromEarlyResets(readings).catch((error: unknown) => {
+        logger.warn({ err: error }, "Could not end usage stops after an early reset");
+      });
+    },
     overlay: (reading) => signedOutAccounts.overlay(reading),
     // A provider out of use gets no built-in reader, so its account is never read.
     getProviderConfigs: () =>
@@ -1655,6 +1660,7 @@ export async function createPaseoDaemon(
         providerSnapshotManager.providersOutOfUse(),
       ),
     historyFile: path.join(config.paseoHome, "provider-usage-history.json"),
+    lastGoodFile: path.join(config.paseoHome, "provider-usage-last-good.json"),
   });
   providerUsageService.startHistorySampling();
   let notifyScheduleQuotaRecovered: ((provider: string) => void) | null = null;
@@ -1698,7 +1704,7 @@ export async function createPaseoDaemon(
   agentManager.setSignedOutAccounts(signedOutAccounts);
   agentManager.setUsageLimitObserver((provider, stop, model) => {
     providerUsageService.recordUsageLimitStop(provider, stop);
-    providerUsageService.invalidate(provider);
+    providerUsageService.checkAgain(provider);
     accountQuotaGate.recordLiveStop(provider, stop, model);
   });
   const quotaReservePolling = new QuotaReservePolling({
@@ -2536,7 +2542,7 @@ export async function createPaseoDaemon(
       if (recordsRecoveryCompletion(agentManager.resolveProviderType(provider))) {
         accountQuotaGate.clearLiveStop(provider, model, { recordCompletion: true });
       }
-      providerUsageService.invalidate(provider);
+      providerUsageService.checkAgain(provider);
       void accountQuotaGate.recheckWaitingAgents(provider);
       notifyScheduleQuotaRecovered?.(provider);
     },

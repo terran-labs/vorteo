@@ -4438,6 +4438,26 @@ test("a usage limit holds a standalone thread for its reset without pausing it",
     const creditAt = new Date().toISOString();
     await manager.recoverQuotaAfterReset("claude", creditAt);
     expect(manager.getAgent(agent.id)?.config.usageLimitHold?.resetsAt).toBe(creditAt);
+
+    // So does a later usage reading that shows the owner reset the account with the provider.
+    const inMinutes = (minutes: number) => new Date(Date.now() + minutes * 60_000).toISOString();
+    const announced = inMinutes(240);
+    await manager.updateUsageLimitHold(
+      agent.id,
+      (hold) => hold && { ...hold, resetsAt: announced },
+    );
+    const readingAt = (fetchedAt: string, usedPct: number) => ({
+      providerId: "claude",
+      displayName: "Claude",
+      status: "available" as const,
+      fetchedAt,
+      windows: [{ id: "five_hour", label: "Session", usedPct, resetsAt: announced }],
+    });
+    await manager.recoverFromEarlyResets([readingAt(inMinutes(30), 99)]);
+    expect(manager.getAgent(agent.id)?.config.usageLimitHold?.resetsAt).toBe(announced);
+    const seenAt = inMinutes(31);
+    await manager.recoverFromEarlyResets([readingAt(seenAt, 0)]);
+    expect(manager.getAgent(agent.id)?.config.usageLimitHold?.resetsAt).toBe(seenAt);
     await manager.setUsageLimitResume(agent.id, "dont_resume");
     expect(manager.getAgent(agent.id)?.config.usageLimitHold?.optOut).toBe(true);
     const released = await manager.setUsageLimitResume(agent.id, "resume_now");

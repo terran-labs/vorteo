@@ -23,6 +23,7 @@ import { GrokQuotaProvider } from "./providers/grok.js";
 import { KimiQuotaProvider } from "./providers/kimi.js";
 import { MiniMaxQuotaProvider } from "./providers/minimax.js";
 import { ZaiQuotaProvider } from "./providers/zai.js";
+import { isKeptReading } from "./last-good-readings.js";
 import { ProviderUsageService } from "./service.js";
 import { windowFromUsedPct } from "./usage.js";
 import { ProviderUsageHistory } from "./usage-history.js";
@@ -377,6 +378,18 @@ describe("ProviderUsageService", () => {
     answers[1]?.(usage);
     await fresh;
     expect(observed).toEqual([[usage]]);
+
+    // Nor is it kept as the account's last good reading: a good reading that began on the old
+    // sign-in must not stand in for a failed check on the new one.
+    const old = service.listUsage({ forceRefresh: true });
+    await vi.waitFor(() => expect(answers).toHaveLength(3));
+    service.invalidate("claude");
+    answers[2]?.({ ...usage, fetchedAt: new Date().toISOString() });
+    await old;
+    const failed = service.listUsage({ forceRefresh: true });
+    await vi.waitFor(() => expect(answers).toHaveLength(4));
+    answers[3]?.({ ...usage, status: "error", error: "socket hang up" });
+    expect((await failed).providers[0]).toMatchObject({ status: "error" });
   });
 
   // Usage history is persisted state: it must survive a restart and stay bounded.
@@ -716,6 +729,86 @@ describe("ProviderUsageService", () => {
     expect(calls).toBe(3);
     expect(manual.fetchedAt).toBe(manualAt);
     expect(manual.providers[0]?.fetchedAt).toBe(manualAt);
+  });
+
+  it("shows the last good reading, with its own time, through a failed check and a restart", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "usage-last-good-"));
+    const lastGoodFile = join(dir, "provider-usage-last-good.json");
+    let now = Date.parse("2026-06-19T00:00:00.000Z");
+    const readAt = new Date(now).toISOString();
+    let failing = false;
+    const start = () =>
+      new ProviderUsageService({
+        logger: createLogger(),
+        now: () => now,
+        historyFile: null,
+        lastGoodFile,
+        fetchers: [
+          {
+            providerId: "claude-one",
+            displayName: "Claude 1",
+            fetchUsage: async () => {
+              if (failing) throw new Error("socket hang up");
+              return {
+                providerId: "claude-one",
+                displayName: "Claude 1",
+                status: "available",
+                planLabel: "Max 20x",
+                windows: [{ id: "weekly", label: "Weekly", usedPct: 20 }],
+              };
+            },
+          },
+        ],
+      });
+    // Background reads: the owner's own refresh skips the back-off, where a stand-in is reused.
+    const read = async (service: ProviderUsageService) =>
+      (await service.listUsage({ forceRefresh: true })).providers[0];
+    try {
+      const first = start();
+      expect(await read(first)).toMatchObject({ status: "available", fetchedAt: readAt });
+      await first.stopHistorySampling();
+
+      // The check fails: the plan and usage stay, dated when they were read and marked as kept.
+      failing = true;
+      now += 4 * 60_000;
+      const kept = await read(first);
+      expect(kept).toMatchObject({ status: "available", planLabel: "Max 20x", fetchedAt: readAt });
+      expect(kept && isKeptReading(kept)).toBe(true);
+
+      // After a restart the first check fails too, and the saved reading still stands in.
+      now += 10 * 60_000;
+      const restarted = start();
+      expect(await read(restarted)).toMatchObject({ status: "available", fetchedAt: readAt });
+
+      // Past half an hour it is no evidence of anything, also while the failed check is reused
+      // during its back-off: the failure shows.
+      now += 16 * 60_000;
+      expect(await read(restarted)).toMatchObject({ status: "available", fetchedAt: readAt });
+      now += 60_000;
+      expect(await read(restarted)).toMatchObject({ status: "error", windows: [] });
+
+      // A usage reset or a new sign-in voids it at once, in the middle of a back-off too: what
+      // one sign-in read is never shown for the next.
+      failing = false;
+      now += 11 * 60_000;
+      expect(await read(restarted)).toMatchObject({ status: "available" });
+      failing = true;
+      now += 3 * 60_000;
+      expect((await read(restarted)) && isKeptReading((await read(restarted))!)).toBe(true);
+      restarted.invalidate("claude-one");
+      expect(await read(restarted)).toMatchObject({ status: "error" });
+      // Looking again at the same account keeps its last good reading.
+      failing = false;
+      now += 11 * 60_000;
+      expect(await read(restarted)).toMatchObject({ status: "available" });
+      restarted.checkAgain("claude-one");
+      failing = true;
+      now += 3 * 60_000;
+      expect(await read(restarted)).toMatchObject({ status: "available", planLabel: "Max 20x" });
+      await restarted.stopHistorySampling();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("serves cached usage for two minutes by default", async () => {

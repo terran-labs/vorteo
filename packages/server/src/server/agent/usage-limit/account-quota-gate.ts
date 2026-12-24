@@ -9,6 +9,7 @@ import {
   claudeModelFamily,
   usageForLaunchModel,
 } from "../account-pool/model-windows.js";
+import { stopEndedEarly, type UsageStop } from "./early-reset.js";
 
 /** Fallback hold duration when a usage stop reports no reset timestamp. */
 export const USAGE_LIMIT_UNKNOWN_RESET_MS = 60 * 60 * 1000;
@@ -61,6 +62,8 @@ interface LiveStopEntry {
   bucket: QuotaBucketKey;
   untilMs: number;
   resetsAt?: string;
+  /** The newest stop on this bucket, which a later reading may show has ended early. */
+  stop: UsageStop;
 }
 
 interface WaitingAgentEntry {
@@ -210,14 +213,35 @@ export class AccountQuotaGate {
     }
     const hasValidReset = Boolean(resetsAt && Number.isFinite(parsedReset));
     const untilMs = hasValidReset ? parsedReset + this.graceMs : now + USAGE_LIMIT_UNKNOWN_RESET_MS;
+    const latest: UsageStop = {
+      stoppedAt: new Date(now).toISOString(),
+      window: stop.usageLimit?.window,
+      claudeModelFamily: stop.usageLimit?.claudeModelFamily,
+    };
     const existing = this.liveStops.get(key);
-    if (existing && existing.untilMs > untilMs) return;
+    if (existing && existing.untilMs > untilMs) {
+      this.liveStops.set(key, { ...existing, stop: latest });
+      return;
+    }
     this.liveStops.set(key, {
       provider,
       bucket,
       untilMs,
       ...(hasValidReset && resetsAt ? { resetsAt } : {}),
+      stop: latest,
     });
+  }
+
+  /** Forgets the stops this reading shows were reset ahead of time. */
+  clearStopsEndedEarly(reading: ProviderUsage): boolean {
+    const providerType = this.options.resolveProviderType(reading.providerId);
+    let cleared = false;
+    for (const [key, entry] of this.liveStops) {
+      if (entry.provider !== reading.providerId) continue;
+      if (stopEndedEarly(reading, providerType, entry.stop))
+        cleared = this.liveStops.delete(key) || cleared;
+    }
+    return cleared;
   }
 
   clearLiveStop(

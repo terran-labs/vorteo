@@ -1250,8 +1250,9 @@ export class VoiceAssistantWebSocketServer {
       },
       onResetApplied: (providerId, resetAt) =>
         this.agentManager.recoverQuotaAfterReset(providerId, resetAt),
-      refreshUsage: async () => {
-        this.providerUsageService.invalidate();
+      refreshUsage: async (providerId) => {
+        // Only this account changed; the others keep their readings and their waits.
+        this.providerUsageService.invalidate(providerId);
         await this.providerUsageService.listUsage();
       },
     });
