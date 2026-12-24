@@ -7,8 +7,15 @@ import {
   type SidebarState,
 } from "@getpaseo/protocol/sidebar-state";
 import { prepareMove } from "@/folders-view/dialogs/move-policy";
+import type { FolderDrop } from "@/folders-view/list/drop-rules";
+import { dropWithUndo } from "@/folders-view/list/drop-undo";
 import { createFolderSidebarActions, type EntryPosition } from "./actions";
-import { buildFolderTree, folderTreeEntries, type FolderViewThread } from "./rows";
+import {
+  buildFolderTree,
+  flattenFolderTree,
+  folderTreeEntries,
+  type FolderViewThread,
+} from "./rows";
 import { findTidyCandidates, planTidy, planTidyUndo, type TidyUndo } from "./tidy";
 import { readTreeState, treeThreadEntry, type ThreadSpot, type TreePatch } from "./tree-wire";
 
@@ -46,6 +53,8 @@ function sidebar({ keepsSpots = true, state = withFolders() } = {}) {
   let sort: "stock" | keyof Times = "created";
   const times = new Map<string, Times>();
   const labels = new Map<string, string>();
+  /** Each thread another one started, and which. */
+  const starters = new Map<string, string>();
   const pinned = new Set<string>();
   /** With the stock setting these come first, as threads that ask for something do. */
   const urgent = new Set<string>();
@@ -76,7 +85,7 @@ function sidebar({ keepsSpots = true, state = withFolders() } = {}) {
         projectKey: null,
         directoryKey: null,
         worktree: false,
-        starterId: null,
+        starterId: starters.get(id) ?? null,
         archived: false,
       }),
     );
@@ -90,6 +99,10 @@ function sidebar({ keepsSpots = true, state = withFolders() } = {}) {
         : {}),
     });
   }
+  function commit(patch: TreePatch): void {
+    sent.push(patch);
+    stored = applySidebarStatePatch(stored, patch);
+  }
   const actions = createFolderSidebarActions({
     tree: () => readTreeState(stored),
     entries: (folderId) => folderTreeEntries(built(), folderId),
@@ -98,10 +111,7 @@ function sidebar({ keepsSpots = true, state = withFolders() } = {}) {
     sorts: () => built().sorted,
     folderOfThread: (thread) => built().folderOfThread.get(entryOf(thread.threadId)) ?? null,
     labelOfThread: (thread) => labels.get(thread.threadId) ?? null,
-    commit: (patch) => {
-      sent.push(patch);
-      stored = applySidebarStatePatch(stored, patch);
-    },
+    commit,
     fileThread: (thread, folderId) => {
       labels.set(thread.threadId, folderId ?? "");
       return Promise.resolve();
@@ -152,6 +162,11 @@ function sidebar({ keepsSpots = true, state = withFolders() } = {}) {
   return {
     actions,
     add,
+    addUnder(starter: string, id: string, folderId: string): void {
+      add(id, 5, folderId);
+      starters.set(id, starter);
+    },
+    filedIn: (id: string) => labels.get(id),
     drawn,
     pinned,
     urgent,
@@ -186,6 +201,32 @@ function sidebar({ keepsSpots = true, state = withFolders() } = {}) {
         targetFolderId: folderId,
         position: { before: before === null ? null : entryOf(before) },
       }),
+    /** Drags a row into another folder, just above another row, and hands back its Undo. */
+    async dragAway(id: string, before: string | null, folderId: string) {
+      const dragged = flattenFolderTree(built()).find((row) => row.key === entryOf(id))!;
+      const move = { targetFolderId: folderId, position: position(before) };
+      const drop: FolderDrop =
+        dragged.kind === "folder"
+          ? { kind: "folder", from: JOBS, move: { folderId: id, ...move } }
+          : { kind: "thread", moves: [{ thread: ref(id), ...move }] };
+      const outcome = await dropWithUndo({
+        dragged,
+        drop,
+        ports: {
+          actions,
+          paused: () => false,
+          hostOnline: () => true,
+          watchHostAnswer: () => ({ acknowledged: Promise.resolve(true), stop: () => {} }),
+          parentOf: (parent) => built().parents.get(parent),
+          entries: (parent) => folderTreeEntries(built(), parent),
+          spots: () => readTreeState(stored).treeSpots,
+          restoreSpots: (treeSpots) => commit({ treeSpots }),
+          placeOf: (moving) =>
+            moving.kind === "folder" ? built().parents.get(moving.folderId) : labels.get(id),
+        },
+      });
+      return outcome.undo!;
+    },
     moveTo: (id: string, folderId: string) => {
       const from = labels.get(id)!;
       const plan = prepareMove({
@@ -507,6 +548,30 @@ describe("a thread you drag keeps the spot you put it in", () => {
       await act(it);
       expect(it.drawn()).toBe(shown);
     }
+  });
+
+  test.each([
+    ["a thread that sorts", "b"],
+    ["a thread with a spot", "c"],
+    ["a folder", "deck"],
+  ])("Undo of a drag puts %s back, and the placed threads around it", async (_name, id) => {
+    const it = sidebar();
+    it.addUnder("b", "helper", "kitchen");
+    await it.drag("c", "a");
+    it.add("x", 50, "other");
+    it.add("y", 40, "other");
+    await it.drag("y", "x", "other");
+    const spots = it.read().treeSpots;
+    const shown = [it.drawn(), it.drawn("other")];
+    expect(shown).toEqual(["c a b kitchen deck", "y x"]);
+
+    const undo = await it.dragAway(id, "y", "other");
+    expect(it.drawn("other")).toBe(`${id} y x`);
+    await expect(undo()).resolves.toBe(true);
+    expect([it.drawn(), it.drawn("other")]).toEqual(shown);
+    expect(it.read().treeSpots).toEqual(spots);
+    // A thread drawn under the dragged one stays filed where it was.
+    expect(it.filedIn("helper")).toBe("kitchen");
   });
 
   test("a thread dragged between two subfolders stays there", async () => {

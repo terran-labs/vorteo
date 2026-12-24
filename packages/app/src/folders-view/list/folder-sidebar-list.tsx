@@ -58,6 +58,7 @@ import {
   type FolderMenuRow,
   type OpenThreadInList,
 } from "./drawn-rows";
+import { showMoveUndo } from "./folder-dialog-host";
 import { useFoldersOpenedByDrag } from "./drag-open";
 import { FolderRow } from "./folder-row";
 import { FolderPreviewProvider, FolderRowHoverCard } from "./folder-rail-preview";
@@ -468,6 +469,7 @@ export function FolderSidebarList({
     onRefused: (words) => archiveAwareToasts(toast).error(words),
     onHoldOver: dragOpen.holdOver,
     onDragEnd: dragOpen.closeAgain,
+    onMoved: (result) => showMoveUndo(toast, result),
   });
   const controls = useFolderRequestControls({
     treeState: sidebar.treeState,
