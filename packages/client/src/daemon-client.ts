@@ -4191,29 +4191,6 @@ export class DaemonClient {
     }
   }
 
-  /**
-   * Asks whether `callerAgentId` could start a worker on a profile or account, without starting
-   * one. Requires `features.launchCheck`. `start` also runs and archives a real worker.
-   */
-  async checkAgentLaunch(
-    input: { callerAgentId: string; profileId?: string; provider?: string; start?: boolean },
-    requestId?: string,
-  ): Promise<Extract<SessionOutboundMessage, { type: "agent.launch.check.response" }>["payload"]> {
-    return this.sendCorrelatedSessionRequest({
-      requestId,
-      message: {
-        type: "agent.launch.check.request",
-        callerAgentId: input.callerAgentId,
-        ...(input.profileId ? { profileId: input.profileId } : {}),
-        ...(input.provider ? { provider: input.provider } : {}),
-        ...(input.start ? { start: true } : {}),
-      },
-      responseType: "agent.launch.check.response",
-      // A real worker's first turn can take a while; the daemon gives up at two minutes.
-      ...(input.start ? { timeout: 180_000 } : {}),
-    });
-  }
-
   /** Stops a running owner command. The agent is not prompted with a stopped command. */
   async cancelOwnerCommand(
     agentId: string,

@@ -4625,27 +4625,6 @@ export const AgentOwnerCommandCancelRequestSchema = z.object({
   commandId: z.string(),
 });
 
-/**
- * Asks whether a thread could start a worker, without starting one: the daemon runs the same
- * `create_agent` tool path the thread uses, as that thread, up to but not including registering
- * the new thread. Gated by `features.launchCheck`; only the owner's app, signed in with the
- * daemon password and connected directly, is accepted. Name a saved profile, an account
- * (`provider`), or neither for the caller's default profile.
- */
-export const AgentLaunchCheckRequestSchema = z.object({
-  type: z.literal("agent.launch.check.request"),
-  requestId: z.string(),
-  /** The thread to test as. */
-  callerAgentId: z.string(),
-  profileId: z.string().optional(),
-  provider: z.string().optional(),
-  /**
-   * Also start a real worker with a one-word prompt and archive it. Uses quota. Skipped when
-   * the dry run refuses.
-   */
-  start: z.boolean().optional(),
-});
-
 export const SubscribeTerminalRequestSchema = z.object({
   type: z.literal("subscribe_terminal_request"),
   terminalId: z.string(),
@@ -5125,7 +5104,6 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   WorkspaceScriptRestartPreviewRequestSchema,
   AgentOwnerCommandRunRequestSchema,
   AgentOwnerCommandCancelRequestSchema,
-  AgentLaunchCheckRequestSchema,
   SubscribeTerminalRequestSchema,
   UnsubscribeTerminalRequestSchema,
   TerminalInputSchema,
@@ -5940,9 +5918,9 @@ export const ServerInfoStatusPayloadSchema = z
         ownerCommandOrigin: z.boolean().optional(),
         // COMPAT(ownerCommandSubmissionKey): added 2026-12, review after 2027-06-12.
         ownerCommandSubmissionKey: z.boolean().optional(),
-        // COMPAT(launchCheck): added in Vorteo 2026-12, remove gate after 2027-06-24.
-        // The daemon accepts agent.launch.check.request. It still refuses every caller but the
-        // owner's app signed in with the daemon password.
+        // COMPAT(launchCheck): added in Vorteo 2026-12, remove after 2027-06-24. Betas 26.12.2401
+        // and 26.12.2402 sent true for a launch self-test. Retired: daemons no longer send it or
+        // accept its request, and clients ignore it.
         launchCheck: z.boolean().optional(),
         // COMPAT(previewStop): added in Vorteo 2026-11, remove gate after 2027-05-23.
         // workspace.script.restart_preview.request accepts mode "stop", and script payloads
@@ -7242,41 +7220,6 @@ export const AgentOwnerCommandRunResponseMessageSchema = z.object({
      * this thread) or "invalid_command". Clients show the error text for an unknown code.
      */
     refusalCode: z.string().nullable().optional(),
-    error: z.string().nullable(),
-  }),
-});
-
-export const AgentLaunchCheckResponseMessageSchema = z.object({
-  type: z.literal("agent.launch.check.response"),
-  payload: z.object({
-    requestId: z.string(),
-    callerAgentId: z.string(),
-    /** True when nothing the dry run covers would refuse the launch. */
-    ok: z.boolean(),
-    /** Where the launch stopped, such as "request", "resolve" or "nodes". Null when ok. */
-    stage: z.string().nullable(),
-    /** The refusal's code when it has one, such as "delegation-off". */
-    code: z.string().nullable(),
-    /** The exact text the thread would be given. Null when ok. */
-    message: z.string().nullable(),
-    /** Stages the dry run cannot exercise, in the daemon's words. Never empty for a dry run. */
-    notCovered: z.array(z.string()),
-    /** Present only when a real worker was requested and the dry run passed. */
-    started: z
-      .object({
-        /** The worker's thread, when one was created. */
-        agentId: z.string().nullable(),
-        /** How its first turn ended: "completed", "failed", "timeout" or "not-started". */
-        outcome: z.string(),
-        /** The launch or first-turn error, when there was one. */
-        error: z.string().nullable(),
-        archived: z.boolean(),
-        /** Why the worker's thread was left in place, when it could not be archived. */
-        archiveError: z.string().nullable(),
-      })
-      .optional(),
-    /** Set when the request itself was refused, such as "owner_app_only". */
-    refusalCode: z.string().nullable(),
     error: z.string().nullable(),
   }),
 });
@@ -9966,7 +9909,6 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   WorkspaceScriptRestartPreviewResponseMessageSchema,
   AgentOwnerCommandRunResponseMessageSchema,
   AgentOwnerCommandCancelResponseMessageSchema,
-  AgentLaunchCheckResponseMessageSchema,
   LegacyListAvailableEditorsResponseMessageSchema,
   LegacyOpenInEditorResponseMessageSchema,
   ArchiveWorkspaceResponseMessageSchema,
@@ -10301,10 +10243,6 @@ export type WorkspaceScriptRestartPreviewRequest = z.infer<
 >;
 export type AgentOwnerCommandRunRequest = z.infer<typeof AgentOwnerCommandRunRequestSchema>;
 export type AgentOwnerCommandCancelRequest = z.infer<typeof AgentOwnerCommandCancelRequestSchema>;
-export type AgentLaunchCheckRequest = z.infer<typeof AgentLaunchCheckRequestSchema>;
-export type AgentLaunchCheckResult = z.infer<
-  typeof AgentLaunchCheckResponseMessageSchema
->["payload"];
 export type WorkspaceScriptPreview = z.infer<typeof WorkspaceScriptPreviewSchema>;
 export type WorkspaceScriptListResponseMessage = z.infer<
   typeof WorkspaceScriptListResponseMessageSchema

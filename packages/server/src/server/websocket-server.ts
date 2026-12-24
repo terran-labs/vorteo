@@ -2935,8 +2935,6 @@ export class VoiceAssistantWebSocketServer {
         workspaceTitleSuggestions: true,
         // COMPAT(agentTitleSuggestions): added 2026-12-19, remove gate after 2027-06-19.
         agentTitleSuggestions: true,
-        // COMPAT(launchCheck): added in Vorteo 2026-12, remove gate after 2027-06-24.
-        launchCheck: true,
         ...(leanAvailable ? { factoryLean: true } : {}),
         ...(this.pluginRuntime?.supportsLeanFactorySetup?.() ? { factoryLeanSetup: true } : {}),
         // COMPAT(workspaceMatchSuggestions): added in v26.11, remove gate after 2027-06-30.

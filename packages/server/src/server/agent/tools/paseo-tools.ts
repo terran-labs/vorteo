@@ -68,7 +68,6 @@ import {
   switchAgentProfileCommand,
 } from "../profile-switch/command.js";
 import {
-  checkAgentLaunch,
   createAgentCommand,
   leadLaunchCreateInput,
   logRefusal,
@@ -76,12 +75,7 @@ import {
   type CreateAgentCommandDependencies,
   type CreateAgentFromMcpInput,
 } from "../create-agent/create.js";
-import {
-  launchFailureStageOf,
-  logLaunchFailure,
-  noteLaunchFailureStage,
-  type LaunchPath,
-} from "../create-agent/launch-log.js";
+import { logLaunchFailure, type LaunchPath } from "../create-agent/launch-log.js";
 import {
   leadLaunchQuestion,
   type LeadLaunchBinding,
@@ -1388,24 +1382,6 @@ function createToolCatalog(
       if (!tool) return;
       await loggingRefusedInput(() => parseToolInput(tool, input)).catch(() => undefined);
     },
-    async checkCreateAgent(input: unknown): Promise<void> {
-      // The same gates executeTool applies, then the tool's own preparation, then the create
-      // command's admission. Nothing is registered or started.
-      try {
-        if (callerAgentId && (await agentManager.getToolAccess(callerAgentId)) === "none") {
-          throw new PaseoToolInputError("Daemon tools are unavailable for this agent.");
-        }
-        await assertImportHoldAllows("create_agent", input);
-        const tool = tools.get("create_agent");
-        if (!tool) throw new PaseoToolInputError("Vorteo tool not found: create_agent");
-        const { launch } = await createAgentLaunchInput(await parseToolInput(tool, input));
-        await checkAgentLaunch(createAgentDependencies(), launch);
-      } catch (error) {
-        // A check is not a launch: it is reported to the owner, not written as a refusal.
-        noteLaunchFailureStage(error, launchFailureStageOf(error) ?? "request");
-        throw error;
-      }
-    },
   });
 
   const buildCronScheduleCadence = (input: {
@@ -2706,9 +2682,50 @@ function createToolCatalog(
       },
     },
     loggingLaunchFailures("create_agent", async (args: unknown) => {
-      const { resolvedArgs, notifyOnFinish, launch } = await createAgentLaunchInput(args);
+      const resolvedArgs = await resolveCreateAgentToolArgs(args);
+      const { parsedArgs } = resolvedArgs;
+      // Agent-scoped calls always carry a value; top-level calls default to no notification.
+      const resolveNotifyOnFinish = (): boolean =>
+        resolvedArgs.kind === "agent-scoped"
+          ? resolvedArgs.parsedArgs.notifyOnFinish
+          : (resolvedArgs.parsedArgs.notifyOnFinish ?? false);
+      const notifyOnFinish = resolveNotifyOnFinish();
+      assertAgentCanSetFeatures(parsedArgs.settings?.features);
+      if (callerAgentId) assertNoReservedLabels(parsedArgs.labels);
+      const selectedProvider = createAgentAccount(parsedArgs.provider);
+      const inheritedConfig = selectedProvider
+        ? resolveInheritedProviderConfig(selectedProvider)
+        : undefined;
       const { snapshot, initialPromptStarted, accountChoiceReason, accountChoiceCode } =
-        await createAgentCommand(createAgentDependencies(), launch);
+        await createAgentCommand(createAgentDependencies(), {
+          kind: "mcp",
+          profileId: parsedArgs.profileId,
+          provider: parsedArgs.provider,
+          title: parsedArgs.title,
+          initialPrompt: parsedArgs.initialPrompt,
+          config: inheritedConfig,
+          cwd: resolvedArgs.cwd,
+          workspaceId: resolvedArgs.workspaceId,
+          worktree: resolvedArgs.worktree,
+          ...(resolvedArgs.kind === "top-level" && "background" in parsedArgs
+            ? { background: parsedArgs.background }
+            : {}),
+          thinking: parsedArgs.settings?.thinkingOptionId,
+          features: parsedArgs.settings?.features,
+          labels: {
+            ...parsedArgs.labels,
+            ...(callerAgentId && !resolvedArgs.detached && options.serverId
+              ? { "paseo.parent-server-id": options.serverId }
+              : {}),
+          },
+          folderId: parsedArgs.folderId,
+          mode: parsedArgs.settings?.modeId,
+          promptFailure: "throw",
+          notifyOnFinish,
+          detached: resolvedArgs.detached,
+          callerAgentId,
+          callerContext,
+        });
 
       // Return immediately for async creation.
       const currentSnapshot = agentManager.getAgent(snapshot.id) ?? snapshot;
@@ -2950,63 +2967,6 @@ function createToolCatalog(
         workspaceId: string | undefined;
         worktree?: CreateAgentFromMcpInput["worktree"];
       };
-
-  /**
-   * Everything the create_agent tool does before the create command: its arguments, placement
-   * and the launch it asks for. The launch check runs the same code, so the two cannot differ.
-   */
-  async function createAgentLaunchInput(args: unknown): Promise<{
-    resolvedArgs: ResolvedCreateAgentToolArgs;
-    notifyOnFinish: boolean;
-    launch: CreateAgentFromMcpInput;
-  }> {
-    const resolvedArgs = await resolveCreateAgentToolArgs(args);
-    const { parsedArgs } = resolvedArgs;
-    // Agent-scoped calls always carry a value; top-level calls default to no notification.
-    const notifyOnFinish =
-      resolvedArgs.kind === "agent-scoped"
-        ? resolvedArgs.parsedArgs.notifyOnFinish
-        : (resolvedArgs.parsedArgs.notifyOnFinish ?? false);
-    assertAgentCanSetFeatures(parsedArgs.settings?.features);
-    if (callerAgentId) assertNoReservedLabels(parsedArgs.labels);
-    const selectedProvider = createAgentAccount(parsedArgs.provider);
-    const inheritedConfig = selectedProvider
-      ? resolveInheritedProviderConfig(selectedProvider)
-      : undefined;
-    return {
-      resolvedArgs,
-      notifyOnFinish,
-      launch: {
-        kind: "mcp",
-        profileId: parsedArgs.profileId,
-        provider: parsedArgs.provider,
-        title: parsedArgs.title,
-        initialPrompt: parsedArgs.initialPrompt,
-        config: inheritedConfig,
-        cwd: resolvedArgs.cwd,
-        workspaceId: resolvedArgs.workspaceId,
-        worktree: resolvedArgs.worktree,
-        ...(resolvedArgs.kind === "top-level" && "background" in parsedArgs
-          ? { background: parsedArgs.background }
-          : {}),
-        thinking: parsedArgs.settings?.thinkingOptionId,
-        features: parsedArgs.settings?.features,
-        labels: {
-          ...parsedArgs.labels,
-          ...(callerAgentId && !resolvedArgs.detached && options.serverId
-            ? { "paseo.parent-server-id": options.serverId }
-            : {}),
-        },
-        folderId: parsedArgs.folderId,
-        mode: parsedArgs.settings?.modeId,
-        promptFailure: "throw",
-        notifyOnFinish,
-        detached: resolvedArgs.detached,
-        callerAgentId,
-        callerContext,
-      },
-    };
-  }
 
   async function resolveCreateAgentToolArgs(args: unknown): Promise<ResolvedCreateAgentToolArgs> {
     if (

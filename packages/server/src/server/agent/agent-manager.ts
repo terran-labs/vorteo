@@ -392,7 +392,7 @@ import {
   withRuntimePaseoMcpServer,
 } from "./runtime-mcp-config.js";
 import { resolveCreateAgentTitles } from "./create-agent-title.js";
-import type { PaseoToolCatalog, PaseoToolCatalogFactory } from "./tools/types.js";
+import type { PaseoToolCatalogFactory } from "./tools/types.js";
 import { isPaseoToolPolicyEnabled } from "./paseo-tool-policy.js";
 import {
   ProviderSubagentStore,
@@ -5211,20 +5211,6 @@ export class AgentManager {
 
   setPaseoToolCatalogFactory(factory: PaseoToolCatalogFactory | null): void {
     this.paseoToolCatalogFactory = factory;
-  }
-
-  /**
-   * The catalog a loaded thread's own Vorteo tools run through, built as its session's is, for
-   * the owner's launch check. Null when the thread is not loaded or no factory is set.
-   */
-  async paseoToolCatalogForThread(agentId: string): Promise<PaseoToolCatalog | null> {
-    const agent = this.getAgent(agentId);
-    if (!agent || !this.paseoToolCatalogFactory) return null;
-    return this.paseoToolCatalogFactory({
-      callerAgentId: agentId,
-      // The policy its open session was given, not one worked out from settings changed since.
-      paseoToolPolicy: this.getPaseoToolPolicy(agentId),
-    });
   }
 
   invalidatePluginSessions(): void {
