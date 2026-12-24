@@ -581,7 +581,7 @@ test.describe("Half-screen desktop layout", () => {
         .click();
       await waitForSidebarWorkspace(page, lastWorkspaceId);
 
-      const sidebarScroll = page.getByTestId("sidebar-project-workspace-list-scroll");
+      const sidebarScroll = page.getByTestId("folder-sidebar-scroll");
       const scrollTop = await sidebarScroll.evaluate((element) => {
         element.scrollTop = 160;
         return element.scrollTop;

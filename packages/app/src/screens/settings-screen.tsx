@@ -1,5 +1,5 @@
 import { useWindowDimensions } from "@/appearance/interface-geometry";
-import { OwnerLockBadge, OwnerLockNotice } from "@/components/settings/owner-lock";
+import { OwnerLockBadge, OwnerLockButton, OwnerLockNotice } from "@/components/settings/owner-lock";
 import { PrimaryConnectionSection } from "@/screens/settings/automatic-primary";
 import { SettingsCloseGesture } from "./settings/close-gesture";
 import {
@@ -959,6 +959,8 @@ function SettingsSidebarHeader({
         <View {...searchLandmarkProps} style={sidebarStyles.search}>
           <SettingsSearchBox search={search} compact />
         </View>
+        {/* The owner lock: one small button, so the list below starts with its first group. */}
+        <OwnerLockButton />
       </View>
     </View>
   );
@@ -1090,10 +1092,12 @@ function SettingsSidebar({
 
   const sidebarBody = (
     <View style={sidebarStyles.list}>
-      {/* The owner lock sits first, above the groups, centered across the sidebar. */}
-      <View style={sidebarStyles.ownerSlot} testID="settings-owner-slot">
-        <OwnerLockBadge reserveErrorSpace={false} />
-      </View>
+      {/* A computer's sidebar has the lock as a button beside search; a phone's list keeps it here. */}
+      {isDesktop ? null : (
+        <View style={sidebarStyles.ownerSlot} testID="settings-owner-slot">
+          <OwnerLockBadge reserveErrorSpace={false} />
+        </View>
+      )}
       <View {...navigationProps(t("settings.title"))}>
         {SETTINGS_GROUPS.map((group, groupIndex) => {
           const groupSections = sections.filter(

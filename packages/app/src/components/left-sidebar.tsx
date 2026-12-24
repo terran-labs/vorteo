@@ -129,6 +129,13 @@ import {
 import { SidebarNavRows } from "@/components/sidebar/sidebar-nav-rows";
 import { SidebarGlobalCards } from "@/components/sidebar/global-cards";
 import {
+  StickyActiveThreadsHeading,
+  ThreadSectionHeadings,
+  useHasThreadSections,
+  useOpenThreadSection,
+} from "@/components/sidebar/thread-sections";
+import { ThreadSectionsFrame } from "@/components/sidebar/thread-sections-frame";
+import {
   resolveHomeBarLayout,
   resolveHomeLinksParts,
   type HomeBarLayout,
@@ -1064,7 +1071,16 @@ function SidebarToolbar({
     [theme.iconSize.sm, theme.colors.foregroundMuted],
   );
   const folderCollapseAll = useFolderCollapseAllState();
-  const { projects: sidebarProjects } = useSidebarModel();
+  const { projects: sidebarProjects, workspaceGroups } = useSidebarModel();
+  // The menu folds the rows of the open list, and never the two headings themselves.
+  const openThreads = useOpenThreadSection();
+  const activeThreadsOpen = useHasThreadSections() && openThreads === "active";
+  const collapsedGroupKeys = useSidebarCollapsedSectionsStore(
+    (state) => state.collapsedWorkspaceGroupKeys,
+  );
+  const setAllGroupsCollapsed = useSidebarCollapsedSectionsStore(
+    (state) => state.setAllWorkspaceGroupsCollapsed,
+  );
   const collapsedProjectKeys = useSidebarCollapsedSectionsStore(
     (state) => state.collapsedProjectKeys,
   );
@@ -1072,6 +1088,12 @@ function SidebarToolbar({
     (state) => state.setAllProjectsCollapsed,
   );
   const collapseAllAction = useMemo(() => {
+    if (activeThreadsOpen) {
+      const keys = workspaceGroups.map((group) => group.key);
+      if (keys.length === 0) return null;
+      const anyExpanded = keys.some((key) => !collapsedGroupKeys.has(key));
+      return { anyExpanded, onSelect: () => setAllGroupsCollapsed(keys, anyExpanded) };
+    }
     if (folderCollapseAll.collapsibleFolderIds.length > 0 && folderCollapseAll.setAllCollapsed) {
       const nextCollapsed = folderCollapseAll.anyExpanded;
       const run = folderCollapseAll.setAllCollapsed;
@@ -1095,6 +1117,10 @@ function SidebarToolbar({
       },
     };
   }, [
+    activeThreadsOpen,
+    collapsedGroupKeys,
+    setAllGroupsCollapsed,
+    workspaceGroups,
     collapsedProjectKeys,
     folderCollapseAll.anyExpanded,
     folderCollapseAll.collapsibleFolderIds.length,
@@ -1566,18 +1592,25 @@ function MobileSidebar({
   );
 
   const placement = useSidebarGlobalsPlacement();
+  const threadSections = useHasThreadSections();
   const navigation = useMemo(
     () =>
       placement.footerGlobals ? (
         <SidebarNavRows style={styles.scrollingNavGroup} onBeforeNavigate={closeSidebar} />
       ) : (
-        <View style={styles.scrollingNavGroup} testID="home-globals-panel">
+        <View
+          style={styles.scrollingNavGroup}
+          onLayout={threadSections ? reportScrollingTopBlock : undefined}
+          testID="home-globals-panel"
+        >
           <SidebarNavRows onBeforeNavigate={closeSidebar} />
           <SidebarGlobalCards onBeforeNavigate={closeSidebar} />
+          {threadSections ? <ThreadSectionHeadings /> : null}
         </View>
       ),
-    [closeSidebar, placement.footerGlobals],
+    [closeSidebar, placement.footerGlobals, threadSections],
   );
+  useEffect(() => () => reportSidebarTopBlockEnd(0), []);
   const [mobileSidebarHeight, setMobileSidebarHeight] = useState<number | null>(null);
   const { width: mobileWindowWidth } = useWindowDimensions();
   const [mobileSidebarWidth, setMobileSidebarWidth] = useState(() =>
@@ -1611,13 +1644,13 @@ function MobileSidebar({
       <SidebarAgentListSkeleton />
     </>
   );
-  const mobileWorkspaceList = (
+  const mobileWorkspaceList = (listTop: ReactElement | undefined) => (
     <FolderSidebarSwitch
       structure={sidebarStructure}
       groupMode={groupMode}
       workspaceEntries={workspaceEntriesByKey}
       projects={projects}
-      listTopComponent={navigation}
+      listTopComponent={listTop}
       onBeforeNavigate={closeSidebar}
     >
       <SidebarWorkspaceList
@@ -1640,7 +1673,7 @@ function MobileSidebar({
         parentGestureRef={closeGestureRef}
         dragGestureHostActive={active}
         showPinnedSection={placement.pinnedInList}
-        listTopComponent={navigation}
+        listTopComponent={listTop}
         listHeaderComponent={undefined}
       />
     </FolderSidebarSwitch>
@@ -1678,8 +1711,9 @@ function MobileSidebar({
               })}
               skeleton={mobileSkeleton}
             >
-              {mobileWorkspaceList}
+              <ThreadSectionsFrame top={navigation}>{mobileWorkspaceList}</ThreadSectionsFrame>
             </SidebarSkeletonReveal>
+            {threadSections ? <StickyActiveThreadsHeading /> : null}
           </View>
 
           <SidebarBottomFooter
@@ -2063,6 +2097,7 @@ function DesktopSidebar({
       >
         <SidebarNavRows />
         <SidebarGlobalCards />
+        <ThreadSectionHeadings />
       </View>
     );
   }, [placement.fixedPanel, placement.footerGlobals]);
@@ -2099,6 +2134,36 @@ function DesktopSidebar({
       <SidebarAgentListSkeleton />
     </>
   );
+  const desktopWorkspaceList = (listTop: ReactElement | undefined) => (
+    <FolderSidebarSwitch
+      structure={sidebarStructure}
+      groupMode={groupMode}
+      workspaceEntries={workspaceEntriesByKey}
+      projects={projects}
+      listTopComponent={listTop}
+    >
+      <SidebarWorkspaceList
+        collapsedProjectKeys={collapsedProjectKeys}
+        onToggleProjectCollapsed={toggleProjectCollapsed}
+        shortcutIndexByWorkspaceKey={shortcutIndexByWorkspaceKey}
+        groupMode={groupMode}
+        workspaceGroups={workspaceGroups}
+        projectIconTargets={projectIconTargets}
+        pinnedGroups={pinnedGroups}
+        projects={projects}
+        hasProjectsBeforeFilter={hasProjectsBeforeFilter}
+        hasActiveProjectFilter={hasActiveProjectFilter}
+        workspaceEntriesByKey={workspaceEntriesByKey}
+        isRefreshing={isManualRefresh && isRevalidating}
+        onRefresh={handleRefresh}
+        onAddProject={handleOpenProject}
+        onImportSession={handleImportSession}
+        showPinnedSection={placement.pinnedInList}
+        listTopComponent={listTop}
+        listHeaderComponent={undefined}
+      />
+    </FolderSidebarSwitch>
+  );
   const desktopWorkspaceSection = (
     <View style={styles.workspaceSection}>
       {stickyShortcuts ? <SidebarStickyShortcuts /> : null}
@@ -2111,34 +2176,7 @@ function DesktopSidebar({
         })}
         skeleton={desktopSkeleton}
       >
-        <FolderSidebarSwitch
-          structure={sidebarStructure}
-          groupMode={groupMode}
-          workspaceEntries={workspaceEntriesByKey}
-          projects={projects}
-          listTopComponent={desktopNavigation}
-        >
-          <SidebarWorkspaceList
-            collapsedProjectKeys={collapsedProjectKeys}
-            onToggleProjectCollapsed={toggleProjectCollapsed}
-            shortcutIndexByWorkspaceKey={shortcutIndexByWorkspaceKey}
-            groupMode={groupMode}
-            workspaceGroups={workspaceGroups}
-            projectIconTargets={projectIconTargets}
-            pinnedGroups={pinnedGroups}
-            projects={projects}
-            hasProjectsBeforeFilter={hasProjectsBeforeFilter}
-            hasActiveProjectFilter={hasActiveProjectFilter}
-            workspaceEntriesByKey={workspaceEntriesByKey}
-            isRefreshing={isManualRefresh && isRevalidating}
-            onRefresh={handleRefresh}
-            onAddProject={handleOpenProject}
-            onImportSession={handleImportSession}
-            showPinnedSection={placement.pinnedInList}
-            listTopComponent={desktopNavigation}
-            listHeaderComponent={undefined}
-          />
-        </FolderSidebarSwitch>
+        <ThreadSectionsFrame top={desktopNavigation}>{desktopWorkspaceList}</ThreadSectionsFrame>
       </SidebarSkeletonReveal>
     </View>
   );

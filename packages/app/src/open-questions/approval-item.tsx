@@ -35,6 +35,14 @@ import {
 export function approvalCommand(input: Record<string, unknown> | undefined): string {
   const command = input?.command;
   if (typeof command === "string") return command;
+  // A provider's own question prompt: show what it asks, not its raw input.
+  const asked = Array.isArray(input?.questions)
+    ? input.questions.flatMap((item: unknown) => {
+        const text = (item as { question?: unknown } | null)?.question;
+        return typeof text === "string" && text.trim() ? [text.trim()] : [];
+      })
+    : [];
+  if (asked.length > 0) return asked.join("\n");
   return JSON.stringify(input ?? {}, null, 2);
 }
 

@@ -23,7 +23,7 @@ import {
   type GestureResponderEvent,
   type PressableStateCallbackType,
 } from "react-native";
-import { ScrollView } from "@/components/ui/scroll-view";
+import { SidebarListScroll } from "@/components/sidebar/list-host";
 import { NestableScrollContainer } from "react-native-draggable-flatlist";
 import {
   useSidebarListReachReporter,
@@ -287,7 +287,7 @@ export function SidebarStatusWorkspaceList({
           {content}
         </NestableScrollContainer>
       ) : (
-        <ScrollView
+        <SidebarListScroll
           ref={setScrollRef}
           style={styles.list}
           contentContainerStyle={styles.listContent}
@@ -299,7 +299,7 @@ export function SidebarStatusWorkspaceList({
           testID="sidebar-status-list-scroll"
         >
           {content}
-        </ScrollView>
+        </SidebarListScroll>
       )}
     </View>
   );

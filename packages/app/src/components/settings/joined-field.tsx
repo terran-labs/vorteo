@@ -96,7 +96,7 @@ export const JoinedField = forwardRef<EditingTextInputHandle, JoinedFieldProps>(
       if (!blocked) onSubmit();
     }, [blocked, onSubmit]);
     const inputStyle = useMemo(
-      () => [styles.input, size === "sm" ? styles.inputSm : styles.inputMd],
+      () => [styles.input, size === "sm" ? styles.inputSm : styles.inputMd, INPUT_JOIN],
       [size],
     );
     const buttonStyle = useMemo(
@@ -162,6 +162,17 @@ export const JoinedField = forwardRef<EditingTextInputHandle, JoinedFieldProps>(
   },
 );
 
+// Plain values: on web, FormTextInput splits its style between its frame and its text and drops
+// stylesheet entries on the way, which left the input round-cornered and unable to grow.
+const INPUT_JOIN = {
+  flexGrow: 1,
+  flexShrink: 1,
+  minWidth: 0,
+  borderRightWidth: 0,
+  borderTopRightRadius: 0,
+  borderBottomRightRadius: 0,
+} as const;
+
 // The halves meet with square corners. The input drops its right border so the button's left
 // border is the single seam between them, and an outline submit shares the input's accent border so
 // the pair reads as one control. Outer corners match the field radius of each size.
@@ -176,13 +187,7 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "stretch",
   },
   input: {
-    flexGrow: 1,
-    flexShrink: 1,
-    minWidth: 0,
     borderColor: theme.colors.borderAccent,
-    borderRightWidth: 0,
-    borderTopRightRadius: 0,
-    borderBottomRightRadius: 0,
   },
   inputSm: {
     borderTopLeftRadius: theme.borderRadius.md,

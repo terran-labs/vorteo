@@ -27,6 +27,7 @@ import {
   supervisorAnswerLabel,
   triageReviewerLabel,
 } from "./model";
+import { buildOwnerWaitIndex, isWaitingForOwner, ownerWaitTotal } from "./owner-wait";
 
 function question(id: string, overrides: Partial<AgentQuestion> = {}): AgentQuestion {
   return {
@@ -900,4 +901,65 @@ test("lends a thread the waiting questions of every thread beneath it, addressed
     { agentId: "grandchild", open: ["g1"], answered: [] },
     { agentId: "child", open: [], answered: ["c1"] },
   ]);
+});
+
+// The owner missed questions on sub-threads because a parent's row said nothing about them. A
+// row's count, the parent's roll-up and the global list must be one number, read from one rule.
+test("a parent row counts what waits for the owner beneath it, exactly as the global list does", () => {
+  const prompt = { id: "ask-1", provider: "codex", name: "question", kind: "question", input: {} };
+  const thread = (
+    id: string,
+    parentAgentId: string | null,
+    questions: AgentQuestion[],
+    extra: Record<string, unknown> = {},
+  ) => ({
+    id,
+    title: id,
+    workspaceId: id === "grandchild" ? "w2" : "w1",
+    archivedAt: null,
+    parentAgentId,
+    createdByAgentId: parentAgentId,
+    questions,
+    status: "idle",
+    pendingPermissions: [],
+    ...extra,
+  });
+  const agents = [
+    thread("parent", null, []),
+    thread("child", "parent", [question("c1", { askedAt: "2026-10-18T09:00:00.000Z" })]),
+    // Filed in another workspace, two levels down, asking through its provider's own prompt.
+    thread("grandchild", "child", [question("g1")], { pendingPermissions: [prompt] }),
+    // Still with a supervising thread: not the owner's yet, so it is counted nowhere.
+    thread("reviewed", "parent", [question("r1", { audience: "supervisor" })]),
+    thread("leaving", "parent", [question("l1")]),
+    thread("stranger", null, []),
+  ];
+  const pendingArchive = new Set(["leaving"]);
+  const index = buildOwnerWaitIndex({ agents: agents as never, pendingArchive });
+
+  expect(index.get("parent")).toEqual({
+    own: { questions: 0, approvals: 0, oldestAskedAt: null },
+    withDescendants: { questions: 2, approvals: 1, oldestAskedAt: "2026-10-18T09:00:00.000Z" },
+  });
+  expect(ownerWaitTotal(index.get("child")?.withDescendants)).toBe(3);
+  expect(ownerWaitTotal(index.get("grandchild")?.own)).toBe(2);
+  expect(isWaitingForOwner(index.get("parent"))).toBe(true);
+  expect(isWaitingForOwner(index.get("reviewed"))).toBe(false);
+  expect(isWaitingForOwner(index.get("leaving"))).toBe(false);
+  expect(isWaitingForOwner(index.get("stranger"))).toBe(false);
+
+  // The same threads through the global list: the provider's prompt is listed, and the total
+  // equals what the top-level rows add up to.
+  const hosts = [{ ...host("host", agents as never, pendingArchive), approvalsSupported: true }];
+  const approvals = collectThreadApprovals(hosts);
+  expect(approvals.map((item) => `${item.agentId}:${item.request.id}`)).toEqual([
+    "grandchild:ask-1",
+  ]);
+  const topLevel = agents.filter((agent) => agent.parentAgentId === null);
+  expect(globalOpenQuestionCount(collectThreadQuestions(hosts), approvals)).toBe(
+    topLevel.reduce(
+      (total, agent) => total + ownerWaitTotal(index.get(agent.id)?.withDescendants),
+      0,
+    ),
+  );
 });

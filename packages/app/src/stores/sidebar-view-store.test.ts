@@ -4,7 +4,9 @@ import {
   createSidebarViewStorage,
   hasActiveSidebarLabelFilter,
   migrateSidebarViewState,
+  openThreadSection,
   SIDEBAR_UNLABELLED_LABEL_KEY,
+  toggleThreadSection,
   useSidebarViewStore,
 } from "./sidebar-view-store";
 
@@ -303,4 +305,27 @@ it("defaults to Created and persists the Last prompt choice across migration", (
 
 it("retains the manual sorting preference on reload", () => {
   expect(migrateSidebarViewState({ workspaceSort: "manual" }).workspaceSort).toBe("manual");
+});
+
+it("keeps exactly one thread section open, whatever was saved and whichever heading is pressed", () => {
+  const merge = useSidebarViewStore.persist.getOptions().merge!;
+  const openAfterLoading = (saved: unknown) =>
+    openThreadSection(merge(saved, useSidebarViewStore.getState()).groupMode);
+
+  expect(openAfterLoading({ groupMode: "status" })).toBe("active");
+  for (const damaged of [undefined, {}, { groupMode: "label" }, { groupMode: null }]) {
+    useSidebarViewStore.setState({ groupMode: "project" });
+    expect(openAfterLoading(damaged)).toBe("all");
+  }
+
+  const open = () => openThreadSection(useSidebarViewStore.getState().groupMode);
+  // Each heading opens its own section when folded, and hands over to the other when open.
+  toggleThreadSection("active");
+  expect(open()).toBe("active");
+  toggleThreadSection("active");
+  expect(open()).toBe("all");
+  toggleThreadSection("all");
+  expect(open()).toBe("active");
+  toggleThreadSection("all");
+  expect(open()).toBe("all");
 });

@@ -161,7 +161,6 @@ describe("OpenQuestion text selection inside primary content region", () => {
               tasks={TASKS}
               first
               canAnswer
-              pending={false}
               onAnswer={NOOP}
               canDismiss
               onDismiss={NOOP_DISMISS}
@@ -172,7 +171,6 @@ describe("OpenQuestion text selection inside primary content region", () => {
               tasks={TASKS}
               first={false}
               canAnswer
-              pending={false}
               onAnswer={NOOP}
             />
           </div>,
@@ -270,7 +268,6 @@ describe("OpenQuestion answers carry their own words", () => {
               tasks={TASKS}
               first
               canAnswer
-              pending={false}
               onAnswer={NOOP}
             />
           </QueryClientProvider>,
@@ -300,7 +297,6 @@ describe("OpenQuestion answers carry their own words", () => {
             tasks={TASKS}
             first
             canAnswer
-            pending={false}
             onAnswer={onAnswer}
           />,
         );
@@ -376,7 +372,6 @@ describe("OpenQuestion answers carry their own words", () => {
               tasks={TASKS}
               first
               canAnswer
-              pending={false}
               onAnswer={NOOP}
             />
             <OpenQuestion
@@ -385,7 +380,6 @@ describe("OpenQuestion answers carry their own words", () => {
               tasks={TASKS}
               first
               canAnswer
-              pending={false}
               onAnswer={NOOP}
               testIDPrefix="global-open-question"
             />
@@ -414,7 +408,6 @@ describe("OpenQuestion answers carry their own words", () => {
             tasks={TASKS}
             first
             canAnswer
-            pending={false}
             onAnswer={onAnswer}
           />,
         );

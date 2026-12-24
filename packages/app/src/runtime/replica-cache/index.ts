@@ -17,6 +17,7 @@ import {
 } from "@getpaseo/protocol/validation/embedded";
 import { AgentProviderSchema } from "@getpaseo/protocol/provider-manifest";
 import type { PluginTimelineData } from "@getpaseo/plugin";
+import { hostQuestionLists } from "@/open-questions/held-answers";
 import {
   normalizeProjectDescriptor,
   normalizeWorkspaceDescriptor,
@@ -826,6 +827,8 @@ function presentOrAbsent<T extends string | boolean | readonly unknown[]>(
 }
 
 function serializeAgent(agent: Agent): StoredAgent {
+  // An answer still on its way is not saved: reopening the app must not show it as if it were.
+  const { questions, triageQuestions } = hostQuestionLists(agent.serverId, agent.id, agent);
   const snapshot: StoredAgent["snapshot"] = {
     id: agent.id,
     provider: agent.provider,
@@ -846,8 +849,8 @@ function serializeAgent(agent: Agent): StoredAgent {
     goalState: cachedGoalState(agent.goalState),
     tasks: agent.tasks,
     journal: agent.journal,
-    questions: agent.questions,
-    triageQuestions: presentOrAbsent(agent.triageQuestions),
+    questions,
+    triageQuestions: presentOrAbsent(triageQuestions),
     persistence: null,
     lastError: presentOrAbsent(agent.lastError),
     lastUsage: agent.lastUsage,

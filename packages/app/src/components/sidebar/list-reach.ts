@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useRef, useState } from "react";
 import type { LayoutChangeEvent, NativeScrollEvent, NativeSyntheticEvent } from "react-native";
 import { create } from "zustand";
 import { isWeb } from "@/constants/platform";
+import { SidebarListHostedContext } from "./list-host";
 
 const SCROLL_TOP_THRESHOLD_PX = 24;
 const SCROLL_TOP_DURATION_MS = 220;
@@ -15,6 +16,8 @@ export interface SidebarScrollableTarget {
 interface SidebarScrollTopState {
   scrolled: boolean;
   scrollToTop: (() => void) | null;
+  /** Brings the headings of the two thread sections to the top; null where nothing offers it. */
+  scrollToThreads: (() => void) | null;
   /** True once the list has scrolled past its top block of page rows and global sections. */
   pastTopBlock: boolean;
   setScrolled: (scrolled: boolean) => void;
@@ -49,6 +52,7 @@ function reportSidebarScrollOffset(offset: number): void {
 export const useSidebarScrollTop = create<SidebarScrollTopState>((set) => ({
   scrolled: false,
   scrollToTop: null,
+  scrollToThreads: null,
   pastTopBlock: false,
   setScrolled: (scrolled) => set((state) => (state.scrolled === scrolled ? state : { scrolled })),
   setScrollToTop: (scrollToTop) =>
@@ -120,11 +124,13 @@ export function animateElementScroll(
 /** Connects a sidebar ScrollView / FlatList to the sidebar's scroll-to-top controls. */
 export function useSidebarScrollTopController(
   forwardOnScroll?: (event: NativeSyntheticEvent<NativeScrollEvent>) => void,
-  enabled = true,
+  requested = true,
 ): {
   setScrollRef: (instance: unknown) => void;
   onScroll: (event: NativeSyntheticEvent<NativeScrollEvent>) => void;
 } {
+  const hosted = useContext(SidebarListHostedContext);
+  const enabled = requested && !hosted;
   const setScrolled = useSidebarScrollTop((state) => state.setScrolled);
   const setScrollToTop = useSidebarScrollTop((state) => state.setScrollToTop);
   const targetRef = useRef<SidebarScrollableTarget | null>(null);
@@ -203,13 +209,14 @@ export function useSidebarListReachReporter(forward?: (width: number, height: nu
   onLayout: (event: LayoutChangeEvent) => void;
   onContentSizeChange: (width: number, height: number) => void;
 } {
+  const hosted = useContext(SidebarListHostedContext);
   const setReaches = useSidebarListReach((state) => state.setReaches);
   const sizes = useRef({ viewport: 0, content: 0 });
   const update = useCallback(() => {
     const { viewport, content } = sizes.current;
     // Draw the cut line only when the list genuinely overflows and scrolls underneath the footer.
-    setReaches(viewport > 0 && content > viewport + 1);
-  }, [setReaches]);
+    if (!hosted) setReaches(viewport > 0 && content > viewport + 1);
+  }, [hosted, setReaches]);
   const onLayout = useCallback(
     (event: LayoutChangeEvent) => {
       sizes.current.viewport = event.nativeEvent.layout.height;
@@ -225,7 +232,10 @@ export function useSidebarListReachReporter(forward?: (width: number, height: nu
     },
     [forward, update],
   );
-  useEffect(() => () => setReaches(false), [setReaches]);
+  useEffect(() => {
+    if (hosted) return;
+    return () => setReaches(false);
+  }, [hosted, setReaches]);
   return { onLayout, onContentSizeChange };
 }
 

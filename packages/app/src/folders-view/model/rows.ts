@@ -70,6 +70,8 @@ export interface FolderTree<T extends FolderViewThread> {
   children: FolderTreeNode<T>[];
   /** Every folder that is drawn, by id. */
   folders: ReadonlyMap<string, FolderTreeFolderNode<T>>;
+  /** Every thread that is drawn, those under a starter included, by key. */
+  threads: ReadonlyMap<FolderViewThreadKey, FolderTreeThreadNode<T>>;
   /** Each drawn folder's parent as drawn (`drawnFolderParents`), built once with the tree. */
   parents: ReadonlyMap<string, string | null>;
   /** Where each drawn thread shows: its own folder, or its starter's when drawn under it; null is the top. */
@@ -354,6 +356,7 @@ export function buildFolderTree<T extends FolderViewThread>(
   return {
     children: childrenOf(null),
     folders,
+    threads: threadNodes,
     parents,
     folderOfThread,
     pinned: new Set(
