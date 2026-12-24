@@ -307,9 +307,11 @@ const styles = StyleSheet.create((theme) => ({
     backgroundColor: theme.appearance ? theme.colors.surface2 : "transparent",
     overflow: "hidden",
   },
+  // The whole row highlights, so the fill reaches the card's edge past the badge or button.
   nodeRow: {
     flexDirection: "row",
     alignItems: "center",
+    ...hoverStyle({ backgroundColor: theme.colors.hoverFill }),
   },
   nodeRowDivider: {
     borderBottomWidth: 1,
@@ -324,7 +326,6 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.spacing[3],
     paddingHorizontal: theme.spacing[3],
     paddingVertical: theme.spacing[2],
-    ...hoverStyle({ backgroundColor: theme.colors.hoverFill }),
   },
   check: {
     width: 20,
@@ -395,7 +396,13 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     justifyContent: "center",
     touchAction: "none",
-    ...hoverStyle({ backgroundColor: theme.colors.hoverFill }, { cursor: "grab" }),
+    borderRadius: theme.borderRadius.md,
+    // Its own rounded fill inside the hovered row; a step further on plugin themes, whose opaque
+    // hover fill would vanish against the row's.
+    ...hoverStyle(
+      { backgroundColor: theme.appearance ? theme.colors.hoverFill : theme.colors.surface3 },
+      { cursor: "grab" },
+    ),
   },
   emptyHint: {
     fontSize: theme.fontSize.sm,
