@@ -145,13 +145,20 @@ const styles = StyleSheet.create((theme) => ({
     columnGap: theme.spacing[2],
   },
   heading: { flexGrow: 1, flexShrink: 1, minWidth: 100 },
+  // The trigger is inset from the card's edges, so its hover and press fill is a rounded shape of
+  // its own. The fill reaches a little past the text on the left; the text keeps the card's rail.
+  // The margin keeps the fill off the row dividers above and below; row height is unchanged.
   trigger: {
     ...hoverStyle({ backgroundColor: theme.colors.hoverFill }),
-    minHeight: { xs: 44, md: 44 + theme.spacing[2] * 2 },
+    minHeight: { xs: 44, md: 44 + theme.spacing[1] * 2 },
     justifyContent: "center",
-    paddingVertical: { xs: theme.spacing[4], md: theme.spacing[2] },
+    marginVertical: theme.spacing[1],
+    paddingVertical: { xs: theme.spacing[3], md: theme.spacing[1] },
+    paddingHorizontal: theme.spacing[2],
+    marginLeft: -theme.spacing[2],
+    borderRadius: theme.borderRadius.lg,
   },
-  pressed: { backgroundColor: theme.colors.surface3 },
+  pressed: { backgroundColor: theme.colors.surface3, borderRadius: theme.borderRadius.lg },
   titleLine: {
     flexDirection: "row",
     alignItems: "center",

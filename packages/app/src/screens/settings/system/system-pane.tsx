@@ -11,6 +11,7 @@ import { useToast } from "@/contexts/toast-context";
 import { reportSyncError } from "@/components/settings/sync-error-notification";
 import { toErrorMessage } from "@/utils/error-messages";
 import { Button } from "@/components/ui/button";
+import { Tooltip, TooltipContent, TooltipText, TooltipTrigger } from "@/components/ui/tooltip";
 import { AdaptiveModalSheet } from "@/components/adaptive-modal-sheet";
 import { SettingsSection } from "@/components/settings/headings/settings-section";
 import { SettingsStatusLine } from "@/components/settings/settings-status-line";
@@ -76,14 +77,24 @@ function RestartMenu({
   useOnHealthCardReveal(target, reveal);
   return (
     <>
-      <Button
-        variant="outline"
-        onPress={open}
-        accessibilityLabel={`Restart ${label}`}
-        testID={`system-restart-open-${target}`}
-      >
-        Restart…
-      </Button>
+      <Tooltip delayDuration={300}>
+        <TooltipTrigger asChild>
+          <Button
+            variant="outline"
+            onPress={open}
+            accessibilityLabel={`Restart ${label}`}
+            testID={`system-restart-open-${target}`}
+          >
+            Restart…
+          </Button>
+        </TooltipTrigger>
+        <TooltipContent side="bottom">
+          <TooltipText
+            label={`Restart ${label}`}
+            description="Opens the restart options. A restart installs nothing: the Host comes back on the version it runs now. To install a waiting update, approve the update instead."
+          />
+        </TooltipContent>
+      </Tooltip>
       <AdaptiveModalSheet
         visible={visible}
         header={header}

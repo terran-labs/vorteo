@@ -614,7 +614,7 @@ function ConnectedHostsSection({ context }: { context: PaneContext }) {
   );
 }
 
-/** This device's diagnostics, on About & Help beside the Help row that opens them. */
+/** This device's diagnostics, on Help & About beside the Help row that opens them. */
 function DiagnosticsSection({
   context,
   scriptAccess,

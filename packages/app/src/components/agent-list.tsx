@@ -631,10 +631,8 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     paddingVertical: theme.spacing[2],
     paddingHorizontal: theme.spacing[3],
-    borderRadius: {
-      xs: theme.borderRadius.lg,
-      md: 0,
-    },
+    // Rows are inset from the page's edges, so their hover fill is a rounded shape at every width.
+    borderRadius: theme.borderRadius.lg,
     marginBottom: {
       xs: theme.spacing[1],
       md: 0,

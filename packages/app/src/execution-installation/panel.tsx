@@ -1660,10 +1660,7 @@ export function DaemonAutomationControl({
 }) {
   if (!state.daemonAutomation)
     return (
-      <View
-        style={[styles.cardBody, settingsStyles.rowBorder]}
-        testID="daemon-automation-unavailable"
-      >
+      <View style={styles.cardBody} testID="daemon-automation-unavailable">
         <Text style={settingsStyles.rowTitle}>Automatic updates and restarts</Text>
         <Text style={styles.text}>
           Update System services before changing this preference. Existing approval rules remain in
@@ -1672,7 +1669,8 @@ export function DaemonAutomationControl({
       </View>
     );
   return (
-    <View style={[styles.cardBody, settingsStyles.rowBorder]} testID="daemon-automation-preference">
+    // First in its card, so it draws no divider above itself.
+    <View style={styles.cardBody} testID="daemon-automation-preference">
       <Text style={settingsStyles.rowTitle}>Automatic maintenance authorization</Text>
       <FullMaintenanceDelegation model={model} state={state} />
       {MAINTENANCE_PERMISSIONS.map(([service, label, explanation]) => {

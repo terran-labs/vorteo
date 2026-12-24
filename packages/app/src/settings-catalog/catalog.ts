@@ -244,7 +244,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDefinition[] = [
   {
     id: "about",
     group: "System",
-    label: "About & Help",
+    label: "Help & About",
     subtitle: "Version · What's new · Shortcuts · Diagnostics",
     keywords: [
       "about",
