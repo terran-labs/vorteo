@@ -142,7 +142,7 @@ export function SidebarStatusWorkspaceList({
   dragGestureHostActive,
 }: StatusWorkspaceListProps) {
   const reportedOnScroll = useScrollReporter(onScrolledChange);
-  const scrollTop = useSidebarScrollTopController(reportedOnScroll);
+  const { setScrollRef, onScroll } = useSidebarScrollTopController(reportedOnScroll);
   const activeWorkspaceSelection = useActiveWorkspaceSelection();
   const collapsedWorkspaceGroupKeys = useSidebarCollapsedSectionsStore(
     (state) => state.collapsedWorkspaceGroupKeys,
@@ -273,11 +273,11 @@ export function SidebarStatusWorkspaceList({
     <View style={styles.container}>
       {platformIsNative ? (
         <NestableScrollContainer
-          ref={scrollTop.setScrollRef}
+          ref={setScrollRef}
           style={styles.list}
           contentContainerStyle={styles.listContent}
           showsVerticalScrollIndicator={false}
-          onScroll={scrollTop.onScroll}
+          onScroll={onScroll}
           scrollEventThrottle={16}
           onLayout={listReach.onLayout}
           onContentSizeChange={listReach.onContentSizeChange}
@@ -288,11 +288,11 @@ export function SidebarStatusWorkspaceList({
         </NestableScrollContainer>
       ) : (
         <ScrollView
-          ref={scrollTop.setScrollRef}
+          ref={setScrollRef}
           style={styles.list}
           contentContainerStyle={styles.listContent}
           showsVerticalScrollIndicator={false}
-          onScroll={scrollTop.onScroll}
+          onScroll={onScroll}
           scrollEventThrottle={16}
           onLayout={listReach.onLayout}
           onContentSizeChange={listReach.onContentSizeChange}

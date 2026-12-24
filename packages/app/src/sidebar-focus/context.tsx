@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useMemo } from "react";
 import { isNative } from "@/constants/platform";
 import { useIsCompactFormFactor } from "@/constants/layout";
+import { useStableEvent } from "@/hooks/use-stable-event";
 import { useVortonTouch } from "@/vorton-touch";
 import {
   isSameSidebarFocus,
@@ -35,12 +36,10 @@ export function useSidebarFocusController(input: {
     () => (enabled ? resolveSidebarFocus(stored, world) : null),
     [enabled, stored, world],
   );
-  const focusOn = useCallback(
-    (target: SidebarFocusTarget | null) => {
-      setFocus(target ? storedSidebarFocus(target, world) : null);
-    },
-    [setFocus, world],
-  );
+  // Every folder row reads this controller, and the world is new whenever a thread changes.
+  const focusOn = useStableEvent((target: SidebarFocusTarget | null) => {
+    setFocus(target ? storedSidebarFocus(target, world) : null);
+  });
   return useMemo(() => ({ focus, focusOn }), [focus, focusOn]);
 }
 

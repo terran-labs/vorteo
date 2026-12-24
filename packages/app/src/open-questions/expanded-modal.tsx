@@ -682,9 +682,8 @@ export function ExpandedOpenQuestionsModal({
       onClose={onClose}
       header={header}
       snapPoints={FULL_SHEET_SNAP_POINTS}
-      desktopMaxWidth={100_000}
-      desktopHeight="95%"
-      desktopEdgePadding="compact"
+      desktopMaxWidth={1240}
+      desktopHeight="92%"
       scrollable={false}
       contentStyle={styles.sheetContentFlush}
       contextBridge={contextBridge}

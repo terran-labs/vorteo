@@ -493,7 +493,8 @@ export const MutableDaemonConfigSchema = z
     // COMPAT(usageSetting): added in v0.14, remove after 2027-05-01.
     usage: z.object({ enabled: z.boolean() }).optional(),
     // COMPAT(questionExtraction): added December 2026; absent means off (opt-in). True enables the
-    // model call that looks for questions asked in plain text at the end of a turn.
+    // model call that looks for questions asked in plain text at the end of a turn. Daemons that
+    // can store the choice always report the key. Stored beside config.json, never in it.
     questionExtraction: z.object({ enabled: z.boolean() }).optional(),
     browserTools: MutableBrowserToolsConfigSchema.default({ enabled: false }),
     providers: z.record(z.string(), MutableDaemonProviderConfigSchema).default({}),
@@ -570,6 +571,7 @@ export const MutableDaemonConfigPatchSchema = z
     relay: MutableRelayConfigSchema.partial().optional(),
     mcp: z.object({ injectIntoAgents: z.boolean().optional() }).passthrough().optional(),
     usage: z.object({ enabled: z.boolean() }).optional(),
+    questionExtraction: z.object({ enabled: z.boolean() }).optional(),
     browserTools: MutableBrowserToolsConfigSchema.partial().optional(),
     providers: z
       .record(z.string(), MutableDaemonProviderConfigSchema.partial().passthrough())
@@ -7210,6 +7212,13 @@ export const LegacyOpenInEditorResponseMessageSchema = z.object({
   }),
 });
 
+// COMPAT(archiveLossCheck): added 2026-12-23; older daemons never send it and older clients ignore
+// it. The record archived but its worktree directory stayed on disk: where, and why.
+export const ArchiveDirectoryLeftBehindSchema = z.object({
+  path: z.string(),
+  reason: z.string(),
+});
+
 export const ArchiveWorkspaceResponseMessageSchema = z.object({
   type: z.literal("archive_workspace_response"),
   payload: z.object({
@@ -7220,6 +7229,7 @@ export const ArchiveWorkspaceResponseMessageSchema = z.object({
     // COMPAT(threadFolders): added 2026-12-20; older daemons never send it.
     // Unknown codes from newer daemons degrade to null; clients fall back to `error`.
     errorCode: z.enum(["record_not_empty"]).nullish().catch(null),
+    directoryLeftBehind: ArchiveDirectoryLeftBehindSchema.optional(),
   }),
 });
 
@@ -8733,6 +8743,7 @@ export const PaseoWorktreeArchiveResponseSchema = z.object({
   payload: z.object({
     success: z.boolean(),
     removedAgents: z.array(z.string()).optional(),
+    directoryLeftBehind: ArchiveDirectoryLeftBehindSchema.optional(),
     error: CheckoutErrorSchema.nullable(),
     requestId: z.string(),
   }),

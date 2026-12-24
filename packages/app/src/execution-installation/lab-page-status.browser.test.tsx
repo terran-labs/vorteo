@@ -1,8 +1,9 @@
-import { act } from "react";
+import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import { attachDraggableMarker, LabPageStatus } from "./lab-page-status.web";
+import { registerLiveDevMark, useLiveDevButton } from "./live-dev-button";
 
 const STORAGE_KEY = "vorteo.live-dev-marker.position";
 
@@ -172,6 +173,51 @@ describe("attachDraggableMarker", () => {
   });
 });
 
+describe("LabPageStatus and the coordinator's button", () => {
+  // The button is the only way to the static interface that needs no app code.
+  it.each([
+    { state: "live", hidden: true },
+    { state: "safe", hidden: false },
+    { state: "starting", hidden: false },
+    { state: "down", hidden: false },
+  ])("hides the $state button while healthy: $hidden", async ({ state, hidden }) => {
+    marker = document.createElement("details");
+    marker.id = "vorteo-live-dev-marker";
+    marker.dataset.state = state;
+    document.body.appendChild(marker);
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const shown = () => getComputedStyle(marker!).display !== "none";
+    const show = (status: ReactNode) => act(async () => root.render(status));
+    let removeMark = () => {};
+    try {
+      // Without the sidebar's mark the button is the only sign of Live dev, so it stays.
+      await show(<LabPageStatus ready />);
+      expect(shown()).toBe(true);
+      await act(async () => {
+        removeMark = registerLiveDevMark();
+      });
+      expect(shown()).toBe(!hidden);
+      await show(<LabPageStatus ready={false} serverState="failed" />);
+      expect(shown()).toBe(true);
+      await show(<LabPageStatus ready />);
+      expect(shown()).toBe(!hidden);
+      await show(<LabPageStatus ready locked />);
+      expect(shown()).toBe(true);
+      await show(<LabPageStatus ready />);
+      await show(null);
+      expect(shown()).toBe(true);
+    } finally {
+      await act(async () => {
+        removeMark();
+        root.unmount();
+      });
+      container.remove();
+    }
+  });
+});
+
 describe("LabPageStatus fallback warnings", () => {
   it("intercepts unlock links on a coordinator-injected locked fallback marker", async () => {
     const details = document.createElement("details");
@@ -236,4 +282,40 @@ describe("LabPageStatus fallback warnings", () => {
       container.remove();
     }
   });
+});
+
+// The notices take their distance from the lower edge from this state.
+it("keeps notices clear of the button in the corner", async () => {
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  const shown = () => useLiveDevButton.getState().shown;
+  try {
+    // The app draws the button itself.
+    await act(async () => {
+      root.render(<LabPageStatus ready={false} locked onUnlock={vi.fn()} />);
+    });
+    expect(shown()).toBe(true);
+    await act(async () => {
+      root.render(null);
+    });
+    expect(shown()).toBe(false);
+
+    // The page came with the button, and hides it later.
+    marker = createMarker();
+    await act(async () => {
+      root.render(<LabPageStatus ready={false} locked onUnlock={vi.fn()} />);
+    });
+    expect(shown()).toBe(true);
+    marker.hidden = true;
+    await act(async () => {
+      root.render(<LabPageStatus ready={false} onUnlock={vi.fn()} />);
+    });
+    expect(shown()).toBe(false);
+  } finally {
+    await act(async () => {
+      root.unmount();
+    });
+    container.remove();
+  }
 });

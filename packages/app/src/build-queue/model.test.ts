@@ -1,5 +1,6 @@
 import type { HeavyJob, HeavyJobStatus } from "@getpaseo/protocol/heavy-jobs";
 import { describe, expect, it } from "vitest";
+import { currentJobCounts } from "./count-summary";
 import {
   deriveBuildQueueView,
   findBuildQueueThreadOwner,
@@ -200,6 +201,31 @@ describe("deriveBuildQueueView", () => {
     expect(
       read({ status: null, error: "The status file is too large.", fetchFailed: true }),
     ).toEqual([true, null]);
+  });
+
+  it("stops counting a computer that has not answered for a minute, and keeps the others", () => {
+    const counts = (away: Partial<BuildQueueEnvironmentInput>) =>
+      currentJobCounts(
+        deriveBuildQueueView(
+          [
+            { serverId: "host", label: "Host", status: budgetLine },
+            {
+              serverId: "dev",
+              label: "Dev",
+              status: {
+                ...budgetLine,
+                jobs: [job("server build", { state: "running", startedAt: NOW - 600_000 })],
+              },
+              ...away,
+            },
+          ],
+          options,
+        ),
+      );
+    expect(counts({})).toEqual({ runningCount: 3, waitingCount: 4 });
+    // One missed read does not blink the count away.
+    expect(counts({ fetchFailed: true, readAt: NOW - 20_000 }).runningCount).toBe(3);
+    expect(counts({ fetchFailed: true, readAt: NOW - 90_000 }).runningCount).toBe(2);
   });
 
   it("shows a refused status file as that computer's error, and hides the card when nothing runs", () => {

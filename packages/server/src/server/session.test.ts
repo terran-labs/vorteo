@@ -64,6 +64,7 @@ import {
   AgentManager,
   type AgentConfigEditOptions,
   type AgentManagerEvent,
+  type AgentMetadataUpdate,
 } from "./agent/agent-manager.js";
 import { ImportHoldError } from "./agent/import-hold.js";
 import { createTestAgentClients } from "./test-utils/fake-agent-client.js";
@@ -8248,7 +8249,12 @@ test("update_agent_request execution node mutations require server-side owner ad
   }) => {
     const messages: SessionOutboundMessage[] = [];
     const source = {};
-    const updateAgentMetadata = vi.fn(async () => {});
+    const saved: AgentMetadataUpdate[] = [];
+    const updateAgentMetadata = vi.fn(
+      async (_agentId: string, change: Parameters<AgentManager["updateAgentMetadata"]>[1]) => {
+        saved.push(typeof change === "function" ? await change() : change);
+      },
+    );
     const session = createSessionForTest({
       messages,
       principalId: opts.principalId,
@@ -8279,6 +8285,7 @@ test("update_agent_request execution node mutations require server-side owner ad
       response: findByType(messages, "update_agent_response"),
       rpcError: findByType(messages, "rpc_error"),
       updateAgentMetadata,
+      saved,
     };
   };
 
@@ -8337,15 +8344,14 @@ test("update_agent_request execution node mutations require server-side owner ad
     accepted: true,
     error: null,
   });
-  expect(allowed.updateAgentMetadata).toHaveBeenCalledWith(
-    "agent-1",
+  expect(allowed.saved).toEqual([
     expect.objectContaining({
       attachedNodeIds: ["node_m5"],
       nodePolicy: { independent: false, shareWithWorkers: true },
       attachedNodeFingerprints: { node_m5: "fp_m5_aaaa" },
       primaryNodeId: "node_m5",
     }),
-  );
+  ]);
 
   // N1: A routed resumed socket on the same session does not revoke a direct socket's mutation ability
   const directSocket = {};
@@ -8759,8 +8765,9 @@ test("create_agent_request rejects unknown node IDs and pins registered fingerpr
 
   // F3: Child inheriting a parent that holds a removed Worker drops the removed ID instead of failing
   createAgent.mockClear();
+  const childMessages: SessionOutboundMessage[] = [];
   const childSession = createSessionForTest({
-    messages: [],
+    messages: childMessages,
     principalId: "owner",
     clientType: "browser",
     executionNodes,
@@ -8807,7 +8814,7 @@ test("create_agent_request rejects unknown node IDs and pins registered fingerpr
     childSource,
   );
   expect(
-    messages.find((m) => m.type === "status" && m.payload.status === "agent_create_failed"),
+    childMessages.find((m) => m.type === "status" && m.payload.status === "agent_create_failed"),
   ).toBeUndefined();
   expect(createAgent).toHaveBeenCalledWith(
     expect.objectContaining({

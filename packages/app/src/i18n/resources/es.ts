@@ -3218,6 +3218,9 @@ export const es: TranslationResources = {
       nextHint:
         "Si ninguna cuenta puede continuar, se inicia una sesión con el contexto guardado, quizá con otro proveedor.",
       disabled: "Activa primero el cambio de cuenta.",
+      strict: "Solo si el uso adicional figura desactivado",
+      strictHint:
+        "Claude a menudo no informa del uso adicional. Desactivado: los hilos también pasan a cuentas Pro o Max cuya lectura no lo indica. Activado: solo a cuentas cuya lectura indica que está desactivado.",
       gateways: "Pasarelas de pago por uso",
       never: "Nunca",
       listed: "Solo las que figuran en el perfil",
@@ -3308,7 +3311,7 @@ export const es: TranslationResources = {
     },
     plugins: pluginSettings.es,
     metadataGeneration: {
-      title: "Generación de metadatos",
+      title: "Nombrar hilos automáticamente",
       description:
         "Elige el modelo que Vorteo usa para títulos de espacios de trabajo, nombres de ramas, mensajes de commit y borradores de pull requests",
       selection: "Selección de modelo",
@@ -3323,10 +3326,10 @@ export const es: TranslationResources = {
       modelHint:
         "Vorteo prueba primero este modelo y luego los demás modelos configurados en orden.",
       docs: "Documentación",
-      saveError: "No se pudo actualizar la generación de metadatos",
+      saveError: "No se pudo actualizar «Nombrar hilos automáticamente»",
       writtenBy: "Escrito por {{model}} en {{account}}",
       writtenByAccount: "Escrito por {{account}}",
-      namesSource: "Los nombres vienen del modelo elegido en Generación de metadatos",
+      namesSource: "Los nombres vienen del modelo elegido en «Nombrar hilos automáticamente»",
       change: "Cambiar",
     },
     voice: {
@@ -3903,6 +3906,10 @@ export const es: TranslationResources = {
           title: "Revisar trabajo bloqueado",
           hint: "Desactivado por defecto. Una revisión breve cuando un hilo se detiene con trabajo sin terminar; solo se repite mientras ayude.",
           info: "Cuando un hilo se detiene con una tarea bloqueada o en curso y nada previsto para despertarlo, recibe un mensaje breve unos 5 minutos después para revisar su trabajo pendiente y continuar. Pueden seguir hasta dos más, con unos 15 y 30 minutos de separación, pero solo mientras una revisión cambie algo. Después las revisiones se detienen hasta que alguien envíe un mensaje al hilo.\n\nCada revisión reanuda la conversación del hilo, así que nunca se ejecuta cuando la caché de prompts del proveedor ya se ha enfriado. Un hilo recibe como máximo 6 revisiones al día y la instalación, 12 por hora.\n\nSe omiten los elementos que esperan una pregunta abierta o tu revisión; tu respuesta despierta el hilo.",
+        },
+        typedQuestions: {
+          title: "Encontrar preguntas escritas en una respuesta",
+          hint: "Desactivado por defecto. Cuando un agente te pregunta algo solo en su respuesta, se añade a las preguntas abiertas. Usa como máximo una llamada breve al modelo por turno.",
         },
       },
       workspaces: {

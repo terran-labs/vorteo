@@ -12,6 +12,7 @@ import { effectivePresetFencePolicy, type PresetFencePath } from "./fence-policy
 export type { PresetFencePath } from "./fence-policy.js";
 import { WorkerLaunchRefusal } from "../agent-manager.js";
 import { logRefusal } from "../create-agent/create.js";
+import { GRAPH_RUN_LABEL, GRAPH_TICKET_LABEL } from "../../runs/daemon/labels.js";
 import { HISTORY_LABEL_PREFIX } from "../move/history.js";
 import { LEAD_LAUNCH_ID_LABEL, LEAD_LAUNCH_REQUESTED_BY_LABEL } from "./model.js";
 import { launchDelegationOff, linkedWorkers } from "../worker-limit.js";
@@ -87,6 +88,8 @@ export const RESERVED_AGENT_LABELS = [
   MIGRATED_FROM_DEV_LABEL,
   MIGRATED_DEV_CONTINUE_NOTICED_LABEL,
   THREAD_FOLDER_ID_LABEL,
+  GRAPH_RUN_LABEL,
+  GRAPH_TICKET_LABEL,
 ] as const;
 
 /** Refuses an agent's attempt to set a reserved label on any thread. */

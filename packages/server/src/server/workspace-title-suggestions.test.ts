@@ -133,6 +133,7 @@ function namingFixture(
     provider?: string;
     agentTitle?: string;
     workspaceTitle?: string | null;
+    otherThread?: boolean;
     manualProviders?: Array<{ provider: string; model?: string }>;
     namingAccounts?: "thread-account" | "metadata-list";
   } = {},
@@ -140,7 +141,7 @@ function namingFixture(
   const text = setup.text ?? message;
   const provisionalTitle = resolveFirstAgentPromptTitle({ prompt: text });
   const agentTitles = new Map([["agent", setup.agentTitle ?? provisionalTitle]]);
-  const workspace = {
+  let workspace = {
     workspaceId: "workspace",
     title: setup.workspaceTitle ?? null,
     archivedAt: null,
@@ -153,6 +154,7 @@ function namingFixture(
       prompt: agentId === "agent" ? text : `${agentId} ${text}`,
     }),
     getFirstWorkspacePrompt: async () => ({ sourceId: "agent:1", prompt: text }),
+    hasOtherAgentInWorkspace: async () => setup.otherThread ?? false,
     // Like the real one, replaces the title only while it is still the expected one.
     replaceTitleIfUnchanged: async (agentId: string, expected: string, next: string) => {
       if (agentTitles.get(agentId) !== expected) return false;
@@ -171,8 +173,17 @@ function namingFixture(
       options.onSucceeded?.(options.providers[0]);
       return { titles: [...names] };
     }) as never);
+  const folderNames: string[] = [];
   const service = new WorkspaceTitleSuggestions({
     agentManager,
+    workspaceRegistry: {
+      get: async () => workspace,
+      update: async (_id, mutate) => {
+        workspace = mutate(workspace);
+        return workspace;
+      },
+    },
+    renameWorkspaceFolder: async (_workspace, name) => void folderNames.push(name),
     providerSnapshotManager: {
       getSnapshot: () => ({ cwd: "/tmp", records: [] }),
       listProviders: async () =>
@@ -212,18 +223,20 @@ function namingFixture(
     provisionalTitle,
     agentTitle: () => agentTitles.get("agent"),
     workspaceTitle: () => workspace.title,
+    folderNames,
   };
 }
 
 describe("automatic thread names", () => {
-  test("one call names the thread, never its workspace, and Rename offers the same names", async () => {
+  test("one call names the thread and its empty workspace, and Rename offers the same names", async () => {
     const subject = namingFixture();
 
     await subject.nameAgent();
 
     expect(subject.agentTitle()).toBe(names[0]);
-    // A workspace is named only by its own creation path (#1779), never by a thread.
-    expect(subject.workspaceTitle()).toBeNull();
+    expect(subject.workspaceTitle()).toBe(names[0]);
+    // The sidebar folder made for the workspace is offered the same name.
+    expect(subject.folderNames).toEqual([names[0]]);
     const writer = { provider: OWN_ACCOUNT, model: "claude-haiku" };
     expect(
       await subject.service.suggestForAgent({
@@ -276,14 +289,28 @@ describe("automatic thread names", () => {
     {
       case: "a name typed before the automatic one arrives is kept",
       setup: { agentTitle: "renaming tabs" },
-      expected: { agent: "renaming tabs", workspace: null },
+      expected: { agent: "renaming tabs", workspace: names[0], folder: [names[0]] },
+    },
+    {
+      case: "a named workspace keeps its name, and so does its folder",
+      setup: { workspaceTitle: "Garden plans" },
+      expected: { agent: names[0], workspace: "Garden plans", folder: [] },
+    },
+    {
+      case: "a later thread does not name the workspace",
+      setup: { otherThread: true },
+      expected: { agent: names[0], workspace: null, folder: [] },
     },
   ])("$case", async ({ setup, expected }) => {
     const subject = namingFixture(setup);
 
     await subject.nameAgent();
 
-    expect({ agent: subject.agentTitle(), workspace: subject.workspaceTitle() }).toEqual(expected);
+    expect({
+      agent: subject.agentTitle(),
+      workspace: subject.workspaceTitle(),
+      folder: subject.folderNames,
+    }).toEqual(expected);
   });
 
   // Maintainer's call 1: which account may read a first message.

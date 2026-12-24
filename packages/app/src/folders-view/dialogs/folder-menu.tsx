@@ -19,7 +19,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Tooltip, TooltipContent, TooltipText, TooltipTrigger } from "@/components/ui/tooltip";
 import type { FolderSidebarActions } from "@/folders-view/model/actions";
-import type { FolderTreeFolderNode, FolderViewThread } from "@/folders-view/model/rows";
+import type { TreeFolder } from "@/folders-view/model/tree-wire";
 import type {
   SidebarProjectEntry,
   SidebarWorkspaceEntry,
@@ -33,6 +33,7 @@ import { buildFolderSettingsRoute, buildProjectSettingsRoute } from "@/utils/hos
 import { useWorkspaceLabelMenuPages } from "@/workspace-labels/picker";
 import { useWorkspaceMenuActions } from "@/workspace/use-workspace-menu-actions";
 import { useWorkspaceSessionMenu } from "@/workspace/use-workspace-session-menu";
+import { useOpenedOnce } from "./use-opened-once";
 import { folderMenuItems, guardFolderRemoval, type FolderMenuItemId } from "./folder-menu-model";
 import {
   CLEAR_PREFERRED_PLACE_LABEL,
@@ -54,13 +55,17 @@ export interface FolderMenuRequest {
 }
 
 interface FolderMenuProps {
-  node: FolderTreeFolderNode<FolderViewThread>;
+  folder: TreeFolder;
+  pinned: boolean;
   hasPlace: boolean;
+  /** Something is drawn under the folder, so its menu can fold it. */
+  hasChildren: boolean;
+  collapsed: boolean;
   actions: FolderSidebarActions;
   onRequest: (request: FolderMenuRequest) => void;
   onFailed?: (item: FolderMenuItemId) => void;
-  /** Where the Project's settings open; only a Project's own folder has one. */
-  settingsTarget?: { serverId: string; projectId: string } | null;
+  /** The Project this folder stands for: its settings join the menu. */
+  project?: SidebarProjectEntry;
   /** The Space this folder stands for, while the sidebar lists it: its own actions join the menu. */
   space?: SidebarWorkspaceEntry;
   /** Controlled open state so a hover-overlaid row can keep the trigger visible while open. */
@@ -68,17 +73,72 @@ interface FolderMenuProps {
   onOpenChange?: (open: boolean) => void;
 }
 
-/** A Project's own folder: its menu also opens the project settings, as today's project row does. */
-export function ProjectFolderMenu({
+/** A folder's menu. A Project's folder also opens its settings, a Space's its own row's actions. */
+export function FolderMenu({
   project,
+  space,
+  open: controlledOpen,
+  onOpenChange: controlledOnOpenChange,
   ...props
-}: FolderMenuProps & { project: SidebarProjectEntry }) {
-  const { settingsTarget } = useProjectMenuTarget(project);
-  return <FolderMenu {...props} settingsTarget={settingsTarget} />;
+}: FolderMenuProps) {
+  const { t } = useTranslation();
+  const [internalOpen, setInternalOpen] = useState(false);
+  const open = controlledOpen ?? internalOpen;
+  const opened = useOpenedOnce(open);
+  const actionSize = useSidebarActionSize();
+  const fillRow = useSidebarRowActionFill();
+  const triggerStyle = useMemo(
+    () =>
+      fillRow
+        ? [
+            sidebarTrailingActionStyles.kebabFullHeight,
+            sidebarTrailingActionStyles.kebabFullHeightEdge,
+          ]
+        : [sidebarTrailingActionStyles.kebab, actionSize],
+    [actionSize, fillRow],
+  );
+  const menuLabel = t("sidebar.folders.actions.menu");
+  let content: ReactNode = null;
+  if (opened && project) {
+    content = <ProjectFolderMenuContent {...props} project={project} space={space} />;
+  } else if (opened) {
+    content = <FolderMenuContent {...props} space={space} />;
+  }
+  return (
+    <DropdownMenu
+      compactMode="sheet"
+      open={open}
+      onOpenChange={controlledOnOpenChange ?? setInternalOpen}
+    >
+      <Tooltip delayDuration={300} enabledOnDesktop={!open}>
+        <TooltipTrigger asChild passive>
+          <DropdownMenuTrigger
+            style={triggerStyle}
+            accessibilityRole="button"
+            accessibilityLabel={menuLabel}
+            testID={`folder-sidebar-menu-${props.folder.id}`}
+          >
+            <ThemedMoreVertical size={14} uniProps={mutedColorMapping} />
+          </DropdownMenuTrigger>
+        </TooltipTrigger>
+        <TooltipContent>
+          <TooltipText label={menuLabel} />
+        </TooltipContent>
+      </Tooltip>
+      {content}
+    </DropdownMenu>
+  );
 }
 
-/** A folder's menu; a Space's folder also offers that Space's own actions, as its row does. */
-export function FolderMenu({ space, ...props }: FolderMenuProps) {
+function ProjectFolderMenuContent({
+  project,
+  ...props
+}: FolderMenuContentProps & { project: SidebarProjectEntry }) {
+  const { settingsTarget } = useProjectMenuTarget(project);
+  return <FolderMenuContent {...props} settingsTarget={settingsTarget} />;
+}
+
+function FolderMenuContent({ space, ...props }: FolderMenuContentProps) {
   return space ? <SpaceFolderMenu {...props} space={space} /> : <FolderMenuView {...props} />;
 }
 
@@ -116,7 +176,7 @@ function SpaceFolderMenu({
         <WorkspaceMenuItems
           surface="dropdown"
           spaceActionsOnly
-          testIDPrefix={`folder-sidebar-menu-${props.node.folder.id}`}
+          testIDPrefix={`folder-sidebar-menu-${props.folder.id}`}
           workspaceKey={space.workspaceKey}
           serverId={space.serverId}
           workspaceId={space.workspaceId}
@@ -138,31 +198,35 @@ function SpaceFolderMenu({
   );
 }
 
-interface FolderMenuViewProps extends Omit<FolderMenuProps, "space"> {
+interface FolderMenuContentProps extends Omit<
+  FolderMenuProps,
+  "project" | "open" | "onOpenChange"
+> {
+  /** Where the Project's settings open; only a Project's own folder has one. */
+  settingsTarget?: { serverId: string; projectId: string } | null;
+}
+
+interface FolderMenuViewProps extends Omit<FolderMenuContentProps, "space"> {
   /** The Space's own actions, drawn before Delete folder. */
   children?: ReactNode;
   pages?: readonly MenuPageDefinition[];
 }
 
 function FolderMenuView({
-  node,
+  folder,
+  pinned,
   hasPlace,
+  hasChildren,
+  collapsed,
   actions,
   onRequest,
   onFailed,
   settingsTarget = null,
   children,
   pages,
-  open: controlledOpen,
-  onOpenChange: controlledOnOpenChange,
 }: FolderMenuViewProps) {
   const { t } = useTranslation();
-  const [internalOpen, setInternalOpen] = useState(false);
-  const open = controlledOpen ?? internalOpen;
-  const setOpen = controlledOnOpenChange ?? setInternalOpen;
-  const actionSize = useSidebarActionSize();
-  const { id, name } = node.folder;
-  const menuLabel = t("sidebar.folders.actions.menu");
+  const { id, name } = folder;
   const focusTarget = useMemo(() => ({ kind: "folder" as const, folderId: id }), [id]);
   const focus = useSidebarFocusAction(focusTarget);
   const labels: Record<FolderMenuItemId, string> = {
@@ -238,63 +302,35 @@ function FolderMenuView({
     [actions, focus, id, onFailed, onRequest, removeFolder, settingsTarget],
   );
 
-  const fillRow = useSidebarRowActionFill();
-  const triggerStyle = useMemo(
-    () =>
-      fillRow
-        ? [
-            sidebarTrailingActionStyles.kebabFullHeight,
-            sidebarTrailingActionStyles.kebabFullHeightEdge,
-          ]
-        : [sidebarTrailingActionStyles.kebab, actionSize],
-    [actionSize, fillRow],
-  );
   return (
-    <DropdownMenu compactMode="sheet" open={open} onOpenChange={setOpen}>
-      <Tooltip delayDuration={300} enabledOnDesktop={!open}>
-        <TooltipTrigger asChild passive>
-          <DropdownMenuTrigger
-            style={triggerStyle}
-            accessibilityRole="button"
-            accessibilityLabel={menuLabel}
-            testID={`folder-sidebar-menu-${id}`}
-          >
-            <ThemedMoreVertical size={14} uniProps={mutedColorMapping} />
-          </DropdownMenuTrigger>
-        </TooltipTrigger>
-        <TooltipContent>
-          <TooltipText label={menuLabel} />
-        </TooltipContent>
-      </Tooltip>
-      <DropdownMenuContent
-        align="end"
-        width={children ? 260 : 220}
-        pages={pages}
-        sheetTitle={menuLabel}
-      >
-        {folderMenuItems({
-          pinned: node.pinned,
-          hasPlace,
-          canFocus: focus !== null,
-          hasChildren: node.children.length > 0,
-          collapsed: node.collapsed,
-          projectSettings: settingsTarget !== null,
-          space: children !== undefined,
-        }).map((kind) =>
-          kind === "space" ? (
-            <Fragment key={kind}>{children}</Fragment>
-          ) : (
-            <FolderMenuRow
-              key={kind}
-              kind={kind}
-              select={select}
-              folderId={id}
-              label={labels[kind]}
-            />
-          ),
-        )}
-      </DropdownMenuContent>
-    </DropdownMenu>
+    <DropdownMenuContent
+      align="end"
+      width={children ? 260 : 220}
+      pages={pages}
+      sheetTitle={t("sidebar.folders.actions.menu")}
+    >
+      {folderMenuItems({
+        pinned,
+        hasPlace,
+        canFocus: focus !== null,
+        hasChildren,
+        collapsed,
+        projectSettings: settingsTarget !== null,
+        space: children !== undefined,
+      }).map((kind) =>
+        kind === "space" ? (
+          <Fragment key={kind}>{children}</Fragment>
+        ) : (
+          <FolderMenuRow
+            key={kind}
+            kind={kind}
+            select={select}
+            folderId={id}
+            label={labels[kind]}
+          />
+        ),
+      )}
+    </DropdownMenuContent>
   );
 }
 

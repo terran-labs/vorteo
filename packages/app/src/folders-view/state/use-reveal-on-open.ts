@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
 import { usePathname } from "expo-router";
 import {
   threadsBelow,
@@ -72,7 +72,9 @@ export function useRevealOnOpen<T extends FolderViewThread>(input: {
   const openKey = open === null ? null : treeThreadEntry(open.serverId, open.threadId);
   const holdsOpen = openKey !== null && input.tree.folderOfThread.has(openKey);
   const latest = useRef(input);
-  latest.current = input;
+  useLayoutEffect(() => {
+    latest.current = input;
+  });
 
   useEffect(() => {
     if (serverId === null || threadId === null || !holdsOpen) return;

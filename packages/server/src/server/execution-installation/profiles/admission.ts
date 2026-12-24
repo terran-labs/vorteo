@@ -95,6 +95,15 @@ export function createInstallationProfileReader(
 }
 
 let defaultReader: InstallationProfileReader | undefined;
+let lastAdmittedLibrary: ProfileLibrary | undefined;
+
+/**
+ * The list the last admission carried, for callers that only hold the stored settings, which
+ * never contain it. In memory only, and unset until this daemon's first admission.
+ */
+export function lastAdmittedProfileLibrary(): ProfileLibrary | undefined {
+  return lastAdmittedLibrary;
+}
 
 export async function readInstallationProfileConfig(
   settings: MutableDaemonConfig,
@@ -113,6 +122,7 @@ export async function readInstallationProfileConfig(
     reader = defaultReader;
   }
   const { profileLibrary, ...preferences } = await reader.read(binding);
+  lastAdmittedLibrary = profileLibrary;
   return {
     ...settings,
     sharedProviderPreferences: preferences,

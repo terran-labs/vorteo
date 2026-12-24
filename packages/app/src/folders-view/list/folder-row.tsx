@@ -24,8 +24,7 @@ import { PressHighlight } from "@/components/ui/press-highlight";
 import { TrailingActionScrim } from "@/components/ui/trailing-action-scrim";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { isNative } from "@/constants/platform";
-import type { FolderRollup } from "@/folders-view/model/rollup";
-import type { FolderTreeFolderNode } from "@/folders-view/model/rows";
+import type { TreeFolder } from "@/folders-view/model/tree-wire";
 import { useLayoutSetting } from "@/layout-settings/use-layout-setting";
 import { useSidebarRowFocus } from "@/sidebar-focus/context";
 import { SidebarFocusButton } from "@/sidebar-focus/focus-button";
@@ -37,7 +36,6 @@ import { useRowRenameDoubleClick } from "@/components/sidebar/workspace-rename-p
 import { useIsClassicTheme } from "@/styles/use-is-classic-theme";
 import { useVortonTouch } from "@/vorton-touch";
 import { useFolderSidebarRequest } from "./folder-requests";
-import type { FolderSidebarThread } from "../state/folder-view-threads";
 
 const FOLDER_VIEW_ROW_HOVER_GROUP = "folder-view-row";
 
@@ -71,26 +69,32 @@ export function FolderPlaceIcon({
 }
 
 interface FolderRowProps {
-  node: FolderTreeFolderNode<FolderSidebarThread>;
+  folder: TreeFolder;
+  collapsed: boolean;
+  /** Something is drawn under the folder; an empty one offers no arrow. */
+  hasChildren: boolean;
   depth: number;
-  rollup: FolderRollup<SidebarStatusKeyState> | undefined;
+  /** The most urgent state below the folder, or null for a folder that holds no thread. */
+  state: SidebarStatusKeyState | null;
+  threadCount: number;
   placeKey: string | null;
   placeName: string;
   onToggle: () => void;
   newButton: ReactNode;
-  menu: ReactNode;
   renderMenu?: (state: { open: boolean; onOpenChange: (open: boolean) => void }) => ReactNode;
 }
 
 export function FolderRow({
-  node,
+  folder,
+  collapsed,
+  hasChildren,
   depth,
-  rollup,
+  state,
+  threadCount,
   placeKey,
   placeName,
   onToggle,
   newButton,
-  menu,
   renderMenu,
 }: FolderRowProps) {
   const { t } = useTranslation();
@@ -114,35 +118,31 @@ export function FolderRow({
     ],
     [density, depth, docked, touch],
   );
-  const accessibilityState = useMemo(() => ({ expanded: !node.collapsed }), [node.collapsed]);
+  const accessibilityState = useMemo(() => ({ expanded: !collapsed }), [collapsed]);
   const [isHovered, setIsHovered] = useState(false);
   const hover = useCallback(() => setIsHovered(true), []);
   const leave = useCallback(() => setIsHovered(false), []);
   const focusTarget = useMemo<SidebarFocusTarget>(
-    () => ({ kind: "folder", folderId: node.folder.id }),
-    [node.folder.id],
+    () => ({ kind: "folder", folderId: folder.id }),
+    [folder.id],
   );
   const rowFocus = useSidebarRowFocus({ target: focusTarget, isHovered });
   const classic = useIsClassicTheme();
-  const folderId = node.folder.id;
   const openRename = useCallback(
-    () => useFolderSidebarRequest.getState().open({ kind: "rename", folderId }),
-    [folderId],
+    () => useFolderSidebarRequest.getState().open({ kind: "rename", folderId: folder.id }),
+    [folder.id],
   );
   const renameRef = useRowRenameDoubleClick({ enabled: classic, onRename: openRename });
-  const state = rollup?.state ?? null;
-  const count = rollup?.threadCount ?? 0;
-  const hasChildren = node.children.length > 0;
   let leadingChevron: "expand" | "collapse" | null = null;
-  if (hasChildren) leadingChevron = node.collapsed ? "expand" : "collapse";
-  const menuNode = renderMenu ? renderMenu({ open: menuOpen, onOpenChange: setMenuOpen }) : menu;
+  if (hasChildren) leadingChevron = collapsed ? "expand" : "collapse";
+  const menuNode = renderMenu?.({ open: menuOpen, onOpenChange: setMenuOpen }) ?? null;
   const actionButtons = (
     <>
       {rowFocus.buttonAction ? (
         <SidebarFocusButton
-          name={node.folder.name}
+          name={folder.name}
           onPress={rowFocus.buttonAction}
-          testID={`folder-sidebar-focus-${node.folder.id}`}
+          testID={`folder-sidebar-focus-${folder.id}`}
         />
       ) : null}
       {newButton}
@@ -182,7 +182,7 @@ export function FolderRow({
         ref={renameRef}
         accessibilityRole="button"
         accessibilityState={accessibilityState}
-        testID={`folder-sidebar-folder-${node.folder.id}`}
+        testID={`folder-sidebar-folder-${folder.id}`}
         style={docked ? boxStyle : sidebarContainerRowStyles.main}
         onPress={onToggle}
       >
@@ -193,14 +193,14 @@ export function FolderRow({
             <FolderPlaceIcon placeKey={placeKey} placeName={placeName} size={16} />
           )}
         </SidebarLeadingSlot>
-        <FolderName folderId={node.folder.id} name={node.folder.name} />
+        <FolderName folderId={folder.id} name={folder.name} />
         {state === null ? null : (
           <StatusHint state={state} label={agentStateWord(state, t)}>
             <StatusMark state={state} />
           </StatusHint>
         )}
-        {count > 0 ? (
-          <SidebarCountBadge label={String(count)} accessibilityLabel={String(count)} />
+        {threadCount > 0 ? (
+          <SidebarCountBadge label={String(threadCount)} accessibilityLabel={String(threadCount)} />
         ) : null}
       </PressHighlight>
       {renderActions()}

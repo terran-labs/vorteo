@@ -1,5 +1,5 @@
 import { isWeb } from "@/constants/platform";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 export function useWorkspaceRenameDoubleClick({
   enabled,
@@ -58,20 +58,22 @@ export function useRowRenameDoubleClick({
   enabled: boolean;
   onRename: () => void;
 }) {
-  const [element, setElement] = useState<HTMLElement | null>(null);
-  const ref = useCallback((node: unknown) => {
-    if (isWeb) setElement(node instanceof HTMLElement ? node : null);
-  }, []);
-  useEffect(() => {
-    if (!element || !enabled) return;
-    const row = element;
-    function rename(event: MouseEvent) {
-      if (isRowRenamePress(event, row)) onRename();
-    }
-    row.addEventListener("dblclick", rename);
-    return () => row.removeEventListener("dblclick", rename);
-  }, [element, enabled, onRename]);
-  return ref;
+  const removeListener = useRef<(() => void) | null>(null);
+  // Attached by the ref itself: keeping the element in state would draw every row twice.
+  return useCallback(
+    (node: unknown) => {
+      removeListener.current?.();
+      removeListener.current = null;
+      if (!isWeb || !enabled || !(node instanceof HTMLElement)) return;
+      const row = node;
+      function rename(event: MouseEvent) {
+        if (isRowRenamePress(event, row)) onRename();
+      }
+      row.addEventListener("dblclick", rename);
+      removeListener.current = () => row.removeEventListener("dblclick", rename);
+    },
+    [enabled, onRename],
+  );
 }
 
 export function isRowRenamePress(event: MouseEvent, row: Element): boolean {

@@ -56,6 +56,8 @@ export interface PayerInput {
   readonly pinned: boolean;
   readonly reading: ProviderUsage | undefined;
   readonly policy: OtherPayerPolicy;
+  /** The owner's strict choice: a Claude reading must say extra usage is off. */
+  readonly extraUsageMustBeOff?: boolean;
 }
 
 export interface PayerDecision {
@@ -81,7 +83,9 @@ export function profileLaunchPayer(input: PayerInput): PayerDecision {
     // keep launching, as it does today; to close: record the sign-in kind on the account and
     // treat an API key as pay-per-use.
     return {
-      payer: claudeMeasuredSubscription(input.reading) ? "plan" : "metered",
+      payer: claudeMeasuredSubscription(input.reading, input.extraUsageMustBeOff)
+        ? "plan"
+        : "metered",
       pinnedByProfile: false,
     };
   }
@@ -102,11 +106,17 @@ export function profileLaunchPayer(input: PayerInput): PayerDecision {
  * A copy of the mover's own subscription test (owner-send.ts isMeasuredSubscription), which stays
  * private to the mover by decision; profile-facts.test.ts pins the readings it accepts.
  */
-export function claudeMeasuredSubscription(reading: ProviderUsage | undefined): boolean {
+export function claudeMeasuredSubscription(
+  reading: ProviderUsage | undefined,
+  extraUsageMustBeOff = false,
+): boolean {
+  const extra = reading?.details?.find(({ id }) => id === "extra_usage")?.value;
+  if (extraUsageMustBeOff && extra !== "Disabled") return false;
   return (
     reading?.status === "available" &&
     /^(?:Pro|Max)(?: |$)/.test(reading.planLabel ?? "") &&
-    reading.details?.some(({ id, value }) => id === "extra_usage" && value === "Disabled") === true
+    // Silence on extra usage is the usual reply; only a reading that says it is on refuses.
+    !reading.details?.some(({ id, value }) => id === "extra_usage" && value !== "Disabled")
   );
 }
 
@@ -424,6 +434,7 @@ async function accountFacts(input: {
     ),
     reading,
     policy: input.policy,
+    extraUsageMustBeOff: settings.usageRollover?.extraUsageMustBeOff === true,
   });
   const wanted = [...new Set(input.choices.map((choice) => choice.model))];
   const models: OfferedModel[] = [];

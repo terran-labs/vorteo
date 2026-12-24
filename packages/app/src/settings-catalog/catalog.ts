@@ -417,7 +417,7 @@ export const SETTINGS_PANES: readonly SettingsPaneDefinition[] = [
   {
     id: "agents.metadata",
     section: "tools",
-    label: "Metadata generation",
+    label: "Auto-name threads",
     legacySlugs: ["agents.metadata", "metadata"],
     keywords: ["metadata", "generation", "titles", "branches", "pull requests"],
     requiresHost: true,
@@ -853,6 +853,15 @@ export const SETTINGS_ENTRIES: readonly SettingsEntryDefinition[] = [
     label: "Switch model",
     labelKey: "settings.rollover.next",
     keywords: ["model fallback", "rollover", "usage limit", "provider", "next model"],
+    scope: environment,
+    requiresInstallation: true,
+  },
+  {
+    id: "accounts.providers.strictMoves",
+    pane: "accounts.providers",
+    label: "Only when extra usage is reported off",
+    labelKey: "settings.rollover.strict",
+    keywords: ["extra usage", "strict", "rollover", "billing", "account order"],
     scope: environment,
     requiresInstallation: true,
   },
@@ -1432,8 +1441,8 @@ export const SETTINGS_ENTRIES: readonly SettingsEntryDefinition[] = [
   {
     id: "environments.exceptions",
     pane: "environments.environments",
-    label: "Environment exceptions",
-    keywords: ["exclusions", "excluded profiles", "availability"],
+    label: "Node exceptions",
+    keywords: ["environment exceptions", "exclusions", "excluded profiles", "availability"],
     scope: installation,
   },
   {
@@ -1522,6 +1531,15 @@ export const SETTINGS_ENTRIES: readonly SettingsEntryDefinition[] = [
       "tokens",
       "review",
     ],
+    scope: environment,
+  },
+  {
+    id: "system.overview.typedQuestions",
+    pane: "system.overview",
+    label: "Find questions typed in a reply",
+    labelKey: "settings.host.agents.typedQuestions.title",
+    hint: "Off by default. Adds them to your open questions.",
+    keywords: ["open questions", "missed questions", "ask", "prose", "tokens"],
     scope: environment,
   },
   {

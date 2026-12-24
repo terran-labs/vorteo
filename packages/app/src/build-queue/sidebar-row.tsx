@@ -5,7 +5,7 @@ import { SidebarSectionButton } from "@/agent-stream/card-disclosure";
 import { CardTriageStrip } from "@/agent-stream/card-triage-strip";
 import { TaskCardIcon } from "@/agent-stream/task-card-icon";
 import { useRetainedPanelActive } from "@/components/retained-panel";
-import { buildQueueCountSummary } from "./count-summary";
+import { buildQueueCountSummary, currentJobCounts } from "./count-summary";
 import { useBuildQueue } from "./use-build-queue";
 
 const HEADING_ICON = <TaskCardIcon kind="buildQueue" size={14} calm />;
@@ -28,9 +28,10 @@ export function SidebarBuildQueueRow({
   const selected = usePathname() === "/build-queue";
   // The row shows no timeline, so it reads at the folded card's pace.
   const view = useBuildQueue({ viewerServerId: "", viewerAgentId: "", active, expanded: false });
-  const runningCount = view?.runningCount ?? 0;
-  const waitingCount = view?.waitingCount ?? 0;
-  const shown = view !== null || selected;
+  const { runningCount, waitingCount } = currentJobCounts(view);
+  const hasJobs = runningCount + waitingCount > 0;
+  const refused = view?.environments.some((environment) => environment.error !== null) ?? false;
+  const shown = hasJobs || refused || selected;
   useLayoutEffect(() => {
     onShownChange(shown);
     return () => onShownChange(false);
@@ -41,7 +42,6 @@ export function SidebarBuildQueueRow({
   }, [onBeforeNavigate]);
   const title = t("buildQueue.title");
   const countsText = t("buildQueue.counts", { running: runningCount, waiting: waitingCount });
-  const hasJobs = runningCount + waitingCount > 0;
   const count = useMemo(
     () =>
       hasJobs ? (

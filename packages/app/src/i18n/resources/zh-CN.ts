@@ -3064,6 +3064,9 @@ export const zhCN: TranslationResources = {
       next: "继续使用配置中的下一个模型",
       nextHint: "如果没有账号能继续，将使用已记录的上下文启动新会话，可能会切换提供商。",
       disabled: "请先启用账号切换。",
+      strict: "仅当读数显示额外用量已关闭时",
+      strictHint:
+        "Claude 通常不报告额外用量。关闭：会话也会移到读数未注明的 Pro 或 Max 账号。开启：只移到读数显示额外用量已关闭的账号。",
       gateways: "按量付费网关",
       never: "从不",
       listed: "仅限配置中列出的网关",
@@ -3154,7 +3157,7 @@ export const zhCN: TranslationResources = {
     },
     plugins: pluginSettings["zh-CN"],
     metadataGeneration: {
-      title: "元数据生成",
+      title: "自动命名线程",
       description:
         "选择 Vorteo 用于线程和标签页名称、工作区标题、分支名称、提交信息和拉取请求草稿的模型",
       selection: "模型选择",
@@ -3168,10 +3171,10 @@ export const zhCN: TranslationResources = {
       fallbackHint: "如果不可用，Vorteo 会改用其他可用模型",
       modelHint: "Vorteo 先尝试此模型，再依次尝试其他已配置的模型。",
       docs: "文档",
-      saveError: "无法更新元数据生成设置",
+      saveError: "无法更新「自动命名线程」设置",
       writtenBy: "由 {{account}} 的 {{model}} 生成",
       writtenByAccount: "由 {{account}} 生成",
-      namesSource: "名称由「元数据生成」中设置的模型生成",
+      namesSource: "名称由「自动命名线程」中设置的模型生成",
       change: "更改",
     },
     voice: {
@@ -3729,6 +3732,10 @@ export const zhCN: TranslationResources = {
           title: "复查受阻工作",
           hint: "默认关闭。线程带着未完成的工作停止后进行一次短时复查，仅在有效时重复。",
           info: "当线程带着受阻或进行中的任务停止，且没有任何机制会唤醒它时，会在大约 5 分钟后收到一条简短提示，检查未完成的工作并继续。只有在复查带来变化时，才会再进行最多两次，间隔约 15 和 30 分钟。之后复查停止，直到有人向该线程发送消息。\n\n每次复查都会恢复线程的对话，因此在服务商的提示缓存失效后不会运行。每个线程每天最多复查 6 次，整个安装每小时最多 12 次。\n\n等待未决问题或等待你审阅的事项会被跳过；你的回答会唤醒线程。",
+        },
+        typedQuestions: {
+          title: "查找回复中写出的问题",
+          hint: "默认关闭。当代理只在回复中向你提问时，该问题会加入待回答问题。每轮最多使用一次简短的模型调用。",
         },
       },
       workspaces: {

@@ -121,6 +121,7 @@ describe("snapshot mutation ownership boundary", () => {
           listAgents: () => [],
           getAgent: () => null,
           assertAgentArchiveAllowed: async () => {},
+          beginArchive: () => () => {},
           archiveSnapshot,
           updateAgentMetadata,
           countActiveProviderSubagents: () => 0,

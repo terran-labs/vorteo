@@ -7,6 +7,10 @@ import { useWindowDimensions } from "@/appearance/interface-geometry";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { StyleSheet } from "react-native-unistyles";
 import { InstallationRestartBanner } from "@/execution-installation/panel";
+import {
+  LIVE_DEV_BUTTON_CLEARANCE,
+  useLiveDevButton,
+} from "@/execution-installation/live-dev-button";
 import { StaleInterfaceNotice } from "@/execution-installation/stale-interface-notice";
 import { SidebarCalloutViewport } from "@/contexts/sidebar-callout-context";
 import { usePathname } from "expo-router";
@@ -25,10 +29,12 @@ function OperationalNotices() {
   const insets = useSafeAreaInsets();
   const composerClearance = useFloatingNoticeBottomClearance();
   const keyboardShift = useSettledKeyboardShift();
+  const liveDevButtonShown = useLiveDevButton((button) => button.shown);
   const bottom = Math.max(
     width < 640 ? composerClearance + keyboardShift + 8 : 16,
     insets.bottom + 16,
     width < 640 && composerClearance === 0 ? 80 : 0,
+    liveDevButtonShown ? LIVE_DEV_BUTTON_CLEARANCE : 0,
   );
   const position = useMemo(
     () => ({

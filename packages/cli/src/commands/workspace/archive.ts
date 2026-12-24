@@ -6,6 +6,7 @@ interface WorkspaceArchiveResult {
   workspaceId: string;
   status: "archived";
   archivedAt: string;
+  keptDirectory?: string;
 }
 
 const workspaceArchiveSchema: OutputSchema<WorkspaceArchiveResult> = {
@@ -14,8 +15,16 @@ const workspaceArchiveSchema: OutputSchema<WorkspaceArchiveResult> = {
     { header: "WORKSPACE ID", field: "workspaceId", width: 20 },
     { header: "STATUS", field: "status", width: 10 },
     { header: "ARCHIVED AT", field: "archivedAt", width: 26 },
+    { header: "KEPT DIRECTORY", field: (item) => item.keptDirectory ?? "-" },
   ],
 };
+
+/** Where an archive left the worktree directory on disk, and why. */
+export function describeKeptDirectory(
+  kept: { path: string; reason: string } | undefined,
+): string | undefined {
+  return kept && `${kept.path} (${kept.reason})`;
+}
 
 export async function runArchiveCommand(
   workspaceId: string,
@@ -50,7 +59,12 @@ export async function runArchiveCommand(
     }
     return {
       type: "single",
-      data: { workspaceId, status: "archived", archivedAt: payload.archivedAt },
+      data: {
+        workspaceId,
+        status: "archived",
+        archivedAt: payload.archivedAt,
+        keptDirectory: describeKeptDirectory(payload.directoryLeftBehind),
+      },
       schema: workspaceArchiveSchema,
     };
   } catch (error) {

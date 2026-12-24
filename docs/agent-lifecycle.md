@@ -105,6 +105,43 @@ AgentManager supplies captured runtime capabilities and owns atomic revalidation
 Finish subscriptions expose caller protection through their public capability; the collector never
 reads their watches or durable records.
 
+Separately, a loaded thread that stays idle and unchanged for 30 minutes has its local provider
+process released. After its usual queue and idle checks, and before reserving the thread, the
+release keeps it loaded while its live runtime reports a running background row or child, or while
+the provider's `canStopRuntime()` returns false, fails or takes longer than 10 seconds. A provider
+without the check is released as before, and replayed child history does not count. A session
+whose provider process was given no turn or out-of-band command on this load, and reported no turn
+of its own, is not asked either and is released as before: such a process cannot have started
+background work, and Claude and Codex answer no before their first turn, which would keep every
+thread that was only opened for reading. The session host applies the same rule. After the
+check it reads the queue again and repeats its idle check, refusing if the thread, its session or
+its last update changed. A stop answer belongs to the process that gave it, so the release also
+refuses if, since it began, anything was called on that session's provider or is still running
+there. When a local session is registered, the manager wraps it once in a counting view: every
+method call on it, and on objects it exposes or returns such as its goals or an out-of-band command
+handler, counts as started and stays pending until its promise settles or its history stream ends
+or is closed, even after the caller stopped waiting. Only three reads the idle check itself makes are
+not counted: `canStopRuntime()`, `isProviderSettling()` and `isDurablyHosted()`; plain property reads
+are not calls. Each close attempt and each archive of the same live session, from before its first
+wait until it ends, also counts. In the same step as the reservation, a provider that reports it is
+settling, or cannot say, keeps its session. Up to four checks run at a time; a check that timed out keeps its place until the
+provider answers, and the release neither waits for a place nor asks a runtime twice at once, so it
+keeps the thread for that pass. The close itself is unchanged, so work that first appears after the
+reservation can still be lost. Each keep reason is logged once per session in the daemon log, not
+the timeline, which would restart the idle period. Hosted sessions, including a wrapper whose host
+is lost or fenced, take the previous path and are never asked.
+
+The manager cannot see a provider replace its process on its own, outside any call, such as a
+reconnect inside a turn or a plugin rebinding; those paths are outside this guard unless the
+provider reports settling at the reservation. Hosted and controller sessions are not wrapped and
+behave as before. A rejection from a counted call that its caller ignores is now observed by the
+counting view, so it is no longer reported as an unhandled rejection.
+
+One owner-visible difference is intended: nothing is reserved while the provider is asked, so an
+otherwise allowed archive of the same live session, requested before the release reserves the
+thread, goes ahead and the release backs out. Previously an archive that arrived while the release
+was closing the provider was refused because the thread counted as running.
+
 The collector rechecks daemon state after asynchronous probes and event draining, in the existing
 close/load lifecycle lane. A prompt admitted before closure prevents collection. A prompt arriving
 after closure starts waits for release and resumes the saved session.

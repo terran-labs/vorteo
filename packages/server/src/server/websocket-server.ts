@@ -51,7 +51,7 @@ import { CreationService } from "./creation/index.js";
 import { MessageReceipts } from "./message-receipts/index.js";
 import { type WebSocket, WebSocketServer } from "ws";
 import type { IncomingMessage, Server as HTTPServer } from "http";
-import { join } from "path";
+import { basename, join } from "path";
 import { getHostName } from "./host-name.js";
 import { randomUUID } from "node:crypto";
 import { monitorEventLoopDelay } from "node:perf_hooks";
@@ -70,7 +70,12 @@ import type { AgentStorage } from "./agent/agent-storage.js";
 import type { DownloadTokenStore } from "./file-download/token-store.js";
 import type { TerminalManager } from "../terminal/terminal-manager.js";
 import type pino from "pino";
-import type { ProjectRegistry, WorkspaceRegistry } from "./workspace-registry.js";
+import type {
+  PersistedWorkspaceRecord,
+  ProjectRegistry,
+  WorkspaceRegistry,
+} from "./workspace-registry.js";
+import { treeFolderIdForSpace } from "@getpaseo/protocol/sidebar-tree";
 import type { ProjectUpdate } from "./workspace-reconciliation-service.js";
 import type { ScheduleService } from "./schedule/service.js";
 import type { ScheduleChangeEvent } from "./schedule/store.js";
@@ -2372,6 +2377,25 @@ export class VoiceAssistantWebSocketServer {
       projects,
       workspaces,
       retiredServerIds,
+    });
+  }
+
+  /**
+   * Gives the sidebar folder the set-up made for a workspace the workspace's new automatic name.
+   * A folder whose name is not one the set-up derives was named by a person and keeps it.
+   */
+  // KNOWN-LIMITATION(space-folder-name-across-daemons): a folder made for a workspace of a daemon that does not keep the sidebar keeps its first name; accepted because that daemon has no sidebar state to write; to close: send the rename to the daemon that keeps the sidebar.
+  async renameWorkspaceFolder(workspace: PersistedWorkspaceRecord, name: string): Promise<void> {
+    if (!this.supportsSidebarState()) return;
+    await this.sidebarState.renameSpaceFolder({
+      folderId: treeFolderIdForSpace(this.serverId, workspace.workspaceId),
+      derivedNames: [
+        workspace.displayName,
+        workspace.branch,
+        basename(workspace.worktreeRoot ?? workspace.cwd),
+        basename(workspace.cwd),
+      ].filter((derived) => derived !== null),
+      name,
     });
   }
 

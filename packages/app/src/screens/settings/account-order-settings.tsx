@@ -129,6 +129,36 @@ export function AccountOrderMovesCard({
   );
 }
 
+/**
+ * "Only when extra usage is reported off". COMPAT(rolloverExtraUsage): shown only for a daemon
+ * that reports the choice; an older daemon neither follows it nor accepts it in a change.
+ */
+function StrictMovesSwitch({
+  value,
+  disabled,
+  onValueChange,
+  error,
+}: {
+  value: boolean | undefined;
+  disabled: boolean;
+  onValueChange(value: boolean): void;
+  error: string | undefined;
+}) {
+  const { t } = useTranslation();
+  if (value === undefined) return null;
+  return (
+    <SettingsSwitch
+      label={t("settings.rollover.strict")}
+      hint={t("settings.rollover.strictHint")}
+      value={value}
+      disabled={disabled}
+      onValueChange={onValueChange}
+      testID="usage-rollover-strict"
+      error={error}
+    />
+  );
+}
+
 function DaemonChoices({
   environment,
   showEnvironment,
@@ -143,13 +173,13 @@ function DaemonChoices({
   const { t } = useTranslation();
   const { config, patchConfig } = useDaemonConfig(environment.serverId);
   const current = config?.usageRollover;
-  const [lastUpdatedField, setLastUpdatedField] = useState<"nextModel" | "gateways">("gateways");
+  const [lastUpdatedField, setLastUpdatedField] = useState<"nextModel" | "gateways" | "strict">(
+    "gateways",
+  );
   // Gateway spending is rarely changed, so it waits under Advanced unless it is already in use.
   const [advanced, setAdvanced] = useState<boolean | null>(null);
-  const toggleAdvanced = useCallback(
-    () => setAdvanced((open) => !(open ?? current?.gateways === "profile")),
-    [current?.gateways],
-  );
+  const inUse = current?.gateways === "profile" || current?.extraUsageMustBeOff === true;
+  const toggleAdvanced = useCallback(() => setAdvanced((open) => !(open ?? inUse)), [inUse]);
   // Each control sends only its own field; the daemon merges it into its current choice, so
   // another screen's change to the other control is never overwritten.
   const { mutate, isPending, error } = useMutation({
@@ -179,6 +209,15 @@ function DaemonChoices({
     },
     [current, disabled, isRoutedContainer, mutate],
   );
+  const changeStrict = useCallback(
+    (extraUsageMustBeOff: boolean) => {
+      if (!disabled) {
+        setLastUpdatedField("strict");
+        mutate({ extraUsageMustBeOff });
+      }
+    },
+    [disabled, mutate],
+  );
   const options = useMemo(
     () => [
       { value: "never" as const, label: t("settings.rollover.never") },
@@ -206,10 +245,16 @@ function DaemonChoices({
       />
       <SettingsDisclosure
         label={ADVANCED_LABEL}
-        expanded={advanced ?? current.gateways === "profile"}
+        expanded={advanced ?? inUse}
         onToggle={toggleAdvanced}
         testID="usage-rollover-advanced"
       >
+        <StrictMovesSwitch
+          value={current.extraUsageMustBeOff}
+          disabled={disabled}
+          onValueChange={changeStrict}
+          error={lastUpdatedField === "strict" ? error?.message : undefined}
+        />
         <SettingsSelect
           label={t("settings.rollover.gateways")}
           hint={

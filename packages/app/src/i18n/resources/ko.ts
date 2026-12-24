@@ -3049,6 +3049,9 @@ export const ko: TranslationResources = {
       nextHint:
         "사용 가능한 계정이 없으면 기록한 맥락으로 새 세션을 시작합니다. 제공업체가 바뀔 수 있습니다.",
       disabled: "먼저 계정 이동을 켜세요.",
+      strict: "추가 사용이 꺼짐으로 보고된 경우에만",
+      strictHint:
+        "Claude는 추가 사용 여부를 알려 주지 않는 경우가 많습니다. 끔: 사용량 정보에 표시가 없는 Pro 또는 Max 계정으로도 이동합니다. 켬: 추가 사용이 꺼져 있다고 표시된 계정으로만 이동합니다.",
       gateways: "종량제 게이트웨이",
       never: "사용 안 함",
       listed: "프로필에 명시된 게이트웨이만",
@@ -3139,7 +3142,7 @@ export const ko: TranslationResources = {
     },
     plugins: pluginSettings.ko,
     metadataGeneration: {
-      title: "메타데이터 생성",
+      title: "스레드 이름 자동 지정",
       description:
         "워크스페이스 제목, 브랜치 이름, 커밋 메시지 및 풀 리퀘스트 초안에 사용할 모델을 선택하세요",
       selection: "모델 선택",
@@ -3153,10 +3156,10 @@ export const ko: TranslationResources = {
       fallbackHint: "사용할 수 없으면 Vorteo가 다른 사용 가능한 모델을 사용합니다",
       modelHint: "Vorteo는 이 모델을 먼저 시도한 다음 설정된 다른 모델을 순서대로 시도합니다.",
       docs: "문서",
-      saveError: "메타데이터 생성을 업데이트할 수 없습니다",
+      saveError: "'스레드 이름 자동 지정'을 업데이트할 수 없습니다",
       writtenBy: "{{account}}의 {{model}}이(가) 작성",
       writtenByAccount: "{{account}}이(가) 작성",
-      namesSource: "이름은 메타데이터 생성에서 설정한 모델이 작성합니다",
+      namesSource: "이름은 '스레드 이름 자동 지정'에서 설정한 모델이 작성합니다",
       change: "변경",
     },
     voice: {
@@ -3724,6 +3727,10 @@ export const ko: TranslationResources = {
           title: "차단된 작업 검토",
           hint: "기본값은 꺼짐입니다. 스레드가 미완료 작업을 남기고 멈추면 짧게 검토하고, 도움이 되는 동안만 반복합니다.",
           info: "차단되었거나 진행 중인 작업을 남기고 스레드가 멈췄는데 깨워 줄 것이 아무것도 없으면, 약 5분 뒤 미완료 작업을 확인하고 계속하라는 짧은 메시지를 받습니다. 검토가 무언가를 바꾼 경우에만 약 15분, 30분 간격으로 최대 두 번 더 이어집니다. 그 후에는 누군가 스레드에 메시지를 보낼 때까지 검토가 멈춥니다.\n\n각 검토는 스레드의 대화를 재개하므로 제공업체의 프롬프트 캐시가 식은 뒤에는 실행되지 않습니다. 스레드당 하루 최대 6회, 설치 전체로 시간당 최대 12회 검토합니다.\n\n열린 질문이나 사용자의 검토를 기다리는 항목은 건너뜁니다. 답변하면 스레드가 깨어납니다.",
+        },
+        typedQuestions: {
+          title: "답변에 적힌 질문 찾기",
+          hint: "기본값은 꺼짐입니다. 에이전트가 답변 안에서만 질문하면 열린 질문에 추가합니다. 턴마다 짧은 모델 호출을 최대 한 번 사용합니다.",
         },
       },
       workspaces: {

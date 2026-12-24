@@ -266,7 +266,7 @@ test("older hosts explain availability and retain ordinary rename", () => {
   state.supported = false;
   render();
   expect(host.textContent).toContain(
-    "Reconnect to refresh the host's capabilities. If suggestions remain unavailable, update the host and choose an available model in Metadata generation.",
+    "Reconnect to refresh the host's capabilities. If suggestions remain unavailable, update the host and choose an available model in Auto-name threads.",
   );
   expect(state.suggest).not.toHaveBeenCalled();
   expect(input().value).toBe("Original title");

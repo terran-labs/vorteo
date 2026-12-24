@@ -1,4 +1,4 @@
-import { useWindowDimensions } from "@/appearance/interface-geometry";
+import { useIsWindowNarrowerThan } from "@/appearance/interface-geometry";
 import { isWeb } from "@/constants/platform";
 
 export const FOOTER_HEIGHT = 75;
@@ -49,7 +49,7 @@ export function isCompactBreakpoint(breakpoint: string | undefined): boolean {
  * Always use this instead of reading UnistylesRuntime.breakpoint directly.
  */
 export function useIsCompactFormFactor(): boolean {
-  return useWindowDimensions().width < COMPACT_FORM_FACTOR_WIDTH;
+  return useIsWindowNarrowerThan(COMPACT_FORM_FACTOR_WIDTH);
 }
 
 // SplitContainer relies on dnd-kit and DOM-backed accessibility helpers.

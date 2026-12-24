@@ -20,6 +20,7 @@ import { useSidebarThreadOrderStore } from "@/stores/sidebar-thread-order-store"
 import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import { buildWorkspaceTabPersistenceKey } from "@/workspace-tabs/model";
 import type { SidebarViewMode } from "@/folders-view/directories/view-mode";
+import { FolderSidebarProvider } from "../state/folder-sidebar-provider";
 import { FolderSidebarSwitch } from "./folder-sidebar-mount";
 
 const SERVER = "host";
@@ -178,15 +179,17 @@ function mountSidebar(
       <I18nextProvider i18n={i18n}>
         <PortalProvider>
           <ToastProvider>
-            <FolderSidebarSwitch
-              structure="folders"
-              groupMode="project"
-              workspaceEntries={workspaceEntries}
-              projects={[]}
-              listTopComponent={null}
-            >
-              {null}
-            </FolderSidebarSwitch>
+            <FolderSidebarProvider active workspaceEntries={workspaceEntries}>
+              <FolderSidebarSwitch
+                structure="folders"
+                groupMode="project"
+                workspaceEntries={workspaceEntries}
+                projects={[]}
+                listTopComponent={null}
+              >
+                {null}
+              </FolderSidebarSwitch>
+            </FolderSidebarProvider>
           </ToastProvider>
         </PortalProvider>
       </I18nextProvider>

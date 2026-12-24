@@ -5,7 +5,11 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { page } from "vitest/browser";
 import type { AccountOrderStatus } from "@getpaseo/protocol/account-order";
 import type { QuotaAccount } from "./global-quota";
-import { deriveAccountMultiLimit, deriveProfileRouteSummary } from "./multi-limit";
+import {
+  deriveAccountMultiLimit,
+  deriveProfileRouteSummary,
+  type ProfileRouteSummary,
+} from "./multi-limit";
 import { MultiLimitBadges, ProfileRouteStrip } from "./multi-limit-badges";
 import { accountRunway } from "./runway";
 
@@ -254,3 +258,40 @@ test.each([
     expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
   },
 );
+
+function withNextAccount(summary: ProfileRouteSummary): ProfileRouteSummary {
+  return {
+    ...summary,
+    next: { kind: "account", providerId: "claude-shop", name: "Shop", detail: "Shop is next" },
+  };
+}
+
+test("the profile strip says when a used-up account is back, once", async () => {
+  await page.viewport(390, 844);
+  const usedUp: QuotaAccount = {
+    ...JOBSITE_ACCOUNT,
+    remaining: 0,
+    windows: [{ ...JOBSITE_ACCOUNT.windows[0]!, remaining: 0 }],
+  };
+  const summary = (orderStatus: AccountOrderStatus | null) =>
+    deriveProfileRouteSummary({
+      accounts: [usedUp, SHOP_ACCOUNT],
+      currentProviderId: "claude-jobsite",
+      orderStatus,
+      now: NOW,
+      timeZone: "UTC",
+    })!;
+  const waiting = summary(null);
+  const movesOn = withNextAccount(waiting);
+  container = document.createElement("div");
+  document.body.appendChild(container);
+  root = createRoot(container);
+
+  act(() => root!.render(<ProfileRouteStrip summary={movesOn} />));
+  await expect.element(page.getByTestId("profile-route-out")).toHaveTextContent(/^Back \S/);
+
+  // The waiting slot beside the badge already names the moment.
+  act(() => root!.render(<ProfileRouteStrip summary={waiting} />));
+  await expect.element(page.getByTestId("profile-route-next")).toHaveTextContent(/^Wait · \S/);
+  await expect.element(page.getByTestId("profile-route-out")).toHaveTextContent(/^Out$/);
+});

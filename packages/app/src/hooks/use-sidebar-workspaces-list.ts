@@ -134,8 +134,11 @@ export function isHostDirectoryPending(input: {
   hydrated: boolean;
   connectionStatus: string;
   agentDirectoryStatus: string;
+  /** Every known way to the Host was tried and none answered; it keeps retrying as `connecting`. */
+  unreached: boolean;
 }): boolean {
   if (input.hydrated) return false;
+  if (input.unreached) return false;
   if (input.connectionStatus === "connecting") return true;
   if (input.agentDirectoryStatus === "initial_loading") return true;
   return input.connectionStatus === "online";
@@ -289,7 +292,11 @@ export function useSidebarWorkspacesList(options?: {
       serverIds
         .map((id) => {
           const snapshot = runtime.getSnapshot(id);
-          return `${snapshot?.connectionStatus ?? ""}:${snapshot?.agentDirectoryStatus ?? ""}`;
+          const unreached =
+            snapshot?.connectionStatus === "connecting" &&
+            snapshot.activeConnectionId === null &&
+            snapshot.hasEverFailedToConnect === true;
+          return `${snapshot?.connectionStatus ?? ""}:${snapshot?.agentDirectoryStatus ?? ""}:${unreached ? "unreached" : ""}`;
         })
         .join(","),
     [runtime, serverIds],
@@ -309,23 +316,35 @@ export function useSidebarWorkspacesList(options?: {
     booleanArraysEqual,
   );
   const hasAnyHydratedHost = hostHydrationFlags.some(Boolean);
-  const hasPendingHostLoad = useMemo(() => {
-    if (!isActive || serverIds.length === 0) return false;
-    const pairs = hostRuntimeStates.split(",");
-    return serverIds.some((_, index) => {
-      const [connectionStatus = "", agentDirectoryStatus = ""] = (pairs[index] ?? ":").split(":");
+  const { hasPendingHostLoad, unreachedServerIds } = useMemo(() => {
+    const states = hostRuntimeStates.split(",").map((state) => state.split(":"));
+    const pending = serverIds.some((_, index) => {
+      const [connectionStatus = "", agentDirectoryStatus = "", unreached] = states[index] ?? [];
       return isHostDirectoryPending({
         hydrated: hostHydrationFlags[index] === true,
         connectionStatus,
         agentDirectoryStatus,
+        unreached: unreached === "unreached",
       });
     });
+    return {
+      hasPendingHostLoad: isActive && pending,
+      unreachedServerIds: serverIds.filter((_, index) => {
+        const [connectionStatus, , unreached] = states[index] ?? [];
+        return (
+          unreached === "unreached" ||
+          connectionStatus === "offline" ||
+          connectionStatus === "error"
+        );
+      }),
+    };
   }, [hostHydrationFlags, hostRuntimeStates, isActive, serverIds]);
 
   const loadingState = deriveSidebarLoadingState({
     isActive,
     serverIds,
     hydratedServerIds: directoryServerIds,
+    unreachedServerIds,
     hasProjects: projects.length > 0,
   });
 

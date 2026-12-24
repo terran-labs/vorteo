@@ -269,7 +269,7 @@ function ApprovalCommand({
 }
 
 function goToThreadLabel(approval: ThreadApproval): string {
-  return `Go to thread: ${visibleText(approval.threadTitle)}`;
+  return `Go to thread: ${onOneLine(visibleText(approval.threadTitle))}`;
 }
 
 /** Which thread is stopped, in what mode and where, and why it asks. */

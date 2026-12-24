@@ -110,6 +110,9 @@
         "threadFolders": {
           "type": "boolean"
         },
+        "graphRuns": {
+          "type": "boolean"
+        },
         "enableTerminalAgentHooks": {
           "type": "boolean"
         },

@@ -136,7 +136,7 @@ describe("when every account in the order is out", () => {
     expect(journal).toEqual([
       {
         agentId: "held",
-        text: "Waiting: every account in your order is out. Continues at Sat 4:00 PM.",
+        text: "Waiting: every account in your order is out. Continues at Sat 4:00 PM. (Studio: out.)",
       },
     ]);
   });
@@ -147,7 +147,7 @@ describe("when every account in the order is out", () => {
     expect(journal).toEqual([
       {
         agentId: "held",
-        text: "Waiting: no other account in your order offers Fixture Opus at Max. Continues at Sat 4:00 PM.",
+        text: "Waiting: no other account in your order offers Fixture Opus at Max. Continues at Sat 4:00 PM. (Studio: does not offer this model.)",
       },
     ]);
   });

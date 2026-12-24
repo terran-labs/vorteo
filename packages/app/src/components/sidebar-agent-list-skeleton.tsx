@@ -60,22 +60,13 @@ function SkeletonSection({
   );
 }
 
-export function SidebarAgentListSkeleton({
-  sections = SECTION_OPACITIES.length,
-  testID = "sidebar-agent-list-skeleton",
-}: {
-  /** Number of pulsing folder/thread groups to show; pass 1 for inline pending-host loading. */
-  sections?: number;
-  testID?: string;
-} = {}) {
+export function SidebarAgentListSkeleton() {
   const pulse = useSkeletonPulse();
   const touch = useVortonTouch();
-  const count = Math.max(1, Math.min(SECTION_OPACITIES.length, sections));
-  const compact = count < SECTION_OPACITIES.length;
 
   return (
-    <View style={[styles.container, compact && styles.compactContainer]} testID={testID}>
-      {SECTION_OPACITIES.slice(0, count).map((sectionOpacity, sectionIdx) => (
+    <View style={styles.container} testID="sidebar-agent-list-skeleton">
+      {SECTION_OPACITIES.map((sectionOpacity, sectionIdx) => (
         <SkeletonSection
           key={SECTION_KEYS[sectionIdx]}
           pulse={pulse}
@@ -93,11 +84,6 @@ const styles = StyleSheet.create((theme) => ({
     flex: 1,
     paddingTop: theme.spacing[2],
     paddingBottom: theme.spacing[4],
-  },
-  compactContainer: {
-    flex: 0,
-    paddingTop: theme.spacing[1],
-    paddingBottom: theme.spacing[1],
   },
   section: {
     marginHorizontal: theme.spacing[2],

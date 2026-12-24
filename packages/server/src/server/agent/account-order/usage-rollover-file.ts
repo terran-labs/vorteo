@@ -23,7 +23,11 @@ import { writePrivateFileAtomicSync } from "../../private-files.js";
 export const USAGE_ROLLOVER_FILE = "usage-rollover.json";
 
 /** What an unreadable file means: nothing moves beyond the next account, and never onto a gateway. */
-const UNREADABLE: UsageRollover = { nextModel: false, gateways: "never" };
+const UNREADABLE: UsageRollover = {
+  nextModel: false,
+  gateways: "never",
+  extraUsageMustBeOff: true,
+};
 
 /**
  * The stored choice. Missing (a fresh install, an upgrade): the default. Unreadable (damaged, or
@@ -57,7 +61,7 @@ function unreadable(
 ): UsageRollover {
   const cause = error instanceof Error ? error.name : "invalid";
   (warn ?? ((message: string) => process.stderr.write(`${message}\n`)))(
-    `${file} could not be read (${cause}). Until the owner saves "When a thread runs out of usage" again, a stopped thread keeps its model and never moves onto a gateway.`,
+    `${file} could not be read (${cause}). Until the owner saves "When a thread runs out of usage" again, a stopped thread keeps its model, never moves onto a gateway, and moves only onto an account whose reading says extra usage is off.`,
   );
   return { ...UNREADABLE };
 }
@@ -67,6 +71,14 @@ export function writeUsageRolloverFile(paseoHome: string, rollover: UsageRollove
   const valid = UsageRolloverSchema.parse(rollover);
   writePrivateFileAtomicSync(
     path.join(paseoHome, USAGE_ROLLOVER_FILE),
-    `${JSON.stringify({ nextModel: valid.nextModel, gateways: valid.gateways }, null, 2)}\n`,
+    `${JSON.stringify(
+      {
+        nextModel: valid.nextModel,
+        gateways: valid.gateways,
+        extraUsageMustBeOff: valid.extraUsageMustBeOff === true,
+      },
+      null,
+      2,
+    )}\n`,
   );
 }

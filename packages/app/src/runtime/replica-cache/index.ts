@@ -4,6 +4,7 @@ import { AgentGoalStateSchema } from "@getpaseo/protocol/agent-goals";
 import { findMountedWindowStart } from "@/agent-stream/history-window";
 import { z } from "zod";
 import { AgentTaskItemSchema } from "@getpaseo/protocol/task-checklist";
+import { UsageLimitHoldSchema, WorkspaceQuotaHoldSchema } from "@getpaseo/protocol/usage-limit";
 import {
   AgentStatusSchema,
   CompactionInspectionSchema,
@@ -254,6 +255,28 @@ const StoredProjectPlacementSchema = z.strictObject({
   checkout: StoredProjectCheckoutSchema,
 });
 
+const StoredAgentUsageSchema = z.object({
+  sessionTokens: z.number().optional(),
+  inputTokens: z.number().optional(),
+  cachedInputTokens: z.number().optional(),
+  outputTokens: z.number().optional(),
+  totalCostUsd: z.number().optional(),
+  estimatedCostUsd: z.number().optional(),
+  contextWindowMaxTokens: z.number().optional(),
+  contextWindowUsedTokens: z.number().optional(),
+});
+
+const StoredRuntimeInfoSchema = z.object({
+  provider: AgentProviderSchema,
+  sessionId: z.string().nullable(),
+  model: z.string().nullable().optional(),
+  modeId: z.string().nullable().optional(),
+  thinkingOptionId: z.string().nullable().optional(),
+});
+
+// Every field serializeAgent writes must be listed here. A field that is written but not listed
+// rejects the row on the next load, and one rejected row makes the app fetch the whole thread list
+// again. The serializers assign each field by name so the compiler rejects one missing here.
 const StoredAgentSnapshotSchema = z.strictObject({
   tasks: z.array(AgentTaskItemSchema).optional(),
   journal: z.array(AgentJournalEntrySchema).optional(),
@@ -284,6 +307,39 @@ const StoredAgentSnapshotSchema = z.strictObject({
   pendingPermissions: z.array(z.never()).max(0),
   persistence: z.null(),
   lastError: z.string().optional(),
+  lastUsage: StoredAgentUsageSchema.optional(),
+  runtimeInfo: StoredRuntimeInfoSchema.optional(),
+  profile: z.object({ id: z.string(), name: z.string() }).optional(),
+  quotaPausedAt: z.string().optional(),
+  usageLimitHold: UsageLimitHoldSchema.optional(),
+  importHold: z
+    .object({
+      since: z.string(),
+      liftedAt: z.string().optional(),
+      source: z.string().optional(),
+    })
+    .optional(),
+  failedCarrySwitchId: z.string().optional(),
+  historyLookup: z
+    .object({
+      switchId: z.string(),
+      scope: z.string(),
+      declinedBefore: z.boolean().optional(),
+      crossedVendor: z.boolean().optional(),
+      boundarySwitchId: z.string().optional(),
+      withheldReason: z.string().optional(),
+    })
+    .optional(),
+  hosted: z.boolean().optional(),
+  // Require the creator so older rows, which lost it, are fetched once more. Without it a worker's
+  // approval would be shown as one the owner has to answer.
+  createdByAgentId: z.string().nullable(),
+  permissionWatchedByCreator: z.boolean().optional(),
+  nodePolicy: z.object({ independent: z.boolean(), shareWithWorkers: z.boolean() }).optional(),
+  attachedNodeIds: z.array(z.string()).optional(),
+  primaryNodeId: z.string().optional(),
+  hostExcluded: z.boolean().optional(),
+  mismatchedNodeIds: z.array(z.string()).optional(),
   title: z.string().nullable(),
   labels: z.record(z.string(), z.string()),
   requiresAttention: z.boolean().optional(),
@@ -309,6 +365,9 @@ const StoredAgentSchema = z.strictObject({
   projectPlacement: StoredProjectPlacementSchema.nullable(),
   lastActivityAt: IsoDateSchema,
   isSummary: z.boolean().optional(),
+  // The requests themselves are not saved: they hold whole commands, and an answered one could be
+  // shown again. A thread that had one makes the next load fetch the full list, see readDirectory.
+  hasOpenApproval: z.boolean().optional(),
 });
 
 const WorkspaceScriptSchema = z.strictObject({
@@ -378,6 +437,7 @@ const StoredWorkspaceSchema = z.strictObject({
   // dropped them painted its row without its chips and stayed that way: the directory cursor is
   // current on reconnect, so the daemon has nothing newer to send back.
   labels: z.array(z.string()).optional(),
+  quotaHold: WorkspaceQuotaHoldSchema.nullable().optional(),
   status: z.enum(["needs_input", "failed", "running", "attention", "done"]),
   statusEnteredAt: IsoDateSchema.nullable(),
   activityAt: z.null(),
@@ -746,47 +806,39 @@ function serializeAgentCapabilities(capabilities: Agent["capabilities"]) {
   };
 }
 
-function serializeAgentNodeFields(
-  agent: Pick<
-    Agent,
-    "nodePolicy" | "attachedNodeIds" | "primaryNodeId" | "hostExcluded" | "mismatchedNodeIds"
-  >,
-) {
-  return {
-    ...(agent.nodePolicy ? { nodePolicy: { ...agent.nodePolicy } } : {}),
-    ...(agent.attachedNodeIds !== undefined ? { attachedNodeIds: [...agent.attachedNodeIds] } : {}),
-    ...(agent.primaryNodeId ? { primaryNodeId: agent.primaryNodeId } : {}),
-    ...(agent.hostExcluded ? { hostExcluded: true } : {}),
-    ...(agent.mismatchedNodeIds?.length ? { mismatchedNodeIds: [...agent.mismatchedNodeIds] } : {}),
-  };
+function serializeActiveTurn(turn: Agent["turn"]): StoredAgent["snapshot"]["activeTurn"] {
+  if (turn.phase !== "open" || !turn.turnId) return undefined;
+  return { turnId: turn.turnId, startedAt: turn.startedAt?.toISOString() ?? null };
 }
 
-function serializeActiveTurnField(turn: Agent["turn"]): {
-  activeTurn?: { turnId: string; startedAt: string | null };
-} {
-  if (turn.phase !== "open" || !turn.turnId) return {};
-  return {
-    activeTurn: {
-      turnId: turn.turnId,
-      startedAt: turn.startedAt?.toISOString() ?? null,
-    },
-  };
+function serializeRuntimeInfo(info: Agent["runtimeInfo"]): StoredAgent["snapshot"]["runtimeInfo"] {
+  if (!info) return undefined;
+  const { provider, sessionId, model, modeId, thinkingOptionId } = info;
+  return { provider, sessionId, model, modeId, thinkingOptionId };
+}
+
+/** An empty text, an empty list and false are saved as an absent field. */
+function presentOrAbsent<T extends string | boolean | readonly unknown[]>(
+  value: T | null | undefined,
+): T | undefined {
+  if (!value || (Array.isArray(value) && value.length === 0)) return undefined;
+  return value;
 }
 
 function serializeAgent(agent: Agent): StoredAgent {
-  const snapshot = {
+  const snapshot: StoredAgent["snapshot"] = {
     id: agent.id,
     provider: agent.provider,
     providerUnavailable: agent.providerUnavailable,
     cwd: agent.cwd,
-    ...(agent.workspaceId ? { workspaceId: agent.workspaceId } : {}),
+    workspaceId: presentOrAbsent(agent.workspaceId),
     model: agent.model,
     thinkingOptionId: agent.thinkingOptionId ?? null,
     createdAt: agent.createdAt.toISOString(),
     updatedAt: agent.updatedAt.toISOString(),
     lastUserMessageAt: agent.lastUserMessageAt?.toISOString() ?? null,
     status: agent.status,
-    ...serializeActiveTurnField(agent.turn),
+    activeTurn: serializeActiveTurn(agent.turn),
     capabilities: serializeAgentCapabilities(agent.capabilities),
     currentModeId: agent.currentModeId,
     availableModes: [],
@@ -795,33 +847,41 @@ function serializeAgent(agent: Agent): StoredAgent {
     tasks: agent.tasks,
     journal: agent.journal,
     questions: agent.questions,
-    ...(agent.triageQuestions?.length ? { triageQuestions: agent.triageQuestions } : {}),
+    triageQuestions: presentOrAbsent(agent.triageQuestions),
     persistence: null,
-    ...(agent.lastError ? { lastError: agent.lastError } : {}),
+    lastError: presentOrAbsent(agent.lastError),
+    lastUsage: agent.lastUsage,
+    runtimeInfo: serializeRuntimeInfo(agent.runtimeInfo),
     profile: agent.profile,
     quotaPausedAt: agent.quotaPausedAt,
     usageLimitHold: agent.usageLimitHold,
-    ...serializeAgentNodeFields(agent),
+    nodePolicy: agent.nodePolicy,
+    attachedNodeIds: agent.attachedNodeIds,
+    primaryNodeId: presentOrAbsent(agent.primaryNodeId),
+    hostExcluded: presentOrAbsent(agent.hostExcluded),
+    mismatchedNodeIds: presentOrAbsent(agent.mismatchedNodeIds),
     importHold: agent.importHold,
+    failedCarrySwitchId: agent.failedCarrySwitchId,
+    historyLookup: agent.historyLookup,
+    hosted: agent.hosted,
+    createdByAgentId: agent.createdByAgentId ?? null,
+    permissionWatchedByCreator: agent.permissionWatchedByCreator,
     title: agent.title,
     labels: agent.labels,
     requiresAttention: agent.requiresAttention ?? false,
     attentionReason: agent.attentionReason ?? null,
     attentionTimestamp: agent.attentionTimestamp?.toISOString() ?? null,
     archivedAt: agent.archivedAt?.toISOString() ?? null,
-    ...(agent.queuedMessageCount !== undefined
-      ? { queuedMessageCount: agent.queuedMessageCount }
-      : {}),
-    ...(agent.activeProviderSubagentCount !== undefined
-      ? { activeProviderSubagentCount: agent.activeProviderSubagentCount }
-      : {}),
+    queuedMessageCount: agent.queuedMessageCount,
+    activeProviderSubagentCount: agent.activeProviderSubagentCount,
   };
   return {
     snapshot,
     turn: serializeAgentTurn(agent),
     projectPlacement: serializeProjectPlacement(agent),
     lastActivityAt: agent.lastActivityAt.toISOString(),
-    ...(agent.isSummary ? { isSummary: true } : {}),
+    isSummary: presentOrAbsent(agent.isSummary),
+    hasOpenApproval: (agent.pendingPermissions.length > 0 && !agent.archivedAt) || undefined,
   };
 }
 
@@ -878,6 +938,7 @@ function serializeWorkspace(workspace: WorkspaceDescriptor): StoredWorkspace {
     title: workspace.title ?? null,
     pinnedAt: workspace.pinnedAt ?? null,
     labels: workspace.labels,
+    quotaHold: workspace.quotaHold ?? undefined,
     status: workspace.status,
     statusEnteredAt: workspace.statusEnteredAt?.toISOString() ?? null,
     activityAt: null,
@@ -1024,38 +1085,39 @@ interface PendingReplicaChanges {
   baselines: Set<string>;
 }
 
+/** Restores one row. Returns the list whose place cannot be kept, when a restored row says so. */
 function applyDirectoryRow(
   serverId: string,
   row: ReplicaRow,
   result: DirectoryReadAccumulator,
-): void {
+): keyof DirectoryCheckpoint | undefined {
   switch (row.kind) {
     case "agent": {
       const stored = parseStoredPayload(StoredAgentSchema, row.payload);
       if (stored.snapshot.id !== row.id) throw new Error("Replica agent row id mismatch");
       result.agents.set(row.id, deserializeAgent(serverId, stored));
-      return;
+      return stored.hasOpenApproval ? "agents" : undefined;
     }
     case "workspace": {
       const stored = parseStoredPayload(StoredWorkspaceSchema, row.payload);
       if (stored.id !== row.id) throw new Error("Replica workspace row id mismatch");
       result.workspaces.set(row.id, restoreWorkspace(stored));
-      return;
+      return undefined;
     }
     case "project": {
       const stored = parseStoredPayload(StoredProjectSchema, row.payload);
       if (stored.projectId !== row.id) throw new Error("Replica project row id mismatch");
       result.projects.set(row.id, normalizeProjectDescriptor(stored));
-      return;
+      return undefined;
     }
     case "checkpoint":
       if (row.id !== REPLICA_SINGLETON_ROW_ID) {
         throw new Error("Replica checkpoint row id mismatch");
       }
       result.checkpoint = deserializeDirectoryCheckpoint(row.payload);
-      return;
+      return undefined;
     default:
-      return;
+      return undefined;
   }
 }
 
@@ -1157,22 +1219,24 @@ export class ReplicaCache {
       workspaces: new Map(),
       projects: new Map(),
     };
-    const invalidEntities = new Set<keyof DirectoryCheckpoint>();
+    const refetch = new Set<keyof DirectoryCheckpoint>();
     const invalidRows: ReplicaRow[] = [];
     for (const row of rows) {
       try {
-        applyDirectoryRow(serverId, row, result);
+        const entity = applyDirectoryRow(serverId, row, result);
+        if (entity) refetch.add(entity);
       } catch {
         const invalidEntity = directoryEntityForRow(row);
-        if (invalidEntity) invalidEntities.add(invalidEntity);
+        if (invalidEntity) refetch.add(invalidEntity);
         invalidRows.push(row);
       }
     }
-    if (result.checkpoint && invalidEntities.size > 0) {
+    if (result.checkpoint && refetch.size > 0) {
       result.checkpoint = { ...result.checkpoint };
-      for (const entity of invalidEntities) delete result.checkpoint[entity];
+      for (const entity of refetch) delete result.checkpoint[entity];
     }
-    if (invalidRows.length > 0) {
+    // Stored as well: a restored row saved again before the fetch ends no longer has its mark.
+    if (invalidRows.length > 0 || refetch.size > 0) {
       await this.repairInvalidDirectoryRows(serverId, invalidRows, result.checkpoint);
     }
     return result;

@@ -9,6 +9,16 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { ProviderOverrideSchema } from "@getpaseo/protocol/provider-config";
 import { resolveProviderType, sharedProfileId } from "@getpaseo/protocol/provider-preferences";
+import { profileModels } from "@getpaseo/protocol/agent-profile";
+import {
+  resolveProfileReference,
+  sharedProfileType,
+  UNIVERSAL_PROFILE_PROVIDER_SCOPE,
+} from "@getpaseo/protocol/profile-library-migration";
+import {
+  lastAdmittedProfileLibrary,
+  type AdmittedProfileConfig,
+} from "../execution-installation/profiles/admission.js";
 
 import type { ProviderSnapshotEntry } from "../agent/agent-sdk-types.js";
 import { launchCodexHome } from "../agent/create-agent/create.js";
@@ -476,9 +486,22 @@ async function selectDefaultLaunch(
  * The provider a profile launches with: a local profile's own provider, or the provider a
  * shared workflow profile ID names. Null when the profile is unknown.
  */
-export function profileProvider(profileId: string, settings: MutableDaemonConfig): string | null {
+export function profileProvider(
+  profileId: string,
+  settings: AdmittedProfileConfig,
+  library = settings.profileLibrary ?? lastAdmittedProfileLibrary(),
+): string | null {
   const local = settings.agentProfiles?.find((candidate) => candidate.id === profileId);
   if (local) return local.provider;
+  // An earlier id names the profile that took it over, which may be on another provider than
+  // the one spelled in the id. The stored settings never hold the list, so this follows the
+  // one the last admission carried.
+  const heir = library ? resolveProfileReference(library, profileId, settings.providers) : null;
+  if (heir && heir.id !== profileId) {
+    const type = sharedProfileType(heir.id);
+    if (type && type !== UNIVERSAL_PROFILE_PROVIDER_SCOPE) return type;
+    return profileModels(heir)[0]?.provider ?? heir.provider ?? null;
+  }
   const [kind, provider] = profileId.split("/");
   if ((kind === "shared-workflow" || kind === "shared-profile") && provider)
     return decodeURIComponent(provider);

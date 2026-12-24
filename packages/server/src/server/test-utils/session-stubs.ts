@@ -41,6 +41,7 @@ export function asAgentManager(stub: {
     getRetiredInternalAgent: () => null,
     projectStoredAgent: buildStoredAgentPayload,
     onAgentMoved: () => () => {},
+    beginArchive: () => () => {},
     ...stub,
   });
 }

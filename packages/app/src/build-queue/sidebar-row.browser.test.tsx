@@ -3,7 +3,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import { i18n } from "@/i18n/i18next";
-import type { BuildQueueView } from "./model";
+import { deriveBuildQueueView, type BuildQueueView } from "./model";
 
 const state = vi.hoisted(() => ({
   pathname: "/",
@@ -33,7 +33,26 @@ beforeEach(async () => {
   await i18n.changeLanguage("en");
   state.pathname = "/";
   state.navigate.mockReset();
-  state.view = { environments: [], runningCount: 1, waitingCount: 2, visible: true };
+  const job = { label: "build" };
+  state.view = deriveBuildQueueView(
+    [
+      {
+        serverId: "host",
+        label: "Host",
+        status: {
+          version: 1,
+          kind: "slot",
+          observedAt: 0,
+          jobs: [
+            { ...job, id: "a", state: "running" },
+            { ...job, id: "b", state: "waiting" },
+            { ...job, id: "c", state: "waiting" },
+          ],
+        },
+      },
+    ],
+    { now: 0, viewerServerId: "", viewerAgentId: null, threadOwner: () => null },
+  );
   container = document.createElement("div");
   container.style.width = "300px";
   document.body.append(container);

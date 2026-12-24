@@ -3117,6 +3117,9 @@ export const fr: TranslationResources = {
       nextHint:
         "Si aucun compte ne convient, une session reprend le contexte enregistré, éventuellement chez un autre fournisseur.",
       disabled: "Activez d’abord le changement de compte.",
+      strict: "Seulement si l’usage supplémentaire est signalé désactivé",
+      strictHint:
+        "Claude n’indique souvent pas l’usage supplémentaire. Désactivé : les fils passent aussi sur les comptes Pro ou Max dont le relevé ne le précise pas. Activé : uniquement sur les comptes dont le relevé l’indique désactivé.",
       gateways: "Passerelles facturées à l’usage",
       never: "Jamais",
       listed: "Uniquement celles du profil",
@@ -3207,7 +3210,7 @@ export const fr: TranslationResources = {
     },
     plugins: pluginSettings.fr,
     metadataGeneration: {
-      title: "Génération de métadonnées",
+      title: "Nommer les fils automatiquement",
       description:
         "Choisissez le modèle utilisé par Vorteo pour les titres d’espaces de travail, les noms de branches, les messages de commit et les brouillons de pull request",
       selection: "Sélection du modèle",
@@ -3222,10 +3225,10 @@ export const fr: TranslationResources = {
       modelHint:
         "Vorteo essaie ce modèle en premier, puis les autres modèles configurés dans l’ordre.",
       docs: "Documentation",
-      saveError: "Impossible de mettre à jour la génération de métadonnées",
+      saveError: "Impossible de mettre à jour « Nommer les fils automatiquement »",
       writtenBy: "Rédigé par {{model}} sur {{account}}",
       writtenByAccount: "Rédigé par {{account}}",
-      namesSource: "Les noms viennent du modèle choisi dans Génération de métadonnées",
+      namesSource: "Les noms viennent du modèle choisi dans « Nommer les fils automatiquement »",
       change: "Modifier",
     },
     voice: {
@@ -3805,6 +3808,10 @@ export const fr: TranslationResources = {
           title: "Revoir le travail bloqué",
           hint: "Désactivé par défaut. Une courte revue après l'arrêt d'un fil avec du travail inachevé, répétée seulement tant qu'elle est utile.",
           info: "Quand un fil s'arrête avec une tâche bloquée ou en cours et que rien n'est prévu pour le réveiller, il reçoit un court message environ 5 minutes plus tard pour vérifier son travail inachevé et continuer. Jusqu'à deux autres peuvent suivre, à environ 15 et 30 minutes d'intervalle, mais seulement tant qu'une revue change quelque chose. Ensuite, les revues s'arrêtent jusqu'à ce que quelqu'un envoie un message au fil.\n\nChaque revue reprend la conversation du fil ; aucune ne s'exécute donc une fois le cache de prompts du fournisseur refroidi. Un fil reçoit au plus 6 revues par jour et l'installation au plus 12 par heure.\n\nLes éléments en attente d'une question ouverte ou de votre revue sont ignorés ; votre réponse réveille le fil.",
+        },
+        typedQuestions: {
+          title: "Trouver les questions écrites dans une réponse",
+          hint: "Désactivé par défaut. Quand un agent vous demande quelque chose seulement dans sa réponse, la question est ajoutée aux questions ouvertes. Cela prend au plus un court appel au modèle par tour.",
         },
       },
       workspaces: {

@@ -1,7 +1,6 @@
 import { getThreadFolderLabel } from "@getpaseo/protocol/agent-labels";
-import { useMemo, useRef } from "react";
+import { useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/shallow";
-import { useStoreWithEqualityFn } from "zustand/traditional";
 import {
   createFolderSidebarActions,
   type FolderSidebarActions,
@@ -13,6 +12,7 @@ import {
   finishedHelperFolds,
   flattenFolderTree,
   folderTreeEntries,
+  folderViewThreadKey,
   type FolderTree,
   type FolderViewRow,
 } from "@/folders-view/model/rows";
@@ -35,10 +35,12 @@ import { folderCreations } from "./create-before-file";
 import { rollUpFolderStatus } from "./folder-status";
 import {
   folderPinnedThreads,
+  sameFolderSidebarThread,
   toFolderSidebarThreads,
   type FolderSidebarThread,
 } from "./folder-view-threads";
 import { holdFolderSidebarActions } from "./held-actions";
+import { createUnchangedKeeper } from "./keep-unchanged";
 import { isFolderSetupInFlight } from "./use-folder-setup";
 import { newEditId } from "./edit-id";
 
@@ -50,7 +52,7 @@ interface FolderSidebarPresentation {
   finished: ReturnType<typeof finishedHelperFolds>;
 }
 
-interface FolderSidebar extends FolderSidebarPresentation {
+export interface FolderSidebar extends FolderSidebarPresentation {
   treeState: TreeState;
   tree: FolderTree<FolderSidebarThread>;
   actions: FolderSidebarActions;
@@ -80,11 +82,11 @@ export function byNeedThenNewest(left: FolderSidebarThread, right: FolderSidebar
   );
 }
 
-function sameAgentMaps(
-  left: (ReadonlyMap<string, Agent> | undefined)[],
-  right: (ReadonlyMap<string, Agent> | undefined)[],
-): boolean {
-  return left.length === right.length && left.every((agents, index) => agents === right[index]);
+function createThreadKeeper() {
+  return createUnchangedKeeper<FolderSidebarThread>({
+    keyOf: folderViewThreadKey,
+    same: sameFolderSidebarThread,
+  });
 }
 
 /** The workspaces a Space's row also shows threads from, by Space key, as today's sidebar lists them. */
@@ -102,115 +104,17 @@ function managedWorkspaceIds(
   return byKey;
 }
 
-export function useFolderSidebar({
-  workspaceEntries,
-}: {
-  workspaceEntries: ReadonlyMap<string, SidebarWorkspaceEntry>;
-}): FolderSidebar {
-  const folderStore = useSidebarFolderStore(
-    useShallow((state) => ({
-      treeFolders: state.treeFolders,
-      treeOrder: state.treeOrder,
-      treeCollapsed: state.treeCollapsed,
-      treePinned: state.treePinned,
-      treeArchived: state.treeArchived,
-      treeSpots: state.treeSpots,
-      treeSetup: state.treeSetup,
-      folderPlaces: state.folderPlaces,
-      startingPlaces: state.startingPlaces,
-      folderForward: state.folderForward,
-    })),
-  );
-  const treeState = useMemo(() => readTreeState(folderStore), [folderStore]);
-  const serverIds = useMemo(
-    () => [...new Set(Array.from(workspaceEntries.values(), (entry) => entry.serverId))],
-    [workspaceEntries],
-  );
-  const agentMaps = useStoreWithEqualityFn(
-    useSessionStore,
-    (state) =>
-      serverIds.map((id) => {
-        const session = state.sessions[id];
-        // Never draw a partial or cached agent map before the host's agent directory hydrates;
-        // missing parents would otherwise promote closed subagents into top-level threads.
-        return session?.hasHydratedAgents ? session.agents : undefined;
-      }),
-    sameAgentMaps,
-  );
-  const agentsByServer = useMemo(() => {
-    const byServer = new Map<string, ReadonlyMap<string, Agent>>();
-    serverIds.forEach((id, index) => {
-      const agents = agentMaps[index];
-      if (agents) byServer.set(id, agents);
-    });
-    return byServer;
-  }, [agentMaps, serverIds]);
-  const pendingState = usePendingArchiveState();
-  const pendingArchiveByServer = useMemo(
-    () => new Map(serverIds.map((id) => [id, selectPendingArchiveAgentIds(pendingState, id)])),
-    [pendingState, serverIds],
-  );
-  const { allProjects } = useSidebarModel();
-  const managedWorkspaceIdsByKey = useMemo(() => managedWorkspaceIds(allProjects), [allProjects]);
-  const threads = useMemo(
-    () =>
-      toFolderSidebarThreads({
-        agentsByServer,
-        workspaceEntries,
-        managedWorkspaceIdsByKey,
-        pendingArchiveByServer,
-      }),
-    [agentsByServer, managedWorkspaceIdsByKey, pendingArchiveByServer, workspaceEntries],
-  );
-  const pinOverrides = usePinnedThreadOptimisticStore((state) => state.overrides);
-  const pinnedThreads = useMemo(
-    () => folderPinnedThreads(threads, pinOverrides),
-    [pinOverrides, threads],
-  );
-  const threadOrder = useThreadOrder(threads);
-  // Until the Host says, a list is drawn as a current Host keeps it, so connecting moves nothing.
-  const keepsSpots = useSidebarSyncStatus((state) => state.threadSpotSupport !== "unsupported");
-  const tree = useMemo(
-    () =>
-      buildFolderTree({
-        tree: treeState,
-        threads,
-        pinnedThreads,
-        threadOrder,
-        helperOrder: byNeedThenNewest,
-        keepsSpots,
-      }),
-    [keepsSpots, pinnedThreads, threadOrder, treeState, threads],
-  );
-  const projectKeysByPlace = useMemo(() => {
-    const byServer = new Map<string, Map<string, string>>();
-    for (const entry of workspaceEntries.values()) {
-      let byPath = byServer.get(entry.serverId);
-      if (!byPath) {
-        byPath = new Map();
-        byServer.set(entry.serverId, byPath);
-      }
-      const { workspaceDirectory, projectRootPath, projectViewKey } = entry;
-      if (!byPath.has(workspaceDirectory)) byPath.set(workspaceDirectory, projectViewKey);
-      if (projectRootPath !== undefined && !byPath.has(projectRootPath)) {
-        byPath.set(projectRootPath, projectViewKey);
-      }
-    }
-    return byServer;
-  }, [workspaceEntries]);
-  const presentation = useMemo(
-    () =>
-      presentFolderSidebar(tree, (folderId) => {
-        const place = treeState.folderPlaces[folderId];
-        if (!place) return null;
-        return projectKeysByPlace.get(place.serverId)?.get(place.path) ?? null;
-      }),
-    [tree, treeState.folderPlaces, projectKeysByPlace],
-  );
-
-  const latest = useRef({ tree, threads });
-  latest.current = { tree, threads };
-  const actions = useMemo(() => {
+/**
+ * The edits, which stay the same objects and read what is shown when they are used. A hook of its
+ * own, because the React Compiler skips a hook that writes a ref while it renders.
+ */
+function useFolderSidebarActions(shown: {
+  tree: FolderTree<FolderSidebarThread>;
+  threads: readonly FolderSidebarThread[];
+}): FolderSidebarActions {
+  const latest = useRef(shown);
+  latest.current = shown;
+  return useMemo(() => {
     const editable = createFolderSidebarActions({
       tree: () => readTreeState(useSidebarFolderStore.getState()),
       entries: (folderId) => folderTreeEntries(latest.current.tree, folderId),
@@ -264,6 +168,125 @@ export function useFolderSidebar({
     };
     return holdFolderSidebarActions(tracked, isFolderSetupInFlight);
   }, []);
+}
+
+/** Works the folder sidebar out. `FolderSidebarProvider` calls it once for everything that draws it. */
+export function useBuiltFolderSidebar({
+  workspaceEntries,
+}: {
+  workspaceEntries: ReadonlyMap<string, SidebarWorkspaceEntry>;
+}): FolderSidebar {
+  const folderStore = useSidebarFolderStore(
+    useShallow((state) => ({
+      treeFolders: state.treeFolders,
+      treeOrder: state.treeOrder,
+      treeCollapsed: state.treeCollapsed,
+      treePinned: state.treePinned,
+      treeArchived: state.treeArchived,
+      treeSpots: state.treeSpots,
+      treeSetup: state.treeSetup,
+      folderPlaces: state.folderPlaces,
+      startingPlaces: state.startingPlaces,
+      folderForward: state.folderForward,
+    })),
+  );
+  const treeState = useMemo(() => readTreeState(folderStore), [folderStore]);
+  const serverIds = useMemo(
+    () => [...new Set(Array.from(workspaceEntries.values(), (entry) => entry.serverId))],
+    [workspaceEntries],
+  );
+  const agentMaps = useSessionStore(
+    useShallow((state) =>
+      serverIds.map((id) => {
+        const session = state.sessions[id];
+        // Never draw a partial or cached agent map before the host's agent directory hydrates;
+        // missing parents would otherwise promote closed subagents into top-level threads.
+        return session?.hasHydratedAgents ? session.agents : undefined;
+      }),
+    ),
+  );
+  const agentsByServer = useMemo(() => {
+    const byServer = new Map<string, ReadonlyMap<string, Agent>>();
+    serverIds.forEach((id, index) => {
+      const agents = agentMaps[index];
+      if (agents) byServer.set(id, agents);
+    });
+    return byServer;
+  }, [agentMaps, serverIds]);
+  const pendingState = usePendingArchiveState();
+  const pendingArchiveByServer = useMemo(
+    () => new Map(serverIds.map((id) => [id, selectPendingArchiveAgentIds(pendingState, id)])),
+    [pendingState, serverIds],
+  );
+  const { allProjects } = useSidebarModel();
+  const managedWorkspaceIdsByKey = useMemo(() => managedWorkspaceIds(allProjects), [allProjects]);
+  const [keepUnchangedThreads] = useState(createThreadKeeper);
+  // The agent map is replaced by every update of any thread; most change nothing drawn here.
+  const threads = useMemo(
+    () =>
+      keepUnchangedThreads(
+        toFolderSidebarThreads({
+          agentsByServer,
+          workspaceEntries,
+          managedWorkspaceIdsByKey,
+          pendingArchiveByServer,
+        }),
+      ),
+    [
+      agentsByServer,
+      keepUnchangedThreads,
+      managedWorkspaceIdsByKey,
+      pendingArchiveByServer,
+      workspaceEntries,
+    ],
+  );
+  const pinOverrides = usePinnedThreadOptimisticStore((state) => state.overrides);
+  const pinnedThreads = useMemo(
+    () => folderPinnedThreads(threads, pinOverrides),
+    [pinOverrides, threads],
+  );
+  const threadOrder = useThreadOrder(threads);
+  // Until the Host says, a list is drawn as a current Host keeps it, so connecting moves nothing.
+  const keepsSpots = useSidebarSyncStatus((state) => state.threadSpotSupport !== "unsupported");
+  const tree = useMemo(
+    () =>
+      buildFolderTree({
+        tree: treeState,
+        threads,
+        pinnedThreads,
+        threadOrder,
+        helperOrder: byNeedThenNewest,
+        keepsSpots,
+      }),
+    [keepsSpots, pinnedThreads, threadOrder, treeState, threads],
+  );
+  const projectKeysByPlace = useMemo(() => {
+    const byServer = new Map<string, Map<string, string>>();
+    for (const entry of workspaceEntries.values()) {
+      let byPath = byServer.get(entry.serverId);
+      if (!byPath) {
+        byPath = new Map();
+        byServer.set(entry.serverId, byPath);
+      }
+      const { workspaceDirectory, projectRootPath, projectViewKey } = entry;
+      if (!byPath.has(workspaceDirectory)) byPath.set(workspaceDirectory, projectViewKey);
+      if (projectRootPath !== undefined && !byPath.has(projectRootPath)) {
+        byPath.set(projectRootPath, projectViewKey);
+      }
+    }
+    return byServer;
+  }, [workspaceEntries]);
+  const presentation = useMemo(
+    () =>
+      presentFolderSidebar(tree, (folderId) => {
+        const place = treeState.folderPlaces[folderId];
+        if (!place) return null;
+        return projectKeysByPlace.get(place.serverId)?.get(place.path) ?? null;
+      }),
+    [tree, treeState.folderPlaces, projectKeysByPlace],
+  );
+
+  const actions = useFolderSidebarActions({ tree, threads });
 
   return { treeState, tree, ...presentation, actions };
 }

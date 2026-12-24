@@ -10,6 +10,7 @@ import React, {
 import { useAgentStreamTail } from "@/agent-stream/use-agent-stream-tail";
 import { useSessionStore } from "@/stores/session-store";
 import type { StreamItem } from "@/types/stream";
+import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { RetainedPanelActivity, useRetainedPanelActive } from "@/components/retained-panel";
@@ -118,6 +119,58 @@ for (const [runtime, Chat] of [
     expect(mounts).toBe(runtime === "native" ? 1 : 2);
   });
 }
+
+it("web chats come to rest after two hidden ones each took an update", async () => {
+  // React schedules for itself here: `act` would hide work that never ends.
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: false });
+  const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+  const updates: Array<() => void> = [];
+  const profile = {
+    passes: 0,
+    onRender() {
+      profile.passes++;
+    },
+  };
+  function Content({ index }: { index: number }) {
+    const [value, setValue] = useState(0);
+    useEffect(() => {
+      updates[index] = () => setValue((current) => current + 1);
+    }, [index]);
+    return <span>{value}</span>;
+  }
+  const render = (active: boolean) =>
+    root.render(
+      <Profiler id="hidden-chats" onRender={profile.onRender}>
+        {[0, 1].map((index) => (
+          <RetainedPanelActivity key={index} active={active}>
+            <WebChat>
+              <Content index={index} />
+            </WebChat>
+          </RetainedPanelActivity>
+        ))}
+      </Profiler>,
+    );
+  try {
+    render(true);
+    await expect.poll(() => container.textContent).toBe("00");
+    for (const shown of ["11", "22", "33"]) {
+      render(false);
+      // Past the time React holds a retry back after a tree was hidden.
+      await pause(400);
+      // Two updates in one task, as when one message reaches the stores of two chats.
+      flushSync(updates[0]!);
+      flushSync(updates[1]!);
+      await pause(100);
+      const settled = profile.passes;
+      await pause(100);
+      expect(profile.passes).toBe(settled);
+      render(true);
+      await expect.poll(() => container.textContent).toBe(shown);
+    }
+  } finally {
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  }
+});
 
 it("retains modified panels beyond the LRU cap and evicts them normally after save", () => {
   let mounted: string[] = [];

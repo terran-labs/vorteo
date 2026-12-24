@@ -14,7 +14,7 @@ import os from "node:os";
 import path from "node:path";
 import { after, test } from "node:test";
 import { checkArchiveReadiness } from "./archive-readiness.mjs";
-import { livePaths, promote } from "./live-dev.mjs";
+import { claim, commit as commitTweak, livePaths, promote } from "./live-dev.mjs";
 import { dependencyKey } from "./lib/dependency-cache.mjs";
 import {
   VORTEO_WORKTREE_LOCK_REASON,
@@ -129,6 +129,109 @@ function writePreCommitHook(clone, source) {
   chmodSync(hook, 0o755);
 }
 
+test("promotion refuses a missing Metro launcher before changing the live checkout", () => {
+  const { clone, paths } = liveDeclarationFixture();
+  const base = run(clone, "rev-parse", "HEAD");
+  assert.throws(() => promote(paths, "test", "sdk-change"), /No running Metro/);
+  assert.equal(run(clone, "rev-parse", "HEAD"), base);
+  assert.equal(run(clone, "status", "--porcelain"), "");
+});
+
+test("a dependency-only promotion refuses before staging or swapping installed dependencies", () => {
+  const { clone, paths } = liveDeclarationFixture();
+  const head = run(clone, "rev-parse", "HEAD");
+  const pkg = JSON.parse(readFileSync(path.join(clone, "package.json"), "utf8"));
+  run(clone, "switch", "-c", "new-deps");
+  pkg.dependencies = { example: "1.0.0" };
+  commit(clone, "package.json", JSON.stringify(pkg), "Change only dependencies");
+  run(clone, "switch", "live/main");
+  let checked = false;
+  assert.throws(
+    () =>
+      promote(paths, "test", "new-deps", () => {}, {
+        metroPort: 1234,
+        checkBoot: () => {
+          checked = true;
+        },
+      }),
+    /merged dependency set/,
+  );
+  assert.equal(checked, false);
+  assert.equal(run(clone, "rev-parse", "HEAD"), head);
+  assert.equal(run(clone, "status", "--porcelain"), "");
+  assert.equal(existsSync(path.join(clone, ".git/dependency-receipt")), false);
+  assert.equal(existsSync(paths.restartRequest), false);
+});
+
+test("a refused boot restores the live checkout before the next verified promotion", () => {
+  const { clone, paths, declaration, oldTypes, newTypes } = liveDeclarationFixture();
+  const base = run(clone, "rev-parse", "HEAD");
+  const record = () =>
+    JSON.parse(
+      readFileSync(path.join(clone, "packages/app/src/utils/live-revision.local.json"), "utf8"),
+    );
+  writeFileSync(
+    path.join(paths.root, "metro.json"),
+    JSON.stringify({ pid: process.pid, port: 1234 }),
+  );
+  const attempts = [];
+  const checkBoot = ({ nonce, port }) => {
+    assert.equal(port, 1234);
+    assert.equal(record().bootNonce, nonce);
+    assert.equal(run(clone, "rev-parse", "HEAD"), base);
+    assert.equal(readFileSync(path.join(clone, declaration), "utf8"), newTypes);
+    attempts.push(nonce);
+    if (attempts.length === 1) throw Object.assign(new Error("RootErrorBoundary"), { stderr: "" });
+    return nonce;
+  };
+  const verify = () => promote(paths, "test", "sdk-change", () => {}, { checkBoot });
+  assert.throws(verify, /RootErrorBoundary/);
+  assert.equal(run(clone, "rev-parse", "HEAD"), base);
+  assert.equal(run(clone, "status", "--porcelain"), "");
+  assert.equal(readFileSync(path.join(clone, declaration), "utf8"), oldTypes);
+  assert.equal(record().bootNonce, undefined);
+  assert.equal(record().head, base.trim());
+  assert.equal(existsSync(paths.lock), false);
+  const accepted = verify();
+  assert.equal(new Set(attempts).size, 2);
+  assert.equal(record().bootNonce, undefined);
+  assert.equal(record().head, accepted);
+  // Nothing left to bring in: a repeat succeeds without another browser check.
+  assert.equal(verify(), accepted);
+  assert.equal(attempts.length, 2);
+  assert.equal(record().bootNonce, undefined);
+  assert.equal(run(clone, "rev-parse", "HEAD").trim(), accepted);
+  assert.equal(
+    run(clone, "rev-parse", "HEAD^{tree}"),
+    run(clone, "rev-parse", "sdk-change^{tree}"),
+  );
+});
+
+test("live commits and merges carry the machine's address, not the checkout's own", () => {
+  const { clone, paths } = liveDeclarationFixture();
+  const addresses = () => run(clone, "show", "-s", "--format=%ae %ce", "HEAD").trim();
+  writeFileSync(
+    path.join(paths.root, "commit-check.json"),
+    JSON.stringify({ authorEmail: "public@example.invalid", privatePatterns: ["private-example"] }),
+  );
+  claim(paths, "test", [path.join(clone, "README.md")]);
+  writeFileSync(path.join(clone, "README.md"), "tweak\n");
+  commitTweak(paths, "test", "Tweak", undefined, () => {});
+  assert.equal(addresses(), "public@example.invalid public@example.invalid");
+  promote(paths, "test", "sdk-change", () => {}, { skipBootSmoke: "address fixture" });
+  assert.equal(addresses(), "public@example.invalid public@example.invalid");
+  assert.equal(run(clone, "config", "user.email").trim(), "test@example.invalid");
+  // A broken file refuses before anything is merged or checked in the browser.
+  writeFileSync(path.join(paths.root, "commit-check.json"), "{");
+  assert.throws(
+    () =>
+      promote(paths, "test", "sdk-change", () => {}, {
+        checkBoot: () => assert.fail("The browser check ran."),
+      }),
+    /commit-check\.json/,
+  );
+});
+
 test("live promotion refreshes plugin declarations before the merge hook reads them", () => {
   const { clone, paths, sdk, declaration, oldTypes, newTypes } = liveDeclarationFixture();
   writePreCommitHook(
@@ -136,7 +239,15 @@ test("live promotion refreshes plugin declarations before the merge hook reads t
     `cmp -s ${sdk} ${declaration} || { echo "Stale plugin declaration" >&2; exit 1; }`,
   );
   assert.equal(readFileSync(path.join(clone, declaration), "utf8"), oldTypes);
-  promote(paths, "test", "sdk-change", () => {});
+  assert.throws(
+    () => promote(paths, "test", "sdk-change", () => {}, { skipBootSmoke: "" }),
+    /reason/,
+  );
+  promote(paths, "test", "sdk-change", () => {}, { skipBootSmoke: "declaration fixture" });
+  assert.match(
+    run(clone, "log", "-1", "--format=%B"),
+    /Boot-Check: skipped by test .*declaration fixture/,
+  );
   assert.equal(readFileSync(path.join(clone, declaration), "utf8"), newTypes);
   assert.equal(run(clone, "rev-list", "--parents", "-n", "1", "HEAD").trim().split(" ").length, 3);
 });
@@ -152,7 +263,8 @@ test("live promotion refuses provider imports into a removed SDK module", () => 
     `test -f ${declaration} || { echo "Provider imports the removed SDK module" >&2; exit 1; }`,
   );
   assert.throws(
-    () => promote(paths, "test", "move-sdk-module", () => {}),
+    () =>
+      promote(paths, "test", "move-sdk-module", () => {}, { skipBootSmoke: "declaration fixture" }),
     /Provider imports the removed SDK module/,
   );
   assert.equal(readFileSync(path.join(clone, declaration), "utf8"), oldTypes);
@@ -191,10 +303,15 @@ for (const changesDependencies of [false, true]) {
 fi
 grep -q newApi ${declaration} || { echo "Provider requires the rejected SDK export" >&2; exit 1; }`,
     );
-    assert.throws(() => promote(paths, "test", "sdk-change", () => {}), /Deliberate hook refusal/);
+    assert.throws(
+      () =>
+        promote(paths, "test", "sdk-change", () => {}, { skipBootSmoke: "declaration fixture" }),
+      /Deliberate hook refusal/,
+    );
     assert.equal(run(clone, "rev-parse", "HEAD"), base);
     assert.throws(
-      () => promote(paths, "test", "provider-only", () => {}),
+      () =>
+        promote(paths, "test", "provider-only", () => {}, { skipBootSmoke: "declaration fixture" }),
       /Provider requires the rejected SDK export/,
     );
     assert.equal(readFileSync(path.join(clone, declaration), "utf8"), oldTypes);

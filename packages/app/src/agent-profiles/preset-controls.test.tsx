@@ -11,7 +11,8 @@ vi.mock("./use-preset-data", () => ({
       isRefreshing: false,
       payload: {
         requestId: "req-1",
-        fetchedAt: new Date().toISOString(),
+        // Old enough to read as "Last known usage", whenever the selector's clock last ticked.
+        fetchedAt: new Date(Date.now() - 60 * 60_000).toISOString(),
         providers: [
           {
             providerId: "antigravity",
@@ -160,6 +161,8 @@ describe("PresetControls trigger", () => {
     const ring = capsule?.querySelector('[data-testid="preset-remaining-ring"]');
     expect(ring).not.toBeNull();
     expect(ring?.textContent).toBe("52%");
+    // The trigger speaks the same reading the ring shows, and why it may not be current.
+    expect(trigger?.getAttribute("aria-label")).toContain("52 percent remaining, Last known usage");
     // A profile without an icon of its own shows its provider's, once, beside the ring.
     expect(ring?.querySelector('[data-testid="preset-provider-icon"]')).toBeNull();
     const icons = trigger?.querySelectorAll('[data-testid="preset-provider-icon"]');

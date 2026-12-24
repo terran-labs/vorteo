@@ -169,7 +169,7 @@ describe("account order status", () => {
     expect(status.next).toBeNull();
   });
 
-  it("reports billing the reading does not establish as unknown, never as a plan or extra usage", async () => {
+  it("takes a Max reading silent on extra usage, and names a confirmed plan or extra usage", async () => {
     const studio = (
       planLabel: string,
       details: { id: string; label: string; value: string }[],
@@ -187,8 +187,8 @@ describe("account order status", () => {
       );
       return row?.routeCause ? `${row.reason}: ${row.routeCause}` : row?.reason;
     };
-    // A Max plan whose reading does not say whether extra usage is on.
-    expect(await judged(studio("Max 20x", []))).toBe("unmeasured");
+    // A Max plan whose reading does not say whether extra usage is on takes a thread.
+    expect(await judged(studio("Max 20x", []))).toBe("room");
     // A reading that shows another plan, or extra usage on, is a confirmed skip, and the row
     // names that cause from the same reading.
     expect(await judged(studio("Team", []))).toBe("route: plan");

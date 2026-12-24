@@ -89,6 +89,8 @@ function world(input: {
   renamed?: boolean;
   /** The thread runs at Max, and only these accounts offer that level for its model. */
   maxOn?: string[];
+  /** Claude Code reports the thread's model by its dated name. */
+  dated?: boolean;
   /** Profiles live with the installation coordinator, as on a Host + Dev installation. */
   installation?: boolean;
   /** When the stopped accounts reset, in minutes from now; null when the stop names no reset. */
@@ -110,6 +112,7 @@ function world(input: {
     lifecycle: "error",
     pendingPermissions: new Map(),
     profileSwitches: [],
+    ...(input.dated ? { runtimeInfo: { model: `${GEMINI}-20261101` } } : {}),
     config: {
       model: GEMINI,
       ...(input.maxOn ? { thinkingOptionId: "max" } : {}),
@@ -351,10 +354,16 @@ describe("a ready subscription with the same model beats the next model", () => 
     await expect(recovery.planNextModel("thread-1")).resolves.toBeNull();
   });
 
-  it("moves on when the only account with room lacks the thread's thinking level", async () => {
-    const { recovery } = world({ stopped: [ONE], moves: true, maxOn: [ONE] });
-    await expect(recovery.planNextModel("thread-1")).resolves.toMatchObject({ model: OPUS });
-  });
+  it.each([
+    ["", {}],
+    [", also under the model's dated name", { claude: true, dated: true }],
+  ])(
+    "moves on when the only account with room lacks the thread's thinking level%s",
+    async (_label, input) => {
+      const { recovery } = world({ stopped: [ONE], moves: true, maxOn: [ONE], ...input });
+      await expect(recovery.planNextModel("thread-1")).resolves.toMatchObject({ model: OPUS });
+    },
+  );
 
   it("holds when the thread's own account has room, though no account lists its level", async () => {
     const { recovery } = world({ stopped: [], moves: true, maxOn: [] });
