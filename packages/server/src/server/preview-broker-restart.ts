@@ -11,6 +11,7 @@ import {
   type PreviewBrokerService,
   type PreviewRestartMode,
   type PreviewRestartOutcome,
+  type PreviewRetireSupport,
 } from "./preview-broker-status.js";
 
 export type { PreviewRestartMode };
@@ -31,6 +32,10 @@ const MAX_CONCURRENT_RESTARTS = 3;
 /** One session may hold this many of those slots, so it cannot keep another's restart busy. */
 const MAX_RESTARTS_PER_REQUESTER = 2;
 const MAX_RECEIPT_BYTES = 16 * 1024;
+/** The broker reports a check of its own that ran out of time by this bare type name. */
+const BROKER_TIMEOUT = "TimeoutExpired";
+const RETIRE_TIMED_OUT =
+  "The preview broker was too busy to confirm the delete, so the preview may or may not be gone. Press delete again.";
 /** A failed outcome stays visible this long unless a newer restart replaces it. */
 const OUTCOME_TTL_MS = 10 * 60_000;
 
@@ -273,7 +278,8 @@ export class PreviewBrokerRestarter {
       return { status: result.status };
     }
     if (result?.status === "failed") {
-      const error = typeof result.error === "string" ? result.error.slice(0, 300) : null;
+      const reported = typeof result.error === "string" ? result.error.slice(0, 300) : null;
+      const error = mode === "retire" && reported === BROKER_TIMEOUT ? RETIRE_TIMED_OUT : reported;
       this.record(key, workspaceId, { status: "failed", mode, error });
       return { status: "failed", error };
     }
@@ -306,6 +312,13 @@ export interface PreviewRestartRefusal {
   message: string;
 }
 
+/** Only a broker that says it lacks retire is described that way; silence is its own reason. */
+function retireRefusalMessage(support: PreviewRetireSupport | undefined): string {
+  return support === "unsupported"
+    ? "The installed preview broker does not support retiring reservations"
+    : "The preview broker has not reported recently, so this preview was not deleted. Try again in a minute.";
+}
+
 /**
  * Who may restart a preview from the app: only a session admitted with the daemon
  * password, re-checked on every resume. This keeps out agents' CLI shells (the local
@@ -322,8 +335,8 @@ export function admitPreviewRestart(input: {
   credential: SessionCredentialKind | null;
   restarter: Pick<PreviewBrokerRestarter, "inFlight" | "atCapacity"> | null;
   brokerAvailable: boolean;
-  /** Must be positively true for `mode: "retire"` so older broker consumers never receive retire. */
-  brokerSupportsRetire?: boolean;
+  /** Must be "supported" for `mode: "retire"` so older broker consumers never receive retire. */
+  brokerRetireSupport?: PreviewRetireSupport;
   workspace: { archivedAt: string | null } | null;
   hasReservation: boolean;
   broker: PreviewBrokerService | null;
@@ -344,15 +357,17 @@ export function admitPreviewRestart(input: {
   if (input.credential !== "password") {
     return { code: "owner_app_only", message: "Only the owner's app can restart a preview here" };
   }
-  if (!input.restarter || !input.brokerAvailable || !input.broker) {
-    return { code: "broker_unavailable", message: "The preview broker is not available" };
+  const unavailable = {
+    code: "broker_unavailable",
+    message: "The preview broker is not available",
+  } as const;
+  if (!input.restarter || !input.brokerAvailable) return unavailable;
+  // Before the entry check: without a usable status there is no entry either, and the reason
+  // the owner needs is that the broker has not reported.
+  if (retire && input.brokerRetireSupport !== "supported") {
+    return { code: "broker_unavailable", message: retireRefusalMessage(input.brokerRetireSupport) };
   }
-  if (retire && input.brokerSupportsRetire !== true) {
-    return {
-      code: "broker_unavailable",
-      message: "The installed preview broker does not support retiring reservations",
-    };
-  }
+  if (!input.broker) return unavailable;
   if ((!input.workspace && !retire) || (input.workspace?.archivedAt && !teardown)) {
     return { code: "workspace_unavailable", message: "The workspace is archived or missing" };
   }
