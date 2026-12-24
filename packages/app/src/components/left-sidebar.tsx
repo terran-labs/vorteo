@@ -1574,7 +1574,6 @@ function MobileSidebar({
         <View style={styles.scrollingNavGroup} testID="home-globals-panel">
           <SidebarNavRows onBeforeNavigate={closeSidebar} />
           <SidebarGlobalCards onBeforeNavigate={closeSidebar} />
-          {/* The Build queue row joins the panel here once its page exists. */}
         </View>
       ),
     [closeSidebar, placement.footerGlobals],
@@ -2064,7 +2063,6 @@ function DesktopSidebar({
       >
         <SidebarNavRows />
         <SidebarGlobalCards />
-        {/* The Build queue row joins the panel here once its page exists. */}
       </View>
     );
   }, [placement.fixedPanel, placement.footerGlobals]);
@@ -2083,7 +2081,6 @@ function DesktopSidebar({
         <View style={styles.homePanel} testID="home-globals-panel">
           <SidebarNavRows />
           <SidebarGlobalCards />
-          {/* The Build queue row joins the panel here once its page exists. */}
           {twoPanel ? null : <SidebarSeparator edge="bottom" testID="home-globals-divider" />}
         </View>
       ) : null}

@@ -29,6 +29,7 @@ vi.mock("./card", () => ({
   useQuestionDismiss: vi.fn(),
 }));
 vi.mock("./expanded-modal", () => ({ ExpandedOpenQuestionsModal: () => null }));
+vi.mock("@/build-queue/sidebar-row", () => ({ SidebarBuildQueueRow: () => null }));
 vi.mock("@/previews/global-live-previews-card", () => ({ GlobalLivePreviewsCard: () => null }));
 vi.mock("@/components/sidebar/global-pinned-card", () => ({ GlobalPinnedCard: () => null }));
 vi.mock("@/agent-profiles/model-release-notices", () => ({ ModelReleaseNotices: () => null }));

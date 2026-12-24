@@ -348,24 +348,26 @@ function OpenQuestionsContent({
         : answered,
     [answered, lent.answered],
   );
-  const unansweredCount = open.length + triageQuestions.length + subOpenCount;
+  const ownerCount = open.length + subOpenCount;
+  const unansweredCount = ownerCount + triageQuestions.length;
   const summary = useMemo<CardHeaderSummary>(() => {
-    if (unansweredCount > 0) {
+    // Amber means it waits for the owner; a question another thread reviews does not, yet.
+    if (ownerCount > 0) {
       return {
         pills: [
           {
             tone: "needs_input",
             mark: "needs_input",
-            label: String(unansweredCount),
-            accessibilityLabel: `${unansweredCount} open questions`,
+            label: String(ownerCount),
+            accessibilityLabel: `${ownerCount} open questions`,
             testID: "open-questions-count",
           },
         ],
-        accessibilityLabel: `${unansweredCount} open questions`,
+        accessibilityLabel: `${ownerCount} open questions`,
       };
     }
     return { pills: [], accessibilityLabel: "0 open questions" };
-  }, [unansweredCount]);
+  }, [ownerCount]);
   const triage = useMemo(() => <CardTriageStrip summary={summary} />, [summary]);
   // With nothing waiting there is nothing to unfold: the heading stays, without arrow. Answered
   // questions stay reachable through a quiet heading button that opens the full view on them.
@@ -402,7 +404,7 @@ function OpenQuestionsContent({
         <TaskCard flushBody testID="open-questions-card" bodyVisible={bodyVisible}>
           <TaskCardHeader>
             <CardDisclosure
-              icon={summary.pills.length === 0 ? ANSWERED_ICON : HEADING_ICON}
+              icon={hasUnanswered ? HEADING_ICON : ANSWERED_ICON}
               title="Questions"
               expanded={bodyVisible}
               onPress={toggle}

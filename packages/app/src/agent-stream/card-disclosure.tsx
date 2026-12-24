@@ -14,7 +14,8 @@ import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useVortonTouch } from "@/vorton-touch";
 import { useIsDockedChrome } from "@/appearance/shape";
 import { SIDEBAR_ROW_INSET } from "@/components/sidebar/indent";
-import { hoverStyle } from "@/styles/hover";
+import { isWeb } from "@/constants/platform";
+import { hoverStyle, rowSurface } from "@/styles/hover";
 import {
   TASK_CARD_ICON_CENTER,
   TASK_CARD_TOUCH_ICON_CENTER,
@@ -554,11 +555,20 @@ export function CardDisclosure({
     </View>
   );
 }
+
+// React Native Web drops `accessibilityState.selected` on a button, so web announces the open page
+// with `aria-current`.
+const CURRENT_PAGE = {
+  accessibilityState: { selected: true },
+  ...(isWeb ? { "aria-current": "page" as const } : null),
+};
+
 /**
  * Non-expanding sidebar footer section row that matches `GlobalCard` / `CardDisclosure`
  * (`Live previews`, `Open questions`) in leading icon size and alignment, left-aligned muted
  * title, right-aligned count badge, row height, and hover highlight, without an accordion toggle.
  * A right-facing arrow sits where a section's fold arrow would, marking it as navigation.
+ * `selected` marks the row while the page it opens is on screen.
  */
 export function SidebarSectionButton({
   title,
@@ -566,6 +576,7 @@ export function SidebarSectionButton({
   count,
   accessibilityLabel,
   accessibilityHint,
+  selected = false,
   onPress,
   testID,
 }: {
@@ -574,16 +585,34 @@ export function SidebarSectionButton({
   count?: ReactNode;
   accessibilityLabel: string;
   accessibilityHint?: string;
+  selected?: boolean;
   onPress: () => void;
   testID: string;
 }) {
   const touch = useVortonTouch();
+  const docked = useIsDockedChrome();
   return (
     <SidebarSurfaceContext.Provider value>
-      <View style={[taskCardStyles.header, touch && taskCardStyles.touchHeader]}>
+      <View
+        style={[
+          taskCardStyles.header,
+          docked && !touch && taskCardStyles.dockedHeader,
+          touch && taskCardStyles.touchHeader,
+        ]}
+      >
         <View style={styles.hoverTarget}>
           <Pressable
-            style={triggerStyle({ sidebarRow: true, touch, compactTile: false, stacked: false })}
+            {...(selected ? CURRENT_PAGE : null)}
+            style={[
+              triggerStyle({
+                sidebarRow: true,
+                hoverless: selected,
+                touch,
+                compactTile: false,
+                stacked: false,
+              }),
+              selected && styles.selectedRow,
+            ]}
             accessibilityRole="button"
             accessibilityLabel={accessibilityLabel}
             accessibilityHint={accessibilityHint}
@@ -593,7 +622,12 @@ export function SidebarSectionButton({
             {icon}
             <TruncatedText
               tooltipLabel={title}
-              style={[taskCardStyles.heading, styles.sidebarRowTitle, styles.title]}
+              style={[
+                taskCardStyles.heading,
+                styles.sidebarRowTitle,
+                styles.title,
+                selected && styles.selectedRowTitle,
+              ]}
               numberOfLines={1}
               testID={`${testID}-title`}
             >
@@ -661,6 +695,11 @@ const styles = StyleSheet.create((theme) => ({
       : Math.max(18, Math.round(theme.fontSize.base * 1.4)),
     fontWeight: theme.fontWeight.normal,
   },
+  selectedRow: {
+    backgroundColor: theme.colors.surfaceSidebarSelected,
+    ...rowSurface(theme.colors.surfaceSidebarSelected),
+  },
+  selectedRowTitle: { color: theme.colors.foreground },
   touchTrigger: { paddingLeft: TASK_CARD_TOUCH_ICON_CENTER - 10 },
   metadata: {
     marginLeft: "auto",
