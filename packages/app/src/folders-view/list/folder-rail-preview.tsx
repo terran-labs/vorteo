@@ -107,7 +107,8 @@ function OpenFolderPreview({
 
 /**
  * Flattens one folder's children for the floating rail preview. The hovered top-level folder is
- * always shown expanded inside its preview; nested subfolders follow `collapsedIds`.
+ * always shown expanded inside its preview; nested subfolders follow `collapsedIds`. Threads are
+ * listed without the helpers they started.
  */
 function flattenFolderPreviewChildren(
   root: FolderTreeFolderNode<FolderSidebarThread>,
@@ -131,8 +132,9 @@ function flattenFolderPreviewChildren(
         if (!collapsed) walk(node.children, depth + 1, null);
         continue;
       }
+      // A thread's helpers stay out of the preview: a lead with hundreds of them would bury the
+      // folder's own contents. The thread's row still carries its count.
       rows.push({ kind: "thread", key: node.key, depth, node, under });
-      if (node.helpers.length > 0) walk(node.helpers, depth + 1, node.key);
     }
   };
   walk(root.children, 0, null);

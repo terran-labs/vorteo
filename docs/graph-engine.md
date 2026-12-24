@@ -27,6 +27,7 @@ All of it is under `packages/server/src/server/runs/`.
 | Your steps and questions | `ports/owner-questions.ts`                         | Asks you through the thread that started the run, and turns your answer into a move          |
 | Daemon adapters          | `daemon/thread-host.ts`, `daemon/question-host.ts` | The two ports' view of the daemon's threads and questions                                    |
 | Agent tools              | `daemon/tools.ts`                                  | `save_graph`, `start_graph_run`, `get_graph_run`, `stop_graph_run` and `finish_step`         |
+| Locks                    | `locks/`                                           | The claim on a work item, shared with Lean Factory. No run uses it yet: see [Locks](#locks)  |
 | Opening                  | `daemon/open.ts`                                   | Builds all of the above for the daemon, or nothing when the setting is off                   |
 
 ## How a run works
@@ -105,6 +106,7 @@ $PASEO_HOME/runs/<runId>/steps/<place>/<attempt>/   files a step leaves behind
 - **A check's output is cut off at about 100 MB** and the check fails. Nothing watches the size while the daemon is down.
 - **A thread somebody stopped is reminded again after a daemon restart**, unless it runs under a quota reserve. The daemon keeps no record of a manual stop for other threads.
 - **A step's time limit starts again from zero after a daemon restart.**
+- **A stop reaches the step's thread, not one turn of it.** A step's thread is made for the step, so this is the step's own work unless somebody gave the thread other work meanwhile. For the drills, leave step threads alone.
 - **The command check reads the account's settings as they are now**, not as they were when the starting thread's session began. A thread whose tools were taken away, then given back in settings without the thread being started again, counts as free to run commands while its session may still be narrowed. For the drills, start from a fresh thread.
 - **A shutdown in the middle of a stop leaves that stop to the next daemon.** The start it waits for never answers once the ports are closed, so the stop is made again from the record after the restart.
 
@@ -132,7 +134,8 @@ Also unverified: creating, briefing, stopping and watching a real thread; whethe
 - **A heavy check is not queued.** It runs at once, like any other check.
 - **A run whose starting thread is archived cannot reach you.** The problem is logged and the run waits.
 
-- **Expected files.** A run, or a step done by a graph, cannot yet carry the files it plans to change, and a step cannot yet supply that list to a later one. The save check for it is therefore missing. Add the field with the locks, which are its first reader.
+- **Expected files.** A run can carry the files it plans to change, given when it starts. A step done by a graph cannot, and a step cannot yet supply that list to a later one, so the save check for it is still missing. Nothing writes the list where another Host could read it.
+- **An older daemon cannot read a run that names a work item, or one that lost its claim.** A run that names none is stored exactly as before. The record's format refuses fields and moves it does not know, so such a run is reported as damaged after a rollback. No run can name a work item until a Host supplies claims.
 - **A step done by a graph names the graph without a version.** Which version an inner run uses is not decided. Settle it before graphs inside graphs are built.
 - **A For each entry is bound by name only.** No structured field reads it yet, so the save checks have nothing to verify.
 
@@ -157,17 +160,69 @@ Provisional, not yet confirmed by the owner:
 
 ## Locks
 
-Provisional design. The Lean Factory claim becomes the engine's lock between machines. Seven rules keep it ready for more Hosts:
+A claim lets one holder work on an item at a time, across every Host of a repository. It is a Git ref on the project's remote, changed only by a push that names the value it replaces. It lapses two hours after it was taken or last renewed.
 
-1. A claim is keyed by a work item, not an issue number.
-2. The engine takes, renews and releases the claim. A graph cannot skip it.
-3. Every effect outside the machine, such as a push, a merge or a comment, is tied to the claim. A push goes out in one atomic Git push together with the claim ref, the way Lean's `compareAndSwapWork` does it today, so a Host that lost the claim cannot land it. Checking the holder and then acting is not enough: the claim can change between the two. An effect that cannot share a Git push, such as a comment or an API merge, checks the holder first and must be safe to repeat.
-4. Taking over an expired claim starts a new run from the pushed commit. It never resumes another machine's run.
-5. One-at-a-time jobs such as merge and release are claims by name.
-6. The check for two pieces of work touching the same files sits behind an interface, so it can later read other Hosts' plans.
-7. Limits that concern one machine stay in delegation.
+**Status: built, tested and wired into the run service, with no Host able to supply a claim yet.** Lean Factory's issue claims run on the shared part. A run can name a work item; the run service then takes the claim before the run starts, keeps it across restarts, gives it back when the run ends, and ends the run when the claim is lost. The daemon supplies no claims (`claimsFor` answers null), so a run that names a work item is refused today. No two real Hosts have contested a job claim, and none has been written to GitHub.
 
-Build this by lifting the take, renew, release and takeover logic out of `factory/lean/machines/claims.ts` into a part both Lean and the engine use. Do not write a second claim beside it. Lean's claim is tied to an issue number and its work branch in three places that need generalizing: the ref name, the signed payload and `prepare`. A run that loses its claim closes its open steps and ends. It never carries on without the claim.
+### What exists
+
+All of it is under `packages/server/src/server/runs/locks/`, except the issue claims.
+
+| File                                         | What it does                                                                                   |
+| -------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| `work-item.ts`                               | A work item is an issue or a named job. Gives each its ref                                     |
+| `claim-lock.ts`                              | Take, renew, release, take over, and push with the claim. Knows nothing about issues or jobs   |
+| `claim-signature.ts`                         | Signs a claim and checks a signature                                                           |
+| `git-refs.ts`                                | Claims as Git refs, and the one push that moves a claim and a branch together                  |
+| `job-claims.ts`                              | Claims on jobs such as merge, release and intake, under `refs/vorteo/jobs/<name>`              |
+| `work-claims.ts`                             | What a run needs from any kind of claim                                                        |
+| `run-locks.ts`                               | Holds the claims of this daemon's runs, renews them on a timer, and says when one is lost      |
+| `overlap.ts`                                 | The question "does other work touch these files?". Its only answer today is that none is known |
+| `factory/lean/machines/claims.ts`            | The issue claim: its bytes, its trust checks and its work branch. Uses `claim-lock.ts`         |
+| `factory/lean/machines/issue-work-claims.ts` | Lets a run hold Lean's issue claim                                                             |
+
+### The rules
+
+1. **A claim is keyed by a work item**, not an issue number. An issue keeps the ref and bytes it had, so live claims hold through an upgrade and a rollback. `issue-claim-format.test.ts` pins them.
+2. **The engine takes, renews and releases the claim.** A graph cannot skip it: the work item is named when the run starts, and the run service does the rest.
+3. **Every effect outside the machine is tied to the claim.** `push` sends a branch and the claim in one atomic Git push, so a Host that lost the claim cannot land it. An effect that cannot share a push, such as a comment or an API merge, goes through `actWhileHeld`. That reads the claim and then acts, which is weaker: the claim can change between the two. Such an effect must be safe to repeat, and do no harm when another holder makes it too.
+4. **Taking over an expired claim starts a new run from the pushed commit.** It never resumes another machine's run. `take` names the branch to continue from.
+5. **One-at-a-time jobs are claims by name.**
+6. **The check for work touching the same files sits behind `OverlapCheck`.** A real one needs runs to carry their planned files, and claims that lead other Hosts to that list. _Planned._
+7. **Limits that concern one machine stay in delegation.**
+
+### How a run holds a claim
+
+- **A takeover needs two things:** the claim has expired, and the new holder has seen it unchanged for two hours by its own clock. The second protects a live holder from a Host whose clock runs fast. A daemon restart starts that wait again.
+- **A holding is one run's, not the whole Host's.** Each claim carries an id worked out from the run, the item and the step. Two runs on one Host exclude each other, and a run knows its own claim after a crash. Lean's own calls do not name a holding, so for them any claim of this Host counts, as before.
+- **A claim that ran out is lost, even when nobody took it.** `resume` then says so and the run must end. A Host that sleeps for more than two hours loses the claims of all its runs.
+- **"Could not find out" is neither held nor lost.** Renewal starts an hour before the end and tries again every five minutes. Only when the claim runs out is it reported lost. `resume` throws when the claim cannot be read; ask again.
+- **A run that loses its claim closes its open steps and ends** with "Lost the claim". It never carries on without the claim. The record gets a `claim-lost` move, which stops the run exactly as Stop does.
+- **A run starts only once it holds its claim.** "Could not find out" is a refusal here: nothing starts on a claim that may be somebody else's. A repeated start call for a run that already exists takes nothing.
+- **After a restart a run finds out about its claim before it carries on.** Until this daemon knows the run holds its claim, the run begins no step and looks at none, since looking at a command step runs it again. Threads already at work are left alone. Held: it is renewed from then on. Lost: the run ends. Not known: the question is asked again every five minutes, and after two hours of not knowing the run ends, since nothing can have renewed the claim in that time. The two hours start again if the daemon restarts.
+- **The same start call made twice at once is one start**, so only one of them takes the claim. An ended run always gives its claim back, also when closing its questions failed.
+- **A crash between taking a claim and writing the run down leaves a claim with no run.** The same start call made again takes it up. Otherwise it runs out after two hours.
+- **A daemon shutdown gives nothing back**, so the next daemon finds its claims still held. It waits five seconds at most for a lock call that is under way.
+- **A run hears that its claim is lost at the latest when the claim runs out**, even if a renewal or a push is still waiting for an answer.
+- **A push has three outcomes:** it landed; the claim was lost and nothing was sent or landed; or it could not be confirmed. In the last case, look at the branch before trying again.
+- **An effect outside Git starts only with at least ten minutes left on the claim.** The claim is renewed first if needed.
+- **A job claim states how long it lasts**, and every Host goes by that. A Host may take it over only after it has run out and been seen unchanged for that long.
+- **New facts go into a job claim's `extensions`**, which older Hosts ignore. The version is raised only for a change an older Host must not ignore; it then leaves the claim alone.
+- **Renaming a repository makes its job claims unreadable.** The repair function clears them.
+- **A job claim this Host cannot read is never taken over.** A person can remove it with the repair function, after making sure its holder has stopped. A claim from a newer Vorteo can look the same. Nothing calls the repair function yet.
+
+### Before a Host supplies claims
+
+No Host supplies claims today, so none of this can go wrong yet. Each must be settled first.
+
+- **Lean and a run must not share an issue on one Host.** Lean treats any claim of its own Host as its own, so it would push on, renew and release a run's claim. `claimsFor` must refuse issue items while Lean is on for that repository on this Host, and turning Lean on must be refused while a run holds an issue there.
+- **Planned files need a size limit** before anything writes them onto a claim. Git output is read up to 64 KB.
+- **The repair must tell "invalid" from "could not check".** If the key list fails to load, a live claim counts as unreadable and the repair would delete it.
+- **A claim dated far ahead must be refused.** A Host whose clock was set years ahead writes a claim nobody can take over, and the repair calls it readable.
+- **Not tried:** real GitHub, including whether it accepts refs under `refs/vorteo/jobs/`, and two real Hosts.
+- **A run can name the files it plans to change.** They are kept in the run's record only when it also names a work item, and `OverlapCheck` is asked about them before the claim is taken. The only check today answers that nothing is known to overlap.
+- **A job's push never drops commits.** It is refused unless the new commit contains the branch's current one. An issue's push leaves that check to its caller, as before.
+- **Without machine keys, claims are unsigned.** Anyone who can push to the repository could then write one. A Host with keys refuses unsigned job claims.
 
 ## Differences from the Threads and Graphs specification
 

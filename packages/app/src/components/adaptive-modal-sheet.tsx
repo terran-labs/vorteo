@@ -77,6 +77,14 @@ export interface SheetHeader {
   search?: SheetHeaderSearch;
   /** How far through a multi-step sheet the owner is, from 0 to 1, drawn as a thin bar. */
   progress?: number;
+  /**
+   * "compact" keeps the whole header to one row for sheets whose body needs the height: the
+   * subtitle sits beside the title, `inline` content fills the middle, and search folds into an
+   * icon that swaps the title for the field while it is open.
+   */
+  layout?: "default" | "compact";
+  /** Compact layout only: content between the title and the trailing actions, such as filters. */
+  inline?: ReactNode;
 }
 
 const SCROLL_CONTENT_GROW = { flexGrow: 1 };
@@ -139,6 +147,51 @@ const styles = StyleSheet.create((theme) => ({
   headerBackButton: {
     borderRadius: theme.borderRadius.lg,
   },
+  // The compact header is one row whose height its icon buttons set: 44px where a finger
+  // drives it, through the touch floor on buttons, and their 32px glyph box under a pointer.
+  compactHeaderRow: {
+    paddingLeft: theme.spacing[4],
+    paddingRight: theme.spacing[2],
+    paddingVertical: theme.spacing[1],
+    minHeight: 44,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[2],
+  },
+  compactTitleGroup: {
+    flexDirection: "row",
+    alignItems: "baseline",
+    gap: theme.spacing[2],
+    flexShrink: 1,
+    minWidth: 0,
+  },
+  compactTitle: {
+    flexShrink: 1,
+  },
+  compactSubtitle: {
+    flexShrink: 1,
+    minWidth: 0,
+  },
+  compactInline: {
+    flex: 1,
+    minWidth: 0,
+    flexDirection: "row",
+    alignItems: "center",
+  },
+  compactSearchField: {
+    flex: 1,
+    minWidth: 0,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[2],
+  },
+  compactSearchInput: {
+    flex: 1,
+    minWidth: 0,
+    paddingVertical: theme.spacing[1.5],
+    color: theme.colors.foreground,
+    fontSize: theme.fontSize.base,
+  },
   headerLeadingSlot: {
     alignItems: "center",
     justifyContent: "center",
@@ -177,6 +230,9 @@ const styles = StyleSheet.create((theme) => ({
   closeButton: {
     padding: theme.spacing[SHEET_HEADER_CLOSE_PADDING_SCALE],
     borderRadius: theme.borderRadius.lg,
+    // Touch layouts raise every button to 44px; the glyph stays in the middle of that target.
+    alignItems: "center",
+    justifyContent: "center",
   },
   // Without a header the close button floats over the card's top-right corner.
   floatingClose: {
@@ -414,6 +470,149 @@ export function SheetHeaderView({
   header: SheetHeader;
   onClose: () => void;
   showCloseButton?: boolean;
+  testID?: string;
+}) {
+  if (header.layout === "compact") {
+    return (
+      <CompactSheetHeaderView
+        header={header}
+        onClose={onClose}
+        showCloseButton={showCloseButton}
+        testID={testID}
+      />
+    );
+  }
+  return (
+    <DefaultSheetHeaderView
+      header={header}
+      onClose={onClose}
+      showCloseButton={showCloseButton}
+      testID={testID}
+    />
+  );
+}
+
+/** One row: title with its subtitle beside it, inline content, then search, actions and close. */
+function CompactSheetHeaderView({
+  header,
+  onClose,
+  showCloseButton,
+  testID,
+}: {
+  header: SheetHeader;
+  onClose: () => void;
+  showCloseButton: boolean;
+  testID?: string;
+}) {
+  const { theme } = useUnistyles();
+  const { t } = useTranslation();
+  const titleStyle = useMemo(
+    () => [styles.title, styles.compactTitle, { color: theme.colors.foreground }],
+    [theme.colors.foreground],
+  );
+  const search = header.search;
+  const [searching, setSearching] = useState(false);
+  const onSearchChange = search?.onChange;
+  const openSearch = useCallback(() => setSearching(true), []);
+  // Closing the field clears the filter, so nothing stays filtered by text the owner cannot see.
+  const closeSearch = useCallback(() => {
+    setSearching(false);
+    onSearchChange?.("");
+  }, [onSearchChange]);
+  const closeSearchOnEscape = useCallback(
+    (event: { nativeEvent: { key: string } }) => {
+      if (event.nativeEvent.key === "Escape") closeSearch();
+    },
+    [closeSearch],
+  );
+  const back = header.back;
+  const searchLabel = search?.placeholder ?? t("common.actions.search");
+
+  return (
+    <View style={styles.headerContainer} testID={testID}>
+      <View style={styles.compactHeaderRow}>
+        {back ? (
+          <SheetHeaderIconButton
+            icon={ArrowLeft}
+            accessibilityLabel={back.accessibilityLabel ?? back.label ?? t("common.actions.back")}
+            onPress={back.onPress}
+            testID="sheet-header-back"
+          />
+        ) : null}
+        {search && searching ? (
+          <View style={styles.compactSearchField}>
+            <Search size={theme.iconSize.sm} color={theme.colors.foregroundMuted} />
+            <AdaptiveTextInput
+              // @ts-expect-error - outlineStyle is web-only
+              style={[styles.compactSearchInput, isWeb && { outlineStyle: "none" }]}
+              placeholder={searchLabel}
+              accessibilityLabel={searchLabel}
+              resetKey={search.resetKey}
+              onChangeText={search.onChange}
+              onFocus={search.onFocus}
+              onBlur={search.onBlur}
+              onKeyPress={closeSearchOnEscape}
+              autoCapitalize="none"
+              autoCorrect={false}
+              autoFocus
+              testID={search.testID}
+            />
+            <SheetHeaderIconButton
+              icon={X}
+              accessibilityLabel={t("common.actions.clear")}
+              onPress={closeSearch}
+              testID={search.testID ? `${search.testID}-close` : undefined}
+            />
+          </View>
+        ) : (
+          <>
+            {header.leading ? <View style={styles.headerLeadingSlot}>{header.leading}</View> : null}
+            <View style={styles.compactTitleGroup}>
+              <Text style={titleStyle} numberOfLines={1}>
+                {header.title}
+              </Text>
+              {typeof header.subtitle === "string" || typeof header.subtitle === "number" ? (
+                <Text style={[styles.subtitle, styles.compactSubtitle]} numberOfLines={1}>
+                  {header.subtitle}
+                </Text>
+              ) : (
+                header.subtitle
+              )}
+            </View>
+            {/* Always there: it takes the free width, so the actions stay at the row's end. */}
+            <View style={styles.compactInline}>{header.inline}</View>
+            {search ? (
+              <SheetHeaderIconButton
+                icon={Search}
+                accessibilityLabel={searchLabel}
+                onPress={openSearch}
+                testID={search.testID ? `${search.testID}-open` : undefined}
+              />
+            ) : null}
+          </>
+        )}
+        {header.actions ? <View style={styles.headerActions}>{header.actions}</View> : null}
+        {showCloseButton ? (
+          <SheetHeaderIconButton
+            icon={X}
+            accessibilityLabel={t("common.actions.close")}
+            onPress={onClose}
+          />
+        ) : null}
+      </View>
+    </View>
+  );
+}
+
+function DefaultSheetHeaderView({
+  header,
+  onClose,
+  showCloseButton,
+  testID,
+}: {
+  header: SheetHeader;
+  onClose: () => void;
+  showCloseButton: boolean;
   testID?: string;
 }) {
   const { theme } = useUnistyles();

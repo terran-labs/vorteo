@@ -20,7 +20,7 @@ import { isWeb } from "@/constants/platform";
 import { useAppSettings } from "@/hooks/use-settings";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
-import { usePanelStore } from "@/stores/panel-store";
+import { usePanelStore, type QuotaScale } from "@/stores/panel-store";
 import { hoverStyle } from "@/styles/hover";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 
@@ -30,11 +30,12 @@ import { AccountOrderBox } from "./account-order-box";
 import { accountOrderLine, topOfQuotaList } from "./account-order-line";
 import { bestChoice, rankedRows, type BestChoice, type RankedAccount } from "./best-account";
 import { useAccountOrderStatus } from "./use-account-order";
-import { deriveAccountMultiLimit } from "./multi-limit";
+import { deriveAccountMultiLimit, shortWindowTag } from "./multi-limit";
 import { MultiLimitBadges, NextAccountBadge } from "./multi-limit-badges";
 import { providerConnectionAction } from "./connection-action";
 import { formatAmount } from "./format";
 import type { QuotaAccount, QuotaBalanceRow, QuotaWindowRow } from "./global-quota";
+import { HOUR_VIEW_HORIZON_MS, hourPlot, type HourPlot } from "./hour-view";
 import { QuotaCaret } from "./quota-footer";
 import { LIMIT_OBSERVATION_DETAIL_ID } from "./quota-reading";
 import { quotaCellSeries } from "./quota-timeline";
@@ -45,6 +46,7 @@ import { formatCountdown, formatResetMoment, formatUtcMoment } from "./reset-tim
 import {
   accountPast,
   dayTicks,
+  hourTicks,
   modelLimits,
   LANE_NOW,
   RUNWAY_HORIZON_MS,
@@ -91,6 +93,11 @@ const EXPIRY_ICON = 11;
 const EXPIRY_SLOT = EXPIRY_ICON + 4;
 /** The list width from which a row has room to say what comes next beside the reading. */
 const ROOMY_WIDTH = 420;
+/** The list width from which what comes next gets room to be said whole. */
+const WIDE_WIDTH = 640;
+const NO_RECENT_NOTE = "No recent readings";
+const COARSE_NOTE =
+  "This Host sends readings far apart, so the last 3 hours are approximate until it is updated.";
 /** The same for whole-name rows, which also hold the whole name beside the lane. */
 const WHOLE_NAME_ROOMY_WIDTH = 640;
 /** Room for a reset with its window, such as "5-hour window resets 3:26 PM", on one line. */
@@ -114,26 +121,31 @@ interface RowColumns {
   name: ViewStyle;
   trail: ViewStyle;
   axis: ViewStyle;
+  /** The width left for a lane; 0 before the list is measured. */
+  lane: number;
 }
 
 /** The name and trailing columns of one layout, before the arrow and the hourglass are added. */
-function columnSizes(wholeNames: boolean, roomy: boolean) {
+function columnSizes(wholeNames: boolean, roomy: boolean, wide: boolean) {
   if (wholeNames) return { name: 184, trail: roomy ? NEXT_WIDTH + COLUMN_GAP + 84 : 56 };
   if (!roomy) return { name: 84, trail: 38 };
-  return { name: 104, trail: 164 };
+  return { name: 104, trail: wide ? 236 : 164 };
 }
 
 function rowColumns(width: number, expirySlot: boolean, wholeNames: boolean): RowColumns {
   // Unmeasured counts as roomy: the popover is, and a narrow host settles a frame later.
   const roomy = width === 0 || width >= (wholeNames ? WHOLE_NAME_ROOMY_WIDTH : ROOMY_WIDTH);
   const stacked = wholeNames && !roomy;
-  const sizes = columnSizes(wholeNames, roomy);
+  const sizes = columnSizes(wholeNames, roomy, width >= WIDE_WIDTH);
   const name = CARET_ROOM + sizes.name;
   // The hourglass slot is added to every row at once, so the readings stay in one column.
   const trail = sizes.trail + (expirySlot ? EXPIRY_SLOT : 0);
+  const beside = trail + COLUMN_GAP + (stacked ? 0 : name + COLUMN_GAP);
+  const lane = Math.max(0, width - 2 * TASK_CARD_BODY_INSET - beside);
   return {
     wholeNames,
     roomy,
+    lane,
     stacked,
     name: { width: stacked ? "100%" : name },
     trail: { width: trail },
@@ -173,7 +185,7 @@ export function QuotaAccountList({
       ),
     [ranked],
   );
-  const ticks = useMemo(() => dayTicks(now, RUNWAY_HORIZON_MS, LANE_NOW), [now]);
+  const scale = usePanelStore((state) => state.quotaScale);
   const { providerMark } = useAppSettings().settings;
   const shortLabels = useMemo(
     () =>
@@ -199,12 +211,29 @@ export function QuotaAccountList({
     () => rowColumns(width, expirySlot, wholeNames),
     [width, expirySlot, wholeNames],
   );
+  // Quarter hours where an hour of lane has room for them, half hours below that, else hours only.
+  const minorMinutes = minorTickMinutes(columns.lane);
+  const ticks = useMemo(
+    () =>
+      scale === "hour"
+        ? hourTicks(now, HOUR_VIEW_HORIZON_MS, LANE_NOW, minorMinutes)
+        : dayTicks(now, RUNWAY_HORIZON_MS, LANE_NOW),
+    [scale, now, minorMinutes],
+  );
+  const hourPlots = useMemo(
+    () =>
+      scale === "hour"
+        ? new Map(rows.map((row) => [row.account.providerId, hourPlot(row.account, now)]))
+        : null,
+    [scale, rows, now],
+  );
+  const coarse = hourPlots ? [...hourPlots.values()].some((plot) => plot.coarse) : false;
   return (
     <View style={styles.list} onLayout={measure}>
       {top === "order" && line ? <AccountOrderBox line={line} now={now} /> : null}
       {top === "best" && choice ? <BestNow choice={choice} columns={columns} now={now} /> : null}
       <View style={[columns.axis, top === null && styles.axisTop]}>
-        <DayAxis ticks={ticks} now={LANE_NOW} />
+        <DayAxis ticks={ticks} now={LANE_NOW} clock={scale === "hour"} />
       </View>
       {rows.map((row) => (
         <AccountRow
@@ -219,10 +248,26 @@ export function QuotaAccountList({
           now={now}
           ticks={ticks}
           columns={columns}
+          scale={scale}
+          hour={hourPlots?.get(row.account.providerId) ?? null}
         />
       ))}
+      {coarse ? (
+        <View style={taskCardStyles.proseInset}>
+          <Text style={styles.coarseNote} testID="global-quota-coarse-note">
+            {COARSE_NOTE}
+          </Text>
+        </View>
+      ) : null}
     </View>
   );
+}
+
+/** The spacing of the lighter clock marks for a six-hour lane of this width. */
+function minorTickMinutes(laneWidth: number): number {
+  const hourWidth = laneWidth / 6;
+  if (hourWidth >= 48) return 15;
+  return hourWidth >= 20 ? 30 : 60;
 }
 
 function BestNow({
@@ -346,6 +391,8 @@ function AccountRow({
   now,
   ticks,
   columns,
+  scale,
+  hour,
 }: {
   row: RankedAccount;
   shortLabel: string | null;
@@ -359,6 +406,9 @@ function AccountRow({
   now: number;
   ticks: readonly DayTick[];
   columns: RowColumns;
+  scale: QuotaScale;
+  /** What the row draws in the Hour view; null in the week. */
+  hour: HourPlot | null;
 }) {
   const { account, runway } = row;
   const choice = usePanelStore((state) => state.quotaAccountExpanded[account.providerId]);
@@ -381,8 +431,7 @@ function AccountRow({
     [account, runway, now],
   );
   const labels = useMemo(() => runwayLabels(account, runway, now), [account, runway, now]);
-  // Whole-name rows list every reset; one-line rows name only the nearest thing ahead.
-  const shownLabels = columns.wholeNames ? labels : nearestOnly(labels);
+  const shownLabels = rowLabels(account, labels, columns.wholeNames, hour);
   const next = (
     <ComingNext
       labels={shownLabels}
@@ -390,16 +439,22 @@ function AccountRow({
       testID={`global-quota-next-${account.providerId}`}
     />
   );
-  const past = useMemo(() => accountPast(account, runway, now), [account, runway, now]);
+  const lane = laneView(hour, runway, limits, multiLimit.burstNotch);
+  const past = useMemo(
+    () => (scale === "hour" ? [] : accountPast(account, runway, now)),
+    [scale, account, runway, now],
+  );
   const summary = runwaySummary(account, runway, now);
   const expiryLabel = expiring
     ? `, reset credit expires in ${resetExpiryCountdown(expiring, now)}`
     : "";
-  const description = [
-    `${account.name}, 7-day runway centered on now: ${runwayDescription(runway, now)}`,
-    ...limits.gaps.map((gap) => gap.label),
-    ...limits.chips.map((chip) => chip.text),
-  ].join(". ");
+  const description = hour
+    ? hourDescription(account, hour, limits, now)
+    : [
+        `${account.name}, 7-day runway centered on now: ${runwayDescription(runway, now)}`,
+        ...limits.gaps.map((gap) => gap.label),
+        ...limits.chips.map((chip) => chip.text),
+      ].join(". ");
   // A button cannot sit inside the row's own button, so Reconnect takes the trailing column
   // beside it, or a line of its own where that column only fits a reading.
   const reconnect: ReactNode = action ? (
@@ -454,13 +509,15 @@ function AccountRow({
           </View>
           <View style={styles.laneCell}>
             <RunwayLane
-              runway={runway}
-              past={past}
+              runway={lane.runway}
+              past={hour ? hour.past : past}
               origin={LANE_NOW}
               ticks={ticks}
               label={description}
-              models={limits.models}
-              burstNotch={multiLimit.burstNotch}
+              models={lane.models}
+              burstNotch={lane.burstNotch}
+              range={lane.range}
+              pastNote={lane.pastNote}
               testID={`global-quota-lane-${account.providerId}`}
             />
           </View>
@@ -497,10 +554,76 @@ function AccountRow({
   );
 }
 
-/** The nearest thing ahead in a few words, as a one-line row has room for. */
-function nearestOnly(labels: readonly LaneLabel[]): readonly LaneLabel[] {
+/**
+ * What a row's lane draws: the week's runway with its model lines and burst notch, or the Hour
+ * view's plot. The Hour lane is the short window itself, so it has no notch for one.
+ */
+function laneView(
+  hour: HourPlot | null,
+  runway: RankedAccount["runway"],
+  limits: ReturnType<typeof modelLimits>,
+  burstNotch: ReturnType<typeof deriveAccountMultiLimit>["burstNotch"],
+) {
+  if (!hour) {
+    return { runway, models: limits.models, burstNotch, range: undefined, pastNote: null };
+  }
+  return {
+    runway: hour.runway,
+    models: hour.overlays,
+    burstNotch: null,
+    range: hour.range,
+    pastNote: hour.noRecent ? NO_RECENT_NOTE : null,
+  };
+}
+
+/** The Hour lane read aloud, with why its past half is empty or approximate. */
+function hourDescription(
+  account: QuotaAccount,
+  hour: HourPlot,
+  limits: ReturnType<typeof modelLimits>,
+  now: number,
+): string {
+  const plotting = hour.label ? `, plotting ${hour.label}` : "";
+  const notes: string[] = [];
+  if (hour.noRecent) notes.push("No readings in the last 3 hours");
+  if (hour.coarse) notes.push("Readings are far apart, so the past is approximate");
+  return [
+    `${account.name}, 6-hour view centered on now${plotting}: ${runwayDescription(hour.runway, now, HOUR_VIEW_HORIZON_MS)}`,
+    ...notes,
+    ...limits.chips.map((chip) => chip.text),
+  ].join(". ");
+}
+
+/**
+ * What a row says is ahead. The Hour view names what its plotted limit does next. In the week,
+ * whole-name rows list every reset and one-line rows only the nearest thing ahead.
+ */
+function rowLabels(
+  account: QuotaAccount,
+  labels: readonly LaneLabel[],
+  wholeNames: boolean,
+  hour: HourPlot | null,
+): readonly LaneLabel[] {
+  if (hour) return hourLabels(hour);
+  return wholeNames ? labels : nearestOnly(account, labels);
+}
+
+/** The Hour view's next moment, in the shape a row lists what is ahead. */
+function hourLabels(hour: HourPlot): readonly LaneLabel[] {
+  return hour.next ? [{ at: LANE_NOW, parts: [hour.next] }] : [];
+}
+
+/**
+ * The nearest thing ahead with its window named in short, "5h resets Thu 2:42 AM" for "5-hour
+ * window resets Thu 2:42 AM", so a one-line row's trailing column can say it whole.
+ */
+function nearestOnly(account: QuotaAccount, labels: readonly LaneLabel[]): readonly LaneLabel[] {
   const first = labels[0];
-  return first ? [{ ...first, parts: first.parts.slice(0, 1) }] : labels;
+  const next = first?.parts[0];
+  if (!first || !next) return [];
+  const named = account.windows.find((window) => next.text.startsWith(`${window.label} `));
+  const text = named ? `${shortWindowTag(named)}${next.text.slice(named.label.length)}` : next.text;
+  return [{ ...first, parts: [{ ...next, text }] }];
 }
 
 /**
@@ -999,6 +1122,11 @@ const styles = StyleSheet.create((theme) => ({
     fontSize: theme.fontSize.sm - 1,
   },
   actions: { flexDirection: "row", gap: theme.spacing[2] },
+  coarseNote: {
+    paddingTop: theme.spacing[1],
+    color: theme.colors.foregroundExtraMuted,
+    fontSize: theme.fontSize.sm - 2,
+  },
   warning: { color: theme.colors.statusWarning },
   danger: { color: theme.colors.destructive },
 }));

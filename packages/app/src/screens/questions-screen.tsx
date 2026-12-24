@@ -157,7 +157,6 @@ function QuestionsScreenContent(): ReactElement {
         filterText={filterText}
         onResetFilterText={resetFilterText}
         emptyAction={emptyAction}
-        wide
         testID="questions-screen-workspace"
       />
     </View>

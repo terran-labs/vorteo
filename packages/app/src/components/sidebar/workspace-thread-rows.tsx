@@ -826,7 +826,8 @@ const styles = StyleSheet.create((theme) => ({
     flex: 1,
     minWidth: 0,
     color: theme.colors.foregroundMuted,
-    fontSize: theme.fontSize.sm,
+    // Standard themes read thread names at the size of the rows around them; Strata keeps its own.
+    fontSize: theme.docked ? theme.fontSize.sm : theme.fontSize.base,
   },
   titleLit: {
     color: theme.colors.foreground,

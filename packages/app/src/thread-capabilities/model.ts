@@ -590,10 +590,14 @@ function draftBrowserChoice(draft: Draft, thread: CapabilityThread, wanted?: boo
   draft.changes.push({ kind: wanted ? "browser-on" : "browser-off" });
 }
 
-function draftedNodes(draft: Draft, thread: CapabilityThread, kind: FixKind): FixPlan["nodes"] {
+function draftedNodes(draft: Draft, review: ThreadReview): FixPlan["nodes"] {
+  const { thread } = review;
   // A host-excluded thread needs a Node to run on.
   const hostExcluded = draft.hostExcluded && draft.attached.length > 0;
-  const storesPolicy = draft.share || kind === "stop-sharing";
+  // A thread that never chose keeps following its Host unless this fix changes sharing. A stored
+  // On is sent again: older Hosts pass new Nodes to workers only with it.
+  const storesPolicy =
+    draft.share !== review.sharesWithWorkers || (draft.share && thread.nodePolicy !== null);
   return {
     attachedNodeIds: draft.attached,
     primaryNodeId: resolvePrimary(draft.attached, hostExcluded, draft.primary),
@@ -638,7 +642,7 @@ export function planFix(
   return {
     threadId: thread.id,
     serverId: thread.serverId,
-    ...(draft.nodesTouched ? { nodes: draftedNodes(draft, thread, kind) } : {}),
+    ...(draft.nodesTouched ? { nodes: draftedNodes(draft, review) } : {}),
     ...(draft.browser !== undefined ? { browserAccess: draft.browser } : {}),
     ...(draft.rules ? { profileRules: draft.rules } : {}),
     changes: draft.changes,

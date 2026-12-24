@@ -8,6 +8,8 @@ import {
   useSectionDividerBleed,
 } from "@/components/sidebar/global-card-shell";
 import { mutedIconColorMapping } from "@/components/ui/icon-color";
+import { SegmentedControl, type SegmentedControlOption } from "@/components/ui/segmented-control";
+import { usePanelStore, type QuotaScale } from "@/stores/panel-store";
 import { ICON_SIZE } from "@/styles/theme";
 import { quotaFreshness } from "./global-quota";
 import { LaneSwatch, type LaneSample } from "./runway-lane";
@@ -42,8 +44,22 @@ const KEY_ENTRIES: readonly KeyEntry[] = [
   { sample: "runsOut", label: "Runs out at this pace" },
 ];
 
+const SCALE_OPTIONS: SegmentedControlOption<QuotaScale>[] = [
+  { value: "hour", label: "Hour", testID: "global-quota-scale-hour" },
+  { value: "week", label: "Week", testID: "global-quota-scale-week" },
+];
+
+function setQuotaScale(scale: QuotaScale) {
+  usePanelStore.getState().setQuotaScale(scale);
+}
+
+const WEEK_NOTE =
+  "The line down the rows is now: recorded usage behind it, the projection ahead, 3.5 days each way. Height is what is left, and a pinned line is a reset.";
+const HOUR_NOTE =
+  "The line down the rows is now: readings from the last 3 hours behind it, the projection for the next 3 ahead. A row plots its 5-hour session limit where the account has one, with its other limits as dashed lines; otherwise its weekly limit, zoomed to a 20-point band with a broken floor. The number at the right is always the true amount left. A stretch with no reading is left empty.";
+
 /**
- * Freshness and the lane key. It no longer links to the Usage screen: that screen lists provider
+ * The time span, freshness and the lane key. It no longer links to the Usage screen: that screen lists provider
  * sign-ins, not these accounts, and Host settings shows the same reports and settings.
  */
 export function QuotaFooter({ view }: { view: ProviderUsageView }) {
@@ -58,6 +74,7 @@ export function QuotaFooter({ view }: { view: ProviderUsageView }) {
   const [keyOpen, setKeyOpen] = useState(false);
   const toggleKey = useCallback(() => setKeyOpen((open) => !open), []);
   const keyState = useMemo(() => ({ expanded: keyOpen }), [keyOpen]);
+  const scale = usePanelStore((state) => state.quotaScale);
   return (
     <View
       style={[
@@ -68,6 +85,14 @@ export function QuotaFooter({ view }: { view: ProviderUsageView }) {
       ]}
     >
       <View style={styles.row}>
+        <SegmentedControl
+          options={SCALE_OPTIONS}
+          value={scale}
+          onValueChange={setQuotaScale}
+          size="sm"
+          accessibilityLabel="Chart time span"
+          testID="global-quota-scale"
+        />
         {freshness ? (
           <View style={styles.freshness} testID="global-quota-freshness">
             <View style={[styles.dot, freshness.stale && styles.staleDot]} />
@@ -99,8 +124,7 @@ export function QuotaFooter({ view }: { view: ProviderUsageView }) {
             </View>
           ))}
           <Text style={[styles.muted, styles.zone]}>
-            The line down the rows is now: recorded usage behind it, the projection ahead, 3.5 days
-            each way. Height is what is left, and a pinned line is a reset. Times in{" "}
+            {scale === "hour" ? HOUR_NOTE : WEEK_NOTE} Times in{" "}
             {Intl.DateTimeFormat().resolvedOptions().timeZone}.
           </Text>
         </View>

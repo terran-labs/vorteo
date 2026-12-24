@@ -901,9 +901,10 @@ function toolSwitchRefusal(
  * and a tool in no list, such as a plugin's, is refused for both. A test fails on any tool in the
  * catalog that is in no list.
  * - `read`: reads threads, schedules, terminals, accounts or hosts.
- * - `self`: writes only the calling thread's own journal, checklist or questions to the owner.
+ * - `self`: writes only the calling thread's own journal, checklist or questions to the owner, or
+ *   ends its own desktop session.
  * - `acting`: makes, prompts, steers, answers, stops, moves or archives a thread, or drives a
- *   terminal, schedule, workspace or goal.
+ *   terminal, schedule, workspace, goal or desktop.
  */
 export const HELD_TOOL_CLASSES = {
   read: new Set([
@@ -930,8 +931,15 @@ export const HELD_TOOL_CLASSES = {
     "inspect_provider",
     "read_task_owner_evidence",
     "get_graph_run",
+    "computer_targets",
   ]),
-  self: new Set(["append_journal", "update_checklist", "update_questions"]),
+  self: new Set([
+    "append_journal",
+    "update_checklist",
+    "update_questions",
+    // Only ends this thread's own desktop session; the broker refuses another thread's.
+    "computer_stop",
+  ]),
   acting: new Set([
     "send_agent_prompt",
     "update_agent",
@@ -969,6 +977,7 @@ export const HELD_TOOL_CLASSES = {
     "update_thread_goal",
     "pause_goal",
     "speak",
+    "computer_call",
   ]),
 } satisfies Record<string, ReadonlySet<string>>;
 
