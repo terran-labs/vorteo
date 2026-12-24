@@ -12,6 +12,7 @@ import {
  */
 export const THREAD_FOLDER_STATE_KEYS = [
   "folderPlaces",
+  "folderPlacesByServer",
   "startingPlaces",
   "folderForward",
   "treeFolders",

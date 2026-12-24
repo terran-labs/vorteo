@@ -45,6 +45,7 @@ export type TreeState = Required<
     | "treeSpots"
     | "treeSetup"
     | "folderPlaces"
+    | "folderPlacesByServer"
     | "startingPlaces"
     | "folderForward"
   >
@@ -59,6 +60,7 @@ export const EMPTY_TREE_STATE: TreeState = {
   treeSpots: {},
   treeSetup: {},
   folderPlaces: {},
+  folderPlacesByServer: {},
   startingPlaces: {},
   folderForward: {},
 };
@@ -77,18 +79,20 @@ function wellKeyedFolders(
   return kept;
 }
 
-export function readTreeState(state: Partial<SidebarState> | null | undefined): TreeState {
+export function readTreeState(stored: Partial<SidebarState> | null | undefined): TreeState {
+  const state = stored ?? {};
   return {
-    treeFolders: wellKeyedFolders(state?.treeFolders),
-    treeOrder: state?.treeOrder ?? {},
-    treeCollapsed: state?.treeCollapsed ?? {},
-    treePinned: state?.treePinned ?? {},
-    treeArchived: state?.treeArchived ?? {},
-    treeSpots: state?.treeSpots ?? {},
-    treeSetup: state?.treeSetup ?? {},
-    folderPlaces: state?.folderPlaces ?? {},
-    startingPlaces: state?.startingPlaces ?? {},
-    folderForward: state?.folderForward ?? {},
+    treeFolders: wellKeyedFolders(state.treeFolders),
+    treeOrder: state.treeOrder ?? {},
+    treeCollapsed: state.treeCollapsed ?? {},
+    treePinned: state.treePinned ?? {},
+    treeArchived: state.treeArchived ?? {},
+    treeSpots: state.treeSpots ?? {},
+    treeSetup: state.treeSetup ?? {},
+    folderPlaces: state.folderPlaces ?? {},
+    folderPlacesByServer: state.folderPlacesByServer ?? {},
+    startingPlaces: state.startingPlaces ?? {},
+    folderForward: state.folderForward ?? {},
   };
 }
 
@@ -102,6 +106,7 @@ export type TreePatch = Pick<
   | "treeArchived"
   | "treeSpots"
   | "folderPlaces"
+  | "folderPlacesByServer"
   | "createIfAbsent"
   | "treeFolderEdits"
   | "restoreFolders"

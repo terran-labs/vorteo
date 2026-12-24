@@ -10,6 +10,9 @@ export const SET_PREFERRED_PLACE_LABEL = "Set preferred place";
 export const CLEAR_PREFERRED_PLACE_LABEL = "Clear preferred place";
 export const FOLDER_SAVE_FAILED = "That could not be saved. The folder may have changed.";
 export const PLACE_BROWSE_LABEL = "Choose another directory";
+export const PLACE_CLEAR_LABEL = "Clear";
+export const PLACE_PER_MACHINE_HINT =
+  "New threads in this folder start in the directory of the machine they run on.";
 export const PLACE_DIRECTORY_MISSING = "That directory was not found on this Host.";
 export const MOVE_TARGET_GONE = "That folder is no longer available.";
 export const MOVE_INTO_ITSELF = "A folder cannot move into itself or one of its subfolders.";

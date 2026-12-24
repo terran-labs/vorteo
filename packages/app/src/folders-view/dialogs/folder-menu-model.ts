@@ -126,3 +126,55 @@ export function placeOptions(
   if (current === null || options.some((option) => option.id === placeKey(current))) return options;
   return [placeOption({ ...current, label: current.path }), ...options];
 }
+
+/** One choice in the preferred place dialog. */
+export interface PlaceField {
+  id: string;
+  /** The machine it is for; null when one place stands for every machine. */
+  serverId: string | null;
+  label: string;
+  stored: FolderPlace | null;
+}
+
+/**
+ * The dialog's fields: one for each machine the app knows, and for each other machine the folder
+ * has a directory on, so that one can be cleared. A Host that keeps a single place gets one field.
+ */
+export function placeFields(input: {
+  hosts: readonly { serverId: string; label: string }[];
+  places: readonly FolderPlace[];
+  perMachine: boolean;
+}): PlaceField[] {
+  const { hosts, places, perMachine } = input;
+  if (!perMachine) return [{ id: "any", serverId: null, label: "", stored: places[0] ?? null }];
+  const known = new Set(hosts.map((host) => host.serverId));
+  const machines = [
+    ...hosts.map(({ serverId, label }) => ({ serverId, label })),
+    ...places
+      .filter((place) => !known.has(place.serverId))
+      .map(({ serverId }) => ({ serverId, label: serverId })),
+  ];
+  return machines.map(({ serverId, label }) => ({
+    id: serverId,
+    serverId,
+    label,
+    stored: places.find((place) => place.serverId === serverId) ?? null,
+  }));
+}
+
+/** What the choices change, by machine: a path to store there, or null to clear it. */
+export function changedPlaces(
+  fields: readonly PlaceField[],
+  chosen: Readonly<Record<string, FolderPlace | null>>,
+): Record<string, string | null> {
+  const changes: Record<string, string | null> = {};
+  for (const field of fields) {
+    const place = Object.hasOwn(chosen, field.id) ? chosen[field.id]! : field.stored;
+    if (place === null) {
+      if (field.stored) changes[field.stored.serverId] = null;
+    } else if (field.stored === null || placeKey(place) !== placeKey(field.stored)) {
+      changes[place.serverId] = place.path;
+    }
+  }
+  return changes;
+}

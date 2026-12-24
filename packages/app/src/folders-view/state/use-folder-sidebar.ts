@@ -7,6 +7,7 @@ import {
 } from "@/folders-view/model/actions";
 import { markDirectories, type DirectoryMarks } from "@/folders-view/model/directory-mark";
 import { rollUpFolders, type FolderRollup } from "@/folders-view/model/rollup";
+import { folderPlacesOf } from "@/folders-view/model/folder-places";
 import {
   buildFolderTree,
   finishedHelperFolds,
@@ -186,6 +187,7 @@ export function useBuiltFolderSidebar({
       treeSpots: state.treeSpots,
       treeSetup: state.treeSetup,
       folderPlaces: state.folderPlaces,
+      folderPlacesByServer: state.folderPlacesByServer,
       startingPlaces: state.startingPlaces,
       folderForward: state.folderForward,
     })),
@@ -279,11 +281,14 @@ export function useBuiltFolderSidebar({
   const presentation = useMemo(
     () =>
       presentFolderSidebar(tree, (folderId) => {
-        const place = treeState.folderPlaces[folderId];
-        if (!place) return null;
-        return projectKeysByPlace.get(place.serverId)?.get(place.path) ?? null;
+        // The first machine whose directory is known here; one repository looks the same on each.
+        for (const place of folderPlacesOf(treeState, folderId)) {
+          const key = projectKeysByPlace.get(place.serverId)?.get(place.path);
+          if (key !== undefined) return key;
+        }
+        return null;
       }),
-    [tree, treeState.folderPlaces, projectKeysByPlace],
+    [tree, treeState, projectKeysByPlace],
   );
 
   const actions = useFolderSidebarActions({ tree, threads });

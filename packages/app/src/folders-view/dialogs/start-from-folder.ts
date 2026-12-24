@@ -1,4 +1,5 @@
 import { THREAD_FOLDER_ID_LABEL } from "@getpaseo/protocol/agent-labels";
+import { withoutFolderPlace, type FolderPlaceRecords } from "@/folders-view/model/folder-places";
 import type { TreeState } from "@/folders-view/model/tree-wire";
 import {
   resolveStartPlace,
@@ -25,7 +26,10 @@ interface StartFromFolderInput {
   serverId: string;
   picked: StartPlaceInput["picked"];
   supported: boolean;
-  tree: Pick<TreeState, "treeFolders" | "folderPlaces" | "folderForward" | "startingPlaces">;
+  tree: Pick<
+    TreeState,
+    "treeFolders" | "folderPlaces" | "folderPlacesByServer" | "folderForward" | "startingPlaces"
+  >;
   directoryAvailable: (serverId: string, path: string) => boolean;
 }
 
@@ -38,7 +42,7 @@ export function startFromFolder({
   directoryAvailable,
 }: StartFromFolderInput): StartFromFolder {
   const unavailable: UnavailableStartPlace[] = [];
-  let remainingPlaces: TreeState["folderPlaces"] | null = null;
+  let places: FolderPlaceRecords = tree;
   let startingPlaces = tree.startingPlaces;
 
   function resolve() {
@@ -47,7 +51,8 @@ export function startFromFolder({
       picked,
       folderId,
       folders: tree.treeFolders,
-      folderPlaces: remainingPlaces ?? tree.folderPlaces,
+      folderPlaces: places.folderPlaces,
+      folderPlacesByServer: places.folderPlacesByServer,
       folderForward: tree.folderForward,
       startingPlaces,
       serverId,
@@ -63,8 +68,7 @@ export function startFromFolder({
     if (place.folderId === null) {
       startingPlaces = {};
     } else {
-      remainingPlaces ??= { ...tree.folderPlaces };
-      delete remainingPlaces[place.folderId];
+      places = withoutFolderPlace(places, place.folderId, placeServerId);
     }
     place = resolve();
   }

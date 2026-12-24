@@ -13,11 +13,19 @@ import { useOpenProject } from "@/hooks/use-open-project";
 import { useHostRuntimeClient, useHosts } from "@/runtime/host-runtime";
 import { useSidebarSyncStatus } from "@/sidebar-state/use-sidebar-sync";
 import { shortenPath } from "@/utils/shorten-path";
-import { placeKey, placeOptions } from "./folder-menu-model";
+import {
+  changedPlaces,
+  placeFields,
+  placeKey,
+  placeOptions,
+  type PlaceField,
+} from "./folder-menu-model";
 import {
   FOLDER_SAVE_FAILED,
   PLACE_BROWSE_LABEL,
+  PLACE_CLEAR_LABEL,
   PLACE_DIRECTORY_MISSING,
+  PLACE_PER_MACHINE_HINT,
   SET_PREFERRED_PLACE_LABEL,
 } from "./words";
 
@@ -27,10 +35,16 @@ export interface PlaceDirectory extends FolderPlace {
   label: string;
 }
 
+/** A directory found by browsing, with the call that makes its record when it is saved. */
+interface BrowsedDirectory extends PlaceDirectory {
+  openProject: ReturnType<typeof useOpenProject>;
+}
+
 interface SetPlaceDialogProps {
   folder: TreeFolder;
   directories: readonly PlaceDirectory[];
-  current: FolderPlace | null;
+  /** The folder's directories now, one for each machine that has one. */
+  places: readonly FolderPlace[];
   actions: FolderSidebarActions;
   onClose: () => void;
 }
@@ -41,77 +55,78 @@ const BROWSE_HEADER = { title: PLACE_BROWSE_LABEL };
 export function SetPlaceDialog({
   folder,
   directories,
-  current,
+  places,
   actions,
   onClose,
 }: SetPlaceDialogProps) {
   const { t } = useTranslation();
-  const [selected, setSelected] = useState(() => (current === null ? null : placeKey(current)));
-  const [failed, setFailed] = useState<string | null>(null);
-  // A directory found by browsing joins the list, so the field shows it like any other.
-  const [browsed, setBrowsed] = useState<PlaceDirectory | null>(null);
-  const [browsing, setBrowsing] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const listed = useMemo(
-    () => (browsed ? [browsed, ...directories] : directories),
-    [browsed, directories],
+  const hosts = useHosts();
+  const perMachine = useSidebarSyncStatus((state) => state.folderPlacesPerMachine);
+  const sidebarHostId = useSidebarSyncStatus((state) => state.serverId);
+  const fields = useMemo(
+    () => placeFields({ hosts, places, perMachine }),
+    [hosts, perMachine, places],
   );
-  const options = useMemo(() => placeOptions(listed, current), [listed, current]);
-  const choose = useCallback((id: string | null) => {
-    setSelected(id);
+  /** What the owner chose here, by field; a field not in it shows what is stored. */
+  const [chosen, setChosen] = useState<Record<string, FolderPlace | null>>({});
+  const [failed, setFailed] = useState<string | null>(null);
+  // A directory found by browsing joins the lists, so its field shows it like any other.
+  const [browsed, setBrowsed] = useState<readonly BrowsedDirectory[]>([]);
+  const [browsing, setBrowsing] = useState<{ fieldId: string; serverId: string } | null>(null);
+  const [saving, setSaving] = useState(false);
+  const listed = useMemo(() => [...browsed, ...directories], [browsed, directories]);
+
+  const choose = useCallback((fieldId: string, place: FolderPlace | null) => {
+    setChosen((now) => ({ ...now, [fieldId]: place }));
     setFailed(null);
   }, []);
-  const selectedOption = options.find((option) => option.id === selected) ?? null;
 
-  // Browsing looks on the daemon of the directory in the field, else the sidebar's Host.
-  const hosts = useHosts();
-  const sidebarHostId = useSidebarSyncStatus((state) => state.serverId);
-  const browseServerId =
-    selectedOption?.directory.serverId ?? current?.serverId ?? sidebarHostId ?? hosts[0]?.serverId;
-  const browseClient = useHostRuntimeClient(browseServerId ?? "");
-  const openBrowser = useCallback(() => setBrowsing(true), []);
-  const closeBrowser = useCallback(() => setBrowsing(false), []);
+  const browse = useCallback(
+    (fieldId: string, serverId: string) => setBrowsing({ fieldId, serverId }),
+    [],
+  );
+  const browseClient = useHostRuntimeClient(browsing?.serverId ?? "");
+  const openProject = useOpenProject(browsing?.serverId ?? null);
+  const closeBrowser = useCallback(() => setBrowsing(null), []);
   const pickBrowsed = useCallback(
     (path: string) => {
-      if (!browseServerId) return;
-      const picked = { serverId: browseServerId, path, label: shortenPath(path) };
-      setBrowsed(picked);
-      setSelected(placeKey(picked));
-      setFailed(null);
-      setBrowsing(false);
+      if (browsing === null) return;
+      const { fieldId, serverId } = browsing;
+      const picked = { serverId, path, label: shortenPath(path), openProject };
+      setBrowsed((now) => [picked, ...now.filter((other) => placeKey(other) !== placeKey(picked))]);
+      choose(fieldId, { serverId, path });
+      setBrowsing(null);
     },
-    [browseServerId],
+    [browsing, choose, openProject],
   );
 
-  // A directory nobody has worked in yet gets its record made here, so its settings exist at
-  // once. The owner never sees or names that record.
-  const openProject = useOpenProject(selectedOption?.directory.serverId ?? null);
-  const isBrowsedChoice = browsed !== null && selectedOption?.id === placeKey(browsed);
+  const changes = useMemo(() => changedPlaces(fields, chosen), [chosen, fields]);
   const save = useCallback(async () => {
-    if (selectedOption === null) return;
-    const { serverId, path } = selectedOption.directory;
-    if (isBrowsedChoice) {
-      setSaving(true);
-      try {
-        const opened = await openProject(path);
-        if (!opened.ok && opened.errorCode === "directory_not_found") {
+    // A directory nobody has worked in yet gets its record made here, so its settings exist at
+    // once. The owner never sees or names that record.
+    const unopened = browsed.filter((directory) => changes[directory.serverId] === directory.path);
+    setSaving(true);
+    try {
+      for (const directory of unopened) {
+        // A refusal other than a missing directory leaves the place usable: the record is made
+        // with the first thread.
+        const opened = await directory.openProject(directory.path).catch(() => null);
+        if (opened && !opened.ok && opened.errorCode === "directory_not_found") {
           setFailed(PLACE_DIRECTORY_MISSING);
           return;
         }
-        // Any other refusal leaves the place usable: the record is made with the first thread.
-      } catch {
-        // As above: the place is still saved.
-      } finally {
-        setSaving(false);
       }
+    } finally {
+      setSaving(false);
     }
-    if (!actions.setFolderPlace(folder.id, { serverId, path })) {
+    if (!savePlaces({ actions, folderId: folder.id, changes, perMachine })) {
       setFailed(FOLDER_SAVE_FAILED);
       return;
     }
     onClose();
-  }, [actions, folder.id, isBrowsedChoice, onClose, openProject, selectedOption]);
+  }, [actions, browsed, changes, folder.id, onClose, perMachine]);
   const onSave = useCallback(() => void save(), [save]);
+  const unchanged = Object.keys(changes).length === 0;
 
   const footer = useMemo(
     () => (
@@ -121,16 +136,12 @@ export function SetPlaceDialog({
             {t("sidebar.folders.dialogs.cancel")}
           </Button>
         </ActionFooterLeading>
-        <Button
-          onPress={onSave}
-          disabled={selectedOption === null || saving}
-          testID="folder-sidebar-place-save"
-        >
+        <Button onPress={onSave} disabled={unchanged || saving} testID="folder-sidebar-place-save">
           {t("common.actions.save")}
         </Button>
       </ActionFooter>
     ),
-    [onClose, onSave, saving, selectedOption, t],
+    [onClose, onSave, saving, t, unchanged],
   );
 
   if (browsing && browseClient) {
@@ -155,23 +166,19 @@ export function SetPlaceDialog({
       testID="folder-sidebar-place-modal"
     >
       <View style={styles.body}>
-        <SelectField
-          label={SET_PREFERRED_PLACE_LABEL}
-          value={selected}
-          selectedDisplay={selectedOption}
-          options={options}
-          onChange={choose}
-          size="md"
-          placeholder={t("common.actions.select")}
-          emptyText={t("common.empty.noResults")}
-          field={false}
-          triggerTestID="folder-sidebar-place-directory"
-        />
-        {browseClient ? (
-          <Button variant="ghost" onPress={openBrowser} testID="folder-sidebar-place-browse">
-            {PLACE_BROWSE_LABEL}
-          </Button>
-        ) : null}
+        {fields.length > 1 ? <Text style={styles.hint}>{PLACE_PER_MACHINE_HINT}</Text> : null}
+        {fields.map((field) => (
+          <PlaceFieldRow
+            key={field.id}
+            field={field}
+            labelled={fields.length > 1}
+            directories={listed}
+            selected={field.id in chosen ? chosen[field.id]! : field.stored}
+            onChoose={choose}
+            otherwiseBrowse={sidebarHostId ?? hosts[0]?.serverId ?? ""}
+            onBrowse={browse}
+          />
+        ))}
         {failed ? (
           <Text role="alert" style={styles.error}>
             {failed}
@@ -182,7 +189,107 @@ export function SetPlaceDialog({
   );
 }
 
+function savePlaces(input: {
+  actions: FolderSidebarActions;
+  folderId: string;
+  changes: Record<string, string | null>;
+  perMachine: boolean;
+}): boolean {
+  const { actions, folderId, changes, perMachine } = input;
+  if (perMachine) return actions.setFolderPlaces(folderId, changes);
+  // This Host keeps one place for the folder, so the new one replaces it whole.
+  for (const [serverId, path] of Object.entries(changes))
+    if (path !== null) return actions.setFolderPlace(folderId, { serverId, path });
+  return false;
+}
+
+/** One machine's directory, or the folder's only one on a Host that keeps a single place. */
+function PlaceFieldRow({
+  field,
+  labelled,
+  directories,
+  selected,
+  otherwiseBrowse,
+  onChoose,
+  onBrowse,
+}: {
+  field: PlaceField;
+  labelled: boolean;
+  directories: readonly PlaceDirectory[];
+  selected: FolderPlace | null;
+  /** The machine to browse when neither the field nor its directory names one. */
+  otherwiseBrowse: string;
+  onChoose: (fieldId: string, place: FolderPlace | null) => void;
+  onBrowse: (fieldId: string, serverId: string) => void;
+}) {
+  const { t } = useTranslation();
+  const options = useMemo(
+    () =>
+      placeOptions(
+        field.serverId === null
+          ? directories
+          : directories.filter(({ serverId }) => serverId === field.serverId),
+        field.stored,
+      ),
+    [directories, field],
+  );
+  const selectedOption = selected
+    ? (options.find((option) => option.id === placeKey(selected)) ?? null)
+    : null;
+  const change = useCallback(
+    (id: string) => {
+      const option = options.find((candidate) => candidate.id === id);
+      if (!option) return;
+      const { serverId, path } = option.directory;
+      onChoose(field.id, { serverId, path });
+    },
+    [field.id, onChoose, options],
+  );
+  const clear = useCallback(() => onChoose(field.id, null), [field.id, onChoose]);
+  const browseServerId = field.serverId ?? selected?.serverId ?? otherwiseBrowse;
+  const canBrowse = useHostRuntimeClient(browseServerId) !== null;
+  const browse = useCallback(
+    () => onBrowse(field.id, browseServerId),
+    [browseServerId, field.id, onBrowse],
+  );
+  const testID = labelled ? `folder-sidebar-place-${field.id}` : "folder-sidebar-place";
+  return (
+    <View style={styles.field}>
+      <SelectField
+        label={labelled ? field.label : SET_PREFERRED_PLACE_LABEL}
+        value={selectedOption?.id ?? null}
+        selectedDisplay={selectedOption}
+        options={options}
+        onChange={change}
+        size="md"
+        placeholder={t("common.actions.select")}
+        emptyText={t("common.empty.noResults")}
+        field={labelled}
+        triggerTestID={`${testID}-directory`}
+      />
+      <View style={styles.fieldActions}>
+        <Button variant="ghost" onPress={browse} disabled={!canBrowse} testID={`${testID}-browse`}>
+          {PLACE_BROWSE_LABEL}
+        </Button>
+        {labelled && selected ? (
+          <Button
+            variant="ghost"
+            onPress={clear}
+            accessibilityLabel={`${PLACE_CLEAR_LABEL} ${field.label}`}
+            testID={`${testID}-clear`}
+          >
+            {PLACE_CLEAR_LABEL}
+          </Button>
+        ) : null}
+      </View>
+    </View>
+  );
+}
+
 const styles = StyleSheet.create((theme) => ({
-  body: { flex: 1, gap: theme.spacing[3], padding: theme.spacing[4] },
+  body: { flex: 1, gap: theme.spacing[4], padding: theme.spacing[4] },
+  hint: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.base },
+  field: { gap: theme.spacing[2] },
+  fieldActions: { flexDirection: "row", flexWrap: "wrap", gap: theme.spacing[2] },
   error: { color: theme.colors.destructive, fontSize: theme.fontSize.base },
 }));

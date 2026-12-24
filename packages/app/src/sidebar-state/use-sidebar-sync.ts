@@ -34,6 +34,8 @@ export const useSidebarSyncStatus = create<{
   foldersSupported: boolean;
   /** Whether the sidebar authority files threads in folders and stores places for them. */
   threadFoldersSupported: boolean;
+  /** Whether the sidebar authority stores a folder's directory for each machine. */
+  folderPlacesPerMachine: boolean;
   /**
    * Whether the sidebar authority stores the spots of dragged threads; `unknown` until its server
    * info arrives.
@@ -51,6 +53,7 @@ export const useSidebarSyncStatus = create<{
   retrying: false,
   foldersSupported: false,
   threadFoldersSupported: false,
+  folderPlacesPerMachine: false,
   threadSpotSupport: "unknown",
   placementSupport: "unknown",
   hostSnapshotApplied: false,
@@ -146,6 +149,12 @@ export function useSidebarSync(): void {
       serverId !== undefined &&
       state.sessions[serverId]?.serverInfo?.features?.threadFolders === true,
   );
+  const folderPlacesPerMachine = useSessionStore(
+    (state) =>
+      !demo &&
+      serverId !== undefined &&
+      state.sessions[serverId]?.serverInfo?.features?.folderPlacesPerMachine === true,
+  );
   const threadSpotSupport = useSessionStore((state) => {
     if (demo || serverId === undefined) return "unsupported" as const;
     const serverInfo = state.sessions[serverId]?.serverInfo;
@@ -174,11 +183,19 @@ export function useSidebarSync(): void {
     useSidebarSyncStatus.setState({
       foldersSupported,
       threadFoldersSupported,
+      folderPlacesPerMachine,
       threadSpotSupport,
       placementSupport,
       serverId,
     });
-  }, [foldersSupported, threadFoldersSupported, threadSpotSupport, placementSupport, serverId]);
+  }, [
+    foldersSupported,
+    threadFoldersSupported,
+    folderPlacesPerMachine,
+    threadSpotSupport,
+    placementSupport,
+    serverId,
+  ]);
   const [sync, setSync] = useState<SidebarSync | null>(null);
   useEffect(() => {
     if (demo || !loaded || !serverId) return;
