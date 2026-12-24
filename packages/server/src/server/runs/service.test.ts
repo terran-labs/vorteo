@@ -303,6 +303,74 @@ it("lists every run for the owner, the damaged ones too, and lets the owner stop
   expect(await daemon.service.showRun("run-missing")).toBeNull();
 });
 
+it("counts how the runs of a graph have gone", async () => {
+  const daemon = boot();
+  await daemon.service.saveGraph(DRAFT);
+  await daemon.service.saveGraph({ ...DRAFT, id: "another" });
+  const start = async (runKey: string, graphId = DRAFT.id) => {
+    const seen = daemon.starts.length;
+    const verdict = await daemon.service.startRun({ ...START, runKey, graphId });
+    if (verdict.kind !== "started") throw new Error(verdict.kind);
+    await expect.poll(() => daemon.starts.length).toBe(seen + 1);
+    return { runId: verdict.runId, build: await started(daemon, "Build") };
+  };
+  const finishAfter = async (step: StepToStart, outcome: string, ms: number) => {
+    clock += ms;
+    const result = { summary: "", values: {}, commit: null, attachments: [] };
+    await daemon.report.finish(step.run.runId, { ticket: step.ticket, outcome, result });
+  };
+
+  const done = await start("done");
+  await finishAfter(done.build, "done", 60_000);
+  await finishAfter(await started(daemon, "Tests"), "passed", 5_000);
+  await expect
+    .poll(async () => (await daemon.service.summarizeRun(done.runId))?.state)
+    .toBe("ended");
+
+  // The first try fails, the owner says to do it over, and the second is still at work.
+  const redone = await start("redone");
+  clock += 20_000;
+  await daemon.report.trouble(redone.runId, redone.build.ticket, "failed", "No.");
+  await expect.poll(() => daemon.questions).toHaveLength(1);
+  await daemon.report.answer(redone.runId, "0", { choice: "redo" });
+  await expect.poll(() => daemon.starts.at(-1)?.ticket.attempt).toBe(2);
+  await started(daemon, "Build");
+
+  const waiting = await start("waiting");
+  await daemon.report.trouble(waiting.runId, waiting.build.ticket, "failed", "No.");
+  await expect.poll(() => daemon.questions).toHaveLength(2);
+  const damaged = await start("damaged");
+  await appendFile(path.join(home, "runs", damaged.runId, "moves.jsonl"), "not a move\n");
+  await start("other", "another");
+
+  expect(await daemon.service.graphStatistics(DRAFT.id)).toEqual({
+    runs: {
+      started: 4,
+      underWay: 2,
+      needsInput: 1,
+      ended: [{ end: "Done", kind: "done", runs: 1 }],
+      damaged: 1,
+    },
+    steps: [
+      {
+        name: "Build",
+        ran: 4,
+        ranAgain: 1,
+        mostTries: 2,
+        took: { middleMs: 20_000, slowestMs: 60_000 },
+      },
+      {
+        name: "Tests",
+        ran: 1,
+        ranAgain: 0,
+        mostTries: 1,
+        took: { middleMs: 5_000, slowestMs: 5_000 },
+      },
+    ],
+    questionsAsked: 2,
+  });
+});
+
 /** The claims as every Host sees them. It outlives a daemon, as GitHub does. */
 function sharedClaims() {
   const held = new Map<string, string>();

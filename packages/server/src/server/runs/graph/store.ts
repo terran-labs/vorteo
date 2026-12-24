@@ -1,9 +1,10 @@
 import { constants } from "node:fs";
-import { mkdir, open, readdir } from "node:fs/promises";
+import { mkdir, open, readdir, stat } from "node:fs/promises";
 import path from "node:path";
+import type { GraphSummary } from "@getpaseo/protocol/graphs";
 import { z } from "zod";
 import { checkGraph, type GraphProblem } from "./checks.js";
-import { graphSchema, type SavedGraph } from "./schema.js";
+import { graphSchema, stepsOf, type SavedGraph } from "./schema.js";
 
 /**
  * Saved graphs on disk: `graphs/<graphId>/v<N>.json`. A version is written once and never
@@ -22,14 +23,28 @@ export type SaveVerdict =
   | { kind: "saved"; graph: SavedGraph }
   | { kind: "refused"; problems: GraphProblem[] };
 
+/** Somebody saved a version after the one the draft was started from. */
+export interface NewerVersion {
+  kind: "newer-version";
+  version: number;
+}
+
 export interface GraphStore {
   /**
    * Checks the graph and saves it as the next version. `draft` is a graph without its version.
    * Throws a ZodError when the draft is not a graph at all.
    */
   save(draft: unknown): Promise<SaveVerdict>;
+  /** As `save`, unless a version newer than `basedOn` exists. Null is for a graph not saved yet. */
+  saveOver(basedOn: number | null, draft: unknown): Promise<SaveVerdict | NewerVersion>;
+  /** What `save` would refuse. Throws a ZodError as `save` does. */
+  check(draft: unknown): Promise<GraphProblem[]>;
   load(id: string, version: number): Promise<SavedGraph>;
   latest(id: string): Promise<SavedGraph | null>;
+  /** Oldest first. Empty when there is no such graph. */
+  versions(id: string): Promise<number[]>;
+  /** The newest version of a graph as a list shows it. Null when there is no such graph. */
+  summary(id: string): Promise<GraphSummary | null>;
   ids(): Promise<string[]>;
 }
 
@@ -38,6 +53,8 @@ export interface GraphStoreOptions {
   /** Built-in actions a step may name, such as "merge". */
   actions: ReadonlySet<string>;
   maxDepth?: number;
+  /** Told of every new version, once it is on disk. */
+  onSaved?: (graph: GraphSummary) => void;
 }
 
 export class GraphNotFoundError extends Error {
@@ -67,27 +84,21 @@ function hasCode(error: unknown, code: string): boolean {
   return error instanceof Error && "code" in error && error.code === code;
 }
 
-/** Every saved graph a graph names in a step, at any depth of its items. */
-function graphsNamedIn(graph: SavedGraph): string[] {
-  const named: string[] = [];
-  const visit = (items: SavedGraph["items"]): void => {
-    for (const item of items) {
-      if (item.kind === "step") {
-        if (item.doer.by === "graph") named.push(item.doer.graph);
-      } else if (item.kind === "choose") {
-        for (const chosen of item.paths) visit(chosen.items);
-      } else if (item.kind === "together") {
-        for (const side of item.sides) visit(side.items);
-      } else if (item.kind !== "end") {
-        visit(item.items);
-      }
-    }
-  };
-  visit(graph.items);
-  return named;
+function idOf(draft: unknown): string {
+  return z.looseObject({ id: graphId }).parse(draft).id;
 }
 
-export function createGraphStore({ home, actions, maxDepth }: GraphStoreOptions): GraphStore {
+/** Every saved graph a graph names in a step, at any depth of its items. */
+function graphsNamedIn(graph: SavedGraph): string[] {
+  return stepsOf(graph.items).flatMap(({ doer }) => (doer.by === "graph" ? [doer.graph] : []));
+}
+
+export function createGraphStore({
+  home,
+  actions,
+  maxDepth,
+  onSaved,
+}: GraphStoreOptions): GraphStore {
   const root = path.join(home, "graphs");
   const saving = new Map<string, Promise<void>>();
 
@@ -110,6 +121,10 @@ export function createGraphStore({ home, actions, maxDepth }: GraphStoreOptions)
     return result;
   }
 
+  function fileOf(id: string, version: number): string {
+    return path.join(directoryOf(id), `v${version}.json`);
+  }
+
   async function versionsOf(id: string): Promise<number[]> {
     try {
       const names = await readdir(directoryOf(id));
@@ -126,7 +141,7 @@ export function createGraphStore({ home, actions, maxDepth }: GraphStoreOptions)
   }
 
   async function load(id: string, version: number): Promise<SavedGraph> {
-    const filePath = path.join(directoryOf(id), `v${version}.json`);
+    const filePath = fileOf(id, version);
     let text: string;
     try {
       const file = await open(filePath, READ_FLAGS);
@@ -173,9 +188,9 @@ export function createGraphStore({ home, actions, maxDepth }: GraphStoreOptions)
     return found;
   }
 
-  async function saveNext(draft: unknown): Promise<SaveVerdict> {
-    const { id } = z.looseObject({ id: graphId }).parse(draft);
-    const version = ((await versionsOf(id)).at(-1) ?? 0) + 1;
+  /** The draft as the version it would become, and what is wrong with it. */
+  async function examine(draft: unknown): Promise<{ graph: SavedGraph; problems: GraphProblem[] }> {
+    const version = ((await versionsOf(idOf(draft))).at(-1) ?? 0) + 1;
     const graph = graphSchema.parse({ ...(draft as object), version });
     const known = await reachableFrom(graph);
     const problems = checkGraph(graph, {
@@ -183,27 +198,59 @@ export function createGraphStore({ home, actions, maxDepth }: GraphStoreOptions)
       actions,
       maxDepth,
     });
+    return { graph, problems };
+  }
+
+  /** Call in turn, so no other save takes the version in between. */
+  async function saveNext(draft: unknown): Promise<SaveVerdict> {
+    const { graph, problems } = await examine(draft);
     if (problems.length) return { kind: "refused", problems };
 
-    const directory = directoryOf(id);
-    await mkdir(directory, { recursive: true, mode: 0o700 });
-    const file = await open(path.join(directory, `v${version}.json`), CREATE_FLAGS, 0o600);
+    const { id, version } = graph;
+    await mkdir(directoryOf(id), { recursive: true, mode: 0o700 });
+    const file = await open(fileOf(id, version), CREATE_FLAGS, 0o600);
+    let savedAt: string;
     try {
       await file.writeFile(`${JSON.stringify(graph, null, 2)}\n`);
       await file.sync();
+      savedAt = (await file.stat()).mtime.toISOString();
     } finally {
       await file.close();
     }
+    onSaved?.({ graphId: id, version, name: graph.name, savedAt });
     return { kind: "saved", graph };
   }
 
   return {
     async save(draft) {
-      const { id } = z.looseObject({ id: graphId }).parse(draft);
-      return inTurn(id, () => saveNext(draft));
+      return inTurn(idOf(draft), () => saveNext(draft));
+    },
+    async saveOver(basedOn, draft) {
+      const id = idOf(draft);
+      return inTurn(id, async () => {
+        const newest = (await versionsOf(id)).at(-1) ?? 0;
+        if (newest > (basedOn ?? 0)) return { kind: "newer-version", version: newest };
+        return saveNext(draft);
+      });
+    },
+    async check(draft) {
+      return (await examine(draft)).problems;
     },
     load,
     latest,
+    versions: versionsOf,
+    async summary(id) {
+      const version = (await versionsOf(id)).at(-1);
+      if (version === undefined) return null;
+      const savedAt = (await stat(fileOf(id, version))).mtime.toISOString();
+      try {
+        const { name } = await load(id, version);
+        return { graphId: id, version, name, savedAt };
+      } catch (error) {
+        if (!(error instanceof GraphFileDamagedError)) throw error;
+        return { graphId: id, version, savedAt, damage: error.message };
+      }
+    },
     async ids() {
       try {
         const entries = await readdir(root, { withFileTypes: true });

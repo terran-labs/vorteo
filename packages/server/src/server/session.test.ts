@@ -59,6 +59,8 @@ import {
 import { OWNER_PERMISSIONS, type DaemonPermission } from "./authorization/index.js";
 import { DownloadTokenStore } from "./file-download/token-store.js";
 import { StructuredAgentFallbackError } from "./agent/agent-response-loop.js";
+import { createGraphStore } from "./runs/graph/store.js";
+import { countRuns } from "./runs/view/graph-statistics.js";
 import { AgentStorage, type StoredAgentRecord } from "./agent/agent-storage.js";
 import {
   AgentManager,
@@ -519,6 +521,7 @@ vi.mock("./worktree-bootstrap.js", async (importOriginal) => {
 
 interface SessionForTestOptions {
   graphRuns?: SessionOptions["graphRuns"];
+  savedGraphs?: SessionOptions["savedGraphs"];
   maintenanceRestart?: SessionOptions["maintenanceRestart"];
   coordinatorBootstrap?: SessionOptions["coordinatorBootstrap"];
   workspaceRuntimeStore?: WorkspaceRuntimeStore;
@@ -627,6 +630,7 @@ function createSessionForTest(options: SessionForTestOptions = {}): Session {
     agentMessages: createAgentMessageDeliveryStub(),
     ownerCommands: options.ownerCommands,
     graphRuns: options.graphRuns,
+    savedGraphs: options.savedGraphs,
     creationService: createTestCreationService(),
     clientId: options.clientId ?? "test-client",
     ...(options.principalId !== undefined ? { principalId: options.principalId } : {}),
@@ -9345,6 +9349,74 @@ test("only the owner's own app may name a folder from outside Vorteo, bring it i
   await send(routedApp, stop);
   expect(codeOf("graph.run.stop.response")).toBe("owner_only");
   expect(stopRun).toHaveBeenCalledOnce();
+});
+
+test("only the owner's own app may open, check and save saved graphs, or hear of a new version", async () => {
+  const targetedMessages: Array<{ source: object; message: SessionOutboundMessage }> = [];
+  const paseoHome = managedInstallation([{ kind: "host" }]);
+  const graphs = createGraphStore({ home: paseoHome, actions: new Set() });
+  const session = createSessionForTest({
+    targetedMessages,
+    principalId: "owner",
+    clientType: "browser",
+    paseoHome,
+    savedGraphs: { graphs, graphStatistics: async () => countRuns(null).total() },
+  });
+  // Both call themselves a browser. Only the first signed in with the daemon password.
+  const ownerApp = {};
+  const localProgram = {};
+  for (const source of [ownerApp, localProgram]) {
+    session.updateClientCapabilities({ [CLIENT_CAPS.ownedSubscriptions]: true }, source);
+  }
+  session.setSourceCredential(ownerApp, "password");
+  session.setSourceCredential(localProgram, "local");
+  const ask = async (source: object, msg: SessionInboundMessage) => {
+    targetedMessages.length = 0;
+    await session.handleMessage(msg, source);
+    expect(targetedMessages).toHaveLength(1);
+    expect(targetedMessages[0].source).toBe(source);
+    return (targetedMessages[0].message as { payload: unknown }).payload;
+  };
+
+  const graphId = "ship";
+  const step = { kind: "step", name: "Build", doer: { by: "you" } };
+  const draft = { format: 1, id: graphId, name: "Ship", spendingLimitTokens: null, items: [step] };
+  const save = { type: "graph.save.request", requestId: "save", draft, basedOn: null } as const;
+  const requests = [
+    save,
+    { type: "graph.list.request", requestId: "list" },
+    { type: "graph.get.request", requestId: "get", graphId },
+    { type: "graph.check.request", requestId: "check", draft },
+    { type: "graph.get_statistics.request", requestId: "statistics", graphId },
+  ] as const;
+  for (const request of requests) {
+    expect(await ask(localProgram, request)).toMatchObject({ code: "owner_only" });
+  }
+  expect(await graphs.ids()).toEqual([]);
+  for (const request of requests) {
+    expect(await ask(ownerApp, request)).toMatchObject({ code: null, error: null });
+  }
+
+  // Version 1 exists now, so the same draft was not started from the newest.
+  expect(await ask(ownerApp, save)).toMatchObject({ code: "newer_version", newestVersion: 1 });
+  const unfinished = { ...draft, items: [{ ...step, name: "" }] };
+  expect(await ask(ownerApp, { ...save, basedOn: 1, draft: unfinished })).toMatchObject({
+    code: "problems",
+    graph: null,
+    problems: [{ place: "0", field: "name", rule: "format" }],
+  });
+
+  const follow = {
+    type: "session.events.set_subscription.request",
+    requestId: "follow",
+    events: ["graph.changed"],
+  } as const;
+  await ask(localProgram, follow);
+  await ask(ownerApp, follow);
+  targetedMessages.length = 0;
+  session.emitServerMessage({ type: "graph.changed", payload: { graph: { graphId, version: 2 } } });
+  expect(targetedMessages).toHaveLength(1);
+  expect(targetedMessages[0].source).toBe(ownerApp);
 });
 
 test("folder import refuses an installation it cannot read, or one with a Dev container", async () => {

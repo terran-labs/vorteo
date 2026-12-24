@@ -91,6 +91,29 @@ A run is shown from its graph and its record, worked out each time with the walk
 - **What a step said is cut to its last 4,000 characters.**
 - **Only the spending limit is known.** Nothing adds up what a run used, so no use is shown.
 
+### Saved graphs
+
+An app lists, checks and saves graphs with requests of their own. They need `features.savedGraphs`, which the daemon advertises whenever it advertises `features.graphRuns`. Every one of them is answered only for a connection that may see graph runs: your own app, signed in with the Host's password. Any other gets the code `owner_only`, is not told of the capability and does not hear the event.
+
+- **`graph.list.request`** returns the newest version of every graph, with its name and when it was saved. "When saved" is the time of its file. A graph whose newest version cannot be read is listed as damaged and does not spoil the list.
+- **`graph.get.request`** returns one version, or the newest, and the numbers of all versions.
+- **`graph.check.request`** checks a draft as a save would and saves nothing.
+- **`graph.save.request`** saves a draft as the next version when every check passes. It names the version the draft was started from, and is refused with `newer_version` when a later one exists, so nobody's change is lost. The agent tool `save_graph` has no such guard.
+- **`graph.get_statistics.request`** counts how the runs of a graph have gone, in every version, from their records each time.
+- **`graph.changed`** tells apps that asked for the event about every new version, whoever saved it.
+
+A graph and a draft travel as plain JSON. The format is `graphSchema` in `packages/protocol/src/saved-graph.ts`, and the app and the daemon both read graphs with it. A typed draft would be refused by the app's own validator before the daemon could say what is wrong.
+
+**Problems have one shape**: the `rule` that failed, a `reason`, and the `place`. The place is written as in a run's record, `1.p:0.2` for item 2 of path 0 of item 1, and is null for the graph itself. A draft has no entries, so an item in a For each is `3.0` and not `3.e:0.0`. A problem with the format has the rule `format` and names the `field`. Those come alone, because the save checks need a graph that can be read. A problem inside a graph that a step calls is placed at that step, with the other graph named in `inGraph`.
+
+**What the statistics cannot say**, because the record does not hold it:
+
+- How long a step really worked. Its time runs from when it began until it finished, by the clock, so a pause and a daemon that was down both count. The wait for room before it began does not.
+- Which questions a step's thread asked by itself. Only your own steps and questions about trouble are counted.
+- What a run spent.
+- Which of two steps with the same name is which. They are counted together.
+- To which graph a run belongs when its `run.json` is damaged. It is left out of every count.
+
 ### In the app
 
 A run is a row in the sidebar's one tree, under the thread that started it, and the threads doing its steps are rows under the run. `packages/app/src/folders-view/state/folder-view-runs.ts` places them; nesting, folds, counts and the most urgent state are the tree's own. The row's menu holds Stop and nothing else.

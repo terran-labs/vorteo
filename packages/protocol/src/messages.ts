@@ -217,6 +217,19 @@ import {
   GraphRunStopRequestSchema,
   GraphRunStopResponseSchema,
 } from "./graph-runs.js";
+import {
+  GraphChangedMessageSchema,
+  GraphCheckRequestSchema,
+  GraphCheckResponseSchema,
+  GraphGetRequestSchema,
+  GraphGetResponseSchema,
+  GraphGetStatisticsRequestSchema,
+  GraphGetStatisticsResponseSchema,
+  GraphListRequestSchema,
+  GraphListResponseSchema,
+  GraphSaveRequestSchema,
+  GraphSaveResponseSchema,
+} from "./graphs.js";
 import { HeavyJobsGetStatusRequestSchema, HeavyJobsGetStatusResponseSchema } from "./heavy-jobs.js";
 import {
   AgentUsageLimitSetResumeRequestSchema,
@@ -4795,6 +4808,8 @@ export const SessionEventSubscriptionSchema = z.enum([
   "provider.usage.changed",
   // COMPAT(graphRuns): added 2026-12-24; request only when the host advertises it.
   "graph.run.changed",
+  // COMPAT(savedGraphs): added 2026-12-24; request only when the host advertises it.
+  "graph.changed",
 ]);
 export type SessionEventSubscription = z.infer<typeof SessionEventSubscriptionSchema>;
 export const SessionEventsSetSubscriptionRequestSchema = z.object({
@@ -5014,6 +5029,11 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   GraphRunListRequestSchema,
   GraphRunGetRequestSchema,
   GraphRunStopRequestSchema,
+  GraphListRequestSchema,
+  GraphGetRequestSchema,
+  GraphCheckRequestSchema,
+  GraphSaveRequestSchema,
+  GraphGetStatisticsRequestSchema,
   AgentUsageLimitSetResumeRequestSchema,
   CoordinatorBootstrapListRequestSchema,
   BootstrapPreclaimRecoveryListRequestSchema,
@@ -5767,6 +5787,8 @@ export const ServerInfoStatusPayloadSchema = z
         providerUsageChangedEvents: z.boolean().optional(),
         // COMPAT(graphRuns): added 2026-12-24; gates every graph.run message and the graph.run.changed event.
         graphRuns: z.boolean().optional(),
+        // COMPAT(savedGraphs): added 2026-12-24; gates the graph.list, get, check, save and get_statistics messages and the graph.changed event.
+        savedGraphs: z.boolean().optional(),
         // COMPAT(projectedSubagentTimeline): added after v0.8.0, remove gates after 2027-03-14; retain wire field.
         projectedSubagentTimeline: z.boolean().optional(),
         wholeTurnTimeline: z.boolean().optional(),
@@ -10015,6 +10037,12 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   GraphRunGetResponseSchema,
   GraphRunStopResponseSchema,
   GraphRunChangedMessageSchema,
+  GraphListResponseSchema,
+  GraphGetResponseSchema,
+  GraphCheckResponseSchema,
+  GraphSaveResponseSchema,
+  GraphGetStatisticsResponseSchema,
+  GraphChangedMessageSchema,
   AgentUsageLimitSetResumeResponseSchema,
   CoordinatorBootstrapListResponseSchema,
   BootstrapPreclaimRecoveryListResponseSchema,
