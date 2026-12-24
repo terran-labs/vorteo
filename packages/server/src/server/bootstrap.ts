@@ -3490,6 +3490,10 @@ export async function createPaseoDaemon(
               });
             });
             await agentManager.restoreQuestionEscalationTimers();
+            // Not awaited: it reads every thread record and must not delay startup.
+            void agentManager.deliverSavedAnswers().catch((error: unknown) => {
+              logger.warn({ err: error }, "Saved open question answers were not re-queued");
+            });
             startingLeanOwnerBridge = openLeanOwnerBridge();
             await startingLeanOwnerBridge;
             leanFactory?.activate();
