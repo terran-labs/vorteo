@@ -79,6 +79,7 @@ import { usageLimitStopRowText } from "./quota-error.js";
 import { AccountQuotaGate } from "./usage-limit/account-quota-gate.js";
 
 import { ProviderUsageService } from "../../services/quota-fetcher/service.js";
+import { applyResetMark } from "../../services/quota-fetcher/reset-mark.js";
 
 import { InMemoryAgentTimelineStore } from "./agent-timeline-store.js";
 
@@ -4462,32 +4463,38 @@ test("a usage limit holds a standalone thread for its reset without pausing it",
     await manager.recoverFromEarlyResets([readingAt(seenAt, 0)]);
     expect(manager.getAgent(agent.id)?.config.usageLimitHold?.resetsAt).toBe(seenAt);
 
-    // A credit that names its limits ends only the stops whose limits then show room.
+    // A credit that names its limits ends only the stops on those. Another limit still shows its
+    // value from before the reset, so its stop waits for a check even when that value has room.
     await manager.updateUsageLimitHold(
       agent.id,
       (hold) => hold && { ...hold, resetsAt: announced },
     );
     const partialAt = inMinutes(32);
-    let shown = readingAt(partialAt, 100);
+    const shown = applyResetMark(readingAt(partialAt, 60), {
+      appliedAtMs: Date.parse(partialAt),
+      clears: { scope: "windows", windowIds: ["weekly"] },
+    });
+    const sessionCleared = applyResetMark(readingAt(partialAt, 60), {
+      appliedAtMs: Date.parse(partialAt),
+      clears: { scope: "windows", windowIds: ["five_hour"] },
+    });
+    let current = shown;
     let knownResetAt: number | null = null;
     manager.setAccountQuotaGate(
       new AccountQuotaGate({
-        readCachedUsage: async () => ({ fetchedAt: shown.fetchedAt, providers: [shown] }),
+        readCachedUsage: async () => ({ fetchedAt: partialAt, providers: [current] }),
         knownResetAt: () => knownResetAt,
         readHeldThreads: async () => [],
         resolveProviderType: () => "claude",
       }),
       () => true,
     );
-    const recoverPartly = () =>
-      manager.recoverQuotaAfterReset("claude", partialAt, {
-        scope: "windows",
-        windowIds: ["weekly"],
-      });
-    expect(await recoverPartly()).toEqual({ waiting: 1, continuing: 0 });
+    const recoverPartly = (windowIds: string[]) =>
+      manager.recoverQuotaAfterReset("claude", partialAt, { scope: "windows", windowIds });
+    expect(await recoverPartly(["weekly"])).toEqual({ waiting: 1, continuing: 0 });
     expect(manager.getAgent(agent.id)?.config.usageLimitHold?.resetsAt).toBe(announced);
-    shown = readingAt(partialAt, 0);
-    expect(await recoverPartly()).toEqual({ waiting: 1, continuing: 1 });
+    current = sessionCleared;
+    expect(await recoverPartly(["five_hour"])).toEqual({ waiting: 1, continuing: 1 });
     expect(manager.getAgent(agent.id)?.config.usageLimitHold?.resetsAt).toBe(partialAt);
 
     // A hold whose early try failed waits for its announced reset, unless a reset is known since.
