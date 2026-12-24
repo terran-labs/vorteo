@@ -59,6 +59,10 @@ export interface AccountQuotaGateOptions {
   forceRefreshCooldownMs?: number;
 }
 
+interface StandingStop extends UsageStop {
+  untilMs: number;
+}
+
 interface LiveStopEntry {
   provider: string;
   bucket: QuotaBucketKey;
@@ -66,9 +70,10 @@ interface LiveStopEntry {
   resetsAt?: string;
   /**
    * Every stop on this bucket still standing. A later reading may show they ended early, and
-   * only when it shows that of each: a session stop after a weekly one does not replace it.
+   * only when it shows that of each: a session stop after a weekly one does not replace it. A
+   * stop past its own end no longer counts.
    */
-  stops: UsageStop[];
+  stops: StandingStop[];
 }
 
 interface WaitingAgentEntry {
@@ -166,6 +171,15 @@ function latestFutureReset(
   return latestIso;
 }
 
+/** Keeps one stop per window and model family, the newest: a repeat takes no extra slot. */
+function rememberStop(stops: readonly StandingStop[], latest: StandingStop): StandingStop[] {
+  const sameLimit = (stop: StandingStop) =>
+    stop.window === latest.window && stop.claudeModelFamily === latest.claudeModelFamily;
+  // A repeat that names no reset must not shorten the wait the earlier one announced.
+  const untilMs = Math.max(latest.untilMs, stops.find(sameLimit)?.untilMs ?? 0);
+  return [...stops.filter((stop) => !sameLimit(stop)), { ...latest, untilMs }];
+}
+
 /** Whether a reset Vorteo made or saw confirmed came after the hold's stop. */
 export function resetSinceStop(hold: UsageLimitHold, knownResetAtMs: number | null): boolean {
   return knownResetAtMs !== null && Date.parse(hold.stoppedAt) <= knownResetAtMs;
@@ -235,16 +249,14 @@ export class AccountQuotaGate {
     }
     const hasValidReset = Boolean(resetsAt && Number.isFinite(parsedReset));
     const untilMs = hasValidReset ? parsedReset + this.graceMs : now + USAGE_LIMIT_UNKNOWN_RESET_MS;
-    const latest: UsageStop = {
+    const latest: StandingStop = {
+      untilMs,
       stoppedAt: new Date(now).toISOString(),
       window: stop.usageLimit?.window,
       claudeModelFamily: stop.usageLimit?.claudeModelFamily,
     };
     const existing = this.liveStops.get(key);
-    // One stop per window and model family, the newest: repeats of one limit take no extra slot.
-    const sameLimit = (earlier: UsageStop) =>
-      earlier.window === latest.window && earlier.claudeModelFamily === latest.claudeModelFamily;
-    const stops = [...(existing?.stops ?? []).filter((earlier) => !sameLimit(earlier)), latest];
+    const stops = rememberStop(existing?.stops ?? [], latest);
     if (existing && existing.untilMs > untilMs) {
       this.liveStops.set(key, { ...existing, stops });
       return;
@@ -262,11 +274,12 @@ export class AccountQuotaGate {
   clearStopsEndedEarly(reading: ProviderUsage): boolean {
     const providerType = this.options.resolveProviderType(reading.providerId);
     const knownResetAt = this.knownResetAt(reading.providerId);
+    const now = this.now();
     let cleared = false;
     for (const [key, entry] of this.liveStops) {
-      if (entry.provider !== reading.providerId) continue;
-      const { stops } = entry;
-      if (stops.every((stop) => stopEndedEarly(reading, providerType, stop, knownResetAt)))
+      if (entry.provider !== reading.providerId || entry.untilMs <= now) continue;
+      const standing = entry.stops.filter((stop) => stop.untilMs > now);
+      if (standing.every((stop) => stopEndedEarly(reading, providerType, stop, knownResetAt)))
         cleared = this.liveStops.delete(key) || cleared;
     }
     return cleared;

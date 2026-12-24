@@ -9,7 +9,7 @@ import { usageForLaunchModel } from "../account-pool/model-windows.js";
  * 1. The reading is taken after the stop, and measures every window that could have caused it.
  *    A reading that leaves such a window out proves nothing. (One gap for a thread's return:
  *    see the KNOWN-LIMITATION on `measuresEveryWindow`.) Until a check made after a reset is
- *    accepted, only the windows that reset cleared count as measured (`measuredWindows`).
+ *    accepted, only the windows that reset cleared count as measured (`isMeasured`).
  * 2. Every one of those windows has room: at least RESET_ROOM_PCT left. Use of a window only
  *    grows until the window resets, and a reading trails a refusal by a few points at most.
  * 3. The reading is at least RESET_EVIDENCE_DELAY_MS newer than the stop, because one taken close
@@ -36,7 +36,7 @@ export function stopEndedEarly(
 ): boolean {
   return (
     readWellAfter(reading, Date.parse(stop.stoppedAt), knownResetAtMs) &&
-    allHaveRoom(stopWindows(measuredWindows(reading), providerType, stop))
+    allHaveRoom(stopWindows(reading, providerType, stop))
   );
 }
 
@@ -54,22 +54,21 @@ export function modelRecoveredSince(
     knownResetAtMs?: number | null;
   },
 ): boolean {
-  const measured = { ...reading, windows: measuredWindows(reading) };
-  const { windows } = usageForLaunchModel(measured, target.providerType, target.model);
+  const { windows } = usageForLaunchModel(reading, target.providerType, target.model);
   return (
     readWellAfter(reading, target.sinceMs, target.knownResetAtMs ?? null) &&
+    windows.every((window) => isMeasured(reading, window)) &&
     measuresEveryWindow(reading, windows, target.providerType) &&
     allHaveRoom(windows)
   );
 }
 
 /**
- * The windows measured at the reading's own time. A reading that stands in after a reset carries
- * the reset's time, but a window the reset did not touch still shows its value from before.
+ * Whether a window was measured at the reading's own time. A reading that stands in after a reset
+ * carries the reset's time, but a window the reset did not touch still shows its value from before.
  */
-function measuredWindows(reading: ProviderUsage): ProviderUsageWindow[] {
-  if (reading.resetAppliedAt === undefined) return reading.windows;
-  return reading.windows.filter((window) => window.updating);
+function isMeasured(reading: ProviderUsage, window: ProviderUsageWindow): boolean {
+  return reading.resetAppliedAt === undefined || window.updating === true;
 }
 
 function readWellAfter(
@@ -128,11 +127,12 @@ function allHaveRoom(windows: readonly ProviderUsageWindow[]): boolean {
  * close: map each provider's reported window to its reading.
  */
 function stopWindows(
-  windows: readonly ProviderUsageWindow[],
+  reading: ProviderUsage,
   providerType: string,
   stop: UsageStop,
 ): ProviderUsageWindow[] {
   if (providerType !== "claude") return [];
+  const windows = reading.windows.filter((window) => isMeasured(reading, window));
   const shared = (id: string) =>
     windows.filter((window) => window.id === id && !window.claudeModelFamily);
   if (stop.window === "five_hour") return shared("five_hour");
