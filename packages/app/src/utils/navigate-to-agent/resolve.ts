@@ -42,5 +42,7 @@ export function resolveNavigateToAgent(
     workspaceId,
     target: { kind: "agent", agentId: input.agentId },
     pin: input.pin,
+    // Going to a thread opens that thread's own view; it never adds a tab to the one on screen.
+    slot: "navigation",
   });
 }

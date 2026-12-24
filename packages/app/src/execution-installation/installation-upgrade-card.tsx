@@ -15,7 +15,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { StatusBadge, type StatusBadgeVariant } from "@/components/ui/status-badge";
-import { hoverStyle } from "@/styles/hover";
+import { filledHoverStyle } from "@/styles/hover";
 import type { Theme } from "@/styles/theme";
 import { formatDuration } from "@/utils/duration";
 import { settingsStyles } from "@/styles/settings";
@@ -798,7 +798,7 @@ const styles = StyleSheet.create((theme) => ({
     borderRadius: theme.borderRadius.lg,
     backgroundColor: theme.colors.surface2,
     borderWidth: theme.borderWidth[1],
-    borderColor: theme.colors.border,
+    borderColor: theme.colors.controlBorder,
   },
   focusFailed: { borderColor: theme.colors.statusDanger },
   focusLabel: {
@@ -870,10 +870,9 @@ const styles = StyleSheet.create((theme) => ({
   },
   borderedOutlineButton: {
     borderWidth: theme.borderWidth[1],
-    borderColor: theme.colors.border,
-    ...hoverStyle({
-      borderColor: theme.colors.borderAccent,
-      backgroundColor: theme.colors.surface3,
+    borderColor: theme.colors.controlBorder,
+    ...filledHoverStyle(theme, theme.colors.surface3, {
+      borderColor: theme.colors.controlBorderAccent,
     }),
   },
   borderedDesktopButton: {

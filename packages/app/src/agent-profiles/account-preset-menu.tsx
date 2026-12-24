@@ -288,6 +288,14 @@ export function useStage1NodeSelection({
   // mutate live nodes (e.g. passwordless `open` daemon or `local`-credential session).
   const supportsLiveNodeAttach = Boolean(hostClient?.supportsExecutionNodesLiveAttach());
   const supportsSharing = Boolean(hostClient?.supportsWorkerNodeSharing());
+  // A thread that never chose follows its Host: one that shares by default says so by name, so
+  // the switch shows what the Host really does on both older and newer Hosts.
+  const sharesByDefault = useSessionStore(
+    (state) =>
+      (state.sessions[serverId ?? ""]?.serverInfo?.features as Record<string, unknown> | undefined)
+        ?.workerNodeSharingDefault === true,
+  );
+  const storedNodePolicy = activeAgent?.nodePolicy;
   const canMutateLiveNodes = Boolean(hostClient?.canMutateExecutionNodesLive());
   const liveAttachDisabledReason = hostClient?.executionNodesLiveAttachReason() ?? null;
   const { isLiveThread, readOnlyComposerThread, draftServerId, liveToggleDisabled } =
@@ -317,7 +325,7 @@ export function useStage1NodeSelection({
     return {
       agentId: activeAgent.id,
       nodePolicy: supportsSharing
-        ? (activeAgent.nodePolicy ?? { independent: false, shareWithWorkers: false })
+        ? (storedNodePolicy ?? { independent: false, shareWithWorkers: sharesByDefault })
         : undefined,
       includeHost,
       attachedNodeIds,
@@ -327,7 +335,14 @@ export function useStage1NodeSelection({
         activeAgent.primaryNodeId,
       ),
     };
-  }, [isLiveThread, readOnlyComposerThread, activeAgent, supportsSharing]);
+  }, [
+    isLiveThread,
+    readOnlyComposerThread,
+    activeAgent,
+    supportsSharing,
+    storedNodePolicy,
+    sharesByDefault,
+  ]);
   const liveNodeState =
     isLiveThread && appliedNodeState && pendingLiveNodes?.agentId === appliedNodeState.agentId
       ? pendingLiveNodes
@@ -343,10 +358,17 @@ export function useStage1NodeSelection({
   const sendLiveNodeUpdate = useCallback(
     async (next: Omit<LiveNodeChoice, "agentId"> & { repinNodeIds?: string[] }) => {
       if (!hostClient || !activeAgentId || !canMutateLiveNodes) return;
+      // A thread that never chose follows its Host, whichever way that Host defaults. Another Node
+      // change does not store the default as a choice: an Off stored on a Host that does not share
+      // yet would outlast the update that makes it share.
+      const followsHostDefault =
+        !storedNodePolicy &&
+        next.nodePolicy?.shareWithWorkers === sharesByDefault &&
+        !next.nodePolicy.independent;
       setNodeUpdateBusy(true);
       try {
         await hostClient.updateAgent(activeAgentId, {
-          ...(next.nodePolicy ? { nodePolicy: next.nodePolicy } : {}),
+          ...(next.nodePolicy && !followsHostDefault ? { nodePolicy: next.nodePolicy } : {}),
           attachedNodeIds: next.attachedNodeIds,
           primaryNodeId: resolveLivePrimaryNodeId(
             next.attachedNodeIds,
@@ -361,7 +383,7 @@ export function useStage1NodeSelection({
         setNodeUpdateBusy(false);
       }
     },
-    [hostClient, activeAgentId, canMutateLiveNodes],
+    [hostClient, activeAgentId, canMutateLiveNodes, sharesByDefault, storedNodePolicy],
   );
   /** Sends the pending Node choice. Rejects if the Host refuses, leaving the choice in place. */
   const applyLiveNodes = useCallback(async () => {

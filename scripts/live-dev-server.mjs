@@ -79,6 +79,11 @@ const watchers = Object.entries(DECLARATION_STAMPS).map(([script, stamp]) => {
 process.on("exit", () => {
   for (const watcher of watchers) watcher.kill("SIGTERM");
 });
+// Let the promotion command find this launcher's loopback port without reading
+// process environments. A fresh nonce in the bundle verifies the checkout.
+writeFileSync(path.join(root, "..", "metro.json"), JSON.stringify({ pid: process.pid, port }), {
+  mode: 0o600,
+});
 process.chdir(fileURLToPath(new URL("../packages/app", import.meta.url)));
 process.argv = [process.execPath, cli, "start", "--web", "--localhost", "--port", String(port)];
 require(cli);

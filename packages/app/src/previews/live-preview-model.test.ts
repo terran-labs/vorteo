@@ -202,6 +202,7 @@ describe("live-preview-model", () => {
       {
         ...metaVersions[0]!,
         id: "old-root",
+        agentId: "agent-2",
         lineage: "previous-home",
         title: "Old home",
         createdAt: "2026-12-05T00:00:00.000Z",
@@ -209,6 +210,7 @@ describe("live-preview-model", () => {
       {
         ...metaVersions[1]!,
         id: "old-docs",
+        agentId: "agent-3",
         lineage: "previous-docs",
         title: "Old docs",
         description: "Stale",
@@ -216,6 +218,11 @@ describe("live-preview-model", () => {
         createdAt: "2026-12-05T00:00:00.000Z",
       },
     );
+    metaVersions.push({
+      ...metaVersions[0]!,
+      id: "first-root",
+      createdAt: "2026-12-04T00:00:00.000Z",
+    });
     const grouped = collectGlobalLivePreviews(
       [entry],
       new Map(),
@@ -224,6 +231,25 @@ describe("live-preview-model", () => {
     expect(grouped).toHaveLength(1);
     const running = filterLivePreviews(grouped, "running");
     expect(running).toHaveLength(1);
+    expect(running[0]?.publications?.map((version) => version.id)).toEqual([
+      "ver_a_docs",
+      "ver_a_root",
+      "old-root",
+      "old-docs",
+      "first-root",
+    ]);
+    expect(new Set(running[0]?.publications?.map((version) => version.agentId)).size).toBe(3);
+    const restarted = {
+      ...wksA,
+      scripts: wksA.scripts.map((script) => ({ ...script, terminalId: "replacement" })),
+    };
+    const after = collectHostLivePreviews(
+      { ...entry, workspaces: new Map([[wksA.id, restarted]]) },
+      "Host",
+      metaVersions,
+    );
+    expect(after.map((row) => row.key)).toEqual(running.map((row) => row.key));
+    expect(after[0]?.publications).toEqual(running[0]?.publications);
     expect(running[0]).toMatchObject({
       title: "Alpha Home",
       destinations: [

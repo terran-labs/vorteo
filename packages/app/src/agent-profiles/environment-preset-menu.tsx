@@ -97,7 +97,7 @@ export function EnvironmentPresetMenu(props: EnvironmentPresetMenuProps) {
         .map((item) => ({
           serverId: item.serverId,
           label: item.kind === "host" ? "Host" : "Legacy container",
-          description: item.kind === "host" ? "Full host access" : "Safer isolated workspace",
+          description: item.kind === "host" ? "Full host access" : "Safer isolated thread",
           available: statuses.get(item.serverId) === "online",
         }));
     }

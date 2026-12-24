@@ -1,0 +1,703 @@
+import { createHash } from "node:crypto";
+import { realpath } from "node:fs/promises";
+import path from "node:path";
+
+import { GRAPH_RUN_LABEL, GRAPH_TICKET_LABEL, ticketOfLabel } from "./daemon/labels.js";
+import { decide, stepAt, type FinishVerdict } from "./engine/decide.js";
+import { createRunDriver, stopsOwed, type RunDriver } from "./engine/driver.js";
+import type { SavedGraph } from "./graph/schema.js";
+import { createGraphStore, type SaveVerdict } from "./graph/store.js";
+import {
+  plannedFileSchema,
+  type Move,
+  type RunStart,
+  type StepLink,
+  type StepResult,
+  type Ticket,
+} from "./record/moves.js";
+import {
+  createRunRecordStore,
+  RunAlreadyExistsError,
+  RunNotFoundError,
+  type RunRecordProblem,
+  type RunRecordStore,
+} from "./record/store.js";
+import {
+  commandSteps,
+  createRunPorts,
+  stepsWithoutDoer,
+  type DoerName,
+  type DoerPort,
+} from "./ports/router.js";
+import type { RunQuestions } from "./ports/router.js";
+import { CLAIM_TTL_MS } from "./locks/claim-lock.js";
+import { createRunLocks, type RunClaim } from "./locks/run-locks.js";
+import { createNoOverlapCheck, type OverlapCheck } from "./locks/overlap.js";
+import type { WorkClaims } from "./locks/work-claims.js";
+import type { WorkItem } from "./locks/work-item.js";
+
+/**
+ * Everything a daemon needs to run saved graphs: the two stores, the driver and its ports, put
+ * together once. The agent tools and the daemon's start and shutdown talk to this and nothing else.
+ */
+
+/** What a run reports to: the calls a port makes when a step ends by itself. */
+export type RunReport = Pick<RunDriver, "finish" | "trouble" | "answer" | "stop">;
+
+/** What a port may ask about a run. */
+export interface RunFacts {
+  loadGraph(id: string, version: number): Promise<SavedGraph>;
+  isOpen(runId: string, ticket: Ticket): Promise<boolean>;
+  /** The thread that last did the step of that name. Null when none did. */
+  threadOfStep(runId: string, stepName: string): Promise<string | null>;
+}
+
+export interface RunOutside {
+  doers: Record<DoerName, DoerPort>;
+  questions: RunQuestions;
+  /** Stops watching and waiting, and reports nothing more. Called before the daemon shuts down. */
+  close(): Promise<void>;
+}
+
+export interface RunServiceOptions {
+  home: string;
+  now: () => Date;
+  /** Built-in actions a step may name. */
+  actions: ReadonlySet<string>;
+  /** Builds the ports. `stepDirectory` is where a step keeps its files. */
+  outside(
+    report: RunReport,
+    stepDirectory: RunRecordStore["stepDirectory"],
+    facts: RunFacts,
+  ): RunOutside;
+  /**
+   * The claims for a work item, or null when this Host cannot claim items like it. A run that
+   * names a work item starts only once it holds the claim. Left out, no run may name one.
+   */
+  claimsFor?: (item: WorkItem) => WorkClaims | null;
+  /**
+   * Says whether other work under way plans to change the same files. Asked before a run that
+   * names a work item and its planned files takes its lock. Left out, nothing is known to overlap.
+   */
+  overlap?: OverlapCheck;
+  /** Something went wrong that no caller is waiting to hear about. */
+  onProblem(problem: RunProblem): void;
+  /** Runs `work` after the delay. Returns a way to call it off. */
+  schedule?: (delayMs: number, work: () => void) => () => void;
+}
+
+export type RunProblem =
+  | { kind: "run-failed"; runId: string; error: unknown }
+  /** A lock could not be renewed, read or given back. The run is not lost by this alone. */
+  | { kind: "claim-problem"; runId: string; error: unknown }
+  | { kind: "run-damaged"; runId: string; problem: RunRecordProblem };
+
+export interface StartRunInput {
+  /** The thread that asks. A run's questions reach You through it. */
+  callerAgentId: string;
+  graphId: string;
+  /**
+   * The version the caller read. Saved graphs are shared by every thread on this Host, so "the
+   * latest" could be one another thread saved a moment ago.
+   */
+  graphVersion: number;
+  request: string;
+  /** The same caller and key always name the same run, so a repeated call starts nothing new. */
+  runKey: string;
+  directory: string;
+  /** The caller's own directory. The run must work inside it. */
+  callerDirectory: string;
+  /**
+   * Whether the caller may already run any command without being asked. A command step runs in
+   * a shell as the daemon's user, so a run must not hand a thread more than it has.
+   */
+  callerRunsCommandsFreely: boolean;
+  /**
+   * What the run works on, when only one run on one Host may. The run takes the lock before it
+   * starts and gives it back when it ends.
+   */
+  workItem?: WorkItem;
+  /** Paths from the repository's root that the run plans to change. */
+  expectedFiles?: string[];
+}
+
+export type StartRunVerdict =
+  | { kind: "started"; runId: string; graphVersion: number }
+  | { kind: "already"; runId: string }
+  | { kind: "refused"; reason: string };
+
+export interface RunView {
+  runId: string;
+  graph: { id: string; version: number };
+  request: string;
+  /** Null while the run is at work or waiting. */
+  ended: string | null;
+  paused: boolean;
+  stopPressed: boolean;
+  atWork: { step: string; ticket: Ticket; link: StepLink | null }[];
+  /** Places where the run waits for Your answer. */
+  waitingForYou: { place: string; step: string | null }[];
+  moves: number;
+}
+
+export type StopRunVerdict = { kind: "stopping" } | { kind: "refused"; reason: string };
+
+export interface StepThread {
+  agentId: string;
+  labels: Record<string, string>;
+}
+
+export interface StepFinish {
+  outcome: string;
+  summary: string;
+  values: StepResult["values"];
+  commit: string | null;
+}
+
+export type StepFinishVerdict =
+  | { kind: "accepted" }
+  | { kind: "already"; outcome: string }
+  | { kind: "refused"; reason: string };
+
+export interface RunService {
+  saveGraph(draft: unknown): Promise<SaveVerdict>;
+  startRun(input: StartRunInput): Promise<StartRunVerdict>;
+  /** Null when the caller did not start the run and does no step of it. */
+  viewRun(runId: string, caller: StepThread): Promise<RunView | null>;
+  stopRun(runId: string, callerAgentId: string): Promise<StopRunVerdict>;
+  finishStep(thread: StepThread, finish: StepFinish): Promise<StepFinishVerdict>;
+  /** After a daemon start: carries on every run that had not ended. Never throws. */
+  recover(): Promise<void>;
+  /** Before a daemon shutdown. Runs carry on from their records at the next start. */
+  close(): Promise<void>;
+}
+
+/**
+ * How long to wait before making again what could not be made for a run. After the last wait the
+ * run is left as it is until the daemon next starts.
+ */
+const TRY_AGAIN_AFTER_MS = [5_000, 30_000, 2 * 60_000, 10 * 60_000, 30 * 60_000];
+
+function scheduleTimer(delayMs: number, work: () => void): () => void {
+  const timer = setTimeout(work, delayMs);
+  timer.unref();
+  return () => clearTimeout(timer);
+}
+
+/** A run that ended longer ago than this has nothing left to close. */
+const CLOSE_AGAIN_FOR_MS = 24 * 60 * 60 * 1000;
+const SHUTTING_DOWN = "Vorteo is shutting down. Try again once it is back.";
+/** How long to wait before asking again whether a run still holds its lock. */
+const ASK_CLAIM_AGAIN_MS = 5 * 60_000;
+
+/** Why this caller may not start this graph as asked. Null when it may. */
+function whyNotStart(graph: SavedGraph, input: StartRunInput): string | null {
+  const unplanned = (input.expectedFiles ?? []).find(
+    (file) => !plannedFileSchema.safeParse(file).success,
+  );
+  if (unplanned !== undefined) return `"${unplanned}" is not a path from the repository's root.`;
+  const commands = commandSteps(graph);
+  if (commands.length && !input.callerRunsCommandsFreely) {
+    return `These steps run commands, which this thread may not do without being asked: ${commands.join(", ")}.`;
+  }
+  const undoable = stepsWithoutDoer(graph);
+  if (undoable.length) return `This Vorteo cannot yet do these steps: ${undoable.join(", ")}.`;
+  return null;
+}
+
+/** How long a shutdown waits for a lock call that is under way. */
+const CLOSE_LOCKS_WITHIN_MS = 5_000;
+
+function shutdownLimit(): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, CLOSE_LOCKS_WITHIN_MS).unref();
+  });
+}
+
+function claimOf(run: RunStart): RunClaim | null {
+  return run.workItem ? { runId: run.runId, item: run.workItem } : null;
+}
+
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function runIdFor(callerAgentId: string, runKey: string): string {
+  const digest = createHash("sha256").update(`${callerAgentId}\n${runKey}`).digest("hex");
+  return `run-${digest.slice(0, 32)}`;
+}
+
+/**
+ * The directory as the disk has it, when it is inside the parent as the disk has that. Null
+ * otherwise. The run keeps this path, so a link changed later cannot lead it outside.
+ */
+async function pathInside(directory: string, parent: string): Promise<string | null> {
+  try {
+    const [inner, outer] = await Promise.all([realpath(directory), realpath(parent)]);
+    return inner === outer || inner.startsWith(outer + path.sep) ? inner : null;
+  } catch {
+    // A directory that does not exist, or cannot be read, is inside nothing.
+    return null;
+  }
+}
+
+function sameTicket(left: Ticket, right: Ticket): boolean {
+  return left.place === right.place && left.try === right.try && left.attempt === right.attempt;
+}
+
+function linkOf(moves: Move[], ticket: Ticket): StepLink | null {
+  for (const move of moves) {
+    if (move.move === "started" && sameTicket(move.ticket, ticket)) return move.link;
+  }
+  return null;
+}
+
+function openQuestionPlaces(moves: Move[]): string[] {
+  const open = new Set<string>();
+  for (const move of moves) {
+    if (move.move === "asked-you") open.add(move.place);
+    if (move.move === "you-answered") open.delete(move.place);
+  }
+  return [...open];
+}
+
+function isPaused(moves: Move[]): boolean {
+  let paused = false;
+  for (const move of moves) {
+    if (move.move === "paused") paused = true;
+    if (move.move === "resumed") paused = false;
+  }
+  return paused;
+}
+
+export function createRunService(options: RunServiceOptions): RunService {
+  const { home, now, onProblem, schedule = scheduleTimer } = options;
+  const overlap = options.overlap ?? createNoOverlapCheck();
+  const tries = new Map<string, number>();
+  const waiting = new Map<string, () => void>();
+  /** Runs whose lock could not be read, and the way to call off asking again. */
+  const unsure = new Map<string, () => void>();
+  /** When a run's lock first could not be read, by this daemon's clock. */
+  const unsureSince = new Map<string, number>();
+  /**
+   * Runs known, by this daemon, to hold their lock now. A run that names a work item begins and
+   * looks at steps only while it is here. After a restart it is empty until each lock is read.
+   */
+  const holding = new Set<string>();
+  /** Start calls under way for a run that takes a lock, so the same call made twice is one. */
+  const startingRuns = new Map<string, Promise<StartRunVerdict>>();
+  const graphs = createGraphStore({ home, actions: options.actions });
+  const records = createRunRecordStore({ home, now });
+  let closed = false;
+
+  // The ports report to the driver, and the driver is built from the ports.
+  let driver: RunDriver | null = null;
+  const built = (): RunDriver => {
+    if (!driver) throw new Error("The run driver is not ready.");
+    return driver;
+  };
+  const report: RunReport = {
+    finish: (...args) => built().finish(...args),
+    trouble: (...args) => built().trouble(...args),
+    answer: (...args) => built().answer(...args),
+    stop: (...args) => built().stop(...args),
+  };
+  const facts: RunFacts = {
+    loadGraph: (id, version) => graphs.load(id, version),
+    async isOpen(runId, ticket) {
+      const { start, moves } = await records.read(runId);
+      const { open } = decide(await graphs.load(start.graph.id, start.graph.version), moves);
+      return open.some((candidate) => sameTicket(candidate, ticket));
+    },
+    async threadOfStep(runId, stepName) {
+      const { start, moves } = await records.read(runId);
+      const graph = await graphs.load(start.graph.id, start.graph.version);
+      const threads = moves.flatMap((move) =>
+        move.move === "started" &&
+        move.link.kind === "thread" &&
+        stepAt(graph, move.ticket.place)?.name === stepName
+          ? [move.link.agentId]
+          : [],
+      );
+      return threads.at(-1) ?? null;
+    },
+  };
+  const outside = options.outside(report, records.stepDirectory, facts);
+  const locks = createRunLocks({
+    claimsFor: options.claimsFor ?? (() => null),
+    now,
+    onLost(claim) {
+      holding.delete(claim.runId);
+      // The move is what ends the run. Should it not be written, the next recovery reads the
+      // claim again and writes it then.
+      built()
+        .loseClaim(claim.runId)
+        .catch((error: unknown) => failed(claim.runId, error));
+    },
+    onProblem: (claim, error) => onProblem({ kind: "claim-problem", runId: claim.runId, error }),
+  });
+  const ports = createRunPorts({
+    loadGraph: (id, version) => graphs.load(id, version),
+    doers: outside.doers,
+    questions: outside.questions,
+  });
+  driver = createRunDriver({
+    store: records,
+    ports: {
+      ...ports,
+      async runEnded(run, end) {
+        try {
+          await ports.runEnded(run, end);
+        } finally {
+          // Given back whatever else failed, and again after a restart: a lock already given
+          // back stays so. An ended run must never go on renewing.
+          holding.delete(run.runId);
+          const claim = claimOf(run);
+          if (claim) await locks.release(claim);
+        }
+      },
+    },
+    onError: (runId, error) => failed(runId, error),
+    mayWork: (run) => !run.workItem || holding.has(run.runId),
+  });
+  const runs = driver;
+
+  /**
+   * A move is on disk and what follows from it could not be made: a question not asked, a step
+   * not stopped. Nothing else would make it again before the next daemon start, so the run would
+   * sit waiting for an answer nobody was asked for.
+   */
+  function failed(runId: string, error: unknown): void {
+    onProblem({ kind: "run-failed", runId, error });
+    const tried = tries.get(runId) ?? 0;
+    if (closed || !runId || waiting.has(runId) || tried >= TRY_AGAIN_AFTER_MS.length) return;
+    tries.set(runId, tried + 1);
+    waiting.set(
+      runId,
+      schedule(TRY_AGAIN_AFTER_MS[tried], () => {
+        waiting.delete(runId);
+        if (closed) return;
+        tryAgain(runId, tried + 1).catch((again: unknown) => failed(runId, again));
+      }),
+    );
+  }
+
+  /**
+   * The waits count failures in a row. Once everything owed has been made, the next failure is a
+   * new one and starts from the shortest wait. A failure while this is still at work is counted
+   * by `failed` first, and then the count is left alone.
+   */
+  async function tryAgain(runId: string, tried: number): Promise<void> {
+    await recoverRun(runId);
+    await runs.settled(runId);
+    if (tries.get(runId) === tried && !waiting.has(runId)) tries.delete(runId);
+  }
+
+  /** Takes the lock a run needs before it starts. Returns why not, or null once it is held. */
+  async function takeClaim(claim: RunClaim, files: string[]): Promise<string | null> {
+    try {
+      // Asked first, so a run that would wait takes no lock. It is advice: two runs that ask at
+      // the same moment can both be told nothing overlaps.
+      const clash = files.length ? await overlap.check({ item: claim.item, files }) : null;
+      if (clash?.kind === "overlap") {
+        return `Other work under way plans to change the same files: ${clash.files.join(", ")}.`;
+      }
+      const verdict = await locks.take(claim);
+      if (verdict.kind === "taken") {
+        holding.add(claim.runId);
+        return null;
+      }
+      if (verdict.kind === "refused") return verdict.reason;
+      return "Another run, or another Host, is already at work on this.";
+    } catch (error) {
+      // Not known is not held: nothing starts on a lock that may be somebody else's.
+      return `The lock on this work could not be taken: ${messageOf(error)}`;
+    }
+  }
+
+  async function readRun(runId: string) {
+    try {
+      return await records.read(runId);
+    } catch (error) {
+      if (error instanceof RunNotFoundError) return null;
+      throw error;
+    }
+  }
+
+  async function recoverRun(runId: string): Promise<void> {
+    const record = await records.read(runId);
+    const graph = await graphs.load(record.start.graph.id, record.start.graph.version);
+    const { ended } = decide(graph, record.moves);
+    if (ended !== null) {
+      const endedAt = record.moves.findLast((move) => move.move === "ended")?.at;
+      const age = endedAt ? now().getTime() - Date.parse(endedAt) : 0;
+      // A step still to be stopped is stopped however long ago the run ended.
+      if (age > CLOSE_AGAIN_FOR_MS && !stopsOwed(record.moves).length) return;
+    } else {
+      const claim = claimOf(record.start);
+      const lost = record.moves.some((move) => move.move === "claim-lost");
+      if (claim && !lost) await confirmClaim(claim);
+    }
+    await runs.recover(runId);
+  }
+
+  /**
+   * Finds out whether the run still holds its lock before it carries on. Held: it is renewed from
+   * here on. Lost: the run ends. Not known, as when GitHub does not answer: the run begins no
+   * step and looks at none, and this asks again until it knows. Once it has not known for as long
+   * as a claim lasts, nothing can have renewed the claim, so it has run out and the run ends.
+   */
+  async function confirmClaim(claim: RunClaim): Promise<void> {
+    const { runId } = claim;
+    if (holding.has(runId)) return;
+    let held: boolean;
+    try {
+      held = await locks.resume(claim);
+    } catch (error) {
+      onProblem({ kind: "claim-problem", runId, error });
+      const since = unsureSince.get(runId) ?? now().getTime();
+      unsureSince.set(runId, since);
+      if (now().getTime() - since >= CLAIM_TTL_MS) {
+        unsureSince.delete(runId);
+        await runs.loseClaim(runId);
+        return;
+      }
+      if (closed || unsure.has(runId)) return;
+      unsure.set(
+        runId,
+        schedule(ASK_CLAIM_AGAIN_MS, () => {
+          unsure.delete(runId);
+          if (closed) return;
+          recoverRun(runId).catch((again: unknown) => failed(runId, again));
+        }),
+      );
+      return;
+    }
+    unsureSince.delete(runId);
+    if (held) holding.add(runId);
+    else await runs.loseClaim(runId);
+  }
+
+  /** The same start call made twice at once is one start, so only one of them takes the lock. */
+  function startHolding(start: RunStart, claim: RunClaim): Promise<StartRunVerdict> {
+    const { runId } = claim;
+    const pending = startingRuns.get(runId);
+    if (pending) {
+      return pending.then((verdict) =>
+        verdict.kind === "started" ? { kind: "already", runId } : verdict,
+      );
+    }
+    const work = takeAndStart(start, claim);
+    startingRuns.set(runId, work);
+    const clear = (): void => {
+      if (startingRuns.get(runId) === work) startingRuns.delete(runId);
+    };
+    void work.then(clear, clear);
+    return work;
+  }
+
+  async function takeAndStart(start: RunStart, claim: RunClaim): Promise<StartRunVerdict> {
+    const { runId } = claim;
+    // Before the lock is asked for: a repeated call must not take a lock for a run that ended.
+    if (await runExists(runId)) return { kind: "already", runId };
+    const refusal = await takeClaim(claim, start.expectedFiles ?? []);
+    if (refusal) return { kind: "refused", reason: refusal };
+    try {
+      await runs.start(start);
+    } catch (error) {
+      // A run that is at work under this id holds this same claim, so it keeps it. In every
+      // other case the claim taken here has no run, and is given back.
+      const live = error instanceof RunAlreadyExistsError && (await isAtWork(runId));
+      if (!live) {
+        holding.delete(runId);
+        await locks.release(claim).catch((problem: unknown) => {
+          onProblem({ kind: "claim-problem", runId, error: problem });
+        });
+      }
+      if (error instanceof RunAlreadyExistsError) return { kind: "already", runId };
+      throw error;
+    }
+    return { kind: "started", runId, graphVersion: start.graph.version };
+  }
+
+  /** True also for a record that cannot be read: a run was made under this id. */
+  async function runExists(runId: string): Promise<boolean> {
+    try {
+      await records.read(runId);
+      return true;
+    } catch (error) {
+      return !(error instanceof RunNotFoundError);
+    }
+  }
+
+  /** Whether the run can be read and has not ended. */
+  async function isAtWork(runId: string): Promise<boolean> {
+    try {
+      const { start, moves } = await records.read(runId);
+      return decide(await graphs.load(start.graph.id, start.graph.version), moves).ended === null;
+    } catch {
+      return false;
+    }
+  }
+
+  return {
+    async saveGraph(draft) {
+      return graphs.save(draft);
+    },
+
+    async startRun(input) {
+      const { callerAgentId, graphId, graphVersion, request, runKey } = input;
+      if (closed) return { kind: "refused", reason: SHUTTING_DOWN };
+      if (!path.isAbsolute(input.directory)) {
+        return { kind: "refused", reason: "The directory must be a full path." };
+      }
+      const directory = await pathInside(input.directory, input.callerDirectory);
+      if (directory === null) {
+        return { kind: "refused", reason: "A run must work inside your own directory." };
+      }
+      if (!runKey.trim()) return { kind: "refused", reason: "Give the run a key." };
+      const graph = await graphs.load(graphId, graphVersion).catch(() => null);
+      if (!graph) {
+        return {
+          kind: "refused",
+          reason: `No graph is saved as "${graphId}" version ${graphVersion}.`,
+        };
+      }
+      const reason = whyNotStart(graph, input);
+      if (reason) return { kind: "refused", reason };
+      const runId = runIdFor(callerAgentId, runKey);
+      // Planned files are kept only with a work item, which no Host can supply yet. A run
+      // without one is stored exactly as before, so an older daemon can still read it.
+      const { workItem, expectedFiles = [] } = input;
+      const start: RunStart = {
+        format: 1,
+        runId,
+        startedAt: now().toISOString(),
+        request,
+        directory,
+        fromCommit: null,
+        startedBy: { agentId: callerAgentId },
+        inner: null,
+        graph: { id: graph.id, version: graph.version },
+        spendingLimitTokens: graph.spendingLimitTokens,
+        ...(workItem ? { workItem } : {}),
+        ...(workItem && expectedFiles.length ? { expectedFiles } : {}),
+      };
+      if (workItem) return startHolding(start, { runId, item: workItem });
+      try {
+        await runs.start(start);
+      } catch (error) {
+        if (error instanceof RunAlreadyExistsError) return { kind: "already", runId };
+        throw error;
+      }
+      return { kind: "started", runId, graphVersion: graph.version };
+    },
+
+    async viewRun(runId, caller) {
+      const record = await readRun(runId);
+      if (!record) return null;
+      const startedIt = record.start.startedBy.agentId === caller.agentId;
+      // The record must know the thread. A label alone is not enough to look at a run.
+      const doesAStep = record.moves.some(
+        (move) =>
+          move.move === "started" &&
+          move.link.kind === "thread" &&
+          move.link.agentId === caller.agentId,
+      );
+      if (!startedIt && !doesAStep) return null;
+      const { start, moves } = record;
+      const graph = await graphs.load(start.graph.id, start.graph.version);
+      const { ended, open } = decide(graph, moves);
+      return {
+        runId,
+        graph: start.graph,
+        request: start.request,
+        ended,
+        paused: isPaused(moves),
+        stopPressed: moves.some((move) => move.move === "stop-pressed"),
+        atWork: open.map((ticket) => ({
+          step: stepAt(graph, ticket.place)?.name ?? ticket.place,
+          ticket,
+          link: linkOf(moves, ticket),
+        })),
+        waitingForYou: openQuestionPlaces(moves).map((place) => ({
+          place,
+          step: stepAt(graph, place)?.name ?? null,
+        })),
+        moves: moves.length,
+      };
+    },
+
+    async stopRun(runId, callerAgentId) {
+      if (closed) return { kind: "refused", reason: SHUTTING_DOWN };
+      const record = await readRun(runId);
+      if (!record || record.start.startedBy.agentId !== callerAgentId) {
+        return { kind: "refused", reason: "Only the thread that started a run can stop it." };
+      }
+      await runs.stop(runId);
+      return { kind: "stopping" };
+    },
+
+    async finishStep(thread, finish) {
+      if (closed) return { kind: "refused", reason: SHUTTING_DOWN };
+      const runId = thread.labels[GRAPH_RUN_LABEL];
+      const ticket = ticketOfLabel(thread.labels[GRAPH_TICKET_LABEL]);
+      if (!runId || !ticket) {
+        return { kind: "refused", reason: "This thread is not doing a step of a run." };
+      }
+      const record = await readRun(runId);
+      if (!record) return { kind: "refused", reason: "The run of this step no longer exists." };
+      // The labels are the daemon's own. The record must agree with them once it knows the thread.
+      const link = linkOf(record.moves, ticket);
+      if (link && !(link.kind === "thread" && link.agentId === thread.agentId)) {
+        return { kind: "refused", reason: "Another thread is doing this step." };
+      }
+      const verdict: FinishVerdict = await runs.finish(runId, {
+        ticket,
+        outcome: finish.outcome,
+        result: {
+          summary: finish.summary,
+          values: finish.values,
+          commit: finish.commit,
+          attachments: [],
+        },
+      });
+      if (verdict.kind === "accepted") return { kind: "accepted" };
+      if (verdict.kind === "already") {
+        return { kind: "already", outcome: verdict.finished.outcome };
+      }
+      return verdict;
+    },
+
+    async recover() {
+      try {
+        const { runs: runIds, damaged } = await records.list();
+        for (const { runId, problem } of damaged)
+          onProblem({ kind: "run-damaged", runId, problem });
+        await Promise.all(
+          runIds.map(async (runId) => {
+            try {
+              await recoverRun(runId);
+            } catch (error) {
+              failed(runId, error);
+            }
+          }),
+        );
+      } catch (error) {
+        onProblem({ kind: "run-failed", runId: "", error });
+      }
+    },
+
+    async close() {
+      closed = true;
+      for (const callOff of [...waiting.values(), ...unsure.values()]) callOff();
+      holding.clear();
+      waiting.clear();
+      unsure.clear();
+      await outside.close();
+      // Stops renewing and gives nothing back, so the next daemon finds the locks still held.
+      // It waits for calls under way, and a remote that never answers must not hold up a shutdown.
+      await Promise.race([locks.close(), shutdownLimit()]);
+    },
+  };
+}

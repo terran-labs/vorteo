@@ -18,6 +18,7 @@ import { ACCOUNT_READING_MAX_AGE_MS } from "../../factory/project/account-choice
 import { safeProviderType } from "../../system-project/launch-selection.js";
 import { isGatewayAccount } from "../account-order/paid-usage.js";
 import { NATURAL_RESET_WAIT_MS } from "../account-order/walk.js";
+import type { LaunchUsageLimits } from "./model-windows.js";
 
 const GOOGLE_MAX_AGE_MS =
   ANTIGRAVITY_MIN_POLL_INTERVAL_MS + HISTORY_SAMPLE_INTERVAL_MS + ANTIGRAVITY_USAGE_TIMEOUT_MS;
@@ -32,9 +33,7 @@ interface UsageFilter {
   accountId?: string;
 }
 
-// The current manager reports account holds. The scoped worker picker also supplies
-// thirdParty. Follow up by using its shared LaunchUsageLimits type once integrated.
-type UsageLimit = string | { account?: string; thirdParty?: string };
+type UsageLimit = string | LaunchUsageLimits;
 
 interface UsageInput extends UsageFilter {
   accountIds: readonly string[];
@@ -56,6 +55,8 @@ interface QuotaWindows {
 
 interface Sample extends QuotaWindows {
   ageMs: number | null;
+  /** The numbers are the last known ones: the reading is old or its refresh was throttled. */
+  stale: boolean;
   holdUntil: string | null;
   reason: string | null;
   source: string | null;
@@ -88,7 +89,16 @@ function summarizeQuota(readings: readonly Sample[], nowMs: number) {
     : Math.max(...readings.map((r) => r.ageMs ?? 0));
   const sources = new Set(readings.map((r) => r.source));
   const source = sources.size === 1 ? readings[0]?.source : "mixed";
-  const summary = { fiveHour, weekly, weeklyHeadroomPct, holdUntil, ageMs, source };
+  const stale = readings.find((reading) => reading.stale);
+  const summary = {
+    fiveHour,
+    weekly,
+    weeklyHeadroomPct,
+    holdUntil,
+    ageMs,
+    source,
+    stale: stale !== undefined,
+  };
   if (readings.some((reading) => reading.reason === "signed_out")) {
     return { ...summary, status: "unknown", reason: "signed_out" };
   }
@@ -109,6 +119,8 @@ function summarizeQuota(readings: readonly Sample[], nowMs: number) {
       reason: missing?.reason ?? "no_weekly_window",
     };
   }
+  // Last known numbers stay visible with their age, but do not vouch for the account now.
+  if (stale) return { ...summary, status: "unknown", reason: stale.reason };
   // No threshold below 100 percent: an account is used until it is used up.
   return { ...summary, status: "ok", reason: null };
 }
@@ -123,6 +135,57 @@ function activeHold(limit: UsageLimit | undefined, group: ModelGroup | null, now
     if (reset > until) until = reset;
   }
   return until > nowMs ? new Date(until).toISOString() : null;
+}
+
+interface ModelCap extends WindowReading {
+  modelFamily: string;
+  lengthMs: number | null | undefined;
+  /** Set when a refused turn, not a usage reading, reported the cap. */
+  source?: "usage_hold";
+}
+
+/**
+ * A thread stopped at one model family's limit holds that family, not the account. It shows as
+ * that family's cap, used up until the reset, unless the reading already says so.
+ */
+function heldModelCaps(
+  limit: UsageLimit | undefined,
+  measured: readonly ModelCap[],
+  nowMs: number,
+): ModelCap[] {
+  const families = typeof limit === "object" ? (limit.claudeFamilies ?? {}) : {};
+  return Object.entries(families).flatMap(([modelFamily, resetsAt]) => {
+    const known = measured.some(
+      (cap) => cap.modelFamily === modelFamily && cap.utilizationPct >= 100,
+    );
+    if (known || !(Date.parse(resetsAt) > nowMs)) return [];
+    return [{ modelFamily, lengthMs: null, utilizationPct: 100, resetsAt, source: "usage_hold" }];
+  });
+}
+
+/** Each Claude model family's own allowance, from the reading and from family holds. */
+function readModelCaps(
+  windows: readonly ProviderUsageWindow[],
+  limit: UsageLimit | undefined,
+  nowMs: number,
+): ModelCap[] {
+  const measured: ModelCap[] = windows.flatMap((window) => {
+    if (!window.claudeModelFamily) return [];
+    const value = readWindow(window, nowMs);
+    if (!value) return [];
+    const lengthMs = window.lengthMs ?? windowLengthFromName(window);
+    return [{ modelFamily: window.claudeModelFamily, lengthMs, ...value }];
+  });
+  return [...measured, ...heldModelCaps(limit, measured, nowMs)];
+}
+
+/** The account has room, but not for every model: modelCaps names the used-up ones. */
+function withModelCapReason<T extends { status: string; reason: string | null | undefined }>(
+  summary: T,
+  modelCaps: readonly ModelCap[],
+): T {
+  const capped = modelCaps.some((cap) => cap.utilizationPct >= 100);
+  return summary.status === "ok" && capped ? { ...summary, reason: "model_cap" } : summary;
 }
 
 function mostUsed(windows: readonly (WindowReading | null)[]) {
@@ -163,14 +226,9 @@ function sampleMetadata(
   gateway: boolean,
   nowMs: number,
 ) {
-  if (gateway) return { ageMs: null, reason: "gateway", source: null, reading: null };
-  if (!snapshot || !raw)
-    return {
-      ageMs: null,
-      reason: snapshot ? "no_reading" : "cold_cache",
-      source: null,
-      reading: null,
-    };
+  const none = { ageMs: null, source: null, reading: null, stale: false };
+  if (gateway) return { ...none, reason: "gateway" };
+  if (!snapshot || !raw) return { ...none, reason: snapshot ? "no_reading" : "cold_cache" };
   const age = nowMs - Date.parse(raw.fetchedAt ?? snapshot.fetchedAt);
   const ageMs = Number.isFinite(age) && age >= 0 ? age : null;
   const maxAge = provider === "antigravity" ? GOOGLE_MAX_AGE_MS : ACCOUNT_READING_MAX_AGE_MS;
@@ -178,13 +236,17 @@ function sampleMetadata(
   const source = observed ? "from_limit_message" : "provider";
   const markedSignedOut = "signedOutSince" in raw && typeof raw.signedOutSince === "string";
   if (raw.authRecovery || markedSignedOut) {
-    return { ageMs, reason: "signed_out", source, reading: null };
+    return { ageMs, reason: "signed_out", source, reading: null, stale: false };
   }
-  if (raw.status !== "available") return { ageMs, reason: "unavailable", source, reading: null };
-  if (ageMs === null || ageMs > maxAge) return { ageMs, reason: "stale", source, reading: null };
+  if (raw.status !== "available")
+    return { ageMs, reason: "unavailable", source, reading: null, stale: false };
+  if (ageMs === null) return { ageMs, reason: "stale", source, reading: null, stale: false };
+  // An old reading, or one a throttled refresh could not replace, keeps its numbers. A window
+  // whose reset has passed is dropped when it is read, so only numbers still in force remain.
+  if (ageMs > maxAge) return { ageMs, reason: "stale", source, reading: raw, stale: true };
   if (raw.details?.some((detail) => detail.id.endsWith("-rate-limited")))
-    return { ageMs, reason: "rate_limited", source, reading: null };
-  return { ageMs, source, reason: null, reading: raw };
+    return { ageMs, reason: "rate_limited", source, reading: raw, stale: true };
+  return { ageMs, source, reason: null, reading: raw, stale: false };
 }
 
 function balances(provider: string, reading: ProviderUsage | null, nowMs: number) {
@@ -230,7 +292,7 @@ export function summarizeAccountUsage(input: UsageInput) {
     const provider = isValidProviderId(resolvedProvider) ? resolvedProvider : accountId;
     if (input.provider !== undefined && input.provider !== provider) continue;
     const gateway = isGatewayAccount(accountId, settings);
-    const { reading, ageMs, reason, source } = sampleMetadata(
+    const { reading, ageMs, reason, source, stale } = sampleMetadata(
       snapshot,
       readings.get(accountId),
       provider,
@@ -238,19 +300,7 @@ export function summarizeAccountUsage(input: UsageInput) {
       nowMs,
     );
     const windows = reading?.windows ?? [];
-    const modelCaps = windows.flatMap((window) => {
-      if (!window.claudeModelFamily) return [];
-      const value = readWindow(window, nowMs);
-      if (!value) return [];
-      const lengthMs = window.lengthMs ?? windowLengthFromName(window);
-      return [
-        {
-          modelFamily: window.claudeModelFamily,
-          lengthMs,
-          ...value,
-        },
-      ];
-    });
+    const modelCaps = readModelCaps(windows, input.limits?.get(accountId), nowMs);
     const generalWindows = windows.filter(({ claudeModelFamily, id }) => {
       if (provider === "claude")
         return !claudeModelFamily && (id === "five_hour" || id === "weekly");
@@ -270,6 +320,7 @@ export function summarizeAccountUsage(input: UsageInput) {
       const quota: Sample = {
         ...measured,
         ageMs,
+        stale,
         source,
         reason,
         holdUntil: activeHold(input.limits?.get(accountId), modelGroup, nowMs),
@@ -287,7 +338,7 @@ export function summarizeAccountUsage(input: UsageInput) {
         accountId,
         provider,
         modelGroup,
-        ...summarizeQuota([quota], nowMs),
+        ...withModelCapReason(summarizeQuota([quota], nowMs), modelCaps),
         modelCaps,
         ...balances(provider, reading, nowMs),
       });

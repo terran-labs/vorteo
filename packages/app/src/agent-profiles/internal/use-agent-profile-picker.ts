@@ -474,7 +474,7 @@ export function useAgentProfilePicker(
             destinationServerId,
             destinationProject,
             destinationDirectory,
-            workspaceName: sourceWorkspace?.name ?? "New workspace",
+            workspaceName: sourceWorkspace?.name ?? "New thread",
             idempotencyKey: generateMessageId(),
           });
         } catch (error) {

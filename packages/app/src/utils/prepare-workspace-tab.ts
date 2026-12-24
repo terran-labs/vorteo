@@ -1,6 +1,7 @@
 import { generateDraftId } from "@/stores/draft-keys";
 import { buildWorkspaceTabPersistenceKey, type WorkspaceTabTarget } from "@/workspace-tabs/model";
 import type { WorkspaceTabPlacement } from "@/stores/workspace-layout-actions";
+import type { WorkspaceTabSlot } from "@/workspace-tabs/navigation-slot";
 
 export interface PrepareWorkspaceTabInput {
   serverId: string;
@@ -8,6 +9,7 @@ export interface PrepareWorkspaceTabInput {
   target: WorkspaceTabTarget;
   pin?: boolean;
   placement?: WorkspaceTabPlacement;
+  slot?: WorkspaceTabSlot;
 }
 
 export interface PrepareWorkspaceTabDeps {
@@ -17,6 +19,7 @@ export interface PrepareWorkspaceTabDeps {
     intent: "reveal";
     pin?: boolean;
     placement?: WorkspaceTabPlacement;
+    slot?: WorkspaceTabSlot;
   }) => string | null;
 }
 
@@ -44,5 +47,6 @@ export function prepareWorkspaceTab(
     intent: "reveal",
     pin: input.pin === true && target.kind === "agent",
     placement: input.placement,
+    ...(input.slot ? { slot: input.slot } : {}),
   });
 }

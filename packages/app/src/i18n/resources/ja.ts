@@ -1024,6 +1024,8 @@ export const ja: TranslationResources = {
           "{{workspaceName}} を復元してエージェントに戻ります。保存されたベース、またはリポジトリのデフォルトブランチから新しいブランチを作成します。",
         unarchiveDescription:
           "{{workspaceName}} はアーカイブされています。再度開くにはアーカイブを解除してください。",
+        keptFiles: "ファイルは残されています。",
+        keptNamedFiles: "ファイルは残されています: {{files}}",
         restoreAction: "復元",
         unarchiveAction: "アーカイブを解除",
         restoringTitle: "ワークスペースを復元中",
@@ -1504,6 +1506,12 @@ export const ja: TranslationResources = {
           deletedLines: "{{count}}行削除",
           unpushedCommit: "{{count}}件の未プッシュコミット",
           unpushedCommits: "{{count}}件の未プッシュコミット",
+          uncommittedFiles: "{{changes}}: {{files}}",
+          ignoredFiles: "Git が無視するファイル: {{files}}",
+          filesAndMore: "{{files}} ほか{{count}}件",
+          detachedCommit: "どのブランチにもないコミット{{count}}件",
+          detachedCommits: "どのブランチにもないコミット{{count}}件",
+          unchecked: "すべてを確認できなかったため、ほかにも失われる可能性があります",
         },
       },
       diff: {
@@ -1741,6 +1749,7 @@ export const ja: TranslationResources = {
   },
   sidebar: {
     factoryCard: en.sidebar.factoryCard,
+    threadFamily: en.sidebar.threadFamily,
     statusGroupAccessibility: "{{label}} グループ",
     statusBucket: {
       unfinished: "未完了",
@@ -1766,6 +1775,7 @@ export const ja: TranslationResources = {
       migratedFromDevTooltip: "インポートした会話",
       pin: "スレッドをピン留め",
       unpin: "スレッドのピン留めを解除",
+      sortAutomatically: "自動で並べ替え",
       archive: "スレッドをアーカイブ",
       archivedTitled: "「{{title}}」をアーカイブしました",
       archived: "スレッドをアーカイブしました",
@@ -3059,6 +3069,9 @@ export const ja: TranslationResources = {
       nextHint:
         "利用可能なアカウントがなければ、記録済みのコンテキストで新しいセッションを開始します。別のプロバイダーに移る場合があります。",
       disabled: "まずアカウントの移動を有効にしてください。",
+      strict: "追加使用量がオフと報告されている場合のみ",
+      strictHint:
+        "Claude は追加使用量の状態を報告しないことがよくあります。オフ：表示のない Pro または Max アカウントにも移動します。オン：追加使用量がオフと表示されたアカウントにのみ移動します。",
       gateways: "従量課金ゲートウェイ",
       never: "使用しない",
       listed: "プロファイルに記載されたもののみ",
@@ -3149,7 +3162,7 @@ export const ja: TranslationResources = {
     },
     plugins: pluginSettings.ja,
     metadataGeneration: {
-      title: "メタデータ生成",
+      title: "スレッドの自動命名",
       description:
         "ワークスペースのタイトル、ブランチ名、コミットメッセージ、プルリクエストの下書きに使用するモデルを選択します",
       selection: "モデル選択",
@@ -3163,10 +3176,10 @@ export const ja: TranslationResources = {
       fallbackHint: "利用できない場合、Vorteo は別の利用可能なモデルを使用します",
       modelHint: "Vorteo はこのモデルを最初に試し、次に他の設定済みモデルを順番に試します。",
       docs: "ドキュメント",
-      saveError: "メタデータ生成を更新できません",
+      saveError: "「スレッドの自動命名」を更新できません",
       writtenBy: "{{account}} の {{model}} が作成",
       writtenByAccount: "{{account}} が作成",
-      namesSource: "名前は「メタデータ生成」で設定したモデルが作成します",
+      namesSource: "名前は「スレッドの自動命名」で設定したモデルが作成します",
       change: "変更",
     },
     voice: {
@@ -3736,6 +3749,10 @@ export const ja: TranslationResources = {
           title: "ブロック中の作業をレビュー",
           hint: "既定ではオフです。未完了の作業を残してスレッドが停止すると短いレビューを行い、効果がある間だけ繰り返します。",
           info: "ブロック中または進行中のタスクを残してスレッドが停止し、再開のきっかけが何も設定されていない場合、約5分後に未完了の作業を確認して続行するよう促す短いメッセージを送ります。レビューで何かが変わった場合に限り、約15分後と約30分後にあと2回まで続きます。その後は、誰かがスレッドにメッセージを送るまでレビューを停止します。\n\n各レビューはスレッドの会話を再開するため、プロバイダーのプロンプトキャッシュが切れた後には実行されません。レビューは1スレッドあたり1日最大6回、インストール全体で1時間あたり最大12回です。\n\n未回答の質問またはあなたのレビューを待っている項目はスキップされます。回答するとスレッドが再開します。",
+        },
+        typedQuestions: {
+          title: "返信に書かれた質問を見つける",
+          hint: "既定ではオフです。エージェントが返信の中だけで質問した場合、未回答の質問に追加します。モデルの短い呼び出しは1ターンにつき最大1回です。",
         },
       },
       workspaces: {

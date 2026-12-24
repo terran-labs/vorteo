@@ -478,7 +478,7 @@ function applyOrdinaryPatch(state: SidebarState, patch: SidebarStatePatch): Side
     ),
   );
   const repaired = normalizeSidebarFolders({ previous: state, patch, next });
-  return applyOrdinaryTreeEdits({ state: repaired, patch });
+  return applyOrdinaryTreeEdits({ state: repaired, patch, spots: state.treeSpots });
 }
 
 /*

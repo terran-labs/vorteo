@@ -5,6 +5,7 @@ import {
   useSidebarListReachReporter,
   useSidebarScrollTopController,
 } from "@/components/sidebar/list-reach";
+import { useOpenThread } from "@/components/sidebar/thread-outline";
 import { SidebarCanExpandContext } from "@/components/sidebar/sidebar-width";
 import { ScrollView } from "@/components/ui/scroll-view";
 import { isWeb } from "@/constants/platform";
@@ -32,7 +33,7 @@ import { buildWorkspaceThreadRows } from "@/utils/workspace-agent-activity";
 import { demoFolderSetupInput, demoFolderView } from "../state/demo-setup";
 import { toFolderSidebarThreads } from "../state/folder-view-threads";
 import { useFolderSetup } from "../state/use-folder-setup";
-import { useFolderSidebar } from "../state/use-folder-sidebar";
+import { FolderSidebarProvider, useFolderSidebar } from "../state/folder-sidebar-provider";
 import { FolderRail } from "./folder-rail";
 import { railFolderChoice } from "./controls-model";
 import { useFolderDialogHost } from "./folder-sidebar-controls";
@@ -188,12 +189,12 @@ function DirectoryList({
  */
 function SidebarScroll({ children }: { children: ReactNode }) {
   const reach = useSidebarListReachReporter();
-  const scrollTop = useSidebarScrollTopController();
+  const { setScrollRef, onScroll } = useSidebarScrollTopController();
   return (
     <ScrollView
-      ref={scrollTop.setScrollRef}
+      ref={setScrollRef}
       style={styles.scroll}
-      onScroll={scrollTop.onScroll}
+      onScroll={onScroll}
       scrollEventThrottle={16}
       onLayout={reach.onLayout}
       onContentSizeChange={reach.onContentSizeChange}
@@ -219,16 +220,19 @@ function DirectoryThread({
 }) {
   const agents = useSessionStore((state) => state.sessions[serverId]?.agents);
   const pending = usePendingArchiveAgentIds(serverId);
+  const workspaceId = agents?.get(agentId)?.workspaceId ?? "";
+  const open = useOpenThread({ serverId, workspaceId });
   const row = useMemo(() => {
-    const workspaceId = agents?.get(agentId)?.workspaceId;
     if (!agents || !workspaceId) return null;
     const rows = buildWorkspaceThreadRows(agents, workspaceId, pending);
     return rows.find((r) => r.agentId === agentId) ?? null;
-  }, [agentId, agents, pending]);
+  }, [agentId, agents, pending, workspaceId]);
   if (row === null) return null;
   return (
     <FolderThreadLine
       serverId={serverId}
+      workspaceId={workspaceId}
+      open={open}
       row={row}
       indentLevel={0}
       placeKey={null}
@@ -337,7 +341,7 @@ const NO_PLACE_NAMES: ReadonlyMap<string, string> = new Map();
 function ignoreRailChoice(): void {}
 
 function MountedFolderRail({ header, footer, workspaceEntries, onExpand }: FolderRailSwitchProps) {
-  const sidebar = useFolderSidebar({ workspaceEntries });
+  const sidebar = useFolderSidebar();
   const placeNames = useProjectNames();
   const entries = useMemo(
     () => folderRailEntries(sidebar.tree, sidebar.marks),
@@ -382,28 +386,35 @@ function MountedFolderRail({ header, footer, workspaceEntries, onExpand }: Folde
 }
 
 /**
- * The folder sidebar's one dialog host, drawn once beside the sidebar, so one request opens one
- * dialog whichever list asked, and a dialog outlives the list collapsing to the rail.
+ * Stands around the sidebar in either form, open or as the rail: it works the folder tree out once
+ * for both and for the dialogs, and draws the one dialog host. One request so opens one dialog
+ * whichever list asked, and a dialog outlives the list collapsing to the rail.
  */
-export function FolderSidebarDialogs({
+export function FolderSidebarHost({
   structure,
   workspaceEntries,
+  children,
 }: {
   structure: SidebarStructure;
   workspaceEntries: ReadonlyMap<string, SidebarWorkspaceEntry>;
+  children: ReactNode;
 }) {
   const active = structure === "folders" && !isDemo();
   useCloseFolderRequestsUnless(active);
-  if (!active) return null;
-  return <MountedFolderDialogs workspaceEntries={workspaceEntries} />;
+  return (
+    <FolderSidebarProvider active={active} workspaceEntries={workspaceEntries}>
+      {children}
+      {active ? <FolderDialogs workspaceEntries={workspaceEntries} /> : null}
+    </FolderSidebarProvider>
+  );
 }
 
-function MountedFolderDialogs({
+function FolderDialogs({
   workspaceEntries,
 }: {
   workspaceEntries: ReadonlyMap<string, SidebarWorkspaceEntry>;
 }) {
-  const sidebar = useFolderSidebar({ workspaceEntries });
+  const sidebar = useFolderSidebar();
   // The one set-up for the folder sidebar. This host is drawn whenever the folder sidebar is, so
   // set-up runs whether the sidebar is collapsed to its rail, in By directory or open.
   const setupInFlight = useFolderSetup({ structure: "folders" });

@@ -441,7 +441,7 @@ const styles = StyleSheet.create((theme) => ({
   container: {
     borderRadius: theme.borderRadius.md,
     borderWidth: 1,
-    borderColor: theme.colors.border,
+    borderColor: theme.colors.controlBorder,
     backgroundColor: theme.colors.surface1,
     overflow: "hidden",
     marginVertical: theme.spacing[1.5],

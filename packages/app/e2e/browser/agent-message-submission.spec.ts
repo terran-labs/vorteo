@@ -38,7 +38,7 @@ import { buildHostWorkspaceRoute } from "@/utils/host-routes";
 import { WORKSPACE_DECK_MAX_MOUNTED_WORKSPACES } from "@/screens/workspace/workspace-deck-retention";
 import { delayBrowserAgentCreatedStatus } from "../support/helpers/new-workspace";
 import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-gate";
-import { gotoAppShell, selectModel } from "../support/helpers/app";
+import { DESKTOP_SETTINGS_URL, gotoAppShell, selectModel } from "../support/helpers/app";
 import { observeTimelineSubscriptions } from "../support/helpers/timeline-delivery";
 import { rememberTimelineRequestCounts } from "../support/helpers/timeline-resume";
 import {
@@ -329,7 +329,7 @@ async function expectRejectedPromptBeforeError(page: Page, prompt: string, error
 async function configureSteerInSettings(page: Page): Promise<void> {
   const modifier = process.platform === "darwin" ? "Meta" : "Control";
   await page.keyboard.press(`${modifier}+Comma`);
-  await expect(page).toHaveURL(/\/settings\/general$/);
+  await expect(page).toHaveURL(DESKTOP_SETTINGS_URL);
   await selectSteerInSettings(page);
 }
 
@@ -341,7 +341,7 @@ async function selectSteerInSettings(page: Page): Promise<void> {
 async function configureInterruptInSettings(page: Page): Promise<void> {
   const modifier = process.platform === "darwin" ? "Meta" : "Control";
   await page.keyboard.press(`${modifier}+Comma`);
-  await expect(page).toHaveURL(/\/settings\/general$/);
+  await expect(page).toHaveURL(DESKTOP_SETTINGS_URL);
   await selectSendBehaviorInSettings(page, "Interrupt", "interrupt");
 }
 
@@ -398,7 +398,7 @@ async function replaySteeredSleepTurnInBrowser(
     await expect(
       page.getByTestId("turn-footer-label").filter({ hasText: "Worked for" }),
     ).toHaveCount(1);
-    await expect(page.getByRole("button", { name: "Fork chat" }).last()).toBeVisible();
+    await expect(page.getByRole("button", { name: "Fork thread" }).last()).toBeVisible();
   } finally {
     gate.restore();
     await agent.cleanup();

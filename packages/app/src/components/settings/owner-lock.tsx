@@ -534,7 +534,8 @@ const styles = StyleSheet.create((theme) => ({
     padding: 2,
     borderRadius: theme.borderRadius.full,
     borderWidth: theme.borderWidth[1],
-    borderColor: theme.colors.border,
+    borderColor: theme.colors.controlBorder,
+    backgroundColor: theme.appearance ? theme.colors.surface2 : "transparent",
   },
   segmentsTouch: { padding: 0, borderWidth: 0 },
   segment: {

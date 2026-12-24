@@ -15,6 +15,7 @@ import { getServerId } from "../support/helpers/server-id";
 import { connectNewWorkspaceDaemonClient } from "../support/helpers/new-workspace";
 import { waitForSettledPosition } from "../support/helpers/sheet-layout";
 import {
+  clickSettingsBackToWorkspace,
   expectSettingsHeader,
   openCompactSettings,
   openHostSection,
@@ -205,7 +206,7 @@ async function openContribution(page: Page, title: string, expectedBody: string)
 }
 
 async function leavePluginSettings(page: Page): Promise<void> {
-  await page.getByRole("button", { name: "Back", exact: true }).click();
+  await clickSettingsBackToWorkspace(page);
   await expect(page).not.toHaveURL(/\/settings\//);
 }
 

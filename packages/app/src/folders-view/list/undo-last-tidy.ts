@@ -7,6 +7,7 @@ export interface UndoLastTidyPorts extends Pick<
   | "waitForAnswer"
   | "isStored"
   | "currentTitle"
+  | "takesPlace"
   | "readState"
   | "newEditId"
   | "whenSetupSettled"
@@ -39,6 +40,7 @@ export async function undoLastTidy(
         state: ports.readState(),
         undo: record,
         currentTitle: ports.currentTitle,
+        takesPlace: ports.takesPlace,
         editId: ports.newEditId(),
         effects: ports.effects,
       });

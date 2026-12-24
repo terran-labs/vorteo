@@ -67,6 +67,7 @@ describe("useNewWorkspaceProjectPicker", () => {
       }),
     );
     expect(result.current.projectPickerOptions.map((option) => option.label)).toEqual([
+      "No project",
       "Local",
       "Remote",
     ]);
@@ -202,7 +203,7 @@ describe("when nothing remembered can be used", () => {
       }),
     );
     expect(result.current.selectedProject).toBeNull();
-    expect(result.current.projectTriggerLabel).toBe("Choose project");
+    expect(result.current.projectTriggerLabel).toBe("No project");
     expect(result.current.selectedSourceDirectory).toBeNull();
   });
 

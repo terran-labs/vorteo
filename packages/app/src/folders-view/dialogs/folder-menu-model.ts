@@ -12,6 +12,7 @@ export type FolderMenuItemId =
   | "collapse"
   | "focus"
   | "project-settings"
+  | "folder-settings"
   | "rename"
   | "move"
   | "pin"
@@ -43,6 +44,8 @@ export function folderMenuItems(input: FolderMenuInput): FolderMenuEntry[] {
   if (input.hasChildren) items.push(input.collapsed ? "expand" : "collapse");
   if (input.canFocus) items.push("focus");
   if (input.projectSettings) items.push("project-settings");
+  // A folder with a directory has that directory's settings.
+  if (input.hasPlace) items.push("folder-settings");
   items.push("rename", "move", input.pinned ? "unpin" : "pin", "set-place");
   if (input.hasPlace) items.push("clear-place");
   if (input.space) items.push("space");

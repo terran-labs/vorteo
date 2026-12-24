@@ -34,7 +34,7 @@ export const settingsStyles = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.surface1,
     borderRadius: theme.borderRadius.lg,
     borderWidth: 1,
-    borderColor: theme.colors.border,
+    borderColor: theme.colors.controlBorder,
     overflow: "hidden",
   },
   row: {

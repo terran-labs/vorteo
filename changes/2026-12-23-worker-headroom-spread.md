@@ -1,7 +1,0 @@
-### Improvements
-
-- Workers a thread starts without naming an account now go to the account with the most room for that model, and a burst of launches is divided across accounts in proportion to their room instead of piling onto the first account in your order. Threads you start yourself still follow your account order, and naming an account still uses that account.
-
-## Maintenance review
-
-Added `create-agent/worker-spread.ts`. For a thread's worker launch through `create_agent` or a session request, on a saved profile with no named account, `spreadWorkerLaunch` reorders the accounts the existing router walks, using the linked-worker picker's per-model candidates (`pickWorkerAccount`, now returned as optional `candidates` on the team account choice). Accounts with a fresh reading and room come first by headroom divided by one more than the workers placed there since that reading (`WorkerSpreadLedger`, in memory, reset by a new reading); unread accounts follow by fewest placed; accounts the picker rules out, including those switched off for automatic placement or outside the quota pool, come last; ties keep the owner's order. The router still applies every existing rule, so out, nearly out, signed-out, turned-off and excluded accounts are skipped as before. Owner-started threads, scheduled runs, owner-picked accounts, pinned accounts, linked-worker dispatch, usage-limit holds, reserve policies and account binding are unchanged. No wire change. README is unchanged.

@@ -76,9 +76,7 @@ export async function closeContextWindowSheet(page: Page): Promise<void> {
 
 /** The fork compact meter opens an accessible dialog, separate from the desktop tooltip. */
 export function contextWindowSheet(page: Page): Locator {
-  return page
-    .getByRole("dialog", { name: "Context window", exact: true })
-    .filter({ visible: true });
+  return page.getByRole("dialog", { name: "Context", exact: true }).filter({ visible: true });
 }
 
 /** Details on either supported layout; scope quota assertions away from the sidebar card. */

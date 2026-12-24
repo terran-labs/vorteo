@@ -561,6 +561,11 @@ test.each([
         JSON.parse(readFileSync(path.join(prepared.release, ".installation-source.json"), "utf8"))
           .sourceCommit,
       ).toBe(sourceCommit);
+      // The daemon reads its commit from this record; the source receipt's shape is unchanged.
+      expect(
+        JSON.parse(readFileSync(path.join(prepared.release, ".build-revision.json"), "utf8"))
+          .sourceCommit,
+      ).toBe(sourceCommit);
       const manifest = JSON.parse(
         readFileSync(path.join(prepared.exported, ".build-manifest.json"), "utf8"),
       );

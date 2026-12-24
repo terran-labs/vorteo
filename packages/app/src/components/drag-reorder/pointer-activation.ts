@@ -22,33 +22,39 @@ export interface DragActivationConstraints {
   touch: PointerActivationConstraint;
 }
 
+/**
+ * How a drag starts on web. A list that takes a `pickup` setting drags whole rows, and a finger on
+ * a row must be able to scroll the list: touch always presses and holds there, and "atOnce" only
+ * lets a mouse pick a row up as soon as it moves. Lists without the setting keep a short hold on
+ * touch, or movement when `touchHold` is false for a dedicated grip that does not scroll.
+ */
 export function getDragActivationConstraints(
-  useDragHandle: boolean,
+  touchHold: boolean,
   config: DragActivationConfig,
 ): DragActivationConstraints {
-  if (config.pickup === "pressAndHold") {
+  const movement = { distance: config.movementDistance };
+  if (config.pickup) {
     const { delayMs, mouseTolerance, touchTolerance } = PRESS_AND_HOLD_PICKUP;
     return {
-      mouse: { delay: delayMs, tolerance: mouseTolerance },
+      mouse:
+        config.pickup === "pressAndHold" ? { delay: delayMs, tolerance: mouseTolerance } : movement,
       touch: { delay: delayMs, tolerance: touchTolerance },
     };
   }
 
-  const movement = { distance: config.movementDistance };
-  const touch = useDragHandle
+  const touch = touchHold
     ? { delay: config.touchHoldDelayMs, tolerance: config.touchHoldTolerance }
     : movement;
 
   return { mouse: movement, touch };
 }
 
+/** Native rows are always under a finger, so both settings arm after the same hold. */
 export function getNativeDragPickup(pickup: DragPickup) {
-  if (pickup === "pressAndHold") {
-    return {
-      armDelayMs: PRESS_AND_HOLD_PICKUP.delayMs,
-      armTolerance: PRESS_AND_HOLD_PICKUP.touchTolerance,
-      menuDelayMs: null,
-    };
-  }
-  return { armDelayMs: 180, armTolerance: 4, menuDelayMs: 450 };
+  const arm = {
+    armDelayMs: PRESS_AND_HOLD_PICKUP.delayMs,
+    armTolerance: PRESS_AND_HOLD_PICKUP.touchTolerance,
+  };
+  // "atOnce" keeps the long-press menu, which opens when the armed row is held still.
+  return { ...arm, menuDelayMs: pickup === "pressAndHold" ? null : 650 };
 }

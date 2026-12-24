@@ -31,6 +31,26 @@ const VARIANT_ICON: Record<Exclude<AlertVariant, "default">, LucideIcon> = {
   error: XCircle,
 };
 
+function alertBorderColor(
+  classic: boolean,
+  variant: string,
+  accentColor: string | null | undefined,
+  neutral: string,
+): string {
+  if (classic) return "transparent";
+  return variant === "success" || !accentColor ? neutral : hexColorWithAlpha(accentColor, 0.5);
+}
+
+function alertFill(
+  classic: boolean,
+  tinted: boolean,
+  accentColor: string | null | undefined,
+  neutral: string,
+): string | null {
+  if (accentColor && (tinted || classic)) return `${accentColor}14`;
+  return classic ? neutral : null;
+}
+
 export function Alert({
   title,
   description,
@@ -42,10 +62,10 @@ export function Alert({
 }: AlertProps) {
   const { theme } = useUnistyles();
   const accentColor = resolveAccentColor(variant, theme);
-  const borderColor =
-    variant === "success" || !accentColor
-      ? theme.colors.border
-      : hexColorWithAlpha(accentColor, 0.5);
+  // Standard themes draw no outline, so the alert is always filled there.
+  const classic = Boolean(theme.appearance);
+  const borderColor = alertBorderColor(classic, variant, accentColor, theme.colors.border);
+  const fill = alertFill(classic, tinted, accentColor, theme.colors.surface2);
 
   const sized = resolveSizeStyles(size);
   const containerStyle = useMemo(
@@ -53,9 +73,9 @@ export function Alert({
       styles.container,
       sized.container,
       { borderColor },
-      tinted && accentColor ? { backgroundColor: `${accentColor}14` } : null,
+      fill ? { backgroundColor: fill } : null,
     ],
-    [sized.container, borderColor, tinted, accentColor],
+    [sized.container, borderColor, fill],
   );
   const titleStyle = [styles.title, sized.text, accentColor ? { color: accentColor } : null];
   const iconSize = ALERT_ICON_SIZE[size];
@@ -150,7 +170,7 @@ const styles = StyleSheet.create((theme) => {
   return {
     container: {
       borderWidth: theme.borderWidth[1],
-      borderColor: theme.colors.border,
+      borderColor: theme.colors.controlBorder,
       backgroundColor: "transparent",
     },
     containerXs: alert.xs.container,

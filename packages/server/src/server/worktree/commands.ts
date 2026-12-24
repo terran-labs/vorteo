@@ -5,7 +5,9 @@ import {
   archiveByScope,
   resolveWorkspaceIdAtPath,
   type ArchiveDependencies,
+  type ArchiveResult,
   type ArchiveScope,
+  type WorktreeFilesPolicy,
 } from "../workspace-archive-service.js";
 import type {
   CreatePaseoWorktreeInput,
@@ -104,12 +106,14 @@ export interface ArchiveCommandInput {
   branchName?: string;
   workspaceId?: string;
   scope?: ArchiveScope["kind"];
+  worktreeFiles?: WorktreeFilesPolicy;
 }
 
 export type ArchiveCommandResult =
   | {
       ok: true;
       removedAgents: string[];
+      directoryLeftBehind?: ArchiveResult["directoryLeftBehind"];
     }
   | {
       ok: false;
@@ -142,11 +146,13 @@ export async function archiveCommand(
     const result = await archiveByScope(dependencies, {
       scope: { kind: "worktree", targetPath },
       requestId: input.requestId,
+      worktreeFiles: input.worktreeFiles,
     });
 
     return {
       ok: true,
       removedAgents: result.archivedAgentIds,
+      ...(result.directoryLeftBehind ? { directoryLeftBehind: result.directoryLeftBehind } : {}),
     };
   }
 
@@ -167,11 +173,13 @@ export async function archiveCommand(
   const result = await archiveByScope(dependencies, {
     scope: { kind: "workspace", workspaceId },
     requestId: input.requestId,
+    worktreeFiles: input.worktreeFiles,
   });
 
   return {
     ok: true,
     removedAgents: result.archivedAgentIds,
+    ...(result.directoryLeftBehind ? { directoryLeftBehind: result.directoryLeftBehind } : {}),
   };
 }
 

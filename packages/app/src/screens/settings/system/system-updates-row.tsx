@@ -25,7 +25,7 @@ const channels = [
   { id: "beta", value: "beta", label: "Beta" },
 ];
 /** App and installation releases share one stable row; receipts stay behind an explicit disclosure. */
-export function SystemUpdatesRow() {
+export function SystemUpdatesRow({ embedded = false }: { embedded?: boolean } = {}) {
   const app = useDesktopAppUpdater();
   const update = useVortonUpdate();
   const owner = useInstallationOwnerClient();
@@ -93,13 +93,17 @@ export function SystemUpdatesRow() {
         disabled={app.isChecking || update.isFetching || actions.check.isPending}
         testID="system-check-updates"
       >
-        Check
+        Check for updates
       </Button>
     ),
     [check, app.isChecking, update.isFetching, actions.check.isPending],
   );
   return (
-    <View testID="system-updates-row" style={settingsStyles.card}>
+    // Inside the status card it is one more divided row; alone it is a card of its own.
+    <View
+      testID="system-updates-row"
+      style={embedded ? settingsStyles.rowBorder : settingsStyles.card}
+    >
       <SettingsDisclosure
         label="Updates"
         expanded={expanded}

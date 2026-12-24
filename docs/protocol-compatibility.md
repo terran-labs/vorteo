@@ -68,6 +68,14 @@ nor send it, and updated clients ignore it from older daemons. A request from an
 workspace records that carry the flag still load, and the next write drops it. Remove the field
 after 2027-06-23 once the supported daemon and app floors omit it.
 
+### Daemon build revision
+
+`COMPAT(serverBuildRevision)`, added 2026-12-23: the optional `server_info.build` object carries
+the source `commit` a daemon was built from and, when its builder could count them, `ahead`, the
+commits it carries after the commit that set its version. It is display only and gates nothing:
+clients show the commit or count beside the Host version when present. Older daemons, checkouts
+and installer-built releases omit it, and older clients strip the unknown field. Keep it optional.
+
 ### Optional worker links and explicit delegation off
 
 `COMPAT(workerFreeChoice)`, added 2026-12-23: the optional `server_info.features.workerFreeChoice`
@@ -395,8 +403,10 @@ Only when the owner snapshot advertises `profileUnlink: true` can the editor POS
 - `delete-preview` accepts `profileId` and `expectedRevision`. It returns the target, affected profiles with remaining choices, changed provider defaults, the next default, the revision and an opaque confirmation. `defaultChanged` includes every installation, provider and helper default change. `nextDefault` names the installation default only. `providerDefaults` remains the list of changed helper defaults.
 - The optional `defaultChanges` array reports `previous` and `replacement` for each change. Installation and provider entries carry a named profile or null for none. Helper defaults carry ordered lists, empty when none remain. `affected` identifies incoming links and optional `outgoingHelpers` lists the target’s choices.
 - Confirm every deletion in a dialog that names the profile. Show the current impact before asking the owner to confirm. `requiresConfirmation: false` means only that no additional defaults or links change. A missing flag also requires confirmation. Discard the confirmation when the revision changes.
-- `delete` accepts those same inputs plus the confirmation. The coordinator recomputes the change and rejects a mismatch. It keeps true launch aliases protected. Removing the last member sets an explicit empty team, so the thread cannot acquire a wider choice of helpers.
+- `delete` accepts those same inputs plus the confirmation. The coordinator recomputes the change and rejects a mismatch. It keeps true launch aliases protected. Removing the last member saves an empty list of worker links. On a Host that advertises `workerFreeChoice`, a thread then started on that profile chooses its own workers; an older Host reads the empty list as delegation off. To stop a profile's threads from starting workers, set `delegation: "off"`.
 - The app shows no Undo control. The private owner recovery route `undo-delete` accepts the current `expectedRevision` and `operationId` from the optional `profileUndo` on the snapshot. Both writes return the updated snapshot including the list. A later edit closes the recovery window. A conflict requires a new read and confirmation.
+
+`COMPAT(profileReassign)`, added 2026-12-23. Only when the owner snapshot advertises `profileReassign: true` may `delete-preview` and `delete` carry the optional `replacementProfileId`; older coordinators parse those bodies strictly and refuse the key. With it, one save deletes the profile and moves its earlier ids, helper links and default to the replacement, and the deleted id becomes an earlier id of the replacement. The impact then carries the optional `replacement`, `movedEarlierIds` and, when the replacement cannot be a helper and the links are removed instead, `helperLinksRemoved`. The preview and the delete must name the same replacement, since the confirmation covers it. Without the flag, keep the original deletion and its refusal for a profile with earlier ids.
 
 The private record in `shared-profiles/deletions` precedes the pending list write. Only the corresponding committed state can activate the record. The coordinator keeps up to 50 receipts, pruning the oldest inactive receipts first and preserving the current recovery. Recovery checks the source bindings as well as the ordered list and groups. Restore affected profiles before rolling back to a daemon that cannot enforce empty teams.
 
@@ -800,9 +810,12 @@ folder and the next, pinned threads aside.
 - When `below` is no longer the folder above the entry, the saved order says where it stands. An
   edit that did not know the spot, such as an older client's, came between.
 - A folder made, moved or removed changes which folder some placed threads stand below. The client
-  that makes the edit also saves their spots, as drawn after it. A thread that a short list draws
-  above its number stays as many places short of it. A structural patch cannot carry spots, so
-  they follow in a patch of their own.
+  first saves the drawn order of every list the edit touches, then sends the edit, then the spots it
+  changes: a structural patch cannot carry them. A thread keeps the place it had among its
+  neighbours, also in the list it moves up to when its folder is removed. One that a short list
+  draws above its number stays as many places short of it, unless a thread that sorts follows it.
+- A spot sent for a list that does not name the thread changes nothing, and the thread keeps the
+  spot it had. That is what follows a removal the Host refused.
 - A client that knows no spots can drag a placed thread within its folder. It sees that move, while
   a client that knows spots keeps showing the old spot.
 
@@ -982,6 +995,8 @@ The owner keeps one account order, edited in Settings > Accounts: provider famil
 
 COMPAT(usageRollover) added 2026-12-19. A daemon that supports next-model moves always reports the optional `usageRollover { nextModel, gateways }` in mutable config. `set_daemon_config_request` carries it as a patch of either field; only the owner's app may send it, and a change that turns paid moves on (next model on with gateways `profile`) needs the owner's app with the daemon password on a direct socket. Clients hide these controls when the key is absent. Older clients ignore it. Each daemon reads its own `usage-rollover.json` beside the strict config, so a downgrade ignores it. A missing file enables next-model moves with gateways set to `never`. An unreadable file disables both.
 
+`COMPAT(rolloverExtraUsage)`, added 2026-12-24: `usageRollover` gains the optional boolean `extraUsageMustBeOff`, in the reported value and in the patch. A daemon that follows it always reports the key, false until the owner turns it on; clients show the control and send the key only when it is reported, because an older daemon parses the patch strictly and refuses an unknown key. Older clients ignore the reported key. An older daemon reading a newer `usage-rollover.json` drops the key, which is that daemon's own rule anyway (it moves only onto a reading that says extra usage is off). An unreadable file reads as true.
+
 `server_info.features.accountOrderStatus` means the daemon answers `usage.account_order.status`: for each account in the order, whether the move rule acts on it, whether a thread could move there now for the judged model, the rule's reason (for `route`, the optional `routeCause`, `plan` or `extra-usage`, taken from the same reading; clients name no cause without it), the limiting window's remaining percent and reset, and counts of loaded ordinary threads. Clients show an unknown later reason as not eligible. An older daemon does not advertise the feature and clients do not send the request. `COMPAT(accountOrderStatus)` marks the gate.
 
 When every account in the order is out and no profile move applies, a thread stopped at its limit waits and records one journal line saying until when. Nothing asks the owner. At start, the daemon withdraws an end-of-order question that an earlier build left open, recognised by its exact text and its `wait` and `use:` options, using the existing question shapes.
@@ -1075,8 +1090,12 @@ Daemons advertise `features.previewsChangedEvents` when `previews.changed` is a 
 
 ## Prose question extraction
 
-`COMPAT(questionExtraction)`, added December 2026: `MutableDaemonConfig` accepts optional `questionExtraction: { enabled: boolean }`. Absence means disabled (opt-in); setting `enabled: true` enables the post-turn model pass that extracts unfiled owner decisions into Open questions cards (strictly tool-less, lean-isolated, and skipped for `importHold` threads). Older clients ignore the optional key. Because older daemons parse `config.json` strictly, unset `questionExtraction` before rolling back to a daemon that predates it. Remove the compatibility note after 2027-06-19.
+`COMPAT(questionExtraction)`, added December 2026: `MutableDaemonConfig` accepts optional `questionExtraction: { enabled: boolean }`. Absence means disabled (opt-in); `enabled: true` in the live config enables the post-turn model pass that extracts unfiled owner decisions into Open questions cards (strictly tool-less, lean-isolated, and skipped for `importHold` threads). A daemon that can store the choice always reports the key, off until switched on, and `set_daemon_config_request` carries it as a patch. The daemon keeps it in `question-extraction.json` beside config.json. Never write it into `config.json`, which is parsed strictly: a daemon with `questionExtraction` in it does not start. A missing or unreadable file means off; an unreadable one is also logged. An older daemon never reads the file. Released ones never run the check, because it was opt-in and nothing could store that choice. Clients hide the switch (Settings, System, **Find questions typed in a reply**) when the key is absent. Older clients ignore the optional key. Remove the compatibility note after 2027-06-19.
 
 ## Provider harness update notices
 
 `COMPAT(providerHarnessUpdates)`, added 2026-12-22: `ProviderCliUpdateSchema` gains optional `latestVersion` and `checkedAt` strings so the Host daemon can report upstream CLI harness updates across providers without hardcoding per-model minimum versions (`affectedModels` may be empty when an update is a general harness release). Older clients ignore the optional fields and continue rendering `cli`, `installedVersion`, and `instructions`; older daemons omit them and newer clients fall back to `affectedModels`. Remove the compatibility note after 2027-06-22.
+
+## Files an archive would lose
+
+`COMPAT(archiveLossCheck)`, added 2026-12-22: daemons advertise `features.archiveLossCheck` when they check a worktree for files that exist nowhere else before deleting it. It gates `workspace.archive.inspect.request`, a read-only question that answers with file names and counts, never contents, and the optional `worktreeFiles` on `archive_workspace_request` and `paseo_worktree_archive_request`: `keep` leaves the directory, `require_safe` refuses the archive when something would be lost, and `discard` deletes it anyway. Without the field, a daemon archives the record and leaves the directory on disk when something would be lost, so older clients cannot delete such files. Older daemons ignore the field and delete the directory as before; newer clients then warn only about uncommitted changes and unpushed commits. Remove the compatibility note after 2027-06-22.

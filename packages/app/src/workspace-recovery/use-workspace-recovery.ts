@@ -63,7 +63,20 @@ export function useWorkspaceRecovery(input: {
     onError: reportActionError,
   });
 
-  const state = useMemo(
+  // An "unarchive" finds the worktree still on disk; ask what it was kept for.
+  const supportsLossCheck = serverInfo?.features?.archiveLossCheck === true;
+  const canUnarchive =
+    inspection.data?.kind === "recoverable" && inspection.data.action === "unarchive";
+  const { data: keptFiles } = useFetchQuery({
+    queryKey: ["workspaceKeptFiles", input.serverId, input.workspaceId],
+    dataShape: "value",
+    staleTimeMs: 5_000,
+    enabled: Boolean(input.enabled && client && isConnected && supportsLossCheck && canUnarchive),
+    queryFn: async () => (await client?.inspectWorkspaceArchive(input.workspaceId))?.loss ?? null,
+    retry: false,
+  });
+
+  const recovery = useMemo(
     () =>
       resolveWorkspaceRecoveryModel({
         enabled: input.enabled,
@@ -94,6 +107,11 @@ export function useWorkspaceRecovery(input: {
       serverInfo,
       supportsRecovery,
     ],
+  );
+
+  const state = useMemo(
+    () => (recovery.kind === "recoverable" && keptFiles ? { ...recovery, keptFiles } : recovery),
+    [keptFiles, recovery],
   );
 
   const restore = useCallback(() => {

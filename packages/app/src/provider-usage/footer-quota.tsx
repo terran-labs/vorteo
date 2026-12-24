@@ -1,9 +1,10 @@
 import { useCallback, useMemo, useState, type ReactNode } from "react";
-import { Text, type PressableStateCallbackType } from "react-native";
+import { useWindowDimensions, type PressableStateCallbackType } from "react-native";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { StyleSheet } from "react-native-unistyles";
 import { hoverStyle } from "@/styles/hover";
 import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
+import { useIsStrataTheme } from "@/styles/use-is-strata-theme";
 import {
   SidebarPopoverRoot,
   SidebarPopoverSurface,
@@ -18,15 +19,17 @@ import { useUsageSetting } from "@/usage/setting";
 import { quotaAccounts, type QuotaAccount } from "./global-quota";
 import { QuotaAccountList } from "./quota-account-list";
 import { QuotaFooter } from "./quota-footer";
-import { quotaCellLayout, quotaCellSeries, quotaChartWidth } from "./quota-timeline";
+import { quotaCellLayout, quotaCellSeries } from "./quota-timeline";
 import { QuotaCells, quotaCellsLabel } from "./quota-timelines";
 import type { ProviderUsageView } from "./types";
 import { useProviderUsage } from "./use-provider-usage";
+import { resetAccountIds, useExpiringResets } from "./use-reset-expiry";
 
 /**
- * The right side of the sidebar's identity row: each account's week as a small chart, fitted to
- * the room the row leaves. Pressing it opens the quotas, with each account's windows, balances
- * and actions.
+ * Each account's week as a small chart, one per account however many there are: on the right of
+ * the sidebar's identity row while they fit there, otherwise on rows of their own beneath it,
+ * which the list above makes room for. Pressing it opens the quotas, with each account's
+ * windows, balances and actions.
  */
 export function SidebarFooterQuota({
   rowWidth,
@@ -58,27 +61,32 @@ export function SidebarFooterQuota({
   // One measurement drives everything: the row's width and the name block's steady width. Two
   // live measurements would update on different frames while the sidebar is dragged and make the
   // chart jump between sizes.
-  const room = rowWidth - identityWidth - MIN_OPEN_SPACE - TRIGGER_PADDING * 2;
+  const besideRoom = rowWidth - identityWidth - MIN_OPEN_SPACE - TRIGGER_PADDING * 2;
+  const belowRoom = rowWidth - TRIGGER_PADDING * 2;
   const layout = useMemo(
-    () => quotaCellLayout(series, quotaChartWidth(series, rowWidth, room)),
-    [series, rowWidth, room],
+    () => quotaCellLayout(series, rowWidth, besideRoom, belowRoom),
+    [series, rowWidth, besideRoom, belowRoom],
   );
+  const below = layout.placement === "below";
+  const resetIds = useMemo(() => resetAccountIds(accounts), [accounts]);
+  const expiring = useExpiringResets(serverId, resetIds, now, shown);
   const [open, setOpen] = useState(false);
   if (!usageSetting.enabled || accounts.length === 0) return null;
   return (
     <SidebarPopoverRoot open={open} onOpenChange={setOpen}>
       <FooterQuotaTrigger
-        label={quotaCellsLabel(series) || `${accounts.length} accounts`}
+        label={quotaCellsLabel(series, expiring, now) || `${accounts.length} accounts`}
         popoverOpen={open}
+        below={below}
         controlHeight={controlHeight}
         onOpen={setOpen}
       >
-        <QuotaCells cells={layout.cells} cellWidth={layout.cellWidth} />
-        {layout.overflow > 0 ? (
-          <Text style={styles.overflow} testID="sidebar-footer-quota-overflow">
-            +{layout.overflow}
-          </Text>
-        ) : null}
+        <QuotaCells
+          cells={layout.cells}
+          cellWidth={layout.cellWidth}
+          wrapWidth={below ? layout.width : undefined}
+          expiring={expiring}
+        />
       </FooterQuotaTrigger>
       <FooterQuotaPopover accounts={accounts} serverId={serverId} view={view} now={now} />
     </SidebarPopoverRoot>
@@ -88,6 +96,7 @@ export function SidebarFooterQuota({
 function FooterQuotaTrigger({
   label,
   popoverOpen,
+  below,
   controlHeight,
   onOpen,
   children,
@@ -95,6 +104,8 @@ function FooterQuotaTrigger({
   label: string;
   /** Keep the hover label out of the way while the accounts popover is open. */
   popoverOpen: boolean;
+  /** The charts have rows of their own under the installation name. */
+  below: boolean;
   controlHeight: number;
   onOpen: (open: boolean) => void;
   children: ReactNode;
@@ -109,11 +120,12 @@ function FooterQuotaTrigger({
   const triggerStyle = useCallback(
     ({ pressed }: PressableStateCallbackType) => [
       styles.trigger,
+      below && styles.triggerBelow,
       heightStyle,
       styles.triggerHoverable,
       pressed && styles.triggerHovered,
     ],
-    [heightStyle],
+    [heightStyle, below],
   );
   return (
     <Tooltip delayDuration={300}>
@@ -149,12 +161,24 @@ function FooterQuotaPopover({
   view: ProviderUsageView;
   now: number;
 }) {
+  const { width: windowWidth } = useWindowDimensions();
+  const strata = useIsStrataTheme();
+  // One fixed width, so the lanes do not change with the text around them, but never wider than
+  // the window: the rows give the room back from the lane first.
+  const size = useMemo(() => {
+    const preferred = strata ? POPOVER_WIDTH_STRATA : POPOVER_WIDTH;
+    const width = Math.max(
+      POPOVER_MIN_WIDTH,
+      Math.min(preferred, windowWidth - POPOVER_WINDOW_MARGIN * 2),
+    );
+    return { minWidth: width, maxWidth: width, maxHeight: POPOVER_MAX_HEIGHT };
+  }, [strata, windowWidth]);
   return (
     <SidebarPopoverSurface
       section="footer"
       title={accounts.length === 1 ? "Quota" : "Quotas"}
       testID="sidebar-footer-quota-popover"
-      size={POPOVER_SIZE}
+      size={size}
     >
       <QuotaAccountList accounts={accounts} serverId={serverId} view={view} now={now} />
       <QuotaFooter view={view} />
@@ -164,12 +188,18 @@ function FooterQuotaPopover({
 
 /**
  * Each account is a full runway row, so the quotas need more room than a plugin popover's
- * default: tall enough to show most accounts without scrolling, and a little wider for the lanes.
- * The width is fixed: a day name needs 22px of lane, and at 460px the lanes gave it exactly that,
- * so the names came and went with the length of the text around them. It leaves each lane about
- * 24px a day beside the row's arrow, name and trailing text.
+ * default: tall enough to show most accounts without scrolling, and wide enough that a lane is
+ * about 330px beside the row's arrow, name and trailing text: 47px a day, or 55px an hour in the
+ * Hour view. The Strata themes' whole-name rows take more of the row, so their panel is wider to
+ * leave the same lane. The width is fixed per theme and capped to the window.
  */
-const POPOVER_SIZE = { minWidth: 500, maxWidth: 500, maxHeight: 760 } as const;
+const POPOVER_WIDTH = 740;
+const POPOVER_WIDTH_STRATA = 840;
+/** Below this the rows drop to their narrow columns; a window narrower still is a sheet. */
+const POPOVER_MIN_WIDTH = 320;
+/** Room kept between the popover and the window's edges. */
+const POPOVER_WINDOW_MARGIN = 16;
+const POPOVER_MAX_HEIGHT = 760;
 
 /** Inner room between the highlight's edge and the cells, as on the identity button. */
 const TRIGGER_PADDING = 12;
@@ -186,7 +216,8 @@ const styles = StyleSheet.create((theme) => ({
     paddingHorizontal: TRIGGER_PADDING,
     paddingVertical: 2,
   },
-  overflow: { fontSize: theme.fontSize.sm - 2, color: theme.colors.foregroundMuted },
+  // A full row under the name, its charts starting at the name's own inset.
+  triggerBelow: { flexBasis: "100%", justifyContent: "flex-start", paddingVertical: 6 },
   triggerHovered: { backgroundColor: theme.colors.surfaceSidebarHover },
   triggerHoverable: hoverStyle({ backgroundColor: theme.colors.surfaceSidebarHover }),
 }));

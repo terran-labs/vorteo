@@ -119,9 +119,14 @@ export function ContextBreakdown({
 }
 
 function LoadingPulse() {
+  const { t } = useTranslation();
   const pulse = useSkeletonPulse();
   return (
-    <View testID="context-breakdown-loading" accessibilityRole="progressbar">
+    <View
+      testID="context-breakdown-loading"
+      accessibilityRole="progressbar"
+      accessibilityLabel={`${t("contextWindow.title")} · ${t("common.loading")}`}
+    >
       <SkeletonPulse pulse={pulse} style={styles.pulse} />
     </View>
   );
@@ -396,7 +401,7 @@ const styles = StyleSheet.create((theme) => ({
   swatchFill: (slot: number | null, kind: ContextRow["kind"]) => ({
     backgroundColor: rowColor(theme, slot, kind),
   }),
-  swatchOutline: { borderWidth: 1, borderColor: theme.colors.border },
+  swatchOutline: { borderWidth: 1, borderColor: theme.colors.controlBorder },
   legendLabel: {
     flex: 1,
     color: theme.colors.foreground,

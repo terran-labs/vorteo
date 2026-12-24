@@ -94,7 +94,7 @@ jobs:
           token: ""
 
       - name: Test Vorteo versions and commit checks
-        run: node --test scripts/vorteo-version.test.mjs scripts/vorton-version.test.mjs
+        run: node --test scripts/vorteo-version.test.mjs scripts/vorton-version.test.mjs scripts/precommit-gate.test.mjs
 
       - name: Detect installer job edits
         id: installer_job
@@ -278,6 +278,11 @@ jobs:
 
       - name: Verify dependency patch recovery
         run: node --test scripts/postinstall-patches.test.mjs
+
+      - name: Test build, release and maintenance scripts
+        run: |
+          node --test scripts/builds-guard.test.mjs scripts/eas-archive.test.mjs scripts/host-release-build.test.mjs scripts/installer/managed-mount-topology.test.mjs scripts/is-main-module.test.mjs scripts/live-dev-console-errors.test.mjs scripts/preview-static.test.mjs scripts/release-version-utils.test.mjs scripts/release/e2e/install-e2e.test.mjs scripts/sync-release-notes-from-changelog.test.mjs
+          npx vitest run scripts/ensure-fresh-declarations.test.mjs scripts/merge-mac-manifest.test.mjs scripts/stamp-rollout.test.mjs scripts/validate-desktop-manifests.test.mjs
 
       - name: Build server stack
         run: npm run build:server
@@ -802,6 +807,9 @@ jobs:
       - name: Build app dependencies
         if: ${{ env.PASEO_PREBUILT_SERVER_STACK != '1' }}
         run: npm run build:app-deps
+
+      - name: Check anonymous browser startup and crash detection
+        run: node --test scripts/live-dev-boot-smoke.test.mjs
 
       - name: Run app unit tests
         run: npm run test --workspace=@getpaseo/app

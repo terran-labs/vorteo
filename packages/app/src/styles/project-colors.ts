@@ -649,6 +649,7 @@ export function buildProjectColorSnapshotFromSessions(
 /** Compact shallow-comparable snapshot: `"viewKey\0colorName\0chosen"` per persisted project. */
 function selectProjectColorSnapshot(state: SessionState): string[] {
   const sessions: ProjectColorSessionInput[] = [];
+  const inputs: unknown[] = [];
   for (const [serverId, session] of Object.entries(state.sessions)) {
     if (!session) continue;
     sessions.push({
@@ -657,9 +658,24 @@ function selectProjectColorSnapshot(state: SessionState): string[] {
       projects: session.projects,
       workspaces: session.workspaces,
     });
+    inputs.push(serverId, session.serverInfo, session.projects, session.workspaces);
   }
-  return buildProjectColorSnapshotFromSessions(sessions);
+  // Every project icon runs this selector on every store write, including each streamed update.
+  // The snapshot depends only on these records, so all icons share one result until one changes.
+  const cached = lastProjectColorSnapshot;
+  if (
+    cached &&
+    cached.inputs.length === inputs.length &&
+    cached.inputs.every((input, index) => input === inputs[index])
+  ) {
+    return cached.snapshot;
+  }
+  const snapshot = buildProjectColorSnapshotFromSessions(sessions);
+  lastProjectColorSnapshot = { inputs, snapshot };
+  return snapshot;
 }
+
+let lastProjectColorSnapshot: { inputs: readonly unknown[]; snapshot: string[] } | null = null;
 
 export function parseProjectColorSnapshot(
   entries: readonly string[],

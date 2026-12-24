@@ -1,3 +1,16 @@
+diff --git a/node_modules/@gorhom/bottom-sheet/lib/commonjs/components/bottomSheetHostingContainer/BottomSheetHostingContainer.js b/node_modules/@gorhom/bottom-sheet/lib/commonjs/components/bottomSheetHostingContainer/BottomSheetHostingContainer.js
+index 350b8cc..aaa5929 100644
+--- a/node_modules/@gorhom/bottom-sheet/lib/commonjs/components/bottomSheetHostingContainer/BottomSheetHostingContainer.js
++++ b/node_modules/@gorhom/bottom-sheet/lib/commonjs/components/bottomSheetHostingContainer/BottomSheetHostingContainer.js
+@@ -28,7 +28,7 @@ function BottomSheetHostingContainerComponent({
+   const containerStyle = (0, _react.useMemo)(() => [style, _reactNative.StyleSheet.absoluteFill, _styles.styles.container, {
+     top: topInset,
+     bottom: bottomInset,
+-    overflow: detached ? 'visible' : 'hidden'
++    overflow: detached ? 'visible' : _reactNative.Platform.OS === 'web' ? 'clip' : 'hidden'
+   }], [style, detached, topInset, bottomInset]);
+   //#endregion
+ 
 diff --git a/node_modules/@gorhom/bottom-sheet/lib/commonjs/components/bottomSheetModal/BottomSheetModal.js b/node_modules/@gorhom/bottom-sheet/lib/commonjs/components/bottomSheetModal/BottomSheetModal.js
 index ee51e76..dc1bc17 100644
 --- a/node_modules/@gorhom/bottom-sheet/lib/commonjs/components/bottomSheetModal/BottomSheetModal.js
@@ -34,6 +47,37 @@ index 973d05c..b484b5f 100644
    }, [state]);
    //#endregion
  
+diff --git a/node_modules/@gorhom/bottom-sheet/lib/commonjs/hooks/useScrollHandler.web.js b/node_modules/@gorhom/bottom-sheet/lib/commonjs/hooks/useScrollHandler.web.js
+index 3d9871d..d34266f 100644
+--- a/node_modules/@gorhom/bottom-sheet/lib/commonjs/hooks/useScrollHandler.web.js
++++ b/node_modules/@gorhom/bottom-sheet/lib/commonjs/hooks/useScrollHandler.web.js
+@@ -35,12 +35,16 @@ const useScrollHandler = (_, onScroll) => {
+     let maybePrevent = false;
+     let lastTouchY = 0;
+     let initialContentOffsetY = 0;
+-    const shouldLockInitialPosition = false;
++    let shouldLockInitialPosition = false;
+     function handleOnTouchStart(event) {
+       if (event.touches.length !== 1) {
+         return;
+       }
+       initialContentOffsetY = element.scrollTop;
++      // As on native: a list the sheet already holds stays where it is. Sending it to the top
++      // moved another row under the finger, and the tap opened that one.
++      shouldLockInitialPosition =
++        animatedScrollableStatus.value === _constants.SCROLLABLE_STATUS.LOCKED;
+       lastTouchY = event.touches[0].clientY;
+       maybePrevent = scrollOffset <= 0;
+     }
+@@ -62,7 +66,7 @@ const useScrollHandler = (_, onScroll) => {
+       if (animatedScrollableStatus.value === _constants.SCROLLABLE_STATUS.LOCKED) {
+         const lockPosition = shouldLockInitialPosition ? initialContentOffsetY ?? 0 : 0;
+         element.scroll({
+-          top: 0,
++          top: lockPosition,
+           left: 0,
+           behavior: 'instant'
+         });
 diff --git a/node_modules/@gorhom/bottom-sheet/lib/commonjs/index.js b/node_modules/@gorhom/bottom-sheet/lib/commonjs/index.js
 index e44ad86..96555ef 100644
 --- a/node_modules/@gorhom/bottom-sheet/lib/commonjs/index.js
@@ -60,6 +104,28 @@ index e44ad86..96555ef 100644
  var _useScrollEventsHandlersDefault = require("./hooks/useScrollEventsHandlersDefault");
  var _useGestureEventsHandlersDefault = require("./hooks/useGestureEventsHandlersDefault");
  var _useBottomSheetGestureHandlers = require("./hooks/useBottomSheetGestureHandlers");
+diff --git a/node_modules/@gorhom/bottom-sheet/lib/module/components/bottomSheetHostingContainer/BottomSheetHostingContainer.js b/node_modules/@gorhom/bottom-sheet/lib/module/components/bottomSheetHostingContainer/BottomSheetHostingContainer.js
+index a088ef2..b1a8bdd 100644
+--- a/node_modules/@gorhom/bottom-sheet/lib/module/components/bottomSheetHostingContainer/BottomSheetHostingContainer.js
++++ b/node_modules/@gorhom/bottom-sheet/lib/module/components/bottomSheetHostingContainer/BottomSheetHostingContainer.js
+@@ -1,7 +1,7 @@
+ "use strict";
+ 
+ import React, { memo, useCallback, useMemo, useRef } from 'react';
+-import { Dimensions, StatusBar, StyleSheet, View } from 'react-native';
++import { Dimensions, Platform, StatusBar, StyleSheet, View } from 'react-native';
+ import { print } from '../../utilities';
+ import { styles } from './styles';
+ import { jsx as _jsx } from "react/jsx-runtime";
+@@ -23,7 +23,7 @@ function BottomSheetHostingContainerComponent({
+   const containerStyle = useMemo(() => [style, StyleSheet.absoluteFill, styles.container, {
+     top: topInset,
+     bottom: bottomInset,
+-    overflow: detached ? 'visible' : 'hidden'
++    overflow: detached ? 'visible' : Platform.OS === 'web' ? 'clip' : 'hidden'
+   }], [style, detached, topInset, bottomInset]);
+   //#endregion
+ 
 diff --git a/node_modules/@gorhom/bottom-sheet/lib/module/components/bottomSheetModal/BottomSheetModal.js b/node_modules/@gorhom/bottom-sheet/lib/module/components/bottomSheetModal/BottomSheetModal.js
 index 94fabdb..60ca66a 100644
 --- a/node_modules/@gorhom/bottom-sheet/lib/module/components/bottomSheetModal/BottomSheetModal.js
@@ -96,6 +162,37 @@ index b0eec93..67713a2 100644
    }, [state]);
    //#endregion
  
+diff --git a/node_modules/@gorhom/bottom-sheet/lib/module/hooks/useScrollHandler.web.js b/node_modules/@gorhom/bottom-sheet/lib/module/hooks/useScrollHandler.web.js
+index 1838dc3..3dc1e18 100644
+--- a/node_modules/@gorhom/bottom-sheet/lib/module/hooks/useScrollHandler.web.js
++++ b/node_modules/@gorhom/bottom-sheet/lib/module/hooks/useScrollHandler.web.js
+@@ -31,12 +31,16 @@ export const useScrollHandler = (_, onScroll) => {
+     let maybePrevent = false;
+     let lastTouchY = 0;
+     let initialContentOffsetY = 0;
+-    const shouldLockInitialPosition = false;
++    let shouldLockInitialPosition = false;
+     function handleOnTouchStart(event) {
+       if (event.touches.length !== 1) {
+         return;
+       }
+       initialContentOffsetY = element.scrollTop;
++      // As on native: a list the sheet already holds stays where it is. Sending it to the top
++      // moved another row under the finger, and the tap opened that one.
++      shouldLockInitialPosition =
++        animatedScrollableStatus.value === SCROLLABLE_STATUS.LOCKED;
+       lastTouchY = event.touches[0].clientY;
+       maybePrevent = scrollOffset <= 0;
+     }
+@@ -58,7 +62,7 @@ export const useScrollHandler = (_, onScroll) => {
+       if (animatedScrollableStatus.value === SCROLLABLE_STATUS.LOCKED) {
+         const lockPosition = shouldLockInitialPosition ? initialContentOffsetY ?? 0 : 0;
+         element.scroll({
+-          top: 0,
++          top: lockPosition,
+           left: 0,
+           behavior: 'instant'
+         });
 diff --git a/node_modules/@gorhom/bottom-sheet/lib/module/index.js b/node_modules/@gorhom/bottom-sheet/lib/module/index.js
 index 8259637..eb057fe 100644
 --- a/node_modules/@gorhom/bottom-sheet/lib/module/index.js
@@ -121,6 +218,38 @@ index ffc6caa..550f1b3 100644
  export { useScrollEventsHandlersDefault } from './hooks/useScrollEventsHandlersDefault';
  export { useGestureEventsHandlersDefault } from './hooks/useGestureEventsHandlersDefault';
  export { useBottomSheetGestureHandlers } from './hooks/useBottomSheetGestureHandlers';
+diff --git a/node_modules/@gorhom/bottom-sheet/src/components/bottomSheetHostingContainer/BottomSheetHostingContainer.tsx b/node_modules/@gorhom/bottom-sheet/src/components/bottomSheetHostingContainer/BottomSheetHostingContainer.tsx
+index 879061d..1af4495 100644
+--- a/node_modules/@gorhom/bottom-sheet/src/components/bottomSheetHostingContainer/BottomSheetHostingContainer.tsx
++++ b/node_modules/@gorhom/bottom-sheet/src/components/bottomSheetHostingContainer/BottomSheetHostingContainer.tsx
+@@ -2,6 +2,7 @@ import React, { memo, useCallback, useMemo, useRef } from 'react';
+ import {
+   Dimensions,
+   type LayoutChangeEvent,
++  Platform,
+   StatusBar,
+   type StyleProp,
+   StyleSheet,
+@@ -27,6 +28,10 @@ function BottomSheetHostingContainerComponent({
+   //#endregion
+ 
+   //#region styles
++  // On the web a `hidden` box can still be scrolled by script and by focus. Focusing a control
++  // while the sheet is below the screen scrolled this container and left the sheet too high.
++  // `clip` cannot scroll. React Native has no such value, hence the cast.
++  const clipped = Platform.OS === 'web' ? ('clip' as 'hidden') : 'hidden';
+   const containerStyle = useMemo<StyleProp<ViewStyle>>(
+     () => [
+       style,
+@@ -35,7 +40,7 @@ function BottomSheetHostingContainerComponent({
+       {
+         top: topInset,
+         bottom: bottomInset,
+-        overflow: detached ? 'visible' : 'hidden',
++        overflow: detached ? 'visible' : clipped,
+       },
+     ],
+     [style, detached, topInset, bottomInset]
 diff --git a/node_modules/@gorhom/bottom-sheet/src/components/bottomSheetModal/BottomSheetModal.tsx b/node_modules/@gorhom/bottom-sheet/src/components/bottomSheetModal/BottomSheetModal.tsx
 index 2954b3f..7260656 100644
 --- a/node_modules/@gorhom/bottom-sheet/src/components/bottomSheetModal/BottomSheetModal.tsx
@@ -163,6 +292,39 @@ index 68c674d..564833c 100644
    }, [state]);
    //#endregion
  
+diff --git a/node_modules/@gorhom/bottom-sheet/src/hooks/useScrollHandler.web.ts b/node_modules/@gorhom/bottom-sheet/src/hooks/useScrollHandler.web.ts
+index 9076cd4..8bc550a 100644
+--- a/node_modules/@gorhom/bottom-sheet/src/hooks/useScrollHandler.web.ts
++++ b/node_modules/@gorhom/bottom-sheet/src/hooks/useScrollHandler.web.ts
+@@ -37,7 +37,7 @@ export const useScrollHandler = (_: never, onScroll?: ScrollableEvent) => {
+     let lastTouchY = 0;
+ 
+     let initialContentOffsetY = 0;
+-    const shouldLockInitialPosition = false;
++    let shouldLockInitialPosition = false;
+ 
+     function handleOnTouchStart(event: TouchEvent) {
+       if (event.touches.length !== 1) {
+@@ -45,6 +45,10 @@ export const useScrollHandler = (_: never, onScroll?: ScrollableEvent) => {
+       }
+ 
+       initialContentOffsetY = element.scrollTop;
++      // As on native: a list the sheet already holds stays where it is. Sending it to the top
++      // moved another row under the finger, and the tap opened that one.
++      shouldLockInitialPosition =
++        animatedScrollableStatus.value === SCROLLABLE_STATUS.LOCKED;
+       lastTouchY = event.touches[0].clientY;
+       maybePrevent = scrollOffset <= 0;
+     }
+@@ -77,7 +81,7 @@ export const useScrollHandler = (_: never, onScroll?: ScrollableEvent) => {
+           ? (initialContentOffsetY ?? 0)
+           : 0;
+         element.scroll({
+-          top: 0,
++          top: lockPosition,
+           left: 0,
+           behavior: 'instant',
+         });
 diff --git a/node_modules/@gorhom/bottom-sheet/src/index.ts b/node_modules/@gorhom/bottom-sheet/src/index.ts
 index 7aaea57..6a5f5a4 100644
 --- a/node_modules/@gorhom/bottom-sheet/src/index.ts

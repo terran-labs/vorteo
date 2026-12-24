@@ -106,6 +106,7 @@ import {
   useExpandedToolCallGroups,
 } from "@/tool-calls/expansion-context";
 import { ToolCallSheetProvider } from "@/components/tool-call-sheet";
+import { useToolCallHelper } from "@/subagents/tool-call-helper";
 import { createStreamPresentation } from "./presentation";
 import { OverviewToolCallGroupView } from "@/tool-calls/detail-level/overview/view";
 import { IndentRail } from "@/components/indent-rail";
@@ -1288,8 +1289,11 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
             data.name,
             data.detail.type === "unknown" ? data.detail.input : null,
           );
+          const Slot = data.detail.type === "sub_agent" ? HelperToolCallSlot : ToolCallSlot;
           const slot = (
-            <ToolCallSlot
+            <Slot
+              agentId={agentId}
+              callId={data.callId}
               itemId={item.id}
               onInlineDetailsExpandedChangeByItemId={setInlineDetailsExpanded}
               toolName={data.name}
@@ -2064,6 +2068,9 @@ interface ToolCallSlotProps extends Omit<
 > {
   itemId: string;
   onInlineDetailsExpandedChangeByItemId: (itemId: string, expanded: boolean) => void;
+  /** The thread and call a helper launch row belongs to. */
+  agentId?: string;
+  callId?: string;
 }
 
 interface ThoughtSlotProps {
@@ -2102,9 +2109,22 @@ function ThoughtSlot({
   );
 }
 
+/** A row that launched a provider helper follows that helper and opens its activity. */
+function HelperToolCallSlot(props: ToolCallSlotProps) {
+  const helper = useToolCallHelper({
+    serverId: props.serverId,
+    agentId: props.agentId ?? "",
+    callId: props.callId ?? "",
+    detail: props.detail,
+  });
+  return <ToolCallSlot {...props} helper={helper} />;
+}
+
 function ToolCallSlot({
   itemId,
   onInlineDetailsExpandedChangeByItemId,
+  agentId: _agentId,
+  callId: _callId,
   ...rest
 }: ToolCallSlotProps) {
   const handleExpandedChange = useCallback(
@@ -2555,7 +2575,7 @@ const stylesheet = StyleSheet.create((theme) => ({
     width: "100%",
     borderRadius: theme.borderRadius.lg,
     borderWidth: theme.borderWidth[1],
-    borderColor: theme.colors.statusWarning,
+    borderColor: theme.appearance ? "transparent" : theme.colors.statusWarning,
     backgroundColor: theme.colors.surface1,
     overflow: "hidden",
     ...(theme.appearance ? CARD_NO_SHADOW : theme.shadow.sm),
@@ -2599,11 +2619,11 @@ const stylesheet = StyleSheet.create((theme) => ({
     paddingHorizontal: theme.spacing[3],
     borderRadius: theme.borderRadius.md,
     borderWidth: theme.borderWidth[1],
-    borderColor: theme.colors.statusWarning,
+    borderColor: theme.appearance ? "transparent" : theme.colors.statusWarning,
     backgroundColor: theme.colors.surface1,
     flexShrink: 0,
     ...hoverStyle({
-      borderColor: theme.colors.statusWarning,
+      borderColor: theme.appearance ? "transparent" : theme.colors.statusWarning,
       backgroundColor: theme.colors.statusWarningTint,
     }),
   },
@@ -2633,7 +2653,7 @@ const permissionStyles = StyleSheet.create((theme) => ({
   },
   safetyCallout: {
     backgroundColor: theme.colors.statusWarningTint,
-    borderColor: theme.colors.statusWarning,
+    borderColor: theme.appearance ? "transparent" : theme.colors.statusWarning,
     borderWidth: theme.borderWidth[1],
     borderRadius: theme.borderRadius.md,
     paddingHorizontal: theme.spacing[3],
@@ -2648,7 +2668,7 @@ const permissionStyles = StyleSheet.create((theme) => ({
   },
   deletesCallout: {
     backgroundColor: theme.colors.statusDangerTint,
-    borderColor: theme.colors.statusDanger,
+    borderColor: theme.appearance ? "transparent" : theme.colors.statusDanger,
     borderWidth: theme.borderWidth[1],
     borderRadius: theme.borderRadius.md,
     paddingHorizontal: theme.spacing[3],
@@ -2705,7 +2725,7 @@ const permissionStyles = StyleSheet.create((theme) => ({
     alignItems: "center",
     borderWidth: theme.borderWidth[1],
     backgroundColor: theme.colors.surface1,
-    borderColor: theme.colors.borderAccent,
+    borderColor: theme.colors.controlBorderAccent,
   },
   optionButtonHoverable: hoverStyle({
     backgroundImage: `linear-gradient(${theme.colors.hoverFill}, ${theme.colors.hoverFill})`,

@@ -1040,6 +1040,8 @@ export const ar: TranslationResources = {
         restoreWithoutBranchDescription:
           "استعد {{workspaceName}} للعودة إلى وكلائها. سيبدأ فرع جديد من الفرع الأساسي المحفوظ أو الفرع الافتراضي للمستودع.",
         unarchiveDescription: "{{workspaceName}} مؤرشفة. ألغِ أرشفتها لفتحها مجددًا.",
+        keptFiles: "تم الاحتفاظ بملفاتها.",
+        keptNamedFiles: "تم الاحتفاظ بملفاتها: {{files}}",
         restoreAction: "استعادة",
         unarchiveAction: "إلغاء الأرشفة",
         restoringTitle: "جارٍ استعادة مساحة العمل",
@@ -1513,6 +1515,12 @@ export const ar: TranslationResources = {
           deletedLines: "الخطوط المحذوفة{{count}}",
           unpushedCommit: "التزام{{count}}غير المدفوعة",
           unpushedCommits: "التزامات{{count}}غير المدفوعة",
+          uncommittedFiles: "{{changes}}: {{files}}",
+          ignoredFiles: "ملفات يتجاهلها Git: {{files}}",
+          filesAndMore: "{{files}} و{{count}} أخرى",
+          detachedCommit: "{{count}} commit غير موجود في أي فرع",
+          detachedCommits: "{{count}} commits غير موجودة في أي فرع",
+          unchecked: "تعذّر التحقق من كل شيء، لذا قد يُفقد المزيد",
         },
       },
       diff: {
@@ -1747,6 +1755,7 @@ export const ar: TranslationResources = {
   },
   sidebar: {
     factoryCard: en.sidebar.factoryCard,
+    threadFamily: en.sidebar.threadFamily,
     statusGroupAccessibility: "مجموعة {{label}}",
     statusBucket: {
       unfinished: "غير مكتمل",
@@ -1772,6 +1781,7 @@ export const ar: TranslationResources = {
       migratedFromDevTooltip: "محادثة مستوردة",
       pin: "تثبيت المحادثة",
       unpin: "إلغاء تثبيت المحادثة",
+      sortAutomatically: "ترتيب تلقائي",
       archive: "أرشفة المحادثة",
       archivedTitled: "تمت أرشفة “{{title}}”",
       archived: "تمت أرشفة المحادثة",
@@ -3087,6 +3097,9 @@ export const ar: TranslationResources = {
       next: "المتابعة بالنموذج التالي في الملف الشخصي",
       nextHint: "إذا لم يتوفر حساب، تبدأ جلسة بالسياق المحفوظ، وقد تكون لدى مزوّد آخر.",
       disabled: "فعّل نقل المحادثات بين الحسابات أولًا.",
+      strict: "فقط عند الإبلاغ بأن الاستخدام الإضافي متوقف",
+      strictHint:
+        "غالبًا لا يذكر Claude حالة الاستخدام الإضافي. إيقاف: تنتقل المحادثات أيضًا إلى حسابات Pro أو Max التي لا تذكر قراءتها ذلك. تشغيل: فقط إلى الحسابات التي تذكر قراءتها أنه متوقف.",
       gateways: "بوابات الدفع حسب الاستخدام",
       never: "أبدًا",
       listed: "البوابات المدرجة في الملف الشخصي فقط",
@@ -3177,7 +3190,7 @@ export const ar: TranslationResources = {
     },
     plugins: pluginSettings.ar,
     metadataGeneration: {
-      title: "إنشاء البيانات الوصفية",
+      title: "تسمية المحادثات تلقائيًا",
       description:
         "اختر النموذج الذي يستخدمه Vorteo لعناوين مساحات العمل وأسماء الفروع ورسائل الالتزام ومسودات طلبات السحب",
       selection: "اختيار النموذج",
@@ -3191,10 +3204,10 @@ export const ar: TranslationResources = {
       fallbackHint: "إذا لم يكن متاحًا، يستخدم Vorteo نموذجًا آخر متاحًا",
       modelHint: "يجرّب Vorteo هذا النموذج أولًا، ثم بقية النماذج التي أعددتها بالترتيب.",
       docs: "الوثائق",
-      saveError: "تعذر تحديث إنشاء البيانات الوصفية",
+      saveError: "تعذر تحديث «تسمية المحادثات تلقائيًا»",
       writtenBy: "كتبه {{model}} على {{account}}",
       writtenByAccount: "كتبه {{account}}",
-      namesSource: "تأتي الأسماء من النموذج المحدد في إنشاء البيانات الوصفية",
+      namesSource: "تأتي الأسماء من النموذج المحدد في «تسمية المحادثات تلقائيًا»",
       change: "تغيير",
     },
     voice: {
@@ -3759,6 +3772,10 @@ export const ar: TranslationResources = {
           title: "مراجعة العمل المتوقف",
           hint: "معطّل افتراضيًا. مراجعة قصيرة بعد توقف السلسلة وفيها عمل غير مكتمل، وتتكرر فقط ما دامت مفيدة.",
           info: "عندما تتوقف سلسلة ولديها مهمة متوقفة أو قيد التنفيذ ولا يوجد ما يوقظها، تتلقى بعد نحو 5 دقائق رسالة قصيرة لفحص عملها غير المكتمل والمتابعة. قد تتبعها مراجعتان أخريان على الأكثر، بفاصل نحو 15 و30 دقيقة، لكن فقط ما دامت المراجعة تغيّر شيئًا. بعد ذلك تتوقف المراجعات حتى يرسل أحدهم رسالة إلى السلسلة.\n\nتستأنف كل مراجعة محادثة السلسلة، لذا لا تُجرى أبدًا بعد أن تبرد ذاكرة التخزين المؤقت لدى المزوّد. تحصل السلسلة على 6 مراجعات يوميًا على الأكثر، والتثبيت كله على 12 في الساعة على الأكثر.\n\nيُتخطّى ما ينتظر سؤالًا مفتوحًا أو مراجعتك؛ إجابتك توقظ السلسلة.",
+        },
+        typedQuestions: {
+          title: "العثور على الأسئلة المكتوبة في الرد",
+          hint: "معطّل افتراضيًا. عندما يسألك وكيل شيئًا في رده فقط، يُضاف السؤال إلى الأسئلة المفتوحة. يستهلك ذلك استدعاءً قصيرًا واحدًا للنموذج على الأكثر في كل دور.",
         },
       },
       workspaces: {

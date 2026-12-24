@@ -211,6 +211,8 @@ paseo workspace rename <workspace-id> --reset   # back to the branch or director
 paseo workspace archive <workspace-id>
 ```
 
+Archiving refuses, and names the files, when it would delete files that exist nowhere else, such as a `.env` that Git ignores. Add `--force` to delete them too.
+
 Add `--forge <name>` to PR checkout when Vorteo cannot infer the forge from the source checkout. See [Git worktrees](/docs/worktrees) for setup hooks and services.
 
 ## Terminals

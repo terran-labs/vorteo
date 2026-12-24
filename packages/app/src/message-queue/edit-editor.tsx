@@ -1,5 +1,11 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Image, Text, View } from "react-native";
+import {
+  Image,
+  Text,
+  View,
+  type NativeSyntheticEvent,
+  type TextInputKeyPressEventData,
+} from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { Plus, X } from "lucide-react-native";
 import type { QueueAttachment, QueueItem } from "@getpaseo/protocol/message-queue";
@@ -11,6 +17,8 @@ import { Button } from "@/components/ui/button";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { EditingTextInput, type EditingTextInputHandle } from "@/components/ui/text-input";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { Shortcut } from "@/components/ui/shortcut";
+import { isImeComposingKeyboardEvent } from "@/utils/keyboard-ime";
 import { AttachmentLightbox } from "@/components/attachment-lightbox";
 import { AttachmentFrame } from "@/components/attachment-pill";
 import { isWeb } from "@/constants/platform";
@@ -30,6 +38,15 @@ import { QueueEditMediaInput } from "./edit-media-input";
 const MIN_EDITOR_HEIGHT = 68;
 const MAX_EDITOR_HEIGHT = 240;
 const THUMBNAIL_SIZE = 48;
+const SAVE_SHORTCUT = [["mod", "Enter"]];
+
+/** Present on a browser key event; a native soft keyboard reports the key alone. */
+interface SaveShortcutKeys {
+  metaKey?: boolean;
+  ctrlKey?: boolean;
+  isComposing?: boolean;
+  keyCode?: number;
+}
 
 export function QueueEditEditor({
   draft,
@@ -230,6 +247,17 @@ export function QueueEditEditor({
   const hasMedia = working.attachments.length > 0 || working.localAttachments.length > 0;
   const saveDisabled =
     disabled || unavailable || !draftHasContent(working) || !draftHasChanges(working);
+  // Command or Control with Enter saves, like the Save button; Enter alone still starts a line.
+  const saveOnShortcut = useCallback(
+    (event: NativeSyntheticEvent<TextInputKeyPressEventData>) => {
+      const key = event.nativeEvent as TextInputKeyPressEventData & SaveShortcutKeys;
+      if (key.key !== "Enter" || !(key.metaKey || key.ctrlKey)) return;
+      if (isImeComposingKeyboardEvent(key)) return;
+      event.preventDefault();
+      if (!saveDisabled) save();
+    },
+    [save, saveDisabled],
+  );
   return (
     <QueueEditMediaInput add={add} disabled={disabled} onError={report}>
       <View style={styles.editor} testID={`queue-edit-draft-${draft.id}`}>
@@ -238,17 +266,6 @@ export function QueueEditEditor({
             unavailable={unavailable}
             changedElsewhere={Boolean(changedElsewhere)}
             hasSubmissionId={Boolean(draft.submissionId)}
-          />
-          <EditingTextInput
-            ref={inputRef}
-            initialValue={working.text}
-            onChangeText={changeText}
-            multiline
-            editable={!saving && !processing && !draft.submissionId}
-            onPasteImages={pasteImages}
-            onPasteError={report}
-            style={styles.input}
-            accessibilityLabel="Edit queued message"
           />
           <SharedQueueAttachments
             serverId={draft.serverId}
@@ -278,12 +295,24 @@ export function QueueEditEditor({
               ))}
             </View>
           ) : null}
+          <EditingTextInput
+            ref={inputRef}
+            initialValue={working.text}
+            onChangeText={changeText}
+            multiline
+            editable={!saving && !processing && !draft.submissionId}
+            onPasteImages={pasteImages}
+            onPasteError={report}
+            onKeyPress={saveOnShortcut}
+            style={styles.input}
+            accessibilityLabel="Edit queued message"
+          />
           {unsaved ? (
             <View style={styles.errorRow}>
               <Text style={styles.error} accessibilityRole="alert">
                 This draft could not be saved on this device.
               </Text>
-              {!latest.current.submissionId ? (
+              {!draft.submissionId ? (
                 <Button size={size} variant="outline" onPress={retryDraft}>
                   Retry saving draft
                 </Button>
@@ -393,9 +422,19 @@ function QueueEditActions({
         <Button size={size} variant="outline" disabled={cancelDisabled} onPress={onCancel}>
           Cancel
         </Button>
-        <Button size={size} variant="default" disabled={saveDisabled} onPress={onSave}>
-          Save
-        </Button>
+        <Tooltip delayDuration={300} enabledOnDesktop enabledOnMobile={false}>
+          <TooltipTrigger asChild>
+            <Button size={size} variant="default" disabled={saveDisabled} onPress={onSave}>
+              Save
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent side="top" align="center" offset={8}>
+            <View style={styles.tooltipRow}>
+              <Text style={styles.tooltipText}>Save</Text>
+              <Shortcut chord={SAVE_SHORTCUT} />
+            </View>
+          </TooltipContent>
+        </Tooltip>
       </View>
     </View>
   );
@@ -615,7 +654,7 @@ const styles = StyleSheet.create((theme) => ({
     flexWrap: "wrap",
     alignItems: "center",
     gap: theme.spacing[2],
-    paddingTop: theme.spacing[1],
+    paddingBottom: theme.spacing[1],
   },
   attachment: { flexDirection: "row", alignItems: "center" },
   thumbnailChip: {
@@ -675,6 +714,7 @@ const styles = StyleSheet.create((theme) => ({
   buttonDisabled: {
     opacity: 0.5,
   },
+  tooltipRow: { flexDirection: "row", alignItems: "center", gap: theme.spacing[2] },
   tooltipText: {
     fontSize: theme.fontSize.base,
     color: theme.colors.popoverForeground,

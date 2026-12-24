@@ -226,7 +226,7 @@ export async function openMissingProjectNewWorkspaceComposer(
 }
 
 export async function expectNewWorkspaceControlsEnabled(page: Page): Promise<void> {
-  await expect(page.getByRole("button", { name: "Workspace project" })).toBeEnabled({
+  await expect(page.getByRole("button", { name: "Thread project" })).toBeEnabled({
     timeout: 30_000,
   });
   await expect(page.getByRole("textbox", { name: "Message agent..." })).toBeEditable({
@@ -246,7 +246,7 @@ export async function expectNewWorkspaceProjectSelected(
   page: Page,
   projectDisplayName: string,
 ): Promise<void> {
-  const projectPicker = page.getByRole("button", { name: "Workspace project" });
+  const projectPicker = page.getByRole("button", { name: "Thread project" });
   await expect(projectPicker).toBeVisible({ timeout: 30_000 });
   await expect(projectPicker).toContainText(projectDisplayName);
 }
@@ -341,7 +341,7 @@ export async function expectWorkspaceIsolationSelected(
   page: Page,
   isolation: "local" | "worktree",
 ): Promise<void> {
-  const trigger = page.getByRole("button", { name: "Workspace isolation" });
+  const trigger = page.getByRole("button", { name: "Thread isolation" });
   await expect(trigger).toBeVisible({ timeout: 30_000 });
   await expect(trigger).toContainText(ISOLATION_TRIGGER_LABEL[isolation]);
 }

@@ -24,7 +24,7 @@ interface SavedSettingsHostInput {
 const OLD_SETTINGS_PAGES = [
   "general",
   "interface",
-  // Retired section addresses: Privacy now opens in Interface.
+  // Retired section addresses: Privacy now opens in Chat & Input.
   "privacy",
   "system",
   "chat",
@@ -58,8 +58,8 @@ type HostSection =
   | "host";
 
 /**
- * Opens a settings location by its old page name. Settings is one scrolling
- * page now; the catalog maps each old name to its section and pane.
+ * Opens a settings location by its old page name. The catalog maps each old name to its
+ * section and pane; each section is a page of its own.
  */
 export async function openSettingsSection(page: Page, section: SettingsSection): Promise<void> {
   const sidebar = page.getByTestId("settings-sidebar");
@@ -77,6 +77,12 @@ const ADVANCED_GROUPS: Record<string, string> = {
   "agents.browserData": "settings-interface-advanced",
 };
 
+/** Panes that open as their own page from a row in Tools & Skills. */
+const DRILL_INS: Record<string, string> = {
+  "agents.skills": "skills",
+  "plugins.plugins": "plugins",
+};
+
 /** An open environment Edit dialog, desktop card or compact sheet alike. */
 function environmentDialogs(page: Page) {
   return page
@@ -92,7 +98,7 @@ export async function closeSettingsDialog(page: Page): Promise<void> {
   await expect(dialog).toHaveCount(0);
 }
 
-/** Scrolls the settings page to the pane that an old settings page name now opens. */
+/** Opens the section, and then the pane, that an old settings page name now stands for. */
 export async function revealSettingsLocation(page: Page, slug: string): Promise<void> {
   const target = resolveSettingsTarget(slug);
   await closeSettingsDialog(page);
@@ -100,7 +106,16 @@ export async function revealSettingsLocation(page: Page, slug: string): Promise<
     (page.viewportSize()?.width ?? 1280) < 768 &&
     !(await page.getByTestId("settings-sidebar").isVisible())
   ) {
-    await page.getByRole("button", { name: "Back", exact: true }).first().click();
+    const back = page.getByRole("button", { name: "Back", exact: true }).first();
+    // A drill-in goes back to its section first, and the section to the list.
+    const drillIns = page
+      .locator('[data-testid^="settings-tools-drillin-"]')
+      .filter({ visible: true });
+    if (await drillIns.count()) {
+      await back.click();
+      await expect(drillIns).toHaveCount(0);
+    }
+    await back.click();
   }
   // A drill-in can leave an earlier settings screen mounted but hidden, and a section can also
   // appear in the page body, so use the visible sidebar's entry and the visible anchor.
@@ -111,6 +126,14 @@ export async function revealSettingsLocation(page: Page, slug: string): Promise<
     .filter({ visible: true })
     .first()
     .click();
+  const drillIn = target.pane ? DRILL_INS[target.pane] : undefined;
+  if (drillIn) {
+    await page.getByTestId(`settings-tools-open-${drillIn}`).filter({ visible: true }).click();
+    await expect(
+      page.getByTestId(`settings-tools-drillin-${drillIn}`).filter({ visible: true }),
+    ).toBeVisible();
+    return;
+  }
   const advancedGroup = target.pane ? ADVANCED_GROUPS[target.pane] : undefined;
   if (advancedGroup) {
     // A sidebar jump lands on the section; open the right Advanced group as a reader would.
@@ -137,8 +160,8 @@ export async function revealSettingsLocation(page: Page, slug: string): Promise<
 }
 
 /**
- * Chooses an app language from Interface > Language. The pane's trigger is named after the
- * current choice, and System is also a Settings section, so scope the trigger to the pane.
+ * Chooses an app language from Appearance > Language. The pane's trigger is named after the
+ * current choice, and System is also a sidebar group, so scope the trigger to the pane.
  */
 export async function chooseSettingsLanguage(
   page: Page,
@@ -183,10 +206,10 @@ export async function expectSettingsSidebarScrollSettled(
 
 export async function selectSettingsHostSectionsRapidly(page: Page): Promise<void> {
   for (let selection = 0; selection < 5; selection += 1) {
-    await page.getByTestId("settings-section-providers").dispatchEvent("click");
-    await page.getByTestId("settings-section-agents").dispatchEvent("click");
+    await page.getByTestId("settings-section-accounts").dispatchEvent("click");
+    await page.getByTestId("settings-section-tools").dispatchEvent("click");
   }
-  await expect(page.getByTestId("settings-page-section-agents")).toBeVisible();
+  await expect(page.getByTestId("settings-page-section-tools")).toBeVisible();
 }
 
 export async function scrollSettingsSidebarUp(page: Page, pixels: number): Promise<void> {
@@ -233,7 +256,7 @@ export async function scrollSettingsDetailDown(page: Page): Promise<number> {
   expect(target).toBeGreaterThan(before.top);
   await scrollBody.hover();
   await page.mouse.wheel(0, 1000);
-  // Continuous Settings already has a positive offset before the wheel event arrives.
+  // A pane revealed further down already has a positive offset before the wheel event arrives.
   await expect.poll(() => scrollBody.evaluate((node) => node.scrollTop)).toBe(target);
   return target;
 }
@@ -250,7 +273,7 @@ export async function openSettingsHost(page: Page, serverId: string): Promise<vo
   ).toBeVisible();
 }
 
-/** One host's connections, in the Connections group under System (not in its Edit dialog). */
+/** One host's connections, under Host Connection (not in its Edit dialog). */
 export function settingsHostConnections(page: Page, serverId: string) {
   return page
     .getByTestId(`settings-environment-${serverId}`)
@@ -270,7 +293,7 @@ export async function openSettingsHostSection(
 }
 
 /**
- * Environments in System lists one row per host. Edit opens that host's settings in a dialog,
+ * Nodes lists one row per host. Edit opens that host's settings in a dialog,
  * which stays open for the caller; navigation helpers close it first.
  */
 export async function openSettingsEnvironment(page: Page, serverId: string): Promise<void> {
@@ -317,8 +340,7 @@ export async function expectSettingsHeader(page: Page, title: string): Promise<v
 export async function openAddHostFlow(page: Page): Promise<void> {
   if (!(await page.getByTestId("settings-add-host").isVisible())) {
     await closeSettingsDialog(page);
-    // Connections lives in System now.
-    const section = page.getByTestId("settings-section-system");
+    const section = page.getByTestId("settings-section-connection");
     if (!(await section.isVisible())) await goBackInSettings(page);
     await revealSettingsLocation(page, "connections");
   }
@@ -333,6 +355,8 @@ export async function selectHostConnectionType(
 ): Promise<void> {
   const label = type === "direct" ? "Direct connection" : "Paste pairing link";
   await page.getByRole("button", { name: label }).click();
+  // The form fills in this page's address just after it opens; typing sooner would mix the two.
+  if (type === "direct") await expect(page.getByTestId("direct-host-input")).not.toHaveValue("");
 }
 
 export async function addDirectHostFromSettings(
@@ -431,8 +455,10 @@ export async function expectSettingsSidebarSections(
 ): Promise<void> {
   const sidebar = page.getByTestId("settings-sidebar");
   for (const section of sections) {
-    const label = getSection(resolveSettingsTarget(section).section).label;
-    await expect(sidebar.getByRole("button", { name: label, exact: true })).toBeVisible();
+    const { id, label } = getSection(resolveSettingsTarget(section).section);
+    // A phone's rows add a line about the section, so the label is not the whole name.
+    await expect(sidebar.getByTestId(`settings-section-${id}`)).toContainText(label);
+    await expect(sidebar.getByTestId(`settings-section-${id}`)).toBeVisible();
   }
 }
 
@@ -486,12 +512,9 @@ export async function clickSettingsBackToWorkspace(page: Page): Promise<void> {
   if (new URL(page.url()).pathname.startsWith("/settings")) await goBackInSettings(page);
 }
 
-/**
- * Connections lives in System. Its own address is kept when opened directly; compact
- * navigation and the scroll position can show the section's address.
- */
+/** The address of Host Connection: the old page name when opened directly, else the section's. */
 export async function expectHostSettingsUrl(page: Page, _serverId: string): Promise<void> {
-  await expect(page).toHaveURL(/\/settings\/(connections|environments|system)$/);
+  await expect(page).toHaveURL(/\/settings\/connections?$/);
 }
 
 export async function verifyLegacyHostSettingsRedirect(page: Page): Promise<void> {
@@ -562,13 +585,6 @@ export async function expectAboutContent(page: Page): Promise<void> {
   await expect(page.getByText("App version", { exact: true }).first()).toBeVisible();
 }
 
-export async function expectGeneralContent(page: Page): Promise<void> {
-  // What needs attention moved from General to the top of System.
-  await expect(page.getByTestId("settings-pane-system.health")).toHaveCount(1);
-  await expect(page.getByTestId("settings-pane-chat.sending")).toHaveCount(1);
-  await expect(page.getByTestId("settings-pane-general.sending")).toHaveCount(0);
-}
-
 export async function expectAppearanceContent(page: Page): Promise<void> {
   await expect(page.getByText("Highlight theme", { exact: true }).first()).toBeVisible();
 }
@@ -607,7 +623,7 @@ export async function expectHostInjectMcpCard(page: Page): Promise<void> {
 }
 
 /**
- * Selects a host, then opens the System page's "When the Host restarts" section, which holds
+ * Selects a host, then opens the "When the Host restarts" section of Host & Updates, which holds
  * the resume-after-restart and idle-release switches for the selected host.
  */
 export async function openHostRestartBehavior(page: Page, serverId: string): Promise<void> {
@@ -711,20 +727,33 @@ export async function expectRetiredSidebarSectionsAbsent(page: Page): Promise<vo
   await expect(sidebar).toBeVisible();
 
   // One entry per section; old pages are panes inside them.
-  for (const id of ["interface", "general", "providers", "agents", "projects", "system"]) {
+  for (const id of [
+    "profiles",
+    "accounts",
+    "nodes",
+    "projects",
+    "tools",
+    "appearance",
+    "chat",
+    "connection",
+    "system",
+    "about",
+  ]) {
     await expect(sidebar.getByTestId(`settings-section-${id}`)).toBeVisible();
   }
   await expect(sidebar.getByRole("button", { name: "Daemon", exact: true })).toHaveCount(0);
   for (const retired of [
-    // Privacy folded into Interface and Environments into System.
+    // Old sections and pages, now under the sections above.
+    "interface",
+    "general",
+    "providers",
+    "agents",
     "privacy",
     "environments",
     "connections",
-    "accounts",
     "maintenance",
     "usage",
     "diagnostics",
-    "about",
   ]) {
     await expect(sidebar.getByTestId(`settings-section-${retired}`)).toHaveCount(0);
   }
@@ -747,7 +776,7 @@ export async function expectHostRejectedWithReAddGuidance(
   page: Page,
   reason: string,
 ): Promise<void> {
-  // Environments and Connections both show the host's connection error; check the first.
+  // More than one place can show the host's connection error; check the first.
   const error = page.getByTestId("host-connection-error").first();
   await expect(error).toContainText(reason);
   await expect(error).toContainText(
@@ -774,7 +803,7 @@ export async function expectHostOnlineWithoutError(page: Page): Promise<void> {
 }
 
 function restartRecoverySwitch(page: Page) {
-  return page.getByRole("switch", { name: "Resume agents after restart", exact: true });
+  return page.getByRole("switch", { name: "Resume threads after restart", exact: true });
 }
 
 function restartRecoveryEditButton(page: Page) {
@@ -812,7 +841,7 @@ export async function expectRestartRecoveryPrompt(page: Page, prompt: string) {
 }
 
 /**
- * Chooses the host System shows, without reintroducing the retired global host picker: opening
+ * Chooses the host that Host & Updates shows, without reintroducing the retired global host picker: opening
  * an environment's dialog selects it, and the choice outlives the dialog.
  */
 export async function selectSettingsHost(page: Page, serverId: string): Promise<void> {

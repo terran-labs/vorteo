@@ -14,6 +14,7 @@ import type { WorkspaceTabTarget } from "@/workspace-tabs/model";
 import { prepareWorkspaceTab, type PrepareWorkspaceTabDeps } from "@/utils/prepare-workspace-tab";
 import type { OpenWorkspaceTabInput } from "@/stores/workspace-layout-store";
 import type { WorkspaceTabPlacement } from "@/stores/workspace-layout-actions";
+import type { WorkspaceTabSlot } from "@/workspace-tabs/navigation-slot";
 
 export interface RouteSelectionInput {
   pathname: string;
@@ -29,6 +30,8 @@ export interface NavigateToWorkspaceInput {
   target?: WorkspaceTabTarget;
   pin?: boolean;
   placement?: WorkspaceTabPlacement;
+  /** Set by "go to thread" navigation so the thread replaces the one shown before. */
+  slot?: WorkspaceTabSlot;
 }
 
 export interface NavigateToWorkspaceDeps extends PrepareWorkspaceTabDeps {
@@ -126,6 +129,7 @@ export function navigateToWorkspace(
         workspaceKey: `${input.serverId}:${resolvedWorkspaceId}`,
         target: { kind: "agent", agentId: attentionAgentId },
         intent: "reveal",
+        slot: "navigation",
       });
     } else {
       deps.revealWorkspace();

@@ -20,7 +20,8 @@ const PASEO_SHAPE = {
 // step of their own. Hue is kept for meaning (status and the primary action), so selection is
 // shading, not colour. Body, muted and faint text reach 4.5:1 on every surface they sit on,
 // Vorteo's floor for its own themes, so the faint and muted text are lighter (dark) or darker
-// (light) than Paseo's. Classic Dark's destructive red stays Paseo's (3.64:1 as text).
+// (light) than Paseo's. Classic Dark's destructive red is lighter than Paseo's so it reads as menu
+// text (4.99:1 on a menu, 4.48:1 on a hovered row); its buttons take a black label (6.93:1).
 // Classic Light keeps Vorteo's light status colors. The primary button's hover fill keeps its
 // white label at 4.92:1: Classic Dark sets `accentHover`, because its `accentBright` also colors
 // accent text; Classic Light's `accentBright` is a darker green than Paseo's for the same reason.
@@ -47,7 +48,8 @@ const CLASSIC_DARK: PluginThemeContribution = {
     accentHover: "#2a7f55",
     accentForeground: "#ffffff",
     faintForeground: "#979b9a",
-    destructive: "#c64f43",
+    destructive: "#e27468",
+    destructiveForeground: "#000000",
     terminalBlack: "#121514",
     terminalBrightBlack: "#434645",
     selection: "#2B2F2E",

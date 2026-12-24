@@ -8,6 +8,7 @@ import type {
   AgentTimelineItem,
   ToolCallTimelineItem,
 } from "../agent-sdk-types.js";
+import { findAgentModel } from "../agent-sdk-types.js";
 import type { AgentMessage } from "@getpaseo/protocol/agent-message";
 import { isSystemInjectedEnvelope } from "../agent-prompt.js";
 
@@ -109,8 +110,7 @@ export function handoffBudgetChars(
   reportedContextWindowTokens?: number,
 ): number {
   const model = id
-    ? (models.find((entry) => entry.id === id) ??
-      models.find((entry) => entry.aliases?.includes(id)))
+    ? findAgentModel(models, id)
     : (models.find((entry) => entry.isDefault) ?? models[0]);
   // Older OpenCode catalogs keep the window in metadata.
   const catalogTokens = positiveTokens(

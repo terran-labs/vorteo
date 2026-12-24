@@ -84,6 +84,62 @@ Without a review origin the proxy passes everything through unchanged. It rewrit
 
 Publish the running preview with `kind: "url"` so comments on it route to your thread.
 
+## Know what a live preview is really running
+
+A reachable preview, or an open live-reload socket, does not prove which code a tab is showing. Add `--continuity` to the proxy and it keeps evidence for that workspace and service, never keyed by port:
+
+```sh
+node /path/to/vorteo/docker/tailscale/preview-review-proxy.mjs --continuity \
+  --evidence-path /__preview/evidence \
+  --integrate "node scripts/integrate-preview.mjs" \
+  --backend-update "node scripts/restart-rooms.mjs" \
+  -- npm run dev -- --host 127.0.0.1 --port $PASEO_PORT --strictPort
+```
+
+Open `/__vorteo_preview/` on the preview's own address for the status page, or read `/__vorteo_preview/status` as JSON. Four revisions are shown separately, and anything not proven reads as unknown:
+
+- **Source** is the checkout the command actually runs in: its directory, commit and a fingerprint of uncommitted files. `--intended-source DIR` names the checkout the service was supposed to run from, and a mismatch is flagged.
+- **Served client** and **backend** come from the app, through the evidence path.
+- **Tab** is what each open tab says it applied. A tab that stops answering is listed as disconnected and no longer counts.
+
+Freshness is `current` only when every connected tab applied the served client revision.
+
+Anyone who can open the preview, and any script running in it, can read the status. They see the checkout's folder name, commit and count of uncommitted files, and whether a hook failed. The full checkout path and the hook's error output are shown only to the agent commands below, because build and merge tools can print tokens there.
+
+### What Vorteo does
+
+- Files the record under the workspace and service, with the owning thread, and keeps it across service restarts and a change of owner.
+- Runs your integration hook on request and records what was integrated, what is pending, what was excluded and what conflicted. A failed run changes nothing else.
+- Serves the last copy of a page that loaded when the app answers a document request with a server error or stops listening. The copy goes out with the headers the page first had, including its content security policy. A page is kept only when it was not made for one visitor: the request carried no cookie or authorization, and the response set no cookie and was not marked private, `no-store` or varying by cookie.
+- Applies a backend update only when the app reports no occupants. Otherwise the update waits and is retried. Unknown occupancy counts as occupied.
+
+### What your project provides
+
+- **Evidence**: a JSON object at the evidence path, `{ "client": "...", "backend": "...", "occupied": 0 }`. Each field is optional.
+- **Applied revision in the page**: set `window.__VORTEO_PREVIEW_APPLIED__` whenever the page applies an update, or serve `<meta name="vorteo-preview-revision" content="...">`.
+- **Integration hook**: a command that brings runnable sibling work into the served checkout and prints a JSON object on its last line, `{ "integrated": [], "pending": [], "excluded": [], "conflicts": [] }`. A non-zero exit is a failure. A hook that runs longer than ten minutes is stopped along with everything it started.
+- **Backend update hook**: a command that reloads or migrates the backend. Keeping room state across that reload is the project's job; Vorteo only decides when it may run.
+
+### Commands for agents
+
+```sh
+node docker/tailscale/preview-continuity.mjs status --workspace WORKSPACE_ID
+node docker/tailscale/preview-continuity.mjs integrate --workspace WORKSPACE_ID
+node docker/tailscale/preview-continuity.mjs backend-update --workspace WORKSPACE_ID [--force]
+node docker/tailscale/preview-continuity.mjs owner --workspace WORKSPACE_ID --agent AGENT_ID --title "Thread title"
+```
+
+`status` still answers from the saved record when the service is down, so a thread taking over sees the owner and the pending work. Pages inside the preview can acknowledge a revision but cannot run a hook, and another site cannot acknowledge for them. The commands check that the proxy is still running before they send its control token.
+
+### Gaps
+
+- The Live previews card does not show this evidence yet; use the status page.
+- Integration runs when asked. Nothing watches sibling checkouts and runs it for you.
+- Only document requests fall back to the last working page. A module that fails to compile still fails.
+- Signed-in pages are never kept, so an app that sets a cookie on every page has no last working page.
+- A page whose policy allows scripts by nonce gets the tab script through that nonce. A policy that allows scripts only by hash blocks it, and its tabs read as unknown.
+- Kept pages are held in memory, up to 32 documents of 2 MB each, and are lost when the proxy restarts.
+
 ## Limits
 
 - Thumbnails need the optional `playwright-core` package and a Chromium build that can run sandboxed (`npm run browser:setup`). Without them the gallery shows a placeholder. Chromium usually cannot run sandboxed inside a container, so an installation's Dev environment normally shows placeholders; the sandbox is not turned off to work around that, because the renderer loads agent-authored pages. Live links and PDFs always show a placeholder, and a snapshot that loads assets by absolute path renders without them.

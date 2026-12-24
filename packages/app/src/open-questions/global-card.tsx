@@ -11,15 +11,10 @@ import {
   type ReactNode,
 } from "react";
 import { Text, View, type GestureResponderEvent, type LayoutChangeEvent } from "react-native";
+import { useVortonTouch } from "@/vorton-touch";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { TaskCardIcon } from "@/agent-stream/task-card-icon";
-import { taskCardStyles } from "@/agent-stream/task-card-styles";
-import {
-  GlobalCard,
-  GlobalCardLayoutContext,
-  sectionDividerBleedStyle,
-  useSectionDividerBleed,
-} from "@/components/sidebar/global-card-shell";
+import { GlobalCard, GlobalCardLayoutContext } from "@/components/sidebar/global-card-shell";
 import { useSidebarActionSize } from "@/components/sidebar/use-sidebar-action-size";
 import { Button } from "@/components/ui/button";
 import { PressHighlight } from "@/components/ui/press-highlight";
@@ -33,12 +28,11 @@ import { usePanelStore } from "@/stores/panel-store";
 import { SUPPORTING_CARD_DEFAULTS } from "@/stores/panel-store/state";
 import { useSessionStore } from "@/stores/session-store";
 import { ArtifactLinkProvider } from "@/previews/inline-artifact";
-import { hoverStyle } from "@/styles/hover";
+import { filledHoverStyle, hoverStyle } from "@/styles/hover";
 import type { Theme } from "@/styles/theme";
 import { navigateToAgent } from "@/utils/navigate-to-agent";
 import type { AgentQuestion } from "@getpaseo/protocol/agent-questions";
 import { openConversationTarget } from "./conversation-target";
-import { OpenQuestion, useQuestionAnswer, useQuestionDismiss } from "./card";
 import { ExpandedOpenQuestionsModal, type ExpandedQuestionEntry } from "./expanded-modal";
 import { clearQuestionFocusRequest, useQuestionFocusRequest } from "./focus-request";
 import { ApprovalItem } from "./approval-item";
@@ -337,15 +331,21 @@ function useOpenQuestionEntries(
 /** Opens the full-page Open questions view from the modal header. */
 function FullPageQuestionsButton({ onPress }: { onPress: () => void }) {
   return (
-    <Button
-      variant="ghost"
-      size="sm"
-      onPress={onPress}
-      accessibilityLabel="Open all open questions as a full page"
-      testID="global-open-questions-full-page"
-    >
-      Full page
-    </Button>
+    <Tooltip enabledOnDesktop enabledOnMobile={false}>
+      <TooltipTrigger asChild>
+        <Button
+          variant="ghost"
+          size="sm"
+          leftIcon={Maximize2}
+          onPress={onPress}
+          accessibilityLabel="Open all open questions as a full page"
+          testID="global-open-questions-full-page"
+        />
+      </TooltipTrigger>
+      <TooltipContent side="bottom">
+        <TooltipText label="Full page" />
+      </TooltipContent>
+    </Tooltip>
   );
 }
 
@@ -450,9 +450,11 @@ export function GlobalOpenQuestionsCard({ onBeforeNavigate }: { onBeforeNavigate
       onGlobalQuestionsExpanded({ isCompact });
     }
   }, [globalExpanded, isCompact]);
-  const [modalOpen, setModalOpen] = useState(false);
-  const openModal = useCallback(() => setModalOpen(true), []);
-  const closeModal = useCallback(() => setModalOpen(false), []);
+  // `key` is the question the full view opens on; null opens it at the top.
+  const [modal, setModal] = useState<{ key: string | null } | null>(null);
+  const openModal = useCallback(() => setModal({ key: null }), []);
+  const openModalAt = useCallback((key: string) => setModal({ key }), []);
+  const closeModal = useCallback(() => setModal(null), []);
   // The oldest waiting question across threads, or else the first waiting approval.
   const openQuestions = useMemo(() => collectGlobalOpenQuestions(threads), [threads]);
   // The full view is for answering questions, so it is offered only while one is waiting.
@@ -520,11 +522,13 @@ export function GlobalOpenQuestionsCard({ onBeforeNavigate }: { onBeforeNavigate
                 />
               </ArtifactLinkProvider>
             ))}
-            {threads.map((thread, index) => (
-              <ThreadQuestionGroup
-                key={thread.key}
+            {openQuestions.map(({ key, thread, question }) => (
+              <GlobalQuestionRow
+                key={key}
+                questionKey={key}
                 thread={thread}
-                first={index === 0 && approvals.length === 0}
+                question={question}
+                onOpen={openModalAt}
                 onBeforeNavigate={onBeforeNavigate}
               />
             ))}
@@ -532,9 +536,10 @@ export function GlobalOpenQuestionsCard({ onBeforeNavigate }: { onBeforeNavigate
           <GlobalOpenQuestionsModal
             threads={threads}
             approvals={approvals}
-            visible={modalOpen}
+            visible={modal !== null}
             onClose={closeModal}
             onBeforeNavigate={onBeforeNavigate}
+            initialFocusedKey={modal?.key ?? null}
           />
         </>
       ) : null}
@@ -549,34 +554,30 @@ export function GlobalOpenQuestionsCard({ onBeforeNavigate }: { onBeforeNavigate
   );
 }
 
-function ThreadQuestionGroup({
+/**
+ * One waiting question as an ordinary sidebar row. The row opens the full view on that question;
+ * the Thread pill beside it lands on the question where it was asked in its thread.
+ */
+function GlobalQuestionRow({
+  questionKey,
   thread,
-  first,
+  question,
+  onOpen,
   onBeforeNavigate,
 }: {
+  questionKey: string;
   thread: ThreadQuestions;
-  first: boolean;
+  question: AgentQuestion;
+  onOpen: (key: string) => void;
   onBeforeNavigate?: () => void;
 }) {
-  const bleed = useSectionDividerBleed();
-  const { canAnswer, pendingId, answer } = useQuestionAnswer(
-    thread.serverId,
-    thread.agentId,
-    false,
-  );
-  const {
-    supported: dismissSupported,
-    canDismiss,
-    pendingId: dismissingId,
-    dismiss,
-  } = useQuestionDismiss(thread.serverId, thread.agentId, false);
-  const showTasks = useCallback(() => {
-    onBeforeNavigate?.();
-    navigateToAgent({ serverId: thread.serverId, agentId: thread.agentId });
-  }, [onBeforeNavigate, thread.agentId, thread.serverId]);
-  // Each question opens its thread where it was asked, not at the latest message (#660).
-  const openQuestion = useCallback(
-    (question: AgentQuestion) => {
+  const touch = useVortonTouch();
+  const open = useCallback(() => onOpen(questionKey), [onOpen, questionKey]);
+  // Opens the thread where the question was asked, not at its latest message (#660).
+  const openThread = useCallback(
+    (event: GestureResponderEvent) => {
+      event.stopPropagation?.();
+      onGoToThreadFromGlobal();
       onBeforeNavigate?.();
       openConversationTarget(
         {
@@ -590,63 +591,56 @@ function ThreadQuestionGroup({
         navigateToAgent,
       );
     },
-    [onBeforeNavigate, thread.agentId, thread.serverId],
+    [onBeforeNavigate, question, thread.agentId, thread.serverId],
   );
-  const origin = [thread.projectLabel, thread.hostLabel].filter(Boolean).join(" · ");
+  const rowStyle = useMemo(
+    () => [
+      styles.questionRow,
+      touch ? styles.questionRowTouch : styles.questionRowDesktop,
+      styles.questionRowHoverable,
+    ],
+    [touch],
+  );
+  const pillStyle = useMemo(() => [styles.nextQuestionPill, styles.nextQuestionPillHoverable], []);
   return (
-    <ArtifactLinkProvider serverId={thread.serverId} agentId={thread.agentId} lazy>
-      <View
-        style={!first && [taskCardStyles.separator, sectionDividerBleedStyle(bleed)]}
-        testID={`global-open-questions-thread-${thread.agentId}`}
+    // The row and its pill are siblings, so one button never sits inside another.
+    <View style={rowStyle} testID={`global-open-question-row-${question.id}`}>
+      <PressHighlight
+        onPress={open}
+        style={styles.questionRowMain}
+        accessibilityRole="button"
+        accessibilityLabel={`Answer: ${question.question}`}
+        testID={`global-open-question-answer-${question.id}`}
       >
-        {thread.questions.map((question, index) => (
-          <GlobalQuestion
-            key={question.id}
-            serverId={thread.serverId}
-            question={question}
-            tasks={thread.tasks}
-            first={index === 0}
-            canAnswer={canAnswer}
-            pending={pendingId === question.id}
-            onAnswer={answer}
-            canDismiss={canDismiss}
-            dismissing={dismissingId === question.id}
-            onDismiss={dismissSupported ? dismiss : undefined}
-            onShowTasks={showTasks}
-            forgeContext={thread.forgeContext}
-            threadTitle={thread.threadTitle}
-            origin={index === 0 ? origin : ""}
-            onOpen={openQuestion}
-          />
-        ))}
-      </View>
-    </ArtifactLinkProvider>
+        <Text style={styles.questionRowText} numberOfLines={1}>
+          {question.question}
+        </Text>
+      </PressHighlight>
+      <Tooltip enabledOnDesktop enabledOnMobile={false}>
+        <TooltipTrigger asChild>
+          <PressHighlight
+            onPress={openThread}
+            style={pillStyle}
+            accessibilityRole="button"
+            accessibilityLabel={`Open this question in ${thread.threadTitle}`}
+            testID={`global-open-question-open-${question.id}`}
+          >
+            <Text style={styles.nextQuestionPillText} numberOfLines={1}>
+              Thread
+            </Text>
+            {isWeb ? (
+              <ArrowUpRight size={11} color="currentColor" />
+            ) : (
+              <ThemedArrowUpRight size={11} uniProps={mutedIcon} />
+            )}
+          </PressHighlight>
+        </TooltipTrigger>
+        <TooltipContent side="top" offset={6}>
+          <TooltipText label="Open in thread" description={thread.threadTitle} />
+        </TooltipContent>
+      </Tooltip>
+    </View>
   );
-}
-
-/** One question in the global card, with its thread and its own "Open". */
-function GlobalQuestion({
-  threadTitle,
-  origin,
-  onOpen,
-  ...props
-}: Omit<Parameters<typeof OpenQuestion>[0], "context" | "testIDPrefix"> & {
-  threadTitle: string;
-  origin: string;
-  onOpen: (question: AgentQuestion) => void;
-}) {
-  const context = useMemo(
-    () => (
-      <QuestionContext
-        question={props.question}
-        threadTitle={threadTitle}
-        origin={origin}
-        onOpen={onOpen}
-      />
-    ),
-    [onOpen, origin, props.question, threadTitle],
-  );
-  return <OpenQuestion {...props} context={context} testIDPrefix="global-open-question" />;
 }
 
 /** The thread a question came from, and "Open", which lands on that question in the thread. */
@@ -701,9 +695,8 @@ const styles = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.surface2,
     flexShrink: 0,
   },
-  nextQuestionPillHoverable: hoverStyle({
+  nextQuestionPillHoverable: filledHoverStyle(theme, theme.colors.surface3, {
     borderColor: theme.colors.controlBorderAccent,
-    backgroundColor: theme.colors.surface3,
   }),
   nextQuestionPillText: {
     color: theme.colors.foreground,
@@ -724,10 +717,29 @@ const styles = StyleSheet.create((theme) => ({
     fontSize: theme.fontSize.base,
     ...(isWeb ? { userSelect: "text" as const } : {}),
   },
+  questionRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[2],
+    marginHorizontal: theme.spacing[2],
+    paddingRight: theme.spacing[2],
+    borderRadius: theme.borderRadius.lg,
+  },
+  questionRowDesktop: { height: 36 },
+  questionRowTouch: { height: 44 },
+  questionRowHoverable: hoverStyle({ backgroundColor: theme.colors.surfaceSidebarHover }),
+  questionRowMain: {
+    flex: 1,
+    minWidth: 0,
+    alignSelf: "stretch",
+    justifyContent: "center",
+    paddingLeft: theme.spacing[2],
+  },
+  questionRowText: { color: theme.colors.foreground, fontSize: theme.fontSize.sm },
   modalApprovals: {
     borderRadius: theme.borderRadius.lg,
     borderWidth: 1,
-    borderColor: theme.colors.border,
+    borderColor: theme.colors.controlBorder,
     backgroundColor: theme.colors.surface1,
     overflow: "hidden",
   },

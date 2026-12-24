@@ -374,6 +374,17 @@ function disclosureHintEnabled(input: {
 }
 
 /** Counts stay at the trailing edge inside the complete heading hover target, highlighted by CSS hover. */
+/** A fixed heading has nothing to unfold, so it is announced as a heading and takes no press. */
+function disclosurePressProps(expanded: boolean, fixed: boolean | undefined) {
+  if (fixed) return { accessibilityRole: "header" as const, disabled: true };
+  return {
+    accessibilityRole: "button" as const,
+    "aria-expanded": expanded,
+    accessibilityState: { expanded },
+    disabled: false,
+  };
+}
+
 export function CardDisclosure({
   title,
   collapsedTitle,
@@ -390,8 +401,11 @@ export function CardDisclosure({
   sidebarRow,
   hoverless,
   titleTag,
+  fixed,
 }: {
   title: string;
+  /** A heading with nothing to unfold: no arrow, no press and no hover fill. */
+  fixed?: boolean;
   /** Shorter title used while collapsed (for example, "Skills" for "Setup & skills"). */
   collapsedTitle?: string;
   status?: string;
@@ -426,9 +440,18 @@ export function CardDisclosure({
   const displayTitle = resolveDisplayTitle({ title, collapsedTitle, expanded, docked, tile });
   const hasCompactIndicator = Boolean(compactIndicator && !triage);
   // Reserve the icon, insets and gaps before admitting text or trailing chips.
-  const { hideTitle, hideArrow, showTileTitle, tight, stacked, hideMetadata, compactTile } = docked
+  const {
+    hideTitle,
+    hideArrow: layoutHidesArrow,
+    showTileTitle,
+    tight,
+    stacked,
+    hideMetadata,
+    compactTile,
+  } = docked
     ? dockedDisclosureLayout(tile, width, metadataWidth)
     : disclosureLayout(tile, width, metadataWidth, displayTitle, hasCompactIndicator);
+  const hideArrow = layoutHidesArrow || fixed;
   const measureMetadata = useCallback(
     (event: LayoutChangeEvent) => {
       if (hideMetadata) return;
@@ -459,24 +482,22 @@ export function CardDisclosure({
     compactTile,
     countPlacement,
   });
-  const accessibilityState = useMemo(() => ({ expanded }), [expanded]);
+  const pressProps = useMemo(() => disclosurePressProps(expanded, fixed), [expanded, fixed]);
   return (
     <View style={styles.hoverTarget} onLayout={measure} testID={`${testID}-container`}>
       <CardDisclosureHint enabled={hintEnabled} label={label}>
         <Pressable
           style={triggerStyle({
             sidebarRow,
-            hoverless: hoverless || parentOwnsHover,
+            hoverless: hoverless || parentOwnsHover || pressProps.disabled,
             touch,
             tight,
             compactTile,
             stacked,
             docked,
           })}
-          accessibilityRole="button"
           accessibilityLabel={label}
-          aria-expanded={expanded}
-          accessibilityState={accessibilityState}
+          {...pressProps}
           onPress={onPress}
           testID={testID}
         >

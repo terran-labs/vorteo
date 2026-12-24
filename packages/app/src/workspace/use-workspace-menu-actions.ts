@@ -82,12 +82,12 @@ export function useWorkspaceMenuActions({
     });
   const handleMarkAsRead = useCallback(() => {
     void clearAttention().catch((error) => {
-      toast.error(error instanceof Error ? error.message : "Failed to mark workspace as read");
+      toast.error(error instanceof Error ? error.message : "Failed to mark thread as read");
     });
   }, [clearAttention, toast]);
   const handleMarkAsUnread = useCallback(() => {
     void markUnread().catch((error) => {
-      toast.error(error instanceof Error ? error.message : "Failed to mark workspace as unread");
+      toast.error(error instanceof Error ? error.message : "Failed to mark thread as unread");
     });
   }, [markUnread, toast]);
 

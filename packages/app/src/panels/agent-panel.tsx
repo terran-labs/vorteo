@@ -29,6 +29,7 @@ import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import invariant from "tiny-invariant";
 import { shallow, useShallow } from "zustand/shallow";
 import { useStoreWithEqualityFn } from "zustand/traditional";
+import { ThreadSkeleton } from "@/agent-stream/thread-skeleton";
 import { useAgentStreamTail } from "@/agent-stream/use-agent-stream-tail";
 import { ArtifactLinkProvider } from "@/previews/inline-artifact";
 import { AgentStreamView, type AgentStreamViewHandle } from "@/agent-stream/view";
@@ -314,15 +315,19 @@ function renderChatAgentNonReadyView(args: {
     );
   }
   if (viewState.tag === "boot" || !effectiveAgent) {
-    return (
-      <View style={styles.container} testID="agent-loading">
-        <View style={styles.errorContainer}>
-          <ThemedLoadingSpinner size="large" uniProps={foregroundMutedColorMapping} />
-        </View>
-      </View>
-    );
+    return <AgentLoadingView />;
   }
   return null;
+}
+
+/** A thread that has not loaded yet: the conversation's shape, so the reveal does not jump. */
+function AgentLoadingView() {
+  const showsComposer = usePaneContext().host !== "sheet";
+  return (
+    <View style={styles.container} testID="agent-loading">
+      <ThreadSkeleton showComposer={showsComposer} />
+    </View>
+  );
 }
 
 function AgentPanel() {
@@ -663,13 +668,7 @@ function AgentPanelBody({
   const agent = buildChatAgentFromState(agentState, projectPlacement);
 
   if (!agent) {
-    return (
-      <View style={styles.container} testID="agent-loading">
-        <View style={styles.errorContainer}>
-          <ThemedLoadingSpinner size="large" uniProps={foregroundMutedColorMapping} />
-        </View>
-      </View>
-    );
+    return <AgentLoadingView />;
   }
 
   return (
@@ -1372,16 +1371,29 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
     [showHistorySyncError, isRetryingHistorySync, retryTimelineSync],
   );
 
+  // Rows already on screen stay there during the first catch-up, under the small sync status;
+  // the skeleton covers the pane only when there is nothing to show. A boolean, so stream chunks
+  // do not re-render this component.
+  const hasRowsDuringInitialSync = useSessionStore((state) => {
+    if (!showHistorySyncOverlay) return false;
+    const session = state.sessions[serverId];
+    return (
+      (session?.agentStreamTail.get(agentId)?.length ?? 0) +
+        (session?.agentStreamHead.get(agentId)?.length ?? 0) >
+      0
+    );
+  });
+
   const dockOverlay = (
     <>
-      {showHistorySyncOverlay ? (
+      {showHistorySyncOverlay && !hasRowsDuringInitialSync ? (
         <View style={styles.historySyncOverlay} testID="agent-history-overlay">
-          <ThemedLoadingSpinner size="large" uniProps={foregroundMutedColorMapping} />
+          <ThreadSkeleton showComposer={showsComposer} />
         </View>
       ) : null}
 
       <TimelineSyncStatus
-        sync={timelineSync}
+        sync={hasRowsDuringInitialSync && timelineSync ? INITIAL_SYNC_WITH_ROWS : timelineSync}
         error={timelineSyncError}
         toast={toast}
         onDismiss={dismiss}
@@ -1649,6 +1661,7 @@ function ActiveAgentComposer({
   onComposerHeightChange: (height: number) => void;
   onMessageSent: () => void;
 }) {
+  const { t } = useTranslation();
   const insets = useSafeAreaInsets();
 
   const isCompactFormFactor = useIsCompactFormFactor();
@@ -1691,7 +1704,7 @@ function ActiveAgentComposer({
     async (command: ClientSlashCommand) => {
       const agent = resolveChatAgentFromSession(useSessionStore.getState(), serverId, agentId);
       if (!agent) {
-        throw new Error("Agent not found");
+        throw new Error(t("agentPanel.states.notFound"));
       }
 
       const workspaceKey = buildWorkspaceTabPersistenceKey({ serverId, workspaceId });
@@ -1719,6 +1732,7 @@ function ActiveAgentComposer({
       hideWorkspaceAgent,
       retargetCurrentTab,
       serverId,
+      t,
       tabId,
       unpinWorkspaceAgent,
       workspaceId,
@@ -1830,6 +1844,9 @@ function AgentSessionUnavailableState({
 
 const ThemedLoadingSpinner = withUnistyles(LoadingSpinner);
 
+/** The first catch-up, shown as the small status because the thread's rows are on screen. */
+const INITIAL_SYNC_WITH_ROWS: AgentScreenReadySyncState = { status: "catching_up", ui: "status" };
+
 const foregroundMutedColorMapping = (theme: Theme) => ({
   color: theme.colors.foregroundMuted,
 });
@@ -1870,8 +1887,6 @@ const styles = StyleSheet.create((theme) => ({
     bottom: 0,
     left: 0,
     backgroundColor: theme.colors.surface0,
-    alignItems: "center",
-    justifyContent: "center",
     zIndex: 40,
   },
   archivingOverlay: {

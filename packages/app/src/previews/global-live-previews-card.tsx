@@ -711,6 +711,40 @@ function useCollectedGlobalLivePreviews(dismissedStopped: Readonly<Record<string
   }, [dismissedStopped, hostEntries, hosts, meta0, meta1, meta2, meta3]);
 }
 
+function PreviewPublications({ item }: { item: LivePreviewRowItem }) {
+  const [expanded, setExpanded] = useState(false);
+  const toggle = useCallback(() => setExpanded((value) => !value), []);
+  const accessibilityState = useMemo(() => ({ expanded }), [expanded]);
+  const versions = item.publications;
+  if (!versions || versions.length < 2) return null;
+  return (
+    <View style={styles.destinations}>
+      <Button
+        variant="ghost"
+        size="sm"
+        testID={`preview-history-${item.key}`}
+        onPress={toggle}
+        accessibilityState={accessibilityState}
+      >
+        {expanded ? "Hide" : "Show"} publication history ({versions.length})
+      </Button>
+      {expanded
+        ? versions.map((version) => (
+            <Text
+              key={version.id}
+              testID={`preview-publication-${version.id}`}
+              style={styles.publication}
+            >
+              {version.title} · v{version.number}
+              {version.agentTitle ? " · " + version.agentTitle : ""} ·{" "}
+              {new Date(version.createdAt).toLocaleString()}
+            </Text>
+          ))
+        : null}
+    </View>
+  );
+}
+
 function PreviewDestinations({ item }: { item: LivePreviewRowItem }) {
   const [expanded, setExpanded] = useState(false);
   const toggle = useCallback(() => setExpanded((value) => !value), []);
@@ -819,7 +853,7 @@ export function GlobalLivePreviewsCard({ onBeforeNavigate }: { onBeforeNavigate?
       icon={HEADING_ICON}
       count={visibleItems.length}
       countTone={runningCount > 0 ? "attention" : undefined}
-      countLabel={`${visibleItems.length} shown, ${runningCount} running across all workspaces`}
+      countLabel={`${visibleItems.length} shown, ${runningCount} running across all threads`}
       actions={headerActions}
       actionsOnlyWhenExpanded
       testID="global-live-previews-card"
@@ -847,6 +881,7 @@ export function GlobalLivePreviewsCard({ onBeforeNavigate }: { onBeforeNavigate?
                 testIDPrefix="global-live-preview"
               />
               <PreviewDestinations item={item} />
+              <PreviewPublications item={item} />
             </View>
           ))
         )}
@@ -856,6 +891,7 @@ export function GlobalLivePreviewsCard({ onBeforeNavigate }: { onBeforeNavigate?
 }
 
 const styles = StyleSheet.create((theme) => ({
+  publication: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },
   destinations: { paddingLeft: theme.spacing[4], gap: LIST_ROW_SPACING },
   list: {
     gap: LIST_ROW_SPACING,

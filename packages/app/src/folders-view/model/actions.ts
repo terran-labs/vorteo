@@ -5,6 +5,7 @@ import {
 } from "@getpaseo/protocol/sidebar-state";
 import {
   drawnFolderParents,
+  parseTreeFolderEntry,
   treeContainerKey,
   treeFolderEntry,
   treeThreadEntry,
@@ -20,6 +21,7 @@ import {
   spotsAfterDrop,
   spotsAfterFolderEdit,
   withPinnedAmongThreads,
+  type ContainerEntries,
 } from "./thread-spots";
 
 /*
@@ -90,6 +92,8 @@ export interface FolderSidebarActions {
    * know of, so the folder is gone only once the list no longer draws it.
    */
   removeFolder: (folderId: string) => boolean;
+  /** Tidy's one structural removal of several folders, saved as `removeFolder` saves one. */
+  removeFolders: (removal: TreePatch) => boolean;
   /** Re-files a folder with everything inside. False when it would land inside itself. */
   moveFolder: (input: MoveFolderInput) => boolean;
   /**
@@ -102,6 +106,8 @@ export interface FolderSidebarActions {
    * leaves the sidebar as it was and the caller can say so.
    */
   moveThread: (input: MoveThreadInput) => Promise<void> | null;
+  /** Lets a dragged thread sort again, among the threads it stands with now. False: it had no spot. */
+  sortThread: (thread: ThreadRef) => boolean;
   setFolderPinned: (input: FolderPinInput) => boolean;
   setFolderCollapsed: (input: FolderCollapseInput) => boolean;
   /**
@@ -121,8 +127,8 @@ export interface FolderSidebarPorts {
   pinned: () => ReadonlySet<string>;
   /** Whether the Host that keeps the sidebar stores the spots of dragged threads. */
   keepsSpots: () => boolean;
-  /** Whether the list drawn now sorts its threads around their spots, which the Host stores. */
-  sortsAroundSpots: () => boolean;
+  /** Whether the list drawn now sorts its threads (`FolderTree.sorted`). */
+  sorts: () => boolean;
   /** The folder a thread is drawn in now; null is the top. */
   folderOfThread: (thread: ThreadRef) => string | null;
   /**
@@ -166,17 +172,25 @@ function placeEntry(
 /**
  * A container's saved order with the drawn entries as `drawn` has them. The drawn list is not the
  * whole container: threads on a daemon that is not loaded are saved but not drawn. Each such entry
- * keeps its place, straight after the drawn entry it followed, so a move made while a daemon
- * sleeps does not cost that daemon's threads their positions.
+ * keeps its place, straight after the drawn entry it followed, or before the first one, so a move
+ * made while a daemon sleeps does not cost that daemon's threads their positions. The entry that
+ * is `moving` takes none of them along.
  */
-function withUndrawnEntries(saved: readonly string[], drawn: readonly string[]): string[] {
+function withUndrawnEntries(
+  saved: readonly string[],
+  drawn: readonly string[],
+  moving?: string,
+): string[] {
   const shown = new Set(drawn);
   const leading: string[] = [];
+  let next: string | null = null;
   const following = new Map<string, string[]>();
   let anchor: string | null = null;
   for (const entry of new Set(saved)) {
     if (shown.has(entry)) {
+      if (entry === moving) continue;
       anchor = entry;
+      next ??= entry;
       continue;
     }
     if (anchor === null) leading.push(entry);
@@ -186,8 +200,11 @@ function withUndrawnEntries(saved: readonly string[], drawn: readonly string[]):
       following.set(anchor, after);
     }
   }
-  const order = [...leading];
-  for (const entry of drawn) order.push(entry, ...(following.get(entry) ?? []));
+  const order = next === null ? [...leading] : [];
+  for (const entry of drawn) {
+    if (entry === next) order.push(...leading);
+    order.push(entry, ...(following.get(entry) ?? []));
+  }
   return order;
 }
 
@@ -242,6 +259,7 @@ function arrangedOrder(input: {
           pinned: input.pinnedAmong,
           spots: input.tree.treeSpots,
         }),
+    input.entry,
   );
   return target.length <= SIDEBAR_ORDER_LIMIT ? { [targetKey]: target } : {};
 }
@@ -404,6 +422,23 @@ function movedSpots(input: {
   };
 }
 
+/**
+ * A list as it was when the owner let a thread go in it, without what left it since and with what
+ * came. The thread itself may be drawn in it by now, sorted in; the line showed between the others.
+ */
+function asDropped(
+  dropped: readonly string[],
+  now: readonly string[],
+  thread: string,
+): readonly string[] {
+  const here = new Set(now);
+  const known = new Set(dropped);
+  const list = dropped.filter((entry) => here.has(entry));
+  for (const [index, entry] of now.filter((existing) => existing !== thread).entries())
+    if (!known.has(entry)) list.splice(index, 0, entry);
+  return list;
+}
+
 export function moveThreadPatch(input: {
   tree: TreeState;
   thread: ThreadRef;
@@ -418,7 +453,8 @@ export function moveThreadPatch(input: {
   /** Pinned entries, folders and threads; they are drawn first and take no spot. */
   pinned: ReadonlySet<string>;
   keepsSpots: boolean;
-  sortsAroundSpots: boolean;
+  /** The list sorts its threads. */
+  sorted: boolean;
   /** The owner named the folder, so the choice is written even if the thread already shows there. */
   chosen?: boolean;
 }): ThreadMove | null {
@@ -435,7 +471,7 @@ export function moveThreadPatch(input: {
   const sorts = input.sorts || place === undefined;
   // Saved among the threads that sort, so it opens no gap for one of them anywhere else.
   const joined =
-    sorts && input.sortsAroundSpots
+    sorts && input.sorted
       ? firstSortedThread({ container, entries: others, spots: tree.treeSpots })
       : undefined;
   const treeOrder = arrangedOrder({
@@ -443,8 +479,8 @@ export function moveThreadPatch(input: {
     entry,
     to: targetFolderId,
     targetEntries: drawn,
-    position: sorts && input.sortsAroundSpots ? besideThread(joined) : place,
-    pinnedAmong: input.sortsAroundSpots ? pinned : null,
+    position: sorts && input.sorted ? besideThread(joined) : place,
+    pinnedAmong: input.sorted ? pinned : null,
   });
   // A list at the protocol's limit takes no new entry, and a spot is nothing without its entry.
   const listed = Object.keys(treeOrder).length > 0;
@@ -539,6 +575,9 @@ export function setFolderPlacePatch(
   return { folderPlaces: { [folderId]: parsed.data } };
 }
 
+/** Saved lists by container; a patch may empty one with null. */
+type SavedLists = NonNullable<TreePatch["treeOrder"]>;
+
 /** The actions over a set of ports. Each says whether it changed anything. */
 export function createFolderSidebarActions(ports: FolderSidebarPorts): FolderSidebarActions {
   function commit(patch: TreePatch | null): boolean {
@@ -546,47 +585,69 @@ export function createFolderSidebarActions(ports: FolderSidebarPorts): FolderSid
     return patch !== null;
   }
   function pinnedAmong(): ReadonlySet<string> | null {
-    return ports.sortsAroundSpots() ? ports.pinned() : null;
-  }
-  /** What a folder edit does to the spots in the containers it changes, as each is drawn after it. */
-  function editedSpots(
-    folderId: string,
-    after: readonly { parentId: string | null; entries: readonly string[] }[],
-  ): TreePatch | null {
-    if (!ports.keepsSpots()) return null;
-    const { treeSpots } = ports.tree();
-    const pinned = ports.pinned();
-    const changed = after.map(({ parentId, entries }) =>
-      spotsAfterFolderEdit({
-        container: treeContainerKey(parentId),
-        folderId,
-        before: ports.entries(parentId).filter((entry) => !pinned.has(entry)),
-        entries: entries.filter((entry) => !pinned.has(entry)),
-        spots: treeSpots,
-      }),
-    );
-    const spots: Record<string, ThreadSpot> = Object.assign({}, ...changed);
-    return Object.keys(spots).length > 0 ? { treeSpots: spots } : null;
+    return ports.sorts() ? ports.pinned() : null;
   }
   /**
-   * Commits a folder edit that lands in `target`: the order drawn there first, which a structural
-   * edit needs saved, then the edit, then the spots it changes, which it cannot carry itself.
+   * The one way every folder edit is saved: making, moving, removing, and Tidy's removals. The
+   * order drawn now is saved first in every container the edit touches, so the Host edits what the
+   * owner sees and no thread changes places with one, or with a folder, it was not part of. Then
+   * comes the edit, then the spots it changes, which a structural edit cannot carry itself.
    */
-  function commitInto(
-    target: string | null,
+  function commitFolderEdit(
+    touched: readonly (string | null)[],
     plan: () => TreePatch | null,
-    spots: TreePatch | null,
   ): boolean {
+    const first = plan();
+    if (first === null) return false;
+    const tree = ports.tree();
+    const sorts = ports.sorts();
+    let before: SavedLists = tree.treeOrder;
+    const shown = new Set<string>();
+    for (const folderId of new Set(touched)) {
+      const drawn = ports.entries(folderId);
+      for (const entry of drawn) shown.add(entry);
+      // Without sorting, a thread that has no saved place stays above the saved order by itself;
+      // only what a removed folder holds then needs its places saved, to move up in order.
+      const goes = folderId !== null && first.treeFolders?.[folderId] === null;
+      const order =
+        sorts || goes
+          ? drawnOrderPatch(ports.tree(), folderId, drawn, pinnedAmong() ?? new Set())
+          : null;
+      if (order === null) continue;
+      // Saving a thread where it shows takes it out of the list that named it before.
+      if (first.editId !== undefined) ports.commit(order);
+      before = { ...ports.tree().treeOrder, ...order.treeOrder };
+    }
+    // Planned again over the order that is saved by now.
     const patch = plan();
     if (patch === null) return false;
-    if (patch.editId === undefined) return commit({ ...patch, ...spots });
-    const drawn = ports.sortsAroundSpots()
-      ? drawnOrderPatch(ports.tree(), target, ports.entries(target), ports.pinned())
-      : null;
-    if (drawn !== null) ports.commit(drawn);
-    const done = commit(drawn === null ? patch : plan());
-    if (done) commit(spots);
-    return done;
+    function spots(after: SavedLists): TreePatch | null {
+      if (!ports.keepsSpots()) return null;
+      const pinned = ports.pinned();
+      function lists(order: SavedLists): ContainerEntries {
+        return new Map(
+          [...new Set(touched)].map((folderId) => {
+            const container = treeContainerKey(folderId);
+            const entries = (order[container] ?? []).filter(
+              (entry) =>
+                !pinned.has(entry) && (shown.has(entry) || parseTreeFolderEntry(entry) !== null),
+            );
+            return [container, entries];
+          }),
+        );
+      }
+      const treeSpots = spotsAfterFolderEdit({
+        before: lists(before),
+        after: lists(after),
+        spots: tree.treeSpots,
+      });
+      return Object.keys(treeSpots).length > 0 ? { treeSpots } : null;
+    }
+    if (patch.editId === undefined)
+      return commit({ ...patch, ...spots({ ...before, ...patch.treeOrder }) });
+    ports.commit(patch);
+    commit(spots(ports.tree().treeOrder));
+    return true;
   }
   return {
     newFolder({ parentId, name }) {
@@ -594,86 +655,70 @@ export function createFolderSidebarActions(ports: FolderSidebarPorts): FolderSid
       const folder = { id: ports.newId(), name: name.trim(), parentId, createdAt: ports.now() };
       const editId = ports.newId();
       const siblingEntries = ports.entries(parentId);
-      const entry = treeFolderEntry(folder.id);
-      const made = commitInto(
-        parentId,
-        () =>
-          newFolderPatch({
-            tree: ports.tree(),
-            folder,
-            siblingEntries,
-            editId,
-            pinnedAmong: pinnedAmong(),
-          }),
-        editedSpots(folder.id, [{ parentId, entries: placeEntry(siblingEntries, entry) }]),
+      const made = commitFolderEdit([parentId], () =>
+        newFolderPatch({
+          tree: ports.tree(),
+          folder,
+          siblingEntries,
+          editId,
+          pinnedAmong: pinnedAmong(),
+        }),
       );
       return made ? folder.id : null;
     },
     renameFolder: (folderId, name) => commit(renameFolderPatch(ports.tree(), folderId, name)),
     removeFolder(folderId) {
-      const tree = ports.tree();
       const drawnEntries = ports.entries(folderId);
-      const patch = removeFolderPatch({ tree, folderId, drawnEntries, editId: ports.newId() });
-      if (patch === null) return false;
-      const parentId = drawnFolderParents(tree).get(folderId) ?? null;
-      const entry = treeFolderEntry(folderId);
-      const entries = ports
-        .entries(parentId)
-        .flatMap((sibling) => (sibling === entry ? drawnEntries : [sibling]));
-      const spots = editedSpots(folderId, [{ parentId, entries }]);
-      ports.commit(patch);
-      commit(spots);
-      return true;
+      const editId = ports.newId();
+      const parentId = drawnFolderParents(ports.tree()).get(folderId) ?? null;
+      return commitFolderEdit([parentId, folderId], () =>
+        removeFolderPatch({ tree: ports.tree(), folderId, drawnEntries, editId }),
+      );
+    },
+    removeFolders(removal) {
+      const parents = drawnFolderParents(ports.tree());
+      const ids = Object.keys(removal.treeFolders ?? {});
+      return commitFolderEdit([...ids.map((id) => parents.get(id) ?? null), ...ids], () => removal);
     },
     moveFolder({ folderId, targetFolderId, position }) {
       const editId = ports.newId();
       const targetEntries = ports.entries(targetFolderId);
-      const entry = treeFolderEntry(folderId);
       const parentId = drawnFolderParents(ports.tree()).get(folderId) ?? null;
-      const after = [
-        { parentId: targetFolderId, entries: placeEntry(targetEntries, entry, position) },
-      ];
-      if (parentId !== targetFolderId) {
-        const left = ports.entries(parentId).filter((sibling) => sibling !== entry);
-        after.push({ parentId, entries: left });
-      }
-      return commitInto(
-        targetFolderId,
-        () =>
-          moveFolderPatch({
-            tree: ports.tree(),
-            folderId,
-            targetFolderId,
-            targetEntries,
-            position,
-            editId,
-            pinnedAmong: pinnedAmong(),
-          }),
-        editedSpots(folderId, after),
+      return commitFolderEdit([targetFolderId, parentId], () =>
+        moveFolderPatch({
+          tree: ports.tree(),
+          folderId,
+          targetFolderId,
+          targetEntries,
+          position,
+          editId,
+          pinnedAmong: pinnedAmong(),
+        }),
       );
     },
     moveThread({ thread, targetFolderId, position, spot, sorts, chosen }) {
       const fromFolderId = ports.folderOfThread(thread);
       const label = ports.labelOfThread(thread);
+      const dropped = ports.entries(targetFolderId);
       // Planned again after the label write, from the tree as it is then.
-      function plan(): ThreadMove | null {
+      function plan(targetEntries: readonly string[]): ThreadMove | null {
         return moveThreadPatch({
           tree: ports.tree(),
           thread,
           fromFolderId,
           label,
           targetFolderId,
-          targetEntries: ports.entries(targetFolderId),
+          targetEntries,
           position,
           spot,
           sorts,
           pinned: ports.pinned(),
           keepsSpots: ports.keepsSpots(),
-          sortsAroundSpots: ports.sortsAroundSpots(),
+          sorted: ports.sorts(),
           chosen,
         });
       }
-      const move = plan();
+      const move = plan(dropped);
       if (!move) return null;
       if (!move.refile) {
         ports.commit(move.patch);
@@ -685,9 +730,20 @@ export function createFolderSidebarActions(ports: FolderSidebarPorts): FolderSid
       // So the order follows a stored label and is never written for a move that did not happen.
       return (async () => {
         await write;
-        const settled = plan();
+        const entry = treeThreadEntry(thread.serverId, thread.threadId);
+        const settled = plan(asDropped(dropped, ports.entries(targetFolderId), entry));
         if (settled) ports.commit(settled.patch);
       })();
+    },
+    sortThread(thread) {
+      const entry = treeThreadEntry(thread.serverId, thread.threadId);
+      if (!Object.hasOwn(ports.tree().treeSpots, entry)) return false;
+      // The others are saved where they show, so none of them joins this thread's group with it.
+      const folderId = ports.folderOfThread(thread);
+      const order = ports.sorts()
+        ? drawnOrderPatch(ports.tree(), folderId, ports.entries(folderId), ports.pinned())
+        : null;
+      return commit({ ...order, treeSpots: { [entry]: null } });
     },
     setFolderPinned: (input) => commit(setFolderPinnedPatch(ports.tree(), input)),
     setFolderCollapsed: (input) => commit(setFolderCollapsedPatch(ports.tree(), input)),

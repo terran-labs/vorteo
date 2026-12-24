@@ -57,6 +57,8 @@ export interface AccountMultiLimit {
   readonly weekly?: WindowReading;
   readonly creditsText?: string;
   readonly creditsTone?: MultiLimitTone;
+  /** When a used-up account is back; null when no reset is known. */
+  readonly outUntil?: string | null;
   readonly modelCap: ModelCapReading | null;
   readonly burstNotch: BurstNotch | null;
   readonly tooltipTitle: string;
@@ -331,6 +333,7 @@ export function deriveAccountMultiLimit(
   if (runway.state === "out") {
     return {
       kind: "out",
+      outUntil: formatShortMoment(runway.returnsAt, now, timeZone),
       modelCap,
       burstNotch: null,
       tooltipTitle: account.name,

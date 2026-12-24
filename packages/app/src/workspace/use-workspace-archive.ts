@@ -2,8 +2,9 @@ import {
   getWorkspaceArchiveBlockReason,
   useWorkspaceArchiveBlockReason,
 } from "./lifecycle/archive";
-import { useCallback } from "react";
+import { useCallback, useRef } from "react";
 import { useTranslation } from "react-i18next";
+import { selectHostFeature } from "@/runtime/host-features";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { useToast } from "@/contexts/toast-context";
 import {
@@ -14,11 +15,26 @@ import {
 import { useSessionStore, type WorkspaceDescriptor } from "@/stores/session-store";
 import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import { buildWorkspaceTabPersistenceKey } from "@/workspace-tabs/model";
+import {
+  inspectArchiveLoss,
+  UNCHECKED_LOSS,
+  type WorkspaceArchiveLoss,
+} from "@/workspace/archive-loss";
 import { archiveWorkspaceOptimistically } from "@/workspace/workspace-archive";
 import {
   FACTORY_MANAGED_EXPLANATION,
   selectFactoryMembership,
 } from "./lifecycle/factory-membership";
+
+// COMPAT(archiveLossCheck): added 2026-12-22; an older Host is not asked and warns as before.
+async function readArchiveLoss(
+  serverId: string,
+  workspaceId: string,
+): Promise<WorkspaceArchiveLoss | null> {
+  const client = getHostRuntimeStore().getClient(serverId);
+  const supported = selectHostFeature(useSessionStore.getState(), serverId, "archiveLossCheck");
+  return client && supported ? inspectArchiveLoss(client, workspaceId) : null;
+}
 
 function purgeArchivedWorkspaceState(input: { serverId: string; workspaceId: string }): void {
   const workspaceKey = buildWorkspaceTabPersistenceKey(input);
@@ -64,40 +80,50 @@ export function useWorkspaceArchive(input: ArchiveWorkspaceInput): WorkspaceArch
   const archiveBlockReason = useWorkspaceArchiveBlockReason(serverId, workspaceId);
   const archiveProtected = archiveBlockReason !== null;
 
-  const archiveWorkspaceRecord = useCallback(async () => {
-    const reason = getWorkspaceArchiveBlockReason(serverId, workspaceId);
-    if (reason) {
-      toast.error(reason);
-      return;
-    }
-    const client = getHostRuntimeStore().getClient(serverId);
-    if (!client) {
-      toast.error(t("sidebar.workspace.toasts.hostDisconnected"));
-      return;
-    }
-    try {
-      await archiveWorkspaceOptimistically({
-        client,
-        onArchiveStarted: () => {
-          onSetHiding?.(true);
-          onArchiveStarted();
-        },
-        workspace: {
-          serverId,
-          workspaceId,
-        },
-      });
-      purgeArchivedWorkspaceState({ serverId, workspaceId });
-    } catch (error) {
-      toast.error(
-        error instanceof Error ? error.message : t("sidebar.workspace.toasts.archiveFailed"),
-      );
-    } finally {
-      onSetHiding?.(false);
-    }
-  }, [onArchiveStarted, onSetHiding, serverId, t, toast, workspaceId]);
+  const archiveWorkspaceRecord = useCallback(
+    async (discardFiles: boolean) => {
+      const reason = getWorkspaceArchiveBlockReason(serverId, workspaceId);
+      if (reason) {
+        toast.error(reason);
+        return;
+      }
+      const client = getHostRuntimeStore().getClient(serverId);
+      if (!client) {
+        toast.error(t("sidebar.workspace.toasts.hostDisconnected"));
+        return;
+      }
+      try {
+        await archiveWorkspaceOptimistically({
+          client,
+          onArchiveStarted: () => {
+            onSetHiding?.(true);
+            onArchiveStarted();
+          },
+          workspace: {
+            serverId,
+            workspaceId,
+          },
+          worktreeFiles: discardFiles ? "discard" : undefined,
+        });
+        purgeArchivedWorkspaceState({ serverId, workspaceId });
+      } catch (error) {
+        toast.error(
+          error instanceof Error ? error.message : t("sidebar.workspace.toasts.archiveFailed"),
+        );
+      } finally {
+        onSetHiding?.(false);
+      }
+    },
+    [onArchiveStarted, onSetHiding, serverId, t, toast, workspaceId],
+  );
 
+  // One question at a time: the Host is asked first, so a second press can come before the dialog.
+  const isArchiving = useRef(false);
   const archive = useCallback(() => {
+    if (isArchiving.current) {
+      return;
+    }
+    isArchiving.current = true;
     void (async () => {
       if (selectFactoryMembership(useSessionStore.getState(), serverId, workspaceId)) {
         toast.error(FACTORY_MANAGED_EXPLANATION);
@@ -108,22 +134,31 @@ export function useWorkspaceArchive(input: ArchiveWorkspaceInput): WorkspaceArch
         toast.error(reason);
         return;
       }
+      let discardFiles = false;
       if (workspaceKind === "worktree") {
+        onSetHiding?.(true);
+        const loss = await readArchiveLoss(serverId, workspaceId);
         const confirmed = await confirmRiskyWorktreeArchive(
           {
             workspaceName: name,
             isDirty,
             aheadOfOrigin,
             diffStat,
+            loss,
           },
           warningLabels,
         );
         if (!confirmed) {
           return;
         }
+        // Without an answer nothing was named, so the Host still checks and keeps what it finds.
+        discardFiles = loss !== null && loss !== UNCHECKED_LOSS;
       }
-      await archiveWorkspaceRecord();
-    })();
+      await archiveWorkspaceRecord(discardFiles);
+    })().finally(() => {
+      isArchiving.current = false;
+      onSetHiding?.(false);
+    });
   }, [
     serverId,
     workspaceId,
@@ -133,6 +168,7 @@ export function useWorkspaceArchive(input: ArchiveWorkspaceInput): WorkspaceArch
     diffStat,
     isDirty,
     name,
+    onSetHiding,
     warningLabels,
     workspaceKind,
   ]);

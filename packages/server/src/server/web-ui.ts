@@ -270,6 +270,26 @@ function resolveContentEncoding(
   };
 }
 
+/**
+ * A weak validator for the bytes actually sent, so each encoding of a file has its own. Size and
+ * modification time change whenever a publication replaces the file.
+ */
+function revalidationTag(sentFile: string): string | null {
+  const stat = safeStat(sentFile);
+  if (!stat?.isFile()) return null;
+  return `W/"${stat.size.toString(16)}-${Math.trunc(Number(stat.mtimeMs)).toString(16)}"`;
+}
+
+function matchesValidator(header: string | string[] | undefined, validator: string): boolean {
+  if (!header) return false;
+  const candidates = new Set(
+    (Array.isArray(header) ? header.join(",") : header)
+      .split(",")
+      .map((candidate) => candidate.trim()),
+  );
+  return candidates.has("*") || candidates.has(validator);
+}
+
 function setResponseCacheHeaders(res: Response, isIndexHtml: boolean, resolvedFile: string): void {
   if (isIndexHtml) {
     res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
@@ -374,6 +394,16 @@ function serveWebUiFile(options: ServeWebUiFileOptions): void {
   }
   res.setHeader("Content-Type", getContentType(resolvedFile));
   setResponseCacheHeaders(res, false, resolvedFile);
+  // Fonts, icons and other files without a long content hash are revalidated on every use.
+  // Without a validator each revalidation downloaded the whole file again.
+  const validator = isHashedAsset(resolvedFile) ? null : revalidationTag(finalFile);
+  if (validator) {
+    res.setHeader("ETag", validator);
+    if (matchesValidator(req.headers["if-none-match"], validator)) {
+      res.status(304).end();
+      return;
+    }
+  }
   if (contentEncoding) {
     res.setHeader("Content-Encoding", contentEncoding);
   }

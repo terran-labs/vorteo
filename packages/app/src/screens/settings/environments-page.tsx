@@ -69,7 +69,7 @@ function ExecutionHostRow({
       <View testID={`settings-environment-${host.serverId}`}>
         <HostSettingsPage serverId={host.serverId} onHostRemoved={removed} />
         <SettingsAdvancedGroup
-          title="Worker exceptions"
+          title="Node exceptions"
           testID={`settings-environment-exceptions-${host.serverId}`}
         >
           <InstallationSettingsStatus showStatus>

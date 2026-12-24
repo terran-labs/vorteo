@@ -757,6 +757,36 @@ function InstallationSystemAdvancedBody({ model }: { model: InstallationPanelMod
       <View style={settingsStyles.card}>
         <DaemonAutomationControl model={model} state={state} />
         <CustomDomainCard model={model} state={state} />
+      </View>
+    </SettingsSection>
+  ) : null;
+}
+
+const NO_PANEL_SUBSCRIPTION = () => () => {};
+const NO_PANEL_STATE = () => null;
+
+/** Whether this installation is a Lab, which serves its live checkout. Readable while locked. */
+export function useIsLabInstallation(): boolean {
+  const model = useInstallationSystemModel();
+  const state = useSyncExternalStore(
+    model?.subscribe ?? NO_PANEL_SUBSCRIPTION,
+    model?.getState ?? NO_PANEL_STATE,
+    model?.getState ?? NO_PANEL_STATE,
+  );
+  return state?.liveDev?.mode === "live" || state?.liveDevFallbackMode === "live";
+}
+
+/** What the Lab is serving and from where, on the Development page. */
+export function InstallationLiveDevelopment() {
+  const model = useInstallationSystemModel();
+  return model ? <InstallationLiveDevelopmentBody model={model} /> : null;
+}
+function InstallationLiveDevelopmentBody({ model }: { model: InstallationPanelModel }) {
+  useEffect(() => model.retainAdminQueries(), [model]);
+  const state = useSyncExternalStore(model.subscribe, model.getState, model.getState);
+  return state.unlocked && state.liveDev ? (
+    <SettingsSection title="Live development" testID="installation-live-development">
+      <View style={settingsStyles.card}>
         <DeliveryModeCard state={state} />
       </View>
     </SettingsSection>
@@ -2529,8 +2559,7 @@ function DeliveryModeCard({ state }: { state: ReturnType<InstallationPanelModel[
   const live = status?.mode === "live";
   if (!status) return null;
   return (
-    <View style={[styles.cardBody, settingsStyles.rowBorder]} testID="delivery-mode-card">
-      <Text style={settingsStyles.rowTitle}>Live development</Text>
+    <View style={styles.cardBody} testID="delivery-mode-card">
       <Text style={styles.text}>
         {live
           ? (labPageDescription() ?? "This Lab serves the live interface to signed-in browsers.")
@@ -3561,7 +3590,7 @@ const styles = StyleSheet.create((theme) => ({
   // The command box is the copy icon's hover group; CSS hover clears without pointer movement.
   passwordCommandHover: { position: "relative", ...hoverGroup("password-command") },
   passwordCopyHighlighted: groupHoverStyle("password-command", {
-    backgroundColor: theme.colors.surface2,
+    backgroundColor: theme.colors.hoverFill,
   }),
   passwordCopy: {
     position: "absolute",

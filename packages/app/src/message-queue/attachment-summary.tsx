@@ -30,6 +30,8 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[1],
+    // Sets the count apart from the message text that follows it.
+    marginRight: theme.spacing[2],
     flexShrink: 0,
   },
   // A metadata-only tile works offline and does not download full-size images.

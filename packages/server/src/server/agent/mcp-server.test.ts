@@ -3612,6 +3612,14 @@ describe("create_agent MCP tool", () => {
       });
       workspaceGitService.getSnapshot.mockClear();
 
+      const onlyCopy = join(createdWorktreePath, ".env");
+      await writeFile(onlyCopy, "A=1\n");
+      await expect(
+        archiveTool.handler({ workspaceId: "ws-archive-tool-worktree" }),
+      ).rejects.toThrow(".env");
+      expect(archiveWorkspaceRecord).not.toHaveBeenCalled();
+      await rm(onlyCopy);
+
       await archiveTool.handler({
         workspaceId: "ws-archive-tool-worktree",
       });
@@ -4018,6 +4026,59 @@ describe("create_agent MCP tool", () => {
       },
     );
     await rm(baseDir, { recursive: true, force: true });
+  });
+
+  it("a thread's worker on a profile with Nodes gets the Node its parent holds", async () => {
+    const { agentManager, agentStorage, spies } = createTestDeps();
+    spies.agentManager.getAgent.mockReturnValue({
+      id: "parent-agent",
+      config: { attachedNodeIds: ["node_a"], attachedNodeFingerprints: { node_a: "fp_a" } },
+      cwd: existingCwd,
+      workspaceId: "wks_parent",
+      provider: "codex",
+      currentModeId: "full-access",
+    } as ManagedAgent);
+    spies.agentManager.createAgent.mockResolvedValue({
+      id: "child-agent",
+      cwd: existingCwd,
+      lifecycle: "idle",
+      currentModeId: null,
+      availableModes: [],
+      config: { title: "Child" },
+    } as ManagedAgent);
+    // As bootstrap.ts supplies it: a getter, because the registry starts after the tools.
+    let registry: { listNodes: () => Promise<unknown[]> } | undefined;
+    const server = await createAgentMcpServer({
+      agentManager,
+      agentStorage,
+      providerSnapshotManager: createOpenCodeManager().manager,
+      daemonConfigStore: daemonConfigStoreStub([
+        {
+          id: "remote",
+          name: "Remote",
+          provider: "codex",
+          model: "gpt-5.4",
+          nodeAccess: { mode: "selected", nodeIds: ["node_a"] },
+        },
+      ]),
+      executionNodes: () => registry as never,
+      callerAgentId: "parent-agent",
+      logger,
+    });
+    registry = { listNodes: async () => [{ nodeId: "node_a", fingerprint: "fp_a" }] };
+
+    await registeredTool(server, "create_agent").handler({
+      ...subagentCurrentWorkspace(),
+      title: "Child",
+      profileId: "remote",
+      provider: "codex",
+      initialPrompt: "Do work",
+    });
+
+    expect(spies.agentManager.createAgent.mock.calls[0]?.[0]).toMatchObject({
+      attachedNodeIds: ["node_a"],
+      attachedNodeFingerprints: { node_a: "fp_a" },
+    });
   });
 
   it("rejects background from caller agents and defaults notify-on-finish on", async () => {

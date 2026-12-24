@@ -31,6 +31,7 @@ export function ProfileLibrarySection({
       save={profiles.save}
       unlink={profiles.unlink}
       preserveWorkerSettings={profiles.data?.preserveWorkerSettings === true}
+      reassign={profiles.data?.profileReassign === true}
     />
   );
 }

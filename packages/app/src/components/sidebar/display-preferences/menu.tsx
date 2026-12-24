@@ -35,6 +35,8 @@ import {
 import { ThreadOrderToggle } from "../thread-order-toggle";
 import { HostStatusDot } from "@/components/host-status-dot";
 import { useHosts } from "@/runtime/host-runtime";
+import { useProjectScreensShown } from "@/projects/project-screens";
+import { useThreadFoldersSupported } from "@/sidebar-folders/actions";
 import { useSidebarModel } from "@/components/sidebar/sidebar-model";
 import { ProjectIconView } from "@/components/project-icon-view";
 import { useProjectIcons } from "@/projects/icons";
@@ -125,6 +127,9 @@ const GROUPING_LABEL_KEYS: Record<SidebarGroupMode, string> = {
   status: "sidebar.display.grouping.status",
 };
 
+/** Grouping by project draws the folder sidebar where a Host files threads, so it reads "Folder". */
+const FOLDER_GROUPING_LABELS: Partial<Record<SidebarGroupMode, string>> = { project: "Folder" };
+
 const TITLE_SOURCE_LABEL_KEYS: Record<WorkspaceTitleSource, string> = {
   title: "sidebar.display.titleSource.title",
   branch: "sidebar.display.titleSource.branch",
@@ -180,8 +185,15 @@ export function useSidebarDisplayPreferenceSection(): {
   const closeManager = useCallback(() => setManagerOpen(false), []);
 
   const showHostFilter = hosts.length > 1;
+  // Where the folder sidebar is drawn and project screens are off, grouping reads "Folder" and
+  // the project filter is not offered, unless one is still set and needs a way to be cleared.
+  const projectScreens = useProjectScreensShown();
+  const foldersDrawn = useThreadFoldersSupported();
+  const folderWords = foldersDrawn && !projectScreens;
+  const groupingLabels = folderWords ? FOLDER_GROUPING_LABELS : undefined;
   // One project is the whole sidebar, so filtering to it is a no-op with a menu row attached.
-  const showProjectFilter = allProjects.length > 1;
+  const showProjectFilter =
+    allProjects.length > 1 && (!folderWords || preferences.projectFilters.length > 0);
   // Nothing to filter by means no row at all. The active-filter half is not redundant: the merged
   // catalog only counts hosts that are online, so a host dropping off would otherwise take away
   // the only way back to a filter that is still hiding workspaces.
@@ -197,6 +209,7 @@ export function useSidebarDisplayPreferenceSection(): {
             values={GROUPING_MODES}
             icons={GROUPING_ICONS}
             labelKeys={GROUPING_LABEL_KEYS}
+            labels={groupingLabels}
             selectedValue={preferences.grouping}
             onSelect={preferences.setGrouping}
             testIDPrefix="sidebar-grouping"
@@ -285,6 +298,7 @@ export function useSidebarDisplayPreferenceSection(): {
     hosts,
     showHostFilter,
     showProjectFilter,
+    groupingLabels,
     allProjects,
     resolvedProjectFilters,
     showLabelFilter,
@@ -296,7 +310,9 @@ export function useSidebarDisplayPreferenceSection(): {
     <>
       <MenuSubTrigger
         id="grouping"
-        value={t(GROUPING_LABEL_KEYS[preferences.grouping])}
+        value={
+          groupingLabels?.[preferences.grouping] ?? t(GROUPING_LABEL_KEYS[preferences.grouping])
+        }
         testID="sidebar-display-grouping"
       >
         {t("sidebar.display.grouping.label")}
@@ -563,6 +579,7 @@ function OptionList<Value extends string>({
   values,
   icons,
   labelKeys,
+  labels,
   selectedValue,
   onSelect,
   testIDPrefix,
@@ -570,6 +587,8 @@ function OptionList<Value extends string>({
   values: readonly Value[];
   icons: Record<Value, OptionIcon>;
   labelKeys: Record<Value, string>;
+  /** Ready-made labels that stand in for a translated key. */
+  labels?: Partial<Record<Value, string>>;
   selectedValue: Value;
   onSelect: (value: Value) => void;
   testIDPrefix: string;
@@ -580,7 +599,7 @@ function OptionList<Value extends string>({
       key={value}
       value={value}
       icon={icons[value]}
-      label={t(labelKeys[value])}
+      label={labels?.[value] ?? t(labelKeys[value])}
       selected={value === selectedValue}
       onSelect={onSelect}
       testID={`${testIDPrefix}-${value}`}

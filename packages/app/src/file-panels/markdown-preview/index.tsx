@@ -85,7 +85,8 @@ const styles = StyleSheet.create((theme) => ({
   },
   frontMatterTable: {
     borderWidth: theme.borderWidth[1],
-    borderColor: theme.colors.border,
+    borderColor: theme.colors.controlBorder,
+    backgroundColor: theme.appearance ? theme.colors.surface2 : "transparent",
     borderRadius: theme.borderRadius.lg,
     overflow: "hidden",
     marginBottom: theme.spacing[6],

@@ -5,16 +5,15 @@ import { StyleSheet } from "react-native-unistyles";
 import { resolveAgentLabel } from "@/agent-presentation";
 import { useIsDockedChrome } from "@/appearance/shape";
 import { SIDEBAR_LEADING_HOVER_GROUP } from "@/components/sidebar/leading-slot";
-import {
-  ThreadOutlineRow,
-  useOpenThread,
-  type ThreadRowDisclosure,
-} from "@/components/sidebar/thread-outline";
+import { ThreadOutlineRow, type ThreadRowDisclosure } from "@/components/sidebar/thread-outline";
+import type { OpenThread } from "@/components/sidebar/thread-outline-model";
+import { SidebarCountBadge } from "@/components/sidebar/sidebar-count-badge";
 import {
   SidebarRowFullHeightActions,
   sidebarTrailingActionStyles,
 } from "@/components/sidebar/trailing-actions";
 import { WorkspaceThreadLine } from "@/components/sidebar/workspace-thread-rows";
+import { PressHighlight } from "@/components/ui/press-highlight";
 import { SCRIM_FADE_WIDTH, TrailingActionScrim } from "@/components/ui/trailing-action-scrim";
 import {
   WorkspaceHoverCard,
@@ -24,13 +23,11 @@ import { useIsCompactFormFactor } from "@/constants/layout";
 import { isNative } from "@/constants/platform";
 import type { SidebarWorkspaceEntry } from "@/hooks/sidebar-workspaces-view-model";
 import { useThreadPinState } from "@/hooks/use-sidebar-thread-pins";
-import { COLLAPSE_LABEL, EXPAND_LABEL } from "@/folders-view/dialogs/words";
 import { useFolderThreadFoldStore } from "@/folders-view/state/thread-fold-store";
 import { useLayoutSetting } from "@/layout-settings/use-layout-setting";
 import { useSidebarFocusAction } from "@/sidebar-focus/context";
 import { SidebarFocusButton } from "@/sidebar-focus/focus-button";
 import type { SidebarFocusTarget } from "@/sidebar-focus/model";
-import { useSessionStore } from "@/stores/session-store";
 import {
   followRowSurface,
   hoverGroup,
@@ -57,10 +54,15 @@ export interface FolderThreadParent {
   folded: boolean;
   /** The thread is the focused top of the list: it stays open and offers no Focus button. */
   focused: boolean;
+  /** Every thread under it, at any depth, and how many of those need the owner or are working. */
+  count: number;
+  needYou: number;
+  working: number;
 }
 
 /** The fold arrow a parent thread's leading mark swaps to on hover; null for any other thread. */
 function useThreadFold(parent: FolderThreadParent | undefined): ThreadRowDisclosure | null {
+  const { t } = useTranslation();
   const setFolded = useFolderThreadFoldStore((state) => state.setFolded);
   const threadKey = parent?.threadKey ?? null;
   const folded = parent?.folded === true;
@@ -70,9 +72,61 @@ function useThreadFold(parent: FolderThreadParent | undefined): ThreadRowDisclos
     return {
       chevron: folded ? "expand" : "collapse",
       onToggle: () => setFolded(threadKey, !folded),
-      label: folded ? EXPAND_LABEL : COLLAPSE_LABEL,
+      label: folded ? t("sidebar.threadFamily.show") : t("sidebar.threadFamily.hide"),
     };
-  }, [focused, folded, setFolded, threadKey]);
+  }, [focused, folded, setFolded, t, threadKey]);
+}
+
+const COUNT_HIT_SLOP = 12;
+
+/**
+ * How many threads a thread started, on its own row. It says what they need on hover, and
+ * pressing it folds them out or away, so a folded thread still shows what waits under it.
+ */
+function ThreadFamilyCount({
+  parent,
+  agentId,
+  fold,
+}: {
+  parent: FolderThreadParent;
+  agentId: string;
+  fold: ThreadRowDisclosure | null;
+}) {
+  const { t } = useTranslation();
+  const { count, needYou, working } = parent;
+  const label = t("sidebar.threadFamily.started", { count });
+  const parts: string[] = [];
+  if (needYou > 0) parts.push(t("sidebar.threadFamily.needYou", { count: needYou }));
+  if (working > 0) parts.push(t("sidebar.threadFamily.working", { count: working }));
+  if (fold) parts.push(fold.label);
+  const hint = useMemo(
+    () => ({ label, description: parts.length > 0 ? parts.join(" · ") : undefined }),
+    // The parts are built from these values.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [label, needYou, working, fold?.label],
+  );
+  const badge = (
+    <SidebarCountBadge
+      label={String(count)}
+      accessibilityLabel={label}
+      hint={hint}
+      testID={`folder-thread-count-${agentId}`}
+    />
+  );
+  if (!fold) return badge;
+  return (
+    <PressHighlight
+      accessibilityRole="button"
+      accessibilityLabel={`${label}. ${fold.label}`}
+      hitSlop={COUNT_HIT_SLOP}
+      onPress={fold.onToggle}
+      style={styles.countPress}
+      highlightStyle={styles.countPressed}
+      testID={`folder-thread-count-toggle-${agentId}`}
+    >
+      {badge}
+    </PressHighlight>
+  );
 }
 
 /** Focus for a parent thread, beside its ⋮ menu as a folder's is. */
@@ -100,6 +154,10 @@ export interface FolderThreadMenuState {
 
 interface FolderThreadLineProps {
   serverId: string;
+  /** The workspace the thread runs in. */
+  workspaceId: string;
+  /** The thread on screen, where it changes how this line is drawn. */
+  open: OpenThread;
   row: WorkspaceThreadRow;
   indentLevel: number;
   placeKey: string | null;
@@ -116,7 +174,6 @@ interface FolderThreadLineProps {
   /** Optional shared right-click context menu matching the hover ⋮ menu. */
   renderContextMenu?: (title: string) => {
     content: ReactNode;
-    workspace?: SidebarWorkspaceEntry;
     width?: number;
   };
 }
@@ -131,7 +188,7 @@ function useThreadContextMenu({
     () => (renderContextMenu ? renderContextMenu(title) : undefined),
     [renderContextMenu, title],
   );
-  const pages = useFolderThreadContextPages(contextMenu?.workspace ?? workspace);
+  const pages = useFolderThreadContextPages(workspace);
   return useMemo(() => (contextMenu ? { ...contextMenu, pages } : undefined), [contextMenu, pages]);
 }
 
@@ -156,6 +213,8 @@ const CLOSED_MENU: FolderThreadMenuState = { open: false, onOpenChange: () => {}
  */
 function DockedFolderThreadLine({
   serverId,
+  workspaceId,
+  open,
   row,
   indentLevel,
   placeKey,
@@ -187,7 +246,14 @@ function DockedFolderThreadLine({
   const line = { serverId, row, indentLevel, onBeforeNavigate, contextMenu };
   if (outlined) {
     return (
-      <DockedOutlinedThread {...line} nested={nested} fold={fold}>
+      <DockedOutlinedThread
+        {...line}
+        workspaceId={workspaceId}
+        open={open}
+        nested={nested}
+        fold={fold}
+        familyFolded={parent?.folded === true && !parent.focused}
+      >
         {controls}
       </DockedOutlinedThread>
     );
@@ -202,34 +268,38 @@ function DockedFolderThreadLine({
   );
 }
 
-/** The docked line as an outline row; only this one follows which thread is on screen. */
+/** The docked line as an outline row. */
 function DockedOutlinedThread({
+  workspaceId,
+  open,
   nested,
   fold,
+  familyFolded,
   children,
   ...line
-}: Pick<FolderThreadLineProps, "serverId" | "row" | "indentLevel" | "onBeforeNavigate"> & {
+}: Pick<
+  FolderThreadLineProps,
+  "serverId" | "workspaceId" | "open" | "row" | "indentLevel" | "onBeforeNavigate"
+> & {
   contextMenu: ReturnType<typeof useThreadContextMenu>;
   nested: boolean;
+  familyFolded: boolean;
   fold: ThreadRowDisclosure | null;
   /** The controls beside the line. */
   children: ReactNode;
 }) {
   const { serverId, row, indentLevel, onBeforeNavigate } = line;
-  const workspaceId =
-    useSessionStore((state) => state.sessions[serverId]?.agents.get(row.agentId)?.workspaceId) ??
-    "";
-  const openThread = useOpenThread({ serverId, workspaceId });
   return (
     <ThreadOutlineRow
       serverId={serverId}
       workspaceId={workspaceId}
       agentId={row.agentId}
       indentLevel={indentLevel}
-      open={openThread}
+      open={open}
       rail={nested}
       trailing={children}
       rowStyle={styles.leadingGroup}
+      familyFolded={familyFolded}
       onBeforeNavigate={onBeforeNavigate}
     >
       {({ lit, disclosure }) => (
@@ -247,6 +317,8 @@ function DockedOutlinedThread({
  */
 function FloatingFolderThreadLine({
   serverId,
+  workspaceId,
+  open,
   row,
   indentLevel,
   placeName,
@@ -265,11 +337,7 @@ function FloatingFolderThreadLine({
   const [menuOpen, setMenuOpen] = useState(false);
   const title = resolveAgentLabel(row.title) ?? t("sidebar.threads.untitled");
   const outlined = useLayoutSetting("sidebarRows") === "mark";
-  const workspaceId =
-    useSessionStore((state) => state.sessions[serverId]?.agents.get(row.agentId)?.workspaceId) ??
-    "";
-  const openThread = useOpenThread({ serverId, workspaceId });
-  const selected = openThread.agentId === row.agentId;
+  const selected = open.agentId === row.agentId;
   const { isPinned } = useThreadPinState(serverId, row.agentId);
   const inlineMenu = touch || compact || isNative;
   let scrimBackdrop: SidebarSurfaceBackdrop = "surfaceSidebarHover";
@@ -300,14 +368,15 @@ function FloatingFolderThreadLine({
           touch && sidebarTrailingActionStyles.railTouch,
         ]}
       >
+        {parent ? <ThreadFamilyCount parent={parent} agentId={row.agentId} fold={fold} /> : null}
         <ThreadChecklistMark serverId={serverId} agentId={row.agentId} />
         {inlineMenu ? menuNode : null}
       </View>
     ),
-    [inlineMenu, menuNode, row.agentId, serverId, touch],
+    [fold, inlineMenu, menuNode, parent, row.agentId, serverId, touch],
   );
   const classic = useIsClassicTheme();
-  const rename = useThreadRename({
+  const { ref: renameRef, dialog: renameDialog } = useThreadRename({
     serverId,
     agentId: row.agentId,
     title: resolveAgentLabel(row.title) ?? "",
@@ -382,23 +451,24 @@ function FloatingFolderThreadLine({
       workspaceId={workspaceId}
       agentId={row.agentId}
       indentLevel={indentLevel}
-      open={openThread}
+      open={open}
       rail={nested}
       trailing={inlineControls}
       overlay={overlayMenu}
       rowTestID={`folder-thread-row-${row.agentId}`}
       rowStyle={styles.rowGroup}
+      familyFolded={parent?.folded === true && !parent.focused}
       onBeforeNavigate={onBeforeNavigate}
     >
       {({ lit, disclosure }) => (
-        <View ref={rename.ref} style={RENAME_TARGET}>
+        <View ref={renameRef} style={RENAME_TARGET}>
           <WorkspaceThreadLine {...line} lit={lit} disclosure={fold ?? disclosure} rowOwnsSurface />
         </View>
       )}
     </ThreadOutlineRow>
   ) : (
     <View testID={`folder-thread-row-${row.agentId}`} style={rowStyle}>
-      <View ref={rename.ref} style={styles.line}>
+      <View ref={renameRef} style={styles.line}>
         <WorkspaceThreadLine {...line} selected={selected} disclosure={fold} rowOwnsSurface />
       </View>
       {inlineControls}
@@ -409,7 +479,7 @@ function FloatingFolderThreadLine({
     return (
       <>
         {content}
-        {rename.dialog}
+        {renameDialog}
       </>
     );
   }
@@ -424,7 +494,7 @@ function FloatingFolderThreadLine({
       >
         {content}
       </WorkspaceHoverCard>
-      {rename.dialog}
+      {renameDialog}
     </>
   );
 }
@@ -476,5 +546,7 @@ const styles = StyleSheet.create((theme) => ({
   menuOverlaySolid: (backdrop: SidebarSurfaceBackdrop) => followRowSurface(theme.colors[backdrop]),
   kebabReveal: revealOnGroupHover(FOLDER_THREAD_ROW_HOVER_GROUP),
   dockedRow: { flexDirection: "row", alignItems: "center", gap: theme.spacing[1] },
+  countPress: { borderRadius: theme.borderRadius.md, flexShrink: 0 },
+  countPressed: { opacity: 0.6 },
   line: { flex: 1, minWidth: 0 },
 }));

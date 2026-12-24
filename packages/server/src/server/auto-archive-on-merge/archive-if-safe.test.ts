@@ -455,6 +455,7 @@ describe("archiveIfSafe", () => {
       {
         scope: { kind: "workspace", workspaceId: "ws-auto-archive" },
         requestId: "auto-archive-on-merge",
+        worktreeFiles: "require_safe",
       },
     );
     expect(harness.log.info).toHaveBeenCalledWith(

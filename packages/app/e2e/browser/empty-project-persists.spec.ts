@@ -134,7 +134,7 @@ test.describe("Project with no workspaces persists", () => {
 
       const newWorkspaceRow = page.getByTestId(`sidebar-project-new-workspace-row-${projectId}`);
       await expect(newWorkspaceRow).toBeVisible({ timeout: 30_000 });
-      await expect(newWorkspaceRow).toContainText("New workspace");
+      await expect(newWorkspaceRow).toContainText("New thread");
 
       const workspaces = await client.fetchWorkspaces({ filter: { projectId } });
       expect(workspaces.entries).toEqual([]);
@@ -179,7 +179,7 @@ test.describe("Project with no workspaces persists", () => {
       expect(existsSync(workspace.repoPath)).toBe(true);
       await expect(projectRow).toBeVisible({ timeout: 30_000 });
       await expect(newWorkspaceRow).toBeVisible({ timeout: 30_000 });
-      await expect(newWorkspaceRow).toContainText("New workspace");
+      await expect(newWorkspaceRow).toContainText("New thread");
       // The app-wide New workspace entry lives in the sidebar's More menu since ab60c1e39.
       await page.locator('[data-testid="sidebar-footer-overflow"]:visible').first().click();
       await expect(

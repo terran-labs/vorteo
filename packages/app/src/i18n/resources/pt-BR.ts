@@ -1065,6 +1065,8 @@ export const ptBR: TranslationResources = {
           "Restaure {{workspaceName}} para voltar aos seus agentes. Uma nova branch partirá da base salva ou da branch padrão do repositório.",
         unarchiveDescription:
           "{{workspaceName}} está arquivado. Desarquive-o para abri-lo novamente.",
+        keptFiles: "Os arquivos dele foram mantidos.",
+        keptNamedFiles: "Os arquivos dele foram mantidos: {{files}}",
         restoreAction: "Restaurar",
         unarchiveAction: "Desarquivar",
         restoringTitle: "Restaurando workspace",
@@ -1556,6 +1558,12 @@ export const ptBR: TranslationResources = {
           deletedLines: "{{count}} linhas removidas",
           unpushedCommit: "{{count}} commit não enviado",
           unpushedCommits: "{{count}} commits não enviados",
+          uncommittedFiles: "{{changes}}: {{files}}",
+          ignoredFiles: "Arquivos ignorados pelo Git: {{files}}",
+          filesAndMore: "{{files}} e mais {{count}}",
+          detachedCommit: "{{count}} commit que não está em nenhuma branch",
+          detachedCommits: "{{count}} commits que não estão em nenhuma branch",
+          unchecked: "Não foi possível verificar tudo, então mais coisas podem ser perdidas",
         },
       },
       diff: {
@@ -1793,6 +1801,7 @@ export const ptBR: TranslationResources = {
   },
   sidebar: {
     factoryCard: en.sidebar.factoryCard,
+    threadFamily: en.sidebar.threadFamily,
     statusGroupAccessibility: "Grupo {{label}}",
     statusBucket: {
       unfinished: "Inacabado",
@@ -1819,6 +1828,7 @@ export const ptBR: TranslationResources = {
       migratedFromDevTooltip: "Conversa importada",
       pin: "Fixar conversa",
       unpin: "Desafixar conversa",
+      sortAutomatically: "Ordenar automaticamente",
       archive: "Arquivar conversa",
       archivedTitled: "“{{title}}” arquivada",
       archived: "Conversa arquivada",
@@ -3111,6 +3121,9 @@ export const ptBR: TranslationResources = {
       nextHint:
         "Se nenhuma conta puder continuar, uma sessão será iniciada com o contexto salvo, talvez em outro provedor.",
       disabled: "Ative primeiro a troca de contas.",
+      strict: "Somente se o uso extra constar como desativado",
+      strictHint:
+        "O Claude muitas vezes não informa o uso extra. Desativado: as conversas também passam para contas Pro ou Max cuja leitura não informa. Ativado: somente para contas cuja leitura indica que está desativado.",
       gateways: "Gateways pagos por uso",
       never: "Nunca",
       listed: "Somente os listados no perfil",
@@ -3201,7 +3214,7 @@ export const ptBR: TranslationResources = {
     },
     plugins: pluginSettings["pt-BR"],
     metadataGeneration: {
-      title: "Geração de metadados",
+      title: "Nomear threads automaticamente",
       description:
         "Escolha o modelo usado pelo Vorteo para títulos de espaços de trabalho, nomes de branches, mensagens de commit e rascunhos de pull request",
       selection: "Seleção de modelo",
@@ -3216,10 +3229,10 @@ export const ptBR: TranslationResources = {
       modelHint:
         "O Vorteo tenta este modelo primeiro e depois os demais modelos configurados na ordem definida.",
       docs: "Documentação",
-      saveError: "Não foi possível atualizar a geração de metadados",
+      saveError: "Não foi possível atualizar “Nomear threads automaticamente”",
       writtenBy: "Escrito por {{model}} em {{account}}",
       writtenByAccount: "Escrito por {{account}}",
-      namesSource: "Os nomes vêm do modelo definido em Geração de metadados",
+      namesSource: "Os nomes vêm do modelo definido em “Nomear threads automaticamente”",
       change: "Alterar",
     },
     voice: {
@@ -3792,6 +3805,10 @@ export const ptBR: TranslationResources = {
           title: "Revisar trabalho bloqueado",
           hint: "Desativado por padrão. Uma revisão curta depois que um tópico para com trabalho inacabado, repetida só enquanto ajudar.",
           info: "Quando um tópico para com uma tarefa bloqueada ou em andamento e nada programado para despertá-lo, ele recebe uma mensagem curta cerca de 5 minutos depois para verificar o trabalho inacabado e continuar. Até mais duas podem vir, com cerca de 15 e 30 minutos de intervalo, mas só enquanto uma revisão mudar algo. Depois as revisões param até alguém enviar uma mensagem ao tópico.\n\nCada revisão retoma a conversa do tópico, então nenhuma é executada depois que o cache de prompts do provedor esfria. Um tópico recebe no máximo 6 revisões por dia e a instalação, no máximo 12 por hora.\n\nItens que aguardam uma pergunta aberta ou a sua revisão são ignorados; sua resposta reativa o tópico.",
+        },
+        typedQuestions: {
+          title: "Encontrar perguntas escritas em uma resposta",
+          hint: "Desativado por padrão. Quando um agente pergunta algo só na resposta, a pergunta entra nas perguntas abertas. Isso usa no máximo uma chamada curta ao modelo por turno.",
         },
       },
       workspaces: {

@@ -103,7 +103,7 @@ for (const [label, width] of [
       await expect(page.getByTestId("open-questions-count")).toHaveText("2");
       const first = page.getByTestId(`open-question-${region}`);
       await expect(first.getByText("Which region should the beta use?")).toBeVisible();
-      await expect(first.getByText(/Recommended default applies after/)).toBeVisible();
+      await expect(first.getByTestId(`open-question-default-after-${region}`)).toBeVisible();
       await expect(page.getByTestId("open-question-task-provision")).toHaveText(
         "Provision the beta region",
       );
@@ -123,15 +123,10 @@ for (const [label, width] of [
       await expect(first).not.toBeAttached();
       await expect(page.getByTestId("open-questions-count")).toHaveText("1");
 
-      await page.getByTestId(`open-question-answer-${notes}`).fill("Leave pricing out for now");
-      await page.getByTestId(`open-question-send-${notes}`).click();
-      await expect(page.getByTestId(`open-question-${notes}`)).not.toBeAttached();
-      await expect(card.getByText("No questions are waiting for you.")).toBeVisible();
-      await expect(page.getByTestId("open-questions-count")).not.toBeAttached();
-      await expect(page.locator('[data-testid^="workspace-open-questions-"]')).toHaveCount(0);
+      // Answered questions are read from the card while another question is still waiting.
       await page.getByTestId("open-questions-answered-toggle").click();
-      await expect(page.getByTestId(`answered-question-${notes}`)).toContainText(
-        "Leave pricing out for now",
+      await expect(page.getByTestId(`answered-question-${region}`)).toContainText(
+        "from the Vorteo app",
       );
       await expect(
         page.getByText(
@@ -141,9 +136,13 @@ for (const [label, width] of [
       await card.scrollIntoViewIfNeeded();
       await page.screenshot({ path: info.outputPath(`open-questions-answered-${label}.png`) });
 
-      await expect(page.getByTestId(`answered-question-${notes}`)).toContainText(
-        "from the Vorteo app",
-      );
+      await page.getByTestId(`open-question-answer-${notes}`).fill("Leave pricing out for now");
+      await page.getByTestId(`open-question-send-${notes}`).click();
+      await expect(page.getByTestId(`open-question-${notes}`)).not.toBeAttached();
+      // With nothing waiting the heading stays and there is nothing left to unfold.
+      await expect(page.getByTestId("open-questions-expand")).not.toBeAttached();
+      await expect(page.getByTestId("open-questions-count")).not.toBeAttached();
+      await expect(page.locator('[data-testid^="workspace-open-questions-"]')).toHaveCount(0);
       // Tools and bridges share the daemon credential but cannot answer for the owner.
       await expect(
         client.answerAgentQuestion(agent.agentId, notes, "Leave pricing out for now"),
@@ -239,22 +238,19 @@ for (const [label, width, height] of [
       await expect(
         page.locator('[data-testid="sidebar-footer-quota"]:visible').first(),
       ).toBeVisible();
+      // Each waiting question is one sidebar row.
       for (const ask of asks) {
-        const group = page.getByTestId(`global-open-questions-thread-${ask.agent.agentId}`);
-        await expect(group.getByText(ask.question)).toBeVisible();
+        const row = page.getByTestId(`global-open-question-row-${ask.id}`);
+        await expect(row.getByText(ask.question)).toBeVisible();
       }
-      await expect(
-        page
-          .getByTestId(`global-open-questions-thread-${second.agentId}`)
-          .getByText("Pricing page", { exact: true }),
-      ).toBeVisible();
       await page.screenshot({ path: info.outputPath(`global-open-questions-${label}.png`) });
 
-      // Answering from the sidebar reaches the thread that asked, not the open one.
-      await page.getByTestId(`global-open-question-send-${asks[1]!.id}`).click();
-      await expect(
-        page.getByTestId(`global-open-questions-thread-${second.agentId}`),
-      ).not.toBeAttached();
+      // A row opens the full view on its question; answering there reaches the thread that
+      // asked, not the open one.
+      await page.getByTestId(`global-open-question-answer-${asks[1]!.id}`).click();
+      await page.getByTestId(`modal-open-question-send-${asks[1]!.id}`).click();
+      await expect(page.getByTestId(`global-open-question-row-${asks[1]!.id}`)).not.toBeAttached();
+      await page.keyboard.press("Escape");
       await expect(page.getByTestId("global-open-questions-card-count")).toHaveText("1");
       await expect
         .poll(async () => {
@@ -269,15 +265,16 @@ for (const [label, width, height] of [
 
       // The card collapses to its heading and remembers that across a reload.
       await page.getByTestId("global-open-questions-card-toggle").click();
-      await expect(page.getByTestId(`global-open-question-${asks[0]!.id}`)).not.toBeAttached();
+      await expect(page.getByTestId(`global-open-question-row-${asks[0]!.id}`)).not.toBeAttached();
       await page.reload();
       await expectComposerVisible(page, { timeout: 30_000 });
       if (width < 768) await openMobileAgentSidebar(page);
       await expect(page.getByTestId("global-open-questions-card")).toBeVisible();
-      await expect(page.getByTestId(`global-open-question-${asks[0]!.id}`)).not.toBeAttached();
+      await expect(page.getByTestId(`global-open-question-row-${asks[0]!.id}`)).not.toBeAttached();
       await page.getByTestId("global-open-questions-card-toggle").click();
 
-      await page.getByTestId(`global-open-question-send-${asks[0]!.id}`).click();
+      await page.getByTestId(`global-open-question-answer-${asks[0]!.id}`).click();
+      await page.getByTestId(`modal-open-question-send-${asks[0]!.id}`).click();
       await expect(page.getByTestId("global-open-questions-card")).not.toBeAttached();
     } finally {
       for (const mcp of tools) await mcp.close();

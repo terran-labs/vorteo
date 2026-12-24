@@ -26,7 +26,7 @@ async function captureScreen(page: Page, testInfo: TestInfo, name: string) {
   await page.screenshot({ path: testInfo.outputPath(name + ".png") });
 }
 
-async function createTabFromSwitcher(page: Page, kind: "New agent" | "New terminal") {
+async function createTabFromSwitcher(page: Page, kind: "New thread" | "New terminal") {
   await openTabSwitcher(page);
   await page.getByRole("button", { name: kind, exact: true }).click();
   await expect(page.getByRole("button", { name: "Bottom sheet backdrop" })).toHaveCount(0);
@@ -99,7 +99,7 @@ test.describe("Workspace session rename (compact tab switcher)", () => {
       await expect(page.getByRole("button", { name: /Switch tabs/ })).toHaveText("1");
       await expect.poll(() => fetchAgentTitle(session.client, session.agentId)).toBe(renamed);
       await expect(page.getByRole("button", { name: "Bottom sheet backdrop" })).toHaveCount(1);
-      await expect(page.getByText("Rename agent", { exact: true })).toBeHidden();
+      await expect(page.getByText("Rename thread", { exact: true })).toBeHidden();
       await captureScreen(page, testInfo, "renamed-tab-in-switcher");
     } finally {
       await session.cleanup();
@@ -123,7 +123,7 @@ test("switcher footer creates tabs and returns to the existing chat", async ({
     await expect(page.getByTestId("terminal-surface").filter({ visible: true })).toHaveCount(1);
     await captureScreen(page, testInfo, "compact-terminal-header");
 
-    await createTabFromSwitcher(page, "New agent");
+    await createTabFromSwitcher(page, "New thread");
     await expect(page.getByRole("button", { name: /Switch tabs/ })).toHaveText("3");
     await expect(
       page.getByRole("textbox", { name: "Message agent..." }).filter({ visible: true }),

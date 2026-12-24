@@ -104,7 +104,11 @@ test("Reload escapes a startup redirect and supports another recovery", async ({
   await captureRecoveryScreen(page, testInfo, "recovered-picker");
   await openHealthyWorkspace(page);
   await breakCurrentWorkspace(page);
-  await reloadToPicker(page);
+  // Since #1110 a second Reload loads the whole page again, at the address it is on.
+  await page.getByRole("button", { name: "Reload", exact: true }).click();
+  await expect(page.getByText("Healthy workspace", { exact: true })).toBeVisible();
+  await expect(page).toHaveURL(`${appUrl}/healthy`);
+  await expect(page.getByText("Vorteo ran into a problem.", { exact: true })).toHaveCount(0);
 });
 
 test.describe("compact error recovery", () => {

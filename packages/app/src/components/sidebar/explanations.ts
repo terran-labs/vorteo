@@ -18,7 +18,7 @@ export function hiddenItemsExplanation(count: number): MarkExplanation {
 export function projectWorkspacesExplanation(count: number): MarkExplanation {
   return {
     label: `${count} ${plural(count, "open task", "open tasks")}`,
-    description: "Includes pinned and finished workspaces.",
+    description: "Includes pinned and finished threads.",
   };
 }
 
@@ -44,10 +44,10 @@ export const CHECK_FOR_UPDATES_EXPLANATION: MarkExplanation = {
 };
 
 export const STATUS_EXPLANATION: Record<SidebarStatusKeyState, string> = {
-  needs_input: "An agent is waiting for your approval or answer. Open the workspace to respond.",
-  failed: "An agent stopped with an error. Open the workspace to see it.",
+  needs_input: "An agent is waiting for your approval or answer. Open the thread to respond.",
+  failed: "An agent stopped with an error. Open the thread to see it.",
   running: "An agent is running here. Nothing is needed from you.",
-  attention: "An agent finished. Open the workspace to see the result.",
+  attention: "An agent finished. Open the thread to see the result.",
   waiting:
     "An agent waits on a review, on your answer to a question a task depends on, or on another thread to finish.",
   quota_held: "An agent is paused at its usage limit and can continue after reset.",
@@ -56,4 +56,4 @@ export const STATUS_EXPLANATION: Record<SidebarStatusKeyState, string> = {
 };
 
 /** A workspace being created or archived shows the working mark, so it takes that state's name. */
-export const WORKSPACE_BUSY_EXPLANATION = "This workspace is being created or archived.";
+export const WORKSPACE_BUSY_EXPLANATION = "This thread is being created or archived.";

@@ -66,6 +66,13 @@ interface TooltipContextValue {
 
 const TooltipContext = createContext<TooltipContextValue | null>(null);
 
+/**
+ * Where web tooltips are drawn. The shared overlay root sits below React Native's web Modal, so
+ * a full-window Modal provides an element of its own; otherwise its tooltips paint behind it.
+ */
+const TooltipHostContext = createContext<HTMLElement | null>(null);
+export const TooltipHostProvider = TooltipHostContext.Provider;
+
 function useTooltipContext(componentName: string): TooltipContextValue {
   const ctx = useContext(TooltipContext);
   if (!ctx) {
@@ -543,7 +550,22 @@ export function TooltipTrigger({
   );
 }
 
-export function TooltipContent({
+type TooltipContentProps = PropsWithChildren<{
+  side?: Side;
+  align?: Align;
+  offset?: number;
+  style?: StyleProp<ViewStyle>;
+  testID?: string;
+  maxWidth?: number;
+}>;
+
+/** A long list holds a tooltip per control, so a closed one runs nothing. */
+export function TooltipContent(props: TooltipContentProps): ReactElement | null {
+  const ctx = useTooltipContext("TooltipContent");
+  return ctx.open && ctx.enabled ? <OpenTooltipContent {...props} /> : null;
+}
+
+function OpenTooltipContent({
   children,
   side = "top",
   align = "center",
@@ -551,15 +573,9 @@ export function TooltipContent({
   style,
   testID,
   maxWidth = 288,
-}: PropsWithChildren<{
-  side?: Side;
-  align?: Align;
-  offset?: number;
-  style?: StyleProp<ViewStyle>;
-  testID?: string;
-  maxWidth?: number;
-}>): ReactElement | null {
+}: TooltipContentProps): ReactElement {
   const ctx = useTooltipContext("TooltipContent");
+  const host = useContext(TooltipHostContext);
   const { width: screenWidth, height: screenHeight } = useWindowDimensions();
   const handleOverlayKey = useCallback(
     (event: KeyboardInputEvent) => {
@@ -571,7 +587,7 @@ export function TooltipContent({
     [ctx],
   );
   const setOverlayScope = useOverlayRegistration({
-    active: isWeb && ctx.open && ctx.enabled,
+    active: isWeb,
     layer: OVERLAY_Z.tooltip,
     onKeyDown: handleOverlayKey,
     focusBehavior: "none",
@@ -585,12 +601,7 @@ export function TooltipContent({
   const [position, setPosition] = useState<ReturnType<typeof computePosition> | null>(null);
 
   useEffect(() => {
-    if (!ctx.open || !ctx.enabled || !ctx.triggerRef.current) {
-      setTriggerRect(null);
-      setContentSize(null);
-      setPosition(null);
-      return () => {};
-    }
+    if (!ctx.triggerRef.current) return () => {};
 
     let cancelled = false;
 
@@ -602,10 +613,10 @@ export function TooltipContent({
     return () => {
       cancelled = true;
     };
-  }, [ctx.enabled, ctx.open, ctx.triggerRef, screenWidth, screenHeight]);
+  }, [ctx.triggerRef, screenWidth, screenHeight]);
 
   useEffect(() => {
-    if (!isWeb || !ctx.open || !ctx.enabled) return;
+    if (!isWeb) return;
     // Vorteo: close only when the scroll moves the trigger. A streaming chat scrolls beside
     // task cards many times a second, and dismissing on every scroll made hovered tooltips vanish.
     const dismissOnScroll = (event: Event) => {
@@ -682,8 +693,6 @@ export function TooltipContent({
 
   const handleDismiss = useCallback(() => ctx.setOpen(false), [ctx]);
 
-  if (!ctx.open || !ctx.enabled) return null;
-
   // On web, avoid React Native's <Modal/> implementation (it uses <dialog> and can
   // steal focus / disrupt hover). Rendering via Portal + position:fixed keeps the
   // exact same positioning math as DropdownMenu, without hover feedback loops.
@@ -707,7 +716,7 @@ export function TooltipContent({
           {children}
         </FloatingSurface>
       </View>,
-      getOverlayRoot(),
+      host ?? getOverlayRoot(),
     );
   }
 

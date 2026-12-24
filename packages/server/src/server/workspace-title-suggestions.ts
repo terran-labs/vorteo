@@ -17,6 +17,7 @@ import {
   type StructuredGenerationDaemonConfig,
 } from "./agent/structured-generation-providers.js";
 import { buildMetadataPrompt, type RepoRootResolver } from "../utils/build-metadata-prompt.js";
+import type { PersistedWorkspaceRecord, WorkspaceRegistry } from "./workspace-registry.js";
 
 // Names are cut to MAX_NAME_CHARS when cleaned; a longer reply is still a usable name.
 const TitlesSchema = z.object({ titles: z.array(z.string().min(1).max(200)).length(3) });
@@ -48,6 +49,11 @@ interface Options {
   providerSnapshotManager: Pick<ProviderSnapshotManager, "getSnapshot" | "listProviders">;
   readDaemonConfig: () => StructuredGenerationDaemonConfig;
   logger: StructuredGenerationLogger;
+  /** Naming a thread's empty workspace needs these; suggestions alone do not. */
+  workspaceRegistry?: Pick<WorkspaceRegistry, "get" | "update">;
+  emitWorkspaceUpdateForWorkspaceId?: (workspaceId: string) => Promise<void>;
+  /** Gives the sidebar folder made for this workspace the same name, unless someone named it. */
+  renameWorkspaceFolder?: (workspace: PersistedWorkspaceRecord, name: string) => Promise<void>;
   /** Reads the project's title instructions from paseo.json. */
   workspaceGitService?: RepoRootResolver;
   namingAccounts?: NamingAccounts;
@@ -109,6 +115,11 @@ export function isSelfNamingMessage(text: string): boolean {
     !/[\r\n]/.test(trimmed) &&
     trimmed.split(/\s+/).length <= SHORT_MESSAGE_MAX_WORDS
   );
+}
+
+/** A live workspace of the owner's that nobody, and no prompt, has named yet. */
+function takesFirstThreadName(record: PersistedWorkspaceRecord): boolean {
+  return record.title === null && record.archivedAt === null && !record.systemMembership;
 }
 
 /** Keeps the opening of a long message and says how much was left out. */
@@ -242,6 +253,32 @@ export class WorkspaceTitleSuggestions {
     if (input.provisionalTitle) {
       await agentManager.replaceTitleIfUnchanged(input.agentId, input.provisionalTitle, first);
     }
+    if (input.workspaceId) await this.nameEmptyWorkspace(input.workspaceId, input.agentId, first);
+  }
+
+  /**
+   * Names a workspace that has no title and no other thread, such as an empty workspace receiving
+   * its first thread. A later thread never renames the workspace it starts in, and a workspace
+   * created with its prompt is named by its own creation path. A title set meanwhile wins.
+   */
+  private async nameEmptyWorkspace(
+    workspaceId: string,
+    agentId: string,
+    name: string,
+  ): Promise<void> {
+    const { agentManager, workspaceRegistry } = this.options;
+    const record = await workspaceRegistry?.get(workspaceId);
+    if (!workspaceRegistry || !record || !takesFirstThreadName(record)) return;
+    if (await agentManager.hasOtherAgentInWorkspace(workspaceId, agentId)) return;
+    let named = false;
+    await workspaceRegistry.update(workspaceId, (current) => {
+      if (!takesFirstThreadName(current)) return current;
+      named = true;
+      return { ...current, title: name, updatedAt: new Date().toISOString() };
+    });
+    if (!named) return;
+    await this.options.emitWorkspaceUpdateForWorkspaceId?.(workspaceId);
+    await this.options.renameWorkspaceFolder?.(record, name);
   }
 
   /**
@@ -296,8 +333,8 @@ export class WorkspaceTitleSuggestions {
     if (providers.length === 0) {
       throw new NoNamingProviderError(
         account
-          ? "No metadata model is available. Names come from the thread's own Claude account. To name other threads, choose a model in Metadata generation."
-          : "No metadata model is available. Choose an available model in Metadata generation, then retry.",
+          ? "No metadata model is available. Names come from the thread's own Claude account. To name other threads, choose a model in Auto-name threads."
+          : "No metadata model is available. Choose an available model in Auto-name threads, then retry.",
       );
     }
     const promptKey = createHash("sha256")

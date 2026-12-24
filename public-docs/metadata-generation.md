@@ -12,7 +12,7 @@ Vorteo asks a language model to write short pieces of text for you so you don't 
 
 Vorteo generates these kinds of metadata:
 
-- **Thread names** — a 2 to 5 word name for a thread you start, made from your first message. Its tab takes the first of three names; Rename offers all three.
+- **Thread names** — a 2 to 5 word name for a thread you start, made from your first message. Its tab takes the first of three names; Rename offers all three. A workspace with no name and no other thread, such as a new empty workspace, takes the same name.
 - **Workspace titles** — a short, task-shaped label for a workspace created together with its first prompt, shown in the sidebar.
 - **Worktree branch names** — a slug for a new worktree-isolated workspace's branch.
 - **Commit messages** — a concise message for the changes you're committing.
@@ -22,14 +22,14 @@ A workspace title and its branch name are produced together from the same prompt
 
 ## Thread names
 
-Automatic thread naming skips a single line of up to five words and 40 characters. The tab keeps that line. A generated thread name replaces only the provisional title it started with.
+Automatic thread naming skips a single line of up to five words and 40 characters. The tab keeps that line. A longer message can also name an untitled workspace that has no other thread. A generated thread name replaces only the provisional title it started with.
 
 Thread and workspace Rename use up to the first 1,500 characters of the message for suggestions. The one-minute deadline includes time spent waiting for a generation slot.
 
 - In **Automatic** mode, suggestions use Haiku on the current Claude account of the thread that received the message. Other threads keep their first-line title.
 - In **Manual** mode, suggestions use the configured models in order, regardless of the thread's account.
 
-Each time you open Rename, the host checks which suggestions it can reuse. **Regenerate** asks for alternatives. Reopening Rename or choosing **Retry** after an error can reuse the latest available suggestions. When available, the dialog shows the account and model that wrote them. Choose **Change** to open Metadata generation.
+Each time you open Rename, the host checks which suggestions it can reuse. **Regenerate** asks for alternatives. Reopening Rename or choosing **Retry** after an error can reuse the latest available suggestions. When available, the dialog shows the account and model that wrote them. Choose **Change** to open Auto-name threads.
 
 A workspace created with a prompt has a separate request for its title and worktree branch name. In Automatic mode the candidates below are limited to the first thread's account, with its selected model as a fallback. Without a known first thread, Automatic skips that request. Manual uses the configured list.
 
@@ -57,7 +57,7 @@ Every failure is written to `$PASEO_HOME/daemon.log` (`~/.paseo/daemon.log` by d
 
 ## Choose a model
 
-Open **Settings → Tools & Skills** and find **Metadata generation**, or press **Change** under the suggested names in any Rename dialog. Select **Automatic** or **Manual**. In Manual mode, pick the model Vorteo uses. Choosing a model replaces the first entry in `agents.metadataGeneration.providers` and preserves the rest of the list. Switching back to Automatic clears the list.
+Open **Settings → Tools & Skills** and find **Auto-name threads**, or press **Change** under the suggested names in any Rename dialog. Select **Automatic** or **Manual**. In Manual mode, pick the model Vorteo uses. Choosing a model replaces the first entry in `agents.metadataGeneration.providers` and preserves the rest of the list. Switching back to Automatic clears the list.
 
 ## Configure a custom fallback order
 

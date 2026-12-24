@@ -321,7 +321,7 @@ const styles = StyleSheet.create((theme) => ({
     position: "relative",
   },
   splitButtonPrimaryHovered: {
-    backgroundColor: theme.colors.surface2,
+    backgroundColor: theme.colors.hoverFill,
   },
   // Left out while opening, since the disabled button never reported hover.
   splitButtonPrimaryHover: hoverStyle({ backgroundColor: theme.colors.hoverFill }),
@@ -352,6 +352,6 @@ const styles = StyleSheet.create((theme) => ({
     ...hoverStyle({ backgroundColor: theme.colors.hoverFill }),
   },
   splitButtonCaretHovered: {
-    backgroundColor: theme.colors.surface2,
+    backgroundColor: theme.colors.hoverFill,
   },
 }));

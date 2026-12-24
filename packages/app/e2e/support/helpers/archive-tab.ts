@@ -231,7 +231,7 @@ export async function closeWorkspaceAgentTab(page: Page, agentId: string): Promi
 export async function expectArchivedAgentFocused(page: Page, agentId: string): Promise<void> {
   await expectWorkspaceTabVisible(page, agentId);
   await expect(
-    page.getByText("This agent is archived").filter({ visible: true }).first(),
+    page.getByText("This thread is archived").filter({ visible: true }).first(),
   ).toBeVisible({
     timeout: 30_000,
   });
@@ -283,7 +283,7 @@ export async function expectSessionsEmptyState(page: Page): Promise<void> {
   // Guard: the sessions-empty spec owns a pristine daemon, so this helper only
   // needs to distinguish an empty result from the expected seeded rows.
   await expect(page.locator(AGENT_ROW_SELECTOR)).toHaveCount(0, { timeout: 5_000 });
-  await expect(page.getByText("No sessions yet")).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByText("No threads yet")).toBeVisible({ timeout: 30_000 });
 }
 
 export async function archiveAgentFromSessions(

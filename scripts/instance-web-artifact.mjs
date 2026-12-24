@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
-import { constants } from "node:fs";
+import { constants, readFileSync } from "node:fs";
 import crypto from "node:crypto";
 import { execFileSync } from "node:child_process";
 
@@ -11,6 +11,50 @@ export function digest(bytes) {
 }
 export function git(repository, args) {
   return execFileSync("git", args, { cwd: repository, encoding: "utf8" }).trim();
+}
+
+const APP_MANIFEST = "packages/app/package.json";
+
+/**
+ * How many commits `commit` carries after the commit that set its current version: the
+ * release preparation commit, which is the one a `release-<version>` tag names. This is the
+ * `+N` the interface shows beside a version, and the same count Live dev records
+ * (`writeRevision` in live-dev.mjs). It reads history only, because an installation's build
+ * repository is fetched without tags. Returns 0 exactly on the release commit and null when
+ * the count cannot be trusted: no commit set a version, or a shallow clone cuts history off
+ * at or after the one that did. A caller then shows the commit instead of a number.
+ * @returns {number | null}
+ */
+export function commitsSinceRelease(repository, commit) {
+  try {
+    const base = git(repository, [
+      "log",
+      "-1",
+      "--format=%H",
+      "-G",
+      '"version"',
+      commit,
+      "--",
+      APP_MANIFEST,
+    ]);
+    if (!/^[0-9a-f]{40,64}$/.test(base)) return null;
+    const after = git(repository, ["rev-list", `${base}..${commit}`])
+      .split("\n")
+      .filter(Boolean);
+    // A shallow clone's cut-off commits look like root commits: one found as the base may
+    // only appear to set the version, and one after the base hides the commits behind it.
+    const cutOff = shallowCommits(repository);
+    if (cutOff.has(base) || after.some((item) => cutOff.has(item))) return null;
+    return after.length;
+  } catch {
+    return null;
+  }
+}
+
+function shallowCommits(repository) {
+  if (git(repository, ["rev-parse", "--is-shallow-repository"]) === "false") return new Set();
+  const file = path.resolve(repository, git(repository, ["rev-parse", "--git-path", "shallow"]));
+  return new Set(readFileSync(file, "utf8").split("\n").filter(Boolean));
 }
 
 export async function readLiveState(destination) {

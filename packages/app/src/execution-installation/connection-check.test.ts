@@ -109,7 +109,7 @@ test("session readiness requires an authenticated connection and a measured dire
       endpoint: null,
       directory: "ready",
     }),
-  ).toBe("Thread directory: ready. Selected workspace readiness is not measured by this check.");
+  ).toBe("Thread directory: ready. Selected thread readiness is not measured by this check.");
   expect(
     connectionReadinessDescription({
       state: "online",

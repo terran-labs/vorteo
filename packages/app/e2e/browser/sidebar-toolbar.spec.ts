@@ -1,6 +1,6 @@
 import { expect, test } from "../support/fixtures";
 import { seedWorkspace } from "../support/helpers/seed-client";
-import { gotoAppShell } from "../support/helpers/app";
+import { DESKTOP_SETTINGS_URL, gotoAppShell } from "../support/helpers/app";
 
 test("Vorton toolbar keeps navigation and sidebar actions above the projects", async ({ page }) => {
   const seeded = await seedWorkspace({ repoPrefix: "toolbar-layout-" });
@@ -24,10 +24,10 @@ test("Vorton toolbar keeps navigation and sidebar actions above the projects", a
     await expect(page.getByTestId("command-center-panel")).toBeVisible();
     await page.keyboard.press("Escape");
     await toolbar.getByTestId("sidebar-settings").click();
-    await expect(page).toHaveURL(/\/settings\/general$/);
+    await expect(page).toHaveURL(DESKTOP_SETTINGS_URL);
     await page.getByTestId("settings-back-to-workspace").click();
 
-    await expect(page.getByText("Workspaces", { exact: true })).toHaveCount(0);
+    await expect(page.getByText("Threads", { exact: true })).toHaveCount(0);
     await toolbar.getByTestId("sidebar-sessions").click();
     await expect(page).toHaveURL(/\/sessions$/);
     await toolbar.getByTestId("sidebar-schedules").click();
@@ -48,7 +48,7 @@ test("Vorton toolbar keeps navigation and sidebar actions above the projects", a
     await page.getByTestId("sidebar-global-new-workspace").click();
     await expect(page).toHaveURL(/\/new(?:\?|$)/);
     await expect(page.getByTestId("sidebar-footer-overflow")).toBeVisible();
-    await expect(page.getByText("Workspaces", { exact: true })).toHaveCount(0);
+    await expect(page.getByText("Threads", { exact: true })).toHaveCount(0);
     await expect(page.getByTestId("sidebar-settings")).toBeVisible();
   } finally {
     await seeded.cleanup();

@@ -164,7 +164,7 @@ test.describe("Tab creation", () => {
     await openNewTabMenuWithShortcut(page);
 
     const panel = page.getByTestId("workspace-new-tab-panel").filter({ visible: true });
-    const agent = panel.getByRole("button", { name: /^Agent/ });
+    const agent = panel.getByRole("button", { name: /^Thread/ });
     const terminal = panel.getByRole("button", { name: /^Terminal/ });
     const diff = panel.getByRole("button", { name: /Diff/ });
     const shortcutPrefix = process.platform === "darwin" ? /⇧⌘/ : /Ctrl.*Shift/;
@@ -261,7 +261,7 @@ test.describe("Tab creation", () => {
     await expect(editProfiles).toHaveAccessibleName("Edit profiles");
 
     await editProfiles.click();
-    // Terminal profiles are a pane on the single settings page.
+    // Terminal profiles are a pane in Tools & Skills.
     await expect(page).toHaveURL(/\/settings\/(hosts\/[^/]+\/)?terminals$/);
   });
 
@@ -293,7 +293,7 @@ test.describe("Tab creation", () => {
       const explicitMenuPath = await menuIconPath(explicit.name);
 
       await menu.getByTestId("workspace-new-tab-menu-edit-terminal-profiles").click();
-      // Terminal profiles are a pane on the single settings page.
+      // Terminal profiles are a pane in Tools & Skills.
       await expect(page).toHaveURL(/\/settings\/(hosts\/[^/]+\/)?terminals$/);
       // More than five profiles collapse into a summary whose Manage dialog lists the rows.
       const manage = page.getByTestId("terminal-profiles-summary-summary-open");
@@ -366,7 +366,7 @@ test.describe("Tab transitions (no flash)", () => {
 
     expect(counts.every((count) => count === initialCount)).toBe(true);
     expect(new Set(snapshots.map(tabIdentityKey)).size).toBeLessThanOrEqual(2);
-    await expectTabTitleFits(page, "New Agent", { min: 64, max: 160 });
+    await expectTabTitleFits(page, "New Thread", { min: 64, max: 160 });
   });
 
   test("Terminal transition completes within visual budget", async ({ page }) => {

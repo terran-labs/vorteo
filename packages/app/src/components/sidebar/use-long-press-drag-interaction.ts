@@ -184,8 +184,7 @@ export function useLongPressDragInteraction(input: {
       const dx = current.x - start.x;
       const dy = current.y - start.y;
       const distance = Math.sqrt(dx * dx + dy * dy);
-      const holdTolerance =
-        pickup === "pressAndHold" ? getNativeDragPickup(pickup).armTolerance : undefined;
+      const holdTolerance = getNativeDragPickup(pickup).armTolerance;
       const decision = decideLongPressMove({
         dragArmed: dragArmedRef.current,
         didStartDrag: didStartDragRef.current,

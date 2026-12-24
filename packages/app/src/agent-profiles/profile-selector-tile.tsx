@@ -201,10 +201,14 @@ export const profileTileStyles = StyleSheet.create((theme) => ({
   touchRow: { height: 44 },
   inlineTitle: { flex: 2 },
   selected: { backgroundColor: theme.colors.accentSubtle },
-  interaction: { backgroundColor: theme.colors.surface3 },
+  interaction: {
+    backgroundColor: theme.appearance ? theme.colors.hoverFill : theme.colors.surface3,
+  },
   selectedInteraction: { backgroundColor: theme.colors.accentSubtleHovered },
   // Browser-owned hover with the same fills as press, so the highlight never sticks.
-  hoverable: hoverStyle({ backgroundColor: theme.colors.surface3 }),
+  hoverable: hoverStyle({
+    backgroundColor: theme.appearance ? theme.colors.hoverFill : theme.colors.surface3,
+  }),
   selectedHoverable: hoverStyle({ backgroundColor: theme.colors.accentSubtleHovered }),
   lines: { gap: theme.spacing[1], minWidth: 0 },
   line: {

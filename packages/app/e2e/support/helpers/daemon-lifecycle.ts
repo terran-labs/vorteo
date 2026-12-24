@@ -22,8 +22,7 @@ export async function openDaemonOverview(page: Page, daemon: IsolatedHostDaemon)
   await selectSettingsHost(page, daemon.serverId);
   await revealSettingsLocation(page, "system.overview");
   const pane = page.getByTestId("system-pane").filter({ visible: true });
-  await pane.getByRole("button", { name: "Host actions", exact: true }).click();
-  await page.getByRole("menuitem", { name: "Restart…", exact: true }).click();
+  await pane.getByRole("button", { name: "Restart Host", exact: true }).click();
   await expect(restartSheet(page).getByTestId("host-page-restart-card")).toBeVisible();
 }
 

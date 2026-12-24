@@ -1,5 +1,5 @@
 import { expect, type Locator, type Page } from "@playwright/test";
-import { gotoAppShell } from "./app";
+import { DESKTOP_SETTINGS_URL, gotoAppShell } from "./app";
 import { addConnectedHostsAndReload, waitForConnectedHost } from "./hosts";
 import {
   expectNewWorkspaceHost,
@@ -80,8 +80,8 @@ export async function beginWorkspaceFromProject(page: Page, projectName: string)
   const group = projectGroup(page, projectName);
   await expect(group).toBeVisible({ timeout: PROJECT_VISIBILITY_TIMEOUT });
   await group.hover();
-  await group.getByLabel(`Create a new workspace for ${projectName}`).click();
-  await expect(page.getByRole("button", { name: "Workspace project", exact: true })).toContainText(
+  await group.getByLabel(`Create a new thread for ${projectName}`).click();
+  await expect(page.getByRole("button", { name: "Thread project", exact: true })).toContainText(
     projectName,
     { timeout: PROJECT_VISIBILITY_TIMEOUT },
   );
@@ -121,7 +121,7 @@ export async function openGroupedProjectSettings(
   input: { serverId: string; projectName: string },
 ): Promise<void> {
   await page.getByRole("button", { name: "Settings", exact: true }).click();
-  await expect(page).toHaveURL(/\/settings\/general$/);
+  await expect(page).toHaveURL(DESKTOP_SETTINGS_URL);
   await openSettingsHostSection(page, input.serverId, "projects");
   await openProjectSettings(page, input.projectName);
 }

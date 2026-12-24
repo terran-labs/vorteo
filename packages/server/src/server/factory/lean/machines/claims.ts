@@ -3,6 +3,17 @@ import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 
 import {
+  CLAIM_TTL_MS,
+  createClaimLock,
+  mayTakeOver,
+  type Claim,
+  type ClaimFormat,
+  type ClaimStore,
+  type EncodedClaim,
+} from "../../../runs/locks/claim-lock.js";
+import { isSignedBy, signFor } from "../../../runs/locks/claim-signature.js";
+import type { IssueItem, WorkItem } from "../../../runs/locks/work-item.js";
+import {
   LEAN_PROTOCOL_MAJOR,
   type Installation,
   type Lease,
@@ -10,7 +21,12 @@ import {
   type LeasePort,
 } from "../types.js";
 
-export const CLAIM_TTL_MS = 2 * 60 * 60 * 1000;
+/**
+ * The claim on an issue: its ref, its bytes and its work branch. The lock itself, which decides
+ * who may take, renew, release and take over, is shared with the graph engine in `runs/locks`.
+ */
+
+export { CLAIM_TTL_MS };
 
 const sha = z.string().regex(/^[a-f0-9]{40}$/);
 const opaqueId = z.string().regex(/^[A-Za-z0-9_/-]{1,160}$/);
@@ -48,10 +64,7 @@ const unsignedHostEnvelope = z.strictObject({
 });
 
 export type ClaimRecord = z.infer<typeof recordSchema>;
-export interface ClaimSnapshot {
-  revision: string;
-  record: ClaimRecord;
-}
+export type ClaimSnapshot = Claim<ClaimRecord>;
 
 export interface MachineWorkRef {
   issue: number;
@@ -124,7 +137,18 @@ interface PublishMachineWork extends AtomicWorkRef {
   builderProviderType: string;
 }
 
+/**
+ * `generation` names one holding of a claim. A caller that shares this installation with others,
+ * as graph runs do, gives its own, and then only a claim with that generation counts as held.
+ */
 export interface MachineLeasePort extends LeasePort {
+  acquire(issue: number, generation?: string): Promise<LeaseAcquire>;
+  renew(issue: number, generation?: string): Promise<Lease>;
+  release(
+    issue: number,
+    why: Parameters<LeasePort["release"]>[1],
+    generation?: string,
+  ): Promise<void>;
   advanceUnstartedBase?(
     issue: number,
     transition: {
@@ -173,97 +197,106 @@ type ClaimKeys = Pick<MachineClaimOptions, "repository" | "installation" | "sign
 type ClaimIdentity = Pick<ClaimKeys, "repository" | "installation">;
 type ClaimFields = Omit<ClaimRecord, "version" | "installation" | "nonce">;
 
-interface EncodedClaim {
-  record: ClaimRecord;
-  body: string;
-  assertCurrent(): Promise<void>;
-}
-
-interface ClaimEncoding {
+interface IssueClaimFormat extends ClaimFormat<ClaimRecord, ClaimFields> {
   signed: boolean;
-  read(refs: ClaimRefStore, issue: number): Promise<ClaimSnapshot | null>;
-  encode(issue: number, fields: ClaimFields): Promise<EncodedClaim>;
 }
 
-async function readVerifiedRecord(
-  options: ClaimKeys,
-  refs: ClaimRefStore,
-  issue: number,
-): Promise<ClaimSnapshot | null> {
-  const current = await refs.read(issue);
-  if (!current) return null;
-  const { record, signature } = envelopeSchema.parse(JSON.parse(current.body));
-  if (
-    Buffer.from(signature, "base64").toString("base64") !== signature ||
-    !(await options.verify(
-      record.installation,
-      signingBytes(options.repository, issue, record),
-      signature,
-    ))
-  ) {
-    throw new Error("Factory claim signature is invalid.");
-  }
-  return { revision: current.revision, record };
+function issueItem(repository: string, issue: number): IssueItem {
+  return { kind: "issue", repository, number: issue };
 }
 
-async function signRecord(
-  options: ClaimKeys,
-  issue: number,
-  fields: ClaimFields,
-): Promise<EncodedClaim> {
-  const record = recordSchema.parse({
-    version: 1,
-    installation: options.installation,
-    nonce: randomUUID(),
-    ...fields,
-  });
-  const payload = signingBytes(options.repository, issue, record);
-  const signature = await options.sign(payload);
-  if (!(await options.verify(record.installation, payload, signature))) {
-    throw new Error("The active Factory signing key is not enrolled for this installation.");
-  }
+function issueOf(item: WorkItem): number {
+  if (item.kind !== "issue") throw new Error("Factory claims are for issues.");
+  return item.number;
+}
+
+/** Lean's stores are for one repository and take the issue number alone. */
+function issueStore(refs: ClaimRefStore): ClaimStore {
   return {
-    record,
-    body: JSON.stringify(envelopeSchema.parse({ record, signature })),
-    async assertCurrent() {
-      if (!(await options.verify(record.installation, payload, signature)))
-        throw new SavedClaimReleaseRefusal("The paused release signing key is no longer enrolled.");
+    read: (item) => refs.read(issueOf(item)),
+    compareAndSwap: (item, expected, body) => refs.compareAndSwap(issueOf(item), expected, body),
+    async compareAndSwapWork(item, expected, body, work) {
+      const issue = issueOf(item);
+      if (!refs.compareAndSwapWork || work.ref !== `refs/heads/${workBranch(issue)}`)
+        throw new Error("Factory cannot move this branch together with the claim.");
+      const { expectedHead, head, sourceGitDirectory, authorize } = work;
+      return refs.compareAndSwapWork(issue, expected, body, {
+        expectedHead,
+        head,
+        sourceGitDirectory,
+        authorize,
+      });
     },
   };
 }
 
-function signedEncoding(options: ClaimKeys): ClaimEncoding {
+function signedFormat(options: ClaimKeys): IssueClaimFormat {
   return {
     signed: true,
-    read: (refs, issue) => readVerifiedRecord(options, refs, issue),
-    encode: (issue, fields) => signRecord(options, issue, fields),
+    async decode(item, body) {
+      const { record, signature } = envelopeSchema.parse(JSON.parse(body));
+      const payload = signingBytes(options.repository, issueOf(item), record);
+      if (!(await isSignedBy(options, record.installation, payload, signature)))
+        throw new Error("Factory claim signature is invalid.");
+      return record;
+    },
+    async encode(item, fields) {
+      const record = recordSchema.parse({
+        version: 1,
+        installation: options.installation,
+        nonce: randomUUID(),
+        ...fields,
+      });
+      const payload = signingBytes(options.repository, issueOf(item), record);
+      const signature = await signFor(options, record.installation, payload);
+      if (!signature)
+        throw new Error("The active Factory signing key is not enrolled for this installation.");
+      return {
+        record,
+        body: JSON.stringify(envelopeSchema.parse({ record, signature })),
+        async assertCurrent() {
+          if (!(await options.verify(record.installation, payload, signature)))
+            throw new SavedClaimReleaseRefusal(
+              "The paused release signing key is no longer enrolled.",
+            );
+        },
+      };
+    },
   };
 }
 
-function unsignedHostEncoding(options: ClaimIdentity): ClaimEncoding {
+function unsignedHostFormat(options: ClaimIdentity): IssueClaimFormat {
   const repository = options.repository.toLowerCase();
   return {
     signed: false,
-    async read(refs, issue) {
-      const current = await refs.read(issue);
-      if (!current) return null;
-      const envelope = unsignedHostEnvelope.parse(JSON.parse(current.body));
-      if (envelope.repository !== repository || envelope.issue !== issue)
+    async decode(item, body) {
+      const envelope = unsignedHostEnvelope.parse(JSON.parse(body));
+      if (envelope.repository !== repository || envelope.issue !== issueOf(item))
         throw new Error(
           "The unsigned Host dispatch claim belongs to a different issue or repository.",
         );
-      return { revision: current.revision, record: envelope.record };
+      return envelope.record;
     },
-    async encode(issue, fields) {
+    async encode(item, fields) {
       const envelope = unsignedHostEnvelope.parse({
         kind: "unsigned-host",
         repository,
-        issue,
+        issue: issueOf(item),
         record: { version: 1, installation: options.installation, nonce: randomUUID(), ...fields },
       });
       return { record: envelope.record, body: JSON.stringify(envelope), async assertCurrent() {} };
     },
   };
+}
+
+async function readIssueClaim(
+  format: IssueClaimFormat,
+  refs: ClaimRefStore,
+  item: IssueItem,
+): Promise<ClaimSnapshot | null> {
+  const stored = await refs.read(item.number);
+  if (!stored) return null;
+  return { revision: stored.revision, record: await format.decode(item, stored.body) };
 }
 
 export class SavedClaimReleaseRefusal extends Error {}
@@ -286,18 +319,18 @@ export function releaseSavedClaim(
   options: SavedClaimReleaseOptions & ClaimKeys,
   target: SavedClaimReleaseInput,
 ) {
-  return releaseExactClaim(options, target, signedEncoding(options));
+  return releaseExactClaim(options, target, signedFormat(options));
 }
 
 export function releaseSavedHostClaim(
   options: SavedClaimReleaseOptions,
   target: SavedClaimReleaseInput,
 ) {
-  return releaseExactClaim(options, target, unsignedHostEncoding(options));
+  return releaseExactClaim(options, target, unsignedHostFormat(options));
 }
 
 export function readSavedHostClaim(options: ClaimIdentity, refs: ClaimRefStore, issue: number) {
-  return unsignedHostEncoding(options).read(refs, issue);
+  return readIssueClaim(unsignedHostFormat(options), refs, issueItem(options.repository, issue));
 }
 
 /** Release only an exact claim for independently verified saved work. The store
@@ -305,13 +338,14 @@ export function readSavedHostClaim(options: ClaimIdentity, refs: ClaimRefStore, 
 async function releaseExactClaim(
   options: SavedClaimReleaseOptions,
   target: SavedClaimReleaseInput,
-  encoding: ClaimEncoding,
+  format: IssueClaimFormat,
 ): Promise<{ expiresAt: string }> {
   const { issue, claimRevision, claimGeneration, savedHead } = target;
   z.number().int().positive().safe().parse(issue);
   sha.parse(claimRevision);
   sha.parse(savedHead);
   z.string().uuid().parse(claimGeneration);
+  const item = issueItem(options.repository, issue);
   async function assertHead() {
     if ((await options.readWorkHead(issue)) !== savedHead) {
       throw new SavedClaimReleaseRefusal(
@@ -322,7 +356,7 @@ async function releaseExactClaim(
 
   await options.assertPaused();
   let deadline: number | undefined;
-  let candidate: EncodedClaim | undefined;
+  let candidate: EncodedClaim<ClaimRecord> | undefined;
   let pushAuthorized = false;
   const refs = options.openReleaseStore(async () => {
     if (deadline === undefined || !candidate || pushAuthorized)
@@ -334,7 +368,7 @@ async function releaseExactClaim(
     await candidate.assertCurrent();
     pushAuthorized = true;
   });
-  const original = await encoding.read(refs, issue);
+  const original = await readIssueClaim(format, refs, item);
   if (
     !original ||
     original.revision !== claimRevision ||
@@ -348,7 +382,7 @@ async function releaseExactClaim(
   deadline = original.record.expiresAt * 1000;
   await assertHead();
   await options.assertPaused();
-  candidate = await encoding.encode(issue, {
+  candidate = await format.encode(item, {
     generation: claimGeneration,
     expiresAt: original.record.expiresAt,
     released: true,
@@ -367,7 +401,7 @@ async function releaseExactClaim(
     );
   }
   try {
-    const confirmed = await encoding.read(refs, issue);
+    const confirmed = await readIssueClaim(format, refs, item);
     if (!pushAuthorized || !isDeepStrictEqual(confirmed?.record, candidate.record)) {
       throw new SavedClaimReleaseRefusal("The paused release could not be verified.");
     }
@@ -386,20 +420,29 @@ function uncertainRelease(cause: unknown): SavedClaimReleaseRefusal {
 }
 
 export function createMachineLeasePort(options: MachineClaimOptions): MachineLeasePort {
-  return createClaimLeasePort(options, signedEncoding(options));
+  return createClaimLeasePort(options, signedFormat(options));
 }
 
 /** Unsigned claims schedule Host builds only. They supply no approval or submission evidence. */
 export function createUnsignedHostLeasePort(options: UnsignedHostClaimOptions): MachineLeasePort {
-  return createClaimLeasePort(options, unsignedHostEncoding(options));
+  return createClaimLeasePort(options, unsignedHostFormat(options));
 }
 
 function createClaimLeasePort(
   options: UnsignedHostClaimOptions,
-  encoding: ClaimEncoding,
+  format: IssueClaimFormat,
 ): MachineLeasePort {
   const installation = opaqueId.parse(options.installation);
-  const observations = new Map<number, { revision: string; head: string | null; since: number }>();
+  const lock = createClaimLock({
+    installation,
+    store: issueStore(options.refs),
+    format,
+    now: options.now,
+    readHead: (item) => options.readWorkHead(issueOf(item)),
+    createdTogether: !format.signed,
+  });
+  const itemOf = (issue: number) => issueItem(options.repository, issue);
+  const workRef = (issue: number) => `refs/heads/${workBranch(issue)}`;
 
   function lease(issue: number, record: ClaimRecord, seenSince = options.now().getTime()): Lease {
     return {
@@ -414,58 +457,14 @@ function createClaimLeasePort(
     };
   }
 
-  function active(record: ClaimRecord): boolean {
-    return !record.released && record.expiresAt * 1000 > options.now().getTime();
-  }
-
-  async function write(
-    issue: number,
-    expected: string | null,
-    fields: Omit<ClaimRecord, "version" | "installation" | "nonce">,
-  ): Promise<ClaimRecord | null> {
-    const { record, body } = await encoding.encode(issue, fields);
-    return (await options.refs.compareAndSwap(issue, expected, body)) ? record : null;
-  }
-
-  function deadline(): number {
-    return Math.ceil((options.now().getTime() + CLAIM_TTL_MS) / 1000);
-  }
-
   async function ownActiveClaim(issue: number) {
-    const { current, head } = await observe(issue);
-    if (!current || current.record.installation !== installation || !active(current.record)) {
-      throw new Error("This installation no longer holds the Factory claim.");
-    }
-    return { current, head };
-  }
-
-  async function observe(issue: number) {
-    let current = await encoding.read(options.refs, issue);
-    const head = await options.readWorkHead(issue);
-    if (!encoding.signed && !current && head) current = await encoding.read(options.refs, issue);
-    if (!current) {
-      observations.delete(issue);
-      return { current, head, since: options.now().getTime() };
-    }
-    const previous = observations.get(issue);
-    if (previous?.revision === current.revision && previous.head === head) {
-      return { current, head, since: previous.since };
-    }
-    const since = options.now().getTime();
-    observations.set(issue, { revision: current.revision, head, since });
-    return { current, head, since };
+    const own = await lock.own(itemOf(issue));
+    if (!own) throw new Error("This installation no longer holds the Factory claim.");
+    return { current: own.claim, head: own.head, own };
   }
 
   async function readClaim(issue: number): Promise<ClaimSnapshot | null> {
-    return (await observe(issue)).current;
-  }
-
-  function expired(entry: Lease, now: Date): boolean {
-    return (
-      !entry.released &&
-      Date.parse(entry.expiresAt) <= now.getTime() &&
-      Date.parse(entry.seenUnchangedSince) + CLAIM_TTL_MS <= now.getTime()
-    );
+    return (await lock.observe(itemOf(issue))).claim;
   }
 
   async function createHostWorkBranch(
@@ -477,16 +476,15 @@ function createClaimLeasePort(
     const { refs, verifyWorkBase } = options;
     if (!head || !refs.compareAndSwapWork || !verifyWorkBase)
       throw new Error("Factory lacks atomic work branch creation authority.");
-    const next = await encoding.encode(issue, fields);
-    const saved = await refs.compareAndSwapWork(issue, expectedRevision, next.body, {
+    return lock.writeWithWork(itemOf(issue), expectedRevision, fields, {
+      ref: workRef(issue),
       expectedHead: null,
       head,
-      async authorize() {
-        if (!active(next.record) || !(await verifyWorkBase(issue, head)))
+      async authorize(next) {
+        if (!lock.isActive(next.record) || !(await verifyWorkBase(issue, head)))
           throw new Error("Factory claim or branch base changed.");
       },
     });
-    return saved ? next.record : null;
   }
 
   async function recoverClaimedWorkBranch(
@@ -497,7 +495,7 @@ function createClaimLeasePort(
     if (!head && current.record.publishedHead)
       throw new Error("Factory's published work branch is missing.");
     const record =
-      !head && !encoding.signed
+      !head && !format.signed
         ? await createHostWorkBranch(issue, current.revision, {
             generation: current.record.generation,
             workBase: current.record.workBase,
@@ -515,19 +513,19 @@ function createClaimLeasePort(
     head: string | null,
     expected: ClaimRecord,
   ): Promise<Lease> {
-    if (!head && encoding.signed) {
+    if (!head && format.signed) {
       const current = await readClaim(issue);
-      if (!active(expected) || !isDeepStrictEqual(current?.record, expected))
+      if (!lock.isActive(expected) || !isDeepStrictEqual(current?.record, expected))
         throw new Error("Factory lost the claim before creating its branch.");
       await options.ensureWorkBranch(issue);
     }
-    const after = await observe(issue);
+    const after = await lock.observe(itemOf(issue));
     const createdBase = head === null ? expected.workBase : undefined;
     if (
       !after.head ||
       (createdBase && after.head !== createdBase) ||
-      !isDeepStrictEqual(after.current?.record, expected) ||
-      !active(expected)
+      !isDeepStrictEqual(after.claim?.record, expected) ||
+      !lock.isActive(expected)
     ) {
       throw new Error("Factory could not confirm the claim and work branch after acquisition.");
     }
@@ -537,13 +535,14 @@ function createClaimLeasePort(
   return {
     readClaim,
     async readLease(issue) {
-      const { current, since } = await observe(issue);
-      return current ? lease(issue, current.record, since) : null;
+      const { claim, since } = await lock.observe(itemOf(issue));
+      return claim ? lease(issue, claim.record, since) : null;
     },
-    async acquire(issue) {
+    async acquire(issue, generation) {
       const ready = await options.prepare(issue);
       if ("outcome" in ready) return ready;
-      const { current, head, since } = await observe(issue);
+      const seen = await lock.observe(itemOf(issue));
+      const { claim: current, head } = seen;
       if (ready.checkedHeadSha && ready.checkedHeadSha !== head) {
         return {
           outcome: "refused",
@@ -560,85 +559,101 @@ function createClaimLeasePort(
         };
       }
       const result = { ...ready, continueFrom: head ? workBranch(issue) : null };
-      if (current && !current.record.released) {
-        const existing = lease(issue, current.record, since);
-        if (current.record.installation === installation && active(current.record)) {
-          const record = await recoverClaimedWorkBranch(issue, current, head);
-          return {
-            outcome: "held",
-            lease: await confirmLease(issue, head, record),
-            ...result,
-          };
-        }
-        if (!expired(existing, options.now())) return { outcome: "foreign", lease: existing };
-      }
-      const fields = {
-        generation: randomUUID(),
-        ...(!encoding.signed && ready.workBase ? { workBase: ready.workBase } : {}),
-        expiresAt: deadline(),
-        released: false,
-        submission: null,
+      const save = (prior: string | null) => {
+        const fields = {
+          generation: generation ?? randomUUID(),
+          ...(!format.signed && ready.workBase ? { workBase: ready.workBase } : {}),
+          expiresAt: lock.nextExpiry(),
+          released: false,
+          submission: null,
+        };
+        return !head && !format.signed
+          ? createHostWorkBranch(issue, prior, fields)
+          : lock.write(itemOf(issue), prior, fields);
       };
-      const prior = current?.revision ?? null;
-      const saved =
-        !head && !encoding.signed
-          ? await createHostWorkBranch(issue, prior, fields)
-          : await write(issue, prior, fields);
-      if (!saved) {
-        const winner = await readClaim(issue);
-        return { outcome: "foreign", lease: winner ? lease(issue, winner.record) : null };
+      const taken = await lock.take(itemOf(issue), seen, save, generation);
+      if (taken.kind === "foreign") {
+        const { record, since } = taken;
+        return { outcome: "foreign", lease: record ? lease(issue, record, since) : null };
       }
-      return { outcome: "claimed", lease: await confirmLease(issue, head, saved), ...result };
+      if (taken.kind === "held") {
+        const record = await recoverClaimedWorkBranch(issue, taken.claim, head);
+        return { outcome: "held", lease: await confirmLease(issue, head, record), ...result };
+      }
+      return {
+        outcome: "claimed",
+        lease: await confirmLease(issue, head, taken.record),
+        ...result,
+      };
     },
-    async renew(issue) {
-      const { current, head } = await ownActiveClaim(issue);
-      if (!active(current.record)) throw new Error("Factory claim expired before renewal.");
-      const saved = await write(issue, current.revision, {
-        generation: current.record.generation,
-        ...(current.record.workBase ? { workBase: current.record.workBase } : {}),
-        ...(current.record.publishedHead ? { publishedHead: current.record.publishedHead } : {}),
-        expiresAt: deadline(),
-        released: false,
-        submission: head === current.record.submission?.head ? current.record.submission : null,
-      });
-      if (!saved) throw new Error("Factory claim changed during renewal.");
-      return lease(issue, saved);
+    async renew(issue, generation) {
+      const renewed = await lock.renew(
+        itemOf(issue),
+        ({ claim: { record }, head }, expiresAt) => {
+          if (!lock.isActive(record)) throw new Error("Factory claim expired before renewal.");
+          return {
+            generation: record.generation,
+            ...(record.workBase ? { workBase: record.workBase } : {}),
+            ...(record.publishedHead ? { publishedHead: record.publishedHead } : {}),
+            expiresAt,
+            released: false,
+            submission: head === record.submission?.head ? record.submission : null,
+          };
+        },
+        generation,
+      );
+      if (renewed.kind === "not-held")
+        throw new Error("This installation no longer holds the Factory claim.");
+      if (renewed.kind === "changed") throw new Error("Factory claim changed during renewal.");
+      return lease(issue, renewed.record);
     },
-    async release(issue, why) {
-      const { current, head: workHead } = await observe(issue);
-      if (!current || current.record.released || current.record.installation !== installation)
-        return;
-      if (why === "takeover") throw new Error("Acquire an expired Factory claim to take it over.");
-      if (!active(current.record)) throw new Error("Factory claim expired before release.");
-      if (why !== "done") {
-        const head = sha.parse(
-          await options.pushSavedWork(issue, {
-            claimRevision: current.revision,
-            workHead,
-          }),
-        );
-        if (head !== (await options.readWorkHead(issue)) || !active(current.record)) {
-          throw new Error(
-            "Factory could not confirm the saved work head before releasing its claim.",
+    async release(issue, why, generation) {
+      const released = await lock.release(
+        itemOf(issue),
+        ({ claim: { record } }) => ({
+          generation: record.generation,
+          expiresAt: record.expiresAt,
+          released: true,
+          submission: null,
+        }),
+        async ({ claim, head: workHead }) => {
+          if (why === "takeover")
+            throw new Error("Acquire an expired Factory claim to take it over.");
+          if (!lock.isActive(claim.record))
+            throw new Error("Factory claim expired before release.");
+          if (why === "done") return;
+          const head = sha.parse(
+            await options.pushSavedWork(issue, { claimRevision: claim.revision, workHead }),
           );
-        }
-      }
-      const saved = await write(issue, current.revision, {
-        generation: current.record.generation,
-        expiresAt: current.record.expiresAt,
-        released: true,
-        submission: null,
-      });
-      if (!saved) throw new Error("Factory claim changed before release.");
+          if (head !== (await options.readWorkHead(issue)) || !lock.isActive(claim.record)) {
+            throw new Error(
+              "Factory could not confirm the saved work head before releasing its claim.",
+            );
+          }
+        },
+        generation,
+      );
+      if (released.kind === "expired") throw new Error("Factory claim expired before release.");
+      if (released.kind === "changed") throw new Error("Factory claim changed before release.");
     },
     expired(entries, now) {
-      return entries.filter((entry) => expired(entry, now));
+      return entries.filter(
+        (entry) =>
+          !entry.released &&
+          mayTakeOver(
+            {
+              expiresAtMs: Date.parse(entry.expiresAt),
+              since: Date.parse(entry.seenUnchangedSince),
+            },
+            now.getTime(),
+          ),
+      );
     },
     async advanceUnstartedBase(issue, transition, authorize) {
       const { from, to, generation, nextGeneration } = transition;
-      const { current, head } = await ownActiveClaim(issue);
+      const { current, head, own } = await ownActiveClaim(issue);
       if (
-        encoding.signed ||
+        format.signed ||
         !options.refs.compareAndSwapWork ||
         !options.verifyWorkBase ||
         current.record.generation !== generation ||
@@ -650,14 +665,15 @@ function createClaimLeasePort(
       )
         throw new Error("Factory cannot advance this claim and work branch.");
       const verifyBase = options.verifyWorkBase;
-      const next = await encoding.encode(issue, {
+      const fields = {
         generation: nextGeneration,
         workBase: to,
-        expiresAt: deadline(),
+        expiresAt: lock.nextExpiry(),
         released: false,
         submission: null,
-      });
-      const saved = await options.refs.compareAndSwapWork(issue, current.revision, next.body, {
+      };
+      const outcome = await lock.push(itemOf(issue), own, fields, {
+        ref: workRef(issue),
         expectedHead: from,
         head: to,
         async authorize() {
@@ -672,19 +688,18 @@ function createClaimLeasePort(
               "The issue or current default branch no longer permits claim recovery.",
             );
           await authorize();
-          if (!active(current.record))
-            throw new Error("The original claim expired before recovery.");
         },
       });
-      if (!saved) throw new Error("Another update won the claim or issue branch during recovery.");
+      if (outcome === "expired") throw new Error("The original claim expired before recovery.");
+      if (outcome === "changed")
+        throw new Error("Another update won the claim or issue branch during recovery.");
     },
     async publishWork(update) {
       const { issue, claimRevision, claimGeneration, expectedHead, head, builderProviderType } =
         update;
-      const { current, head: observedHead } = await ownActiveClaim(issue);
-      const { refs } = options;
+      const { current, head: observedHead, own } = await ownActiveClaim(issue);
       if (
-        !refs.compareAndSwapWork ||
+        !options.refs.compareAndSwapWork ||
         current.revision !== claimRevision ||
         current.record.generation !== claimGeneration ||
         observedHead !== expectedHead ||
@@ -692,29 +707,28 @@ function createClaimLeasePort(
       )
         throw new Error("Factory publication no longer matches the claim and work branch.");
 
-      const next = await encoding.encode(issue, {
+      const fields = {
         generation: claimGeneration,
         expiresAt: current.record.expiresAt,
         released: false,
-        ...(encoding.signed
+        ...(format.signed
           ? { submission: { head, builderProviderType } }
           : { workBase: current.record.workBase, publishedHead: head, submission: null }),
-      });
-      const saved = await refs.compareAndSwapWork(issue, claimRevision, next.body, {
+      };
+      const outcome = await lock.push(itemOf(issue), own, fields, {
+        ref: workRef(issue),
         expectedHead,
         head,
         sourceGitDirectory: update.sourceGitDirectory,
-        async authorize() {
-          await update.authorize();
-          await next.assertCurrent();
-          if (!active(current.record)) throw new Error("Factory claim expired before publication.");
-        },
+        authorize: () => update.authorize(),
       });
-      if (!saved) throw new Error("Factory publication lost the claim or work-branch race.");
+      if (outcome === "expired") throw new Error("Factory claim expired before publication.");
+      if (outcome === "changed")
+        throw new Error("Factory publication lost the claim or work-branch race.");
       const confirmed = await ownActiveClaim(issue);
       if (
         confirmed.current.record.generation !== claimGeneration ||
-        (encoding.signed
+        (format.signed
           ? confirmed.current.record.submission?.head !== head ||
             confirmed.current.record.submission.builderProviderType !== builderProviderType
           : confirmed.current.record.publishedHead !== head) ||
@@ -723,18 +737,18 @@ function createClaimLeasePort(
         throw new Error("Factory could not confirm the atomic publication.");
     },
     async registerSubmission(issue, expectedRevision, intendedHead, builderProviderType) {
-      if (!encoding.signed)
+      if (!format.signed)
         throw new Error("Unsigned Host claims cannot register trusted submissions.");
       sha.parse(intendedHead);
       const { current, head } = await ownActiveClaim(issue);
       if (
         current.revision !== expectedRevision ||
         intendedHead !== head ||
-        !active(current.record)
+        !lock.isActive(current.record)
       ) {
         throw new Error("Factory submission no longer matches the claim and work branch.");
       }
-      const saved = await write(issue, current.revision, {
+      const saved = await lock.write(itemOf(issue), current.revision, {
         generation: current.record.generation,
         expiresAt: current.record.expiresAt,
         released: false,
@@ -743,30 +757,27 @@ function createClaimLeasePort(
       if (!saved) throw new Error("Factory claim changed before the submission was registered.");
     },
     async readSubmission(issue, pullHead) {
-      if (!encoding.signed) return null;
-      const { current, head } = await observe(issue);
+      if (!format.signed) return null;
+      const { claim: current, head } = await lock.observe(itemOf(issue));
       if (
         !current ||
-        !active(current.record) ||
+        !lock.isActive(current.record) ||
         current.record.submission?.head !== pullHead ||
         head !== pullHead
       )
         return null;
-      const after = await observe(issue);
-      return after.current?.revision === current.revision &&
-        active(after.current.record) &&
+      const after = await lock.observe(itemOf(issue));
+      return after.claim?.revision === current.revision &&
+        lock.isActive(after.claim.record) &&
         after.head === pullHead
-        ? after.current
+        ? after.claim
         : null;
     },
     async deleteCompletedClaim(issue, expectedRevision) {
       if (!(await options.isPrimary()))
         throw new Error("Only the Factory primary can delete a completed claim.");
-      const current = await readClaim(issue);
-      if (current?.revision !== expectedRevision) return false;
-      const deleted = await options.refs.compareAndSwap(issue, expectedRevision, null);
-      if (deleted) observations.delete(issue);
-      return deleted;
+      if ((await readClaim(issue))?.revision !== expectedRevision) return false;
+      return lock.remove(itemOf(issue), expectedRevision);
     },
   };
 }

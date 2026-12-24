@@ -378,6 +378,42 @@ describe("quota-picked worker account", () => {
     expect((await pick()).earliestResetAt).toBe(later);
   });
 
+  it("routes only the capped Claude model family away from an account", async () => {
+    const pick = (launchModel?: string) =>
+      pickWorkerAccount({
+        settings: {
+          providers: {
+            "claude-capped": { extends: "claude", env: { CLAUDE_CONFIG_DIR: "/tmp/capped" } },
+            "claude-spare": { extends: "claude", env: { CLAUDE_CONFIG_DIR: "/tmp/spare" } },
+          },
+        },
+        ready: [
+          { provider: "claude-capped", enabled: true, status: "ready" },
+          { provider: "claude-spare", enabled: true, status: "ready" },
+        ],
+        providerType: "claude",
+        defaultProvider: "claude-capped",
+        launchModel,
+        priority: "normal",
+        usage: {
+          fetchedAt: now,
+          providers: [reading("claude-capped", [[80, nextDay]]), reading("claude-spare", [[40]])],
+        },
+        nowMs: Date.parse(now),
+        usageLimitedUntilByProvider: { "claude-capped": { claudeFamilies: { fable: nextDay } } },
+      });
+    // Opus and Sonnet still go to the account with the most room; Fable, and a launch whose
+    // model is unknown, go elsewhere.
+    expect((await pick("claude-opus-5-6")).provider).toBe("claude-capped");
+    expect((await pick("claude-sonnet-5-6")).provider).toBe("claude-capped");
+    const fable = await pick("claude-fable-5-2");
+    expect(fable.provider).toBe("claude-spare");
+    expect(fable.candidates).toContainEqual(
+      expect.objectContaining({ provider: "claude-capped", exclusionReason: "usage-limit-hold" }),
+    );
+    expect((await pick()).provider).toBe("claude-spare");
+  });
+
   it.each([
     ["gemini-4-neon", ["gemini-5h"]],
     ["claude-opus-5-5", ["3p-5h"]],

@@ -1770,81 +1770,83 @@ describe("handlePaseoWorktreeArchiveRequest worktree scope", () => {
     }
   });
 
-  test("archives every active workspace on the directory and removes it", async () => {
-    const { tempDir, repoDir } = createGitRepo();
-    cleanupPaths.push(tempDir);
+  test.each([{ strayFile: false }, { strayFile: true }])(
+    "archives every active workspace on the directory and removes it, or says it was kept (stray file: $strayFile)",
+    async ({ strayFile }) => {
+      const { tempDir, repoDir } = createGitRepo();
+      cleanupPaths.push(tempDir);
 
-    const paseoHome = path.join(tempDir, ".paseo");
-    const created = await createLegacyWorktreeForTest({
-      branchName: "archive-worktree-scope",
-      cwd: repoDir,
-      baseBranch: "main",
-      worktreeSlug: "archive-worktree-scope",
+      const paseoHome = path.join(tempDir, ".paseo");
+      const created = await createLegacyWorktreeForTest({
+        branchName: "archive-worktree-scope",
+        cwd: repoDir,
+        baseBranch: "main",
+        worktreeSlug: "archive-worktree-scope",
 
-      paseoHome,
-    });
-    const sharedCwd = created.worktreePath;
-    const workspaceA = "ws-worktree-scope-A";
-    const workspaceB = "ws-worktree-scope-B";
-    const activeWorkspaces = [
-      { workspaceId: workspaceA, cwd: sharedCwd, kind: "worktree" as const },
-      { workspaceId: workspaceB, cwd: sharedCwd, kind: "worktree" as const },
-    ];
-    const archivedWorkspaceRecords: string[] = [];
-    const listActiveWorkspaces = vi.fn(async () => activeWorkspaces);
-    const emitted: SessionOutboundMessage[] = [];
-
-    await handlePaseoWorktreeArchiveRequest(
-      {
         paseoHome,
-        github: createGitHubServiceStub(),
-        workspaceGitService: {
-          getSnapshot: vi.fn(async () => null),
-          listWorktrees: vi.fn(async () => []),
-          invalidateWorktrees: () => {},
-        },
-        agentManager: {
-          listAgents: () => [],
-          archiveAgent: vi.fn(async () => ({ archivedAt: new Date().toISOString() })),
-          archiveSnapshot: vi.fn(async () => {
-            throw new Error("not expected for empty agent list");
-          }),
-        },
-        agentStorage: createAgentStorageStub(),
-        findWorkspaceIdForCwd: vi.fn(async () => workspaceA),
-        listActiveWorkspaces,
-        archiveWorkspaceRecord: createArchiveWorkspaceRecordMutator(
-          activeWorkspaces,
-          archivedWorkspaceRecords,
-        ),
-        emit: (message) => emitted.push(message),
-        emitWorkspaceUpdatesForWorkspaceIds: vi.fn(async () => {}),
-        markWorkspaceArchiving: vi.fn(),
-        clearWorkspaceArchiving: vi.fn(),
-        killTerminalsForWorkspace: vi.fn(async () => {}),
-        sessionLogger: createLogger(),
-      },
-      {
-        type: "paseo_worktree_archive_request",
-        requestId: "req-worktree-scope",
-        worktreePath: sharedCwd,
-        repoRoot: repoDir,
-        scope: "worktree",
-      },
-    );
+      });
+      const sharedCwd = created.worktreePath;
+      if (strayFile) writeFileSync(path.join(sharedCwd, "notes.txt"), "only copy\n");
+      const workspaceA = "ws-worktree-scope-A";
+      const workspaceB = "ws-worktree-scope-B";
+      const activeWorkspaces = [
+        { workspaceId: workspaceA, cwd: sharedCwd, kind: "worktree" as const },
+        { workspaceId: workspaceB, cwd: sharedCwd, kind: "worktree" as const },
+      ];
+      const archivedWorkspaceRecords: string[] = [];
+      const listActiveWorkspaces = vi.fn(async () => activeWorkspaces);
+      const emitted: SessionOutboundMessage[] = [];
 
-    expect(archivedWorkspaceRecords).toContain(workspaceA);
-    expect(archivedWorkspaceRecords).toContain(workspaceB);
-    expect(existsSync(sharedCwd)).toBe(false);
-    expect(
-      emitted.find((message) => message.type === "paseo_worktree_archive_response"),
-    ).toMatchObject({
-      payload: {
-        success: true,
-        error: null,
-      },
-    });
-  });
+      await handlePaseoWorktreeArchiveRequest(
+        {
+          paseoHome,
+          github: createGitHubServiceStub(),
+          workspaceGitService: {
+            getSnapshot: vi.fn(async () => null),
+            listWorktrees: vi.fn(async () => []),
+            invalidateWorktrees: () => {},
+          },
+          agentManager: {
+            listAgents: () => [],
+            archiveAgent: vi.fn(async () => ({ archivedAt: new Date().toISOString() })),
+            archiveSnapshot: vi.fn(async () => {
+              throw new Error("not expected for empty agent list");
+            }),
+          },
+          agentStorage: createAgentStorageStub(),
+          findWorkspaceIdForCwd: vi.fn(async () => workspaceA),
+          listActiveWorkspaces,
+          archiveWorkspaceRecord: createArchiveWorkspaceRecordMutator(
+            activeWorkspaces,
+            archivedWorkspaceRecords,
+          ),
+          emit: (message) => emitted.push(message),
+          emitWorkspaceUpdatesForWorkspaceIds: vi.fn(async () => {}),
+          markWorkspaceArchiving: vi.fn(),
+          clearWorkspaceArchiving: vi.fn(),
+          killTerminalsForWorkspace: vi.fn(async () => {}),
+          sessionLogger: createLogger(),
+        },
+        {
+          type: "paseo_worktree_archive_request",
+          requestId: "req-worktree-scope",
+          worktreePath: sharedCwd,
+          repoRoot: repoDir,
+          scope: "worktree",
+        },
+      );
+
+      expect(archivedWorkspaceRecords).toContain(workspaceA);
+      expect(archivedWorkspaceRecords).toContain(workspaceB);
+      expect(existsSync(sharedCwd)).toBe(strayFile);
+      const response = emitted.find(
+        (message) => message.type === "paseo_worktree_archive_response",
+      );
+      expect(response).toMatchObject({ payload: { success: true, error: null } });
+      const kept = response?.type === "paseo_worktree_archive_response" && response.payload;
+      expect(kept && kept.directoryLeftBehind?.path).toBe(strayFile ? sharedCwd : undefined);
+    },
+  );
 
   test("default scope archives a single workspace record and removes the directory on last reference", async () => {
     const { tempDir, repoDir } = createGitRepo();

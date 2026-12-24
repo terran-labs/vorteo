@@ -45,9 +45,8 @@ interface PendingMark<T extends FolderViewThread> {
 /**
  * Which rows say where work happens, with the icons the sidebar already has.
  *
- * A folder has a place when every thread below it whose place is known works in that one place.
- * When they do not all agree, the folder's preferred place stands in, as long as a thread below
- * works there. A folder with a place leads with its icon, unless a folder above already shows the
+ * A folder's preferred place is its place. A folder without one has a place when every thread
+ * below it whose place is known works in that one place. A folder with a place leads with its icon, unless a folder above already shows the
  * same one; then it shows the plain folder icon. A thread carries its place's small icon only
  * when no folder above it shows that place: the odd ones out, and threads under folders with no
  * place at all.
@@ -62,11 +61,11 @@ export function markDirectories<T extends FolderViewThread>(
   const used = placesBelow(tree);
 
   function placeOf(folderId: string): string | null {
-    const places = used.get(folderId);
-    if (!places) return null;
-    if (places.size === 1) return places.values().next().value ?? null;
+    // The owner's own choice comes first, also for a folder that holds no thread there yet.
     const preferred = preferredPlaceKey(folderId);
-    return preferred !== null && places.has(preferred) ? preferred : null;
+    if (preferred !== null) return preferred;
+    const places = used.get(folderId);
+    return places?.size === 1 ? (places.values().next().value ?? null) : null;
   }
 
   const pending: PendingMark<T>[] = tree.children

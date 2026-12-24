@@ -1,4 +1,4 @@
-import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import type { DaemonClient, WorktreeFilesPolicy } from "@getpaseo/client/internal/daemon-client";
 import {
   getWorkspaceArchiveBlockReason,
   refreshWorkspaceArchiveBlockReason,
@@ -23,7 +23,11 @@ export interface WorkspaceArchiveTarget {
 }
 
 interface WorkspaceArchiveClient extends Pick<DaemonClient, "scheduleList"> {
-  archiveWorkspace: (workspaceId: string) => Promise<{ error: string | null }>;
+  archiveWorkspace: (
+    workspaceId: string,
+    requestId?: string,
+    options?: { worktreeFiles?: WorktreeFilesPolicy },
+  ) => Promise<{ error: string | null }>;
 }
 
 interface OptimisticWorkspaceArchiveSnapshot {
@@ -82,8 +86,12 @@ function restoreOptimisticallyHiddenWorkspace(input: {
 async function archiveWorkspaceOrThrow(input: {
   client: WorkspaceArchiveClient;
   workspaceId: string;
+  worktreeFiles?: WorktreeFilesPolicy;
 }): Promise<void> {
-  const payload = await input.client.archiveWorkspace(input.workspaceId);
+  const { client, workspaceId, worktreeFiles } = input;
+  const payload = await (worktreeFiles
+    ? client.archiveWorkspace(workspaceId, undefined, { worktreeFiles })
+    : client.archiveWorkspace(workspaceId));
   if (payload.error) {
     throw new Error(payload.error);
   }
@@ -103,6 +111,8 @@ function assertArchiveTargetsCurrent(targets: readonly WorkspaceArchiveTarget[])
 export async function archiveWorkspaceOptimistically(input: {
   client: WorkspaceArchiveClient;
   workspace: WorkspaceArchiveTarget;
+  // Not passed on as "discard" to companions: the user was asked about this workspace only.
+  worktreeFiles?: WorktreeFilesPolicy;
   getCompanionClient?: (serverId: string) => WorkspaceArchiveClient | null;
   onArchiveStarted?: () => void;
 }): Promise<void> {
@@ -143,6 +153,7 @@ export async function archiveWorkspaceOptimistically(input: {
     await archiveWorkspaceOrThrow({
       client: operation.client,
       workspaceId: operation.workspace.workspaceId,
+      worktreeFiles: input.worktreeFiles === "discard" ? undefined : input.worktreeFiles,
     });
     assertArchiveTargetsCurrent(targets);
     getHostRuntimeStore().removeWorkspaceSnapshot(
@@ -158,6 +169,7 @@ export async function archiveWorkspaceOptimistically(input: {
     await archiveWorkspaceOrThrow({
       client: input.client,
       workspaceId: input.workspace.workspaceId,
+      worktreeFiles: input.worktreeFiles,
     });
   } catch (error) {
     restoreOptimisticallyHiddenWorkspace({
@@ -172,6 +184,7 @@ export async function archiveWorkspaceOptimistically(input: {
 export async function archiveWorkspacesOptimistically(input: {
   getClient: (serverId: string) => WorkspaceArchiveClient | null;
   workspaces: WorkspaceArchiveTarget[];
+  worktreeFiles?: WorktreeFilesPolicy;
 }): Promise<WorkspaceArchiveFailure[]> {
   const results = await Promise.allSettled(
     input.workspaces.map(async (workspace) => {
@@ -188,6 +201,7 @@ export async function archiveWorkspacesOptimistically(input: {
         await archiveWorkspaceOptimistically({
           client,
           workspace,
+          worktreeFiles: input.worktreeFiles,
         });
       } catch (error) {
         throw {

@@ -125,7 +125,7 @@ async function selectAgent(page: Page, title: string) {
 // that fails while offline keeps the one "Reconnecting host" toast instead of replacing it.
 async function expectForkFailureWithoutOverlappingStatus(page: Page) {
   const expectContinuousToast = await observeToastReplacement(page);
-  await page.getByRole("button", { name: "Fork chat from here" }).last().click();
+  await page.getByRole("button", { name: "Fork thread from here" }).last().click();
   await page.getByRole("menuitem", { name: "Fork in a new tab", exact: true }).click();
   await expect(page.getByRole("menuitem", { name: "Fork in a new tab", exact: true })).toHaveCount(
     0,

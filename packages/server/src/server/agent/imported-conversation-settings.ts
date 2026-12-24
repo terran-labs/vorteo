@@ -1,30 +1,21 @@
-import type {
-  AgentModelDefinition,
-  ConversationSettings,
-  ConversationSettingsReading,
+import {
+  findAgentModel,
+  withoutReleaseDate,
+  type AgentModelDefinition,
+  type ConversationSettings,
+  type ConversationSettingsReading,
 } from "./agent-sdk-types.js";
-
-function advertisedModel(
-  models: readonly AgentModelDefinition[],
-  id: string,
-): AgentModelDefinition | undefined {
-  return models.find((candidate) => candidate.id === id || candidate.aliases?.includes(id));
-}
 
 function advertisesLevel(model: AgentModelDefinition | undefined, level: string): boolean {
   return model?.thinkingOptions?.some((option) => option.id === level) ?? false;
 }
-
-// Provider API ids can carry a release date that the catalog's ids and aliases leave out.
-const RELEASE_DATE = /-\d{8}$/;
 
 function recordedModel(
   models: readonly AgentModelDefinition[],
   ids: readonly string[],
 ): AgentModelDefinition | undefined {
   for (const id of ids) {
-    const match =
-      advertisedModel(models, id) ?? advertisedModel(models, id.replace(RELEASE_DATE, ""));
+    const match = findAgentModel(models, id) ?? findAgentModel(models, withoutReleaseDate(id));
     if (match) return match;
   }
   return undefined;

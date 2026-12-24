@@ -28,6 +28,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
+  AccessibilityInfo,
   PanResponder,
   Text,
   View,
@@ -292,6 +293,33 @@ function startWebCardDrag(params: {
   window.addEventListener("pointerup", finishDrag);
   window.addEventListener("pointercancel", finishDrag);
   return cleanup;
+}
+
+// The region stays mounted when the card folds. Only a terminal status changes its text.
+function DownloadAnnouncement({ download, t }: { download: Download; t: TFunction }) {
+  const { fileName, status } = download;
+  const [message, setMessage] = useState("");
+  const announced = useRef(false);
+  useEffect(() => {
+    if (announced.current || (status !== "complete" && status !== "error")) return;
+    announced.current = true;
+    const outcome =
+      status === "complete"
+        ? t("common.states.downloadComplete")
+        : t("common.states.downloadFailed");
+    const announcement = `${outcome}. ${fileName}`;
+    if (isWeb) {
+      setMessage(announcement);
+    } else {
+      AccessibilityInfo.announceForAccessibilityWithOptions(announcement, { queue: true });
+    }
+  }, [fileName, status, t]);
+
+  return isWeb ? (
+    <Text aria-live="polite" style={styles.visuallyHidden}>
+      {message}
+    </Text>
+  ) : null;
 }
 
 export function DownloadToast() {
@@ -565,6 +593,9 @@ export function DownloadToast() {
       pointerEvents={isWeb ? undefined : "box-none"}
       collapsable={false}
     >
+      {downloadList.map((download) => (
+        <DownloadAnnouncement key={download.id} download={download} t={t} />
+      ))}
       <View
         ref={cardRef}
         onLayout={handleCardLayout}
@@ -823,6 +854,7 @@ function IndeterminateProgressTrack() {
 }
 
 const styles = StyleSheet.create((theme) => ({
+  visuallyHidden: { position: "absolute", width: 1, height: 1, overflow: "hidden", opacity: 0 },
   viewportLayer: {
     position: isWeb ? ("fixed" as unknown as "absolute") : "absolute",
     top: 0,

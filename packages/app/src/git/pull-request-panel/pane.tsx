@@ -143,10 +143,6 @@ function handleMarkdownLinkPress(url: string): boolean {
   return false;
 }
 
-function entryHeaderPressableStyle() {
-  return [styles.entryHeaderPressable, styles.hoverable];
-}
-
 function kebabTriggerStyle() {
   return styles.kebabButton;
 }
@@ -518,7 +514,12 @@ export function PullRequestPane({
           ) : null}
         </PaneContentToolbar>
 
-        <Pressable onPress={handleOpenPrUrl} style={styles.header}>
+        <Pressable
+          onPress={handleOpenPrUrl}
+          style={styles.header}
+          accessibilityRole="link"
+          accessibilityLabel={`${data.title} ${forgePresentation.numberPrefix}${data.number}`}
+        >
           <Text style={styles.title} testID="pr-pane-title">
             {data.title}
             <Text style={styles.titleNumber}>
@@ -784,13 +785,17 @@ function ActivityVerb({ activity }: { activity: PrPaneActivity }) {
 function ActivityHeader({
   activity,
   avatarSize,
+  onPress,
+  expanded,
   children,
 }: {
   activity: PrPaneActivity;
   avatarSize: number;
+  onPress?: () => void;
+  expanded?: boolean;
   children?: React.ReactNode;
 }) {
-  return (
+  const summary = (
     <>
       <ActivityAvatar activity={activity} size={avatarSize} />
       <Text style={styles.authorText} numberOfLines={1}>
@@ -799,9 +804,28 @@ function ActivityHeader({
       <ActivityVerb activity={activity} />
       <View style={styles.headerTrailing}>
         <Text style={styles.ageText}>{activity.age}</Text>
-        {children}
       </View>
     </>
+  );
+  if (!onPress)
+    return (
+      <>
+        {summary}
+        {children}
+      </>
+    );
+  return (
+    <View style={[styles.entryHeader, styles.hoverable]}>
+      <Pressable
+        accessibilityRole={expanded === undefined ? "link" : "button"}
+        aria-expanded={expanded}
+        onPress={onPress}
+        style={styles.headerTarget}
+      >
+        {summary}
+      </Pressable>
+      {children}
+    </View>
   );
 }
 
@@ -832,27 +856,7 @@ function SingleActivityCard({
   if (!hasBody) {
     return (
       <View style={[styles.eventRow, styles.entryGroup]} testID="pr-pane-activity-row">
-        <Pressable onPress={handleHeaderPress} style={entryHeaderPressableStyle}>
-          <ActivityHeader activity={activity} avatarSize={20}>
-            <ActivityKebab
-              activity={activity}
-              alwaysVisible={actionsAlwaysVisible}
-              group="pr-entry"
-              attachEnabled={attachEnabled}
-              brandLabel={brandLabel}
-              onMenuOpenChange={setMenuOpen}
-              onAddToChat={onAddToChat}
-            />
-          </ActivityHeader>
-        </Pressable>
-      </View>
-    );
-  }
-
-  return (
-    <View style={[styles.card, styles.entryGroup]} testID="pr-pane-activity-row">
-      <Pressable onPress={handleHeaderPress} style={entryHeaderPressableStyle}>
-        <ActivityHeader activity={activity} avatarSize={20}>
+        <ActivityHeader activity={activity} avatarSize={20} onPress={handleHeaderPress}>
           <ActivityKebab
             activity={activity}
             alwaysVisible={actionsAlwaysVisible}
@@ -863,7 +867,28 @@ function SingleActivityCard({
             onAddToChat={onAddToChat}
           />
         </ActivityHeader>
-      </Pressable>
+      </View>
+    );
+  }
+
+  return (
+    <View style={[styles.card, styles.entryGroup]} testID="pr-pane-activity-row">
+      <ActivityHeader
+        activity={activity}
+        avatarSize={20}
+        onPress={handleHeaderPress}
+        expanded={!collapsed}
+      >
+        <ActivityKebab
+          activity={activity}
+          alwaysVisible={actionsAlwaysVisible}
+          group="pr-entry"
+          attachEnabled={attachEnabled}
+          brandLabel={brandLabel}
+          onMenuOpenChange={setMenuOpen}
+          onAddToChat={onAddToChat}
+        />
+      </ActivityHeader>
       {collapsed ? null : (
         <>
           <View style={styles.cardBody}>
@@ -939,36 +964,39 @@ function ReviewCard({
 
   return (
     <View style={[styles.card, styles.entryGroup]} testID="pr-pane-activity-row">
-      <Pressable onPress={handleHeaderPress} style={entryHeaderPressableStyle}>
-        <ActivityHeader activity={review} avatarSize={20}>
-          {collapsed && attachEnabled && canAddPullRequestActivityToChat(review) ? (
-            <Button
-              variant="ghost"
-              size="sm"
-              leftIcon={MessageSquarePlus}
-              onPress={handleAddToChat}
-              style={styles.checkAddButton}
-            >
-              {t("workspace.git.pr.actions.addToChat")}
-            </Button>
-          ) : null}
-          {collapsed ? (
-            <View style={styles.threadCount}>
-              <ThemedMessageSquare size={11} uniProps={foregroundMutedColorMapping} />
-              <Text style={styles.ageText}>{threads.length}</Text>
-            </View>
-          ) : null}
-          <ActivityKebab
-            activity={review}
-            alwaysVisible={actionsAlwaysVisible}
-            group="pr-entry"
-            attachEnabled={attachEnabled}
-            brandLabel={brandLabel}
-            onMenuOpenChange={setMenuOpen}
-            onAddToChat={onAddToChat}
-          />
-        </ActivityHeader>
-      </Pressable>
+      <ActivityHeader
+        activity={review}
+        avatarSize={20}
+        onPress={handleHeaderPress}
+        expanded={!collapsed}
+      >
+        {collapsed && attachEnabled && canAddPullRequestActivityToChat(review) ? (
+          <Button
+            variant="ghost"
+            size="sm"
+            leftIcon={MessageSquarePlus}
+            onPress={handleAddToChat}
+            style={styles.checkAddButton}
+          >
+            {t("workspace.git.pr.actions.addToChat")}
+          </Button>
+        ) : null}
+        {collapsed ? (
+          <View style={styles.threadCount}>
+            <ThemedMessageSquare size={11} uniProps={foregroundMutedColorMapping} />
+            <Text style={styles.ageText}>{threads.length}</Text>
+          </View>
+        ) : null}
+        <ActivityKebab
+          activity={review}
+          alwaysVisible={actionsAlwaysVisible}
+          group="pr-entry"
+          attachEnabled={attachEnabled}
+          brandLabel={brandLabel}
+          onMenuOpenChange={setMenuOpen}
+          onAddToChat={onAddToChat}
+        />
+      </ActivityHeader>
       {collapsed ? null : (
         <>
           {hasBody ? (
@@ -1045,43 +1073,50 @@ function ThreadBlock({
 
   return (
     <View style={styles.threadGroup}>
-      <Pressable onPress={handleHeaderPress} style={threadHeaderPressableStyle}>
-        <Text style={styles.threadPath} numberOfLines={1}>
-          {thread.location
-            ? formatPullRequestThreadPath(thread.location)
-            : t("workspace.git.pr.thread.discussion")}
-        </Text>
-        {thread.isResolved ? (
-          <StatusBadge label={t("workspace.git.pr.thread.resolved")} variant="success" />
-        ) : null}
-        {thread.location?.isOutdated ? (
-          <StatusBadge label={t("workspace.git.pr.thread.outdated")} />
-        ) : null}
-        <View style={styles.headerTrailing}>
-          {collapsed ? (
-            <View style={styles.threadCount}>
-              <ThemedMessageSquare size={11} uniProps={foregroundMutedColorMapping} />
-              <Text style={styles.ageText}>{thread.comments.length}</Text>
-            </View>
+      <View style={[styles.threadHeader, styles.hoverable]}>
+        <Pressable
+          accessibilityRole="button"
+          aria-expanded={!collapsed}
+          onPress={handleHeaderPress}
+          style={styles.headerTarget}
+        >
+          <Text style={styles.threadPath} numberOfLines={1}>
+            {thread.location
+              ? formatPullRequestThreadPath(thread.location)
+              : t("workspace.git.pr.thread.discussion")}
+          </Text>
+          {thread.isResolved ? (
+            <StatusBadge label={t("workspace.git.pr.thread.resolved")} variant="success" />
           ) : null}
-          <View style={kebabSlotStyle(actionsAlwaysVisible, "pr-thread")}>
-            <DropdownMenu onOpenChange={setMenuOpen}>
-              <DropdownMenuTrigger
-                hitSlop={8}
-                style={kebabTriggerStyle}
-                accessibilityLabel={t("workspace.git.pr.accessibility.threadActions")}
-              >
-                {renderKebabTriggerIcon}
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" width={200}>
-                <DropdownMenuItem leading={OPEN_MENU_ICON} onSelect={handleOpenThread}>
-                  {t("workspace.git.pr.actions.openOn", { brand: brandLabel })}
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
+          {thread.location?.isOutdated ? (
+            <StatusBadge label={t("workspace.git.pr.thread.outdated")} />
+          ) : null}
+          <View style={styles.headerTrailing}>
+            {collapsed ? (
+              <View style={styles.threadCount}>
+                <ThemedMessageSquare size={11} uniProps={foregroundMutedColorMapping} />
+                <Text style={styles.ageText}>{thread.comments.length}</Text>
+              </View>
+            ) : null}
           </View>
+        </Pressable>
+        <View style={kebabSlotStyle(actionsAlwaysVisible, "pr-thread")}>
+          <DropdownMenu onOpenChange={setMenuOpen}>
+            <DropdownMenuTrigger
+              hitSlop={8}
+              style={kebabTriggerStyle}
+              accessibilityLabel={t("workspace.git.pr.accessibility.threadActions")}
+            >
+              {renderKebabTriggerIcon}
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" width={200}>
+              <DropdownMenuItem leading={OPEN_MENU_ICON} onSelect={handleOpenThread}>
+                {t("workspace.git.pr.actions.openOn", { brand: brandLabel })}
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
         </View>
-      </Pressable>
+      </View>
       {collapsed ? null : (
         <>
           <ThreadComment
@@ -1121,10 +1156,6 @@ function ThreadBlock({
       )}
     </View>
   );
-}
-
-function threadHeaderPressableStyle() {
-  return [styles.threadHeader, styles.hoverable];
 }
 
 function threadCommentStyle(contentStyle?: ViewStyle) {
@@ -1298,17 +1329,26 @@ const styles = StyleSheet.create((theme) => ({
     marginHorizontal: theme.spacing[3],
     marginBottom: theme.spacing[3],
     borderWidth: 1,
-    borderColor: theme.colors.border,
+    borderColor: theme.colors.controlBorder,
     borderRadius: theme.borderRadius.lg,
     backgroundColor: theme.colors.surfaceSidebar,
     overflow: "hidden",
   },
-  entryHeaderPressable: {
+  headerTarget: {
+    flex: 1,
+    minWidth: 0,
+    alignSelf: "stretch",
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[2],
-    paddingHorizontal: theme.spacing[3],
+    paddingLeft: theme.spacing[3],
     paddingVertical: theme.spacing[2],
+  },
+  entryHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[2],
+    paddingRight: theme.spacing[3],
     minHeight: 36,
   },
   headerTrailing: {
@@ -1382,7 +1422,8 @@ const styles = StyleSheet.create((theme) => ({
     marginHorizontal: theme.spacing[3],
     marginBottom: theme.spacing[2],
     borderWidth: 1,
-    borderColor: theme.colors.border,
+    borderColor: theme.colors.controlBorder,
+    backgroundColor: theme.appearance ? theme.colors.surface2 : "transparent",
     borderRadius: theme.borderRadius.md,
     overflow: "hidden",
   },
@@ -1390,8 +1431,7 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[2],
-    paddingHorizontal: theme.spacing[3],
-    paddingVertical: theme.spacing[2],
+    paddingRight: theme.spacing[3],
     minHeight: 36,
     backgroundColor: theme.colors.surface1,
   },
@@ -1430,7 +1470,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   replyCard: {
     borderWidth: 1,
-    borderColor: theme.colors.border,
+    borderColor: theme.colors.controlBorder,
     borderRadius: theme.borderRadius.md,
     backgroundColor: theme.colors.surface1,
     marginBottom: theme.spacing[2],

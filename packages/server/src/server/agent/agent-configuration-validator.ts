@@ -2,7 +2,7 @@ import type { ProviderOptions } from "@getpaseo/protocol/agent-types";
 import type { HubExecutionAgentValidationIssue } from "@getpaseo/protocol/messages";
 
 import type { ProviderSnapshotEntry } from "./agent-sdk-types.js";
-import { filterSelectableAgentModels } from "./agent-sdk-types.js";
+import { filterSelectableAgentModels, findAgentModel } from "./agent-sdk-types.js";
 
 export interface AgentConfigurationValidationInput {
   provider: string;
@@ -25,7 +25,7 @@ export function validateAgentConfigurationAgainstProvider({
   const models = filterSelectableAgentModels(provider.models);
   const requestedModel = input.model;
   const selectedModel = requestedModel
-    ? models.find((model) => model.id === requestedModel || model.aliases?.includes(requestedModel))
+    ? findAgentModel(models, requestedModel)
     : (models.find((model) => model.isDefault) ?? models[0]);
 
   if (requestedModel && !selectedModel) {

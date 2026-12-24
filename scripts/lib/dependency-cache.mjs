@@ -46,6 +46,10 @@ export function cloneSupported({ platform = process.platform, env = process.env 
 /** "" for the root, then every workspace directory recorded by the lockfile. */
 export function workspaceDirectories(root) {
   const lock = JSON.parse(fs.readFileSync(path.join(root, "package-lock.json"), "utf8"));
+  return directoriesFromLock(lock);
+}
+
+function directoriesFromLock(lock) {
   const workspaces = Object.keys(lock.packages ?? {}).filter(
     (key) => key && !key.split("/").includes("node_modules"),
   );
@@ -76,6 +80,21 @@ function withoutWorkspaceVersions(manifest, workspaceNames) {
 
 /** Everything that can change what `npm ci` writes into node_modules. */
 export function dependencyKey(root, mode, { npmVersion } = {}) {
+  return dependencyKeyFromFiles(mode, {
+    npmVersion,
+    read(relative) {
+      const file = path.join(root, relative);
+      return fs.existsSync(file) ? fs.readFileSync(file) : undefined;
+    },
+    patchNames() {
+      const patches = path.join(root, "patches");
+      return fs.existsSync(patches) ? fs.readdirSync(patches) : [];
+    },
+  });
+}
+
+/** Use the same normalization for an in-memory Git merge and an installed checkout. */
+export function dependencyKeyFromFiles(mode, { npmVersion, read, patchNames }) {
   const hash = crypto.createHash("sha256");
   hash.update(
     JSON.stringify({
@@ -88,10 +107,10 @@ export function dependencyKey(root, mode, { npmVersion } = {}) {
       npm: npmVersion ?? null,
     }),
   );
-  const read = (relative) => JSON.parse(fs.readFileSync(path.join(root, relative), "utf8"));
-  const directories = workspaceDirectories(root);
+  const lock = JSON.parse(read("package-lock.json"));
+  const directories = directoriesFromLock(lock);
   const manifests = directories.map((directory) =>
-    read(path.posix.join(directory, "package.json")),
+    JSON.parse(read(path.posix.join(directory, "package.json"))),
   );
   const workspaceNames = new Set(manifests.map((manifest) => manifest.name).filter(Boolean));
   for (const [index, directory] of directories.entries())
@@ -99,7 +118,6 @@ export function dependencyKey(root, mode, { npmVersion } = {}) {
       `\0${directory}/package.json\0` +
         JSON.stringify(withoutWorkspaceVersions(manifests[index], workspaceNames)),
     );
-  const lock = read("package-lock.json");
   delete lock.version;
   for (const directory of directories)
     if (lock.packages?.[directory])
@@ -109,14 +127,11 @@ export function dependencyKey(root, mode, { npmVersion } = {}) {
   if (mode === "worktree") {
     // Lifecycle scripts run in this mode; root postinstall applies patches/.
     inputs.push("scripts/postinstall-patches.mjs");
-    const patches = path.join(root, "patches");
-    if (fs.existsSync(patches))
-      for (const name of fs.readdirSync(patches).sort()) inputs.push(`patches/${name}`);
+    for (const name of patchNames().sort()) inputs.push(`patches/${name}`);
   }
   for (const relative of inputs) {
-    const file = path.join(root, relative);
     hash.update(`\0${relative}\0`);
-    if (fs.existsSync(file)) hash.update(fs.readFileSync(file));
+    hash.update(read(relative) ?? "");
   }
   return hash.digest("hex").slice(0, 32);
 }

@@ -1,0 +1,25 @@
+import type { Ticket } from "../record/moves.js";
+
+/**
+ * Labels that tie a thread to one start of one step. Only the daemon sets them, so a thread
+ * cannot claim to be a step, and a restart finds a step's thread without keeping a second list.
+ */
+export const GRAPH_RUN_LABEL = "vorteo.graph-run";
+export const GRAPH_TICKET_LABEL = "vorteo.graph-ticket";
+
+const TICKET_LABEL = /^(?<place>[^/]+)\/(?<round>[1-9]\d*)\/(?<attempt>[1-9]\d*)$/u;
+
+/** A place holds digits, letters, dots and colons, never a slash. */
+export function ticketLabel(ticket: Ticket): string {
+  return `${ticket.place}/${ticket.try}/${ticket.attempt}`;
+}
+
+export function ticketOfLabel(value: string | undefined): Ticket | null {
+  const groups = value ? TICKET_LABEL.exec(value)?.groups : undefined;
+  if (!groups) return null;
+  return { place: groups.place, try: Number(groups.round), attempt: Number(groups.attempt) };
+}
+
+export function stepLabels(runId: string, ticket: Ticket): Record<string, string> {
+  return { [GRAPH_RUN_LABEL]: runId, [GRAPH_TICKET_LABEL]: ticketLabel(ticket) };
+}

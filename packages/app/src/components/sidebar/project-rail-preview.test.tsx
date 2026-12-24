@@ -22,6 +22,7 @@ vi.mock("lucide-react-native", async (importOriginal) => ({
 vi.mock("@/appearance/interface-geometry", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/appearance/interface-geometry")>()),
   useWindowDimensions: () => ({ width: 900, height: 600, scale: 1, fontScale: 1 }),
+  useIsWindowNarrowerThan: (width: number) => 900 < width,
 }));
 
 vi.mock("@/components/ui/button", () => ({

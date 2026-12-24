@@ -2,7 +2,7 @@ import { useSessionStore } from "@/stores/session-store";
 import { selectWorkspace } from "@/stores/session-store-hooks/selectors";
 
 export const FACTORY_MANAGED_EXPLANATION =
-  "Managed by Factory. Turn Factory off through its reconciled lifecycle before archiving or deleting this workspace.";
+  "Managed by Factory. Turn Factory off through its reconciled lifecycle before archiving or deleting this thread.";
 
 export function selectFactoryMembership(
   state: Pick<ReturnType<typeof useSessionStore.getState>, "sessions">,

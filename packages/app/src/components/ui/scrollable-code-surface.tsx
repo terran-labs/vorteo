@@ -172,7 +172,7 @@ const styles = StyleSheet.create((theme) => ({
   bordered: {
     borderRadius: theme.borderRadius.lg,
     borderWidth: theme.borderWidth[1],
-    borderColor: theme.colors.border,
+    borderColor: theme.colors.controlBorder,
   },
   surface0: {
     backgroundColor: theme.colors.surface0,

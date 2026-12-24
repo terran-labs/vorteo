@@ -1,4 +1,10 @@
-export function preloadWebEntry(html, { sourceCommit, version } = {}) {
+/**
+ * Adds entry script preloads and, when given, the build's identity: its source commit, its
+ * package version and `ahead`, the commits it carries after that version's release commit.
+ * `ahead` is omitted when the builder could not count them, so the interface shows the
+ * commit rather than a wrong number.
+ */
+export function preloadWebEntry(html, { sourceCommit, version, ahead } = {}) {
   const preloads = [];
   for (const match of html.matchAll(/<script\b([^>]*)>/gi)) {
     const attributes = match[1];
@@ -30,11 +36,17 @@ export function preloadWebEntry(html, { sourceCommit, version } = {}) {
       !/^[0-9A-Za-z.+-]{1,80}$/.test(version ?? "")
     )
       throw new Error("Startup build metadata requires a source digest and package version.");
-    html = html.replace(/<meta\s+name="vorteo-build(?:-commit|-version)?"[^>]*>\r?\n?/gi, "");
+    if (ahead != null && !(Number.isSafeInteger(ahead) && ahead >= 0))
+      throw new Error("Startup build metadata requires a whole commit count.");
+    html = html.replace(
+      /<meta\s+name="vorteo-build(?:-commit|-version|-ahead)?"[^>]*>\r?\n?/gi,
+      "",
+    );
     preloads.push(
       `<meta name="vorteo-build" content="${version} (${sourceCommit.slice(0, 12)})">`,
       `<meta name="vorteo-build-commit" content="${sourceCommit}">`,
       `<meta name="vorteo-build-version" content="${version}">`,
+      ...(ahead == null ? [] : [`<meta name="vorteo-build-ahead" content="${ahead}">`]),
     );
   }
   if (preloads.length === 0) return html;

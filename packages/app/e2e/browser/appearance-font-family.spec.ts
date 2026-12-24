@@ -2,8 +2,10 @@ import { expect, test } from "../support/fixtures";
 import type { Page } from "@playwright/test";
 import { openSettingsSection } from "../support/helpers/settings";
 
-// Appearance is a pane in the Interface section since 2eda5255a; its sidebar entry stays reachable.
-const appearanceSection = { name: "Interface", exact: true };
+// Appearance is the seventh section; leave room for it below the others in any font.
+test.use({ viewport: { width: 1280, height: 900 } });
+
+const appearanceSection = { name: "Appearance", exact: true };
 
 async function openAppearance(page: Page) {
   await page.goto("/settings");

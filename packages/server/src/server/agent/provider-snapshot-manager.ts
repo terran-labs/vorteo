@@ -727,7 +727,9 @@ export class ProviderSnapshotManager {
       wait: true,
     });
     const definition = this.requireProvider(input.provider);
-    const parent = input.parent ? this.resolveParent(input.parent) : null;
+    const parent = input.parent
+      ? this.parentForTarget(this.resolveParent(input.parent), input.provider, entry.modes)
+      : null;
     return definition.resolveCreateConfig({
       provider: input.provider,
       requestedMode: input.requestedMode,
@@ -938,6 +940,36 @@ export class ProviderSnapshotManager {
     }
 
     return registry;
+  }
+
+  /** Follows derived providers to the one they are built on: an account's provider type. */
+  private baseProviderOf(provider: AgentProvider): AgentProvider {
+    const { definitions } = this.generation;
+    const visited = new Set<AgentProvider>();
+    let current = provider;
+    while (definitions[current]?.derivedFromProviderId && !visited.has(current)) {
+      visited.add(current);
+      current = definitions[current]!.derivedFromProviderId!;
+    }
+    return current;
+  }
+
+  /**
+   * Two accounts of one provider type share its permission modes, so a new thread on another
+   * account inherits its parent's mode as it would on the parent's own account. A mode the
+   * target account does not offer is not carried over.
+   */
+  private parentForTarget(
+    parent: AgentCreateConfigParent,
+    target: AgentProvider,
+    modes: readonly AgentMode[] | undefined,
+  ): AgentCreateConfigParent {
+    if (parent.provider === target) return parent;
+    if (this.baseProviderOf(parent.provider) !== this.baseProviderOf(target)) return parent;
+    // No reported modes says nothing about this one: inherit it rather than fall to the
+    // provider's default, which can be looser than the parent's mode.
+    if (modes?.length && !modes.some((mode) => mode.id === parent.modeId)) return parent;
+    return { ...parent, provider: target };
   }
 
   private resolveParent(parent: ManagedAgent): AgentCreateConfigParent {

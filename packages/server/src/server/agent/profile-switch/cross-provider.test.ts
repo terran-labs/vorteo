@@ -794,7 +794,7 @@ describe("cross-provider rescue via switchAgentProfileCommand", () => {
           targetWithDefaultChrome.client,
           rescueContext,
         ),
-      ).resolves.toBeUndefined();
+      ).resolves.toBe(false);
     } finally {
       harness.cleanup();
     }

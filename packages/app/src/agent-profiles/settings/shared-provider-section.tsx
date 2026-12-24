@@ -191,10 +191,12 @@ export function SharedProviderSection({
     },
     [openWorkflow],
   );
+  // Inside a provider's card the rows are set apart by spacing alone, so they draw no rules.
   const renderGroups = (
     groups: readonly ProfileGroup<AgentProfile>[],
     bordered: boolean,
     onEdit: (id: string) => void = openWorkflow,
+    divided = true,
   ) =>
     groups.map((profileGroup, index) => (
       <View
@@ -207,6 +209,7 @@ export function SharedProviderSection({
           provider={provider}
           isFirst={profileGroups.indexOf(profileGroup) === 0}
           isLast={profileGroups.indexOf(profileGroup) === profileGroups.length - 1}
+          divided={divided}
           disabled={pending}
           defaultId={group?.defaultWorkflowId ?? null}
           onMakeDefault={makeDefault}
@@ -221,7 +224,7 @@ export function SharedProviderSection({
   const overflow = profileGroups.length > PROFILE_PREVIEW_LIMIT;
   const inline = overflow ? profileGroups.slice(0, PROFILE_PREVIEW_LIMIT - 1) : profileGroups;
   const overflowRow = overflow ? (
-    <View style={[settingsStyles.row, settingsStyles.rowBorder]}>
+    <View style={[settingsStyles.row, !embedded && settingsStyles.rowBorder]}>
       <Text style={[settingsStyles.rowHint, styles.fill]}>
         {`${profileGroups.length - inline.length} more`}
       </Text>
@@ -282,7 +285,7 @@ export function SharedProviderSection({
     <View style={settingsStyles.row}>
       <View style={settingsStyles.rowContent}>
         <Text style={settingsStyles.rowTitle}>Model upgrades</Text>
-        <Text style={settingsStyles.rowHint}>Compare profiles and existing workspaces</Text>
+        <Text style={settingsStyles.rowHint}>Compare profiles and existing threads</Text>
       </View>
       <Button variant="outline" disabled={!shared || pending} onPress={openReview}>
         Review
@@ -306,7 +309,7 @@ export function SharedProviderSection({
           library={library}
           entries={entries}
         />
-        <View testID="shared-provider-settings">{defaultsRow(true)}</View>
+        <View testID="shared-provider-settings">{defaultsRow(false)}</View>
         {editor}
       </View>
     );
@@ -322,13 +325,13 @@ export function SharedProviderSection({
           testID="shared-provider-profiles-header"
         />
         {profileGroups.length ? null : (
-          <View style={[settingsStyles.row, settingsStyles.rowBorder]}>
+          <View style={settingsStyles.row}>
             <Text style={[settingsStyles.rowHint, styles.fill]}>{emptyText}</Text>
           </View>
         )}
-        {renderGroups(inline, true)}
+        {renderGroups(inline, false, openWorkflow, false)}
         {overflowRow}
-        <View testID="shared-provider-settings">{defaultsRow(true)}</View>
+        <View testID="shared-provider-settings">{defaultsRow(false)}</View>
         {allSheet}
         {editor}
       </View>
@@ -377,6 +380,7 @@ interface ProfileGroupRowsProps {
   provider: string;
   isFirst: boolean;
   isLast: boolean;
+  divided: boolean;
   disabled: boolean;
   onEdit: (id: string) => void;
   onRemove: (id: string) => void;
@@ -406,6 +410,7 @@ function ProfileGroupRows({
   provider,
   isFirst,
   isLast,
+  divided,
   disabled,
   onEdit,
   onRemove,
@@ -423,6 +428,7 @@ function ProfileGroupRows({
         entries={entries}
         isFirst={isFirst}
         isLast={isLast && copies.length === 0}
+        divided={divided}
         disabled={disabled}
         isDefault={primary.id === defaultId}
         onMakeDefault={onMakeDefault}
@@ -432,7 +438,10 @@ function ProfileGroupRows({
         onMoveDown={onMoveDown}
       />
       {copies.length ? (
-        <View style={settingsStyles.rowBorder} testID={`profile-copies-${primary.id}`}>
+        <View
+          style={divided ? settingsStyles.rowBorder : undefined}
+          testID={`profile-copies-${primary.id}`}
+        >
           <SettingsCollapsibleRow label={describeCopies(copies)}>
             {copies.map(({ profile }) => (
               <AgentProfileRow

@@ -967,8 +967,8 @@ describe("ImportSessionSheet", () => {
       workspaceId: "ws-current",
       snapshot: { supportsSnapshot: true, entries: [createSnapshotEntry("claude")] },
     });
-    await screen.findByText("This workspace");
-    screen.getByTestId("import-session-show-all");
+    // A scoped sheet offers the way out to every session on the host.
+    await screen.findByTestId("import-session-show-all");
   });
 
   it("lists unscoped rows newest first and names each row's folder", async () => {

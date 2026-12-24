@@ -285,7 +285,7 @@ test.describe("New workspace flow", () => {
       await page.keyboard.press("Escape");
 
       await selectNewWorkspaceHost(page, "Empty host");
-      await expect(projectTrigger).toContainText("Choose project");
+      await expect(projectTrigger).toContainText("No project");
       await projectTrigger.click();
 
       const addProject = page.getByTestId("new-workspace-project-picker-add-project");

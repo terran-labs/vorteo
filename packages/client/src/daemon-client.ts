@@ -1091,6 +1091,13 @@ export type WorkspaceLabelDeleteInspectPayload = Extract<
   SessionOutboundMessage,
   { type: "workspace.label.delete.inspect.response" }
 >["payload"];
+export type WorkspaceArchiveInspectPayload = Extract<
+  SessionOutboundMessage,
+  { type: "workspace.archive.inspect.response" }
+>["payload"];
+export type WorktreeFilesPolicy = NonNullable<
+  Extract<SessionInboundMessage, { type: "archive_workspace_request" }>["worktreeFiles"]
+>;
 export type ProjectSuggestionsPayload = Extract<
   SessionOutboundMessage,
   { type: "project.suggestions.response" }
@@ -2255,6 +2262,16 @@ export class DaemonClient {
   // COMPAT(workerNodeSharing): added 2026-12-15, remove gate after 2027-06-15 when all supported Hosts advertise it.
   supportsWorkerNodeSharing(): boolean {
     return this.lastServerInfoMessage?.features?.workerNodeSharing === true;
+  }
+
+  // COMPAT(workerNodeSharingDefault): added 2026-12-23, remove gate after 2027-06-23 when all supported Hosts advertise it.
+  sharesWorkerNodesByDefault(): boolean {
+    return this.lastServerInfoMessage?.features?.workerNodeSharingDefault === true;
+  }
+
+  // COMPAT(agentFeatureKeepProfile): added 2026-12-23, remove gate after 2027-06-23 when all supported Hosts advertise it.
+  supportsAgentFeatureKeepProfile(): boolean {
+    return this.lastServerInfoMessage?.features?.agentFeatureKeepProfile === true;
   }
 
   // COMPAT(agentProfileNodeAccess): added 2026-12-19, remove gate after 2027-06-19 when all supported Hosts advertise it.
@@ -4155,7 +4172,7 @@ export class DaemonClient {
   async archiveWorkspace(
     workspaceId: string,
     requestId?: string,
-    options?: { requireEmpty?: boolean },
+    options?: { requireEmpty?: boolean; worktreeFiles?: WorktreeFilesPolicy },
   ): Promise<ArchiveWorkspacePayload> {
     return this.sendCorrelatedSessionRequest({
       requestId,
@@ -4163,8 +4180,21 @@ export class DaemonClient {
         type: "archive_workspace_request",
         workspaceId,
         ...(options?.requireEmpty === true ? { requireEmpty: true } : {}),
+        ...(options?.worktreeFiles ? { worktreeFiles: options.worktreeFiles } : {}),
       },
       responseType: "archive_workspace_response",
+    });
+  }
+
+  /** What archiving the workspace would delete for good. Needs `features.archiveLossCheck`. */
+  inspectWorkspaceArchive(
+    workspaceId: string,
+    options?: { timeout?: number },
+  ): Promise<WorkspaceArchiveInspectPayload> {
+    return this.sendCorrelatedSessionRequest({
+      message: { type: "workspace.archive.inspect.request", workspaceId },
+      responseType: "workspace.archive.inspect.response",
+      timeout: options?.timeout,
     });
   }
 
@@ -6170,13 +6200,23 @@ export class DaemonClient {
     return result.state;
   }
 
-  async setAgentFeature(agentId: string, featureId: string, value: unknown): Promise<void> {
+  async setAgentFeature(
+    agentId: string,
+    featureId: string,
+    value: unknown,
+    options?: { keepProfile?: boolean },
+  ): Promise<void> {
+    // An older Host would ignore the flag and detach the thread from its profile.
+    if (options?.keepProfile && !this.supportsAgentFeatureKeepProfile()) {
+      throw new Error("Update the Host to change this setting without leaving the profile.");
+    }
     const requestId = this.createRequestId();
     const message = SessionInboundMessageSchema.parse({
       type: "set_agent_feature_request",
       agentId,
       featureId,
       value,
+      ...(options?.keepProfile ? { keepProfile: true } : {}),
       requestId,
     });
     const payload = await this.sendRequest({
@@ -7299,6 +7339,7 @@ export class DaemonClient {
       branchName?: string;
       workspaceId?: string;
       scope?: "workspace" | "worktree";
+      worktreeFiles?: WorktreeFilesPolicy;
     },
     requestId?: string,
   ): Promise<PaseoWorktreeArchivePayload> {
@@ -7311,6 +7352,7 @@ export class DaemonClient {
         branchName: input.branchName,
         ...(input.workspaceId !== undefined ? { workspaceId: input.workspaceId } : {}),
         ...(input.scope !== undefined ? { scope: input.scope } : {}),
+        ...(input.worktreeFiles ? { worktreeFiles: input.worktreeFiles } : {}),
       },
       responseType: "paseo_worktree_archive_response",
     });

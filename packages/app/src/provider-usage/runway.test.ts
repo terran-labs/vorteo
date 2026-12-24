@@ -7,6 +7,7 @@ import {
   accountRunway,
   dayTicks,
   formatShortMoment,
+  hourTicks,
   modelLimits,
   RUNWAY_HORIZON_MS,
   runwayDescription,
@@ -813,5 +814,22 @@ describe("time labels", () => {
       // Labels sit mid-day, about half a day after the midnight.
       expect((tick.center - tick.at) * 14).toBeCloseTo(1, 1);
     }
+  });
+
+  it("ticks at each clock hour of a six-hour lane, with lighter marks between", () => {
+    const horizon = 6 * 60 * 60 * 1000;
+    // 1:45 PM: the lane runs 10:45 AM to 4:45 PM, so six hours and six half hours fall inside.
+    const ticks = hourTicks(now, horizon, 0.5, 30);
+    const marks = ticks.filter((tick) => !tick.minor);
+    expect(marks.length).toBe(6);
+    expect(ticks.length).toBe(12);
+    for (const tick of ticks) {
+      const at = new Date(now - horizon / 2 + tick.at * horizon);
+      expect(at.getMinutes()).toBe(tick.minor ? 30 : 0);
+      expect(tick.at).toBeGreaterThan(0);
+      expect(tick.at).toBeLessThan(1);
+    }
+    // Now, at a quarter to the hour, sits a quarter hour before the fourth hour mark.
+    expect((marks[3]!.at - 0.5) * 6).toBeCloseTo(0.25, 5);
   });
 });

@@ -167,12 +167,13 @@ function useArchiveFinishedIssueWorkspaces(finished: readonly SidebarWorkspaceEn
     const failures = await archiveWorkspacesOptimistically({
       getClient: (serverId) => getHostRuntimeStore().getClient(serverId),
       workspaces: clean.map(({ serverId, workspaceId }) => ({ serverId, workspaceId })),
+      worktreeFiles: "require_safe",
     });
     const archived = clean.length - failures.length;
     toast.show(
       t("sidebar.factoryCard.archiveFinishedResult", {
         archived,
-        skipped: finished.length - clean.length,
+        skipped: finished.length - archived,
       }),
       { variant: failures.length > 0 ? "error" : "success" },
     );

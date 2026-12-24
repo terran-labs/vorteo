@@ -83,11 +83,11 @@ export function WorkspaceDefaultsSection() {
     [reportActionError, updateSettings],
   );
   return (
-    <SettingsSection title="Workspace defaults" status={problem}>
+    <SettingsSection title="Thread defaults" status={problem}>
       <SettingsCard>
         <SettingsSwitch
-          label="Suggest an existing workspace"
-          hint="Compare unsent drafts with existing work. A compatible metadata model can receive draft text, project names, workspace and chat titles, labels and recent activity. Otherwise, matching stays local."
+          label="Suggest an existing thread"
+          hint="Compare unsent drafts with existing work. A compatible metadata model can receive draft text, project names, thread titles, labels and recent activity. Otherwise, matching stays local."
           value={settings.suggestRelatedWorkspaces}
           onValueChange={changeSuggestRelated}
           disabled={pending}

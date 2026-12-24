@@ -15,8 +15,31 @@ export interface SidebarScrollableTarget {
 interface SidebarScrollTopState {
   scrolled: boolean;
   scrollToTop: (() => void) | null;
+  /** True once the list has scrolled past its top block of page rows and global sections. */
+  pastTopBlock: boolean;
   setScrolled: (scrolled: boolean) => void;
   setScrollToTop: (fn: (() => void) | null) => void;
+}
+
+// Kept outside the store so a scroll event only notifies subscribers when the answer changes.
+const topBlock = { end: 0, offset: 0 };
+
+function syncPastTopBlock(): void {
+  const pastTopBlock = topBlock.end > 0 && topBlock.offset >= topBlock.end;
+  if (useSidebarScrollTop.getState().pastTopBlock !== pastTopBlock) {
+    useSidebarScrollTop.setState({ pastTopBlock });
+  }
+}
+
+/** Reports where the scrolling top block ends, in the list's content coordinates; 0 clears it. */
+export function reportSidebarTopBlockEnd(end: number): void {
+  topBlock.end = Math.max(0, end);
+  syncPastTopBlock();
+}
+
+function reportSidebarScrollOffset(offset: number): void {
+  topBlock.offset = offset;
+  syncPastTopBlock();
 }
 
 /**
@@ -26,6 +49,7 @@ interface SidebarScrollTopState {
 export const useSidebarScrollTop = create<SidebarScrollTopState>((set) => ({
   scrolled: false,
   scrollToTop: null,
+  pastTopBlock: false,
   setScrolled: (scrolled) => set((state) => (state.scrolled === scrolled ? state : { scrolled })),
   setScrollToTop: (scrollToTop) =>
     set((state) => (state.scrollToTop === scrollToTop ? state : { scrollToTop })),
@@ -105,7 +129,10 @@ export function useSidebarScrollTopController(
 
   const onScroll = useCallback(
     (event: NativeSyntheticEvent<NativeScrollEvent>) => {
-      if (enabled) setScrolled(event.nativeEvent.contentOffset.y > SCROLL_TOP_THRESHOLD_PX);
+      if (enabled) {
+        setScrolled(event.nativeEvent.contentOffset.y > SCROLL_TOP_THRESHOLD_PX);
+        reportSidebarScrollOffset(event.nativeEvent.contentOffset.y);
+      }
       forwardOnScroll?.(event);
     },
     [enabled, forwardOnScroll, setScrolled],
@@ -122,6 +149,7 @@ export function useSidebarScrollTopController(
         cancelAnimRef.current = animateElementScrollToTop(node, () => {
           cancelAnimRef.current = null;
           setScrolled(false);
+          reportSidebarScrollOffset(0);
         });
         return;
       }
@@ -143,6 +171,7 @@ export function useSidebarScrollTopController(
       cancelAnimRef.current = null;
       if (useSidebarScrollTop.getState().scrollToTop === scrollToTop) {
         useSidebarScrollTop.setState({ scrolled: false, scrollToTop: null });
+        reportSidebarScrollOffset(0);
       }
     };
   }, [enabled, scrollToTop, setScrollToTop]);

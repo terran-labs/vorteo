@@ -11,6 +11,7 @@ import {
   workspaceTabTargetsEqual,
 } from "@/workspace-tabs/identity";
 import { createNewWorkspaceTab } from "@/workspace-tabs/new-tab";
+import { isNavigationTab, NAVIGATION_TAB_STATE } from "@/workspace-tabs/navigation-slot";
 
 export interface SplitPane {
   id: string;
@@ -1543,6 +1544,184 @@ export function revealTargetInLayout(input: CreateTabInLayoutInput): OpenTabInLa
     ...input,
     createTabId: () => buildDeterministicWorkspaceTabId(input.target),
   });
+}
+
+export interface ThreadViewResult extends OpenTabInLayoutResult {
+  /** The view the owner just left, to set aside until they return to that thread. */
+  leaving: { agentId: string; layout: WorkspaceLayout } | null;
+}
+
+function markThreadViewOwner(layout: WorkspaceLayout, tab: WorkspaceTab): WorkspaceLayout {
+  return withNormalizedParentTabMap({
+    ...layout,
+    root: replaceTabInTree(asInternalNode(layout.root), {
+      tabId: tab.tabId,
+      nextTabId: tab.tabId,
+      target: tab.target,
+      state: NAVIGATION_TAB_STATE,
+    }),
+  });
+}
+
+function closeTabsInLayout(
+  layout: WorkspaceLayout,
+  explorerSidebarPaneId: string | null,
+  shouldClose: (tab: WorkspaceTab, paneId: string | null) => boolean,
+): WorkspaceLayout {
+  let next = layout;
+  for (const tab of collectAllTabs(layout.root)) {
+    const paneId = findPaneContainingTab(next.root, tab.tabId)?.id ?? null;
+    if (shouldClose(tab, paneId)) {
+      next = closeTabInLayout({ layout: next, tabId: tab.tabId, explorerSidebarPaneId }) ?? next;
+    }
+  }
+  return next;
+}
+
+/**
+ * A layout from before threads had views holds every thread the owner visited. One of them
+ * becomes the view's thread and keeps the terminals, files and splits; the other threads leave
+ * the strip. Only tabs leave: the threads keep running.
+ */
+function claimUnownedLayout(input: {
+  layout: WorkspaceLayout;
+  keeper: WorkspaceTab;
+  explorerSidebarPaneId: string | null;
+}): WorkspaceLayout {
+  const cleaned = closeTabsInLayout(
+    input.layout,
+    input.explorerSidebarPaneId,
+    (tab) => isAgentTab(tab) && tab.tabId !== input.keeper.tabId,
+  );
+  return markThreadViewOwner(cleaned, input.keeper);
+}
+
+function usableSavedThreadView(input: {
+  savedView: WorkspaceLayout | null;
+  target: WorkspaceTabTarget;
+  current: WorkspaceLayout;
+  explorerSidebarPaneId: string | null;
+}): OpenTabInLayoutResult | null {
+  if (!input.savedView) {
+    return null;
+  }
+  const saved = normalizeLayout(input.savedView);
+  const tab = findExistingTabForTarget(asInternalLayout(saved).root, input.target);
+  if (!tab || !isNavigationTab(tab)) {
+    return null;
+  }
+  // The Explorer sidebar is registered per workspace; a view saved around another one is stale.
+  const explorerPaneId = input.explorerSidebarPaneId;
+  if (explorerPaneId && !findPaneById(saved.root, explorerPaneId)) {
+    return null;
+  }
+  // Showing or hiding the Explorer is a workspace choice, not part of a thread's view.
+  const explorerShown = explorerPaneId
+    ? (setPaneHiddenInLayout({
+        layout: saved,
+        paneId: explorerPaneId,
+        hidden: findPaneById(input.current.root, explorerPaneId)?.hidden === true,
+      }) ?? saved)
+    : saved;
+  return {
+    tabId: tab.tabId,
+    layout: focusTabInLayout({ layout: explorerShown, tabId: tab.tabId }) ?? explorerShown,
+  };
+}
+
+type ThreadViewOpenInput = Omit<CreateTabInLayoutInput, "state" | "createTabId">;
+
+/**
+ * Settles the view on screen before another thread's view replaces it: either that view is set
+ * aside (`leaving`), or the visit ends here (`settled`) because the layout had no view to leave.
+ */
+function leaveThreadView(
+  input: ThreadViewOpenInput,
+  owner: WorkspaceTab | null,
+  existing: WorkspaceTab | null,
+): { settled: ThreadViewResult | null } | { leaving: NonNullable<ThreadViewResult["leaving"]> } {
+  if (owner && isAgentTab(owner)) {
+    return { leaving: { agentId: owner.target.agentId, layout: input.layout } };
+  }
+  const root = asInternalLayout(input.layout).root;
+  const focusedTabId = findPaneById(root, input.layout.focusedPaneId)?.focusedTabId ?? null;
+  const threads = collectAllTabs(root).filter(isAgentTab);
+  const keeper =
+    (existing && isAgentTab(existing) ? existing : null) ??
+    threads.find((tab) => tab.tabId === focusedTabId) ??
+    threads[0] ??
+    null;
+  if (!keeper) {
+    // No thread was open, so no view owns these tabs yet: the thread joins them.
+    const opened = createTabInLayout({
+      ...input,
+      createTabId: () => buildDeterministicWorkspaceTabId(input.target),
+      state: NAVIGATION_TAB_STATE,
+    });
+    return { settled: opened && { ...opened, leaving: null } };
+  }
+  const claimed = claimUnownedLayout({
+    layout: input.layout,
+    keeper,
+    explorerSidebarPaneId: input.explorerSidebarPaneId,
+  });
+  if (keeper.tabId !== existing?.tabId) {
+    return { leaving: { agentId: keeper.target.agentId, layout: claimed } };
+  }
+  return {
+    settled: {
+      tabId: keeper.tabId,
+      layout: focusTabInLayout({ layout: claimed, tabId: keeper.tabId }) ?? claimed,
+      leaving: null,
+    },
+  };
+}
+
+/**
+ * Goes to a thread's own view of the workspace: the thread alone in the strip, or the view the
+ * owner left there. The view on screen is handed back as `leaving` so it can wait for their
+ * return. Only tabs leave the layout: no thread is stopped, archived or hidden, and composer
+ * drafts live in the draft store, not in tabs.
+ */
+export function openThreadViewInLayout(
+  input: ThreadViewOpenInput & { savedView: WorkspaceLayout | null },
+): ThreadViewResult | null {
+  const { savedView, ...open } = input;
+  const createTabId = () => buildDeterministicWorkspaceTabId(input.target);
+  const root = asInternalLayout(input.layout).root;
+  const existing = findExistingTabForTarget(root, input.target);
+  const owner = collectAllTabs(root).find(isNavigationTab) ?? null;
+  if (input.target.kind !== "agent" || (owner && existing?.tabId === owner.tabId)) {
+    const revealed = revealTargetInLayout({ ...open, createTabId });
+    return revealed && { ...revealed, leaving: null };
+  }
+  const left = leaveThreadView(open, owner, existing);
+  if ("settled" in left) {
+    return left.settled;
+  }
+  const returned = usableSavedThreadView({
+    savedView,
+    target: input.target,
+    current: input.layout,
+    explorerSidebarPaneId: input.explorerSidebarPaneId,
+  });
+  if (returned) {
+    return { ...returned, leaving: left.leaving };
+  }
+  // A first visit: the workspace's Explorer tools stay, everything else belongs to the view left.
+  const emptied = closeTabsInLayout(
+    input.layout,
+    input.explorerSidebarPaneId,
+    (tab, paneId) => isAgentTab(tab) || paneId !== input.explorerSidebarPaneId,
+  );
+  const opened = createTabInLayout({
+    ...open,
+    layout: emptied,
+    insertionPosition: undefined,
+    createTabId,
+    state: NAVIGATION_TAB_STATE,
+  });
+  return opened && { ...opened, leaving: left.leaving };
 }
 
 /**

@@ -28,7 +28,7 @@ test.describe("Workspace archive cache coherence", () => {
       await archiveWorkspaceOutsideTheApp(archived);
       await expectWorkspaceAbsentFromSidebar(page, archived.workspaceId);
       await expect(page).toHaveURL(selectedUrl);
-      await expect(page.getByText("Workspace unavailable", { exact: true })).toHaveCount(0);
+      await expect(page.getByText("Thread unavailable", { exact: true })).toHaveCount(0);
     } finally {
       await selected.cleanup();
       await archived.cleanup();
@@ -45,7 +45,7 @@ test.describe("Workspace archive cache coherence", () => {
         .url()
         .replace(encodeURIComponent(workspace.workspaceId), "missing-workspace");
       await page.goto(missingUrl);
-      await expect(page.getByText("Workspace unavailable", { exact: true })).toBeVisible();
+      await expect(page.getByText("Thread unavailable", { exact: true })).toBeVisible();
       await expect(page).toHaveURL(missingUrl);
     } finally {
       await workspace.cleanup();
@@ -65,7 +65,7 @@ test.describe("Workspace archive cache coherence", () => {
 
       await expectWorkspaceAbsentFromSidebar(page, workspace.workspaceId);
       await expect(page).toHaveURL(/\/new\?/, { timeout: 30_000 });
-      await expect(page.getByText("Workspace unavailable", { exact: true })).toHaveCount(0);
+      await expect(page.getByText("Thread unavailable", { exact: true })).toHaveCount(0);
       await expect(page.getByTestId("new-workspace-project-picker-trigger")).toBeVisible();
       await test.info().attach("after-archive", {
         body: await page.screenshot(),

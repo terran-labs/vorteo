@@ -125,7 +125,7 @@ const styles = StyleSheet.create((theme) => ({
   muteButton: {
     backgroundColor: theme.colors.surface0,
     borderWidth: theme.borderWidth[1],
-    borderColor: theme.colors.border,
+    borderColor: theme.colors.controlBorder,
   },
   muteButtonMuted: {
     backgroundColor: theme.colors.palette.red[600],

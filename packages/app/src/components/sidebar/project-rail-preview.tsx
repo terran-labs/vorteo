@@ -187,7 +187,7 @@ export function ProjectRailPreview({
     <View ref={triggerRef} collapsable={false} onPointerEnter={enter} onPointerLeave={leave}>
       <Button
         variant="ghost"
-        accessibilityLabel={`${project.projectName}, ${project.workspaces.length} workspaces`}
+        accessibilityLabel={`${project.projectName}, ${project.workspaces.length} threads`}
         onPress={click}
         onFocus={enter}
         style={styles.tile}
@@ -205,7 +205,7 @@ export function ProjectRailPreview({
               onPointerEnter={clear}
               onPointerLeave={leave}
               accessibilityRole="none"
-              accessibilityLabel={`${project.projectName} workspaces`}
+              accessibilityLabel={`${project.projectName} threads`}
               testID="project-rail-preview"
             >
               <View

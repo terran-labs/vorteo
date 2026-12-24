@@ -3,6 +3,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import type { ProfileLibrary } from "@getpaseo/protocol/agent-profile";
 import type { InstallationProfilesSnapshot } from "@getpaseo/protocol/execution-installation";
 import { useFetchQuery } from "@/data/query";
+import { pollingInterval } from "@/runtime/polling";
 import { useOwnerAccess } from "./owner-access";
 import { readExecutionInstallation } from "./policy";
 
@@ -36,7 +37,7 @@ export function useProfileLibrary() {
     queryKey: key,
     queryFn: () => requestProfileLibrary(),
     enabled: installation !== null && owner.status === "unlocked",
-    refetchInterval: 5000,
+    refetchInterval: pollingInterval({ activeMs: 5000, idleMs: 60_000 }),
     retry: false,
     dataShape: "value",
     staleTimeMs: 5000,

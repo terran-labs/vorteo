@@ -29,14 +29,14 @@ export const SETTINGS_RESET_GROUPS = {
   sending: { title: "sending", keys: ["sendShortcut", "sendBehavior"] },
   editor: { title: "editor", keys: ["vimKeybindings"] },
   terminal: { title: "terminal", keys: ["terminalScrollbackLines", "useLegacyTerminalRenderer"] },
-  newWorkspace: { title: "new workspace", keys: ["suggestRelatedWorkspaces"] },
+  newWorkspace: { title: "new thread", keys: ["suggestRelatedWorkspaces"] },
   files: { title: "file associations", keys: ["filePanelAssociations"] },
   openLocation: {
     title: "open locations",
     keys: ["openInSidePane", "pullRequestOpenLocation", "serviceUrlBehavior"],
   },
   workspaceRows: {
-    title: "workspace rows",
+    title: "thread rows",
     keys: [
       "workspaceTitleSource",
       "sidebarWorkspaceTrailing",

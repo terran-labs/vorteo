@@ -102,6 +102,10 @@ function tintFor(row: HTMLElement, percent: number): string {
 /** Briefly tints a row so the eye lands on it after a jump. */
 export function flashSettingRow(row: HTMLElement): void {
   const color = tintFor(row, 16);
+  if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
+    row.animate([{ backgroundColor: color }, { backgroundColor: color }], { duration: 960 });
+    return;
+  }
   row.animate(
     [{ backgroundColor: color }, { backgroundColor: color, offset: 0.6 }, { backgroundColor: "" }],
     { duration: 1600, easing: "ease-out" },

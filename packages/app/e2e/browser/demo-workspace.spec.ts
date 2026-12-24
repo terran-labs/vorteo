@@ -515,7 +515,7 @@ test("sidebar drags into a compact rail with persistent controls and interactive
   await expect(previewRow.getByTestId("sidebar-trailing-rail")).toBeVisible();
   await previewRow.hover();
   await preview.getByTestId("sidebar-workspace-kebab-vorteo-demo:demo-workspace-0-0").click();
-  await page.getByRole("menuitem", { name: "Rename workspace", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Rename thread", exact: true }).click();
   const dialog = page.getByRole("dialog");
   await expect(dialog).toBeVisible();
   await expect(preview).toBeVisible();

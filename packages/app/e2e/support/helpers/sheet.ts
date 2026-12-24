@@ -77,7 +77,7 @@ export async function selectTabFromSwitcher(page: Page, label: string): Promise<
     .getByRole("button", { name: /Switch tabs/ })
     .filter({ visible: true })
     .click();
-  await expect(page.getByText("Workspace tabs", { exact: true })).toBeVisible();
+  await expect(page.getByText("Thread tabs", { exact: true })).toBeVisible();
   const option = page.getByText(label, { exact: true }).filter({ visible: true }).last();
   await expect(option).toBeVisible();
   await option.click();

@@ -161,6 +161,29 @@ export function commitFolderSetup(patch: TreePatch, commit: (patch: TreePatch) =
   }
 }
 
+/**
+ * Commits a daemon's set-up, held as in flight from before the commit and let go if it fails.
+ * Outside the hook, because the React Compiler skips a hook that holds a `finally`.
+ */
+function submitSetup(input: {
+  patch: NonNullable<ReturnType<typeof planFolderSetup>>;
+  authorityId: string;
+  serverId: string;
+}): boolean {
+  let committed = false;
+  useSetupSubmission.setState({
+    authorityId: input.authorityId,
+    serverIds: [input.serverId],
+    round: sidebarSyncedRounds(),
+  });
+  try {
+    committed = commitFolderSetup(input.patch, commitSidebarPatch);
+  } finally {
+    if (!committed) useSetupSubmission.setState({ authorityId: null, serverIds: [] });
+  }
+  return committed;
+}
+
 export function useFolderSetup({ structure }: { structure: SidebarStructure }): boolean {
   const { t } = useTranslation();
   const toast = useToast();
@@ -322,18 +345,7 @@ export function useFolderSetup({ structure }: { structure: SidebarStructure }): 
             ...input,
           });
           if (!patch) return true;
-          let committed = false;
-          useSetupSubmission.setState({
-            authorityId: expectedAuthority,
-            serverIds: [serverId],
-            round: sidebarSyncedRounds(),
-          });
-          try {
-            committed = commitFolderSetup(patch, commitSidebarPatch);
-          } finally {
-            if (!committed) useSetupSubmission.setState({ authorityId: null, serverIds: [] });
-          }
-          return committed;
+          return submitSetup({ patch, authorityId: expectedAuthority, serverId });
         },
         onError(serverId, error) {
           if (error !== undefined)

@@ -71,7 +71,8 @@ export function createWorkspaceCommand(): Command {
     workspace
       .command("archive")
       .description("Archive a workspace and everything it owns")
-      .argument("<workspace-id>", "Workspace id"),
+      .argument("<workspace-id>", "Workspace id")
+      .option("--force", "Also delete files that exist nowhere else"),
   ).action(withOutput(runArchiveCommand));
 
   return workspace;

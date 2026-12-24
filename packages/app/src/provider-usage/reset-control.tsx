@@ -12,7 +12,13 @@ import { Button } from "@/components/ui/button";
 import { CompactAccountButton } from "./compact-account-button";
 import { VORTON_INLINE_PILL } from "@/vorton-touch";
 import { providerUsageQueryKey } from "./use-provider-usage";
-import { currentResetPreparation, resetPresentation, selectableResetCredits } from "./reset-state";
+import {
+  currentResetPreparation,
+  resetExpiryCountdown,
+  resetPresentation,
+  selectableResetCredits,
+  soonestExpiringReset,
+} from "./reset-state";
 import { providerResetQueryOptions } from "./reset-query";
 import { initialResetFlow, resetFlowReducer } from "./reset-flow";
 import { ResetDialogContent, ResetDialogActions } from "./reset-dialog";
@@ -203,6 +209,8 @@ export function ProviderResetControl(props: {
   serverId: string | null;
   providerId: string;
   name: string;
+  /** The surrounding view's clock, so the expiry countdown moves with its other countdowns. */
+  now?: number;
 }) {
   const {
     query,
@@ -270,6 +278,11 @@ export function ProviderResetControl(props: {
     ],
   );
   if (!visible) return null;
+  const now = props.now ?? Date.now();
+  // A credit about to expire turns the badge red and says how long is left: the count stays the
+  // account's total, the time is its soonest expiry.
+  const expiring = soonestExpiringReset(query.data, now);
+  const label = expiring ? `${badge} · expiring in ${resetExpiryCountdown(expiring, now)}` : badge;
   const BadgeButton = props.compact ? CompactAccountButton : Button;
   // The compact badge sits inside a one-line row of an account tile, so it keeps one text line's
   // height on every layout. Touch layouts extend its hit area instead of its visual height.
@@ -280,16 +293,19 @@ export function ProviderResetControl(props: {
           dense={props.compact}
           variant="ghost"
           size="sm"
-          style={props.compact ? styles.shortBadge : undefined}
+          style={[
+            props.compact && styles.shortBadge,
+            expiring && props.compact && styles.expiringBadge,
+          ]}
           dataSet={props.compact ? VORTON_INLINE_PILL : undefined}
           hitSlop={props.compact ? INLINE_PILL_HIT_SLOP : undefined}
           onPress={show}
-          accessibilityLabel={`${name}: ${badge}`}
+          accessibilityLabel={`${name}: ${label}`}
           textStyle={[styles.text, props.compact && styles.compactText]}
           testID={`provider-reset-${providerId}`}
         >
-          <Text numberOfLines={1} style={styles.textColor}>
-            {badge}
+          <Text numberOfLines={1} style={expiring ? styles.expiringText : styles.textColor}>
+            {label}
           </Text>
         </BadgeButton>
       ) : null}
@@ -330,5 +346,7 @@ const styles = StyleSheet.create((theme) => ({
   compactText: { fontSize: theme.fontSize.sm - 2, lineHeight: 16 },
   shortBadge: { height: 20, minHeight: 20, paddingHorizontal: theme.spacing[1.5] },
   textColor: { color: theme.colors.foregroundMuted },
+  expiringText: { color: theme.colors.destructive },
+  expiringBadge: { borderWidth: 1, borderColor: theme.colors.destructive },
   text: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.base },
 }));

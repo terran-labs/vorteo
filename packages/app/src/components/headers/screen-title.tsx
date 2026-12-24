@@ -7,6 +7,7 @@ const displayDataSet = { pdisplay: true };
 interface ScreenTitleProps {
   children: ReactNode;
   numberOfLines?: number;
+  level?: 1 | 2 | 3 | 4 | 5 | 6;
   testID?: string;
   style?: StyleProp<TextStyle>;
 }
@@ -16,10 +17,18 @@ interface ScreenTitleProps {
  * color, responsive weight. Leading icons are siblings (HeaderToggleButton,
  * HeaderIconBadge) — never nested inside this component.
  */
-export function ScreenTitle({ children, numberOfLines = 1, testID, style }: ScreenTitleProps) {
+export function ScreenTitle({
+  children,
+  numberOfLines = 1,
+  level = 1,
+  testID,
+  style,
+}: ScreenTitleProps) {
   const combinedStyle = useMemo(() => [styles.text, style], [style]);
   return (
     <Text
+      accessibilityRole="header"
+      aria-level={level}
       style={combinedStyle}
       dataSet={displayDataSet}
       numberOfLines={numberOfLines}
@@ -36,10 +45,7 @@ const styles = StyleSheet.create((theme) => ({
     minWidth: 0,
     fontSize: theme.fontSize.xl,
     fontFamily: theme.fontFamily.display,
-    fontWeight: {
-      xs: "400",
-      md: "300",
-    },
+    fontWeight: "400",
     color: theme.colors.foreground,
   },
 }));

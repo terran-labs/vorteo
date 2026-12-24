@@ -60,6 +60,8 @@ Use this index to find the document that owns your task. Read relevant subjects 
 | [Plugins](plugins.md)                                               | Local plugin manifest, built-ins, RPCs, native surfaces and attachment sources          |
 | [Per-project Factory](factory.md)                                   | Crew and Lean modes, role agents, heartbeats, instructions and workspace membership     |
 | [Factory follow-on updates](factory-future-updates.md)              | Factory worker retention and deferred configurable cleanup                              |
+| [Graph engine](graph-engine.md)                                     | Saved graphs, the record of a run, the engine core, decisions and build order           |
+| [Graph engine ideas](graph-engine-ideas.md)                         | Ideas set aside while building the graph engine, with what should bring each back       |
 | [Model and role guidance](model-roles.md)                           | Provider, model and reasoning guidance for coordinator, builder and reviewer roles      |
 | [Vorteo System project](system-project.md)                          | Protected per-daemon project for standing upkeep, adoption and live source updates      |
 | [Skill library](skill-library.md)                                   | Skill inventory, ownership, reviewed changes and profile selection                      |

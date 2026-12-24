@@ -13,6 +13,7 @@ import {
 import { View, type LayoutChangeEvent } from "react-native";
 import { ScrollView } from "@/components/ui/scroll-view";
 import { StyleSheet } from "react-native-unistyles";
+import { create } from "zustand";
 import { useWindowDimensions } from "@/appearance/interface-geometry";
 import { DraggedCardHeightHandle, useDraggedCardHeight } from "@/components/card-height-handle";
 import { CardDisclosure, type DisclosureTitleTag } from "@/agent-stream/card-disclosure";
@@ -112,6 +113,22 @@ export function isSectionExpanded(
   );
 }
 
+/** Opens `kind`; small screens close the others when one opens. */
+export function expandGlobalCard(kind: GlobalCardKind, exclusive: boolean): void {
+  const store = usePanelStore.getState();
+  store.setSupportingCardExpanded(kind, true, "sidebar");
+  if (!exclusive) return;
+  for (const other of GLOBAL_CARD_KINDS) {
+    if (other !== kind) store.setSupportingCardExpanded(other, false, "sidebar");
+  }
+}
+
+/** The sections the mounted sidebar currently shows, for controls outside their layout context. */
+export const useGlobalCardsPresence = create<{
+  shown: ReadonlySet<GlobalCardKind>;
+  exclusive: boolean;
+}>(() => ({ shown: new Set(), exclusive: false }));
+
 /** The device remembers each card's state; small screens close the others when one opens. */
 export function useGlobalCardDisclosure(kind: GlobalCardKind) {
   const { exclusive, shown, setShown } = useContext(GlobalCardLayoutContext);
@@ -121,14 +138,8 @@ export function useGlobalCardDisclosure(kind: GlobalCardKind) {
   }, [kind, setShown]);
   const expanded = usePanelStore((state) => isSectionExpanded(state, kind, exclusive, shown));
   const toggle = useCallback(() => {
-    const store = usePanelStore.getState();
-    const next = !expanded;
-    store.setSupportingCardExpanded(kind, next, "sidebar");
-    if (next && exclusive) {
-      for (const other of GLOBAL_CARD_KINDS) {
-        if (other !== kind) store.setSupportingCardExpanded(other, false, "sidebar");
-      }
-    }
+    if (expanded) usePanelStore.getState().setSupportingCardExpanded(kind, false, "sidebar");
+    else expandGlobalCard(kind, exclusive);
   }, [exclusive, expanded, kind]);
   return [expanded, toggle] as const;
 }
@@ -300,13 +311,29 @@ export function GlobalCard({
   const effectiveMaxHeight = allocation ? allocation.maxHeight : fallbackBudget;
   const maxDraggableHeight = allocation ? allocation.maxDraggable : fallbackBudget;
 
+  // A section always shows up to three ordinary rows. Only content taller than that can be
+  // resized, so only then does the section carry a grip.
+  const minBodyHeight = SECTION_MIN_ROWS * (touch ? TOUCH_ROW_HEIGHT : DESKTOP_ROW_HEIGHT);
+  const resizable = expanded && bodyContentHeight > minBodyHeight + 1;
   // Shared clamping across all open global sections guarantees the top workspace list keeps >=25%.
   const bodyStyle = useMemo(
     () =>
-      dragged.height === undefined
-        ? { maxHeight: Math.min(ownMaxBodyHeight, effectiveMaxHeight) }
-        : { height: Math.min(dragged.height, effectiveMaxHeight) },
-    [dragged.height, effectiveMaxHeight, ownMaxBodyHeight],
+      sectionBodyStyle({
+        resizable,
+        minBodyHeight,
+        contentHeight: bodyContentHeight,
+        draggedHeight: dragged.height,
+        automaticMax: Math.min(ownMaxBodyHeight, effectiveMaxHeight),
+        draggedMax: effectiveMaxHeight,
+      }),
+    [
+      bodyContentHeight,
+      dragged.height,
+      effectiveMaxHeight,
+      minBodyHeight,
+      ownMaxBodyHeight,
+      resizable,
+    ],
   );
   const onBodyLayout = useCallback((event: LayoutChangeEvent) => {
     setBodyHeight(event.nativeEvent.layout.height);
@@ -328,17 +355,7 @@ export function GlobalCard({
   });
   return (
     <View style={styles.sectionContainer} testID={`${testID}-section`}>
-      <SidebarSectionRule testID={`${testID}-rule`} lineHidden={!showTopCutLine}>
-        {expanded ? (
-          <DraggedCardHeightHandle
-            card={dragged}
-            cardKey={testID}
-            height={bodyHeight}
-            maxHeight={maxDraggableHeight}
-            placement="divider"
-          />
-        ) : null}
-      </SidebarSectionRule>
+      <SidebarSectionRule testID={`${testID}-rule`} lineHidden={!showTopCutLine} />
       <SidebarSurfaceContext.Provider value>
         <TaskCard scrollBody={false} flushBody flushFrame testID={testID} style={styles.section}>
           <TaskCardHeader hoverless>
@@ -379,8 +396,44 @@ export function GlobalCard({
           </SidebarDisclosureBody>
         </TaskCard>
       </SidebarSurfaceContext.Provider>
+      {resizable ? (
+        <View style={styles.gripSlot}>
+          <DraggedCardHeightHandle
+            card={dragged}
+            cardKey={testID}
+            height={bodyHeight}
+            maxHeight={Math.max(minBodyHeight, Math.min(maxDraggableHeight, bodyContentHeight))}
+            minHeight={minBodyHeight}
+            grip
+          />
+        </View>
+      ) : null}
     </View>
   );
+}
+
+const SECTION_MIN_ROWS = 3;
+const DESKTOP_ROW_HEIGHT = 36;
+const TOUCH_ROW_HEIGHT = 44;
+
+/**
+ * The open body's height rule. Content of up to three rows shows whole and ignores any saved
+ * drag. Taller content keeps at least three rows and never stretches past what it holds.
+ */
+export function sectionBodyStyle(input: {
+  resizable: boolean;
+  minBodyHeight: number;
+  contentHeight: number;
+  draggedHeight: number | undefined;
+  automaticMax: number;
+  draggedMax: number;
+}): { maxHeight: number } | { height: number } {
+  const { minBodyHeight } = input;
+  if (!input.resizable) return { maxHeight: minBodyHeight + 1 };
+  if (input.draggedHeight === undefined)
+    return { maxHeight: Math.max(minBodyHeight, input.automaticMax) };
+  const ceiling = Math.max(minBodyHeight, Math.min(input.draggedMax, input.contentHeight));
+  return { height: Math.min(Math.max(input.draggedHeight, minBodyHeight), ceiling) };
 }
 
 /**
@@ -455,4 +508,6 @@ const styles = StyleSheet.create((theme) => ({
     flexShrink: 0,
   },
   flushScroll: { flexShrink: 1, minHeight: 0 },
+  // Room for the resize grip under the section it sizes.
+  gripSlot: { height: 8, flexShrink: 0 },
 }));

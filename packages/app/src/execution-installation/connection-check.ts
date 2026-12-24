@@ -143,13 +143,13 @@ export function connectionReadinessDescription(session: ConnectionSession | null
   if (session?.state !== "online") return "Session readiness: unknown until the app connects.";
   switch (session.directory) {
     case "ready":
-      return "Thread directory: ready. Selected workspace readiness is not measured by this check.";
+      return "Thread directory: ready. Selected thread readiness is not measured by this check.";
     case "loading":
       return "Thread directory: loading. Transport and authentication have already connected.";
     case "failed":
       return "Thread directory: failed to load. Retry the connection check, then reload if needed.";
     default:
-      return "Thread directory: unknown. An authenticated connection alone does not prove workspace readiness.";
+      return "Thread directory: unknown. An authenticated connection alone does not prove thread readiness.";
   }
 }
 

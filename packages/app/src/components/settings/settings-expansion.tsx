@@ -44,7 +44,7 @@ const styles = StyleSheet.create((theme) => ({
 
 /**
  * Names a group of rows inside an expanded card, such as a provider's Connections or Profiles,
- * without nesting another card. It is a divided row like its neighbours: a medium label, an
+ * without nesting another card. It is a row like its neighbours, with no rule above it: a medium label, an
  * optional info tip and status, and the group's actions at the end. Actions are outline
  * buttons so they read as buttons beside passive labels.
  */
@@ -63,7 +63,7 @@ export function SettingsExpansionHeader({
 }) {
   const level = useSettingsHeadingLevel();
   return (
-    <View style={[settingsStyles.row, settingsStyles.rowBorder, styles.header]} testID={testID}>
+    <View style={[settingsStyles.row, styles.header]} testID={testID}>
       <View style={styles.headerTitle}>
         <Text
           style={styles.headerText}

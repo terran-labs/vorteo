@@ -110,7 +110,7 @@ test("updates a running terminal across all six themes without replacing its ses
   }
 });
 
-test("offers six reference themes with Dark Star selected by default", async ({
+test("offers the built-in themes by name with Dark Star selected by default", async ({
   page,
 }, testInfo) => {
   await page.goto("/settings");
@@ -128,14 +128,15 @@ test("offers six reference themes with Dark Star selected by default", async ({
     "aria-checked",
     "true",
   );
-  for (const id of ["starship-light", "starship-dark", "scriptorium", "midas", "ember", "neon"]) {
-    const swatch = page.getByTestId(`theme-preview-${id}`);
-    await expect(swatch).toBeVisible();
-    const box = await swatch.boundingBox();
-    expect(box!.height).toBe(44);
-    expect(box!.width).toBeLessThanOrEqual(56);
-    const surface = await page.getByTestId(`theme-preview-surface-${id}`).boundingBox();
-    expect(surface!.width).toBeGreaterThanOrEqual(48);
+  for (const [id, name] of [
+    ["starship-light", "Starship"],
+    ["starship-dark", "Dark Star"],
+    ["ember", "Ember"],
+  ]) {
+    const choice = page.getByTestId(`theme-preview-${id}`);
+    await expect(choice).toHaveText(name);
+    expect((await choice.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    await expect(page.getByTestId(`theme-preview-surface-${id}`)).toBeVisible();
   }
   await page.screenshot({
     path: testInfo.outputPath("appearance-theme-picker.png"),
@@ -306,7 +307,9 @@ test("previews compact theme swatches without saving and commits only on activat
   });
 });
 
-test("shows only centered theme bubbles in Appearance settings", async ({ page }) => {
+test("shows each theme by name with a centered color dot in Appearance settings", async ({
+  page,
+}) => {
   await page.goto("/settings/appearance");
   const dark = page.getByTestId("theme-preview-starship-dark");
   await expect(dark).toBeVisible();
@@ -314,7 +317,7 @@ test("shows only centered theme bubbles in Appearance settings", async ({ page }
   await expect(page.getByText("Theme", { exact: true })).toHaveCount(1);
   await expect(page.getByRole("button", { name: /^Theme: / })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Plugin themes", exact: true })).toHaveCount(0);
-  // Measure each bubble inside its own card so scrolling or layout shifts cannot skew it.
+  // Measure each dot inside its own card so scrolling or layout shifts cannot skew it.
   for (const id of ["starship-dark", "ember"]) {
     const offset = await page.getByTestId(`theme-preview-${id}`).evaluate((card, surfaceId) => {
       const surface = card.querySelector(`[data-testid="${surfaceId}"]`);

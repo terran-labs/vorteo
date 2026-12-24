@@ -3,13 +3,14 @@ import { useMemo, useState, useCallback, useEffect, type ReactElement } from "re
 import { View, Text } from "react-native";
 import { useIsFocused } from "expo-router/react-navigation";
 import { router } from "expo-router";
-import { StyleSheet, useUnistyles } from "react-native-unistyles";
+import { StyleSheet } from "react-native-unistyles";
 import { ChevronLeft, Import } from "lucide-react-native";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import { MenuHeader } from "@/components/headers/menu-header";
 import { Button } from "@/components/ui/button";
-import { LoadingSpinner } from "@/components/ui/loading-spinner";
+import { SkeletonRows } from "@/components/ui/skeleton-rows";
+import { useIsCompactFormFactor } from "@/constants/layout";
 import { AgentList } from "@/components/agent-list";
 import { SearchField } from "@/components/ui/search-field";
 import { HostFilter } from "@/components/hosts/host-filter";
@@ -95,8 +96,29 @@ export function SessionsScreen() {
   return <SessionsScreenContent />;
 }
 
+// A wide row is one line of text; a compact row puts its details on a second line.
+const WIDE_ROW_LINES: readonly number[] = [17];
+const COMPACT_ROW_LINES: readonly number[] = [17, 19];
+
+/** The list's first load: rows in the loaded list's insets and row box. */
+function SessionsLoadingRows() {
+  const { t } = useTranslation();
+  const isCompact = useIsCompactFormFactor();
+  return (
+    <SkeletonRows
+      label={t("sessions.title")}
+      count={10}
+      style={styles.skeletonList}
+      rowStyle={styles.skeletonRow}
+      leadingSize={16}
+      lineHeights={isCompact ? COMPACT_ROW_LINES : WIDE_ROW_LINES}
+      trailingWidth={isCompact ? undefined : 132}
+      testID="sessions-loading"
+    />
+  );
+}
+
 function SessionsScreenContent() {
-  const { theme } = useUnistyles();
   const { t } = useTranslation();
   const importSession = useImportSession();
   const hosts = useHosts();
@@ -209,11 +231,7 @@ function SessionsScreenContent() {
         </View>
       ) : null}
       {hostErrors.length > 0 ? <SessionHostErrorsBanner errors={hostErrors} t={t} /> : null}
-      {isInitialLoad ? (
-        <View style={styles.loadingContainer}>
-          <LoadingSpinner size="large" color={theme.colors.foregroundMuted} />
-        </View>
-      ) : null}
+      {isInitialLoad ? <SessionsLoadingRows /> : null}
       {!isInitialLoad && showLoadError ? (
         <View style={styles.emptyContainer}>
           <Text style={styles.emptyText}>Unable to load sessions</Text>
@@ -283,10 +301,23 @@ const styles = StyleSheet.create((theme) => ({
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.base,
   },
-  loadingContainer: {
+  // The loaded list's content insets and row box, from the agent list.
+  skeletonList: {
     flex: 1,
-    justifyContent: "center",
-    alignItems: "center",
+    paddingHorizontal: {
+      xs: theme.spacing[3],
+      md: theme.spacing[6],
+    },
+    paddingTop: theme.spacing[4],
+    gap: theme.spacing[1],
+  },
+  skeletonRow: {
+    paddingVertical: theme.spacing[2],
+    paddingHorizontal: theme.spacing[3],
+    marginBottom: {
+      xs: theme.spacing[1],
+      md: 0,
+    },
   },
   footer: {
     alignItems: "center",
@@ -305,7 +336,8 @@ const styles = StyleSheet.create((theme) => ({
   },
   errorsBanner: {
     borderWidth: theme.borderWidth[1],
-    borderColor: theme.colors.border,
+    borderColor: theme.colors.controlBorder,
+    backgroundColor: theme.appearance ? theme.colors.surface2 : "transparent",
     borderRadius: theme.borderRadius.lg,
     padding: theme.spacing[3],
     gap: theme.spacing[1],

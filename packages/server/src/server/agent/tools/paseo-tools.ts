@@ -75,6 +75,7 @@ import {
   type CreateAgentCommandDependencies,
   type CreateAgentFromMcpInput,
 } from "../create-agent/create.js";
+import { logLaunchFailure, type LaunchPath } from "../create-agent/launch-log.js";
 import {
   leadLaunchQuestion,
   type LeadLaunchBinding,
@@ -188,6 +189,9 @@ import {
 } from "../access-ceiling/admit.js";
 import { createPauseGoalTool } from "./pause-goal.js";
 import { createJournalTools } from "../journal/tools.js";
+import { runsCommandsFreely } from "../../runs/daemon/command-authority.js";
+import { createGraphRunTools } from "../../runs/daemon/tools.js";
+import type { RunService } from "../../runs/service.js";
 import { createThreadHistoryTools } from "../history/tools.js";
 import { createChecklistTools } from "../task-checklist/tools.js";
 import { createQuestionTools } from "../questions/tools.js";
@@ -213,6 +217,8 @@ export interface PaseoToolHostDependencies {
   terminalManager?: TerminalManager | null;
   getDaemonTcpPort?: () => number | null;
   scheduleService?: ScheduleService | null;
+  /** Null when this Host does not run saved graphs. Its tools are then not offered. */
+  graphRuns?: RunService | null;
   providerSnapshotManager: ProviderSnapshotManager;
   daemonConfigStore?: Pick<DaemonConfigStore, "get">;
   github?: ForgeService;
@@ -895,9 +901,10 @@ function toolSwitchRefusal(
  * and a tool in no list, such as a plugin's, is refused for both. A test fails on any tool in the
  * catalog that is in no list.
  * - `read`: reads threads, schedules, terminals, accounts or hosts.
- * - `self`: writes only the calling thread's own journal, checklist or questions to the owner.
+ * - `self`: writes only the calling thread's own journal, checklist or questions to the owner, or
+ *   ends its own desktop session.
  * - `acting`: makes, prompts, steers, answers, stops, moves or archives a thread, or drives a
- *   terminal, schedule, workspace or goal.
+ *   terminal, schedule, workspace, goal or desktop.
  */
 export const HELD_TOOL_CLASSES = {
   read: new Set([
@@ -923,8 +930,16 @@ export const HELD_TOOL_CLASSES = {
     "list_profiles",
     "inspect_provider",
     "read_task_owner_evidence",
+    "get_graph_run",
+    "computer_targets",
   ]),
-  self: new Set(["append_journal", "update_checklist", "update_questions"]),
+  self: new Set([
+    "append_journal",
+    "update_checklist",
+    "update_questions",
+    // Only ends this thread's own desktop session; the broker refuses another thread's.
+    "computer_stop",
+  ]),
   acting: new Set([
     "send_agent_prompt",
     "update_agent",
@@ -955,9 +970,14 @@ export const HELD_TOOL_CLASSES = {
     "rename_workspace",
     "archive_workspace",
     "factory_lean_call",
+    "save_graph",
+    "start_graph_run",
+    "stop_graph_run",
+    "finish_step",
     "update_thread_goal",
     "pause_goal",
     "speak",
+    "computer_call",
   ]),
 } satisfies Record<string, ReadonlySet<string>>;
 
@@ -1007,6 +1027,34 @@ function createToolCatalog(
     component: "paseo-tool-catalog",
   });
   const callerContext = resolveToolCallerContext(callerAgentId, resolveCallerContext);
+  /**
+   * Records a launch tool's failure in the daemon log. The create command records its own with
+   * the stage; this adds what fails before it, such as a provider that is switched off.
+   */
+  const loggingLaunchFailures =
+    <Input, Context, Result>(
+      path: LaunchPath,
+      handler: (input: Input, context: Context) => Promise<Result>,
+    ) =>
+    async (input: Input, context: Context): Promise<Result> => {
+      try {
+        return await handler(input, context);
+      } catch (error) {
+        const requested = (input ?? {}) as { profileId?: unknown; provider?: unknown };
+        logLaunchFailure(
+          childLogger,
+          {
+            path,
+            callerAgentId,
+            profileId: typeof requested.profileId === "string" ? requested.profileId : null,
+            provider: typeof requested.provider === "string" ? requested.provider : null,
+            stage: "request",
+          },
+          error,
+        );
+        throw error;
+      }
+    };
   // Report-only access ceiling (#530): logs, never refuses, never awaited. See admit.ts.
   // Every hook below runs inside guardCeiling, including reading its own arguments.
   const ceilingReport = (operation: CeilingOperation) =>
@@ -1358,6 +1406,11 @@ function createToolCatalog(
     }
   };
 
+  const threadRunsCommandsFreely = (agentId: string): boolean => {
+    const thread = agentManager.getAgent(agentId);
+    const providers = daemonConfigStore?.get().providers ?? null;
+    return thread ? runsCommandsFreely(thread, providers) : false;
+  };
   const resolveCallerAgent = () => {
     if (!callerAgentId) {
       return null;
@@ -2010,6 +2063,12 @@ function createToolCatalog(
       ...createThreadHistoryTools(agentManager, callerAgentId),
       ...createChecklistTools(agentManager, callerAgentId),
       ...createQuestionTools(agentManager, callerAgentId),
+      ...createGraphRunTools({
+        runs: options.graphRuns,
+        agents: agentManager,
+        callerAgentId,
+        runsCommandsFreely: (agentId) => threadRunsCommandsFreely(agentId),
+      }),
       ...(agentManager.previews ? createPreviewTools(agentManager.previews, callerAgentId) : []),
     ]) {
       registerTool(tool.name, tool, tool.handler);
@@ -2331,18 +2390,26 @@ function createToolCatalog(
     {
       title: "Archive workspace",
       description:
-        "Archive a workspace and its threads (and stop its terminals); may remove its managed worktree. Pass onlyIfEmpty to refuse if any thread or terminal remains.",
+        "Archive a workspace and its threads (and stop its terminals); may remove its managed worktree. Refuses, naming the files, if that would lose work that exists nowhere else. Pass onlyIfEmpty to refuse if any thread or terminal remains.",
       inputSchema: {
         workspaceId: z.string().min(1),
         onlyIfEmpty: z.boolean().optional().describe("Refuse if any thread or terminal remains."),
+        discardFiles: z
+          .boolean()
+          .optional()
+          .describe("Delete the named files for good. Ask the user first."),
       },
       outputSchema: {
         workspaceId: z.string(),
         archivedAgentIds: z.array(z.string()),
         removedDirectory: z.boolean(),
+        directoryLeftBehind: z
+          .object({ path: z.string(), reason: z.string() })
+          .optional()
+          .describe("Set when the workspace archived but its worktree directory was kept on disk."),
       },
     },
-    async ({ workspaceId, onlyIfEmpty }) => {
+    async ({ workspaceId, onlyIfEmpty, discardFiles }) => {
       if (!options.listActiveWorkspaces) {
         throw new Error("Active workspace lister is required to archive workspaces");
       }
@@ -2382,6 +2449,7 @@ function createToolCatalog(
           {
             requestId: "mcp:archive_workspace",
             scope: { kind: "workspace", workspaceId: workspace.workspaceId },
+            worktreeFiles: discardFiles === true ? "discard" : "require_safe",
             ...(onlyIfEmpty ? { assertEmpty: async () => assertEmpty(await readContents()) } : {}),
           },
         ),
@@ -2392,6 +2460,9 @@ function createToolCatalog(
           workspaceId,
           archivedAgentIds: result.archivedAgentIds,
           removedDirectory: result.removedDirectory,
+          ...(result.directoryLeftBehind
+            ? { directoryLeftBehind: result.directoryLeftBehind }
+            : {}),
         }),
       };
     },
@@ -2597,7 +2668,7 @@ function createToolCatalog(
         accountChoiceCode: z.string().optional(),
       },
     },
-    async (args: unknown) => {
+    loggingLaunchFailures("create_agent", async (args: unknown) => {
       const resolvedArgs = await resolveCreateAgentToolArgs(args);
       const { parsedArgs } = resolvedArgs;
       // Agent-scoped calls always carry a value; top-level calls default to no notification.
@@ -2668,7 +2739,7 @@ function createToolCatalog(
         }),
       };
       return response;
-    },
+    }),
   );
 
   registerTool(
@@ -2696,82 +2767,96 @@ function createToolCatalog(
         options: z.array(z.object({ optionId: z.string(), label: z.string() })),
       },
     },
-    async ({ workspaceId, profileId, provider, title, initialPrompt, reason }) => {
-      if (!callerAgentId)
-        throw new PaseoToolInputError("request_lead_launch requires an agent-scoped session");
-      const caller = resolveCallerAgent()!;
-      if ((await agentStorage.get(callerAgentId))?.workerGovernance)
-        throw new PaseoToolInputError(
-          "Team workers cannot request lead launches. Ask your supervisor.",
+    loggingLaunchFailures<
+      {
+        workspaceId: string;
+        profileId: string;
+        provider: string;
+        title: string;
+        initialPrompt: string;
+        reason: string;
+      },
+      PaseoToolExecutionContext,
+      PaseoToolResult
+    >(
+      "request_lead_launch",
+      async ({ workspaceId, profileId, provider, title, initialPrompt, reason }) => {
+        if (!callerAgentId)
+          throw new PaseoToolInputError("request_lead_launch requires an agent-scoped session");
+        const caller = resolveCallerAgent()!;
+        if ((await agentStorage.get(callerAgentId))?.workerGovernance)
+          throw new PaseoToolInputError(
+            "Team workers cannot request lead launches. Ask your supervisor.",
+          );
+        const launch = caller.config.profileLaunch;
+        if (delegationDisabled(caller.config))
+          throw new PaseoToolInputError("This profile has delegation turned off.");
+        const worker = launch?.workers?.[0] ?? launch?.worker;
+        if (!worker)
+          throw new PaseoToolInputError(
+            "Your profile links no worker profiles, so create_agent already accepts any profile or provider/model.",
+          );
+        const placement = await resolveCreateAgentWorkspace(
+          { kind: "existing", workspaceId },
+          undefined,
         );
-      const launch = caller.config.profileLaunch;
-      if (delegationDisabled(caller.config))
-        throw new PaseoToolInputError("This profile has delegation turned off.");
-      const worker = launch?.workers?.[0] ?? launch?.worker;
-      if (!worker)
-        throw new PaseoToolInputError(
-          "Your profile links no worker profiles, so create_agent already accepts any profile or provider/model.",
-        );
-      const placement = await resolveCreateAgentWorkspace(
-        { kind: "existing", workspaceId },
-        undefined,
-      );
-      if (!placement.cwd || !placement.workspaceId)
-        throw new PaseoToolInputError(`Workspace ${workspaceId} has no directory`);
-      const launchId = randomUUID();
-      const dependencies = createAgentDependencies();
-      const prepare = (candidateProfileId: string, account: string) =>
-        prepareLeadLaunch(
-          dependencies,
-          leadLaunchCreateInput({
-            callerAgentId,
-            launchId,
-            profileId: candidateProfileId,
-            provider: account,
-            title,
-            initialPrompt,
-            cwd: placement.cwd!,
-            workspaceId: placement.workspaceId!,
-            leadLaunch: { phase: "prepare" },
+        if (!placement.cwd || !placement.workspaceId)
+          throw new PaseoToolInputError(`Workspace ${workspaceId} has no directory`);
+        const launchId = randomUUID();
+        const dependencies = createAgentDependencies();
+        const prepare = (candidateProfileId: string, account: string) =>
+          prepareLeadLaunch(
+            dependencies,
+            leadLaunchCreateInput({
+              callerAgentId,
+              launchId,
+              profileId: candidateProfileId,
+              provider: account,
+              title,
+              initialPrompt,
+              cwd: placement.cwd!,
+              workspaceId: placement.workspaceId!,
+              leadLaunch: { phase: "prepare" },
+            }),
+          );
+        const { launchOptions, workerBinding } = await buildLeadLaunchOptions({
+          worker,
+          profileId,
+          provider,
+          prepare,
+        });
+        const now = new Date().toISOString();
+        const record: LeadLaunchRecord = {
+          id: launchId,
+          callerAgentId,
+          requestedAt: now,
+          title,
+          reason,
+          initialPrompt,
+          options: launchOptions,
+          status: "pending",
+        };
+        await agentManager.requestLeadLaunch(
+          callerAgentId,
+          record,
+          leadLaunchQuestion({
+            record,
+            callerTitle: caller.config.title ?? "A coordinator",
+            workerBinding,
+            workspaceLabel: basename(placement.cwd) || placement.workspaceId,
+            now,
           }),
         );
-      const { launchOptions, workerBinding } = await buildLeadLaunchOptions({
-        worker,
-        profileId,
-        provider,
-        prepare,
-      });
-      const now = new Date().toISOString();
-      const record: LeadLaunchRecord = {
-        id: launchId,
-        callerAgentId,
-        requestedAt: now,
-        title,
-        reason,
-        initialPrompt,
-        options: launchOptions,
-        status: "pending",
-      };
-      await agentManager.requestLeadLaunch(
-        callerAgentId,
-        record,
-        leadLaunchQuestion({
-          record,
-          callerTitle: caller.config.title ?? "A coordinator",
-          workerBinding,
-          workspaceLabel: basename(placement.cwd) || placement.workspaceId,
-          now,
-        }),
-      );
-      return {
-        content: [],
-        structuredContent: ensureValidJson({
-          status: "awaiting_owner",
-          questionId: launchId,
-          options: launchOptions.map(({ optionId, label }) => ({ optionId, label })),
-        }),
-      };
-    },
+        return {
+          content: [],
+          structuredContent: ensureValidJson({
+            status: "awaiting_owner",
+            questionId: launchId,
+            options: launchOptions.map(({ optionId, label }) => ({ optionId, label })),
+          }),
+        };
+      },
+    ),
   );
 
   /**
@@ -2828,6 +2913,9 @@ function createToolCatalog(
       agentStorage,
       pickTeamWorkerAccount: options.pickTeamWorkerAccount,
       readProfileRouteFacts: options.readProfileRouteFacts,
+      // Read on each call: the registry belongs to the websocket server, which starts after
+      // these tools are registered. A worker on a profile with Nodes cannot start without it.
+      executionNodes: options.executionNodes?.(),
       finishSubscriptions: options.finishSubscriptions?.(),
       logger: childLogger,
       paseoHome: options.paseoHome,
@@ -3743,20 +3831,15 @@ function createToolCatalog(
     "rename_workspace",
     {
       title: "Rename workspace",
-      description:
-        "Rename a workspace by setting its user-visible title. Omit workspaceId to rename your current workspace.",
+      description: "Rename a workspace by setting its user-visible title.",
       inputSchema: {
         workspaceId: z
           .string()
           .trim()
           .min(1)
           .optional()
-          .describe("Workspace id to rename. Omit to rename your current workspace."),
-        title: z
-          .string()
-          .trim()
-          .min(1, "title is required")
-          .describe("New user-visible workspace title."),
+          .describe("Defaults to your current workspace."),
+        title: z.string().trim().min(1, "title is required").describe("New title."),
       },
       outputSchema: {
         success: z.boolean(),
@@ -3832,11 +3915,8 @@ function createToolCatalog(
       description:
         "Start one configured workspace script through Vorteo's managed workspace-script launcher.",
       inputSchema: {
-        workspaceId: z.string().describe("Workspace ID containing the configured script."),
-        scriptName: z
-          .string()
-          .min(1)
-          .describe("Configured vorteo.json or paseo.json script name to start."),
+        workspaceId: z.string().describe("Workspace ID of the script."),
+        scriptName: z.string().min(1).describe("Script name in vorteo.json."),
       },
       outputSchema: {
         script: WorkspaceScriptPayloadSchema,
@@ -3861,11 +3941,8 @@ function createToolCatalog(
       title: "Stop workspace script",
       description: "Stop a running workspace script through its supervised terminal lifecycle.",
       inputSchema: {
-        workspaceId: z.string().describe("Workspace ID containing the running script."),
-        scriptName: z
-          .string()
-          .min(1)
-          .describe("Configured vorteo.json or paseo.json script name to stop."),
+        workspaceId: z.string().describe("Workspace ID of the script."),
+        scriptName: z.string().min(1).describe("Script name in vorteo.json."),
       },
       outputSchema: {
         script: WorkspaceScriptPayloadSchema,
@@ -3890,10 +3967,7 @@ function createToolCatalog(
       title: "List terminals",
       description: "List terminals for a working directory or across all working directories.",
       inputSchema: {
-        cwd: z
-          .string()
-          .optional()
-          .describe("Optional working directory. Defaults to your current working directory."),
+        cwd: z.string().optional().describe("Defaults to your current working directory."),
         all: z.boolean().optional().describe("List terminals across all working directories."),
       },
       outputSchema: {
@@ -3938,11 +4012,8 @@ function createToolCatalog(
       title: "Create terminal",
       description: "Create a terminal session for a working directory.",
       inputSchema: {
-        cwd: z
-          .string()
-          .optional()
-          .describe("Optional working directory. Defaults to your current working directory."),
-        name: z.string().optional().describe("Optional terminal name."),
+        cwd: z.string().optional().describe("Defaults to your current working directory."),
+        name: z.string().optional().describe("Terminal name."),
       },
       outputSchema: TerminalSummarySchema.shape,
     },
@@ -4628,10 +4699,7 @@ function createToolCatalog(
       description: "Return recent agent timeline entries as a curated summary.",
       inputSchema: {
         agentId: z.string(),
-        limit: z
-          .number()
-          .optional()
-          .describe("Optional limit for number of activities to include (most recent first)."),
+        limit: z.number().optional().describe("Maximum activities, most recent first."),
       },
       outputSchema: {
         agentId: z.string(),

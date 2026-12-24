@@ -74,7 +74,19 @@ export const EditingTextInput = forwardRef<EditingTextInputHandle, EditingTextIn
         externalChangeRef.current?.();
         publishInput();
       };
-      const reconciliation = window.setInterval(reconcileExternalValue, 200);
+      // Only the focused editor is checked, so the timer runs only while this input has focus.
+      let reconciliation: number | null = null;
+      const stopReconciliation = () => {
+        if (reconciliation === null) return;
+        window.clearInterval(reconciliation);
+        reconciliation = null;
+      };
+      const startReconciliation = () => {
+        if (reconciliation === null) {
+          reconciliation = window.setInterval(reconcileExternalValue, 200);
+        }
+      };
+      if (document.activeElement === input) startReconciliation();
       const endComposition = () => {
         isComposingRef.current = false;
         publishInput();
@@ -86,12 +98,16 @@ export const EditingTextInput = forwardRef<EditingTextInputHandle, EditingTextIn
       input.addEventListener("keydown", keyDown);
       input.addEventListener("keyup", clearKey);
       input.addEventListener("blur", clearKey);
+      input.addEventListener("focus", startReconciliation);
+      input.addEventListener("blur", stopReconciliation);
       input.addEventListener("input", publishInput);
       input.addEventListener("change", publishInput);
       input.addEventListener("compositionstart", startComposition);
       input.addEventListener("compositionend", endComposition);
       return () => {
-        window.clearInterval(reconciliation);
+        stopReconciliation();
+        input.removeEventListener("focus", startReconciliation);
+        input.removeEventListener("blur", stopReconciliation);
         input.removeEventListener("keydown", keyDown);
         input.removeEventListener("keyup", clearKey);
         input.removeEventListener("blur", clearKey);

@@ -167,12 +167,10 @@ export function formatMigrationReconciliationNote(result: DevMigrationResult): s
     parts.push(`${result.projectsMatchedExisting} project(s) matched existing Host projects`);
   }
   if ((result.workspacesMatchedExisting ?? 0) > 0) {
-    parts.push(
-      `${result.workspacesMatchedExisting} workspace(s) folded into existing Host workspaces`,
-    );
+    parts.push(`${result.workspacesMatchedExisting} thread(s) folded into existing Host threads`);
   }
   if ((result.workspacesSkippedExisting ?? 0) > 0) {
-    parts.push(`${result.workspacesSkippedExisting} workspace(s) already existed on Host`);
+    parts.push(`${result.workspacesSkippedExisting} thread(s) already existed on Host`);
   }
   if ((result.labelsSkippedExisting ?? 0) > 0) {
     parts.push(`${result.labelsSkippedExisting} label(s) already existed on Host`);

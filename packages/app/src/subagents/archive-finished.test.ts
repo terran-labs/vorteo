@@ -334,7 +334,7 @@ describe("createArchiveFinishedSubagents", () => {
     expect(refreshed).toEqual([]);
     // The workspace-wide schedule rule gets words the owner can act on.
     expect(describeArchiveFinishedResult(result!)).toBe(
-      "Nothing was cleared. a, b: the workspace has a schedule, and while it stands no thread in it can be archived. Complete or remove the schedule to clear them.",
+      "Nothing was cleared. a, b: their top-level thread has a schedule, and while it stands no thread under it can be archived. Complete or remove the schedule to clear them.",
     );
   });
 
@@ -354,7 +354,7 @@ describe("createArchiveFinishedSubagents", () => {
       ],
     });
     expect(line).toBe(
-      "Nothing was cleared. scheduled: the workspace has a schedule, and while it stands no thread in it can be archived. Complete or remove the schedule to clear it; remote: this app lost its connection.",
+      "Nothing was cleared. scheduled: their top-level thread has a schedule, and while it stands no thread under it can be archived. Complete or remove the schedule to clear it; remote: this app lost its connection.",
     );
   });
 

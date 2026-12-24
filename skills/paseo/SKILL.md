@@ -23,7 +23,7 @@ Choose `baseBranch` explicitly: `origin/main` selects the remote-tracking branch
 
 **`list_workspaces`** — list active workspaces, excluding background workspaces unless `includeBackground: true`.
 
-**`archive_workspace`** — `{ workspaceId }`. Archives the workspace, its agents, and its terminals. Local directories remain; Vorteo removes an owned worktree only after its final active workspace reference is archived.
+**`archive_workspace`** — `{ workspaceId, discardFiles? }`. Archives the workspace, its agents, and its terminals. Local directories remain; Vorteo removes an owned worktree only after its final active workspace reference is archived. It refuses, and names the files, when that would delete something that exists nowhere else, such as a `.env` file Git ignores. Ask the user before you retry with `discardFiles: true`.
 
 - Never declare a code task ready to archive until all changes are committed, merged into the intended integration branch (`main` unless specified), and verified pushed to `origin` (report committed, integrated, published, and deployed status separately; an explicit archive of unfinished work preserves incomplete work without claiming completion).
 - Before archiving, inspect staged, unstaged, and untracked changes, branch tip, and integration ancestry; preserve commits on a named branch and uncommitted files in a verified recovery artifact outside the removed worktree, recording recovery paths privately. Archive permission does not authorize publication.

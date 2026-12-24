@@ -76,7 +76,7 @@ const styles = StyleSheet.create((theme) => {
       alignItems: "center",
       gap: theme.spacing[2],
       borderWidth: 1,
-      borderColor: theme.colors.borderAccent,
+      borderColor: theme.colors.controlBorderAccent,
       backgroundColor: theme.colors.dropdownTriggerBackground,
     },
     // Hairline controls answer the pointer like the other framed controls.

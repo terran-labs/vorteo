@@ -43,7 +43,7 @@ describe("DevMigrationWizard model", () => {
         unremappedPathsCount: 3,
       }),
     ).toBe(
-      "2 project(s) matched existing Host projects · 1 workspace(s) folded into existing Host workspaces · 1 Dev system entry(ies) excluded (kept in the backup) · 3 container path(s) could not be remapped",
+      "2 project(s) matched existing Host projects · 1 thread(s) folded into existing Host threads · 1 Dev system entry(ies) excluded (kept in the backup) · 3 container path(s) could not be remapped",
     );
     expect(
       collectMigrationExcludableItems({

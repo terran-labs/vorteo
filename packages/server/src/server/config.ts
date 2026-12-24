@@ -542,6 +542,11 @@ function resolveThreadFolders(persisted: ReturnType<typeof loadPersistedConfig>)
   return persisted.daemon?.threadFolders !== false;
 }
 
+/** The Host runs saved graphs only when its configuration says `true`. */
+function resolveGraphRuns(persisted: ReturnType<typeof loadPersistedConfig>): boolean {
+  return persisted.daemon?.graphRuns === true;
+}
+
 function resolveBrowserToolsEnabled(persisted: ReturnType<typeof loadPersistedConfig>): boolean {
   return persisted.daemon?.browserTools?.enabled ?? false;
 }
@@ -587,6 +592,7 @@ function resolveStaticLoadConfigSettings(
     browserToolsEnabled: resolveBrowserToolsEnabled(persisted),
     autoArchiveAfterMerge: persisted.daemon?.autoArchiveAfterMerge ?? false,
     threadFolders: resolveThreadFolders(persisted),
+    graphRuns: resolveGraphRuns(persisted),
     appendSystemPrompt: resolveAppendSystemPrompt(persisted),
     ...resolveProfileLists(persisted),
     hostnames: mergeHostnames([
@@ -618,6 +624,7 @@ export type ResolvedDaemonSettings = Pick<
   | "git"
   | "autoArchiveAfterMerge"
   | "threadFolders"
+  | "graphRuns"
   | "enableTerminalAgentHooks"
   | "appendSystemPrompt"
   | "terminalProfiles"

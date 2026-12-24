@@ -6,6 +6,7 @@ import { Wrench, X } from "lucide-react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
 import {
+  SheetVisibleFrame,
   type ContextBridge,
   useIsolatedBottomSheetVisibility,
 } from "@/components/ui/isolated-bottom-sheet-modal";
@@ -69,37 +70,39 @@ export function OverviewToolCallGroupSheet({
       backdropOpacity={0.5}
       enablePanDownToClose
     >
-      <View style={styles.container} testID="tool-call-group-sheet">
-        <View style={styles.header}>
-          <View style={styles.headerLeft}>
-            <ThemedWrench size={20} uniProps={foregroundMapping} />
-            <Text
-              style={styles.headerTitle}
-              numberOfLines={2}
-              testID="tool-call-group-sheet-summary"
+      <SheetVisibleFrame>
+        <View style={styles.container} testID="tool-call-group-sheet">
+          <View style={styles.header}>
+            <View style={styles.headerLeft}>
+              <ThemedWrench size={20} uniProps={foregroundMapping} />
+              <Text
+                style={styles.headerTitle}
+                numberOfLines={2}
+                testID="tool-call-group-sheet-summary"
+              >
+                {summary}
+              </Text>
+            </View>
+            <Pressable
+              onPress={onClose}
+              style={styles.closeButton}
+              accessibilityRole="button"
+              accessibilityLabel={t("common.actions.close")}
+              testID="tool-call-group-sheet-close"
             >
-              {summary}
-            </Text>
+              <ThemedX size={20} uniProps={foregroundMutedMapping} />
+            </Pressable>
           </View>
-          <Pressable
-            onPress={onClose}
-            style={styles.closeButton}
-            accessibilityRole="button"
-            accessibilityLabel={t("common.actions.close")}
-            testID="tool-call-group-sheet-close"
+          <BottomSheetScrollView
+            ref={scrollRef}
+            style={styles.content}
+            onScroll={handleScroll}
+            onContentSizeChange={handleContentSizeChange}
           >
-            <ThemedX size={20} uniProps={foregroundMutedMapping} />
-          </Pressable>
+            <View style={styles.contentContainer}>{children}</View>
+          </BottomSheetScrollView>
         </View>
-        <BottomSheetScrollView
-          ref={scrollRef}
-          style={styles.content}
-          onScroll={handleScroll}
-          onContentSizeChange={handleContentSizeChange}
-        >
-          <View style={styles.contentContainer}>{children}</View>
-        </BottomSheetScrollView>
-      </View>
+      </SheetVisibleFrame>
     </ToolCallSheetModal>
   );
 }

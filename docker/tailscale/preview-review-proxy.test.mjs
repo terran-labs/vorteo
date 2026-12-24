@@ -239,7 +239,9 @@ test("discovers the review origin from the daemon lazily and retries after a nul
   let answer = null;
   const daemonRequests = [];
   const daemon = http.createServer((req, res) => {
-    daemonRequests.push(req.url);
+    // Count only the proxy's lookups: on a shared machine another program can
+    // call a port it used before, and that is not a lookup.
+    if (req.url.startsWith("/api/previews/")) daemonRequests.push(req.url);
     res.setHeader("content-type", "application/json");
     res.end(JSON.stringify({ origin: answer }));
   });
@@ -255,7 +257,8 @@ test("discovers the review origin from the daemon lazily and retries after a nul
       res.setHeader("content-type", "text/html");
       res.end(html);
     },
-    { reviewOrigin: null, resolveReviewOrigin, retryIntervalMs: 100 },
+    // Wide enough that a busy machine cannot drift past it between the first two requests.
+    { reviewOrigin: null, resolveReviewOrigin, retryIntervalMs: 1_000 },
   );
   const waitForLookups = async (count) => {
     while (daemonRequests.length < count) await new Promise((resolve) => setTimeout(resolve, 5));
@@ -269,7 +272,7 @@ test("discovers the review origin from the daemon lazily and retries after a nul
   assert.equal((await get(port, "/")).body.toString(), html);
   assert.equal(daemonRequests.length, 1);
 
-  await new Promise((resolve) => setTimeout(resolve, 120));
+  await new Promise((resolve) => setTimeout(resolve, 1_050));
   await get(port, "/"); // Starts the retry; this response may beat it.
   await waitForLookups(2);
   assert.equal((await get(port, "/")).body.toString(), html.replace("</head>", `${TAG}</head>`));

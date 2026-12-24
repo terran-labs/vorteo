@@ -289,8 +289,8 @@ const styles = StyleSheet.create((theme) => ({
     borderColor: theme.colors.foreground,
   },
   actionButtonSecondary: {
-    backgroundColor: "transparent",
-    borderColor: theme.colors.border,
+    backgroundColor: theme.appearance ? theme.colors.surface3 : "transparent",
+    borderColor: theme.colors.controlBorder,
   },
   actionButtonPressed: {
     opacity: 0.8,

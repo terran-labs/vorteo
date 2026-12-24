@@ -73,6 +73,13 @@ import { buildAgentPrompt } from "../prompt-attachments.js";
 import { normalizeClientMessageId, resolveClientMessageId } from "../../client-message-id.js";
 import { resolveRequiredProviderModel, type ResolvedProviderModel } from "../mcp-shared.js";
 import { resolveCreateAgentIntent } from "./intent.js";
+import {
+  launchStageOf,
+  logLaunchFailure,
+  markLaunchStage,
+  noteLaunchFailureStage,
+  type LaunchAttempt,
+} from "./launch-log.js";
 import { savedLabelsForFiling } from "../thread-folder-filing.js";
 import { assertProfileEnvironment, ProfileLaunchError, resolveProfileLaunch } from "./profile.js";
 import {
@@ -85,8 +92,10 @@ import { checkPresetFence } from "../lead-launch/fence.js";
 import { launchDelegationOff, linkedWorkers } from "../worker-limit.js";
 import {
   holdWorkerSpread,
+  placeByHeadroom,
   releaseWorkerSpread,
   spreadWorkerLaunch,
+  workerSpreadLedger,
   type WorkerSpread,
   type WorkerSpreadCandidate,
   type WorkerSpreadLedger,
@@ -215,6 +224,8 @@ export interface CreateAgentFromMcpInput {
   background?: boolean;
   kind: "mcp";
   profileId?: string;
+  /** Set only by daemon code: the thread must not start on this account. */
+  avoidProvider?: string;
   /**
    * Set only by schedule/service.ts for a run of a schedule that names a saved profile and holds
    * no quota reservation: the profile's order picks the account, and the account the schedule
@@ -332,6 +343,7 @@ interface ResolvedCreateAgent {
 /**
  * Carries source settings across an account move and fills omitted settings on a named profile.
  * Cross-family rescue maps the source settings through `profile-switch/cross-provider.ts`.
+ * Resolves to true when the thread keeps a model the target does not list.
  */
 async function applyProfileSwitchPreservation(input: {
   dependencies: CreateAgentCommandDependencies;
@@ -341,12 +353,13 @@ async function applyProfileSwitchPreservation(input: {
   preservation: SwitchPreservation;
   /** Set when account order chose the account: the routed account and model stand. */
   routing?: SwitchRouting;
-}): Promise<void> {
+}): Promise<boolean> {
   const { dependencies, config, resolved, settings, preservation, routing } = input;
   if (!routing && resolved.provider !== config.provider)
     throw new Error("The selected profile belongs to a different target account.");
   const rescueContext: CrossProviderRescueContext = {
     ...preservation.rescueContext,
+    sourceModel: preservation.sourceModel,
     sharedProviders: preservation.rescueContext?.sharedProviders ?? settings?.providers,
   };
   const sourceFamily = dependencies.agentManager.resolveStoredProviderFamily(
@@ -377,7 +390,7 @@ async function applyProfileSwitchPreservation(input: {
           resolved,
           preservation.settings.featureValues,
         );
-      await dependencies.agentManager.validateProfileSwitchSettings(
+      return dependencies.agentManager.validateProfileSwitchSettings(
         preservation.sourceProvider,
         {
           modeId: resolved.modeId,
@@ -389,22 +402,21 @@ async function applyProfileSwitchPreservation(input: {
         undefined,
         rescueContext,
       );
-      return;
     }
     Object.assign(resolved, structuredClone(preservation.settings));
-    await dependencies.agentManager.validateProfileSwitchSettings(
+    return dependencies.agentManager.validateProfileSwitchSettings(
       preservation.sourceProvider,
       preservation.settings,
       resolved,
       undefined,
       rescueContext,
     );
-    return;
   }
   // An ordinary owner switch to a named profile takes the routed line's settings.
   // An explained rescue still has to map the source settings across providers.
-  if (routing?.allowFamilyChange) return;
+  if (routing?.allowFamilyChange) return false;
   await applyCrossProviderRescue({ dependencies, config, resolved, preservation, rescueContext });
+  return false;
 }
 
 async function applyCrossProviderRescue(input: {
@@ -481,16 +493,16 @@ export async function resolveProfileSwitchConfig(
       resolved.toolAccess = "none";
   }
   // Profile defaults must not replace the source settings before validation or policy capture.
-  if (preservation) {
-    await applyProfileSwitchPreservation({
+  const keptModel =
+    preservation !== undefined &&
+    (await applyProfileSwitchPreservation({
       dependencies,
       config,
       resolved,
       settings,
       preservation,
       routing,
-    });
-  }
+    }));
   const created = await dependencies.providerSnapshotManager.resolveCreateConfig({
     cwd: resolved.cwd,
     provider: resolved.provider,
@@ -504,7 +516,7 @@ export async function resolveProfileSwitchConfig(
     modeId: created.modeId,
     featureValues: created.featureValues,
   };
-  await validateSharedLaunch(dependencies, sessionConfig);
+  await validateSharedLaunch(dependencies, sessionConfig, keptModel);
   // Check switch admission (including access ceiling) before captureLaunchPolicy can spawn a
   // draft skill-catalog session on the target provider.
   await admitTarget?.(sessionConfig);
@@ -603,11 +615,15 @@ export function namedProfileSwitchSettings(
 async function validateSharedLaunch(
   dependencies: CreateAgentCommandDependencies,
   config: AgentSessionConfig,
+  /** The switch check let the thread keep a model, and its level, that no account lists. */
+  keptModel = false,
 ): Promise<void> {
   if (config.profileLaunch?.configurationRevision === undefined) return;
   if (!dependencies.validateSharedConfiguration)
     throw new Error("Shared configuration validation is unavailable.");
-  const issues = await dependencies.validateSharedConfiguration(config);
+  const issues = (await dependencies.validateSharedConfiguration(config)).filter(
+    ({ path }) => !keptModel || (path[0] !== "model" && path[0] !== "thinkingOptionId"),
+  );
   if (issues.length) throw new Error(issues.map((issue) => issue.message).join(" "));
 }
 
@@ -665,6 +681,42 @@ function observeLaunchBindings(dependencies: CreateAgentCommandDependencies) {
 }
 
 export async function createAgentCommand(
+  dependencies: CreateAgentCommandDependencies,
+  input: CreateAgentCommandInput,
+): Promise<CreateAgentCommandResult> {
+  return createAndStartAgent(dependencies, input).catch((error: unknown) => {
+    logLaunchFailure(dependencies.logger, launchAttempt(input), error);
+    throw error;
+  });
+}
+
+function mcpLaunchPath(input: CreateAgentFromMcpInput): LaunchAttempt["path"] {
+  if (input.leadLaunch)
+    return input.leadLaunch.phase === "prepare" ? "request_lead_launch" : "lead_launch";
+  return input.scheduledProfile ? "schedule" : "create_agent";
+}
+
+/** Who asked for what, for the launch log. Never the prompt or title. */
+function launchAttempt(input: CreateAgentCommandInput): LaunchAttempt {
+  const stage = launchStageOf(input);
+  if (input.kind === "session")
+    return {
+      path: "session",
+      callerAgentId: input.nodeLaunch?.callerAgentId,
+      profileId: input.config.profileId,
+      provider: input.config.provider,
+      stage,
+    };
+  return {
+    path: mcpLaunchPath(input),
+    callerAgentId: input.callerAgentId,
+    profileId: input.profileId,
+    provider: input.provider,
+    stage,
+  };
+}
+
+async function createAndStartAgent(
   dependencies: CreateAgentCommandDependencies,
   input: CreateAgentCommandInput,
 ): Promise<CreateAgentCommandResult> {
@@ -741,9 +793,11 @@ async function admitAndCreateAgent(
 ) {
   if (input.kind === "mcp" && input.leadLaunch?.phase === "prepare")
     throw new Error("A lead launch preview never creates a thread.");
+  markLaunchStage(input, "fence");
   await fenceInheritedWorkerLaunch(dependencies, input);
   const admitted = await admitAgent(dependencies, input);
   if (input.kind === "mcp" && input.leadLaunch?.phase === "launch") {
+    markLaunchStage(input, "lead-confirmation");
     await assertConfirmedLeadLaunch(
       admitted.dependencies,
       input,
@@ -754,12 +808,14 @@ async function admitAndCreateAgent(
   const { resolved } = admitted;
   dependencies = admitted.dependencies;
   const nodeLaunch = profileNodeLaunch(dependencies, input);
+  markLaunchStage(input, "nodes");
   resolved.config = await applyProfileNodeSelection({
     config: resolved.config,
     launch: nodeLaunch,
     registry: dependencies.executionNodes,
     logger: dependencies.logger,
   });
+  markLaunchStage(input, "register");
   const snapshot = await dependencies.agentManager.createAgent(
     resolved.config,
     input.kind === "session" ? input.agentId : undefined,
@@ -793,6 +849,7 @@ async function admitAndCreateAgent(
       profileId: input.config.profileId,
       provider: snapshot.provider,
     });
+  markLaunchStage(input, "start");
   return { dependencies, resolved, snapshot };
 }
 
@@ -886,9 +943,13 @@ export async function prepareLeadLaunch(
   if (input.leadLaunch?.phase !== "prepare" || !input.workspaceId || input.worktree)
     throw new Error("A lead launch preview needs an existing workspace and no new worktree.");
   // A preview starts nothing, so it must not count against an account.
-  const { resolved } = await admitAgent(dependencies, input).finally(() =>
-    releaseWorkerSpread(input),
-  );
+  const { resolved } = await admitAgent(dependencies, input)
+    .catch((error: unknown) => {
+      // Alternatives are probed and dropped silently; the tool logs the one it reports.
+      noteLaunchFailureStage(error, launchStageOf(input));
+      throw error;
+    })
+    .finally(() => releaseWorkerSpread(input));
   return resolvedBinding(input, resolved);
 }
 
@@ -979,33 +1040,40 @@ async function admitAgent(
   input: CreateAgentCommandInput,
 ) {
   const bindings = observeLaunchBindings(dependencies);
+  markLaunchStage(input, "profile-admission");
   dependencies = await admitProfileDependencies(
     bindings.dependencies,
     input.kind === "session" ? input.config.profileId : input.profileId,
     input.kind !== "session" && launchesOnDefaultProfile(input),
   );
+  markLaunchStage(input, "resolve");
   const resolved =
     input.kind === "session"
       ? await resolveSessionCreateAgent(dependencies, input)
       : await resolveMcpCreateAgent(dependencies, input);
 
+  markLaunchStage(input, "validate");
   if (input.expectedQuotaModel && resolved.config.model !== input.expectedQuotaModel)
     throw new Error("The launch model changed after quota selection. Select the account again.");
   await validateSharedLaunch(dependencies, resolved.config);
+  markLaunchStage(input, "policy");
   await captureLaunchPolicy(dependencies, resolved.config, {
     requestedProfileId: input.kind === "session" ? input.config.profileId : input.profileId,
   });
 
+  markLaunchStage(input, "reserve");
   if (resolved.config.quotaReserve) {
     await dependencies.agentManager.checkQuotaReserveLaunch(resolved.config);
   }
   // A thread an agent or the daemon starts on a signed-out account would fail its first turn.
   // The owner's own new thread is not refused: they see the reconnect notice, and may be testing
   // the sign-in.
+  markLaunchStage(input, "sign-in");
   const startedForOwner = input.kind === "session" && input.origin !== "agent";
   if (!startedForOwner && dependencies.agentManager.isAccountSignedOut(resolved.config.provider))
     throw new WorkerLaunchRefusal(SIGNED_OUT_LAUNCH_MESSAGE, "signed-out");
 
+  markLaunchStage(input, "bindings");
   bindings.assertCurrent();
   return { dependencies, resolved };
 }
@@ -1437,11 +1505,20 @@ async function routeHelperProfile(
       ? workerSpreadFor(dependencies, settings, profile.provider, caller.provider)
       : null;
   holdWorkerSpread(input, spread);
+  const readFacts = spread?.readFacts ?? dependencies.readProfileRouteFacts;
+  const { avoidProvider } = input;
   const routed = await routeNewThreadProfile({
     config: { profileId: profile.id, provider: profile.provider },
     built,
     settings,
-    readFacts: spread?.readFacts ?? dependencies.readProfileRouteFacts,
+    readFacts:
+      readFacts && avoidProvider
+        ? (request) =>
+            readFacts({
+              ...request,
+              excludedAccounts: [...(request.excludedAccounts ?? []), avoidProvider],
+            })
+        : readFacts,
     readExclusions: (cwd) =>
       readProjectExclusions(settings, dependencies.installationSettingsReader, cwd),
     logger: dependencies.logger,
@@ -1648,10 +1725,61 @@ async function resolveMcpProfileInput(
     );
   const team = linkedWorkers(launch);
   if (caller && team) return await resolveTeamWorkerInput(dependencies, input, team, caller);
-  return (
-    (await routeHelperProfile(dependencies, input, caller, launch?.worker)) ??
-    resolvePinnedMcpProfile(dependencies, input, caller, launch?.worker, confirmedLead)
-  );
+  const routed = await routeHelperProfile(dependencies, input, caller, launch?.worker);
+  if (routed) return routed;
+  const named = await onAccountOfSwitchedOffType(dependencies, input, caller, launch?.worker);
+  return resolvePinnedMcpProfile(dependencies, named, caller, launch?.worker, confirmedLead);
+}
+
+/**
+ * A thread names a provider type and model with no profile, on an installation where that type
+ * is switched off because its accounts are separate providers ("claude" off, "claude-account-…"
+ * on). The launch goes to the usable account of that type with the most room for the model; a
+ * named account, a profile and a type that is on all stay as they were. Only the account is
+ * chosen here: every later check on the launch still runs against it.
+ */
+async function onAccountOfSwitchedOffType(
+  dependencies: CreateAgentCommandDependencies,
+  input: CreateAgentFromMcpInput,
+  caller: ManagedAgent | null,
+  worker: AgentProfile | undefined,
+): Promise<CreateAgentFromMcpInput> {
+  if (!caller || worker || input.profileId || input.leadLaunch || !input.provider) return input;
+  const settings = dependencies.getSharedProviderConfig?.();
+  const providers = settings?.providers ?? {};
+  const { provider: type, model } = resolveProviderModel(input.provider);
+  if (providers[type]?.enabled !== false || resolveProviderType(type, providers) !== type)
+    return input;
+  const account = await accountOfType(dependencies, input, settings, { type, model }, caller);
+  if (!account)
+    throw new WorkerLaunchRefusal(
+      `No ${type} account can start this worker right now. Pass a profileId from list_profiles, or an account id from list_providers with the model.`,
+      "no-account-of-type",
+    );
+  return { ...input, provider: model ? `${account}/${model}` : account };
+}
+
+/** The picker's usable account of a type with the most room per worker placed, else its own pick. */
+async function accountOfType(
+  dependencies: CreateAgentCommandDependencies,
+  /** The request as createAgentCommand received it: a failed launch gives its place back by it. */
+  launch: CreateAgentFromMcpInput,
+  settings: MutableDaemonConfig | undefined,
+  named: { type: string; model: string | undefined },
+  caller: ManagedAgent,
+): Promise<string | null> {
+  const choice = await dependencies.pickTeamWorkerAccount?.({
+    settings,
+    worker: { id: "provider-type", name: named.type, provider: named.type },
+    launchModel: named.model,
+    supervisorProvider: caller.provider,
+  });
+  if (!choice) return null;
+  const ledger = dependencies.workerSpread?.ledger ?? workerSpreadLedger;
+  const nowMs = (dependencies.workerSpread?.now ?? Date.now)();
+  const placed = choice.candidates ? placeByHeadroom(choice.candidates, ledger, nowMs) : null;
+  holdWorkerSpread(launch, placed);
+  return placed?.provider ?? choice.provider;
 }
 
 /** A launch that names its provider/model, or a supervisor's configured worker. */
@@ -1763,6 +1891,7 @@ async function resolveTeamWorkerInput(
     launchModel: worker.model,
     supervisorProvider: caller.provider,
     requestedProvider: requested?.provider,
+    avoidProvider: input.avoidProvider,
   });
   if (!choice.provider) {
     const reset = choice.earliestResetAt ? ` Earliest reset: ${choice.earliestResetAt}.` : "";

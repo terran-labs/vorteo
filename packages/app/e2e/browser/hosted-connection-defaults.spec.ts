@@ -42,7 +42,8 @@ for (const vortonMode of [false, true]) {
       .getByRole("button", { name: "Close", exact: true })
       .click();
     await page.getByTestId("welcome-open-settings").click();
-    // The sidebar also offers Add host; use the one in Environments > Connections.
+    await page.getByTestId("settings-section-connection").click();
+    // The sidebar also offers Add host; use the one in Host Connection.
     await page
       .getByTestId("settings-pane-environments.connections")
       .getByTestId("settings-add-host")

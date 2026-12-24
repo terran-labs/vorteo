@@ -13,7 +13,7 @@ import { UsageMeter } from "@/usage/meter";
 import { isWeb } from "@/constants/platform";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useTimeAgo } from "@/hooks/use-time-ago";
-import { hoverStyle } from "@/styles/hover";
+import { filledHoverStyle, hoverStyle } from "@/styles/hover";
 import type { Theme } from "@/styles/theme";
 import { openExternalUrl } from "@/utils/open-external-url";
 import {
@@ -1082,7 +1082,7 @@ const styles = StyleSheet.create((theme) => ({
   panel: {
     backgroundColor: theme.colors.surface1,
     borderWidth: 1,
-    borderColor: theme.colors.border,
+    borderColor: theme.colors.controlBorder,
     borderRadius: theme.borderRadius.xl,
     padding: theme.spacing[4],
     gap: theme.spacing[3],
@@ -1113,7 +1113,7 @@ const styles = StyleSheet.create((theme) => ({
     minWidth: 140,
     backgroundColor: theme.colors.surface1,
     borderWidth: 1,
-    borderColor: theme.colors.border,
+    borderColor: theme.colors.controlBorder,
     borderRadius: theme.borderRadius.xl,
     paddingHorizontal: theme.spacing[3],
     paddingVertical: theme.spacing[3],
@@ -1176,7 +1176,7 @@ const styles = StyleSheet.create((theme) => ({
   edgeContent: { paddingHorizontal: theme.spacing[4] },
   lane: {
     borderWidth: 1,
-    borderColor: theme.colors.border,
+    borderColor: theme.colors.controlBorder,
     borderRadius: theme.borderRadius.xl,
     backgroundColor: theme.colors.surface1,
     padding: theme.spacing[2],
@@ -1212,13 +1212,13 @@ const styles = StyleSheet.create((theme) => ({
   card: {
     borderWidth: 1,
     borderLeftWidth: 3,
-    borderColor: theme.colors.border,
+    borderColor: theme.colors.controlBorder,
     borderRadius: 10,
     backgroundColor: theme.colors.surface2,
     paddingVertical: theme.spacing[2],
     paddingHorizontal: 10,
     gap: theme.spacing[2],
-    ...hoverStyle({ borderColor: theme.colors.borderAccent }),
+    ...hoverStyle({ borderColor: theme.colors.controlBorderAccent }),
   },
   cardProject: {
     color: theme.colors.foregroundExtraMuted,
@@ -1253,7 +1253,8 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.spacing[1],
     borderRadius: theme.borderRadius.full,
     borderWidth: 1,
-    borderColor: theme.colors.border,
+    borderColor: theme.colors.controlBorder,
+    backgroundColor: theme.appearance ? theme.colors.surface2 : "transparent",
     paddingHorizontal: theme.spacing[2],
     paddingVertical: 2,
   },
@@ -1278,9 +1279,7 @@ const styles = StyleSheet.create((theme) => ({
     borderRadius: theme.borderRadius.md,
     backgroundColor: theme.colors.surface2,
   },
-  prioritizeButtonHover: hoverStyle({
-    backgroundColor: theme.colors.surface3,
-  }),
+  prioritizeButtonHover: filledHoverStyle(theme, theme.colors.surface3),
   prioritizeLabel: {
     color: theme.colors.foreground,
     fontSize: theme.fontSize.sm,

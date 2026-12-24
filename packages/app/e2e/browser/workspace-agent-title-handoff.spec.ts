@@ -115,7 +115,7 @@ test.describe("Workspace agent title handoff", () => {
         timeout: 15_000,
       });
       await expect(
-        page.getByText(/Loading agent title|Loading\.\.\./).filter({ visible: true }),
+        page.getByText(/Loading thread title|Loading\.\.\./).filter({ visible: true }),
       ).toHaveCount(0);
 
       const agentId = await waitForCreatedAgentId(workspace.client, {
@@ -138,7 +138,7 @@ test.describe("Workspace agent title handoff", () => {
       });
       await page.keyboard.press("Escape");
       await expect(
-        page.getByText(/Loading agent title|Loading\.\.\./).filter({ visible: true }),
+        page.getByText(/Loading thread title|Loading\.\.\./).filter({ visible: true }),
       ).toHaveCount(0);
 
       await workspace.client.updateAgent(agentId, { name: generatedTitle });

@@ -38,6 +38,8 @@ export interface AgentProfileRowProps {
   entries: readonly ProviderSnapshotEntry[] | undefined;
   isFirst: boolean;
   isLast: boolean;
+  /** Draw a rule above every row but the first. Off where spacing alone separates rows. */
+  divided?: boolean;
   disabled?: boolean;
   availabilityReason?: string | null;
   onEdit: (id: string) => void;
@@ -54,6 +56,7 @@ export function AgentProfileRow({
   entries,
   isFirst,
   isLast,
+  divided = true,
   disabled,
   availabilityReason,
   onEdit,
@@ -94,8 +97,8 @@ export function AgentProfileRow({
     [isDefault],
   );
   const rowStyle = useMemo(
-    () => [settingsStyles.row, isFirst ? null : settingsStyles.rowBorder, styles.row],
-    [isFirst],
+    () => [settingsStyles.row, isFirst || !divided ? null : settingsStyles.rowBorder, styles.row],
+    [isFirst, divided],
   );
 
   return (

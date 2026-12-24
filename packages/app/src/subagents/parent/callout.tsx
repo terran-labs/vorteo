@@ -75,7 +75,7 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.spacing[3],
     backgroundColor: theme.colors.surface1,
     borderWidth: theme.borderWidth[1],
-    borderColor: theme.colors.borderAccent,
+    borderColor: theme.colors.controlBorderAccent,
     borderRadius: theme.borderRadius["2xl"],
     padding: theme.spacing[3],
     paddingRight: { xs: theme.spacing[3], md: theme.spacing[4] },

@@ -16,6 +16,8 @@ export interface SettingsJumpTarget {
   anchorId?: string;
   /** Moves keyboard focus to the target once it is in view. */
   focus?: boolean;
+  /** Whether scrolling to the target animates. Defaults to true. */
+  animated?: boolean;
 }
 
 type Listener = (target: SettingsJumpTarget) => void;

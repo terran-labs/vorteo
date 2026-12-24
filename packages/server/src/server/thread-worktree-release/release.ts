@@ -12,7 +12,7 @@ import {
 } from "../workspace-archive-service.js";
 import type { WorkspaceGitRuntimeSnapshot } from "../workspace-git-service.js";
 import { isPaseoOwnedWorktreeCwd } from "../../utils/worktree.js";
-import { findWorktreeLoss, type WorktreeLoss } from "./ignored-files.js";
+import { findWorktreeLoss, type WorktreeLoss } from "../worktree-loss.js";
 
 // When the last unarchived thread working inside a Vorteo-made worktree is
 // archived, the worktree's changes are committed and pushed, and no ignored
@@ -330,14 +330,15 @@ async function checkAndRelease(input: {
   if (snapshot.git.aheadOfOrigin !== 0) {
     return kept("not-pushed", context);
   }
-  const loss = await findLoss({
+  // The error may name a file, so it stays at debug level.
+  const loss = await deps.findWorktreeLoss({
     worktree: worktree.cwd,
     mainCheckout: snapshot.git.mainRepoRoot,
-    deps,
-    context,
+    onError: (error) =>
+      log.debug({ err: error, workspaceId }, "Worktree files could not all be checked"),
   });
   if (loss) {
-    return kept(loss, context);
+    return kept(keptReasonForLoss(loss), context);
   }
 
   // A thread may have started, or the rule been turned off, while git and the files
@@ -352,24 +353,11 @@ async function checkAndRelease(input: {
   return archiveWorktree({ workspace, worktree, options, log, deps });
 }
 
-// Whatever cannot be listed, read or compared counts as lost. The error may name a file, so it
-// stays at debug level.
-async function findLoss(input: {
-  worktree: string;
-  mainCheckout: string | null;
-  deps: ReleaseDependencies;
-  context: { workspaceId: string; log: Logger };
-}): Promise<WorktreeLoss | null> {
-  const { worktree, mainCheckout, deps, context } = input;
-  try {
-    return await deps.findWorktreeLoss({ worktree, mainCheckout });
-  } catch (error) {
-    context.log.debug(
-      { err: error, workspaceId: context.workspaceId },
-      "Ignored files could not be checked",
-    );
-    return "ignored-files";
+function keptReasonForLoss(loss: WorktreeLoss): KeptReason {
+  if (loss.changedFiles.length > 0) {
+    return "dirty";
   }
+  return loss.detachedCommits > 0 ? "not-pushed" : "ignored-files";
 }
 
 async function archiveWorktree(input: {

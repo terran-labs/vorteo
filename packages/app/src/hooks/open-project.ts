@@ -90,7 +90,7 @@ export async function openProjectDirectly(
     return {
       ok: false,
       errorCode: null,
-      error: "Update the host to add projects without creating a workspace.",
+      error: "Update the host to add projects without creating a thread.",
     };
   }
 

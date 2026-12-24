@@ -10,7 +10,7 @@ import {
   openProjectViaDaemon,
 } from "../support/helpers/new-workspace";
 import { getServerId } from "../support/helpers/server-id";
-import { openSettingsHostSection } from "../support/helpers/settings";
+import { openSettingsHostSection, revealSettingsLocation } from "../support/helpers/settings";
 import { seedSidebarFooterPreferences } from "../support/helpers/sidebar-nav-settings";
 import { installUsageReportsFixture } from "../support/helpers/usage-reports";
 import { openUsage } from "../support/helpers/usage-login";
@@ -79,6 +79,7 @@ async function expectConnectedFixtureHome(page: Page) {
   }
   // Settings lists each host's version under Connected hosts without opening usage reports.
   await openSettings(page);
+  await revealSettingsLocation(page, "general.hosts");
   const host = page.getByTestId(`settings-host-version-${getServerId()}`);
   await expect(host).toBeVisible();
   await expect(host).toHaveText(expectedVersion);

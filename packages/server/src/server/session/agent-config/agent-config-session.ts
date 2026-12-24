@@ -128,6 +128,8 @@ export class AgentConfigSession {
     msg: Extract<SessionInboundMessage, { type: "set_agent_feature_request" }>,
   ): Promise<void> {
     const { agentId, featureId, value, requestId } = msg;
+    // Re-applying the thread's own profile is not an edit away from it, so the thread keeps it.
+    const edit = msg.keepProfile ? undefined : this.manualEditOptions();
     return this.applyConfigChange({
       agentId,
       requestId,
@@ -135,7 +137,7 @@ export class AgentConfigSession {
       logFields: { agentId, featureId, value, requestId },
       failureText: "Failed to set agent feature",
       run: async () => {
-        await this.operations.setFeature(agentId, featureId, value, this.manualEditOptions());
+        await this.operations.setFeature(agentId, featureId, value, edit);
         return undefined;
       },
       emitResponse: (payload) => this.host.emit({ type: "set_agent_feature_response", payload }),

@@ -109,7 +109,7 @@ test("changing environments prepares a draft without creating a workspace, and s
   await f.model.select("container");
   expect(f.model.getState().status).toBe("folder");
   expect(f.creations()).toBe(0);
-  await expect(f.model.prepare()).rejects.toThrow("Choose this workspace's folder");
+  await expect(f.model.prepare()).rejects.toThrow("Choose this thread's folder");
   f.model.chooseDirectory("/mnt/tree");
   expect(await f.model.prepare()).toEqual({ serverId: "container", workspaceId: "destination" });
   expect(f.membership()).toEqual({ key: "repo", name: "Repo", environmentOwner: f.owner });

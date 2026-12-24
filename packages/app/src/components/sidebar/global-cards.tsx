@@ -15,6 +15,7 @@ import {
   SidebarHeightContext,
   globalCardLayout,
   isSectionExpanded,
+  useGlobalCardsPresence,
   type GlobalCardKind,
 } from "./global-card-shell";
 import { SidebarSectionRule } from "./sidebar-separator";
@@ -166,6 +167,11 @@ export function SidebarGlobalCards({ onBeforeNavigate }: { onBeforeNavigate?: ()
     ],
   );
 
+  const exclusive = baseLayout.exclusive;
+  useLayoutEffect(() => {
+    useGlobalCardsPresence.setState({ shown, exclusive });
+  }, [exclusive, shown]);
+  useLayoutEffect(() => () => useGlobalCardsPresence.setState({ shown: new Set() }), []);
   const docked = useIsDockedChrome();
   const last = GLOBAL_CARD_KINDS.findLast((kind) => shown.has(kind));
   const endRuleShown = last ? scrolling.has(last) : false;

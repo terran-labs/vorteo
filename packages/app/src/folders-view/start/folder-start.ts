@@ -6,7 +6,8 @@ import { resolveForwardedFolder } from "@getpaseo/protocol/sidebar-folders";
 import type { SidebarFolderPlace } from "@getpaseo/protocol/sidebar-state";
 import type { StartFromFolder } from "@/folders-view/dialogs/start-from-folder";
 import type { SidebarStructure } from "@/folders-view/model/structure";
-import type { TreeState } from "@/folders-view/model/tree-wire";
+import { drawnFolderParents, type TreeState } from "@/folders-view/model/tree-wire";
+import { isSameDirectory } from "@/folders-view/settings/folder-directory";
 
 /** The tree folder a folder-mode sheet files its thread in; null files it at the top level. */
 export interface FolderStartTarget {
@@ -76,6 +77,8 @@ export function planFolderStart(input: {
   createsWorktree: boolean;
   /** The directory the sheet has selected; used when the folder resolves no place. */
   sheetDirectory: string;
+  /** The owner chose no project: with no place either, the thread starts in the node's home. */
+  noProject?: boolean;
   draftId: string;
   /** How many thread attempts from this sheet have failed. */
   attempt?: number;
@@ -92,6 +95,10 @@ export function planFolderStart(input: {
   if (launch === "related") return { route: "existing-workspace", labels: start.labels };
   if (input.createsWorktree) return { route: "create-workspace", labels: start.labels };
   const cwd = start.place.place?.path ?? input.sheetDirectory;
+  // A thread with neither a project nor a place gets its own record in the node's home folder.
+  if (cwd.length === 0 && input.noProject) {
+    return { route: "create-workspace", labels: start.labels };
+  }
   if (cwd.length === 0) return { route: "needs-directory" };
   const attempt = input.attempt ?? 0;
   return {
@@ -190,4 +197,110 @@ export function sheetComposerDirectory(input: {
   const createsWorktree = !input.multiplicity || input.isolation === "worktree";
   if (!createsWorktree && input.folderPlace !== null) return input.folderPlace;
   return input.selectedSourceDirectory ?? "";
+}
+
+/** The part of a project the sheet reads to find the one rooted at a directory. */
+interface DirectoryProject {
+  hosts: readonly { serverId: string; iconWorkingDir: string }[];
+}
+
+/**
+ * The project rooted at a directory on one daemon, matched as a folder's settings match theirs.
+ * A directory inside a project, or with no project yet, has none: the daemon finds or makes its
+ * record when the thread is created.
+ */
+export function projectAtDirectory<P extends DirectoryProject>(
+  projects: readonly P[],
+  place: SidebarFolderPlace,
+): P | null {
+  for (const project of projects) {
+    for (const host of project.hosts) {
+      if (isSameDirectory({ serverId: host.serverId, path: host.iconWorkingDir }, place)) {
+        return project;
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * What the sheet starts from. With the project screens shown, the project picked and its
+ * directory, as before. Without them the directory decides: the thread starts there, and the
+ * project is whichever is rooted there, never one the owner chose. No directory starts in the
+ * node's home.
+ */
+export function sheetStartTarget<P extends DirectoryProject>(input: {
+  projectScreensShown: boolean;
+  picker: { project: P | null; sourceDirectory: string | null };
+  /** Where the folder, the pick or the daemon's starting place resolved. */
+  startDirectory: string | null;
+  projects: readonly P[];
+  serverId: string;
+}): { project: P | null; sourceDirectory: string | null } {
+  if (input.projectScreensShown) return input.picker;
+  const { startDirectory, serverId } = input;
+  if (startDirectory === null) return { project: null, sourceDirectory: null };
+  return {
+    project: projectAtDirectory(input.projects, { serverId, path: startDirectory }),
+    sourceDirectory: startDirectory,
+  };
+}
+
+/**
+ * The directory a sheet with no project picker starts with as its pick: the root of the project
+ * its route names on the daemon it targets, else the route's directory on the route's own daemon.
+ * A route that names a folder has none, because the folder decides.
+ */
+export function routePickedPlace(input: {
+  routeFolderId: string | undefined;
+  serverId: string;
+  routeServerId: string;
+  routeProject: DirectoryProject | null;
+  routeDirectory: string | undefined;
+}): SidebarFolderPlace | null {
+  const { serverId } = input;
+  if (input.routeFolderId) return null;
+  const root = input.routeProject?.hosts.find((host) => host.serverId === serverId);
+  const path =
+    root?.iconWorkingDir ?? (serverId === input.routeServerId ? input.routeDirectory : undefined);
+  return path ? { serverId, path } : null;
+}
+
+/** The sheet's folder row for the top level. */
+export const NO_FOLDER_OPTION_ID = "no-folder";
+
+export interface SheetFolderOption {
+  id: string;
+  label: string;
+  /** The folders above, outermost first; absent at the top. */
+  description?: string;
+}
+
+/** The drawn folders a thread can be filed in, each under its parent, after the top level. */
+export function sheetFolderOptions(
+  tree: Pick<TreeState, "treeFolders" | "treeArchived">,
+  noFolderLabel: string,
+): SheetFolderOption[] {
+  const parents = drawnFolderParents(tree);
+  const children = new Map<string | null, string[]>();
+  for (const [id, parentId] of parents) {
+    children.set(parentId, [...(children.get(parentId) ?? []), id]);
+  }
+  const options: SheetFolderOption[] = [{ id: NO_FOLDER_OPTION_ID, label: noFolderLabel }];
+  function add(parentId: string | null, above: string[]): void {
+    const ids = (children.get(parentId) ?? []).sort((left, right) =>
+      tree.treeFolders[left].name.localeCompare(tree.treeFolders[right].name),
+    );
+    for (const id of ids) {
+      const { name } = tree.treeFolders[id];
+      options.push({
+        id,
+        label: name,
+        ...(above.length > 0 ? { description: above.join(" / ") } : {}),
+      });
+      add(id, [...above, name]);
+    }
+  }
+  add(null, []);
+  return options;
 }

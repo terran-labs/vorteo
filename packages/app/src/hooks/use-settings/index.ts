@@ -183,6 +183,16 @@ export function useStoredAppSettings(): AppSettings | null {
   return data ?? null;
 }
 
+// Reading the stored settings checks every field. Rows read them one by one as they appear, so the
+// last result serves everyone until the stored settings change.
+let lastRead: { data: AppSettings | undefined; settings: AppSettings } | null = null;
+function readSettings(data: AppSettings | undefined): AppSettings {
+  if (lastRead === null || lastRead.data !== data) {
+    lastRead = { data, settings: normalizeAppSettings(data) };
+  }
+  return lastRead.settings;
+}
+
 export function useAppSettings(): UseAppSettingsReturn {
   const queryClient = useQueryClient();
   const { data, isPending, error } = useQuery({
@@ -214,7 +224,7 @@ export function useAppSettings(): UseAppSettingsReturn {
       throw err;
     }
   }, [queryClient]);
-  const settings = useMemo(() => normalizeAppSettings(data), [data]);
+  const settings = useMemo(() => readSettings(data), [data]);
 
   return {
     settings,
