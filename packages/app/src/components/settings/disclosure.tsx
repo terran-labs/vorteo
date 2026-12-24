@@ -147,13 +147,15 @@ const styles = StyleSheet.create((theme) => ({
   heading: { flexGrow: 1, flexShrink: 1, minWidth: 100 },
   // The trigger is inset from the card's edges, so its hover and press fill is a rounded shape of
   // its own. The fill reaches a little past the text on the left; the text keeps the card's rail.
-  // The margin keeps the fill off the row dividers above and below; row height is unchanged.
+  // On wide layouts a margin keeps the fill off the row dividers above and below, with the padding
+  // reduced by the same amount so the row keeps its height. Narrow layouts keep the full-height
+  // target they had, the size a finger needs.
   trigger: {
     ...hoverStyle({ backgroundColor: theme.colors.hoverFill }),
     minHeight: { xs: 44, md: 44 + theme.spacing[1] * 2 },
     justifyContent: "center",
-    marginVertical: theme.spacing[1],
-    paddingVertical: { xs: theme.spacing[3], md: theme.spacing[1] },
+    marginVertical: { xs: 0, md: theme.spacing[1] },
+    paddingVertical: { xs: theme.spacing[4], md: theme.spacing[1] },
     paddingHorizontal: theme.spacing[2],
     marginLeft: -theme.spacing[2],
     borderRadius: theme.borderRadius.lg,

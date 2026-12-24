@@ -291,12 +291,12 @@ export const useSidebarViewStore = create<SidebarViewStoreState>()(
   ),
 );
 
-/** The two foldable lists of a floating sidebar: threads by status, and every thread in place. */
+/** The two lists a floating sidebar chooses between: threads by status, and every thread in place. */
 export type ThreadSection = "active" | "all";
 
 /**
- * Which of the two lists is open. The grouping is the only record of it, so exactly one is open
- * whatever was saved, and the sections cannot disagree with anything else that reads the grouping.
+ * Which of the two lists is open. The grouping is the only record of it, so exactly one is chosen
+ * whatever was saved, and the choice cannot disagree with anything else that reads the grouping.
  */
 export function openThreadSection(groupMode: SidebarGroupMode): ThreadSection {
   return readGroupMode(groupMode) === "status" ? "active" : "all";
@@ -306,13 +306,6 @@ export function showThreadSection(section: ThreadSection): void {
   const { groupMode, setGroupMode } = useSidebarViewStore.getState();
   if (openThreadSection(groupMode) !== section)
     setGroupMode(section === "active" ? "status" : "project");
-}
-
-/** Pressing a heading: a folded section opens, and the open one gives way to the other. */
-export function toggleThreadSection(section: ThreadSection): void {
-  const open = openThreadSection(useSidebarViewStore.getState().groupMode) === section;
-  const other = section === "active" ? "all" : "active";
-  showThreadSection(open ? other : section);
 }
 
 function emptyLabelFilter(): SidebarLabelFilter {

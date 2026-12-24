@@ -1,4 +1,8 @@
-import { isHostOnlyProviderDefinition, projectInstallationProviders } from "./providers.js";
+import {
+  isHostOnlyProviderDefinition,
+  planInstallationProviders,
+  type InstallationProviderSkip,
+} from "./providers.js";
 import type { ExecutionEnvironmentKind } from "@getpaseo/protocol/execution-installation";
 import { installationResourceRevision } from "./resource-bindings.js";
 import type { MutableDaemonConfig } from "@getpaseo/protocol/messages";
@@ -17,13 +21,6 @@ import { composeEnvironmentSystemPrompt, readUserSystemPrompt } from "./instruct
 import type { InstallationProvider } from "@getpaseo/protocol/installation-provider";
 import { localPrimaryConnection } from "./primary-connection.js";
 import { projectTimeZone } from "./time-zone.js";
-
-export class InstallationAccountBindingUnavailable extends Error {
-  constructor(readonly reference: string) {
-    super("The shared account needs a unique binding in this environment.");
-    this.name = "InstallationAccountBindingUnavailable";
-  }
-}
 
 /** Pick known policy values only. Never journal the daemon config or extension fields. */
 export function readInstallationSettings(
@@ -153,7 +150,11 @@ function projectedProviderDefinitions(
   return [...definitions];
 }
 
-export function projectInstallationSettings(
+/**
+ * The patch for one environment, with the provider definitions that could not be applied there.
+ * One provider or metadata entry that cannot bind never stops the rest of the settings.
+ */
+export function planInstallationSettings(
   settings: InstallationSettings,
   serverId: string,
   localConfig: MutableDaemonConfig,
@@ -166,17 +167,16 @@ export function projectInstallationSettings(
     environmentKind,
   );
   let effectiveProviders = localConfig.providers;
+  let skippedProviders: InstallationProviderSkip[] = [];
   if (projectedDefinitions) {
-    try {
-      effectiveProviders = projectInstallationProviders(
-        projectedDefinitions,
-        serverId,
-        localConfig.providers,
-        exclusions?.providerIds,
-      );
-    } catch {
-      throw new InstallationAccountBindingUnavailable("provider-definition");
-    }
+    const plan = planInstallationProviders(
+      projectedDefinitions,
+      serverId,
+      localConfig.providers,
+      exclusions?.providerIds,
+    );
+    effectiveProviders = plan.providers;
+    skippedProviders = plan.skipped;
   }
   const saved = localConfig.installationResourceBindings;
   const localTerminals = [
@@ -205,13 +205,18 @@ export function projectInstallationSettings(
     const excluded =
       providerExcluded || exclusions?.metadataProviderIds.includes(provider.provider);
     const availableId = localInstallationProvider(provider.provider, effectiveProviders);
-    // An excluded account can be disabled or physically removed. Its stable catalog
-    // binding still identifies the private metadata options to retain for recovery.
-    const localId = excluded ? (definition?.bindings[serverId] ?? availableId) : availableId;
-    return { provider, localId, excluded };
+    // The account has no usable local entry here, so it cannot generate metadata here. That
+    // never stops the other settings for this environment.
+    const unavailable = !excluded && availableId === null;
+    // An excluded account can be disabled or physically removed, and an unavailable one is
+    // missing. Its stable catalog binding still identifies the private metadata options to
+    // retain for recovery.
+    const localId =
+      excluded || unavailable ? (definition?.bindings[serverId] ?? availableId) : availableId;
+    return { provider, localId, excluded, unavailable };
   });
-  const retainedProviders = metadataProviders.flatMap(({ provider, localId, excluded }) => {
-    if (!excluded) return [];
+  const retained = metadataProviders.filter((entry) => entry.excluded || entry.unavailable);
+  const retainedProviders = retained.flatMap(({ provider, localId }) => {
     const choices = localProviders.filter((entry) => entry.provider === localId);
     const local =
       choices.find(
@@ -231,20 +236,25 @@ export function projectInstallationSettings(
     return projected;
   });
   const availableProviders = metadataProviders.filter((entry) => !entry.excluded);
-  const providers = availableProviders.map(({ provider, localId }) => {
-    if (localId === null) throw new InstallationAccountBindingUnavailable(provider.provider);
-    const localChoices = localProviders.filter((entry) => entry.provider === localId);
+  const providers = availableProviders.flatMap(({ provider, localId, unavailable }) => {
+    // An unavailable account keeps its place under its shared reference, which no local
+    // provider answers to, so it runs nowhere here. Dropping it instead could empty the list,
+    // and to the daemon an empty list means Automatic: metadata prompts would go to accounts
+    // the owner did not choose. With the entry kept, the owner's Manual choice stays Manual.
+    const target = unavailable ? provider.provider : localId;
+    if (target === null) return [];
+    const localChoices = localProviders.filter((entry) => entry.provider === target);
     const local =
       localChoices.find(
         (entry) =>
           entry.model === provider.model && entry.thinkingOptionId === provider.thinkingOptionId,
       ) ?? localChoices[0];
-    const projected = Object.assign({}, local, provider, { provider: localId });
+    const projected = Object.assign({}, local, provider, { provider: target });
     if (provider.model === undefined) delete projected.model;
     if (provider.thinkingOptionId === undefined) delete projected.thinkingOptionId;
-    return projected;
+    return [projected];
   });
-  return structuredClone({
+  const patch = structuredClone({
     ...(settings.browserTools
       ? { browserTools: { enabled: settings.browserTools.enabled && !exclusions?.browserTools } }
       : {}),
@@ -292,4 +302,21 @@ export function projectInstallationSettings(
     pluginsEnabled: settings.pluginsEnabled,
     terminalProfiles,
   });
+  return { patch, skippedProviders };
+}
+
+export function projectInstallationSettings(
+  settings: InstallationSettings,
+  serverId: string,
+  localConfig: MutableDaemonConfig,
+  installationInstructions = "",
+  environmentKind?: ExecutionEnvironmentKind,
+) {
+  return planInstallationSettings(
+    settings,
+    serverId,
+    localConfig,
+    installationInstructions,
+    environmentKind,
+  ).patch;
 }
