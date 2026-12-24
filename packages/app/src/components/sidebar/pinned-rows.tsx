@@ -24,9 +24,8 @@ import { useOptionalToast } from "@/contexts/toast-context";
 import { readSidebarViewMode, setSidebarViewMode } from "@/folders-view/directories/view-mode";
 import { FolderPlaceIcon } from "@/folders-view/list/folder-row";
 import { EDITS_PAUSED } from "@/folders-view/list/words";
-import { setFolderPinnedPatch } from "@/folders-view/model/actions";
 import { readTreeState } from "@/folders-view/model/tree-wire";
-import { isFolderSetupInFlight } from "@/folders-view/state/use-folder-setup";
+import { unpinFolder } from "@/folders-view/state/unpin-folder";
 import type { SidebarWorkspaceEntry } from "@/hooks/sidebar-workspaces-view-model";
 import {
   useSidebarThreadPinController,
@@ -35,7 +34,6 @@ import {
 import { useSidebarWorkspacePinController } from "@/hooks/use-sidebar-workspace-pin";
 import { useSidebarFocusStore } from "@/sidebar-focus/store";
 import { useSidebarFolderStore } from "@/sidebar-folders/store";
-import { commitSidebarPatch } from "@/sidebar-state/local";
 import { navigateToWorkspace } from "@/stores/navigation-active-workspace-store";
 import { useSessionStore } from "@/stores/session-store";
 import { useSidebarOrderStore } from "@/stores/sidebar-order-store";
@@ -275,14 +273,7 @@ function PinnedFolderRow({ group, name, onLongPress }: PlaceRowProps) {
   );
   const open = useCallback(() => openFolder(folderId), [folderId]);
   const unpin = useCallback(() => {
-    // The Host takes no folder edits while it sets the folders up.
-    if (isFolderSetupInFlight()) {
-      toast?.show(EDITS_PAUSED);
-      return;
-    }
-    const tree = readTreeState(useSidebarFolderStore.getState());
-    const patch = setFolderPinnedPatch(tree, { folderId, pinned: false });
-    if (patch) commitSidebarPatch(patch);
+    if (!unpinFolder(folderId)) toast?.show(EDITS_PAUSED);
   }, [folderId, toast]);
   return (
     <PinnedPlaceRow

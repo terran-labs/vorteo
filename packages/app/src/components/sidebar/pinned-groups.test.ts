@@ -1,8 +1,14 @@
 import { describe, expect, it } from "vitest";
 import type { SidebarWorkspaceEntry } from "@/hooks/use-sidebar-workspaces-list";
 import type { PinnedSidebarThread } from "@/hooks/use-sidebar-thread-pins";
-import { EMPTY_TREE_STATE } from "@/folders-view/model/tree-wire";
-import { folderPlace, groupPins, pinnedThreadPlaces, workspacePlace } from "./pinned-groups";
+import { EMPTY_TREE_STATE, treeFolderIdForSpace } from "@/folders-view/model/tree-wire";
+import {
+  folderPlace,
+  foldersBesideWorkspaces,
+  groupPins,
+  pinnedThreadPlaces,
+  workspacePlace,
+} from "./pinned-groups";
 
 function pinnedThread(agentId: string, project = "house"): PinnedSidebarThread {
   return {
@@ -21,6 +27,7 @@ function pinnedThread(agentId: string, project = "house"): PinnedSidebarThread {
   };
 }
 
+const workspace = { workspaceKey: "host:space", serverId: "host", workspaceId: "space" };
 const kitchenPlan = pinnedThread("kitchen-plan");
 const gardenPlan = pinnedThread("garden-plan");
 const kitchenTiles = pinnedThread("kitchen-tiles", "shop");
@@ -70,26 +77,41 @@ describe("the Pinned section by place", () => {
   });
 
   it("keeps a pinned workspace's row, with its pinned threads outside folders below it", () => {
-    const threads = [kitchenPlan, loose];
-    const kitchen = {
-      id: "kitchen",
-      name: "Kitchen",
+    const threads = [kitchenPlan, loose, gardenPlan];
+    const folder = (id: string) => ({
+      id,
+      name: id,
       parentId: null,
       createdAt: "2026-12-20T00:00:00.000Z",
-    };
+    });
+    // Setting the folders up made this one for the workspace and pinned it too.
+    const own = treeFolderIdForSpace("host", "space");
+    const labels = new Map([
+      [kitchenPlan, "kitchen"],
+      [gardenPlan, own],
+    ]);
     const groups = groupPins({
-      pinnedPlaces: [workspacePlace("host:space")],
+      pinnedPlaces: [
+        ...foldersBesideWorkspaces([folder(own)], [workspace]).map(({ id }) => folderPlace(id)),
+        workspacePlace("host:space"),
+      ],
       threads,
       placeOf: pinnedThreadPlaces({
         threads,
-        tree: { ...EMPTY_TREE_STATE, treeFolders: { kitchen } },
-        pinnedWorkspaces: new Map([["host:space", {}]]),
-        labelsOf: (thread) => (thread === kitchenPlan ? { "vorteo.folder-id": "kitchen" } : null),
+        tree: {
+          ...EMPTY_TREE_STATE,
+          treeFolders: { kitchen: folder("kitchen"), [own]: folder(own) },
+        },
+        pinnedWorkspaces: new Map([[workspace.workspaceKey, workspace]]),
+        labelsOf: (thread) => {
+          const label = labels.get(thread);
+          return label === undefined ? null : { "vorteo.folder-id": label };
+        },
       }),
       savedOrder: [],
     });
     expect(groups.map(({ place, pinned, threads: rows }) => [place.id, pinned, rows])).toEqual([
-      ["host:space", true, [loose]],
+      ["host:space", true, [loose, gardenPlan]],
       ["kitchen", false, [kitchenPlan]],
     ]);
   });

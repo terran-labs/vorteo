@@ -1,4 +1,8 @@
-import { applyStoredOrdering } from "@/hooks/sidebar-workspaces-view-model";
+import { spacesByFolderId } from "@/folders-view/dialogs/folder-menu-model";
+import {
+  applyStoredOrdering,
+  type SidebarWorkspaceEntry,
+} from "@/hooks/sidebar-workspaces-view-model";
 import type { PinnedSidebarThread } from "@/hooks/use-sidebar-thread-pins";
 import {
   drawnFolderParents,
@@ -28,6 +32,8 @@ export interface PinnedGroup {
 
 export const TOP_PLACE: PinnedPlace = { key: "top", kind: "top", id: "" };
 
+type PinnedWorkspace = Pick<SidebarWorkspaceEntry, "serverId" | "workspaceId" | "workspaceKey">;
+
 export function folderPlace(folderId: string): PinnedPlace {
   return { key: treeFolderEntry(folderId), kind: "folder", id: folderId };
 }
@@ -37,31 +43,46 @@ export function workspacePlace(workspaceKey: string): PinnedPlace {
 }
 
 /**
- * The folder each pinned thread is drawn in, by the folder list's own filing rule. A thread outside
- * every folder stands under its workspace while that is pinned too.
+ * The pinned folders that need a row of their own. Setting the folders up copies a workspace's pin
+ * onto the folder made for it, so while the workspace is pinned its row speaks for both.
+ */
+export function foldersBesideWorkspaces<T extends { id: string }>(
+  folders: readonly T[],
+  workspaces: readonly PinnedWorkspace[],
+): readonly T[] {
+  const spaces = spacesByFolderId(workspaces);
+  const beside = folders.filter((folder) => !spaces.has(folder.id));
+  return beside.length === folders.length ? folders : beside;
+}
+
+/**
+ * The folder each pinned thread is drawn in, by the folder list's own filing rule. While its
+ * workspace is pinned, a thread leaves it only for the folder its own label names.
  */
 export function pinnedThreadPlaces(input: {
   threads: readonly PinnedSidebarThread[];
   tree: TreeState;
   /** The pinned workspaces, by workspace key. */
-  pinnedWorkspaces: ReadonlyMap<string, unknown>;
+  pinnedWorkspaces: ReadonlyMap<string, PinnedWorkspace>;
   labelsOf: (thread: PinnedSidebarThread) => Readonly<Record<string, string>> | null | undefined;
 }): (thread: PinnedSidebarThread) => PinnedPlace {
   const drawn = drawnFolderParents(input.tree);
+  const spaces = spacesByFolderId(input.pinnedWorkspaces.values());
   return (thread) => {
+    const inPinned = input.pinnedWorkspaces.has(thread.workspaceKey);
     const folderId = resolveThreadFolder(
       {
         labels: input.labelsOf(thread),
         serverId: thread.serverId,
-        spaceId: thread.workspaceId,
-        projectKey: thread.projectViewKey,
+        spaceId: inPinned ? null : thread.workspaceId,
+        projectKey: inPinned ? null : thread.projectViewKey,
       },
       input.tree,
     );
+    const space = folderId === null ? undefined : spaces.get(folderId);
+    if (space) return workspacePlace(space.workspaceKey);
     if (folderId !== null && drawn.has(folderId)) return folderPlace(folderId);
-    return input.pinnedWorkspaces.has(thread.workspaceKey)
-      ? workspacePlace(thread.workspaceKey)
-      : TOP_PLACE;
+    return inPinned ? workspacePlace(thread.workspaceKey) : TOP_PLACE;
   };
 }
 

@@ -5,12 +5,13 @@ import { StyleSheet } from "react-native-unistyles";
 import { shallow, useShallow } from "zustand/shallow";
 import { TaskCardIcon } from "@/agent-stream/task-card-icon";
 import { PinnedRows } from "@/folders-view/list/pinned-rows";
-import type { TreeFolder } from "@/folders-view/model/tree-wire";
+import { treeFolderIdForSpace, type TreeFolder } from "@/folders-view/model/tree-wire";
 import type { SidebarWorkspaceEntry } from "@/hooks/sidebar-workspaces-view-model";
 import { usePinnedSidebarThreads, type PinnedSidebarThread } from "@/hooks/use-sidebar-thread-pins";
 import { useSidebarFolderStore } from "@/sidebar-folders/store";
 import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
 import { GlobalCard } from "./global-card-shell";
+import { foldersBesideWorkspaces } from "./pinned-groups";
 import { PinnedGroups } from "./pinned-rows";
 import { useOptionalSidebarModel } from "./sidebar-model";
 import { SidebarInsetContext, SidebarSectionRule } from "./sidebar-separator";
@@ -57,23 +58,29 @@ export function GlobalPinnedCard({
   const workspaceEntriesByKey = sidebarModel?.workspaceEntriesByKey ?? EMPTY_WORKSPACE_ENTRIES;
   const pinnedThreads = usePinnedSidebarThreads(workspaceEntriesByKey);
   const pinnedFolders = usePinnedSidebarFolders();
-  const pinnedWorkspaces = useMemo(() => {
-    const pinnedChats = sidebarModel?.pinnedGroups.pinnedChats ?? [];
-    if (pinnedChats.length === 0) return [];
-    // Flat rows leave out a workspace that a pinned thread already speaks for.
-    const spokenFor = new Set(endRule ? [] : pinnedThreads.map((thread) => thread.workspaceKey));
-    const entries: SidebarWorkspaceEntry[] = [];
-    for (const chat of pinnedChats) {
-      const entry = workspaceEntriesByKey.get(chat.workspaceKey);
-      if (entry && !spokenFor.has(entry.workspaceKey)) entries.push(entry);
-    }
-    return entries;
-  }, [endRule, pinnedThreads, sidebarModel?.pinnedGroups.pinnedChats, workspaceEntriesByKey]);
+  const pinnedChats = sidebarModel?.pinnedGroups.pinnedChats;
+  const { folders, workspaces } = useMemo(() => {
+    const entries = (pinnedChats ?? []).flatMap(
+      (chat) => workspaceEntriesByKey.get(chat.workspaceKey) ?? [],
+    );
+    const beside = foldersBesideWorkspaces(pinnedFolders, entries);
+    if (endRule) return { folders: beside, workspaces: entries };
+    // A flat list leaves out a workspace that a pinned thread of it speaks for, unless the
+    // workspace also speaks for its own pinned folder.
+    const withPinnedThread = new Set(pinnedThreads.map((thread) => thread.workspaceKey));
+    const folderIds = new Set(pinnedFolders.map((folder) => folder.id));
+    const listed = entries.filter(
+      ({ serverId, workspaceId, workspaceKey }) =>
+        !withPinnedThread.has(workspaceKey) ||
+        folderIds.has(treeFolderIdForSpace(serverId, workspaceId)),
+    );
+    return { folders: beside, workspaces: listed };
+  }, [endRule, pinnedChats, pinnedFolders, pinnedThreads, workspaceEntriesByKey]);
   return (
     <PinnedCard
       threads={pinnedThreads}
-      folders={pinnedFolders}
-      workspaces={pinnedWorkspaces}
+      folders={folders}
+      workspaces={workspaces}
       onBeforeNavigate={onBeforeNavigate}
       endRule={endRule}
     />
@@ -92,7 +99,7 @@ interface PinnedCardProps {
 function samePins(left: PinnedCardProps, right: PinnedCardProps): boolean {
   return (
     left.threads === right.threads &&
-    left.folders === right.folders &&
+    shallow(left.folders, right.folders) &&
     shallow(left.workspaces, right.workspaces) &&
     left.onBeforeNavigate === right.onBeforeNavigate &&
     left.endRule === right.endRule

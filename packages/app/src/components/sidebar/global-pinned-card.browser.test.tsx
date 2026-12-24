@@ -11,6 +11,7 @@ import { usePanelStore } from "@/stores/panel-store";
 import { useSessionStore, type Agent } from "@/stores/session-store";
 import { EMPTY_SIDEBAR_FOLDER_STATE, useSidebarFolderStore } from "@/sidebar-folders/store";
 import { useSidebarFocusStore } from "@/sidebar-focus/store";
+import { treeFolderIdForSpace } from "@/folders-view/model/tree-wire";
 import { FolderSidebarProvider } from "@/folders-view/state/folder-sidebar-provider";
 import {
   createSidebarWorkspaceEntry,
@@ -42,7 +43,10 @@ vi.mock("expo-router", () => {
   };
 });
 
-const updateAgent = vi.hoisted(() => vi.fn(async () => undefined));
+const { updateAgent, setWorkspacePinned } = vi.hoisted(() => ({
+  updateAgent: vi.fn(async () => undefined),
+  setWorkspacePinned: vi.fn(async () => undefined),
+}));
 
 vi.mock("@/runtime/host-runtime", () => ({
   getHostRuntimeStore: () => {
@@ -55,7 +59,7 @@ vi.mock("@/runtime/host-runtime", () => ({
       subscribeAll: () => unsubscribe,
       subscribeHostList: () => unsubscribe,
       acquireDirectoryDemand: () => unsubscribe,
-      getClient: () => ({ updateAgent }),
+      getClient: () => ({ updateAgent, setWorkspacePinned }),
     };
   },
   getHostRuntimeConnectionStatusSince: () => null,
@@ -83,7 +87,7 @@ const model = vi.hoisted(() => {
   return {
     allProjects: [],
     projects: [],
-    pinnedGroups: { pinnedChats: [] },
+    pinnedGroups: { pinnedChats: [] as SidebarWorkspaceEntry[] },
     workspaceEntriesByKey: spaces,
     allWorkspaceEntriesByKey: spaces,
   };
@@ -129,6 +133,7 @@ afterEach(async () => {
   useSessionStore.setState({ sessions: initialSessions });
   usePinnedThreadOptimisticStore.getState().reset();
   model.workspaceEntriesByKey.clear();
+  model.pinnedGroups.pinnedChats = [];
   usePanelStore.setState({ supportingCardExpanded: initialExpanded });
   vi.clearAllMocks();
 });
@@ -168,19 +173,19 @@ function rightClick(element: Element): Promise<MouseEvent> {
   });
 }
 
-async function renderSidebarTop(threads: Agent[] = []) {
+async function renderSidebarTop(threads: Agent[] = [], pinnedFolderId = "folder-1") {
   await page.viewport(1280, 800);
   useSidebarFolderStore.setState({
     ...EMPTY_SIDEBAR_FOLDER_STATE,
     treeFolders: {
-      "folder-1": {
-        id: "folder-1",
+      [pinnedFolderId]: {
+        id: pinnedFolderId,
         name: "Release work",
         parentId: null,
         createdAt: "2026-12-20T00:00:00.000Z",
       },
     },
-    treePinned: { "folder-1": true },
+    treePinned: { [pinnedFolderId]: true },
   });
   const askingAgent = thread("agent-1", {
     title: "Check deploy",
@@ -198,10 +203,13 @@ async function renderSidebarTop(threads: Agent[] = []) {
       },
     ],
   });
+  useSessionStore.getState().initializeSession("host-1", null);
+  const session = useSessionStore.getState().sessions["host-1"]!;
   useSessionStore.setState({
     sessions: {
       ...initialSessions,
       "host-1": {
+        ...session,
         agents: new Map([askingAgent, ...threads].map((agent) => [agent.id, agent])),
         hasHydratedAgents: true,
         agentDetails: new Map(),
@@ -397,6 +405,23 @@ test("right click on a pinned folder offers Unpin, which takes it out of Pinned"
 
   await page.getByTestId("global-pinned-folder-context-folder-1-unpin").click();
   await expect.poll(() => useSidebarFolderStore.getState().treePinned?.["folder-1"]).not.toBe(true);
+});
+
+test("a workspace pinned with its own folder is listed once, and Unpin clears both pins", async () => {
+  const pinned = { ...space, pinnedAt: "2026-12-20T00:00:00.000Z" };
+  model.workspaceEntriesByKey.set(space.workspaceKey, pinned);
+  model.pinnedGroups.pinnedChats = [pinned];
+  const ownFolder = treeFolderIdForSpace("host-1", "ws-1");
+  await renderSidebarTop([], ownFolder);
+
+  const row = page.getByTestId("global-pinned-workspace-host-1:ws-1");
+  await expect.element(row).toBeVisible();
+  expect(page.getByTestId(`global-pinned-folder-${ownFolder}`).query()).toBeNull();
+
+  await rightClick(row.element());
+  await page.getByTestId("global-pinned-workspace-context-host-1:ws-1-unpin").click();
+  await expect.poll(() => setWorkspacePinned.mock.calls).toEqual([["ws-1", false]]);
+  expect(useSidebarFolderStore.getState().treePinned?.[ownFolder]).not.toBe(true);
 });
 
 test("a pinned thread counts the threads it started without folding them out, and right click unpins it", async () => {
