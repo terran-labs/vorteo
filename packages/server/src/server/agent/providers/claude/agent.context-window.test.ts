@@ -136,8 +136,8 @@ test.each([
 test("completed turns use the active model's window after switching both ways", async () => {
   const haiku = "claude-haiku-4-5";
   const opus = "claude-opus-5-5";
-  // A window is known before a turn completes only once the daemon has observed it.
-  recordObservedClaudeContextWindow(haiku, 200_000);
+  // A window is known before a turn completes only once the daemon has observed it. Haiku's is
+  // learned from the first turn's result and must be remembered for the third.
   recordObservedClaudeContextWindow(opus, 1_000_000);
   const client = new ClaudeAgentClient({
     logger: createTestLogger(),
@@ -158,19 +158,18 @@ test("completed turns use the active model's window after switching both ways", 
     model: haiku,
   });
   try {
-    for (const [model, limit] of [
-      [haiku, 200_000],
-      [opus, 1_000_000],
-      [haiku, 200_000],
+    for (const [model, liveLimit, limit] of [
+      [haiku, undefined, 200_000],
+      [opus, 1_000_000, 1_000_000],
+      [haiku, 200_000, 200_000],
     ] as const) {
       await session.setModel(model);
       const events = await collectSessionTurnEvents(session, "OK");
-      expect(events).toContainEqual(
-        expect.objectContaining({
-          type: "usage_updated",
-          usage: expect.objectContaining({ contextWindowMaxTokens: limit }),
-        }),
-      );
+      expect(
+        events
+          .filter((event) => event.type === "usage_updated")
+          .map((event) => event.usage.contextWindowMaxTokens),
+      ).toEqual([liveLimit, liveLimit]);
       expect(events).toContainEqual(
         expect.objectContaining({
           type: "turn_completed",

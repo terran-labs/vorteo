@@ -2421,11 +2421,10 @@ test("a pre-write host budget rejection leaves sibling routes connected", async 
   ]);
 }, 30000);
 
-// An archived thread refuses the prompt instead (agent_archived, covered in mcp-server.test.ts).
-test(
-  "remote prompt to a closed agent reports its new turn instead of stale closure",
+test.each([false, true])(
+  "remote prompt to a closed agent (archived=%s) reports its new turn, or is refused when archived",
   { timeout: 30000 },
-  async () => {
+  async (archived) => {
     const parentPrompts: string[] = [];
     const started = Promise.withResolvers<void>();
     const finish = Promise.withResolvers<void>();
@@ -2459,8 +2458,10 @@ test(
       config: { provider: "claude/claude-test", modeId: "full-access" },
       title: "Closed target",
     });
-    await b.daemon.agentManager.closeAgent(child.id);
-    expect((await destination.client.fetchAgent(child.id))?.agent.status).toBe("closed");
+    if (archived) await child.archive();
+    else await b.daemon.agentManager.closeAgent(child.id);
+    const before = (await destination.client.fetchAgent(child.id))?.agent;
+    expect(before?.status).toBe("closed");
     const mcp = new Client({ name: "closed-target-caller", version: "1" });
     await mcp.connect(
       new StreamableHTTPClientTransport(
@@ -2472,6 +2473,17 @@ test(
       name: "send_agent_prompt",
       arguments: { serverId: remoteId, agentId: child.id, prompt: "Finish the new task" },
     });
+    if (archived) {
+      // The destination refuses a prompt from another host and leaves the thread archived.
+      expect(result.isError).toBe(true);
+      expect(JSON.stringify(result.content)).toMatch(/archived/i);
+      expect(typeof before?.archivedAt).toBe("string");
+      expect((await destination.client.fetchAgent(child.id))?.agent).toMatchObject({
+        status: "closed",
+        archivedAt: before?.archivedAt,
+      });
+      return;
+    }
     expect(result.isError).not.toBe(true);
     expect(result.structuredContent).toMatchObject({ deliveryStatus: "queued", status: "closed" });
     await started.promise;
