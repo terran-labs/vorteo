@@ -27,6 +27,7 @@ import {
   type FactoryEscalation,
   type FactoryOwnerAnswer,
 } from "./owner-answer";
+import { pollingInterval } from "@/runtime/polling";
 
 export function FactoryOwnerAnswerPanel({ entries }: { entries: readonly FactoryScopeEntry[] }) {
   const hostId = installationHostServerId(readExecutionInstallation());
@@ -53,7 +54,7 @@ function ProjectOwnerQuestions({ entry }: { entry: FactoryScopeEntry }) {
     queryKey,
     enabled: !!plugin && connected,
     queryFn: () => boundedFactoryRead(() => loadFactoryOwnerStatus(plugin!.invoke, projectId)),
-    refetchInterval: 30_000,
+    refetchInterval: pollingInterval({ activeMs: 30_000, idleMs: 300_000 }),
     retry: false,
   });
   const mutation = useMutation({

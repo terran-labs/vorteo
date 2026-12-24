@@ -28,6 +28,7 @@ import { useSystemAdapter } from "./use-system-adapter";
 import type { SystemAction } from "./system-status-model";
 import { currentSystemRestarts, type SystemTarget } from "./system-adapter-model";
 import { useOnHealthCardReveal } from "@/execution-installation/health-cards";
+import { pollingInterval } from "@/runtime/polling";
 type Adapter = ReturnType<typeof useSystemAdapter>;
 const snaps = ["90%"];
 const fullStatusHeader = { title: "Full status" };
@@ -146,7 +147,7 @@ function EnvironmentDetails({
       Boolean(client) &&
       info?.features?.daemonStatusRpc === true,
     staleTimeMs: 5000,
-    refetchInterval: 5000,
+    refetchInterval: pollingInterval({ activeMs: 5000, idleMs: 60_000 }),
     retry: false,
     queryFn: async () => {
       if (!client) throw new Error("Reconnect to read status");
