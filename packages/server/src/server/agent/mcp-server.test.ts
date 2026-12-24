@@ -4156,6 +4156,78 @@ describe("create_agent MCP tool", () => {
     expect(spies.agentManager.createAgent).not.toHaveBeenCalled();
   });
 
+  it("logs a create_agent call the input check refuses by field name only, over MCP and direct", async () => {
+    const { agentManager, agentStorage, spies } = createTestDeps();
+    spies.agentManager.getAgent.mockReturnValue({
+      id: "parent-agent",
+      config: {},
+      cwd: existingCwd,
+      workspaceId: "wks_parent",
+      provider: "codex",
+      currentModeId: "full-access",
+      labels: {},
+    } as ManagedAgent);
+    const records: unknown[] = [];
+    const recording: ReturnType<typeof createTestLogger> = Object.assign(
+      Object.create(createTestLogger()),
+      {
+        warn: (fields: { event?: string }) => {
+          if (fields.event === "launch_refused") records.push(fields);
+        },
+        child: () => recording,
+      },
+    );
+    const options = {
+      agentManager,
+      agentStorage,
+      providerSnapshotManager: createOpenCodeManager().manager,
+      callerAgentId: "parent-agent",
+      logger: recording,
+    };
+    const refused = {
+      event: "launch_refused",
+      path: "create_agent",
+      callerAgentId: "parent-agent",
+      requestedProfileId: null,
+      requestedProvider: null,
+      stage: "request",
+      refusalCode: null,
+      errorName: "PaseoToolInputError",
+    };
+    const badTypes = { title: 7, initialPrompt: "secret-prompt", provider: "secret-provider" };
+    const unknownField = {
+      title: "secret-title",
+      initialPrompt: "secret-prompt",
+      provider: "codex/gpt-5.4",
+      background: false,
+      "secret text as a key": 1,
+    };
+
+    // The MCP SDK checks input before the tool runs, and its answer to the thread stays its own.
+    const client = await connectInMemoryMcpClient(await createAgentMcpServer(options));
+    const answer = await client.callTool({ name: "create_agent", arguments: badTypes });
+    expect(answer.isError).toBe(true);
+    expect(JSON.stringify(answer.content)).toContain("Input validation error");
+    await client.close();
+    expect(records).toEqual([
+      { ...refused, refusalMessage: expect.stringMatching(/^Input check refused: .*title/) },
+    ]);
+
+    // Providers with their own tool bridge call the catalog, which checks the input itself.
+    records.length = 0;
+    const catalog = createPaseoToolCatalog(options);
+    await expect(catalog.executeTool("create_agent", badTypes)).rejects.toThrow();
+    await expect(catalog.executeTool("create_agent", unknownField)).rejects.toThrow(
+      /Unrecognized key/,
+    );
+    expect(records).toEqual([
+      { ...refused, refusalMessage: expect.stringMatching(/^Input check refused: .*title/) },
+      { ...refused, refusalMessage: "Input check refused: background, (unnamed field)" },
+    ]);
+    expect(JSON.stringify(records)).not.toContain("secret");
+    expect(spies.agentManager.createAgent).not.toHaveBeenCalled();
+  });
+
   it("rejects background from caller agents and defaults notify-on-finish on", async () => {
     const { agentManager, agentStorage, spies } = createTestDeps();
     spies.agentManager.getAgent.mockReturnValue({
