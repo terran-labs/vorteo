@@ -87,6 +87,12 @@ export interface FinishSubscriptions {
     input: Omit<FinishSubscription, "id">,
     pendingDispatch?: boolean,
   ): Promise<FinishRegistration>;
+  /**
+   * Ends the watches a parent holds on this local child because it created it, as soon as the
+   * child is detached. True when one was removed. An outcome already held for delivery stays:
+   * the child reached it while it was still the parent's.
+   */
+  removeParentOwned(childAgentId: string): Promise<boolean>;
   close(options?: { settleTerminalDeliveries?: boolean }): Promise<void>;
 }
 interface Watch {
@@ -535,6 +541,24 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
         else registering.delete(input.callerAgentId);
       });
     },
+    removeParentOwned: (childAgentId) =>
+      serialize(async () => {
+        let removed = false;
+        for (const group of watches.values()) {
+          for (const watch of group) {
+            const first = watch.records[0]!;
+            if (first.childAgentId !== childAgentId || first.serverId || watch.captured) continue;
+            const owned = watch.records.filter((record) => record.requireParentOwnership === true);
+            if (!owned.length) continue;
+            for (const record of owned) await deps.store.remove(record.id);
+            removed = true;
+            // A watch that also carries a prompt's own registration keeps following for it.
+            if (owned.length === watch.records.length) stop(watch, group);
+            else watch.records = watch.records.filter((record) => !owned.includes(record));
+          }
+        }
+        return removed;
+      }),
     async close(options) {
       closed = true;
       await mutations;

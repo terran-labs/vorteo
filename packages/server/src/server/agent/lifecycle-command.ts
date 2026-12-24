@@ -1,6 +1,11 @@
 import { nodeParent } from "./node-sharing.js";
 import type { Logger } from "pino";
-import { getParentAgentIdFromLabels } from "@getpaseo/protocol/agent-labels";
+import {
+  getParentAddressFromLabels,
+  getParentAgentIdFromLabels,
+} from "@getpaseo/protocol/agent-labels";
+
+import { AgentAttachRefusal } from "./agent-attach-refusal.js";
 
 import {
   AgentRunCancellationError,
@@ -51,6 +56,12 @@ export interface LifecycleAgentManager {
     live: boolean;
     previousParentAgentId: string | null;
   }>;
+  attachAgent(
+    agentId: string,
+    parent: { agentId: string; serverId?: string },
+  ): Promise<{ record: StoredAgentRecord; live: boolean; attached: boolean }>;
+  removeParentWatch(childAgentId: string): Promise<boolean>;
+  restoreParentWatch(parentAgentId: string, childAgentId: string): Promise<boolean>;
   notifyAgentState(agentId: string): void;
   setAgentMode(
     agentId: string,
@@ -634,6 +645,8 @@ export interface DetachAgentResult {
   record: StoredAgentRecord;
   live: boolean;
   previousParentAgentId: string | null;
+  /** The former parent's finish watch on this thread was removed with the detach. */
+  removedParentSubscription: boolean;
 }
 
 export async function detachAgentCommand(
@@ -641,10 +654,129 @@ export async function detachAgentCommand(
   agentId: string,
 ): Promise<DetachAgentResult> {
   const result = await dependencies.agentManager.detachAgent(agentId);
+  // The watch reported to a parent that no longer has this thread; end it now, not at the
+  // thread's next outcome.
+  const removedParentSubscription = result.previousParentAgentId
+    ? await dependencies.agentManager.removeParentWatch(agentId)
+    : false;
   return {
     agentId,
     ...result,
+    removedParentSubscription,
   };
+}
+
+export interface AttachAgentInput {
+  agentId: string;
+  parentAgentId: string;
+  /** Register the parent's finish watch again, as the create that made the thread did. */
+  subscribe?: boolean;
+  /** This daemon's id, written as the parent's server as create writes it. */
+  serverId?: string;
+}
+
+export interface AttachAgentResult {
+  agentId: string;
+  record: StoredAgentRecord;
+  live: boolean;
+  /** False when the thread was already under this parent. */
+  attached: boolean;
+  /** The parent's finish watch was registered again. */
+  subscribed: boolean;
+}
+
+/** Parent links followed upward from the new parent before the chain is refused as a loop. */
+const MAX_ATTACH_ANCESTORS = 32;
+
+interface AttachThread {
+  labels: Record<string, string>;
+  createdByAgentId: string | null;
+  archived: boolean;
+}
+
+/** A thread this daemon holds, loaded or stored. Internal helpers are not threads. */
+async function loadAttachThread(
+  dependencies: Pick<AgentLifecycleCommandDependencies, "agentManager" | "agentStorage">,
+  agentId: string,
+): Promise<AttachThread | null> {
+  const live = dependencies.agentManager.getAgent(agentId);
+  const stored = await dependencies.agentStorage.get(agentId);
+  if (!live && !stored) return null;
+  if (live?.internal || stored?.internal) return null;
+  return {
+    labels: live?.labels ?? stored?.labels ?? {},
+    createdByAgentId: live?.createdByAgentId ?? stored?.createdByAgentId ?? null,
+    archived: Boolean(stored?.archivedAt),
+  };
+}
+
+/** Whether the proposed parent already sits under the thread, at any depth. */
+async function parentIsBelowThread(
+  dependencies: Pick<AgentLifecycleCommandDependencies, "agentManager" | "agentStorage">,
+  input: AttachAgentInput,
+  parent: AttachThread,
+): Promise<boolean> {
+  const serverId = input.serverId ?? "";
+  let current: AttachThread | null = parent;
+  for (let depth = 0; depth < MAX_ATTACH_ANCESTORS; depth += 1) {
+    const above = current ? getParentAddressFromLabels(current.labels, serverId) : null;
+    // An ancestor on another daemon cannot be this thread.
+    if (!above || above.serverId !== serverId) return false;
+    if (above.agentId === input.agentId) return true;
+    current = await loadAttachThread(dependencies, above.agentId);
+    if (!current) return false;
+  }
+  // A chain this long is not followed further; it is refused as unsafe.
+  return true;
+}
+
+/**
+ * Puts a detached thread back under the thread that created it, on this daemon: the same parent
+ * labels a create writes, and on request the parent's finish watch. Only the recorded creator
+ * may be the parent, so this restores what a detach removed and grants nothing new.
+ */
+export async function attachAgentCommand(
+  dependencies: Pick<AgentLifecycleCommandDependencies, "agentManager" | "agentStorage">,
+  input: AttachAgentInput,
+): Promise<AttachAgentResult> {
+  const { agentId, parentAgentId } = input;
+  const thread = await loadAttachThread(dependencies, agentId);
+  if (!thread) throw new AgentAttachRefusal("not-found", "This thread no longer exists.");
+  if (thread.archived)
+    throw new AgentAttachRefusal("archived", "Restore this thread before putting it back.");
+  if (agentId === parentAgentId)
+    throw new AgentAttachRefusal("self", "A thread cannot be placed under itself.");
+  if (thread.createdByAgentId !== parentAgentId)
+    throw new AgentAttachRefusal(
+      "not-creator",
+      "Only the thread that started this one can take it back.",
+    );
+  const parent = await loadAttachThread(dependencies, parentAgentId);
+  if (!parent)
+    throw new AgentAttachRefusal(
+      "remote-parent",
+      "The thread that started this one is not on this host.",
+    );
+  if (parent.archived)
+    throw new AgentAttachRefusal("archived", "The thread that started this one is archived.");
+  const currentParentAgentId = getParentAgentIdFromLabels(thread.labels);
+  if (currentParentAgentId && currentParentAgentId !== parentAgentId)
+    throw new AgentAttachRefusal("already-attached", "This thread is already under another one.");
+  if (await parentIsBelowThread(dependencies, input, parent))
+    throw new AgentAttachRefusal(
+      "loop",
+      "That would place a thread under one of its own sub-threads.",
+    );
+
+  const result = await dependencies.agentManager.attachAgent(agentId, {
+    agentId: parentAgentId,
+    serverId: input.serverId,
+  });
+  const subscribed =
+    input.subscribe === true && result.attached
+      ? await dependencies.agentManager.restoreParentWatch(parentAgentId, agentId)
+      : false;
+  return { agentId, ...result, subscribed };
 }
 
 export async function setAgentModeCommand(

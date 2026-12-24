@@ -2670,6 +2670,7 @@ describe("agent detach RPC", () => {
       agentManager: {
         getAgent,
         detachAgent,
+        removeParentWatch: vi.fn().mockResolvedValue(true),
       },
       agentStorage: {
         list: vi.fn().mockResolvedValue([]),
@@ -2721,6 +2722,8 @@ describe("agent detach RPC", () => {
         agentId: "child-agent",
         accepted: true,
         error: null,
+        previousParentAgentId: "parent-agent",
+        removedParentSubscription: true,
       },
     });
   });

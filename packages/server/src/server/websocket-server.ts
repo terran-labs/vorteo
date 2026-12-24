@@ -3188,6 +3188,8 @@ export class VoiceAssistantWebSocketServer {
         bulkWorkerArchive: true,
         // COMPAT(agentMove): added 2026-12-08; gate moving a thread to another workspace.
         agentMove: true,
+        // COMPAT(agentAttach): added 2026-12-23, remove the gate after 2027-06-23.
+        agentAttach: true,
         agentGoals: true,
         agentContextBreakdown: true,
         heavyJobStatus: session.getPermissions().includes("daemon.read"),

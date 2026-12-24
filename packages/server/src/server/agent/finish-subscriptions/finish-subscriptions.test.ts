@@ -439,6 +439,18 @@ test("detached child suppresses a parent-owned creation subscription", async () 
   expect(state.delivery.prompts).toHaveLength(0);
 });
 
+test("detaching a child removes its parent-owned watch at once", async () => {
+  const state = await scenario();
+  await state.service.register({ ...intent, requireParentOwnership: true });
+  await until(() => state.observation.waits.length === 1);
+
+  await expect(state.service.removeParentOwned("child")).resolves.toBe(true);
+
+  expect(await state.store.list()).toHaveLength(0);
+  expect(state.service.isWatchedBy("parent", "child")).toBe(false);
+  await expect(state.service.removeParentOwned("child")).resolves.toBe(false);
+});
+
 test("dispatch failure retains intent and retries the ordinary finish notification", async () => {
   const state = await scenario();
   await state.service.register(intent);
