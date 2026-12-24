@@ -1,5 +1,5 @@
 import React, { Component, type ReactNode } from "react";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { i18n } from "@/i18n/i18next";
 import { lazyPanelBody } from "./lazy-body";
@@ -73,6 +73,27 @@ describe("lazyPanelBody", () => {
 
     expect((await screen.findByTestId("body")).textContent).toBe("reopened");
     expect(load).toHaveBeenCalledTimes(2);
+  });
+
+  it("shows a preloaded body at once, and leaves an open panel alone", async () => {
+    let finish = (_body: typeof Loaded) => {};
+    const load = vi
+      .fn<() => Promise<typeof Loaded>>()
+      .mockReturnValueOnce(new Promise((resolve) => (finish = resolve)))
+      .mockResolvedValue(Loaded);
+    const Body = lazyPanelBody({ load, fallback: <span data-testid="loading" /> });
+
+    const early = render(<Body label="early" />);
+    await Body.preload();
+    const second = render(<Body label="second" />);
+    expect(screen.getByTestId("body").textContent).toBe("second");
+    expect(screen.getAllByTestId("loading")).toHaveLength(1);
+    second.unmount();
+
+    await act(async () => finish(Loaded));
+    const shown = await screen.findByTestId("body");
+    early.rerender(<Body label="still open" />);
+    expect(screen.getByTestId("body")).toBe(shown);
   });
 
   it("leaves errors from the loaded body to the app's error screen", async () => {

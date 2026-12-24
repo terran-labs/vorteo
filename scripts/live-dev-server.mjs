@@ -6,6 +6,7 @@ import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { ensureFreshDeclarations } from "./ensure-fresh-declarations.mjs";
 
@@ -87,3 +88,33 @@ writeFileSync(path.join(root, "..", "metro.json"), JSON.stringify({ pid: process
 process.chdir(fileURLToPath(new URL("../packages/app", import.meta.url)));
 process.argv = [process.execPath, cli, "start", "--web", "--localhost", "--port", String(port)];
 require(cli);
+
+// Metro builds the page and each lazily loaded part when a browser first asks, which left the
+// owner waiting on their first terminal after every restart. Build what they reach for now, one
+// request at a time. A failure only means the browser's own request builds it, as before.
+const OWNER_PARTS =
+  /\/(?:terminal-pane|file-panels\/source\/\w+\/view(?:\.web)?|command-center)\.bundle\?/;
+const WARMUP_TIMEOUT_MS = 10 * 60_000;
+async function warmOwnerParts() {
+  const status = `http://127.0.0.1:${port}/status`;
+  const deadline = Date.now() + WARMUP_TIMEOUT_MS;
+  while (
+    !(await fetch(status)
+      .then((response) => response.ok)
+      .catch(() => false))
+  ) {
+    if (Date.now() > deadline) throw new Error("Metro did not start");
+    await delay(1_000);
+  }
+  // Loaded here because it needs a development dependency: without it the server still starts.
+  const { warmMetro } = await import("../packages/app/e2e/support/metro-warmup.mjs");
+  const startedAt = Date.now();
+  await warmMetro(port, {
+    timeoutMs: WARMUP_TIMEOUT_MS,
+    wantsPart: (source) => OWNER_PARTS.test(source),
+  });
+  console.log(`live-dev: page and its common parts are built (${Date.now() - startedAt} ms)`);
+}
+void warmOwnerParts().catch((error) => {
+  console.warn(`live-dev: building ahead stopped: ${error.message}`);
+});

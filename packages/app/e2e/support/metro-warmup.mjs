@@ -1,9 +1,19 @@
-import { Agent } from "undici";
+// `fetch` too: the live dev server runs this inside Expo's process, where Expo replaces the global
+// one with its own, which ignores the dispatcher below and gives up after 30 seconds of building.
+import { Agent, fetch } from "undici";
 
-/** @param {number} port */
-export async function warmMetro(port) {
-  // Shared runners may need longer to compile; assertion deadlines stay unchanged.
-  const timeoutMs = Number(process.env.E2E_METRO_WARMUP_TIMEOUT_MS ?? 120_000);
+/**
+ * @param {number} port
+ * @param {{ timeoutMs?: number, wantsPart?: (source: string) => boolean }} [options]
+ */
+export async function warmMetro(
+  port,
+  {
+    // Shared runners may need longer to compile; assertion deadlines stay unchanged.
+    timeoutMs = Number(process.env.E2E_METRO_WARMUP_TIMEOUT_MS ?? 120_000),
+    wantsPart = () => true,
+  } = {},
+) {
   if (!Number.isFinite(timeoutMs) || timeoutMs < 1_000 || timeoutMs > 600_000) {
     throw new Error("E2E_METRO_WARMUP_TIMEOUT_MS must be between 1000 and 600000");
   }
@@ -33,7 +43,9 @@ export async function warmMetro(port) {
     // Lazy `import()` chunks compile on first request. The icon catalog's lucide chunk alone
     // takes about 20 seconds on a cold runner, which otherwise lands inside whichever test
     // first renders plugin icons and starves its page loads and connection deadlines.
-    for (const chunk of lazyChunks) await fetchBundle(new URL(chunk, origin));
+    for (const chunk of lazyChunks) {
+      if (wantsPart(chunk)) await fetchBundle(new URL(chunk, origin));
+    }
   } finally {
     await dispatcher.close();
   }

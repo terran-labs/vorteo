@@ -11,6 +11,11 @@ export function readWebBuildVersion(): string | null {
   return version && /^[0-9A-Za-z.+-]{1,80}$/.test(version) ? version : null;
 }
 
+/** Whether a development server serves this page through the installation's Live dev mode. */
+export function isLiveDevPage(): boolean {
+  return readBuildMeta("vorteo-live-revision") !== null;
+}
+
 /** The commit a published interface was built from; null in Live dev and native apps. */
 export function readWebBuildCommit(): string | null {
   const pageCommit = readBuildMeta("vorteo-build-commit");
@@ -27,8 +32,9 @@ export function readWebBuildAhead(): number | null {
 }
 
 export function resolveBuildCommit(): string | null {
-  const pageCommit = readWebBuildCommit();
-  if (pageCommit) return pageCommit;
+  // The coordinator stamps a live dev page with the live checkout's commit instead.
+  const pageCommit = readBuildMeta("vorteo-build-commit") ?? readBuildMeta("vorteo-live-revision");
+  if (pageCommit && /^[a-f0-9]{40}$/.test(pageCommit)) return pageCommit;
   const manifestCommit: unknown = Constants.expoConfig?.extra?.vortonBuildCommit;
   return typeof manifestCommit === "string" && /^[a-f0-9]{40}$/.test(manifestCommit)
     ? manifestCommit
