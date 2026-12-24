@@ -1,5 +1,7 @@
 import type { OrphanedPreviewReservation, PreviewVersion } from "@getpaseo/protocol/previews";
+import { previewLinkCheck } from "@/preview-status/describe";
 import type { WorkspaceDescriptor } from "@/stores/session-store";
+import { formatTimeAgo } from "@/utils/time";
 
 export type LivePreviewWorkspaceScript = WorkspaceDescriptor["scripts"][number];
 
@@ -181,7 +183,7 @@ function resolveProjectLabel(workspace: WorkspaceDescriptor): string {
 
 function previewRank(item: LivePreviewRowItem): number {
   const state = item.script?.preview?.state;
-  if (state === "ready" && item.script?.lifecycle === "running") return 0;
+  if (isLivePreviewAnswering(item)) return 0;
   if (state === "starting") return 1;
   if (state === "not_responding") return 2;
   return 3;
@@ -276,6 +278,136 @@ export function isLivePreviewRunning(
   );
 }
 
+/**
+ * True when a managed preview's link is up as far as anyone knows: ready, or kept by the
+ * broker while its checks are slow. This is what the header counts as running, so a row
+ * that says "Not responding" is never counted.
+ */
+export function isLivePreviewAnswering(
+  item: Pick<LivePreviewRowItem, "workspaceId" | "script">,
+): boolean {
+  if (!isLivePreviewRunning(item)) return false;
+  const preview = item.script?.preview;
+  if (!preview) return false;
+  return preview.state === "ready" || previewLinkCheck(preview) === "delayed";
+}
+
+/**
+ * True for the Running list: every managed preview that is not stopped. A preview being
+ * started, restarted or shut down is known to exist, so its row stays where the owner
+ * clicked it and reports the transition instead of vanishing.
+ */
+export function isLivePreviewListedAsRunning(
+  item: Pick<LivePreviewRowItem, "workspaceId" | "script">,
+): boolean {
+  if (!item.workspaceId || !item.script?.preview) return false;
+  return !isLivePreviewStopped(item);
+}
+
+/** A stopped preview the owner just started keeps its row in the Stopped list until it is up. */
+function isStartingFromStopped(item: Pick<LivePreviewRowItem, "script">): boolean {
+  const restart = item.script?.preview?.restart;
+  return restart?.status === "starting" && restart.mode === "start";
+}
+
+export type LivePreviewRowState =
+  | "link"
+  | "ready"
+  | "slow"
+  | "starting"
+  | "restarting"
+  | "stopping"
+  | "dead"
+  | "stopped";
+
+/**
+ * What one row shows. "slow" is a running preview whose link the broker kept while its
+ * checks time out: it is up, so it is never struck through or disabled. "dead" covers a
+ * preview that is not responding and one that stopped unexpectedly.
+ */
+export function resolveLivePreviewRowState(
+  script: LivePreviewWorkspaceScript | null,
+  optimistic: "start" | "restart" | "stop" | null,
+): LivePreviewRowState {
+  if (optimistic === "restart") return "restarting";
+  if (optimistic === "start") return "starting";
+  if (optimistic === "stop") return "stopping";
+  if (!script?.preview) return "link";
+  const { preview, lifecycle } = script;
+  if (preview.restart?.status === "starting") {
+    return preview.restart.mode === "restart" ? "restarting" : "starting";
+  }
+  if (preview.state === "starting") return "starting";
+  if (preview.restart?.status === "stopping") return "stopping";
+  if (preview.state === "ready" && lifecycle === "running") return "ready";
+  if (preview.state === "not_responding") {
+    return previewLinkCheck(preview) === "delayed" ? "slow" : "dead";
+  }
+  if (preview.state === "stopped") {
+    if (preview.stopReason === "exited" || preview.stopReason === "daemon_restart") return "dead";
+    return "stopped";
+  }
+  return lifecycle === "running" ? "ready" : "stopped";
+}
+
+/**
+ * Whether the row's link can be opened. Only a preview known to be stopped has no link to
+ * try. A failed or slow check never disables the click: the owner decides whether to try
+ * a link the checks could not confirm.
+ */
+export function isLivePreviewRowOpenable(
+  state: LivePreviewRowState,
+  script: LivePreviewWorkspaceScript | null,
+): boolean {
+  if (state === "stopped") return false;
+  return !(state === "dead" && script?.preview?.state === "stopped");
+}
+
+function failedStartCaption(script: LivePreviewWorkspaceScript | null): string | null {
+  const restart = script?.preview?.restart;
+  if (!restart || (restart.status !== "failed" && restart.status !== "unconfirmed")) return null;
+  if (restart.mode === "restart") return "Restart failed";
+  if (restart.mode === "start") return "Start failed";
+  return null;
+}
+
+/** The status words beside a row; null when the row is simply up. */
+export function livePreviewRowCaption(
+  state: LivePreviewRowState,
+  script: LivePreviewWorkspaceScript | null,
+  now: Date = new Date(),
+): string | null {
+  const preview = script?.preview;
+  switch (state) {
+    case "link":
+      return "Saved link";
+    case "ready":
+      return null;
+    case "slow": {
+      const verified = preview?.verifiedAt ? Date.parse(preview.verifiedAt) : Number.NaN;
+      return Number.isFinite(verified)
+        ? `Slow to answer · last good check ${formatTimeAgo(new Date(verified), now)}`
+        : "Slow to answer";
+    }
+    case "starting":
+      return "Starting…";
+    case "restarting":
+      return "Restarting…";
+    case "stopping":
+      return "Shutting down…";
+    case "dead": {
+      const failed = failedStartCaption(script);
+      if (failed) return failed;
+      if (preview?.state !== "not_responding") return "Stopped unexpectedly";
+      return previewLinkCheck(preview) === "withdrawn"
+        ? "Link paused · checks timing out"
+        : "Not responding";
+    }
+    case "stopped":
+      return failedStartCaption(script) ?? "Shut down";
+  }
+}
+
 /** True when the owner already deleted this stopped preview occurrence from Live previews. */
 export function isDismissedStoppedPreview(
   item: Pick<LivePreviewRowItem, "serverId" | "workspaceId" | "script">,
@@ -339,8 +471,10 @@ export function filterLivePreviews(
   filter: LivePreviewFilterOption,
 ): LivePreviewRowItem[] {
   if (filter === "all") return [...items];
-  if (filter === "stopped") return items.filter((item) => isLivePreviewStopped(item));
-  return items.filter(isLivePreviewRunning);
+  if (filter === "stopped") {
+    return items.filter((item) => isLivePreviewStopped(item) || isStartingFromStopped(item));
+  }
+  return items.filter(isLivePreviewListedAsRunning);
 }
 
 function compareNullableDesc(

@@ -352,6 +352,20 @@ describe("preview state projection", () => {
     },
   );
 
+  test("a kept link reports when its last full check passed", () => {
+    const project = (status: string, desired: string) =>
+      projectWorkspaceScriptPreview({
+        broker: { ...broker, desired, status, verifiedAt: 1_798_105_404 },
+        stale: false,
+        lifecycle: desired === "running" ? "running" : "stopped",
+        health: null,
+        restart: null,
+      });
+    expect(project("unverified", "running").verifiedAt).toBe("2026-12-24T09:43:24.000Z");
+    // A stopped preview has no link whose age matters.
+    expect(project("stopped", "stopped").verifiedAt).toBeUndefined();
+  });
+
   test("a forged or unknown broker entry cannot add a cause or a link", () => {
     // In Dev the status file is agent-writable; only known codes and plain text pass.
     const preview = projectWorkspaceScriptPreview({

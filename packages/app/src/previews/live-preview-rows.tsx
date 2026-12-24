@@ -1,6 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { ArrowUpRight, Play, PowerOff, RotateCw, Trash2 } from "lucide-react-native";
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ActivityIndicator, Image, Text, View, type GestureResponderEvent } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { AdaptiveModalSheet } from "@/components/adaptive-modal-sheet";
@@ -18,9 +18,13 @@ import type { Theme } from "@/styles/theme";
 import { openExternalUrl } from "@/utils/open-external-url";
 import { useVortonTouch } from "@/vorton-touch";
 import {
+  isLivePreviewRowOpenable,
+  livePreviewRowCaption,
   managedPreviewCleanupKey,
   normalizeOrigin,
+  resolveLivePreviewRowState,
   type LivePreviewRowItem,
+  type LivePreviewRowState,
   type LivePreviewWorkspaceScript,
 } from "./live-preview-model";
 import { useLivePreviewCleanupStore } from "./live-preview-cleanup-store";
@@ -67,49 +71,21 @@ const dangerIcon = (theme: Theme) => ({ color: theme.colors.statusDanger });
 const DISABLED_STATE = { disabled: true };
 const ENABLED_STATE = { disabled: false };
 
-type RowVisualState = "link" | "ready" | "starting" | "stopping" | "dead" | "stopped";
+type RowVisualState = LivePreviewRowState;
 
-function resolveRowVisualState(
-  script: WorkspaceScript | null,
-  optimistic: "start" | "restart" | "stop" | null,
-): RowVisualState {
-  if (optimistic === "start" || optimistic === "restart") return "starting";
-  if (optimistic === "stop") return "stopping";
-  if (!script?.preview) return "link";
-  const { preview, lifecycle } = script;
-  if (preview.restart?.status === "starting" || preview.state === "starting") return "starting";
-  if (preview.restart?.status === "stopping") return "stopping";
-  if (preview.state === "ready" && lifecycle === "running") return "ready";
-  if (preview.state === "not_responding") return "dead";
-  if (preview.state === "stopped") {
-    if (preview.stopReason === "exited" || preview.stopReason === "daemon_restart") return "dead";
-    return "stopped";
-  }
-  return lifecycle === "running" ? "ready" : "stopped";
+/** A preview whose link is up: ready, or kept while its checks are slow. */
+function isUpState(state: RowVisualState): boolean {
+  return state === "ready" || state === "slow";
 }
 
-function statusCaption(state: RowVisualState, script: WorkspaceScript | null): string | null {
-  switch (state) {
-    case "link":
-      return "Saved link";
-    case "ready":
-      return null;
-    case "starting":
-      return "Starting…";
-    case "stopping":
-      return "Shutting down…";
-    case "dead":
-      return script?.preview?.state === "not_responding"
-        ? "Not responding"
-        : "Stopped unexpectedly";
-    case "stopped":
-      return "Shut down";
-  }
+function isTransitionState(state: RowVisualState): boolean {
+  return state === "starting" || state === "restarting" || state === "stopping";
 }
 
 function dotStyleForState(state: RowVisualState) {
   if (state === "ready") return styles.dotReady;
-  if (state === "starting" || state === "stopping") return styles.dotBusy;
+  if (state === "slow") return styles.dotSlow;
+  if (isTransitionState(state)) return styles.dotBusy;
   if (state === "dead") return styles.dotDead;
   return styles.dotStopped;
 }
@@ -184,8 +160,15 @@ function useLivePreviewControl(
   const brokerState = item.script?.preview?.state;
   const brokerRestartStatus = item.script?.preview?.restart?.status;
 
+  // Set once the daemon reports this click's request in flight, so the local spinner can
+  // end when that request does, whatever state the preview lands in.
+  const requestSeen = useRef(false);
+
   useEffect(() => {
-    if (!optimistic) return;
+    if (!optimistic) {
+      requestSeen.current = false;
+      return;
+    }
     if ((optimistic === "start" || optimistic === "restart") && brokerState === "ready") {
       setOptimistic(null);
       return;
@@ -194,7 +177,17 @@ function useLivePreviewControl(
       setOptimistic(null);
       return;
     }
-    if (brokerRestartStatus === "failed" || brokerRestartStatus === "unconfirmed") {
+    if (brokerRestartStatus === "starting" || brokerRestartStatus === "stopping") {
+      requestSeen.current = true;
+      return;
+    }
+    // Failed, unconfirmed, or finished without reaching the state above (a restart that
+    // ends slow or not responding): the row goes back to what the daemon reports.
+    if (
+      requestSeen.current ||
+      brokerRestartStatus === "failed" ||
+      brokerRestartStatus === "unconfirmed"
+    ) {
       setOptimistic(null);
     }
   }, [brokerRestartStatus, brokerState, optimistic]);
@@ -329,7 +322,9 @@ function PowerActionButton({
   onPress: () => void;
 }) {
   if (busy) {
-    const busyLabel = visualState === "stopping" ? "Shutting down preview…" : "Starting preview…";
+    let busyLabel = "Starting preview…";
+    if (visualState === "stopping") busyLabel = "Shutting down preview…";
+    else if (visualState === "restarting") busyLabel = "Restarting preview…";
     return (
       <Tooltip enabledOnDesktop enabledOnMobile={false}>
         <TooltipTrigger asChild>
@@ -347,7 +342,7 @@ function PowerActionButton({
       </Tooltip>
     );
   }
-  if (visualState === "ready") {
+  if (isUpState(visualState)) {
     return (
       <Tooltip enabledOnDesktop enabledOnMobile={false}>
         <TooltipTrigger asChild>
@@ -606,9 +601,7 @@ function RowMetadataLine({
             <Text style={styles.metaSep}>{" · "}</Text>
           </>
         ) : null}
-        <Text style={visualState === "dead" ? styles.statusDead : styles.statusMuted}>
-          {caption}
-        </Text>
+        <Text style={captionStyleForState(visualState)}>{caption}</Text>
       </Text>
     );
   }
@@ -631,11 +624,17 @@ function RowMetadataLine({
   );
 }
 
+function captionStyleForState(state: RowVisualState) {
+  if (state === "dead") return styles.statusDead;
+  if (state === "slow") return styles.statusSlow;
+  return styles.statusMuted;
+}
+
 function nextActionMode(
   visualState: RowVisualState,
   script: WorkspaceScript | null,
 ): "start" | "restart" | "stop" {
-  if (visualState === "ready") return "stop";
+  if (isUpState(visualState)) return "stop";
   if (visualState === "dead" && script?.lifecycle === "running") return "restart";
   return "start";
 }
@@ -645,7 +644,7 @@ function isPreviewRowBusy(
   visualState: RowVisualState,
   script: WorkspaceScript | null,
 ): boolean {
-  if (optimistic !== null || visualState === "starting" || visualState === "stopping") return true;
+  if (optimistic !== null || isTransitionState(visualState)) return true;
   return Boolean(script?.preview && previewRequestInFlight(script.preview));
 }
 
@@ -817,9 +816,10 @@ export function LivePreviewRow({
     useLivePreviewControl(item, onDismissArtifact, brokerSupportsRetire);
   const touch = useVortonTouch();
   const httpBase = usePreviewsHttpBase(item.serverId);
-  const visualState = resolveRowVisualState(item.script, optimistic);
+  const visualState = resolveLivePreviewRowState(item.script, optimistic);
   const busy = isPreviewRowBusy(optimistic, visualState, item.script);
-  const disabled = visualState === "dead" || visualState === "stopped";
+  // Only a stopped preview has no link to open. A slow or failed check never blocks the click.
+  const disabled = !isLivePreviewRowOpenable(visualState, item.script);
 
   const handleOpen = useCallback(
     (event: GestureResponderEvent) => {
@@ -856,7 +856,7 @@ export function LivePreviewRow({
 
   const handleConfirmDelete = useCallback(async () => {
     if (deleting) return;
-    await deletePreview(visualState === "ready");
+    await deletePreview(isUpState(visualState));
     setConfirmDeleteOpen(false);
   }, [deletePreview, deleting, visualState]);
 
@@ -869,7 +869,7 @@ export function LivePreviewRow({
         : null,
     [httpBase, item.artifactVersionId, item.hasThumbnail],
   );
-  const caption = statusCaption(visualState, item.script);
+  const caption = livePreviewRowCaption(visualState, item.script);
   const projectLabel = compactContext ? (item.projectLabel ?? item.hostLabel ?? null) : null;
   const tooltipDescription = caption
     ? `${caption} · ${displayUrl}`
@@ -1020,6 +1020,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   dotReady: { backgroundColor: theme.colors.statusSuccess },
   dotBusy: { backgroundColor: theme.colors.accent },
+  dotSlow: { backgroundColor: theme.colors.statusWarning },
   dotDead: { backgroundColor: theme.colors.statusDanger },
   dotStopped: { backgroundColor: theme.colors.foregroundExtraMuted },
   title: {
@@ -1052,6 +1053,10 @@ const styles = StyleSheet.create((theme) => ({
   },
   statusDead: {
     color: theme.colors.statusDanger,
+    fontWeight: theme.fontWeight.medium,
+  },
+  statusSlow: {
+    color: theme.colors.statusWarning,
     fontWeight: theme.fontWeight.medium,
   },
   statusMuted: {

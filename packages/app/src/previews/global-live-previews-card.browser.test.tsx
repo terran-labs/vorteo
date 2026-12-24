@@ -332,9 +332,10 @@ describe("GlobalLivePreviewsCard batch cleanup menu", () => {
     mountCard();
     await showAllServices();
 
+    // The badge counts previews whose link is up, whatever the filter shows: two of the four rows.
     await expect
       .element(page.getByTestId("global-live-previews-card-count"))
-      .toHaveTextContent("4");
+      .toHaveTextContent("2");
 
     // Count badge sits on the right, immediately to the left of the filter and cleanup controls while expanded.
     const countEl = page.getByTestId("global-live-previews-card-count").element();

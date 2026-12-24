@@ -260,7 +260,9 @@ export function projectWorkspaceScriptPreview(
     ...(state === "stopped" && !wantsRunning ? stopDetails(broker) : {}),
     ...linkCheck(input, state),
     checkedAt: iso(broker.checkedAt),
-    // checkedAt marks the entry's last visit, not a successful check.
+    // checkedAt marks the entry's last visit, not a successful check; verifiedAt is the
+    // last full check that passed, shown when a running preview's checks are slow.
+    ...(state !== "stopped" && broker.verifiedAt ? { verifiedAt: iso(broker.verifiedAt) } : {}),
     stale: input.stale,
     ...(broker.needsReview ? { needsReview: true } : {}),
     ...(showError ? { error: broker.error } : {}),

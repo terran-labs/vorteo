@@ -6097,6 +6097,9 @@ export const WorkspaceScriptHealthSchema = z.enum(["healthy", "unhealthy"]);
  *   the broker's checks time out but the listener answers. "withdrawn": the broker pulled the
  *   link after its checks kept timing out and republishes it on the next good check. Absent
  *   from older daemons, so an older app keeps showing "not responding".
+ * - verifiedAt: when the broker's last full check of the link passed, so a preview whose
+ *   checks are slow can say how old its last good check is. Absent from older daemons and
+ *   brokers, and before the first full check.
  * Times are ISO 8601. `stale` means the broker has not reported for over a minute.
  */
 export const WorkspaceScriptPreviewSchema = z.object({
@@ -6107,6 +6110,7 @@ export const WorkspaceScriptPreviewSchema = z.object({
   stoppedAt: z.string().nullable().optional(),
   restartedAt: z.string().nullable().optional(),
   checkedAt: z.string().nullable().optional(),
+  verifiedAt: z.string().nullable().optional(),
   stale: z.boolean().optional(),
   needsReview: z.boolean().optional(),
   error: z.string().nullable().optional(),

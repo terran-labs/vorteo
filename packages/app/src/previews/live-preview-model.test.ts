@@ -7,12 +7,16 @@ import {
   collectWorkspaceLivePreviews,
   filterDismissedStoppedPreviews,
   filterLivePreviews,
+  isLivePreviewAnswering,
+  isLivePreviewRowOpenable,
   isLivePreviewRunning,
   isLivePreviewStopped,
   LIVE_PREVIEW_STALE_MS,
+  livePreviewRowCaption,
   managedPreviewCleanupKey,
   previewStoppedSignature,
   resolveLivePreviewLastUsedAt,
+  resolveLivePreviewRowState,
   selectStaleRunningLivePreviews,
   selectStoppedLivePreviews,
   sortLivePreviews,
@@ -682,5 +686,122 @@ describe("live-preview-model", () => {
     });
     expect(isLivePreviewStopped(orphan!)).toBe(true);
     expect(rows.filter((item) => item.workspaceId === "wks_active")).toHaveLength(1);
+  });
+});
+
+describe("live preview row states (2026-12-24 report)", () => {
+  type Preview = NonNullable<NonNullable<LivePreviewRowItem["script"]>["preview"]>;
+  const now = new Date("2026-12-24T09:35:00Z");
+
+  function row(preview: Partial<Preview>, lifecycle: "running" | "stopped" = "running") {
+    const script = {
+      scriptName: "web",
+      type: "service",
+      lifecycle,
+      preview: { state: "ready", origin: "https://lab.example.ts.net:32807", ...preview },
+    } as unknown as NonNullable<LivePreviewRowItem["script"]>;
+    const item = {
+      key: "k",
+      serverId: "srv_1",
+      workspaceId: "wks_1",
+      script,
+    } as LivePreviewRowItem;
+    const state = resolveLivePreviewRowState(script, null);
+    return {
+      state,
+      caption: livePreviewRowCaption(state, script, now),
+      openable: isLivePreviewRowOpenable(state, script),
+      listed: filterLivePreviews([item], "running").length === 1,
+      counted: isLivePreviewAnswering(item),
+    };
+  }
+
+  it.each([
+    // A slow check with the link kept: up, clickable, counted, and says what is known.
+    [
+      "checks slow, link kept",
+      row({
+        state: "not_responding",
+        linkCheck: "unverified",
+        verifiedAt: "2026-12-24T09:23:00Z",
+      }),
+      {
+        state: "slow",
+        caption: "Slow to answer · last good check 12m ago",
+        openable: true,
+        listed: true,
+        counted: true,
+      },
+    ],
+    // A failed check never blocks the click, and is not counted as running.
+    [
+      "link withdrawn",
+      row({ state: "not_responding", linkCheck: "withdrawn" }),
+      {
+        state: "dead",
+        caption: "Link paused · checks timing out",
+        openable: true,
+        listed: true,
+        counted: false,
+      },
+    ],
+    [
+      "not responding",
+      row({ state: "not_responding" }),
+      { state: "dead", caption: "Not responding", openable: true, listed: true, counted: false },
+    ],
+    // Restart keeps the row in the Running list instead of emptying it.
+    [
+      "restarting",
+      row(
+        {
+          state: "starting",
+          restart: { status: "starting", mode: "restart", at: "2026-12-24T09:34:00Z" },
+        },
+        "stopped",
+      ),
+      {
+        state: "restarting",
+        caption: "Restarting…",
+        openable: true,
+        listed: true,
+        counted: false,
+      },
+    ],
+    [
+      "restart failed",
+      row({
+        state: "not_responding",
+        restart: { status: "failed", mode: "restart", at: "2026-12-24T09:34:00Z" },
+      }),
+      { state: "dead", caption: "Restart failed", openable: true, listed: true, counted: false },
+    ],
+    // A preview stopped on purpose is shut down, not "not responding", and leaves the list.
+    [
+      "stopped on purpose",
+      row({ state: "stopped", stopReason: "stopped" }, "stopped"),
+      { state: "stopped", caption: "Shut down", openable: false, listed: false, counted: false },
+    ],
+  ])("%s", (_name, actual, expected) => {
+    expect(actual).toEqual(expected);
+  });
+
+  it("keeps a stopped preview in the Stopped list while the owner's start is in flight", () => {
+    const script = {
+      scriptName: "web",
+      type: "service",
+      lifecycle: "stopped",
+      preview: {
+        state: "starting",
+        restart: { status: "starting", mode: "start", at: "2026-12-24T09:34:00Z" },
+      },
+    } as unknown as NonNullable<LivePreviewRowItem["script"]>;
+    const item = {
+      key: "k",
+      serverId: "srv_1",
+      workspaceId: "wks_1",
+      script,
+    } as LivePreviewRowItem;
+    expect(filterLivePreviews([item], "stopped")).toHaveLength(1);
   });
 });

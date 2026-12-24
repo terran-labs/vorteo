@@ -38,6 +38,7 @@ import {
   collectGlobalLivePreviews,
   filterDismissedStoppedPreviews,
   filterLivePreviews,
+  isLivePreviewAnswering,
   isLivePreviewRunning,
   managedPreviewCleanupKey,
   selectStaleRunningLivePreviews,
@@ -783,7 +784,6 @@ export function GlobalLivePreviewsCard({ onBeforeNavigate }: { onBeforeNavigate?
   const sort = useLivePreviewCleanupStore((state) => state.sort);
   const setSort = useLivePreviewCleanupStore((state) => state.setSort);
   const [filter, setFilter] = useState<LivePreviewFilterOption>("running");
-  const resetFilter = useCallback(() => setFilter("all"), []);
   const { items, capacitySummary, brokerSupportsRetireByHost } =
     useCollectedGlobalLivePreviews(dismissedStopped);
   const { cleanupBusy, onDeleteStoppedTrigger, onStopStaleTrigger } = useBatchPreviewCleanup(
@@ -843,17 +843,23 @@ export function GlobalLivePreviewsCard({ onBeforeNavigate }: { onBeforeNavigate?
 
   if (items.length === 0) return null;
 
-  const runningCount = items.filter(isLivePreviewRunning).length;
+  // The badge counts previews whose link is up, never rows that say they are not responding.
+  const runningCount = items.filter(isLivePreviewAnswering).length;
+  const unansweringCount = items.filter(isLivePreviewRunning).length - runningCount;
   const emptyFilterLabel = filter === "running" ? "No running previews" : "No stopped previews";
+  const countLabel =
+    unansweringCount > 0
+      ? `${runningCount} running, ${unansweringCount} not responding across all threads`
+      : `${runningCount} running across all threads`;
 
   return (
     <GlobalCard
       kind="globalPreviews"
       title="Live previews"
       icon={HEADING_ICON}
-      count={visibleItems.length}
+      count={runningCount}
       countTone={runningCount > 0 ? "attention" : undefined}
-      countLabel={`${visibleItems.length} shown, ${runningCount} running across all threads`}
+      countLabel={countLabel}
       actions={headerActions}
       actionsOnlyWhenExpanded
       testID="global-live-previews-card"
@@ -862,9 +868,6 @@ export function GlobalLivePreviewsCard({ onBeforeNavigate }: { onBeforeNavigate?
         {visibleItems.length === 0 ? (
           <View style={styles.emptyFilterRow} testID="global-live-previews-empty-filter">
             <Text style={styles.emptyFilterText}>{emptyFilterLabel}</Text>
-            <Button variant="ghost" size="sm" onPress={resetFilter}>
-              Show all
-            </Button>
           </View>
         ) : (
           visibleItems.map((item) => (
@@ -921,16 +924,16 @@ const styles = StyleSheet.create((theme) => ({
     },
     { color: theme.colors.foregroundExtraMuted },
   ),
+  // The filter menu in the header is the way to another list; the empty state only says so.
   emptyFilterRow: {
-    flexDirection: "row",
     alignItems: "center",
-    justifyContent: "space-between",
+    justifyContent: "center",
     paddingHorizontal: theme.spacing[2],
-    paddingVertical: theme.spacing[1],
-    gap: theme.spacing[2],
+    paddingVertical: theme.spacing[2],
   },
   emptyFilterText: {
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.sm,
+    textAlign: "center",
   },
 }));

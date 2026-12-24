@@ -13,7 +13,7 @@ import time
 import unittest
 from unittest.mock import patch
 import uuid
-from https_broker import Broker, STOP_RETRY_SECONDS, DAEMON_DOWN_MESSAGE, DAEMON_GAP_MESSAGE, DAEMON_GAP_SECONDS, DaemonUnavailable, DELAYED_MESSAGE, ListenerLost, PROBE_ONLY_SECONDS, Runtime, TIMED_OUT_MESSAGE, NativeRuntime, WorkspaceUnavailable, public_error, RESTART_ATTRIBUTION_SECONDS, STATUS_FIELDS, STATUS_FILE, _libproc_socket_types, atomic, loopback_listener_port, safe_read, validate
+from https_broker import Broker, STOP_RETRY_SECONDS, DAEMON_DOWN_MESSAGE, DAEMON_GAP_MESSAGE, DAEMON_GAP_SECONDS, DaemonUnavailable, DELAYED_MESSAGE, FAILING_MESSAGE, FAILURE_GRACE_SECONDS, ListenerLost, Runtime, TIMED_OUT_MESSAGE, NativeRuntime, WorkspaceUnavailable, public_error, RESTART_ATTRIBUTION_SECONDS, STATUS_FIELDS, STATUS_FILE, _libproc_socket_types, atomic, loopback_listener_port, safe_read, validate
 
 
 class NativeWorkspacePolicyTests(unittest.TestCase):
@@ -1109,7 +1109,7 @@ class Tests(unittest.TestCase):
         self.runtime.fail_verify=True
         self.assertEqual(self.b.handle(self.request())['status'],'pending')
         self.assertNotIn('44444',self.runtime.config['TCP'])
-    def test_check_timeouts_keep_route_only_within_grace(self):
+    def test_slow_or_failing_checks_keep_a_route_whose_listener_answers(self):
         def timeout(p): raise subprocess.TimeoutExpired('curl', 3)
         def refused(p): raise subprocess.CalledProcessError(7, 'curl')
         def timing_out(state):
@@ -1117,7 +1117,7 @@ class Tests(unittest.TestCase):
         def ledger_entry(b): return b.ledger['entries']['wks_test.preview']
         def later(b, seconds):
             entry = ledger_entry(b)
-            for field in ('daemonGapSince', 'verifiedAt'):
+            for field in ('daemonGapSince', 'failingSince', 'verifiedAt'):
                 if type(entry.get(field)) in (int, float): entry[field] -= seconds
         def stop(b):
             # During the daemon gap the link goes and the stop is recorded at once; only
@@ -1146,9 +1146,13 @@ class Tests(unittest.TestCase):
             # Same process still listed as listening, but the port refuses a connection.
             'port refuses': lambda b, rt: (timing_out('same')(b, rt), setattr(rt, 'accepts', 'refused')),
             'connect unknown': lambda b, rt: (timing_out('same')(b, rt), setattr(rt, 'accepts', 'error')),
-            # Sustained load: checks keep timing out for nine of the ten minutes.
-            'later': lambda b, rt: (timing_out('same')(b, rt), ledger_entry(b).update(verifiedAt=time.time() - PROBE_ONLY_SECONDS + 60)),
-            'stale': lambda b, rt: (setattr(rt, 'backend_ready', timeout), ledger_entry(b).update(verifiedAt=time.time() - PROBE_ONLY_SECONDS - 1)),
+            # Sustained load (2026-12-24): the checks have timed out for six hours while
+            # the backend answers. The slow check alone must never take the route down.
+            'hours later': lambda b, rt: (timing_out('same')(b, rt), ledger_entry(b).update(verifiedAt=time.time() - 6 * 3600)),
+            # A command that fails without timing out while the probe still passes.
+            'refused 30s later': lambda b, rt: (later(b, 30), setattr(rt, 'backend_ready', refused)),
+            'refused past grace': lambda b, rt: (later(b, FAILURE_GRACE_SECONDS + 1), setattr(rt, 'backend_ready', refused)),
+            'refused, port refuses': lambda b, rt: (setattr(rt, 'backend_ready', refused), setattr(rt, 'accepts', 'refused')),
             'clock back': lambda b, rt: (setattr(rt, 'backend_ready', timeout), ledger_entry(b).update(verifiedAt=time.time() + 60)),
             'disagreeing ok': lambda b, rt: (setattr(rt, 'backend_ready', lambda p: None), setattr(rt, 'agrees', False)),
             'stop': lambda b, rt: stop(b),
@@ -1158,15 +1162,21 @@ class Tests(unittest.TestCase):
             (None, ['timeout'], (True, 'unverified', 'running', 1)),
             # Sustained timeouts with a healthy listener keep the route (#358).
             (None, ['timeout'] * 6, (True, 'unverified', 'running', 6)),
-            (None, ['timeout'] * 3 + ['later'], (True, 'unverified', 'running', 4)),
+            (None, ['timeout'] * 3 + ['hours later'], (True, 'unverified', 'running', 4)),
+            (None, ['hours later', 'ok'], (True, 'ready', 'running', None)),
             (None, ['timeout'] * 6 + ['ok'], (True, 'ready', 'running', None)),
-            # Past the bound the probe alone no longer keeps it; a clean check republishes.
-            (None, ['timeout', 'stale'], (False, 'withdrawn', 'running', None)),
-            (None, ['timeout', 'stale', 'ok'], (True, 'ready', 'running', None)),
-            (None, ['clock back'], (False, 'withdrawn', 'running', None)),
+            (None, ['clock back'], (True, 'unverified', 'running', 1)),
             (None, ['timeout', 'timeout', 'ok', 'timeout', 'timeout'], (True, 'unverified', 'running', 2)),
             (None, ['timeout', 'terminal'], (False, 'failed', 'stopped', None)),
-            (None, ['timeout', 'refused'], (False, 'failed', 'running', None)),
+            # A failed command is outvoted by a passing probe, but only for a real
+            # interval from the first failure; timeouts in between do not renew it.
+            (None, ['timeout', 'refused'], (True, 'unverified', 'running', 2)),
+            (None, ['refused'] + ['refused 30s later'] * 2, (True, 'unverified', 'running', 3)),
+            (None, ['refused', 'refused 30s later', 'ok'], (True, 'ready', 'running', None)),
+            (None, ['refused', 'refused past grace'], (False, 'failed', 'running', None)),
+            (None, ['refused', 'timeout 20s later', 'refused past grace'], (False, 'failed', 'running', None)),
+            (None, ['refused, port refuses'], (False, 'failed', 'running', None)),
+            (container, ['refused'], (False, 'failed', 'running', None)),
             # A process that exits, is replaced or stops accepting withdraws at once but
             # keeps the running intent, so the next clean check republishes it.
             (None, ['timeout'] * 4 + ['exited'], (False, 'failed', 'running', None)),
@@ -1214,7 +1224,8 @@ class Tests(unittest.TestCase):
                     entry = safe_read(broker.ledger_path)['entries']['wks_test.preview']
                     self.assertEqual(('44444' in runtime.config['TCP'], entry['status'], entry['desired'], entry.get('misses')), expected)
                     gap = sequence[-1] in ('daemon down', 'gap over', 'down 20s later', 'down 61s later')
-                    if expected[1] == 'unverified': self.assertEqual(entry['error'], DAEMON_GAP_MESSAGE if gap else DELAYED_MESSAGE)
+                    failing = sequence[-1].startswith('refused')
+                    if expected[1] == 'unverified': self.assertEqual(entry['error'], DAEMON_GAP_MESSAGE if gap else FAILING_MESSAGE if failing else DELAYED_MESSAGE)
                     if not expected[0]: self.assertNotIn('url', entry)
                     if expected[1] == 'stopped': self.assertNotIn('error', entry)
                     lost = {'exited': 'Backend listener process exited', 'closed': 'Backend listener no longer holds its loopback port',

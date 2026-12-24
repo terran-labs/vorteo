@@ -25,15 +25,23 @@ SERVICE = re.compile(r'^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$')
 # for minutes while the backend answers in milliseconds. So a verified route stays up
 # while a direct probe that spawns nothing passes: the listener is the same process
 # (pid and microsecond birth), still in the managed terminal, still holds its loopback
-# port, and that port accepts a connection. The probe cannot see the daemon's view of
-# the service, its configuration fingerprint or the Tailscale mapping, so the route may
-# rest on it alone for at most this long after the last full verification. Ten minutes
-# outlasts the load spikes seen so far, which withdrew routes within 30 to 90 seconds,
-# and still bounds how long a changed configuration or mapping goes unnoticed. Then
-# the route is withdrawn with status 'withdrawn' and republished by the first full
-# check that succeeds. Every other failure, and any change the probe finds, withdraws
-# at once.
-PROBE_ONLY_SECONDS = 600
+# port, and that port accepts a connection. A timed-out check never withdraws such a
+# route, however long the timeouts last: on 2026-12-24 a twelve-core Host sat at a load
+# of 38 to 46 for hours, the former ten-minute bound ran out, and a preview answering
+# in 2 ms lost its link until the load fell. The probe cannot see the daemon's view of
+# the service, its configuration fingerprint or the Tailscale mapping; those are
+# rechecked by the first full check that finishes. A route the probe cannot vouch for
+# (the container runtime, or an in-process check that disagreed with lsof) is still
+# withdrawn with status 'withdrawn' on a timeout and republished by the first full
+# check that succeeds. Any change the probe finds withdraws at once.
+#
+# A check that fails without timing out (a command that exits non-zero or cannot be
+# spawned) is weaker evidence than the probe when the two disagree: under the same
+# load the CLI gives up on a slow daemon, and curl reports a refusal for a port that
+# accepts. Such failures keep the route while the probe passes, for at most this long
+# from the first one; only a full verification ends the window. A failure that still
+# stands after it withdraws the route as before.
+FAILURE_GRACE_SECONDS = 90
 # A daemon restart leaves the CLI unable to connect for a few seconds: about 5.5 s for a
 # Host replacement on Nov 22, plus up to 3 s of re-linking surviving services before the
 # new daemon listens (#587). A Host install that keeps terminals adds the old daemon's
@@ -50,6 +58,7 @@ STOP_RETRY_SECONDS = 600
 DAEMON_GAP_MESSAGE = 'Daemon is restarting; route kept while its listener answers'
 DAEMON_DOWN_MESSAGE = 'Daemon unreachable; route withdrawn until a check succeeds'
 DELAYED_MESSAGE = 'Checks are delayed; route kept while its listener answers'
+FAILING_MESSAGE = 'Checks are failing; route kept while its listener answers'
 TIMED_OUT_MESSAGE = 'Checks timed out; route withdrawn until a check succeeds'
 # Both installers run the broker every BROKER_INTERVAL_SECONDS (launchd StartInterval),
 # and each run spends at most RECONCILE_SECONDS rechecking entries.
@@ -375,7 +384,7 @@ def _broker_messages(path=None):
         return frozenset()
     found = set(re.findall(r"\b(?:" + names + r")\('([^'{}\\]+)'\)", source))
     found.update(re.findall(r"entry\['error'\] = '([^'{}\\]+)'", source))
-    found.update((TIMED_OUT_MESSAGE, DELAYED_MESSAGE, DAEMON_GAP_MESSAGE, DAEMON_DOWN_MESSAGE))
+    found.update((TIMED_OUT_MESSAGE, DELAYED_MESSAGE, FAILING_MESSAGE, DAEMON_GAP_MESSAGE, DAEMON_DOWN_MESSAGE))
     return frozenset(found)
 
 
@@ -1538,7 +1547,7 @@ class Broker:
                 self.remove_then_raise(entry, RecoveryPending('Daemon changed during verification'))
             entry['daemon'] = daemon
             entry.pop('recovery', None)
-        for stale in ('error', 'misses', 'removalPending', 'needsReview', 'stopReason', 'restartedAt', 'daemonGapSince'):
+        for stale in ('error', 'misses', 'removalPending', 'needsReview', 'stopReason', 'restartedAt', 'daemonGapSince', 'failingSince'):
             entry.pop(stale, None)
         if 'daemonWorker' not in entry:
             # Recorded at start, and again after a restart the preview survived: the
@@ -1548,8 +1557,8 @@ class Broker:
                 entry['daemonWorker'] = worker
         elif serving:
             entry['daemonWorker'] = serving
-        # Only a full verification opens a timeout grace window. A remembered
-        # "ready" from an earlier run never does once this time is too old.
+        # Only a full verification makes a route eligible to be kept through a
+        # check that does not finish; the probe then proves it is the same process.
         now = time.time()
         entry.update(status='ready', url=url, verifiedAt=now, aliveAt=now, inProcessCheckAgreed=agreed)
         self.save()
@@ -1849,11 +1858,12 @@ class Broker:
     def settle_failure(self, entry, error):
         """Apply one rule to a failed check of a route, for reconcile() and status.
 
-        Returns None while a timeout grace keeps the route, otherwise the error
-        that withdrew it. A timeout says nothing about who is listening, so a
-        verified route survives them while the direct probe passes, for at most
-        PROBE_ONLY_SECONDS. Everything else, and any
-        change the in-process listener recheck finds, withdraws at once."""
+        Returns None while the route is kept, otherwise the error that withdrew
+        it. A timeout says nothing about who is listening, so a verified route
+        survives timeouts for as long as the direct probe passes. A command that
+        fails without timing out is kept the same way for FAILURE_GRACE_SECONDS.
+        Everything else, and any change the in-process listener recheck finds,
+        withdraws at once."""
         try:
             if self.hold_for_timeout(entry, error):
                 return None
@@ -1881,7 +1891,7 @@ class Broker:
         # not because the service stopped or failed to start; it keeps its running intent.
         status = 'pending' if isinstance(error, RecoveryPending) else 'withdrawn' if timed_out else 'failed'
         entry.update(status=status, error=message)
-        for stale in ('url', 'misses'):
+        for stale in ('url', 'misses', 'failingSince'):
             entry.pop(stale, None)
         try:
             self.remove(entry)
@@ -1937,27 +1947,32 @@ class Broker:
         raise definite
 
     def hold_for_timeout(self, entry, error):
-        """Keep a verified route through a timed-out check when the direct probe passes.
+        """Keep a verified route through a check that did not finish, when the direct probe passes.
 
-        Only a route that passed a full verification within PROBE_ONLY_SECONDS, whose
-        in-process check agreed with lsof at that verification, is eligible. The probe
-        raises on positive evidence of a change, which settle_failure() withdraws at once.
-        The miss count only reports how many checks were delayed; it no longer withdraws,
-        because a status request and the reconcile cycle each count one."""
+        Only a route that passed a full verification, whose in-process check agreed
+        with lsof at that verification, is eligible. The probe raises on positive
+        evidence of a change, which settle_failure() withdraws at once. A timeout is
+        held for as long as the probe passes. A daemon that cannot be reached is held
+        for DAEMON_GAP_SECONDS, and a command that failed without timing out for
+        FAILURE_GRACE_SECONDS, each from its first such check. The miss count only
+        reports how many checks were delayed; it never withdraws, because a status
+        request and the reconcile cycle each count one."""
         gap = isinstance(error, DaemonUnavailable)
-        if not gap and not isinstance(error, subprocess.TimeoutExpired):
+        # A non-zero exit, or a subprocess that could not be spawned at all.
+        failing = not gap and isinstance(error, (subprocess.CalledProcessError, OSError))
+        if not gap and not failing and not isinstance(error, subprocess.TimeoutExpired):
             return False
         if entry.get('desired') != 'running' or entry.get('status') not in ('ready', 'unverified'):
             return False
-        if gap:
-            since = entry.get('daemonGapSince')
-            now = time.time()
+        now = time.time()
+        window = ('daemonGapSince', DAEMON_GAP_SECONDS) if gap else ('failingSince', FAILURE_GRACE_SECONDS) if failing else None
+        if window:
+            since = entry.get(window[0])
             if type(since) not in (int, float):
                 since = now
-            if not 0 <= now - since < DAEMON_GAP_SECONDS:
+            if not 0 <= now - since < window[1]:
                 return False
-        verified = entry.get('verifiedAt')
-        if type(verified) not in (int, float) or not 0 <= time.time() - verified < PROBE_ONLY_SECONDS:
+        if type(entry.get('verifiedAt')) not in (int, float):
             return False
         if entry.get('inProcessCheckAgreed') is not True:
             return False
@@ -1965,13 +1980,12 @@ class Broker:
             return False
         # The probe just proved the recorded listener alive.
         entry['aliveAt'] = time.time()
-        if gap:
-            entry.update(status='unverified', misses=entry.get('misses', 0) + 1,
-                         daemonGapSince=since, error=DAEMON_GAP_MESSAGE)
-        else:
-            # daemonGapSince stays: only a full verification ends a gap, so an interleaved
-            # timeout cannot restart its 60 seconds.
-            entry.update(status='unverified', misses=entry.get('misses', 0) + 1, error=DELAYED_MESSAGE)
+        message = DAEMON_GAP_MESSAGE if gap else FAILING_MESSAGE if failing else DELAYED_MESSAGE
+        # Neither window is closed here: only a full verification ends one, so an
+        # interleaved timeout cannot restart its seconds.
+        entry.update(status='unverified', misses=entry.get('misses', 0) + 1, error=message)
+        if window:
+            entry[window[0]] = since
         self.save()
         return True
 
