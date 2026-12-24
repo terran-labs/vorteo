@@ -778,10 +778,12 @@ export async function attachAgentCommand(
     result.attached &&
     (await loadAttachThread(dependencies, parentAgentId))?.archived !== false
   ) {
-    await dependencies.agentManager.detachAgent(agentId);
+    // The sweep may have archived this thread already; then it stays as the sweep left it.
+    if ((await loadAttachThread(dependencies, agentId))?.archived === false)
+      await dependencies.agentManager.detachAgent(agentId);
     throw new AgentAttachRefusal(
       "changed",
-      "The thread that started this one changed while the request ran. Nothing was changed.",
+      "The thread that started this one was archived meanwhile. This thread was not put back.",
     );
   }
   const subscribed =

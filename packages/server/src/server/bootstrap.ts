@@ -3025,8 +3025,8 @@ export async function createPaseoDaemon(
         callerAgentId,
         childAgentId,
         requireParentOwnership: true,
-        // A thread at rest was already reported so; putting it back says nothing new.
-        notRunningNoticeSent: true,
+        // A thread at rest was already reported so; one that is loaded may yet stop unreported.
+        notRunningNoticeSent: !agentManager.getAgent(childAgentId),
       });
     },
   });

@@ -330,6 +330,8 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
     result: FinishObservationResult,
   ): Promise<void> {
     if (isCheckpoint(reason)) return;
+    // A watch ended on purpose, as by a detach, keeps nothing; shutdown also aborts and must save.
+    if (watch.controller.signal.aborted && !closed) return;
     for (const intent of watch.records) {
       if (intent.captured) continue;
       intent.captured = storedOutcome(result);
