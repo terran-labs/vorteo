@@ -4,13 +4,14 @@ import type {
   MutableDaemonConfig,
 } from "@getpaseo/protocol/messages";
 import { ProfileSwitchError, type AgentProfileSwitchInput } from "../agent-manager.js";
-import type { AgentSessionConfig, AgentRuntimeInfo } from "../agent-sdk-types.js";
+import type { AgentMode, AgentSessionConfig, AgentRuntimeInfo } from "../agent-sdk-types.js";
 import { buildConfigOverrides } from "../../persistence-hooks.js";
 import type { ProviderSnapshotManager } from "../provider-snapshot-manager.js";
 import {
   logRefusal,
   resolveProfileSwitchConfig,
   type CreateAgentCommandDependencies,
+  type SwitchPreservation,
 } from "../create-agent/create.js";
 import { ProfileLaunchError } from "../create-agent/profile.js";
 import {
@@ -23,7 +24,10 @@ import {
 import type { StoredAgentRecord } from "../agent-storage.js";
 import type { PersistedWorkspaceRecord } from "../../workspace-registry.js";
 import type { CrossProviderRescueContext } from "./cross-provider.js";
+import type { SettingNotKept, ThreadSwitchSettings } from "./supported-settings.js";
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
+import { isReadOnlyMode } from "../access-ceiling/levels.js";
 
 export interface ProfileSwitchBatchSelection {
   sourceProvider: string;
@@ -255,13 +259,17 @@ async function executeSwitchCommand(
     switched.lifecycle,
     switched.runtimeInfo,
   );
-  const droppedFeatures = input.preservedSettings?.droppedFeatures;
-  if (droppedFeatures) result.droppedFeatures = Object.keys(droppedFeatures);
+  // The marker is the one record of what was not kept, including what only the new session showed.
+  const notKept = switched.profileSwitches?.at(-1)?.marker.settingsNotKept ?? [];
+  const droppedFeatures = notKept
+    .filter((setting) => setting.kind === "feature")
+    .map((setting) => setting.id);
+  if (droppedFeatures.length > 0) result.droppedFeatures = droppedFeatures;
   const text = switchJournalText({
     who: options?.actor && describeActor(dependencies, options.actor),
     account: describeAccount(settings, switched.provider, result.model),
     explanation: target.explanation,
-    dropped: result.droppedFeatures,
+    dropped: notKept.map((setting) => setting.label ?? setting.id),
   });
   if (text) {
     try {
@@ -273,7 +281,7 @@ async function executeSwitchCommand(
           reason: target.explanation,
           from: record.provider,
           to: switched.provider,
-          droppedFeatures,
+          settingsNotKept: notKept,
         }),
       });
     } catch (error) {
@@ -291,13 +299,13 @@ function switchJournalText(input: {
   who: string | undefined;
   account: string;
   explanation: string | undefined;
-  dropped: string[] | undefined;
+  dropped: string[];
 }): string | null {
   const { who, account, explanation, dropped } = input;
-  if (!dropped && !(who && explanation)) return null;
+  if (dropped.length === 0 && !(who && explanation)) return null;
   const sentences = [`${who ?? "Vorteo"} switched the account to ${account}.`];
   if (explanation) sentences.push(explanation);
-  if (dropped)
+  if (dropped.length > 0)
     sentences.push(
       `The new account does not offer ${dropped.join(", ")}, so the switch dropped it.`,
     );
@@ -489,6 +497,31 @@ async function prepareCommand(
           explicitTargetSelected: Boolean(target.profileId || target.model),
         }
       : undefined;
+  const thread = threadSwitchSettings(sourceConfig, live, record);
+  thread.modeMustStay =
+    sourceConfig.toolAccess !== "none" &&
+    isReadOnlyMode(
+      agentManager.resolveStoredProviderFamily(sourceConfig.provider, sourceFamilyContext),
+      thread.modeId,
+    );
+  // The owner's plain move reads the settings before the target's catalog loads. One changed
+  // meanwhile, such as Bypass set to Always ask, must not be overwritten by the earlier reading.
+  const assertSourceSettings =
+    preservedSettings || !live
+      ? undefined
+      : () => {
+          const now = agentManager.getAgent(target.agentId);
+          const current = now && threadSwitchSettings(now.config, now, record);
+          if (!current || !sameSwitchSettings(current, thread))
+            throw new ProfileSwitchError(
+              "The thread's settings changed. Retry the account switch.",
+              "source-changed",
+            );
+        };
+  const settingsNotKept: SettingNotKept[] = [];
+  const reportNotKept = (notKept: SettingNotKept[]) => {
+    settingsNotKept.splice(0, settingsNotKept.length, ...notKept);
+  };
   const from = switchOrigin(target, record, live?.runtimeInfo, sourceConfig);
   let admittedPreservedSettings: AgentProfileSwitchInput["preservedSettings"] | undefined;
   let admitted = false;
@@ -512,6 +545,8 @@ async function prepareCommand(
     source: sourceConfig,
     sourceModel: sourceSwitchModel(expectedSource, record),
     preservedSettings,
+    thread,
+    reportNotKept,
     crossProviderRescue,
     allowRoutedFamilyChange,
     admitTarget: admitResolvedTarget,
@@ -543,6 +578,9 @@ async function prepareCommand(
     validateScope: options.validateScope,
     expectedSource,
     preservedSettings: effectivePreservedSettings,
+    settingsNotKept,
+    assertSourceSettings,
+    carriedFeatures: { sourceFeatures: thread.features, strict: target.strictFeatures === true },
     crossProviderRescue,
     storedSource,
     config,
@@ -716,6 +754,9 @@ async function resolveCommandTarget(input: {
   source: AgentSessionConfig;
   sourceModel: string | undefined;
   preservedSettings: AgentProfileSwitchInput["preservedSettings"];
+  /** The thread's own settings in force, with its account's feature definitions. */
+  thread: ThreadSwitchSettings;
+  reportNotKept: SwitchPreservation["report"];
   crossProviderRescue?: CrossProviderRescueContext;
   allowRoutedFamilyChange: boolean;
   admitTarget?: (config: AgentSessionConfig) => Promise<void>;
@@ -727,6 +768,8 @@ async function resolveCommandTarget(input: {
     source,
     sourceModel,
     preservedSettings,
+    thread,
+    reportNotKept,
     crossProviderRescue,
     allowRoutedFamilyChange,
     admitTarget,
@@ -743,19 +786,28 @@ async function resolveCommandTarget(input: {
     return { ...source, ...preservedSettings, model: sourceModel, systemPrompt };
   }
   const preserveProfile = options.workerRecovery || options.accountOrderReturnAfter !== undefined;
+  // Without settings to preserve this is the owner's plain account move, which keeps each
+  // setting the target offers and is never refused over a permission mode or thinking level.
+  const preservation: SwitchPreservation = {
+    sourceProvider: source.provider,
+    sourceModel,
+    settings: preservedSettings ?? {
+      modeId: thread.modeId,
+      thinkingOptionId: thread.thinkingOptionId,
+      featureValues: thread.featureValues,
+    },
+    sourceFeatures: thread.features,
+    sourceProviderOptions: source.providerOptions,
+    strictFeatures: target.strictFeatures === true,
+    frozenWorker: preserveProfile ? source.profileLaunch : undefined,
+    rescueContext: crossProviderRescue,
+    report: reportNotKept,
+    keepOffered: preservedSettings ? undefined : thread,
+  };
   return resolveProfileSwitchConfig(
     dependencies,
     switchTargetConfig(target, source, options),
-    preservedSettings
-      ? {
-          sourceProvider: source.provider,
-          sourceModel,
-          settings: preservedSettings,
-          strictFeatures: target.strictFeatures === true,
-          frozenWorker: preserveProfile ? source.profileLaunch : undefined,
-          rescueContext: crossProviderRescue,
-        }
-      : undefined,
+    preservation,
     target.routeProfile === true
       ? {
           sourceProvider: source.provider,
@@ -842,16 +894,59 @@ function describeActor(
     : `Service principal “${actor.label ?? "unavailable label"}”`;
 }
 
+type LiveSwitchSettings = Pick<
+  NonNullable<AgentProfileSwitchInput["expectedSource"]>,
+  "runtimeInfo" | "currentModeId" | "features"
+>;
+
+/** The settings in force on the thread: what the session reports, over what was stored. */
+function currentSwitchSettings(
+  config: AgentSessionConfig,
+  source: LiveSwitchSettings | undefined,
+  record: StoredAgentRecord,
+) {
+  const runtime = source ? source.runtimeInfo : record.runtimeInfo;
+  const currentModeId = source ? source.currentModeId : record.lastModeId;
+  const features = (source ? source.features : record.features) ?? [];
+  const featureValues: Record<string, unknown> = { ...config.featureValues };
+  for (const feature of features) featureValues[feature.id] = feature.value;
+  return { modeId: currentModeId ?? runtime?.modeId ?? config.modeId, features, featureValues };
+}
+
+/** The thread's own settings in force, with the names and defaults its account gives them. */
+function threadSwitchSettings(
+  config: AgentSessionConfig,
+  live: (LiveSwitchSettings & { availableModes: readonly AgentMode[] }) | null | undefined,
+  record: StoredAgentRecord,
+): ThreadSwitchSettings {
+  const { modeId, features, featureValues } = currentSwitchSettings(
+    config,
+    live ?? undefined,
+    record,
+  );
+  return {
+    modeId,
+    modeLabel: live?.availableModes.find((mode) => mode.id === modeId)?.label,
+    thinkingOptionId: config.thinkingOptionId,
+    featureValues,
+    features,
+  };
+}
+
+function sameSwitchSettings(a: ThreadSwitchSettings, b: ThreadSwitchSettings): boolean {
+  return (
+    a.modeId === b.modeId &&
+    a.thinkingOptionId === b.thinkingOptionId &&
+    isDeepStrictEqual(a.featureValues, b.featureValues)
+  );
+}
+
 function effectiveSwitchSettings(
   config: AgentSessionConfig,
   source: AgentProfileSwitchInput["expectedSource"],
   record: StoredAgentRecord,
 ): NonNullable<AgentProfileSwitchInput["preservedSettings"]> {
-  const runtime = source ? source.runtimeInfo : record.runtimeInfo;
-  const currentModeId = source ? source.currentModeId : record.lastModeId;
-  const features = source ? source.features : record.features;
-  const featureValues = { ...config.featureValues };
-  for (const feature of features ?? []) featureValues[feature.id] = feature.value;
+  const { modeId, featureValues } = currentSwitchSettings(config, source, record);
   for (const [id, value] of Object.entries(featureValues)) {
     // An empty value is no value: nothing to carry, so it never stops a switch.
     if (value === undefined || value === null) {
@@ -864,7 +959,7 @@ function effectiveSwitchSettings(
     }
   }
   return {
-    modeId: currentModeId ?? runtime?.modeId ?? config.modeId,
+    modeId,
     // Thinking follows the owner's stored choice; mode follows what is actually in force.
     thinkingOptionId: config.thinkingOptionId,
     featureValues,

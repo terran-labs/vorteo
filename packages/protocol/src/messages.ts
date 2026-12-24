@@ -1145,6 +1145,16 @@ export const ProfileSwitchTimelineItemSchema = z.object({
   carryAbandoned: z.boolean().optional(),
   // Optional: older daemons and retained markers have no report.
   handoff: ProfileSwitchHandoffReportSchema.optional(),
+  // Optional: older daemons never report, and most switches keep every setting.
+  settingsNotKept: z
+    .array(
+      z.object({
+        kind: z.enum(["mode", "thinking", "feature"]),
+        id: z.string(),
+        label: z.string().optional(),
+      }),
+    )
+    .optional(),
 });
 
 // zod-aot 0.20.4 miscompiles this as a nested discriminated union by omitting

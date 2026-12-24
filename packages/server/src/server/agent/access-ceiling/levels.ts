@@ -300,6 +300,16 @@ function lookupMode(
   return { tier: row.tier };
 }
 
+/** Whether the table rates a provider family's mode read-only. Unknown modes are not. */
+export function isReadOnlyMode(
+  provider: string | null,
+  modeId: string | null | undefined,
+): boolean {
+  if (!provider) return false;
+  const mode = lookupMode(provider, modeId);
+  return "tier" in mode && mode.tier === "read-only";
+}
+
 function presentFeatures(values: Readonly<Record<string, unknown>> | undefined) {
   return Object.entries(values ?? {}).filter(([, value]) => value !== undefined && value !== null);
 }

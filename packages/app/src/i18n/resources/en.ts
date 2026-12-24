@@ -1037,6 +1037,12 @@ export const en = {
         existing: "The destination already has a goal. Check it before continuing.",
         unavailable: "Could not transfer the goal. Check the original account before continuing.",
       },
+      notKept: {
+        mode: "{{to}} does not offer the permission mode {{name}}, so the thread uses that account's default.",
+        thinking:
+          "{{to}} does not offer the thinking level {{name}} for this model, so the thread uses the default.",
+        feature: "{{to}} does not offer {{name}}, so this thread no longer has it.",
+      },
       confirm: {
         title: "Switch to {{name}}",
         lead: {
