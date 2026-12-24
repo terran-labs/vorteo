@@ -273,6 +273,7 @@ export function ProjectEditSheet({
 
   return (
     <AdaptiveModalSheet
+      compactFullScreen
       header={header}
       visible={visible}
       onClose={handleClose}

@@ -564,6 +564,7 @@ function RecipeGrantConfirmation({
   );
   return (
     <AdaptiveModalSheet
+      compactFullScreen
       visible={preview !== null}
       onClose={onClose}
       header={header}

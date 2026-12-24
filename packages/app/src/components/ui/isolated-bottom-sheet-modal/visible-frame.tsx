@@ -2,16 +2,22 @@ import type { ReactNode } from "react";
 import { View, StyleSheet } from "react-native";
 import { KEYBOARD_STATUS, useBottomSheetInternal } from "@gorhom/bottom-sheet";
 import Animated, { useAnimatedStyle } from "react-native-reanimated";
+import { useIsInsideFullScreenSheet } from "@/components/ui/bottom-sheet-scope";
+import { FullScreenSheetInsets, type FullScreenSheetFrame } from "./full-screen";
 import { getBottomSheetVisibleContentHeight } from "./visible-frame-layout";
 
 /** Fixed-detent sheet content. The footer shares the sheet's translation below its lowest snap. */
 export function SheetVisibleFrame({
   children,
   footer,
+  fullScreenFrame,
 }: {
   children: ReactNode;
   footer?: ReactNode;
+  /** How the content sits on the screen when the sheet fills it. A drawer ignores this. */
+  fullScreenFrame?: FullScreenSheetFrame;
 }) {
+  const fullScreen = useIsInsideFullScreenSheet();
   const { animatedDetentsState, animatedKeyboardState, animatedLayoutState, animatedPosition } =
     useBottomSheetInternal();
   const visibleStyle = useAnimatedStyle(() => {
@@ -28,10 +34,19 @@ export function SheetVisibleFrame({
       }),
     };
   }, [animatedDetentsState, animatedKeyboardState, animatedLayoutState, animatedPosition]);
-  return (
-    <Animated.View style={[styles.frame, visibleStyle]}>
+  const content = (
+    <>
       <View style={styles.body}>{children}</View>
       {footer}
+    </>
+  );
+  return (
+    <Animated.View style={[styles.frame, visibleStyle]}>
+      {fullScreen ? (
+        <FullScreenSheetInsets {...fullScreenFrame}>{content}</FullScreenSheetInsets>
+      ) : (
+        content
+      )}
     </Animated.View>
   );
 }

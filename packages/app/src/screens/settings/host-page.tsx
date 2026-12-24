@@ -773,6 +773,7 @@ function AppendSystemPromptCard({ serverId }: { serverId: string }) {
 
       {isEditing ? (
         <AdaptiveModalSheet
+          compactFullScreen
           header={header}
           visible
           onClose={handleClose}

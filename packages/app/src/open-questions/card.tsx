@@ -768,6 +768,9 @@ function BlockedTasks({
           variant="outline"
           size="md"
           leftIcon={ListTodo}
+          // A long task name wraps inside the card instead of running off its edge.
+          style={styles.blockedTask}
+          textStyle={styles.blockedTaskText}
           onPress={showTasks}
           accessibilityHint={onShowTasks ? "Opens the thread" : "Opens the Tasks card"}
           testID={`${testIDPrefix}-task-${task.id}`}
@@ -1048,6 +1051,9 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     gap: theme.spacing[1],
   },
+  // The Strata themes keep their own chip.
+  blockedTask: theme.appearance ? { flexShrink: 1, maxWidth: "100%" } : {},
+  blockedTaskText: theme.appearance ? { flexShrink: 1 } : {},
   answered: { paddingTop: theme.spacing[1], alignItems: "flex-start" },
   answeredToggle: { marginLeft: theme.spacing[1] },
   triageRow: { gap: theme.spacing[1], paddingVertical: theme.spacing[2] },

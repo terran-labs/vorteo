@@ -873,6 +873,7 @@ export function ImportConversationsSheet({
   return (
     <>
       <AdaptiveModalSheet
+        compactFullScreen
         visible={visible}
         onClose={onClose}
         header={header}

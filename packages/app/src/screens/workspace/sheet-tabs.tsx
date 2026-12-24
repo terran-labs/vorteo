@@ -10,6 +10,9 @@ import {
   type IsolatedBottomSheetModalRef,
   systemBackPress,
 } from "@/components/ui/isolated-bottom-sheet-modal";
+import { useFullScreenSheetEscape } from "@/components/ui/isolated-bottom-sheet-modal/use-full-screen-escape";
+import { useFullScreenSheet } from "@/components/ui/isolated-bottom-sheet-modal/use-full-screen-sheet";
+import { OverlayLayerProvider } from "@/lib/overlay-root";
 import {
   SheetPane,
   useSheetPaneBridge,
@@ -27,7 +30,7 @@ export interface SheetTabsProps {
 
 interface SheetTabSheetProps {
   sheet: SheetTab;
-  /** Only the top sheet answers Android Back; the ones below wait their turn. */
+  /** Only the top sheet answers Android Back and Escape; the ones below wait their turn. */
   isTop: boolean;
   /** Runs the guarded close and resolves to whether the tab is still open. */
   onClose: (tabId: string) => Promise<boolean>;
@@ -82,6 +85,7 @@ function SheetTabSheet({ sheet, isTop, onClose }: SheetTabSheetProps) {
   const isScreenFocused = useIsFocused();
   const { isWorkspaceFocused } = useSheetPaneHost();
   const contextBridge = useSheetPaneBridge();
+  const fullScreen = useFullScreenSheet();
 
   // The sheet lives as long as its store entry: it presents on mount, and unmounting takes it off
   // the stack, which uncovers the sheet below. Gorhom slides an unmounting sheet down and still
@@ -95,9 +99,9 @@ function SheetTabSheet({ sheet, isTop, onClose }: SheetTabSheetProps) {
     };
   }, []);
 
-  // Every close path (drag, backdrop, Close, Back) slides the sheet down first; `onChange(-1)` then
-  // runs the one guarded close. The sheet keeps its content through the close, so a declined
-  // unsaved-changes prompt only has to bring it back up.
+  // Every close path (Close, Back, Escape, and a drawer's drag and backdrop) slides the sheet down
+  // first; `onChange(-1)` then runs the one guarded close. The sheet keeps its content through the
+  // close, so a declined unsaved-changes prompt only has to bring it back up.
   const close = useCallback(() => sheetRef.current?.close(), []);
   const handleChange = useCallback(
     (index: number) => {
@@ -118,11 +122,13 @@ function SheetTabSheet({ sheet, isTop, onClose }: SheetTabSheetProps) {
       return true;
     });
   }, [close, ownsBackPress]);
+  const layer = useFullScreenSheetEscape(fullScreen && ownsBackPress, close);
 
   return (
     <IsolatedBottomSheetModal
       ref={sheetRef}
       contextBridge={contextBridge}
+      fullScreen={fullScreen}
       snapPoints={FULL_SHEET_SNAP_POINTS}
       enableDynamicSizing={false}
       enablePanDownToClose
@@ -135,7 +141,9 @@ function SheetTabSheet({ sheet, isTop, onClose }: SheetTabSheetProps) {
       onChange={handleChange}
       accessible={false}
     >
-      <SheetPane sheet={sheet} onClose={close} isTop={isTop} />
+      <OverlayLayerProvider layer={fullScreen ? layer : 0}>
+        <SheetPane sheet={sheet} onClose={close} isTop={isTop} />
+      </OverlayLayerProvider>
     </IsolatedBottomSheetModal>
   );
 }

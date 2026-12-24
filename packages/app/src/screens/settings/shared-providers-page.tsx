@@ -1035,6 +1035,7 @@ function ProviderCatalog({
         />
       ))}
       <AdaptiveModalSheet
+        compactFullScreen
         testID="provider-add-sheet"
         visible={adding}
         onClose={closeAdd}

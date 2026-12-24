@@ -157,6 +157,7 @@ function MovePicker({
 
   return (
     <AdaptiveModalSheet
+      compactFullScreen
       visible
       header={header}
       footer={footer}

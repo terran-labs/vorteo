@@ -462,6 +462,7 @@ function AddHostModalContent({ visible, onClose, onCancel, onSaved }: AddHostMod
   );
   return (
     <AdaptiveModalSheet
+      compactFullScreen
       header={header}
       visible={visible}
       onClose={handleClose}

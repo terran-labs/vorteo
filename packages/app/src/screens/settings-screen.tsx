@@ -1504,6 +1504,7 @@ function SettingsDetailOverlay({
   if (!shortcutsOpen && view.kind !== "plugin") return null;
   return (
     <AdaptiveModalSheet
+      compactFullScreen
       visible
       header={header}
       desktopMaxWidth={720}

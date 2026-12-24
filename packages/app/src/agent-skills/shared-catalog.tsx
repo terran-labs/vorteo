@@ -92,6 +92,7 @@ function SharedSkillForm({ skill, onClose }: { skill?: InstallationSkill; onClos
   );
   return (
     <AdaptiveModalSheet
+      compactFullScreen
       visible
       header={header}
       onClose={onClose}
@@ -220,7 +221,7 @@ function SkillDetails({ skill, onClose }: { skill: InstallationSkill; onClose():
     void query.refetch();
   }, [query]);
   return (
-    <AdaptiveModalSheet visible header={header} onClose={onClose}>
+    <AdaptiveModalSheet compactFullScreen visible header={header} onClose={onClose}>
       <View style={styles.content}>
         {query.isPending ? <Text style={settingsStyles.rowHint}>Loading package...</Text> : null}
         {query.error ? (
