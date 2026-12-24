@@ -9,6 +9,7 @@ import {
   type FolderListRow,
   isTreeRow,
   type FolderTree,
+  type FolderViewRow,
   type FolderViewThread,
 } from "@/folders-view/model/rows";
 import { drawnFolderParents, readTreeState } from "@/folders-view/model/tree-wire";
