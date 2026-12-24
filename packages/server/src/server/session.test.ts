@@ -9215,8 +9215,13 @@ test("only the owner's own app may name a folder from outside Vorteo, bring it i
   const listRuns = vi.fn(async () => ({ runs: [], truncated: false }));
   const answerQuestion = vi.fn(async () => []);
   const runQuestion = "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b";
+  const heard: object[] = [];
   const session = createSessionForTest({
     messages,
+    sendToSource: (source, message) => {
+      messages.push(message);
+      if (message.type === "graph.run.changed") heard.push(source);
+    },
     principalId: "owner",
     clientType: "browser",
     paseoHome,
@@ -9299,6 +9304,18 @@ test("only the owner's own app may name a folder from outside Vorteo, bring it i
   expect(answerQuestion).toHaveBeenCalledOnce();
   await send(ownerApp, list);
   expect(listRuns).toHaveBeenCalledOnce();
+  // Both ask to hear of changes; only the owner's app is told.
+  for (const source of [commandLine, ownerApp])
+    await send(source, {
+      type: "session.events.set_subscription.request",
+      requestId: "follow",
+      events: ["graph.run.changed"],
+    });
+  session.emitServerMessage({
+    type: "graph.run.changed",
+    payload: { run: { runId: "run-1", state: "working" } },
+  });
+  expect(heard).toEqual([ownerApp]);
 
   // The command-line tool is not the owner's app, even holding the daemon password.
   const cliMessages: SessionOutboundMessage[] = [];

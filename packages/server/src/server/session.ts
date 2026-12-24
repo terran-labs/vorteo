@@ -14448,7 +14448,19 @@ export class Session {
       this.emitEventToOwner(subscription, message, notified);
       delivered.add(subscription.owner.source);
     }
-    // COMPAT(ownedSubscriptions): added in v0.8.0, remove implicit event delivery after 2027-03-09.
+    this.emitToOlderClients(message, event, delivered, onlySource);
+    return true;
+  }
+
+  // COMPAT(ownedSubscriptions): added in v0.8.0, remove implicit event delivery after 2027-03-09.
+  private emitToOlderClients(
+    message: SessionOutboundMessage,
+    event: SessionEventSubscription,
+    delivered: ReadonlySet<object>,
+    onlySource?: object,
+  ): void {
+    // Nothing here asks who may hear a run, and no older client knows of runs.
+    if (event === "graph.run.changed") return;
     if (this.onMessageToSource && this.clientSources.size > 0) {
       for (const source of this.clientSources.keys()) {
         if (
@@ -14460,7 +14472,6 @@ export class Session {
           this.onMessageToSource(source, this.workspaceSetupMessageForClient(message, source));
       }
     } else if (delivered.size === 0 && this.wantsEvent(event)) this.onMessage(message);
-    return true;
   }
 
   private emit(msg: SessionOutboundMessage): void {
