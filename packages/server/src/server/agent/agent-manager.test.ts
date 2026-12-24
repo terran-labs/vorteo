@@ -18790,9 +18790,35 @@ test("canonical submitted prompt keeps wire identity while rewind resolves provi
       suppressHistoryRestoration: async (_id, ids) => {
         expect(ids).toContain("msg-client-1");
         expect(ids).toContain("provider-message-1");
+        // A message the agent took from the queue is rewound with the rest.
+        expect(ids).toContain("taken-from-queue");
         rewindSteps.push("persist");
       },
+      pickup: async () => ({
+        id: "taken-from-queue",
+        text: "use the staging database",
+        attachments: [],
+        revision: 0,
+        createdAt: "2026-12-24T00:00:00.000Z",
+        delivery: { status: "pending" },
+      }),
     });
+    // The owner sees a message the agent takes from the queue in the open conversation, once,
+    // under the identity a reload restores it with.
+    const take = { id: "taken-from-queue", revision: 0, reason: "It corrects the work." };
+    await manager.acceptQueuedMessage(snapshot.id, take);
+    await manager.acceptQueuedMessage(snapshot.id, take);
+    const shown = manager
+      .fetchTimeline(snapshot.id, { direction: "tail", limit: 20 })
+      .rows.filter((row) => row.item.type === "user_message");
+    expect(shown.map((row) => row.item)).toMatchObject([
+      { clientMessageId: "msg-client-1" },
+      {
+        text: "use the staging database",
+        clientMessageId: "taken-from-queue",
+        messageId: "taken-from-queue",
+      },
+    ]);
     await manager.rewind(snapshot.id, "msg-client-1", "files");
     await manager.rewind(snapshot.id, "provider-native-message", "files");
     expect(client.session?.rewindMessageIds).toEqual([

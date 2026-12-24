@@ -39,6 +39,8 @@ const RecordSchema = z.object({
     QueueAcceptedMessageSchema.extend({
       restoreMissing: z.boolean().optional(),
       clientMessageId: z.string().optional(),
+      /** Taken by the agent mid-turn: the provider holds no echo of it to join. */
+      takenInTurn: z.boolean().optional(),
     }),
   ),
   providerMessageIds: z.array(z.object({ messageId: IdSchema, providerMessageId: z.string() })),
@@ -616,7 +618,12 @@ export class MessageQueueStore {
         attemptId: `pickup-${randomUUID()}`,
         turnId: input.gate.turnId,
       });
-      record.submissions.push({ item: taken, turnId: input.gate.turnId, acceptedAt });
+      record.submissions.push({
+        item: taken,
+        turnId: input.gate.turnId,
+        acceptedAt,
+        takenInTurn: true,
+      });
       record.snapshot.items = record.snapshot.items.filter((entry) => entry.id !== item.id);
       const review = record.snapshot.review ?? { enabled: true };
       record.snapshot.review = {

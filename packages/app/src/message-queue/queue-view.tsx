@@ -10,7 +10,14 @@ import { CardDisclosure, CollapsibleCardBody } from "@/agent-stream/card-disclos
 import { CardTriageStrip, type CardHeaderSummary } from "@/agent-stream/card-triage-strip";
 import { CardHeaderStatus } from "@/components/ui/card-header-status";
 import { TaskCardIcon } from "@/agent-stream/task-card-icon";
-import { TaskCard, TaskCardHeader, TaskCardAction } from "@/agent-stream/task-card";
+import {
+  TaskCard,
+  TaskCardHeader,
+  TaskCardAction,
+  TaskCardActions,
+  taskCardActionStyle,
+} from "@/agent-stream/task-card";
+import { useIsDockedChrome, useIsHairlineAffordance } from "@/appearance/shape";
 import { QueueMessageIndicator } from "./queue-indicator";
 import {
   TASK_CARD_BODY_INSET,
@@ -294,15 +301,54 @@ function QueueHeader({
         testID="message-queue-toggle"
         triage={countBadge}
       />
-      <TaskCardAction
-        iconOnly
-        accessibilityLabel={snapshot?.paused ? "Resume queue" : "Pause queue"}
-        testID="message-queue-pause-resume"
-        leftIcon={snapshot?.paused ? Play : Pause}
-        disabled={!control.canMutate || !snapshot}
-        onPress={toggle}
-      />
+      <TaskCardActions>
+        <TaskCardAction
+          iconOnly
+          accessibilityLabel={snapshot?.paused ? "Resume queue" : "Pause queue"}
+          testID="message-queue-pause-resume"
+          leftIcon={snapshot?.paused ? Play : Pause}
+          disabled={!control.canMutate || !snapshot}
+          onPress={toggle}
+        />
+        <QueueHeaderMenu control={control} />
+      </TaskCardActions>
     </>
+  );
+}
+
+/** Rarely used queue settings, kept out of the card body. */
+function QueueHeaderMenu({ control }: { control: MessageQueueControl }) {
+  const touch = useVortonTouch();
+  const docked = useIsDockedChrome();
+  const hairline = useIsHairlineAffordance();
+  const { setReview } = control;
+  const enabled = control.snapshot?.review?.enabled === true;
+  const toggle = useCallback(() => setReview(!enabled), [enabled, setReview]);
+  // Its only entry needs a Host that offers queue review.
+  if (!control.review || !control.snapshot) return null;
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger
+        accessibilityRole="button"
+        accessibilityLabel="Queue options"
+        testID="message-queue-options"
+        style={[
+          taskCardActionStyle({ iconOnly: true, docked, hairline, touch, selected: undefined }),
+          styles.headerMenuTrigger,
+        ]}
+      >
+        <ThemedMore size={16} uniProps={mutedIconMapping} />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" width={260} sheetTitle="Queue options">
+        <DropdownMenuItem
+          disabled={!control.canMutate}
+          onSelect={toggle}
+          testID="message-queue-agent-review-toggle"
+        >
+          {enabled ? "Stop the agent reading ahead" : "Let the agent read ahead"}
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
 
@@ -562,15 +608,10 @@ function openToAgentReview(item: QueueItem): boolean {
 }
 
 function describeAgentReview(snapshot: QueueSnapshot): string {
-  if (!snapshot.review?.enabled)
-    return "Agent review is off. Waiting messages are delivered in order when the turn ends.";
   const total = snapshot.items.length;
+  if (total === 0) return "Agent can read ahead";
   const open = snapshot.items.filter(openToAgentReview).length;
-  const withheld =
-    open < total
-      ? " Private messages, messages with files and messages being edited stay unread."
-      : "";
-  return `Agent review is on. During a turn the agent can read ${open} of ${total} waiting messages and take one into that turn, with a reason.${withheld}`;
+  return `Agent can read ahead: ${open} of ${total} ${total === 1 ? "message" : "messages"}`;
 }
 
 /** What review means for one message, or null when there is nothing to say. */
@@ -592,33 +633,19 @@ function cardStaysOpen(control: MessageQueueControl): boolean {
   return control.snapshot?.review?.enabled === true || Boolean(control.supported && control.error);
 }
 
-/** The owner's switch for queue review, how much it exposes, and what the agent took. */
+/** While review is on: one line saying how much it exposes, then what the agent took. */
 function QueueAgentReview({ control }: { control: MessageQueueControl }) {
-  const { setReview, snapshot } = control;
-  const enabled = snapshot?.review?.enabled === true;
-  const toggle = useCallback(() => setReview(!enabled), [enabled, setReview]);
+  const { snapshot } = control;
   const pickups = useMemo(
     () => (snapshot?.review?.pickups ?? []).slice(-SHOWN_PICKUPS).toReversed(),
     [snapshot?.review?.pickups],
   );
-  if (!control.review || !snapshot) return null;
+  if (!control.review || !snapshot?.review?.enabled) return null;
   return (
     <View testID="message-queue-agent-review">
-      <View style={styles.row}>
-        <Text style={[styles.secondary, styles.reviewText, taskCardStyles.proseInset]}>
-          {describeAgentReview(snapshot)}
-        </Text>
-        <Button
-          variant="ghost"
-          size="sm"
-          style={styles.inlineAction}
-          disabled={!control.canMutate}
-          onPress={toggle}
-          testID="message-queue-agent-review-toggle"
-        >
-          {enabled ? "Turn off" : "Let the agent read ahead"}
-        </Button>
-      </View>
+      <Text style={[styles.secondary, taskCardStyles.proseInset]}>
+        {describeAgentReview(snapshot)}
+      </Text>
       {pickups.map((pickup) => (
         <Text
           key={pickup.messageId}
@@ -1315,7 +1342,7 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.spacing[1],
   },
   summaryText: { flex: 1, minWidth: 0 },
-  reviewText: { flex: 1, minWidth: 200 },
+  headerMenuTrigger: { alignItems: "center", justifyContent: "center" },
   rowNote: { paddingLeft: ROW_HANDLE_END + ROW_TEXT_GAP, paddingRight: TASK_CARD_BODY_INSET },
   touchRowNote: {
     paddingLeft: TOUCH_ROW_HANDLE_END + ROW_TEXT_GAP,

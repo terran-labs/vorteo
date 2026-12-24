@@ -452,19 +452,18 @@ it("keeps edit and send icons available and toggles the queue with its header co
   expect(state.mutate).toHaveBeenCalledWith({ kind: "pause", paused: true, expectedRevision: 0 });
 });
 
-it("keeps agent review reachable on an empty queue, with what the agent took and a way to turn it off", async () => {
+it("says nothing about agent review while it is off, and one line plus what the agent took while on", async () => {
+  await render();
+  expect(container.querySelector('[data-testid="message-queue-agent-review"]')).toBeNull();
+  // An empty queue keeps its card while review is on, so its menu to turn it off stays reachable.
   state.review = true;
   state.empty = true;
   await render();
+  expect(container.querySelector('[data-testid="shared-message-queue"]')).not.toBeNull();
+  expect(container.textContent).toContain("Agent can read ahead");
   // The owner sees which message the agent took and the reason it gave.
   expect(container.textContent).toContain("Use the staging key");
   expect(container.textContent).toContain("It corrects the deploy in hand.");
-  await act(async () =>
-    (
-      container.querySelector('[data-testid="message-queue-agent-review-toggle"]') as HTMLElement
-    ).click(),
-  );
-  expect(state.setReview).toHaveBeenCalledWith(false);
 });
 
 it("hides an empty paused queue after Stop while preserving locally pending messages", async () => {

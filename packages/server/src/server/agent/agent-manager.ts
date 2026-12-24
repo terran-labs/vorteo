@@ -12191,12 +12191,24 @@ export class AgentManager {
   ) {
     const queue = this.messageQueueControl;
     if (!queue?.pickup) throw new Error("This daemon has no queue review.");
+    const gate = this.queueReviewGate(agentId);
     const item = await queue.pickup(agentId, {
       messageId: input.id,
       revision: input.revision,
       reason: input.reason,
-      gate: this.queueReviewGate(agentId),
+      gate,
     });
+    // The provider never echoes a message it received as a tool result, so the conversation
+    // gets it here, under the identity a reload restores it with from the queue's record.
+    const agent = this.agents.get(agentId);
+    if (agent) {
+      this.recordSubmittedPrompt(agent, item.text, item.id, "accepted", {
+        messageId: item.id,
+        ...(gate.turnId ? { turnId: gate.turnId } : {}),
+        queuedMessage: item,
+      });
+      this.emitState(agent);
+    }
     return {
       accepted: true as const,
       id: item.id,

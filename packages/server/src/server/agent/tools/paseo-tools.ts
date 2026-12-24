@@ -946,8 +946,6 @@ export const HELD_TOOL_CLASSES = {
     "update_questions",
     // Only ends this thread's own desktop session; the broker refuses another thread's.
     "computer_stop",
-    // Its own queue only; a held thread is refused by the queue itself.
-    "queue_review",
   ]),
   acting: new Set([
     "send_agent_prompt",
@@ -987,6 +985,8 @@ export const HELD_TOOL_CLASSES = {
     "pause_goal",
     "speak",
     "computer_call",
+    // Taking a message starts work on it, so a held thread may not read ahead or take one.
+    "queue_review",
   ]),
 } satisfies Record<string, ReadonlySet<string>>;
 
