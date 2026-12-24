@@ -227,15 +227,16 @@ async function fillRole(context: {
     ? workspaces.find((w) => w.workspaceId === adoptId)
     : findExistingBuildsWorkspace(workspaces, project, role);
   const refusal = candidate || adoptId ? adoptionRefusal(candidate) : null;
+  // Only a usable workspace named in the settings outranks Factory's: a lookalike found
+  // by title must not become a second Builds workspace beside it.
   const factoryBuilds =
-    candidate && !refusal ? undefined : findFactoryBuildsWorkspace(workspaces, project, role);
+    adoptId && !refusal ? undefined : findFactoryBuildsWorkspace(workspaces, project, role);
   if (factoryBuilds) {
     // The registry refuses any system write to a Factory workspace, and a second
-    // Builds workspace beside Factory's would split the role. Checked every start,
-    // so the role is filled once Factory releases the workspace.
+    // Builds workspace beside Factory's would split the role. Checked every start.
     input.logger.info(
       { role: role.role, workspaceId: factoryBuilds.workspaceId },
-      "Vorteo System left the Vorteo :: Builds workspace alone because Factory owns it on this Host",
+      "Vorteo System left Factory's Builds workspace alone on this Host",
     );
     result.leftToFactory.push(factoryBuilds.workspaceId);
     return;
