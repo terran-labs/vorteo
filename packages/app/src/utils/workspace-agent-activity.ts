@@ -3,6 +3,7 @@ import { hasActiveUsageLimitHold } from "@getpaseo/protocol/usage-limit";
 import type { Agent, WorkspaceDescriptor } from "@/stores/session-store";
 import { isWorkspaceRootAgent } from "@/subagents/policies";
 import { isBypassSafetyStop } from "@/open-questions/global-model";
+import { oldestOwnerWait } from "@/open-questions/long-wait";
 import { openQuestionCount } from "@/open-questions/model";
 import { taskState } from "@/task-checklist/review-wait";
 import {
@@ -87,6 +88,8 @@ export interface WorkspaceThreadRow {
   title: string | null;
   state: SidebarStatusKeyState;
   openQuestions: number;
+  /** Since when the oldest of those questions has waited for the owner. */
+  questionsSince?: string | null;
   migratedFromDev?: boolean;
   /** Done for the thread that started it, which is still there to read the result. */
   finishedForStarter?: boolean;
@@ -175,6 +178,7 @@ function threadRow(agent: Agent, state: SidebarStatusKeyState): WorkspaceThreadR
     title: agent.title ?? null,
     state,
     openQuestions: openQuestionCount(agent.questions),
+    questionsSince: oldestOwnerWait(agent.questions),
     migratedFromDev: isMigratedFromDevAgent(agent),
     enteredAt: threadRowEntries.enteredAt(agent.id, state, agent),
     ...(state === "quota_held"
@@ -365,6 +369,7 @@ export function sameWorkspaceThreadRows(
       row.title === other.title &&
       row.state === other.state &&
       row.openQuestions === other.openQuestions &&
+      row.questionsSince === other.questionsSince &&
       Boolean(row.migratedFromDev) === Boolean(other.migratedFromDev) &&
       row.enteredAt.getTime() === other.enteredAt.getTime() &&
       row.quotaResetsAt === other.quotaResetsAt &&

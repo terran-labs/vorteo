@@ -13,6 +13,7 @@ import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { useSessionStore, type Agent } from "@/stores/session-store";
 import { isWorkspaceRootAgent } from "@/subagents/policies";
 import type { SidebarStatusKeyState } from "@/utils/sidebar-agent-state";
+import { oldestOwnerWait } from "@/open-questions/long-wait";
 import { openQuestionCount } from "@/open-questions/model";
 import { buildWorkspaceThreadRows, threadStatusState } from "@/utils/workspace-agent-activity";
 
@@ -41,6 +42,7 @@ export interface PinnedSidebarThread {
   title: string | null;
   state: SidebarStatusKeyState;
   openQuestions: number;
+  questionsSince?: string | null;
   pinnedAt: string;
 }
 
@@ -248,6 +250,7 @@ export function collectPinnedSidebarThreads(input: {
         title: agent.title ?? null,
         state: threadStatusState(agents, agent),
         openQuestions: openQuestionCount(agent.questions),
+        questionsSince: oldestOwnerWait(agent.questions),
       };
 
       pinned.push({
@@ -262,6 +265,7 @@ export function collectPinnedSidebarThreads(input: {
         title: threadRow.title,
         state: threadRow.state,
         openQuestions: threadRow.openQuestions,
+        questionsSince: threadRow.questionsSince,
         pinnedAt,
       });
     }
@@ -298,6 +302,7 @@ function arePinnedSidebarThreadsEqual(
       item.title === other.title &&
       item.state === other.state &&
       item.openQuestions === other.openQuestions &&
+      item.questionsSince === other.questionsSince &&
       item.pinnedAt === other.pinnedAt
     );
   });

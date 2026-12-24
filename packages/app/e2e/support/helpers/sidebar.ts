@@ -282,11 +282,11 @@ export async function closeSidebarDisplayPreferences(page: Page): Promise<void> 
   await expect(page.locator('[data-testid="sidebar-display-title-source"]:visible')).toHaveCount(0);
 }
 
-/** Opens one of the sidebar's two thread lists by its heading; the other folds by itself. */
+/** Chooses one of the sidebar's two thread lists in the heading above them. */
 async function openThreadSection(page: Page, section: "active" | "all"): Promise<void> {
-  const heading = page.locator(`[data-testid="thread-section-${section}-toggle"]:visible`).first();
-  if ((await heading.getAttribute("aria-expanded")) !== "true") await heading.click();
-  await expect(heading).toHaveAttribute("aria-expanded", "true");
+  const option = page.locator(`[data-testid="thread-section-${section}"]:visible`).first();
+  await option.click();
+  await expect(option).toHaveAttribute("aria-checked", "true");
 }
 
 export async function selectSidebarStatusGrouping(page: Page): Promise<void> {
