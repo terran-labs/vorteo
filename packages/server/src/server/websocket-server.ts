@@ -3222,6 +3222,16 @@ export class VoiceAssistantWebSocketServer {
         // COMPAT(agentSnapshotBadgeCounts): added 2026-12-15; agent snapshots carry
         // queuedMessageCount and activeProviderSubagentCount.
         agentSnapshotBadgeCounts: true,
+        // COMPAT(agentStopSeen): added 2026-12-24; agent snapshots carry stopSeenByParentAt and
+        // stopHandledByParentAt.
+        agentStopSeen: true,
+        // COMPAT(agentResultSummary): added 2026-12-24; agent snapshots carry resultSummary.
+        agentResultSummary: true,
+        // COMPAT(agentQuietSince): added 2026-12-24; agent snapshots carry quietSince.
+        agentQuietSince: true,
+        // COMPAT(workspaceTerminalFinished): added 2026-12-24; workspace descriptors carry
+        // terminalFinished.
+        workspaceTerminalFinished: true,
         agentChecklistMutations: true,
         checklistBlockedStatus: true,
         sidebarState: this.supportsSidebarState(),

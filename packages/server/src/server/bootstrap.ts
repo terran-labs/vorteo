@@ -2242,6 +2242,7 @@ export async function createPaseoDaemon(
     ),
   );
   agentManager.startLeadLaunchExpiry();
+  agentManager.startQuietTurnSweep();
   // The preset fence policy is read once and fixed for this process (#360); see fence-policy.ts.
   await loadStartupPresetFencePolicy(config.paseoHome, logger);
   const archiveWorkspaceByIdExternal = (workspaceId: string, requestId: string) =>
@@ -2970,6 +2971,11 @@ export async function createPaseoDaemon(
     waitForRestartHoldRelease: (signal) => agentManager.waitForRestartHoldRelease(signal),
     // A creator that stops watching a child no longer counts as able to answer its approvals.
     onWatchesChanged: (childAgentId) => agentManager.refreshCreatorWatch(childAgentId),
+    onStopNoticeTaken: (childAgentId, starterAgentId) => {
+      void agentManager.noteStopNoticeTaken(childAgentId, starterAgentId).catch((error) => {
+        logger.warn({ err: error, childAgentId }, "Failed to record that a starter saw a stop");
+      });
+    },
     messages: () => {
       if (!wsServer) throw new Error("Daemon is not accepting agent messages");
       return wsServer.agentMessages;

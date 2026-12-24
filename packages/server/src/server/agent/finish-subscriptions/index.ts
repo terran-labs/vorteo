@@ -6,6 +6,7 @@ import type { Logger } from "pino";
 import type { WaitForFinishResult } from "@getpaseo/client/internal/daemon-client";
 import type { FinishObservationResult } from "./internal/observation-buffer.js";
 import type { AgentMessageDelivery } from "../agent-messages/index.js";
+import type { PromptDispatchDisposition } from "../agent-prompt.js";
 import { getParentAddressFromLabels } from "@getpaseo/protocol/agent-labels";
 import {
   FINISH_NOTIFICATION_MESSAGE_LIMIT,
@@ -66,6 +67,12 @@ interface Dependencies extends FinishObservation {
   waitForRestartHoldRelease?(signal: AbortSignal): Promise<void>;
   /** A watch on this child started, ended or captured its outcome (#659 approval routing). */
   onWatchesChanged?(childAgentId: string): void;
+  /**
+   * A report that a child on this Host stopped was taken into a turn of the thread that started
+   * it. Not called for a permission request, a child on another Host, a caller that is not the
+   * child's starter, or a report the recipient never took (an archived caller skips it).
+   */
+  onStopNoticeTaken?(childAgentId: string, starterAgentId: string): void;
 }
 export interface FinishRegistration {
   /** The prompt was accepted. Replaces preceding registrations for this pair. */
@@ -266,6 +273,7 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
           unarchive: false,
           // The saved subscription notifies again after a restart.
           replayedAfterRestart: true,
+          onDispatch: stopNoticeTaken(record, result, Boolean(request)),
         });
         acknowledgments.push(
           receipt.dispatched.then(() => {
@@ -284,6 +292,31 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
     if (signal.aborted) return false;
     if (reason === "is not running") await recordNotRunningReported(watch);
     return !isCheckpoint(reason);
+  }
+  /**
+   * Reports that the starter took the notice of its sub-thread's stop into a turn. The receipt
+   * also resolves for a report the recipient skipped, so only such a dispatch shows it was told.
+   * A permission request is not a stop.
+   */
+  function stopNoticeTaken(
+    record: FinishSubscription,
+    result: FinishObservationResult,
+    forPermission: boolean,
+  ): ((disposition: PromptDispatchDisposition) => void) | undefined {
+    if (forPermission || !stoppedChildOfCaller(record, result)) return undefined;
+    return (disposition) => {
+      if (disposition === "steered" || disposition === "turn_started")
+        deps.onStopNoticeTaken?.(record.childAgentId, record.callerAgentId);
+    };
+  }
+  /** The child lives on this Host and the caller, also here, is the thread that started it. */
+  function stoppedChildOfCaller(
+    record: FinishSubscription,
+    result: FinishObservationResult,
+  ): boolean {
+    if (record.serverId || !result.final) return false;
+    const parent = getParentAddressFromLabels(result.final.labels, deps.serverId);
+    return parent?.agentId === record.callerAgentId && parent.serverId === deps.serverId;
   }
   /** Checkpoints keep the subscription; anything else is the outcome this watch reports. */
   function isCheckpoint(reason: FinishNotificationReason): boolean {

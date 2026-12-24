@@ -263,7 +263,25 @@ const STORED_AGENT_SCHEMA = z.object({
   // The creating agent, set by the daemon at creation. Absent for a thread nobody created and
   // for threads created before it existed; their approvals go to the owner.
   createdByAgentId: z.string().nullable().optional(),
+  // What the thread list says about this thread's latest stop. Only updateStopFacts writes
+  // them; every other write keeps the stored values.
+  // `stopSeenByParentId` names the starter the two times are about; they count only while it is
+  // still the thread's parent, so a detached or re-parented thread needs no clean-up.
+  stopSeenByParentId: z.string().optional(),
+  stopSeenByParentAt: z.string().optional(),
+  stopHandledByParentAt: z.string().optional(),
+  resultSummary: z.string().optional(),
 });
+
+const STOP_FACT_KEYS = [
+  "stopSeenByParentId",
+  "stopSeenByParentAt",
+  "stopHandledByParentAt",
+  "resultSummary",
+] as const;
+
+/** A thread's stop facts; a null value clears the stored one. */
+export type StopFactsPatch = Partial<Record<(typeof STOP_FACT_KEYS)[number], string | null>>;
 
 export type SerializableAgentConfig = Pick<
   AgentSessionConfig,
@@ -684,6 +702,40 @@ export class AgentStorage {
 
   private queueRecordWrite(record: StoredAgentRecord): Promise<void> {
     return this.queueRecordMutation(record.id, () => record);
+  }
+
+  /**
+   * Changes what the thread list says about a thread's latest stop, in the thread's write queue so
+   * a snapshot save cannot undo it. `change` sees the stored record and returns the fields to set
+   * or clear, or null to leave it alone. Resolves to the saved record, or null when nothing changed.
+   */
+  async updateStopFacts(
+    agentId: string,
+    change: (record: StoredAgentRecord) => StopFactsPatch | null,
+  ): Promise<StoredAgentRecord | null> {
+    await this.load();
+    let saved: StoredAgentRecord | null = null;
+    await this.queueRecordMutation(
+      agentId,
+      (record) => {
+        const patch = record && change(record);
+        if (!record || !patch) return null;
+        const next = { ...record };
+        let changed = false;
+        for (const key of STOP_FACT_KEYS) {
+          const value = patch[key];
+          if (value === undefined || (value ?? undefined) === record[key]) continue;
+          if (value === null) delete next[key];
+          else next[key] = value;
+          changed = true;
+        }
+        if (!changed) return null;
+        saved = next;
+        return next;
+      },
+      { stopFactsWrite: true },
+    );
+    return saved;
   }
 
   async setProviderLimitReviewAt(agentId: string, at: string | undefined): Promise<void> {
@@ -1931,6 +1983,7 @@ interface RecordMutationOptions {
   journalWrite?: boolean;
   questionsWrite?: boolean;
   blockedReviewWrite?: boolean;
+  stopFactsWrite?: boolean;
   forwardedGovernanceWrite?: boolean;
   factoryRunnerWrite?: boolean;
   workerGovernanceWrite?: boolean;
@@ -1978,6 +2031,9 @@ function preserveOwnedRecordFields({ record, existing, options }: OwnedRecordFie
     record.providerLimitReviewAt = existing.providerLimitReviewAt;
     record.lastBlockedReviewAt = existing.lastBlockedReviewAt;
     record.blockedReviewCount = existing.blockedReviewCount;
+  }
+  if (!options.stopFactsWrite) {
+    for (const key of STOP_FACT_KEYS) record[key] = existing[key];
   }
 }
 

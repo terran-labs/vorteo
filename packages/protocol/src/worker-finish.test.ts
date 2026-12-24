@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { hasActiveUsageLimitHold } from "./usage-limit.js";
-import { workerHold, workerHoldOf } from "./worker-finish.js";
+import { starterUnableToAct, workerHold, workerHoldOf } from "./worker-finish.js";
 
 describe("hasActiveUsageLimitHold", () => {
   it("returns true only for active usage-limit holds or team quota pauses", () => {
@@ -162,5 +162,28 @@ describe("workerHold", () => {
         usageLimitHeld: true,
       }),
     ).toBe("working");
+  });
+});
+
+describe("starterUnableToAct", () => {
+  it("names the most decisive reason a starter cannot act on a sub-thread's result", () => {
+    const cases: [
+      Parameters<typeof starterUnableToAct>[0],
+      ReturnType<typeof starterUnableToAct>,
+    ][] = [
+      [null, "gone"],
+      [{ status: "idle" }, null],
+      [{ status: "running", importHold: { liftedAt: "2026-12-24T10:00:00.000Z" } }, null],
+      [{ status: "error", archivedAt: "2026-12-24T10:00:00.000Z" }, "archived"],
+      [{ status: "idle", importHold: {}, usageLimitHold: {} }, "held"],
+      [{ status: "error", lastError: "Limit reached", usageLimitHold: {} }, "out_of_usage"],
+      [{ status: "idle", quotaPausedAt: "2026-12-24T10:00:00.000Z" }, "out_of_usage"],
+      [{ status: "closed", providerUnavailable: true }, "provider_unavailable"],
+      [{ status: "error", usageLimitHold: { gaveUp: true } }, "failed"],
+      [{ status: "idle", lastError: "Provider exited" }, "failed"],
+    ];
+    for (const [starter, expected] of cases) {
+      expect(starterUnableToAct(starter)).toBe(expected);
+    }
   });
 });

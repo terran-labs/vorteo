@@ -55,9 +55,11 @@ class Observation implements FinishObservation {
 }
 class Delivery implements AgentMessageDelivery {
   prompts: string[] = [];
+  dispatches: Array<Parameters<AgentMessageDelivery["enqueue"]>[0]["onDispatch"]> = [];
   acknowledgments: Array<ReturnType<typeof deferred<"steered">>> = [];
   enqueue(message: Parameters<AgentMessageDelivery["enqueue"]>[0]) {
     this.prompts.push(String(message.prompt));
+    this.dispatches.push(message.onDispatch);
     const acknowledgment = deferred<"steered">();
     this.acknowledgments.push(acknowledgment);
     return {
@@ -102,8 +104,10 @@ async function scenario(
   let importHeld = false;
   const refusedReports: Array<{ callerAgentId: string; worker: { id: string; title: string } }> =
     [];
+  const stopNoticesTaken: string[][] = [];
   const service = createFinishSubscriptions({
     store,
+    onStopNoticeTaken: (child, starter) => stopNoticesTaken.push([child, starter]),
     messages: () => lane ?? delivery,
     open: observation.open.bind(observation),
     callerIsActive: async () => active,
@@ -136,6 +140,7 @@ async function scenario(
       importHeld = true;
     },
     refusedReports,
+    stopNoticesTaken,
   };
 }
 const intent = { callerAgentId: "parent", childAgentId: "child" };
@@ -172,6 +177,12 @@ test("retains intent until parent dispatch acknowledgment, then restart sends no
   expect(first.delivery.prompts[0]).toContain("was closed");
   expect(first.delivery.prompts[0]).toContain("Partial work saved");
   expect(await first.store.list()).toHaveLength(1);
+  // The starter counts as told only when the report is taken into one of its turns; a receipt
+  // also resolves for a report the recipient skipped.
+  expect(first.stopNoticesTaken).toEqual([]);
+  first.delivery.dispatches[0]?.("out_of_band");
+  first.delivery.dispatches[0]?.("steered");
+  expect(first.stopNoticesTaken).toEqual([["child", "parent"]]);
   first.delivery.acknowledgments[0]!.resolve("steered");
   await expect.poll(async () => (await first.store.list()).length).toBe(0);
   await first.service.close();

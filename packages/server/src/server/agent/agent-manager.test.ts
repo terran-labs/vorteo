@@ -1078,6 +1078,157 @@ test("notification batches share the run they start or join", async () => {
   }
 });
 
+test("a turn inside one long tool call is never marked quiet", async () => {
+  const session = new SteeringTestSession({ provider: "codex", cwd: process.cwd() });
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-quiet-turn-"));
+  let now = Date.parse("2026-12-24T18:00:00.000Z");
+  const manager = new AgentManager({
+    clients: {
+      codex: new (class extends TestAgentClient {
+        override async createSession(): Promise<AgentSession> {
+          return session;
+        }
+      })(),
+    },
+    logger,
+    now: () => now,
+  });
+  const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    workspaceId: undefined,
+  });
+  const quietSince = () => {
+    manager.sweepQuietTurns();
+    const live = manager.getAgent(agent.id);
+    return live ? toAgentPayload(live).quietSince : undefined;
+  };
+  const build = (status: "running" | "completed") => {
+    session.pushEvent({
+      type: "timeline",
+      provider: "codex",
+      turnId: "active-turn-1",
+      item: {
+        type: "tool_call",
+        callId: "build-1",
+        name: "shell",
+        status,
+        error: null,
+        detail: { type: "shell", command: "npm run build" },
+      },
+    });
+    return expect
+      .poll(() => manager.getTimeline(agent.id))
+      .toContainEqual(expect.objectContaining({ callId: "build-1", status }));
+  };
+  try {
+    const run = manager.streamAgent(agent.id, "build it");
+    void (async () => {
+      for await (const _event of run) {
+      }
+    })();
+    await manager.waitForAgentRunStart(agent.id);
+    await build("running");
+    // The provider says nothing because its one tool call is still working.
+    now += 40 * 60_000;
+    expect(quietSince()).toBeUndefined();
+
+    await build("completed");
+    const lastHeard = new Date(now).toISOString();
+    now += 14 * 60_000;
+    expect(quietSince()).toBeUndefined();
+    now += 60_000;
+    expect(quietSince()).toBe(lastHeard);
+
+    // The provider's next word ends the quiet spell.
+    session.pushEvent({ type: "turn_completed", provider: "codex", turnId: "active-turn-1" });
+    await expect.poll(() => manager.getAgent(agent.id)?.lifecycle).toBe("idle");
+    expect(quietSince()).toBeUndefined();
+  } finally {
+    await manager.closeAgent(agent.id);
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test("a starter's seen and handled times follow its turns and clear when the sub-thread runs again", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-stop-facts-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const childSession = new SteeringTestSession({ provider: "codex", cwd: workdir });
+  let created = 0;
+  const client = new (class extends TestAgentClient {
+    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+      return ++created === 2 ? childSession : super.createSession(config);
+    }
+  })();
+  const manager = new AgentManager({ clients: { codex: client }, registry: storage, logger });
+  const drain = async (agentId: string) => {
+    for await (const _event of manager.streamAgent(agentId, "work")) {
+    }
+  };
+  const stored = async (agentId: string) => {
+    await manager.flush();
+    const record = await storage.get(agentId);
+    return {
+      seen: record?.stopSeenByParentAt,
+      handled: record?.stopHandledByParentAt,
+      summary: record?.resultSummary,
+    };
+  };
+  try {
+    const starter = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    const child = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+      labels: { [PARENT_AGENT_ID_LABEL]: starter.id },
+    });
+    const firstTurn = drain(child.id);
+    await manager.waitForAgentRunStart(child.id);
+    childSession.pushEvent({
+      type: "timeline",
+      provider: "codex",
+      turnId: "active-turn-1",
+      item: {
+        type: "assistant_message",
+        text: "Done. The build passes on main.\n\nDetails follow.",
+      },
+    });
+    childSession.pushEvent({ type: "turn_completed", provider: "codex", turnId: "active-turn-1" });
+    await firstTurn;
+    expect(await stored(child.id)).toEqual({
+      seen: undefined,
+      handled: undefined,
+      summary: "Done. The build passes on main.",
+    });
+
+    // Only the thread that started it counts, and being told is not yet having handled it.
+    await manager.noteStopNoticeTaken(child.id, "another-thread");
+    expect((await stored(child.id)).seen).toBeUndefined();
+    await manager.noteStopNoticeTaken(child.id, starter.id);
+    expect(await stored(child.id)).toMatchObject({ seen: expect.any(String), handled: undefined });
+
+    // The starter finishing a turn is what counts as handled.
+    await drain(starter.id);
+    expect(await stored(child.id)).toMatchObject({
+      seen: expect.any(String),
+      handled: expect.any(String),
+    });
+
+    // Running again puts the sub-thread past that stop.
+    const secondTurn = drain(child.id);
+    await manager.waitForAgentRunStart(child.id);
+    expect(await stored(child.id)).toEqual({
+      seen: undefined,
+      handled: undefined,
+      summary: undefined,
+    });
+    childSession.pushEvent({ type: "turn_completed", provider: "codex", turnId: "active-turn-2" });
+    await secondTurn;
+  } finally {
+    await manager.flush().catch(() => undefined);
+    await storage.flush().catch(() => undefined);
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
 test("during a restart hold a message joins a running turn but never starts or replaces one", async () => {
   const session = new SteeringTestSession({ provider: "codex", cwd: process.cwd() });
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-hold-steer-"));
