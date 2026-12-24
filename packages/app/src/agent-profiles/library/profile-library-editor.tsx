@@ -78,8 +78,7 @@ import {
   validateUnifiedNewProfile,
 } from "./unified-model-picker-model";
 import { ProfilePermissionsRow } from "./profile-permissions-row";
-import { AgentProfileGlyph } from "../internal/agent-profile-glyph";
-import { ICON_SIZE } from "@/styles/theme";
+import { ProfileLeadGlyph } from "../internal/profile-lead-glyph";
 import {
   linesForSave,
   PERMISSION_LEVEL_WORDS,
@@ -1027,12 +1026,17 @@ export function ProfileLibraryEditor({
           restriction: restrictions[index],
           selected: isSelected,
           leading: (
-            <AgentProfileGlyph icon={profile.icon} color={profile.color} size={ICON_SIZE.md} />
+            <ProfileLeadGlyph
+              icon={profile.icon}
+              color={profile.color}
+              providerId={first?.provider ?? profile.provider}
+              serverId={serverId}
+            />
           ),
           mark: isSelected && edited ? "Unsaved changes" : undefined,
         };
       }),
-    [library, shown, restrictions, selected, catalogs, edited],
+    [library, shown, restrictions, selected, catalogs, edited, serverId],
   );
 
   if (locked)

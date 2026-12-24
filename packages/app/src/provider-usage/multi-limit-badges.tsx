@@ -105,11 +105,21 @@ function CreditsToken({
   );
 }
 
-function OutToken({ testID }: { testID?: string }) {
+function OutToken({
+  reading,
+  showReturn,
+  testID,
+}: {
+  reading: AccountMultiLimit;
+  showReturn: boolean;
+  testID?: string;
+}) {
   return (
     <View style={styles.token} testID={testID}>
       <ThemedClock size={11} strokeWidth={2} uniProps={ICON_DANGER} />
-      <Text style={[styles.valueText, styles.danger]}>Out</Text>
+      <Text style={[styles.valueText, styles.danger]}>
+        {showReturn && reading.outUntil ? `Back ${reading.outUntil}` : "Out"}
+      </Text>
     </View>
   );
 }
@@ -125,12 +135,15 @@ export const MultiLimitBadges = memo(function MultiLimitBadges({
   showModelCap = true,
   showAccountLimit = true,
   compact = false,
+  showReturn = false,
 }: {
   reading: AccountMultiLimit;
   testIDPrefix?: string;
   showModelCap?: boolean;
   showAccountLimit?: boolean;
   compact?: boolean;
+  /** Names when a used-up account is back, where nothing beside the badge says so. */
+  showReturn?: boolean;
 }) {
   if (reading.kind === "unknown") return null;
 
@@ -162,7 +175,9 @@ export const MultiLimitBadges = memo(function MultiLimitBadges({
           testID={prefix("credits")}
         />
       ) : null}
-      {accountKind === "out" ? <OutToken testID={prefix("out")} /> : null}
+      {accountKind === "out" ? (
+        <OutToken reading={reading} showReturn={showReturn} testID={prefix("out")} />
+      ) : null}
       {showModelCap && reading.modelCap ? (
         <ModelCapToken cap={reading.modelCap} testID={prefix(`model-${reading.modelCap.family}`)} />
       ) : null}
@@ -223,6 +238,11 @@ function RouteNextSlot({ next }: { next: ProfileRouteNext }) {
   );
 }
 
+/** Whether the slot beside the badge already says when this account is back. */
+function nextNamesReturn(next: ProfileRouteNext | null): boolean {
+  return next !== null && next.kind !== "account" && next.until !== null;
+}
+
 /**
  * Active Profile Route Strip rendered at the top of the Composer's Profile dropdown: shows this
  * profile's live account + multi-limit headroom, what account takes over next if rollover is on,
@@ -251,7 +271,11 @@ export const ProfileRouteStrip = memo(function ProfileRouteStrip({
             {summary.activeAccountName}
           </FadeText>
           {summary.multiLimit ? (
-            <MultiLimitBadges reading={summary.multiLimit} testIDPrefix="profile-route" />
+            <MultiLimitBadges
+              reading={summary.multiLimit}
+              showReturn={!nextNamesReturn(summary.next)}
+              testIDPrefix="profile-route"
+            />
           ) : null}
         </View>
         {summary.next || canOpenOrder ? (

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -13,6 +14,7 @@ import {
   resolveMetroLog,
   summarizeLiveConsoleErrors,
 } from "./lib/live-dev-console-errors.mjs";
+import { checkServed } from "./lib/live-dev-served.mjs";
 
 function makeTempFootprint() {
   const hostRoot = mkdtempSync(path.join(os.tmpdir(), "live-dev-console-"));
@@ -167,6 +169,60 @@ test("readLiveConsoleErrors honors cursor acknowledgement and resets after log t
     assert.equal(afterRotation.errors[0].message, "Fresh after rotation");
     assert.equal(afterRotation.cursorOffset, 0);
   } finally {
+    fixture.cleanup();
+  }
+});
+
+test("a new file the dev server missed is found through its importer and announced by a touch", async () => {
+  const fixture = makeTempFootprint();
+  const page = "packages/app/src/page.tsx";
+  const added = "packages/app/src/panels/added.tsx";
+  const disk = (file) => path.join(fixture.paths.checkout, file);
+  mkdirSync(path.dirname(disk(added)), { recursive: true });
+  writeFileSync(disk(page), 'import "@/panels/added";\n');
+  writeFileSync(disk(added), "export const added = true;\n");
+  const longAgo = new Date(Date.now() - 60_000);
+  for (const file of [page, added]) utimesSync(disk(file), longAgo, longAgo);
+  // As the filesystem reports it: Linux can return the time a fraction of a millisecond off.
+  const untouched = statSync(disk(added)).mtimeMs;
+  let missing = "@/panels/added";
+  // Metro as it answers when no event told it about the new file: only a touch does.
+  const metro = createServer((req, res) => {
+    const seen = statSync(disk(added)).mtimeMs > untouched + 1_000;
+    if (req.url === "/") {
+      res.end('<script src="/packages/app/index.ts.bundle?platform=web&amp;dev=true"></script>');
+    } else if (!seen || missing !== "@/panels/added") {
+      res.writeHead(500).end(
+        JSON.stringify({
+          type: "UnableToResolveError",
+          originModulePath: disk(page),
+          targetModuleName: missing,
+        }),
+      );
+    } else res.end("module");
+  });
+  await new Promise((resolve) => metro.listen(0, "127.0.0.1", resolve));
+  try {
+    writeFileSync(fixture.logFile, `Waiting on http://localhost:${metro.address().port}\n`);
+    writeFileSync(path.join(path.dirname(fixture.logFile), "metro.pid"), String(process.pid));
+    const reported = await checkServed(fixture.paths, [page]);
+    assert.deepEqual(reported.unseen, [added]);
+    assert.equal(statSync(disk(added)).mtimeMs, untouched);
+
+    const claimed = await checkServed(fixture.paths, [page], { refresh: true, skip: () => true });
+    assert.deepEqual(claimed.skipped, [added]);
+    assert.equal(statSync(disk(added)).mtimeMs, untouched);
+
+    const refreshed = await checkServed(fixture.paths, [page], { refresh: true });
+    assert.deepEqual(refreshed.refreshed, [added]);
+    assert.deepEqual(refreshed.unseen, []);
+
+    // An import with no file behind it is the author's mistake, not a missed event.
+    missing = "./never-written";
+    const broken = await checkServed(fixture.paths, [page], { refresh: true });
+    assert.deepEqual(broken.unresolved, [{ file: page, imports: missing }]);
+  } finally {
+    await new Promise((resolve) => metro.close(resolve));
     fixture.cleanup();
   }
 });

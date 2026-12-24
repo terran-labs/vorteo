@@ -118,6 +118,25 @@ export function rowSurface(color: string): { _web: WebStyle } {
   return { _web: { [ROW_SURFACE_VAR]: color } as WebStyle };
 }
 
+const FRAME_REST_VAR = "--vorteo-frame-rest";
+const FRAME_HOVER_VAR = "--vorteo-frame-hover";
+
+/** Publishes the shades of a filled frame around rows styled with {@link framedHoverSurface}. */
+export function frameSurface(rest: string, hover: string): { _web: WebStyle } {
+  return {
+    _web: {
+      [ROW_SURFACE_VAR]: rest,
+      [FRAME_REST_VAR]: rest,
+      [FRAME_HOVER_VAR]: hover,
+    } as WebStyle,
+  };
+}
+
+/** {@link hoverSurface} for rows a filled frame can surround: inside one they take its shades. */
+export function framedHoverSurface(rest: string, hover: string): { _web: WebStyle } {
+  return hoverSurface(`var(${FRAME_REST_VAR}, ${rest})`, `var(${FRAME_HOVER_VAR}, ${hover})`);
+}
+
 /** Background for a knockout mark: the nearest row's published surface, else `fallback`. */
 export function followRowSurface(fallback: string): { backgroundColor: string; _web: WebStyle } {
   return {

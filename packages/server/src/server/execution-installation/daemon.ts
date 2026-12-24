@@ -73,6 +73,9 @@ export const hostServiceCommands = {
 // Status includes provider availability probes, which can exceed three seconds.
 const DAEMON_RESPONSE_TIMEOUT_MS = 30_000;
 const READINESS_PROBE_TIMEOUT_MS = 10_000;
+// Saving, holding and releasing write one file per busy thread, on a Host that may be slow just
+// then. A short wait here gave up on saves that were about to finish.
+const RESTART_HOLD_TIMEOUT_MS = 60_000;
 
 interface CoordinatorSubmission {
   config: InstallationConfig;
@@ -834,7 +837,7 @@ export function createInstallationRestartExecutor(
       try {
         assertReady(target);
         const result = await client.restartServer(undefined, undefined, {
-          timeout: 5000,
+          timeout: RESTART_HOLD_TIMEOUT_MS,
           idleMode: "drain",
           restartDrainId: requestId,
           restartContinuation: "capture",
@@ -861,7 +864,7 @@ export function createInstallationRestartExecutor(
             "Releasing the legacy restart hold: the daemon does not advertise restart continuation",
           );
         const result = await client.restartServer(undefined, undefined, {
-          timeout: 5000,
+          timeout: RESTART_HOLD_TIMEOUT_MS,
           idleMode: "cancel-drain",
           restartDrainId: requestId,
           ...(continuation ? { restartContinuation: outcome } : {}),
@@ -885,7 +888,7 @@ export function createInstallationRestartExecutor(
           stopAt !== undefined &&
           client.getLastServerInfoMessage()?.features?.restartDrainStop === true;
         const result = await client.restartServer(undefined, undefined, {
-          timeout: 5000,
+          timeout: RESTART_HOLD_TIMEOUT_MS,
           idleMode: "drain",
           restartDrainId: requestId,
           ...(stops ? { restartDrainStopAt: stopAt } : {}),
@@ -921,7 +924,7 @@ export function createInstallationRestartExecutor(
       );
       try {
         const result = await client.restartServer(undefined, undefined, {
-          timeout: 5000,
+          timeout: RESTART_HOLD_TIMEOUT_MS,
           idleMode: "cancel-drain",
           restartDrainId: requestId,
         });

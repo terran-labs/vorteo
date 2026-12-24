@@ -5,6 +5,7 @@ import { Info } from "lucide-react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
+import { VORTON_INLINE_PILL } from "@/vorton-touch";
 
 type TipIconComponent = ComponentType<{ size: number; color: string }>;
 
@@ -48,6 +49,7 @@ export function SettingsInfoTip({
           accessibilityLabel={accessibilityLabel ?? t("settings.groupInfo", { title })}
           testID={testID}
           hitSlop={8}
+          dataSet={VORTON_INLINE_PILL}
           style={styles.button}
         >
           <ThemedTipIcon icon={icon} uniProps={mutedIconMapping} />

@@ -28,11 +28,18 @@ interface Destination {
   planLabel?: string;
   /** Null: the reading does not say, as Claude's usage reply often does not. */
   extraUsage?: string | null;
+  /** The owner's strict choice ("only when the reading says extra usage is off"). */
+  extraUsageMustBeOff?: boolean;
 }
 
 function options(destination: Destination): AccountOrderTurnOptions {
   const config = {
     accountOrderMoves: { enabled: true, afterLast: "wait" },
+    usageRollover: {
+      nextModel: true,
+      gateways: "never",
+      extraUsageMustBeOff: destination.extraUsageMustBeOff === true,
+    },
     providers: {
       "claude-home": connected("Home", 0),
       "claude-next": destination.binding,
@@ -107,6 +114,10 @@ describe("where a thread may move when its account is out", () => {
       },
     ],
     ["extra usage on", { binding: plain, extraUsage: "Enabled" }],
+    [
+      "a reading silent on extra usage while the owner requires it off",
+      { binding: plain, extraUsage: null, extraUsageMustBeOff: true },
+    ],
     ["a plan other than Pro or Max", { binding: plain, planLabel: "Team" }],
   ])("never moves to %s", async (_name, destination) => {
     expect(await hasAccountOrderCandidate(options(destination), onHome)).toBe(false);

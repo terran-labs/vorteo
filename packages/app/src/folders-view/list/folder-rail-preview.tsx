@@ -1,23 +1,26 @@
 import {
+  createContext,
   useCallback,
   useContext,
   useEffect,
+  memo,
   useMemo,
   useRef,
   useState,
   type ReactElement,
   type ReactNode,
 } from "react";
-import { Text, View } from "react-native";
+import { Text, View, type NativeScrollEvent, type NativeSyntheticEvent } from "react-native";
 import { createPortal } from "react-dom";
 import { useBottomSheetModalInternal } from "@gorhom/bottom-sheet";
 import { Portal } from "@gorhom/portal";
 import { StyleSheet } from "react-native-unistyles";
 import { ChevronsRight } from "lucide-react-native";
-import { useWindowDimensions } from "@/appearance/interface-geometry";
+import { getInterfaceWindow, useWindowDimensions } from "@/appearance/interface-geometry";
 import { getInterfaceScale } from "@/appearance/interface-zoom";
 import { SidebarCountBadge } from "@/components/sidebar/sidebar-count-badge";
 import { SidebarFolderIcon } from "@/components/sidebar/leading-slot";
+import { useOpenThread } from "@/components/sidebar/thread-outline";
 import { SidebarInsetContext } from "@/components/sidebar/sidebar-separator";
 import {
   SIDEBAR_EXPAND_NEEDS_ROOM,
@@ -25,7 +28,12 @@ import {
   SidebarWidthContext,
 } from "@/components/sidebar/sidebar-width";
 import { Button } from "@/components/ui/button";
-import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
+import {
+  HoverCard,
+  HoverCardContent,
+  HoverCardTrigger,
+  useHoverCardOpen,
+} from "@/components/ui/hover-card";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { FloatingSurface } from "@/components/ui/floating";
 import { ScrollView } from "@/components/ui/scroll-view";
@@ -42,6 +50,7 @@ import type { SidebarWorkspaceEntry } from "@/hooks/sidebar-workspaces-view-mode
 import { useHoverSafeZone } from "@/hooks/use-hover-safe-zone";
 import { hasActiveOverlay, useOverlayRegistration, type KeyboardInputEvent } from "@/keyboard";
 import { getOverlayRoot, OVERLAY_Z, OverlayLayerProvider } from "@/lib/overlay-root";
+import { LIST_ROW_HEIGHT, LIST_ROW_SPACING } from "@/styles/list-row-metrics";
 import type { SidebarStatusKeyState } from "@/utils/sidebar-agent-state";
 import { useVortonTouch } from "@/vorton-touch";
 import type { FolderSidebarThread } from "../state/folder-view-threads";
@@ -59,9 +68,47 @@ export interface FolderRailPreviewData {
 
 export { useIsClassicTheme };
 
+const FolderPreviewContext = createContext<FolderRailPreviewData | null>(null);
+
+/**
+ * What the folder previews show, for the list or rail inside. It is new on every thread update, so
+ * only an open preview reads it: a row or tile handed it as a prop would draw for each of them.
+ */
+export function FolderPreviewProvider({
+  folders,
+  rollups,
+  marks,
+  workspaceEntries,
+  placeNames,
+  children,
+}: FolderRailPreviewData & { children: ReactNode }) {
+  const previewData = useMemo(
+    () => ({ folders, rollups, marks, workspaceEntries, placeNames }),
+    [folders, marks, placeNames, rollups, workspaceEntries],
+  );
+  return <FolderPreviewContext value={previewData}>{children}</FolderPreviewContext>;
+}
+
+/** Reads an open preview's folder. Drawn outside the preview's portal, which ends the context. */
+function OpenFolderPreview({
+  folderId,
+  children,
+}: {
+  folderId: string;
+  children: (preview: {
+    folder: FolderTreeFolderNode<FolderSidebarThread>;
+    previewData: FolderRailPreviewData;
+  }) => ReactNode;
+}): ReactNode {
+  const previewData = useContext(FolderPreviewContext);
+  const folder = previewData?.folders.get(folderId);
+  return previewData && folder ? children({ folder, previewData }) : null;
+}
+
 /**
  * Flattens one folder's children for the floating rail preview. The hovered top-level folder is
- * always shown expanded inside its preview; nested subfolders follow `collapsedIds`.
+ * always shown expanded inside its preview; nested subfolders follow `collapsedIds`. Threads are
+ * listed without the helpers they started.
  */
 function flattenFolderPreviewChildren(
   root: FolderTreeFolderNode<FolderSidebarThread>,
@@ -85,8 +132,9 @@ function flattenFolderPreviewChildren(
         if (!collapsed) walk(node.children, depth + 1, null);
         continue;
       }
+      // A thread's helpers stay out of the preview: a lead with hundreds of them would bury the
+      // folder's own contents. The thread's row still carries its count.
       rows.push({ kind: "thread", key: node.key, depth, node, under });
-      if (node.helpers.length > 0) walk(node.helpers, depth + 1, node.key);
     }
   };
   walk(root.children, 0, null);
@@ -125,28 +173,80 @@ function PreviewSubfolderRow({
   const onToggle = useCallback(() => onToggleFolder(folderId), [folderId, onToggleFolder]);
   return (
     <FolderRow
-      node={node}
+      folder={node.folder}
+      isProject={false}
+      collapsed={node.collapsed}
+      hasChildren={node.children.length > 0}
       depth={depth}
-      rollup={rollup}
+      state={rollup?.state ?? null}
+      threadCount={rollup?.threadCount ?? 0}
+      // Previews exist in floating frames only, where every row offers Focus and shows a plain count.
+      summary={null}
+      wantsYou={rollup?.wantsYou ?? false}
       placeKey={placeKey}
       placeName={placeName}
       onToggle={onToggle}
       newButton={null}
-      menu={null}
     />
   );
 }
+
+const PreviewThreadLine = memo(function PreviewThreadLine({
+  thread,
+  ...line
+}: {
+  thread: FolderSidebarThread;
+  depth: number;
+  placeKey: string | null;
+  placeName: string;
+  workspace: SidebarWorkspaceEntry | undefined;
+  onNavigate: () => void;
+}) {
+  const { serverId, workspaceId, row } = thread;
+  const open = useOpenThread({ serverId, workspaceId });
+  return (
+    <FolderThreadLine
+      serverId={serverId}
+      workspaceId={workspaceId}
+      open={open}
+      row={row}
+      indentLevel={line.depth}
+      nested={line.depth > 0}
+      placeKey={line.placeKey}
+      placeName={line.placeName}
+      workspace={line.workspace}
+      onBeforeNavigate={line.onNavigate}
+    />
+  );
+});
+
+/** The lowest row, a thread's line. Enough of them fill the tallest preview, so it scrolls. */
+const PREVIEW_ROW_HEIGHT = 28;
+/** What a folder or thread row usually takes, to hold the preview's height while it fills. */
+const PREVIEW_ROW_SPACE = LIST_ROW_HEIGHT + LIST_ROW_SPACING;
+/**
+ * Rows built in one frame. The mouse crosses many folders on its way, and one preview built in a
+ * single piece would hold it up. Low priority is no way out: React drops such work and begins
+ * again on every store update, so a card would take seconds while a thread writes.
+ */
+const PREVIEW_ROWS_PER_FRAME = 4;
+const MORE_PREVIEW_ROWS = 40;
+/** How near its end the list is, in pixels, when it draws more rows. */
+const PREVIEW_END_MARGIN = 400;
 
 function FolderRailPreviewBody({
   folder,
   previewData,
   width,
+  tallest,
   onNavigate,
   onContentSizeChange,
 }: {
   folder: FolderTreeFolderNode<FolderSidebarThread>;
   previewData: FolderRailPreviewData;
   width: number;
+  /** How high the preview can get. It draws the rows that fill this, and more while scrolling. */
+  tallest: number;
   onNavigate: () => void;
   onContentSizeChange: (width: number, height: number) => void;
 }) {
@@ -173,13 +273,49 @@ function FolderRailPreviewBody({
     [collapsedIds, folder],
   );
 
+  const fill = Math.min(rows.length, Math.ceil(tallest / PREVIEW_ROW_HEIGHT) + 1);
+  const [drawn, setDrawn] = useState(PREVIEW_ROWS_PER_FRAME);
+  const filling = drawn < fill;
+  useEffect(() => {
+    if (!filling) return undefined;
+    const frame = requestAnimationFrame(() => setDrawn(drawn + PREVIEW_ROWS_PER_FRAME));
+    return () => cancelAnimationFrame(frame);
+  }, [drawn, filling]);
+  // Its height from the start, so the card neither grows nor moves while its rows come in.
+  const fillingStyle = useMemo(
+    () => [styles.listContent, { minHeight: Math.min(fill * PREVIEW_ROW_SPACE, tallest) }],
+    [fill, tallest],
+  );
+  const drawMore = useCallback(
+    () => setDrawn((count) => (count < rows.length ? count + MORE_PREVIEW_ROWS : count)),
+    [rows.length],
+  );
+  const drawMoreNearEnd = useCallback(
+    ({ nativeEvent }: NativeSyntheticEvent<NativeScrollEvent>) => {
+      const { contentOffset, contentSize, layoutMeasurement } = nativeEvent;
+      const below = contentSize.height - contentOffset.y - layoutMeasurement.height;
+      if (below <= PREVIEW_END_MARGIN) drawMore();
+    },
+    [drawMore],
+  );
+  const contentSizeChanged = useCallback(
+    (contentWidth: number, contentHeight: number) => {
+      onContentSizeChange(contentWidth, contentHeight);
+      // Without overflow nothing can be scrolled, so rows still missing would stay out of reach.
+      if (!filling && contentHeight < tallest) drawMore();
+    },
+    [drawMore, filling, onContentSizeChange, tallest],
+  );
+
   return (
     <SidebarWidthContext.Provider value={width}>
       <SidebarInsetContext.Provider value={2}>
         <ScrollView
           style={styles.list}
-          contentContainerStyle={styles.listContent}
-          onContentSizeChange={onContentSizeChange}
+          contentContainerStyle={filling ? fillingStyle : styles.listContent}
+          onContentSizeChange={contentSizeChanged}
+          onScroll={drawMoreNearEnd}
+          scrollEventThrottle={32}
           showsVerticalScrollIndicator={false}
           testID={`folder-rail-preview-list-${folder.folder.id}`}
         >
@@ -188,7 +324,7 @@ function FolderRailPreviewBody({
               Empty folder
             </Text>
           ) : (
-            rows.map((item) => {
+            rows.slice(0, drawn).map((item) => {
               if (item.kind === "folder") {
                 const { id } = item.node.folder;
                 const placeKey = previewData.marks.folders.get(id) ?? null;
@@ -212,16 +348,14 @@ function FolderRailPreviewBody({
                 placeKey === null ? "" : (previewData.placeNames.get(placeKey) ?? "");
               const workspace = workspaceBySpaceKey.get(`${thread.serverId}:${thread.spaceId}`);
               return (
-                <FolderThreadLine
+                <PreviewThreadLine
                   key={item.key}
-                  serverId={thread.serverId}
-                  row={thread.row}
-                  indentLevel={item.depth}
-                  nested={item.depth > 0}
+                  thread={thread}
+                  depth={item.depth}
                   placeKey={placeKey}
                   placeName={placeName}
                   workspace={workspace}
-                  onBeforeNavigate={onNavigate}
+                  onNavigate={onNavigate}
                 />
               );
             })
@@ -233,7 +367,7 @@ function FolderRailPreviewBody({
 }
 
 const ROW_PREVIEW_WIDTH = 300;
-const NO_FOLDERS: FolderRailPreviewData["folders"] = new Map();
+const RAIL_PREVIEW_MAX_HEIGHT = 480;
 function ignoreSize(): void {}
 function ignoreNavigate(): void {}
 
@@ -242,43 +376,57 @@ function ignoreNavigate(): void {}
  * a folder's name shows its subfolders and threads beside the row, and they can be pressed.
  */
 export function FolderRowHoverCard({
-  folder,
-  previewData,
+  folderId,
+  name,
+  hasContents,
   children,
 }: {
-  folder: FolderTreeFolderNode<FolderSidebarThread>;
-  previewData: Omit<FolderRailPreviewData, "folders">;
+  folderId: string;
+  name: string;
+  /** False for an empty folder, which has nothing to show. */
+  hasContents: boolean;
   /** The folder's row. Optional only so the list can pass it as an element child. */
   children?: ReactElement;
 }): ReactElement | null {
   const classic = useIsClassicTheme();
   const compact = useIsCompactFormFactor();
   const touch = useVortonTouch();
-  const data = useMemo(() => ({ ...previewData, folders: NO_FOLDERS }), [previewData]);
-  // An empty folder has nothing to show, and a narrow window has no room beside the sidebar.
   if (!children) return null;
-  if (!isWeb || compact || !classic || folder.children.length === 0) return children;
+  // A narrow window has no room beside the sidebar.
+  if (!isWeb || compact || !classic || !hasContents) return children;
   return (
     <HoverCard mouseOnly={touch}>
       <HoverCardTrigger>{children}</HoverCardTrigger>
-      <HoverCardContent
-        placement="right"
-        accessibilityLabel={`${folder.folder.name} contents`}
-        testID={`folder-row-preview-${folder.folder.id}`}
-        style={styles.rowPreview}
-      >
-        <Text style={styles.rowPreviewTitle} numberOfLines={1}>
-          {folder.folder.name}
-        </Text>
-        <FolderRailPreviewBody
-          folder={folder}
-          previewData={data}
-          width={ROW_PREVIEW_WIDTH - 16}
-          onNavigate={ignoreNavigate}
-          onContentSizeChange={ignoreSize}
-        />
-      </HoverCardContent>
+      <FolderRowPreview folderId={folderId} name={name} />
     </HoverCard>
+  );
+}
+
+function FolderRowPreview({ folderId, name }: { folderId: string; name: string }): ReactNode {
+  if (!useHoverCardOpen()) return null;
+  return (
+    <OpenFolderPreview folderId={folderId}>
+      {({ folder, previewData }) => (
+        <HoverCardContent
+          placement="right"
+          accessibilityLabel={`${name} contents`}
+          testID={`folder-row-preview-${folderId}`}
+          style={styles.rowPreview}
+        >
+          <Text style={styles.rowPreviewTitle} numberOfLines={1}>
+            {name}
+          </Text>
+          <FolderRailPreviewBody
+            folder={folder}
+            previewData={previewData}
+            width={ROW_PREVIEW_WIDTH - 16}
+            tallest={getInterfaceWindow().height}
+            onNavigate={ignoreNavigate}
+            onContentSizeChange={ignoreSize}
+          />
+        </HoverCardContent>
+      )}
+    </OpenFolderPreview>
   );
 }
 
@@ -291,14 +439,14 @@ export function FolderRowHoverCard({
 export function FolderRailPreview({
   entry,
   icon,
-  folder,
-  previewData,
+  placeName,
+  threadCount,
   onSelect,
 }: {
   entry: FolderRailEntry;
   icon: ReactElement;
-  folder: FolderTreeFolderNode<FolderSidebarThread>;
-  previewData: FolderRailPreviewData;
+  placeName: string;
+  threadCount: number;
   onSelect: (folderId: string) => void;
 }) {
   const bottomSheetInternal = useBottomSheetModalInternal(true);
@@ -427,10 +575,6 @@ export function FolderRailPreview({
     open();
   }, [canExpand, open, selectFolder, touch]);
 
-  const rollup = previewData.rollups.get(entry.folderId);
-  const threadCount = rollup?.threadCount ?? 0;
-  const placeName =
-    entry.placeKey === null ? "" : (previewData.placeNames.get(entry.placeKey) ?? "");
   const headerIcon =
     entry.placeKey !== null && placeName.trim() !== "" ? (
       <FolderPlaceIcon placeKey={entry.placeKey} placeName={placeName} size={16} />
@@ -439,7 +583,11 @@ export function FolderRailPreview({
     );
 
   // Header (~36), footer (~40), padding & gaps (~34) around the scrollable list.
-  const previewHeight = Math.min(480, height - 24, contentHeight ? contentHeight + 114 : 320);
+  const previewHeight = Math.min(
+    RAIL_PREVIEW_MAX_HEIGHT,
+    height - 24,
+    contentHeight ? contentHeight + 114 : 320,
+  );
   const previewWidth = Math.min(360, width - 16);
   const frame = useMemo(
     () => ({
@@ -453,7 +601,10 @@ export function FolderRailPreview({
     top: Math.max(16, Math.min((anchor?.centerY ?? 0) - frame.top - 5, previewHeight - 26)),
   };
 
-  const overlay = anchor ? (
+  const overlay = (
+    folder: FolderTreeFolderNode<FolderSidebarThread>,
+    previewData: FolderRailPreviewData,
+  ) => (
     <View ref={setOverlayScope} style={styles.overlay}>
       <FloatingSurface
         ref={contentRef}
@@ -485,6 +636,7 @@ export function FolderRailPreview({
             folder={folder}
             previewData={previewData}
             width={previewWidth - 16}
+            tallest={RAIL_PREVIEW_MAX_HEIGHT}
             onNavigate={close}
             onContentSizeChange={measureContent}
           />
@@ -500,16 +652,7 @@ export function FolderRailPreview({
         </Button>
       </FloatingSurface>
     </View>
-  ) : null;
-
-  let portal: ReactNode = null;
-  if (overlay) {
-    portal = isWeb ? (
-      createPortal(overlay, getOverlayRoot())
-    ) : (
-      <Portal hostName={bottomSheetInternal?.hostName}>{overlay}</Portal>
-    );
-  }
+  );
 
   return (
     <View ref={triggerRef} collapsable={false} onPointerEnter={enter} onPointerLeave={leave}>
@@ -522,7 +665,19 @@ export function FolderRailPreview({
         style={styles.tile}
         testID={`folder-rail-${entry.folderId}`}
       />
-      {portal}
+      {anchor ? (
+        <OpenFolderPreview folderId={entry.folderId}>
+          {({ folder, previewData }) =>
+            isWeb ? (
+              createPortal(overlay(folder, previewData), getOverlayRoot())
+            ) : (
+              <Portal hostName={bottomSheetInternal?.hostName}>
+                {overlay(folder, previewData)}
+              </Portal>
+            )
+          }
+        </OpenFolderPreview>
+      ) : null}
     </View>
   );
 }

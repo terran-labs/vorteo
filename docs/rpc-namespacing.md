@@ -77,7 +77,7 @@ Do not put GitHub-specific enums or semantics into `checkout.forge.*` RPC names.
 
 ## Nodes Namespacing
 
-Remote Vorteo Node management uses the `nodes.*` dotted namespace (`nodes.list`, `nodes.pair.create`, `nodes.register`, `nodes.remove`, `nodes.refresh`, `nodes.audit.list`, `nodes.drain`, `nodes.update`, each paired as `.request`/`.response`), gated on `server_info.features.executionNodes`. See [docs/nodes.md](nodes.md#8-host-websocket-rpcs-agent-tools-and-cli-reference).
+Remote Vorteo Node management uses the `nodes.*` dotted namespace (`nodes.list`, `nodes.pair.create`, `nodes.register`, `nodes.remove`, `nodes.refresh`, `nodes.audit.list`, `nodes.drain`, `nodes.update`, `nodes.rename`, each paired as `.request`/`.response`), gated on `server_info.features.executionNodes`. See [docs/nodes.md](nodes.md#8-host-websocket-rpcs-agent-tools-and-cli-reference).
 
 ## Compatibility
 

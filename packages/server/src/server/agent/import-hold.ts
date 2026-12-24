@@ -130,6 +130,7 @@ export const HELD_REQUEST_CLASSES = {
     // The manager judges each target, including a bulk request selected by profile.
     "agent.profile.apply_updates.request",
     "create_agent_request",
+    "agent.launch.check.request",
     "agent.create.request",
     "workspace.create.request",
   ]),

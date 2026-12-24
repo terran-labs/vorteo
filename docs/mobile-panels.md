@@ -130,6 +130,8 @@ definition, no longer eligible to begin.
   and use the retained-panel active signal to stop timers, polling, and other genuine background work.
   Hidden chat content is suspended on web only, through `retained-chat-content.web.tsx`, where DOM
   nodes carry no Fabric ownership; the native file keeps the chat live.
+  It waits through React's `use`, not `react-freeze`: a thrown wait makes React 19 retry two or more
+  hidden chats without end, drawing nothing, once each of them has had an update of its own.
 
 ## Tests
 

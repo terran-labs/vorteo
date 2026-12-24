@@ -12,19 +12,20 @@ import { SettingsStatusLine } from "@/components/settings/settings-status-line";
  * one combined status ("Ready everywhere") and environments only appear when
  * something differs or the owner opens Environment access. A row never opens:
  * its usage shows as small rings and its actions live in its menu. Dragging the
- * rows sets the account order. Profiles and model defaults for the provider sit
- * below its connections, and removing the provider is a quiet row at the bottom.
- * Spacing, not rules, sets the groups apart. The row above keeps the provider's
+ * rows sets the account order. One line under the connections says how many
+ * profiles use the provider. Model upgrades, model defaults and removing the
+ * provider open from the provider header's menu. Spacing, not rules, sets the
+ * groups apart. The row above keeps the provider's
  * name and its on and off switch.
  */
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { Text, View, type PressableStateCallbackType } from "react-native";
+import { useCallback, useEffect, useMemo, useState, type ComponentProps } from "react";
+import { Text, View, type LayoutChangeEvent, type PressableStateCallbackType } from "react-native";
 import { CONTROL_HEIGHTS } from "@/components/ui/control-geometry";
 import { SettingsExpansionHeader } from "@/components/settings/settings-expansion";
 import { SettingsAdvancedGroup } from "@/components/settings/advanced-group";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useMutation } from "@tanstack/react-query";
-import { MoreHorizontal } from "lucide-react-native";
+import { MoreHorizontal, Plus } from "lucide-react-native";
 import { AGENT_PROVIDER_DEFINITIONS } from "@getpaseo/protocol/provider-manifest";
 import type { InstallationProvider } from "@getpaseo/protocol/installation-provider";
 import type { ProviderAccountMetadata } from "@getpaseo/protocol/provider-login";
@@ -82,7 +83,10 @@ import { settingsStyles } from "@/styles/settings";
 import { useAccountOrderReasons } from "./account-order-settings";
 import { inSettingsOrder, moveAccount, reorderAccounts } from "./account-order-model";
 import { ConnectionQuotaRings } from "./connection-quota-rings";
+import type { ProviderUsageWindow } from "@/provider-usage/types";
 import { ReorderHandle } from "./reorder-handle";
+import { PressHighlight } from "@/components/ui/press-highlight";
+import { useSessionStore } from "@/stores/session-store";
 import { hoverStyle } from "@/styles/hover";
 import { isWeb } from "@/constants/platform";
 import type { Theme } from "@/styles/theme";
@@ -106,6 +110,7 @@ import {
 import { useProviderDetection } from "./use-provider-detection";
 
 const ThemedMore = withUnistyles(MoreHorizontal);
+const ThemedPlus = withUnistyles(Plus);
 
 const mutedColor = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 const foregroundColor = (theme: Theme) => ({ color: theme.colors.foreground });
@@ -205,7 +210,16 @@ function useEnvironmentState(
 // ---------------------------------------------------------------------------
 
 /** Rendered inside the provider list, which already waits for installation settings. */
-export function ProviderDetail({ providerType }: { providerType: string }) {
+export function ProviderDetail({
+  providerType,
+  request = null,
+  onRequestHandled,
+}: {
+  providerType: string;
+  /** A dialog the provider's header menu asked for: model upgrades or model defaults. */
+  request?: ProviderCardRequest | null;
+  onRequestHandled?: () => void;
+}) {
   const { data, installation, save } = useInstallationSettings();
   const environments = useMemo(() => installation?.environments ?? [], [installation]);
   const reportConnectionLost = useConnectionLostReporter();
@@ -228,7 +242,6 @@ export function ProviderDetail({ providerType }: { providerType: string }) {
       ),
     [definitions, providerType, detection],
   );
-  const canRemove = useProviderRemovalCapability(environments);
   if (!data?.settings || !definitions)
     return (
       <View style={reservedLayout1}>
@@ -269,15 +282,12 @@ export function ProviderDetail({ providerType }: { providerType: string }) {
         saveAsync={change.mutateAsync}
         saving={change.isPending}
       />
-      <ProviderProfiles providerType={providerType} environments={environments} />
-      {canRemove ? (
-        <RemoveProviderRow
-          family={family}
-          snapshot={snapshot}
-          busy={change.isPending}
-          saveAsync={change.mutateAsync}
-        />
-      ) : null}
+      <ProviderProfiles
+        providerType={providerType}
+        environments={environments}
+        request={request}
+        onRequestHandled={onRequestHandled}
+      />
     </View>
   );
 }
@@ -351,14 +361,6 @@ function ConnectionsSection({
       });
     },
     [renaming, saveAsync, snapshot],
-  );
-  const addButton = useMemo(
-    () => (
-      <Button variant="outline" onPress={openAdd} testID="provider-detail-add-connection">
-        Add connection
-      </Button>
-    ),
-    [openAdd],
   );
   const [showingAll, setShowingAll] = useState(false);
   // A dialog opened from the full list replaces it, so two sheets never stack (iOS shows only one).
@@ -479,7 +481,6 @@ function ConnectionsSection({
     <View testID="provider-detail-connections">
       <SettingsExpansionHeader
         title="Connections"
-        trailing={addButton}
         status={saving ? "Saving..." : null}
         info={
           environments.length > 1
@@ -494,7 +495,8 @@ function ConnectionsSection({
             {`No connections yet. Add a connection, or sign in to ${family.name} on Host.`}
           </Text>
         </View>
-      ) : (
+      ) : null}
+      {inline.length === 0 ? null : (
         <View style={styles.connections} testID={`settings-account-order-${family.id}`}>
           <DraggableList
             data={inline}
@@ -521,6 +523,17 @@ function ConnectionsSection({
           >{`Show all ${family.accounts.length}`}</Button>
         </View>
       ) : null}
+      <View style={styles.connections}>
+        <PressHighlight
+          onPress={openAdd}
+          accessibilityRole="button"
+          style={styles.addConnection}
+          testID="provider-detail-add-connection"
+        >
+          <ThemedPlus size={16} uniProps={inheritedIconColor} />
+          <Text style={styles.addConnectionText}>Add connection</Text>
+        </PressHighlight>
+      </View>
       {showingAll ? (
         <AdaptiveModalSheet
           testID="provider-all-connections-sheet"
@@ -598,6 +611,13 @@ function isUsageValid(state: EnvironmentState | undefined): boolean {
   return Boolean(state && state.kind !== "attention" && !state.usageFailed);
 }
 
+/** The usage windows and the plan the account reports, such as "Max"; none while it reports none. */
+function usageFacts(
+  usage: { windows: ProviderUsageWindow[]; planLabel: string | null } | undefined,
+) {
+  return { windows: usage?.windows ?? [], plan: usage?.planLabel ?? null };
+}
+
 /** Everything one connection row reads about its environments, usage and sign-in. */
 function useConnectionState(
   account: ProviderAccount,
@@ -634,7 +654,7 @@ function useConnectionState(
     status: describeConnectionStatus(states, account.enabled),
     attention: needsAttention(states),
     error: states.find((state) => state.error)?.error ?? null,
-    windows: usage?.windows ?? [],
+    ...usageFacts(usage),
     name:
       account.name === "Default connection" ? `${providerName(provider)} on Host` : account.name,
     signInEnvironment,
@@ -814,27 +834,55 @@ function ConnectionRow({
   const openSignIn = useCallback(() => setSigningIn(true), []);
   const closeSignIn = useCallback(() => setSigningIn(false), []);
   const signInHeader = useMemo(() => ({ title: `Sign in to ${name}` }), [name]);
-  const renderMenu = useCallback(
-    (trigger: ReconnectTrigger | "add-account" | null) => (
-      <ConnectionMenu
-        name={name}
-        accountId={account.id}
-        connection={trigger === "add-account" ? null : trigger}
-        onAdd={trigger === "add-account" ? onAdd : undefined}
-        // The connection dialog already holds this sign-in when it is offered.
-        onSignIn={login && (trigger === null || trigger === "add-account") ? openSignIn : undefined}
-        onModels={signInId ? showModels : undefined}
-        onRename={rename}
-        onDetails={details}
-        onKeys={keys}
-        onMakePrimary={canMakePrimary ? makePrimary : undefined}
-        onMoveUp={onMove && canMoveUp ? moveUp : undefined}
-        onMoveDown={onMove && canMoveDown ? moveDown : undefined}
-      />
-    ),
+  // The switch and menu, led by Connect or Reconnect only while the account cannot be used
+  // without it. An open connection's dialog stays in the menu.
+  const renderControls = useCallback(
+    (trigger: ReconnectTrigger | "add-account" | null) => {
+      const needed = trigger !== null && trigger !== "add-account" && trigger.needed;
+      return (
+        <>
+          {needed ? (
+            <Button
+              size="sm"
+              onPress={trigger.open}
+              accessibilityLabel={`${trigger.label} ${name}`}
+              testID={`provider-${trigger.label.toLowerCase()}-${signInId ?? account.id}`}
+            >
+              {trigger.label}
+            </Button>
+          ) : null}
+          <Switch
+            value={account.enabled}
+            onValueChange={toggle}
+            disabled={busy}
+            accessibilityLabel={`Enable ${name}`}
+          />
+          <ConnectionMenu
+            name={name}
+            accountId={account.id}
+            connection={trigger === "add-account" || needed ? null : trigger}
+            onAdd={trigger === "add-account" ? onAdd : undefined}
+            // The connection dialog already holds this sign-in when it is offered.
+            onSignIn={
+              login && (trigger === null || trigger === "add-account") ? openSignIn : undefined
+            }
+            onModels={signInId ? showModels : undefined}
+            onRename={rename}
+            onDetails={details}
+            onKeys={keys}
+            onMakePrimary={canMakePrimary ? makePrimary : undefined}
+            onMoveUp={onMove && canMoveUp ? moveUp : undefined}
+            onMoveDown={onMove && canMoveDown ? moveDown : undefined}
+          />
+        </>
+      );
+    },
     [
       name,
       account.id,
+      account.enabled,
+      toggle,
+      busy,
       onAdd,
       login,
       openSignIn,
@@ -852,10 +900,34 @@ function ConnectionRow({
       moveDown,
     ],
   );
+  const { compact, measure, tileStyle, factsStyle, identityStyle } = useCompactTile();
   const offersConnection =
     account.enabled && signInEnvironment && signInId && !connection.signInCatchingUp;
+  const facts = (
+    <View style={factsStyle}>
+      <View style={identityStyle}>
+        <ConnectionStatus
+          accountId={account.id}
+          status={connection.status}
+          attention={connection.attention}
+          plan={connection.plan}
+        />
+        <ConnectionEmail
+          accountId={account.id}
+          serverId={connection.emailServerId}
+          providerType={baseProviderType}
+          providerId={connection.emailProviderId}
+        />
+        <ConnectionThreads account={account} environments={environments} />
+      </View>
+      <ConnectionQuotaRings accountId={account.id} windows={connection.windows} />
+      {cliLogin ? (
+        <Text style={styles.status}>{`Uses the existing ${cliLogin} CLI login.`}</Text>
+      ) : null}
+    </View>
+  );
   return (
-    <View style={styles.connection} testID={`provider-account-${account.id}`}>
+    <View style={tileStyle} onLayout={measure} testID={`provider-account-${account.id}`}>
       <View style={styles.connectionMain}>
         {drag ? (
           <ReorderHandle
@@ -878,67 +950,149 @@ function ConnectionRow({
               </View>
             ) : null}
           </View>
-          <View style={styles.connectionFacts}>
-            <View style={styles.identity}>
-              <Text
-                style={connection.attention ? styles.statusAttention : styles.status}
-                testID={`provider-connection-status-${account.id}`}
-              >
-                {connection.status}
-              </Text>
-              <ConnectionEmail
-                accountId={account.id}
-                serverId={connection.emailServerId}
-                providerType={baseProviderType}
-                providerId={connection.emailProviderId}
-              />
-            </View>
-            <ConnectionQuotaRings accountId={account.id} windows={connection.windows} />
-            {cliLogin ? (
-              <Text style={styles.status}>{`Uses the existing ${cliLogin} CLI login.`}</Text>
-            ) : null}
-          </View>
+          {compact ? null : facts}
         </View>
         <View style={styles.controls}>
-          <Switch
-            value={account.enabled}
-            onValueChange={toggle}
-            disabled={busy}
-            accessibilityLabel={`Enable ${name}`}
-          />
           {offersConnection ? (
             <ProviderReconnectControl
               serverId={signInEnvironment.serverId}
               providerId={signInId}
               name={name}
               usage={connection.signInUsage}
-              renderTrigger={renderMenu}
+              renderTrigger={renderControls}
             />
           ) : (
-            renderMenu(null)
+            renderControls(null)
           )}
         </View>
       </View>
+      {compact ? facts : null}
       <ConnectionNotices accountId={account.id} {...notices} orderReason={orderReason} />
-      {signingIn && login ? (
-        <AdaptiveModalSheet
-          testID="provider-connection-sign-in-sheet"
-          visible
-          onClose={closeSignIn}
-          header={signInHeader}
-        >
-          <ProviderLoginPanel
-            serverId={login.serverId}
-            providerId={login.providerId}
-            name={login.name}
-            provider={login.provider}
-            providerLabel={login.providerLabel}
-            accounts={login.accounts}
-          />
-        </AdaptiveModalSheet>
-      ) : null}
+      <ConnectionSignInSheet
+        login={signingIn ? login : null}
+        header={signInHeader}
+        onClose={closeSignIn}
+      />
     </View>
   );
+}
+
+function ConnectionSignInSheet({
+  login,
+  header,
+  onClose,
+}: {
+  login: ComponentProps<typeof ProviderLoginPanel> | null | undefined;
+  header: ComponentProps<typeof AdaptiveModalSheet>["header"];
+  onClose: () => void;
+}) {
+  if (!login) return null;
+  return (
+    <AdaptiveModalSheet
+      testID="provider-connection-sign-in-sheet"
+      visible
+      onClose={onClose}
+      header={header}
+    >
+      <ProviderLoginPanel
+        serverId={login.serverId}
+        providerId={login.providerId}
+        name={login.name}
+        provider={login.provider}
+        providerLabel={login.providerLabel}
+        accounts={login.accounts}
+      />
+    </AdaptiveModalSheet>
+  );
+}
+
+/** Below this width the status and usage lines get a line of their own under the name. */
+const COMPACT_TILE_WIDTH = 520;
+
+function useCompactTile() {
+  const [compact, setCompact] = useState(false);
+  const measure = useCallback((event: LayoutChangeEvent) => {
+    setCompact(event.nativeEvent.layout.width < COMPACT_TILE_WIDTH);
+  }, []);
+  return {
+    compact,
+    measure,
+    tileStyle: compact ? styles.connectionCompact : styles.connection,
+    factsStyle: compact ? styles.connectionFactsBelow : styles.connectionFacts,
+    identityStyle: compact ? styles.identityCompact : styles.identity,
+  };
+}
+
+/** The combined status, then the plan the account reports. */
+function ConnectionStatus({
+  accountId,
+  status,
+  attention,
+  plan,
+}: {
+  accountId: string;
+  status: string;
+  attention: boolean;
+  plan: string | null;
+}) {
+  return (
+    <>
+      <Text
+        style={attention ? styles.statusAttention : styles.status}
+        testID={`provider-connection-status-${accountId}`}
+      >
+        {status}
+      </Text>
+      {plan ? (
+        <Text style={styles.status} testID={`provider-connection-plan-${accountId}`}>
+          {plan}
+        </Text>
+      ) : null}
+    </>
+  );
+}
+
+/** "3 threads": how many open threads run on the account; nothing when none do. */
+function ConnectionThreads({
+  account,
+  environments,
+}: {
+  account: ProviderAccount;
+  environments: InstallationEnvironment[];
+}) {
+  const threads = useOpenThreadCount(account, environments);
+  if (threads === 0) return null;
+  return (
+    <Text style={styles.status} testID={`provider-connection-threads-${account.id}`}>
+      {threads === 1 ? "1 thread" : `${threads} threads`}
+    </Text>
+  );
+}
+
+/** Open threads running on this account, in every environment it is bound in. */
+function useOpenThreadCount(
+  account: ProviderAccount,
+  environments: InstallationEnvironment[],
+): number {
+  const bindings = useMemo(
+    () =>
+      environments.flatMap((environment) =>
+        account.definitions.flatMap((definition) => {
+          const localId = definition.bindings[environment.serverId];
+          return localId ? [{ serverId: environment.serverId, localId }] : [];
+        }),
+      ),
+    [account.definitions, environments],
+  );
+  return useSessionStore((state) => {
+    let count = 0;
+    for (const { serverId, localId } of bindings) {
+      for (const agent of state.sessions[serverId]?.agents?.values() ?? []) {
+        if (agent.provider === localId && !agent.archivedAt) count += 1;
+      }
+    }
+    return count;
+  });
 }
 
 /** The email a Claude or Codex connection is signed in as; nothing where it is not known. */
@@ -1057,9 +1211,7 @@ function ConnectionMenu({
         hitSlop={8}
         style={triggerStyle}
         accessibilityRole="button"
-        accessibilityLabel={
-          connection?.needed ? `${name} actions, ${connection.label} needed` : `${name} actions`
-        }
+        accessibilityLabel={`${name} actions`}
         testID={`provider-connection-menu-${accountId}`}
       >
         {({ open }) => (
@@ -1655,9 +1807,13 @@ function ProviderConnectionActions({
 function ProviderProfiles({
   providerType,
   environments,
+  request,
+  onRequestHandled,
 }: {
   providerType: string;
   environments: InstallationEnvironment[];
+  request: ProviderCardRequest | null;
+  onRequestHandled?: () => void;
 }) {
   const hostId = environments.find((environment) => environment.kind === "host")?.serverId ?? null;
   const devId =
@@ -1687,67 +1843,70 @@ function ProviderProfiles({
       provider={target.provider}
       listProviderType={providerType}
       embedded
+      request={request}
+      onRequestHandled={onRequestHandled}
     />
   );
 }
 
-function RemoveProviderRow({
-  family,
-  snapshot,
-  busy,
-  saveAsync,
+/** A dialog a provider's header menu opens inside its card. */
+export type ProviderCardRequest = "upgrades" | "defaults";
+
+/**
+ * The provider header's menu: the rarely used actions that are about the whole provider, so the
+ * card under it holds only connections and its profiles line.
+ */
+export function ProviderFamilyMenu({
+  id,
+  name,
+  disabled,
+  onRequest,
+  onRemove,
 }: {
-  family: ProviderFamily;
-  snapshot: InstallationSettingsSnapshot & { settings: InstallationSettings };
-  busy: boolean;
-  saveAsync: SettingsSave;
+  id: string;
+  name: string;
+  disabled: boolean;
+  onRequest(request: ProviderCardRequest): void;
+  /** Undefined where an environment cannot yet remove a provider. */
+  onRemove?: () => void;
 }) {
-  const remove = useCallback(async () => {
-    const confirmed = await confirmDialog({
-      title: `Remove ${family.name} from Vorteo?`,
-      message: `${family.name} stops appearing for new threads in every environment. Saved profiles, credentials and thread history stay, and you can restore it from Add provider.`,
-      confirmLabel: "Remove provider",
-      destructive: true,
-    });
-    if (!confirmed) return;
-    await saveAsync({
-      expectedRevision: snapshot.revision,
-      settings: {
-        providerDefinitions: snapshot.settings.providerDefinitions?.map((entry) =>
-          entry.providerType === family.id && entry.accountSetup?.provider !== "gateway"
-            ? {
-                ...entry,
-                removed: true,
-                policy: { ...entry.policy, enabled: false },
-              }
-            : entry,
-        ),
-      },
-    });
-  }, [family, snapshot, saveAsync]);
-  const onPress = useCallback(() => {
-    // The page's save mutation already reports a failed removal.
-    remove().catch(() => undefined);
-  }, [remove]);
-  // A quiet last row: removal is rare, so it is an outline button and red only in the confirmation.
+  const triggerStyle = useCallback(
+    ({ open }: PressableStateCallbackType & { open?: boolean }) => [
+      styles.menuButton,
+      open && styles.menuButtonHovered,
+    ],
+    [],
+  );
+  const upgrades = useCallback(() => onRequest("upgrades"), [onRequest]);
+  const defaults = useCallback(() => onRequest("defaults"), [onRequest]);
   return (
-    <View style={settingsStyles.row}>
-      <View style={settingsStyles.rowContent}>
-        <Text style={settingsStyles.rowTitle}>{`Remove ${family.name}`}</Text>
-        <Text style={settingsStyles.rowHint}>
-          Hides it for new chats everywhere. Restore it from Add provider.
-        </Text>
-      </View>
-      <Button
-        variant="outline"
-        onPress={onPress}
-        disabled={busy}
-        accessibilityLabel={`Remove ${family.name} from Vorteo`}
-        testID={`provider-detail-remove-${family.id}`}
+    <DropdownMenu>
+      <DropdownMenuTrigger
+        hitSlop={8}
+        style={triggerStyle}
+        disabled={disabled}
+        accessibilityRole="button"
+        accessibilityLabel={`${name} actions`}
+        testID={`provider-family-menu-${id}`}
       >
-        Remove
-      </Button>
-    </View>
+        {({ open }) => (
+          <ThemedMore size={16} uniProps={open ? foregroundColor : inheritedIconColor} />
+        )}
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" width={220}>
+        <DropdownMenuItem onSelect={upgrades} testID={`provider-family-upgrades-${id}`}>
+          Model upgrades
+        </DropdownMenuItem>
+        <DropdownMenuItem onSelect={defaults} testID="shared-provider-edit-defaults">
+          Model defaults
+        </DropdownMenuItem>
+        {onRemove ? (
+          <DropdownMenuItem onSelect={onRemove} testID={`provider-detail-remove-${id}`}>
+            Remove provider
+          </DropdownMenuItem>
+        ) : null}
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
 
@@ -1785,6 +1944,7 @@ const styles = StyleSheet.create((theme) => ({
     minHeight: CONTROL_HEIGHTS.md,
     flexDirection: "row",
     flexWrap: "wrap",
+    alignContent: "center",
     alignItems: "center",
     columnGap: theme.spacing[2],
   },
@@ -1792,15 +1952,35 @@ const styles = StyleSheet.create((theme) => ({
   connectionFacts: {
     flexGrow: 3,
     flexShrink: 1,
-    flexBasis: 320,
+    flexBasis: 260,
     minWidth: 0,
     gap: theme.spacing[1],
+  },
+  // On a narrow tile: the full width under the name, clear of the controls.
+  connectionFactsBelow: { paddingLeft: theme.spacing[3], gap: theme.spacing[2] },
+  // Text lines only: no control-height box to pad them out.
+  identityCompact: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    alignItems: "center",
+    columnGap: theme.spacing[3],
+    rowGap: theme.spacing[1],
+  },
+  connectionCompact: {
+    gap: theme.spacing[1],
+    marginBottom: theme.spacing[1],
+    paddingTop: theme.spacing[1],
+    paddingBottom: theme.spacing[3],
+    paddingRight: theme.spacing[2],
+    borderRadius: theme.borderRadius.lg,
+    backgroundColor: theme.colors.surface2,
   },
   // Status and email share a line and wrap between them; a long address wraps inside itself.
   identity: {
     minHeight: CONTROL_HEIGHTS.md,
     flexDirection: "row",
     flexWrap: "wrap",
+    alignContent: "center",
     alignItems: "center",
     columnGap: theme.spacing[3],
   },
@@ -1812,6 +1992,20 @@ const styles = StyleSheet.create((theme) => ({
     color: theme.colors.foreground,
     fontSize: theme.fontSize.sm,
   },
+  // The last tile in the list: quieter than a connection, with no surface until hovered.
+  addConnection: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[2],
+    minHeight: CONTROL_HEIGHTS.md,
+    paddingHorizontal: theme.spacing[3],
+    borderRadius: theme.borderRadius.lg,
+    ...hoverStyle(
+      { backgroundColor: theme.colors.interactionHighlight, color: theme.colors.foreground },
+      { color: theme.colors.foregroundMuted },
+    ),
+  },
+  addConnectionText: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },
   // One environment's row in the Environment access dialog.
   environment: { flexDirection: "column", alignItems: "stretch", gap: theme.spacing[2] },
   environmentHeading: { flexDirection: "row", alignItems: "center", gap: theme.spacing[2] },

@@ -1,8 +1,9 @@
 import { useCallback, type ComponentType } from "react";
 import { Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
-import { Activity, ChevronRight, ExternalLink, Keyboard } from "lucide-react-native";
+import { Activity, ChevronRight, ExternalLink, Keyboard, Rocket } from "lucide-react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import { router } from "expo-router";
 import { SettingsSection } from "@/components/settings/headings/settings-section";
 import { DiscordIcon } from "@/components/icons/discord-icon";
 import { GitHubIcon } from "@/components/icons/github-icon";
@@ -14,6 +15,7 @@ import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
 import { hoverStyle } from "@/styles/hover";
 import { settingsStyles } from "@/styles/settings";
 import type { Theme } from "@/styles/theme";
+import { buildSettingsSectionRoute } from "@/utils/host-routes";
 import { openExternalUrl } from "@/utils/open-external-url";
 
 const DISCORD_URL = "https://discord.gg/jz8T2uahpH";
@@ -33,6 +35,7 @@ const glyphColor = (theme: Theme) => ({
 const themed = (icon: Glyph) => withUnistyles(icon, glyphColor);
 const ShortcutsGlyph = themed(Keyboard);
 const DiagnosticsGlyph = themed(Activity);
+const LaunchTestGlyph = themed(Rocket);
 const DiscordGlyph = themed(DiscordIcon);
 const GitHubGlyph = themed(GitHubIcon);
 const OpensGlyph = themed(ChevronRight);
@@ -50,6 +53,8 @@ export function HelpSection() {
   const openShortcuts = useCallback(() => setShortcutsDialogOpen(true), [setShortcutsDialogOpen]);
   const openDiscord = useCallback(() => void openExternalUrl(DISCORD_URL), []);
   const openGitHubIssue = useCallback(() => void openExternalUrl(GITHUB_ISSUE_URL), []);
+  // The test lives beside the profiles it checks; this row is the way to it from Help.
+  const openLaunchTest = useCallback(() => router.push(buildSettingsSectionRoute("profiles")), []);
   return (
     <SettingsSection title={t("sidebar.help.sectionHelp")} testID="settings-help">
       {shortcutsAvailable ? (
@@ -65,6 +70,13 @@ export function HelpSection() {
         label={t("sidebar.help.diagnostics")}
         onPress={openDiagnostics}
         testID="settings-help-diagnostics"
+      />
+      <HelpRow
+        Icon={LaunchTestGlyph}
+        label="Test worker launches"
+        hint="Opens Profiles, where the test checks each profile and account."
+        onPress={openLaunchTest}
+        testID="settings-help-launch-test"
       />
       <HelpRow
         Icon={DiscordGlyph}

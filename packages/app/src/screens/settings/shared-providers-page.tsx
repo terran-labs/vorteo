@@ -60,9 +60,17 @@ import { isWeb } from "@/constants/platform";
 import { useInstallationSettings } from "@/execution-installation/settings";
 import { settingsStyles } from "@/styles/settings";
 import { ProvidersSection } from "./providers-section";
+import { useIsCompactFormFactor } from "@/constants/layout";
 import { SettingsSectionHeaderActions } from "./section-header-host";
 import { ProviderSettingsRows } from "./plugin-settings-entries";
-import { ProviderDetail } from "./provider-detail-page";
+import {
+  ProviderDetail,
+  ProviderFamilyMenu,
+  useProviderRemovalCapability,
+  type ProviderCardRequest,
+} from "./provider-detail-page";
+import { accountsHealthLine } from "./accounts-health";
+import { useProviderUsage } from "@/provider-usage/use-provider-usage";
 import { providerRowAnchorId, useSettingsFocus } from "./settings-focus";
 
 /** "2 connections", or what is wrong when nothing is enabled. */
@@ -100,7 +108,17 @@ function ProviderFamilyCard({
   serverId,
   firstConnection = null,
   onMove,
+  request = null,
+  onRequest,
+  onRequestHandled,
+  onRemoveProvider,
 }: {
+  /** A dialog this provider's menu asked for, opened inside its card. */
+  request?: ProviderCardRequest | null;
+  onRequest?(providerType: string, request: ProviderCardRequest): void;
+  onRequestHandled?: () => void;
+  /** Removes the provider after confirming; undefined where removal is not offered. */
+  onRemoveProvider?(family: ProviderFamily): void;
   serverId?: string;
   /** The family holds the installation's primary connection. */
   primary?: boolean;
@@ -122,6 +140,11 @@ function ProviderFamilyCard({
 }) {
   const { t } = useTranslation();
   const moveBy = useCallback((offset: -1 | 1) => onMove?.(family.id, offset), [onMove, family.id]);
+  const requestDialog = useCallback(
+    (next: ProviderCardRequest) => onRequest?.(family.id, next),
+    [onRequest, family.id],
+  );
+  const removeProvider = useCallback(() => onRemoveProvider?.(family), [onRemoveProvider, family]);
   const toggle = useCallback(
     async (enabled: boolean) => {
       if (
@@ -221,6 +244,15 @@ function ProviderFamilyCard({
             onSignIn={toggleExpanded}
             onToggle={toggle}
           />
+          {onRequest && action === "switch" && providerFamilyGroup(family) !== "available" ? (
+            <ProviderFamilyMenu
+              id={family.id}
+              name={family.name}
+              disabled={busy}
+              onRequest={requestDialog}
+              onRemove={onRemoveProvider ? removeProvider : undefined}
+            />
+          ) : null}
           {showInstall ? (
             <Button
               {...disclosureProps(open)}
@@ -245,6 +277,8 @@ function ProviderFamilyCard({
             step={action === "switch" ? null : action}
             onRemove={remove}
             busy={busy}
+            request={request}
+            onRequestHandled={onRequestHandled}
           />
         </View>
       ) : null}
@@ -322,6 +356,8 @@ function ProviderCardBody({
   step,
   onRemove,
   busy,
+  request,
+  onRequestHandled,
 }: {
   family: ProviderFamily;
   serverId?: string;
@@ -329,6 +365,8 @@ function ProviderCardBody({
   step: "interactive" | "host" | null;
   onRemove(): void;
   busy: boolean;
+  request: ProviderCardRequest | null;
+  onRequestHandled?: () => void;
 }) {
   const { t } = useTranslation();
   if (providerFamilyGroup(family) === "available") return null;
@@ -370,7 +408,13 @@ function ProviderCardBody({
         </View>
       ) : null}
       <ProviderSettingsRows providerId={family.id} />
-      {!step ? <ProviderDetail providerType={family.id} /> : null}
+      {!step ? (
+        <ProviderDetail
+          providerType={family.id}
+          request={request}
+          onRequestHandled={onRequestHandled}
+        />
+      ) : null}
     </>
   );
 }
@@ -627,7 +671,14 @@ export function SharedProvidersPage() {
         ) : null}
       </View>
     );
-  return <ProviderCatalog data={snapshot} environments={environments} save={save} />;
+  return (
+    <ProviderCatalog
+      data={snapshot}
+      environments={environments}
+      allEnvironments={installation?.environments ?? NO_ENVIRONMENTS}
+      save={save}
+    />
+  );
 }
 
 function ReadyProviderRow({
@@ -654,13 +705,18 @@ function ReadyProviderRow({
   );
 }
 
+const NO_ENVIRONMENTS: InstallationEnvironment[] = [];
+
 function ProviderCatalog({
   data,
   environments,
+  allEnvironments,
   save,
 }: {
   data: ProviderCatalogSnapshot;
   environments: InstallationEnvironment[];
+  /** Every environment, since removing a provider needs each of them to support it. */
+  allEnvironments: InstallationEnvironment[];
   save: ReturnType<typeof useInstallationSettings>["save"];
 }) {
   const { t } = useTranslation();
@@ -680,6 +736,14 @@ function ProviderCatalog({
       setExpanded((current) => (current === providerType ? null : providerType)),
     [],
   );
+  // A provider menu's dialog opens inside the provider's card, so the card opens with it.
+  const [request, setRequest] = useState<{ id: string; kind: ProviderCardRequest } | null>(null);
+  const requestDialog = useCallback((providerType: string, kind: ProviderCardRequest) => {
+    setExpanded(providerType);
+    setRequest({ id: providerType, kind });
+  }, []);
+  const clearRequest = useCallback(() => setRequest(null), []);
+  const canRemove = useProviderRemovalCapability(allEnvironments);
   const definitions = useMemo(
     () =>
       [
@@ -725,6 +789,32 @@ function ProviderCatalog({
   const families = useMemo(
     () => groupInstallationProviders(definitions, "active", detection),
     [definitions, detection],
+  );
+  const removeProvider = useCallback(
+    async (family: ProviderFamily) => {
+      const confirmed = await confirmDialog({
+        title: `Remove ${family.name} from Vorteo?`,
+        message: `${family.name} stops appearing for new threads in every environment. Saved profiles, credentials and thread history stay, and you can restore it from Add provider.`,
+        confirmLabel: "Remove provider",
+        destructive: true,
+      });
+      if (!confirmed) return;
+      change.mutate({
+        expectedRevision: data.revision,
+        settings: {
+          providerDefinitions: data.settings.providerDefinitions.map((entry) =>
+            entry.providerType === family.id && entry.accountSetup?.provider !== "gateway"
+              ? { ...entry, removed: true, policy: { ...entry.policy, enabled: false } }
+              : entry,
+          ),
+        },
+      });
+    },
+    [data, change],
+  );
+  const removeProviderFromMenu = useCallback(
+    (family: ProviderFamily) => void removeProvider(family),
+    [removeProvider],
   );
   const openAdd = useCallback(() => setAdding(true), []);
   const closeAdd = useCallback(() => setAdding(false), []);
@@ -825,6 +915,10 @@ function ProviderCatalog({
         automaticSupported={automatic.supported}
         firstConnection={awaitingFirstConnection(item, signInSources)}
         onMove={move}
+        request={request?.id === item.id ? request.kind : null}
+        onRequest={requestDialog}
+        onRequestHandled={clearRequest}
+        onRemoveProvider={canRemove ? removeProviderFromMenu : undefined}
         showDrag={showDrag(item)}
         drag={drag}
         dragHandleProps={dragHandleProps}
@@ -841,6 +935,11 @@ function ProviderCatalog({
       signInSources,
       move,
       showDrag,
+      request,
+      requestDialog,
+      clearRequest,
+      canRemove,
+      removeProviderFromMenu,
     ],
   );
   const { ready, remaining } = useMemo(() => addProviderSections(families), [families]);
@@ -868,6 +967,27 @@ function ProviderCatalog({
       ),
     [families, signInSources],
   );
+  const hostUsage = useProviderUsage(target?.serverId ?? null);
+  const health = useMemo(
+    () =>
+      accountsHealthLine({
+        families,
+        needingSignIn: new Set(expired.map((connection) => connection.accountId)),
+        serverId: target?.serverId ?? null,
+        usage: hostUsage.view.kind === "ready" ? hostUsage.view.payload.providers : [],
+      }),
+    [families, expired, target?.serverId, hostUsage.view],
+  );
+  // A phone's title row has no room for both buttons, so they share a row of their own there.
+  const compact = useIsCompactFormFactor();
+  const actions = (
+    <>
+      <ReconnectAllControl connections={expired} />
+      <Button variant="outline" onPress={openAdd} testID="shared-providers-add">
+        {t("settings.providers.addProvider")}
+      </Button>
+    </>
+  );
   return (
     <View testID="shared-providers">
       {/* The section title already names this page. Its explanation, save status and page
@@ -876,16 +996,19 @@ function ProviderCatalog({
         <View style={styles.infoTip}>
           <SettingsInfoTip
             title="Accounts"
-            info="Providers and their connections live on this Host. Expand a provider to manage its connections, profiles and model defaults. Drag a provider by its grip to set its place in the picker; with a keyboard, focus the grip, press Space, move with the arrow keys and press Space again."
+            info="Providers and their connections live on this Host. Expand a provider to manage its connections. Model upgrades, model defaults and removing a provider are in the provider's menu. Drag a provider by its grip to set its place in the picker; with a keyboard, focus the grip, press Space, move with the arrow keys and press Space again."
             testID="shared-providers-info"
           />
         </View>
         <CardHeaderStatus text={change.isPending ? "Saving provider settings..." : null} />
-        <ReconnectAllControl connections={expired} />
-        <Button variant="outline" onPress={openAdd} testID="shared-providers-add">
-          {t("settings.providers.addProvider")}
-        </Button>
+        {compact ? null : actions}
       </SettingsSectionHeaderActions>
+      {compact ? <View style={styles.compactActions}>{actions}</View> : null}
+      {health ? (
+        <Text style={styles.health} testID="shared-providers-health">
+          {health}
+        </Text>
+      ) : null}
       <ManagedGatewaySettings snapshot={data} environments={environments} save={save} />
       <AccountOrderMovesCard
         snapshot={data}
@@ -1098,8 +1221,21 @@ function ReconnectAllControl({ connections }: { connections: readonly PendingSig
 
 const styles = StyleSheet.create((theme) => ({
   item: { marginBottom: theme.spacing[2] },
+  // The page at a glance, on the title's inset.
+  health: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.sm,
+    marginLeft: theme.spacing[1],
+    marginBottom: theme.spacing[3],
+  },
   // The info tip stays beside the title; everything after it sits at the row's end.
   infoTip: { marginRight: "auto" },
+  compactActions: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: theme.spacing[2],
+    marginBottom: theme.spacing[3],
+  },
   toolbar: {
     flexDirection: "row",
     flexWrap: "wrap",

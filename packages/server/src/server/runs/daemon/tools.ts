@@ -7,7 +7,7 @@ import {
   type PaseoToolDefinition,
   type PaseoToolResult,
 } from "../../agent/tools/types.js";
-import { stepResultSchema } from "../record/moves.js";
+import { plannedFileSchema, stepResultSchema, workItemSchema } from "../record/moves.js";
 import type { RunService, RunView, StepFinishVerdict } from "../service.js";
 
 /**
@@ -50,6 +50,18 @@ const startRunInput = z.strictObject({
     .max(200)
     .describe("Your own name for this run. Use the same key again when you repeat a call."),
   directory: z.string().min(1).optional().describe("Full path to work in. Yours when left out."),
+  workItem: workItemSchema
+    .optional()
+    .describe(
+      "What the run works on, when only one run on one Host may: an issue, or a named job such as merge. The run starts only once it holds the lock.",
+    ),
+  expectedFiles: z
+    .array(plannedFileSchema)
+    .max(200)
+    .optional()
+    .describe(
+      "Paths from the repository's root that the run plans to change, when you know. Kept only with a workItem.",
+    ),
 });
 
 const runInput = z.strictObject({ runId: z.string().min(1) });

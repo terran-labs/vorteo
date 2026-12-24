@@ -276,6 +276,8 @@ describe("deriveAccountMultiLimit", () => {
     });
     expect(result.kind).toBe("out");
     expect(result.tooltipDescription).toMatch(/^Out until /);
+    expect(result.outUntil).toBeTruthy();
+    expect(result.tooltipDescription).toContain(`Out until ${result.outUntil}`);
   });
 });
 

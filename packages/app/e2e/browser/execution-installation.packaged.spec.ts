@@ -4406,7 +4406,9 @@ for (const width of [1280, 390]) {
             response.request().method() === "PATCH",
         );
         const dialog = page.waitForEvent("dialog");
-        const click = family.getByTestId("provider-detail-remove-mock").click();
+        // Remove provider lives in the provider header's menu.
+        await family.getByTestId("provider-family-menu-mock").click();
+        const click = page.getByTestId("provider-detail-remove-mock").click();
         const removalDialog = await dialog;
         expect(removalDialog.message()).toMatch(/^Remove Mock from Vorteo\?/);
         await removalDialog.accept();

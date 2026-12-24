@@ -122,7 +122,10 @@ import { useSidebarDisplayPreferenceSection } from "@/components/sidebar/display
 import { SidebarInsetContext, SidebarSeparator } from "@/components/sidebar/sidebar-separator";
 import { DesktopSidebarSections } from "@/components/sidebar/desktop-sidebar-sections";
 import { reportSidebarTopBlockEnd, useSidebarScrollTop } from "@/components/sidebar/list-reach";
-import { SidebarStickyShortcuts } from "@/components/sidebar/sticky-shortcuts";
+import {
+  SidebarStickyShortcuts,
+  useHasStickyShortcuts,
+} from "@/components/sidebar/sticky-shortcuts";
 import { SidebarNavRows } from "@/components/sidebar/sidebar-nav-rows";
 import { SidebarGlobalCards } from "@/components/sidebar/global-cards";
 import {
@@ -176,7 +179,7 @@ import { SidebarAgentListSkeleton } from "./sidebar-agent-list-skeleton";
 import { SidebarWorkspaceList } from "./sidebar-workspace-list";
 import {
   FolderRailSwitch,
-  FolderSidebarDialogs,
+  FolderSidebarHost,
   FolderSidebarSwitch,
   useSidebarNewFolderAction,
 } from "@/folders-view/list/folder-sidebar-mount";
@@ -388,7 +391,7 @@ const LeftSidebarBase = memo(function LeftSidebarBase({
 
   if (isCompactLayout) {
     return (
-      <>
+      <FolderSidebarHost structure={sidebarStructure} workspaceEntries={workspaceEntriesByKey}>
         <RetainedPanelActivity active={active}>
           <MobileSidebar
             {...sharedProps}
@@ -404,16 +407,12 @@ const LeftSidebarBase = memo(function LeftSidebarBase({
           />
         </RetainedPanelActivity>
         {importSessionSheet}
-        <FolderSidebarDialogs
-          structure={sidebarStructure}
-          workspaceEntries={workspaceEntriesByKey}
-        />
-      </>
+      </FolderSidebarHost>
     );
   }
 
   return (
-    <>
+    <FolderSidebarHost structure={sidebarStructure} workspaceEntries={workspaceEntriesByKey}>
       <RetainedPanelActivity active={active}>
         <DesktopSidebar
           {...sharedProps}
@@ -427,8 +426,7 @@ const LeftSidebarBase = memo(function LeftSidebarBase({
         />
       </RetainedPanelActivity>
       {importSessionSheet}
-      <FolderSidebarDialogs structure={sidebarStructure} workspaceEntries={workspaceEntriesByKey} />
-    </>
+    </FolderSidebarHost>
   );
 });
 
@@ -957,8 +955,15 @@ function RailExpandButton({ onExpand, theme }: { onExpand: () => void; theme: Si
   );
 }
 
-/** Returns a scrolled sidebar to its top; null while it is there or where `offered` is false. */
-function useScrollToTopButton(offered: boolean, theme: SidebarTheme) {
+/**
+ * Returns a scrolled sidebar to its top; null while it is there or where `floating` is false. On
+ * desktop the pinned icon row already leads there, so this stays for the phone drawer, which has
+ * no such row, and for a sidebar with nothing to pin.
+ */
+function useScrollToTopButton(floating: boolean, theme: SidebarTheme) {
+  const phone = useIsCompactFormFactor();
+  const hasStickyShortcuts = useHasStickyShortcuts();
+  const offered = floating && (phone || !hasStickyShortcuts);
   const scrolled = useSidebarScrollTop((state) => state.scrolled);
   const scrollToTop = useSidebarScrollTop((state) => state.scrollToTop);
   return useMemo(

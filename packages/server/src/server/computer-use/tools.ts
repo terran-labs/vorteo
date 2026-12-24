@@ -60,9 +60,9 @@ export function registerComputerUseTools(options: RegisterComputerUseToolsOption
     {
       title: "List Computer Use targets",
       description:
-        "List desktop automation targets for this thread (this Host and attached Nodes), their readiness, whether node browser tools are enabled, and whether this thread's owner-only Computer Use toggle is on.",
+        "List this thread's Computer Use targets (this Host and attached Nodes), their readiness and node browser tools, and whether the owner-only Computer Use toggle is on.",
       inputSchema: {
-        refresh: z.boolean().optional().describe("Refresh live status from attached Nodes"),
+        refresh: z.boolean().optional().describe("Refresh live Node status."),
       },
     },
     async ({ refresh }) => {
@@ -102,29 +102,17 @@ export function registerComputerUseTools(options: RegisterComputerUseToolsOption
     {
       title: "Run Computer Use action",
       description:
-        "Call an allowed desktop or node-browser driver tool on this Host or an attached opted-in Node (for example list_apps, list_windows, get_window_state, click, type_text, browser_prepare, browser_navigate, page). Requires the thread's owner-only Computer Use toggle to be on.",
+        "Call an allowed desktop or node-browser driver tool on this Host or an attached opted-in Node (e.g. list_apps, list_windows, get_window_state, click, type_text, browser_prepare, browser_navigate, page). Requires the owner-only Computer Use toggle.",
       inputSchema: {
         target: z
           .string()
           .trim()
           .min(1)
           .optional()
-          .describe(
-            'Target name or ID ("host", a Node label, or a nodeId). Defaults to the thread primary Node when ready.',
-          ),
-        tool: z
-          .string()
-          .trim()
-          .min(1)
-          .describe("Driver tool name from the target's allowed tool list"),
-        arguments: z
-          .record(z.string(), z.unknown())
-          .optional()
-          .describe("Tool arguments object passed to the desktop driver"),
-        argumentsJson: z
-          .string()
-          .optional()
-          .describe("Optional JSON string encoding of tool arguments (alternative to arguments)"),
+          .describe('"host", a Node label or a nodeId. Defaults to the primary Node when ready.'),
+        tool: z.string().trim().min(1).describe("Driver tool from the target's allowed list."),
+        arguments: z.record(z.string(), z.unknown()).optional().describe("Driver tool arguments."),
+        argumentsJson: z.string().optional().describe("JSON string instead of arguments."),
       },
     },
     async ({ target, tool, arguments: argsObj, argumentsJson }) => {
@@ -202,17 +190,15 @@ export function registerComputerUseTools(options: RegisterComputerUseToolsOption
     {
       title: "Stop Computer Use session",
       description:
-        "End the active Computer Use session and release the desktop controller lock on a target (or on all targets held by this thread).",
+        "End this thread's Computer Use session and release the desktop controller lock on one target or all it holds.",
       inputSchema: {
         target: z
           .string()
           .trim()
           .min(1)
           .optional()
-          .describe(
-            'Optional target ("host", Node label, or nodeId). Omit to stop all targets held by this thread.',
-          ),
-        session: z.string().optional().describe("Optional driver session ID to end"),
+          .describe('"host", a Node label or a nodeId. Omit for all.'),
+        session: z.string().optional().describe("Driver session ID."),
       },
     },
     async ({ target, session }) => {

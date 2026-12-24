@@ -53,6 +53,7 @@ import {
   createAgentMcpServer,
   serveStatelessAgentMcpRequest,
 } from "./mcp-server.js";
+import { runLaunchCheck } from "./create-agent/launch-check.js";
 import { PaseoToolInputError } from "./tools/types.js";
 
 import { AgentManager, type ManagedAgent } from "./agent-manager.js";
@@ -4079,6 +4080,72 @@ describe("create_agent MCP tool", () => {
       attachedNodeIds: ["node_a"],
       attachedNodeFingerprints: { node_a: "fp_a" },
     });
+  });
+
+  it("the launch check reports a missing Node registry and delegation turned off by stage, and starts nothing", async () => {
+    const { agentManager, agentStorage, spies } = createTestDeps();
+    const parent = {
+      id: "parent-agent",
+      config: { attachedNodeIds: ["node_a"], attachedNodeFingerprints: { node_a: "fp_a" } },
+      cwd: existingCwd,
+      workspaceId: "wks_parent",
+      provider: "codex",
+      currentModeId: "full-access",
+      labels: {},
+    } as ManagedAgent;
+    spies.agentManager.getAgent.mockReturnValue(parent);
+    let registry: { listNodes: () => Promise<unknown[]> } | undefined;
+    // The catalog the thread's own tools use, so the check meets the rules its launches meet.
+    const catalog = createPaseoToolCatalog({
+      agentManager,
+      agentStorage,
+      providerSnapshotManager: createOpenCodeManager().manager,
+      daemonConfigStore: daemonConfigStoreStub([
+        {
+          id: "remote",
+          name: "Remote",
+          provider: "codex",
+          model: "gpt-5.4",
+          nodeAccess: { mode: "selected", nodeIds: ["node_a"] },
+        },
+      ]),
+      executionNodes: () => registry as never,
+      callerAgentId: "parent-agent",
+      logger,
+    });
+    const neverStarts = async (): Promise<never> => {
+      throw new Error("A dry run must not start or archive a thread.");
+    };
+    const check = () =>
+      runLaunchCheck(
+        { catalogFor: async () => catalog, waitForFirstTurn: neverStarts, archive: neverStarts },
+        { callerAgentId: "parent-agent", profileId: "remote", provider: "codex" },
+      );
+
+    // Tonight's defect: the tool path had no Node registry.
+    expect(await check()).toMatchObject({
+      ok: false,
+      stage: "nodes",
+      message: "Execution node registry is unavailable on this daemon.",
+    });
+    registry = { listNodes: async () => [{ nodeId: "node_a", fingerprint: "fp_a" }] };
+    const passed = await check();
+    expect(passed).toMatchObject({ ok: true, stage: null, message: null });
+    // A dry run never claims the stages it cannot reach.
+    expect(passed.notCovered.length).toBeGreaterThan(0);
+
+    spies.agentManager.getAgent.mockReturnValue({
+      ...parent,
+      config: {
+        ...parent.config,
+        profileLaunch: {
+          profile: { id: "lead", name: "Lead", provider: "codex", delegation: "off" },
+          workers: [],
+        },
+      },
+    } as ManagedAgent);
+    expect(await check()).toMatchObject({ ok: false, stage: "fence", code: "delegation-disabled" });
+    expect(spies.agentManager.createAgent).not.toHaveBeenCalled();
   });
 
   it("rejects background from caller agents and defaults notify-on-finish on", async () => {

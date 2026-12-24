@@ -19,6 +19,7 @@ import {
   AUTO_EXTRACT_ASKED_BY,
   ProseQuestionExtractor,
   buildProseQuestionExtractionPrompt,
+  createProseQuestionExtractor,
   evaluateProseQuestionStageA,
   extractCompletedTurnForProseCheck,
   hasNewTurnTriggerAfterSeq,
@@ -906,6 +907,33 @@ describe("Prose question safety limits", () => {
 });
 
 describe("Prose question switch", () => {
+  it("checks replies only while switched on, and not on a daemon with no setting", async () => {
+    let questionExtraction: { enabled: boolean } | undefined = { enabled: true };
+    let providerReads = 0;
+    const logger = createTestLogger();
+    const extractor = createProseQuestionExtractor({
+      agentManager: new AgentManager({ clients: {}, logger }),
+      providerSnapshotManager: {
+        listProviders: async () => {
+          providerReads += 1;
+          return [];
+        },
+      },
+      readDaemonConfig: () => ({ questionExtraction }),
+      logger,
+    });
+    const input = makeTurnInput({ assistantReply: "Should I ship the release tonight?" });
+    expect((await extractor.inspectTurn(input)).status).toBe("skipped_no_provider");
+    expect(providerReads).toBe(1);
+    for (const off of [{ enabled: false }, undefined]) {
+      questionExtraction = off;
+      expect(
+        (await extractor.inspectTurn({ ...input, turnKey: `off-${off?.enabled}` })).status,
+      ).toBe("skipped_disabled");
+    }
+    expect(providerReads).toBe(1);
+  });
+
   it("makes no model call and files nothing while switched off", async () => {
     let enabled = false;
     let calls = 0;

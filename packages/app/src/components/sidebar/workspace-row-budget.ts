@@ -63,7 +63,7 @@ function scheduleSlotWidth(mode: WorkspaceRowMode) {
 }
 
 // Six average characters and the ellipsis. Scale both with the title's font size.
-function minimumTitleWidth(fontSize: number) {
+export function minimumTitleWidth(fontSize: number) {
   return Math.ceil(fontSize * 4.25);
 }
 

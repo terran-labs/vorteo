@@ -52,13 +52,16 @@ const defaultDependencies: ArchiveIfSafeDependencies = {
   killTerminalsForWorkspace,
 };
 
+/** "kept-for-files": the loss check refused, and repeats that answer until the checkout changes. */
+export type ArchiveIfSafeOutcome = "kept-for-files" | undefined;
+
 export async function archiveIfSafe(input: {
   workspaceId: string;
   snapshot: WorkspaceGitRuntimeSnapshot;
   options: AutoArchiveArchiveOptions;
   log: Logger;
   deps?: ArchiveIfSafeDependencies;
-}): Promise<void> {
+}): Promise<ArchiveIfSafeOutcome> {
   const { workspaceId, snapshot, options, log } = input;
   const deps = input.deps ?? defaultDependencies;
   const cwd = snapshot.cwd;
@@ -70,16 +73,16 @@ export async function archiveIfSafe(input: {
     snapshot.git.headSha !== pullRequest.headSha ||
     snapshot.forge.error
   ) {
-    return;
+    return undefined;
   }
   if (snapshot.git.isDirty !== false) {
-    return;
+    return undefined;
   }
   if (
     (snapshot.git.aheadOfOrigin !== null && snapshot.git.aheadOfOrigin !== 0) ||
     (snapshot.git.behindOfOrigin !== null && snapshot.git.behindOfOrigin !== 0)
   ) {
-    return;
+    return undefined;
   }
 
   const ownership = await deps.isPaseoOwnedWorktreeCwd(cwd, {
@@ -87,13 +90,13 @@ export async function archiveIfSafe(input: {
     worktreesRoot: options.paseoWorktreesBaseRoot,
   });
   if (!ownership.allowed) {
-    return;
+    return undefined;
   }
 
   try {
     const autoArchivedChangeRequestUrl = await options.getAutoArchivedChangeRequestUrl(workspaceId);
     if (autoArchivedChangeRequestUrl === pullRequest.url) {
-      return;
+      return undefined;
     }
 
     await deps.archiveByScope(
@@ -138,8 +141,9 @@ export async function archiveIfSafe(input: {
   } catch (error) {
     if (error instanceof WorktreeLossError) {
       log.info({ workspaceId, cwd }, "Kept after PR merge: archiving would lose files");
-      return;
+      return "kept-for-files";
     }
     log.warn({ err: error, cwd }, "Auto-archive after merge failed");
   }
+  return undefined;
 }

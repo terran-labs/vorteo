@@ -16,13 +16,7 @@ import {
   PanelRightOpen,
 } from "lucide-react-native";
 import { useCallback, useMemo, useReducer, useState } from "react";
-import {
-  Image,
-  Text,
-  View,
-  type GestureResponderEvent,
-  type LayoutChangeEvent,
-} from "react-native";
+import { Image, Text, View, type LayoutChangeEvent } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { ClipPlayer } from "@/components/clip-player";
 import { TaskCardIcon } from "@/agent-stream/task-card-icon";
@@ -45,6 +39,7 @@ import {
   type MediaDimensions,
 } from "@/utils/adaptive-media-layout";
 import { ZoomableImage } from "@/components/zoomable-viewport/image";
+import { demoQuestionMediaUri } from "@/demo/question-media";
 import { useVortonTouch } from "@/vorton-touch";
 import { optionButtonLabel } from "./model";
 
@@ -82,6 +77,16 @@ export function questionMediaUrl(httpBase: string, mediaId: string): string {
   ).toString();
 }
 
+/** An image source for one of a question's pictures; the demo's samples are bundled, not fetched. */
+export function questionMediaSource(
+  httpBase: string | null,
+  mediaId: string,
+): { uri: string } | null {
+  const sample = demoQuestionMediaUri(mediaId);
+  if (sample) return { uri: sample };
+  return httpBase ? { uri: questionMediaUrl(httpBase, mediaId) } : null;
+}
+
 /** Collect every frozen image attached across a question's choices, in option order. */
 export function collectQuestionGallerySlides(question: AgentQuestion): QuestionGallerySlide[] {
   const options = questionOptions(question.input);
@@ -114,83 +119,6 @@ export function optionFrozenMedia(
   );
 }
 
-/**
- * Compact fixed-size thumbnail tile rendered to the right of a question option button.
- * Fixed dimensions prevent layout shift while images load lazily in the conversation stream.
- */
-export function OptionMediaTile({
-  option,
-  httpBase,
-  onOpen,
-  testID,
-}: {
-  option: QuestionOption;
-  httpBase: string | null;
-  onOpen: (optionId: string) => void;
-  testID?: string;
-}) {
-  const media = useMemo(() => optionFrozenMedia(option), [option]);
-  const first = media[0];
-  const source = useMemo(
-    () => (first && httpBase ? { uri: questionMediaUrl(httpBase, first.id) } : null),
-    [first, httpBase],
-  );
-  const handlePress = useCallback(
-    (event: GestureResponderEvent) => {
-      event.stopPropagation?.();
-      onOpen(option.id);
-    },
-    [onOpen, option.id],
-  );
-  if (!first) return null;
-  const playable = media.filter((item) => /^(audio|video)\//.test(item.mimeType ?? ""));
-  if (httpBase && playable.length === media.length)
-    return (
-      <View style={styles.clipColumn}>
-        {playable.map((item) => (
-          <ClipPlayer
-            key={item.id}
-            uri={questionMediaUrl(httpBase, item.id)}
-            mime={item.mimeType!}
-            label={item.caption || option.label}
-          />
-        ))}
-      </View>
-    );
-  const extraCount = media.length - 1;
-  return (
-    <PressHighlight
-      onPress={handlePress}
-      style={styles.tile}
-      accessibilityRole="button"
-      accessibilityLabel={
-        extraCount > 0
-          ? `Preview ${option.label} (${media.length} images)`
-          : `Preview ${option.label}`
-      }
-      testID={testID}
-    >
-      {source ? (
-        <Image
-          source={source}
-          style={styles.tileImage}
-          resizeMode="cover"
-          accessibilityIgnoresInvertColors
-        />
-      ) : (
-        <View style={styles.tilePlaceholder}>
-          <ThemedImageIcon size={18} uniProps={mutedIcon} />
-        </View>
-      )}
-      {extraCount > 0 ? (
-        <View style={styles.plusBadge} pointerEvents="none">
-          <Text style={styles.plusBadgeText}>{`+${extraCount}`}</Text>
-        </View>
-      ) : null}
-    </PressHighlight>
-  );
-}
-
 function selectActionLabel(isMulti: boolean, selected: boolean, label: string): string {
   if (!isMulti) return `Select ${label}`;
   return selected ? `Selected: ${label}` : `Include ${label}`;
@@ -210,7 +138,7 @@ function GalleryGridTile({
   onChooseSlide: (idx: number) => void;
 }) {
   const source = useMemo(
-    () => (httpBase ? { uri: questionMediaUrl(httpBase, slide.mediaId) } : null),
+    () => questionMediaSource(httpBase, slide.mediaId),
     [httpBase, slide.mediaId],
   );
   const press = useCallback(() => onChooseSlide(idx), [idx, onChooseSlide]);
@@ -263,7 +191,7 @@ function GalleryStripTile({
   onChooseSlide: (idx: number) => void;
 }) {
   const source = useMemo(
-    () => (httpBase ? { uri: questionMediaUrl(httpBase, slide.mediaId) } : null),
+    () => questionMediaSource(httpBase, slide.mediaId),
     [httpBase, slide.mediaId],
   );
   const press = useCallback(() => onChooseSlide(idx), [idx, onChooseSlide]);
@@ -313,7 +241,7 @@ function GalleryStage({
   onImageDimensions: (mediaId: string, dimensions: MediaDimensions) => void;
 }) {
   const source = useMemo(
-    () => (httpBase ? { uri: questionMediaUrl(httpBase, current.mediaId) } : null),
+    () => questionMediaSource(httpBase, current.mediaId),
     [current.mediaId, httpBase],
   );
   const handleImageDimensions = useCallback(
@@ -1180,38 +1108,11 @@ export function QuestionMediaGalleryModal({
 }
 
 const styles = StyleSheet.create((theme) => ({
-  clipColumn: { flex: 1, minWidth: 100 },
-  tile: {
-    width: 60,
-    height: 44,
-    borderRadius: theme.borderRadius.sm,
-    borderWidth: 1,
-    borderColor: theme.colors.controlBorder,
-    overflow: "hidden",
-    backgroundColor: theme.colors.surface2,
-    flexShrink: 0,
-    position: "relative",
-  },
-  tileImage: { width: "100%", height: "100%" },
   tilePlaceholder: {
     flex: 1,
     alignItems: "center",
     justifyContent: "center",
     backgroundColor: theme.colors.surface2,
-  },
-  plusBadge: {
-    position: "absolute",
-    right: 3,
-    bottom: 3,
-    backgroundColor: "rgba(0,0,0,0.75)",
-    borderRadius: theme.borderRadius.sm,
-    paddingHorizontal: 4,
-    paddingVertical: 1,
-  },
-  plusBadgeText: {
-    color: "#FFFFFF",
-    fontSize: 10,
-    fontWeight: theme.fontWeight.semibold,
   },
   sheetContentFlush: {
     padding: 0,

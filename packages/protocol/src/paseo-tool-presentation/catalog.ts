@@ -458,6 +458,20 @@ export const PASEO_TOOL_CATALOG = {
   browser_resize: browser("Resize browser", "Resized browser", viewportContext()),
   browser_logs: browser("Read browser logs", "Read browser logs"),
   browser_evaluate: browser("Run JavaScript", "Ran JavaScript", field("function")),
+  computer_targets: {
+    label: "List computers",
+    completedLabel: "Listed computers",
+  },
+  computer_call: {
+    label: "Use computer",
+    completedLabel: "Used computer",
+    context: field("tool"),
+  },
+  computer_stop: {
+    label: "Stop using computer",
+    completedLabel: "Stopped using computer",
+    context: field("target"),
+  },
 } satisfies Record<string, PaseoToolEntry>;
 
 export type PaseoToolName = keyof typeof PASEO_TOOL_CATALOG;

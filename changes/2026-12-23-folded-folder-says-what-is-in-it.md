@@ -1,0 +1,7 @@
+### Fixes
+
+- A folded folder in the sidebar says again what is in it: the number of open questions, queued messages and working helpers, the date and the checklist mark of its threads. When you open it, its threads show them. In the docked themes.
+
+## Maintenance review
+
+The folder sidebar replaced the Space row that showed these. `folder-marks.tsx` draws them with that row's own parts (`SidebarTimestamp`, `ChecklistProgressFlower`, and the three count badges, now split from the hooks that read one Space), and `folder-summaries.ts` adds them up with `sumFoldedFolders` in `rollup.ts`. The helper rule is `threadWorkedForBy`, the one the thread rows use. An update of a thread re-reads that thread only (about 0.3 ms for 1,000 threads); the sum (about 1 ms) is made again only when one of the numbers in it changed, and a folder's summary keeps its identity until its own numbers change. Not counted: helpers whose starter is on another Host, and queued messages or helpers from a daemon too old to send their counts. A long name keeps a Space title's minimum width (`minimumTitleWidth`) and gives way down to it; then whole marks drop from the end, so none is cut in half and the open questions stay longest. The date gives way before both. The date is the newest change of state of a Space with a thread in the folder. Two cases in `folder-summaries.test.ts` cover what is counted and that an unchanged folder keeps its summary. The inventory has a Folder sidebar folder marks entry. README unaffected.

@@ -244,6 +244,8 @@ export const PanelPersistedStateSchema = z.strictObject({
   cardHeights: z.record(z.string(), z.number()).optional(),
   // Sidebar quota accounts the owner expanded or collapsed, keyed by provider account.
   quotaAccountExpanded: z.record(z.string(), z.boolean()).optional(),
+  // The quota charts' time span on this device; absent means the week.
+  quotaScale: z.enum(["week", "hour"]).optional(),
   sidebarWidth: z.number().optional(),
   sidebarCompact: z.boolean().optional(),
   sidebarNarrow: z.boolean().optional(),

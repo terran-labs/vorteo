@@ -7,7 +7,7 @@
 //   node scripts/live-dev.mjs claim --by <thread> <file>...
 //   node scripts/live-dev.mjs release --by <thread> [<file>...]
 //   node scripts/live-dev.mjs commit --by <thread> -m <message> [--note <change fragment line>]
-//   node scripts/live-dev.mjs promote <local branch> --by <thread>
+//   node scripts/live-dev.mjs promote <local branch> --by <thread> [--metro-port <port>] [--bundle-timeout-ms <ms>] [--boot-timeout-ms <ms>] [--skip-boot-smoke <reason>]
 //   node scripts/live-dev.mjs sync --by <thread>
 //   node scripts/live-dev.mjs prepare [--by <thread>]
 //   node scripts/live-dev.mjs revision
@@ -25,11 +25,11 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { FRAGMENT_DIRECTORY } from "./lib/change-fragments.mjs";
-import { dependencyKey } from "./lib/dependency-cache.mjs";
+import { defaultLiveCheckout, readCommitCheck } from "./lib/commit-check.mjs";
+import { dependencyKey, dependencyKeyFromFiles } from "./lib/dependency-cache.mjs";
 import {
   acknowledgeLiveConsoleErrors,
   readLiveConsoleErrors,
@@ -61,14 +61,6 @@ const ALL_BUILT_PACKAGES = [...SERVER_STACK_PACKAGES, ...APP_DEP_ONLY_PACKAGES];
 
 export class LiveDevRefusal extends Error {}
 
-function defaultCheckout() {
-  const own = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-  if (path.basename(own) === "source" && path.basename(path.dirname(own)) === "live") return own;
-  return (
-    process.env.VORTEO_LIVE_CHECKOUT ?? path.join(os.homedir(), "vorteo", "host", "live", "source")
-  );
-}
-
 export function livePaths(checkout) {
   const root = path.dirname(checkout);
   return {
@@ -90,6 +82,18 @@ function git(checkout, args, options = {}) {
     stdio: ["ignore", "pipe", "pipe"],
     ...options,
   }).trim();
+}
+
+/**
+ * Commits as the address this machine requires. The checkout's own Git settings can name a private
+ * one, and other worktrees share them, so they stay as they are.
+ */
+function gitCommit(paths, args) {
+  const email = readCommitCheck(paths.root)?.authorEmail;
+  const env = email
+    ? { ...process.env, GIT_AUTHOR_EMAIL: email, GIT_COMMITTER_EMAIL: email }
+    : process.env;
+  return git(paths.checkout, ["commit", ...args], { env });
 }
 
 function alive(pid) {
@@ -295,7 +299,7 @@ const REVISION_RECORD = "packages/app/src/utils/live-revision.local.json";
  * version, so the sidebar shows `v<version>+<count>` through Fast Refresh. The file is
  * gitignored, so writing it never dirties the checkout. See packages/app/src/utils/live-revision.ts.
  */
-export function writeRevision(paths) {
+export function writeRevision(paths, bootNonce) {
   const version = JSON.parse(readFileSync(path.join(paths.checkout, APP_PACKAGE), "utf8")).version;
   const base = git(paths.checkout, [
     "log",
@@ -308,6 +312,7 @@ export function writeRevision(paths) {
   ]);
   const ahead = base ? Number(git(paths.checkout, ["rev-list", "--count", `${base}..HEAD`])) : 0;
   const record = {
+    bootNonce,
     version,
     ahead,
     base,
@@ -361,7 +366,7 @@ export function commit(paths, by, message, note, log = console.log) {
     try {
       git(paths.checkout, ["add", "--", ...all]);
       // Repository hooks run as for any commit.
-      git(paths.checkout, ["commit", "-m", message, "-m", `Live tweak by ${by}.`, "--", ...all]);
+      gitCommit(paths, ["-m", message, "-m", `Live tweak by ${by}.`, "--", ...all]);
     } catch (error) {
       // A failing hook leaves the tweak in place; only the generated fragment is undone.
       git(paths.checkout, ["rm", "--cached", "--quiet", "--ignore-unmatch", "--", fragment]);
@@ -419,6 +424,15 @@ function unionGit(paths, args) {
   return git(paths.checkout, ["-c", `core.attributesFile=${paths.mergeAttributes}`, ...args]);
 }
 
+/** Asked first: the hook would find a broken file only after the whole browser check. */
+function requireReadableCommitCheck(paths) {
+  try {
+    readCommitCheck(paths.root);
+  } catch (error) {
+    throw new LiveDevRefusal(error.message);
+  }
+}
+
 function requireRestoredMergeBuild(paths) {
   if (existsSync(paths.mergeBuildPending)) {
     throw new LiveDevRefusal("A previous merge build needs recovery. Run live-dev prepare first.");
@@ -447,13 +461,12 @@ function restoreMergeBuild(paths, log) {
 }
 
 /**
- * The commit hook refreshes protocol and client declarations. Rebuild the rest of the server
- * stack when a merge changes those packages so consumers such as built-in plugins typecheck
- * against the merged SDK declarations.
+ * Refresh the merged dependencies and shared packages before the browser or commit hook
+ * can read outputs built from the previous revision.
  * Build output goes to stderr, keeping stdout for the command's result. A refused build aborts
  * the merge like any other failure.
  */
-function rebuildMergedDeclarations(paths, log) {
+function rebuildMergedDeclarations(paths, log, gated) {
   const changed = git(paths.checkout, [
     "diff",
     "--cached",
@@ -461,17 +474,20 @@ function rebuildMergedDeclarations(paths, log) {
     "--no-renames",
     "HEAD",
     "--",
+    ...(gated ? ["packages/protocol/", "packages/client/"] : []),
     "packages/server/",
     "packages/plugin/",
     "packages/highlight/",
     "packages/relay/",
     "packages/cli/",
   ]);
+  if (!changed && !gated) return false;
+  const reinstall = dependencyKey(paths.checkout, "worktree") !== preparedDependencyKey(paths);
+  if (reinstall && gated) throw new LiveDevRefusal("Dependency inputs changed during promotion.");
   if (!changed) return false;
   // TypeScript leaves outputs for removed sources behind. Disabling rename detection above
   // makes a moved source count as a removal from its old location.
   const clean = changed.split("\n").some((entry) => entry.startsWith("D\t"));
-  const reinstall = dependencyKey(paths.checkout, "worktree") !== preparedDependencyKey(paths);
   // An interrupted recovery must never let the next commit check read the rejected outputs.
   writeFileSync(paths.mergeBuildPending, reinstall ? "dependencies" : "declarations");
   if (reinstall) {
@@ -492,6 +508,120 @@ function isAncestor(checkout, ancestor, descendant) {
     if (error.status === 1) return false;
     throw error;
   }
+}
+
+function metroPort(paths) {
+  const receipt = readJson(path.join(paths.root, "metro.json"), null);
+  const pid = receipt?.pid;
+  if (!Number.isInteger(pid) || pid < 1 || !alive(pid)) {
+    throw new LiveDevRefusal(
+      "No running Metro launcher recorded. Supply its current --metro-port.",
+    );
+  }
+  return receipt.port;
+}
+
+// Check the actual merge result, including lockfile and patch inputs. Never
+// replace node_modules under the running Metro and certify its old module graph.
+function requirePreparedMerge(paths, tree) {
+  const files = git(paths.checkout, ["ls-tree", "-rz", "--name-only", tree], {
+    maxBuffer: 16 * 1024 * 1024,
+  }).split("\0");
+  const tracked = new Set(files);
+  const merged = dependencyKeyFromFiles("worktree", {
+    read(relative) {
+      if (!tracked.has(relative)) return undefined;
+      return execFileSync(
+        "git",
+        ["-C", paths.checkout, "cat-file", "blob", `${tree}:${relative}`],
+        {
+          maxBuffer: 32 * 1024 * 1024,
+        },
+      );
+    },
+    patchNames: () =>
+      files.filter((file) => file.startsWith("patches/")).map((file) => file.slice(8)),
+  });
+  if (merged !== preparedDependencyKey(paths)) {
+    throw new LiveDevRefusal(
+      "The merged dependency set is not running in Metro. In standard Lab, use live-dev sync for changes already on origin/main and wait for the new launcher. For an unmerged change, hold that slice and retry with the prepared set. Escalate to Builds if it cannot be split.",
+    );
+  }
+}
+
+function runChromium({ checkout, port, nonce, bundleTimeoutMs, bootTimeoutMs }) {
+  const smoke = fileURLToPath(new URL("./live-dev-boot-smoke.mjs", import.meta.url));
+  const timeout = bundleTimeoutMs + bootTimeoutMs + 13000; // browser launch and cleanup
+  try {
+    return execFileSync(
+      process.execPath,
+      [smoke, String(port), nonce, String(bundleTimeoutMs), String(bootTimeoutMs)],
+      {
+        cwd: checkout,
+        env: {
+          HOME: process.env.HOME,
+          PATH: process.env.PATH,
+          PLAYWRIGHT_BROWSERS_PATH: process.env.PLAYWRIGHT_BROWSERS_PATH,
+        },
+        timeout,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "pipe"],
+      },
+    ).trim();
+  } catch (error) {
+    if (error.code === "ETIMEDOUT")
+      throw new LiveDevRefusal(`Browser check timed out after ${timeout} ms.`);
+    throw error;
+  }
+}
+
+function verifyPromotion(
+  paths,
+  port,
+  log,
+  { checkBoot = runChromium, bundleTimeoutMs = 180000, bootTimeoutMs = 12000 },
+) {
+  const nonce = randomUUID();
+  // The marker goes through Metro after all the merged files. An old bundle
+  // or a different healthy checkout cannot satisfy this cold start.
+  writeRevision(paths, nonce);
+  const started = Date.now();
+  const result = checkBoot({
+    checkout: paths.checkout,
+    port,
+    nonce,
+    bundleTimeoutMs,
+    bootTimeoutMs,
+  });
+  if (result !== nonce) throw new LiveDevRefusal("Missing Chromium startup confirmation.");
+  log(`Chromium verified web startup for the staged promotion in ${Date.now() - started} ms.`);
+}
+
+function promotionSettings(paths, promotion, log) {
+  let port;
+  const bypass = promotion?.skipBootSmoke;
+  if (bypass !== undefined) {
+    if (
+      typeof bypass !== "string" ||
+      !bypass.trim() ||
+      bypass.startsWith("-") ||
+      /[\r\n]/.test(bypass) ||
+      bypass.length > 160
+    ) {
+      throw new LiveDevRefusal("Give --skip-boot-smoke a short, single-line reason.");
+    }
+    log("Emergency bypass: browser startup was NOT verified.");
+  } else if (promotion) {
+    for (const ms of [promotion.bootTimeoutMs, promotion.bundleTimeoutMs]) {
+      if (ms !== undefined && (!Number.isInteger(ms) || ms < 1 || ms > 600000))
+        throw new LiveDevRefusal("Browser timeouts must be between 1 and 600000 ms.");
+    }
+    port = promotion.metroPort ?? metroPort(paths);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      throw new LiveDevRefusal("Invalid Metro port.");
+    }
+  }
+  return { port, bypass };
 }
 
 /**
@@ -634,10 +764,11 @@ function realignLocked(paths, oldHead, mainSha, log) {
  * markers never reach the watched tree and the owner's tab. Always creates a merge commit
  * through the repository hooks so unverified local branches cannot bypass pre-commit checks.
  */
-function mergeLocked(paths, commitish, label, log) {
+function mergeLocked(paths, commitish, label, log, promotion) {
   requireLiveBranch(paths);
   requireClean(paths);
   requireRestoredMergeBuild(paths);
+  requireReadableCommitCheck(paths);
   const oldHead = git(paths.checkout, ["rev-parse", "HEAD"]);
   const target = git(paths.checkout, ["rev-parse", "--verify", `${commitish}^{commit}`]);
   if (oldHead === target || isAncestor(paths.checkout, target, oldHead)) {
@@ -645,8 +776,12 @@ function mergeLocked(paths, commitish, label, log) {
     refreshDependencies(paths, log);
     return oldHead;
   }
+  const { port, bypass } = promotionSettings(paths, promotion, log);
+  let tree;
   try {
-    unionGit(paths, ["merge-tree", "--write-tree", "--name-only", "HEAD", target]);
+    tree = unionGit(paths, ["merge-tree", "--write-tree", "--name-only", "HEAD", target]).split(
+      "\n",
+    )[0];
   } catch (error) {
     // Output: the tree ID, conflicted paths, a blank line, then informational messages.
     const lines = (error.stdout ?? "").split("\n").slice(1);
@@ -658,6 +793,7 @@ function mergeLocked(paths, commitish, label, log) {
       }; nothing changed.`,
     );
   }
+  if (port) requirePreparedMerge(paths, tree);
   let rebuiltDependencies;
   try {
     unionGit(paths, ["merge", "--no-commit", "--no-ff", target]);
@@ -667,14 +803,19 @@ function mergeLocked(paths, commitish, label, log) {
       stdio: "ignore",
     });
     git(paths.checkout, ["add", "--", ...UNION_FILES]);
-    rebuiltDependencies = rebuildMergedDeclarations(paths, log);
+    rebuiltDependencies = rebuildMergedDeclarations(paths, log, Boolean(port));
+    if (port) verifyPromotion(paths, port, log, promotion);
     // Repository hooks run on the merge commit as on any other.
-    git(paths.checkout, ["commit", "-m", `Merge ${label} into ${LIVE_BRANCH}`]);
+    const args = ["-m", `Merge ${label} into ${LIVE_BRANCH}`];
+    if (bypass) args.push("-m", `Boot-Check: skipped by ${promotion.by} (${bypass.trim()})`);
+    gitCommit(paths, args);
   } catch (error) {
     git(paths.checkout, ["merge", "--abort"]);
-    const refusal = `Merging ${label} was refused. ${error.stderr ?? error.message}`.trim();
+    const refusal =
+      `Merging ${label} was refused. ${error.stderr?.toString().trim() || error.message}`.trim();
     try {
       restoreMergeBuild(paths, log);
+      if (port) writeRevision(paths);
     } catch (recoveryError) {
       throw new LiveDevRefusal(
         `${refusal}\nBuild recovery failed. Run live-dev prepare. ${recoveryError.message}`,
@@ -689,12 +830,8 @@ function mergeLocked(paths, commitish, label, log) {
   return git(paths.checkout, ["rev-parse", "HEAD"]);
 }
 
-function merge(paths, by, commitish, label, log) {
-  return withLock(paths, by, () => mergeLocked(paths, commitish, label, log));
-}
-
 /** Only local branches on Host: a remote ref could carry unreviewed code from elsewhere. */
-export function promote(paths, by, branch, log = console.log) {
+export function promote(paths, by, branch, log = console.log, options = {}) {
   if (!branch || branch.startsWith("-") || branch.includes(".."))
     throw new LiveDevRefusal("Name the local branch to promote.");
   let commitish;
@@ -708,7 +845,9 @@ export function promote(paths, by, branch, log = console.log) {
   } catch {
     throw new LiveDevRefusal(`${branch} is not a local branch.`);
   }
-  return merge(paths, by, commitish, branch, log);
+  return withLock(paths, by, () =>
+    mergeLocked(paths, commitish, branch, log, { ...options, by: by.replace(/[\r\n]/g, " ") }),
+  );
 }
 
 export function sync(paths, by, log = console.log) {
@@ -805,23 +944,39 @@ export async function served(paths, by, files, refresh) {
 
 /**
  * A commit ends with its hook's builds and checks, when file events are most likely to be lost.
- * Says so on stderr when the dev server still serves an older version of a committed file after
- * being nudged; stdout stays the commit hash.
+ * Nudges the dev server for what it missed, including new files the committed ones import, and
+ * says on stderr what it fixed or could not; stdout stays the commit hash.
  */
 async function reportCommittedServed(paths) {
   const files = git(paths.checkout, ["diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD"])
     .split("\n")
     .filter(Boolean);
-  const result = await checkServed(paths, files, { refresh: true });
+  const claims = readClaims(paths);
+  const result = await checkServed(paths, files, {
+    refresh: true,
+    // An imported file another thread has claimed is left to that thread.
+    skip: (file) => !files.includes(file) && claimOwner(claims, file) !== null,
+  });
   if (result.refreshed.length)
     console.error(
-      `The live dev server had missed ${result.refreshed.length} committed file(s); they are current now: ${result.refreshed.join(", ")}`,
+      `The live dev server had missed ${result.refreshed.length} file(s); they are current now: ${result.refreshed.join(", ")}`,
     );
   if (result.stale.length)
     console.error(
       `Warning: the live dev server still serves an older version of: ${result.stale.join(", ")}. ` +
         "The owner sees old code for these until they change again. Run live-dev served --refresh.",
     );
+  if (result.unseen.length)
+    console.error(
+      `Warning: the live dev server has not noticed: ${result.unseen.join(", ")}. ` +
+        "The live page cannot load while something imports them. Run live-dev served --refresh.",
+    );
+  for (const { file, imports } of result.unresolved)
+    console.error(
+      `Warning: ${file} imports ${imports}, which does not exist. The live page cannot load.`,
+    );
+  if (result.unknown.length)
+    console.error(`The live dev server gave no usable answer for: ${result.unknown.join(", ")}.`);
 }
 
 export function prepare(paths, by, log = console.log) {
@@ -860,6 +1015,10 @@ function parse(argv) {
     else if (value === "-m") options.message = rest[++index];
     else if (value === "--note") options.note = rest[++index];
     else if (value === "--checkout") options.checkout = rest[++index];
+    else if (value === "--metro-port") options.metroPort = Number(rest[++index]);
+    else if (value === "--bundle-timeout-ms") options.bundleTimeoutMs = Number(rest[++index]);
+    else if (value === "--boot-timeout-ms") options.bootTimeoutMs = Number(rest[++index]);
+    else if (value === "--skip-boot-smoke") options.skipBootSmoke = rest[++index] ?? "";
     else if (value === "--all") options.all = true;
     else if (value === "--since-bundle") options.sinceBundle = true;
     else if (value === "--ack") options.ack = true;
@@ -871,7 +1030,7 @@ function parse(argv) {
 
 async function main() {
   const args = parse(process.argv.slice(2));
-  const paths = livePaths(path.resolve(args.checkout ?? defaultCheckout()));
+  const paths = livePaths(path.resolve(args.checkout ?? defaultLiveCheckout()));
   if (!existsSync(paths.checkout))
     throw new LiveDevRefusal(`No live checkout at ${paths.checkout}. Turn on live dev mode first.`);
   const requireBy = () => {
@@ -890,6 +1049,8 @@ async function main() {
       report.devServer = {
         ...resolveDevServer(paths),
         staleEdits: edits.stale,
+        unseenFiles: edits.unseen,
+        unresolvedImports: edits.unresolved,
         ...(edits.unavailable ? { unavailable: edits.unavailable } : {}),
       };
       console.log(JSON.stringify(report, null, 2));
@@ -928,7 +1089,7 @@ async function main() {
       await reportCommittedServed(paths);
       return;
     case "promote":
-      console.log(promote(paths, requireBy(), args.positional[0]));
+      console.log(promote(paths, requireBy(), args.positional[0], console.log, args));
       return;
     case "sync":
       console.log(sync(paths, requireBy()));

@@ -1,4 +1,4 @@
-import { memo, useCallback, useMemo, useRef, useLayoutEffect, type ReactElement } from "react";
+import { memo, useCallback, useMemo, useLayoutEffect, type ReactElement } from "react";
 import { View } from "react-native";
 import { ScrollView } from "@/components/ui/scroll-view";
 import {
@@ -81,17 +81,10 @@ function SortableItemInner<T>({
     isDragging,
   } = useSortable({ id });
 
-  const dragRef = useRef<(() => void) | null>(null);
-
   const drag = useCallback(() => {
     // dnd-kit handles drag initiation via listeners
     // This is a no-op but matches the mobile API
   }, []);
-
-  // Store listeners in ref so drag handle can access them
-  dragRef.current = () => {
-    // Trigger drag - handled by dnd-kit's listeners
-  };
 
   // dnd-kit can set `scaleX/scaleY` on the active item when dragging over a
   // differently-sized droppable. For variable-height rows this can look like

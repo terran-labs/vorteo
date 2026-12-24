@@ -23,6 +23,8 @@ const FINE_RETENTION_MS = 48 * 60 * 60 * 1000;
 const COARSE_BUCKET_MS = 5 * 60 * 1000;
 /** Points sent per window; the sidebar chart is a few dozen pixels wide. */
 const MAX_SENT_POINTS = 96;
+/** How far back the fine series sent on request reaches: an hour-scale chart's past half. */
+const RECENT_HISTORY_MS = 3 * 60 * 60 * 1000;
 const WRITE_DELAY_MS = 5_000;
 
 const FileSchema = z.object({
@@ -202,6 +204,25 @@ export class ProviderUsageHistory {
           ...paceFields(window, forecast),
         };
       }),
+    }));
+  }
+
+  /**
+   * The providers with each window's samples from the last three hours as they are stored, one a
+   * minute, for a client drawing an hour-scale chart. Added only when a client asks: it is up to
+   * 180 points a window, where `history` is 96 for the whole week. A window with no sample in
+   * that time gets an empty series, which says the host looked and found none.
+   */
+  withRecent(providers: readonly ProviderUsage[], now = this.now()): ProviderUsage[] {
+    const since = now - RECENT_HISTORY_MS;
+    return providers.map((provider) => ({
+      ...provider,
+      windows: provider.windows.map((window) => ({
+        ...window,
+        recentHistory: (this.series.get(`${provider.providerId}\u0000${window.id}`) ?? [])
+          .filter(([time]) => time >= since && time <= now)
+          .map(([time, usedPct]) => ({ at: new Date(time).toISOString(), usedPct })),
+      })),
     }));
   }
 

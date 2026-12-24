@@ -362,11 +362,55 @@ export function dayTicks(now: number, horizonMs = RUNWAY_HORIZON_MS, origin = 0)
 }
 
 export interface DayTick {
-  /** Where the day starts. */
+  /** Where the day, or on an hour lane the clock mark, starts. */
   at: number;
-  /** Where the day's label goes. */
+  /** Where the label goes: mid-day on a week lane, on the mark itself on an hour lane. */
   center: number;
   label: string;
+  /** A mark between two clock hours: a lighter line and no label. */
+  minor?: boolean;
+  /** An hour mark's hour alone, such as "9", for a lane too narrow for "9 PM". */
+  short?: string;
+  /** The local clock hour of an hour mark, so a lane too narrow for every label keeps the same ones as now moves. */
+  hour?: number;
+}
+
+/**
+ * Clock marks on a lane of `horizonMs` whose now sits at `origin`: each local hour, labeled "8 PM",
+ * and lighter marks every `minorMinutes` between them. Marks at the lane's edges are left out.
+ */
+export function hourTicks(
+  now: number,
+  horizonMs: number,
+  origin = 0.5,
+  minorMinutes = 30,
+): DayTick[] {
+  const ticks: DayTick[] = [];
+  const hourLabel = new Intl.DateTimeFormat(undefined, { hour: "numeric" });
+  const begin = now - origin * horizonMs;
+  const end = begin + horizonMs;
+  const first = new Date(begin);
+  first.setMinutes(0, 0, 0);
+  const step = Math.max(1, Math.min(60, minorMinutes)) * 60_000;
+  for (let time = first.getTime(); time < end; time += step) {
+    if (time <= begin) continue;
+    const moment = new Date(time);
+    const minor = moment.getMinutes() !== 0;
+    const at = (time - begin) / horizonMs;
+    ticks.push({
+      at,
+      center: at,
+      label: minor ? "" : hourLabel.format(moment),
+      ...(minor
+        ? { minor: true }
+        : {
+            hour: moment.getHours(),
+            short:
+              hourLabel.formatToParts(moment).find((part) => part.type === "hour")?.value ?? "",
+          }),
+    });
+  }
+  return ticks;
 }
 
 /**
@@ -758,19 +802,6 @@ export function runwayLabels(
 }
 
 /**
- * The nearest thing ahead in a few words, for a row with room to name one: "runs out ~Wed 9 AM",
- * "back Sun 8:00 AM". Anything after it is in the row's detail.
- */
-export function runwayNext(
-  account: QuotaAccount,
-  runway: Runway,
-  now: number,
-  timeZone?: string,
-): LaneLabel["parts"][number] | null {
-  return runwayLabels(account, runway, now, timeZone)[0]?.parts[0] ?? null;
-}
-
-/**
  * Where now sits on the quotas card's lane: the middle, so half the week is recorded behind it
  * and half is projected ahead. The footer's cells keep now at their left edge.
  */
@@ -782,6 +813,8 @@ export interface RunwayPastPoint {
   at: number;
   /** Percent left. */
   level: number;
+  /** No reading joins this point to the one before it: the line breaks here. */
+  gap?: boolean;
 }
 
 type Recorded = QuotaWindowRow["history"];

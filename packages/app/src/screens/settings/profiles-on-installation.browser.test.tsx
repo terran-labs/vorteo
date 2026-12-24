@@ -15,6 +15,8 @@ import { i18n } from "@/i18n/i18next";
 
 // One stable list, as the real registry returns, so effects keyed on it do not repeat.
 const HOSTS = vi.hoisted(() => [{ serverId: "demo-host", label: "Host", connections: [] }]);
+const PLUGIN_SETTINGS_HOSTS = vi.hoisted(() => new Map([["demo-host", true]]));
+const NO_HOSTS = vi.hoisted(() => new Map<string, boolean>());
 const routes = vi.hoisted(() => ({
   router: { push: vi.fn(), replace: vi.fn(), navigate: vi.fn(), back: vi.fn() },
 }));
@@ -152,7 +154,8 @@ vi.mock("@/execution-installation/policy", () => ({
 vi.mock("@/runtime/host-features", () => ({
   useHostFeature: (serverId: string, feature: string) =>
     serverId === "demo-host" && feature === "accountOrderStatus",
-  useHostFeatureMap: () => new Map(),
+  useHostFeatureMap: (_serverIds: readonly string[], feature: string) =>
+    feature === "pluginSettings" ? PLUGIN_SETTINGS_HOSTS : NO_HOSTS,
   useHostFeatureAvailabilityMap: () => new Map(),
   useHostProjectsRootMap: () => new Map(),
   hostSupportsFeature: () => false,
@@ -253,7 +256,12 @@ import {
   withProfileModels,
   type ProfileLibrary,
 } from "@getpaseo/protocol/agent-profile";
+import { PluginTranslationRuntime } from "@getpaseo/plugin/client/host";
+import { pluginRegistry } from "@/plugins/registry";
+import { buildPluginSettingsRoute } from "@/plugins/settings/routes";
+import type { InstalledPlugin } from "@/plugins/types";
 import SettingsScreen from "@/screens/settings-screen";
+import type { SettingsView } from "@/navigation/settings-navigation";
 import { AddHostProvider } from "@/hosts/add-host";
 
 const uuid = (n: number) => `${String(n).repeat(8)}-1111-4111-8111-111111111111`;
@@ -405,10 +413,16 @@ afterEach(() => {
   unmount?.();
   unmount = undefined;
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
   routes.router.push.mockClear();
 });
 
-async function openSettings(section: "profiles" | "providers", width: number, height: number) {
+async function openSettings(
+  section: "profiles" | "providers" | "tools" | "skills",
+  width: number,
+  height: number,
+  settingId: string | null = null,
+) {
   vi.stubGlobal("React", React);
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("fetch", fakeOwnerRoutes(fetch));
@@ -417,7 +431,8 @@ async function openSettings(section: "profiles" | "providers", width: number, he
   await expect.poll(() => window.innerWidth).toBe(width);
   window.dispatchEvent(new Event("resize"));
   await expect.poll(() => Dimensions.get("window").width).toBe(width);
-  window.history.replaceState(null, "", `/settings/${section}`);
+  const address = settingId ? `${section}?setting=${settingId}` : section;
+  window.history.replaceState(null, "", `/settings/${address}`);
   const element = document.createElement("div");
   element.style.height = `${height}px`;
   element.style.display = "flex";
@@ -426,7 +441,7 @@ async function openSettings(section: "profiles" | "providers", width: number, he
   const cache = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
-  await act(async () =>
+  const show = (next: SettingsView, nextSettingId: string | null) =>
     root.render(
       <SafeAreaProvider
         initialMetrics={{
@@ -436,18 +451,22 @@ async function openSettings(section: "profiles" | "providers", width: number, he
       >
         <QueryClientProvider client={cache}>
           <AddHostProvider>
-            <SettingsScreen view={{ kind: "section", section }} />
+            <SettingsScreen view={next} settingId={nextSettingId} />
           </AddHostProvider>
         </QueryClientProvider>
       </SafeAreaProvider>,
-    ),
-  );
+    );
+  await act(async () => show({ kind: "section", section }, settingId));
   unmount = () => {
     act(() => root.unmount());
     cache.clear();
     element.remove();
   };
+  return { show };
 }
+
+const pageBack = () =>
+  page.getByTestId("screen-header").getByRole("button", { name: "Back", exact: true });
 
 function resetCoordinator() {
   coordinator.library = seed();
@@ -499,15 +518,95 @@ test("settings search finds Profiles on an installation and opens the editor", a
   await expect.element(page.getByTestId("profile-library-editor")).toBeVisible();
 });
 
-test("the provider page lists its profiles read only and cannot save a profile", async () => {
+test("a Libraries row shown by a search opens its page and clears the search", async () => {
+  resetCoordinator();
+  await openSettings("profiles", 1280, 900);
+  const search = page.getByTestId("settings-search-input");
+  await search.fill("plugins");
+  await page.getByTestId("settings-tools-open-plugins").click();
+  await expect.element(page.getByTestId("settings-tools-drillin-plugins")).toBeVisible();
+  await expect.element(search).toHaveValue("");
+  // Back goes to Tools & Skills, not to the page the search was opened on.
+  await pageBack().click();
+  await expect.element(page.getByTestId("settings-tools-drillin-plugins")).not.toBeInTheDocument();
+  await expect.element(page.getByTestId("settings-tools-libraries")).toBeVisible();
+});
+
+test("addresses open and leave the pages behind Tools & Skills", async () => {
+  resetCoordinator();
+  const skills = page.getByTestId("settings-tools-drillin-skills");
+  const plugins = page.getByTestId("settings-tools-drillin-plugins");
+
+  // A link to one setting on the Plugins page; Back must not leave an address that reopens it.
+  await openSettings("tools", 1280, 900, "plugins.enable");
+  await expect.element(plugins).toBeVisible();
+  await pageBack().click();
+  await expect.element(plugins).not.toBeInTheDocument();
+  expect(window.location.pathname + window.location.search).toBe("/settings/tools");
+  unmount?.();
+
+  const { show } = await openSettings("skills", 1280, 900);
+  await expect.element(skills).toBeVisible();
+  await pageBack().click();
+  await expect.element(skills).not.toBeInTheDocument();
+  expect(window.location.pathname).toBe("/settings/tools");
+
+  // Another address closes a page opened by hand.
+  await page.getByTestId("settings-tools-open-skills").click();
+  await expect.element(skills).toBeVisible();
+  await act(async () => show({ kind: "section", section: "profiles" }, null));
+  await expect.element(skills).not.toBeInTheDocument();
+  await expect.element(page.getByTestId("profile-library")).toBeVisible();
+});
+
+test("settings search finds a plugin's settings screen and opens it", async () => {
+  resetCoordinator();
+  const i18nRuntime = new PluginTranslationRuntime({
+    getLocale: () => "en",
+    subscribe: () => () => {},
+  });
+  const plugins = [
+    {
+      serverId: "demo-host",
+      id: "sample-provider",
+      locale: "en",
+      i18n: i18nRuntime,
+      settingsScreens: [
+        { id: "filters", title: "Feed filters", icon: "Search", Component: () => null },
+      ],
+      surfaces: [],
+      sidebarItems: { header: [], footer: [] },
+      legacySidebarItems: [],
+      workspacePanels: [],
+      commandCenterItems: [],
+      attachmentSources: [],
+      clientSlashCommands: [],
+      filePanels: [],
+      timelineRenderers: [],
+      timelineTransformers: [],
+      themes: [],
+    } as unknown as InstalledPlugin,
+  ];
+  vi.spyOn(pluginRegistry, "getSnapshot").mockReturnValue(plugins);
+  await openSettings("providers", 1280, 900);
+  await page.getByTestId("settings-search-input").fill("feed filters");
+  await page
+    .getByTestId("settings-search-results")
+    .getByText("Feed filters", { exact: true })
+    .click();
+  expect(routes.router.push).toHaveBeenCalledWith(
+    buildPluginSettingsRoute("demo-host", "sample-provider", "filters"),
+  );
+  i18nRuntime.dispose();
+});
+
+test("the provider page points to Profiles and cannot save a profile", async () => {
   resetCoordinator();
   await openSettings("providers", 1280, 900);
   await page.getByTestId("provider-family-open-claude").click();
   await expect.element(page.getByTestId("shared-provider-profiles")).toBeVisible();
-  // Every model, in order, and no way to edit, add, reorder or delete here.
-  await expect
-    .element(page.getByTestId("shared-provider-profile-shared-profile/claude/planner"))
-    .toHaveTextContent(/Fable 5\.2 · high → Astra · max/);
+  // One line says profiles use the provider, with no way to edit, add, reorder or delete here.
+  await expect.element(page.getByTestId("shared-provider-profiles-line")).toBeVisible();
   expect(page.getByTestId("shared-provider-add-profile").query()).toBeNull();
   // None of the per-provider editor's rows (edit, reorder, delete, make default) are here.
   expect(document.querySelector('[data-testid^="agent-profile-row-"]')).toBeNull();

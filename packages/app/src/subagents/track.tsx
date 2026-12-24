@@ -24,7 +24,7 @@ import {
 import { taskCardStyles } from "@/agent-stream/task-card-styles";
 import { useVortonTouch } from "@/vorton-touch";
 import { useIsDockedChrome, useIsHairlineAffordance } from "@/appearance/shape";
-import { useCallback, useMemo, useState, type ReactNode, type ReactElement } from "react";
+import { memo, useCallback, useMemo, useState, type ReactNode, type ReactElement } from "react";
 import { Pressable, Text, View } from "react-native";
 import type { AgentAddress } from "@getpaseo/protocol/addresses";
 
@@ -896,7 +896,7 @@ interface SubagentsTrackRowProps {
   tintId?: number | null;
 }
 
-export function SubagentsTrackRow({
+export const SubagentsTrackRow = memo(function SubagentsTrackRow({
   inline,
   serverId,
   row,
@@ -1122,7 +1122,7 @@ export function SubagentsTrackRow({
       {renderRow}
     </ComposerTrackRow>
   );
-}
+});
 
 /** The same facts line the agent's sheet shows when it opens without its composer. */
 

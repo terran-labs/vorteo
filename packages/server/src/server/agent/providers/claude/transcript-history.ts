@@ -24,6 +24,15 @@ interface RecordLocation {
   timestamp: string | null;
 }
 
+const BLOCK_BYTES = 256 * 1024;
+/** What one pass may hold of all its files together, apart from a single larger record. */
+const HELD_BLOCKS_BYTES = 16 * 1024 * 1024;
+
+interface HeldBlock {
+  offset: number;
+  bytes: Buffer;
+}
+
 /** Chunk in bytes so UTF-8 and multi-chunk records are decoded once, at a line boundary. */
 async function* locatedRecords(
   file: string,
@@ -96,25 +105,50 @@ function indexedRecords(
     },
   };
   async function* readEntries(): AsyncGenerator<TranscriptEntry> {
-    for (const location of locations) {
-      const fd = descriptors.get(location.file)!;
-      const buffer = Buffer.allocUnsafe(location.length);
-      let read = 0;
-      while (read < buffer.length) {
-        const { bytesRead: count } = await fd.read(
-          buffer,
-          read,
-          buffer.length - read,
-          location.offset + read,
-        );
-        if (count === 0)
-          throw new Error(`Claude transcript was truncated during replay: ${location.file}`);
-        read += count;
+    // One read serves many records. Helpers that worked at the same time alternate by record, so
+    // each file keeps its own block, and many files share the limit through smaller blocks.
+    const files = new Set(locations.map((location) => location.file)).size;
+    const blockBytes = Math.min(BLOCK_BYTES, Math.floor(HELD_BLOCKS_BYTES / Math.max(files, 1)));
+    const blocks = new Map<string, HeldBlock>();
+    for (const { file, offset, length } of locations) {
+      let block = blocks.get(file);
+      if (!block || offset < block.offset || offset + length > block.offset + block.bytes.length) {
+        const bytes = await readBlock(descriptors.get(file)!, offset, Math.max(length, blockBytes));
+        if (bytes.length < length)
+          throw new Error(`Claude transcript was truncated during replay: ${file}`);
+        block = { offset, bytes };
+        holdBlock(blocks, file, block);
       }
-      const entry = parseRecord(buffer.toString("utf8"));
+      const start = offset - block.offset;
+      const entry = parseRecord(block.bytes.toString("utf8", start, start + length));
       if (entry) yield entry;
     }
   }
+}
+
+/** Keeps the block and lets go of those read longest ago while all together exceed the limit. */
+function holdBlock(blocks: Map<string, HeldBlock>, file: string, block: HeldBlock): void {
+  blocks.delete(file);
+  blocks.set(file, block);
+  let held = 0;
+  for (const { bytes } of blocks.values()) held += bytes.buffer.byteLength;
+  for (const [oldest, { bytes }] of blocks) {
+    if (held <= HELD_BLOCKS_BYTES || oldest === file) return;
+    blocks.delete(oldest);
+    held -= bytes.buffer.byteLength;
+  }
+}
+
+/** Reads up to `size` bytes at `offset`; fewer only at the end of the file. */
+async function readBlock(fd: FileHandle, offset: number, size: number): Promise<Buffer> {
+  const buffer = Buffer.allocUnsafe(size);
+  let read = 0;
+  while (read < size) {
+    const { bytesRead } = await fd.read(buffer, read, size - read, offset + read);
+    if (bytesRead === 0) break;
+    read += bytesRead;
+  }
+  return buffer.subarray(0, read);
 }
 
 function isToolResult(entry: TranscriptEntry): boolean {

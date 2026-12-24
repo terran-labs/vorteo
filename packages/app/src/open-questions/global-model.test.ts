@@ -8,6 +8,7 @@ import {
   SHORT_COMMAND_MAX_LINES,
   classifyApprovalCommand,
   collectGlobalOpenQuestions,
+  collectSubThreadQuestions,
   collectThreadApprovals,
   collectThreadQuestions,
   extractSafetyDetails,
@@ -823,4 +824,37 @@ test("extractSafetyDetails trims deleteFinding and sanitizes raw ANSI/bidi decis
     safetyReason: "",
     deleteFinding: null,
   });
+});
+
+test("lends a thread the waiting questions of every thread beneath it, addressed to the asker", () => {
+  const thread = (id: string, parentAgentId: string | null, questions: AgentQuestion[]) => ({
+    id,
+    title: id,
+    workspaceId: id === "grandchild" ? "w2" : "w1",
+    archivedAt: id === "archived" ? new Date() : null,
+    parentAgentId,
+    questions,
+  });
+  const threads = collectSubThreadQuestions({
+    rootAgentId: "parent",
+    agents: [
+      thread("parent", null, [question("own")]),
+      thread("child", "parent", [question("c1", { status: "answered", answer: "Yes" })]),
+      thread("archived", "child", [question("gone")]),
+      thread("grandchild", "archived", [question("g1")]),
+      thread("stranger", null, [question("s1")]),
+    ],
+  });
+
+  // An answer is sent to `agentId`: the grandchild that asked, never the thread showing it.
+  expect(
+    threads.map(({ agentId, open, answered }) => ({
+      agentId,
+      open: open.map((item) => item.id),
+      answered: answered.map((item) => item.id),
+    })),
+  ).toEqual([
+    { agentId: "grandchild", open: ["g1"], answered: [] },
+    { agentId: "child", open: [], answered: ["c1"] },
+  ]);
 });

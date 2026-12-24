@@ -109,7 +109,31 @@ export function demoProviderUsage(requestId: string, now = Date.now()): Provider
           credentialsMissing: true,
         });
       });
-  const fiveHour = (usedPct: number, resetsInHours: number) => ({
+  // Recorded readings behind now, climbing evenly to the present one: every `stepMinutes` back to
+  // `hours` ago, never before the window opened. `skip` leaves a stretch with no reading, as a
+  // throttled account has.
+  const climb = (
+    usedPct: number,
+    openedHoursAgo: number,
+    hours: number,
+    stepMinutes: number,
+    skip?: [number, number],
+  ) => {
+    const points: { at: string; usedPct: number }[] = [];
+    // A window that has only just opened has nothing behind it.
+    if (openedHoursAgo <= 0) return points;
+    const steps = Math.floor((Math.min(hours, openedHoursAgo) * 60) / stepMinutes);
+    for (let step = steps; step >= 0; step -= 1) {
+      const ago = (step * stepMinutes) / 60;
+      if (skip && ago < skip[0] && ago > skip[1]) continue;
+      points.push({
+        at: at(-ago),
+        usedPct: Math.round(usedPct * (1 - ago / openedHoursAgo) * 10) / 10,
+      });
+    }
+    return points;
+  };
+  const fiveHour = (usedPct: number, resetsInHours: number, skip?: [number, number]) => ({
     id: "five_hour",
     label: "5-hour window",
     shortLabel: "5h",
@@ -117,6 +141,7 @@ export function demoProviderUsage(requestId: string, now = Date.now()): Provider
     usedPct,
     remainingPct: 100 - usedPct,
     resetsAt: at(resetsInHours),
+    history: climb(usedPct, 5 - resetsInHours, 3, 2, skip),
   });
   const weekly = (usedPct: number, resetsInHours: number) => ({
     id: "weekly",
@@ -125,6 +150,7 @@ export function demoProviderUsage(requestId: string, now = Date.now()): Provider
     usedPct,
     remainingPct: 100 - usedPct,
     resetsAt: at(resetsInHours),
+    history: climb(usedPct, 168 - resetsInHours, 84, 120),
   });
   return {
     requestId,
@@ -139,7 +165,8 @@ export function demoProviderUsage(requestId: string, now = Date.now()): Provider
         weekly(30, 120),
       ]),
       account("codex-account-team", "Codex · Team (sample)", "Sample Team plan", [
-        fiveHour(35, 3),
+        // No reading for an hour, as while a provider limits usage checks.
+        fiveHour(35, 3, [1.6, 0.6]),
         { ...weekly(90, 30), summary: true, tone: "warning" as const },
       ]),
       ...signInReadings(),

@@ -8,6 +8,7 @@ import {
   type AutoArchiveOnMergeOptions,
 } from "./index.js";
 import type { WorkspaceGitRuntimeSnapshot } from "../workspace-git-service.js";
+import type { ArchiveIfSafeOutcome } from "./archive-if-safe.js";
 import type { ArchiveThreadsOutcome } from "./archive-threads-if-safe.js";
 
 function createSnapshot(
@@ -262,6 +263,7 @@ function startMergeWatcher(input: {
   autoArchiveAfterMerge: boolean;
   threadFoldersEnabled?: () => boolean;
   threadsOutcome?: ArchiveThreadsOutcome;
+  workspaceOutcome?: ArchiveIfSafeOutcome;
 }) {
   let onSnapshotUpdated: ((snapshot: WorkspaceGitRuntimeSnapshot) => void) | null = null;
   const getSnapshot = vi.fn(async () => createSnapshot("/repo/worktree"));
@@ -278,16 +280,22 @@ function startMergeWatcher(input: {
     listActiveWorkspaces: async () => [{ workspaceId: "workspace-a", cwd: "/repo/worktree" }],
     ...(input.threadFoldersEnabled ? { threadFoldersEnabled: input.threadFoldersEnabled } : {}),
   } as unknown as AutoArchiveOnMergeOptions;
-  const archiveIfSafe = vi.fn(async () => undefined);
+  const archiveIfSafe = vi.fn(async (): Promise<ArchiveIfSafeOutcome> => input.workspaceOutcome);
   const archiveThreadsIfSafe = vi.fn(
     async (): Promise<ArchiveThreadsOutcome> => input.threadsOutcome ?? { kind: "not-eligible" },
   );
-  setupAutoArchiveOnMerge(options, { archiveIfSafe, archiveThreadsIfSafe, resolvePath: resolve });
+  const clock = { now: 0 };
+  setupAutoArchiveOnMerge(options, {
+    archiveIfSafe,
+    archiveThreadsIfSafe,
+    resolvePath: resolve,
+    now: () => clock.now,
+  });
   if (!onSnapshotUpdated) throw new Error("Snapshot listener was not registered");
   const emit: (snapshot: WorkspaceGitRuntimeSnapshot) => void = onSnapshotUpdated;
   emit(createSnapshot("/repo/worktree", "open"));
   emit(createSnapshot("/repo/worktree"));
-  return { archiveIfSafe, archiveThreadsIfSafe, emit, getSnapshot };
+  return { archiveIfSafe, archiveThreadsIfSafe, clock, emit, getSnapshot };
 }
 
 test("K10: with auto-archive off, neither the workspace nor the thread rule runs", async () => {
@@ -332,4 +340,36 @@ test("K23: after a merged pull request archived its threads, a later merged snap
 
   expect(watcher.getSnapshot).toHaveBeenCalledTimes(1);
   expect(watcher.archiveThreadsIfSafe).toHaveBeenCalledTimes(1);
+});
+
+test("a workspace kept for its files is checked again only after its head commit changes or ten minutes pass", async () => {
+  const watcher = startMergeWatcher({
+    autoArchiveAfterMerge: true,
+    workspaceOutcome: "kept-for-files",
+  });
+  await vi.waitFor(() => expect(watcher.archiveIfSafe).toHaveBeenCalledTimes(1));
+  await new Promise((resolveWait) => setTimeout(resolveWait, 20));
+
+  watcher.emit(createSnapshot("/repo/worktree"));
+  await new Promise((resolveWait) => setTimeout(resolveWait, 20));
+  expect(watcher.getSnapshot).toHaveBeenCalledTimes(1);
+  expect(watcher.archiveIfSafe).toHaveBeenCalledTimes(1);
+
+  const moved = createSnapshot("/repo/worktree");
+  watcher.emit({ ...moved, git: { ...moved.git, headSha: "next-head" } });
+  await vi.waitFor(() => expect(watcher.archiveIfSafe).toHaveBeenCalledTimes(2));
+  await new Promise((resolveWait) => setTimeout(resolveWait, 20));
+
+  // The stray file may be gone by now: one more check, then the wait starts again.
+  watcher.clock.now = 10 * 60_000 - 1;
+  watcher.emit(createSnapshot("/repo/worktree"));
+  await new Promise((resolveWait) => setTimeout(resolveWait, 20));
+  expect(watcher.archiveIfSafe).toHaveBeenCalledTimes(2);
+  watcher.clock.now = 10 * 60_000;
+  watcher.emit(createSnapshot("/repo/worktree"));
+  await vi.waitFor(() => expect(watcher.archiveIfSafe).toHaveBeenCalledTimes(3));
+  await new Promise((resolveWait) => setTimeout(resolveWait, 20));
+  watcher.emit(createSnapshot("/repo/worktree"));
+  await new Promise((resolveWait) => setTimeout(resolveWait, 20));
+  expect(watcher.archiveIfSafe).toHaveBeenCalledTimes(3);
 });

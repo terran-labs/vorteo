@@ -1,15 +1,12 @@
-import { Fragment, useMemo, useState, type ReactNode } from "react";
+import { Fragment, useMemo, useState, type ComponentProps, type ReactNode } from "react";
 import { View, type ViewStyle } from "react-native";
 import { useTranslation } from "react-i18next";
 import { StyleSheet } from "react-native-unistyles";
 import { resolveAgentLabel } from "@/agent-presentation";
 import { useIsDockedChrome } from "@/appearance/shape";
 import { SIDEBAR_LEADING_HOVER_GROUP } from "@/components/sidebar/leading-slot";
-import {
-  ThreadOutlineRow,
-  useOpenThread,
-  type ThreadRowDisclosure,
-} from "@/components/sidebar/thread-outline";
+import { ThreadOutlineRow, type ThreadRowDisclosure } from "@/components/sidebar/thread-outline";
+import type { OpenThread } from "@/components/sidebar/thread-outline-model";
 import { SidebarCountBadge } from "@/components/sidebar/sidebar-count-badge";
 import {
   SidebarRowFullHeightActions,
@@ -22,8 +19,9 @@ import {
   WorkspaceHoverCard,
   type WorkspaceHoverThreadInfo,
 } from "@/components/workspace-hover-card";
+import { WorkspaceHoverCardContext } from "@/components/workspace-hover-card-scope";
 import { useIsCompactFormFactor } from "@/constants/layout";
-import { isNative } from "@/constants/platform";
+import { isNative, isWeb } from "@/constants/platform";
 import type { SidebarWorkspaceEntry } from "@/hooks/sidebar-workspaces-view-model";
 import { useThreadPinState } from "@/hooks/use-sidebar-thread-pins";
 import { useFolderThreadFoldStore } from "@/folders-view/state/thread-fold-store";
@@ -31,11 +29,10 @@ import { useLayoutSetting } from "@/layout-settings/use-layout-setting";
 import { useSidebarFocusAction } from "@/sidebar-focus/context";
 import { SidebarFocusButton } from "@/sidebar-focus/focus-button";
 import type { SidebarFocusTarget } from "@/sidebar-focus/model";
-import { useSessionStore } from "@/stores/session-store";
 import {
   followRowSurface,
+  framedHoverSurface,
   hoverGroup,
-  hoverSurface,
   revealOnGroupHover,
   rowSurface,
 } from "@/styles/hover";
@@ -158,7 +155,14 @@ export interface FolderThreadMenuState {
 
 interface FolderThreadLineProps {
   serverId: string;
+  /** The workspace the thread runs in. */
+  workspaceId: string;
+  /** The thread on screen, where it changes how this line is drawn. */
+  open: OpenThread;
   row: WorkspaceThreadRow;
+  pinned?: boolean;
+  /** The drag has lifted this line, which closes its hover card in a docked frame. */
+  isDragging?: boolean;
   indentLevel: number;
   placeKey: string | null;
   placeName: string;
@@ -174,7 +178,6 @@ interface FolderThreadLineProps {
   /** Optional shared right-click context menu matching the hover ⋮ menu. */
   renderContextMenu?: (title: string) => {
     content: ReactNode;
-    workspace?: SidebarWorkspaceEntry;
     width?: number;
   };
 }
@@ -189,7 +192,7 @@ function useThreadContextMenu({
     () => (renderContextMenu ? renderContextMenu(title) : undefined),
     [renderContextMenu, title],
   );
-  const pages = useFolderThreadContextPages(contextMenu?.workspace ?? workspace);
+  const pages = useFolderThreadContextPages(workspace);
   return useMemo(() => (contextMenu ? { ...contextMenu, pages } : undefined), [contextMenu, pages]);
 }
 
@@ -199,6 +202,57 @@ export function FolderThreadLine(props: FolderThreadLineProps) {
     <DockedFolderThreadLine {...props} />
   ) : (
     <FloatingFolderThreadLine {...props} />
+  );
+}
+
+/** The Space's hover card with the thread's own title and state; a thread outside a Space has none. */
+function ThreadHoverCard({
+  row,
+  title,
+  isPinned,
+  workspace,
+  isDragging = false,
+  disabled,
+  children,
+}: Pick<FolderThreadLineProps, "row" | "workspace" | "isDragging"> & {
+  title: string;
+  isPinned: boolean;
+  disabled?: boolean;
+  children: ReactNode;
+}) {
+  const thread = useMemo<WorkspaceHoverThreadInfo>(
+    () => ({
+      agentId: row.agentId,
+      title,
+      state: row.state,
+      openQuestions: row.openQuestions,
+      quotaResetsAt: row.quotaResetsAt,
+      quotaProvider: row.quotaProvider,
+      migratedFromDev: row.migratedFromDev,
+      isPinned,
+    }),
+    [
+      isPinned,
+      row.agentId,
+      row.migratedFromDev,
+      row.openQuestions,
+      row.quotaProvider,
+      row.quotaResetsAt,
+      row.state,
+      title,
+    ],
+  );
+  if (!workspace) return children;
+  return (
+    <WorkspaceHoverCard
+      workspace={workspace}
+      prHint={workspace.prHint}
+      isDragging={isDragging}
+      disabled={disabled}
+      thread={thread}
+    >
+      {children}
+    </WorkspaceHoverCard>
   );
 }
 
@@ -214,7 +268,11 @@ const CLOSED_MENU: FolderThreadMenuState = { open: false, onOpenChange: () => {}
  */
 function DockedFolderThreadLine({
   serverId,
+  workspaceId,
+  open,
   row,
+  pinned = false,
+  isDragging,
   indentLevel,
   placeKey,
   placeName,
@@ -228,7 +286,14 @@ function DockedFolderThreadLine({
   const { t } = useTranslation();
   const title = resolveAgentLabel(row.title) ?? t("sidebar.threads.untitled");
   const outlined = useLayoutSetting("sidebarRows") === "mark";
-  const contextMenu = useThreadContextMenu({ title, workspace, renderContextMenu });
+  const [menuOpen, setMenuOpen] = useState(false);
+  const sharedMenu = useThreadContextMenu({ title, workspace, renderContextMenu });
+  const contextMenu = useMemo(
+    () => (sharedMenu ? { ...sharedMenu, onOpenChange: setMenuOpen } : undefined),
+    [sharedMenu],
+  );
+  const compact = useIsCompactFormFactor();
+  const hasHoverCard = isWeb && !compact && workspace !== undefined;
   const fold = useThreadFold(parent);
   const controls = (
     <Fragment>
@@ -243,19 +308,18 @@ function DockedFolderThreadLine({
     </Fragment>
   );
   const line = { serverId, row, indentLevel, onBeforeNavigate, contextMenu };
-  if (outlined) {
-    return (
-      <DockedOutlinedThread
-        {...line}
-        nested={nested}
-        fold={fold}
-        familyFolded={parent?.folded === true && !parent.focused}
-      >
-        {controls}
-      </DockedOutlinedThread>
-    );
-  }
-  return (
+  const content = outlined ? (
+    <DockedOutlinedThread
+      {...line}
+      workspaceId={workspaceId}
+      open={open}
+      nested={nested}
+      fold={fold}
+      familyFolded={parent?.folded === true && !parent.focused}
+    >
+      {controls}
+    </DockedOutlinedThread>
+  ) : (
     <View style={[styles.dockedRow, styles.leadingGroup]}>
       <View style={styles.line}>
         <WorkspaceThreadLine {...line} disclosure={fold} />
@@ -263,17 +327,38 @@ function DockedFolderThreadLine({
       {controls}
     </View>
   );
+  return (
+    <ThreadHoverCard
+      row={row}
+      title={title}
+      isPinned={pinned}
+      workspace={workspace}
+      isDragging={isDragging}
+      disabled={menuOpen}
+    >
+      {/* A drag or the menu only closes the card. Were the line told it has none, it would swap in
+          its own tooltip and replace the button under the pointer. */}
+      <WorkspaceHoverCardContext.Provider value={hasHoverCard}>
+        {content}
+      </WorkspaceHoverCardContext.Provider>
+    </ThreadHoverCard>
+  );
 }
 
-/** The docked line as an outline row; only this one follows which thread is on screen. */
+/** The docked line as an outline row. */
 function DockedOutlinedThread({
+  workspaceId,
+  open,
   nested,
   fold,
   familyFolded,
   children,
   ...line
-}: Pick<FolderThreadLineProps, "serverId" | "row" | "indentLevel" | "onBeforeNavigate"> & {
-  contextMenu: ReturnType<typeof useThreadContextMenu>;
+}: Pick<
+  FolderThreadLineProps,
+  "serverId" | "workspaceId" | "open" | "row" | "indentLevel" | "onBeforeNavigate"
+> & {
+  contextMenu: ComponentProps<typeof WorkspaceThreadLine>["contextMenu"];
   nested: boolean;
   familyFolded: boolean;
   fold: ThreadRowDisclosure | null;
@@ -281,17 +366,13 @@ function DockedOutlinedThread({
   children: ReactNode;
 }) {
   const { serverId, row, indentLevel, onBeforeNavigate } = line;
-  const workspaceId =
-    useSessionStore((state) => state.sessions[serverId]?.agents.get(row.agentId)?.workspaceId) ??
-    "";
-  const openThread = useOpenThread({ serverId, workspaceId });
   return (
     <ThreadOutlineRow
       serverId={serverId}
       workspaceId={workspaceId}
       agentId={row.agentId}
       indentLevel={indentLevel}
-      open={openThread}
+      open={open}
       rail={nested}
       trailing={children}
       rowStyle={styles.leadingGroup}
@@ -313,6 +394,8 @@ function DockedOutlinedThread({
  */
 function FloatingFolderThreadLine({
   serverId,
+  workspaceId,
+  open,
   row,
   indentLevel,
   placeName,
@@ -331,11 +414,7 @@ function FloatingFolderThreadLine({
   const [menuOpen, setMenuOpen] = useState(false);
   const title = resolveAgentLabel(row.title) ?? t("sidebar.threads.untitled");
   const outlined = useLayoutSetting("sidebarRows") === "mark";
-  const workspaceId =
-    useSessionStore((state) => state.sessions[serverId]?.agents.get(row.agentId)?.workspaceId) ??
-    "";
-  const openThread = useOpenThread({ serverId, workspaceId });
-  const selected = openThread.agentId === row.agentId;
+  const selected = open.agentId === row.agentId;
   const { isPinned } = useThreadPinState(serverId, row.agentId);
   const inlineMenu = touch || compact || isNative;
   let scrimBackdrop: SidebarSurfaceBackdrop = "surfaceSidebarHover";
@@ -374,7 +453,7 @@ function FloatingFolderThreadLine({
     [fold, inlineMenu, menuNode, parent, row.agentId, serverId, touch],
   );
   const classic = useIsClassicTheme();
-  const rename = useThreadRename({
+  const { ref: renameRef, dialog: renameDialog } = useThreadRename({
     serverId,
     agentId: row.agentId,
     title: resolveAgentLabel(row.title) ?? "",
@@ -413,28 +492,6 @@ function FloatingFolderThreadLine({
     ],
     [selected],
   );
-  const threadHoverInfo = useMemo<WorkspaceHoverThreadInfo>(
-    () => ({
-      agentId: row.agentId,
-      title,
-      state: row.state,
-      openQuestions: row.openQuestions,
-      quotaResetsAt: row.quotaResetsAt,
-      quotaProvider: row.quotaProvider,
-      migratedFromDev: row.migratedFromDev,
-      isPinned,
-    }),
-    [
-      isPinned,
-      row.agentId,
-      row.migratedFromDev,
-      row.openQuestions,
-      row.quotaProvider,
-      row.quotaResetsAt,
-      row.state,
-      title,
-    ],
-  );
   const line = {
     serverId,
     row,
@@ -449,7 +506,7 @@ function FloatingFolderThreadLine({
       workspaceId={workspaceId}
       agentId={row.agentId}
       indentLevel={indentLevel}
-      open={openThread}
+      open={open}
       rail={nested}
       trailing={inlineControls}
       overlay={overlayMenu}
@@ -459,40 +516,32 @@ function FloatingFolderThreadLine({
       onBeforeNavigate={onBeforeNavigate}
     >
       {({ lit, disclosure }) => (
-        <View ref={rename.ref} style={RENAME_TARGET}>
+        <View ref={renameRef} style={RENAME_TARGET}>
           <WorkspaceThreadLine {...line} lit={lit} disclosure={fold ?? disclosure} rowOwnsSurface />
         </View>
       )}
     </ThreadOutlineRow>
   ) : (
     <View testID={`folder-thread-row-${row.agentId}`} style={rowStyle}>
-      <View ref={rename.ref} style={styles.line}>
+      <View ref={renameRef} style={styles.line}>
         <WorkspaceThreadLine {...line} selected={selected} disclosure={fold} rowOwnsSurface />
       </View>
       {inlineControls}
       {overlayMenu}
     </View>
   );
-  if (!workspace) {
-    return (
-      <>
-        {content}
-        {rename.dialog}
-      </>
-    );
-  }
   return (
     <>
-      <WorkspaceHoverCard
+      <ThreadHoverCard
+        row={row}
+        title={title}
+        isPinned={isPinned}
         workspace={workspace}
-        prHint={workspace.prHint}
-        isDragging={false}
         disabled={menuOpen}
-        thread={threadHoverInfo}
       >
         {content}
-      </WorkspaceHoverCard>
-      {rename.dialog}
+      </ThreadHoverCard>
+      {renameDialog}
     </>
   );
 }
@@ -512,7 +561,7 @@ const styles = StyleSheet.create((theme) => ({
   // The leading group lets a parent thread's mark swap to its fold arrow while the row is hovered.
   rowGroup: hoverGroup([FOLDER_THREAD_ROW_HOVER_GROUP, SIDEBAR_LEADING_HOVER_GROUP]),
   leadingGroup: hoverGroup(SIDEBAR_LEADING_HOVER_GROUP),
-  rowHoverable: hoverSurface(theme.colors.surfaceSidebar, theme.colors.surfaceSidebarHover),
+  rowHoverable: framedHoverSurface(theme.colors.surfaceSidebar, theme.colors.surfaceSidebarHover),
   rowSelected: {
     backgroundColor: theme.colors.surfaceSidebarSelected,
     ...rowSurface(theme.colors.surfaceSidebarSelected),

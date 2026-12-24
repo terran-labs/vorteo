@@ -158,7 +158,7 @@ describe("fix plans", () => {
     ).toEqual(["n2"]);
   });
 
-  it("does not store Off on a thread that never chose while granting a Node", () => {
+  it("stores no sharing choice on a thread that never chose while granting a Node", () => {
     const subject = thread({ nodePolicy: null });
     const review = reviewThread(subject, context([subject], { profiles: [wide] }));
     expect(planFix(review, "grant-missing")?.nodes?.nodePolicy).toBeUndefined();
@@ -166,6 +166,15 @@ describe("fix plans", () => {
       independent: false,
       shareWithWorkers: true,
     });
+
+    const sharing = context([subject], { profiles: [wide], hostSharesByDefault: true });
+    const shared = reviewThread(subject, sharing);
+    expect(planFix(shared, "grant-missing")?.nodes?.nodePolicy).toBeUndefined();
+    expect(planFix(shared, "stop-sharing")?.nodes?.nodePolicy?.shareWithWorkers).toBe(false);
+    // Older Hosts pass a new Node to workers only when a stored On is sent with it.
+    const chose = thread();
+    const stored = reviewThread(chose, context([chose], { profiles: [wide] }));
+    expect(planFix(stored, "grant-missing")?.nodes?.nodePolicy?.shareWithWorkers).toBe(true);
   });
 
   it("changes browser access only where the Host keeps the thread on its profile", () => {

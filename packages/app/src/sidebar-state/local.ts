@@ -94,33 +94,50 @@ function withFolderDefaults(state: SidebarState): SidebarState {
   };
 }
 
+interface FieldStore<T> {
+  getState(): T;
+  setState(partial: Partial<T>): void;
+}
+
+/** Key order counts: the lists and records are drawn and saved in it. */
+function sameContent(held: unknown, next: unknown): boolean {
+  if (held === next) return true;
+  if (held instanceof Set && next instanceof Set) return sameContent([...held], [...next]);
+  return JSON.stringify(held) === JSON.stringify(next);
+}
+
+/**
+ * A parsed state holds a new object for every field, changed or not. Writing only the fields whose
+ * content differs lets the others keep their identity, so nothing that reads them wakes.
+ */
+function setChangedFields<T>(store: FieldStore<T>, next: Partial<T>): void {
+  const held = store.getState();
+  const changed: Partial<T> = {};
+  for (const key in next) {
+    if (!sameContent(held[key], next[key])) changed[key] = next[key];
+  }
+  if (Object.keys(changed).length > 0) store.setState(changed);
+}
+
 export function applyLocalSidebar(remote: SidebarState): void {
   const state = withFolderDefaults(remote);
-  // Avoid waking the retained sidebar on every unchanged poll.
-  if (JSON.stringify(withFolderDefaults(readLocalSidebar())) === JSON.stringify(state)) return;
-  useSidebarOrderStore.setState({
+  setChangedFields(useSidebarOrderStore, {
     projectOrder: state.projectOrder,
     pinnedWorkspaceOrder: state.pinnedWorkspaceOrder,
     workspaceOrderByProject: state.workspaceOrderByProject,
   });
-  useSidebarViewStore.setState({
+  setChangedFields(useSidebarViewStore, {
     groupMode: state.groupMode,
     hostFilters: state.hostFilters,
     projectFilters: state.projectFilters,
     labelFilter: { labels: state.labelFilters },
   });
-  useSidebarCollapsedSectionsStore.setState({
-    collapsedProjectKeys: new Set(
-      Object.keys(state.collapsedProjects).filter((key) => state.collapsedProjects[key]),
-    ),
-    collapsedWorkspaceGroupKeys: new Set(
-      Object.keys(state.collapsedWorkspaceGroups).filter(
-        (key) => state.collapsedWorkspaceGroups[key],
-      ),
-    ),
+  setChangedFields(useSidebarCollapsedSectionsStore, {
+    collapsedProjectKeys: new Set(Object.keys(state.collapsedProjects)),
+    collapsedWorkspaceGroupKeys: new Set(Object.keys(state.collapsedWorkspaceGroups)),
     collapsedPinned: state.collapsedPinned,
   });
-  useSidebarFolderStore.setState({
+  setChangedFields(useSidebarFolderStore, {
     sidebarFolders: state.sidebarFolders,
     itemFolder: state.itemFolder,
     childOrder: state.childOrder,

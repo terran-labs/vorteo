@@ -188,10 +188,39 @@ function WebHoverCard({
     [setOverlayScope],
   );
 
+  // A closed card listens on its trigger only: a long list holds one card per row, and each would
+  // otherwise answer every scroll and focus change in the document.
   useEffect(() => {
-    if (!isWeb) return;
+    if (!isWeb || open) return;
     const trigger = triggerRef.current as unknown as HTMLElement | null;
     if (!trigger) return;
+    const focusEntered = (event: FocusEvent) => {
+      // A finger's tap focuses what it touched; on a touch-capable screen only keyboard focus
+      // opens the card, as only a mouse's hover does.
+      if (mouseOnly && !(event.target as Element).matches(":focus-visible")) return;
+      openNow();
+    };
+    const activateClosedTrigger = (event: KeyboardEvent) => {
+      if (
+        !event.defaultPrevented &&
+        !event.isComposing &&
+        ["ArrowDown", "Enter", " "].includes(event.key)
+      )
+        keyPressed(event);
+    };
+    trigger.addEventListener("focusin", focusEntered);
+    trigger.addEventListener("keydown", activateClosedTrigger);
+    return () => {
+      trigger.removeEventListener("focusin", focusEntered);
+      trigger.removeEventListener("keydown", activateClosedTrigger);
+    };
+  }, [keyPressed, mouseOnly, open, openNow]);
+
+  useEffect(() => {
+    if (!isWeb || !open) return;
+    const trigger = triggerRef.current as unknown as HTMLElement | null;
+    if (!trigger) return;
+    keyboardFocusedRef.current = document.activeElement?.matches(":focus-visible") === true;
     const close = () => {
       clearGraceTimer();
       setOpen(false);
@@ -200,8 +229,6 @@ function WebHoverCard({
       const target = event.target as Element;
       keyboardFocusedRef.current = target.matches(":focus-visible");
       if (trigger.contains(target)) {
-        // A finger's tap focuses what it touched; on a touch-capable screen only keyboard focus
-        // opens the card, as only a mouse's hover does.
         if (mouseOnly && !keyboardFocusedRef.current) return;
         openNow();
       } else if ((contentRef.current as unknown as HTMLElement | null)?.contains(target)) {
@@ -220,32 +247,21 @@ function WebHoverCard({
         scheduleClose();
       }
     };
-    const activateClosedTrigger = (event: KeyboardEvent) => {
-      if (
-        !open &&
-        !event.defaultPrevented &&
-        !event.isComposing &&
-        ["ArrowDown", "Enter", " "].includes(event.key)
-      )
-        keyPressed(event);
-    };
     const scrolled = (event: Event) => {
       if (!(contentRef.current as unknown as HTMLElement | null)?.contains(event.target as Node))
         close();
     };
     document.addEventListener("focusin", focusEntered);
     document.addEventListener("focusout", focusLeft);
-    trigger.addEventListener("keydown", activateClosedTrigger);
     document.addEventListener("scroll", scrolled, true);
     window.addEventListener("resize", close);
     return () => {
       document.removeEventListener("focusin", focusEntered);
       document.removeEventListener("focusout", focusLeft);
-      trigger.removeEventListener("keydown", activateClosedTrigger);
       document.removeEventListener("scroll", scrolled, true);
       window.removeEventListener("resize", close);
     };
-  }, [clearGraceTimer, keyPressed, mouseOnly, open, openNow, scheduleClose]);
+  }, [clearGraceTimer, mouseOnly, open, openNow, scheduleClose]);
 
   // While open, the safe zone covers trigger + content + the bridge between
   // them. Close only fires when the pointer leaves the safe zone; re-entering
@@ -293,6 +309,11 @@ function WebHoverCard({
       <HoverCardContext.Provider value={value}>{children}</HoverCardContext.Provider>
     </OverlayLayerProvider>
   );
+}
+
+/** Whether the card around this component is open, for content that is costly to keep ready. */
+export function useHoverCardOpen(): boolean {
+  return useContext(HoverCardContext)?.open === true;
 }
 
 export function HoverCardTrigger({

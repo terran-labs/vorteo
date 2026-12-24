@@ -16,7 +16,10 @@ import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import pino from "pino";
-import { NodeRegisterInputSchema } from "../../../../protocol/src/nodes.js";
+import {
+  NodeRegisterInputSchema,
+  NodesRenameRequestSchema,
+} from "../../../../protocol/src/nodes.js";
 import { afterEach, describe, expect, it } from "vitest";
 import { createPaseoToolCatalog } from "../agent/tools/paseo-tools.js";
 import {
@@ -36,6 +39,7 @@ import {
   type HostNodeIdentity,
 } from "./identity.js";
 import { ExecutionNodeRegistry } from "./registry.js";
+import { requiredPermissionForInbound } from "../authorization/operation-permissions.js";
 import {
   canonicalReceiptJson,
   computeAuditReceiptId,
@@ -1310,6 +1314,44 @@ describe("Execution Node security hardening", () => {
         nodeCertPem: certPem,
       }),
     ).rejects.toThrow(/Cycle 1.*Tailscale inbound mTLS|inbound Tailscale mTLS/i);
+  });
+
+  it("renaming a node is owner work that changes its name only, never its id or pinned fingerprint", async () => {
+    expect(requiredPermissionForInbound("nodes.rename.request")).toBe("tunnel.manage");
+    // The request has no field that could carry a new id or certificate.
+    expect(Object.keys(NodesRenameRequestSchema.shape).sort()).toEqual([
+      "label",
+      "nodeId",
+      "requestId",
+      "type",
+    ]);
+
+    const home = await makeTempDir("vorteo-registry-rename-");
+    const registry = new ExecutionNodeRegistry(home, { serverId: "srv_home", label: "Home" });
+    // Nothing listens on this port: the node is offline, and renaming still works.
+    const linked = await registry.registerNode({
+      nodeId: "nexus",
+      label: "Nexus",
+      endpoint: "127.0.0.1:1",
+      nodeCertPem: generateSelfSignedEcdsaCert("rename-node").certPem,
+    });
+
+    const renamed = await registry.renameNode("nexus", "  Studio  ");
+    expect(renamed).toMatchObject({
+      nodeId: "nexus",
+      label: "Studio",
+      fingerprint: linked.fingerprint,
+      endpoint: linked.endpoint,
+    });
+    await expect(registry.renameNode("nexus", "   ")).rejects.toThrow(/node name/i);
+    await expect(registry.renameNode("missing", "Other")).rejects.toThrow(/Unknown execution node/);
+
+    // The new name is saved, with the same identity, for the next start of the Host.
+    const reopened = new ExecutionNodeRegistry(home, { serverId: "srv_home", label: "Home" });
+    expect(await reopened.getNode("nexus")).toMatchObject({
+      label: "Studio",
+      fingerprint: linked.fingerprint,
+    });
   });
 
   it("H3: syncs audit backlogs exceeding 500 events across multiple pages", async () => {

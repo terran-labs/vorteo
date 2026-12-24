@@ -1082,6 +1082,11 @@ export interface AgentSession {
    */
   isDurablyHosted?(): boolean;
   /**
+   * Runtime-only: set on a session hosted by the durable session host, whatever its host's state,
+   * including lost and fenced. Absent on a session that runs its provider in this worker.
+   */
+  readonly hostedStatus?: "attached" | "reattaching" | "fenced" | "lost" | "closed" | "detached";
+  /**
    * Throws before anything is sent when this prompt cannot be delivered, as when it would exceed
    * the session host's frame limit. Callers check before they replace or steer a running turn.
    */

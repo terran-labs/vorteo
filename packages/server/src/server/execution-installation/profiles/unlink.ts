@@ -443,6 +443,9 @@ export function planDeletion(
 ) {
   const target = current.profiles.find((p) => p.id === profileId);
   if (!target) throw new ProfileSaveRefused("This profile is no longer in the list.");
+  // New threads need a profile to start with; the interface never offers this delete.
+  if (current.profiles.length === 1)
+    throw new ProfileSaveRefused("Keep at least one agent profile.");
   if (replacementId !== undefined)
     return planReassignment(state, current, target, { heirId: replacementId, moveHelperLinks });
   if (target.legacyIds?.length || Object.values(current.aliases).includes(profileId))

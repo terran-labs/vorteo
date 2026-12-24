@@ -53,7 +53,7 @@ export function WorkspaceTitleSuggestions(props: Props) {
         variant="warning"
         tinted
         title="Title suggestions unavailable"
-        description="Reconnect to refresh the host's capabilities. If suggestions remain unavailable, update the host and choose an available model in Metadata generation."
+        description="Reconnect to refresh the host's capabilities. If suggestions remain unavailable, update the host and choose an available model in Auto-name threads."
         testID="workspace-title-warning"
       />
     );

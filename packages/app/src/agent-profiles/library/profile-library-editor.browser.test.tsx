@@ -207,7 +207,12 @@ afterEach(() => {
 });
 
 function makeBounds(width: number) {
-  return { width: width >= 1200 ? width - 264 : width, height: 760, hasBackHeader: width < 1200 };
+  return {
+    width: width >= 1200 ? width - 264 : width,
+    height: 760,
+    hasBackHeader: width < 1200,
+    searching: false,
+  };
 }
 
 async function mount(width: number) {

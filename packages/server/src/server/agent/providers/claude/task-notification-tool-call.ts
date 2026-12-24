@@ -6,11 +6,6 @@ import type { AgentTimelineItem } from "../../agent-sdk-types.js";
 const TASK_NOTIFICATION_MARKER = "<task-notification>";
 const TAG_NAME_PATTERN = /[.*+?^${}()|[\]\\]/g;
 
-const OptionalNonEmptyTrimmedStringSchema = z.preprocess(
-  (value) => (typeof value === "string" ? value.trim() : value),
-  z.string().min(1).optional(),
-);
-
 const TaskNotificationEnvelopeSchema = z.object({
   notificationId: z.string().optional(),
   messageId: z.string().nullable(),
@@ -96,11 +91,29 @@ interface BuildTaskNotificationStatusInput {
 type TaskNotificationToolCallItem = Extract<AgentTimelineItem, { type: "tool_call" }>;
 
 function toNonEmptyString(value: unknown): string | null {
-  const parsed = OptionalNonEmptyTrimmedStringSchema.safeParse(value);
-  if (!parsed.success) {
-    return null;
-  }
-  return parsed.data ?? null;
+  return typeof value === "string" ? value.trim() || null : null;
+}
+
+/** Whether the content has the marker at all, before the schemas read it. Nearly every record of
+ * a transcript has none, and the largest ones carry whole files. */
+function mentionsTaskNotification(content: unknown): boolean {
+  if (typeof content === "string") return content.includes(TASK_NOTIFICATION_MARKER);
+  if (!Array.isArray(content)) return false;
+  return content.some((block: { text?: unknown; input?: unknown } | null) =>
+    [block?.text, block?.input].some(
+      (part) => typeof part === "string" && part.includes(TASK_NOTIFICATION_MARKER),
+    ),
+  );
+}
+
+/** A record that could be a task notification, by its type and marker alone. */
+function mayBeTaskNotificationRecord(record: unknown): boolean {
+  if (typeof record !== "object" || record === null) return false;
+  const { type, subtype, content, message } = record as Record<string, unknown>;
+  if (type === "system") return subtype === "task_notification";
+  if (type === "queue-operation") return mentionsTaskNotification(content);
+  if (type !== "user" || typeof message !== "object" || message === null) return false;
+  return mentionsTaskNotification((message as { content?: unknown }).content);
 }
 
 function collectUserContentParts(content: TaskNotificationUserContent): string[] {
@@ -148,6 +161,7 @@ function readTaskNotificationTagValue(input: ReadTaskNotificationTagInput): stri
 function parseTaskNotificationFromUserContent(
   input: MapTaskNotificationUserContentToToolCallInput,
 ): TaskNotificationEnvelope | null {
+  if (!mentionsTaskNotification(input.content)) return null;
   const parsedInput = MapTaskNotificationUserContentToToolCallInputSchema.safeParse(input);
   if (!parsedInput.success) {
     return null;
@@ -175,6 +189,7 @@ function parseTaskNotificationFromUserContent(
 }
 
 function parseTaskNotificationFromSystemRecord(record: unknown): TaskNotificationEnvelope | null {
+  if (!mayBeTaskNotificationRecord(record)) return null;
   const parsedRecord = TaskNotificationHistoryRecordSchema.safeParse(record);
   if (!parsedRecord.success) {
     return null;
@@ -226,6 +241,10 @@ export async function* assignTaskNotificationReplayIds<T>(
 ): AsyncGenerator<T> {
   const occurrences = new Map<string, Map<string, number>>();
   for await (const entry of entries) {
+    if (!mayBeTaskNotificationRecord(entry)) {
+      yield entry;
+      continue;
+    }
     const record = TaskNotificationHistoryRecordSchema.safeParse(entry);
     if (!record.success) {
       yield entry;
@@ -379,6 +398,7 @@ function toTaskNotificationToolCall(
 }
 
 export function isTaskNotificationUserContent(content: unknown): boolean {
+  if (!mentionsTaskNotification(content)) return false;
   const rawText = extractUserContentText(content);
   if (!rawText) {
     return false;
@@ -413,6 +433,7 @@ export function readTaskNotificationToolUseIdFromHistoryRecord(record: unknown):
 export function readTaskNotificationFromHistoryRecord(
   record: unknown,
 ): TaskNotificationEnvelope | null {
+  if (!mayBeTaskNotificationRecord(record)) return null;
   const parsedRecord = TaskNotificationHistoryRecordSchema.safeParse(record);
   if (!parsedRecord.success) return null;
   if (parsedRecord.data.type === "user" && parsedRecord.data.message) {

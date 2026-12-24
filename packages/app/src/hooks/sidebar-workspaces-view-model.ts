@@ -898,11 +898,14 @@ export function deriveSidebarLoadingState(input: {
   isActive: boolean;
   serverIds: string[];
   hydratedServerIds: string[];
+  /** Hosts that did not answer. They stop holding up the list once another Host has loaded. */
+  unreachedServerIds?: readonly string[];
   hasProjects: boolean;
 }): SidebarLoadingState {
   const hasRegisteredHosts = input.serverIds.length > 0;
-  const allHydrated =
-    input.serverIds.length > 0 && input.serverIds.length === input.hydratedServerIds.length;
+  const settled = new Set(input.hydratedServerIds);
+  if (settled.size > 0) for (const id of input.unreachedServerIds ?? []) settled.add(id);
+  const allHydrated = hasRegisteredHosts && input.serverIds.every((id) => settled.has(id));
   const isLoading = input.isActive && hasRegisteredHosts && !allHydrated;
   const isInitialLoad = isLoading && !input.hasProjects;
   return { isLoading, isInitialLoad, isRevalidating: false };

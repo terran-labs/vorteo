@@ -5,6 +5,7 @@ import {
   InstallationProfileLibraryPatchSchema,
 } from "@getpaseo/protocol/execution-installation";
 import { describe, expect, test } from "vitest";
+import { launchDelegationOff } from "../../agent/worker-limit.js";
 import {
   profileModelSelection,
   profileModels,
@@ -18,8 +19,8 @@ import { routeNewThreadProfile } from "../../agent/create-agent/profile-route-la
 import { profileModelsForRoute } from "../../agent/account-order/profile-route.js";
 import { PersistedConfigSchema } from "../../persisted-config.js";
 import { ProfileLibraryInvalid, ProfileListNotSaved, ProfileSaveUnfinished } from "./library.js";
-import { ProfileSharingConflict } from "./merge.js";
-import { profileDigest } from "./unlink.js";
+import { ProfileSaveRefused, ProfileSharingConflict } from "./merge.js";
+import { planDeletion, profileDigest } from "./unlink.js";
 import { readInstallationProfileConfig, type InstallationProfileReader } from "./admission.js";
 import {
   InstallationProfiles,
@@ -1665,7 +1666,9 @@ test("only confirmed deletion detaches inherited and later members, preserving d
     "host",
     { installationProfilesAdmitted: true },
   );
-  expect(launch.profileLaunch?.workers).toEqual([]);
+  // No links left: the thread chooses its own workers; only delegation off stops it.
+  expect(launch.profileLaunch?.workers).toBeUndefined();
+  expect(launchDelegationOff(launch.profileLaunch)).toBe(false);
   await expect(service.deleteProfile(confirmed)).rejects.toBeInstanceOf(ProfileSharingConflict);
   const undo = { expectedRevision: saved.revision, operationId: saved.profileUndo!.operationId };
   const restored = await open().undoDeletion(undo);
@@ -1675,7 +1678,6 @@ test("only confirmed deletion detaches inherited and later members, preserving d
   expect(open().admission("host").workflowWorkerBindings).toEqual(
     before.sources.host.projection?.workflowWorkerBindings,
   );
-  expect(launch.profileLaunch?.workers).toEqual([]);
   await expect(open().undoDeletion(undo)).rejects.toBeInstanceOf(ProfileSharingConflict);
 });
 
@@ -1861,6 +1863,10 @@ test("deleting with a replacement moves earlier ids, helper links and the defaul
     service.previewDeletion({ ...request, replacementProfileId: planner }),
   ).rejects.toThrow();
   expect(service.snapshot()?.profileReassign).toBe(true);
+  // The last remaining profile stays, whatever the interface offers.
+  const only = { ...service.ownerProfileLibrary()!, aliases: {} };
+  only.profiles = only.profiles.filter((p) => p.id === planner);
+  expect(() => planDeletion(journal.read(), only, planner)).toThrow(ProfileSaveRefused);
   // A profile with helpers of its own cannot be a helper: the links are removed, the rest moves.
   const toLead = await service.previewDeletion({ ...request, replacementProfileId: lead });
   expect(toLead.helperLinksRemoved).toBe(true);

@@ -1,4 +1,4 @@
-import { useMemo, useRef } from "react";
+import { useLayoutEffect, useMemo, useRef } from "react";
 import type { DraggableListTreeDrop } from "@/components/draggable-list.types";
 import { SIDEBAR_INDENT_UNIT, sidebarIndent } from "@/components/sidebar/indent";
 import type { FolderSidebarActions } from "@/folders-view/model/actions";
@@ -59,14 +59,16 @@ async function dropAndReport(input: {
  */
 export function useFolderTreeDrop<T extends FolderViewThread>(
   input: FolderTreeDropInput<T>,
-): DraggableListTreeDrop<FolderListRow<T>, SidebarDropPlacement> {
+): DraggableListTreeDrop<{ depth: number }, SidebarDropPlacement> {
   const { baseLevel } = input;
   const rows = useMemo(
     () => input.rows.filter((row): row is FolderViewRow<T> => row.kind !== "finished"),
     [input.rows],
   );
   const latest = useRef(input);
-  latest.current = input;
+  useLayoutEffect(() => {
+    latest.current = input;
+  });
   return useMemo(() => {
     const index = folderDropIndex(rows);
     const byKey = new Map(rows.map((row) => [row.key, row]));

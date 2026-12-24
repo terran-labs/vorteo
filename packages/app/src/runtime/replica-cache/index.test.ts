@@ -150,6 +150,7 @@ function agent(id = "agent-1"): Agent {
         availableModes: [],
         pendingPermissions: [],
         persistence: null,
+        createdByAgentId: null,
         title: "Cached agent",
         labels: {},
       },
@@ -1417,6 +1418,81 @@ it("persists and restores isSummary on cached agents so unopened summary threads
 
   const restoredSingle = await reader.readAgent(SERVER_ID, "agent-summary");
   expect(restoredSingle?.isSummary).toBe(true);
+});
+
+it("restores a saved thread's profile, holds and Nodes without losing the thread list's place", async () => {
+  const storage = new MemoryStorage();
+  const writer = createCache(storage);
+  const detail: Partial<Agent> = {
+    profile: { id: "profile-1", name: "Builder" },
+    quotaPausedAt: "2026-07-18T08:05:00.000Z",
+    usageLimitHold: { stoppedAt: "2026-07-18T08:05:00.000Z", attempts: 0 },
+    importHold: { since: "2026-07-18T08:05:00.000Z", source: "folder" },
+    historyLookup: { switchId: "switch-1", scope: "all" },
+    createdByAgentId: "agent-0",
+    permissionWatchedByCreator: true,
+    lastUsage: { contextWindowMaxTokens: 200_000, contextWindowUsedTokens: 50_000 },
+    runtimeInfo: { provider: "codex", sessionId: "session-1", model: "model-1" },
+    nodePolicy: { independent: true, shareWithWorkers: false },
+    attachedNodeIds: ["node-1"],
+    primaryNodeId: "node-1",
+    hostExcluded: true,
+    mismatchedNodeIds: ["node-1"],
+  };
+  commitDirectory(writer, SERVER_ID, {
+    ...directory(),
+    agents: new Map([["agent-1", { ...agent(), ...detail }]]),
+  });
+  await writer.flush();
+
+  const restored = await createCache(storage).readDirectory(SERVER_ID);
+  expect(restored.agents.get("agent-1")).toMatchObject(detail);
+  expect(restored.checkpoint?.agents).toEqual({ generation: "g", afterSeq: 12 });
+});
+
+it("fetches the whole thread list after a reload while a saved thread has an open approval", async () => {
+  const storage = new MemoryStorage();
+  const checkpoint = {
+    agents: { generation: "g", afterSeq: 12 },
+    workspaces: { generation: "g", afterSeq: 12 },
+  };
+  const waiting: Agent = {
+    ...agent(),
+    pendingPermissions: [
+      {
+        id: "permission-1",
+        provider: "codex",
+        name: "Bash",
+        kind: "tool",
+        input: { command: "ls" },
+      },
+    ],
+  };
+  const writer = createCache(storage);
+  commitDirectory(writer, SERVER_ID, {
+    ...directory(checkpoint),
+    agents: new Map([[waiting.id, waiting]]),
+  });
+  await writer.flush();
+
+  // The saved copy has no approval to show, so only the Host's full answer can bring it back.
+  const reader = createCache(storage);
+  const restored = await reader.readDirectory(SERVER_ID);
+  expect([...restored.agents.keys()]).toEqual(["agent-1"]);
+  expect(restored.checkpoint).toEqual({ workspaces: checkpoint.workspaces });
+
+  // A restored thread saved again before that answer still leads to a full fetch.
+  reader.commitDirectoryMutations(SERVER_ID, [
+    { kind: "agent", type: "upsert", id: "agent-1", value: restored.agents.get("agent-1")! },
+  ]);
+  await reader.flush();
+  const reloaded = await createCache(storage).readDirectory(SERVER_ID);
+  expect(reloaded.checkpoint).toEqual({ workspaces: checkpoint.workspaces });
+
+  commitDirectory(reader, SERVER_ID, directory(checkpoint));
+  await reader.flush();
+  const answered = await createCache(storage).readDirectory(SERVER_ID);
+  expect(answered.checkpoint).toEqual(checkpoint);
 });
 
 it("persists projectColor across reload and invalidates legacy lossy rows without losing agents", async () => {

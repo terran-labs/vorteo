@@ -9,7 +9,7 @@ import { Tooltip, TooltipContent, TooltipText, TooltipTrigger } from "@/componen
 import { useOptionalToast } from "@/contexts/toast-context";
 import { useFolderThreadFoldStore } from "@/folders-view/state/thread-fold-store";
 import { useArchiveAgent } from "@/hooks/use-archive-agent";
-import { hoverSurface } from "@/styles/hover";
+import { framedHoverSurface } from "@/styles/hover";
 import type { Theme } from "@/styles/theme";
 import { confirmDialog } from "@/utils/confirm-dialog";
 
@@ -130,7 +130,7 @@ const styles = StyleSheet.create((theme) => ({
     marginBottom: theme.spacing[0.5],
     borderRadius: theme.borderRadius.lg,
     userSelect: "none",
-    ...hoverSurface(theme.colors.surfaceSidebar, theme.colors.surfaceSidebarHover),
+    ...framedHoverSurface(theme.colors.surfaceSidebar, theme.colors.surfaceSidebarHover),
   },
   line: {
     flex: 1,

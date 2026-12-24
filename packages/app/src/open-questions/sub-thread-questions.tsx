@@ -1,0 +1,298 @@
+import type { AgentQuestion } from "@getpaseo/protocol/agent-questions";
+import { ArrowUpRight } from "lucide-react-native";
+import { useCallback, useMemo } from "react";
+import { Text, View } from "react-native";
+import { StyleSheet } from "react-native-unistyles";
+import { Button } from "@/components/ui/button";
+import { isNative, isWeb } from "@/constants/platform";
+import { selectPendingArchiveAgentIds, usePendingArchiveState } from "@/hooks/use-archive-agent";
+import { ArtifactLinkProvider } from "@/previews/inline-artifact";
+import { useSessionStore } from "@/stores/session-store";
+import { navigateToAgent } from "@/utils/navigate-to-agent";
+import { OpenQuestion, useQuestionAnswer, useQuestionDismiss } from "./card";
+import { openConversationTarget } from "./conversation-target";
+import type { ExpandedQuestionEntry } from "./expanded-modal";
+import { collectSubThreadQuestions, type SubThreadQuestions } from "./global-model";
+
+type SessionState = ReturnType<typeof useSessionStore.getState>;
+type HostSession = NonNullable<SessionState["sessions"][string]>;
+
+const NO_SUB_THREADS: SubThreadQuestions[] = [];
+
+function sameSubThreads(
+  left: readonly SubThreadQuestions[],
+  right: readonly SubThreadQuestions[],
+): boolean {
+  return (
+    left.length === right.length &&
+    left.every((thread, index) => {
+      const other = right[index];
+      return (
+        thread.agentId === other.agentId &&
+        thread.threadTitle === other.threadTitle &&
+        thread.source === other.source &&
+        thread.tasks === other.tasks
+      );
+    })
+  );
+}
+
+/**
+ * A store selector for the questions beneath one thread. Stream events rewrite the session store
+ * many times a second without touching the agent or workspace maps, so it answers those from its
+ * last result, and it keeps that result while no thread beneath has changed, which keeps the card
+ * still while unrelated threads run.
+ */
+function createSubThreadSelector(
+  serverId: string,
+  agentId: string,
+  pendingArchive: ReadonlySet<string>,
+): (state: SessionState) => SubThreadQuestions[] {
+  let agents: HostSession["agents"] | undefined;
+  let workspaces: HostSession["workspaces"] | undefined;
+  let supported = false;
+  let result = NO_SUB_THREADS;
+  return (state) => {
+    const session = state.sessions[serverId];
+    // The host's features can arrive after its threads, so they count as a change too.
+    const nowSupported = session?.serverInfo?.features?.agentQuestions === true;
+    if (
+      session?.agents === agents &&
+      session?.workspaces === workspaces &&
+      nowSupported === supported
+    ) {
+      return result;
+    }
+    const workspacesChanged = session?.workspaces !== workspaces;
+    agents = session?.agents;
+    workspaces = session?.workspaces;
+    supported = nowSupported;
+    const next =
+      agents && supported
+        ? collectSubThreadQuestions({
+            rootAgentId: agentId,
+            agents: agents.values(),
+            workspaces,
+            pendingArchive,
+          })
+        : NO_SUB_THREADS;
+    if (next.length === 0) result = NO_SUB_THREADS;
+    else if (workspacesChanged || !sameSubThreads(result, next)) result = next;
+    return result;
+  };
+}
+
+/**
+ * The questions of every thread beneath this one, at any depth, for its Questions card. The host
+ * already sends every thread's questions, as the global list shows, so nothing is fetched.
+ */
+export function useSubThreadQuestions(serverId: string, agentId: string): SubThreadQuestions[] {
+  const pending = usePendingArchiveState();
+  const pendingArchive = useMemo(
+    () => selectPendingArchiveAgentIds(pending, serverId),
+    [pending, serverId],
+  );
+  const selector = useMemo(
+    () => createSubThreadSelector(serverId, agentId, pendingArchive),
+    [agentId, pendingArchive, serverId],
+  );
+  return useSessionStore(selector);
+}
+
+function openQuestionInThread(serverId: string, agentId: string, question: AgentQuestion): void {
+  openConversationTarget(
+    {
+      serverId,
+      agentId,
+      kind: "question",
+      id: question.id,
+      seq: question.askedSeq ?? null,
+      epoch: question.askedEpoch ?? null,
+    },
+    navigateToAgent,
+  );
+}
+
+/** The thread beneath that asked a question, and "Open", which lands on it in that thread. */
+function SubThreadOrigin({
+  serverId,
+  agentId,
+  threadTitle,
+  question,
+  onBeforeNavigate,
+}: {
+  serverId: string;
+  agentId: string;
+  threadTitle: string;
+  question: AgentQuestion;
+  onBeforeNavigate?: () => void;
+}) {
+  const open = useCallback(() => {
+    onBeforeNavigate?.();
+    openQuestionInThread(serverId, agentId, question);
+  }, [agentId, onBeforeNavigate, question, serverId]);
+  return (
+    <View style={styles.origin} testID={`sub-thread-question-origin-${question.id}`}>
+      <Text selectable={isNative || undefined} style={styles.thread} numberOfLines={1}>
+        {`From ${threadTitle}`}
+      </Text>
+      <Button
+        variant="ghost"
+        size="md"
+        leftIcon={ArrowUpRight}
+        onPress={open}
+        accessibilityLabel={`Open this question in ${threadTitle}`}
+        testID={`sub-thread-question-open-${question.id}`}
+      >
+        Open
+      </Button>
+    </View>
+  );
+}
+
+type SubThreadAnswer = ReturnType<typeof useQuestionAnswer>;
+type SubThreadDismissal = ReturnType<typeof useQuestionDismiss>;
+
+function SubThreadQuestion({
+  serverId,
+  thread,
+  question,
+  first,
+  answering,
+  dismissal,
+  onShowTasks,
+}: {
+  serverId: string;
+  thread: SubThreadQuestions;
+  question: AgentQuestion;
+  first: boolean;
+  answering: SubThreadAnswer;
+  dismissal: SubThreadDismissal;
+  onShowTasks: () => void;
+}) {
+  const context = useMemo(
+    () => (
+      <SubThreadOrigin
+        serverId={serverId}
+        agentId={thread.agentId}
+        threadTitle={thread.threadTitle}
+        question={question}
+      />
+    ),
+    [question, serverId, thread.agentId, thread.threadTitle],
+  );
+  return (
+    <OpenQuestion
+      serverId={serverId}
+      question={question}
+      tasks={thread.tasks}
+      first={first}
+      canAnswer={answering.canAnswer}
+      pending={answering.pendingId === question.id}
+      onAnswer={answering.answer}
+      canDismiss={dismissal.canDismiss}
+      dismissing={dismissal.pendingId === question.id}
+      onDismiss={dismissal.supported ? dismissal.dismiss : undefined}
+      onShowTasks={onShowTasks}
+      context={context}
+      forgeContext={thread.forgeContext}
+      testIDPrefix="sub-thread-question"
+    />
+  );
+}
+
+/**
+ * One sub-thread's waiting questions inside an ancestor's Questions card. Each is answered and
+ * deleted through its own thread, exactly as there: the thread showing it is never messaged.
+ */
+export function SubThreadOpenQuestions({
+  serverId,
+  thread,
+  first,
+}: {
+  serverId: string;
+  thread: SubThreadQuestions;
+  /** Nothing is listed above this thread's first question. */
+  first: boolean;
+}) {
+  const { agentId } = thread;
+  const answering = useQuestionAnswer(serverId, agentId, false);
+  const dismissal = useQuestionDismiss(serverId, agentId, false);
+  const showTasks = useCallback(() => navigateToAgent({ serverId, agentId }), [agentId, serverId]);
+  return (
+    <ArtifactLinkProvider serverId={serverId} agentId={agentId} lazy>
+      {thread.open.map((question, index) => (
+        <SubThreadQuestion
+          key={question.id}
+          serverId={serverId}
+          thread={thread}
+          question={question}
+          first={first && index === 0}
+          answering={answering}
+          dismissal={dismissal}
+          onShowTasks={showTasks}
+        />
+      ))}
+    </ArtifactLinkProvider>
+  );
+}
+
+/** Sub-thread questions as the full view lists them; each card answers through its own thread. */
+export function subThreadModalEntries(
+  serverId: string,
+  threads: readonly SubThreadQuestions[],
+  onBeforeNavigate: () => void,
+): ExpandedQuestionEntry[] {
+  return threads.flatMap((thread) =>
+    thread.open.map((question) => ({
+      key: `${thread.agentId}:${question.id}`,
+      serverId,
+      agentId: thread.agentId,
+      question,
+      tasks: thread.tasks,
+      readOnly: false,
+      forgeContext: thread.forgeContext,
+      onShowTasks: () => {
+        onBeforeNavigate();
+        navigateToAgent({ serverId, agentId: thread.agentId });
+      },
+      context: (
+        <SubThreadOrigin
+          serverId={serverId}
+          agentId={thread.agentId}
+          threadTitle={thread.threadTitle}
+          question={question}
+          onBeforeNavigate={onBeforeNavigate}
+        />
+      ),
+      searchContext: thread.threadTitle,
+      railSubtitle: thread.threadTitle,
+    })),
+  );
+}
+
+/** Answered sub-thread questions, latest first, and the thread each came from by question id. */
+export function subThreadAnswered(threads: readonly SubThreadQuestions[]): {
+  answered: AgentQuestion[];
+  origins: Map<string, string>;
+} {
+  const origins = new Map<string, string>();
+  const answered = threads.flatMap((thread) => {
+    for (const question of thread.answered) origins.set(question.id, thread.threadTitle);
+    return thread.answered;
+  });
+  answered.sort((left, right) => (right.answeredAt ?? "").localeCompare(left.answeredAt ?? ""));
+  return { answered, origins };
+}
+
+const styles = StyleSheet.create((theme) => ({
+  origin: { flexDirection: "row", alignItems: "center", gap: theme.spacing[1] },
+  thread: {
+    flex: 1,
+    minWidth: 0,
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.base,
+    fontWeight: theme.fontWeight.medium,
+    ...(isWeb ? { userSelect: "text" as const } : {}),
+  },
+}));

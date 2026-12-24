@@ -663,6 +663,52 @@ describe("ClaudeAgentSession persisted history load", () => {
     });
   });
 
+  test("reads back every record across read boundaries", async () => {
+    // One read serves many records: some end inside it, some straddle it, one is larger than it.
+    const entries = Array.from({ length: 400 }, (_, index) => ({
+      type: "assistant",
+      uuid: `record-${index}`,
+      ...(index % 5 === 0 ? { isSidechain: true, agentId: "child" } : {}),
+      message: {
+        content: [{ type: "text", text: "é漢😀".repeat(index === 200 ? 60_000 : index) }],
+      },
+    }));
+    const parentEntries = entries.filter((entry) => !entry.isSidechain);
+    const childEntries = entries.filter((entry) => entry.isSidechain);
+    const parent = transcriptPath();
+    mkdirSync(path.dirname(parent), { recursive: true });
+    writeFileSync(parent, entries.map((entry) => JSON.stringify(entry)).join("\n"));
+    await withClaudeReplayHistory(parent, async (history) => {
+      expect(await Array.fromAsync(history.parentEntries)).toEqual(parentEntries);
+      expect(await Array.fromAsync(history.subagents[0]!.entries)).toEqual(childEntries);
+    });
+  });
+
+  test("reads helpers that worked at the same time in the order they wrote", async () => {
+    // Every record comes from another file than the one before it, and the large records together
+    // exceed what one pass may hold.
+    const entries = Array.from({ length: 30 }, (_, index) => ({
+      type: "assistant",
+      timestamp: new Date(Date.UTC(2026, 0, 1, 0, 0, index)).toISOString(),
+      message: { content: [{ type: "text", text: `${index}`.repeat(index % 10 < 3 ? 4e6 : 10) }] },
+    }));
+    const parent = transcriptPath();
+    const directory = path.join(parent.slice(0, -".jsonl".length), "subagents/workflows/wf_test");
+    mkdirSync(directory, { recursive: true });
+    writeFileSync(parent, "");
+    for (const helper of [0, 1, 2]) {
+      const own = entries.filter((_, index) => index % 3 === helper);
+      writeFileSync(
+        path.join(directory, `agent-${helper}.jsonl`),
+        own.map((entry) => JSON.stringify(entry)).join("\n"),
+      );
+    }
+    await withClaudeReplayHistory(parent, async (history) => {
+      const run = history.workflowEntriesByRunId.get("wf_test")!;
+      expect(await Array.fromAsync(run)).toEqual(entries);
+    });
+  });
+
   test.each(["parent", "child", "workflow"])(
     "preserves indexed %s history when its transcript disappears between passes",
     async (target) => {

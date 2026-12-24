@@ -5,6 +5,8 @@ import { afterEach, beforeEach, expect, it } from "vitest";
 
 import { stepLabels } from "./daemon/labels.js";
 import type { StepToStart } from "./engine/driver.js";
+import type { WorkClaims } from "./locks/work-claims.js";
+import { workItemKey, type WorkItem } from "./locks/work-item.js";
 import type { DoerPort } from "./ports/router.js";
 import {
   createRunService,
@@ -44,9 +46,11 @@ interface Daemon {
 }
 
 let home: string;
+let clock: number;
 
 beforeEach(async () => {
   home = await mkdtemp(path.join(os.tmpdir(), "paseo-run-service-"));
+  clock = Date.parse("2026-01-02T03:04:05.000Z");
 });
 
 afterEach(async () => {
@@ -54,7 +58,7 @@ afterEach(async () => {
 });
 
 /** A daemon's life: the same home, a new process. */
-function boot(): Daemon {
+function boot(claims?: WorkClaims): Daemon {
   const daemon = {
     starts: [],
     checks: [],
@@ -77,8 +81,9 @@ function boot(): Daemon {
   });
   daemon.service = createRunService({
     home,
-    now: () => new Date("2026-01-02T03:04:05.000Z"),
+    now: () => new Date(clock),
     actions: new Set(),
+    claimsFor: claims ? () => claims : undefined,
     onProblem: (problem) => daemon.problems.push(problem),
     schedule(delayMs, work) {
       daemon.waits.push(delayMs);
@@ -252,4 +257,75 @@ it("asks again when a question could not be put to You the first time", async ()
   const again = daemon.starts[1].ticket;
   await daemon.report.trouble(verdict.runId, again, "failed", "The account signed out.");
   await expect.poll(() => daemon.waits).toEqual([5_000, 5_000]);
+});
+
+/** The claims as every Host sees them. It outlives a daemon, as GitHub does. */
+function sharedClaims() {
+  const held = new Map<string, string>();
+  const state = { held, unreadable: false, released: [] as string[] };
+  const expiresAtMs = Date.parse("2026-01-02T05:04:05.000Z");
+  const holds = (item: WorkItem, generation: string) => {
+    if (state.unreadable) throw new Error("GitHub did not answer");
+    return held.get(workItemKey(item)) === generation
+      ? ({ kind: "held", expiresAtMs } as const)
+      : ({ kind: "lost" } as const);
+  };
+  const claims: WorkClaims = {
+    async take(item, generation) {
+      const holder = held.get(workItemKey(item)) ?? generation;
+      if (holder !== generation) return { kind: "elsewhere", installation: null };
+      held.set(workItemKey(item), generation);
+      return { kind: "taken", expiresAtMs, continueFrom: null };
+    },
+    renew: async (item, generation) => holds(item, generation),
+    check: async (item, generation) => holds(item, generation),
+    async release(item, generation) {
+      state.released.push(workItemKey(item));
+      if (held.get(workItemKey(item)) === generation) held.delete(workItemKey(item));
+    },
+    push: async () => "lost",
+  };
+  return { claims, state };
+}
+
+it("starts a run only with its lock, and ends it when the lock is lost", async () => {
+  const { claims, state } = sharedClaims();
+  const workItem: WorkItem = { kind: "job", repository: "owner/repository", name: "merge" };
+  const first = boot(claims);
+  await first.service.saveGraph(DRAFT);
+  // No run may name a work item on a Host that cannot claim it.
+  const without = boot();
+  expect((await without.service.startRun({ ...START, workItem })).kind).toBe("refused");
+
+  const verdict = await first.service.startRun({ ...START, workItem });
+  if (verdict.kind !== "started") throw new Error(verdict.kind);
+  await started(first, "Build");
+  const second = await first.service.startRun({ ...START, runKey: "second", workItem });
+  expect(second.kind).toBe("refused");
+  // Planned files are paths inside the repository.
+  const outside = { ...START, runKey: "third", expectedFiles: ["../elsewhere"] };
+  expect((await first.service.startRun(outside)).kind).toBe("refused");
+  expect(first.starts).toHaveLength(1);
+  await first.service.close();
+  // A shutdown gives nothing back, so the next daemon finds the lock still held.
+  expect(state.released).toEqual([]);
+
+  // After a restart the lock cannot be read: the run neither ends nor is taken for lost, and
+  // no step is begun or looked at, since looking at a command runs it again.
+  state.unreadable = true;
+  const next = boot(claims);
+  await next.service.recover();
+  expect(next.problems.map((problem) => problem.kind)).toEqual(["claim-problem"]);
+  expect((await next.service.viewRun(verdict.runId, STARTER))?.ended).toBeNull();
+  expect(next.checks).toEqual([]);
+  expect(next.waits).toEqual([5 * 60_000]);
+
+  // Still not known after as long as a claim lasts: nothing renewed it, so it has run out.
+  clock += 2 * 60 * 60_000;
+  next.later.shift()?.();
+  await expect
+    .poll(async () => (await next.service.viewRun(verdict.runId, STARTER))?.ended)
+    .toBe("Lost the claim");
+  // The ended run gives its claim back, and does not renew it.
+  await expect.poll(() => state.released).toEqual([workItemKey(workItem)]);
 });

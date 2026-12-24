@@ -31,6 +31,11 @@ class FakeLifecycleAgentStorage implements LifecycleAgentStorage {
 
 class FakeLifecycleAgentManager implements LifecycleAgentManager {
   archiveBlocked = false;
+  readonly archiveGuards: string[] = [];
+  beginArchive(agentId: string): () => void {
+    this.archiveGuards.push(`begin ${agentId}`);
+    return () => this.archiveGuards.push(`end ${agentId}`);
+  }
   async assertAgentArchiveAllowed(): Promise<void> {
     if (this.archiveBlocked) throw new Error("Unprotect to archive");
   }
@@ -160,11 +165,9 @@ class FakeLifecycleAgentManager implements LifecycleAgentManager {
 
   async updateAgentMetadata(
     agentId: string,
-    updates: {
-      title?: string;
-      labels?: Record<string, string>;
-    },
+    change: Parameters<LifecycleAgentManager["updateAgentMetadata"]>[1],
   ): Promise<void> {
+    const updates = typeof change === "function" ? await change() : change;
     this.metadataUpdates.push({ agentId, updates });
   }
 }
@@ -188,6 +191,24 @@ describe("agent lifecycle commands", () => {
     expect(manager.cancelledAgentIds).toEqual([]);
     expect(manager.clearedAttentionAgentIds).toEqual([]);
     expect(manager.archivedAgentIds).toEqual([]);
+  });
+
+  test("an archive holds idle release off from before its first wait until it ends, archived or refused", async () => {
+    const storage = new FakeLifecycleAgentStorage();
+    const manager = new FakeLifecycleAgentManager(storage);
+    manager.liveAgents.set("agent-1", managedAgent("agent-1", "idle"));
+    const dependencies = { agentManager: manager, agentStorage: storage, logger };
+    const archiving = archiveAgentCommand(dependencies, "agent-1");
+    expect(manager.archiveGuards).toEqual(["begin agent-1"]);
+    await archiving;
+    expect(manager.archiveGuards).toEqual(["begin agent-1", "end agent-1"]);
+
+    manager.liveAgents.set("agent-2", managedAgent("agent-2", "idle"));
+    manager.archiveBlocked = true;
+    await expect(archiveAgentCommand(dependencies, "agent-2")).rejects.toThrow(
+      "Unprotect to archive",
+    );
+    expect(manager.archiveGuards.slice(2)).toEqual(["begin agent-2", "end agent-2"]);
   });
 
   test("passes explicit Stop intent to the manager", async () => {
@@ -642,6 +663,44 @@ describe("agent lifecycle commands", () => {
     expect(manager.metadataUpdates).toHaveLength(1);
     expect(storage.records.get("parent-1")?.config?.attachedNodeIds).toEqual(["node_a"]);
   });
+
+  test.each(["live", "stored"] as const)(
+    "a %s chat-only thread takes no Nodes and can still let go of them",
+    async (state) => {
+      const storage = new FakeLifecycleAgentStorage();
+      const config = {
+        toolAccess: "none" as const,
+        attachedNodeIds: ["node_a"],
+        attachedNodeFingerprints: { node_a: "fp_a" },
+      };
+      storage.records.set("chat-1", { ...storedAgent("chat-1"), config });
+      const manager = new FakeLifecycleAgentManager(storage);
+      if (state === "live") {
+        storage.records.set("chat-1", storedAgent("chat-1"));
+        manager.liveAgents.set("chat-1", { ...managedAgent("chat-1", "idle"), config });
+      }
+      const executionNodes = {
+        listNodes: async () => [{ nodeId: "node_a", fingerprint: "fp_a_rotated" }],
+      };
+      const deps = { agentManager: manager, agentStorage: storage, executionNodes };
+
+      for (const change of [
+        { attachedNodeIds: ["node_a"] },
+        { primaryNodeId: "node_a" },
+        { repinNodeIds: ["node_a"] },
+      ]) {
+        expect(await updateAgentCommand(deps, { agentId: "chat-1", ...change })).toEqual({
+          accepted: false,
+          error: "Execution nodes cannot be attached to a chat-only thread.",
+        });
+      }
+      expect(manager.metadataUpdates).toHaveLength(0);
+
+      const cleared = { agentId: "chat-1", attachedNodeIds: [], primaryNodeId: null };
+      expect((await updateAgentCommand(deps, cleared)).accepted).toBe(true);
+      expect(manager.metadataUpdates).toHaveLength(1);
+    },
+  );
 
   test("silently drops stale already-attached removed Workers on update while rejecting newly requested unknown IDs (F3)", async () => {
     const storage = new FakeLifecycleAgentStorage();

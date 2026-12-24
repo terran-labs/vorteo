@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
+import { resolveLiveRevision } from "@/utils/live-revision";
 
 const PROBE_ID = "vorteo-boot-style-probe";
 
@@ -72,8 +73,9 @@ export function BootHandoff() {
     };
   }, []);
 
+  const bootNonce = __DEV__ ? resolveLiveRevision()?.bootNonce : undefined;
   return (
-    <div hidden aria-hidden="true">
+    <div hidden aria-hidden="true" data-live-boot={bootNonce}>
       <View nativeID={PROBE_ID} style={styles.probe} />
     </div>
   );

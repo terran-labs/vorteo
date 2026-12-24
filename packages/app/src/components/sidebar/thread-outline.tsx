@@ -19,7 +19,7 @@ import { usePendingArchiveAgentIds } from "@/hooks/use-archive-agent";
 import { useActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
 import { useSidebarFocus } from "@/sidebar-focus/context";
 import { useSessionStore } from "@/stores/session-store";
-import { hoverGroup, hoverStyle, hoverSurface, rowSurface } from "@/styles/hover";
+import { framedHoverSurface, hoverGroup, hoverStyle, rowSurface } from "@/styles/hover";
 import { useIsDockedChrome } from "@/appearance/shape";
 import type { Theme } from "@/styles/theme";
 import { navigateToAgent } from "@/utils/navigate-to-agent";
@@ -30,6 +30,7 @@ import { SIDEBAR_INDENT_UNIT, SIDEBAR_ROW_INSET, sidebarIndentStyle } from "./in
 import { SIDEBAR_LEADING_HOVER_GROUP, SidebarLeadingSlot } from "./leading-slot";
 import {
   EMPTY_ROOT_SUBAGENT_SUMMARY,
+  NO_OPEN_THREAD,
   buildWorkspaceSubagentTree,
   sameRootSubagentSummary,
   resolveThreadLineOutline,
@@ -51,9 +52,6 @@ const mutedColor = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 const warningColor = (theme: Theme) => ({ color: theme.colors.statusWarning });
 const dangerColor = (theme: Theme) => ({ color: theme.colors.statusDanger });
 const SELECTED = { selected: true } as const;
-const NO_ANCESTORS: ReadonlySet<string> = new Set();
-
-const NO_OPEN_THREAD: OpenThread = { agentId: null, ancestorIds: NO_ANCESTORS };
 
 /**
  * Which of a workspace's threads is on screen. Only outlined thread lines call this; the stock
@@ -565,7 +563,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   railWrapperDocked: { borderRadius: 0, overflow: "visible" },
   railWrapperFlush: { paddingRight: 0 },
-  rowHoverable: hoverSurface(theme.colors.surfaceSidebar, theme.colors.surfaceSidebarHover),
+  rowHoverable: framedHoverSurface(theme.colors.surfaceSidebar, theme.colors.surfaceSidebarHover),
   rowSelected: {
     backgroundColor: theme.colors.surfaceSidebarSelected,
     ...rowSurface(theme.colors.surfaceSidebarSelected),

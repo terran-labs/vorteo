@@ -1016,6 +1016,35 @@ describe("createSubagentsForParentSelector", () => {
     expect(select(useSessionStore.getState())).toBe(before);
   });
 
+  it("renews only the changed row, and off screen waits until it is shown again", () => {
+    setAgents([
+      makeAgent({ id: "parent" }),
+      makeAgent({ id: "child-a", parentAgentId: "parent" }),
+      makeAgent({ id: "child-b", parentAgentId: "parent" }),
+    ]);
+    const rename = (title: string) =>
+      useSessionStore
+        .getState()
+        .setAgents(SERVER_ID, (current) =>
+          new Map(current).set(
+            "child-b",
+            makeAgent({ id: "child-b", parentAgentId: "parent", title }),
+          ),
+        );
+    const select = createSubagentsForParentSelector(params, EMPTY_PENDING_ARCHIVE_IDS);
+    const before = select(useSessionStore.getState());
+
+    rename("Renamed");
+    const after = select(useSessionStore.getState());
+    expect(after.map((row) => row.title)).toEqual(["Agent", "Renamed"]);
+    expect(after[0]).toBe(before[0]);
+
+    rename("Renamed while hidden");
+    expect(select(useSessionStore.getState(), false)).toBe(after);
+    const shown = select(useSessionStore.getState(), true);
+    expect(shown.map((row) => row.title)).toEqual(["Agent", "Renamed while hidden"]);
+  });
+
   it("applies the pending archive ids it was created with", () => {
     setAgents([
       makeAgent({ id: "parent" }),

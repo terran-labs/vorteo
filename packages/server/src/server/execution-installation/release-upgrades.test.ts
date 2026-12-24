@@ -1020,6 +1020,34 @@ test.each(["cancel", "nonlaunch"])(
   },
 );
 
+test("cancelling an installer that is still taking its hold releases the Host at once", async () => {
+  const saving = Promise.withResolvers<void>();
+  const saved = Promise.withResolvers<boolean>();
+  const release = vi.fn(async () => {
+    // The Host ends an unfinished save when it hears of the cancellation.
+    saved.reject(new Error("This restart was cancelled"));
+    return true;
+  });
+  const fake = fakePorts({ directHost: true });
+  fake.ports.installerTurns.holdInstallerTurns = () => {
+    saving.resolve();
+    return saved.promise;
+  };
+  fake.ports.installerTurns.releaseInstallerTurns = release;
+  const pipeline = new InstallationUpgrades(journal, fake.ports);
+  const request = await pipeline.request("release-26.10.3000");
+  pipeline.decide(request.id, request.revision, "approve-after-work");
+  const draining = pipeline.drain();
+  await saving.promise;
+  await pipeline.cancelRunning(request.id, "owner");
+  expect(release).toHaveBeenCalledWith(expect.any(String), "cancelled");
+  await draining;
+  await pipeline.drain();
+  expect(pipeline.list()[0].status).toBe("cancelled");
+  expect(journal.read()[0]?.installerHold).toBeUndefined();
+  expect(fake.calls).not.toContain("host-request");
+});
+
 test("Host wait refuses Dev deferral and requires new approval on expiry", async () => {
   const fake = fakePorts({ directHost: true, busy: async () => "busy", waitLimit: () => "off" });
   const upgrades = new InstallationUpgrades(journal, fake.ports);

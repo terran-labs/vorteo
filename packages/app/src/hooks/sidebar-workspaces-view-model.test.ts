@@ -739,6 +739,19 @@ describe("deriveSidebarLoadingState", () => {
     });
   });
 
+  it("does not wait for a Host that cannot be reached once another has loaded", () => {
+    const load = (hydratedServerIds: string[]) =>
+      deriveSidebarLoadingState({
+        isActive: true,
+        serverIds: ["home", "garage"],
+        hydratedServerIds,
+        unreachedServerIds: ["garage"],
+        hasProjects: false,
+      }).isInitialLoad;
+    expect(load([])).toBe(true);
+    expect(load(["home"])).toBe(false);
+  });
+
   it("short-circuits to idle when inactive", () => {
     expect(
       deriveSidebarLoadingState({

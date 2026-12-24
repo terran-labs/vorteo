@@ -2625,6 +2625,10 @@ export class InstallationRestarts {
     };
     this.replace(next);
     this.candidateChecks.get(job.id)?.abort();
+    // The current pass may be waiting for this job's save, and only a later pass releases finished
+    // holds. Release now, which also ends that save. A lost release is retried by a later pass.
+    if (next.continuationCaptureRequested && (this.running || this.preparing))
+      void this.releaseHoldNow(job.id);
     return { ...next };
   }
 

@@ -10,12 +10,14 @@ category: Orchestration
 
 Skills give your agents reusable instructions for delegation, handoffs, and reviews. You can also [ask for these workflows directly](/docs/orchestration-workflows) without installing skills.
 
-| Skill              | Use it to                                                            |
-| ------------------ | -------------------------------------------------------------------- |
-| `/paseo`           | Look up how to manage agents, workspaces, schedules, and heartbeats. |
-| `/paseo-handoff`   | Transfer a task and its context to another agent.                    |
-| `/paseo-committee` | Get two independent analyses of a difficult problem.                 |
-| `/paseo-advisor`   | Get a second opinion on your current work.                           |
+| Skill                | Use it to                                                            |
+| -------------------- | -------------------------------------------------------------------- |
+| `/paseo`             | Look up how to manage agents, workspaces, schedules, and heartbeats. |
+| `/paseo-handoff`     | Transfer a task and its context to another agent.                    |
+| `/paseo-committee`   | Get two independent analyses of a difficult problem.                 |
+| `/paseo-advisor`     | Get a second opinion on your current work.                           |
+| `/paseo-coordinator` | Lead work that spans several threads.                                |
+| `/vorteo-drawing`    | Make option pictures, mockups and Before/After comparisons.          |
 
 ## Installation
 
@@ -55,3 +57,15 @@ Get another agent's judgment on a design, diff, or question. The skill chooses a
 > /paseo-advisor did I miss anything in this migration plan?
 
 The advisor returns a second opinion without editing files.
+
+## `/paseo-coordinator`, Coordinator
+
+Lead work that spans several threads. The skill gives each thread a complete brief and its own files, answers technical questions itself, and passes the decisions that are yours to the Open questions card.
+
+> /paseo-coordinator split the settings redesign between a designer, two builders and a reviewer
+
+## `/vorteo-drawing`, Drawings and mockups
+
+Make pictures that show a change at a glance: one per option, Before next to After, with realistic example data inside the mocked screen and all comments outside it.
+
+> /vorteo-drawing show me three ways to lay out the filter bar

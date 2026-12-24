@@ -74,8 +74,7 @@ export function createPreviewTools(
     {
       name: "clear_artifacts",
       title: "Clear outdated artifacts",
-      description:
-        "Clear stale artifacts from this thread or workspace. Set includeLiveUrls to also clear previews.",
+      description: "Clear stale artifacts from this thread or workspace.",
       inputSchema: ClearArtifactsSchema,
       handler: async (input) => {
         if (!callerAgentId?.trim()) throw new Error("An agent-scoped caller identity is required");

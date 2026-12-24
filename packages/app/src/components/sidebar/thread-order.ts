@@ -1,7 +1,7 @@
 import { useMemo } from "react";
 import { useLayoutSetting } from "@/layout-settings/use-layout-setting";
 import type { LayoutSettingWord } from "@/layout-settings/registry";
-import { useStoreWithEqualityFn } from "zustand/traditional";
+import { shallow } from "zustand/shallow";
 import type { SidebarGroupMode } from "@/stores/sidebar-view-store";
 import { useSessionStore, type Agent } from "@/stores/session-store";
 import {
@@ -164,6 +164,40 @@ function sameTimestampsMap(
   return true;
 }
 
+/**
+ * The threads' times, read from the session store. Every write to the store runs this, up to twenty
+ * times a second while a thread writes, so it reads the threads again only when a host's threads or,
+ * where `readsActivity`, the last activity were replaced.
+ */
+function threadTimesSelector(threads: readonly OrderedThread[], readsActivity: boolean) {
+  const serverIds = [...new Set(threads.map((thread) => thread.serverId))];
+  let sources: readonly unknown[] = [];
+  let times = EMPTY_TIMESTAMPS_MAP;
+  return (
+    state: ReturnType<typeof useSessionStore.getState>,
+  ): ReadonlyMap<string, ThreadOrderTimestamps> => {
+    const current = [
+      readsActivity ? state.agentLastActivity : null,
+      ...serverIds.map((serverId) => state.sessions[serverId]?.agents),
+    ];
+    if (shallow(sources, current)) return times;
+    sources = current;
+    const next = new Map<string, ThreadOrderTimestamps>();
+    for (const { serverId, row } of threads) {
+      const read = extractThreadOrderTimestamps(
+        row,
+        state.sessions[serverId]?.agents.get(row.agentId),
+        readsActivity ? state.agentLastActivity.get(row.agentId) : null,
+      );
+      next.set(row.agentId, readsActivity ? read : { ...read, recentActivityMs: read.createdAtMs });
+    }
+    if (!sameTimestampsMap(times, next)) times = next;
+    return times;
+  };
+}
+
+const selectNoTimes = () => EMPTY_TIMESTAMPS_MAP;
+
 export function useThreadRowsInOrder(
   serverId: string,
   rows: readonly WorkspaceThreadRow[],
@@ -172,21 +206,17 @@ export function useThreadRowsInOrder(
   const mode = useSidebarThreadOrderStore((state) =>
     layout === "newest" ? state.mode : "created",
   );
-  const timestampsByAgentId = useStoreWithEqualityFn(
-    useSessionStore,
-    (state) => {
-      if (layout === "urgency" || rows.length <= 1) return EMPTY_TIMESTAMPS_MAP;
-      const agents = state.sessions[serverId]?.agents;
-      const map = new Map<string, ThreadOrderTimestamps>();
-      for (const row of rows) {
-        const agent = agents?.get(row.agentId);
-        const liveLastActivity = state.agentLastActivity.get(row.agentId);
-        map.set(row.agentId, extractThreadOrderTimestamps(row, agent, liveLastActivity));
-      }
-      return map;
-    },
-    sameTimestampsMap,
+  const selectTimes = useMemo(
+    () =>
+      layout === "urgency" || rows.length <= 1
+        ? selectNoTimes
+        : threadTimesSelector(
+            rows.map((row) => ({ serverId, row })),
+            mode === "recent",
+          ),
+    [layout, mode, rows, serverId],
   );
+  const timestampsByAgentId = useSessionStore(selectTimes);
 
   return useMemo(
     () => orderWorkspaceThreadRows({ rows, mode, timestampsByAgentId, layout }),
@@ -213,26 +243,14 @@ export type ThreadOrder = (
 export function useThreadOrder(threads: readonly OrderedThread[]): ThreadOrder | undefined {
   const newest = useLayoutSetting("threadOrder") === "newest";
   const mode = useSidebarThreadOrderStore((state) => (newest ? state.mode : "created"));
-  const timestampsByAgentId = useStoreWithEqualityFn(
-    useSessionStore,
-    (state) => {
-      if (!newest || threads.length <= 1) return EMPTY_TIMESTAMPS_MAP;
-      const map = new Map<string, ThreadOrderTimestamps>();
-      for (const { serverId, row } of threads) {
-        const times = extractThreadOrderTimestamps(
-          row,
-          state.sessions[serverId]?.agents.get(row.agentId),
-          state.agentLastActivity.get(row.agentId),
-        );
-        map.set(
-          row.agentId,
-          mode === "recent" ? times : { ...times, recentActivityMs: times.createdAtMs },
-        );
-      }
-      return map;
-    },
-    sameTimestampsMap,
+  const selectTimes = useMemo(
+    () =>
+      newest && threads.length > 1
+        ? threadTimesSelector(threads, mode === "recent")
+        : selectNoTimes,
+    [mode, newest, threads],
   );
+  const timestampsByAgentId = useSessionStore(selectTimes);
   return useMemo(() => {
     if (!newest) return undefined;
     const compare = compareThreadRows(mode, timestampsByAgentId);

@@ -11,9 +11,11 @@ import {
 import { collectDashboardSources } from "./dashboard-sources.js";
 import { createNewsletterAudienceCollector } from "./dashboard-newsletter-audience.js";
 import { createDashboardIntervalUsage } from "./dashboard-usage.js";
+import { detectReleaseInstallationType } from "./installation-type-runtime.js";
 import { loadPersistedConfig } from "./persisted-config.js";
 import { isRestartHoldError, RestartHoldError } from "./agent/restart-hold.js";
 import { createProseQuestionExtractor } from "./agent/questions/prose-extractor.js";
+import { readQuestionExtractionFile } from "./agent/questions/extraction-file.js";
 import { BlockedTaskReviewService } from "./agent/task-checklist/review-service.js";
 import { ChecklistWakeService } from "./agent/task-checklist/wake-service.js";
 import { AccountQuotaGate } from "./agent/usage-limit/account-quota-gate.js";
@@ -920,6 +922,10 @@ export async function createPaseoDaemon(
     ),
     // Kept outside config.json; see usage-rollover-file.ts.
     usageRollover: await readUsageRolloverFile(config.paseoHome, (message) => logger.warn(message)),
+    // Kept outside config.json; see questions/extraction-file.ts.
+    questionExtraction: await readQuestionExtractionFile(config.paseoHome, (message) =>
+      logger.warn(message),
+    ),
   };
   const speechService = createSpeechService({
     logger,
@@ -1548,6 +1554,7 @@ export async function createPaseoDaemon(
     registry: agentStorage,
     appendSystemPrompt: config.appendSystemPrompt,
     ownerTimeZone: effectiveTimeZoneName(config.timeZone),
+    installationType: await detectReleaseInstallationType(),
     onWorkspaceStateMayHaveChanged: ({ cwd }) => {
       workspaceGitService.onWorkspaceStateMayHaveChanged(cwd);
     },
@@ -1559,8 +1566,6 @@ export async function createPaseoDaemon(
   });
   agentManager.setProseQuestionExtractor(
     createProseQuestionExtractor({
-      // Off by default (opt-in) unless the daemon config sets `questionExtraction.enabled` to true.
-      isEnabled: () => daemonConfigStore.get().questionExtraction?.enabled === true,
       agentManager,
       providerSnapshotManager,
       readDaemonConfig: () => daemonConfigStore.get(),
@@ -1961,6 +1966,9 @@ export async function createPaseoDaemon(
     emitWorkspaceUpdateForCwd: emitWorkspaceUpdateForCwdExternal,
     emitWorkspaceUpdateForWorkspaceId: async (workspaceId) => {
       await emitWorkspaceUpdatesExternal([workspaceId]);
+    },
+    renameWorkspaceFolder: async (workspace, name) => {
+      await wsServer?.renameWorkspaceFolder(workspace, name);
     },
     logger,
   });

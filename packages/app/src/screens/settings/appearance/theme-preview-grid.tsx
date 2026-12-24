@@ -28,6 +28,8 @@ import { InterfaceZoomControl } from "./interface-zoom-control";
 
 const previewDataset = { ptheme: true };
 
+const DOT_SIZE = 20;
+
 // Freed's bubble geometry: resting pills lift on hover, and the selected
 // theme stands as a circle-like capsule that fills the row height.
 function bubbleHeight(selected: boolean, lifted: boolean, compact: boolean): number {
@@ -106,6 +108,8 @@ const BUILTIN_THEME_PILLS = APPEARANCE_DEFINITIONS.map(builtinThemePill);
 
 interface ThemePreviewCardProps {
   compact?: boolean;
+  /** Shows the theme's name beside a dot, instead of a bubble that names itself on hover. */
+  named: boolean;
   pill: ThemePill;
   selected: boolean;
   /** The one radio Tab reaches: the checked one, or the first when none is checked. */
@@ -121,6 +125,7 @@ function ThemePreviewCard({
   pending,
   onCommit,
   compact: forceCompact,
+  named,
 }: ThemePreviewCardProps) {
   const preview = useThemePreview();
   const touch = useVortonTouch();
@@ -183,7 +188,7 @@ function ThemePreviewCard({
     onCommit(pill.previewTarget);
   }, [clearTimer, onCommit, pill.previewTarget]);
   const compact = forceCompact || width < 640;
-  const swatchHeight = bubbleHeight(selected, lifted, compact);
+  const swatchHeight = named ? DOT_SIZE : bubbleHeight(selected, lifted, compact);
   const accessibilityState = useMemo(
     () => ({ checked: selected, disabled: pending }),
     [pending, selected],
@@ -195,9 +200,10 @@ function ThemePreviewCard({
   const fillStyle = useMemo(
     () => [
       styles.swatch,
+      named && styles.dot,
       {
         height: swatchHeight,
-        borderColor: selected ? pill.ringColor : "rgba(255,255,255,0.42)",
+        borderColor: named || selected ? pill.ringColor : "rgba(255,255,255,0.42)",
         opacity: selected || lifted ? 1 : 0.9,
       },
       inlineUnistylesStyle({
@@ -206,12 +212,20 @@ function ThemePreviewCard({
           ? {
               backgroundImage: pill.previewGradient,
               transform: [{ scale: lifted ? 1.05 : 1 }],
-              boxShadow: bubbleShadow(selected, lifted, pill.ringColor),
+              boxShadow: named ? undefined : bubbleShadow(selected, lifted, pill.ringColor),
             }
           : {}),
       }),
     ],
-    [lifted, pill.backgroundColor, pill.previewGradient, pill.ringColor, selected, swatchHeight],
+    [
+      lifted,
+      named,
+      pill.backgroundColor,
+      pill.previewGradient,
+      pill.ringColor,
+      selected,
+      swatchHeight,
+    ],
   );
   // Button children are text. Keep graphics outside that wrapper so native text
   // layout cannot squeeze the swatch width.
@@ -234,9 +248,22 @@ function ThemePreviewCard({
     ),
     [fillStyle, measure, pill.artworkAppearance, pill.testIdSuffix, surfaceWidth, swatchHeight],
   );
+  const content = useMemo(
+    () =>
+      named ? (
+        <View style={styles.namedRow}>
+          {swatch}
+          <Text style={styles.name}>{pill.name}</Text>
+        </View>
+      ) : (
+        swatch
+      ),
+    [named, pill.name, swatch],
+  );
+  const namedCard = selected ? styles.namedCardSelected : styles.namedCard;
   return (
     <View
-      style={styles.hoverTarget}
+      style={named ? styles.namedTarget : styles.hoverTarget}
       onPointerEnter={enter}
       onPointerLeave={leave}
       dataSet={previewDataset}
@@ -245,7 +272,7 @@ function ThemePreviewCard({
         <TooltipTrigger asChild>
           <Button
             variant="ghost"
-            style={styles.card}
+            style={named ? namedCard : styles.card}
             onPress={commit}
             onFocus={focus}
             onBlur={blur}
@@ -256,7 +283,7 @@ function ThemePreviewCard({
             aria-checked={selected}
             tabIndex={tabStop ? 0 : -1}
             testID={`theme-preview-${pill.testIdSuffix}`}
-            trailing={swatch}
+            trailing={content}
           />
         </TooltipTrigger>
         <TooltipContent>
@@ -302,8 +329,13 @@ function moveRadioFocus(group: HTMLElement, event: KeyboardEvent) {
 
 export function ThemePreviewGrid({
   compact = false,
+  named = false,
   selectTheme,
-}: { compact?: boolean; selectTheme?: (action: () => void) => void } = {}) {
+}: {
+  compact?: boolean;
+  named?: boolean;
+  selectTheme?: (action: () => void) => void;
+} = {}) {
   const { t } = useTranslation();
   const previewing = useThemePreviewActive();
   const { settings, updateSettings } = useAppSettings();
@@ -374,7 +406,7 @@ export function ThemePreviewGrid({
   // Tab reaches the checked radio, or the first when none is checked.
   const tabStopKey = pills.some((pill) => pill.key === selectedKey) ? selectedKey : pills[0].key;
   return (
-    <View style={styles.controls}>
+    <View style={named ? styles.namedControls : styles.controls}>
       {/* Built-in and contributed themes in one row, as radios with arrow-key movement. */}
       <View
         ref={groupRef}
@@ -387,6 +419,7 @@ export function ThemePreviewGrid({
           <ThemePreviewCard
             key={pill.key}
             compact={compact}
+            named={named}
             pill={pill}
             selected={pill.key === selectedKey}
             tabStop={pill.key === tabStopKey}
@@ -457,5 +490,32 @@ const styles = StyleSheet.create((theme) => ({
     borderRadius: 20,
     backgroundColor: "rgba(255,255,255,0.22)",
   },
+  namedControls: { width: "100%", flexShrink: 1, gap: theme.spacing[3] },
+  namedTarget: { flexBasis: 132, flexGrow: 1, minWidth: 0 },
+  namedCard: {
+    minHeight: 44,
+    paddingHorizontal: theme.spacing[2],
+    borderRadius: theme.borderRadius.md,
+    // No hard outline on the standard themes; the chosen card keeps its accent ring and fill.
+    borderColor: theme.colors.controlBorder,
+    justifyContent: "flex-start",
+  },
+  namedCardSelected: {
+    minHeight: 44,
+    paddingHorizontal: theme.spacing[2],
+    borderRadius: theme.borderRadius.md,
+    borderColor: theme.colors.accent,
+    backgroundColor: theme.colors.accentSubtle,
+    justifyContent: "flex-start",
+  },
+  namedRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[2],
+    minWidth: 0,
+    flexShrink: 1,
+  },
+  name: { color: theme.colors.foreground, fontSize: theme.fontSize.sm, flexShrink: 1 },
+  dot: { width: DOT_SIZE },
   error: { color: theme.colors.statusDanger, padding: 12 },
 }));

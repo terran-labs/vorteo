@@ -770,6 +770,16 @@ describe("service principals", () => {
       await expect(routed.runOwnerCommand(agent.id, refused)).resolves.toEqual(
         expect.objectContaining({ accepted: false, refusalCode: "direct_connection_only" }),
       );
+      // The launch self-test can start a real thread, so it is admitted by the same rule. A
+      // refused caller is told nothing about the thread, not even its verdict.
+      const launchRefused = (refusalCode: string) =>
+        expect.objectContaining({ ok: false, refusalCode, stage: null, message: null });
+      await expect(
+        local.checkAgentLaunch({ callerAgentId: agent.id, start: true }),
+      ).resolves.toEqual(launchRefused("owner_app_only"));
+      await expect(routed.checkAgentLaunch({ callerAgentId: agent.id })).resolves.toEqual(
+        launchRefused("direct_connection_only"),
+      );
       await expect(service.runOwnerCommand(agent.id, refused)).rejects.toThrow(/not authorized/);
       // A "!" line, or a copy of the daemon's own record, sent as a message is text for the
       // agent: the daemon runs nothing and the thread shows no command of the owner's.

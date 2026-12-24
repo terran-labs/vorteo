@@ -37,7 +37,7 @@ see [Connected hosts](connected-hosts.md#ownership-and-authority).
 
 Remote Node management (`nodes.*`, gated on `server_info.features.executionNodes`) maps to
 `daemon.read` (`nodes.list`, `nodes.refresh`, `nodes.audit.list`), `tunnel.manage`
-(`nodes.pair.create`, `nodes.register`, `nodes.remove`), and `daemon.manage` (`nodes.drain`).
+(`nodes.pair.create`, `nodes.register`, `nodes.remove`, `nodes.rename`), and `daemon.manage` (`nodes.drain`).
 None of the `nodes.*` operations are admitted for read-only service principals. On the Node side,
 each linked Host is further bounded by its local non-escalatable execution profile; see
 [Vorteo Nodes](nodes.md#6-execution-profiles-os-account-isolation-and-host-confinement).

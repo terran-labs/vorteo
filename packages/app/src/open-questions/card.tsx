@@ -81,6 +81,13 @@ import {
 import { QuestionDescription } from "./question-description";
 import { QuestionMetaStrip, type QuestionPositionBadge } from "./question-meta";
 import { collapseThreadOpenQuestions } from "./single-slot";
+import type { SubThreadQuestions } from "./global-model";
+import {
+  SubThreadOpenQuestions,
+  subThreadAnswered,
+  subThreadModalEntries,
+  useSubThreadQuestions,
+} from "./sub-thread-questions";
 
 const EMPTY_QUESTIONS: AgentQuestion[] = [];
 const EMPTY_TASKS: TodoEntry[] = [];
@@ -169,7 +176,13 @@ export function OpenQuestionsCard({ serverId, agentId }: { serverId: string; age
   }, [agentId, readOnly, serverId, triageQuestions]);
   const disclosureTrackerRef = useRef<QuestionDisclosureTracker | null>(null);
   const [autoCollapseNonce, setAutoCollapseNonce] = useState(0);
-  const activeOpenCount = groups.open.length + triageQuestions.length;
+  // Threads beneath this one lend their questions, so one waiting there opens this card too.
+  const subThreads = useSubThreadQuestions(serverId, agentId);
+  const subOpenCount = useMemo(
+    () => subThreads.reduce((count, thread) => count + thread.open.length, 0),
+    [subThreads],
+  );
+  const activeOpenCount = groups.open.length + triageQuestions.length + subOpenCount;
   // Auto-minimize when arriving on a thread with 0 open questions OR when the last open question
   // finishes (`> 0 -> 0`), and auto-expand when open questions are waiting (`0 -> > 0` or arrival
   // with open questions).
@@ -188,7 +201,8 @@ export function OpenQuestionsCard({ serverId, agentId }: { serverId: string; age
       setExpanded(true);
     }
   }, [activeOpenCount, agent, agentId, serverId, setExpanded, supported]);
-  if (!supported || open.length + visibleTriage.length + groups.answered.length === 0) {
+  const ownCount = open.length + visibleTriage.length + groups.answered.length;
+  if (!supported || ownCount + subThreads.length === 0) {
     return null;
   }
   return (
@@ -203,6 +217,8 @@ export function OpenQuestionsCard({ serverId, agentId }: { serverId: string; age
       allOpen={groups.open}
       triageQuestions={visibleTriage}
       answered={groups.answered}
+      subThreads={subThreads}
+      subOpenCount={subOpenCount}
       tasks={tasks}
       readOnly={readOnly}
       forgeContext={forgeContext}
@@ -221,6 +237,8 @@ function OpenQuestionsContent({
   allOpen,
   triageQuestions,
   answered,
+  subThreads,
+  subOpenCount,
   tasks,
   readOnly,
   forgeContext,
@@ -235,6 +253,9 @@ function OpenQuestionsContent({
   allOpen: AgentQuestion[];
   triageQuestions: AgentQuestion[];
   answered: AgentQuestion[];
+  /** Threads beneath this one with questions; theirs follow this thread's own. */
+  subThreads: readonly SubThreadQuestions[];
+  subOpenCount: number;
   tasks: TodoEntry[];
   readOnly: boolean;
   forgeContext?: QuestionForgeContext | null;
@@ -274,7 +295,7 @@ function OpenQuestionsContent({
     pendingId: dismissingId,
     dismiss,
   } = useQuestionDismiss(serverId, agentId, readOnly);
-  const modalEntries = useMemo<ExpandedQuestionEntry[]>(
+  const ownModalEntries = useMemo<ExpandedQuestionEntry[]>(
     () =>
       allOpen.map((question) => ({
         key: question.id,
@@ -312,8 +333,23 @@ function OpenQuestionsContent({
       tasks,
     ],
   );
+  // The full view lists sub-thread questions after this thread's own, and every answered one.
+  const modalEntries = useMemo(
+    () => [...ownModalEntries, ...subThreadModalEntries(serverId, subThreads, closeModal)],
+    [closeModal, ownModalEntries, serverId, subThreads],
+  );
+  const lent = useMemo(() => subThreadAnswered(subThreads), [subThreads]);
+  const allAnswered = useMemo(
+    () =>
+      lent.answered.length > 0
+        ? [...answered, ...lent.answered].sort((left, right) =>
+            (right.answeredAt ?? "").localeCompare(left.answeredAt ?? ""),
+          )
+        : answered,
+    [answered, lent.answered],
+  );
+  const unansweredCount = open.length + triageQuestions.length + subOpenCount;
   const summary = useMemo<CardHeaderSummary>(() => {
-    const unansweredCount = open.length + triageQuestions.length;
     if (unansweredCount > 0) {
       return {
         pills: [
@@ -329,11 +365,11 @@ function OpenQuestionsContent({
       };
     }
     return { pills: [], accessibilityLabel: "0 open questions" };
-  }, [open.length, triageQuestions.length]);
+  }, [unansweredCount]);
   const triage = useMemo(() => <CardTriageStrip summary={summary} />, [summary]);
   // With nothing waiting there is nothing to unfold: the heading stays, without arrow. Answered
   // questions stay reachable through a quiet heading button that opens the full view on them.
-  const hasUnanswered = open.length + triageQuestions.length > 0;
+  const hasUnanswered = unansweredCount > 0;
   const bodyVisible = expanded && hasUnanswered;
   let headingAction: ReactNode = null;
   if (hasUnanswered) {
@@ -347,16 +383,16 @@ function OpenQuestionsContent({
         testID="open-questions-expand"
       />
     );
-  } else if (answered.length > 0) {
+  } else if (allAnswered.length > 0) {
     headingAction = (
       <TaskCardAction
         onPress={openModal}
-        accessibilityLabel={`Show ${answered.length} answered ${
-          answered.length === 1 ? "question" : "questions"
+        accessibilityLabel={`Show ${allAnswered.length} answered ${
+          allAnswered.length === 1 ? "question" : "questions"
         }`}
         testID="open-questions-answered-open"
       >
-        {`Answered (${answered.length})`}
+        {`Answered (${allAnswered.length})`}
       </TaskCardAction>
     );
   }
@@ -414,6 +450,14 @@ function OpenQuestionsContent({
                   readOnly={readOnly}
                 />
               ))}
+              {subThreads.map((thread, index) => (
+                <SubThreadOpenQuestions
+                  key={thread.agentId}
+                  serverId={serverId}
+                  thread={thread}
+                  first={index === 0 && open.length + triageQuestions.length === 0}
+                />
+              ))}
               {answered.length > 0 ? (
                 <AnsweredQuestions
                   serverId={serverId}
@@ -431,7 +475,8 @@ function OpenQuestionsContent({
         onClose={closeModal}
         serverId={serverId}
         entries={modalEntries}
-        answered={answered}
+        answered={allAnswered}
+        answeredOrigins={lent.origins}
         answeredOpen={!hasUnanswered}
         initialFocusedKey={focusedId}
       />
@@ -737,20 +782,23 @@ export function OpenQuestion({
       accessibilityState={highlighted ? HIGHLIGHTED_STATE : undefined}
     >
       {context}
-      <QuestionMetaStrip question={question} position={position} testIDPrefix={testIDPrefix} />
-      <QuestionReviewTrail question={question} testIDPrefix={testIDPrefix} />
-      <LinkedText selectable={isNative || undefined} style={styles.title} shorthand={shorthand}>
-        {question.question}
-      </LinkedText>
-      <QuestionForgeLinks links={forgeLinks} testIDPrefix={testIDPrefix} />
-      <QuestionDescription
-        why={question.why}
-        shorthand={shorthand}
-        testID={`${testIDPrefix}-why-${question.id}`}
-      />
-      {blocks.length > 0 ? (
-        <BlockedTasks blocks={blocks} onShowTasks={onShowTasks} testIDPrefix={testIDPrefix} />
-      ) : null}
+      {/* The words keep a readable line in a wide view; everything else uses the full width. */}
+      <View style={styles.prose}>
+        <QuestionMetaStrip question={question} position={position} testIDPrefix={testIDPrefix} />
+        <QuestionReviewTrail question={question} testIDPrefix={testIDPrefix} />
+        <LinkedText selectable={isNative || undefined} style={styles.title} shorthand={shorthand}>
+          {question.question}
+        </LinkedText>
+        <QuestionForgeLinks links={forgeLinks} testIDPrefix={testIDPrefix} />
+        <QuestionDescription
+          why={question.why}
+          shorthand={shorthand}
+          testID={`${testIDPrefix}-why-${question.id}`}
+        />
+        {blocks.length > 0 ? (
+          <BlockedTasks blocks={blocks} onShowTasks={onShowTasks} testIDPrefix={testIDPrefix} />
+        ) : null}
+      </View>
       <QuestionAnswerControls
         serverId={serverId}
         question={question}
@@ -955,11 +1003,14 @@ export function TriageQuestionItem({
 export function AnsweredQuestions({
   serverId,
   answered,
+  origins,
   visible,
   onToggle,
 }: {
   serverId?: string;
   answered: readonly AgentQuestion[];
+  /** The asking thread's title, by question id, for answers lent by a thread beneath. */
+  origins?: ReadonlyMap<string, string>;
   visible: boolean;
   onToggle: () => void;
 }) {
@@ -979,12 +1030,18 @@ export function AnsweredQuestions({
       {visible
         ? answered.map((question) => {
             const supervisor = supervisorAnswerLabel(question);
+            const origin = origins?.get(question.id);
             return (
               <View
                 key={question.id}
                 style={[styles.question, taskCardStyles.proseInset]}
                 testID={`answered-question-${question.id}`}
               >
+                {origin ? (
+                  <Text selectable={isNative || undefined} style={styles.meta} numberOfLines={1}>
+                    {`From ${origin}`}
+                  </Text>
+                ) : null}
                 <LinkedText selectable={isNative || undefined} style={styles.answeredTitle}>
                   {question.question}
                 </LinkedText>
@@ -1019,6 +1076,7 @@ const HIGHLIGHTED_STATE = { selected: true };
 
 const styles = StyleSheet.create((theme) => ({
   question: { gap: theme.spacing[1.5], paddingVertical: theme.spacing[2] },
+  prose: { gap: theme.spacing[1.5], width: "100%", maxWidth: 760 },
   highlighted: { backgroundColor: theme.colors.accentSubtle },
   title: {
     color: theme.colors.foreground,

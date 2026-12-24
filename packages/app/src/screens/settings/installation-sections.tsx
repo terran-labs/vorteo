@@ -116,7 +116,7 @@ export function InstallationSettingsContent({
       );
     case "metadata":
       return (
-        <InstallationSettingsStatus title="Metadata">
+        <InstallationSettingsStatus title="Auto-name threads">
           {/* The Agents section's one Advanced group holds both rarely changed controls. */}
           <TerminalAgentHooksSection serverId={serverId} />
           <MetadataGenerationPage serverId={serverId} />
