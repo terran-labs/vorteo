@@ -155,7 +155,7 @@ export class ProviderResetService {
           providerId,
           session,
           claimed && applied ? withoutSpentCredit(snapshot, operation?.creditId) : snapshot,
-        ),
+        ).catch(() => null),
       );
       const unlocked = applied
         ? await this.unlockThreads(providerId, accountId, credited)

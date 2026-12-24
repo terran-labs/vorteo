@@ -11,9 +11,6 @@ import {
 } from "../account-pool/model-windows.js";
 import { stopEndedEarly, type UsageStop } from "./early-reset.js";
 
-/** Stops remembered per bucket for the early-reset check; repeats of one limit add nothing. */
-const MAX_REMEMBERED_STOPS = 8;
-
 /** Fallback hold duration when a usage stop reports no reset timestamp. */
 export const USAGE_LIMIT_UNKNOWN_RESET_MS = 60 * 60 * 1000;
 /** Grace period after a reported reset timestamp to match `UsageLimitResumeService`. */
@@ -244,7 +241,10 @@ export class AccountQuotaGate {
       claudeModelFamily: stop.usageLimit?.claudeModelFamily,
     };
     const existing = this.liveStops.get(key);
-    const stops = [...(existing?.stops ?? []), latest].slice(-MAX_REMEMBERED_STOPS);
+    // One stop per window and model family, the newest: repeats of one limit take no extra slot.
+    const sameLimit = (earlier: UsageStop) =>
+      earlier.window === latest.window && earlier.claudeModelFamily === latest.claudeModelFamily;
+    const stops = [...(existing?.stops ?? []).filter((earlier) => !sameLimit(earlier)), latest];
     if (existing && existing.untilMs > untilMs) {
       this.liveStops.set(key, { ...existing, stops });
       return;

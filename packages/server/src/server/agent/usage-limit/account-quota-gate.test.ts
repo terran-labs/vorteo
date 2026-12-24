@@ -173,7 +173,8 @@ describe("AccountQuotaGate", () => {
         "claude-opus-5-6",
       );
     stop("seven_day", 4 * 24 * 60);
-    stop("five_hour", 3 * 60);
+    // Repeats of the session stop must not push the weekly one out.
+    for (let repeat = 0; repeat < 8; repeat += 1) stop("five_hour", 3 * 60);
     now += 15 * MINUTE;
     const reading = (ids: string[]) => ({
       ...makeUsage(
@@ -216,6 +217,16 @@ describe("AccountQuotaGate", () => {
     expect(returns(reading(11, 91))).toBe(false);
     expect(returns(reading(11, 0, 91))).toBe(false);
     expect(returns(reading(0, 0), leftAt)).toBe(false);
+    // Standing in after a reset of the weekly limit alone, the session value is still the old one.
+    const [session, weekly] = reading(3, 0).windows;
+    const marked = (window: ProviderUsage["windows"][number]) => ({ ...window, updating: true });
+    const standIn = (windows: ProviderUsage["windows"]) =>
+      returns(
+        { ...reading(3, 0), resetAppliedAt: reading(3, 0).fetchedAt, windows },
+        leftAt + 2 * MINUTE,
+      );
+    expect(standIn([session, marked(weekly)])).toBe(false);
+    expect(standIn([marked(session), marked(weekly)])).toBe(true);
     // A plan that lists its windows must show each: session room says nothing about the week.
     const codex = (windows: string[]) =>
       modelRecoveredSince(
