@@ -20,12 +20,16 @@ import {
   useActiveWorkspaceSelection,
   type ActiveWorkspaceSelection,
 } from "@/stores/navigation-active-workspace-store";
-import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
+import {
+  useWorkspaceLayoutStore,
+  useWorkspaceLayoutStoreHydrated,
+} from "@/stores/workspace-layout-store";
 import { parseHostAgentRouteFromPathname } from "@/utils/host-routes";
 import { buildWorkspaceTabPersistenceKey } from "@/workspace-tabs/model";
 import { drawnRowTop } from "./row-position";
 import { useFolderThreadFoldStore } from "./thread-fold-store";
 import {
+  noteOpenAtStart,
   openThread,
   useFoldedFolderAround,
   useOpenFolder,
@@ -69,10 +73,32 @@ function useOpenThread(
   return route === null ? null : { serverId: route.serverId, threadId: route.agentId };
 }
 
+/** The app's own start page and a Host's, `/h/<host>`: both go on to the last Space. */
+const START_PAGE = /^\/(?:h\/[^/]+\/?)?$/;
+
+/**
+ * The thread open now, and whether the app has found what was open last, which takes the saved
+ * tabs and a page past the start pages. Notes the thread open by then, as Focus stays for that one
+ * only. The app's frame calls this too: on a phone a thread can open long before the list is drawn.
+ */
+export function useNoteOpenAtStart() {
+  const pathname = usePathname();
+  const tabsRead = useWorkspaceLayoutStoreHydrated();
+  const selection = useActiveWorkspaceSelection();
+  const open = useOpenThread(selection);
+  const openKey = open === null ? null : treeThreadEntry(open.serverId, open.threadId);
+  const started = tabsRead && (selection !== null || !START_PAGE.test(pathname));
+  useLayoutEffect(() => {
+    if (started) useThreadReveal.setState((state) => noteOpenAtStart(state, openKey));
+  }, [openKey, started]);
+  return { selection, open, openKey, started };
+}
+
 /**
  * Shows a thread in the folder list when it opens, however it was opened: a sidebar row, a
  * question, a link or the restore at start. The folders above it are held open while it is on
- * screen, Focus steps aside when it would hide the thread, and the list brings its row into view.
+ * screen, Focus steps aside when it would hide the thread, unless it was open at start, and the
+ * list brings its row into view.
  * A helper without a row of its own is shown by the thread that started it.
  */
 export function useRevealOnOpen<T extends FolderViewThread>(input: {
@@ -87,9 +113,10 @@ export function useRevealOnOpen<T extends FolderViewThread>(input: {
   projectFolders: ReadonlyMap<string, string>;
   leaveFocus: () => void;
 }): void {
-  const { tree, ready, focusedFolderId, projectFolders } = input;
-  const selection = useActiveWorkspaceSelection();
-  const open = useOpenThread(selection);
+  const { tree, focusedFolderId, projectFolders } = input;
+  // Before the effects below, which ask whether the thread was open at start.
+  const { selection, open, openKey, started } = useNoteOpenAtStart();
+  const ready = input.ready && started;
   const serverId = open?.serverId ?? "";
   const threadId = open?.threadId ?? null;
   const ancestorIds = useActiveThreadAncestorIds(serverId, threadId);
@@ -133,9 +160,9 @@ export function useRevealOnOpen<T extends FolderViewThread>(input: {
       ? !threadHolds(focusedThread, key)
       : focused !== null && !folders.includes(focused);
     // The thread restored at start was not asked for, so a reload keeps the owner's Focus.
-    const restored = before.shown === null && requestId === null;
+    const restored = before.openAtStart === openKey && requestId === null;
     if (hidden && !restored) leaveFocus();
-  }, [key, requestId, ready]);
+  }, [key, openKey, requestId, ready]);
 
   // A file, a diff or a draft in front has no row; the open Space's folder stands for it.
   const spaceFolderId =

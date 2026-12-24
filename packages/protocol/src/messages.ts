@@ -498,6 +498,10 @@ export const MutableDaemonConfigSchema = z
     // model call that looks for questions asked in plain text at the end of a turn. Daemons that
     // can store the choice always report the key. Stored beside config.json, never in it.
     questionExtraction: z.object({ enabled: z.boolean() }).optional(),
+    // COMPAT(bypassApprovals): added December 2026; absent means the daemon has no such setting.
+    // Whether Vorteo answers Claude Code's removal prompt in Bypass mode when nothing in the
+    // command deletes. Stored beside config.json, never in it.
+    bypassApprovals: z.object({ enabled: z.boolean() }).optional(),
     browserTools: MutableBrowserToolsConfigSchema.default({ enabled: false }),
     providers: z.record(z.string(), MutableDaemonProviderConfigSchema).default({}),
     metadataGeneration: MutableMetadataGenerationConfigSchema.default({ providers: [] }),
@@ -574,6 +578,7 @@ export const MutableDaemonConfigPatchSchema = z
     mcp: z.object({ injectIntoAgents: z.boolean().optional() }).passthrough().optional(),
     usage: z.object({ enabled: z.boolean() }).optional(),
     questionExtraction: z.object({ enabled: z.boolean() }).optional(),
+    bypassApprovals: z.object({ enabled: z.boolean() }).optional(),
     browserTools: MutableBrowserToolsConfigSchema.partial().optional(),
     providers: z
       .record(z.string(), MutableDaemonProviderConfigSchema.partial().passthrough())
@@ -1145,6 +1150,16 @@ export const ProfileSwitchTimelineItemSchema = z.object({
   carryAbandoned: z.boolean().optional(),
   // Optional: older daemons and retained markers have no report.
   handoff: ProfileSwitchHandoffReportSchema.optional(),
+  // Optional: older daemons never report, and most switches keep every setting.
+  settingsNotKept: z
+    .array(
+      z.object({
+        kind: z.enum(["mode", "thinking", "feature"]),
+        id: z.string(),
+        label: z.string().optional(),
+      }),
+    )
+    .optional(),
 });
 
 // zod-aot 0.20.4 miscompiles this as a nested discriminated union by omitting
@@ -3289,6 +3304,10 @@ export const AgentProfileSwitchRequestMessageSchema = z.object({
   expectedSwitchId: z.string().optional(),
   dryRun: z.boolean().optional(),
   explanation: z.string().optional(),
+  // COMPAT(agentProfileSwitchStrictFeatures): added 2026-12-24. Refuse, instead of dropping, a
+  // feature that is on and that the target account does not offer. An older daemon strips it
+  // and refuses such a switch anyway, so no gate is needed.
+  strictFeatures: z.boolean().optional(),
   sourceScope: z
     .object({
       provider: z.string(),
@@ -3325,6 +3344,8 @@ export const AgentProfileSwitchResultSchema = z.object({
   auditError: z.string().optional(),
   /** Why the thread cannot switch, such as `busy` or `out-of-scope`. Open set of codes. */
   refusalCode: z.string().optional(),
+  /** Features that were on and that the new account does not offer; the switch turned them off. */
+  droppedFeatures: z.array(z.string()).optional(),
   /**
    * Present on dry-run results. `sourceEligible` means the source thread passed eligibility and
    * scope checks; the target account is not checked, and provider and settings fields are omitted.

@@ -99,6 +99,7 @@ vi.mock("@/workspace/lifecycle/system-membership", () => ({
 }));
 vi.mock("@/open-questions/workspace-count", () => ({
   useWorkspaceOpenQuestionCount: () => state.openQuestions,
+  useWorkspaceOldestQuestion: () => null,
 }));
 vi.mock("@/message-queue/workspace-queue-count", () => ({
   useWorkspaceQueueCount: () => state.queuedMessages,

@@ -3,6 +3,7 @@ const { resolve } = require("metro-resolver");
 const { FileStore } = require("metro-cache");
 const path = require("path");
 const { createHash } = require("node:crypto");
+const { withLeanLazyParts } = require("./metro-lazy-parts.cjs");
 
 const projectRoot = __dirname;
 const appNodeModulesRoot = path.resolve(projectRoot, "node_modules");
@@ -47,6 +48,7 @@ config.cacheVersion = [
   customWebPlatform,
   manifestKey,
 ].join(":");
+config.serializer.customSerializer = withLeanLazyParts(config.serializer.customSerializer);
 const defaultResolveRequest = config.resolver.resolveRequest ?? resolve;
 // Supplies the release notes module's text at bundle time; see the transformer for why.
 config.transformer.babelTransformerPath = require.resolve("./metro-babel-transformer.cjs");

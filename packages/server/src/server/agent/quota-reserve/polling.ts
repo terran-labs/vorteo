@@ -4,6 +4,7 @@ import type {
   ProviderUsageService,
   ProviderUsageListResult,
 } from "../../../services/quota-fetcher/service.js";
+import { isKeptReading } from "../../../services/quota-fetcher/last-good-readings.js";
 
 interface ReservePollingOptions {
   agentManager: AgentManager;
@@ -111,7 +112,9 @@ function observationForProvider(
 ) {
   const matches = result.providers.filter((usage) => usage.providerId === providerId);
   const usage = matches.length === 1 ? matches[0] : undefined;
-  const available = usage?.status === "available";
+  // The reserve guards spending: a reading kept through a failed check is no measurement for it,
+  // so a failed check holds the thread as it did before readings were kept.
+  const available = usage?.status === "available" && !isKeptReading(usage);
   return {
     windows: available ? usage.windows : [],
     requiredWindowIds: usage?.reserveWindowIds ?? [],

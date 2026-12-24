@@ -214,6 +214,26 @@ for (const theme of ["starship-dark"]) {
   });
 }
 
+test("the fold arrow covers a thread's mark without taking the mark out of the page", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1800, height: 1000 });
+  await page.goto("/?demo=1");
+  const thread = page.getByTestId("sidebar-workspace-thread-demo-agent-0");
+  await expect(thread).toBeVisible({ timeout: 30_000 });
+  await thread.hover();
+  const foldThread = page.locator(
+    'button[aria-expanded]:has(+ [data-testid="sidebar-workspace-thread-demo-agent-0"])',
+  );
+  const mark = foldThread.locator('[data-testid^="sidebar-workspace-thread-mark-"]');
+  const arrow = foldThread.locator(
+    'svg:not([data-testid^="sidebar-workspace-thread-mark-"] svg):visible',
+  );
+  await expect(arrow).toHaveCount(1);
+  // Taken out of the page, the mark's animation makes the browser restyle every mark each frame.
+  expect(await mark.evaluate((element) => element.checkVisibility())).toBe(true);
+});
+
 test("card cleanup icons explain their effects", async ({ page }) => {
   await page.setViewportSize({ width: 1800, height: 1000 });
   await page.goto("/?demo=1");

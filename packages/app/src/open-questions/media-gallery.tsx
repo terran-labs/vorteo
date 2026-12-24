@@ -451,7 +451,6 @@ interface GalleryChromeProps {
   isMulti: boolean;
   isCurrentSelected: boolean;
   canAnswer: boolean;
-  pending: boolean;
   hasAction: boolean;
   onPrimaryAction: () => void;
   onChooseSlide: (idx: number) => void;
@@ -467,7 +466,6 @@ function GallerySideInspector({
   isMulti,
   isCurrentSelected,
   canAnswer,
-  pending,
   hasAction,
   onPrimaryAction,
   onChooseSlide,
@@ -494,8 +492,7 @@ function GallerySideInspector({
             variant={isMulti && isCurrentSelected ? "secondary" : "default"}
             size="md"
             leftIcon={isMulti && isCurrentSelected ? Check : undefined}
-            disabled={!canAnswer || pending}
-            loading={pending}
+            disabled={!canAnswer}
             onPress={onPrimaryAction}
             style={styles.sideSelectButton}
             testID="question-gallery-select-option"
@@ -542,7 +539,6 @@ function GalleryBottomDock({
   isMulti,
   isCurrentSelected,
   canAnswer,
-  pending,
   hasAction,
   onPrimaryAction,
   onChooseSlide,
@@ -566,8 +562,7 @@ function GalleryBottomDock({
             variant={isMulti && isCurrentSelected ? "secondary" : "default"}
             size="md"
             leftIcon={isMulti && isCurrentSelected ? Check : undefined}
-            disabled={!canAnswer || pending}
-            loading={pending}
+            disabled={!canAnswer}
             onPress={onPrimaryAction}
             style={styles.selectButton}
             testID="question-gallery-select-option"
@@ -656,7 +651,6 @@ function GalleryBody({
   isMulti,
   isCurrentSelected,
   canAnswer,
-  pending,
   hasAction,
   onBodyLayout,
   onPrev,
@@ -727,7 +721,6 @@ function GalleryBody({
           isMulti={isMulti}
           isCurrentSelected={isCurrentSelected}
           canAnswer={canAnswer}
-          pending={pending}
           hasAction={hasAction}
           onPrimaryAction={onPrimaryAction}
           onChooseSlide={onChooseSlide}
@@ -746,7 +739,6 @@ function GalleryBody({
           isMulti={isMulti}
           isCurrentSelected={isCurrentSelected}
           canAnswer={canAnswer}
-          pending={pending}
           hasAction={hasAction}
           onPrimaryAction={onPrimaryAction}
           onChooseSlide={onChooseSlide}
@@ -865,7 +857,6 @@ export function QuestionMediaGalleryModal({
   initialIndex,
   httpBase,
   canAnswer,
-  pending,
   selectedOptionIds,
   onSelectOption,
   onToggleMultiOption,
@@ -876,7 +867,6 @@ export function QuestionMediaGalleryModal({
   initialIndex: number;
   httpBase: string | null;
   canAnswer: boolean;
-  pending: boolean;
   selectedOptionIds?: readonly string[];
   onSelectOption?: (optionId: string) => void;
   onToggleMultiOption?: (optionId: string) => void;
@@ -998,23 +988,14 @@ export function QuestionMediaGalleryModal({
   );
 
   const handlePrimaryAction = useCallback(() => {
-    if (!isOpen || !canAnswer || pending || !currentOptionId) return;
+    if (!isOpen || !canAnswer || !currentOptionId) return;
     if (isMulti) {
       onToggleMultiOption?.(currentOptionId);
     } else {
       onSelectOption?.(currentOptionId);
       onClose();
     }
-  }, [
-    canAnswer,
-    currentOptionId,
-    isMulti,
-    isOpen,
-    onClose,
-    onSelectOption,
-    onToggleMultiOption,
-    pending,
-  ]);
+  }, [canAnswer, currentOptionId, isMulti, isOpen, onClose, onSelectOption, onToggleMultiOption]);
 
   const headerSubtitle = formatGalleryHeaderSubtitle(current, safeIndex, slides.length);
 
@@ -1094,7 +1075,6 @@ export function QuestionMediaGalleryModal({
         isMulti={isMulti}
         isCurrentSelected={isCurrentSelected}
         canAnswer={canAnswer}
-        pending={pending}
         hasAction={Boolean(onSelectOption || onToggleMultiOption)}
         onBodyLayout={handleBodyLayout}
         onPrev={goPrev}

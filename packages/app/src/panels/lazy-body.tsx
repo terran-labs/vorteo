@@ -6,7 +6,6 @@ import {
   useState,
   type ComponentType,
   type ErrorInfo,
-  type LazyExoticComponent,
   type ReactNode,
 } from "react";
 import { Text, View } from "react-native";
@@ -29,20 +28,25 @@ interface LazyPanelBodyOptions<Props> {
   fallback: ReactNode;
 }
 
+type PreloadablePanelBody<Props> = ComponentType<Props> & { preload: () => Promise<void> };
+
 /**
  * A panel body whose code downloads the first time it shows. A failed download (offline, or a
  * dropped connection) shows a contained error with Retry instead of reaching the app's error
  * screen, and the next attempt, by Retry or by opening the panel again, downloads anew: a
  * `React.lazy` component keeps its first rejection, so a failed one is replaced.
+ *
+ * `preload` downloads the code ahead. A panel opened after that shows its body at once: through
+ * `React.lazy` it would show the fallback first, which React then keeps for 300 ms.
  */
 export function lazyPanelBody<Props extends object>({
   load,
   fallback,
-}: LazyPanelBodyOptions<Props>): ComponentType<Props> {
+}: LazyPanelBodyOptions<Props>): PreloadablePanelBody<Props> {
   let failed = false;
   let body = createBody();
 
-  function createBody(): LazyExoticComponent<ComponentType<Props>> {
+  function createBody(): ComponentType<Props> {
     failed = false;
     return lazy(async () => {
       try {
@@ -54,15 +58,25 @@ export function lazyPanelBody<Props extends object>({
     });
   }
 
-  function currentBody(): LazyExoticComponent<ComponentType<Props>> {
+  function currentBody(): ComponentType<Props> {
     if (failed) body = createBody();
     return body;
   }
 
-  return function LazyPanelBody(props: Props) {
+  async function preload(): Promise<void> {
+    const loaded = await load();
+    failed = false;
+    body = loaded;
+  }
+
+  function LazyPanelBody(props: Props) {
     const [attempt, setAttempt] = useState(0);
-    const retry = useCallback(() => setAttempt((value) => value + 1), []);
-    const Body = currentBody();
+    // Kept while the panel is open: a preload that ends meanwhile must not remount its body.
+    const [Body, setBody] = useState(currentBody);
+    const retry = useCallback(() => {
+      setBody(currentBody);
+      setAttempt((value) => value + 1);
+    }, []);
     return (
       <PanelBodyLoadBoundary key={attempt} onRetry={retry}>
         <Suspense fallback={fallback}>
@@ -70,7 +84,9 @@ export function lazyPanelBody<Props extends object>({
         </Suspense>
       </PanelBodyLoadBoundary>
     );
-  };
+  }
+
+  return Object.assign(LazyPanelBody, { preload });
 }
 
 interface PanelBodyLoadBoundaryProps {

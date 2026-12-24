@@ -956,6 +956,7 @@ export interface ProfileSwitchItem {
   nativeSession?: boolean;
   goalTransfer?: ProfileSwitchTimelineItem["goalTransfer"];
   carryAbandoned?: boolean;
+  settingsNotKept?: ProfileSwitchTimelineItem["settingsNotKept"];
 }
 
 export interface PluginTimelineStreamItem {
@@ -1476,6 +1477,7 @@ function appendProfileSwitch(
     ...(item.goalTransfer ? { goalTransfer: item.goalTransfer } : {}),
     ...(item.nativeSession ? { nativeSession: true } : {}),
     ...(item.carryAbandoned ? { carryAbandoned: true } : {}),
+    ...(item.settingsNotKept?.length ? { settingsNotKept: item.settingsNotKept } : {}),
   };
   const index = state.findIndex((existing) => existing.id === entry.id);
   if (index < 0) return [...state, entry];

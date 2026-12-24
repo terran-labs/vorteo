@@ -948,7 +948,6 @@ function OptionAnswer({
           initialIndex={galleryIndex}
           httpBase={httpBase}
           canAnswer={canAnswer}
-          pending={false}
           selectedOptionIds={selected}
           onSelectOption={choose}
           onToggleMultiOption={toggle}

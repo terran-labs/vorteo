@@ -11,6 +11,9 @@ import {
 } from "../account-pool/model-windows.js";
 import { stopEndedEarly, type UsageStop } from "./early-reset.js";
 
+/** Stops remembered per bucket for the early-reset check; repeats of one limit add nothing. */
+const MAX_REMEMBERED_STOPS = 8;
+
 /** Fallback hold duration when a usage stop reports no reset timestamp. */
 export const USAGE_LIMIT_UNKNOWN_RESET_MS = 60 * 60 * 1000;
 /** Grace period after a reported reset timestamp to match `UsageLimitResumeService`. */
@@ -62,8 +65,11 @@ interface LiveStopEntry {
   bucket: QuotaBucketKey;
   untilMs: number;
   resetsAt?: string;
-  /** The newest stop on this bucket, which a later reading may show has ended early. */
-  stop: UsageStop;
+  /**
+   * Every stop on this bucket still standing. A later reading may show they ended early, and
+   * only when it shows that of each: a session stop after a weekly one does not replace it.
+   */
+  stops: UsageStop[];
 }
 
 interface WaitingAgentEntry {
@@ -219,8 +225,9 @@ export class AccountQuotaGate {
       claudeModelFamily: stop.usageLimit?.claudeModelFamily,
     };
     const existing = this.liveStops.get(key);
+    const stops = [...(existing?.stops ?? []), latest].slice(-MAX_REMEMBERED_STOPS);
     if (existing && existing.untilMs > untilMs) {
-      this.liveStops.set(key, { ...existing, stop: latest });
+      this.liveStops.set(key, { ...existing, stops });
       return;
     }
     this.liveStops.set(key, {
@@ -228,7 +235,7 @@ export class AccountQuotaGate {
       bucket,
       untilMs,
       ...(hasValidReset && resetsAt ? { resetsAt } : {}),
-      stop: latest,
+      stops,
     });
   }
 
@@ -238,7 +245,7 @@ export class AccountQuotaGate {
     let cleared = false;
     for (const [key, entry] of this.liveStops) {
       if (entry.provider !== reading.providerId) continue;
-      if (stopEndedEarly(reading, providerType, entry.stop))
+      if (entry.stops.every((stop) => stopEndedEarly(reading, providerType, stop)))
         cleared = this.liveStops.delete(key) || cleared;
     }
     return cleared;

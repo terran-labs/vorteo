@@ -453,8 +453,17 @@ pin look stale.
 
 In a native broker's folder it replaces the eight consumer files and writes the
 version marker, and in `~/.config/paseo-preview` it replaces `AGENTS.md`. It does
-not touch the ledger, the lock, allowlists, scope files, the migration fence,
-launchd jobs or the coordinator configuration.
+not touch the ledger, the lock, allowlists, scope files, the migration fence or
+the coordinator configuration.
+
+It changes one launchd job, the broker's own, and only to raise its priority. A
+broker installed before 26.12.2402 runs as a `Background` job with low-priority
+I/O, and macOS gives every daemon CLI call it makes the lowest priority: about
+three times slower on a quiet Mac, and past the 20-second limit on a busy one. The
+refresher removes `ProcessType` and `LowPriorityIO` from that job and reloads it
+under the broker's lock, so no pass is interrupted. It loads the previous job again
+if the new one is refused, and leaves a job that names another folder's broker
+alone. Published links stay up: Tailscale serves them, not the broker.
 
 ### The broker's command path
 

@@ -1,3 +1,4 @@
+import { SidebarBuildQueuePageRow } from "@/build-queue/sidebar-row";
 import { useOpenNewWorkspace } from "@/hooks/use-open-new-workspace";
 import { useLayoutSetting } from "@/layout-settings/use-layout-setting";
 import { resolveHomeLinksParts } from "@/components/sidebar/home-links";
@@ -5,18 +6,14 @@ import { router, usePathname } from "expo-router";
 import { CalendarClock, History, Plus, Search } from "lucide-react-native";
 import { memo, useCallback, useMemo, useRef, type ComponentType, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { Text, View, type StyleProp, type ViewStyle } from "react-native";
-import { PressHighlight } from "@/components/ui/press-highlight";
+import { View, type StyleProp, type ViewStyle } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import { SidebarAllFactoriesPageRow } from "@/components/sidebar/factory-page-row";
 import { SidebarHeaderRow } from "@/components/sidebar/sidebar-header-row";
-import { sidebarContainerRowStyles } from "@/components/sidebar/container-row";
-import { sidebarIndentStyle } from "@/components/sidebar/indent";
-import { SidebarDashboardIcon, SidebarLeadingSlot } from "@/components/sidebar/leading-slot";
-import { useSidebarRowDensity } from "@/components/sidebar/use-sidebar-row-density";
+import { SidebarDashboardIcon } from "@/components/sidebar/leading-slot";
+import { SidebarPageRow } from "@/components/sidebar/sidebar-page-row";
 import { useIsDockedChrome } from "@/appearance/shape";
-import { hoverStyle, rowSurface } from "@/styles/hover";
 import type { Theme } from "@/styles/theme";
-import { useVortonTouch } from "@/vorton-touch";
 import { useShortcutKeys } from "@/hooks/use-shortcut-keys";
 import { PluginSidebarItem } from "@/plugins/sidebar-items";
 import {
@@ -71,11 +68,21 @@ const PAGE_ROWS: Record<SidebarPageId, ComponentType<SidebarNavRowProps>> = {
 };
 
 /**
- * Global dashboard, history, and schedules navigation plus any configured plugin header items.
+ * Global dashboard, history, schedules, build queue and Factory navigation plus any configured
+ * plugin header items. The build queue and the Factories are labelled rows with Home links as icons
+ * too: they come and go with their work and carry its counts, which an icon in the Home bar has no
+ * room for. A docked frame lists them with the global sections and the threads instead.
  */
 export function SidebarNavRows({ style, onBeforeNavigate, firstRowTrailing }: SidebarNavRowsProps) {
   const { items } = useSidebarNavItems("header");
   const pages = useSidebarPageRows();
+  const docked = useIsDockedChrome();
+  const workRows = docked ? null : (
+    <>
+      <SidebarBuildQueuePageRow onBeforeNavigate={onBeforeNavigate} />
+      <SidebarAllFactoriesPageRow onBeforeNavigate={onBeforeNavigate} />
+    </>
+  );
 
   const visibleItems = useMemo(
     () => items.filter((item) => item.visible && !(item.kind === "builtin")),
@@ -102,7 +109,8 @@ export function SidebarNavRows({ style, onBeforeNavigate, firstRowTrailing }: Si
     const Row = PAGE_ROWS[page];
     rows.push(<Row key={page} onBeforeNavigate={onBeforeNavigate} />);
   }
-  if (rows.length === 0) return null;
+  // Alone, they need no group: an empty one would leave a gap while neither has anything to show.
+  if (rows.length === 0) return workRows;
   const [firstRow, ...restRows] = rows;
 
   return (
@@ -116,59 +124,8 @@ export function SidebarNavRows({ style, onBeforeNavigate, firstRowTrailing }: Si
         firstRow
       )}
       {restRows}
+      {workRows}
     </View>
-  );
-}
-
-/**
- * Shared global page row (Dashboard, History, Schedules): matches the folder row's geometry,
- * leading slot, calm title and icon, and hover, pressed and selected fills.
- */
-function SidebarPageRow({
-  label,
-  selected,
-  onPress,
-  testID,
-  icon,
-}: {
-  label: string;
-  selected: boolean;
-  onPress: () => void;
-  testID: string;
-  icon: ReactNode;
-}) {
-  const density = useSidebarRowDensity();
-  const touch = useVortonTouch();
-  const rowStyle = useMemo(
-    () => [
-      sidebarContainerRowStyles.row,
-      density,
-      sidebarIndentStyle(0),
-      selected ? styles.dashboardSelected : !touch && styles.dashboardHoverable,
-    ],
-    [density, touch, selected],
-  );
-  return (
-    <PressHighlight
-      accessibilityRole="button"
-      accessibilityLabel={label}
-      accessibilityState={selected ? DASHBOARD_SELECTED : undefined}
-      onPress={onPress}
-      style={rowStyle}
-      highlightStyle={sidebarContainerRowStyles.rowPressed}
-      testID={testID}
-    >
-      <SidebarLeadingSlot chevron={null}>{icon}</SidebarLeadingSlot>
-      <Text
-        style={[
-          sidebarContainerRowStyles.title,
-          selected ? styles.dashboardSelectedTitle : sidebarContainerRowStyles.calmTitle,
-        ]}
-        numberOfLines={1}
-      >
-        {label}
-      </Text>
-    </PressHighlight>
   );
 }
 
@@ -225,7 +182,6 @@ function SchedulesPageRow({ onBeforeNavigate }: SidebarNavRowProps) {
   );
 }
 
-const DASHBOARD_SELECTED = { selected: true } as const;
 const dashboardIcon = <SidebarDashboardIcon calm cssHover />;
 const historyCalmIcon = <ThemedHistory size={14} uniProps={calmIconColor} />;
 const historySelectedIcon = <ThemedHistory size={14} uniProps={selectedIconColor} />;
@@ -318,13 +274,7 @@ const BUILTIN_ROWS: Record<BuiltinSidebarNavId, ComponentType<SidebarNavRowProps
   schedules: SidebarSchedulesRow,
 };
 
-const styles = StyleSheet.create((theme) => ({
-  dashboardHoverable: hoverStyle({ backgroundColor: theme.colors.surfaceSidebarHover }),
-  dashboardSelected: {
-    backgroundColor: theme.colors.surfaceSidebarSelected,
-    ...rowSurface(theme.colors.surfaceSidebarSelected),
-  },
-  dashboardSelectedTitle: { color: theme.colors.foreground },
+const styles = StyleSheet.create({
   firstRow: {
     flexDirection: "row",
     alignItems: "center",
@@ -333,4 +283,4 @@ const styles = StyleSheet.create((theme) => ({
     flex: 1,
     minWidth: 0,
   },
-}));
+});

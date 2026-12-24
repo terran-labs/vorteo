@@ -129,8 +129,8 @@ import {
 import { SidebarNavRows } from "@/components/sidebar/sidebar-nav-rows";
 import { SidebarGlobalCards } from "@/components/sidebar/global-cards";
 import {
-  StickyActiveThreadsHeading,
-  ThreadSectionHeadings,
+  StickyThreadSectionHeading,
+  ThreadSectionHeading,
   useHasThreadSections,
   useOpenThreadSection,
 } from "@/components/sidebar/thread-sections";
@@ -1072,7 +1072,7 @@ function SidebarToolbar({
   );
   const folderCollapseAll = useFolderCollapseAllState();
   const { projects: sidebarProjects, workspaceGroups } = useSidebarModel();
-  // The menu folds the rows of the open list, and never the two headings themselves.
+  // The menu folds the rows of the chosen list.
   const openThreads = useOpenThreadSection();
   const activeThreadsOpen = useHasThreadSections() && openThreads === "active";
   const collapsedGroupKeys = useSidebarCollapsedSectionsStore(
@@ -1598,7 +1598,7 @@ function MobileSidebar({
         >
           <SidebarNavRows onBeforeNavigate={closeSidebar} />
           <SidebarGlobalCards onBeforeNavigate={closeSidebar} />
-          {threadSections ? <ThreadSectionHeadings /> : null}
+          {threadSections ? <ThreadSectionHeading /> : null}
         </View>
       ),
     [closeSidebar, placement.footerGlobals, threadSections],
@@ -1706,7 +1706,7 @@ function MobileSidebar({
             >
               <ThreadSectionsFrame top={navigation}>{mobileWorkspaceList}</ThreadSectionsFrame>
             </SidebarSkeletonReveal>
-            {threadSections ? <StickyActiveThreadsHeading /> : null}
+            {threadSections ? <StickyThreadSectionHeading /> : null}
           </View>
 
           <SidebarBottomFooter
@@ -2090,7 +2090,7 @@ function DesktopSidebar({
       >
         <SidebarNavRows />
         <SidebarGlobalCards />
-        <ThreadSectionHeadings />
+        <ThreadSectionHeading />
       </View>
     );
   }, [placement.fixedPanel, placement.footerGlobals]);

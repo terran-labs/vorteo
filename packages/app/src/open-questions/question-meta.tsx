@@ -7,6 +7,7 @@ import { isNative, isWeb } from "@/constants/platform";
 import { useTimeAgo } from "@/hooks/use-time-ago";
 import type { Theme } from "@/styles/theme";
 import { formatMessageTimestamp } from "@/utils/time";
+import { openOwnerWaitSince, useIsLongWait } from "./long-wait";
 import { collectQuestionGallerySlides } from "./media-gallery";
 import { parseAskedDate } from "./model";
 
@@ -47,23 +48,31 @@ export function questionMediaCount(question: AgentQuestion): number {
 /**
  * Live-updating "Asked <relative>" timestamp leaf. Uses `useTimeAgo` so only this tiny text node
  * ticks as time advances, keeping the exact same freshness across sidebar, thread, and modal views.
+ * With `waitingSince` it stands out once the owner has kept the question waiting for 30 minutes.
  */
 export function QuestionAskedTime({
   askedAt,
+  waitingSince,
   compact = false,
   testID,
 }: {
   askedAt: string | undefined;
+  /** Since when the question waits for the owner; absent once it no longer does. */
+  waitingSince?: string | null;
   compact?: boolean;
   testID?: string;
 }) {
   const date = useMemo(() => parseAskedDate(askedAt), [askedAt]);
   const age = useTimeAgo(date);
+  const longWait = useIsLongWait(waitingSince);
   if (!age) return null;
   return (
     <Text
       selectable={compact ? undefined : isNative || undefined}
-      style={compact ? styles.askedCompactText : styles.askedText}
+      style={[
+        compact ? styles.askedCompactText : styles.askedText,
+        longWait && styles.askedLongAgo,
+      ]}
       numberOfLines={1}
       testID={testID}
     >
@@ -115,6 +124,7 @@ export function QuestionMetaStrip({
       ) : null}
       <QuestionAskedTime
         askedAt={question.askedAt}
+        waitingSince={openOwnerWaitSince(question)}
         testID={`${testIDPrefix}-asked-${question.id}`}
       />
       {defaultAt ? (
@@ -191,4 +201,6 @@ const styles = StyleSheet.create((theme) => ({
     color: theme.colors.foregroundExtraMuted,
     fontSize: theme.fontSize.sm,
   },
+  // The docked themes keep the quiet age.
+  askedLongAgo: theme.docked ? {} : { color: theme.colors.statusWarning },
 }));
