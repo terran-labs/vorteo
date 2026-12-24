@@ -5,6 +5,7 @@ import type { AgentStorage, StoredAgentRecord } from "../agent/agent-storage.js"
 import { ensureUnarchivedAgentLoaded } from "../agent/agent-loading.js";
 import type { AgentStreamEvent } from "../agent/agent-sdk-types.js";
 import type { ProviderSnapshotManager } from "../agent/provider-snapshot-manager.js";
+import { awaitsDefaultNotice, defaultNoticeOf } from "../agent/questions/model.js";
 import { buildConfigOverrides } from "../persistence-hooks.js";
 import type { QueueDeliveryPort } from "./delivery.js";
 
@@ -131,6 +132,12 @@ export function createAgentQueueDelivery(
         return true;
       }
       return admitOrdinaryQueuedTurn(agentManager, agentId);
+    },
+    // An answer, a withdrawal or a new default time makes a waiting default-time notice wrong.
+    obsolete(agentId, item) {
+      const notice = defaultNoticeOf(item.id);
+      if (!notice) return false;
+      return !awaitsDefaultNotice(agentStorage.getLoadedRecord(agentId)?.questions, notice);
     },
     load: (item) => options.attachments.prompt(item),
     async start(agentId, item, prompt, canStart, clientMessageId, startOptions) {

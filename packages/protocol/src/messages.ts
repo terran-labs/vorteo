@@ -5728,6 +5728,8 @@ export const ServerInfoStatusPayloadSchema = z
         agentQuestionDismiss: z.boolean().optional(),
         // COMPAT(agentQuestionEscalation): added December 2026; daemon routes child questions through supervisor chain before owner inbox.
         agentQuestionEscalation: z.boolean().optional(),
+        // COMPAT(agentQuestionDefaultWake): added 2026-12-24; the daemon wakes a thread once when its question's default time passes.
+        agentQuestionDefaultWake: z.boolean().optional(),
         // COMPAT(agentCreatedBy): added November 2026; agent snapshots carry createdByAgentId.
         agentCreatedBy: z.boolean().optional(),
         // COMPAT(agentBackgroundWork): added December 2026; agent snapshots carry backgroundWork.

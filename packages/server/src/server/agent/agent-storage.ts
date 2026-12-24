@@ -20,10 +20,13 @@ import {
   answerQuestion,
   escalateQuestion,
   markAnswerDelivered,
+  markDefaultNotice,
   mutateQuestions,
   QuestionError,
   resolveQuestionBySupervisor,
   type AnsweredQuestions,
+  type DefaultNotice,
+  type DefaultNoticeMark,
   type EscalateQuestionInput,
   type EscalatedQuestions,
   type InitialQuestionRouting,
@@ -1200,6 +1203,28 @@ export class AgentStorage {
     if (committed === null)
       throw new QuestionError("not_found", "The thread was deleted before delivery was saved.");
     return structuredClone(committed);
+  }
+
+  /** The saved questions, or null when there was nothing new to record. */
+  async markDefaultNotice(
+    agentId: string,
+    notice: DefaultNotice,
+    mark: DefaultNoticeMark,
+  ): Promise<AgentQuestion[] | null> {
+    await this.load();
+    let committed: AgentQuestion[] | null = null;
+    await this.queueRecordMutation(
+      agentId,
+      (record) => {
+        const questions = record?.questions ?? [];
+        const marked = markDefaultNotice(questions, notice, mark, new Date().toISOString());
+        if (!record || marked === questions) return null;
+        committed = marked;
+        return { ...record, questions: marked };
+      },
+      { questionsWrite: true },
+    );
+    return committed ? structuredClone(committed) : null;
   }
 
   async mutateChecklist(

@@ -18,6 +18,7 @@ import { createProseQuestionExtractor } from "./agent/questions/prose-extractor.
 import { readQuestionExtractionFile } from "./agent/questions/extraction-file.js";
 import { readBypassApprovalsFile } from "./agent/providers/claude/bypass-approvals.js";
 import { BlockedTaskReviewService } from "./agent/task-checklist/review-service.js";
+import { QuestionDefaultTimes } from "./agent/questions/default-time.js";
 import { ChecklistWakeService } from "./agent/task-checklist/wake-service.js";
 import { AccountQuotaGate } from "./agent/usage-limit/account-quota-gate.js";
 import { SignedOutAccounts, SignedOutAlerts } from "./agent/sign-in/signed-out-accounts.js";
@@ -2485,6 +2486,20 @@ export async function createPaseoDaemon(
   agentManager.setChecklistWakeConditionsReadiness(checklistReady);
   const monitorAvailable = checklistWakes.isMonitoring.bind(checklistWakes);
   agentManager.setChecklistWakeMonitorAvailability(monitorAvailable);
+  const pausedFactoryProjects = async () => {
+    const list = await projectFactoryService?.list();
+    return new Set(
+      (list?.projects ?? [])
+        .filter((project) => project.paused || project.drain)
+        .map((project) => project.projectId),
+    );
+  };
+  const questionDefaultTimes = new QuestionDefaultTimes({
+    agentManager,
+    agentStorage,
+    logger,
+    pausedFactoryProjects,
+  });
   const blockedTaskReviews = new BlockedTaskReviewService({
     monitorAvailable,
     agentManager,
@@ -2492,14 +2507,7 @@ export async function createPaseoDaemon(
     logger,
     // Read on every scan so the host setting applies without a restart.
     enabled: () => daemonConfigStore.get().blockedWorkReview === true,
-    pausedFactoryProjects: async () => {
-      const list = await projectFactoryService?.list();
-      return new Set(
-        (list?.projects ?? [])
-          .filter((project) => project.paused || project.drain)
-          .map((project) => project.projectId),
-      );
-    },
+    pausedFactoryProjects,
     // Only a run that will really happen within a day counts as a wake: a schedule held for
     // quota may never fire, and a weekly one would hide a stalled thread for a week.
     scheduledWakes: async () => {
@@ -3600,6 +3608,7 @@ export async function createPaseoDaemon(
       scriptHealthMonitor.start();
       if (!dashboardStopRequested) dashboard.start();
       blockedTaskReviews.start();
+      questionDefaultTimes.start();
       usageLimitResumes.start();
       // After listening, so the first system agents never delay startup.
       void systemSeeded.then(activateSystemAgents);
@@ -3609,6 +3618,7 @@ export async function createPaseoDaemon(
       checklistWakes.stop();
       await closeGraphRuns();
       blockedTaskReviews.stop();
+      questionDefaultTimes.stop();
       usageLimitResumes.stop();
       idleSessionRelease.stop();
       localCredential = null;
@@ -3672,6 +3682,7 @@ export async function createPaseoDaemon(
     checklistWakes.stop();
     await closeGraphRuns();
     blockedTaskReviews.stop();
+    questionDefaultTimes.stop();
     usageLimitResumes.stop();
     quotaPreflight.stop();
     // Close ingress before waiting for metadata processes or other teardown.

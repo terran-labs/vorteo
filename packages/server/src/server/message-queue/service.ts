@@ -281,6 +281,35 @@ export class MessageQueueService {
   }
 
   /**
+   * Tells an idle thread that its question's default time passed. False while the queue is paused,
+   * holds other work or could not deliver: an item waiting here would stand in for the restart and
+   * usage continuations, which skip a queue that already has work.
+   */
+  async queueQuestionDefaultNotice(
+    agentId: string,
+    messageId: string,
+    text: string,
+  ): Promise<boolean> {
+    const snapshot = await this.read(agentId);
+    if (
+      snapshot.paused ||
+      snapshot.items.length ||
+      snapshot.deliveryError ||
+      snapshot.pendingProfileSwitch ||
+      (await this.restartContinuationHeld(agentId))
+    )
+      return false;
+    await this.mutate(agentId, {
+      kind: "enqueue",
+      operationId: messageId,
+      messageId,
+      attachments: [],
+      text,
+    });
+    return true;
+  }
+
+  /**
    * Continues a thread after its usage limit resets. A paused queue stays paused and reports
    * it; queued work already supplies continuation, so it is woken instead of adding another.
    */

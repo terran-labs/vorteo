@@ -28,6 +28,8 @@ export interface QueueDeliveryPort {
   ): Promise<void>;
   needsCompletion?(agentId: string): boolean;
   abandonGoal?(agentId: string): Promise<void>;
+  /** True when a queued item no longer applies. It is removed instead of delivered. */
+  obsolete?(agentId: string, item: QueueItem): boolean;
   load(item: QueueItem): Promise<AgentPromptInput>;
   // Synchronous admission must reserve the foreground turn before yielding.
   // Null means no provider call occurred; the persisted claim may be released.
@@ -204,19 +206,25 @@ export class QueueDeliveryWorker {
     } while (!this.unavailable(agentId) && this.requested.has(agentId));
   }
 
+  /** Looks for an uncertain delivery in the provider's history. False when nothing changed. */
+  private async settleUncertain(agentId: string): Promise<boolean> {
+    const history = await this.port.history?.(agentId);
+    if (!history) return false;
+    const reconciled = await this.store.reconcileHistory(agentId, history, {
+      unconfirmedBefore: this.now() - UNCONFIRMED_DELIVERY_BOUND_MS,
+    });
+    if (!reconciled.changed) return false;
+    this.port.changed(reconciled.snapshot);
+    return true;
+  }
+
   private async drain(agentId: string): Promise<void> {
     while (!this.unavailable(agentId)) {
       const snapshot = await this.store.read(agentId);
       if (deliveryHeld(snapshot)) return;
       const head = snapshot.items[0];
       if (head?.delivery.status === "uncertain" && this.port.history) {
-        const history = await this.port.history(agentId);
-        if (!history) return;
-        const reconciled = await this.store.reconcileHistory(agentId, history, {
-          unconfirmedBefore: this.now() - UNCONFIRMED_DELIVERY_BOUND_MS,
-        });
-        if (!reconciled.changed) return;
-        this.port.changed(reconciled.snapshot);
+        if (!(await this.settleUncertain(agentId))) return;
         continue;
       }
       if (!head || (snapshot.paused && !head.sendNow)) {
@@ -258,6 +266,7 @@ export class QueueDeliveryWorker {
       )
         return;
       await this.clearFailure(agentId);
+      if (await this.dropObsolete(agentId, head, canStart)) continue;
       const item = await this.store.claim(agentId);
       if (!item || item.delivery.status !== "dispatching") return;
       this.port.changed(await this.store.read(agentId));
@@ -267,6 +276,24 @@ export class QueueDeliveryWorker {
       }
       if (!(await this.deliver(agentId, item, canStart, snapshot.paused))) return;
     }
+  }
+
+  /** Asked just before the claim, because preparing a closed thread can take a while. */
+  private async dropObsolete(
+    agentId: string,
+    head: QueueItem,
+    canStart: () => boolean,
+  ): Promise<boolean> {
+    if (head.sendNow || !canStart() || !this.port.obsolete?.(agentId, head)) return false;
+    this.port.changed(
+      await this.store.mutate(agentId, {
+        kind: "delete",
+        operationId: `${head.id}-obsolete`,
+        messageId: head.id,
+        expectedRevision: head.revision,
+      }),
+    );
+    return true;
   }
 
   private async deliver(

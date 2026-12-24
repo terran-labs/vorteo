@@ -36,12 +36,16 @@ import {
   answeredQuestionId,
   AUTO_EXTRACT_ASKED_BY,
   DAEMON_ASKED_BY_PREFIX,
+  defaultNoticeMessageId,
+  defaultNoticeOf,
   OpenQuestionArchiveBlockedError,
   pendingQuestionBlockReason,
   QuestionError,
   questionHasOptionMedia,
   sameAnswerAttachments,
   snapshotQuestions,
+  type DefaultNotice,
+  type DefaultNoticeMark,
   type InitialQuestionRouting,
 } from "./questions/model.js";
 import { freezeUploadedAnswerMedia } from "./questions/answer-media.js";
@@ -3364,6 +3368,7 @@ export class AgentManager {
             MessageQueueService,
             | "withIdleQueue"
             | "queueQuestionAnswer"
+            | "queueQuestionDefaultNotice"
             | "queueOwnerMessage"
             | "onMessageAccepted"
             | "captureRestartContinuation"
@@ -3815,6 +3820,7 @@ export class AgentManager {
           MessageQueueService,
           | "withIdleQueue"
           | "queueQuestionAnswer"
+          | "queueQuestionDefaultNotice"
           | "queueOwnerMessage"
           | "onMessageAccepted"
           | "captureRestartContinuation"
@@ -3834,6 +3840,18 @@ export class AgentManager {
     this.messageQueueControl = control;
     this.messageQueueAcceptedSubscription =
       control.onMessageAccepted?.((agentId, item) => {
+        const notice = defaultNoticeOf(item.id);
+        if (notice) {
+          void this.recordQuestionDefault(agentId, notice, "defaultNoticeDeliveredAt").catch(
+            (error: unknown) => {
+              this.logger.warn(
+                { err: error, agentId },
+                "Received default time notice was not recorded",
+              );
+            },
+          );
+          return;
+        }
         const questionId = answeredQuestionId(item.id);
         if (!questionId) return;
         void this.recordAnswerReceived(agentId, questionId).catch((error: unknown) => {
@@ -3954,6 +3972,36 @@ export class AgentManager {
       return false;
     }
     return true;
+  }
+
+  /**
+   * Whether the daemon may start one turn here on its own account: the thread is idle, and no
+   * error, hold, pause, spent budget, usage stop or signed-out account stands in the way. A closed
+   * thread is judged by its record, which does not show its goal; ask again once it is loaded.
+   */
+  async canTakeDaemonNotice(agentId: string): Promise<boolean> {
+    const record = this.registry?.getLoadedRecord(agentId);
+    if (!record || !this.blockedWorkRecordEligible(record)) return false;
+    if (!this.acceptingAgentRegistrations || this.isRestartDraining()) return false;
+    if (this.isAccountSignedOut(record.provider)) return false;
+    const agent = this.agents.get(agentId);
+    if (!agent) {
+      if (record.lastStatus !== "idle" && record.lastStatus !== "closed") return false;
+    } else if (!agent.session || !this.blockedWorkRuntimeEligible(agent)) return false;
+    else if (agent.session.goals && !(await this.goalAllowsDaemonNotice(agentId))) return false;
+    return (await this.isThreadQuotaAllowed(agentId, record.provider, this.usageLimitModel(record)))
+      .allowed;
+  }
+
+  /** An owner's pause and a spent budget stop daemon messages as they stop the goal itself. */
+  private async goalAllowsDaemonNotice(agentId: string): Promise<boolean> {
+    const state = await this.readAgentGoal(agentId);
+    if (state.status !== "ready" || state.queueContinuationHeld || state.restartContinuationHeld)
+      return false;
+    const { goal } = state;
+    if (!goal) return true;
+    if (["paused", "usageLimited", "budgetLimited"].includes(goal.status)) return false;
+    return goal.tokenBudget === null || goal.tokensUsed < goal.tokenBudget;
   }
 
   private async startBlockedWork(
@@ -12424,6 +12472,33 @@ export class AgentManager {
     }
     const stored = await this.registry?.get(agentId);
     if (stored) this.dispatchStoredAgentState(stored);
+  }
+
+  /** Records that a default time passed, or that its thread was told, and shows it to open apps. */
+  async recordQuestionDefault(
+    agentId: string,
+    notice: DefaultNotice,
+    mark: DefaultNoticeMark,
+  ): Promise<void> {
+    const questions = await this.requireRegistry().markDefaultNotice(agentId, notice, mark);
+    if (questions) await this.syncQuestionState(agentId, questions);
+  }
+
+  /** Queues a default-time notice at most once. False when the thread's queue must go first. */
+  async queueQuestionDefaultNotice(
+    agentId: string,
+    notice: DefaultNotice,
+    text: string,
+  ): Promise<boolean> {
+    const queue = this.messageQueueControl;
+    if (!queue?.queueQuestionDefaultNotice) return false;
+    const messageId = defaultNoticeMessageId(notice);
+    // An acceptance committed before a crash cut off its record needs only the record.
+    if ((await queue.acceptedHistory(agentId)).some((entry) => entry.item.id === messageId)) {
+      await this.recordQuestionDefault(agentId, notice, "defaultNoticeDeliveredAt");
+      return true;
+    }
+    return queue.queueQuestionDefaultNotice(agentId, messageId, text);
   }
 
   private questionTimerKey(agentId: string, questionId: string): string {
