@@ -1616,11 +1616,11 @@ test("a new question is pushed once to every subscribed browser unless its threa
   };
   expect(await subscribe(phone, "phone")).toBeNull();
   expect(await subscribe(laptop, "laptop")).toBeNull();
-  const showOnLaptop = async (focusedAgentId: string) => {
+  const showOnLaptop = async (focusedAgentId: string, usedAtMs = Date.now()) => {
     laptop.sendHeartbeat({
       deviceType: "web",
       focusedAgentId,
-      lastActivityAt: new Date().toISOString(),
+      lastActivityAt: new Date(usedAtMs).toISOString(),
       appVisible: true,
     });
     await laptop.ping();
@@ -1664,9 +1664,17 @@ test("a new question is pushed once to every subscribed browser unless its threa
   // The owner is reading the asking thread on the laptop, so the phone stays quiet too.
   await showOnLaptop(agent.id);
   await daemon.daemon.agentManager.mutateQuestions(agent.id, { ...ask, id: randomUUID() });
+  // The quiet ends once the laptop is unused, and a time far ahead does not count as recent use.
+  await showOnLaptop(agent.id, Date.now() - 4 * 60_000);
+  await daemon.daemon.agentManager.mutateQuestions(agent.id, { ...ask, id: randomUUID() });
+  await expect.poll(() => posted.length).toBe(4);
+  await showOnLaptop(agent.id, Date.now() + 4 * 60_000);
+  await daemon.daemon.agentManager.mutateQuestions(agent.id, { ...ask, id: randomUUID() });
+  await expect.poll(() => posted.length).toBe(6);
+  // Nothing else arrives late, so the question asked on screen really announced nothing.
   await phone.ping();
   await new Promise((resolve) => setTimeout(resolve, 100));
-  expect(posted).toHaveLength(2);
+  expect(posted).toHaveLength(6);
 }, 30000);
 
 test("a damaged browser push key file turns the feature off without stopping the daemon", async () => {

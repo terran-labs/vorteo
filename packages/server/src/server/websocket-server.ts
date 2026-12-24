@@ -4143,7 +4143,8 @@ export class VoiceAssistantWebSocketServer {
         state.appVisible &&
         state.focusedAgentId === agentId &&
         state.lastActivityAtMs !== null &&
-        nowMs - state.lastActivityAtMs <= PRESENCE_THRESHOLD_MS
+        // The time comes from the device's own clock, so one far ahead must not count as recent use.
+        Math.abs(nowMs - state.lastActivityAtMs) <= PRESENCE_THRESHOLD_MS
       )
         return true;
     }
