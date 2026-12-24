@@ -26,7 +26,8 @@ vi.mock("./use-installation-upgrades", () => ({
   useInstallationUpgradeStatus: () => ({ data: null }),
   useAgentActionReceipts: () => ({ data: [] }),
 }));
-vi.mock("@/contexts/toast-api-context", () => ({
+vi.mock("@/contexts/toast-api-context", async (original) => ({
+  ...(await original<typeof import("@/contexts/toast-api-context")>()),
   useToast: () => ({ error: vi.fn(), show: vi.fn() }),
 }));
 vi.mock("@/utils/copy-to-clipboard", () => ({ copyToClipboard: vi.fn() }));
