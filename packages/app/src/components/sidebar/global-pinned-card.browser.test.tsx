@@ -419,8 +419,8 @@ test("a workspace pinned with its own folder is listed once, and Unpin clears bo
   await expect.element(row).toBeVisible();
   expect(page.getByTestId(`global-pinned-folder-${ownFolder}`).query()).toBeNull();
 
-  await rightClick(row.element());
-  await page.getByTestId("global-pinned-workspace-context-host-1:ws-1-unpin").click();
+  await rightClick(row.getByTestId(`folder-sidebar-folder-${ownFolder}`).element());
+  await page.getByTestId(`folder-sidebar-menu-${ownFolder}-unpin`).click();
   await expect.poll(() => setWorkspacePinned.mock.calls).toEqual([["ws-1", false]]);
   expect(useSidebarFolderStore.getState().treePinned?.[ownFolder]).not.toBe(true);
 });
