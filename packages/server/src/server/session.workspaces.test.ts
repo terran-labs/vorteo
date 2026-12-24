@@ -3322,7 +3322,11 @@ test("saved timeline reads return the Lost background work from the closing upda
   }
 });
 
-test("timeline polling reads saved history without resuming and backs off failed reads", async () => {
+// After a second failure the owner's app may retry in 30 seconds. Any other client waits longer.
+test.each([
+  ["browser", 30_000],
+  ["mcp", 60_000],
+] as const)("timeline polling never resumes and backs off (%s)", async (clientType, wait) => {
   const record = makeStoredAgent({
     id: "00000000-0000-4000-8000-000000000116",
     cwd: process.cwd(),
@@ -3347,6 +3351,7 @@ test("timeline polling reads saved history without resuming and backs off failed
   providers.manager.readSessionHistory = readHistory;
   const emitted: SessionOutboundMessage[] = [];
   const session = createSessionForWorkspaceTests({
+    clientType,
     liveAgentManager: manager,
     providerSnapshotManager: providers.manager,
     agentStorage: { get: async () => record },
@@ -3373,7 +3378,9 @@ test("timeline polling reads saved history without resuming and backs off failed
       "Native history still unavailable",
     );
     expect(readHistory).toHaveBeenCalledTimes(2);
-    vi.advanceTimersByTime(30_000);
+    vi.advanceTimersByTime(wait - 1);
+    expect((await read("within-cooldown"))?.error).toBe("Native history still unavailable");
+    vi.advanceTimersByTime(1);
     expect(await read("after-cooldown")).toMatchObject({
       error: null,
       entries: [{ item: { type: "assistant_message", text: "Saved answer" } }],
@@ -4238,13 +4245,13 @@ describe("the Nova bridge's repeated full listing", () => {
     });
     session.listAgentPayloads = async () => threads.current;
     let requests = 0;
-    const ask = async (socket: object, cursor?: string, limit = 2) => {
+    const ask = async (socket: object, cursor?: string, limit = 2, includeArchived = true) => {
       const requestId = `list-${++requests}`;
       await session.handleMessage(
         {
           type: "fetch_agents_request",
           requestId,
-          filter: { includeArchived: true },
+          filter: { includeArchived },
           page: { limit, ...(cursor ? { cursor } : {}) },
         },
         socket,
@@ -4252,11 +4259,11 @@ describe("the Nova bridge's repeated full listing", () => {
       return answers.get(requestId)!;
     };
     /** Reads pages the way the bridge does, until the Host says there are no more. */
-    const walk = async (socket: object, limit = 2) => {
+    const walk = async (socket: object, limit = 2, includeArchived = true) => {
       const ids: string[] = [];
       let cursor: string | undefined;
       do {
-        const page = await ask(socket, cursor, limit);
+        const page = await ask(socket, cursor, limit, includeArchived);
         ids.push(...page.ids);
         cursor = page.nextCursor ?? undefined;
       } while (cursor);
@@ -4313,6 +4320,10 @@ describe("the Nova bridge's repeated full listing", () => {
     const first = openListing(bridge, threads);
     const socket = {};
     await first.walk(socket);
+    expect(await first.walk(socket)).toEqual([]);
+
+    // Nova's own thread list uses the bridge's connection, and leaves the bridge's record alone.
+    expect(await first.walk(socket, 2, false)).toEqual(["a", "b", "c"]);
     expect(await first.walk(socket)).toEqual([]);
 
     // Asked right after the first bridge finished, and on the same socket object, so only the
