@@ -76,7 +76,9 @@ export class LastGoodReadings {
       return;
     }
     if (!this.loaded && this.forgotten !== "all") this.forgotten.add(providerId);
-    this.unsaved ||= this.readings.delete(providerId) || !this.loaded;
+    // Deleted first: `||=` would skip it while an earlier change is still unsaved.
+    const known = this.readings.delete(providerId);
+    this.unsaved ||= known || !this.loaded;
   }
 
   /** The account's last good reading, marked, while it is young enough; otherwise null. */

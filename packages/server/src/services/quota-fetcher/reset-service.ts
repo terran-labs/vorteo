@@ -13,7 +13,7 @@ import { ResetCreditStore } from "./reset-store.js";
 interface ResetServiceOptions {
   store: ResetCreditStore;
   getClient(providerId: string): Pick<AgentClient, "openResetCreditSession"> | null;
-  refreshUsage(): Promise<void>;
+  refreshUsage(providerId: string): Promise<void>;
   onResetApplied?(providerId: string, resetAt: string): Promise<void>;
   logger: Logger;
 }
@@ -124,7 +124,7 @@ export class ProviderResetService {
           "The reset result is saved, but account availability could not be refreshed.";
       }
       try {
-        await this.options.refreshUsage();
+        await this.options.refreshUsage(providerId);
       } catch {
         refreshError = "The reset result is saved, but usage could not be refreshed.";
       }

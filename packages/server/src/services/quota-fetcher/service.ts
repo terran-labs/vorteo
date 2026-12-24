@@ -2,6 +2,7 @@ import type { Logger } from "pino";
 import type { ProviderUsage } from "../../server/messages.js";
 import { createProviderUsageFetchers } from "./manifest.js";
 import { invalidateAntigravityUsageCache } from "./providers/antigravity.js";
+import { forgetClaudeUsageReading } from "./providers/claude.js";
 import {
   ClaudeLimitObservations,
   type UsageLimitStop,
@@ -177,6 +178,7 @@ export class ProviderUsageService {
   invalidate(providerId?: string): void {
     this.accountGeneration += 1;
     this.lastGood.forget(providerId);
+    forgetClaudeUsageReading(providerId, this.now());
     if (providerId === undefined) {
       this.lastReading.clear();
       this.backoff.clear();
@@ -206,7 +208,7 @@ export class ProviderUsageService {
    * Provider-specific parsing stays here so the daemon bootstrap remains provider-neutral.
    */
   recordUsageLimitStop(providerId: string, stop: UsageLimitStop): void {
-    if (this.claudeLimitObservations.record(providerId, stop)) this.invalidate(providerId);
+    if (this.claudeLimitObservations.record(providerId, stop)) this.checkAgain(providerId);
   }
 
   constructor(options: ProviderUsageServiceOptions) {
