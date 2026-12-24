@@ -10501,9 +10501,9 @@ describe("thread tool declaration authority", () => {
       method: "appendJournal",
       input: { entryId: "e39c780e-99e8-4a0b-8c56-baf92be34efb", text: "Verified result." },
     },
-    { name: "review_queued_messages", method: "reviewQueuedMessages", input: {} },
+    { name: "queue_review", method: "reviewQueuedMessages", input: {} },
     {
-      name: "accept_queued_message",
+      name: "queue_review",
       method: "acceptQueuedMessage",
       input: { id: "message-1", revision: 0, reason: "It corrects the work in hand." },
     },

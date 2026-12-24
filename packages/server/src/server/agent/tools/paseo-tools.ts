@@ -937,8 +937,7 @@ export const HELD_TOOL_CLASSES = {
     "update_checklist",
     "update_questions",
     // Its own queue only; a held thread is refused by the queue itself.
-    "review_queued_messages",
-    "accept_queued_message",
+    "queue_review",
   ]),
   acting: new Set([
     "send_agent_prompt",
