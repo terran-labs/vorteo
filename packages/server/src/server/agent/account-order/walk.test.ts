@@ -288,3 +288,21 @@ test("an account left for billing takes the thread again once it qualifies and t
     }),
   ).toMatchObject({ kind: "move", toProviderId: "studio", why: "below" });
 });
+
+test("a thread that went back and was refused leaves again and waits for a newer reading", () => {
+  const move = (from: string, to: string, minutes: number, returnAfter: number) => ({
+    switchedAt: at(minutes),
+    accountOrderReturnAfter: at(returnAfter),
+    marker: { reason: "auto", from: { provider: from }, to: { provider: to } },
+  });
+  const history = [move("home", "studio", -20, 120), move("studio", "home", -10, 90)];
+  const thread = (profileSwitches: unknown[]) => ({ profileSwitches }) as unknown as ThreadView;
+  const readings = [account("home", 80), account("studio", 1)];
+  // Back on Home, the order governs the thread there: only Studio is still left behind.
+  expect([...accountCooldowns(thread(history), NOW, readings).keys()]).toEqual(["studio"]);
+  // Home refused it and it left again: the reading from before that departure opens nothing.
+  const leftAgain = [...history, move("home", "studio", -0.5, 120)];
+  expect(accountCooldowns(thread(leftAgain), NOW, readings).has("home")).toBe(true);
+  const newer = [account("home", 80, { usage: { fetchedAt: at(0), windows: [window(80)] } })];
+  expect(accountCooldowns(thread(leftAgain), NOW, newer).has("home")).toBe(false);
+});

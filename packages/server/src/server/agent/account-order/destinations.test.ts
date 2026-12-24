@@ -124,6 +124,49 @@ describe("where a thread may move when its account is out", () => {
   });
 });
 
+// A thread that left an account at its limit goes back before the recorded reset only on a
+// reading taken after it left that shows room: an owner's usage reset, or a limit lifted early.
+describe("returning to an account the thread left earlier", () => {
+  /** On Home, refused at its limit; it left Next at `switchedAt`, whose recorded reset is ahead. */
+  const leftNext = (switchedAt: string) =>
+    ({
+      ...onHome,
+      config: {
+        model: MODEL,
+        usageLimitHold: { stoppedAt: at(-2), resetsAt: at(20 * 60), attempts: 0 },
+      },
+      profileSwitches: [
+        {
+          switchedAt,
+          accountOrderReturnAfter: at(120),
+          marker: {
+            reason: "auto",
+            from: { provider: "claude-next" },
+            to: { provider: "claude-home" },
+          },
+        },
+      ],
+    }) as unknown as StoredAgentRecord;
+
+  it.each([
+    ["goes back on a reading taken after it left that shows room", at(-5), true, []],
+    [
+      "stays away until the recorded reset when no reading is newer than its departure",
+      at(-0.5),
+      false,
+      [[{ account: "Next", reason: "left-earlier" }]],
+    ],
+  ])("%s", async (_name, switchedAt, moves, waits) => {
+    const order = options({ binding: plain });
+    const passedOver: unknown[] = [];
+    Object.assign(order.switchDependencies, {
+      logger: { info: (fields: { passedOver: unknown }) => passedOver.push(fields.passedOver) },
+    });
+    expect(await hasAccountOrderCandidate(order, leftNext(switchedAt))).toBe(moves);
+    expect(passedOver).toEqual(waits);
+  });
+});
+
 // Every provider family moves between its own accounts by the same rule, with nothing written
 // for it: the destination is an account of the thread's family, not a gateway, whose fresh reading
 // shows room for the thread's model. A move outside Claude starts a new session from a summary,
