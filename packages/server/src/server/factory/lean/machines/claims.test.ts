@@ -155,7 +155,7 @@ describe("machine leases", () => {
     expect(await f.b.readSubmission(3, work)).toBeNull();
   });
 
-  // The graph engine refuses a job claim like this. A live Factory claim must not change meaning.
+  // A job claim is taken over whatever its date. A live Factory claim must not change meaning.
   it("believes a claim's date however far ahead it is", async () => {
     const f = fixture();
     const year = 365 * 24 * 60 * 60 * 1000;

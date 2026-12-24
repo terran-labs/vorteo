@@ -42,11 +42,6 @@ export interface ClaimFormat<R extends ClaimBase, F> {
   encode(item: WorkItem, fields: F): Promise<EncodedClaim<R>>;
   /** How long this claim was made to last. Left out, every claim lasts `CLAIM_TTL_MS`. */
   lastsMs?(record: R): number;
-  /**
-   * How far ahead of the reader's clock a claim may be dated. See `isDatedAhead`. Left out, every
-   * date is believed, as Lean Factory's issue claims always did.
-   */
-  maxAheadMs?: number;
 }
 
 /** A change to one branch that lands together with a change to the claim, or not at all. */
@@ -85,7 +80,10 @@ export interface ClaimStore {
 export interface Observed<R extends ClaimBase> {
   claim: Claim<R> | null;
   head: string | null;
-  /** When this reader first saw the claim and the branch as they are now, by its own clock. */
+  /**
+   * When this reader first saw the claim and the branch as they are now: by `elapsedMs` when the
+   * lock has it, and otherwise by its own clock.
+   */
   since: number;
 }
 
@@ -119,6 +117,14 @@ export interface ClaimLockOptions<R extends ClaimBase, F> {
   store: ClaimStore;
   format: ClaimFormat<R, F>;
   now(): Date;
+  /**
+   * A clock nobody can set, such as `elapsedMs`. With it, a claim may be taken over once it was
+   * seen unchanged for as long as it lasts, whatever its date says. That is safe when each holder
+   * stops believing in its claim that long after writing it, by such a clock of its own.
+   *
+   * Left out, as Lean Factory has it, the wait goes by `now` and the date must have passed too.
+   */
+  elapsedMs?(): number;
   /** The tip of the branch that belongs to the item. Leave out for an item with no branch. */
   readHead?(item: WorkItem): Promise<string | null>;
   /**
@@ -128,31 +134,18 @@ export interface ClaimLockOptions<R extends ClaimBase, F> {
   createdTogether?: boolean;
 }
 
-/**
- * Whether the claim was made further ahead of this reader's clock than its kind allows. One of the
- * two clocks is then wrong. Nobody holds such a claim, or a Host whose clock is years ahead would
- * keep an item from everyone until then.
- */
-export function isDatedAhead<R extends ClaimBase>(
-  { lastsMs, maxAheadMs }: Pick<ClaimFormat<R, never>, "lastsMs" | "maxAheadMs">,
-  record: R,
-  nowMs: number,
-): boolean {
-  if (maxAheadMs === undefined) return false;
-  const madeAtMs = record.expiresAt * 1000 - (lastsMs?.(record) ?? CLAIM_TTL_MS);
-  return madeAtMs - nowMs > maxAheadMs;
-}
+/** Runs on when somebody sets the clock. On Linux it stands still while the computer sleeps. */
+export const elapsedMs = (): number => performance.now();
 
 /**
- * Expired or dated too far ahead, and seen unchanged for a whole expiry period by this reader's own
- * clock. The second half is what protects a live holder from a reader whose clock is wrong.
+ * Expired, and seen unchanged for a whole expiry period by this reader's own clock. The second
+ * half is what protects a live holder from a reader whose clock runs fast.
  */
 export function mayTakeOver(
-  claim: { expiresAtMs: number; since: number; lastsMs?: number; datedAhead?: boolean },
+  { expiresAtMs, since, lastsMs }: { expiresAtMs: number; since: number; lastsMs?: number },
   nowMs: number,
 ): boolean {
-  const over = claim.datedAhead === true || claim.expiresAtMs <= nowMs;
-  return over && claim.since + (claim.lastsMs ?? CLAIM_TTL_MS) <= nowMs;
+  return expiresAtMs <= nowMs && since + (lastsMs ?? CLAIM_TTL_MS) <= nowMs;
 }
 
 export type ClaimLock<R extends ClaimBase, F> = ReturnType<typeof createClaimLock<R, F>>;
@@ -161,11 +154,10 @@ export function createClaimLock<R extends ClaimBase, F>(options: ClaimLockOption
   const { installation, store, format } = options;
   const observations = new Map<string, { revision: string; head: string | null; since: number }>();
   const now = () => options.now().getTime();
+  const watchClock = options.elapsedMs ?? now;
 
-  function isActive(record: R): boolean {
-    return (
-      !record.released && record.expiresAt * 1000 > now() && !isDatedAhead(format, record, now())
-    );
+  function isActive(record: ClaimBase): boolean {
+    return !record.released && record.expiresAt * 1000 > now();
   }
 
   /** A new claim, or a renewed one, runs out at this time. */
@@ -194,15 +186,22 @@ export function createClaimLock<R extends ClaimBase, F>(options: ClaimLockOption
     if (options.createdTogether && !claim && head) claim = await read(item);
     if (!claim) {
       observations.delete(key);
-      return { claim, head, since: now() };
+      return { claim, head, since: watchClock() };
     }
     const previous = observations.get(key);
     if (previous?.revision === claim.revision && previous.head === head) {
       return { claim, head, since: previous.since };
     }
-    const since = now();
+    const since = watchClock();
     observations.set(key, { revision: claim.revision, head, since });
     return { claim, head, since };
+  }
+
+  /** Whether another holder may take this claim, which this reader has seen since then. */
+  function hasLapsed(record: R, since: number): boolean {
+    const lastsMs = format.lastsMs?.(record);
+    if (options.elapsedMs) return since + (lastsMs ?? CLAIM_TTL_MS) <= options.elapsedMs();
+    return mayTakeOver({ expiresAtMs: record.expiresAt * 1000, since, lastsMs }, now());
   }
 
   /** The claim, when this installation holds it and it has not run out. */
@@ -244,8 +243,7 @@ export function createClaimLock<R extends ClaimBase, F>(options: ClaimLockOption
     writeWithWork,
 
     /**
-     * Takes a claim that is free or released, or one that lapsed or is dated too far ahead and was
-     * seen unchanged for a whole period.
+     * Takes a claim that is free, released, or lapsed and seen unchanged for a whole period.
      * `write` makes the change, so a kind of claim can create its branch in the same push.
      */
     async take(
@@ -257,21 +255,12 @@ export function createClaimLock<R extends ClaimBase, F>(options: ClaimLockOption
       if (claim && !claim.record.released) {
         const { record } = claim;
         if (isMine(record, generation) && isActive(record)) return { kind: "held", claim };
-        const lapsed = mayTakeOver(
-          {
-            expiresAtMs: record.expiresAt * 1000,
-            since,
-            lastsMs: format.lastsMs?.(record),
-            datedAhead: isDatedAhead(format, record, now()),
-          },
-          now(),
-        );
-        if (!lapsed) return { kind: "foreign", record, since };
+        if (!hasLapsed(record, since)) return { kind: "foreign", record, since };
       }
       const saved = await save(claim?.revision ?? null);
       if (saved) return { kind: "claimed", record: saved };
       const winner = (await observe(item)).claim;
-      return { kind: "foreign", record: winner?.record ?? null, since: now() };
+      return { kind: "foreign", record: winner?.record ?? null, since: watchClock() };
     },
 
     async renew(

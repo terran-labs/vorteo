@@ -10,11 +10,11 @@ import { sameRepository, type IssueItem, type WorkItem } from "./work-item.js";
  */
 
 /**
- * Why a run on this Host may not be given a claim on this item, or null when it may. Ask when a
- * claim is taken, not when one is renewed or given back: a run must always be able to let go.
+ * Why a run on this Host may not have a claim on this item, or null when it may. Ask when a claim is
+ * taken and when a run is resumed, never when one is given back: a run must always be able to let go.
  *
- * `leanIsOn` is about the item's repository on this Host. Lean that is paused counts as on: it can
- * be resumed at any time, and it still gives claims back.
+ * `leanIsOn` is about the item's repository on this Host. Lean counts as on while it is paused or
+ * only rehearses, and after it was turned off until the last claim it gives back is given back.
  */
 export function whyRunMayNotClaim(item: WorkItem, leanIsOn: boolean): string | null {
   if (item.kind !== "issue" || !leanIsOn) return null;

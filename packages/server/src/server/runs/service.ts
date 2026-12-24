@@ -31,7 +31,7 @@ import {
   type DoerPort,
 } from "./ports/router.js";
 import type { RunQuestions } from "./ports/router.js";
-import { CLAIM_TTL_MS } from "./locks/claim-lock.js";
+import { CLAIM_TTL_MS, elapsedMs } from "./locks/claim-lock.js";
 import { createRunLocks, type RunClaim } from "./locks/run-locks.js";
 import { createNoOverlapCheck, type OverlapCheck } from "./locks/overlap.js";
 import type { WorkClaims } from "./locks/work-claims.js";
@@ -63,6 +63,8 @@ export interface RunOutside {
 export interface RunServiceOptions {
   home: string;
   now: () => Date;
+  /** A clock nobody can set, for how long a lock may be believed in. Left out, the real one. */
+  elapsedMs?: () => number;
   /** Built-in actions a step may name. */
   actions: ReadonlySet<string>;
   /** Builds the ports. `stepDirectory` is where a step keeps its files. */
@@ -278,11 +280,12 @@ function isPaused(moves: Move[]): boolean {
 export function createRunService(options: RunServiceOptions): RunService {
   const { home, now, onProblem, schedule = scheduleTimer } = options;
   const overlap = options.overlap ?? createNoOverlapCheck();
+  const elapsed = options.elapsedMs ?? elapsedMs;
   const tries = new Map<string, number>();
   const waiting = new Map<string, () => void>();
   /** Runs whose lock could not be read, and the way to call off asking again. */
   const unsure = new Map<string, () => void>();
-  /** When a run's lock first could not be read, by this daemon's clock. */
+  /** When a run's lock first could not be read, by a clock nobody can set. */
   const unsureSince = new Map<string, number>();
   /**
    * Runs known, by this daemon, to hold their lock now. A run that names a work item begins and
@@ -331,6 +334,7 @@ export function createRunService(options: RunServiceOptions): RunService {
   const locks = createRunLocks({
     claimsFor: options.claimsFor ?? (() => null),
     now,
+    elapsedMs: elapsed,
     onLost(claim) {
       holding.delete(claim.runId);
       // The move is what ends the run. Should it not be written, the next recovery reads the
@@ -460,9 +464,9 @@ export function createRunService(options: RunServiceOptions): RunService {
       held = await locks.resume(claim);
     } catch (error) {
       onProblem({ kind: "claim-problem", runId, error });
-      const since = unsureSince.get(runId) ?? now().getTime();
+      const since = unsureSince.get(runId) ?? elapsed();
       unsureSince.set(runId, since);
-      if (now().getTime() - since >= CLAIM_TTL_MS) {
+      if (elapsed() - since >= CLAIM_TTL_MS) {
         unsureSince.delete(runId);
         await runs.loseClaim(runId);
         return;

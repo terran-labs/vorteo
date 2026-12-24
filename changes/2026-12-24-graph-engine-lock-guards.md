@@ -1,6 +1,6 @@
 ### Maintenance
 
-- A one-at-a-time job lock dated more than 65 minutes ahead no longer counts as held, so a Host whose clock was years ahead cannot keep a job from everyone. Another Host can take it over after seeing it unchanged for as long as it was made to last. Factory's issue locks are unchanged.
+- A Host whose clock was years ahead can no longer keep a one-at-a-time job from everyone. Another Host can take the job lock over after seeing it unchanged for as long as it was made to last. Factory's issue locks are unchanged.
 - The repair for a job lock that cannot be read now deletes it only when it is known to be invalid, never when it could not be checked, and answers in words. A run that names a work item may name at most 200 planned files and 16 KB of them. No Host supplies locks to runs yet, so none of this can run today.
 
 ## Maintenance review

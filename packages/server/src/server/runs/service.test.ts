@@ -47,10 +47,13 @@ interface Daemon {
 
 let home: string;
 let clock: number;
+/** Runs on whatever the clock is set to. */
+let elapsed: number;
 
 beforeEach(async () => {
   home = await mkdtemp(path.join(os.tmpdir(), "paseo-run-service-"));
   clock = Date.parse("2026-01-02T03:04:05.000Z");
+  elapsed = 0;
 });
 
 afterEach(async () => {
@@ -82,6 +85,7 @@ function boot(claims?: WorkClaims): Daemon {
   daemon.service = createRunService({
     home,
     now: () => new Date(clock),
+    elapsedMs: () => elapsed,
     actions: new Set(),
     claimsFor: claims ? () => claims : undefined,
     onProblem: (problem) => daemon.problems.push(problem),
@@ -331,7 +335,7 @@ it("starts a run only with its lock, and ends it when the lock is lost", async (
   expect(next.waits).toEqual([5 * 60_000]);
 
   // Still not known after as long as a claim lasts: nothing renewed it, so it has run out.
-  clock += 2 * 60 * 60_000;
+  elapsed += 2 * 60 * 60_000;
   next.later.shift()?.();
   await expect
     .poll(async () => (await next.service.viewRun(verdict.runId, STARTER))?.ended)

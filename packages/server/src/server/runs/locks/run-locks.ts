@@ -1,13 +1,18 @@
 import { createHash } from "node:crypto";
 
-import { CLAIM_TTL_MS } from "./claim-lock.js";
-import type { ClaimedPush, HoldVerdict, TakeVerdict, WorkClaims } from "./work-claims.js";
+import { CLAIM_TTL_MS, elapsedMs } from "./claim-lock.js";
+import type { ClaimedPush, TakeVerdict, WorkClaims } from "./work-claims.js";
 import { workItemKey, type WorkItem } from "./work-item.js";
 
 /**
  * The claims held by the runs of this daemon. It takes a claim for a run, renews it on a timer,
  * and says so once when the claim is lost. A run that loses its claim must close its steps and
  * end. It never carries on.
+ *
+ * A hold begins with a claim this process wrote, and ends `CLAIM_TTL_MS` after that write began, by
+ * a clock nobody can set. Another Host takes a job over only after seeing its claim unchanged for
+ * that long, by such a clock too. So no two Hosts believe they hold one job, whatever the time is set
+ * to. A claim on an issue is still taken over by its date, as Lean Factory has it.
  */
 
 /** One claim held by a run, or by one step of it. */
@@ -28,9 +33,10 @@ export interface RunLocks {
    */
   take(claim: RunClaim): Promise<TakeVerdict>;
   /**
-   * After a daemon start. True when the claim is still held, and it is renewed from then on.
-   * False when it is lost, even if nobody else has it. Throws when it could not be read: neither
-   * carry on nor end the run, and ask again.
+   * After a daemon start. True when the claim is still held. It is renewed at once, since nobody
+   * here knows how long ago it was written, and from then on. False when it is lost, even if nobody
+   * else has it. Throws when it could not be renewed: neither carry on nor end the run, and ask
+   * again.
    */
   resume(claim: RunClaim): Promise<boolean>;
   /**
@@ -58,6 +64,8 @@ export interface RunLocksOptions {
   /** The claims for an item, or null when this Host cannot claim items like it. */
   claimsFor(item: WorkItem): WorkClaims | null;
   now(): Date;
+  /** A clock nobody can set. Left out, the real one. */
+  elapsedMs?(): number;
   /**
    * Called once for each claim found lost while it was held here, at the latest when it runs out,
    * even if a renewal or a push is still waiting for an answer.
@@ -73,9 +81,17 @@ const RENEW_BEFORE_END_MS = CLAIM_TTL_MS / 2;
 const RETRY_AFTER_MS = 5 * 60 * 1000;
 /** An effect outside Git starts only with this much time left on the claim. */
 const ACT_BEFORE_END_MS = 10 * 60 * 1000;
+/**
+ * How often to look whether a hold has ended. A timer does not run on while the computer sleeps,
+ * and cannot wait longer than 24.8 days: beyond that it fires at once.
+ */
+const LOOK_AT_END_EVERY_MS = 60 * 1000;
 
 interface Hold {
   claim: RunClaim;
+  /** When the call that last wrote the claim began, by the clock nobody can set. */
+  writtenAtMs: number;
+  /** The claim's own date. Only this ends a hold after a sleep that the other clock left out. */
   expiresAtMs: number;
   renewal: NodeJS.Timeout | null;
   /** Runs apart from the claim's turns, so a call that never answers cannot hide the end. */
@@ -101,6 +117,7 @@ export function createRunLocks(options: RunLocksOptions): RunLocks {
   const turns = new Map<string, Promise<void>>();
   let closed = false;
   const now = () => options.now().getTime();
+  const elapsed = options.elapsedMs ?? elapsedMs;
 
   /** One change to a claim at a time, so a renewal never moves it under a push. */
   function inTurn<T>(claim: RunClaim, action: () => Promise<T>): Promise<T> {
@@ -150,33 +167,38 @@ export function createRunLocks(options: RunLocksOptions): RunLocks {
     if (drop(claim)) tell(() => options.onLost(claim));
   }
 
-  function timerAt(atMs: number, action: () => void): NodeJS.Timeout {
-    const timer = setTimeout(action, Math.max(0, atMs - now()));
+  /** How much longer to believe in this hold. Never more than `CLAIM_TTL_MS`. */
+  function timeLeft(hold: Hold): number {
+    return Math.min(hold.writtenAtMs + CLAIM_TTL_MS - elapsed(), hold.expiresAtMs - now());
+  }
+
+  function timerIn(delayMs: number, action: () => void): NodeJS.Timeout {
+    const timer = setTimeout(action, Math.max(0, delayMs));
     timer.unref();
     return timer;
   }
 
-  function renewAt(hold: Hold, atMs: number): void {
+  function renewIn(hold: Hold, delayMs: number): void {
     if (hold.renewal) clearTimeout(hold.renewal);
-    hold.renewal = closed ? null : timerAt(atMs, () => void inTurn(hold.claim, () => renew(hold)));
+    const start = () => void inTurn(hold.claim, () => renew(hold));
+    hold.renewal = closed ? null : timerIn(delayMs, start);
   }
 
   function watchEnd(hold: Hold): void {
     if (hold.end) clearTimeout(hold.end);
     hold.end = closed
       ? null
-      : timerAt(hold.expiresAtMs, () => {
-          // The clock may have been set back since the timer was.
-          if (now() < hold.expiresAtMs) watchEnd(hold);
+      : timerIn(Math.min(timeLeft(hold), LOOK_AT_END_EVERY_MS), () => {
+          if (timeLeft(hold) > 0) watchEnd(hold);
           else lose(hold.claim);
         });
   }
 
-  function keep(claim: RunClaim, expiresAtMs: number): void {
-    const hold = holds.get(keyOf(claim)) ?? { claim, expiresAtMs, renewal: null, end: null };
-    hold.expiresAtMs = expiresAtMs;
+  function keep(claim: RunClaim, writtenAtMs: number, expiresAtMs: number): void {
+    const before = holds.get(keyOf(claim)) ?? { renewal: null, end: null };
+    const hold: Hold = Object.assign(before, { claim, writtenAtMs, expiresAtMs });
     holds.set(keyOf(claim), hold);
-    renewAt(hold, expiresAtMs - RENEW_BEFORE_END_MS);
+    renewIn(hold, timeLeft(hold) - RENEW_BEFORE_END_MS);
     watchEnd(hold);
   }
 
@@ -186,26 +208,30 @@ export function createRunLocks(options: RunLocksOptions): RunLocks {
     // Once the run was told the claim is lost, or gave it back, a late answer changes nothing.
     const over = () => holds.get(keyOf(claim)) !== hold;
     if (closed || over()) return;
+    const startedAtMs = elapsed();
     try {
       const verdict = await claimsOf(claim).renew(claim.item, generationOf(claim));
       if (over()) return;
       if (verdict.kind === "lost") lose(claim);
-      else keep(claim, verdict.expiresAtMs);
+      else keep(claim, startedAtMs, verdict.expiresAtMs);
     } catch (error) {
-      if (!over()) renewAt(hold, now() + RETRY_AFTER_MS);
+      if (!over()) renewIn(hold, RETRY_AFTER_MS);
       tell(() => options.onProblem(claim, error));
     }
   }
 
-  /** Call in turn. The claim as it is now, renewed first when too little time is left to act. */
-  async function readyToAct(claim: RunClaim): Promise<HoldVerdict> {
+  /** Call in turn. Reads the claim, or renews it when too little time is left to act. */
+  async function readyToAct(claim: RunClaim): Promise<boolean> {
     const claims = claimsOf(claim);
     const generation = generationOf(claim);
-    const verdict = await claims.check(claim.item, generation);
-    if (verdict.kind === "lost" || verdict.expiresAtMs - now() >= ACT_BEFORE_END_MS) return verdict;
+    const hold = holds.get(keyOf(claim));
+    if (hold && timeLeft(hold) >= ACT_BEFORE_END_MS)
+      return (await claims.check(claim.item, generation)).kind === "held";
+    const startedAtMs = elapsed();
     const renewed = await claims.renew(claim.item, generation);
-    if (renewed.kind === "held" && holds.has(keyOf(claim))) keep(claim, renewed.expiresAtMs);
-    return renewed;
+    if (renewed.kind === "lost") return false;
+    if (holds.has(keyOf(claim))) keep(claim, startedAtMs, renewed.expiresAtMs);
+    return true;
   }
 
   /** Call in turn. A push that failed says nothing about the claim, so that is asked by itself. */
@@ -224,20 +250,22 @@ export function createRunLocks(options: RunLocksOptions): RunLocks {
         if (closed) return { kind: "refused", reason: "Vorteo is shutting down." };
         const claims = options.claimsFor(claim.item);
         if (!claims) return { kind: "refused", reason: "This Host cannot claim this work item." };
+        const startedAtMs = elapsed();
         const verdict = await claims.take(claim.item, generationOf(claim));
-        if (verdict.kind === "taken") keep(claim, verdict.expiresAtMs);
+        if (verdict.kind === "taken") keep(claim, startedAtMs, verdict.expiresAtMs);
         return verdict;
       });
     },
     resume(claim) {
       return inTurn(claim, async () => {
-        const verdict = await claimsOf(claim).check(claim.item, generationOf(claim));
+        const startedAtMs = elapsed();
+        const verdict = await claimsOf(claim).renew(claim.item, generationOf(claim));
         if (verdict.kind === "lost") {
           // This answer tells the caller, so `onLost` must not tell it again later.
           drop(claim);
           return false;
         }
-        keep(claim, verdict.expiresAtMs);
+        keep(claim, startedAtMs, verdict.expiresAtMs);
         return true;
       });
     },
@@ -255,8 +283,7 @@ export function createRunLocks(options: RunLocksOptions): RunLocks {
     },
     async actWhileHeld(claim, effect) {
       // Only the check waits its turn. A slow effect must not hold up a renewal.
-      const verdict = await inTurn(claim, () => readyToAct(claim));
-      if (verdict.kind === "lost") {
+      if (!(await inTurn(claim, () => readyToAct(claim)))) {
         lose(claim);
         return { kind: "lost" };
       }
