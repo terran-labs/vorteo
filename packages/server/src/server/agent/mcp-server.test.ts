@@ -4241,6 +4241,14 @@ describe("create_agent MCP tool", () => {
       },
     } as ManagedAgent);
     expect(await check()).toMatchObject({ ok: false, stage: "fence", code: "delegation-disabled" });
+
+    // The input check's own error text is a JSON list of issues; the owner reads sentences.
+    const badInput = await runLaunchCheck(
+      { catalogFor: async () => catalog, waitForFirstTurn: neverStarts, archive: neverStarts },
+      { callerAgentId: "parent-agent", provider: "codex" },
+    );
+    expect(badInput).toMatchObject({ ok: false, stage: "request" });
+    expect(badInput.message).toMatch(/^provider must be provider\/model/);
     expect(spies.agentManager.createAgent).not.toHaveBeenCalled();
   });
 

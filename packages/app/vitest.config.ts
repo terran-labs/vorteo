@@ -21,6 +21,7 @@ const resolvePackageEntry = (packageName: string) => {
 const unitTestRootFiles = [
   "native-release-version.test.ts",
   "app.config.test.ts",
+  "metro-lazy-parts.test.ts",
   "vitest-environment.test.ts",
   // Upstream Node test of a Playwright helper; specs stay excluded under e2e/browser.
   "e2e/support/helpers/stream-smoothness.test.ts",

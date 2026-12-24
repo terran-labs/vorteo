@@ -10,6 +10,8 @@ import { useAppDiagnosticStore } from "@/diagnostics/store";
 import { useProjectMoveRequest } from "@/workspace/project-move/request";
 import { useSidebarFolderDialog } from "@/sidebar-folders/actions";
 
+export { PartsPreload } from "./parts-preload.web";
+
 async function loadCommandCenter() {
   const module = await import("@/command-center/command-center");
   return { default: module.CommandCenter };

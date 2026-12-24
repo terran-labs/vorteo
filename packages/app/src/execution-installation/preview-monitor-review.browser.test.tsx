@@ -1,5 +1,6 @@
 import React, { act } from "react";
 import { createRoot } from "react-dom/client";
+import { Dimensions } from "react-native";
 import { expect, test, vi } from "vitest";
 import { page } from "vitest/browser";
 import type { PreviewMonitorJob } from "@getpaseo/protocol/preview-monitor-maintenance";
@@ -453,17 +454,22 @@ test("full maintenance delegation shows its scope and revokes on desktop and com
   const root = createRoot(container);
   const render = () =>
     act(() => root.render(<DaemonAutomationControl model={model} state={model.getState()} />));
+  // Controls take their size from the browser's resize event, which can arrive after the page
+  // already has its new width. Measuring before then finds the previous layout's controls.
+  const resizeTo = async (width: number) => {
+    await page.viewport(width, 1000);
+    await expect.poll(() => Dimensions.get("window").width).toBe(width);
+    render();
+  };
   try {
     await act(() => model.initialize());
-    await page.viewport(1280, 1000);
-    render();
+    await resizeTo(1280);
     await page.getByTestId("maintenance-delegation-info").hover();
     await expect
       .element(page.getByTestId("maintenance-delegation-info-tooltip"))
       .toHaveTextContent("can interrupt work Vorteo cannot see");
     for (const width of [1280, 390]) {
-      await page.viewport(width, 1000);
-      render();
+      await resizeTo(width);
       const revoke = page.getByTestId("maintenance-delegation-change");
       await expect.element(revoke).toBeVisible();
       expect(revoke.element().getAttribute("aria-checked")).toBe("true");

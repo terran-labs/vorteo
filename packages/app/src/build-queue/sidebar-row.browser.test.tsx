@@ -15,14 +15,10 @@ vi.mock("expo-router", () => ({
   router: { navigate: state.navigate },
   usePathname: () => state.pathname,
 }));
-// The queue's reads need connected hosts, and the folding sections read threads, pins and previews;
-// this file is about the row above them and the page it opens.
+// The queue's reads need connected hosts; this file is about the row and the page it opens.
 vi.mock("./use-build-queue", () => ({ useBuildQueue: () => state.view }));
-vi.mock("@/components/sidebar/global-pinned-card", () => ({ GlobalPinnedCard: () => null }));
-vi.mock("@/open-questions/global-card", () => ({ GlobalOpenQuestionsCard: () => null }));
-vi.mock("@/previews/global-live-previews-card", () => ({ GlobalLivePreviewsCard: () => null }));
 
-import { SidebarGlobalCards } from "@/components/sidebar/global-cards";
+import { SidebarBuildQueuePageRow } from "./sidebar-row";
 
 let root: Root;
 let container: HTMLDivElement;
@@ -66,7 +62,7 @@ afterEach(() => {
 });
 
 function mount(onBeforeNavigate?: () => void) {
-  act(() => root.render(<SidebarGlobalCards onBeforeNavigate={onBeforeNavigate} />));
+  act(() => root.render(<SidebarBuildQueuePageRow onBeforeNavigate={onBeforeNavigate} />));
 }
 
 describe("Build queue row in the sidebar", () => {

@@ -413,6 +413,19 @@ export interface ProfileSwitchTimelineItem {
   carryAbandoned?: boolean;
   /** What the recorded context held and left out. Absent when no recorded context was built. */
   handoff?: ProfileSwitchHandoffReport;
+  /**
+   * Settings the thread had that the account it moved to does not offer, so they went back to
+   * that account's default. Absent when the thread kept them all. Older clients show nothing.
+   */
+  settingsNotKept?: ProfileSwitchSettingNotKept[];
+}
+
+/** One setting a switch could not keep: a permission mode, a thinking level or a feature. */
+export interface ProfileSwitchSettingNotKept {
+  kind: "mode" | "thinking" | "feature";
+  id: string;
+  /** The name the source account gave it, when known. */
+  label?: string;
 }
 
 /** Timeline items of each kind a switch handoff can carry. */

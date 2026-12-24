@@ -2520,7 +2520,7 @@ function createToolCatalog(
     {
       title: "Switch thread account",
       description:
-        "Switch one thread or workspace/project threads on sourceProvider to accountId[/model]. A thread switching itself is queued and moves when its turn ends; whenIdle does the same for other busy threads. dryRun checks source eligibility only.",
+        "Switch one thread or workspace/project threads on sourceProvider to accountId[/model]. A thread switching itself moves when its turn ends; whenIdle does that for other busy threads. dryRun checks source eligibility only. A feature that is on but not offered by the target is turned off and listed in droppedFeatures; strictFeatures refuses instead.",
       inputSchema: {
         agentId: z.string().min(1).optional(),
         workspaceId: z.string().min(1).optional(),
@@ -2531,6 +2531,7 @@ function createToolCatalog(
         reason: z.string().trim().min(1),
         dryRun: z.boolean().optional().default(false),
         whenIdle: z.boolean().optional().default(false),
+        strictFeatures: z.boolean().optional(),
       },
       outputSchema: { results: z.array(ProfileSwitchToolResultSchema) },
     },
@@ -2544,6 +2545,7 @@ function createToolCatalog(
       reason,
       dryRun,
       whenIdle,
+      strictFeatures,
     }) => {
       const caller = resolveCallerAgent();
       if (!caller)
@@ -2610,6 +2612,7 @@ function createToolCatalog(
                 profileId,
                 explanation: reason,
                 dryRun,
+                strictFeatures,
               },
               {
                 includeResult: true,
