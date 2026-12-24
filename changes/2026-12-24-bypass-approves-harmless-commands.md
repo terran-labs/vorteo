@@ -1,0 +1,9 @@
+### Improvements
+
+- Threads in Bypass mode no longer stop at a harmless shell command that Claude Code could not fully read, such as one with a zsh parameter flag. When nothing in the command deletes, Vorteo approves it and notes that in the thread. Commands that may delete still ask. The switch is **Approve harmless commands in Bypass mode** in Settings, System, and it is on by default.
+
+## Maintenance review
+
+Scope: `auto-answer.ts`, `delete-scan.ts` and the new `delete-text-rules.ts`, `delete-git-rules.ts`, `delete-known-commands.ts`, `delete-script-rules.ts`, `delete-written-files.ts`, `shell-words.ts` and `bypass-approvals.ts` beside them, the config store, one optional config key and one settings row. The automatic answer from issue #659 existed but had no switch behind it, so it never ran. It now covers both wordings of the prompt that says Claude Code may have read the command differently from the shell. Because that prompt names a disagreement between parsers, the decision rests on rules that read the raw text without parsing it; the word-by-word scan can only add reasons to ask. That scan (rules version 3) now also reads zsh array assignments, substitutions inside parameter expansions, function bodies, scripts a command writes and then runs, and a command word held in a variable the command assigns once. A program the scan does not know asks, so a new tool or runner cannot pass unnoticed. Known build tools and command lines ask when an option or a word of their own deletes (`tsc --clean`, `gradlew :app:clean`), and archiving a Vorteo worktree asks too. The limits that remain are listed at the top of `delete-scan.ts`. The limit per turn rose from 5 to 20, as in ten minutes: over ten days on one Host these prompts peaked at 3 in either span.
+
+README overview and onboarding are unchanged.

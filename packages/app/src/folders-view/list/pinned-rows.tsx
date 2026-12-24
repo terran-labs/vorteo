@@ -106,6 +106,7 @@ function threadFromPin(pin: PinnedSidebarThread): FolderSidebarThread {
       title: pin.title,
       state: pin.state,
       openQuestions: pin.openQuestions,
+      questionsSince: pin.questionsSince,
       enteredAt: new Date(pin.pinnedAt),
     },
   };
@@ -306,9 +307,15 @@ const PinnedThread = memo(function PinnedThread({
   onBeforeNavigate?: () => void;
 }) {
   const { thread, state, fold, key, count, needYou, working } = row;
+  // Always folded here, so the row also counts what waits for the owner in the threads under it.
+  const openQuestions = thread.row.openQuestions + (fold === null ? 0 : row.questionsBelow);
+  const questionsSince = fold === null ? thread.row.questionsSince : thread.ownerWaitSince;
   const line = useMemo(
-    () => (state === thread.row.state ? thread.row : { ...thread.row, state }),
-    [state, thread.row],
+    () =>
+      state === thread.row.state && openQuestions === thread.row.openQuestions
+        ? thread.row
+        : { ...thread.row, state, openQuestions, questionsSince },
+    [openQuestions, questionsSince, state, thread.row],
   );
   const parent = useMemo<FolderThreadParent | undefined>(
     () =>

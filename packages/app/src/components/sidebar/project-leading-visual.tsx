@@ -230,15 +230,13 @@ function ProjectIcon({
   projectViewKey: string;
 }) {
   return (
-    <View style={styles.monochromeIcon}>
-      <ProjectIconView
-        iconDataUri={iconDataUri}
-        initial={placeholderInitial}
-        projectViewKey={projectViewKey}
-        size={ICON_SIZE.md}
-        textStyle={styles.projectIconFallbackText}
-      />
-    </View>
+    <ProjectIconView
+      iconDataUri={iconDataUri}
+      initial={placeholderInitial}
+      projectViewKey={projectViewKey}
+      size={ICON_SIZE.md}
+      textStyle={styles.projectIconFallbackText}
+    />
   );
 }
 
@@ -261,8 +259,6 @@ const styles = StyleSheet.create((theme) => {
       width: densityIconBox("md"),
       height: densityIconBox("md"),
     },
-    // Filter only the artwork; the sibling status badge keeps its semantic color.
-    monochromeIcon: { filter: theme.colors.artworkFilter },
     projectIconFallbackText: {
       fontSize: 9,
     },

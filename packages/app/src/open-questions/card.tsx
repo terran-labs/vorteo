@@ -50,8 +50,8 @@ import { AnsweredMediaStrip } from "./answer-media-strip";
 import {
   AnswersOnTheirWay,
   UnsavedAnswerNotice,
+  useAnswerProgress,
   useAnswersOnTheirWay,
-  useIsAnswerOnItsWay,
   type AnswerScope,
 } from "./answer-status";
 import { questionDraftKey } from "./drafts";
@@ -499,19 +499,15 @@ function useAnswerTarget(
       agentId,
       client,
       onFailed: reportError,
-      refresh: () => {
-        void client
-          .fetchAgent({ agentId })
-          .then((result) => {
-            if (!result) return undefined;
-            return storeFetchedAgentDetail({
-              serverId,
-              result,
-              acceptAgent: (agent) => getHostRuntimeStore().acceptAgentSnapshot(serverId, agent),
-            });
-          })
-          // The next thread update brings the same state.
-          .catch(() => undefined);
+      refresh: async () => {
+        const result = await client.fetchAgent({ agentId });
+        // A thread that is gone has no questions left.
+        if (!result) return {};
+        return storeFetchedAgentDetail({
+          serverId,
+          result,
+          acceptAgent: (agent) => getHostRuntimeStore().acceptAgentSnapshot(serverId, agent),
+        });
       },
     };
   }, [agentId, client, connected, readOnly, reportError, serverId]);
@@ -978,12 +974,12 @@ function AnsweredQuestionRow({
   /** The asking thread's title, for an answer lent by a thread beneath. */
   origin?: string;
 }) {
-  const sending = useIsAnswerOnItsWay(question);
+  const progress = useAnswerProgress(question);
   const supervisor = supervisorAnswerLabel(question);
   const answeredText = question.answeredAt
     ? answeredMetaText(question, formatTimeAgo(new Date(question.answeredAt)))
     : null;
-  const meta = sending ? "Sending…" : answeredText;
+  const meta = progress ?? answeredText;
   return (
     <View
       style={[styles.question, taskCardStyles.proseInset]}

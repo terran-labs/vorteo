@@ -38,7 +38,7 @@ export function QuestionsScreen(): ReactElement {
 }
 
 function QuestionsScreenContent(): ReactElement {
-  const { entries, approvals, approvalsContent } = useGlobalOpenQuestionsFeed();
+  const { entries, leadingContent, leadingCount } = useGlobalOpenQuestionsFeed();
   const [filterText, setFilterText] = useState("");
   const searchInputRef = useRef<EditingTextInputHandle>(null);
   const resetFilterText = useCallback(() => {
@@ -54,9 +54,9 @@ function QuestionsScreenContent(): ReactElement {
     () =>
       computeExpandedQuestionsSubtitle({
         entries,
-        leadingCount: approvals.length,
+        leadingCount,
       }),
-    [approvals.length, entries],
+    [entries, leadingCount],
   );
 
   // Back to the window over the page the owner came from, opened on the first waiting question.
@@ -151,8 +151,8 @@ function QuestionsScreenContent(): ReactElement {
       ) : null}
       <ExpandedOpenQuestionsWorkspace
         entries={entries}
-        leadingContent={approvalsContent}
-        leadingCount={approvals.length}
+        leadingContent={leadingContent}
+        leadingCount={leadingCount}
         active
         filterText={filterText}
         onResetFilterText={resetFilterText}

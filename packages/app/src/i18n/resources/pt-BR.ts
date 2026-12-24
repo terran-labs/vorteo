@@ -3815,6 +3815,10 @@ export const ptBR: TranslationResources = {
           title: "Encontrar perguntas escritas em uma resposta",
           hint: "Desativado por padrão. Quando um agente pergunta algo só na resposta, a pergunta entra nas perguntas abertas. Isso usa no máximo uma chamada curta ao modelo por turno.",
         },
+        bypassApprovals: {
+          title: "Aprovar comandos inofensivos no modo Bypass",
+          hint: "Ativado por padrão. Às vezes o Claude Code para um comando que não consegue ler por completo. Quando nada nele apaga dados, ele é executado e a conversa registra isso. Comandos que podem apagar ainda pedem sua aprovação.",
+        },
       },
       workspaces: {
         unavailable: "Conecte-se a este host para gerenciar workspaces",

@@ -31,6 +31,7 @@ import { AnsweredQuestions, OpenQuestion, useQuestionAnswer, useQuestionDismiss 
 import type { AnswerInput } from "./held-answers";
 import { QuestionForgeSummaryBadge } from "./forge-links";
 import { extractQuestionForgeLinks, type QuestionForgeContext } from "./forge-references";
+import { openOwnerWaitSince } from "./long-wait";
 import {
   QuestionAskedTime,
   questionInputKind,
@@ -318,6 +319,7 @@ function RailItem({
         ) : null}
         <QuestionAskedTime
           askedAt={entry.question.askedAt}
+          waitingSince={openOwnerWaitSince(entry.question)}
           compact
           testID={`open-questions-modal-rail-asked-${entry.question.id}`}
         />

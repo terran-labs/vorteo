@@ -175,6 +175,7 @@ Every test costs CI time on every push and maintenance on every change. This bud
 
 ## Check your work
 
+- Do not use zsh parameter flags such as `${(f)files}` in shell commands. Claude Code cannot parse them and stops the command for approval, even in Bypass mode. Use a `while IFS= read -r` loop, `xargs` or a script file.
 - Run `npm run typecheck` and `npm run lint` after changes. Use npm scripts for linting and formatting; run `npm run format` before committing. For selected files, use `npm run format:files -- <paths>`.
 - Run only focused tests: `npx vitest run <file> --bail=1`. Never run the full suite locally or a workspace test suite without an explicit request. Use CI for broad coverage; redirect explicitly requested broad runs to a file.
 - Run builds, installs and full or heavy suites through the [heavy-job queue](docs/development.md#heavy-job-queue).

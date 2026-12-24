@@ -1,4 +1,5 @@
 // Match hosts.web.tsx so Metro checks the web variant before this fallback.
+export { PartsPreload } from "./parts-preload";
 export { CommandCenter } from "@/command-center/command-center";
 export { AddProjectFlowHost } from "@/components/add-project-flow-host";
 export { ImportConversationsHost } from "@/components/import-conversations/host";
