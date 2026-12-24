@@ -201,7 +201,7 @@ function useTidyBlock(setupInFlight: boolean): TidyBlock | null {
 }
 
 /** The sidebar's New > Thread: the start sheet as the existing New control opens it, in a folder. */
-function useStartThreadInFolder(onBeforeNavigate?: () => void) {
+export function useStartThreadInFolder(onBeforeNavigate?: () => void) {
   const selection = useActiveWorkspaceSelection();
   const serverId = selection?.serverId ?? null;
   const workspace = useWorkspace(serverId, selection?.workspaceId ?? null);

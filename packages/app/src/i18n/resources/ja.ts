@@ -1846,6 +1846,13 @@ export const ja: TranslationResources = {
     pinned: {
       title: "固定済み",
     },
+    listHeader: {
+      folders: "フォルダー",
+      showPinned: "固定済みを表示",
+      hidePinned: "固定済みを隠す",
+      showStatus: "ステータス別に表示",
+      showFolders: "フォルダーを表示",
+    },
     host: {
       noHost: "ホストなし",
       switchTitle: "ホストを切り替え",

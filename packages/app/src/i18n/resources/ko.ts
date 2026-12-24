@@ -1831,6 +1831,13 @@ export const ko: TranslationResources = {
     pinned: {
       title: "고정됨",
     },
+    listHeader: {
+      folders: "폴더",
+      showPinned: "고정됨 표시",
+      hidePinned: "고정됨 숨기기",
+      showStatus: "상태별로 표시",
+      showFolders: "폴더 표시",
+    },
     host: {
       noHost: "호스트 없음",
       switchTitle: "호스트 전환",

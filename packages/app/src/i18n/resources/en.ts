@@ -2450,6 +2450,13 @@ export const en = {
     pinned: {
       title: "Pinned",
     },
+    listHeader: {
+      folders: "Folders",
+      showPinned: "Show pinned",
+      hidePinned: "Hide pinned",
+      showStatus: "Show by status",
+      showFolders: "Show folders",
+    },
     host: {
       noHost: "No host",
       switchTitle: "Switch host",

@@ -102,7 +102,7 @@ interface FolderSidebarRenderers {
     row: DrawnThreadRow,
     title: string,
   ) => { content: ReactNode; width?: number };
-  /** Drawn under the top New button: the tidy notice and the paused-edits line. */
+  /** Drawn at the top of the list: the tidy notice and the paused-edits line. */
   headerNotices?: ReactNode;
 }
 
@@ -248,11 +248,6 @@ const FolderListRow = memo(function FolderListRow({
   });
 });
 
-/** The New button above the list in a docked frame; floating frames offer New in the toolbar. */
-function useListNewButton(renderNewButton: FolderSidebarRowsProps["renderNewButton"]) {
-  return useIsDockedChrome() ? (renderNewButton?.(null) ?? null) : null;
-}
-
 function FolderSidebarRows({
   presentation: { marks, rollups },
   summaries,
@@ -366,7 +361,6 @@ function FolderSidebarRows({
   const plainRows = isWeb && treeDrop !== undefined;
   const { setScrollRef, onScroll } = useSidebarScrollTopController(undefined, !plainRows);
   const showOpenThread = useShowOpenThread({ rows: drawnRows, plainRows, setScrollRef });
-  const newButton = useListNewButton(renderNewButton);
   // The focused folder's own row gives way to the breadcrumb, so its controls trail the crumbs.
   const breadcrumb =
     trail === null ? null : (
@@ -389,13 +383,11 @@ function FolderSidebarRows({
   const loadingSkeleton = showLoadingBars ? <SidebarAgentListSkeleton /> : null;
   const header =
     listTopComponent == null &&
-    newButton === null &&
     headerNotices == null &&
     breadcrumb === null &&
     loadingSkeleton === null ? null : (
       <>
         {listTopComponent}
-        {newButton}
         {headerNotices}
         {breadcrumb}
         {loadingSkeleton}

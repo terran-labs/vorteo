@@ -11,6 +11,7 @@ import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { FloatingPanelPortalHost } from "@/components/ui/floating-panel-portal";
 import { RetainedPanelActivity } from "@/components/retained-panel";
+import { GlobalPinnedCard } from "@/components/sidebar/global-pinned-card";
 import { FlatList } from "@/components/ui/scroll-view";
 import { ToastProvider } from "@/contexts/toast-context";
 import { DEFAULT_CLIENT_SETTINGS, type AppSettings } from "@/hooks/use-settings";
@@ -47,9 +48,10 @@ import { FolderSidebarSwitch } from "./folder-sidebar-mount";
 import { useShowOpenThread } from "./use-show-open-thread";
 
 const SERVER = "host";
-const { route, listedSpaces } = vi.hoisted(() => ({
+const { route, listedSpaces, workspaceEntries } = vi.hoisted(() => ({
   route: { params: {} as Record<string, string> },
   listedSpaces: new Map<string, SidebarWorkspaceEntry>(),
+  workspaceEntries: new Map<string, SidebarWorkspaceEntry>(),
 }));
 
 vi.mock("expo-router", () => {
@@ -105,10 +107,17 @@ vi.mock("@/runtime/host-runtime", () => {
   };
 });
 
-// The sidebar's model comes from the whole sidebar; the list reads its unfiltered Projects and Spaces.
+// The sidebar's model comes from the whole sidebar; the list reads its unfiltered Projects and
+// Spaces, and Pinned the Spaces and the pinned ones among them.
 vi.mock("@/components/sidebar/sidebar-model", () => {
-  const model = { allProjects: [], projects: [], allWorkspaceEntriesByKey: listedSpaces };
-  return { useSidebarModel: () => model };
+  const model = {
+    allProjects: [],
+    projects: [],
+    allWorkspaceEntriesByKey: listedSpaces,
+    workspaceEntriesByKey: workspaceEntries,
+    pinnedGroups: { pinnedChats: [] },
+  };
+  return { useSidebarModel: () => model, useOptionalSidebarModel: () => model };
 });
 
 const day = (date: number) => new Date(Date.UTC(2026, 11, date));
@@ -131,7 +140,7 @@ const space: WorkspaceDescriptor = {
   scripts: [],
 };
 const entry = createSidebarWorkspaceEntry({ serverId: SERVER, workspace: space });
-const workspaceEntries = new Map([[entry.workspaceKey, entry]]);
+workspaceEntries.set(entry.workspaceKey, entry);
 
 /** A quiet thread filed in the Kitchen folder; `created` and `active` are days of the month. */
 function thread(id: string, created: number, active: number, rest: Partial<Agent> = {}): Agent {
@@ -183,6 +192,7 @@ function mountSidebar(
   threads: Agent[],
   settings: Partial<AppSettings>,
   viewMode: SidebarViewMode = "folders",
+  listTopComponent: ReactElement | null = null,
 ): HTMLDivElement {
   const session = useSessionStore.getState();
   session.initializeSession(SERVER, null);
@@ -212,7 +222,7 @@ function mountSidebar(
                   groupMode="project"
                   workspaceEntries={workspaceEntries}
                   projects={[]}
-                  listTopComponent={null}
+                  listTopComponent={listTopComponent}
                 >
                   {null}
                 </FolderSidebarSwitch>
@@ -594,6 +604,62 @@ it("opens a docked Space by its name and folds the others on this device alone, 
   expect(open()).toEqual(["s:host:oak", "s:host:elm"]);
   await setAll(true);
   expect(find(container, "folder-sidebar-folder-s:host:elm")).toBeNull();
+});
+
+it("leaves Pinned in view when a pin is pressed, and scrolls to the thread's row once it is not", async () => {
+  useSidebarSyncStatus.setState({ threadFoldersSupported: true, hostSnapshotApplied: true });
+  const kitchen = Array.from({ length: 40 }, (_, index) =>
+    thread(`k${String.fromCharCode(97 + (index % 26)).repeat(1 + Math.floor(index / 26))}`, 3, 3),
+  );
+  // Older than the others, so the folder's last row.
+  const last = thread("tiles", 1, 1);
+  const pinned = thread("shingles", 2, 2, {
+    labels: { [THREAD_FOLDER_ID_LABEL]: "roof", [THREAD_PINNED_AT_LABEL]: day(5).toISOString() },
+  });
+  route.params = { serverId: SERVER, workspaceId: space.id };
+  const container = mountSidebar([...kitchen, last, pinned], {}, "folders", <GlobalPinnedCard />);
+  await act(async () => {
+    const { treeFolders, treeOrder } = useSidebarFolderStore.getState();
+    const roof = { id: "roof", name: "Roof", parentId: null, createdAt: day(2).toISOString() };
+    useSidebarFolderStore.setState({
+      treeFolders: { ...treeFolders, roof },
+      treeOrder: { ...treeOrder, root: ["folder:kitchen", "folder:roof"] },
+      treeCollapsed: { roof: true },
+    });
+  });
+  const scroller = find(container, "folder-sidebar-scroll")!;
+  const pin = () =>
+    find(find(container, "global-pinned-list")!, "sidebar-workspace-thread-shingles");
+  const row = (id: string) =>
+    scroller.querySelector(`[data-row-key] [data-testid="sidebar-workspace-thread-${id}"]`);
+  function inView(element: Element | null): boolean {
+    const view = scroller.getBoundingClientRect();
+    const box = element?.getBoundingClientRect();
+    return box !== undefined && box.top >= view.top && box.bottom <= view.bottom;
+  }
+  /** Opens the thread, as a press on any of its rows does, and lets the scroll end. */
+  async function open(agentId: string): Promise<void> {
+    await act(async () => {
+      useWorkspaceLayoutStore.getState().openTab({
+        workspaceKey,
+        target: { kind: "agent", agentId },
+        intent: "reveal",
+      });
+      await new Promise((resolve) => setTimeout(resolve, 400));
+    });
+  }
+
+  expect(inView(pin())).toBe(true);
+  await open("shingles");
+  expect(row("shingles")).not.toBeNull();
+  expect(inView(row("shingles"))).toBe(false);
+  expect(inView(pin())).toBe(true);
+
+  await open("tiles");
+  expect(inView(row("tiles"))).toBe(true);
+  expect(inView(pin())).toBe(false);
+  await open("shingles");
+  expect(inView(row("shingles"))).toBe(true);
 });
 
 interface DrawerRow {

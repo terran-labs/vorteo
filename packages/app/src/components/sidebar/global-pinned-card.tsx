@@ -1,18 +1,19 @@
-import { useContext, useMemo } from "react";
+import { memo, useContext, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
-import { useShallow } from "zustand/shallow";
+import { shallow, useShallow } from "zustand/shallow";
 import { TaskCardIcon } from "@/agent-stream/task-card-icon";
 import { PinnedRows } from "@/folders-view/list/pinned-rows";
 import type { TreeFolder } from "@/folders-view/model/tree-wire";
 import type { SidebarWorkspaceEntry } from "@/hooks/sidebar-workspaces-view-model";
-import { usePinnedSidebarThreads } from "@/hooks/use-sidebar-thread-pins";
+import { usePinnedSidebarThreads, type PinnedSidebarThread } from "@/hooks/use-sidebar-thread-pins";
 import { useSidebarFolderStore } from "@/sidebar-folders/store";
 import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
 import { GlobalCard } from "./global-card-shell";
+import { PinnedGroups } from "./pinned-rows";
 import { useOptionalSidebarModel } from "./sidebar-model";
-import { SidebarInsetContext } from "./sidebar-separator";
+import { SidebarInsetContext, SidebarSectionRule } from "./sidebar-separator";
 
 const HEADING_ICON = <TaskCardIcon kind="pin" size={14} calm />;
 const EMPTY_WORKSPACE_ENTRIES: ReadonlyMap<string, SidebarWorkspaceEntry> = new Map();
@@ -39,58 +40,107 @@ function usePinnedSidebarFolders(): TreeFolder[] {
 }
 
 /**
- * Expandable and collapsible Pinned section rendered in the top global block of the sidebar,
- * directly alongside Live previews and Open questions. Its rows are the list's own (`PinnedRows`).
+ * Expandable and collapsible Pinned section: in the top global block of a floating sidebar,
+ * alongside Live previews and Open questions, where its rows are the list's own (`PinnedRows`), or
+ * above the folder list in a docked one, where the pins stand under their places (`PinnedGroups`)
+ * and a rule parts them from the folders.
  */
-export function GlobalPinnedCard({ onBeforeNavigate }: { onBeforeNavigate?: () => void }) {
-  const { t } = useTranslation();
+export function GlobalPinnedCard({
+  onBeforeNavigate,
+  endRule,
+}: {
+  onBeforeNavigate?: () => void;
+  /** Draws a rule under the card, as long as it has a pin to show. */
+  endRule?: boolean;
+}) {
   const sidebarModel = useOptionalSidebarModel();
-  const sidebarInset = useContext(SidebarInsetContext);
   const workspaceEntriesByKey = sidebarModel?.workspaceEntriesByKey ?? EMPTY_WORKSPACE_ENTRIES;
   const pinnedThreads = usePinnedSidebarThreads(workspaceEntriesByKey);
   const pinnedFolders = usePinnedSidebarFolders();
   const pinnedWorkspaces = useMemo(() => {
     const pinnedChats = sidebarModel?.pinnedGroups.pinnedChats ?? [];
     if (pinnedChats.length === 0) return [];
-    const pinnedThreadWorkspaceKeys = new Set(pinnedThreads.map((thread) => thread.workspaceKey));
+    // Flat rows leave out a workspace that a pinned thread already speaks for.
+    const spokenFor = new Set(endRule ? [] : pinnedThreads.map((thread) => thread.workspaceKey));
     const entries: SidebarWorkspaceEntry[] = [];
     for (const chat of pinnedChats) {
       const entry = workspaceEntriesByKey.get(chat.workspaceKey);
-      if (!entry || pinnedThreadWorkspaceKeys.has(entry.workspaceKey)) continue;
-      entries.push(entry);
+      if (entry && !spokenFor.has(entry.workspaceKey)) entries.push(entry);
     }
     return entries;
-  }, [pinnedThreads, sidebarModel?.pinnedGroups.pinnedChats, workspaceEntriesByKey]);
+  }, [endRule, pinnedThreads, sidebarModel?.pinnedGroups.pinnedChats, workspaceEntriesByKey]);
+  return (
+    <PinnedCard
+      threads={pinnedThreads}
+      folders={pinnedFolders}
+      workspaces={pinnedWorkspaces}
+      onBeforeNavigate={onBeforeNavigate}
+      endRule={endRule}
+    />
+  );
+}
 
+interface PinnedCardProps {
+  threads: readonly PinnedSidebarThread[];
+  folders: readonly TreeFolder[];
+  workspaces: readonly SidebarWorkspaceEntry[];
+  onBeforeNavigate?: () => void;
+  endRule?: boolean;
+}
+
+/** The sidebar's model changes with every thread; the card redraws only when a pin does. */
+function samePins(left: PinnedCardProps, right: PinnedCardProps): boolean {
+  return (
+    left.threads === right.threads &&
+    left.folders === right.folders &&
+    shallow(left.workspaces, right.workspaces) &&
+    left.onBeforeNavigate === right.onBeforeNavigate &&
+    left.endRule === right.endRule
+  );
+}
+
+const PinnedCard = memo(function PinnedCard({
+  threads,
+  folders,
+  workspaces,
+  onBeforeNavigate,
+  endRule,
+}: PinnedCardProps) {
+  const { t } = useTranslation();
+  const sidebarInset = useContext(SidebarInsetContext);
   const listStyle = useMemo(
     () => [styles.list, inlineUnistylesStyle({ paddingHorizontal: sidebarInset })],
     [sidebarInset],
   );
 
-  const count = pinnedFolders.length + pinnedWorkspaces.length + pinnedThreads.length;
+  const count = folders.length + workspaces.length + threads.length;
   if (count === 0) return null;
 
   const title = t("sidebar.pinned.title");
+  const Rows = endRule ? PinnedGroups : PinnedRows;
   return (
-    <GlobalCard
-      kind="globalPinned"
-      title={title}
-      icon={HEADING_ICON}
-      count={count}
-      countLabel={`${count} pinned ${count === 1 ? "item" : "items"}`}
-      testID="global-pinned-card"
-    >
-      <View style={listStyle} testID="global-pinned-list">
-        <PinnedRows
-          folders={pinnedFolders}
-          workspaces={pinnedWorkspaces}
-          threads={pinnedThreads}
-          onBeforeNavigate={onBeforeNavigate}
-        />
-      </View>
-    </GlobalCard>
+    <>
+      <GlobalCard
+        kind="globalPinned"
+        title={title}
+        icon={HEADING_ICON}
+        count={count}
+        countLabel={`${count} pinned ${count === 1 ? "item" : "items"}`}
+        testID="global-pinned-card"
+      >
+        <View style={listStyle} testID="global-pinned-list">
+          <Rows
+            folders={folders}
+            workspaces={workspaces}
+            threads={threads}
+            onBeforeNavigate={onBeforeNavigate}
+          />
+        </View>
+      </GlobalCard>
+      {endRule ? <SidebarSectionRule testID="global-pinned-end-rule" /> : null}
+    </>
   );
-}
+}, samePins);
 
 const styles = StyleSheet.create((theme) => ({
   list: {

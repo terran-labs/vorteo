@@ -45,7 +45,14 @@ function updateHeightMap(
  * follows the sections only while the last one is open, where it clips that section's scrolling
  * body.
  */
-export function SidebarGlobalCards({ onBeforeNavigate }: { onBeforeNavigate?: () => void }) {
+export function SidebarGlobalCards({
+  onBeforeNavigate,
+  showPinned = true,
+}: {
+  onBeforeNavigate?: () => void;
+  /** False while the list's header hides Pinned. */
+  showPinned?: boolean;
+}) {
   const { height: windowHeight } = useWindowDimensions();
   const measuredSidebarHeight = useContext(SidebarHeightContext);
   const sidebarHeight = measuredSidebarHeight ?? windowHeight;
@@ -201,7 +208,7 @@ export function SidebarGlobalCards({ onBeforeNavigate }: { onBeforeNavigate?: ()
           onShownChange={setBuildQueueShown}
         />
         {/* A docked frame keeps pins in the list. */}
-        {docked ? null : <GlobalPinnedCard onBeforeNavigate={onBeforeNavigate} />}
+        {docked || !showPinned ? null : <GlobalPinnedCard onBeforeNavigate={onBeforeNavigate} />}
         <GlobalLivePreviewsCard onBeforeNavigate={onBeforeNavigate} />
         <GlobalOpenQuestionsCard onBeforeNavigate={onBeforeNavigate} />
         {endRuleShown ? <SidebarSectionRule testID="sidebar-global-cards-end-rule" /> : null}

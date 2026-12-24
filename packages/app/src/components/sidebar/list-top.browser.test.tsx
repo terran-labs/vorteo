@@ -1,0 +1,252 @@
+import React, { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { cdp, page } from "vitest/browser";
+import { UnistylesRuntime } from "react-native-unistyles";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { ToastProvider } from "@/contexts/toast-context";
+import { registerFolderDialogHost } from "@/folders-view/list/folder-dialog-presence";
+import { useFolderSidebarRequest } from "@/folders-view/list/folder-requests";
+import { useSidebarFocusStore } from "@/sidebar-focus/store";
+import { EMPTY_SIDEBAR_FOLDER_STATE, useSidebarFolderStore } from "@/sidebar-folders/store";
+import { usePanelStore } from "@/stores/panel-store";
+import { useSidebarPinsVisibilityStore } from "@/stores/sidebar-pins-visibility-store";
+import { useSidebarViewStore } from "@/stores/sidebar-view-store";
+import { useSidebarListTop } from "./list-top";
+import { resolveSidebarPinsPlace } from "./pins-place";
+import type { ThemeChrome } from "@/styles/theme";
+
+vi.mock("expo-router", () => {
+  const navigation = { push: vi.fn(), replace: vi.fn(), back: vi.fn(), navigate: vi.fn() };
+  return {
+    router: navigation,
+    useRouter: () => navigation,
+    usePathname: () => "/",
+    useLocalSearchParams: () => ({}),
+    useGlobalSearchParams: () => ({}),
+    useFocusEffect: () => {},
+    useRootNavigationState: () => ({ key: "root" }),
+    useNavigationContainerRef: () => ({ current: null }),
+    Redirect: () => null,
+    Stack: Object.assign(() => null, { Screen: () => null }),
+    ExpoRoot: () => null,
+  };
+});
+
+const FOLDER_IDS = ["kitchen", "permits", "garden", "budget", "photos"];
+const SECTION_STYLE = {
+  position: "relative",
+  // A layer of its own, as every view in the app has, so menus open above Pinned.
+  zIndex: 0,
+  display: "flex",
+  flexDirection: "column",
+  height: 600,
+} as const;
+const LIST_STYLE = { flex: 1 } as const;
+const queryClient = new QueryClient();
+const initialExpanded = { ...usePanelStore.getState().supportingCardExpanded };
+let mount: HTMLDivElement;
+let root: Root;
+
+/** The list's section of a docked frame, with a plain block where the folder list goes. */
+function ListSection() {
+  const groupMode = useSidebarViewStore((state) => state.groupMode);
+  const visibility = useSidebarPinsVisibilityStore();
+  const place = resolveSidebarPinsPlace({
+    docked: true,
+    structure: "folders",
+    pinsVisible: groupMode === "status" ? visibility.statusPinsVisible : visibility.pinsVisible,
+  });
+  const top = useSidebarListTop({ place, groupMode, navigation: undefined });
+  return (
+    <div style={SECTION_STYLE}>
+      {top.still}
+      <div data-testid="list" style={LIST_STYLE} />
+    </div>
+  );
+}
+
+async function render() {
+  mount = document.createElement("div");
+  mount.style.width = "300px";
+  document.body.appendChild(mount);
+  root = createRoot(mount);
+  await act(async () =>
+    root.render(
+      <QueryClientProvider client={queryClient}>
+        <ToastProvider>
+          <ListSection />
+        </ToastProvider>
+      </QueryClientProvider>,
+    ),
+  );
+}
+
+async function unmount() {
+  await act(async () => root.unmount());
+  mount.remove();
+}
+
+function bodyHeight(): number {
+  return page.getByTestId("global-pinned-card-body-scroll").element().getBoundingClientRect()
+    .height;
+}
+
+/** The height with every pin shown, once the grip stands still under them: Pinned opens in steps. */
+async function wholeHeight(): Promise<number> {
+  const standsStill = () => {
+    const body = page.getByTestId("global-pinned-card-body-scroll").element();
+    const grip = page.getByTestId("global-pinned-card-height-handle").element();
+    const isUnder = grip.getBoundingClientRect().top >= body.getBoundingClientRect().bottom - 1;
+    return isUnder && body.scrollHeight <= body.clientHeight;
+  };
+  let times = 0;
+  await expect.poll(() => (times = standsStill() ? times + 1 : 0)).toBeGreaterThanOrEqual(3);
+  return bodyHeight();
+}
+
+function dragGrip(distance: number) {
+  const grip = page.getByTestId("global-pinned-card-height-handle").element();
+  const { top, left } = grip.getBoundingClientRect();
+  const at = (clientY: number) => ({
+    bubbles: true,
+    button: 0,
+    clientX: left + 20,
+    clientY,
+    pointerId: 1,
+  });
+  grip.dispatchEvent(new PointerEvent("pointerdown", at(top)));
+  window.dispatchEvent(new PointerEvent("pointermove", at(top + distance)));
+  window.dispatchEvent(new PointerEvent("pointerup", at(top + distance)));
+}
+
+/** A real finger, so the browser itself picks which element gets the press. */
+async function dragGripWithFinger(distance: number) {
+  const grip = page.getByTestId("global-pinned-card-height-handle").element();
+  const box = grip.getBoundingClientRect();
+  const frame = window.frameElement?.getBoundingClientRect();
+  const scale = frame ? frame.width / window.innerWidth : 1;
+  const x = (frame?.left ?? 0) + (box.left + 60) * scale;
+  const y = (frame?.top ?? 0) + (box.top + box.height / 2) * scale;
+  const touch = (type: "touchStart" | "touchMove" | "touchEnd", moved?: number) =>
+    cdp().send("Input.dispatchTouchEvent", {
+      type,
+      touchPoints: moved === undefined ? [] : [{ x, y: y + moved * scale }],
+    });
+  await touch("touchStart", 0);
+  for (let step = 1; step <= 5; step += 1) await touch("touchMove", (distance * step) / 5);
+  await touch("touchEnd");
+}
+
+function setChrome(chrome: ThemeChrome) {
+  const name = UnistylesRuntime.themeName;
+  if (name) UnistylesRuntime.updateTheme(name, (theme) => ({ ...theme, chrome }));
+}
+
+beforeEach(async () => {
+  await page.viewport(1280, 800);
+  useSidebarFolderStore.setState({
+    ...EMPTY_SIDEBAR_FOLDER_STATE,
+    treeFolders: Object.fromEntries(
+      FOLDER_IDS.map((id) => [
+        id,
+        { id, name: id, parentId: null, createdAt: "2026-12-20T00:00:00.000Z" },
+      ]),
+    ),
+    treePinned: Object.fromEntries(FOLDER_IDS.map((id) => [id, true])),
+  });
+  useSidebarPinsVisibilityStore.setState({ pinsVisible: true, statusPinsVisible: false });
+  useSidebarViewStore.setState({ groupMode: "project" });
+  usePanelStore.setState({ supportingCardExpanded: { ...initialExpanded, globalPinned: true } });
+  usePanelStore.getState().setCardHeight("global-pinned-card", null);
+});
+
+afterEach(async () => {
+  await unmount();
+  setChrome("floating");
+  useSidebarFolderStore.setState(EMPTY_SIDEBAR_FOLDER_STATE);
+  useSidebarFocusStore.setState({ focus: null });
+  useSidebarViewStore.setState({ groupMode: "project" });
+  usePanelStore.setState({ supportingCardExpanded: initialExpanded });
+  usePanelStore.getState().setCardHeight("global-pinned-card", null);
+});
+
+test("the grip under Pinned makes it shorter, and it opens that tall again", async () => {
+  await render();
+  const full = await wholeHeight();
+
+  await act(async () => dragGrip(-50));
+  await expect.poll(bodyHeight).toBeCloseTo(full - 50, 0);
+
+  await unmount();
+  await render();
+  await expect.poll(bodyHeight).toBeCloseTo(full - 50, 0);
+
+  // Dragged past the last pin, it ends at that pin instead of leaving a gap.
+  await act(async () => dragGrip(300));
+  await expect.poll(bodyHeight).toBeCloseTo(full, 0);
+});
+
+test("a finger on the grip drags it, not the row beside it", async () => {
+  await render();
+  const full = await wholeHeight();
+
+  await act(async () => dragGripWithFinger(-50));
+  await expect.poll(bodyHeight).toBeCloseTo(full - 50, 0);
+});
+
+test("the header hides Pinned, brings it back unfolded, and keeps Status apart", async () => {
+  await render();
+  const card = page.getByTestId("global-pinned-card");
+  const pins = page.getByTestId("sidebar-header-pins");
+  const status = page.getByTestId("sidebar-header-status");
+  await expect.element(card).toBeVisible();
+
+  await page.getByTestId("global-pinned-card-toggle").click();
+  await pins.click();
+  await expect.element(card).not.toBeInTheDocument();
+  await expect.element(pins).toHaveAttribute("aria-pressed", "false");
+  await pins.click();
+  await expect
+    .element(page.getByTestId("global-pinned-card-toggle"))
+    .toHaveAttribute("aria-expanded", "true");
+
+  await status.click();
+  await expect.element(status).toHaveAttribute("aria-pressed", "true");
+  await expect.element(card).not.toBeInTheDocument();
+  await pins.click();
+  await expect.element(card).toBeVisible();
+
+  // A pinned folder shows in the folder list, so pressing it leaves the status view.
+  await page.getByTestId("global-pinned-folder-kitchen").click();
+  expect(useSidebarViewStore.getState().groupMode).toBe("project");
+  expect(useSidebarFocusStore.getState().focus?.target).toEqual({
+    kind: "folder",
+    folderId: "kitchen",
+  });
+});
+
+test("New offers a folder only where the folder list's dialog can answer", async () => {
+  // A floating frame has New in its toolbar instead.
+  setChrome("docked");
+  await render();
+  const open = page.getByTestId("folder-sidebar-new-top");
+  const folder = page.getByTestId("folder-sidebar-new-top-folder");
+  await open.click();
+  await expect.element(page.getByTestId("folder-sidebar-new-top-thread")).toBeVisible();
+  await expect.element(folder).not.toBeInTheDocument();
+  await unmount();
+
+  const removeHost = registerFolderDialogHost();
+  try {
+    await render();
+    await open.click();
+    await folder.click();
+    await expect
+      .poll(() => useFolderSidebarRequest.getState().request)
+      .toEqual({ kind: "new-folder", parentId: null });
+  } finally {
+    useFolderSidebarRequest.getState().close();
+    removeHost();
+  }
+});

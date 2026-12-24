@@ -1987,6 +1987,13 @@ export const es: TranslationResources = {
     pinned: {
       title: "Anclados",
     },
+    listHeader: {
+      folders: "Carpetas",
+      showPinned: "Mostrar anclados",
+      hidePinned: "Ocultar anclados",
+      showStatus: "Mostrar por estado",
+      showFolders: "Mostrar carpetas",
+    },
     host: {
       noHost: "Sin anfitrión",
       switchTitle: "Cambiar de anfitrión",
