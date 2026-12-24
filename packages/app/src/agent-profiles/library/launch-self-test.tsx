@@ -25,6 +25,7 @@ import {
   formatLaunchTestReport,
   launchTestTargets,
   rankLaunchTestCallers,
+  waitingLaunchTestRow,
   type LaunchTestCaller,
   type LaunchTestRow,
   type LaunchTestTarget,
@@ -120,10 +121,11 @@ function LaunchSelfTestSheet({
     runIdRef.current = runId;
     setRunning(true);
     setNotCovered([]);
-    setRows(targets.map((target) => ({ target, state: "waiting" })));
+    setRows(targets.map(waitingLaunchTestRow));
     // One at a time: each check resolves accounts and Nodes on the Host.
     for (const target of targets) {
       if (runIdRef.current !== runId) return;
+      if (target.untestable) continue;
       patchRow(target.key, { state: "running" });
       try {
         const result = await check(target, caller, false);
