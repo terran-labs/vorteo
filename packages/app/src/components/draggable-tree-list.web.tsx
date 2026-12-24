@@ -17,11 +17,13 @@ import {
   KeyboardSensor,
   MouseSensor,
   TouchSensor,
+  getClientRect,
   pointerWithin,
   useDraggable,
   useDroppable,
   useSensor,
   useSensors,
+  type ClientRect,
   type CollisionDetection,
   type DragEndEvent,
   type DragOverEvent,
@@ -131,6 +133,8 @@ interface TreeGesture<P> {
   startX: number;
   activeDepth: number;
   startOffsetTop: number;
+  /** Where the held row stood once the drag had started, for dnd-kit to go on using. */
+  heldRect: ClientRect | null;
   pointerX: number;
   pointerY: number;
   placement: P | null;
@@ -153,6 +157,11 @@ function sameIndicator(left: TreeIndicator | null, right: TreeIndicator | null):
     return left.top === right.top && left.height === right.height;
   }
   return false;
+}
+
+/** dnd-kit's own measure for a dragged row: where it stands without its drag transform. */
+function measureRow(node: HTMLElement): ClientRect {
+  return getClientRect(node, { ignoreTransform: true });
 }
 
 /** The listed row under `y`, treating the dragged row's empty slot as its own. */
@@ -260,7 +269,7 @@ function TreeItemInner<T>({
     },
     [setNodeRef, setActivatorNodeRef, registerNode, id],
   );
-  // Rows above may fold when the drag starts; the shift keeps this row under the pointer.
+  // Rows above may fold or open during the drag; the shift keeps this row under the pointer.
   const y = isActive && transform ? transform.y + layoutShift : 0;
   const style = useMemo<CSSProperties>(
     () => ({
@@ -456,20 +465,29 @@ export function DraggableTreeList<T, P extends DraggableTreePlacement>({
 
   useEffect(() => () => listenerRef.current?.(), []);
 
-  // Folding rows above the dragged one moves it; measure after layout, before paint.
+  // Rows that fold, open or change places above the dragged one move it.
+  const followLayout = useCallback(() => {
+    const gesture = gestureRef.current;
+    const node = gesture ? nodes.current.get(gesture.activeKey) : undefined;
+    if (!gesture || !node) return;
+    setLayoutShift(gesture.startOffsetTop - node.offsetTop);
+    schedule();
+  }, [schedule]);
+
+  // Other rows first, before paint: a row that passes the dragged one leaves the height as it was.
+  useLayoutEffect(followLayout, [followLayout, keys]);
+
+  // A row that grows or shrinks changes the height alone.
   useLayoutEffect(() => {
     const container = containerRef.current;
     if (activeId === null || !container || typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(() => {
-      const gesture = gestureRef.current;
-      const node = gesture ? nodes.current.get(gesture.activeKey) : undefined;
-      if (!gesture || !node) return;
-      setLayoutShift(gesture.startOffsetTop - node.offsetTop);
-      schedule();
-    });
+    const started = gestureRef.current;
+    const held = nodes.current.get(activeId);
+    if (started && held) started.heldRect = measureRow(held);
+    const observer = new ResizeObserver(followLayout);
     observer.observe(container);
     return () => observer.disconnect();
-  }, [activeId, schedule]);
+  }, [activeId, followLayout]);
 
   const onDragStart = useCallback(
     (event: DragStartEvent) => {
@@ -488,6 +506,7 @@ export function DraggableTreeList<T, P extends DraggableTreePlacement>({
         startX: start.x,
         activeDepth: latest.current.treeDrop.depthOf(item),
         startOffsetTop: nodes.current.get(activeKey)?.offsetTop ?? 0,
+        heldRect: null,
         pointerX: start.x,
         pointerY: start.y,
         placement: null,
@@ -543,6 +562,16 @@ export function DraggableTreeList<T, P extends DraggableTreePlacement>({
     [update],
   );
 
+  // dnd-kit measures the held row again when rows come or go and takes the difference off its
+  // transform. `layoutShift` already does that, so dnd-kit keeps the row's place from the start.
+  const measuring = useMemo(
+    () => ({
+      draggable: {
+        measure: (node: HTMLElement) => gestureRef.current?.heldRect ?? measureRow(node),
+      },
+    }),
+    [],
+  );
   const sensors = useSensors(
     useSensor(MouseSensor, { activationConstraint: activation.mouse }),
     useSensor(TouchSensor, { activationConstraint: activation.touch }),
@@ -602,6 +631,7 @@ export function DraggableTreeList<T, P extends DraggableTreePlacement>({
         sensors={sensors}
         collisionDetection={collisionDetection}
         modifiers={DND_MODIFIERS}
+        measuring={measuring}
         autoScroll={!liftCard}
         onDragStart={onDragStart}
         onDragOver={onDragOver}

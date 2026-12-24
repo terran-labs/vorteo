@@ -418,9 +418,15 @@ async function moveMouse(clientX: number, clientY: number): Promise<void> {
   });
 }
 
-it("opens a closed folder while a dragged thread is held over it, until the drag ends", async () => {
+it("opens a closed folder above a dragged thread held over it, until the drag ends, and the thread stays under the pointer", async () => {
   useSidebarFolderStore.setState({ treeCollapsed: { kitchen: true } });
   const container = mountSidebar([asking, loose], {});
+  // The folder stands above the thread, so what it shows when it opens pushes the thread down.
+  await act(async () => {
+    useSidebarFolderStore.setState({
+      treeOrder: { root: ["folder:kitchen", "thread:host:loose"] },
+    });
+  });
   expect(drawnThreads(container)).toEqual(["loose"]);
   const row = find(container, "sidebar-workspace-thread-loose")!;
   const from = row.getBoundingClientRect();
@@ -431,8 +437,21 @@ it("opens a closed folder while a dragged thread is held over it, until the drag
     row.dispatchEvent(new MouseEvent("mousedown", at));
   });
   await moveMouse(x, from.top + 18);
-  await moveMouse(x, folder.top + folder.height / 2);
-  await vi.waitFor(() => expect(drawnThreads(container)).toContain("asking"), { timeout: 3000 });
+  const pointerY = folder.top + folder.height / 2;
+  await moveMouse(x, pointerY);
+  await vi.waitFor(() => expect(drawnThreads(container)).toEqual(["asking", "loose"]), {
+    timeout: 3000,
+  });
+  // Let the list measure the rows it has just drawn, so the place below is where the row stays.
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  });
+  // The thread was taken 8 px below its top edge; the lifted row is drawn slightly larger.
+  await vi.waitFor(() => {
+    const held = find(container, "sidebar-workspace-thread-loose")!.getBoundingClientRect();
+    const middle = held.top + held.height / 2;
+    expect(Math.abs(middle - (pointerY - 8 + from.height / 2))).toBeLessThan(2);
+  });
   await act(async () => {
     document.dispatchEvent(new KeyboardEvent("keydown", { code: "Escape", bubbles: true }));
   });
