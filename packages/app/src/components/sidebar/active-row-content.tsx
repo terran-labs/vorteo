@@ -1,4 +1,5 @@
 import { useMemo, useState, type ReactNode } from "react";
+import { useTranslation } from "react-i18next";
 import { Text, View } from "react-native";
 import { Pin } from "lucide-react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
@@ -6,10 +7,12 @@ import { useIsDockedChrome } from "@/appearance/shape";
 import { StatusMark } from "@/components/status-mark";
 import { FadingSingleLineText } from "@/components/ui/fading-single-line-text";
 import { SCRIM_FADE_WIDTH, TrailingActionScrim } from "@/components/ui/trailing-action-scrim";
+import { DropdownMenuHint, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { isNative } from "@/constants/platform";
 import type { SidebarWorkspaceEntry } from "@/hooks/use-sidebar-workspaces-list";
 import { useAppSettings } from "@/hooks/use-settings";
+import { useCompactTimeAgo } from "@/hooks/use-time-ago";
 import { useLayoutSetting } from "@/layout-settings/use-layout-setting";
 import {
   OpenQuestionCountBadge,
@@ -20,6 +23,7 @@ import { revealOnGroupHover } from "@/styles/hover";
 import type { SidebarSurfaceBackdrop } from "@/styles/surface-backdrop";
 import type { Theme } from "@/styles/theme";
 import { WorkspaceChecklistProgress } from "@/task-checklist/workspace-progress";
+import { agentStateWord, type SidebarStatusKeyState } from "@/utils/sidebar-agent-state";
 import { useVortonTouch } from "@/vorton-touch";
 import { WorkspaceLifecycleIndicators } from "@/workspace/lifecycle/indicators";
 import { useWorkspaceSessionMenu } from "@/workspace/use-workspace-session-menu";
@@ -113,7 +117,10 @@ export function ActiveRowContent({
       backdrop={backdrop}
       open={menuOpen}
       onOpenChange={setMenuOpen}
-    />
+    >
+      {/* Where pointing at the row shows nothing, its menu says how long it has been so. */}
+      {inlineMenu ? <ActiveRowStateLine state={state} since={workspace.statusEnteredAt} /> : null}
+    </ActiveRowMenu>
   );
   return (
     <>
@@ -235,11 +242,33 @@ function ActiveRowChecklist({ serverId, workspaceId }: { serverId: string; works
   );
 }
 
+/** The row's state and how long it has lasted, such as "Working · 12m". */
+function ActiveRowStateLine({
+  state,
+  since,
+}: {
+  state: SidebarStatusKeyState;
+  since: Date | null;
+}) {
+  const { t } = useTranslation();
+  const time = useCompactTimeAgo(since);
+  const word = agentStateWord(state, t);
+  return (
+    <>
+      <DropdownMenuHint testID="sidebar-workspace-menu-state">
+        {time ? `${word} · ${time}` : word}
+      </DropdownMenuHint>
+      <DropdownMenuSeparator />
+    </>
+  );
+}
+
 function ActiveRowMenu({
   workspace,
   backdrop,
   open,
   onOpenChange,
+  children,
   onArchive,
   ...actions
 }: ActiveRowMenuActions & {
@@ -247,6 +276,8 @@ function ActiveRowMenu({
   backdrop: SidebarSurfaceBackdrop;
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  /** Leads the menu. */
+  children: ReactNode;
 }) {
   const { sheet, ...session } = useWorkspaceSessionMenu(workspace.serverId, workspace.workspaceId);
   return (
@@ -264,7 +295,9 @@ function ActiveRowMenu({
           workspaceLabels={workspace.labels}
           open={open}
           onOpenChange={onOpenChange}
-        />
+        >
+          {children}
+        </SidebarWorkspaceMenu>
       ) : null}
     </>
   );
