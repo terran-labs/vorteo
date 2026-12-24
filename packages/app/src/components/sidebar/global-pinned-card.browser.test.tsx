@@ -399,11 +399,12 @@ test("right click on a pinned folder offers Unpin, which takes it out of Pinned"
 
   const row = page.getByTestId("global-pinned-folder-folder-1");
   await expect.element(row).toBeVisible();
-  const event = await rightClick(row.element());
+  // The row takes the right click and opens the folder's one menu.
+  const event = await rightClick(row.getByTestId("folder-sidebar-folder-folder-1").element());
   // Our menu replaces the browser's own.
   expect(event.defaultPrevented).toBe(true);
 
-  await page.getByTestId("global-pinned-folder-context-folder-1-unpin").click();
+  await page.getByTestId("folder-sidebar-menu-folder-1-unpin").click();
   await expect.poll(() => useSidebarFolderStore.getState().treePinned?.["folder-1"]).not.toBe(true);
 });
 

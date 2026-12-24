@@ -173,8 +173,6 @@ export interface SidebarWorkspaceMenuItemsProps extends Omit<
 > {
   onArchive?: () => void;
   testIDPrefix?: string;
-  /** Only the Space's own actions, for another menu to hold: no schedules, no Move to project. */
-  spaceActionsOnly?: boolean;
   /** Custom leading icon for Move to project (e.g. the current project's badge). */
   moveToProjectLeading?: ReactElement | null;
   /** Custom trailing content for Move to project (e.g. the current project's name). */
@@ -259,16 +257,10 @@ function WorkspaceArchiveMenuItem({
   );
 }
 
-/** Move to project, unless the menu holds only the Space's own actions. */
-function offersMoveToProject(canMove: boolean, spaceActionsOnly?: boolean): boolean {
-  return canMove && !spaceActionsOnly;
-}
-
 function WorkspaceMoveMenuItems({
   surface,
   itemId,
   canMove,
-  spaceActionsOnly,
   serverId,
   workspaceId,
   workspaceKey,
@@ -282,7 +274,6 @@ function WorkspaceMoveMenuItems({
   surface: MenuSurface;
   itemId: (action: string) => string;
   canMove: boolean;
-  spaceActionsOnly?: boolean;
   serverId?: string;
   workspaceId?: string;
   workspaceKey: string;
@@ -298,8 +289,7 @@ function WorkspaceMoveMenuItems({
   // device shows project screens.
   const projectScreens = useProjectScreensShown();
   const foldersDrawn = useThreadFoldersSupported();
-  const moveToProjectOffered =
-    offersMoveToProject(canMove, spaceActionsOnly) && (projectScreens || !foldersDrawn);
+  const moveToProjectOffered = canMove && (projectScreens || !foldersDrawn);
   const moveProject = useCallback(() => {
     if (serverId && workspaceId) useProjectMoveRequest.getState().open({ serverId, workspaceId });
   }, [serverId, workspaceId]);
@@ -362,7 +352,6 @@ export function WorkspaceMenuItems({
   isPinned,
   onTogglePin,
   openInFileManagerPath,
-  spaceActionsOnly,
   moveToProjectLeading,
   moveToProjectTrailing,
   onMoveToFolder,
@@ -389,7 +378,7 @@ export function WorkspaceMenuItems({
 
   return (
     <>
-      {serverId && workspaceId && !spaceActionsOnly ? (
+      {serverId && workspaceId ? (
         <WorkspaceLifecycleMenuItems serverId={serverId} workspaceId={workspaceId} />
       ) : null}
       {onCopyPath ? (
@@ -426,7 +415,6 @@ export function WorkspaceMenuItems({
         surface={surface}
         itemId={itemId}
         canMove={canMove}
-        spaceActionsOnly={spaceActionsOnly}
         serverId={serverId}
         workspaceId={workspaceId}
         workspaceKey={workspaceKey}

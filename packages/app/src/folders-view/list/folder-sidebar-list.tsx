@@ -22,6 +22,7 @@ import { SidebarDraggableList } from "@/components/sidebar/sidebar-draggable-lis
 import { FlatList } from "@/components/ui/scroll-view";
 import { isWeb } from "@/constants/platform";
 import { useToast } from "@/contexts/toast-context";
+import type { FolderMenuState } from "@/folders-view/dialogs/folder-menu";
 import { spacesByFolderId } from "@/folders-view/dialogs/folder-menu-model";
 import type { FolderCollapseInput } from "@/folders-view/model/actions";
 import { buildDemoFolderTree } from "@/folders-view/model/demo";
@@ -90,10 +91,7 @@ interface FolderSidebarRenderers {
   folderMenuFacts?: (folderId: string) => FolderMenuFacts;
   isPlacedByHand?: (thread: FolderSidebarThread) => boolean;
   starterTitleOf?: (threadKey: string) => string | null;
-  renderFolderMenu?: (
-    row: FolderMenuRow,
-    state?: { open: boolean; onOpenChange: (open: boolean) => void },
-  ) => ReactNode;
+  renderFolderMenu?: (row: FolderMenuRow, state?: FolderMenuState) => ReactNode;
   renderNewButton?: (parentId: string | null) => ReactNode;
   renderThreadMenu?: (
     row: DrawnThreadRow,
@@ -182,6 +180,7 @@ const FolderListRow = memo(function FolderListRow({
   renderThreadMenu,
   renderThreadContextMenu,
 }: FolderListRowProps) {
+  const [folderMenuOpen, setFolderMenuOpen] = useState(false);
   if (row.kind === "folder") {
     const { space } = row;
     const { id } = row.folder;
@@ -201,10 +200,16 @@ const FolderListRow = memo(function FolderListRow({
       onOpen: space && openSpace ? () => openSpace(space) : undefined,
       newButton: renderNewButton?.(id) ?? null,
       renderMenu: renderFolderMenu ? (state) => renderFolderMenu(row, state) : undefined,
+      onMenuOpenChange: setFolderMenuOpen,
     });
     return createElement(
       FolderRowHoverCard,
-      { folderId: id, name: row.folder.name, hasContents: row.hasChildren },
+      {
+        folderId: id,
+        name: row.folder.name,
+        hasContents: row.hasChildren,
+        disabled: folderMenuOpen,
+      },
       folderRow,
     );
   }

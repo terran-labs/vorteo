@@ -21,8 +21,8 @@ export type FolderMenuItemId =
   | "clear-place"
   | "remove";
 
-/** A menu entry: one of the folder's own items, or the block of its Space's own actions. */
-export type FolderMenuEntry = FolderMenuItemId | "space";
+/** A menu entry: one of the folder's items, or the block of its Space's or Project's own actions. */
+export type FolderMenuEntry = FolderMenuItemId | "own-actions";
 
 interface FolderMenuInput {
   pinned: boolean;
@@ -35,8 +35,8 @@ interface FolderMenuInput {
   collapsed?: boolean;
   /** The folder is a Project's own folder whose settings can open, as today's project row offers. */
   projectSettings?: boolean;
-  /** The folder is a Space's folder and the sidebar still lists that Space. */
-  space?: boolean;
+  /** The folder stands for a Space or a Project that the sidebar still lists. */
+  ownActions?: boolean;
 }
 
 export function folderMenuItems(input: FolderMenuInput): FolderMenuEntry[] {
@@ -48,7 +48,7 @@ export function folderMenuItems(input: FolderMenuInput): FolderMenuEntry[] {
   if (input.hasPlace) items.push("folder-settings");
   items.push("rename", "move", input.pinned ? "unpin" : "pin", "set-place");
   if (input.hasPlace) items.push("clear-place");
-  if (input.space) items.push("space");
+  if (input.ownActions) items.push("own-actions");
   items.push("remove");
   return items;
 }

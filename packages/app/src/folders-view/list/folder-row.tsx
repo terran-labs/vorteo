@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useMemo, useState, type MouseEvent, type ReactNode } from "react";
 import { Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
@@ -22,10 +22,12 @@ import { minimumTitleWidth } from "@/components/sidebar/workspace-row-budget";
 import { useSidebarRowDensity } from "@/components/sidebar/use-sidebar-row-density";
 import { StatusMark } from "@/components/status-mark";
 import { FadingSingleLineText } from "@/components/ui/fading-single-line-text";
+import { takeContextMenuEvent } from "@/components/ui/context-menu";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { TrailingActionScrim } from "@/components/ui/trailing-action-scrim";
 import { useIsCompactFormFactor } from "@/constants/layout";
-import { isNative } from "@/constants/platform";
+import { isNative, isWeb } from "@/constants/platform";
+import type { FolderMenuState } from "@/folders-view/dialogs/folder-menu";
 import type { TreeFolder } from "@/folders-view/model/tree-wire";
 import { useLayoutSetting } from "@/layout-settings/use-layout-setting";
 import { useSidebarRowFocus } from "@/sidebar-focus/context";
@@ -126,7 +128,50 @@ interface FolderRowProps {
   /** Opens the row's menu on native, where nothing can right click. */
   onLongPress?: () => void;
   newButton: ReactNode;
-  renderMenu?: (state: { open: boolean; onOpenChange: (open: boolean) => void }) => ReactNode;
+  renderMenu?: (state: FolderMenuState) => ReactNode;
+  onMenuOpenChange?: (open: boolean) => void;
+}
+
+/**
+ * A right click with the mouse on the row itself. The row's open menu and sheets are portals below
+ * it, so their right clicks reach it too; and a finger held on a row lifts it to drag.
+ */
+function isRightClickOnRow({ currentTarget, target, nativeEvent }: MouseEvent<Element>): boolean {
+  const touch = nativeEvent instanceof PointerEvent && nativeEvent.pointerType === "touch";
+  return !touch && target instanceof Node && currentTarget.contains(target);
+}
+
+const MENU_CLOSED = { open: false, anchorRect: null };
+
+/** The row's one menu: its ⋮ opens it at the button, a right click on the row at the mouse. */
+function useFolderRowMenu({
+  renderMenu,
+  onMenuOpenChange,
+}: Pick<FolderRowProps, "renderMenu" | "onMenuOpenChange">) {
+  const [menu, setMenu] = useState<Pick<FolderMenuState, "open" | "anchorRect">>(MENU_CLOSED);
+  const onOpenChange = useCallback(
+    (open: boolean) => {
+      setMenu(open ? { open, anchorRect: null } : MENU_CLOSED);
+      onMenuOpenChange?.(open);
+    },
+    [onMenuOpenChange],
+  );
+  const openAtMouse = useCallback(
+    (event: MouseEvent<Element>) => {
+      if (!isRightClickOnRow(event)) return;
+      const anchorRect = takeContextMenuEvent(event);
+      if (anchorRect === null) return;
+      setMenu({ open: true, anchorRect });
+      onMenuOpenChange?.(true);
+    },
+    [onMenuOpenChange],
+  );
+  return {
+    menuOpen: menu.open,
+    menuNode: renderMenu?.({ ...menu, onOpenChange }) ?? null,
+    // `onContextMenu` exists on the web only and is missing from React Native's types.
+    rightClick: isWeb && renderMenu ? { onContextMenu: openAtMouse } : null,
+  };
 }
 
 function folderScrimBackdrop(selected: boolean, menuOpen: boolean): SidebarSurfaceBackdrop {
@@ -159,11 +204,12 @@ export function FolderRow({
   onLongPress,
   newButton,
   renderMenu,
+  onMenuOpenChange,
 }: FolderRowProps) {
   const density = useSidebarRowDensity();
   const touch = useVortonTouch();
   const compact = useIsCompactFormFactor();
-  const [menuOpen, setMenuOpen] = useState(false);
+  const { menuOpen, menuNode, rightClick } = useFolderRowMenu({ renderMenu, onMenuOpenChange });
   const inlineActions = touch || compact || isNative;
   const scrimBackdrop = folderScrimBackdrop(selected, menuOpen);
   // Floating, the whole row is one surface and its button fills it. Docked, the button is the row's
@@ -195,7 +241,6 @@ export function FolderRow({
     [folder.id],
   );
   const renameRef = useRowRenameDoubleClick({ enabled: classic, onRename: openRename });
-  const menuNode = renderMenu?.({ open: menuOpen, onOpenChange: setMenuOpen }) ?? null;
   const actionButtons = (
     <FolderControls
       folder={folder}
@@ -284,6 +329,7 @@ export function FolderRow({
     ) : null;
   return (
     <View
+      {...rightClick}
       style={docked ? styles.dockedRow : boxStyle}
       onPointerEnter={hover}
       onPointerLeave={leave}

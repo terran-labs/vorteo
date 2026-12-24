@@ -326,6 +326,50 @@ it.each([
   },
 );
 
+it("opens a folder's own menu at the mouse on a right click, and leaves a held finger to the drag", async () => {
+  await page.viewport(1280, 800);
+  await expect.poll(() => Dimensions.get("window").width).toBe(1280);
+  listedSpaces.set("oak", entry);
+  const container = mountSidebar([], {});
+  const id = "s:host:oak";
+  await act(async () => {
+    useSidebarFolderStore.setState({
+      treeFolders: {
+        [id]: { id, name: space.name, parentId: null, createdAt: day(1).toISOString() },
+      },
+    });
+  });
+  const row = find(container, `folder-sidebar-folder-${id}`)!;
+  const menuItem = (action: string) => find(document.body, `folder-sidebar-menu-${id}-${action}`);
+  const { left, top } = row.getBoundingClientRect();
+  const at = { clientX: left + 90, clientY: top + 10, bubbles: true, cancelable: true };
+
+  await act(async () => {
+    row.dispatchEvent(new PointerEvent("contextmenu", { ...at, pointerType: "touch" }));
+  });
+  expect(menuItem("rename")).toBeNull();
+
+  const click = new PointerEvent("contextmenu", { ...at, pointerType: "mouse" });
+  await act(async () => void row.dispatchEvent(click));
+  await vi.waitFor(() => expect(menuItem("rename")).not.toBeNull());
+  expect(click.defaultPrevented).toBe(true);
+  // A menu stands off screen until it is measured.
+  await vi.waitFor(() => {
+    const item = menuItem("rename")!.getBoundingClientRect();
+    expect(item.left).toBeGreaterThanOrEqual(at.clientX);
+    expect(item.left).toBeLessThan(at.clientX + 40);
+  });
+  // The Space's own actions stand in the folder's menu, for its row is the only one the Space has.
+  expect(menuItem("archive")).not.toBeNull();
+
+  // Beside the open menu a right click closes it, and does not count as one on the row again.
+  const backdrop = document.querySelector(`[aria-label="${i18n.t("menu.backdrop")}"]`)!;
+  await act(async () => {
+    backdrop.dispatchEvent(new PointerEvent("contextmenu", { ...at, pointerType: "mouse" }));
+  });
+  await vi.waitFor(() => expect(menuItem("rename")).toBeNull());
+});
+
 it("keeps the most urgent thread first until the setting asks for newest first", async () => {
   const container = mountSidebar(orderedThreads, {});
   await setClock("recent");
