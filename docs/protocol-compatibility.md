@@ -482,6 +482,14 @@ Enable readiness and the capability only when all accepted condition kinds have 
 
 Daemons advertise optional `features.agentMove` when they accept `agent.move.request`, which moves a thread to another workspace on the same daemon, and answer with `agent.move.response`. Both are new namespaced messages; a client sends the request only after it saw the capability, so older daemons never receive it. The request may carry an optional `callerAgentId` naming the thread on whose behalf a client asks, which applies that thread's project limit; a client that omits it asks as the owner. The response reuses the common action payload and adds an optional `refusal` string, kept open so newer daemons can add reasons; clients show `error` and treat an unknown `refusal` as a plain failure. No snapshot field changes: a moved thread's existing `workspaceId` and labels carry the result, and older clients regroup it from the ordinary thread and workspace updates.
 
+## Attaching a thread
+
+Daemons advertise optional `features.agentAttach` when they accept `agent.attach.request`, which puts a detached thread back under the thread that created it on the same daemon, and answer with `agent.attach.response`. Both are new namespaced messages; a client sends the request only after it saw the capability, so older daemons never receive it. The request carries `agentId`, `parentAgentId` and an optional `subscribe` that restores the parent's finish watch. A refused response carries an optional `refusal` string. It is open, so clients show the `error` text and treat an unknown reason as a plain refusal. Current reasons are `not-found`, `archived`, `self`, `loop`, `remote-parent`, `already-attached`, `not-creator` and `changed`.
+
+`agent.detach.response` gains optional `previousParentAgentId` and `removedParentSubscription`. Older daemons send neither, and a client then offers no undo.
+
+`COMPAT(agentAttach)`, added 2026-12-23; drop the gate after 2027-06-23.
+
 ## Thread journals
 
 Daemons advertise `features.agentJournal`. The interface gates the journal card on that capability. Journal entries travel as an optional `journal` array in existing agent snapshots; older clients ignore the field, and newer clients still accept snapshots that omit it. No new WebSocket message type is sent to older clients. The caller-bound MCP tools assign append sequence and timestamp on the server, commit before broadcasting, and deduplicate retries by entry ID. Ordinary agent snapshot writes preserve the durable journal.

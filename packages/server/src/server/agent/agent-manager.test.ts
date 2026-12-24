@@ -11609,6 +11609,18 @@ test("detachAgent removes relationship lifecycle labels from a stored-only agent
   expect(result.live).toBe(false);
   expect(result.record.labels).toEqual({ role: "reviewer" });
   expect((await storage.get(child.id))?.labels).toEqual({ role: "reviewer" });
+
+  // Put back, the stored record names exactly that parent, and no other can take it after.
+  const attached = await manager.attachAgent(child.id, { agentId: parent.id });
+  expect(attached.attached).toBe(true);
+  expect((await storage.get(child.id))?.labels).toEqual({
+    role: "reviewer",
+    [PARENT_AGENT_ID_LABEL]: parent.id,
+  });
+  await expect(manager.attachAgent(child.id, { agentId: "another-thread" })).rejects.toMatchObject({
+    code: "changed",
+  });
+  expect((await storage.get(child.id))?.labels?.[PARENT_AGENT_ID_LABEL]).toBe(parent.id);
 });
 
 test("archiveAgent does not cascade to a detached former child", async () => {

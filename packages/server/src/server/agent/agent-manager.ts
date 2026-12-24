@@ -1,4 +1,5 @@
 import { nodeParent, isManagedWorker, sharedWorkerBinding } from "./node-sharing.js";
+import { AgentAttachRefusal } from "./agent-attach-refusal.js";
 import { AccountOrderHoldError, isAccountOrderHoldError } from "./account-order/hold-error.js";
 import { isSameModel, keepsRunningModel } from "./account-order/running-model.js";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -1657,6 +1658,21 @@ function limitAgentStreamEventContent(event: AgentStreamEvent): AgentStreamEvent
     : event;
 }
 
+/** The finish watches a parent holds on the threads it created (finish-subscriptions). */
+export interface ParentWatches {
+  /** Ends the parent-owned watches on a detached child. True when one was removed. */
+  remove(childAgentId: string): Promise<boolean>;
+  /** Registers the parent-owned watch again for a thread put back under its creator. */
+  restore(parentAgentId: string, childAgentId: string): Promise<void>;
+}
+
+export interface AgentAttachResult {
+  record: StoredAgentRecord;
+  live: boolean;
+  /** False when the thread was already under this parent, so nothing was written. */
+  attached: boolean;
+}
+
 interface WriteLabelsResult {
   record: StoredAgentRecord | null;
   live: boolean;
@@ -1880,6 +1896,8 @@ function shouldDetachFromArchivedParent(
   return isCrossWorkspace || hasOpenAgentTab(child.labels);
 }
 
+const ATTACH_CHANGED_MESSAGE = "This thread changed while the request ran. Nothing was changed.";
+
 function detachedAgentLabelPatch(labels: Record<string, string>): AgentLabelPatch {
   const patch: AgentLabelPatch = {
     [PARENT_AGENT_ID_LABEL]: null,
@@ -1964,6 +1982,7 @@ function turnOriginOf(options: AgentRunOptions | undefined): string {
 
 export class AgentManager {
   private creatorWatchProbe?: (creatorAgentId: string, childAgentId: string) => boolean;
+  private parentWatches?: ParentWatches;
   private readonly permissionOwnerEscalationMs: number;
   private readonly escalationTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly questionEscalationConfig: QuestionEscalationConfig;
@@ -11296,6 +11315,68 @@ export class AgentManager {
       throw new Error(`Agent not found in storage after detach: ${agentId}`);
     }
     return { record: result.record, live: false, previousParentAgentId };
+  }
+
+  /**
+   * Writes the parent labels a create writes, for a thread the caller already checked may go
+   * back under this parent. State that moved since that check is refused as `changed`. It never
+   * writes `createdByAgentId`.
+   */
+  async attachAgent(
+    agentId: string,
+    parent: { agentId: string; serverId?: string },
+  ): Promise<AgentAttachResult> {
+    return this.runLifecycleMutation(agentId, async () => {
+      const liveAgent = this.agents.get(agentId);
+      const stored = liveAgent ? null : await this.requireRegistry().get(agentId);
+      const labels = liveAgent?.labels ?? stored?.labels;
+      if (!labels || stored?.archivedAt || liveAgent?.internal || stored?.internal)
+        throw new AgentAttachRefusal("changed", ATTACH_CHANGED_MESSAGE);
+      const currentParentAgentId = getParentAgentIdFromLabels(labels);
+      if (currentParentAgentId && currentParentAgentId !== parent.agentId)
+        throw new AgentAttachRefusal("changed", ATTACH_CHANGED_MESSAGE);
+      if (currentParentAgentId) {
+        if (liveAgent) await this.persistSnapshot(liveAgent);
+        const record = stored ?? (await this.requireRegistry().get(agentId));
+        if (!record) throw new Error(`Agent not found in storage after attach: ${agentId}`);
+        return { record, live: Boolean(liveAgent), attached: false };
+      }
+      const { record } = await this.writeLabels(agentId, {
+        [PARENT_AGENT_ID_LABEL]: parent.agentId,
+        ...(parent.serverId ? { [PARENT_SERVER_ID_LABEL]: parent.serverId } : {}),
+      });
+      if (!record) throw new Error(`Agent not found in storage after attach: ${agentId}`);
+      return { record, live: Boolean(liveAgent), attached: true };
+    });
+  }
+
+  setParentWatches(watches: ParentWatches): void {
+    this.parentWatches = watches;
+  }
+
+  /** The detach stands when this fails; the watch then ends at the child's next outcome. */
+  async removeParentWatch(childAgentId: string): Promise<boolean> {
+    try {
+      return (await this.parentWatches?.remove(childAgentId)) ?? false;
+    } catch (error) {
+      this.logger.warn({ err: error, childAgentId }, "A detached thread's parent watch stayed");
+      return false;
+    }
+  }
+
+  /** True when the watch was registered. The attach stands when this fails. */
+  async restoreParentWatch(parentAgentId: string, childAgentId: string): Promise<boolean> {
+    if (!this.parentWatches) return false;
+    try {
+      await this.parentWatches.restore(parentAgentId, childAgentId);
+      return true;
+    } catch (error) {
+      this.logger.warn(
+        { err: error, parentAgentId, childAgentId },
+        "An attached thread's parent watch was not restored",
+      );
+      return false;
+    }
   }
 
   notifyAgentState(agentId: string): void {

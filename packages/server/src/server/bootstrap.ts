@@ -3020,6 +3020,22 @@ export async function createPaseoDaemon(
   agentManager.setCreatorWatchProbe((creatorAgentId, childAgentId) =>
     finishSubscriptions.isWatchedBy(creatorAgentId, childAgentId),
   );
+  agentManager.setParentWatches({
+    remove: (childAgentId) => finishSubscriptions.removeParentOwned(childAgentId),
+    // The record a create registers for its child, so it ends again if the thread is detached.
+    restore: async (callerAgentId, childAgentId) => {
+      // A watch the parent asked for itself, or one holding an outcome for it, is left as it is.
+      if (finishSubscriptions.holdsWatch(callerAgentId, childAgentId)) return;
+      await finishSubscriptions.register({
+        callerAgentId,
+        childAgentId,
+        requireParentOwnership: true,
+        // No notice is marked as sent: a detach removed the watch that would have reported a
+        // thread that finished meanwhile, so the parent hears once that it is at rest. The cost
+        // is an occasional repeat for a thread it was already told about.
+      });
+    },
+  });
 
   const idleRuntimeCleanup = createIdleRuntimeCleanup({
     enabled: daemonConfigStore.get().idleRuntimeCleanup !== false,

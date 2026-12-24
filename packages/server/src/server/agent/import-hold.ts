@@ -115,6 +115,7 @@ export const HELD_REQUEST_CLASSES = {
     "clear_agent_attention",
     "refresh_agent_request",
     "agent.detach.request",
+    "agent.attach.request",
     "agent.move.request",
     "agent.checklist.mutate.request",
     "agent.history_lookup.disable.request",

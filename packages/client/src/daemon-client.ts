@@ -1305,6 +1305,23 @@ export class DaemonConnectionError extends Error {
   }
 }
 
+/** What a detach reported for a later undo. Fields are absent from older daemons. */
+export interface AgentDetachOutcome {
+  previousParentAgentId?: string | null;
+  removedParentSubscription?: boolean;
+}
+
+/** The daemon refused to put a thread back under a parent. `refusal` is an open string. */
+export class AgentAttachRefusedError extends Error {
+  constructor(
+    message: string,
+    readonly refusal?: string,
+  ) {
+    super(message);
+    this.name = "AgentAttachRefusedError";
+  }
+}
+
 /**
  * A dictation failure the daemon reported, or one the client can attribute to a known cause.
  * `reasonCode` is the daemon's stable reason when it sent one; older daemons send none.
@@ -4611,6 +4628,15 @@ export class DaemonClient {
   }
 
   async detachAgent(agentId: string): Promise<void> {
+    await this.detachAgentForUndo(agentId);
+  }
+
+  /**
+   * Detaches a thread and reports what an undo needs: the parent it had and whether that
+   * parent's finish watch was removed. Both are absent from a daemon that predates
+   * `features.agentAttach`.
+   */
+  async detachAgentForUndo(agentId: string): Promise<AgentDetachOutcome> {
     const payload = await this.sendNamespacedCorrelatedSessionRequest<"agent.detach.response">({
       message: {
         type: "agent.detach.request",
@@ -4619,6 +4645,34 @@ export class DaemonClient {
     });
     if (!payload.accepted) {
       throw new Error(payload.error ?? "detachAgent rejected");
+    }
+    return {
+      previousParentAgentId: payload.previousParentAgentId,
+      removedParentSubscription: payload.removedParentSubscription,
+    };
+  }
+
+  /**
+   * Puts a detached thread back under the thread that created it, on the same daemon. Needs
+   * `features.agentAttach`. `subscribe` restores the parent's finish watch.
+   */
+  async attachAgent(
+    agentId: string,
+    parentAgentId: string,
+    options?: { subscribe?: boolean },
+  ): Promise<void> {
+    if (this.lastServerInfoMessage?.features?.agentAttach !== true)
+      throw new Error("Update the host to put a thread back under its parent.");
+    const payload = await this.sendNamespacedCorrelatedSessionRequest<"agent.attach.response">({
+      message: {
+        type: "agent.attach.request",
+        agentId,
+        parentAgentId,
+        ...(options?.subscribe === undefined ? {} : { subscribe: options.subscribe }),
+      },
+    });
+    if (!payload.accepted) {
+      throw new AgentAttachRefusedError(payload.error ?? "attachAgent rejected", payload.refusal);
     }
   }
 

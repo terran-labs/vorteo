@@ -3447,7 +3447,31 @@ export const AgentDetachRequestMessageSchema = z.object({
 
 export const AgentDetachResponseMessageSchema = z.object({
   type: z.literal("agent.detach.response"),
-  payload: AgentActionResponsePayloadSchema,
+  payload: AgentActionResponsePayloadSchema.extend({
+    /** The parent the thread had before this detach; null when it had none. Absent from older daemons. */
+    previousParentAgentId: z.string().nullable().optional(),
+    /** Whether the parent's finish watch on this thread was removed. Absent from older daemons. */
+    removedParentSubscription: z.boolean().optional(),
+  }),
+});
+
+// Puts a detached thread back under the thread that created it, on the same daemon. Sent only
+// to daemons that advertise `features.agentAttach`.
+export const AgentAttachRequestMessageSchema = z.object({
+  type: z.literal("agent.attach.request"),
+  agentId: z.string(),
+  parentAgentId: z.string(),
+  /** Restore the parent's finish watch on this thread. Omitted means no. */
+  subscribe: z.boolean().optional(),
+  requestId: z.string(),
+});
+
+export const AgentAttachResponseMessageSchema = z.object({
+  type: z.literal("agent.attach.response"),
+  payload: AgentActionResponsePayloadSchema.extend({
+    /** Why a refused attach was refused; an open string so newer daemons can add reasons. */
+    refusal: z.string().optional(),
+  }),
 });
 
 // Moves a thread to another workspace on the same daemon. Sent only to daemons that
@@ -5011,6 +5035,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   AgentProfileSwitchRequestMessageSchema,
   AgentProfileApplyUpdatesRequestMessageSchema,
   AgentDetachRequestMessageSchema,
+  AgentAttachRequestMessageSchema,
   AgentNativeSessionContinueInCopyRequestMessageSchema,
   AgentMoveRequestMessageSchema,
   AgentHistoryLookupDisableRequestMessageSchema,
@@ -5621,6 +5646,9 @@ export const ServerInfoStatusPayloadSchema = z
         bulkWorkerArchive: z.boolean().optional(),
         // COMPAT(agentMove): added 2026-12-08; gate moving a thread to another workspace.
         agentMove: z.boolean().optional(),
+        // COMPAT(agentAttach): added 2026-12-23, remove the gate after 2027-06-23. Gates
+        // `agent.attach.request`, which puts a detached thread back under its creator.
+        agentAttach: z.boolean().optional(),
         agentGoals: z.boolean().optional(),
         // COMPAT(agentContextBreakdown): added 2026-10-21; gate the on-demand context breakdown request.
         agentContextBreakdown: z.boolean().optional(),
@@ -10024,6 +10052,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   AgentProfileSwitchResponseMessageSchema,
   AgentProfileApplyUpdatesResponseMessageSchema,
   AgentDetachResponseMessageSchema,
+  AgentAttachResponseMessageSchema,
   AgentNativeSessionContinueInCopyResponseMessageSchema,
   AgentMoveResponseMessageSchema,
   AgentHistoryLookupDisableResponseMessageSchema,
@@ -10319,6 +10348,7 @@ export type AgentProfileApplyUpdatesResponseMessage = z.infer<
   typeof AgentProfileApplyUpdatesResponseMessageSchema
 >;
 export type AgentDetachResponseMessage = z.infer<typeof AgentDetachResponseMessageSchema>;
+export type AgentAttachResponseMessage = z.infer<typeof AgentAttachResponseMessageSchema>;
 export type AgentNativeSessionContinueInCopyResponseMessage = z.infer<
   typeof AgentNativeSessionContinueInCopyResponseMessageSchema
 >;
@@ -10544,6 +10574,7 @@ export type AgentProfileApplyUpdatesRequestMessage = z.infer<
   typeof AgentProfileApplyUpdatesRequestMessageSchema
 >;
 export type AgentDetachRequestMessage = z.infer<typeof AgentDetachRequestMessageSchema>;
+export type AgentAttachRequestMessage = z.infer<typeof AgentAttachRequestMessageSchema>;
 export type AgentNativeSessionContinueInCopyRequestMessage = z.infer<
   typeof AgentNativeSessionContinueInCopyRequestMessageSchema
 >;

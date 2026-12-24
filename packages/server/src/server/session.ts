@@ -310,11 +310,13 @@ import {
   cancelAgentRunCommand,
   closeAgentCommand,
   detachAgentCommand,
+  attachAgentCommand,
   setAgentModeCommand,
   updateAgentCommand,
 } from "./agent/lifecycle-command.js";
 import { moveAgentCommand } from "./agent/move/command.js";
 import { AgentMoveRefusal } from "./agent/move/refusal.js";
+import { AgentAttachRefusal } from "./agent/agent-attach-refusal.js";
 import { projectAgentSnapshotSummary, toAgentPayload } from "./agent/agent-projections.js";
 import { assertPluginTimelineDataSize } from "./agent/agent-timeline-content.js";
 import { parsePluginClientId } from "./plugins/plugin-session-identity.js";
@@ -4134,6 +4136,8 @@ export class Session {
     switch (msg.type) {
       case "agent.detach.request":
         return this.handleDetachAgentRequest(msg.agentId, msg.requestId);
+      case "agent.attach.request":
+        return this.handleAttachAgentRequest(msg);
       case "agent.native_session.continue_in_copy.request":
         return this.handleContinueInNativeCopyRequest(msg);
       case "agent.move.request":
@@ -5608,6 +5612,8 @@ export class Session {
           agentId,
           accepted: true,
           error: null,
+          previousParentAgentId: result.previousParentAgentId,
+          removedParentSubscription: result.removedParentSubscription,
         },
       });
     } catch (error) {
@@ -5620,6 +5626,54 @@ export class Session {
           agentId,
           accepted: false,
           error: message,
+        },
+      });
+    }
+  }
+
+  private async handleAttachAgentRequest(
+    msg: Extract<SessionInboundMessage, { type: "agent.attach.request" }>,
+  ): Promise<void> {
+    const { agentId, parentAgentId, requestId } = msg;
+    this.sessionLogger.info({ agentId, parentAgentId, requestId }, "Attaching agent to parent");
+    try {
+      const result = await attachAgentCommand(
+        { agentManager: this.agentManager, agentStorage: this.agentStorage },
+        { agentId, parentAgentId, subscribe: msg.subscribe, serverId: this.serverId },
+      );
+      if (msg.subscribe && !result.subscribed)
+        this.sessionLogger.warn(
+          { agentId, parentAgentId, requestId },
+          "Thread attached but its parent's finish watch was not restored",
+        );
+      // The same views a detach refreshes: the thread's workspace and its parent's root.
+      const affectedWorkspaceIds = new Set<string>();
+      if (!result.live) {
+        const payload = await this.agentUpdates.emitStoredRecord(result.record);
+        if (payload.workspaceId) affectedWorkspaceIds.add(payload.workspaceId);
+      } else if (result.record.workspaceId) {
+        affectedWorkspaceIds.add(result.record.workspaceId);
+      }
+      const rootWorkspaceId = await this.resolveDelegationRootWorkspaceId(parentAgentId);
+      if (rootWorkspaceId) affectedWorkspaceIds.add(rootWorkspaceId);
+      await this.emitWorkspaceUpdatesForWorkspaceIds(affectedWorkspaceIds);
+
+      this.emit({
+        type: "agent.attach.response",
+        payload: { requestId, agentId, accepted: true, error: null },
+      });
+    } catch (error) {
+      const refused = error instanceof AgentAttachRefusal;
+      if (!refused)
+        this.sessionLogger.error({ err: error, agentId, requestId }, "Failed to attach agent");
+      this.emit({
+        type: "agent.attach.response",
+        payload: {
+          requestId,
+          agentId,
+          accepted: false,
+          error: getErrorMessageOr(error, "Failed to put this thread back"),
+          ...(refused ? { refusal: error.code } : {}),
         },
       });
     }
