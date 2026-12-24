@@ -263,6 +263,8 @@ export class InstallationSettingsService {
   >();
   /** Plugin providers already named in the log as not shared, per environment. */
   private readonly loggedPluginConflicts = new Set<string>();
+  /** Plugin providers the current pass left out of each environment because their id is taken. */
+  private readonly pluginConflicts = new Map<string, ReadonlySet<string>>();
   private readonly skillCatalogSettlements = new Map<
     string,
     { environment: SettingsEnvironment; key: string; checkedAt: number }
@@ -471,9 +473,12 @@ export class InstallationSettingsService {
   private async enrollPluginProviders(): Promise<Set<string>> {
     const unavailable = new Set<string>();
     const previous = this.snapshot();
+    this.pluginConflicts.clear();
     if (!previous.settings?.providerDefinitions) return unavailable;
     const settings = structuredClone(previous.settings);
     for (const environment of this.environments) {
+      const conflicts = new Set<string>();
+      this.pluginConflicts.set(environment.serverId, conflicts);
       try {
         const plugins = await environment.readPlugins({ includeBuiltinProviders: true });
         if (!plugins.some((plugin) => plugin.providers?.length)) continue;
@@ -483,7 +488,10 @@ export class InstallationSettingsService {
           serverId: environment.serverId,
           plugins,
           providers: local.providers,
-          onConflict: (id) => this.logPluginConflict(environment.serverId, id),
+          onConflict: (id) => {
+            conflicts.add(id);
+            this.logPluginConflict(environment.serverId, id);
+          },
         });
       } catch {
         // Projection will be skipped. Its one-use approval must not survive a reconnect.
@@ -1422,6 +1430,8 @@ export class InstallationSettingsService {
    * null when there are none. "hold" means an account could not be prepared although its local
    * entry matches its definition. The plan would write shared policy to an entry that
    * preparation refused, so nothing is written to this environment until it prepares.
+   * A plugin provider left out of the shared catalog because its id is taken here counts too:
+   * an environment with anything left out is never reported as synchronized.
    */
   private unappliedStatus(
     serverId: string,
@@ -1437,7 +1447,9 @@ export class InstallationSettingsService {
     const hold = unprepared.some((id) => !skipped.some((skip) => skip.id === id));
     this.logUnappliedProviders(serverId, revision, named, hold);
     if (hold) return "hold";
-    return named.length ? "account_binding_unavailable" : null;
+    // Named in the log when enrollment found them.
+    const conflicts = this.pluginConflicts.get(serverId)?.size ?? 0;
+    return named.length + conflicts > 0 ? "account_binding_unavailable" : null;
   }
 
   /** Names a plugin provider that could not be shared from an environment, once per run. */

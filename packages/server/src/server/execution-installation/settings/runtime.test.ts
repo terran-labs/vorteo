@@ -1181,6 +1181,16 @@ test("prepareProviderAccounts requires genericAccountCreation and dispatches gen
       ]),
     ).resolves.toBeUndefined();
     expect(client.createProviderAccount).not.toHaveBeenCalled();
+
+    // A lost connection stops the pass. It is never read as one account that cannot be
+    // prepared, and the accounts after it are not tried.
+    genericSupported = true;
+    client.createProviderAccount.mockRejectedValueOnce(new Error("socket closed"));
+    Object.assign(client, { isConnected: false });
+    await expect(
+      environment.prepareProviderAccounts([withOptions, withoutLabelOrOptions]),
+    ).rejects.toThrow("socket closed");
+    expect(client.createProviderAccount).toHaveBeenCalledTimes(1);
   } finally {
     rmSync(stateDir, { recursive: true, force: true });
   }

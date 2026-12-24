@@ -1401,6 +1401,18 @@ test("one managed account that cannot be prepared does not stop the others, and 
   expect(host.config.appendSystemPrompt).toBe("Held on Dev");
   expect(container.config.appendSystemPrompt).toBe("Applied beside a failed account");
   expect(held.sources.container.error).toBe("account_binding_unavailable");
+  // Switching the failing account off needs no preparation. Its own switch-off reaches Dev,
+  // and so does everything that waited behind it.
+  const definitions = structuredClone(held.settings!.providerDefinitions!);
+  definitions.find((entry) => entry.id === `managed/${first}`)!.policy.enabled = false;
+  await service.update({
+    expectedRevision: held.revision,
+    settings: { providerDefinitions: definitions },
+  });
+  const released = await service.reconcile();
+  expect(container.config.providers[`codex-account-${first}`]).toMatchObject({ enabled: false });
+  expect(container.config.appendSystemPrompt).toBe("Held on Dev");
+  expect(released.sources.container).toMatchObject({ pendingRevision: null, error: null });
 });
 
 test("excluded account bindings are not recreated after local removal or coordinator recovery", async () => {
@@ -1556,6 +1568,34 @@ test("new plugin providers enroll once with only locally observed bindings and r
   });
   expect(JSON.stringify(journal.state)).not.toContain("secret");
   expect((await service.reconcile()).revision).toBe(both.revision);
+  // A registration whose id a local account on Dev already holds is left out there. Dev's
+  // other settings still apply, and Dev is not reported as synchronized while it is left out.
+  container.plugins[0].providers = [
+    { id: "plugin-agent", label: "Dev label" },
+    { id: "taken", label: "Taken" },
+  ];
+  container.config.providers.taken = { extends: "codex", label: "Local account" };
+  await service.update({
+    expectedRevision: both.revision,
+    settings: { appendSystemPrompt: "Beside a taken id" },
+  });
+  const taken = await service.reconcile();
+  expect(taken.settings!.providerDefinitions!.map((entry) => entry.id)).not.toContain(
+    "plugin/agents/taken",
+  );
+  expect(container.config.appendSystemPrompt).toBe("Beside a taken id");
+  expect(taken.sources.host).toMatchObject({ pendingRevision: null, error: null });
+  expect(taken.sources.container).toMatchObject({
+    pendingRevision: taken.revision,
+    error: "account_binding_unavailable",
+  });
+  // Once the id is free, nothing is left out and Dev is synchronized again.
+  delete container.config.providers.taken;
+  container.plugins[0].providers = [{ id: "plugin-agent", label: "Dev label" }];
+  expect((await service.reconcile()).sources.container).toMatchObject({
+    pendingRevision: null,
+    error: null,
+  });
 });
 
 test("older browser policy migration waits for both environments and preserves canonical values", async () => {
