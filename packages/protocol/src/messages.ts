@@ -5869,9 +5869,9 @@ export const ServerInfoStatusPayloadSchema = z
         ownerCommandOrigin: z.boolean().optional(),
         // COMPAT(ownerCommandSubmissionKey): added 2026-12, review after 2027-06-12.
         ownerCommandSubmissionKey: z.boolean().optional(),
-        // COMPAT(launchCheck): added in Vorteo 2026-12, remove after 2027-06-24. Beta 26.12.2401
-        // sent true for its launch self-test. Retired: daemons no longer send it or accept its
-        // request, and clients ignore it.
+        // COMPAT(launchCheck): added in Vorteo 2026-12, remove after 2027-06-24. Betas 26.12.2401
+        // and 26.12.2402 sent true for a launch self-test. Retired: daemons no longer send it or
+        // accept its request, and clients ignore it.
         launchCheck: z.boolean().optional(),
         // COMPAT(previewStop): added in Vorteo 2026-11, remove gate after 2027-05-23.
         // workspace.script.restart_preview.request accepts mode "stop", and script payloads
