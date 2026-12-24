@@ -1,7 +1,9 @@
-import type {
-  AgentProfileSwitchRequestMessage,
-  AgentProfileSwitchResult,
-  MutableDaemonConfig,
+import { z } from "zod";
+import {
+  AgentProfileSwitchResultSchema,
+  type AgentProfileSwitchRequestMessage,
+  type AgentProfileSwitchResult,
+  type MutableDaemonConfig,
 } from "@getpaseo/protocol/messages";
 import { ProfileSwitchError, type AgentProfileSwitchInput } from "../agent-manager.js";
 import type { AgentSessionConfig, AgentRuntimeInfo } from "../agent-sdk-types.js";
@@ -24,6 +26,12 @@ import type { StoredAgentRecord } from "../agent-storage.js";
 import type { PersistedWorkspaceRecord } from "../../workspace-registry.js";
 import type { CrossProviderRescueContext } from "./cross-provider.js";
 import { randomUUID } from "node:crypto";
+
+/** What the switch tool answers: a wire result, or a switch waiting for the thread's turn to end. */
+export const ProfileSwitchToolResultSchema = AgentProfileSwitchResultSchema.extend({
+  outcome: z.enum([...AgentProfileSwitchResultSchema.shape.outcome.options, "queued"]),
+});
+export type ProfileSwitchToolResult = z.infer<typeof ProfileSwitchToolResultSchema>;
 
 export interface ProfileSwitchBatchSelection {
   sourceProvider: string;

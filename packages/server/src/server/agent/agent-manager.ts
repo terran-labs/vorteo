@@ -10,7 +10,11 @@ import {
   type WorkerFinishFacts,
 } from "@getpaseo/protocol/worker-finish";
 import { pendingCodexAsyncQuestions } from "./providers/codex/async-questions.js";
-import type { AgentProfileThreadUpdateItem, HeldRestart } from "@getpaseo/protocol/messages";
+import type {
+  AgentProfileSwitchResult,
+  AgentProfileThreadUpdateItem,
+  HeldRestart,
+} from "@getpaseo/protocol/messages";
 import type { AdmittedProfileConfig } from "../execution-installation/profiles/admission.js";
 import type { InstallationSkillScope } from "../orchestration-skills/internal/policy.js";
 import {
@@ -253,7 +257,10 @@ import {
   launchLimitedUntil,
   type LaunchUsageLimits,
 } from "./account-pool/model-windows.js";
-import { usageLimitContinuationText } from "./usage-limit/resume-service.js";
+import {
+  USAGE_LIMIT_ORDER_CONTINUATION_TEXT,
+  usageLimitContinuationText,
+} from "./usage-limit/resume-service.js";
 import { buildArchivedAgentRecord, type ArchivedStoredAgentRecord } from "./agent-archive.js";
 import { advertisedConversationSettings } from "./imported-conversation-settings.js";
 import {
@@ -514,6 +521,11 @@ interface ProfileSwitchSettings extends Pick<
   /** The switch resolved a named profile in the same provider family. */
   fromNamedProfile?: true;
 }
+
+/** One try at a switch an agent asked for. A refusal is returned, never thrown. */
+type QueuedProfileSwitchAttempt = () => Promise<
+  Pick<AgentProfileSwitchResult, "outcome" | "refusalCode" | "error">
+>;
 
 export interface AgentProfileSwitchInput {
   /** Fully resolved launch configuration for the target account and profile. */
@@ -2005,6 +2017,78 @@ export class AgentManager {
     return (await this.accountOrderTurnPreparer?.(agentId)) ?? "ready";
   }
 
+  /**
+   * Applies a switch an agent asked for once the thread's turn ends. A thread that switches itself
+   * is always in a turn, so this is its only way to move. It uses the queue's scheduled switch: the
+   * wait is on the queue card, the owner can cancel it, and a switch already waiting stays.
+   */
+  async queueProfileSwitch(
+    agentId: string,
+    target: { provider: string; profileId?: string },
+    attempt: QueuedProfileSwitchAttempt,
+  ): Promise<void> {
+    const control = this.messageQueueControl;
+    if (!control?.scheduleProfileSwitch)
+      throw new ProfileSwitchError("This daemon cannot hold a switch for a busy thread.", "busy");
+    await control.scheduleProfileSwitch(
+      agentId,
+      { ...target, askedByAgent: true },
+      this.waitUntilSwitchable(agentId),
+      () => this.applyQueuedProfileSwitch(agentId, attempt),
+      (err) => this.logger.error({ err, agentId }, "A queued account switch could not finish"),
+    );
+  }
+
+  /**
+   * A refusal leaves the thread working where it was, with a journal line. Throwing would pause its
+   * queue, and an unattended thread has nobody to resume it.
+   */
+  private async applyQueuedProfileSwitch(
+    agentId: string,
+    attempt: QueuedProfileSwitchAttempt,
+  ): Promise<void> {
+    // A turn that ran out of usage continues after the switch. Its continuation is queued first,
+    // under the stop's own key, as an account-order move does.
+    const hold = this.agents.get(agentId)?.config.usageLimitHold;
+    if (hold && !hold.releasedAt && !hold.optOut && !hold.gaveUp)
+      await this.messageQueueControl?.queueUsageLimitContinuation?.(
+        agentId,
+        `${hold.stoppedAt}-${hold.attempts}`,
+        USAGE_LIMIT_ORDER_CONTINUATION_TEXT,
+      );
+    let result = await attempt();
+    // Work the provider starts by itself, such as a finished background task, can begin a turn first.
+    for (let tries = 1; tries < 5 && result.refusalCode === "busy"; tries += 1) {
+      await this.waitUntilSwitchable(agentId);
+      result = await attempt();
+    }
+    if (result.outcome === "switched") return;
+    await this.appendJournal(agentId, {
+      entryId: randomUUID(),
+      text: `The account switch waiting for this thread's turn to end was refused. ${result.error ?? ""}`.trim(),
+    });
+  }
+
+  private waitUntilSwitchable(agentId: string): Promise<void> {
+    if (!this.isBusyForProfileSwitch(agentId)) return Promise.resolve();
+    return new Promise((done) => {
+      const check = () => {
+        if (this.isBusyForProfileSwitch(agentId)) return;
+        unsubscribe();
+        done();
+      };
+      const unsubscribe = this.subscribe(check, { agentId, replayState: false });
+      // The queue waits on this, so do not depend on a state event following the turn's end.
+      void this.runs.getRun(agentId)?.settledPromise.then(check);
+    });
+  }
+
+  private isBusyForProfileSwitch(agentId: string): boolean {
+    return (
+      this.hasInFlightRun(agentId) || (this.agents.get(agentId)?.pendingPermissions.size ?? 0) > 0
+    );
+  }
+
   private accountOrderReservationCheck?: (
     agent: ManagedAgent,
   ) => { account: string; cause: "plan" | "extra-usage" | "unknown" } | null;
@@ -3271,6 +3355,7 @@ export class AgentManager {
             | "queueStoppedRestartContinuation"
             | "queueHostedSessionContinuation"
             | "queueUsageLimitContinuation"
+            | "scheduleProfileSwitch"
             | "read"
             | "hasPendingItems"
           >
@@ -3720,6 +3805,7 @@ export class AgentManager {
           | "abandonRestartContinuation"
           | "queueHostedSessionContinuation"
           | "queueUsageLimitContinuation"
+          | "scheduleProfileSwitch"
           | "read"
           | "hasPendingItems"
         >
@@ -9055,8 +9141,7 @@ export class AgentManager {
         "source-changed",
       );
     const source = existing ?? this.profileSwitchSource(storedSource?.record);
-    const isBusy = this.hasInFlightRun(agentId) || (existing?.pendingPermissions.size ?? 0) > 0;
-    if (isBusy)
+    if (this.isBusyForProfileSwitch(agentId))
       throw new ProfileSwitchError(
         "Wait for the current turn and any permission requests to finish before switching.",
         "busy",

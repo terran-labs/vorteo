@@ -43,6 +43,9 @@ import { tmpdir } from "node:os";
 
 import { z } from "zod";
 
+import { QueueAttachmentStore } from "../message-queue/attachments.js";
+import { MessageQueueService } from "../message-queue/service.js";
+import { MessageQueueStore } from "../message-queue/store.js";
 import { PreviewsService } from "../previews/service.js";
 import { PreviewStore } from "../previews/store.js";
 
@@ -192,6 +195,99 @@ it("lists Factory only for an eligible caller and forwards the bound agent ident
   toolAccess.mockResolvedValue("none");
   await expect(catalog.executeTool(tool, { method, input })).rejects.toThrow("unavailable");
   expect(invokeAgent).toHaveBeenCalledTimes(1);
+});
+
+it("a busy thread's own switch waits for its turn to end; another thread's only when asked", async () => {
+  const home = await mkdtemp(join(tmpdir(), "mcp-switch-queued-"));
+  const logger = createTestLogger();
+  const storage = new AgentStorage(join(home, "agents"), logger);
+  const clients = createTestAgentClients();
+  clients.codex.listFeatures = async () => [
+    { type: "toggle", id: "test_feature", label: "Test feature", value: false },
+  ];
+  const manager = new AgentManager({ clients, registry: storage, logger });
+  const queue = new MessageQueueService(
+    new MessageQueueStore(home),
+    new QueueAttachmentStore(home),
+  );
+  manager.setMessageQueueControl(queue);
+  try {
+    await queue.startDelivery({
+      prepare: async () => false,
+      load: async (item) => item.text,
+      start: () => null,
+      failed: (error) => {
+        throw error;
+      },
+    });
+    const start = (title: string) =>
+      manager.createAgent({ provider: "codex", cwd: home, modeId: "auto", title }, undefined, {
+        workspaceId: "selected",
+      });
+    const [self, other] = [await start("Self"), await start("Other")];
+    const providerStub = createProviderSnapshotManagerStub();
+    providerStub.resolveCreateConfig.mockImplementation(async (input) => ({
+      modeId: input.requestedMode,
+      featureValues: input.featureValues,
+    }));
+    const catalog = createPaseoToolCatalog({
+      agentManager: manager,
+      agentStorage: storage,
+      logger,
+      paseoHome: home,
+      callerAgentId: self.id,
+      providerSnapshotManager: providerStub.manager,
+      resolveCallerContext: () => ({ lockedCwd: home, allowCustomCwd: true }),
+    });
+    const ask = async (agentId: string, whenIdle?: boolean) => {
+      const { structuredContent } = await catalog.executeTool("switch_agent_profile", {
+        agentId,
+        provider: "codex/gpt-5.4-mini",
+        reason: "Keep working on an account with room",
+        ...(whenIdle === undefined ? {} : { whenIdle }),
+      });
+      return (structuredContent as { results: { outcome: string; refusalCode?: string }[] })
+        .results[0];
+    };
+    const beginTurn = async (agentId: string) => {
+      const turn = (async () => {
+        for await (const event of manager.streamAgent(agentId, "Run sleep 30")) void event;
+      })();
+      await vi.waitFor(() => expect(manager.getAgent(agentId)?.lifecycle).toBe("running"));
+      return async () => {
+        await manager.cancelAgentRun(agentId);
+        await turn;
+      };
+    };
+    const switches = (agentId: string) => manager.getAgent(agentId)?.profileSwitches?.length ?? 0;
+    const waiting = async (agentId: string) => (await queue.read(agentId)).pendingProfileSwitch;
+
+    const endSelf = await beginTurn(self.id);
+    expect(await ask(self.id)).toMatchObject({ outcome: "queued" });
+    expect(await waiting(self.id)).toMatchObject({ provider: "codex" });
+    // One switch waits at a time, so an agent never replaces the owner's.
+    expect(await ask(self.id)).toMatchObject({ outcome: "refused" });
+    expect(switches(self.id)).toBe(0);
+    await endSelf();
+    await vi.waitFor(async () => expect(await waiting(self.id)).toBeUndefined());
+    expect(switches(self.id)).toBe(1);
+
+    const endOther = await beginTurn(other.id);
+    expect(await ask(other.id)).toMatchObject({ outcome: "refused", refusalCode: "busy" });
+    expect(await ask(other.id, true)).toMatchObject({ outcome: "queued" });
+    // The target stopped qualifying while the switch waited: the thread stays, says why, and its
+    // queue keeps running, since nobody may be there to resume it.
+    providerStub.resolveCreateConfig.mockRejectedValueOnce(new Error("The account is signed out."));
+    await endOther();
+    await vi.waitFor(async () => expect(await waiting(other.id)).toBeUndefined());
+    expect(manager.getAgent(other.id)?.journal?.at(-1)?.text).toContain("signed out");
+    expect(switches(other.id)).toBe(0);
+    expect((await queue.read(other.id)).paused).toBe(false);
+  } finally {
+    queue.close();
+    await manager.flush();
+    await rm(home, { recursive: true, force: true });
+  }
 });
 
 it("switch tool enforces policy, caller scope and exact batch membership", async () => {

@@ -25,7 +25,6 @@ import type { AgentMode, AgentProvider, AgentSessionConfig } from "../agent-sdk-
 import type { AgentManager } from "../agent-manager.js";
 import { delegationDisabled } from "../program-helpers.js";
 import {
-  AgentProfileSwitchResultSchema,
   type AgentProfileSwitchResult,
   ActiveTurnBehaviorSchema,
   AgentProfileSchema,
@@ -64,8 +63,10 @@ import {
 } from "../../workspace-archive-service.js";
 import {
   profileSwitchRefusalCode,
+  ProfileSwitchToolResultSchema,
   selectProfileSwitchCandidates,
   switchAgentProfileCommand,
+  type ProfileSwitchToolResult,
 } from "../profile-switch/command.js";
 import {
   checkAgentLaunch,
@@ -1164,6 +1165,28 @@ function createToolCatalog(
         targetAgentId: agentId,
         settings: true,
       });
+  };
+
+  /**
+   * Switches a thread now or, when it is in a turn and the caller may wait, once that turn ends.
+   * The waiting switch passes every check again when it runs.
+   */
+  const switchOrQueue = async (
+    request: { agentId: string; provider: string; profileId?: string; mayWait: boolean },
+    attempt: () => Promise<AgentProfileSwitchResult>,
+  ): Promise<ProfileSwitchToolResult> => {
+    const result = await attempt();
+    if (!request.mayWait || result.refusalCode !== "busy") return result;
+    const { agentId, provider, profileId } = request;
+    await agentManager.queueProfileSwitch(agentId, { provider, profileId }, async () => {
+      try {
+        await fenceProfileSwitch(agentId, false);
+        return await attempt();
+      } catch (error) {
+        return toolSwitchRefusal(agentId, error, false);
+      }
+    });
+    return { agentId, outcome: "queued" };
   };
 
   /** Scheduled runs launch without a preset unless their stored target names one. */
@@ -2497,7 +2520,7 @@ function createToolCatalog(
     {
       title: "Switch thread account",
       description:
-        "Switch one thread or workspace/project threads on sourceProvider to accountId[/model]. dryRun checks source eligibility only.",
+        "Switch one thread or workspace/project threads on sourceProvider to accountId[/model]. A thread switching itself is queued and moves when its turn ends; whenIdle does the same for other busy threads. dryRun checks source eligibility only.",
       inputSchema: {
         agentId: z.string().min(1).optional(),
         workspaceId: z.string().min(1).optional(),
@@ -2507,8 +2530,9 @@ function createToolCatalog(
         profileId: z.string().min(1).optional(),
         reason: z.string().trim().min(1),
         dryRun: z.boolean().optional().default(false),
+        whenIdle: z.boolean().optional().default(false),
       },
-      outputSchema: { results: z.array(AgentProfileSwitchResultSchema) },
+      outputSchema: { results: z.array(ProfileSwitchToolResultSchema) },
     },
     async ({
       agentId,
@@ -2519,6 +2543,7 @@ function createToolCatalog(
       profileId,
       reason,
       dryRun,
+      whenIdle,
     }) => {
       const caller = resolveCallerAgent();
       if (!caller)
@@ -2536,7 +2561,7 @@ function createToolCatalog(
             workspaces,
             selection,
           });
-      const results: AgentProfileSwitchResult[] = [];
+      const results: ProfileSwitchToolResult[] = [];
       const ceiling = ceilingReport("switch_agent_profile");
       for (const id of candidates) {
         try {
@@ -2564,8 +2589,8 @@ function createToolCatalog(
           if (!isSameOrDescendantPath(resolveScopedCwd(record.cwd), expandUserPath(record.cwd))) {
             throw new PaseoToolInputError("Thread is outside the caller's directory scope");
           }
-          results.push(
-            await switchAgentProfileCommand(
+          const attempt = async () => {
+            const result = await switchAgentProfileCommand(
               {
                 agentManager,
                 agentStorage,
@@ -2620,9 +2645,14 @@ function createToolCatalog(
                   }
                 },
               },
-            ),
-          );
-          guardCeiling(undefined, () => reportIfSwitched(ceiling, results.at(-1)));
+            );
+            guardCeiling(undefined, () => reportIfSwitched(ceiling, result));
+            return result;
+          };
+          // A thread's own switch always finds it in a turn, so refusing it would leave no way out.
+          const mayWait = !dryRun && (whenIdle || id === caller.id);
+          const request = { agentId: id, provider: target.provider, profileId, mayWait };
+          results.push(await switchOrQueue(request, attempt));
         } catch (error) {
           const refusal = toolSwitchRefusal(id, error, dryRun);
           logRefusal(childLogger, "Profile switch refused", {

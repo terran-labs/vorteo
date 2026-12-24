@@ -323,7 +323,7 @@ export class MessageQueueService {
    * the app while the current turn runs. Never cancel a permission or turn. */
   async scheduleProfileSwitch(
     agentId: string,
-    target: { provider: string; profileId?: string },
+    target: { provider: string; profileId?: string; askedByAgent?: boolean },
     settled: Promise<void>,
     applySwitch: () => Promise<void>,
     report: (error: unknown) => void,
@@ -341,11 +341,11 @@ export class MessageQueueService {
     };
     let snapshot: QueueSnapshot;
     try {
-      snapshot = await this.store.setProfileSwitch(agentId, {
-        id,
-        provider: target.provider,
-        profileId: target.profileId,
-      });
+      snapshot = await this.store.setProfileSwitch(
+        agentId,
+        { id, provider: target.provider, profileId: target.profileId },
+        { askedByAgent: target.askedByAgent },
+      );
     } catch (error) {
       finish();
       throw error;
@@ -364,11 +364,9 @@ export class MessageQueueService {
       .catch(async (error: unknown) => {
         report(error);
         this.publish(
-          await this.store.setProfileSwitch(
-            agentId,
-            undefined,
-            "The profile switch failed. Check the account before resuming the queue.",
-          ),
+          await this.store.setProfileSwitch(agentId, undefined, {
+            failure: "The profile switch failed. Check the account before resuming the queue.",
+          }),
         );
       })
       .finally(finish);
