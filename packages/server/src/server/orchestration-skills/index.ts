@@ -63,7 +63,7 @@ export function createOrchestrationSkills(
   }
   return {
     library: {
-      read: (request) => controller.runExclusive(() => library.read(request)),
+      read: (request) => library.read(request, controller.runExclusive),
       change: (request) => controller.runExclusive(() => library.change(request)),
     },
     getStatus: () => controller.status(),

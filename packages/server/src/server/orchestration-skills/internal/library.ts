@@ -58,8 +58,16 @@ async function durableJson(file: string, value: unknown): Promise<void> {
   await fs.rename(temporary, file);
 }
 
+type RunExclusive = <T>(run: () => Promise<T>) => Promise<T>;
+interface SharedScan {
+  inventory: Promise<SkillInventory>;
+  answers: Promise<SkillLibraryResult>[];
+}
+
 export class SkillLibrary {
   private readonly inventoryCache = new SkillInventoryCache();
+  /** Waiting or running scans that a read can join, by working directory and cache setting. */
+  private readonly scans = new Map<string, SharedScan>();
   private queue: Promise<unknown> = Promise.resolve();
   constructor(
     private readonly state: string,
@@ -68,10 +76,56 @@ export class SkillLibrary {
     private readonly authorizeChange?: (preview: SkillPreview) => Promise<void>,
   ) {}
 
-  async read(request: SkillLibraryRead): Promise<SkillLibraryResult> {
-    if (request.kind === "audit") return { kind: "audit", entries: await this.audit() };
+  /**
+   * `runExclusive` is the queue that keeps reads and skill changes apart. Reads join a scan before
+   * they queue: inside it they run one at a time and would never overlap.
+   */
+  async read(
+    request: SkillLibraryRead,
+    runExclusive: RunExclusive = (run) => run(),
+  ): Promise<SkillLibraryResult> {
+    if (request.kind === "audit")
+      return runExclusive<SkillLibraryResult>(async () => ({
+        kind: "audit",
+        entries: await this.audit(),
+      }));
     const cwd = request.kind === "package" ? undefined : request.cwd;
-    const inventory = await this.inventory(cwd, request.kind === "inventory");
+    const scan = this.joinScan(cwd, request.kind === "inventory", runExclusive);
+    const answer = scan.inventory.then((inventory) => this.answer(request, inventory));
+    scan.answers.push(answer);
+    return answer;
+  }
+
+  /** One scan answers every read that asks before it ends. Nothing is kept afterwards. */
+  private joinScan(
+    cwd: string | undefined,
+    cached: boolean,
+    runExclusive: RunExclusive,
+  ): SharedScan {
+    const key = JSON.stringify([cwd ?? null, cached]);
+    const open = this.scans.get(key);
+    if (open) return open;
+    const answers: SharedScan["answers"] = [];
+    const inventory = new Promise<SkillInventory>((resolve, reject) => {
+      runExclusive(async () => {
+        try {
+          resolve(await this.inventory(cwd, cached));
+        } finally {
+          this.scans.delete(key);
+        }
+        // Keep the turn until every read is answered, so no change lands between scan and answer.
+        await Promise.allSettled(answers);
+      }).catch(reject);
+    });
+    const scan = { inventory, answers };
+    this.scans.set(key, scan);
+    return scan;
+  }
+
+  private async answer(
+    request: Exclude<SkillLibraryRead, { kind: "audit" }>,
+    inventory: SkillInventory,
+  ): Promise<SkillLibraryResult> {
     if (request.kind === "inventory") return { kind: "inventory", inventory };
     const skill = inventory.skills.find((entry) => entry.id === request.id);
     if (!skill) throw new SkillLibraryError("missing", "Skill is no longer in this inventory");

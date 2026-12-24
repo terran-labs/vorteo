@@ -13,6 +13,7 @@ import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, expect, it, test, vi } from "vitest";
+import { createSkillsController } from "./controller";
 import { SkillLibrary } from "./library";
 import { inventorySkills } from "./inventory";
 import type { SkillLibraryResult } from "@getpaseo/protocol/skill-library";
@@ -424,4 +425,41 @@ it("repeated reconciliation inventory reads no unchanged package contents and no
   if (changed.kind !== "inventory") throw new Error("Expected inventory");
   expect(contents.mock.calls.some(([file]) => String(file) === reference)).toBe(true);
   expect(changed.inventory.skills[0].sha256).not.toBe(first.inventory.skills[0].sha256);
+});
+
+it("overlapping reads share one scan, later reads scan again and a failure is not reused", async () => {
+  const { library, home, target } = await harness();
+  await mkdir(target, { recursive: true });
+  await writeFile(path.join(target, "SKILL.md"), files().get("SKILL.md")!);
+  const unused = async () => {
+    throw new Error("Unused by reads");
+  };
+  // The daemon's own queue, which runs one piece of skill work at a time.
+  const { runExclusive } = createSkillsController({
+    resolveTargets: () => {
+      throw new Error("Unused by reads");
+    },
+    selectionStore: { get: unused, set: unused, isSet: unused },
+  });
+  const read = () => library.read({ kind: "inventory" }, runExclusive);
+  const listings = vi.spyOn(fs, "readdir");
+  const scans = () =>
+    listings.mock.calls.filter(([directory]) => String(directory) === path.dirname(target)).length;
+
+  const [first, second] = await Promise.all([read(), read()]);
+  expect(first).toMatchObject({ kind: "inventory", inventory: { skills: [{ name: "example" }] } });
+  expect(second).toEqual(first);
+  expect(scans()).toBe(1);
+  await read();
+  expect(scans()).toBe(2);
+
+  const audit = path.join(home, "state/audit");
+  await mkdir(audit, { recursive: true });
+  await writeFile(path.join(audit, "broken.json"), "{");
+  const failed = await Promise.allSettled([read(), read()]);
+  expect(failed.map((result) => result.status)).toEqual(["rejected", "rejected"]);
+  expect(scans()).toBe(3);
+  await rm(path.join(audit, "broken.json"));
+  expect(await read()).toMatchObject({ kind: "inventory" });
+  expect(scans()).toBe(4);
 });
