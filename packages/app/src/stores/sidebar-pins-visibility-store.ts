@@ -6,11 +6,10 @@ import { persist, type StateStorage } from "zustand/middleware";
 import type { SidebarGroupMode } from "./sidebar-view-store";
 
 const SIDEBAR_PINS_VISIBILITY_STORAGE_KEY = "sidebar-pins-visibility";
-const SIDEBAR_PINS_VISIBILITY_STORE_VERSION = 1;
 
 const PersistedSidebarPinsVisibilitySchema = z.strictObject({
-  pinsVisible: z.boolean().optional(),
-  statusPinsVisible: z.boolean().optional(),
+  pinsVisible: z.boolean(),
+  statusPinsVisible: z.boolean(),
 });
 
 interface SidebarPinsVisibilityPersistedState {
@@ -36,11 +35,6 @@ export function selectPinsVisible(
   return groupMode === "status" ? state.statusPinsVisible : state.pinsVisible;
 }
 
-function readPinsVisibility(persistedState: unknown): SidebarPinsVisibilityPersistedState {
-  const result = PersistedSidebarPinsVisibilitySchema.safeParse(persistedState);
-  return { ...DEFAULT_VISIBILITY, ...result.data };
-}
-
 export function createSidebarPinsVisibilityStore(backingStorage: StateStorage = AsyncStorage) {
   return create<SidebarPinsVisibilityState>()(
     persist(
@@ -55,13 +49,11 @@ export function createSidebarPinsVisibilityStore(backingStorage: StateStorage = 
       }),
       {
         name: SIDEBAR_PINS_VISIBILITY_STORAGE_KEY,
-        version: SIDEBAR_PINS_VISIBILITY_STORE_VERSION,
         storage: createValidatedPersistStorage(
           backingStorage,
           PersistedSidebarPinsVisibilitySchema,
         ),
         partialize: ({ pinsVisible, statusPinsVisible }) => ({ pinsVisible, statusPinsVisible }),
-        migrate: readPinsVisibility,
       },
     ),
   );

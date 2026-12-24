@@ -2,8 +2,13 @@ import { useCallback } from "react";
 import { useTranslation } from "react-i18next";
 import { useMutation } from "@tanstack/react-query";
 import { useToast } from "@/contexts/toast-context";
+import { EDITS_PAUSED } from "@/folders-view/list/words";
 import { treeFolderIdForSpace } from "@/folders-view/model/tree-wire";
 import { unpinFolder } from "@/folders-view/state/unpin-folder";
+import {
+  isFolderSetupInFlight,
+  whenFolderSetupSettled,
+} from "@/folders-view/state/use-folder-setup";
 import type { SidebarWorkspaceEntry } from "@/hooks/use-sidebar-workspaces-list";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 
@@ -38,6 +43,13 @@ export function useSidebarWorkspacePinController(): ToggleSidebarWorkspacePin {
       }
       await client.setWorkspacePinned(workspace.workspaceId, pinned);
     },
+    onSuccess: (_data, { workspace, pinned }) => {
+      if (pinned) return;
+      // Setting the folders up copied this pin onto the workspace's own folder, and Pinned lists
+      // the two as one. A set-up that began meanwhile takes no edits until it is done.
+      const folderId = treeFolderIdForSpace(workspace.serverId, workspace.workspaceId);
+      void whenFolderSetupSettled().then(() => unpinFolder(folderId));
+    },
     onError: (error) => {
       toast.error(
         error instanceof Error ? error.message : t("sidebar.workspace.toasts.hostDisconnected"),
@@ -54,13 +66,14 @@ export function useSidebarWorkspacePinController(): ToggleSidebarWorkspacePin {
       if (pendingWorkspaceKeys.has(workspace.workspaceKey)) {
         return;
       }
-      pendingWorkspaceKeys.add(workspace.workspaceKey);
       const pinned = workspace.pinnedAt == null;
-      // Setting the folders up copied this pin onto the workspace's own folder, and Pinned lists
-      // the two as one.
-      if (!pinned) unpinFolder(treeFolderIdForSpace(workspace.serverId, workspace.workspaceId));
+      if (!pinned && isFolderSetupInFlight()) {
+        toast.show(EDITS_PAUSED);
+        return;
+      }
+      pendingWorkspaceKeys.add(workspace.workspaceKey);
       mutate({ workspace, pinned });
     },
-    [mutate],
+    [mutate, toast],
   );
 }
