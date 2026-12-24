@@ -15,6 +15,15 @@ See [agent targets and deferred opens](expo-router.md#agent-targets) for route
 ownership and workspace recovery. Notification generation, presence, and push
 eligibility remain daemon concerns.
 
+## Who is told about a new question
+
+The Host pushes a new question to every subscribed browser unless the asking
+thread is on the owner's screen on any connected device
+(`isThreadOnOwnerScreen` in `websocket-server.ts`). On screen means that the app
+is visible, that thread is the focused one, and the device was used within
+`PRESENCE_THRESHOLD_MS`. The app open on another thread does not count. Finished
+and permission notices follow a different rule, `computeNotificationPlan`.
+
 ## Native delivery
 
 Keep the router instance at module scope. Android's `singleTask` Activity can

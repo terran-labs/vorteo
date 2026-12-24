@@ -1575,7 +1575,7 @@ else if (command === "stalled-process") {
   30_000,
 );
 
-test("a new question is pushed once to the owner's subscribed browsers, except one on screen", async () => {
+test("a new question is pushed once to every subscribed browser unless its thread is on screen", async () => {
   const posted: string[] = [];
   const realFetch = globalThis.fetch;
   vi.stubGlobal("fetch", async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
@@ -1616,13 +1616,15 @@ test("a new question is pushed once to the owner's subscribed browsers, except o
   };
   expect(await subscribe(phone, "phone")).toBeNull();
   expect(await subscribe(laptop, "laptop")).toBeNull();
-  laptop.sendHeartbeat({
-    deviceType: "web",
-    focusedAgentId: null,
-    lastActivityAt: new Date().toISOString(),
-    appVisible: true,
-  });
-  await laptop.ping();
+  const showOnLaptop = async (focusedAgentId: string) => {
+    laptop.sendHeartbeat({
+      deviceType: "web",
+      focusedAgentId,
+      lastActivityAt: new Date().toISOString(),
+      appVisible: true,
+    });
+    await laptop.ping();
+  };
 
   await phone.fetchAgents({ subscribe: {} });
   const agent = await phone.createAgent({ config: { provider: "codex", cwd: daemon.paseoHome } });
@@ -1633,8 +1635,15 @@ test("a new question is pushed once to the owner's subscribed browsers, except o
     why: "The release waits.",
     recommendedDefault: "Yes",
   };
+  // The laptop has the app open on another thread, so it is told as well.
+  await showOnLaptop(randomUUID());
   await daemon.daemon.agentManager.mutateQuestions(agent.id, ask);
-  await expect.poll(() => posted).toEqual(["https://fcm.googleapis.com/fcm/send/phone"]);
+  await expect
+    .poll(() => posted.toSorted())
+    .toEqual([
+      "https://fcm.googleapis.com/fcm/send/laptop",
+      "https://fcm.googleapis.com/fcm/send/phone",
+    ]);
 
   // A retried ask and an edit announce nothing.
   await daemon.daemon.agentManager.mutateQuestions(agent.id, ask);
@@ -1652,9 +1661,12 @@ test("a new question is pushed once to the owner's subscribed browsers, except o
   await daemon.daemon.agentManager
     .mutateQuestions(internal.id, { ...ask, id: randomUUID() })
     .catch(() => undefined);
+  // The owner is reading the asking thread on the laptop, so the phone stays quiet too.
+  await showOnLaptop(agent.id);
+  await daemon.daemon.agentManager.mutateQuestions(agent.id, { ...ask, id: randomUUID() });
   await phone.ping();
   await new Promise((resolve) => setTimeout(resolve, 100));
-  expect(posted).toHaveLength(1);
+  expect(posted).toHaveLength(2);
 }, 30000);
 
 test("a damaged browser push key file turns the feature off without stopping the daemon", async () => {

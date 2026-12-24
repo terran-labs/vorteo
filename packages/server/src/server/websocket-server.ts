@@ -4114,7 +4114,7 @@ export class VoiceAssistantWebSocketServer {
       sends.push(
         this.webPush.send(
           { title, body, tag, data, requireInteraction: true },
-          { skipClientIds: new Set(), topic: pushTopicFor(tag) },
+          { topic: pushTopicFor(tag) },
         ),
       );
     }
@@ -4129,26 +4129,35 @@ export class VoiceAssistantWebSocketServer {
   }
 
   /**
-   * Announces a new question to the owner's subscribed browsers. A device with the app on screen
-   * is skipped: its Open questions card already shows the question.
+   * Whether the owner has this thread on screen on any connected device: the app is visible, the
+   * thread is the focused one, and the device was used within the presence window.
+   */
+  private isThreadOnOwnerScreen(agentId: string): boolean {
+    const nowMs = Date.now();
+    for (const [ws, connection] of this.sessions) {
+      // Presence is the client's own claim, so only a socket that could subscribe to question
+      // notifications may silence them.
+      if (!connection.session.canManageWebPush(ws)) continue;
+      const state = this.getClientActivityState(connection.session, ws);
+      if (
+        state.appVisible &&
+        state.focusedAgentId === agentId &&
+        state.lastActivityAtMs !== null &&
+        nowMs - state.lastActivityAtMs <= PRESENCE_THRESHOLD_MS
+      )
+        return true;
+    }
+    return false;
+  }
+
+  /**
+   * Announces a new question to every browser the owner subscribed, also one showing another
+   * thread. Nobody is told while the asking thread itself is on the owner's screen somewhere.
    */
   private async pushQuestionToBrowsers(
     params: Parameters<QuestionAskedCallback>[0],
   ): Promise<void> {
-    if (!this.webPush) return;
-    const nowMs = Date.now();
-    const watchingClientIds = new Set<string>();
-    for (const [ws, connection] of this.sessions) {
-      // Presence and the client ID are the client's own claims, so only a socket that could
-      // have made the subscription may silence it.
-      if (!connection.session.canManageWebPush(ws)) continue;
-      const state = this.getClientActivityState(connection.session, ws);
-      const isWatching =
-        state.appVisible &&
-        state.lastActivityAtMs !== null &&
-        nowMs - state.lastActivityAtMs <= PRESENCE_THRESHOLD_MS;
-      if (isWatching) watchingClientIds.add(connection.session.getClientId());
-    }
+    if (!this.webPush || this.isThreadOnOwnerScreen(params.agentId)) return;
     await this.webPush.send(
       {
         title: clipNotificationText(params.threadTitle ?? "Vorteo question", 120),
@@ -4160,7 +4169,7 @@ export class VoiceAssistantWebSocketServer {
           questionId: params.question.id,
         },
       },
-      { skipClientIds: watchingClientIds, topic: params.question.id.replaceAll("-", "") },
+      { topic: params.question.id.replaceAll("-", "") },
     );
   }
 
