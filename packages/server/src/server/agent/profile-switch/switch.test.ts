@@ -1355,12 +1355,13 @@ test("a switch takes the named profile's model and settings even when the reques
       },
     };
 
-    // Plain account move without a profile still refuses when the target lacks service_tier.
+    // A strict account move without a profile refuses when the target lacks service_tier.
     await expect(
       switchAgentProfileCommand(dependencies, {
         agentId: agent.id,
         provider: "codex-second",
         explanation: "Plain account move",
+        strictFeatures: true,
       }),
     ).rejects.toMatchObject({ code: "incompatible-target" });
 
@@ -4720,9 +4721,14 @@ function assertAppConfig(
   expect(config?.featureValues ?? {}).toEqual(features);
 }
 
-test.each([false, true, null])(
-  "coordinator refuses absent or unknown feature value %s without mutation",
-  async (value) => {
+// Issue 1172: only a feature that is on can be lost in a move, so only that one is ever reported.
+test.each([
+  { value: false, kept: { fast_mode: false }, dropped: undefined },
+  { value: null, kept: {}, dropped: undefined },
+  { value: true, kept: {}, dropped: ["fast_mode"] },
+])(
+  "an account move never stops on feature value $value the target does not offer",
+  async ({ value, kept, dropped }) => {
     const { workdir, storage, manager, codex, second, cleanup } = await fixture();
     try {
       const agent = await manager.createAgent(
@@ -4735,38 +4741,183 @@ test.each([false, true, null])(
         undefined,
         { workspaceId: undefined },
       );
-      await manager.flush();
-      const before = await storage.get(agent.id);
-      const timeline = await manager.getTimelineRows(agent.id);
-      const journal = await manager.readJournal(agent.id);
-      let closes = 0;
-      codex.sessions[0]!.beforeClose = async () => {
-        closes += 1;
-      };
       const result = await switchAgentProfileCommand(
         switchDependencies(manager, storage),
-        {
-          agentId: agent.id,
-          provider: second.provider,
-          explanation: "Continue execution",
-        },
-        { includeResult: true },
+        { agentId: agent.id, provider: second.provider, explanation: "Continue execution" },
+        { includeResult: true, actor: { kind: "principal", id: "owner" } },
       );
-      const refusalCode = value === null ? "unknown-setting" : "incompatible-target";
-      expect(result).toMatchObject({ outcome: "refused", refusalCode });
-      expect(closes).toBe(0);
-      expect(second.created).toEqual([]);
-      expect(manager.getAgent(agent.id)?.session).toBe(agent.session);
-      await manager.flush();
-      expect(await storage.get(agent.id)).toEqual(before);
-      expect(await manager.getTimelineRows(agent.id)).toEqual(timeline);
-      expect(await manager.readJournal(agent.id)).toEqual(journal);
+      expect(result).toMatchObject({ outcome: "switched", provider: second.provider });
+      expect(result.droppedFeatures).toEqual(dropped);
+      expect(manager.getAgent(agent.id)?.config.featureValues ?? {}).toEqual(kept);
+      const journal = (await manager.readJournal(agent.id)).map((entry) => entry.text).join("\n");
+      if (dropped) expect(journal).toContain("does not offer fast_mode");
+      else expect(journal).not.toContain("does not offer");
       await manager.closeAgent(agent.id);
     } finally {
       cleanup();
     }
   },
 );
+
+test("strict preservation refuses a feature that is on, says what to do, and changes nothing", async () => {
+  const { workdir, storage, manager, codex, second, cleanup } = await fixture();
+  try {
+    const agent = await manager.createAgent(
+      {
+        provider: codex.provider,
+        cwd: workdir,
+        model: "model",
+        featureValues: { fast_mode: true },
+      },
+      undefined,
+      { workspaceId: undefined },
+    );
+    await manager.flush();
+    const before = await storage.get(agent.id);
+    const timeline = await manager.getTimelineRows(agent.id);
+    const journal = await manager.readJournal(agent.id);
+    const result = await switchAgentProfileCommand(
+      switchDependencies(manager, storage),
+      {
+        agentId: agent.id,
+        provider: second.provider,
+        explanation: "Continue execution",
+        strictFeatures: true,
+      },
+      { includeResult: true },
+    );
+    expect(result).toMatchObject({ outcome: "refused", refusalCode: "incompatible-target" });
+    expect(result.error).toMatch(/fast_mode.*without strict preservation.*turn it off/);
+    expect(second.created).toEqual([]);
+    expect(manager.getAgent(agent.id)?.session).toBe(agent.session);
+    await manager.flush();
+    expect(await storage.get(agent.id)).toEqual(before);
+    expect(await manager.getTimelineRows(agent.id)).toEqual(timeline);
+    expect(await manager.readJournal(agent.id)).toEqual(journal);
+    await manager.closeAgent(agent.id);
+  } finally {
+    cleanup();
+  }
+});
+
+// The night of issue 1172: a workspace of threads with Nodes on an exhausted account, moved as
+// the switch tool moves them (select by workspace and source account, then switch each).
+test("a batch by workspace and source account moves every thread, whatever features it carries", async () => {
+  const { workdir, storage, manager, codex, second, cleanup } = await fixture();
+  try {
+    codex.features = [
+      { type: "toggle", id: "chrome", label: "Chrome", value: true },
+      { type: "toggle", id: "fast_mode", label: "Fast", value: false },
+    ];
+    second.features = structuredClone(codex.features);
+    const create = (
+      provider: string,
+      workspaceId: string,
+      featureValues: Record<string, unknown>,
+    ) =>
+      manager.createAgent({ provider, cwd: workdir, model: "model", featureValues }, undefined, {
+        workspaceId,
+      });
+    const withNodes = await create("codex", "one", {
+      chrome: true,
+      fast_mode: false,
+      computer_use: false,
+    });
+    const plain = await create("codex", "one", { chrome: true, fast_mode: false });
+    const cleared = await create("codex", "one", {
+      chrome: true,
+      fast_mode: false,
+      computer_use: false,
+    });
+    await manager.setAgentFeature(cleared.id, "computer_use", null);
+    expect(manager.getAgent(cleared.id)?.config.featureValues).toEqual({
+      chrome: true,
+      fast_mode: false,
+    });
+    const elsewhere = await create("codex", "two", { chrome: true, fast_mode: false });
+    await manager.flush();
+    const candidates = selectProfileSwitchCandidates({
+      agents: await storage.list(),
+      workspaces: [
+        { workspaceId: "one", projectId: "project" },
+        { workspaceId: "two", projectId: "project" },
+      ],
+      selection: { sourceProvider: "codex", workspaceId: "one" },
+    });
+    expect(new Set(candidates)).toEqual(new Set([withNodes.id, plain.id, cleared.id]));
+    for (const agentId of candidates) {
+      const result = await switchAgentProfileCommand(
+        switchDependencies(manager, storage),
+        { agentId, provider: second.provider, explanation: "Account ran out" },
+        { includeResult: true },
+      );
+      expect(result).toMatchObject({ outcome: "switched", provider: second.provider });
+      expect(result.droppedFeatures).toBeUndefined();
+    }
+    expect(manager.getAgent(withNodes.id)?.config.featureValues).toEqual({
+      chrome: true,
+      fast_mode: false,
+      computer_use: false,
+    });
+    expect(manager.getAgent(elsewhere.id)?.provider).toBe("codex");
+    for (const agent of [withNodes, plain, cleared, elsewhere]) await manager.closeAgent(agent.id);
+  } finally {
+    cleanup();
+  }
+});
+
+// Issue 1172 item 3: Computer Use was missing from the access table, so dropping its "off" could
+// not be judged a narrowing and a thread with the owner's browser got a reasonless refusal.
+test("a saved profile switch keeps the thread's Computer Use value and is not refused for it", async () => {
+  const { workdir, storage, manager, codex, second, cleanup } = await fixture();
+  try {
+    codex.features = [{ type: "toggle", id: "chrome", label: "Chrome", value: true }];
+    second.features = structuredClone(codex.features);
+    const caller = await manager.createAgent(
+      { provider: "codex", cwd: workdir, model: "model" },
+      undefined,
+      { workspaceId: undefined },
+    );
+    const agent = await manager.createAgent(
+      {
+        provider: "codex",
+        cwd: workdir,
+        model: "model",
+        featureValues: { chrome: true, computer_use: false },
+      },
+      undefined,
+      { workspaceId: undefined, createdByAgentId: caller.id },
+    );
+    const result = await switchAgentProfileCommand(
+      {
+        ...switchDependencies(manager, storage),
+        getAgentProfiles: () => [
+          { id: "opus", name: "Opus", provider: "codex-second", model: "model" },
+        ],
+      },
+      {
+        agentId: agent.id,
+        provider: "codex-second",
+        profileId: "opus",
+        explanation: "Account ran out",
+      },
+      {
+        includeResult: true,
+        serverId: "server-under-test",
+        actor: { kind: "agent", id: caller.id },
+      },
+    );
+    expect(result).toMatchObject({ outcome: "switched", provider: "codex-second" });
+    expect(manager.getAgent(agent.id)?.config.featureValues).toEqual({
+      chrome: true,
+      computer_use: false,
+    });
+    await manager.closeAgent(agent.id);
+    await manager.closeAgent(caller.id);
+  } finally {
+    cleanup();
+  }
+});
 
 // The daemon adds Computer Use to a thread with Nodes; no provider lists it, and a switch keeps it.
 test("a thread carrying the daemon's Computer Use feature can switch account", async () => {

@@ -3289,6 +3289,10 @@ export const AgentProfileSwitchRequestMessageSchema = z.object({
   expectedSwitchId: z.string().optional(),
   dryRun: z.boolean().optional(),
   explanation: z.string().optional(),
+  // COMPAT(agentProfileSwitchStrictFeatures): added 2026-12-24. Refuse, instead of dropping, a
+  // feature that is on and that the target account does not offer. An older daemon strips it
+  // and refuses such a switch anyway, so no gate is needed.
+  strictFeatures: z.boolean().optional(),
   sourceScope: z
     .object({
       provider: z.string(),
@@ -3325,6 +3329,8 @@ export const AgentProfileSwitchResultSchema = z.object({
   auditError: z.string().optional(),
   /** Why the thread cannot switch, such as `busy` or `out-of-scope`. Open set of codes. */
   refusalCode: z.string().optional(),
+  /** Features that were on and that the new account does not offer; the switch turned them off. */
+  droppedFeatures: z.array(z.string()).optional(),
   /**
    * Present on dry-run results. `sourceEligible` means the source thread passed eligibility and
    * scope checks; the target account is not checked, and provider and settings fields are omitted.

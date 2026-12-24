@@ -403,7 +403,19 @@ async function applyProfileSwitchPreservation(input: {
         rescueContext,
       );
     }
-    Object.assign(resolved, structuredClone(preservation.settings));
+    // Off and empty features never block the move; one that is on and unoffered is dropped and
+    // reported (or refused under strict preservation). The settings object is the command's own:
+    // it reads the result back and the later rechecks compare against these fitted values.
+    const fitted = await dependencies.agentManager.reconcileAccountMoveFeatures(
+      { ...resolved, modeId: preservation.settings.modeId },
+      preservation.settings.featureValues,
+      { strict: preservation.strictFeatures },
+    );
+    preservation.settings.featureValues = fitted.featureValues;
+    if (Object.keys(fitted.dropped).length > 0)
+      preservation.settings.droppedFeatures = fitted.dropped;
+    const { droppedFeatures: _dropped, ...carried } = preservation.settings;
+    Object.assign(resolved, structuredClone(carried));
     return dependencies.agentManager.validateProfileSwitchSettings(
       preservation.sourceProvider,
       preservation.settings,
@@ -534,7 +546,11 @@ interface SwitchRouting {
 interface SwitchPreservation {
   sourceProvider: AgentSessionConfig["provider"];
   sourceModel?: string | null;
-  settings: Pick<AgentSessionConfig, "modeId" | "thinkingOptionId" | "featureValues">;
+  settings: Pick<AgentSessionConfig, "modeId" | "thinkingOptionId" | "featureValues"> & {
+    droppedFeatures?: Record<string, boolean | string>;
+  };
+  /** Refuse, instead of dropping, a feature that is on and that the target does not offer. */
+  strictFeatures?: boolean;
   frozenWorker?: AgentSessionConfig["profileLaunch"];
   rescueContext?: CrossProviderRescueContext;
 }
