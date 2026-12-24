@@ -4758,6 +4758,8 @@ export const SessionEventSubscriptionSchema = z.enum([
   "schedule.changed",
   // COMPAT(previewsChangedEvents): added December 2026; request only when the host advertises it.
   "previews.changed",
+  // COMPAT(providerUsageChangedEvents): added 2026-12-24; request only when the host advertises it.
+  "provider.usage.changed",
 ]);
 export type SessionEventSubscription = z.infer<typeof SessionEventSubscriptionSchema>;
 export const SessionEventsSetSubscriptionRequestSchema = z.object({
@@ -5720,6 +5722,8 @@ export const ServerInfoStatusPayloadSchema = z
         artifactsV2: z.boolean().optional(),
         // COMPAT(previewsChangedEvents): added December 2026; gates the previews.changed event subscription.
         previewsChangedEvents: z.boolean().optional(),
+        // COMPAT(providerUsageChangedEvents): added 2026-12-24; gates the provider.usage.changed event subscription.
+        providerUsageChangedEvents: z.boolean().optional(),
         // COMPAT(projectedSubagentTimeline): added after v0.8.0, remove gates after 2027-03-14; retain wire field.
         projectedSubagentTimeline: z.boolean().optional(),
         wholeTurnTimeline: z.boolean().optional(),
@@ -9131,6 +9135,11 @@ export const ProviderUsageWindowSchema = z.object({
    * `features.providerUsageRecentHistory`; empty when nothing was recorded in that time.
    */
   recentHistory: z.array(z.object({ at: z.string(), usedPct: z.number() })).optional(),
+  /**
+   * A usage reset was applied and this value is not measured yet. With percents, the reset is
+   * known to clear the window; without them, whether it did is not known.
+   */
+  updating: z.boolean().optional(),
   /** The window's full length in milliseconds, when the provider states it. */
   lengthMs: z.number().optional(),
   /**
@@ -9177,6 +9186,8 @@ export const ProviderUsageSchema = z.object({
   sourceLabel: z.string().nullable().optional(),
   fetchedAt: z.string().nullable().optional(),
   nextRefreshAt: z.string().nullable().optional(),
+  /** When a reset was applied whose balances the provider has not reported yet. */
+  resetAppliedAt: z.string().optional(),
   windows: z.array(ProviderUsageWindowSchema),
   // Provider-declared coding limits, including windows whose usage is missing.
   // Omission means applicability is unknown; balances never establish reserve capacity.
@@ -9209,6 +9220,12 @@ export const ProviderUsageListResponseMessageSchema = z.object({
       })
       .optional(),
   }),
+});
+
+/** An account's usage changed outside the usual polling. Clients read the usage list again. */
+export const ProviderUsageChangedMessageSchema = z.object({
+  type: z.literal("provider.usage.changed"),
+  payload: z.object({ subscriptionId: z.string().optional() }),
 });
 
 export const UsageProblemSchema = z.discriminatedUnion("kind", [
@@ -10088,6 +10105,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   RefreshProvidersSnapshotResponseMessageSchema,
   ProviderDiagnosticResponseMessageSchema,
   ProviderUsageListResponseMessageSchema,
+  ProviderUsageChangedMessageSchema,
   ProviderQuotaObservationResponseMessageSchema,
   CodexAccountCreateResponseSchema,
   ClaudeAccountCreateResponseSchema,

@@ -24,6 +24,8 @@ const OperationSchema = z.discriminatedUnion("state", [
     ...OperationFields,
     state: z.literal("completed"),
     outcome: ProviderResetOutcomeSchema,
+    /** Absent on records saved before 24 December 2026. */
+    completedAt: z.string().optional(),
   }),
 ]);
 export type ResetCreditOperation = z.infer<typeof OperationSchema>;
@@ -48,11 +50,50 @@ export class ResetCreditStoreError extends Error {
   }
 }
 
+/**
+ * When a saved operation's reset happened, or null when it reset nothing. A reset the provider
+ * had already honored was made by an earlier attempt, so it counts from when it was prepared: a
+ * stop after that may be newer than the reset. So does a record without a completion time.
+ */
+export function resetTimeMs(operation: ResetCreditOperation): number | null {
+  if (operation.state !== "completed") return null;
+  if (operation.outcome !== "reset" && operation.outcome !== "alreadyRedeemed") return null;
+  const at = operation.outcome === "reset" ? operation.completedAt : undefined;
+  const atMs = Date.parse(at ?? operation.createdAt);
+  return Number.isFinite(atMs) ? atMs : null;
+}
+
 /** One store per daemon; the daemon home lock excludes another writer process. */
 export class ResetCreditStore {
   private readonly queues = new Map<string, Promise<void>>();
+  /** Each provider entry's latest reset, from the saved operations. */
+  private readonly knownResets = new Map<string, number>();
 
   constructor(private readonly directory: string) {}
+
+  /** Learns the resets made before this daemon started. */
+  async load(): Promise<void> {
+    const names = await fs.readdir(this.directory).catch(() => []);
+    for (const name of names.filter((entry) => entry.endsWith(".json"))) {
+      try {
+        const contents = await fs.readFile(join(this.directory, name), "utf8");
+        this.noteReset(OperationSchema.parse(JSON.parse(contents)));
+      } catch {
+        // Waiting threads then wait a little longer. Spending a credit still refuses the file.
+      }
+    }
+  }
+
+  /** When this provider entry last had a reset that Vorteo made or saw confirmed. */
+  knownResetAt(providerId: string): number | null {
+    return this.knownResets.get(providerId) ?? null;
+  }
+
+  private noteReset(operation: ResetCreditOperation): void {
+    const atMs = resetTimeMs(operation);
+    if (atMs === null || atMs <= (this.knownResets.get(operation.providerId) ?? -Infinity)) return;
+    this.knownResets.set(operation.providerId, atMs);
+  }
 
   prepare(input: PrepareReset): Promise<ResetCreditOperation> {
     return this.withAccount(input.accountId, async () => {
@@ -91,7 +132,14 @@ export class ResetCreditStore {
       await this.write(pending);
       const attempt = ProviderResetAttemptSchema.parse(pending);
       const outcome = ProviderResetOutcomeSchema.parse(await consume(attempt));
-      await this.write(OperationSchema.parse({ ...pending, state: "completed", outcome }));
+      const completed = OperationSchema.parse({
+        ...pending,
+        state: "completed",
+        outcome,
+        completedAt: new Date().toISOString(),
+      });
+      await this.write(completed);
+      this.noteReset(completed);
       return outcome;
     });
   }

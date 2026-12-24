@@ -8342,6 +8342,14 @@ export class DaemonClient {
     ) {
       throw new Error("Update the host to observe artifact changes.");
     }
+    // COMPAT(providerUsageChangedEvents): added 2026-12-24; remove gate after 2027-06-24 once the
+    // supported daemon floor advertises providerUsageChangedEvents.
+    if (
+      events.includes("provider.usage.changed") &&
+      this.lastServerInfoMessage?.features?.providerUsageChangedEvents !== true
+    ) {
+      throw new Error("Update the host to observe usage changes.");
+    }
   }
 
   async changeSidebarState(change: SidebarStateChange) {

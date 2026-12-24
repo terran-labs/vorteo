@@ -580,6 +580,7 @@ const OUTBOUND_PERMISSION = {
   "project.update": "workspace.read",
   project_icon_response: "workspace.read",
   "provider.usage.list.response": "daemon.read",
+  "provider.usage.changed": "daemon.read",
   "provider.quota.get_observation.response": "daemon.read",
   "provider.codex.create_account.response": "daemon.manage",
   "provider.claude.create_account.response": "daemon.manage",

@@ -232,6 +232,7 @@ import {
   type ListImportableSessionsOptions,
   type ConversationSettings,
   type ConversationSettingsReading,
+  type ResetClears,
 } from "./agent-sdk-types.js";
 import type {
   AgentUsageLimitResumeAction,
@@ -2388,29 +2389,44 @@ export class AgentManager {
     }
   }
 
-  async recoverQuotaAfterReset(providerId: string, resetAt: string): Promise<void> {
-    const registry = this.requireRegistry();
-    for (const record of await registry.list()) {
-      if (
-        record.provider !== providerId ||
-        record.archivedAt ||
-        !record.config?.quotaPausedAt ||
-        record.config.quotaPausedAt > resetAt
-      )
-        continue;
-      await this.clearQuotaPause(record.id, resetAt);
-    }
-    // A spent reset credit ends the wait for every thread held on this account.
-    for (const record of await registry.list()) {
+  /**
+   * Ends the stops from before a reset. A credit that names its limits ends only the stops whose
+   * limits the account now shows with room; the first accepted usage check ends the others
+   * (`recoverFromEarlyResets`). Any other reset ends them all.
+   */
+  async recoverQuotaAfterReset(
+    providerId: string,
+    resetAt: string,
+    clears: ResetClears | null = null,
+  ): Promise<{ waiting: number; continuing: number }> {
+    const partial = clears?.scope === "windows";
+    const usage = partial ? await this.accountQuotaGate?.cachedUsage() : null;
+    const reading = usage?.providers.find((entry) => entry.providerId === providerId);
+    const providerType = this.resolveProviderType(providerId);
+    const ended = (hold: UsageLimitHold) =>
+      !partial ||
+      (reading !== undefined && stopEndedEarly(reading, providerType, hold, Date.parse(resetAt)));
+    // Queues that waited on the account's usage continue by themselves once it has room.
+    const continuing = new Set(this.accountQuotaGate?.waitingAgentIds(providerId) ?? []);
+    const waiting = new Set([
+      ...continuing,
+      ...(await this.clearQuotaPausesBefore(providerId, resetAt)),
+    ]);
+    const autoResumes = this.autoResumeEnabledLookup?.(providerId) ?? true;
+    for (const record of await this.requireRegistry().list()) {
       if (record.provider !== providerId || record.archivedAt) continue;
-      await this.updateUsageLimitHold(record.id, (hold) =>
-        hold && !hold.releasedAt && hold.stoppedAt <= resetAt
-          ? { ...hold, resetsAt: resetAt }
-          : undefined,
-      );
+      await this.updateUsageLimitHold(record.id, (hold) => {
+        if (!hold || hold.releasedAt || hold.stoppedAt > resetAt) return undefined;
+        waiting.add(record.id);
+        if (!ended(hold)) return undefined;
+        if (autoResumes && !hold.optOut && !hold.gaveUp) continuing.add(record.id);
+        return { ...hold, resetsAt: resetAt };
+      });
     }
-    this.accountQuotaGate?.clearLiveStop(providerId);
+    if (!partial) this.accountQuotaGate?.clearLiveStop(providerId);
+    else if (reading) this.accountQuotaGate?.clearStopsEndedEarly(reading);
     void this.accountQuotaGate?.recheckWaitingAgents(providerId);
+    return { waiting: waiting.size, continuing: continuing.size };
   }
 
   /**
@@ -2427,11 +2443,12 @@ export class AgentManager {
       if (!reading?.fetchedAt || record.archivedAt) continue;
       const resetAt = reading.fetchedAt;
       const providerType = this.resolveProviderType(record.provider);
+      const knownResetAt = this.accountQuotaGate?.knownResetAt(record.provider) ?? null;
       const endedEarly = (hold: UsageLimitHold | undefined): hold is UsageLimitHold =>
         hold !== undefined &&
         !hold.releasedAt &&
         (hold.resetsAt === undefined || hold.resetsAt > resetAt) &&
-        stopEndedEarly(reading, providerType, hold);
+        stopEndedEarly(reading, providerType, hold, knownResetAt);
       const live = this.agents.get(record.id);
       if (!endedEarly(live ? live.config.usageLimitHold : record.config?.usageLimitHold)) continue;
       await this.updateUsageLimitHold(record.id, (hold) =>
@@ -2445,6 +2462,22 @@ export class AgentManager {
       this.logger.info({ provider: reading.providerId }, "Account usage was reset early");
       await this.accountQuotaGate?.recheckWaitingAgents(reading.providerId);
     }
+  }
+
+  private async clearQuotaPausesBefore(providerId: string, resetAt: string): Promise<string[]> {
+    const cleared: string[] = [];
+    for (const record of await this.requireRegistry().list()) {
+      if (
+        record.provider !== providerId ||
+        record.archivedAt ||
+        !record.config?.quotaPausedAt ||
+        record.config.quotaPausedAt > resetAt
+      )
+        continue;
+      await this.clearQuotaPause(record.id, resetAt);
+      cleared.push(record.id);
+    }
+    return cleared;
   }
 
   private async clearQuotaPause(agentId: string, resetAt: string): Promise<void> {

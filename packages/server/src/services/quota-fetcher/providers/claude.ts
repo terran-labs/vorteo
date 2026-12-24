@@ -36,6 +36,15 @@ const execFileAsync = promisify(execFile);
 const CLAUDE_KEYCHAIN_TIMEOUT_MS = 2_000;
 const CLAUDE_OAUTH_BETA = "oauth-2025-04-20";
 const CLAUDE_KEYCHAIN_SERVICE = "Claude Code-credentials";
+/**
+ * How often one account's usage is read. Claude accepts about 30 checks an hour from each sign-in
+ * and a short burst beyond that (measured on two hosts, 22 to 24 December 2026). It refused about
+ * four in ten checks made a minute after an accepted one, and none of 40 made two or more minutes
+ * after. Three minutes leaves room for the extra check right after a reset.
+ */
+export const CLAUDE_USAGE_POLL_INTERVAL_MS = 3 * 60_000;
+/** Sampler ticks land a few milliseconds either side of the minute; do not skip one for that. */
+const POLL_TICK_TOLERANCE_MS = 5_000;
 const CLAUDE_NATIVE_RECOVERY =
   "Open Claude Code on this account’s host using the same account configuration. Run /login and follow the sign-in prompts for the intended account. Then check the connection below.";
 const CLAUDE_FULL_SIGN_IN_RECOVERY =
@@ -499,6 +508,7 @@ export async function readClaudeKeychainCredentials(
 export class ClaudeQuotaProvider implements ProviderUsageFetcher {
   readonly providerId: string;
   readonly displayName: string;
+  readonly minPollIntervalMs = CLAUDE_USAGE_POLL_INTERVAL_MS - POLL_TICK_TOLERANCE_MS;
   private readonly strictClaudeHome: boolean;
 
   private readonly logger: Logger;
@@ -536,8 +546,14 @@ export class ClaudeQuotaProvider implements ProviderUsageFetcher {
     this.limitObservations = options.limitObservations;
   }
 
+  retryAtMs(): number | undefined {
+    return usageBackoff.get(this.providerId)?.limitedUntil;
+  }
+
   async fetchUsage(): Promise<ProviderUsage> {
-    if (this.signIn === "full") return this.fetchFullSignInUsage();
+    // Before the sign-in is read: a check on the sign-in from before a change counts as older.
+    const startedAt = this.now();
+    if (this.signIn === "full") return this.fetchFullSignInUsage(startedAt);
     // Presence is sufficient, including malformed or expired artifacts. Never inspect an older
     // native grant to identify or operate on an installation setup-token connection.
     if (this.claudeHome || process.env.VORTEO_INSTALLATION_CLIENT_CONFIG) {
@@ -558,7 +574,7 @@ export class ClaudeQuotaProvider implements ProviderUsageFetcher {
       // agents without this store, which Vorteo does not own. The reading stays unconfirmed.
       return unavailableUsage(this);
     }
-    return this.usageFromCredentials(credentials, CLAUDE_NATIVE_RECOVERY);
+    return this.usageFromCredentials(credentials, CLAUDE_NATIVE_RECOVERY, startedAt);
   }
 
   /**
@@ -595,7 +611,7 @@ export class ClaudeQuotaProvider implements ProviderUsageFetcher {
    * then the plaintext file there. Never the default item, a service-only match or another
    * home, including inside a managed installation.
    */
-  private async fetchFullSignInUsage(): Promise<ProviderUsage> {
+  private async fetchFullSignInUsage(startedAt: number): Promise<ProviderUsage> {
     const credentials = this.claudeHome ? await this.readAccountCredentials(this.claudeHome) : null;
     if (!credentials)
       return {
@@ -643,7 +659,7 @@ export class ClaudeQuotaProvider implements ProviderUsageFetcher {
           },
         ],
       };
-    return this.usageFromCredentials(credentials, CLAUDE_FULL_SIGN_IN_RECOVERY);
+    return this.usageFromCredentials(credentials, CLAUDE_FULL_SIGN_IN_RECOVERY, startedAt);
   }
 
   /**
@@ -667,13 +683,13 @@ export class ClaudeQuotaProvider implements ProviderUsageFetcher {
   private async usageFromCredentials(
     credentials: ClaudeCredentialRecord,
     recoveryInstructions: string,
+    startedAt: number,
   ): Promise<ProviderUsage> {
     const { oauth } = credentials;
     const plan = buildClaudePlan(oauth.subscriptionType, oauth.rateLimitTier);
     const backoff = usageBackoff.get(this.providerId);
     if (backoff?.limitedUntil !== undefined && backoff.limitedUntil > this.now())
       return this.rateLimitedUsage(backoff);
-    const startedAt = this.now();
     const resp = await this.callClaudeApi(oauth.accessToken);
     // Another check of this account can finish while this one waits, such as one after a reset.
     const latest = usageBackoff.get(this.providerId);
@@ -682,6 +698,14 @@ export class ClaudeQuotaProvider implements ProviderUsageFetcher {
         ...latest,
         limitedUntil: this.now() + (resp.rateLimitedForMs ?? DEFAULT_RATE_LIMIT_WAIT_MS),
       };
+      this.logger.info(
+        {
+          providerId: this.providerId,
+          retryAfterSeconds:
+            resp.rateLimitedForMs === null ? null : Math.round(resp.rateLimitedForMs / 1000),
+        },
+        "Claude refused a usage check",
+      );
       usageBackoff.set(this.providerId, state);
       return this.rateLimitedUsage(state);
     }
@@ -698,7 +722,7 @@ export class ClaudeQuotaProvider implements ProviderUsageFetcher {
     }
 
     if (this.claudeHome) {
-      recordClaudeResetStatus(this.claudeHome, resp.cedar_ember, this.now());
+      recordClaudeResetStatus(this.claudeHome, resp.cedar_ember, this.now(), startedAt);
       // Log only changes: polls repeat every few minutes and the answer rarely moves.
       const summary = summarizeClaudeResetBlock(resp.cedar_ember);
       if (lastResetSummary.get(this.providerId) !== summary) {
@@ -879,8 +903,8 @@ const usageBackoff = new Map<string, UsageBackoff>();
 
 /**
  * Drops an account's saved reading (every account's when none is named) after a reset or a sign-in
- * change, so a refused check cannot bring the old balances back. Claude's requested wait stays, so
- * this causes no extra check, and a check that began before now cannot save its reading.
+ * change, so a refused check cannot bring the old balances back. Claude's requested wait stays, so this causes no extra check, and
+ * a check that began before now cannot save its reading.
  */
 export function forgetClaudeUsageReading(providerId: string | undefined, nowMs: number): void {
   for (const id of providerId === undefined ? [...usageBackoff.keys()] : [providerId]) {

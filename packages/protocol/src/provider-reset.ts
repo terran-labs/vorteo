@@ -54,9 +54,21 @@ export const ProviderResetViewSchema = z.object({
 export const ProviderResetResultSchema = z.object({
   outcome: ProviderResetOutcomeSchema,
   view: ProviderResetViewSchema.nullable(),
+  /** Set only when the reset needs another attempt, such as threads that could not be unlocked. */
   refreshError: z.string().nullable(),
+  /** The reset is applied and its new balances are still being read. Absent from older hosts. */
+  balancesPending: z.boolean().optional(),
+  /** Threads this account held when the reset was applied. Absent from older hosts. */
+  threads: z
+    .object({
+      waiting: z.number().int().nonnegative(),
+      /** Those of `waiting` that the host continues on its own. */
+      continuing: z.number().int().nonnegative(),
+    })
+    .optional(),
 });
 
+export type ProviderResetCredit = z.infer<typeof ProviderResetCreditSchema>;
 export type ProviderResetSnapshot = z.infer<typeof ProviderResetSnapshotSchema>;
 export type ProviderResetOutcome = z.infer<typeof ProviderResetOutcomeSchema>;
 export type ProviderResetAttempt = z.infer<typeof ProviderResetAttemptSchema>;

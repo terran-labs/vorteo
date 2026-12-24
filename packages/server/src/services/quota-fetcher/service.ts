@@ -8,9 +8,11 @@ import {
   type UsageLimitStop,
 } from "../../server/agent/providers/claude/limit-observation.js";
 import type { ProviderApiFetch, ProviderUsageConfigMap, ProviderUsageFetcher } from "./provider.js";
-import { LastGoodReadings } from "./last-good-readings.js";
+import { KEPT_READING_DETAIL, LastGoodReadings } from "./last-good-readings.js";
 import { unavailableUsage } from "./usage.js";
 import { ProviderUsageHistory } from "./usage-history.js";
+import { applyResetMark, type ResetMark } from "./reset-mark.js";
+import type { ResetClears } from "../../server/agent/agent-sdk-types.js";
 
 /**
  * Background readings log usage every minute whether or not any client is open. Logging is
@@ -19,6 +21,14 @@ import { ProviderUsageHistory } from "./usage-history.js";
 export const HISTORY_SAMPLE_INTERVAL_MS = 60 * 1000;
 /** A provider that rate-limits or fails waits twice as long each time, up to this. */
 const MAX_BACKOFF_MS = 10 * 60 * 1000;
+
+/** Ends the ID of the note a provider's reader adds when the provider refused a check. */
+const RATE_LIMITED_DETAIL = "-rate-limited";
+
+/** A note about a refused or failed check, rather than something the provider reported. */
+function isCheckNote(detailId: string): boolean {
+  return detailId === KEPT_READING_DETAIL || detailId.endsWith(RATE_LIMITED_DETAIL);
+}
 
 interface ProviderBackoff {
   intervalMs: number;
@@ -31,7 +41,8 @@ interface ProviderBackoff {
  * reading). Missing credentials and expired sign-ins are not failures; asking again is cheap.
  */
 function failedReading(usage: ProviderUsage): "rate-limited" | "failed" | null {
-  if (usage.details?.some((detail) => detail.id.endsWith("-rate-limited"))) return "rate-limited";
+  if (usage.details?.some((detail) => detail.id.endsWith(RATE_LIMITED_DETAIL)))
+    return "rate-limited";
   if (usage.status === "error")
     return /\b429\b|rate limit/i.test(usage.error ?? "") ? "rate-limited" : "failed";
   return null;
@@ -81,6 +92,8 @@ export interface ProviderUsageServiceOptions {
    * current state rather than the moment of the reading.
    */
   overlay?: (reading: ProviderUsage) => ProviderUsage;
+  /** Called when what the service hands out changes outside polling: a reset, then its balances. */
+  onChanged?: () => void;
 }
 
 /** What one reader produced: a new reading, or "reuse the last one" while it waits. */
@@ -122,6 +135,11 @@ export class ProviderUsageService {
   private readonly switchEpochs = new Map<string, number>();
   private readonly onReadings?: (readings: readonly ProviderUsage[]) => void;
   private readonly overlay?: (reading: ProviderUsage) => ProviderUsage;
+  private readonly onChanged?: () => void;
+  /** Resets whose new balances have not been read yet, laid over every reading handed out. */
+  private readonly resetMarks = new Map<string, ResetMark>();
+  /** When each account was last reset. A check started before then measured the old balances. */
+  private readonly resetAt = new Map<string, number>();
 
   /**
    * A provider switched off or on since the last read loses its cached list entry, its last
@@ -170,8 +188,8 @@ export class ProviderUsageService {
   }
 
   /**
-   * The account changed under its readings: a sign-in, a sign-out, a reconnect, a usage reset or
-   * its switch. Nothing read before may be shown, reused or stand in for a failed check after
+   * The account changed under its readings: a sign-in, a sign-out, a reconnect or its switch. A
+   * usage reset has its own path, `refreshAfterReset`, which keeps showing the account. Nothing read before may be shown, reused or stand in for a failed check after
    * it, and a check still running is not remembered: a reading must never pass from one person's
    * sign-in to another's. Every account when no provider is named.
    */
@@ -182,9 +200,11 @@ export class ProviderUsageService {
     if (providerId === undefined) {
       this.lastReading.clear();
       this.backoff.clear();
+      this.resetMarks.clear();
     } else {
       this.lastReading.delete(providerId);
       this.backoff.delete(providerId);
+      this.resetMarks.delete(providerId);
     }
     this.checkAgain(providerId);
   }
@@ -208,6 +228,10 @@ export class ProviderUsageService {
    * Provider-specific parsing stays here so the daemon bootstrap remains provider-neutral.
    */
   recordUsageLimitStop(providerId: string, stop: UsageLimitStop): void {
+    // The provider turning work away is newer evidence than the reset it follows.
+    this.resetMarks.delete(providerId);
+    if (this.lastGood.standIn(providerId, this.now())?.resetAppliedAt)
+      this.lastGood.forget(providerId);
     if (this.claudeLimitObservations.record(providerId, stop)) this.checkAgain(providerId);
   }
 
@@ -217,6 +241,7 @@ export class ProviderUsageService {
     this.getProviderConfigs = options.getProviderConfigs;
     this.onReadings = options.onReadings;
     this.overlay = options.overlay;
+    this.onChanged = options.onChanged;
     this.getFetchers = options.fetchers
       ? () => options.fetchers as ProviderUsageFetcher[]
       : () =>
@@ -293,7 +318,84 @@ export class ProviderUsageService {
 
   private handOut(result: ProviderUsageListResult): ProviderUsageListResult {
     const { overlay } = this;
-    return overlay ? { ...result, providers: result.providers.map(overlay) } : result;
+    const marked = this.resetMarks.size > 0 ? this.withResetMarks(result) : result;
+    return overlay ? { ...marked, providers: marked.providers.map(overlay) } : marked;
+  }
+
+  private withResetMarks(result: ProviderUsageListResult): ProviderUsageListResult {
+    let fetchedAtMs = Date.parse(result.fetchedAt);
+    const providers = result.providers.map((usage) => {
+      const mark = this.resetMarks.get(usage.providerId);
+      if (!mark) return usage;
+      // Decisions made from a list are remembered by its time, so a reset has to move it.
+      fetchedAtMs = Math.max(fetchedAtMs, mark.appliedAtMs);
+      return applyResetMark(usage, mark);
+    });
+    return { fetchedAt: new Date(fetchedAtMs).toISOString(), providers };
+  }
+
+  /**
+   * Shows an accepted reset at once, then replaces it with the balances the provider reports.
+   *
+   * With `clears`, readings handed out from here on carry the reset, and this resolves without
+   * waiting for the provider: a refused check leaves the reset showing, and background sampling
+   * asks again until one is accepted. Without it, only a new reading can show the reset, so this
+   * waits for one attempt. It never rejects: the reset already happened.
+   */
+  async refreshAfterReset(providerId: string, clears: ResetClears | null): Promise<void> {
+    const appliedAtMs = this.now();
+    this.resetAt.set(providerId, appliedAtMs);
+    forgetClaudeUsageReading(providerId, appliedAtMs);
+    const mark = clears && { appliedAtMs, clears };
+    this.keepThroughReset(providerId, mark);
+    if (mark) {
+      this.resetMarks.set(providerId, mark);
+      this.notifyChanged();
+    }
+    const request = this.fetchFreshUsage(appliedAtMs, true, false, providerId);
+    // A list asked for meanwhile shares this check instead of spending another.
+    this.inFlight = request;
+    const attempt = request
+      .then(
+        () => undefined,
+        (error: unknown) => {
+          this.logger.warn({ err: error, providerId }, "Could not read usage after a reset");
+        },
+      )
+      .finally(() => {
+        if (this.inFlight === request) this.inFlight = null;
+      });
+    if (clears) return;
+    await attempt;
+    this.notifyChanged();
+  }
+
+  /**
+   * Saves the account's reading as the reset left it, so a failed check or a restart right after
+   * the reset shows that and never the balances from before it.
+   */
+  private keepThroughReset(providerId: string, mark: ResetMark | null): void {
+    const last = this.lastReading.get(providerId);
+    const shown = last
+      ? this.throughFailedCheck(last, this.now())
+      : this.lastGood.standIn(providerId, this.now());
+    if (mark && shown?.status === "available") {
+      const marked = applyResetMark(shown, mark);
+      // What the reading said about earlier refused checks is not part of the account's balances.
+      const details = marked.details?.filter(({ id }) => !isCheckNote(id));
+      this.lastGood.keep({ ...marked, ...(details ? { details } : {}) });
+    } else {
+      this.lastGood.forget(providerId);
+    }
+    void this.lastGood.flush();
+  }
+
+  private notifyChanged(): void {
+    try {
+      this.onChanged?.();
+    } catch (error) {
+      this.logger.warn({ err: error }, "A usage change observer failed");
+    }
   }
 
   /**
@@ -336,6 +438,8 @@ export class ProviderUsageService {
     nowMs: number,
     respectBackoff: boolean,
     userRefresh: boolean,
+    /** Reads this account whatever its back-off, and no other account that has a reading. */
+    only?: string,
   ): Promise<ProviderUsageListResult> {
     const generation = this.generation;
     const accountGeneration = this.accountGeneration;
@@ -346,7 +450,8 @@ export class ProviderUsageService {
     const settled = await Promise.allSettled(
       fetchers.map(async (fetcher): Promise<Fetched> => {
         const previous = this.lastReading.get(fetcher.providerId);
-        if (previous) {
+        if (previous && only !== undefined && only !== fetcher.providerId) return { kind: "reuse" };
+        if (previous && only !== fetcher.providerId) {
           if (respectBackoff) {
             const waiting = this.backoff.get(fetcher.providerId);
             if (waiting && nowMs < waiting.retryAtMs) return { kind: "reuse" };
@@ -355,6 +460,7 @@ export class ProviderUsageService {
           const lastAt = this.lastFetchedAt.get(fetcher.providerId);
           if (
             !userRefresh &&
+            !this.resetMarks.has(fetcher.providerId) &&
             minInterval !== undefined &&
             lastAt !== undefined &&
             nowMs - lastAt < minInterval
@@ -383,44 +489,36 @@ export class ProviderUsageService {
       !switchedOff.has(providerId) && this.switchEpochs.get(providerId) === epochs.get(providerId);
     const fresh: ProviderUsage[] = [];
     const taken: ProviderUsage[] = [];
+    let measuredReset = false;
     const providers = settled.flatMap((result, index) => {
       const fetcher = fetchers[index];
       if (!current(fetcher.providerId)) return [];
-      if (result.status === "fulfilled" && result.value.kind === "reuse") {
-        // Backing off or within minPollIntervalMs: reuse the last reading and log nothing new.
+      const beforeReset = nowMs < (this.resetAt.get(fetcher.providerId) ?? -Infinity);
+      if (beforeReset || (result.status === "fulfilled" && result.value.kind === "reuse")) {
+        // Backing off, within minPollIntervalMs, or overtaken by a reset: reuse the last reading
+        // and log nothing new.
         const last = this.lastReading.get(fetcher.providerId);
         return last ? [this.throughFailedCheck(last, nowMs)] : [];
       }
-      let usage: ProviderUsage;
-      if (result.status === "fulfilled" && result.value.kind === "read" && result.value.usage) {
-        usage = result.value.usage;
-      } else {
-        const reason = result.status === "rejected" ? result.reason : undefined;
-        this.logger.debug(
-          { err: reason, providerId: fetcher.providerId },
-          "Provider usage fetch failed",
-        );
-        usage = unavailableUsage({
-          providerId: fetcher.providerId,
-          displayName: fetcher.displayName,
-          error: reason instanceof Error ? reason.message : String(reason),
-        });
-      }
-      if (usage.status === "available" && !usage.fetchedAt) {
-        usage = { ...usage, fetchedAt: new Date(nowMs).toISOString() };
-      }
+      const usage = this.usageFrom(result, fetcher, nowMs);
+      const firstReading = !this.lastReading.has(fetcher.providerId);
       if (fetcher.cachesPollResults && result.status === "fulfilled") {
         this.lastFetchedAt.delete(fetcher.providerId);
       } else {
-        this.lastFetchedAt.set(fetcher.providerId, nowMs);
+        // A refresh by the owner reads every account together too, so it spreads them again.
+        const headStart = firstReading || userRefresh ? this.pollHeadStartMs(fetchers, fetcher) : 0;
+        this.lastFetchedAt.set(fetcher.providerId, nowMs - headStart);
       }
       // Observers, the back-off and the history get the check as it was answered.
       taken.push(usage);
-      if (this.updateBackoff(fetcher.providerId, usage, nowMs)) fresh.push(usage);
+      const accepted = this.updateBackoff(fetcher, usage, nowMs);
+      if (accepted) fresh.push(usage);
       // An account that changed while this check ran keeps nothing of it.
       if (accountGeneration === this.accountGeneration) {
         this.lastReading.set(fetcher.providerId, usage);
         this.remember(usage);
+        if (accepted && usage.status === "available" && this.resetMarks.delete(fetcher.providerId))
+          measuredReset = true;
       }
       return [this.throughFailedCheck(usage, nowMs)];
     });
@@ -440,8 +538,12 @@ export class ProviderUsageService {
     // An invalidation while this read ran means something about an account changed under it, a
     // sign-in above all. Its readings still answer the caller, but they are neither cached nor
     // observed: a refusal read on the old sign-in must not count against the new one.
-    if (generation !== this.generation) return result;
+    if (generation !== this.generation) {
+      if (measuredReset) this.notifyChanged();
+      return result;
+    }
     this.cached = { fetchedAtMs: nowMs, result };
+    if (measuredReset) this.notifyChanged();
     try {
       this.onReadings?.(taken);
     } catch (error) {
@@ -471,11 +573,56 @@ export class ProviderUsageService {
     }
   }
 
+  /** The reading a check produced, stamped with when it was asked for, or why there is none. */
+  private usageFrom(
+    result: PromiseSettledResult<Fetched>,
+    fetcher: ProviderUsageFetcher,
+    nowMs: number,
+  ): ProviderUsage {
+    if (result.status === "fulfilled" && result.value.kind === "read" && result.value.usage) {
+      const { usage } = result.value;
+      return usage.status === "available" && !usage.fetchedAt
+        ? { ...usage, fetchedAt: new Date(nowMs).toISOString() }
+        : usage;
+    }
+    const reason = result.status === "rejected" ? result.reason : undefined;
+    this.logger.debug(
+      { err: reason, providerId: fetcher.providerId },
+      "Provider usage fetch failed",
+    );
+    return unavailableUsage({
+      providerId: fetcher.providerId,
+      displayName: fetcher.displayName,
+      error: reason instanceof Error ? reason.message : String(reason),
+    });
+  }
+
   /**
-   * Doubles a provider's wait after each refusal or failure, from twice the sample interval up
-   * to ten minutes, and clears it on success. Returns whether the reading is good to log.
+   * Accounts read together would otherwise stay together, all asking at the same moment. Each
+   * starts a sample tick further into its minimum poll interval than the one before.
    */
-  private updateBackoff(providerId: string, usage: ProviderUsage, nowMs: number): boolean {
+  private pollHeadStartMs(
+    fetchers: readonly ProviderUsageFetcher[],
+    fetcher: ProviderUsageFetcher,
+  ): number {
+    const paced = fetchers.filter((entry) => entry.minPollIntervalMs && !entry.cachesPollResults);
+    const position = paced.indexOf(fetcher);
+    if (position < 0) return 0;
+    const ticks = Math.max(1, Math.ceil(fetcher.minPollIntervalMs! / this.sampleIntervalMs));
+    return (position % ticks) * this.sampleIntervalMs;
+  }
+
+  /**
+   * Waits as long as the provider asked after a refusal. When it did not say, doubles the wait
+   * after each refusal or failure, from twice the sample interval up to ten minutes. Success
+   * clears it. Returns whether the reading is good to log.
+   */
+  private updateBackoff(
+    fetcher: ProviderUsageFetcher,
+    usage: ProviderUsage,
+    nowMs: number,
+  ): boolean {
+    const { providerId } = fetcher;
     const failure = failedReading(usage);
     const previous = this.backoff.get(providerId);
     if (!failure) {
@@ -485,10 +632,11 @@ export class ProviderUsageService {
       }
       return true;
     }
-    const intervalMs = Math.min(
-      MAX_BACKOFF_MS,
-      previous ? previous.intervalMs * 2 : this.sampleIntervalMs * 2,
-    );
+    const retryAtMs = fetcher.retryAtMs?.();
+    const intervalMs =
+      retryAtMs !== undefined && retryAtMs > nowMs
+        ? retryAtMs - nowMs
+        : Math.min(MAX_BACKOFF_MS, previous ? previous.intervalMs * 2 : this.sampleIntervalMs * 2);
     this.backoff.set(providerId, { intervalMs, retryAtMs: nowMs + intervalMs });
     this.logger.info(
       { providerId, reason: failure, backoffMs: intervalMs },

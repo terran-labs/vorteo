@@ -52,6 +52,8 @@ export interface AccountQuotaGateOptions {
     usage: ProviderUsage;
     ownerPicked: boolean;
   }) => boolean;
+  /** When the account last had a reset that Vorteo made or saw confirmed. */
+  knownResetAt?: (provider: string) => number | null;
   now?: () => number;
   graceMs?: number;
   forceRefreshCooldownMs?: number;
@@ -161,6 +163,18 @@ function latestFutureReset(
   return latestIso;
 }
 
+/**
+ * The wait after a hold's reset time, which gives the provider time to roll the window over. A
+ * reset known to have happened since the stop needs none.
+ */
+export function holdGraceMs(
+  hold: UsageLimitHold,
+  knownResetAtMs: number | null,
+  graceMs: number,
+): number {
+  return knownResetAtMs !== null && Date.parse(hold.stoppedAt) <= knownResetAtMs ? 0 : graceMs;
+}
+
 function resolveHoldEndMs(hold: UsageLimitHold, graceMs: number): number {
   if (hold.resetsAt) {
     const parsedReset = Date.parse(hold.resetsAt);
@@ -235,10 +249,11 @@ export class AccountQuotaGate {
   /** Forgets the stops this reading shows were reset ahead of time. */
   clearStopsEndedEarly(reading: ProviderUsage): boolean {
     const providerType = this.options.resolveProviderType(reading.providerId);
+    const knownResetAt = this.knownResetAt(reading.providerId);
     let cleared = false;
     for (const [key, entry] of this.liveStops) {
       if (entry.provider !== reading.providerId) continue;
-      if (stopEndedEarly(reading, providerType, entry.stop))
+      if (stopEndedEarly(reading, providerType, entry.stop, knownResetAt))
         cleared = this.liveStops.delete(key) || cleared;
     }
     return cleared;
@@ -281,6 +296,13 @@ export class AccountQuotaGate {
       ...(options?.accountOrder ? { accountOrder: true } : {}),
       ...(options?.ownerPicked ? { ownerPicked: true } : {}),
     });
+  }
+
+  /** Threads whose message queue waits for this account's usage. */
+  waitingAgentIds(provider: string): string[] {
+    return [...this.waitingAgents].flatMap(([agentId, entry]) =>
+      entry.provider === provider ? [agentId] : [],
+    );
   }
 
   clearWaitingAgent(agentId: string): void {
@@ -386,6 +408,11 @@ export class AccountQuotaGate {
     return this.checkCachedTelemetry(provider, providerType, model, now, options);
   }
 
+  /** When the account last had a reset that Vorteo made or saw confirmed; null when unknown. */
+  knownResetAt(provider: string): number | null {
+    return this.options.knownResetAt?.(provider) ?? null;
+  }
+
   /** The usage readings already in hand, never a fresh fetch; null when there are none. */
   async cachedUsage(): Promise<ProviderUsageListResult | null> {
     try {
@@ -479,6 +506,7 @@ export class AccountQuotaGate {
       providerType === "claude" &&
       heldThreads.some(({ hold }) => !hold.releasedAt && !hold.claudeModelFamily);
     const usage = unscoped ? await this.cachedUsage() : null;
+    const knownResetAt = this.knownResetAt(provider);
     let latestHoldMs = Number.NEGATIVE_INFINITY;
     let latestHoldEnd: string | undefined;
     for (const entry of heldThreads) {
@@ -495,7 +523,8 @@ export class AccountQuotaGate {
       ) {
         continue;
       }
-      const endMs = resolveHoldEndMs(entry.hold, this.graceMs);
+      const graceMs = holdGraceMs(entry.hold, knownResetAt, this.graceMs);
+      const endMs = resolveHoldEndMs(entry.hold, graceMs);
       if (!Number.isFinite(endMs) || endMs <= now) continue;
       if (endMs > latestHoldMs) {
         latestHoldMs = endMs;
@@ -544,7 +573,9 @@ function isWindowExhausted(
   now: number,
   graceMs: number,
 ): boolean {
-  const depleted = (window.usedPct ?? 0) >= 100 || window.remainingPct === 0;
+  // A used-up window that a reset may not have cleared still holds work until it is read.
+  const unconfirmed = window.updating === true && typeof window.usedPct !== "number";
+  const depleted = unconfirmed || (window.usedPct ?? 0) >= 100 || window.remainingPct === 0;
   if (!depleted) return false;
   if (!window.resetsAt) return true;
   const resetMs = Date.parse(window.resetsAt);

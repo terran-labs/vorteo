@@ -81,6 +81,7 @@ interface ServerDataPushClient {
   observeEvents: import("@getpaseo/client/internal/daemon-client").DaemonClient["observeEvents"];
   observeCheckoutDiff: import("@getpaseo/client/internal/daemon-client").DaemonClient["observeCheckoutDiff"];
   observeTerminals: import("@getpaseo/client/internal/daemon-client").DaemonClient["observeTerminals"];
+  getLastServerInfoMessage?: import("@getpaseo/client/internal/daemon-client").DaemonClient["getLastServerInfoMessage"];
 }
 
 type RefreshableAgent = Pick<Agent, "id" | "provider" | "providerUnavailable">;
@@ -603,12 +604,27 @@ export function mountServerDataPushRouter(input: PushRouterInput): () => void {
     }
     reconcileSubscriptions();
   });
+  let usageEvents: ReturnType<ServerDataPushClient["observeEvents"]> | null = null;
+  function observeUsageChanges() {
+    // COMPAT(providerUsageChangedEvents): added 2026-12-24; without it the app's own polls catch up.
+    const features = input.client.getLastServerInfoMessage?.()?.features;
+    if (disposed || usageEvents || features?.providerUsageChangedEvents !== true) return;
+    usageEvents = input.client.observeEvents(["provider.usage.changed"]);
+    usageEvents.subscribe({
+      snapshot: () => {},
+      update: (message) => {
+        if (message.type === "provider.usage.changed")
+          refetchAccounts(input.queryClient, input.serverId);
+      },
+    });
+  }
   const events = input.client.observeEvents([
     "providers_snapshot_update",
     "status.daemon_config_changed",
   ]);
   events.subscribe({
-    snapshot: () => {},
+    // The host has answered, so what it supports is known.
+    snapshot: observeUsageChanges,
     update: (message) => {
       if (message.type === "providers_snapshot_update") {
         const cwd = normalizeProvidersSnapshotCwd(message.payload.cwd);
@@ -683,6 +699,7 @@ export function mountServerDataPushRouter(input: PushRouterInput): () => void {
     agentRefresh?.dispose();
     unsubscribeQueryCache();
     void events.release().catch(console.error);
+    void usageEvents?.release().catch(console.error);
     for (const current of activeCheckoutDiffSubscriptions.values()) {
       void current.subscription.release().catch(console.error);
     }
@@ -777,6 +794,13 @@ function reconcileTerminalSubscriptions(input: {
       },
     });
   }
+}
+
+/** An account's balances changed on the host: its usage, its reset credits and what may move to it. */
+function refetchAccounts(queryClient: QueryClient, serverId: string): void {
+  refetchUsage(queryClient, serverId);
+  void queryClient.invalidateQueries({ queryKey: ["providerReset", serverId] });
+  void queryClient.invalidateQueries({ queryKey: accountOrderStatusQueryKey(serverId) });
 }
 
 function applyDaemonConfigStatus(input: {

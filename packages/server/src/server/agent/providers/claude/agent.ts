@@ -2431,6 +2431,7 @@ export class ClaudeAgentClient implements AgentClient {
     return new ClaudeResetCreditSession({
       configDir: full && configDir ? configDir : null,
       readAccessToken: () => readClaudeAccessToken(configDir ?? ""),
+      logger: this.logger,
     });
   }
 

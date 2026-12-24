@@ -8,4 +8,4 @@ Claude's reader kept its own last good reading for refused checks and never drop
 
 A reset now changes only the account that was reset; before, it dropped every account's reading and back-off. A limit stop asks for a new check and no longer counts as a change of account. Forgetting an account's kept reading also works while an earlier save is still pending or has failed; it was skipped then.
 
-Until a check is accepted, the account that was reset shows no numbers. The inventory entry "Account reset credits" is updated. The README overview is unaffected.
+The inventory entry "Account reset credits" is updated. The README overview is unaffected.

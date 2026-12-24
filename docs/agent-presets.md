@@ -116,7 +116,7 @@ The read-only `get_account_usage` MCP tool reads the quota cache and the daemon'
 - Each row shows `fiveHour` and `weekly` utilization as percentages and reset times in ISO format. Missing values are null. A pool uses the highest measured utilization for each window. Its `weeklyHeadroomPct` is null if any member lacks a usable weekly reading. Check the account's Claude `modelCaps` separately.
 - `status` is `waiting` if every exhausted window and usage hold ends within 15 minutes, otherwise `out`. With no exhausted window or hold, `unknown` means a weekly reading is missing, stale or past its reset, and `ok` means measured capacity remains. There is no threshold below 100 percent: an account is used until it is used up. A measured limit or hold takes precedence over missing data. If sign-in is required, the account and its pool report `unknown` with reason `signed_out`, even if an earlier usage reading showed room or a hold has a reset time.
 - `reason` explains a stop or unavailable reading. `holdUntil` gives the latest applicable hold expiry, separate from the provider's reset. Account-wide holds apply to both Google pools. A hold identified as third-party applies only to `third_party`.
-- The top-level `fetchedAt` dates the cached list. `ageMs` dates each sample, using the list time when a provider omits its timestamp. A pool shows the oldest age or null if any age is unknown. Account `source` distinguishes provider data from Claude's last limit message. The daemon samples every minute. Google refreshes at most once every five minutes during routine polling. Its freshness limit includes another sample interval and the 15-second command timeout. Other readings expire after five minutes.
+- The top-level `fetchedAt` dates the cached list. `ageMs` dates each sample, using the list time when a provider omits its timestamp. A pool shows the oldest age or null if any age is unknown. Account `source` distinguishes provider data from Claude's last limit message and from a reset whose new balances have not arrived (`from_reset`). The daemon samples every minute. Claude refreshes once every three minutes and Google at most once every five during routine polling. Its freshness limit includes another sample interval and the 15-second command timeout. Other readings expire after five minutes.
 - `credits` reports measured Codex prepaid credit and otherwise says `unavailable`. Cursor and Grok report included plan balances separately under `planAllowance`, with the limit and reset when known.
 
 ## Account reset credits
@@ -129,7 +129,17 @@ Reset management uses separate account-scoped RPCs so older hosts and clients ca
 
 Aliases for the same account share a persistent operation record under the Vorteo home. An interrupted confirmation retains its operation key across daemon restarts. Explicit retry reconciles that same operation, including when the available count has already fallen to zero. It does not allocate a new key to resolve uncertainty. Back up these records together with the person's Vorteo home.
 
-Results distinguish applied, already redeemed, no credit, and nothing to reset. A failed balance refresh does not turn a confirmed result into an unknown redemption. Redemption neither buys credits nor switches accounts or resumes work. A successful reset unlocks earlier quota-stopped threads on the selected provider. Newer quota stops remain locked, and duplicate confirmation uses the original operation cutoff. Grant schedules and availability remain provider-controlled.
+Results distinguish applied, already redeemed, no credit, and nothing to reset. An applied reset is final: a provider that then refuses a usage check changes neither the result nor its wording. If the account cannot be read again, the result shows it as last read with the credit used. The result offers a retry only when threads could not be unlocked; a lost response offers the same operation again.
+
+Redemption neither buys credits nor switches accounts. A successful reset unlocks earlier quota-stopped threads on the selected provider, and the result says how many were waiting and how many continue by themselves. Newer quota stops remain locked, and duplicate confirmation uses the original operation cutoff. Grant schedules and availability remain provider-controlled.
+
+### Usage right after a reset
+
+The account's usage changes on every surface as soon as the provider accepts the reset, labelled as updating, and work waiting on the cleared limits may start. The first accepted usage check that began after the reset replaces it. A check that began before the reset never does. A new limit stop ends it too.
+
+What counts as cleared comes from the provider. A Claude credit whose own title says "full limit reset" clears every window and model limit of the account. Any other Claude credit clears only the limits it names; another limit that was used up reads as updating, neither out nor available. Work that needs it, and threads it stopped, keep waiting until an accepted check shows at least 10 percent left.
+
+Threads that stopped before the reset continue without the two-minute wait that follows an ordinary reset time, one thread per account every two minutes. The saved reset operation carries its completion time, and the account's saved reading is the one the reset left, so a daemon restart keeps both.
 
 ## Switching to a named profile in the same provider family
 

@@ -188,6 +188,26 @@ describe("AccountQuotaGate", () => {
     expect(returns(reading(0, 0), leftAt)).toBe(false);
   });
 
+  it("ends a hold at once after a known reset, and keeps the grace for a later stop", async () => {
+    const resetAt = T0 - 5_000;
+    const stoppedAt = (ms: number) => new Date(ms).toISOString();
+    let hold: UsageLimitHold = {
+      stoppedAt: stoppedAt(T0 - 5 * MINUTE),
+      resetsAt: stoppedAt(resetAt),
+      attempts: 0,
+    };
+    const gate = new AccountQuotaGate({
+      readCachedUsage: async () => ({ fetchedAt: stoppedAt(T0), providers: [] }),
+      readHeldThreads: async () => [{ hold }],
+      resolveProviderType: () => "claude",
+      knownResetAt: () => resetAt,
+      now: () => T0,
+    });
+    expect(await gate.check("claude")).toEqual({ allowed: true });
+    hold = { ...hold, stoppedAt: stoppedAt(T0 - 1_000) };
+    expect(await gate.check("claude")).toMatchObject({ allowed: false, source: "usage_hold" });
+  });
+
   it("blocks on exhausted 0% telemetry windows including missing resetsAt and allows past resetsAt", async () => {
     const now = T0;
     const futureReset = new Date(T0 + 20 * MINUTE).toISOString();
@@ -221,6 +241,13 @@ describe("AccountQuotaGate", () => {
     // Past resetsAt is treated as stale/recovered even if cached remainingPct is 0.
     usage = makeUsage("codex", [{ id: "5h", label: "5h", remainingPct: 0, resetsAt: pastReset }]);
     expect(await gate.check("codex")).toEqual({ allowed: true });
+
+    // After a reset, a limit it cleared admits work and one it may not have cleared does not.
+    const updating = { id: "5h", label: "5h", resetsAt: futureReset, updating: true };
+    usage = makeUsage("codex", [{ ...updating, usedPct: 0, remainingPct: 100 }]);
+    expect(await gate.check("codex")).toEqual({ allowed: true });
+    usage = makeUsage("codex", [{ ...updating, usedPct: null, remainingPct: null }]);
+    expect(await gate.check("codex")).toMatchObject({ allowed: false });
   });
 
   it("scopes Antigravity gemini vs third_party buckets while holding orchestrator conservatively", async () => {

@@ -319,7 +319,7 @@ it("waits out a rate limit with the last good reading instead of polling again",
   const responses: Array<Response | Promise<Response>> = [usageResponse(), refusal()];
   const fetch = vi.fn(async () => responses.shift() ?? usageResponse());
   // Fetchers are rebuilt for every list, so each fetch uses a fresh provider.
-  const fetchUsage = () =>
+  const provider = () =>
     new ClaudeQuotaProvider({
       logger,
       providerId: "claude-account-rate-limited",
@@ -329,7 +329,8 @@ it("waits out a rate limit with the last good reading instead of polling again",
       platform: "linux",
       fetch,
       now: () => now,
-    }).fetchUsage();
+    });
+  const fetchUsage = () => provider().fetchUsage();
 
   const firstFetchedAt = new Date(now).toISOString();
   const first = await fetchUsage();
@@ -343,6 +344,8 @@ it("waits out a rate limit with the last good reading instead of polling again",
   expect(limited.details?.find((detail) => detail.id === "claude-rate-limited")?.value).toContain(
     "10m",
   );
+  // The usage service waits as long as Claude asked, not by its own doubling.
+  expect(provider().retryAtMs()).toBe(now + 600_000);
   now += 5 * 60_000;
   expect((await fetchUsage()).fetchedAt).toBe(firstFetchedAt);
   // A reset drops the saved reading but keeps the wait, so nothing asks Claude again early.
