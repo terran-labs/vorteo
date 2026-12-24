@@ -11,10 +11,16 @@ interface FolderThreadFoldState {
   opened: Readonly<Record<string, true>>;
   /** Starters whose finished threads are shown. Kept for this run of the app only. */
   finishedShown: Readonly<Record<string, true>>;
+  /** Groups under a starter shown in full, by the line that stood for the rest. This run only. */
+  groupsShown: Readonly<Record<string, true>>;
+  /** The owner's choice of which threads an open starter shows; none is all. This run only. */
+  filters: Readonly<Record<string, "needYou" | "working">>;
   setFolded: (threadKey: string, folded: boolean) => void;
   unfold: (threadKeys: readonly string[]) => void;
   foldAll: () => void;
   setFinishedShown: (threadKey: string, shown: boolean) => void;
+  setGroupShown: (lineKey: string, shown: boolean) => void;
+  setFilter: (threadKey: string, filter: "all" | "needYou" | "working") => void;
 }
 
 function withKey(
@@ -40,6 +46,8 @@ export const useFolderThreadFoldStore = create<FolderThreadFoldState>()(
     (set) => ({
       opened: {},
       finishedShown: {},
+      groupsShown: {},
+      filters: {},
       setFolded: (threadKey, folded) =>
         set((state) => {
           const opened = withKey(state.opened, threadKey, !folded);
@@ -58,6 +66,19 @@ export const useFolderThreadFoldStore = create<FolderThreadFoldState>()(
         set((state) => {
           const finishedShown = withKey(state.finishedShown, threadKey, shown);
           return finishedShown === state.finishedShown ? state : { finishedShown };
+        }),
+      setGroupShown: (lineKey, shown) =>
+        set((state) => {
+          const groupsShown = withKey(state.groupsShown, lineKey, shown);
+          return groupsShown === state.groupsShown ? state : { groupsShown };
+        }),
+      setFilter: (threadKey, filter) =>
+        set((state) => {
+          if ((state.filters[threadKey] ?? "all") === filter) return state;
+          const filters = { ...state.filters };
+          if (filter === "all") delete filters[threadKey];
+          else filters[threadKey] = filter;
+          return { filters };
         }),
     }),
     {

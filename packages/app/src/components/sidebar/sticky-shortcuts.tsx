@@ -2,6 +2,8 @@ import { router, usePathname } from "expo-router";
 import {
   Activity,
   CalendarClock,
+  ChartGantt,
+  Factory,
   Globe,
   History,
   LayoutDashboard,
@@ -14,6 +16,7 @@ import { useCallback, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import { useBuildQueueLink } from "@/build-queue/sidebar-row";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { isWeb } from "@/constants/platform";
@@ -24,6 +27,7 @@ import type { Theme } from "@/styles/theme";
 import { buildSchedulesRoute, buildSessionsRoute } from "@/utils/host-routes";
 import { useVortonTouch } from "@/vorton-touch";
 import { sidebarContainerRowStyles } from "./container-row";
+import { useAllFactoriesLink } from "./factory-page-row";
 import {
   GLOBAL_CARD_KINDS,
   expandGlobalCard,
@@ -51,9 +55,13 @@ const THREAD_SECTION_ICONS: Record<ThreadSection, LucideIcon> = {
   all: MessagesSquare,
 };
 const THREAD_SECTIONS: readonly ThreadSection[] = ["active", "all"];
+const BUILD_QUEUE_ICON = ChartGantt;
+const FACTORY_ICON = Factory;
 const THEMED_ICONS = new Map(
   [
     ...Object.values(PAGE_ICONS),
+    BUILD_QUEUE_ICON,
+    FACTORY_ICON,
     ...Object.values(SECTION_ICONS),
     ...Object.values(THREAD_SECTION_ICONS),
   ].map((icon) => [icon, withUnistyles(icon)] as const),
@@ -145,6 +153,36 @@ function PageShortcut({ page, toTop }: { page: SidebarPageId; toTop: () => void 
   );
 }
 
+/** The build queue's icon, here only while its row is. */
+function BuildQueueShortcut({ toTop }: { toTop: () => void }) {
+  const { shown, selected, label, open } = useBuildQueueLink({ onBeforeNavigate: toTop });
+  if (!shown) return null;
+  return (
+    <ShortcutButton
+      icon={BUILD_QUEUE_ICON}
+      label={label}
+      selected={selected}
+      onPress={open}
+      testID="sidebar-shortcut-build-queue"
+    />
+  );
+}
+
+/** The Factories' icon, here only while their row is. */
+function AllFactoriesShortcut({ toTop }: { toTop: () => void }) {
+  const { shown, selected, label, open } = useAllFactoriesLink({ onBeforeNavigate: toTop });
+  if (!shown) return null;
+  return (
+    <ShortcutButton
+      icon={FACTORY_ICON}
+      label={label}
+      selected={selected}
+      onPress={open}
+      testID="sidebar-shortcut-all-factories"
+    />
+  );
+}
+
 function SectionShortcut({
   kind,
   icon,
@@ -168,8 +206,8 @@ function SectionShortcut({
 }
 
 /**
- * One of the two thread lists: the open one is marked. Opening the other brings the headings to
- * the top with it, so only the open one's icon has to scroll there itself.
+ * One of the two thread lists: the open one is marked. Opening the other brings the heading to the
+ * top with it, so only the open one's icon has to scroll there itself.
  */
 function ThreadSectionShortcut({ section, toTop }: { section: ThreadSection; toTop: () => void }) {
   const selected = useOpenThreadSection() === section;
@@ -222,6 +260,8 @@ export function SidebarStickyShortcuts() {
       {items.pages.map((page) => (
         <PageShortcut key={page} page={page} toTop={toTop} />
       ))}
+      <BuildQueueShortcut toTop={toTop} />
+      <AllFactoriesShortcut toTop={toTop} />
       {items.sections.map((kind) => (
         <SectionShortcut key={kind} kind={kind} icon={SECTION_ICONS[kind] ?? Pin} toTop={toTop} />
       ))}

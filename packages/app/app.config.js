@@ -16,6 +16,10 @@ const isFdroidBuild = process.env.PASEO_FDROID_BUILD === "1";
 const isWatchdogBuild = process.env.PASEO_WATCHDOG_BUILD === "1";
 const isProfileBuild = process.env.PASEO_PROFILE_BUILD === "1";
 const approvedHostWebExport = process.env.PASEO_APPROVED_HOST_WEB_EXPORT === "1";
+// A live dev page takes its version from package.json and its commit from the document. Metro keys
+// its saved build by this manifest, so an identity in it would discard that build at every commit.
+const isLiveDevServer = Boolean(process.env.PASEO_LIVE_DEV_PORT);
+const identityOutsideManifest = approvedHostWebExport || isLiveDevServer;
 
 const buildProfile = isFdroidBuild
   ? {
@@ -101,7 +105,9 @@ const variants = {
 const variant = variants[appVariant] ?? variants.production;
 // Expo embeds this manifest in browser bundles. The approved export writes its
 // exact version and commit to the document after Metro finishes.
-const nativeReleaseVersion = getNativeReleaseVersion(approvedHostWebExport ? "0.1.0" : pkg.version);
+const nativeReleaseVersion = getNativeReleaseVersion(
+  identityOutsideManifest ? "0.1.0" : pkg.version,
+);
 
 export default {
   expo: {
@@ -202,7 +208,7 @@ export default {
       fdroidBuild: isFdroidBuild,
       profileBuild: isProfileBuild,
       watchdogBuild: isWatchdogBuild,
-      ...(!approvedHostWebExport && {
+      ...(!identityOutsideManifest && {
         vortonBuildCommit: resolveBuildCommit(path.resolve(__dirname, "../..")),
         diagnosticRevision: process.env.PASEO_DIAGNOSTIC_REVISION,
         diagnosticBuildTime: process.env.PASEO_DIAGNOSTIC_BUILD_TIME,

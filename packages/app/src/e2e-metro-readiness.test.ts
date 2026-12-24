@@ -1,5 +1,5 @@
 import { createServer, type Server } from "node:http";
-import { afterEach, expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 
 import { waitForMetro, warmMetro } from "../e2e/support/global-setup";
 
@@ -63,6 +63,7 @@ class MetroPort {
 let endpoint: MetroPort | null = null;
 
 afterEach(async () => {
+  vi.unstubAllGlobals();
   await endpoint?.close();
   endpoint = null;
 });
@@ -83,6 +84,17 @@ test("Metro readiness rejects another HTTP listener on the selected port", async
 test("Metro warmup compiles the document's scripts and their lazy chunks before tests start", async () => {
   endpoint = await MetroPort.listen();
   endpoint.serveWarmableDocument();
+
+  await warmMetro(endpoint.port);
+
+  expect(endpoint.requests).toEqual(["/", "/index.bundle", "/icons.bundle"]);
+});
+
+test("Metro warmup does not depend on the global fetch, which Expo replaces inside its own process", async () => {
+  endpoint = await MetroPort.listen();
+  endpoint.serveWarmableDocument();
+  // Expo's replacement ends any request without an answer after 30 seconds, whatever limit it is given.
+  vi.stubGlobal("fetch", () => Promise.reject(new Error("Request timed out")));
 
   await warmMetro(endpoint.port);
 

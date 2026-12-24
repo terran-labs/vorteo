@@ -87,6 +87,19 @@ export function agentStateWord(state: SidebarStatusKeyState, t: TFunction): stri
 }
 
 /**
+ * The one exception to a word per state. A thread another thread started finished a task for its
+ * starter, so its row says Done, as the line that gathers such threads does; a thread of the
+ * owner's own that is doing nothing finished nothing for anyone and stays Idle.
+ */
+export function threadRowStateWord(
+  row: { state: SidebarStatusKeyState; finishedForStarter?: boolean },
+  t: TFunction,
+): string {
+  if (row.state === "done" && row.finishedForStarter) return t("sidebar.threadFamily.done");
+  return agentStateWord(row.state, t);
+}
+
+/**
  * The state a lifecycle status is described as. Starting counts as working: the agent has been
  * told to go and nothing is asked of you. Returns null for a status that is not an agent's
  * lifecycle, such as a Factory role that was stopped or cancelled, which keeps its own word.

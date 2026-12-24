@@ -6,7 +6,6 @@ import {
   type ReactElement,
   type ReactNode,
 } from "react";
-import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { ScrollView } from "@/components/ui/scroll-view";
 import { isWeb } from "@/constants/platform";
@@ -20,21 +19,20 @@ import {
   useSidebarScrollTopController,
 } from "./list-reach";
 import {
-  FoldedAllThreadsHeading,
-  THREAD_SECTION_HEADINGS_ID,
+  THREAD_SECTION_HEADING_ID,
   useHasThreadSections,
   useOpenThreadSection,
 } from "./thread-sections";
 import { useShowOpenRow } from "./use-show-open-row";
 
-/** How far the list must scroll for the section headings to stand at its top. */
-function headingsOffset(node: HTMLElement): number | null {
-  const headings = node.querySelector(`[data-testid="${THREAD_SECTION_HEADINGS_ID}"]`);
-  if (!headings) return null;
+/** How far the list must scroll for the threads heading to stand at its top. */
+function headingOffset(node: HTMLElement): number | null {
+  const heading = node.querySelector(`[data-testid="${THREAD_SECTION_HEADING_ID}"]`);
+  if (!heading) return null;
   const view = node.getBoundingClientRect();
   // The interface zoom scales what is measured, and not the scroll position.
   const scale = view.height / node.offsetHeight || 1;
-  return Math.max(0, node.scrollTop + (headings.getBoundingClientRect().top - view.top) / scale);
+  return Math.max(0, node.scrollTop + (heading.getBoundingClientRect().top - view.top) / scale);
 }
 
 // A list has drawn its rows by then, also on a slow computer.
@@ -66,8 +64,8 @@ function holdOffset(node: HTMLElement, offset: number): () => void {
 }
 
 /**
- * One scroller for the sidebar's top block and whichever thread list is open, so the sections
- * above keep their place, size and state while the lists swap.
+ * One scroller for the sidebar's top block and whichever thread list is open, so what is
+ * above keeps its place, size and state while the lists swap.
  */
 function SharedScroller({ top, children }: { top: ReactNode; children: ReactNode }) {
   const open = useOpenThreadSection();
@@ -85,7 +83,7 @@ function SharedScroller({ top, children }: { top: ReactNode; children: ReactNode
   useShowOpenRow(scroller, open === "active");
 
   // Before paint. A switch keeps the place, unless that was further down the other list: then the
-  // headings stand at the top. The folder list asks to show the open thread whenever it is drawn
+  // heading stands at the top. The folder list asks to show the open thread whenever it is drawn
   // again, which a switch is not.
   const drawn = useRef(open);
   const place = useRef(0);
@@ -95,7 +93,7 @@ function SharedScroller({ top, children }: { top: ReactNode; children: ReactNode
     drawn.current = open;
     useThreadReveal.setState({ toShow: null });
     const node = scroller.current;
-    const offset = node ? headingsOffset(node) : null;
+    const offset = node ? headingOffset(node) : null;
     if (!node || offset === null) return;
     moving.current?.();
     moving.current = holdOffset(node, Math.min(place.current, offset));
@@ -109,7 +107,7 @@ function SharedScroller({ top, children }: { top: ReactNode; children: ReactNode
     };
     node?.addEventListener("scroll", remember, { passive: true });
     const scrollToThreads = () => {
-      const offset = node ? headingsOffset(node) : null;
+      const offset = node ? headingOffset(node) : null;
       if (!node || offset === null) return;
       moving.current?.();
       moving.current = animateElementScroll(node, offset);
@@ -139,28 +137,21 @@ function SharedScroller({ top, children }: { top: ReactNode; children: ReactNode
 }
 
 /**
- * The expanded sidebar's list area. A floating frame keeps the folded All threads heading still
- * under the open list. A docked frame, and a list that must own its scrolling as on native, draw
- * `top` inside the list.
+ * The expanded sidebar's list area. A docked frame, and a list that must own its scrolling as on
+ * native, draw `top` inside the list.
  */
 export function ThreadSectionsFrame({
   top,
   children,
 }: {
-  /** The page rows, the global sections and the thread headings, which scroll with the list. */
+  /** The page rows, the global sections and the threads heading, which scroll with the list. */
   top: ReactElement | undefined;
   children: (listTop: ReactElement | undefined) => ReactNode;
 }) {
-  if (!useHasThreadSections()) return children(top);
-  return (
-    <View style={styles.frame}>
-      {isWeb ? <SharedScroller top={top}>{children(undefined)}</SharedScroller> : children(top)}
-      <FoldedAllThreadsHeading />
-    </View>
-  );
+  if (!useHasThreadSections() || !isWeb) return children(top);
+  return <SharedScroller top={top}>{children(undefined)}</SharedScroller>;
 }
 
 const styles = StyleSheet.create({
-  frame: { flex: 1, minHeight: 0 },
   scroll: { flex: 1, minHeight: 0 },
 });

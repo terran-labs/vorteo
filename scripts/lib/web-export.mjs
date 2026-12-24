@@ -129,6 +129,7 @@ async function exportCacheKey(root, npmVersion, env) {
     "VORTEO_CHANGELOG.md",
     "packages/app/metro.config.cjs",
     "packages/app/metro-babel-transformer.cjs",
+    "packages/app/metro-lazy-parts.cjs",
     "packages/app/bundled-text-modules.cjs",
     "packages/app/app.config.js",
     "packages/app/app.json",

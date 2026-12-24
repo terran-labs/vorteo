@@ -21,23 +21,16 @@ export interface GlobalCardAllocation {
 export function computeGlobalCardBudget({
   sidebarHeight,
   shownCount,
-  trailingHeight = 0,
 }: {
   sidebarHeight: number;
   shownCount: number;
-  /**
-   * Measured height of content that sits below the sections and never folds (the waiting update
-   * card). It comes out of the sections' budget, so an expanded section cannot run under it.
-   */
-  trailingHeight?: number;
 }): number {
   if (!Number.isFinite(sidebarHeight) || sidebarHeight <= 0) return 0;
   const minTopSection = Math.ceil(sidebarHeight * MIN_TOP_SECTION_SHARE);
   const chrome =
     TOP_CHROME_RESERVE +
     FOOTER_CHROME_RESERVE +
-    Math.max(0, shownCount) * GLOBAL_CARD_HEADER_HEIGHT +
-    (Number.isFinite(trailingHeight) ? Math.max(0, trailingHeight) : 0);
+    Math.max(0, shownCount) * GLOBAL_CARD_HEADER_HEIGHT;
   return Math.max(0, Math.floor(sidebarHeight - minTopSection - chrome));
 }
 

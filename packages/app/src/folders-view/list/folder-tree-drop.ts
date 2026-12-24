@@ -5,8 +5,8 @@ import type { FolderSidebarActions } from "@/folders-view/model/actions";
 import {
   folderTreeEntries,
   type FolderListRow,
+  isTreeRow,
   type FolderTree,
-  type FolderViewRow,
   type FolderViewThread,
 } from "@/folders-view/model/rows";
 import { drawnFolderParents, readTreeState } from "@/folders-view/model/tree-wire";
@@ -26,7 +26,7 @@ import {
 } from "./drop-rules";
 
 interface FolderTreeDropInput<T extends FolderViewThread> {
-  /** The rows as drawn. The line for finished threads is no place to drop and cannot be dragged. */
+  /** The rows as drawn. The lines the list adds under a starter are no place to drop and cannot be dragged. */
   rows: readonly FolderListRow<T>[];
   /** The tree the rows were drawn from; read when a row lands, so a drop is judged against it then. */
   tree: FolderTree<T>;
@@ -61,10 +61,7 @@ export function useFolderTreeDrop<T extends FolderViewThread>(
   input: FolderTreeDropInput<T>,
 ): DraggableListTreeDrop<{ depth: number }, SidebarDropPlacement> {
   const { baseLevel } = input;
-  const rows = useMemo(
-    () => input.rows.filter((row): row is FolderViewRow<T> => row.kind !== "finished"),
-    [input.rows],
-  );
+  const rows = useMemo(() => input.rows.filter(isTreeRow), [input.rows]);
   const latest = useRef(input);
   useLayoutEffect(() => {
     latest.current = input;

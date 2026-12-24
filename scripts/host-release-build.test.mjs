@@ -66,6 +66,7 @@ test("Expo Metro reuses dependency transforms across approved snapshots", async 
       "build-source.js",
       "bundled-text-modules.cjs",
       "metro-babel-transformer.cjs",
+      "metro-lazy-parts.cjs",
       "native-release-version.js",
       "native-appearance-fonts.cjs",
       "assets/appearance-fonts/manifest.json",
@@ -192,6 +193,11 @@ test("Expo Metro reuses dependency transforms across approved snapshots", async 
     [true, warm.html, second],
     [true, html, { sourceCommit: first.sourceCommit, version: null }],
     [false, warm.html, { sourceCommit: first.sourceCommit, version: null }],
+    [
+      true,
+      `<meta name="vorteo-live-revision" content="${second.sourceCommit}">`,
+      { sourceCommit: second.sourceCommit, version: null },
+    ],
   ]) {
     const exports = {};
     const document = {
