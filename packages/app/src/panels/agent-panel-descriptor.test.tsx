@@ -73,11 +73,7 @@ describe("shared agent descriptor", () => {
     return buildAgentDescriptor({
       provider: "codex",
       title: "  Review checkout retries  ",
-      status: "idle",
-      pendingPermissionCount: 0,
-      requiresAttention: false,
-      attentionReason: null,
-      isTurnActive: false,
+      statusBucket: "done",
       icon: TestIcon,
       ...overrides,
     });
@@ -100,24 +96,4 @@ describe("shared agent descriptor", () => {
       expect(describeAgent({ title })).toMatchObject({ label: "", titleState: "loading" });
     },
   );
-
-  it("shows an active turn as running before the lifecycle update arrives", () => {
-    expect(describeAgent({ isTurnActive: true }).statusBucket).toBe("running");
-  });
-
-  it("surfaces pending permissions even while the turn is running", () => {
-    expect(describeAgent({ isTurnActive: true, pendingPermissionCount: 1 }).statusBucket).toBe(
-      "needs_input",
-    );
-  });
-
-  it.each([
-    ["finished", "attention"],
-    ["error", "failed"],
-    ["permission", "needs_input"],
-  ] as const)("preserves %s attention", (attentionReason, statusBucket) => {
-    expect(describeAgent({ requiresAttention: true, attentionReason }).statusBucket).toBe(
-      statusBucket,
-    );
-  });
 });

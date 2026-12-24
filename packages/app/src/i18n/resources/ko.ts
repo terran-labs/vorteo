@@ -1295,7 +1295,10 @@ export const ko: TranslationResources = {
     header: {
       actions: {
         workspaceActions: "워크스페이스 작업",
+        workspaceTools: "워크스페이스 도구",
         workspaceActionsUnhealthy: "워크스페이스 작업, 비정상 서비스가 있습니다",
+        workspaceActionsRunning: "워크스페이스 작업, 스크립트가 실행 중입니다",
+        workspaceActionsChanged: "워크스페이스 작업, 변경된 파일이 있습니다",
         newAgent: "새 스레드",
         newTerminal: "새 터미널",
         newBrowser: "새 브라우저 탭",

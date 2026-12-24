@@ -1,17 +1,46 @@
 import type { TFunction } from "i18next";
 import {
   agentStateWord,
-  STATUS_BUCKET_ORDER,
+  resolveWorkspaceStatusState,
+  STATUS_KEY_ORDER,
   type SidebarStatusKeyState,
 } from "@/utils/sidebar-agent-state";
+import { buildWorkspaceThreadRows } from "@/utils/workspace-agent-activity";
+import { recordedWorkspaceAgents } from "@/utils/workspace-agent-membership";
+import type { Agent } from "@/stores/session-store";
 import type { SidebarWorkspaceEntry } from "@/hooks/sidebar-workspaces-view-model";
+import { workspaceReviewTasks } from "@/task-checklist/review-wait";
 
-export type StatusBucket = SidebarWorkspaceEntry["statusBucket"];
-
-export { STATUS_BUCKET_ORDER };
+/** What the status view groups by: the state each row's own mark shows, in the hover key's order. */
+export type StatusBucket = SidebarStatusKeyState;
 
 export function getStatusBucketLabel(bucket: SidebarStatusKeyState, t: TFunction): string {
   return agentStateWord(bucket, t);
+}
+
+/** The state a workspace's row shows, by the rule its mark follows (`useWorkspaceStatusState`). */
+export function workspaceRowState(input: {
+  workspace: Pick<
+    SidebarWorkspaceEntry,
+    "workspaceId" | "statusBucket" | "usageLimitHeld" | "factoryIssue"
+  >;
+  agents: ReadonlyMap<string, Agent>;
+  pendingArchive?: ReadonlySet<string>;
+}): SidebarStatusKeyState {
+  const { workspace, agents, pendingArchive } = input;
+  if (workspace.usageLimitHeld) return "quota_held";
+  return resolveWorkspaceStatusState({
+    bucket: workspace.statusBucket,
+    threadStates: buildWorkspaceThreadRows(agents, workspace.workspaceId, pendingArchive).map(
+      (thread) => thread.state,
+    ),
+    reviewTaskCount: workspaceReviewTasks(
+      recordedWorkspaceAgents(agents, workspace.workspaceId),
+      workspace.workspaceId,
+      pendingArchive ?? new Set(),
+    ).length,
+    factoryWorker: workspace.factoryIssue !== undefined,
+  });
 }
 
 export interface StatusGroup {
@@ -24,11 +53,12 @@ export function buildStatusGroups(
   workspaces: SidebarWorkspaceEntry[],
   projectNamesByViewKey: Map<string, string>,
   t: TFunction,
+  rowStates?: ReadonlyMap<string, SidebarStatusKeyState>,
 ): StatusGroup[] {
   const bucketRows = new Map<StatusBucket, SidebarWorkspaceEntry[]>();
 
   for (const ws of workspaces) {
-    const bucket: StatusBucket = ws.statusBucket;
+    const bucket: StatusBucket = rowStates?.get(ws.workspaceKey) ?? ws.statusBucket;
     let rows = bucketRows.get(bucket);
     if (!rows) {
       rows = [];
@@ -39,7 +69,7 @@ export function buildStatusGroups(
 
   const groups: StatusGroup[] = [];
 
-  for (const bucket of STATUS_BUCKET_ORDER) {
+  for (const bucket of STATUS_KEY_ORDER) {
     const rows = bucketRows.get(bucket);
     if (!rows || rows.length === 0) continue;
 

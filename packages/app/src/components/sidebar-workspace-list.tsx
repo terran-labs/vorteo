@@ -1604,7 +1604,6 @@ export function WorkspaceRowInner({
     <SidebarWorkspaceRowFrame
       workspace={workspace}
       loading={isArchiving || isCreating}
-      showProjectIcon={Boolean(leadingProjectName)}
       isDragging={isDragging}
       showPinMarker={showPinMarker}
       indentLevel={indentLevel}

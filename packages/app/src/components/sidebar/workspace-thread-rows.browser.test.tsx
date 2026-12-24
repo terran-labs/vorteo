@@ -9,6 +9,7 @@ import { applyVortonWeb } from "@/appearance/vorton-web.web";
 import { WorkspaceRowInner } from "@/components/sidebar-workspace-list";
 import { SIDEBAR_WORKSPACE_HOVER_GROUP } from "@/components/sidebar/row-tone";
 import { SidebarWidthContext } from "@/components/sidebar/sidebar-width";
+import { SidebarWorkspaceRowContent } from "@/components/sidebar/sidebar-workspace-row-content";
 import type { SidebarWorkspaceEntry } from "@/hooks/use-sidebar-workspaces-list";
 import { DEFAULT_CLIENT_SETTINGS, type AppSettings } from "@/hooks/use-settings";
 import { APP_SETTINGS_QUERY_KEY } from "@/hooks/use-settings/storage";
@@ -214,7 +215,11 @@ function seed(agents: Agent[]): void {
       ({
         sessions: {
           ...state.sessions,
-          srv: { agents: new Map(agents.map((agent) => [agent.id, agent])) },
+          srv: {
+            projects: new Map(),
+            workspaces: new Map(),
+            agents: new Map(agents.map((agent) => [agent.id, agent])),
+          },
         },
       }) as never,
   );
@@ -538,6 +543,31 @@ function ProductionSidebarRows({
     </PortalProvider>
   );
 }
+
+describe("a row that stands outside its project", () => {
+  it("shows on its project icon the state it is grouped under in the status view", () => {
+    // Its turn ended, so its own status still reads Ready to review; the thread waits for an answer.
+    const kitchen = fullWorkspace("kitchen", "Kitchen", "attention");
+    const task = { id: "tiles", text: "Order the tiles", completed: false, source: "vorteo" };
+    const question = { id: "q", status: "open", question: "Which tile?", blocks: ["tiles"] };
+    const waiting = { requiresAttention: true, tasks: [task], questions: [question] };
+    seed([thread("tiler", "kitchen", waiting as unknown as Partial<Agent>)]);
+
+    const container = mountRows(
+      <SidebarWorkspaceRowContent
+        workspace={kitchen}
+        leadingProjectName="House"
+        backdrop="surfaceSidebar"
+        isLoading={false}
+      />,
+    );
+    const icon = container.querySelector('[data-testid="sidebar-row-project-icon-srv:kitchen"]');
+    const marks = icon?.querySelectorAll('[data-testid^="status-mark-"]') ?? [];
+    expect(Array.from(marks, (mark) => mark.getAttribute("data-testid"))).toEqual([
+      "status-mark-waiting",
+    ]);
+  });
+});
 
 describe("production workspace row thread fold interaction", () => {
   let stopWebStyles: (() => void) | null = null;

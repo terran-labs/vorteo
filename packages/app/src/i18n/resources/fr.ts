@@ -1330,8 +1330,12 @@ export const fr: TranslationResources = {
     header: {
       actions: {
         workspaceActions: "Actions de l’espace de travail",
+        workspaceTools: "Outils de l’espace de travail",
         workspaceActionsUnhealthy:
           "Actions de l’espace de travail, un service est en mauvaise santé",
+        workspaceActionsRunning:
+          "Actions de l’espace de travail, un script est en cours d’exécution",
+        workspaceActionsChanged: "Actions de l’espace de travail, des fichiers ont été modifiés",
         newAgent: "Nouveau fil",
         newTerminal: "Nouveau terminal",
         newBrowser: "Nouvel onglet de navigateur",

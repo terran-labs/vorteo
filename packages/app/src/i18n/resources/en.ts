@@ -1833,7 +1833,10 @@ export const en = {
     header: {
       actions: {
         workspaceActions: "Thread actions",
+        workspaceTools: "Thread tools",
         workspaceActionsUnhealthy: "Thread actions, a service is unhealthy",
+        workspaceActionsRunning: "Thread actions, a script is running",
+        workspaceActionsChanged: "Thread actions, files have changed",
         newAgent: "New thread",
         newTerminal: "New terminal",
         newBrowser: "New browser tab",

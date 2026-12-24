@@ -33,6 +33,8 @@ interface CompactHeaderProps {
   title?: string;
   titleContent?: ReactNode;
   titleTestID?: string;
+  /** Drawn instead of the title's text, with the line under it kept. */
+  titleLine?: ReactNode;
   /** A line under the title. */
   subtitle?: ReactNode;
   /** Show a placeholder instead of the title while it loads. */
@@ -56,6 +58,7 @@ export function CompactHeader({
   title,
   titleContent,
   titleTestID,
+  titleLine,
   subtitle,
   loading = false,
   actions,
@@ -95,6 +98,7 @@ export function CompactHeader({
                   loading={loading}
                   title={title}
                   titleTestID={titleTestID}
+                  titleLine={titleLine}
                   subtitle={subtitle}
                 />
               )}
@@ -127,10 +131,21 @@ function CompactHeaderTitle({
   loading,
   title,
   titleTestID,
+  titleLine,
   subtitle,
-}: Pick<CompactHeaderProps, "title" | "titleTestID" | "subtitle"> & { loading: boolean }) {
+}: Pick<CompactHeaderProps, "title" | "titleTestID" | "titleLine" | "subtitle"> & {
+  loading: boolean;
+}) {
   if (loading) {
     return <View style={styles.titleSkeleton} />;
+  }
+  if (titleLine) {
+    return (
+      <>
+        {titleLine}
+        {subtitle}
+      </>
+    );
   }
   return (
     <>

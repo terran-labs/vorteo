@@ -217,19 +217,27 @@ export function aggregateSidebarStatusKeyStates(
  * a review item waits, then Usage limit, then Unfinished when a thread stopped with open
  * tasks. One rule for every surface, so a folded project never shows Ready over workspaces that
  * only wait, nor Idle over work that is running, failed or unfinished.
+ *
+ * A Factory issue worker's finished turn is not news for the owner, so it counts as Idle.
  */
 export function resolveWorkspaceStatusState(input: {
   bucket: SidebarStateBucket;
   threadStates: Iterable<SidebarStatusKeyState>;
   reviewTaskCount: number;
+  /** Every agent in the workspace works one Factory issue. */
+  factoryWorker?: boolean;
 }): SidebarStatusKeyState {
-  const { bucket } = input;
+  const { bucket, factoryWorker = false } = input;
   if (bucket !== "attention" && bucket !== "done") return bucket;
-  const threads = aggregateSidebarStatusKeyStates(input.threadStates);
+  const threads = aggregateSidebarStatusKeyStates(
+    factoryWorker
+      ? Array.from(input.threadStates, (state) => (state === "attention" ? "done" : state))
+      : input.threadStates,
+  );
   if (threads === "needs_input" || threads === "failed" || threads === "running") return threads;
   if (threads === "attention") return "attention";
   if (threads === "waiting" || input.reviewTaskCount > 0) return "waiting";
   if (threads === "quota_held") return "quota_held";
   if (threads === "unfinished") return "unfinished";
-  return bucket;
+  return factoryWorker ? "done" : bucket;
 }

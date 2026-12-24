@@ -1,7 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Agent } from "@/stores/session-store";
 import type { WorkspaceTab } from "@/workspace-tabs/model";
-import { createOpenTabLabelWriter, getAgentTabsNeedingOpenLabel } from "./open-tab-labels";
+import {
+  clearOpenTabLabel,
+  createOpenTabLabelWriter,
+  getAgentTabsNeedingOpenLabel,
+  OpenTabLabelOfflineError,
+} from "./open-tab-labels";
 
 const label = "paseo.open-agent-tab.client-1";
 
@@ -49,6 +54,50 @@ describe("getAgentTabsNeedingOpenLabel", () => {
         pendingAgentIds: new Set(["pending"]),
       }),
     ).toEqual([]);
+  });
+});
+
+describe("clearOpenTabLabel", () => {
+  const resolveLabel = async () => label;
+  /** A server that never answers. */
+  function silentServer() {
+    const writes: Array<{ agentId: string; labels: Record<string, string> | undefined }> = [];
+    return {
+      writes,
+      updateAgent: (agentId: string, updates: { labels?: Record<string, string> }) => {
+        writes.push({ agentId, labels: updates.labels });
+        return new Promise<void>(() => {});
+      },
+    };
+  }
+
+  it("lets a thread's tab close at once, without a server or while one does not answer", async () => {
+    await clearOpenTabLabel({ agent: agent({ id: "root" }), client: null, resolveLabel });
+
+    const server = silentServer();
+    await clearOpenTabLabel({ agent: agent({ id: "root" }), client: server, resolveLabel });
+    await clearOpenTabLabel({
+      agent: agent({ id: "former-child", open: true }),
+      client: server,
+      resolveLabel,
+    });
+    await vi.waitFor(() =>
+      expect(server.writes).toEqual([{ agentId: "former-child", labels: { [label]: "false" } }]),
+    );
+  });
+
+  it("keeps a sub-agent's tab open until the server has cleared its label", async () => {
+    const child = agent({ id: "child", parentAgentId: "parent", open: true });
+    await expect(clearOpenTabLabel({ agent: child, client: null, resolveLabel })).rejects.toThrow(
+      OpenTabLabelOfflineError,
+    );
+    await expect(
+      clearOpenTabLabel({
+        agent: child,
+        client: { updateAgent: () => Promise.reject(new Error("Refused")) },
+        resolveLabel,
+      }),
+    ).rejects.toThrow("Refused");
   });
 });
 

@@ -4,7 +4,7 @@ import { isWorkspaceRootAgent } from "@/subagents/policies";
 import { openQuestionCount } from "@/open-questions/model";
 import { STATUS_KEY_ORDER, type SidebarStatusKeyState } from "@/utils/sidebar-agent-state";
 import { createThreadStateEntryTracker } from "@/utils/thread-state-entry";
-import { deriveThreadStateBucket } from "@/utils/workspace-agent-activity";
+import { threadStatusState } from "@/utils/workspace-agent-activity";
 
 /**
  * The helpers a thread started, as an outline under its sidebar line: each helper in its own
@@ -93,6 +93,7 @@ function buildChildrenByParent(
 }
 
 function buildSubtree(
+  agents: ReadonlyMap<string, Agent>,
   parentAgentId: string,
   childrenByParent: ReadonlyMap<string, Agent[]>,
   visited: Set<string>,
@@ -113,8 +114,8 @@ function buildSubtree(
   for (const child of directChildren) {
     if (visited.has(child.id)) continue;
     visited.add(child.id);
-    const state = deriveThreadStateBucket(child);
-    const nested = buildSubtree(child.id, childrenByParent, visited, depth + 1);
+    const state = threadStatusState(agents, child);
+    const nested = buildSubtree(agents, child.id, childrenByParent, visited, depth + 1);
     const node: SubagentTreeNode = {
       agentId: child.id,
       parentAgentId,
@@ -138,12 +139,13 @@ function buildSubtree(
 }
 
 function summarizeWorkspaceSubagents(
+  agents: ReadonlyMap<string, Agent>,
   childrenByParent: ReadonlyMap<string, Agent[]>,
 ): WorkspaceSubagentMap {
   const summaries = new Map<string, RootSubagentSummary>();
   for (const parentAgentId of childrenByParent.keys()) {
     const visited = new Set<string>([parentAgentId]);
-    const built = buildSubtree(parentAgentId, childrenByParent, visited, 0);
+    const built = buildSubtree(agents, parentAgentId, childrenByParent, visited, 0);
     if (built.totalCount > 0) {
       summaries.set(parentAgentId, {
         totalCount: built.totalCount,
@@ -161,7 +163,7 @@ function subagentIndexForAgents(agents: ReadonlyMap<string, Agent>): SubagentsBy
   const byWorkspace = buildChildrenByParent(agents, null, NO_PENDING_ARCHIVE);
   const index = new Map<string, WorkspaceSubagentMap>();
   for (const [wsId, childrenByParent] of byWorkspace) {
-    index.set(wsId, summarizeWorkspaceSubagents(childrenByParent));
+    index.set(wsId, summarizeWorkspaceSubagents(agents, childrenByParent));
   }
   subagentTreeIndexes.set(agents, index);
   return index;
@@ -185,7 +187,7 @@ export function buildWorkspaceSubagentTree(
   );
   if (!childrenByParent) return EMPTY_ROOT_SUBAGENT_SUMMARY;
   const visited = new Set<string>([rootAgentId]);
-  const built = buildSubtree(rootAgentId, childrenByParent, visited, 0);
+  const built = buildSubtree(agents, rootAgentId, childrenByParent, visited, 0);
   if (built.totalCount === 0) return EMPTY_ROOT_SUBAGENT_SUMMARY;
   return {
     totalCount: built.totalCount,

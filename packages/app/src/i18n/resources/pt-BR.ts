@@ -1351,7 +1351,10 @@ export const ptBR: TranslationResources = {
     header: {
       actions: {
         workspaceActions: "Ações do workspace",
+        workspaceTools: "Ferramentas do workspace",
         workspaceActionsUnhealthy: "Ações do workspace, há um serviço com problema",
+        workspaceActionsRunning: "Ações do workspace, há um script em execução",
+        workspaceActionsChanged: "Ações do workspace, há arquivos alterados",
         newAgent: "Nova conversa",
         newTerminal: "Novo terminal",
         newBrowser: "Nova aba de navegador",

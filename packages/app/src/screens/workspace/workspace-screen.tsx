@@ -23,7 +23,6 @@ import {
 } from "@/composer/editing-session";
 import { SheetHostScope } from "@/components/ui/isolated-bottom-sheet-modal";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
-import { getOpenAgentTabLabel } from "@getpaseo/protocol/agent-labels";
 import {
   memo,
   useCallback,
@@ -50,10 +49,13 @@ import { ScreenHeader } from "@/components/headers/screen-header";
 import { MenuHeader } from "@/components/headers/menu-header";
 import { FloatingHeaderLayout } from "@/components/floating-header";
 import { StreamTopOverlayProvider, supportsStreamTopOverlay } from "@/agent-stream/top-overlay";
+import { workspaceMenuMark } from "@/screens/workspace/workspace-menu-mark";
 import {
   CompactWorkspaceHeader,
   MobileWorkspaceTabSwitcher,
 } from "@/screens/workspace/compact-workspace-header";
+import { PhoneToolsButton } from "@/screens/workspace/compact-workspace-header/phone-tools-button";
+import { usePhoneTools } from "@/screens/workspace/compact-workspace-header/use-phone-tools";
 import { WorkspaceHeaderProjectRow } from "@/screens/workspace/workspace-header-project-row";
 import { ScreenTitle } from "@/components/headers/screen-title";
 import {
@@ -62,6 +64,7 @@ import {
 } from "@/components/ui/floating-panel-portal";
 import { SplitContainer } from "@/components/split-container";
 import { RetainedPanel } from "@/components/retained-panel";
+import { useIsDockedChrome } from "@/appearance/shape";
 import { WorkspaceActions } from "@/git/workspace-actions";
 import { WorkspaceOpenInEditorButton } from "@/workspace/open-in-editor/button";
 import { WorkspaceDiffCounter } from "@/screens/workspace/workspace-diff-counter";
@@ -71,7 +74,6 @@ import { useNavigateToImportedAgent } from "@/hooks/use-import-session";
 import { useToast } from "@/contexts/toast-context";
 import { PhoneThreadCardsSheet } from "@/phone-layout/thread-cards-sheet";
 import { useOpenOutsideWorkspaceFolder } from "@/workspace/open-in-file-manager/outside-folder";
-import { getOrCreateClientId } from "@/utils/client-id";
 import { selectIsAgentListOpen, usePanelStore } from "@/stores/panel-store";
 import { toggleDesktopSidebarsWithCheckoutIntent } from "@/utils/desktop-sidebar-toggle";
 import {
@@ -149,7 +151,11 @@ import { getDesktopHost } from "@/desktop/host";
 import { buildProviderCommand } from "@/utils/provider-command-templates";
 import { generateDraftId } from "@/stores/draft-keys";
 import { resolveWorkspaceRouteId } from "@/utils/workspace-identity";
-import { useOpenAgentTabLabels } from "@/subagents/use-open-agent-tab-labels";
+import { OpenTabLabelOfflineError } from "@/subagents/open-tab-labels";
+import {
+  clearOpenAgentTabLabel,
+  useOpenAgentTabLabels,
+} from "@/subagents/use-open-agent-tab-labels";
 import { WorkspaceTabPresentationResolver } from "@/screens/workspace/workspace-tab-presentation";
 import {
   useWorkspaceTabRename,
@@ -2097,19 +2103,20 @@ function WorkspaceScreenContent({
 
         if (closePolicy.kind === "layout-only") {
           const sessionClient = useSessionStore.getState().sessions[executionServerId]?.client;
-          if (!sessionClient) {
-            toast.error(t("common.errors.daemonClientUnavailable"));
-            return;
-          }
           try {
-            const clientId = await getOrCreateClientId();
-            await sessionClient.updateAgent(agentId, {
-              labels: { [getOpenAgentTabLabel(clientId)]: "false" },
+            await clearOpenAgentTabLabel({
+              client: sessionClient,
+              serverId: executionServerId,
+              agentId,
             });
             const latestAgent =
               useSessionStore.getState().sessions[executionServerId]?.agents?.get(agentId) ?? null;
             closePolicy = resolveCloseAgentTabPolicy(latestAgent);
           } catch (error) {
+            if (error instanceof OpenTabLabelOfflineError) {
+              toast.error(t("common.errors.daemonClientUnavailable"));
+              return;
+            }
             console.error("[WorkspaceScreen] Failed to close subagent tab", { error, agentId });
             toast.error(t("workspace.tabs.toasts.failedToCloseAgent"));
             return;
@@ -2381,13 +2388,11 @@ function WorkspaceScreenContent({
         closeTerminal: closeTerminalInEnvironment,
         closeAgent: (agentId) => archiveAgent({ serverId: agentEnvironment(agentId), agentId }),
         closeLayoutOnlyAgent: async (agentId) => {
-          const agentClient = getHostRuntimeStore().getClient(agentEnvironment(agentId));
-          if (!agentClient) {
-            throw new Error(t("common.errors.daemonClientUnavailable"));
-          }
-          const clientId = await getOrCreateClientId();
-          await agentClient.updateAgent(agentId, {
-            labels: { [getOpenAgentTabLabel(clientId)]: "false" },
+          const executionServerId = agentEnvironment(agentId);
+          await clearOpenAgentTabLabel({
+            client: getHostRuntimeStore().getClient(executionServerId),
+            serverId: executionServerId,
+            agentId,
           });
           const latestAgent =
             useSessionStore.getState().sessions[agentEnvironment(agentId)]?.agents?.get(agentId) ??
@@ -3351,6 +3356,8 @@ function WorkspaceScreenContent({
     ],
   );
   const desktopScriptsMenu = useWorkspaceScriptsMenuPages(compactHeaderScripts);
+  // The change count stands beside this menu, so its dot speaks for the scripts alone.
+  const desktopMenuMark = workspaceMenuMark(desktopScriptsMenu.tone, false);
 
   const workspaceMenu = useMemo(
     () => (
@@ -3359,6 +3366,7 @@ function WorkspaceScreenContent({
         normalizedWorkspaceId={normalizedWorkspaceId}
         leadingItems={desktopScriptsMenu.trigger}
         extraPages={desktopScriptsMenu.pages}
+        mark={desktopMenuMark}
       />
     ),
     [
@@ -3366,9 +3374,12 @@ function WorkspaceScreenContent({
       normalizedWorkspaceId,
       desktopScriptsMenu.trigger,
       desktopScriptsMenu.pages,
+      desktopMenuMark,
     ],
   );
 
+  // A docked theme keeps Commit in the Changes pane, beside what it commits.
+  const commitInToolbar = !useIsDockedChrome();
   const desktopToolbarActions = useMemo(
     () => (
       <View style={styles.headerRight}>
@@ -3385,7 +3396,7 @@ function WorkspaceScreenContent({
             hideLabels
           />
         ) : null}
-        {!isMobile && workspaceDirectory ? (
+        {!isMobile && commitInToolbar && workspaceDirectory ? (
           <WorkspaceActions serverId={normalizedServerId} cwd={workspaceDirectory} />
         ) : null}
       </View>
@@ -3397,6 +3408,7 @@ function WorkspaceScreenContent({
       workspaceDirectory,
       activeFileLocation,
       isMobile,
+      commitInToolbar,
     ],
   );
 
@@ -3566,6 +3578,15 @@ function WorkspaceScreenContent({
     ],
   );
 
+  const { activeTool: activePhoneTool, selectTool: handleSelectPhoneTool } = usePhoneTools({
+    workspaceKey: persistenceKey,
+    tabs: uiTabs,
+    activeTab: activeTabDescriptor,
+    onSelectTab: navigateToTabId,
+    onCreateThread: handleCreateDraftTab,
+    onCreateTerminal: handleCreateTerminal,
+  });
+
   const compactWorkspaceHeader = useMemo(
     () =>
       isMobile ? (
@@ -3575,6 +3596,8 @@ function WorkspaceScreenContent({
           subtitle={workspaceHeaderSubtitle}
           isSubtitleDistinct={isWorkspaceHeaderSubtitleDistinct}
           serverId={normalizedServerId}
+          workspaceId={normalizedWorkspaceId}
+          activeTab={activeTabDescriptor}
         >
           <MobileWorkspaceTabSwitcher
             tabs={tabs}
@@ -3596,6 +3619,14 @@ function WorkspaceScreenContent({
             onCloseTabsBelow={handleCloseTabsToRight}
             onCloseOtherTabs={handleCloseOtherTabs}
           />
+          <PhoneToolsButton
+            serverId={normalizedServerId}
+            workspaceId={normalizedWorkspaceId}
+            activeTool={activePhoneTool}
+            showChanges={isGitCheckout}
+            createTerminalDisabled={createTerminalDisabled}
+            onSelectTool={handleSelectPhoneTool}
+          />
           <WorkspaceHeaderMenuMobile
             normalizedServerId={normalizedServerId}
             normalizedWorkspaceId={normalizedWorkspaceId}
@@ -3610,6 +3641,8 @@ function WorkspaceScreenContent({
         </CompactWorkspaceHeader>
       ) : null,
     [
+      activeTabDescriptor,
+      activePhoneTool,
       activeTabKey,
       compactHeaderScripts,
       createTerminalDisabled,
@@ -3627,7 +3660,9 @@ function WorkspaceScreenContent({
       handleCreateTerminalWithProfile,
       handleReloadAgent,
       handleRenameTab,
+      handleSelectPhoneTool,
       handleSelectSwitcherTab,
+      isGitCheckout,
       isMobile,
       isWorkspaceHeaderLoading,
       isWorkspaceHeaderSubtitleDistinct,
@@ -3650,6 +3685,7 @@ function WorkspaceScreenContent({
         <WorkspaceOverflowProvider
           extraItems={desktopScriptsMenu.trigger}
           extraPages={desktopScriptsMenu.pages}
+          mark={desktopMenuMark}
           normalizedServerId={normalizedServerId}
           normalizedWorkspaceId={normalizedWorkspaceId}
         >
@@ -3701,6 +3737,7 @@ function WorkspaceScreenContent({
     persistenceKey,
     desktopScriptsMenu.trigger,
     desktopScriptsMenu.pages,
+    desktopMenuMark,
     normalizedServerId,
     normalizedWorkspaceId,
     isRouteFocused,
