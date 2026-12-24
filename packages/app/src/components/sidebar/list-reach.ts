@@ -16,7 +16,7 @@ export interface SidebarScrollableTarget {
 interface SidebarScrollTopState {
   scrolled: boolean;
   scrollToTop: (() => void) | null;
-  /** Brings the headings of the two thread sections to the top; null where nothing offers it. */
+  /** Brings the threads heading to the top; null where nothing offers it. */
   scrollToThreads: (() => void) | null;
   /** True once the list has scrolled past its top block of page rows and global sections. */
   pastTopBlock: boolean;

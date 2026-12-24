@@ -20,6 +20,7 @@ import {
 import { useWorkspaceChecklistProgress } from "@/task-checklist/workspace-progress";
 import { formatChecklistProgressDetail } from "@/task-checklist/progress-flower";
 import { SIDEBAR_OPTIONAL_MARKS_WIDTH, useSidebarWidth } from "./sidebar-width";
+import { sidebarTrailingActionStyles, useSidebarRowActionFill } from "./trailing-actions";
 import { useSidebarActionSize } from "./use-sidebar-action-size";
 import { SidebarWorkspaceMenuTrigger } from "./workspace-menu-reveal";
 import { useTranslation } from "react-i18next";
@@ -691,15 +692,23 @@ export function SidebarWorkspaceMenu({
   onOpenChange,
 }: SidebarWorkspaceMenuProps) {
   const actionSize = useSidebarActionSize();
+  // Laid over a row's end, the button fills the row's height as a thread's own menu does there.
+  const fillRow = useSidebarRowActionFill();
   const actionStyle = useMemo(
-    () => [
-      styles.trigger,
-      styles.backdrop(backdrop),
-      styles.triggerHoverable,
-      actionSize && styles.alignedTrigger,
-      actionSize,
-    ],
-    [actionSize, backdrop],
+    () =>
+      fillRow
+        ? [
+            sidebarTrailingActionStyles.kebabFullHeight,
+            sidebarTrailingActionStyles.kebabFullHeightEdge,
+          ]
+        : [
+            styles.trigger,
+            styles.backdrop(backdrop),
+            styles.triggerHoverable,
+            actionSize && styles.alignedTrigger,
+            actionSize,
+          ],
+    [actionSize, backdrop, fillRow],
   );
   const { t } = useTranslation();
   const workspaceTarget = useMemo<WorkspaceLabelTarget | null>(

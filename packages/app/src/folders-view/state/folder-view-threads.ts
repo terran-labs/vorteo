@@ -29,6 +29,8 @@ export interface FolderSidebarThread extends FolderViewThread {
   row: WorkspaceThreadRow;
   /** What waits for the owner in this thread and in every thread under it. */
   ownerWait?: number;
+  /** Since when the oldest question among them has waited; null when only approvals wait. */
+  ownerWaitSince?: string | null;
 }
 
 interface FolderSidebarThreadsInput {
@@ -116,6 +118,7 @@ export function toFolderSidebarThreads({
         workspaceId,
         row: startedThreadsReadDone ? rowForStarted(row, agent, agents) : row,
         ownerWait: ownerWaitTotal(waits.get(agent.id)?.withDescendants),
+        ownerWaitSince: waits.get(agent.id)?.withDescendants.oldestAskedAt ?? null,
       });
     }
   }

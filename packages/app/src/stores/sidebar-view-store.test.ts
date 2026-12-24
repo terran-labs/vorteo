@@ -6,7 +6,7 @@ import {
   migrateSidebarViewState,
   openThreadSection,
   SIDEBAR_UNLABELLED_LABEL_KEY,
-  toggleThreadSection,
+  showThreadSection,
   useSidebarViewStore,
 } from "./sidebar-view-store";
 
@@ -307,7 +307,7 @@ it("retains the manual sorting preference on reload", () => {
   expect(migrateSidebarViewState({ workspaceSort: "manual" }).workspaceSort).toBe("manual");
 });
 
-it("keeps exactly one thread section open, whatever was saved and whichever heading is pressed", () => {
+it("keeps exactly one thread list chosen, whatever was saved and whichever option is pressed", () => {
   const merge = useSidebarViewStore.persist.getOptions().merge!;
   const openAfterLoading = (saved: unknown) =>
     openThreadSection(merge(saved, useSidebarViewStore.getState()).groupMode);
@@ -319,13 +319,9 @@ it("keeps exactly one thread section open, whatever was saved and whichever head
   }
 
   const open = () => openThreadSection(useSidebarViewStore.getState().groupMode);
-  // Each heading opens its own section when folded, and hands over to the other when open.
-  toggleThreadSection("active");
-  expect(open()).toBe("active");
-  toggleThreadSection("active");
-  expect(open()).toBe("all");
-  toggleThreadSection("all");
-  expect(open()).toBe("active");
-  toggleThreadSection("all");
-  expect(open()).toBe("all");
+  // Pressing the chosen option again leaves it chosen.
+  for (const section of ["active", "active", "all", "all"] as const) {
+    showThreadSection(section);
+    expect(open()).toBe(section);
+  }
 });

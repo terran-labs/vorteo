@@ -270,7 +270,12 @@ const FolderListRow = memo(function FolderListRow({
     row:
       row.state === own.state && openQuestions === own.openQuestions
         ? own
-        : { ...own, state: row.state, openQuestions },
+        : {
+            ...own,
+            state: row.state,
+            openQuestions,
+            questionsSince: row.fold === "folded" ? row.thread.ownerWaitSince : own.questionsSince,
+          },
     pinned: row.pinned,
     isDragging,
     open: row.open,

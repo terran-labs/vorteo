@@ -1,5 +1,6 @@
 import { isMigratedFromDevAgent } from "@getpaseo/protocol/agent-labels";
 import { describe, expect, it } from "vitest";
+import { oldestOwnerWait } from "@/open-questions/long-wait";
 import { openQuestionCount } from "@/open-questions/model";
 import type { Agent } from "@/stores/session-store";
 import { isWorkspaceRootAgent } from "@/subagents/policies";
@@ -858,6 +859,7 @@ function referenceThreadRow(thread: Agent, working: ReadonlySet<string>): Worksp
     title: thread.title ?? null,
     state: showsReviewWait(bucket, reviewSteps) ? "waiting" : bucket,
     openQuestions: openQuestionCount(thread.questions),
+    questionsSince: oldestOwnerWait(thread.questions),
     enteredAt: thread.attentionTimestamp ?? thread.updatedAt,
     migratedFromDev: isMigratedFromDevAgent(thread),
   };

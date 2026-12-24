@@ -8,6 +8,7 @@ import { useVortonTouch } from "@/vorton-touch";
 import { memo, useCallback, useMemo } from "react";
 import { Text, View, type GestureResponderEvent } from "react-native";
 import { useTranslation } from "react-i18next";
+import { useIsDockedChrome } from "@/appearance/shape";
 import { router, usePathname, type Href } from "expo-router";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { ArrowRight } from "lucide-react-native";
@@ -66,7 +67,7 @@ function factoryProjectName(session: SessionSnapshot | undefined, projectId: str
  * Every Factory on every connected host, read through the same query keys as the project cards
  * and the overview, so the caches are shared and nothing is read twice.
  */
-function useAllFactories(collapsed: boolean) {
+export function useAllFactories(collapsed: boolean) {
   const active = useRetainedPanelActive();
   const queryClient = useQueryClient();
   const plugins = useInstalledPlugins();
@@ -156,42 +157,58 @@ function useAllFactories(collapsed: boolean) {
     ],
     [lists, queues],
   );
-  const retry = useCallback(
-    (event: GestureResponderEvent) => {
-      event.stopPropagation();
-      void Promise.all(errors.map((queue) => queue.refetch()));
-    },
-    [errors],
-  );
+  const refetchFailed = useCallback(() => {
+    void Promise.all(errors.map((query) => query.refetch()));
+  }, [errors]);
   const visible = factoryPlugins.length > 0 && (factories.length > 0 || errors.length > 0);
   const degraded = queues.map((query) => query.data?.degraded).find(Boolean);
-  return { factories, errors, retry, visible, degraded };
+  // The page also opens where a host's Factories could not be read.
+  const serverId = factories[0]?.serverId ?? factoryPlugins[0]?.serverId ?? null;
+  return { factories, errors, refetchFailed, visible, degraded, serverId };
 }
 
-/** A three-line global pipeline summary. The whole block opens the overview. */
+interface AllFactoriesSectionProps {
+  mainSidebar?: boolean;
+  focused?: boolean;
+  onBeforeNavigate?: () => void;
+}
+
+/**
+ * The Factories at the top of a docked frame's list. A floating frame has a page row for them
+ * instead, which stays whichever thread list is chosen.
+ */
 export const AllFactoriesSection = memo(function AllFactoriesSection({
   mainSidebar = true,
   focused = false,
   onBeforeNavigate,
-}: {
-  mainSidebar?: boolean;
-  focused?: boolean;
-  onBeforeNavigate?: () => void;
-}) {
+}: AllFactoriesSectionProps) {
+  const docked = useIsDockedChrome();
+  if (!docked || !mainSidebar || focused) return null;
+  return <AllFactoriesSummary onBeforeNavigate={onBeforeNavigate} />;
+});
+
+/** A three-line global pipeline summary. The whole block opens the overview. */
+function AllFactoriesSummary({ onBeforeNavigate }: { onBeforeNavigate?: () => void }) {
   const { t } = useTranslation();
-  const { factories, errors, retry, visible, degraded } = useAllFactories(false);
+  const { factories, errors, refetchFailed, visible, degraded, serverId } = useAllFactories(false);
+  const retry = useCallback(
+    (event: GestureResponderEvent) => {
+      event.stopPropagation();
+      refetchFailed();
+    },
+    [refetchFailed],
+  );
   const density = useSidebarRowDensity();
   const touch = useVortonTouch();
   const aggregate = useMemo(() => aggregateFactories(factories), [factories]);
   const pipeline = useMemo(() => factoryPipelineCounts(aggregate.issues), [aggregate.issues]);
-  const firstServerId = factories[0]?.serverId ?? null;
   const routeTarget = factoryOverviewPathTarget(usePathname());
   const openOverview = useCallback(() => {
-    if (!firstServerId) return;
+    if (!serverId) return;
     onBeforeNavigate?.();
-    router.navigate(allFactoriesOverviewRoute(firstServerId) as Href);
-  }, [firstServerId, onBeforeNavigate]);
-  if (!mainSidebar || focused || !visible) return null;
+    router.navigate(allFactoriesOverviewRoute(serverId) as Href);
+  }, [onBeforeNavigate, serverId]);
+  if (!visible) return null;
   const summary = factorySummaryState(factories);
   const anyQueue = summary.hasQueue;
   const selected = routeTarget !== null && routeTarget.projectId === null;
@@ -246,7 +263,7 @@ export const AllFactoriesSection = memo(function AllFactoriesSection({
       ) : null}
     </View>
   );
-});
+}
 
 const calmColor = (theme: Theme) => ({ color: theme.colors.foregroundExtraMuted });
 const ThemedArrowRight = withUnistyles(ArrowRight);
