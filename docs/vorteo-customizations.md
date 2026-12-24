@@ -1,5 +1,7 @@
 # Vorteo customizations beyond Paseo
 
+Maintenance review (2026-12-24): Scope: the published configuration schema, regenerated from the daemon's schema. It now lists the optional `delegation` field of a saved profile, which the profile schema gained earlier without the file being regenerated. Nothing the daemon accepts or refuses changes. No wire change and no inventory entry affected. README is unchanged.
+
 Maintenance review (2026-12-24): follow-ups to the Build queue row. The row no longer counts jobs on a computer that stopped answering, a line break in a thread's title no longer reaches the spoken Go to thread label, and the expanded Questions window keeps the size main already gives it.
 
 Maintenance review (2026-12-24): Scope: `use-recent-history.ts`, the Hour view's query. Its disconnected-host error used fixed English text, which the translation guard in `resources.test.ts` refuses; it now uses the existing `workspace.terminal.hostDisconnected` text. The query runs only while a host is connected, and the view does not show the error, so nothing visible changes. No new strings, no wire change and no inventory entry affected. README is unchanged.
