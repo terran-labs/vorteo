@@ -423,10 +423,16 @@ test("restore refuses a detached installer dispatched during the safety snapshot
   mkdirSync(deployment.hostHome!, { recursive: true });
   mkdirSync(installation.config.stateDir, { recursive: true });
   const launched = path.join(root, "installer-command.json");
-  touch(
-    path.join(deployment.sourceDirectory, "scripts/installer/main.mjs"),
-    `import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(launched)}, JSON.stringify(process.argv.slice(2))); `,
-  );
+  // Both have an installer. The source checkout's stays as old as its last checkout, so the
+  // coordinator's own release must be the one that runs.
+  for (const [directory, engine] of [
+    [deployment.sourceDirectory, "source checkout"],
+    [installation.release, "release"],
+  ])
+    touch(
+      path.join(directory, "scripts/installer/main.mjs"),
+      `import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(launched)}, JSON.stringify([${JSON.stringify(engine)}, ...process.argv.slice(2)])); `,
+    );
   const tag = "release-26.11.3002";
   const commit = "4".repeat(40);
   const rt = runtime([], installation, async (_command, args) => {
@@ -456,7 +462,10 @@ test("restore refuses a detached installer dispatched during the safety snapshot
     upgrades.decide(pending.id, pending.revision, "approve");
     await upgrades.drain();
     await expect.poll(() => existsSync(launched)).toBe(true);
-    expect(JSON.parse(readFileSync(launched, "utf8"))).toContain("host-release");
+    expect(JSON.parse(readFileSync(launched, "utf8")).slice(0, 2)).toEqual([
+      "release",
+      "host-release",
+    ]);
     const journal = JSON.parse(
       readFileSync(path.join(installation.config.stateDir, "upgrades/journal.json"), "utf8"),
     );
