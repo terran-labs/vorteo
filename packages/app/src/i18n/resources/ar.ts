@@ -1327,7 +1327,10 @@ export const ar: TranslationResources = {
     header: {
       actions: {
         workspaceActions: "إجراءات Workspace",
+        workspaceTools: "أدوات Workspace",
         workspaceActionsUnhealthy: "إجراءات Workspace، توجد خدمة غير سليمة",
+        workspaceActionsRunning: "إجراءات Workspace، يوجد سكربت قيد التشغيل",
+        workspaceActionsChanged: "إجراءات Workspace، توجد ملفات تم تغييرها",
         newAgent: "محادثة جديدة",
         newTerminal: "محطة جديدة",
         newBrowser: "علامة تبويب متصفح جديدة",

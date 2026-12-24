@@ -1348,7 +1348,10 @@ export const ru: TranslationResources = {
     header: {
       actions: {
         workspaceActions: "Действия с рабочим пространством",
+        workspaceTools: "Инструменты рабочего пространства",
         workspaceActionsUnhealthy: "Действия с рабочим пространством, есть неисправный сервис",
+        workspaceActionsRunning: "Действия с рабочим пространством, выполняется скрипт",
+        workspaceActionsChanged: "Действия с рабочим пространством, есть изменённые файлы",
         newAgent: "Новая беседа",
         newTerminal: "Новый терминал",
         newBrowser: "Новая вкладка браузера",

@@ -17,8 +17,10 @@ import type {
 export const LANE_HEIGHT = 18;
 /** A row is this tall, with the lane centred in it, so one row's now line meets the next row's. */
 export const LANE_ROW_HEIGHT = 30;
+/** A row whose trailing text takes two lines, and the lane that fills more of it. */
+export const TALL_LANE_ROW_HEIGHT = 44;
+const TALL_LANE_HEIGHT = 26;
 export const MINI_LANE_HEIGHT = 15;
-const LANE_MARGIN = (LANE_ROW_HEIGHT - LANE_HEIGHT) / 2;
 const HATCH_STEP = 5;
 
 interface LaneColors {
@@ -275,6 +277,11 @@ function unknownPast({
   );
 }
 
+/** The room above and below a row's lane; a mini lane has none. */
+function laneMargin(mini: boolean, rowHeight: number | undefined, height: number): number {
+  return mini ? 0 : ((rowHeight ?? LANE_ROW_HEIGHT) - height) / 2;
+}
+
 function LaneArt({
   runway,
   past,
@@ -289,6 +296,7 @@ function LaneArt({
   burstNotch,
   range = FULL_RANGE,
   pastUnknown = false,
+  rowHeight,
 }: {
   runway: Runway;
   /** Recorded levels behind now; drawn only on a lane whose now is not its left edge. */
@@ -313,12 +321,14 @@ function LaneArt({
   models?: readonly Pick<ModelLimitLane, "family" | "runway">[];
   /** Optional short-window burst dip (e.g. 5h) shown at the left edge when tighter than weekly. */
   burstNotch?: BurstNotch | null;
+  /** The height of the row the lane sits in, which the now line and the day lines fill. */
+  rowHeight?: number;
 }) {
   const clipId = `lane${useId().replace(/[^a-zA-Z0-9]/g, "")}`;
   // The theme mapping supplies the colours; a host without it has nothing to draw with.
   if (!colors) return null;
   // A row's lane has room above and below it, which only the now line and the day lines cross.
-  const margin = mini ? 0 : LANE_MARGIN;
+  const margin = laneMargin(mini, rowHeight, height);
   const meterWidth = mini ? 2 : 3;
   const lineWidth = mini ? 1.15 : 1.4;
   const step = mini ? 3.4 : HATCH_STEP;
@@ -693,6 +703,7 @@ export const RunwayLane = memo(function RunwayLane({
   burstNotch,
   range,
   pastNote,
+  tall = false,
 }: {
   runway: Runway;
   past?: readonly RunwayPastPoint[];
@@ -708,6 +719,8 @@ export const RunwayLane = memo(function RunwayLane({
    * half has room for them and as hatching where it does not; never a flat line.
    */
   pastNote?: string | null;
+  /** A taller lane in a taller row, for rows whose text beside the lane takes two lines. */
+  tall?: boolean;
 }) {
   const [width, setWidth] = useState(0);
   const measure = useCallback((event: LayoutChangeEvent) => {
@@ -716,7 +729,7 @@ export const RunwayLane = memo(function RunwayLane({
   const noteFits = width * origin >= PAST_NOTE_MIN_WIDTH;
   return (
     <View
-      style={styles.lane}
+      style={tall ? styles.laneTall : styles.lane}
       onLayout={measure}
       accessibilityRole="image"
       accessibilityLabel={label}
@@ -728,7 +741,8 @@ export const RunwayLane = memo(function RunwayLane({
           past={past}
           origin={origin}
           width={width}
-          height={LANE_HEIGHT}
+          height={tall ? TALL_LANE_HEIGHT : LANE_HEIGHT}
+          rowHeight={tall ? TALL_LANE_ROW_HEIGHT : LANE_ROW_HEIGHT}
           ticks={ticks}
           testID={testID}
           models={models}
@@ -974,6 +988,7 @@ export function LaneSwatch({ sample }: { sample: LaneSample }) {
 
 const styles = StyleSheet.create((theme) => ({
   lane: { height: LANE_ROW_HEIGHT },
+  laneTall: { height: TALL_LANE_ROW_HEIGHT },
   // No space beneath: the head under "Now" meets the first row's line.
   axis: { height: 16 },
   axisText: {

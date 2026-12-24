@@ -36,6 +36,7 @@ import {
   type OpenSharedPluginForm,
   type SharedPluginSourceKind,
 } from "./shared-plugin-form-model";
+import { pollingInterval } from "@/runtime/polling";
 
 const SOURCE_KINDS: SegmentedControlOption<SharedPluginSourceKind>[] = [
   { value: "managed", label: "Git or npm" },
@@ -165,7 +166,7 @@ function PluginEnvironment({
     enabled: Boolean(client && connected && supported),
     dataShape: "list",
     staleTimeMs: 1000,
-    refetchInterval: 5000,
+    refetchInterval: pollingInterval({ activeMs: 5000, idleMs: 60_000 }),
   });
   const reportActionError = useReportActionError();
   const reload = useMutation({

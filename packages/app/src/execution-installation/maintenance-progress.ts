@@ -1,5 +1,6 @@
 import type { RestartJob, RestartSummary } from "@getpaseo/protocol/execution-installation";
 import type { MaintenanceServiceView } from "@getpaseo/protocol/maintenance-service-status";
+import { onOneLine } from "@/utils/one-line";
 import { jobOwnerState, restartOwnerState } from "./owner-waiting";
 
 /**
@@ -476,9 +477,11 @@ export function estimateLine(operation: MaintenanceOperation): string {
 }
 
 /** The threads a turn hold waits for, by title where the owner can open them. */
-export function blockersLine(operation: MaintenanceOperation): string | null {
+export function blockersLine(operation: Pick<MaintenanceOperation, "blockers">): string | null {
   if (operation.blockers.length === 0) return null;
-  const named = operation.blockers.flatMap((blocker) => (blocker.title ? [blocker.title] : []));
+  const named = operation.blockers.flatMap((blocker) =>
+    blocker.title ? [onOneLine(blocker.title)] : [],
+  );
   const others = operation.blockers.length - named.length;
   const parts = [...named];
   if (others > 0) parts.push(`${others} other ${others === 1 ? "thread" : "threads"}`);

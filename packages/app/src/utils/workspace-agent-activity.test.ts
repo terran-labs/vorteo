@@ -10,6 +10,7 @@ import {
   buildWorkspaceThreadRows,
   deriveThreadStateBucket,
   sameWorkspaceThreadRows,
+  threadStatusState,
   type WorkspaceThreadRow,
 } from "./workspace-agent-activity";
 
@@ -569,7 +570,38 @@ describe("workspace thread rows", () => {
       const rows = buildWorkspaceThreadRows(agents, "w");
       expect(rows).toHaveLength(1);
       expect(rows[0]?.state).toBe(state);
+      // A tab, the command palette and the link to a parent show the line's state.
+      expect(threadStatusState(agents, thread)).toBe(state);
     });
+  });
+
+  it("gives a thread without a line the same state by itself", () => {
+    const idle = { id: "t", workspaceId: "w", updatedAt: "2026-01-01T00:01:00.000Z" };
+    const openTask = { id: "t1", text: "Ship", status: "pending", completed: false } as const;
+    const parent = agent({ ...idle, id: "parent" });
+    const helper = agent({ ...idle, parentAgentId: "parent", tasks: [openTask] });
+    const agents = new Map([parent, helper].map((entry) => [entry.id, entry]));
+    expect(threadStatusState(agents, helper)).toBe("unfinished");
+    // Marked running without a live turn, and opened from its details only.
+    const stale = agent({
+      ...idle,
+      id: "stale",
+      status: "running",
+      turn: { phase: "idle", cancellationRequestId: null },
+    });
+    expect(threadStatusState(agents, stale)).toBe("done");
+  });
+
+  it("shows a thread as working while a message to it is on its way", () => {
+    const at = { workspaceId: "w", updatedAt: "2026-01-01T00:01:00.000Z" };
+    const openTask = { id: "t1", text: "Ship", status: "pending", completed: false } as const;
+    const unfinished = agent({ ...at, id: "unfinished", tasks: [openTask] });
+    const stopped = agent({ ...at, id: "stopped", status: "error" });
+    const asking = agent({ ...at, id: "asking", pendingPermissionCount: 1 });
+    const agents = new Map([unfinished, stopped, asking].map((entry) => [entry.id, entry]));
+    expect(threadStatusState(agents, unfinished, true)).toBe("running");
+    expect(threadStatusState(agents, stopped, true)).toBe("running");
+    expect(threadStatusState(agents, asking, true)).toBe("needs_input");
   });
 
   it("shows a thread held at a usage limit as held, never as failed, with its reset", () => {

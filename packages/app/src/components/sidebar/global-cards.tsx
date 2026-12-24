@@ -2,6 +2,7 @@ import { useCallback, useContext, useLayoutEffect, useMemo, useState } from "rea
 import { View, useWindowDimensions } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { useShallow } from "zustand/shallow";
+import { SidebarBuildQueueRow } from "@/build-queue/sidebar-row";
 import { GlobalOpenQuestionsCard } from "@/open-questions/global-card";
 import { GlobalLivePreviewsCard } from "@/previews/global-live-previews-card";
 import { usePanelStore } from "@/stores/panel-store";
@@ -39,8 +40,10 @@ function updateHeightMap(
  *
  * The global sections at the top of the sidebar footer block, inside the navigation card between
  * the workspace list and the footer rows. Each section hides itself, with its rule, while it has
- * nothing to show, so an idle installation keeps the full list. A rule follows the sections only
- * while the last one is open, where it clips that section's scrolling body.
+ * nothing to show, so an idle installation keeps the full list. The Build queue comes first, next
+ * to the page rows: it opens its page instead of folding, so it never needs a cut line. A rule
+ * follows the sections only while the last one is open, where it clips that section's scrolling
+ * body.
  */
 export function SidebarGlobalCards({ onBeforeNavigate }: { onBeforeNavigate?: () => void }) {
   const { height: windowHeight } = useWindowDimensions();
@@ -54,6 +57,7 @@ export function SidebarGlobalCards({ onBeforeNavigate }: { onBeforeNavigate?: ()
     (height: number) => setTrailingHeight(Math.max(0, Math.ceil(height))),
     [],
   );
+  const [buildQueueShown, setBuildQueueShown] = useState(false);
   const [draggedHeights, setDraggedHeights] = useState<HeightByKind>({});
   const [contentHeights, setContentHeights] = useState<HeightByKind>({});
   const [bodyShares, setBodyShares] = useState<HeightByKind>({});
@@ -110,14 +114,17 @@ export function SidebarGlobalCards({ onBeforeNavigate }: { onBeforeNavigate?: ()
     () => GLOBAL_CARD_KINDS.filter((_kind, index) => expandedFlags[index]),
     [expandedFlags],
   );
+  // A row that opens a page takes the same room as a folded section's header.
+  const shownCount = shown.size + Number(buildQueueShown);
+  const updateHeight = trailingContentShown ? trailingHeight : 0;
   const totalBodyBudget = useMemo(
     () =>
       computeGlobalCardBudget({
         sidebarHeight,
-        shownCount: shown.size,
-        trailingHeight: trailingContentShown ? trailingHeight : 0,
+        shownCount,
+        trailingHeight: updateHeight,
       }),
-    [shown.size, sidebarHeight, trailingContentShown, trailingHeight],
+    [shownCount, sidebarHeight, updateHeight],
   );
   const allocations = useMemo(
     () =>
@@ -177,7 +184,7 @@ export function SidebarGlobalCards({ onBeforeNavigate }: { onBeforeNavigate?: ()
   const endRuleShown = last ? scrolling.has(last) : false;
   const reportShown = useReportSectionsShown();
   const reportEndRuleShown = useReportSectionsEndRuleShown();
-  const anyShown = shown.size > 0 || trailingContentShown;
+  const anyShown = shown.size > 0 || buildQueueShown || trailingContentShown;
   useLayoutEffect(() => {
     reportShown?.(anyShown);
   }, [anyShown, reportShown]);
@@ -189,6 +196,10 @@ export function SidebarGlobalCards({ onBeforeNavigate }: { onBeforeNavigate?: ()
   return (
     <GlobalCardLayoutContext.Provider value={layout}>
       <View style={styles.stack} testID="sidebar-global-cards">
+        <SidebarBuildQueueRow
+          onBeforeNavigate={onBeforeNavigate}
+          onShownChange={setBuildQueueShown}
+        />
         {/* A docked frame keeps pins in the list. */}
         {docked ? null : <GlobalPinnedCard onBeforeNavigate={onBeforeNavigate} />}
         <GlobalLivePreviewsCard onBeforeNavigate={onBeforeNavigate} />

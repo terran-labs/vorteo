@@ -1309,7 +1309,10 @@ export const ja: TranslationResources = {
     header: {
       actions: {
         workspaceActions: "ワークスペースアクション",
+        workspaceTools: "ワークスペースツール",
         workspaceActionsUnhealthy: "ワークスペースアクション、異常なサービスがあります",
+        workspaceActionsRunning: "ワークスペースアクション、スクリプトを実行中です",
+        workspaceActionsChanged: "ワークスペースアクション、変更されたファイルがあります",
         newAgent: "新しいスレッド",
         newTerminal: "新しいターミナル",
         newBrowser: "新しいブラウザタブ",

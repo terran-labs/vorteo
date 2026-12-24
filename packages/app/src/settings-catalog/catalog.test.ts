@@ -252,7 +252,7 @@ it("groups the 12 sections across 4 plain-English groups and preserves legacy li
     ["This Device", "Appearance"],
     ["This Device", "Chat & Input"],
     ["This Device", "Host Connection"],
-    ["System", "About & Help"],
+    ["System", "Help & About"],
     ["System", "Host & Updates"],
     ["System", "Development"],
   ]);

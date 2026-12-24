@@ -30,7 +30,7 @@ import { AccountOrderBox } from "./account-order-box";
 import { accountOrderLine, topOfQuotaList } from "./account-order-line";
 import { bestChoice, rankedRows, type BestChoice, type RankedAccount } from "./best-account";
 import { useAccountOrderStatus } from "./use-account-order";
-import { deriveAccountMultiLimit, shortWindowTag } from "./multi-limit";
+import { burstWindowTag, deriveAccountMultiLimit } from "./multi-limit";
 import { MultiLimitBadges, NextAccountBadge } from "./multi-limit-badges";
 import { providerConnectionAction } from "./connection-action";
 import { formatAmount } from "./format";
@@ -56,7 +56,7 @@ import {
   type DayTick,
   type LaneLabel,
 } from "./runway";
-import { DayAxis, LANE_ROW_HEIGHT, RunwayLane } from "./runway-lane";
+import { DayAxis, LANE_ROW_HEIGHT, RunwayLane, TALL_LANE_ROW_HEIGHT } from "./runway-lane";
 import { useIsStrataTheme } from "@/styles/use-is-strata-theme";
 import { usageTone } from "./tone";
 import { useRecentHistoryAccounts } from "./use-recent-history";
@@ -91,11 +91,13 @@ const CARET_GAP = 4;
 const CARET_ROOM = ICON_SIZE.sm + CARET_GAP;
 /** A reset-expiry hourglass and the space before it, at the far right of every row. */
 const EXPIRY_ICON = 11;
-const EXPIRY_SLOT = EXPIRY_ICON + 4;
+const EXPIRY_SLOT = EXPIRY_ICON + 10;
+/** Room before the name in a two-line row, so it does not sit against the hover fill's edge. */
+const NAME_LEAD = 6;
 /** The list width from which a row has room to say what comes next beside the reading. */
 const ROOMY_WIDTH = 420;
-/** The list width from which what comes next gets room to be said whole. */
-const WIDE_WIDTH = 640;
+/** The trailing column of a two-line row: the reading, and under it what comes next. */
+const TWO_LINE_TRAIL = 132;
 const NO_RECENT_NOTE = "No recent readings";
 const COARSE_NOTE =
   "This Host sends readings far apart, so the last 3 hours are approximate until it is updated.";
@@ -108,9 +110,10 @@ const NEXT_WIDTH = 172;
  * A row's fixed columns. The name and the trailing text never size to their content, so every
  * row's lane spans the same stretch and sits under the one axis.
  *
- * Every theme but Strata's keeps one line per account: a short name column and the nearest
- * thing ahead. The Strata plugin's themes show the whole name on up to two lines and every reset
- * time, and a narrow list there gives the name a line of its own above the lane.
+ * Every theme but Strata's keeps one row per account: a short name column, and a narrow trailing
+ * column with the reading over the nearest thing ahead, in a row tall enough for both lines. The
+ * Strata plugin's themes show the whole name on up to two lines and every reset time, and a
+ * narrow list there gives the name a line of its own above the lane.
  */
 interface RowColumns {
   /** The Strata layout: whole names and every reset time. */
@@ -119,6 +122,11 @@ interface RowColumns {
   roomy: boolean;
   /** Whole-name rows without that room: the name above the lane, the times below it. */
   stacked: boolean;
+  /** The reading with what comes next under it, in a taller row. */
+  twoLine: boolean;
+  row: ViewStyle;
+  /** The room before a row's name, inside the name column. */
+  nameLead: ViewStyle;
   name: ViewStyle;
   trail: ViewStyle;
   axis: ViewStyle;
@@ -127,18 +135,20 @@ interface RowColumns {
 }
 
 /** The name and trailing columns of one layout, before the arrow and the hourglass are added. */
-function columnSizes(wholeNames: boolean, roomy: boolean, wide: boolean) {
+function columnSizes(wholeNames: boolean, roomy: boolean) {
   if (wholeNames) return { name: 184, trail: roomy ? NEXT_WIDTH + COLUMN_GAP + 84 : 56 };
   if (!roomy) return { name: 84, trail: 38 };
-  return { name: 104, trail: wide ? 236 : 164 };
+  return { name: 104, trail: TWO_LINE_TRAIL };
 }
 
 function rowColumns(width: number, expirySlot: boolean, wholeNames: boolean): RowColumns {
   // Unmeasured counts as roomy: the popover is, and a narrow host settles a frame later.
   const roomy = width === 0 || width >= (wholeNames ? WHOLE_NAME_ROOMY_WIDTH : ROOMY_WIDTH);
   const stacked = wholeNames && !roomy;
-  const sizes = columnSizes(wholeNames, roomy, width >= WIDE_WIDTH);
-  const name = CARET_ROOM + sizes.name;
+  const twoLine = roomy && !wholeNames;
+  const sizes = columnSizes(wholeNames, roomy);
+  const lead = twoLine ? NAME_LEAD : 0;
+  const name = CARET_ROOM + sizes.name + lead;
   // The hourglass slot is added to every row at once, so the readings stay in one column.
   const trail = sizes.trail + (expirySlot ? EXPIRY_SLOT : 0);
   const beside = trail + COLUMN_GAP + (stacked ? 0 : name + COLUMN_GAP);
@@ -148,6 +158,9 @@ function rowColumns(width: number, expirySlot: boolean, wholeNames: boolean): Ro
     roomy,
     lane,
     stacked,
+    twoLine,
+    row: { minHeight: twoLine ? TALL_LANE_ROW_HEIGHT : LANE_ROW_HEIGHT },
+    nameLead: { paddingLeft: lead },
     name: { width: stacked ? "100%" : name },
     trail: { width: trail },
     axis: {
@@ -471,12 +484,13 @@ function AccountRow({
   const rowToggleStyle = useCallback(
     ({ pressed }: PressableStateCallbackType) => [
       styles.rowToggle,
+      columns.row,
       columns.stacked && styles.rowToggleStacked,
       !reconnectBeside && styles.rowToggleFullBleed,
       styles.rowToggleHoverable,
       pressed && styles.rowTogglePressed,
     ],
-    [columns.stacked, reconnectBeside],
+    [columns.row, columns.stacked, reconnectBeside],
   );
   return (
     <View
@@ -484,7 +498,7 @@ function AccountRow({
       style={taskCardStyles.proseInset}
       testID={`global-quota-account-${account.providerId}`}
     >
-      <View style={styles.row}>
+      <View style={[styles.row, columns.row]}>
         <Pressable
           {...webExpandedProps}
           onPress={toggle}
@@ -494,7 +508,7 @@ function AccountRow({
           accessibilityLabel={`${account.name}, ${summary}${expiryLabel}`}
           testID={`global-quota-toggle-${account.providerId}`}
         >
-          <View style={[styles.nameCell, columns.name]}>
+          <View style={[styles.nameCell, columns.name, columns.nameLead]}>
             <Text style={styles.name} numberOfLines={columns.wholeNames ? 2 : 1}>
               {account.name}
             </Text>
@@ -520,18 +534,20 @@ function AccountRow({
               burstNotch={lane.burstNotch}
               range={lane.range}
               pastNote={lane.pastNote}
+              tall={columns.twoLine}
               testID={`global-quota-lane-${account.providerId}`}
             />
           </View>
           {reconnectBeside ? null : (
             <View style={[styles.trail, columns.trail]}>
-              {columns.roomy ? next : null}
-              <View style={columns.wholeNames ? styles.reading : styles.readingOneLine}>
+              {columns.roomy && !columns.twoLine ? next : null}
+              <View style={readingStyle(columns)}>
                 <MultiLimitBadges
                   reading={multiLimit}
                   compact={!columns.roomy}
                   testIDPrefix={`global-quota-${account.providerId}`}
                 />
+                {columns.twoLine ? next : null}
               </View>
               {expirySlot ? (
                 <ResetExpirySlot
@@ -554,6 +570,12 @@ function AccountRow({
       ) : null}
     </View>
   );
+}
+
+/** The reading's place in the trailing column: alone, beside what comes next, or over it. */
+function readingStyle(columns: RowColumns) {
+  if (columns.twoLine) return styles.readingTwoLine;
+  return columns.wholeNames ? styles.reading : styles.readingOneLine;
 }
 
 /**
@@ -616,16 +638,27 @@ function hourLabels(hour: HourPlot): readonly LaneLabel[] {
 }
 
 /**
- * The nearest thing ahead with its window named in short, "5h resets Thu 2:42 AM" for "5-hour
- * window resets Thu 2:42 AM", so a one-line row's trailing column can say it whole.
+ * The nearest thing ahead with a short window named in short, "5h resets Thu 2:42 AM" for "5-hour
+ * window resets Thu 2:42 AM", so a row's trailing column can say it whole. The weekly allowance
+ * is what a row is about, so its name is dropped: "resets Sat 4:35 PM".
  */
 function nearestOnly(account: QuotaAccount, labels: readonly LaneLabel[]): readonly LaneLabel[] {
   const first = labels[0];
   const next = first?.parts[0];
   if (!first || !next) return [];
   const named = account.windows.find((window) => next.text.startsWith(`${window.label} `));
-  const text = named ? `${shortWindowTag(named)}${next.text.slice(named.label.length)}` : next.text;
+  const text = named ? shortened(named, next.text.slice(named.label.length)) : next.text;
   return [{ ...first, parts: [{ ...next, text }] }];
+}
+
+/** Under the reading in a two-line row; otherwise where the row's layout puts it. */
+function nextPlace<Style>(columns: RowColumns, otherwise: Style) {
+  return columns.twoLine ? styles.nextUnder : otherwise;
+}
+
+function shortened(named: QuotaAccount["windows"][number], rest: string): string {
+  const tag = burstWindowTag(named);
+  return tag ? `${tag}${rest}` : rest.trimStart();
 }
 
 /**
@@ -646,7 +679,7 @@ function ComingNext({
   const beside = columns.roomy;
   const besideStyle = oneLine ? styles.nextOneLine : styles.nextBeside;
   return (
-    <View style={beside ? besideStyle : styles.nextBelow} testID={testID}>
+    <View style={nextPlace(columns, beside ? besideStyle : styles.nextBelow)} testID={testID}>
       {labels.map((label) => (
         <Text
           key={`${label.at}-${label.parts[0]?.text}`}
@@ -1042,6 +1075,9 @@ const styles = StyleSheet.create((theme) => ({
   reading: { flex: 1, minWidth: 0, alignItems: "flex-end" },
   // In a one-line row the reading keeps its size and what comes next takes the rest.
   readingOneLine: { flexShrink: 0 },
+  // The reading over what comes next, both against the row's right edge.
+  readingTwoLine: { flex: 1, minWidth: 0, alignItems: "flex-end", gap: 3 },
+  nextUnder: { maxWidth: "100%" },
   nextBeside: { width: NEXT_WIDTH },
   nextOneLine: { flexShrink: 1, minWidth: 0 },
   nextTextBeside: { textAlign: "right" },

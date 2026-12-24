@@ -20,6 +20,7 @@ interface SidebarCollapsedSectionsState extends CollapsedProjectsState {
   setProjectCollapsed: (projectKey: string, collapsed: boolean) => void;
   setAllProjectsCollapsed: (projectKeys: readonly string[], collapsed: boolean) => void;
   toggleWorkspaceGroupCollapsed: (workspaceGroupKey: string) => void;
+  setAllWorkspaceGroupsCollapsed: (groupKeys: readonly string[], collapsed: boolean) => void;
   togglePinnedCollapsed: () => void;
 }
 
@@ -67,6 +68,22 @@ export const useSidebarCollapsedSectionsStore = create<SidebarCollapsedSectionsS
             },
           });
           return next;
+        }),
+      setAllWorkspaceGroupsCollapsed: (groupKeys, collapsed) =>
+        set((state) => {
+          const changed = groupKeys.filter(
+            (key) => state.collapsedWorkspaceGroupKeys.has(key) !== collapsed,
+          );
+          if (changed.length === 0) return state;
+          const next = new Set(state.collapsedWorkspaceGroupKeys);
+          for (const key of changed) {
+            if (collapsed) next.add(key);
+            else next.delete(key);
+          }
+          recordSidebarChange({
+            collapsedWorkspaceGroups: Object.fromEntries(changed.map((key) => [key, collapsed])),
+          });
+          return { ...state, collapsedWorkspaceGroupKeys: next };
         }),
       togglePinnedCollapsed: () =>
         set((state) => {

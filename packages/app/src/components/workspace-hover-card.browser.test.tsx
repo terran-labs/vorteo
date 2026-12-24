@@ -321,7 +321,7 @@ describe("WorkspaceHoverCardContent sidebar icon parity", () => {
     }
   });
 
-  it("explains the leading mark when the workspace is loading or a project icon is shown", () => {
+  it("explains the leading mark when the workspace is loading or waits for a review", () => {
     const container = document.createElement("div");
     document.body.appendChild(container);
     const root = createRoot(container);
@@ -338,17 +338,14 @@ describe("WorkspaceHoverCardContent sidebar icon parity", () => {
 
       act(() =>
         root.render(
-          <WorkspaceHoverIconRows
-            workspace={makeWorkspace({ statusBucket: "attention" })}
-            showProjectIcon
-          />,
+          <WorkspaceHoverIconRows workspace={makeWorkspace({ statusBucket: "attention" })} />,
         ),
       );
       expect(container.querySelector('[aria-current="true"]')?.getAttribute("data-testid")).toBe(
-        "sidebar-status-key-attention",
+        "sidebar-status-key-waiting",
       );
       expect(
-        container.querySelector('[data-testid="hover-card-icon-status-attention"]'),
+        container.querySelector('[data-testid="hover-card-icon-status-review"]'),
       ).not.toBeNull();
     } finally {
       act(() => root.unmount());

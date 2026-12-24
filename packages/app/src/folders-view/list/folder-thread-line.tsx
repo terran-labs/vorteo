@@ -173,6 +173,11 @@ interface FolderThreadLineProps {
   nested?: boolean;
   /** Present when threads are drawn under this one. */
   parent?: FolderThreadParent;
+  /**
+   * False where the line stands away from the threads under it, as in the Pinned section: it still
+   * counts them, and nothing folds out.
+   */
+  foldsOut?: boolean;
   /** The line's hover-revealed ⋮ actions menu, given the title and lifted open state. */
   renderMenu?: (title: string, state: FolderThreadMenuState) => ReactNode;
   /** Optional shared right-click context menu matching the hover ⋮ menu. */
@@ -402,13 +407,14 @@ function FloatingFolderThreadLine({
   workspace,
   nested = true,
   parent,
+  foldsOut = true,
   onBeforeNavigate,
   renderMenu,
   renderContextMenu,
 }: FolderThreadLineProps) {
   const { t } = useTranslation();
   const touch = useVortonTouch();
-  const fold = useThreadFold(parent);
+  const fold = useThreadFold(foldsOut ? parent : undefined);
   const parentKey = parent?.threadKey ?? null;
   const compact = useIsCompactFormFactor();
   const [menuOpen, setMenuOpen] = useState(false);

@@ -59,13 +59,13 @@ function workspaceAgentStatus(agent: Agent): Agent["status"] {
 }
 
 /**
- * The state one thread is shown in by itself: its tab, and its line when a workspace's threads are
- * folded out in the sidebar. The base per-thread rule lives here so the two start from the same state;
- * the line adds its own sub-agent and task overlays (`threadRow`).
+ * The bucket one thread is in by itself, before what its sub-agents and its checklist add
+ * (`threadState`). A caller that shows a thread takes `threadStatusState`. A turn can be active
+ * before the thread's record says so.
  */
-export function deriveThreadStateBucket(agent: Agent): SidebarStateBucket {
+export function deriveThreadStateBucket(agent: Agent, isTurnActive = false): SidebarStateBucket {
   return deriveSidebarStateBucket({
-    status: workspaceAgentStatus(agent),
+    status: isTurnActive ? "running" : workspaceAgentStatus(agent),
     pendingPermissionCount: agent.pendingPermissions.length,
     requiresAttention: agent.requiresAttention,
     attentionReason: agent.attentionReason,
@@ -138,12 +138,18 @@ export function threadWorkedForBy<
   return current !== subagent && isWorkspaceRootAgent(current, currentParent) ? current : null;
 }
 
-function threadRow(
+/** What other threads say about one: work or a safety stop below it, or a finish it waits for. */
+interface ThreadSurroundings {
+  hasWorkingSubagent: boolean;
+  hasSafetyStopSubagent: boolean;
+  waitsForFinish: boolean;
+}
+
+/** The state a thread is shown in, wherever it is drawn. */
+function threadState(
   agent: Agent,
-  hasWorkingSubagent: boolean,
-  hasSafetyStopSubagent: boolean,
-  waitsForFinish: boolean,
-): WorkspaceThreadRow {
+  { hasWorkingSubagent, hasSafetyStopSubagent, waitsForFinish }: ThreadSurroundings,
+): SidebarStatusKeyState {
   const own = deriveThreadStateBucket(agent);
   let bucket = own;
   if (hasSafetyStopSubagent && own !== "needs_input") {
@@ -153,13 +159,15 @@ function threadRow(
   }
   const tasks = taskState(agent, waitsForFinish);
   // A thread with nothing else to show that waits on its account's reset shows the held clock.
-  const held = bucket === "done" && isUsageLimitHeld(agent);
-  let state: SidebarStatusKeyState = bucket;
+  if (bucket === "done" && isUsageLimitHeld(agent)) return "quota_held";
   // Only an idle row gives way to a confirmed wait; running, needs-input and failed say more.
-  if (tasks === "waiting" && (bucket === "attention" || bucket === "done")) state = "waiting";
-  if (held) state = "quota_held";
+  if (tasks === "waiting" && (bucket === "attention" || bucket === "done")) return "waiting";
   // Open tasks with nothing confirmed to wake the thread. An unread result still reads as Ready.
-  else if (bucket === "done" && tasks === "unfinished") state = "unfinished";
+  if (bucket === "done" && tasks === "unfinished") return "unfinished";
+  return bucket;
+}
+
+function threadRow(agent: Agent, state: SidebarStatusKeyState): WorkspaceThreadRow {
   return {
     agentId: agent.id,
     title: agent.title ?? null,
@@ -167,7 +175,7 @@ function threadRow(
     openQuestions: openQuestionCount(agent.questions),
     migratedFromDev: isMigratedFromDevAgent(agent),
     enteredAt: threadRowEntries.enteredAt(agent.id, state, agent),
-    ...(held
+    ...(state === "quota_held"
       ? { quotaResetsAt: agent.usageLimitHold?.resetsAt ?? null, quotaProvider: agent.provider }
       : {}),
   };
@@ -181,15 +189,17 @@ function compareThreadRows(left: WorkspaceThreadRow, right: WorkspaceThreadRow):
   );
 }
 
-type ThreadRowsByWorkspace = ReadonlyMap<string, readonly WorkspaceThreadRow[]>;
-
-interface ThreadRowIndex {
-  threads: ThreadRowsByWorkspace;
+interface ThreadIndex {
+  rowsByWorkspace: ReadonlyMap<string, readonly WorkspaceThreadRow[]>;
   /** The threads started by another thread of their own workspace, which have no row of their own. */
-  helpers: ThreadRowsByWorkspace;
+  helpersByWorkspace: ReadonlyMap<string, readonly WorkspaceThreadRow[]>;
+  /** The state of every thread in `rowsByWorkspace`. */
+  stateByThread: ReadonlyMap<string, SidebarStatusKeyState>;
+  /** Threads that wait for one they started to finish. */
+  waitingCreators: ReadonlySet<string>;
 }
 
-const threadRowIndexes = new WeakMap<ReadonlyMap<string, Agent>, ThreadRowIndex>();
+const threadIndexes = new WeakMap<ReadonlyMap<string, Agent>, ThreadIndex>();
 
 function addToWorkspace(byWorkspace: Map<string, Agent[]>, workspaceId: string, agent: Agent) {
   const list = byWorkspace.get(workspaceId);
@@ -199,16 +209,16 @@ function addToWorkspace(byWorkspace: Map<string, Agent[]>, workspaceId: string, 
 
 /*
  * Every workspace row in the sidebar asks for its threads: the count on the row, the lines under
- * it and the hover card. Building rows per workspace walked the host's whole agent map once per
- * asker whenever any agent changed, so a title edit cost one walk for each of them. Walk the
- * map once and keep every workspace's rows until the store replaces the map; the weak key drops
- * a replaced host's rows with its map.
+ * it and the hover card; a tab asks for its thread's state. Building rows per workspace walked the
+ * host's whole agent map once per asker whenever any agent changed, so a title edit cost one walk
+ * for each of them. Walk the map once and keep every workspace's rows until the store replaces the
+ * map; the weak key drops a replaced host's rows with its map.
  *
  * Pending archives are left out of the index on purpose. Each asker holds its own pending set,
  * so keying on it would rebuild the index per asker; `buildWorkspaceThreadRows` filters instead.
  */
-function threadRowIndex(agents: ReadonlyMap<string, Agent>): ThreadRowIndex {
-  const cached = threadRowIndexes.get(agents);
+function threadIndexOf(agents: ReadonlyMap<string, Agent>): ThreadIndex {
+  const cached = threadIndexes.get(agents);
   if (cached) return cached;
   const threads = new Map<string, Agent[]>();
   const helpers = new Map<string, Agent[]>();
@@ -246,35 +256,60 @@ function threadRowIndex(agents: ReadonlyMap<string, Agent>): ThreadRowIndex {
       withSafetyStopSubagents.add(thread.id);
     }
   }
-  const threadRows = new Map<string, readonly WorkspaceThreadRow[]>();
+  const rowsByWorkspace = new Map<string, readonly WorkspaceThreadRow[]>();
+  const stateByThread = new Map<string, SidebarStatusKeyState>();
   for (const [workspaceId, workspaceThreads] of threads) {
-    threadRows.set(
-      workspaceId,
-      workspaceThreads
-        .map((agent) =>
-          threadRow(
-            agent,
-            withWorkingSubagents.has(agent.id),
-            withSafetyStopSubagents.has(agent.id),
-            waitingCreators.has(agent.id),
-          ),
-        )
-        .sort(compareThreadRows),
-    );
+    const rows = workspaceThreads.map((agent) => {
+      const state = threadState(agent, {
+        hasWorkingSubagent: withWorkingSubagents.has(agent.id),
+        hasSafetyStopSubagent: withSafetyStopSubagents.has(agent.id),
+        waitsForFinish: waitingCreators.has(agent.id),
+      });
+      stateByThread.set(agent.id, state);
+      return threadRow(agent, state);
+    });
+    rowsByWorkspace.set(workspaceId, rows.sort(compareThreadRows));
   }
   // A helper's row shows its own state: the threads under it have rows of their own beside it.
-  const helperRows = new Map<string, readonly WorkspaceThreadRow[]>();
+  const helpersByWorkspace = new Map<string, readonly WorkspaceThreadRow[]>();
   for (const [workspaceId, workspaceHelpers] of helpers) {
-    helperRows.set(
-      workspaceId,
-      workspaceHelpers
-        .map((agent) => threadRow(agent, false, false, waitingCreators.has(agent.id)))
-        .sort(compareThreadRows),
+    const rows = workspaceHelpers.map((agent) =>
+      threadRow(
+        agent,
+        threadState(agent, {
+          hasWorkingSubagent: false,
+          hasSafetyStopSubagent: false,
+          waitsForFinish: waitingCreators.has(agent.id),
+        }),
+      ),
     );
+    helpersByWorkspace.set(workspaceId, rows.sort(compareThreadRows));
   }
-  const index = { threads: threadRows, helpers: helperRows };
-  threadRowIndexes.set(agents, index);
+  const index = { rowsByWorkspace, helpersByWorkspace, stateByThread, waitingCreators };
+  threadIndexes.set(agents, index);
   return index;
+}
+
+/**
+ * The state one thread is shown in outside its sidebar line: its tab, the command palette, the
+ * link to a parent. It is the line's own state. A sub-agent, whose line shows its own state alone,
+ * and a thread without a line follow the same rule by themselves. `isTurnActive` covers a message
+ * on its way, before the host reports the turn.
+ */
+export function threadStatusState(
+  agents: ReadonlyMap<string, Agent>,
+  agent: Agent,
+  isTurnActive = false,
+): SidebarStatusKeyState {
+  const index = threadIndexOf(agents);
+  const state =
+    index.stateByThread.get(agent.id) ??
+    threadState(agent, {
+      hasWorkingSubagent: false,
+      hasSafetyStopSubagent: false,
+      waitsForFinish: index.waitingCreators.has(agent.id),
+    });
+  return isTurnActive && state !== "needs_input" ? deriveThreadStateBucket(agent, true) : state;
 }
 
 /**
@@ -289,7 +324,7 @@ export function buildWorkspaceThreadRows(
   workspaceId: string,
   pendingArchive: ReadonlySet<string> = NO_PENDING_ARCHIVE,
 ): readonly WorkspaceThreadRow[] {
-  const rows = threadRowIndex(agents).threads.get(workspaceId) ?? NO_THREAD_ROWS;
+  const rows = threadIndexOf(agents).rowsByWorkspace.get(workspaceId) ?? NO_THREAD_ROWS;
   if (pendingArchive.size === 0) return rows;
   return rows.filter((row) => !pendingArchive.has(row.agentId));
 }
@@ -304,7 +339,7 @@ export function buildWorkspaceHelperRows(
   workspaceId: string,
   pendingArchive: ReadonlySet<string> = NO_PENDING_ARCHIVE,
 ): readonly WorkspaceThreadRow[] {
-  const rows = threadRowIndex(agents).helpers.get(workspaceId) ?? NO_THREAD_ROWS;
+  const rows = threadIndexOf(agents).helpersByWorkspace.get(workspaceId) ?? NO_THREAD_ROWS;
   if (pendingArchive.size === 0) return rows;
   return rows.filter((row) => !pendingArchive.has(row.agentId));
 }

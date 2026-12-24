@@ -14,10 +14,7 @@ import { useSessionStore, type Agent } from "@/stores/session-store";
 import { isWorkspaceRootAgent } from "@/subagents/policies";
 import type { SidebarStatusKeyState } from "@/utils/sidebar-agent-state";
 import { openQuestionCount } from "@/open-questions/model";
-import {
-  buildWorkspaceThreadRows,
-  deriveThreadStateBucket,
-} from "@/utils/workspace-agent-activity";
+import { buildWorkspaceThreadRows, threadStatusState } from "@/utils/workspace-agent-activity";
 
 /** Agent label key storing the ISO timestamp when a root thread was pinned. */
 export const THREAD_PINNED_AT_LABEL = "vorteo.pinned-at";
@@ -249,7 +246,7 @@ export function collectPinnedSidebarThreads(input: {
       if (!listed && !isTopLevelThread(agent, agents)) continue;
       const threadRow = listed ?? {
         title: agent.title ?? null,
-        state: deriveThreadStateBucket(agent),
+        state: threadStatusState(agents, agent),
         openQuestions: openQuestionCount(agent.questions),
       };
 

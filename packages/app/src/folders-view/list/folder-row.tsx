@@ -116,8 +116,28 @@ interface FolderRowProps {
   onToggle: () => void;
   /** A press on the name of a Space's folder opens the Space; then only the arrow folds it. */
   onOpen?: () => void;
+  /**
+   * False where the row stands away from what is in the folder, as in the Pinned section: a press
+   * then opens the folder elsewhere, and the row is not one that expands.
+   */
+  foldsOut?: boolean;
+  /** The row stands for what the list shows now, and is lit as the open thread's row is. */
+  selected?: boolean;
+  /** Opens the row's menu on native, where nothing can right click. */
+  onLongPress?: () => void;
   newButton: ReactNode;
   renderMenu?: (state: { open: boolean; onOpenChange: (open: boolean) => void }) => ReactNode;
+}
+
+function folderScrimBackdrop(selected: boolean, menuOpen: boolean): SidebarSurfaceBackdrop {
+  if (selected) return "surfaceSidebarSelected";
+  return menuOpen ? "surfaceSidebar" : "surfaceSidebarHover";
+}
+
+function useIsRowLit(row: { folderId: string; docked: boolean; selected: boolean }): boolean {
+  // Folded, the row stands for the open thread inside it and is lit as that thread's row would be.
+  const holdsOpenThread = useHoldsOpenThread(row.folderId) && row.docked;
+  return holdsOpenThread || row.selected;
 }
 
 export function FolderRow({
@@ -134,6 +154,9 @@ export function FolderRow({
   placeName,
   onToggle,
   onOpen,
+  foldsOut = true,
+  selected = false,
+  onLongPress,
   newButton,
   renderMenu,
 }: FolderRowProps) {
@@ -142,12 +165,11 @@ export function FolderRow({
   const compact = useIsCompactFormFactor();
   const [menuOpen, setMenuOpen] = useState(false);
   const inlineActions = touch || compact || isNative;
-  const scrimBackdrop: SidebarSurfaceBackdrop = menuOpen ? "surfaceSidebar" : "surfaceSidebarHover";
+  const scrimBackdrop = folderScrimBackdrop(selected, menuOpen);
   // Floating, the whole row is one surface and its button fills it. Docked, the button is the row's
   // own box and the controls stand beside it.
   const docked = useIsDockedChrome();
-  // Folded, the row stands for the open thread inside it and is lit as that thread's row would be.
-  const holdsOpenThread = useHoldsOpenThread(folder.id) && docked;
+  const lit = useIsRowLit({ folderId: folder.id, docked, selected });
   const boxStyle = useMemo(
     () => [
       sidebarContainerRowStyles.row,
@@ -155,14 +177,14 @@ export function FolderRow({
       styles.leadingHoverGroup,
       density,
       sidebarIndentStyle(depth),
-      !docked && !touch && styles.rowHoverable,
-      holdsOpenThread && styles.holdsOpenThread,
+      !docked && !touch && !selected && styles.rowHoverable,
+      lit && styles.rowLit,
     ],
-    [density, depth, docked, holdsOpenThread, touch],
+    [density, depth, docked, lit, selected, touch],
   );
   const accessibilityState = useMemo(
-    () => ({ expanded: !collapsed, selected: holdsOpenThread }),
-    [collapsed, holdsOpenThread],
+    () => (foldsOut ? { expanded: !collapsed, selected: lit } : { selected: lit }),
+    [collapsed, foldsOut, lit],
   );
   const [isHovered, setIsHovered] = useState(false);
   const hover = useCallback(() => setIsHovered(true), []);
@@ -224,6 +246,7 @@ export function FolderRow({
       testID={`folder-sidebar-folder-${folder.id}`}
       style={docked ? boxStyle : sidebarContainerRowStyles.main}
       onPress={onOpen ?? onToggle}
+      onLongPress={onLongPress}
     >
       <FolderLeading
         collapsed={collapsed}
@@ -236,7 +259,7 @@ export function FolderRow({
         folderId={folder.id}
         name={folder.name}
         docked={docked}
-        lit={docked && wantsYou}
+        lit={(docked && wantsYou) || selected}
       />
       <FolderState state={state} collapsed={collapsed} />
       <FolderTally
@@ -560,7 +583,7 @@ const styles = StyleSheet.create((theme) => ({
   rowFrame: { overflow: "hidden" },
   leadingHoverGroup: hoverGroup([FOLDER_VIEW_ROW_HOVER_GROUP, SIDEBAR_LEADING_HOVER_GROUP]),
   rowHoverable: hoverSurface(theme.colors.surfaceSidebar, theme.colors.surfaceSidebarHover),
-  holdsOpenThread: {
+  rowLit: {
     backgroundColor: theme.colors.surfaceSidebarSelected,
     ...rowSurface(theme.colors.surfaceSidebarSelected),
   },

@@ -9,6 +9,7 @@ import { retainAttachmentForGarbageCollection } from "@/attachments/gc-retention
 import { deleteAttachments } from "@/attachments/service";
 import type { AttachmentMetadata } from "@/attachments/types";
 import { useSessionStore, type Agent } from "@/stores/session-store";
+import { hostQuestionLists } from "./held-answers";
 
 const EMPTY_ATTACHMENTS: AttachmentMetadata[] = [];
 const draftRetainers = new Map<string, () => void>();
@@ -119,9 +120,11 @@ type QuestionThread = Pick<Agent, "questions" | "triageQuestions" | "archivedAt"
 const draftThreads = new Map<string, string>();
 let unwatchQuestionThreads: (() => void) | null = null;
 
-function openDraftKeys(serverId: string, thread: QuestionThread): string[] {
+/** An answer still on its way keeps its draft, so a refusal gives back what was typed. */
+function openDraftKeys(serverId: string, agentId: string, thread: QuestionThread): string[] {
   if (thread.archivedAt) return [];
-  return [...(thread.questions ?? []), ...(thread.triageQuestions ?? [])]
+  const { questions, triageQuestions } = hostQuestionLists(serverId, agentId, thread);
+  return [...(questions ?? []), ...(triageQuestions ?? [])]
     .filter((question) => question.status === "open")
     .map((question) => questionDraftKey(serverId, question));
 }
@@ -144,7 +147,7 @@ export function pruneQuestionDrafts(
   const open = new Set<string>();
   const remember = (list: ReadonlyMap<string, QuestionThread>, keep?: Set<string>) => {
     for (const [agentId, thread] of list) {
-      for (const key of openDraftKeys(serverId, thread)) {
+      for (const key of openDraftKeys(serverId, agentId, thread)) {
         keep?.add(key);
         if (key in drafts) draftThreads.set(key, agentId);
       }

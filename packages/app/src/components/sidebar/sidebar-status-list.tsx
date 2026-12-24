@@ -23,7 +23,7 @@ import {
   type GestureResponderEvent,
   type PressableStateCallbackType,
 } from "react-native";
-import { ScrollView } from "@/components/ui/scroll-view";
+import { SidebarListScroll } from "@/components/sidebar/list-host";
 import { NestableScrollContainer } from "react-native-draggable-flatlist";
 import {
   useSidebarListReachReporter,
@@ -287,7 +287,7 @@ export function SidebarStatusWorkspaceList({
           {content}
         </NestableScrollContainer>
       ) : (
-        <ScrollView
+        <SidebarListScroll
           ref={setScrollRef}
           style={styles.list}
           contentContainerStyle={styles.listContent}
@@ -299,7 +299,7 @@ export function SidebarStatusWorkspaceList({
           testID="sidebar-status-list-scroll"
         >
           {content}
-        </ScrollView>
+        </SidebarListScroll>
       )}
     </View>
   );
@@ -346,11 +346,6 @@ function StatusGroupList({
   );
 }
 
-const STATUS_GROUP_VISIBILITY = {
-  kind: "workspaces" as const,
-  getStatusBucket: (workspace: SidebarWorkspaceEntry) => workspace.statusBucket,
-};
-
 function StatusGroupRows({
   group,
   collapsed,
@@ -373,6 +368,12 @@ function StatusGroupRows({
   onToggleWorkspacePin: ToggleSidebarWorkspacePin;
 }) {
   const activeWorkspaceSelection = useActiveWorkspaceSelection();
+  // Only Idle hides its rows past the limit; every other group asks to be seen whole.
+  const { bucket } = group.leading;
+  const policy = useMemo(
+    () => ({ kind: "workspaces" as const, getStatusBucket: () => bucket }),
+    [bucket],
+  );
   const {
     leadingItem: leadingWorkspace,
     visibleItems: visibleWorkspaces,
@@ -382,7 +383,7 @@ function StatusGroupRows({
   } = useLimitedSidebarGroup({
     items: group.rows,
     selection: activeWorkspaceSelection,
-    policy: STATUS_GROUP_VISIBILITY,
+    policy,
   });
 
   function renderWorkspaceRow(workspace: SidebarWorkspaceEntry) {
@@ -876,7 +877,6 @@ function StatusWorkspaceRowInnerContent({
     <SidebarWorkspaceRowFrame
       workspace={workspace}
       loading={isArchiving}
-      showProjectIcon={Boolean(projectName)}
       isDragging={isDragging}
       showPinMarker={showPinMarker}
       indentLevel={1}

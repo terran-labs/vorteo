@@ -455,14 +455,21 @@ test("full maintenance delegation shows its scope and revokes on desktop and com
     act(() => root.render(<DaemonAutomationControl model={model} state={model.getState()} />));
   try {
     await act(() => model.initialize());
+    await page.viewport(1280, 1000);
+    render();
+    await page.getByTestId("maintenance-delegation-info").hover();
+    await expect
+      .element(page.getByTestId("maintenance-delegation-info-tooltip"))
+      .toHaveTextContent("can interrupt work Vorteo cannot see");
     for (const width of [1280, 390]) {
       await page.viewport(width, 1000);
       render();
-      expect(container.textContent).toContain("Full maintenance delegation is enabled.");
-      expect(container.textContent).toContain("may interrupt unknown work");
       const revoke = page.getByTestId("maintenance-delegation-change");
       await expect.element(revoke).toBeVisible();
-      expect(revoke.element().getBoundingClientRect().height).toBeGreaterThanOrEqual(44);
+      expect(revoke.element().getAttribute("aria-checked")).toBe("true");
+      // Touch layouts keep a 44px target; a pointer switch is as tall as the other desktop controls.
+      if (width === 390)
+        expect(revoke.element().getBoundingClientRect().height).toBeGreaterThanOrEqual(44);
       expect(container.scrollWidth).toBeLessThanOrEqual(container.clientWidth);
       expect(
         page.getByTestId("maintenance-permission-host").element().getAttribute("aria-disabled"),
@@ -494,7 +501,9 @@ test("full maintenance delegation shows its scope and revokes on desktop and com
     });
     render();
     expect(changes).toBe(1);
-    expect(container.textContent).toContain("Full maintenance delegation is off.");
+    expect(
+      page.getByTestId("maintenance-delegation-change").element().getAttribute("aria-checked"),
+    ).toBe("false");
     expect(container.textContent).toContain("Existing service permissions are retained.");
     expect(
       page.getByTestId("maintenance-permission-host").element().getAttribute("aria-disabled"),
@@ -542,19 +551,23 @@ test("installation management follows the full grant without a separate switch",
     await act(() => model.initialize());
     const render = () =>
       act(() => root.render(<DaemonAutomationControl model={model} state={model.getState()} />));
+    const info = page.getByTestId("maintenance-delegation-info");
+    await page.viewport(1280, 1000);
     render();
+    await info.hover();
     await expect
       .element(page.getByTestId("installation-management-status"))
-      .toHaveTextContent("Installation management is enabled by this grant.");
+      .toHaveTextContent("Host agents can also cancel requests");
     expect(container.querySelector('[data-testid="installation-management-change"]')).toBeNull();
     await act(async () => {
       await page.getByTestId("maintenance-delegation-change").click();
     });
     render();
     expect(decisions).toEqual([{ enabled: false, extra: 0 }]);
+    await info.hover();
     await expect
       .element(page.getByTestId("installation-management-status"))
-      .toHaveTextContent("This grant also enables installation management.");
+      .toHaveTextContent("This permission also lets Host agents cancel requests");
   } finally {
     act(() => root.unmount());
     container.remove();

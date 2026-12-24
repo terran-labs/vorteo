@@ -244,7 +244,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDefinition[] = [
   {
     id: "about",
     group: "System",
-    label: "About & Help",
+    label: "Help & About",
     subtitle: "Version · What's new · Shortcuts · Diagnostics",
     keywords: [
       "about",
@@ -1585,7 +1585,21 @@ export const SETTINGS_ENTRIES: readonly SettingsEntryDefinition[] = [
   {
     id: "maintenance.installation.authorization",
     pane: "maintenance.installation",
-    label: "Automatic maintenance authorization",
+    label: "Full maintenance delegation",
+    keywords: [
+      "automatic maintenance authorization",
+      "auto approve",
+      "maintain the host",
+      "maintain system services",
+    ],
+    requiresInstallation: true,
+    scope: installation,
+  },
+  {
+    id: "maintenance.installation.requestReadiness",
+    pane: "maintenance.installation",
+    label: "Request readiness",
+    keywords: ["automatic", "manual", "needs approval"],
     requiresInstallation: true,
     scope: installation,
   },

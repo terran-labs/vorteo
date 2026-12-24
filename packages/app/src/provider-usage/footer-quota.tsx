@@ -189,11 +189,12 @@ function FooterQuotaPopover({
 /**
  * Each account is a full runway row, so the quotas need more room than a plugin popover's
  * default: tall enough to show most accounts without scrolling, and wide enough that a lane is
- * about 330px beside the row's arrow, name and trailing text: 47px a day, or 55px an hour in the
- * Hour view. The Strata themes' whole-name rows take more of the row, so their panel is wider to
- * leave the same lane. The width is fixed per theme and capped to the window.
+ * about 290px beside the row's arrow, name and two-line trailing text: 41px a day, or 48px an
+ * hour in the Hour view. The Strata themes' whole-name rows keep what comes next beside the
+ * reading and take more of the row, so their panel is wider. The width is fixed per theme and
+ * capped to the window.
  */
-const POPOVER_WIDTH = 740;
+const POPOVER_WIDTH = 600;
 const POPOVER_WIDTH_STRATA = 840;
 /** Below this the rows drop to their narrow columns; a window narrower still is a sheet. */
 const POPOVER_MIN_WIDTH = 320;

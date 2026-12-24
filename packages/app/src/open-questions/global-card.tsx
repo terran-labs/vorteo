@@ -17,6 +17,7 @@ import { TaskCardIcon } from "@/agent-stream/task-card-icon";
 import { GlobalCard, GlobalCardLayoutContext } from "@/components/sidebar/global-card-shell";
 import { useSidebarActionSize } from "@/components/sidebar/use-sidebar-action-size";
 import { Button } from "@/components/ui/button";
+import { FadeText } from "@/components/ui/fade-text";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { Tooltip, TooltipContent, TooltipText, TooltipTrigger } from "@/components/ui/tooltip";
 import { useIsCompactFormFactor } from "@/constants/layout";
@@ -26,6 +27,7 @@ import { useHosts } from "@/runtime/host-runtime";
 import { useShallow } from "zustand/shallow";
 import { usePanelStore } from "@/stores/panel-store";
 import { SUPPORTING_CARD_DEFAULTS } from "@/stores/panel-store/state";
+import { ThreadProjectBadge } from "@/projects/thread-project-badge";
 import { useSessionStore } from "@/stores/session-store";
 import { ArtifactLinkProvider } from "@/previews/inline-artifact";
 import { filledHoverStyle, hoverStyle } from "@/styles/hover";
@@ -248,6 +250,7 @@ function ModalQuestionContext({
       question={question}
       threadTitle={thread.threadTitle}
       origin={origin}
+      thread={thread}
       onOpen={openInThread}
     />
   );
@@ -648,24 +651,34 @@ function QuestionContext({
   question,
   threadTitle,
   origin,
+  thread,
   onOpen,
 }: {
   question: AgentQuestion;
   threadTitle: string;
   origin: string;
+  /** The thread that asked, where its Project's badge stands before the origin. */
+  thread: ThreadQuestions;
   onOpen: (question: AgentQuestion) => void;
 }) {
   const open = useCallback(() => onOpen(question), [onOpen, question]);
   return (
     <View style={styles.origin}>
       <View style={styles.originText}>
-        <Text selectable={isNative || undefined} style={styles.thread} numberOfLines={1}>
+        <FadeText selectable={isNative || undefined} style={styles.thread}>
           {threadTitle}
-        </Text>
+        </FadeText>
         {origin ? (
-          <Text selectable={isNative || undefined} style={styles.project} numberOfLines={1}>
-            {origin}
-          </Text>
+          <View style={styles.projectLine}>
+            <ThreadProjectBadge
+              serverId={thread.serverId}
+              agentId={thread.agentId}
+              testID={`global-open-question-project-${question.id}`}
+            />
+            <FadeText selectable={isNative || undefined} style={styles.project}>
+              {origin}
+            </FadeText>
+          </View>
         ) : null}
       </View>
       <Button
@@ -712,7 +725,9 @@ const styles = StyleSheet.create((theme) => ({
     fontWeight: theme.fontWeight.medium,
     ...(isWeb ? { userSelect: "text" as const } : {}),
   },
+  projectLine: { flexDirection: "row", alignItems: "center", gap: theme.spacing[1] },
   project: {
+    flexShrink: 1,
     color: theme.colors.foregroundExtraMuted,
     fontSize: theme.fontSize.base,
     ...(isWeb ? { userSelect: "text" as const } : {}),

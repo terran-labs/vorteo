@@ -77,6 +77,12 @@ function FlowRowLabel({ item, showRunMode }: { item: FlowRow; showRunMode?: bool
   );
 }
 
+/** Without the "Runs as" heading the first row sits in the list's rounded top corners. */
+function rowFillStyle(highlighted: boolean | undefined, inTopCorners: boolean) {
+  const fill = highlighted ? styles.selected : styles.row;
+  return inTopCorners ? [fill, styles.firstRow] : fill;
+}
+
 /** A grip is also a button. A short tap offers precise moves without dragging. */
 function Row({
   info,
@@ -135,8 +141,7 @@ function Row({
   };
   const grip = <Grip size={ICON_SIZE.md} uniProps={muted} />;
   // The web button owns Enter and click. Space and the arrow keys stay with dnd-kit.
-  const rowStyle = item.selected || isActive ? styles.selected : styles.row;
-  const openStyle = item.selected ? styles.openSelected : styles.open;
+  const rowStyle = rowFillStyle(item.selected || isActive, index === 0 && !showRunMode);
   return (
     <View style={styles.item}>
       <View style={rowStyle}>
@@ -171,7 +176,7 @@ function Row({
           disabled={disabled}
           onPress={open}
           testID={item.testID}
-          style={openStyle}
+          style={styles.open}
         >
           <FlowRowLabel item={item} showRunMode={showRunMode} />
         </PressHighlight>
@@ -312,6 +317,16 @@ const styles = StyleSheet.create((theme) => {
     paddingVertical: theme.spacing[2],
   };
   const hover = hoverStyle({ backgroundColor: theme.colors.hoverFill });
+  // The list's corners, inside its 1px border.
+  const corner = theme.borderRadius.md - 1;
+  // A button inside a row that is itself hovered: a rounded fill of its own, one step further on
+  // plugin themes, whose opaque hover fill would vanish against the row's.
+  const inRow = {
+    borderRadius: theme.borderRadius.md,
+    ...hoverStyle({
+      backgroundColor: theme.appearance ? theme.colors.hoverFill : theme.colors.surface3,
+    }),
+  };
   return {
     list: {
       borderRadius: theme.borderRadius.md,
@@ -319,10 +334,11 @@ const styles = StyleSheet.create((theme) => {
       borderColor: theme.colors.controlBorder,
     },
     item: { borderBottomColor: theme.colors.border, borderBottomWidth: 1 },
-    row,
+    // The whole row highlights edge to edge; the grip and the bin add their own rounded fill.
+    row: { ...row, ...hover },
     selected: { ...row, backgroundColor: theme.colors.accentSubtle },
-    open: { ...label, ...hover },
-    openSelected: label,
+    firstRow: { borderTopLeftRadius: corner, borderTopRightRadius: corner },
+    open: label,
     openContent: { flexDirection: "row", alignItems: "center", gap: theme.spacing[2] },
     openLabel: { flex: 1, minWidth: 0 },
     runMode: {
@@ -342,9 +358,13 @@ const styles = StyleSheet.create((theme) => {
     handle: {
       ...slot,
       touchAction: "none",
-      ...hoverStyle({ backgroundColor: theme.colors.hoverFill }, { cursor: "grab" }),
+      borderRadius: theme.borderRadius.md,
+      ...hoverStyle(
+        { backgroundColor: theme.appearance ? theme.colors.hoverFill : theme.colors.surface3 },
+        { cursor: "grab" },
+      ),
     },
-    trash: { ...slot, ...hover },
+    trash: { ...slot, ...inRow },
     disabledHandle: { ...slot, opacity: 0.45 },
     title: {
       flexShrink: 1,
@@ -374,6 +394,8 @@ const styles = StyleSheet.create((theme) => {
       minHeight: 44,
       gap: theme.spacing[3],
       paddingHorizontal: theme.spacing[3],
+      borderBottomLeftRadius: corner,
+      borderBottomRightRadius: corner,
     },
     addText: {
       color: theme.colors.accentText ?? theme.colors.accent,

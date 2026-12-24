@@ -88,6 +88,20 @@ export function shortWindowTag(window: Pick<QuotaWindowRow, "id" | "label">): st
   return window.label;
 }
 
+/**
+ * The tag a row's text leads with, and only for a window shorter than a day: "5h". An account's
+ * long allowance, weekly for every provider so far, is what a row is about unless it says
+ * otherwise, so it goes unnamed.
+ */
+export function burstWindowTag(window: Pick<QuotaWindowRow, "id" | "label">): string | null {
+  const length = quotaWindowLengthMs(window);
+  if (length !== null) return length >= DAY_MS ? null : shortWindowTag(window);
+  if (window.id === "weekly" || window.id.startsWith("seven_day")) return null;
+  // A window named only in words, such as "5-hour · Gemini", is still said in short.
+  const hours = /^(\d+)-hour\b/.exec(window.label);
+  return hours ? `${hours[1]}h` : shortWindowTag(window);
+}
+
 type ReadWindow = QuotaWindowRow & { remaining: number };
 
 function pickBurstAndWeekly(windows: readonly ReadWindow[]): {

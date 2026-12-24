@@ -59,7 +59,7 @@ import {
   type StyleProp,
   type ViewStyle,
 } from "react-native";
-import { ScrollView } from "@/components/ui/scroll-view";
+import { SidebarListScroll } from "@/components/sidebar/list-host";
 import {
   memo,
   useCallback,
@@ -1604,7 +1604,6 @@ export function WorkspaceRowInner({
     <SidebarWorkspaceRowFrame
       workspace={workspace}
       loading={isArchiving || isCreating}
-      showProjectIcon={Boolean(leadingProjectName)}
       isDragging={isDragging}
       showPinMarker={showPinMarker}
       indentLevel={indentLevel}
@@ -3860,7 +3859,7 @@ function ProjectModeListContent({
             {content}
           </NestableScrollContainer>
         ) : (
-          <ScrollView
+          <SidebarListScroll
             ref={scrollTop.setScrollRef}
             style={styles.list}
             contentContainerStyle={styles.listContent}
@@ -3872,7 +3871,7 @@ function ProjectModeListContent({
             testID="sidebar-project-workspace-list-scroll"
           >
             {content}
-          </ScrollView>
+          </SidebarListScroll>
         )}
       </View>
     </SidebarFocusProvider>

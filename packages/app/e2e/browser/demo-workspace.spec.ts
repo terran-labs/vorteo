@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { THEMES as STRATA_THEMES } from "../../../../plugins/strata/client/themes";
 import { resizeAndSettle } from "../support/helpers/viewport";
 
 test("opens a populated demo without connecting to a real host", async ({ page }) => {
@@ -698,4 +699,56 @@ test("desktop composer aligns with sidebar with nonzero safe areas", async ({ pa
       .toBe(0);
     await page.screenshot({ path: info.outputPath(`safe-area-${width}x${height}.png`) });
   }
+});
+
+// The top bar has no Commit button with a docked frame, so losing this one leaves no way to commit.
+test("Strata keeps Commit in the Diff tab", async ({ page }) => {
+  await page.setViewportSize({ width: 1800, height: 1000 });
+  await page.goto("/?demo=1");
+  const thread = page.getByTestId("sidebar-workspace-thread-demo-agent-0");
+  await expect(thread).toBeVisible({ timeout: 30_000 });
+  const contribution = STRATA_THEMES.find(({ theme }) => theme.appearance === "dark")!.theme;
+  const pluginThemeId = `strata/theme/${contribution.id}`;
+  const themeHost = "theme-host";
+  // The app drops a plugin theme whose host it does not know.
+  const hosts = ["vorteo-demo", themeHost].map((serverId) => {
+    const connectionId = `${serverId}-connection`;
+    return {
+      serverId,
+      label: serverId,
+      appearance: { color: "none", badgeDisplay: "name" },
+      lifecycle: {},
+      connections: [
+        { id: connectionId, type: "directTcp", endpoint: `${serverId}.invalid:1`, useTls: false },
+      ],
+      preferredConnectionId: connectionId,
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+    };
+  });
+  const settings = {
+    theme: "plugin",
+    pluginThemeId,
+    pluginThemeSnapshot: {
+      id: pluginThemeId,
+      serverId: themeHost,
+      name: contribution.name,
+      contribution,
+      daemonVersion: null,
+    },
+  };
+  await page.evaluate(
+    (stored) => {
+      sessionStorage.setItem("vorteo:demo:@paseo:app-settings", JSON.stringify(stored.settings));
+      sessionStorage.setItem("vorteo:demo:@paseo:daemon-registry", JSON.stringify(stored.hosts));
+    },
+    { settings, hosts },
+  );
+  await page.reload();
+  await thread.click();
+  const mac = await page.evaluate(() => /Mac/.test(navigator.platform));
+  await page.keyboard.press(mac ? "Meta+Shift+G" : "Control+Shift+G");
+  const commit = /^changes-(primary-cta|overflow-menu)$/;
+  const tab = page.getByTestId("working-diff-panel").filter({ visible: true });
+  await expect(tab.getByTestId(commit).first()).toBeVisible();
 });
