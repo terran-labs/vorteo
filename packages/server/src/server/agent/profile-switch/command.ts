@@ -78,6 +78,7 @@ export type ProfileSwitchTarget = Pick<
   | "expectedSwitchId"
   | "dryRun"
   | "explanation"
+  | "strictFeatures"
 >;
 
 function describeAccount(
@@ -254,16 +255,25 @@ async function executeSwitchCommand(
     switched.lifecycle,
     switched.runtimeInfo,
   );
-  if (options?.actor && target.explanation) {
+  const droppedFeatures = input.preservedSettings?.droppedFeatures;
+  if (droppedFeatures) result.droppedFeatures = Object.keys(droppedFeatures);
+  const text = switchJournalText({
+    who: options?.actor && describeActor(dependencies, options.actor),
+    account: describeAccount(settings, switched.provider, result.model),
+    explanation: target.explanation,
+    dropped: result.droppedFeatures,
+  });
+  if (text) {
     try {
       await agentManager.appendJournal(target.agentId, {
         entryId: randomUUID(),
-        text: `${describeActor(dependencies, options.actor)} switched the account to ${describeAccount(settings, switched.provider, result.model)}. ${target.explanation}`,
+        text,
         machineContext: JSON.stringify({
-          actor: options.actor,
+          actor: options?.actor,
           reason: target.explanation,
           from: record.provider,
           to: switched.provider,
+          droppedFeatures,
         }),
       });
     } catch (error) {
@@ -271,6 +281,27 @@ async function executeSwitchCommand(
     }
   }
   return result;
+}
+
+/**
+ * The thread's journal line for a switch, or null when there is nothing to record. An explained
+ * switch by a known actor is recorded, and so is any switch that dropped a feature.
+ */
+function switchJournalText(input: {
+  who: string | undefined;
+  account: string;
+  explanation: string | undefined;
+  dropped: string[] | undefined;
+}): string | null {
+  const { who, account, explanation, dropped } = input;
+  if (!dropped && !(who && explanation)) return null;
+  const sentences = [`${who ?? "Vorteo"} switched the account to ${account}.`];
+  if (explanation) sentences.push(explanation);
+  if (dropped)
+    sentences.push(
+      `The new account does not offer ${dropped.join(", ")}, so the switch dropped it.`,
+    );
+  return sentences.join(" ");
 }
 
 function switchResult(
@@ -720,6 +751,7 @@ async function resolveCommandTarget(input: {
           sourceProvider: source.provider,
           sourceModel,
           settings: preservedSettings,
+          strictFeatures: target.strictFeatures === true,
           frozenWorker: preserveProfile ? source.profileLaunch : undefined,
           rescueContext: crossProviderRescue,
         }
@@ -821,9 +853,12 @@ function effectiveSwitchSettings(
   const featureValues = { ...config.featureValues };
   for (const feature of features ?? []) featureValues[feature.id] = feature.value;
   for (const [id, value] of Object.entries(featureValues)) {
-    if (typeof value !== "boolean" && typeof value !== "string") {
+    // An empty value is no value: nothing to carry, so it never stops a switch.
+    if (value === undefined || value === null) {
+      delete featureValues[id];
+    } else if (typeof value !== "boolean" && typeof value !== "string") {
       throw new ProfileSwitchError(
-        `Cannot preserve feature '${id}': its effective value is unknown.`,
+        `Cannot preserve feature '${id}': its value is neither on, off nor a named choice. Set it on the thread (update_agent settings.features), then switch again.`,
         "unknown-setting",
       );
     }

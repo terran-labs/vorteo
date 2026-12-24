@@ -129,6 +129,9 @@ type FeatureRule =
 export const FEATURE_TABLE: Readonly<Record<string, FeatureRule>> = {
   auto_accept: "unattended-when-true", // OpenCode and ACP: approves every tool permission prompt.
   chrome: "owner-only-when-true", // Claude and Codex: hands the agent the owner's logged-in browser.
+  // The daemon's own toggle on a thread with Nodes: sees and controls a desktop. Without an entry
+  // every such thread was unmapped, so a saved-profile switch could never be judged a narrowing.
+  computer_use: "owner-only-when-true",
   fast_mode: "neutral", // Claude and OMP: model speed only.
   service_tier: "neutral", // Codex: billing tier only.
   plan_mode: "neutral", // Codex: planning collaboration mode; sandbox and approvals unchanged.

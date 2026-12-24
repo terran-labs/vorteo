@@ -513,6 +513,11 @@ interface ProfileSwitchSettings extends Pick<
 > {
   /** The switch resolved a named profile in the same provider family. */
   fromNamedProfile?: true;
+  /**
+   * Features that were on for the thread and that the target account does not offer, with the
+   * value each had. The switch dropped them; the command records them in its result and journal.
+   */
+  droppedFeatures?: Record<string, boolean | string>;
 }
 
 export interface AgentProfileSwitchInput {
@@ -699,6 +704,20 @@ interface TimeoutOptions {
 
 function formatProviderList(providers: readonly string[]): string {
   return providers.length > 0 ? providers.join(", ") : "none";
+}
+
+/** Off, empty or missing: a feature value that asks nothing of the account it moves to. */
+function isInactiveFeatureValue(value: unknown): boolean {
+  return value === false || value === undefined || value === null;
+}
+
+/** The refusal for a feature that is on and that the target cannot run, with the ways out. */
+function unsupportedSwitchFeatureMessage(id: string): string {
+  return (
+    `Incompatible target: feature '${id}' is on for this thread and the target account does not offer it. ` +
+    `Switch again without strict preservation to drop it, turn it off on the thread first ` +
+    `(update_agent settings.features {"${id}": false}), or choose an account or model that offers it.`
+  );
 }
 
 function buildStoredAgentConfig(record: StoredAgentRecord): AgentSessionConfig {
@@ -8102,21 +8121,61 @@ export class AgentManager {
     supportedFeatures: readonly AgentFeature[],
   ): void {
     for (const [id, value] of Object.entries(featureValues ?? {})) {
-      if (value === undefined || value === null) continue;
+      if (isInactiveFeatureValue(value)) continue;
       const feature = supportedFeatures.find((candidate) => candidate.id === id);
-      const supported =
-        feature?.type === "toggle"
-          ? typeof value === "boolean"
-          : feature?.type === "select" &&
-            typeof value === "string" &&
-            feature.options.some((option) => option.id === value);
-      if (!supported) {
-        throw new ProfileSwitchError(
-          `Incompatible target: preserved feature '${id}' is unsupported.`,
-          "incompatible-target",
-        );
+      if (!feature || !this.isSupportedFeatureValue(feature, value)) {
+        throw new ProfileSwitchError(unsupportedSwitchFeatureMessage(id), "incompatible-target");
       }
     }
+  }
+
+  /**
+   * Fits a thread's feature values to the account it moves to, within one provider family.
+   *
+   * A feature that is off, empty or missing never stops a move: there is nothing to carry. A
+   * feature that is on and that the target does not offer is dropped and reported, unless the
+   * caller asked for strict preservation, which refuses instead. A feature the target offers and
+   * the thread has no value for starts off (a toggle) or at the target's own value (a choice), so
+   * the move never turns anything on. The daemon's own Computer Use toggle is not a provider
+   * feature and keeps its value.
+   */
+  async reconcileAccountMoveFeatures(
+    target: AgentSessionConfig,
+    sourceFeatures: AgentSessionConfig["featureValues"],
+    options: { strict?: boolean; client?: AgentClient } = {},
+  ): Promise<{
+    featureValues: Record<string, boolean | string>;
+    dropped: Record<string, boolean | string>;
+  }> {
+    // The validation that follows every fit checks availability; do not probe the provider twice.
+    const client = options.client ?? this.requireClient(target.provider);
+    const offered = (await client.listFeatures?.(target)) ?? [];
+    const featureValues: Record<string, boolean | string> = {};
+    const dropped: Record<string, boolean | string> = {};
+    for (const [id, value] of Object.entries(sourceFeatures ?? {})) {
+      if (typeof value !== "boolean" && typeof value !== "string") continue;
+      const feature = offered.find((candidate) => candidate.id === id);
+      let keeps = value === false;
+      if (id === COMPUTER_USE_FEATURE_ID) keeps = typeof value === "boolean";
+      else if (feature) keeps = this.isSupportedFeatureValue(feature, value);
+      if (keeps) {
+        featureValues[id] = value;
+      } else if (value === false) {
+        // Off for a feature that is no toggle here: nothing to carry, and nothing was lost.
+        continue;
+      } else if (options.strict) {
+        throw new ProfileSwitchError(unsupportedSwitchFeatureMessage(id), "incompatible-target");
+      } else {
+        dropped[id] = value;
+      }
+    }
+    for (const feature of offered) {
+      if (Object.hasOwn(featureValues, feature.id)) continue;
+      if (feature.type === "toggle") featureValues[feature.id] = false;
+      else if (this.isSupportedFeatureValue(feature, feature.value))
+        featureValues[feature.id] = feature.value;
+    }
+    return { featureValues, dropped };
   }
 
   /** Resolves to true when the thread keeps a model the target does not list. */
@@ -8193,11 +8252,7 @@ export class AgentManager {
         "incompatible-target",
       );
     }
-    await this.validateProfileSwitchFeatures(
-      target,
-      client,
-      kept ? { keptModel: true } : preserved,
-    );
+    await this.validateProfileSwitchFeatures(target, client, kept ? {} : preserved);
     return kept;
   }
 
@@ -8245,7 +8300,7 @@ export class AgentManager {
   private async validateProfileSwitchFeatures(
     target: AgentSessionConfig,
     client: AgentClient,
-    { fromNamedProfile, keptModel }: { fromNamedProfile?: true; keptModel?: true },
+    { fromNamedProfile }: { fromNamedProfile?: true },
   ): Promise<void> {
     const entries = Object.entries(target.featureValues ?? {});
     const features = (await client.listFeatures?.(target)) ?? [];
@@ -8254,9 +8309,12 @@ export class AgentManager {
       if (entries.every(([id, value]) => Object.hasOwn(explicit, id) && explicit[id] === value))
         return;
     }
-    if (features.some((feature) => !Object.hasOwn(target.featureValues ?? {}, feature.id))) {
+    const unset = features.find(
+      (feature) => !Object.hasOwn(target.featureValues ?? {}, feature.id),
+    );
+    if (unset) {
       throw new ProfileSwitchError(
-        "Incompatible target: effective source feature values are unknown.",
+        `Incompatible target: the thread has no value for feature '${unset.id}', which the target account offers. Set it on the thread (update_agent settings.features), or switch to a saved profile that sets it, then switch again.`,
         "unknown-setting",
       );
     }
@@ -8264,20 +8322,11 @@ export class AgentManager {
       // The daemon adds Computer Use to a thread with Nodes (withHostFeatures); no provider lists
       // it, and it does not depend on the account, so the thread keeps its value.
       if (id === COMPUTER_USE_FEATURE_ID && typeof value === "boolean") continue;
+      // A feature that is off or empty asks nothing of the target, so it cannot be unsupported.
+      if (isInactiveFeatureValue(value)) continue;
       const feature = features.find((candidate) => candidate.id === id);
-      // Without a catalog entry the provider cannot say what a kept model offers; off stays off.
-      if (keptModel && !feature && value === false) continue;
-      const supported =
-        feature?.type === "toggle"
-          ? typeof value === "boolean"
-          : feature?.type === "select" &&
-            typeof value === "string" &&
-            feature.options.some((option) => option.id === value);
-      if (!supported)
-        throw new ProfileSwitchError(
-          `Incompatible target: preserved feature '${id}' is unsupported.`,
-          "incompatible-target",
-        );
+      if (!feature || !this.isSupportedFeatureValue(feature, value))
+        throw new ProfileSwitchError(unsupportedSwitchFeatureMessage(id), "incompatible-target");
     }
   }
 
@@ -8306,8 +8355,12 @@ export class AgentManager {
   ): Promise<Record<string, boolean | string>> {
     client ??= await this.requireAvailableClient({ provider: target.provider });
     const supportedFeatures = (await client.listFeatures?.(target)) ?? [];
-    if (supportedFeatures.length === 0) return this.explicitProfileSwitchFeatures(target);
-    const resolved: Record<string, boolean | string> = {};
+    // Computer Use belongs to the thread and the daemon, not to the profile or its provider.
+    const computerUse = preservedFeatures?.[COMPUTER_USE_FEATURE_ID];
+    const resolved: Record<string, boolean | string> =
+      typeof computerUse === "boolean" ? { [COMPUTER_USE_FEATURE_ID]: computerUse } : {};
+    if (supportedFeatures.length === 0)
+      return { ...this.explicitProfileSwitchFeatures(target), ...resolved };
     for (const feature of supportedFeatures) {
       const value = this.namedProfileFeatureValue(
         feature,
@@ -10964,6 +11017,8 @@ export class AgentManager {
     value: unknown,
     options?: AgentConfigEditOptions,
   ): Promise<void> {
+    // Null clears the thread's value. It must never be stored as a value of its own.
+    if (value === null || value === undefined) return this.clearAgentFeature(agentId, featureId);
     if (featureId === COMPUTER_USE_FEATURE_ID) {
       await this.runLifecycleMutation(agentId, async () => {
         const agent = this.requireAgent(agentId);
@@ -10990,6 +11045,34 @@ export class AgentManager {
         this.emitState(agent);
       }),
     );
+  }
+
+  /**
+   * Removes a thread's stored value for a feature. A provider toggle that is on is switched off
+   * first, so clearing never leaves it running without a record. A thread with Nodes still shows
+   * the Computer Use toggle, off: that is the control, not a stored value.
+   */
+  private async clearAgentFeature(agentId: string, featureId: string): Promise<void> {
+    await this.runLifecycleMutation(agentId, async () => {
+      const agent = this.requireAgent(agentId);
+      const live = agent.features?.find((feature) => feature.id === featureId);
+      if (
+        featureId !== COMPUTER_USE_FEATURE_ID &&
+        live?.type === "toggle" &&
+        live.value === true &&
+        "session" in agent &&
+        agent.session?.setFeature
+      ) {
+        await agent.session.setFeature(featureId, false);
+        await this.drainSessionEvents(agentId);
+      }
+      if (agent.config.featureValues && Object.hasOwn(agent.config.featureValues, featureId)) {
+        const { [featureId]: _cleared, ...rest } = agent.config.featureValues;
+        agent.config.featureValues = rest;
+      }
+      this.touchUpdatedAt(agent);
+      this.emitState(agent);
+    });
   }
 
   async setTitle(agentId: string, title: string): Promise<void> {
