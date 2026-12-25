@@ -8,6 +8,8 @@ import {
 } from "@/workspace-tabs/agent-visibility";
 import { buildWorkspaceTabPersistenceKey } from "@/workspace-tabs/model";
 import { selectSubagentsForParent } from "@/subagents/select";
+import { closeInactiveTabs, inactiveTabs } from "@/screens/workspace/inactive-tabs";
+import { useDraftStore } from "@/stores/draft-store";
 import { findPaneById, findPaneContainingTab } from "./workspace-layout-actions";
 import { useWorkspaceLayoutStore } from "./workspace-layout-store";
 import { useSessionStore, type Agent } from "./session-store";
@@ -345,5 +347,30 @@ describe("workspace subagents integration", () => {
     expect(findPaneContainingTab(layout.root, tabId!)?.id).toBe(explorerSidebarPaneId);
     expect(findPaneById(layout.root, explorerSidebarPaneId!)?.hidden).toBeUndefined();
     expect(layout.focusedPaneId).toBe("main");
+  });
+
+  it("keeps the workspace's only thread closed after closing inactive tabs, until undone", async () => {
+    const workspaceKey = buildWorkspaceTabPersistenceKey({
+      serverId: SERVER_ID,
+      workspaceId: WORKSPACE_ID,
+    })!;
+    // Tabs close only on a connected host, once unsent drafts are known.
+    await useDraftStore.persist.rehydrate();
+    const connected = { isConnected: true } as unknown as DaemonClient;
+    useSessionStore.getState().initializeSession(SERVER_ID, connected);
+    appendAgent(makeAgent({ id: "only-agent" }));
+    useSessionStore.getState().setHasHydratedAgents(SERVER_ID, true);
+    const reconcile = () => reconcileWorkspaceTabs(workspaceKey, deriveVisibilityFromSession());
+    reconcile();
+    expect(getWorkspaceAgentTabIds(workspaceKey)).toEqual(["agent_only-agent"]);
+
+    const workspace = { workspaceKey, serverId: SERVER_ID, workspaceId: WORKSPACE_ID };
+    const undo = closeInactiveTabs(workspace, inactiveTabs(workspace));
+    reconcile();
+    expect(getWorkspaceAgentTabIds(workspaceKey)).toEqual([]);
+
+    expect(undo?.()).toBe(true);
+    reconcile();
+    expect(getWorkspaceAgentTabIds(workspaceKey)).toEqual(["agent_only-agent"]);
   });
 });

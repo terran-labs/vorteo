@@ -21,6 +21,8 @@ export interface KeyboardShortcutContext {
   usesDesktopBindings: boolean;
   focusScope: KeyboardFocusScope;
   commandCenterOpen: boolean;
+  /** Settings is the page in front. */
+  settingsOpen?: boolean;
 }
 
 export interface KeyboardShortcutInput {
@@ -77,6 +79,8 @@ interface ShortcutWhen {
   terminal?: false;
   /** false = disabled when command center is open */
   commandCenter?: false;
+  /** false = disabled while Settings is open, which has its own use for the key */
+  settings?: false;
   /** Allowed focus scope or scopes */
   focusScope?: KeyboardFocusScope | readonly KeyboardFocusScope[];
 }
@@ -899,12 +903,13 @@ const SHORTCUT_BINDINGS: readonly ShortcutBinding[] = [
     },
   },
   // A bare slash opens search from anywhere that is not taking typing, where it would be a character.
+  // Settings has its own search, which useSettingsSearchShortcut focuses with the same key.
   {
     id: "command-center-open-slash",
     action: "command-center.toggle",
     combo: "/",
     repeat: false,
-    when: { focusScope: "other", commandCenter: false },
+    when: { focusScope: "other", commandCenter: false, settings: false },
     help: {
       id: "toggle-command-center-slash",
       section: "general",
@@ -1360,6 +1365,7 @@ export function matchesKeyboardShortcutContext(
   }
   if (when.terminal === false && context.focusScope === "terminal") return false;
   if (when.commandCenter === false && context.commandCenterOpen) return false;
+  if (when.settings === false && context.settingsOpen) return false;
   if (
     when.focusScope !== undefined &&
     !(typeof when.focusScope === "string"
