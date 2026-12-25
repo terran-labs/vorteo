@@ -12,7 +12,7 @@ A preview link is only valid when the managed preview broker returned it as `rea
 
 ## 1. Configure the service
 
-Define a `service` script in the workspace's `paseo.json` that uses the framework's real port option and `PASEO_PORT`:
+Define a `service` script in the workspace's `vorteo.json` (or its existing `paseo.json`) that uses the framework's real port option and `PASEO_PORT`:
 
 ```json
 {

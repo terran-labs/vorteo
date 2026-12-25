@@ -98,6 +98,7 @@ describe("ProjectConfigSession", () => {
           repoRoot,
           ok: true,
           config: { worktree: { setup: "npm ci" } },
+          configFileName: "paseo.json",
           revision: expect.objectContaining({
             mtimeMs: expect.any(Number),
             size: expect.any(Number),
@@ -134,6 +135,7 @@ describe("ProjectConfigSession", () => {
             repoRoot,
             ok: true,
             config: { worktree: { setup: "npm ci" } },
+            configFileName: "paseo.json",
             revision: expect.objectContaining({
               mtimeMs: expect.any(Number),
               size: expect.any(Number),

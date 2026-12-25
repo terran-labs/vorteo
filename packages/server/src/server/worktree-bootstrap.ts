@@ -15,6 +15,7 @@ import {
   type WorktreeSetupCommandResult,
   type WorktreeRuntimeEnv,
 } from "../utils/worktree.js";
+import { resolvePaseoConfigFileName } from "../utils/paseo-config-file.js";
 import {
   assertRepositoryCommandsAllowed,
   repositoryCommandsAllowed,
@@ -719,7 +720,8 @@ export async function spawnWorkspaceScript(
   const scriptConfigs = getScriptConfigs(configResult.config);
   const config = scriptConfigs.get(scriptName);
   if (!config) {
-    throw new Error(`Script '${scriptName}' is not configured in paseo.json`);
+    const fileName = await resolvePaseoConfigFileName(repoRoot);
+    throw new Error(`Script '${scriptName}' is not configured in ${fileName}`);
   }
 
   const serviceScript = isServiceScript(config);
