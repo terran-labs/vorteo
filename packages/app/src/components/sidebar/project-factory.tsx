@@ -145,7 +145,10 @@ function FactoryDialog({ request }: { request: Request }) {
   const lean = request.action === "enable" && request.mode === "lean";
   const labels = dialogLabels(request.action, adopting, lean);
   const confirmLabel = t(labels.confirm);
-  const header = useMemo(() => ({ title: t(labels.title) }), [t, labels.title]);
+  const header = useMemo(
+    () => ({ title: t(labels.title), closeBusy: pending }),
+    [t, labels.title, pending],
+  );
   const footer = useMemo(
     () => (
       <ActionFooter>
