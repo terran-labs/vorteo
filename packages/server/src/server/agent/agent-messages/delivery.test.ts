@@ -1065,3 +1065,32 @@ test("a recipient archived during the coalesce window refuses agent-message batc
 
   await delivery.close();
 });
+
+test("a message saved in the recipient's queue counts as accepted and is not sent again", async () => {
+  const clock = createClock();
+  let attempts = 0;
+  const accepted: string[] = [];
+  const delivery = createAgentMessageDelivery({
+    schedule: clock.schedule,
+    dispatch: async () => {
+      attempts += 1;
+      return "queued";
+    },
+    onError: (error) => {
+      throw error;
+    },
+  });
+  const receipt = delivery.enqueue({
+    recipientId: "coordinator",
+    messageId: "report",
+    prompt: "Done",
+    source: { kind: "agent-message", agentId: "worker" },
+    onDispatch: (disposition) => accepted.push(disposition),
+  });
+  clock.advance(2000);
+  await receipt.dispatched;
+  clock.advance(AGENT_MESSAGE_DEFER_RETRY_MS);
+  await delivery.close();
+  expect(attempts).toBe(1);
+  expect(accepted).toHaveLength(1);
+});

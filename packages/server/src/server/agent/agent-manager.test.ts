@@ -1708,6 +1708,24 @@ describe("replacement ownership", () => {
     };
   }
 
+  test("a replacement the account order holds leaves the running turn alone", async () => {
+    const { manager, session, id, begin } = await fixture(false, false);
+    await begin();
+    // A thread's very first turn is exempt; this one has been written to before.
+    manager["agents"].get(id)!.lastUserMessageAt = new Date();
+    const interrupt = vi.spyOn(session, "interrupt");
+    manager.setAccountOrderReservationCheck((_agent, starter) =>
+      starter === "automatic" ? { account: "Codex 1", cause: "floor" } : null,
+    );
+    await expect(manager.replaceAgentRun(id, "from another thread")).rejects.toMatchObject({
+      billingCause: "floor",
+    });
+    expect(interrupt).not.toHaveBeenCalled();
+    expect(manager.hasInFlightRun(id)).toBe(true);
+    expect(manager.getAgent(id)).toMatchObject({ lifecycle: "running", pendingReplacement: false });
+    await manager.cancelAgentRun(id);
+  });
+
   function holdFileRewind(session: SteeringTestSession) {
     const entered = deferred<void>();
     const gate = deferred<void>();

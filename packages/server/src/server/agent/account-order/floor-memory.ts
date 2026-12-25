@@ -9,8 +9,11 @@ const FLOOR_READING_WITHOUT_RESET_MS = 30 * 60_000;
  */
 const FIRST_READING_WAIT_MS = 3 * 60_000;
 
-/** How long a judgement that a thread may use up its connection stands for unjudged turns. */
-const SPEND_JUDGEMENT_MS = 5 * 60_000;
+/**
+ * How long a judgement that a thread may use up its connection stands for unjudged turns: as
+ * long as the longest wait between two blocked-work reviews, so the next one finds it standing.
+ */
+const SPEND_JUDGEMENT_MS = 30 * 60_000;
 
 interface KnownFloorReading {
   readonly windowId: string;
@@ -42,7 +45,7 @@ export class FloorMemory {
 
   /**
    * The order judged this thread on a connection under a floor that yields, and nothing has
-   * room: the thread uses that connection up. Turns nobody judges pass for a few minutes on
+   * room: the thread uses that connection up. Turns nobody judges pass for half an hour on
    * that judgement, then ask again.
    */
   allowSpend(threadId: string, nowMs: number): void {

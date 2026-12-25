@@ -184,6 +184,11 @@ describe("a turn on a connection at its owner's floor", () => {
     // else to move to, the order lets the thread use it up, and unjudged turns then pass too.
     (config.providers!["claude-home"] as ProviderOverride).order = 0;
     order.readUsage = () => usage;
+    // A connection after it that is signed out can take no thread, so Home still counts as last.
+    const manager = order.switchDependencies.agentManager;
+    Object.assign(manager, { isAccountSignedOut: (id: string) => id === "claude-next" });
+    expect(await accountOrderTurnAdmits(order, onHome)).toBe(false);
+    Object.assign(manager, { isAccountSignedOut: () => false });
     expect(await accountOrderTurnAdmits(order, onHome)).toBe(true);
     expect(accountOrderReservationHold(order, view)).toBeNull();
     (config.providers!["claude-home"] as ProviderOverride).order = 5;

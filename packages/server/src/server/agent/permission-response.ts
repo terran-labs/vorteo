@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { isAccountOrderHoldError } from "./account-order/hold-error.js";
+import { automaticQueueItemId } from "../message-queue/automatic-items.js";
 import type { Logger } from "pino";
 
 import type { AgentPermissionResponse, AgentPermissionResult } from "./agent-sdk-types.js";
@@ -45,11 +46,12 @@ export async function respondToAgentPermission(
         replaceRunning: true,
       });
     } catch (error) {
-      // The thread's account would bill: the follow-up waits in its queue instead.
+      // The thread's account would bill, or is at its owner's floor: the follow-up waits in its queue instead.
       const queue = agentManager.queueOwnerMessage?.bind(agentManager);
       if (!isAccountOrderHoldError(error) || typeof result.followUpPrompt !== "string" || !queue)
         throw error;
-      await queue(agentId, randomUUID(), result.followUpPrompt);
+      const id = ownerAdmitted ? randomUUID() : automaticQueueItemId();
+      await queue(agentId, id, result.followUpPrompt);
     }
   }
 }

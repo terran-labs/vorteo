@@ -57,9 +57,15 @@ export const AGENT_MESSAGE_OWNER_YIELD_RETRY_MS = 5_000;
 /**
  * "deferred": the running turn could not take the batch and was left alone. "yield_to_owner":
  * the recipient is at a turn boundary with owner messages waiting, which go first.
- * Neither reached the provider, so the batch is redelivered later.
+ * Neither reached the provider, so the batch is redelivered later. "queued": the batch is saved in
+ * the recipient's message queue, which survives a restart and starts its turn when it may; this
+ * module is done with it.
  */
-export type AgentMessageDispatchResult = PromptDispatchDisposition | "deferred" | "yield_to_owner";
+export type AgentMessageDispatchResult =
+  | PromptDispatchDisposition
+  | "deferred"
+  | "yield_to_owner"
+  | "queued";
 interface DispatchRequest {
   recipientId: string;
   messageIds: readonly string[];
@@ -124,6 +130,16 @@ export interface AgentMessageDelivery {
 }
 
 /** Recipient-owned agent delivery. Human prompts never enter this module. */
+/** Accepted for its sender, whose finish notice stays armed: the saved queue starts the turn. */
+function acceptedByQueue(
+  request: Pick<DispatchRequest, "onDispatch">,
+  messages: readonly { resolve(disposition: PromptDispatchDisposition): void }[],
+): "delivered" {
+  request.onDispatch("turn_started");
+  for (const message of messages) message.resolve("turn_started");
+  return "delivered";
+}
+
 export function createAgentMessageDelivery(dependencies: Dependencies): AgentMessageDelivery {
   const schedule =
     dependencies.schedule ??
@@ -371,6 +387,9 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
           if (disposition === "yield_to_owner") message.yieldedToOwner = true;
         }
         return disposition;
+      }
+      if (disposition === "queued") {
+        return acceptedByQueue(request, messages);
       }
       for (const message of messages) message.resolve(disposition);
       return "delivered";

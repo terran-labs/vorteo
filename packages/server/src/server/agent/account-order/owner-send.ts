@@ -657,7 +657,7 @@ function ownFloorHold(
   settings: MutableDaemonConfig,
   governed: { model: string; providerType: string },
 ): { floorPct: number; resetAtMs: number | null; unconfirmed?: true } | null {
-  const { floorPct, floorYields } = floorFor(settings, view.provider);
+  const { floorPct, floorYields } = floorFor(options, settings, view.provider);
   if (floorPct === undefined || !inOwnerOrder(options, settings, view.provider)) return null;
   const nowMs = (options.now ?? Date.now)();
   // The order judged this thread at a floor that yields and found nothing better than staying.
@@ -1066,23 +1066,21 @@ export async function readOrderRows(
         usage: modelUsage(measurement, providerType, model),
         stop,
       };
-      return Object.assign(facts, floorFor(settings, providerId));
+      return Object.assign(facts, floorFor(options, settings, providerId));
     }),
   );
 }
 
 /**
- * The owner's floor for a connection, as the move rule reads it. The value arrives through the
- * shared settings and is checked again here; anything but a whole percent from 1 to 90 is no
- * floor.
- */
-/**
  * A connection's floor as the move rule and placement read it. Only the last connection of its
  * provider family in the owner's order keeps its floor back; on every earlier one the floor is
  * where threads move on, and what is under it is used once no connection has room (the owner's
- * choice of 24 December 2026: "Use Codex 3 up").
+ * choice of 24 December 2026: "Use Codex 3 up"). Only connections a thread can move to count: a
+ * gateway or a signed-out connection after the last usable one never takes its place, which
+ * would let automatic work use up what the owner keeps back there.
  */
 export function floorFor(
+  options: Pick<AccountOrderTurnOptions, "switchDependencies">,
   settings: MutableDaemonConfig,
   providerId: string,
 ): { floorPct?: number; floorYields?: true } {
@@ -1092,13 +1090,25 @@ export function floorFor(
   const reading = readSharedAccountOrder(settings);
   if (reading.kind !== "stored") return floor;
   const family = safeProviderType(providerId, settings);
-  const sameFamily = reading.order.rows
+  const rules = familyRules(family);
+  const { agentManager } = options.switchDependencies;
+  const usable = reading.order.rows
     .map(({ account }) => localInstallationProvider(account, overrides))
-    .filter((id): id is string => id !== null && safeProviderType(id, settings) === family);
-  const later = sameFamily.indexOf(providerId) >= 0 && sameFamily.at(-1) !== providerId;
+    .filter(
+      (id): id is string =>
+        id !== null &&
+        safeProviderType(id, settings) === family &&
+        rules.movable(id, settings) !== null &&
+        !agentManager.isAccountSignedOut?.(id),
+    );
+  const later = usable.includes(providerId) && usable.at(-1) !== providerId;
   return later ? { ...floor, floorYields: true } : floor;
 }
 
+/**
+ * The owner's floor for a connection. The value arrives through the shared settings and is
+ * checked again here; anything but a whole percent from 1 to 90 is no floor.
+ */
 export function floorOf(override: ProviderOverride | undefined): { floorPct?: number } {
   const floor = override?.moveOnAtPct;
   // 0 keeps nothing back, so it is no floor: the connection is used until it runs out.

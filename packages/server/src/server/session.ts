@@ -9398,7 +9398,8 @@ export class Session {
               agentId: msg.agentId,
               prompt: buildAgentPrompt(msg.input.objective ?? "", msg.images, msg.attachments),
               messageId: msg.clientMessageId ?? uuidv4(),
-              runOptions: { intent: "goal" },
+              // The owner's own goal: no floor holds it, as with any message they send.
+              runOptions: { intent: "goal", ownerTurn: this.isOwnerAccountOrderSend() },
               activeTurnBehavior: "steer",
               logger: this.sessionLogger,
             });

@@ -12,6 +12,7 @@ import {
 } from "./account-order-moves-file.js";
 import {
   ACCOUNT_ORDER_FLOORS_SETTINGS_FILE,
+  NO_HELD_FLOORS,
   holdsAccountFloors,
   mergeAccountFloors,
   parseHeldAccountFloors,
@@ -159,6 +160,14 @@ function visibleStateOnDiskOrRefuse(
   };
 }
 
+function readTextOrNull(file: string): string | null {
+  try {
+    return readFileSync(file, "utf8");
+  } catch {
+    return null;
+  }
+}
+
 /** directory belongs to the protected installation, outside guest writable mounts. */
 export interface SettingsJournalOptions {
   /** The atomic write of one file; tests inject a failure at one exact boundary. */
@@ -182,9 +191,16 @@ export function createSettingsJournal(
   const movesFile = path.join(directory, ACCOUNT_ORDER_MOVES_SETTINGS_FILE);
   const floorsFile = path.join(directory, ACCOUNT_ORDER_FLOORS_SETTINGS_FILE);
   // Each connection's floor for "Move threads in this order" lives beside state.json, never in
-  // it (account-order-floors-file.ts). An unreadable file reads as no floors.
-  const readFloors = () =>
-    parseHeldAccountFloors(existsSync(floorsFile) ? readFileSync(floorsFile, "utf8") : null);
+  // it (account-order-floors-file.ts). An unreadable file reads as no floors, and says so.
+  const readFloors = () => {
+    if (!existsSync(floorsFile)) return NO_HELD_FLOORS;
+    const held = parseHeldAccountFloors(readTextOrNull(floorsFile));
+    if (held) return held;
+    warn(
+      `${floorsFile} could not be read, so no connection has a floor and the next settings save replaces the file. Set the floors again in Settings › Accounts.`,
+    );
+    return NO_HELD_FLOORS;
+  };
   const paidUsageFile = path.join(directory, PAID_USAGE_SETTINGS_FILE);
   // An unreadable paid-usage.json latches Wait for this coordinator's life: it is never read as
   // the default (which lets OpenAI accounts spend credits), and never rewritten until the owner
@@ -364,14 +380,13 @@ export function createSettingsJournal(
       const stored = InstallationSettingsSnapshotSchema.parse(JSON.parse(text));
       settledOnDisk(text);
       const paid = readPaid(text);
+      const definitions = mergeGatewayDefinitions(
+        mergeAccountOrderMoves(stored, readCommittedMoves(text)),
+        gateways.entryFor(text, stored.revision, visibleStateOnDiskOrRefuse(file, sync)),
+      );
       return mergePaidUsage(
-        mergeGatewayDefinitions(
-          mergeAccountOrderMoves(
-            mergeAccountFloors(stored, readFloors()),
-            readCommittedMoves(text),
-          ),
-          gateways.entryFor(text, stored.revision, visibleStateOnDiskOrRefuse(file, sync)),
-        ),
+        // After the gateways are back, so a gateway's own floor returns too.
+        mergeAccountFloors(definitions, readFloors()),
         paid,
         { latched: paidUsageLatched },
       );

@@ -491,7 +491,7 @@ async function accountFacts(input: {
     payer: payer.payer,
     models,
     pinnedByProfile: payer.pinnedByProfile,
-    ...floorFor(settings, providerId),
+    ...floorFor(input.options, settings, providerId),
     // "When a plan runs out" (Settings › Accounts). A gateway never takes part.
     pastPlanReadable: !gateway && paidModeReadable(reading, providerType),
     pastPlanByItself: paidUsageAllowedByDefault({

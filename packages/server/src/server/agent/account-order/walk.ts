@@ -345,8 +345,8 @@ export function eligibleDestination(
 }
 
 /**
- * Windows a floor never applies to: Codex's code review allowance is not a limit on the thread's
- * own turns, so only the 1% every window has can make it the limiting one.
+ * Windows that never limit a connection with a floor: Codex's code review allowance is no limit
+ * on the thread's own turns, and used up it would otherwise hide the floor behind "out".
  */
 const WINDOWS_WITHOUT_FLOOR: ReadonlySet<string> = new Set(["code_review"]);
 
@@ -356,10 +356,8 @@ const WINDOWS_WITHOUT_FLOOR: ReadonlySet<string> = new Set(["code_review"]);
  * with every window that limits the model, the five-hour one as well as the weekly one; to judge
  * the weekly window alone, return LOW_REMAINING_PCT here for every other window.
  */
-function lowMark(row: RowFacts, window: Binding): number {
-  if (row.floorPct === undefined || WINDOWS_WITHOUT_FLOOR.has(window.windowId))
-    return LOW_REMAINING_PCT;
-  return Math.max(row.floorPct, LOW_REMAINING_PCT);
+function lowMark(row: RowFacts, _window: Binding): number {
+  return Math.max(row.floorPct ?? LOW_REMAINING_PCT, LOW_REMAINING_PCT);
 }
 
 /**
@@ -369,12 +367,16 @@ function lowMark(row: RowFacts, window: Binding): number {
  */
 function heldAtFloor(row: RowFacts, binding: Binding | null): boolean {
   if (row.floorPct === undefined || row.stop !== null || binding === null) return false;
-  return binding.remainingPct > 0 && !WINDOWS_WITHOUT_FLOOR.has(binding.windowId);
+  return binding.remainingPct > 0;
 }
 
 export function capacityOf(row: RowFacts, nowMs: number): Capacity {
   const windows = measuredWindows(row.usage, nowMs, row.providerType);
-  const limits = windows.filter((window) => window.remainingPct <= lowMark(row, window));
+  const limits = windows.filter(
+    (window) =>
+      window.remainingPct <= lowMark(row, window) &&
+      !(row.floorPct !== undefined && WINDOWS_WITHOUT_FLOOR.has(window.windowId)),
+  );
   const binding = limits.reduce<Binding | null>(
     (current, window) =>
       current === null || window.remainingPct < current.remainingPct ? window : current,

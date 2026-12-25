@@ -4920,7 +4920,9 @@ export const en = {
     unit: "% left",
     fieldLabel: "Percent left at which threads move on",
     unset: "When it runs out. Enter a percent to move threads on while that much is left.",
-    set: "Threads that move by themselves leave at {{percent}}% left. On the last connection in your order that much is kept back: work Vorteo starts by itself waits, and a message you send still goes out. On earlier connections it is used once no connection has room.",
+    kept: "Threads that move by themselves leave at {{percent}}% left. This is the last connection of its provider in your order, so that much is kept back: work Vorteo starts by itself waits, and a message you send still goes out.",
+    yields:
+      "Threads that move by themselves leave at {{percent}}% left. What remains is used once no other connection of this provider has room.",
     newSession:
       "A thread moved to another account of this provider starts a new session there with a summary of the conversation.",
     refused: "Enter a whole number from 1 to 90, or leave it empty.",

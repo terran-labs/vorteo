@@ -4159,6 +4159,8 @@ export class AgentManager {
             return null;
           if (!admissionAllowsStart() || !triggerEligible()) return null;
           if (trigger.kind === "review") {
+            // Asked before the claim: a review held afterwards would be used up without running.
+            if (this.accountOrderWouldHold(agentId)) return null;
             if (!(await registry.claimBlockedReview(agentId, this.now()))) return null;
             if (!admissionAllowsStart()) return null;
             // No await between the last admission check and synchronous run reservation.
@@ -15232,6 +15234,8 @@ export class AgentManager {
     prompt: AgentPromptInput,
     options?: AgentRunOptions,
   ): Promise<AsyncGenerator<AgentStreamEvent>> {
+    // A turn the account order holds must not cancel the turn it would replace.
+    this.assertAccountOrderAdmits(agent, options);
     const hold = new ReplacementHold();
     // Claim before waiting for the mutation lane. A suspended start can resume first.
     this.requestStartCancellation(agent.id);

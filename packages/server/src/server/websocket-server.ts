@@ -28,8 +28,10 @@ import { type WorkspaceRuntimeStore } from "./workspace-runtime-store/index.js";
 import {
   createAgentMessageDelivery,
   type AgentMessageDelivery,
+  type AgentMessageDispatchResult,
 } from "./agent/agent-messages/index.js";
 import {
+  type PromptDispatchDisposition,
   sendPreparedPromptToAgent,
   waitForAgentRunStartWithTimeout,
 } from "./agent/agent-prompt.js";
@@ -82,6 +84,7 @@ import type { ScheduleChangeEvent } from "./schedule/store.js";
 import type { CheckoutDiffManager, CheckoutDiffMetrics } from "./checkout-diff-manager.js";
 import type { DaemonConfigStore, MutableDaemonConfig } from "./daemon-config-store.js";
 import { isAccountOrderHoldError } from "./agent/account-order/hold-error.js";
+import { automaticQueueItemId } from "./message-queue/automatic-items.js";
 import { accountLabel } from "./agent/account-order/owner-send.js";
 import {
   type ServerInfoStatusPayload,
@@ -110,7 +113,7 @@ import type { HubRelationshipManagement } from "./hub/relationship-controller.js
 import { WorkspaceSetupObservation } from "./workspace-setup-observation.js";
 import { WorkspaceSetupRuntime } from "./workspace-setup-runtime.js";
 import type { HubExecutionAgents } from "./hub/daemon-executions.js";
-import type { AgentProvider } from "./agent/agent-sdk-types.js";
+import type { AgentPromptInput, AgentProvider } from "./agent/agent-sdk-types.js";
 import { ProviderSnapshotManager } from "./agent/provider-snapshot-manager.js";
 import {
   createStoredAgentAvailability,
@@ -684,15 +687,44 @@ function closeForShutdown(ws: WebSocketLike): Promise<void> {
   return Promise.race([closed, expired]).finally(() => clearTimeout(timer));
 }
 
+/** Saves a message's text in the recipient's queue; false when it cannot be kept there. */
+async function savedToQueue(
+  agentManager: Pick<AgentManager, "queueOwnerMessage">,
+  batch: { recipientId: string; prompt: AgentPromptInput },
+): Promise<boolean> {
+  if (typeof batch.prompt !== "string") return false;
+  try {
+    await agentManager.queueOwnerMessage(batch.recipientId, automaticQueueItemId(), batch.prompt);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** What the message module is told: only a message kept at a floor may end in the saved queue. */
+function agentMessageResult(
+  disposition: PromptDispatchDisposition | "queued" | "deferred" | "saved",
+): AgentMessageDispatchResult {
+  if (disposition === "saved") return "queued";
+  // Only owner sends follow the account order, so only they are ever held into the queue.
+  if (disposition === "queued") throw new Error("An agent message was held unexpectedly.");
+  return disposition;
+}
+
 /**
- * A message whose recipient's connection is at its owner's floor reached no provider: its batch
- * waits and is tried again, and the order moves the thread on meanwhile when another account can
- * take it. Any other failure, and every one once the daemon is stopping, stays a failure.
+ * A message whose recipient's connection is at its owner's floor reached no provider. A floor can
+ * last days, so its text goes to the recipient's saved queue, which survives a restart and sends
+ * it once the order moves the thread on or the limit resets. What the queue cannot carry waits in
+ * memory and is tried again. Any other failure stays a failure.
  */
-function deferredAtFloor(lastAttempt: boolean) {
-  return (error: unknown): { disposition: "deferred"; skipped?: true } => {
-    const floor = isAccountOrderHoldError(error) && error.billingCause === "floor";
-    if (!floor || lastAttempt) throw error;
+function keptAtFloor(
+  agentManager: Pick<AgentManager, "queueOwnerMessage">,
+  batch: { recipientId: string; prompt: AgentPromptInput; lastAttempt: boolean },
+) {
+  return async (error: unknown): Promise<{ disposition: "deferred" | "saved"; skipped?: true }> => {
+    if (!isAccountOrderHoldError(error) || error.billingCause !== "floor") throw error;
+    if (await savedToQueue(agentManager, batch)) return { disposition: "saved" };
+    if (batch.lastAttempt) throw error;
     return { disposition: "deferred" };
   };
 }
@@ -1003,9 +1035,9 @@ export class VoiceAssistantWebSocketServer {
           },
           onDispatch: batch.onDispatch,
           logger: this.logger,
-        }).catch(deferredAtFloor(batch.lastAttempt));
-        // Only owner sends follow the account order, so only they are ever held into the queue.
-        if (disposition === "queued") throw new Error("An agent message was held unexpectedly.");
+        }).catch(keptAtFloor(agentManager, batch));
+        const result = agentMessageResult(disposition);
+        if (result === "queued") return result;
         if (skipped && batch.hasAgentMessages) {
           const storedTarget = await agentStorage.get(batch.recipientId);
           if (storedTarget?.archivedAt) {
@@ -1021,7 +1053,7 @@ export class VoiceAssistantWebSocketServer {
         assertQuestionReviewDelivered(batch, skipped);
         if (disposition === "turn_started" && !skipped)
           await waitForAgentRunStartWithTimeout(agentManager, batch.recipientId);
-        return disposition;
+        return result;
       },
       admit: (recipientId, source) => {
         // A held thread refuses another thread's message before anything is prepared; its owner

@@ -34,7 +34,7 @@ const HeldFloorsSchema = z.strictObject({
 });
 export type HeldAccountFloors = z.infer<typeof HeldFloorsSchema>;
 
-const NO_HELD_FLOORS: HeldAccountFloors = { version: 1, settings: {}, candidates: {} };
+export const NO_HELD_FLOORS: HeldAccountFloors = { version: 1, settings: {}, candidates: {} };
 
 /** Removes every floor from the settings, in place, and returns them. */
 function take(settings: InstallationSettings): Floors {
@@ -86,14 +86,14 @@ export function holdsAccountFloors(held: HeldAccountFloors): boolean {
   return Object.keys(held.settings).length > 0 || Object.keys(held.candidates).length > 0;
 }
 
-/** The kept floors, or none when the file is missing or unreadable. */
-export function parseHeldAccountFloors(text: string | null): HeldAccountFloors {
-  if (text === null) return NO_HELD_FLOORS;
+/** The kept floors, or null when the file cannot be read. */
+export function parseHeldAccountFloors(text: string | null): HeldAccountFloors | null {
+  if (text === null) return null;
   try {
     const parsed = HeldFloorsSchema.safeParse(JSON.parse(text));
-    return parsed.success ? parsed.data : NO_HELD_FLOORS;
+    return parsed.success ? parsed.data : null;
   } catch {
-    return NO_HELD_FLOORS;
+    return null;
   }
 }
 

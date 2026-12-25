@@ -329,11 +329,10 @@ async function keepHeldTurn(
 ): Promise<void> {
   try {
     if (typeof prompt === "string" && agentManager.queueOwnerMessage) {
-      await agentManager.queueOwnerMessage(
-        agentId,
-        options?.runOptions?.clientMessageId ?? randomUUID(),
-        prompt,
-      );
+      // Only the owner's own words keep an id the queue reads as theirs.
+      const ownerId = options?.runOptions?.clientMessageId ?? randomUUID();
+      const id = options?.runOptions?.ownerTurn ? ownerId : automaticQueueItemId();
+      await agentManager.queueOwnerMessage(agentId, id, prompt);
       return;
     }
     logger.warn({ agentId }, "A held turn with images or attachments was not sent");

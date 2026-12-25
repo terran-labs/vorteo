@@ -369,4 +369,10 @@ test("a connection with a floor is left at the floor, never picked at it, and wa
     kind: "stay",
     reason: "room",
   });
+  // Used up, it does not hide the floor either: the connection is at its floor, not out.
+  const spentReview = { fetchedAt: at(-1), windows: [window(14), { ...review, remainingPct: 0 }] };
+  expect(select([account("home", 14, { floorPct: 15, usage: spentReview })])).toMatchObject({
+    kind: "wait",
+    floorPct: 15,
+  });
 });

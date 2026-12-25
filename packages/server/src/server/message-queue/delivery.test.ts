@@ -925,3 +925,48 @@ it("reports failure when requeueQuotaRejected refuses at the 100-item capacity",
     await rm(root, { recursive: true, force: true });
   }
 });
+
+it("a connection's floor holds what Vorteo queued until the owner's own words join the queue", async () => {
+  const root = await mkdtemp(join(tmpdir(), "paseo-delivery-floor-"));
+  try {
+    const store = new MessageQueueStore(root);
+    const add = (id: string) =>
+      store.mutate("agent", {
+        kind: "enqueue",
+        operationId: id,
+        messageId: id,
+        text: id,
+        attachments: [],
+      });
+    const agent = { lifecycle: "idle", pendingPermissions: new Map(), session: {} };
+    const started: string[] = [];
+    const port = createAgentQueueDelivery({
+      attachments: { prompt: async (item: { text: string }) => item.text } as never,
+      agentManager: {
+        isRestartDraining: () => false,
+        getAgent: () => agent,
+        needsTimelineHydration: () => false,
+        prepareAccountOrderTurn: async () => "floor-wait",
+        holdForAccountOrder: () => {},
+        prepareQuotaReserveAdmission: async () => {},
+        admitQueuedMessageQuota: async () => true,
+        startQueuedMessage: (_id: string, prompt: string) => {
+          started.push(prompt);
+          return (async function* () {})();
+        },
+      } as unknown as AgentManager,
+      agentStorage: { get: async () => ({ id: "agent" }) } as unknown as AgentStorage,
+      logger: pino({ level: "silent" }),
+    });
+    const worker = new QueueDeliveryWorker(store, { ...port, changed: () => {} });
+    await add("auto-notice");
+    await worker.wake("agent");
+    expect(started).toEqual([]);
+    expect((await store.read("agent")).deliveryError).toBeUndefined();
+    await add("from-the-owner");
+    await worker.wake("agent");
+    expect(started[0]).toBe("auto-notice");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
