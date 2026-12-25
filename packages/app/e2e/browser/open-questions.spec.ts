@@ -291,7 +291,12 @@ for (const [label, width, height] of [
       await page.reload();
       await expectComposerVisible(page, { timeout: 30_000 });
       if (width < 768) await openMobileAgentSidebar(page);
-      await expect(page.getByTestId("global-open-questions-card")).toBeVisible();
+      // Themes with floating cards show the collapsed card as a row in the sidebar's top grid.
+      await expect(
+        page
+          .getByTestId("global-open-questions-card")
+          .or(page.getByTestId("global-open-questions-card-grid-row")),
+      ).toBeVisible();
       await expect(
         page.getByTestId(`global-open-question-row-${asks[0]!.id}`),
       ).not.toBeInViewport();

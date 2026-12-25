@@ -274,7 +274,7 @@ test("updates populated code and diff appearance without losing the editor insta
     await page.getByLabel(/^Code font size\b/).fill("19");
     await page.getByLabel(/^Code font size\b/).press("Tab");
     await clickSettingsBackToWorkspace(page);
-    await expect(diff).toHaveCSS("font-size", "19px");
+    await expect(diff).toHaveCSS("font-size", themedSize(19));
     await openFilesPanel(page);
     await expect(text).toHaveCSS("font-size", themedSize(19));
     expect(await instance!.evaluate((node) => node.isConnected)).toBe(true);
