@@ -36,6 +36,8 @@ const state = vi.hoisted(() => ({
   sendEditAsNewMessage: async (_record: unknown) => {},
   mutate: vi.fn(),
   expand: vi.fn(),
+  review: false,
+  setReview: vi.fn(),
 }));
 vi.mock("@/hooks/use-providers-snapshot", () => ({
   useProvidersSnapshot: () => ({ entries: [] }),
@@ -49,10 +51,28 @@ vi.mock("./use-message-queue", () => ({
     canSendNow: true,
     canMutate: !state.reconnecting,
     mutate: state.mutate,
+    review: state.review,
+    setReview: state.setReview,
+    setPrivate: vi.fn(),
     sendEditAsNewMessage: (record: unknown) => state.sendEditAsNewMessage(record),
     snapshot: {
       revision: 0,
       paused: state.paused,
+      review: state.review
+        ? {
+            enabled: true,
+            provider: "codex",
+            pickups: [
+              {
+                messageId: "taken",
+                excerpt: "Use the staging key",
+                reason: "It corrects the deploy in hand.",
+                acceptedAt: "2026-12-23T10:00:00.000Z",
+                turnId: "turn",
+              },
+            ],
+          }
+        : undefined,
       deliveryError: state.goalError
         ? "A goal change could not be confirmed. Review and set the thread goal before continuing."
         : undefined,
@@ -333,6 +353,7 @@ beforeEach(() => {
   state.pendingEdit = false;
   state.goalError = false;
   state.rejectedEdit = null;
+  state.review = false;
   vi.clearAllMocks();
   queryClient.clear();
   container = document.createElement("div");
@@ -430,6 +451,24 @@ it("keeps edit and send icons available and toggles the queue with its header co
     (container.querySelector('[aria-label="Pause queue"]') as HTMLButtonElement).click(),
   );
   expect(state.mutate).toHaveBeenCalledWith({ kind: "pause", paused: true, expectedRevision: 0 });
+});
+
+it("says nothing about agent review while it is off, and one line plus what the agent took while on", async () => {
+  await render();
+  expect(container.querySelector('[data-testid="message-queue-agent-review"]')).toBeNull();
+  // An empty queue keeps its card while review is on, so its menu to turn it off stays reachable.
+  state.review = true;
+  state.empty = true;
+  await render();
+  expect(container.querySelector('[data-testid="shared-message-queue"]')).not.toBeNull();
+  expect(container.textContent).toContain("Agent can read ahead");
+  // The owner sees which message the agent took and the reason it gave.
+  expect(container.textContent).toContain("Use the staging key");
+  expect(container.textContent).toContain("It corrects the deploy in hand.");
+  // The Host refuses a paused queue to the agent, so the card must not say it can look.
+  state.paused = true;
+  await render();
+  expect(container.textContent).not.toContain("Agent can read ahead");
 });
 
 it("hides an empty paused queue after Stop while preserving locally pending messages", async () => {

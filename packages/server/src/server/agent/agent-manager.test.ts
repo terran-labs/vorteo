@@ -2737,6 +2737,84 @@ test("does not replace a newer foreground turn after unavailable steer fallback 
   }
 });
 
+test("a turn that Send now is interrupting cannot take another queued message", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-send-now-pickup-"));
+  const interrupted = deferred<void>();
+  const session = new (class extends SteeringTestSession {
+    override async interrupt(): Promise<void> {
+      this.interruptCount += 1;
+      await interrupted.promise;
+      this.pushEvent({ type: "turn_canceled", provider: "claude", turnId: "active-turn-0" });
+    }
+  })({ provider: "claude", cwd: workdir });
+  const client = new (class extends TestAgentClient {
+    override async createSession() {
+      return session;
+    }
+  })();
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const manager = new AgentManager({ clients: { claude: client }, registry: storage, logger });
+  const queue = new MessageQueueService(
+    new MessageQueueStore(join(workdir, "queue")),
+    new QueueAttachmentStore(workdir),
+  );
+  manager.setMessageQueueControl(queue);
+  try {
+    const { id } = await manager.createAgent({ provider: "claude", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    session.pushEvent({ type: "turn_started", provider: "claude", turnId: "active-turn-0" });
+    await vi.waitFor(() => expect(manager.getAgent(id)?.activeTurnId).toBe("active-turn-0"));
+    for (const messageId of ["first", "second"])
+      await queue.mutate(
+        id,
+        { kind: "enqueue", operationId: messageId, messageId, text: messageId, attachments: [] },
+        { composed: true },
+      );
+    await queue.mutate(
+      id,
+      {
+        kind: "set_review",
+        operationId: "review",
+        enabled: true,
+        expectedRevision: (await queue.read(id)).revision,
+      },
+      { reviewScope: manager.queueReviewScope(id)! },
+    );
+    expect((await manager.reviewQueuedMessages(id)).available).toBe(true);
+    await manager.acceptQueuedMessage(id, { id: "first", reason: "It helps this turn." });
+
+    const sending = manager.startQueuedMessageNow(
+      id,
+      "now",
+      {
+        id: "now",
+        revision: 0,
+        text: "now",
+        attachments: [],
+        createdAt: new Date().toISOString(),
+        delivery: { status: "queued" },
+        sendNow: { expectedTurnId: "active-turn-0" },
+      },
+      () => true,
+    );
+    await vi.waitFor(() => expect(session.interruptCount).toBe(1));
+    // The turn is still the running one, but whatever it took now would end with it.
+    expect(manager.getAgent(id)?.activeTurnId).toBe("active-turn-0");
+    await expect(
+      manager.acceptQueuedMessage(id, { id: "second", reason: "It helps this turn." }),
+    ).rejects.toMatchObject({ code: "delivery_conflict" });
+    expect((await queue.read(id)).items.map((item) => item.id)).toEqual(["second"]);
+    interrupted.resolve();
+    await (await sending)?.return(undefined);
+  } finally {
+    interrupted.resolve();
+    queue.close();
+    await manager.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
 test("steers a tracked autonomous turn without creating a replacement run", async () => {
   const session = new SteeringTestSession({ provider: "claude", cwd: process.cwd() });
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-autonomous-steer-"));
@@ -2784,7 +2862,31 @@ test("steers a tracked autonomous turn without creating a replacement run", asyn
     // message that joins such a turn does not end the Stop.
     const pausing = deferred<void>();
     vi.spyOn(storage, "updateQueueGoalHold").mockImplementationOnce(() => pausing.promise);
+    // A message the agent takes from its queue is refused as soon as Stop is pressed, although a
+    // Stop does not pause the queue.
+    const heldBack: Array<boolean | undefined> = [];
+    const reserving = deferred<void>();
+    manager.setMessageQueueControl({
+      queueRestartContinuation: async () => {},
+      wake() {},
+      pause: async () => {},
+      acceptedHistory: async () => [],
+      reconcileHistory: async () => {},
+      recordProviderMessageId: async () => {},
+      suppressHistoryRestoration: async () => {},
+      pickup: async (_agentId, input) => {
+        heldBack.push(input.heldBack?.());
+        await reserving.promise;
+        heldBack.push(input.heldBack?.());
+        throw new Error("not taken");
+      },
+    });
+    const taking = manager.acceptQueuedMessage(agent.id, { id: "waiting", reason: "It helps." });
+    await vi.waitFor(() => expect(heldBack).toEqual([false]));
     const stopping = manager.cancelAgentRun(agent.id, { reason: "manual" });
+    reserving.resolve();
+    await expect(taking).rejects.toThrow("not taken");
+    expect(heldBack).toEqual([false, true]);
     session.pushEvent({ type: "turn_completed", provider: "claude", turnId: "active-turn-0" });
     session.startCount = 1;
     session.pushEvent({ type: "turn_started", provider: "claude", turnId: "active-turn-1" });
@@ -19352,9 +19454,35 @@ test("canonical submitted prompt keeps wire identity while rewind resolves provi
       suppressHistoryRestoration: async (_id, ids) => {
         expect(ids).toContain("msg-client-1");
         expect(ids).toContain("provider-message-1");
+        // A message the agent took from the queue is rewound with the rest.
+        expect(ids).toContain("taken-from-queue");
         rewindSteps.push("persist");
       },
+      pickup: async () => ({
+        id: "taken-from-queue",
+        text: "use the staging database",
+        attachments: [],
+        revision: 0,
+        createdAt: "2026-12-24T00:00:00.000Z",
+        delivery: { status: "pending" },
+      }),
     });
+    // The owner sees a message the agent takes from the queue in the open conversation, once,
+    // under the identity a reload restores it with.
+    const take = { id: "taken-from-queue", reason: "It corrects the work." };
+    await manager.acceptQueuedMessage(snapshot.id, take);
+    await manager.acceptQueuedMessage(snapshot.id, take);
+    const shown = manager
+      .fetchTimeline(snapshot.id, { direction: "tail", limit: 20 })
+      .rows.filter((row) => row.item.type === "user_message");
+    expect(shown.map((row) => row.item)).toMatchObject([
+      { clientMessageId: "msg-client-1" },
+      {
+        text: "use the staging database",
+        clientMessageId: "taken-from-queue",
+        messageId: "taken-from-queue",
+      },
+    ]);
     await manager.rewind(snapshot.id, "msg-client-1", "files");
     await manager.rewind(snapshot.id, "provider-native-message", "files");
     expect(client.session?.rewindMessageIds).toEqual([

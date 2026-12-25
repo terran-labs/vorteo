@@ -3640,6 +3640,8 @@ export class AgentManager {
             | "queueQuestionAnswer"
             | "queueOwnerMessage"
             | "onMessageAccepted"
+            | "reviewQueue"
+            | "pickup"
             | "onAnswerRemoved"
             | "removedAnswer"
             | "clearRemovedAnswer"
@@ -3678,6 +3680,8 @@ export class AgentManager {
    * object, so whatever ends one can tell that a newer Stop arrived meanwhile.
    */
   private readonly manualStopMarks = new Map<string, ManualStop | false>();
+  /** Interruptions under way by thread, whoever asked: Stop, Send now, a quota or a restart. */
+  private readonly interrupting = new Map<string, number>();
   private readonly releasedRestartContinuations = new Set<string>();
   private readonly ownedRestartContinuations = new Set<string>();
   private readonly restartContinuationCaptures = new Map<
@@ -4102,6 +4106,8 @@ export class AgentManager {
           | "queueQuestionAnswer"
           | "queueOwnerMessage"
           | "onMessageAccepted"
+          | "reviewQueue"
+          | "pickup"
           | "onAnswerRemoved"
           | "removedAnswer"
           | "clearRemovedAnswer"
@@ -12942,6 +12948,87 @@ export class AgentManager {
     await queue.queueOwnerMessage(agentId, messageId, text);
   }
 
+  /** Whether this turn is over or being stopped, so nothing more should be handed to it. */
+  private turnIsEnding(agentId: string, turnId: string | null): boolean {
+    const stop = this.manualStopMarks.get(agentId);
+    return (
+      (stop && !stop.finished) ||
+      this.pendingCancellations.has(agentId) ||
+      this.interrupting.has(agentId) ||
+      this.queueReviewGate(agentId).turnId !== turnId
+    );
+  }
+
+  /** The account and running turn a queue review or pickup by this thread is checked against. */
+  private queueReviewGate(agentId: string): import("../message-queue/store.js").QueueReviewGate {
+    const agent = this.requireAgent(agentId);
+    return {
+      provider: agent.provider,
+      ...(agent.config.profileId ? { profileId: agent.config.profileId } : {}),
+      turnId: agent.activeForegroundTurnId ?? agent.activeTurnId ?? null,
+    };
+  }
+
+  /** The account queue review would be tied to if the owner turned it on now. */
+  queueReviewScope(agentId: string): import("../message-queue/store.js").QueueReviewScope | null {
+    const agent = this.agents.get(agentId);
+    if (!agent) return null;
+    return {
+      provider: agent.provider,
+      ...(agent.config.profileId ? { profileId: agent.config.profileId } : {}),
+    };
+  }
+
+  /** Excerpts of the queued owner messages this thread may take into its running turn. */
+  async reviewQueuedMessages(agentId: string) {
+    const queue = this.messageQueueControl;
+    if (!queue?.reviewQueue)
+      return { available: false as const, reason: "This daemon has no queue review." };
+    const review = await queue.reviewQueue(agentId, this.queueReviewGate(agentId));
+    if (!review.available) return review;
+    const { snapshot: _snapshot, ...shown } = review;
+    return shown;
+  }
+
+  /** Takes one reviewed message out of this thread's queue and returns it to the running turn. */
+  async acceptQueuedMessage(
+    agentId: string,
+    input: import("../message-queue/review-tools.js").AcceptQueuedMessageInput,
+  ) {
+    const queue = this.messageQueueControl;
+    if (!queue?.pickup) throw new Error("This daemon has no queue review.");
+    const gate = this.queueReviewGate(agentId);
+    const item = await queue.pickup(agentId, {
+      messageId: input.id,
+      reason: input.reason,
+      gate,
+      heldBack: () => this.turnIsEnding(agentId, gate.turnId),
+    });
+    // The provider never echoes a message it received as a tool result, so the conversation
+    // gets it here, under the identity a reload restores it with from the queue's record.
+    const agent = this.agents.get(agentId);
+    if (agent) {
+      // The message has left the queue, so the agent must get it whatever happens here.
+      try {
+        this.recordSubmittedPrompt(agent, item.text, item.id, "accepted", {
+          messageId: item.id,
+          ...(gate.turnId ? { turnId: gate.turnId } : {}),
+          queuedMessage: item,
+        });
+        this.emitState(agent);
+      } catch (error) {
+        this.logger.error({ err: error, agentId }, "Could not show a taken queue message");
+      }
+    }
+    return {
+      accepted: true as const,
+      id: item.id,
+      from: "owner" as const,
+      text: item.text,
+      note: "The owner sent this message to this thread. It has left the queue; handle it in this turn.",
+    };
+  }
+
   async readJournal(
     agentId: string,
   ): Promise<import("@getpaseo/protocol/agent-journal").AgentJournalEntry[]> {
@@ -16475,6 +16562,17 @@ export class AgentManager {
   }
 
   private async cancelAgentRunNow(agentId: string): Promise<AgentRunCancellationResult> {
+    this.interrupting.set(agentId, (this.interrupting.get(agentId) ?? 0) + 1);
+    try {
+      return await this.interruptCurrentRun(agentId);
+    } finally {
+      const remaining = (this.interrupting.get(agentId) ?? 1) - 1;
+      if (remaining) this.interrupting.set(agentId, remaining);
+      else this.interrupting.delete(agentId);
+    }
+  }
+
+  private async interruptCurrentRun(agentId: string): Promise<AgentRunCancellationResult> {
     const agent = this.requireSessionAgent(agentId);
     const run = this.runToInterrupt(agent);
     if (!run) {

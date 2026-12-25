@@ -147,6 +147,11 @@ export class QueueDeliveryWorker {
       version === (this.stopVersions.get(agentId) ?? 0);
   }
 
+  /** Whether a Stop, or a change that suspends delivery, is under way but may not be saved yet. */
+  isHeldBack(agentId: string): boolean {
+    return this.closed || this.halted.has(agentId) || this.suspensions.has(agentId);
+  }
+
   // Queue edits cancel an admission without surrendering the user's goal intent.
   suspend(agentId: string): () => void {
     this.admissionVersions.set(agentId, (this.admissionVersions.get(agentId) ?? 0) + 1);

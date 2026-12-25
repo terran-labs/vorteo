@@ -3273,6 +3273,8 @@ export class VoiceAssistantWebSocketServer {
         durableMessageQueue: true,
         // COMPAT(messageQueueEditHold): added 2026-11-27, remove gate after 2027-05-27.
         messageQueueEditHold: true,
+        // COMPAT(messageQueueReview): added 2026-12-23, remove gate after 2027-06-23.
+        messageQueueReview: true,
         // COMPAT(agentThinkingUpdate): added in v0.2.4, remove gate after 2027-01-28.
         agentThinkingUpdate: true,
         // COMPAT(daemonDiagnostics): added in v0.1.100, remove gate after 2026-12-25 once daemon floor >= v0.1.100.

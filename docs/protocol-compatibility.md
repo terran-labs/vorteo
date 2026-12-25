@@ -613,6 +613,17 @@ renewal 30 minutes after `heldSince` with error code `edit_hold_expired`; `heldS
 over only when the holder's previous hold lapsed less than two minutes earlier. A client's clock decides only whether it shows "Being
 edited"; the daemon decides whether the message may be edited or sent now.
 
+## Queue review
+
+Daemons advertise `features.messageQueueReview` when `agent.queue.mutate.request` accepts the
+`set_review` and `set_private` operations. Queue items gain optional `review` (`composed`,
+`private`, `previewedRevision`) and snapshots gain optional `review` (`enabled`, `provider`,
+`profileId`, `pickups`). Clients send the two operations only to capable daemons; an older
+daemon's operation schema rejects them. Older clients ignore the new fields and cannot change
+review, and their other queue operations behave as before. The daemon accepts both operations
+only from the owner's app. `set_private` moves the item revision, so an edit already open on
+another device is refused and reviewed again like any concurrent change.
+
 ## Workspace project membership at creation
 
 Clients require `workspaceCreateProjectMembership` before including optional

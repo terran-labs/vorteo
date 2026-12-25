@@ -4,6 +4,7 @@ import type { AgentStreamEvent, AgentProvider } from "../agent/agent-sdk-types.j
 type AcceptedSubmission = QueueAcceptedMessage & {
   restoreMissing?: boolean;
   clientMessageId?: string;
+  takenInTurn?: boolean;
 };
 
 type UserMessageTimelineEvent = AgentStreamEvent & {
@@ -62,7 +63,9 @@ function findByIdentity(
         (!!submission.providerMessageId && event.item.messageId === submission.providerMessageId)),
   );
   if (direct >= 0) return direct;
-  if (!submission.turnId) return -1;
+  // A message the agent took mid-turn shares its turn with the prompt that started it, so a
+  // lone prompt in that turn is never its echo.
+  if (!submission.turnId || submission.takenInTurn) return -1;
   const candidates = events.flatMap((event, position) =>
     !claimed.has(position) && isUserMessageEvent(event) && event.turnId === submission.turnId
       ? [position]
