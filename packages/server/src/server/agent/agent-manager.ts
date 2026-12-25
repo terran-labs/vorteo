@@ -626,6 +626,15 @@ function assertStartStillWanted(options: AgentRunOptions | undefined): void {
   options?.automaticRecoveryPermit?.assertValidForDispatch();
 }
 
+/** What a provider may see: the signal that can call the turn off is for the reservation only. */
+function withoutStartSignal<Options extends AgentRunOptions>(
+  options: Options | undefined,
+): Options | undefined {
+  if (!options?.startSignal) return options;
+  const { startSignal: _startSignal, ...rest } = options;
+  return rest as Options;
+}
+
 function submittedPromptText(prompt: AgentPromptInput): string {
   if (typeof prompt === "string") {
     return prompt;
@@ -4298,11 +4307,8 @@ export class AgentManager {
     options: Options | undefined,
   ): OwnerCommandHandOff<Options> {
     this.assertHeldTurnAllowed(agentId, options);
-    const {
-      ownerCommandDelivery: permit,
-      startSignal: _startSignal,
-      ...rest
-    } = options ?? ({} as Options);
+    const { ownerCommandDelivery: permit, ...rest } =
+      withoutStartSignal(options) ?? ({} as Options);
     const delivered = new Set<string>();
     const checked = quoteUnissuedOwnerCommandRecords(
       prompt,
@@ -14823,7 +14829,7 @@ export class AgentManager {
     const existingAgent = this.requireSessionAgent(agentId);
     this.assertNotAutomaticallyClosing(agentId);
     this.assertQuotaNotPaused(agentId);
-    existingAgent.session.assertPromptFits?.(prompt, options);
+    existingAgent.session.assertPromptFits?.(prompt, withoutStartSignal(options));
     assertStartStillWanted(options);
     // The money check: synchronous, with nothing between it and the reservation below.
     this.assertAccountOrderAdmits(existingAgent, options);
@@ -15072,7 +15078,7 @@ export class AgentManager {
 
     const agent = this.requireSessionAgent(agentId);
     // An undeliverable prompt must not cancel the turn it would replace.
-    agent.session.assertPromptFits?.(prompt, options);
+    agent.session.assertPromptFits?.(prompt, withoutStartSignal(options));
     return this.replaceForegroundTurn(agent, prompt, options);
   }
 

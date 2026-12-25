@@ -3,7 +3,7 @@ import { PARENT_AGENT_ID_LABEL, PARENT_SERVER_ID_LABEL } from "@getpaseo/protoco
 import { ensureUnarchivedAgentLoaded } from "../../agent/agent-loading.js";
 import type { AgentManagerEvent, ManagedAgent } from "../../agent/agent-manager.js";
 import { prepareAgentMessage, projectAgentMessages } from "../../agent/agent-messages/index.js";
-import { startAgentRun, waitForAgentRunStartWithTimeout } from "../../agent/agent-prompt.js";
+import { startAgentRun } from "../../agent/agent-prompt.js";
 import type { StoredAgentRecord } from "../../agent/agent-storage.js";
 import {
   createAgentCommand,
@@ -100,11 +100,10 @@ export function createThreadHost({
     signal.throwIfAborted();
     const { disposition } = await startAgentRun(agentManager, agentId, prompt, logger, {
       deferWhenBusy: true,
+      waitForStart: true,
       runOptions: { origin: "agent", clientMessageId: messageId, startSignal: signal },
     });
-    if (disposition !== "turn_started") return "busy";
-    await waitForAgentRunStartWithTimeout(agentManager, agentId, signal);
-    return "sent";
+    return disposition === "turn_started" ? "sent" : "busy";
   }
 
   /** Also true when the provider cannot tell right now, as while it is still settling. */
