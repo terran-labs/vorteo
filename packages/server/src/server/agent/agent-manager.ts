@@ -3492,8 +3492,11 @@ export class AgentManager {
   private readonly holdProviderStart?: AgentManagerOptions["holdProviderStart"];
   private acceptingAgentRegistrations = true;
   private readonly stoppedRestartContinuations = new Set<string>();
-  /** The stored Stop mark as last requested, because saving it takes a moment. */
-  private readonly manualStopMarks = new Map<string, boolean>();
+  /**
+   * The stored Stop mark as last requested, because saving it takes a moment. Each Stop has its own
+   * symbol, so whatever ends one can tell that a newer Stop arrived meanwhile.
+   */
+  private readonly manualStopMarks = new Map<string, symbol | false>();
   private readonly releasedRestartContinuations = new Set<string>();
   private readonly ownedRestartContinuations = new Set<string>();
   private readonly restartContinuationCaptures = new Map<
@@ -4017,7 +4020,7 @@ export class AgentManager {
   private blockedWorkRecordEligible(record: StoredAgentRecord): boolean {
     return !(
       record.archivedAt ||
-      // A Stop holds until the thread's next turn or until its goal is resumed.
+      // A Stop holds until the thread's next message or until its goal is resumed.
       (this.manualStopMarks.get(record.id) ?? record.manuallyStoppedAt) ||
       // A held thread is never woken by the daemon; only the owner's own app starts its turns.
       record.config?.importHold ||
@@ -11045,6 +11048,7 @@ export class AgentManager {
       input.status === "active" || (input.objective !== undefined && input.status === undefined);
     if (this.isRestartDraining() && activates)
       throw new Error("Goal continuation is held until the installation restart finishes.");
+    const seenStop = this.manualStopMarks.get(agentId);
     const state = await this.withQueueGoalMutation(agentId, () =>
       setGoalWithQueueOwnership(
         input,
@@ -11052,9 +11056,8 @@ export class AgentManager {
         (next) => this.setAgentGoalUnlocked(agentId, next, options),
       ),
     );
-    // The provider starts a resumed goal's turns itself, so the stored Stop ends here. A Stop that
-    // lands meanwhile pauses the goal, which holds the daemon's turns by itself.
-    if (activates && state.status === "ready") this.saveManualStop(agentId, false);
+    // The provider starts a resumed goal's turns itself, so the stored Stop ends here.
+    if (activates && state.status === "ready") this.endStoredStop(agentId, seenStop);
     return state;
   }
 
@@ -15262,6 +15265,7 @@ export class AgentManager {
     options?: AgentSteerOptions,
     fallback: "replace" | "defer" = "replace",
   ): Promise<ActiveTurnSteerDispatchResult> {
+    const seenStop = this.manualStopMarks.get(agentId);
     // During a restart hold a message may still join a turn that is already running: that adds
     // no new work, and it lets a coordinator waiting on a child's reply finish its turn. Starting
     // or replacing a turn stays held.
@@ -15306,6 +15310,9 @@ export class AgentManager {
         })
       : { status: "unavailable" as const };
     if (result.status === "accepted") {
+      // The provider can start a turn after a Stop. A message that joins it puts the thread to work
+      // again, as one that starts a turn does.
+      this.endStoredStop(agentId, seenStop);
       return { status: "steered" };
     }
     if (result.status === "busy") {
@@ -15607,6 +15614,11 @@ export class AgentManager {
     this.saveManualStop(agentId, stopped);
   }
 
+  /** Ends the Stop that was in force when the caller began, never one that came after. */
+  private endStoredStop(agentId: string, seenStop: symbol | false | undefined): void {
+    if (this.manualStopMarks.get(agentId) === seenStop) this.saveManualStop(agentId, false);
+  }
+
   /** The stored mark outlives a restart. Saving it never delays the Stop or the next turn. */
   private saveManualStop(agentId: string, stopped: boolean): void {
     const registry = this.registry;
@@ -15616,7 +15628,7 @@ export class AgentManager {
       !registry?.getLoadedRecord(agentId)?.manuallyStoppedAt
     )
       return;
-    this.manualStopMarks.set(agentId, stopped);
+    this.manualStopMarks.set(agentId, stopped ? Symbol("stop") : false);
     void registry
       ?.setManuallyStopped(agentId, stopped ? new Date(this.now()).toISOString() : null)
       .catch((error: unknown) => {
