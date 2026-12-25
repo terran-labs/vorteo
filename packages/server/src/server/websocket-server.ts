@@ -4231,6 +4231,8 @@ export class VoiceAssistantWebSocketServer {
       warn: (err, agentId) => {
         this.logger.warn({ err, agentId }, "Failed to remind the owner of a waiting question");
       },
+      // Closing clears the timer; a pass still running then stops before its next question.
+      stopped: () => this.questionReminderInterval === null,
     });
   }
 

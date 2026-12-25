@@ -775,11 +775,13 @@ export const QUESTION_REMINDER_AFTER_MS = 30 * 60_000;
  * Whether the owner is due the one reminder for this question: it is open, it is theirs, it
  * reached them at or after `since` (when reminders were last switched on) and it has waited
  * `QUESTION_REMINDER_AFTER_MS` since then without a reminder. A question a supervisor is still
- * reviewing has not reached the owner; its wait starts when it is passed up.
+ * reviewing has not reached the owner; its wait starts when it is passed up. A question whose
+ * default time has passed is not due: its thread may go on without the owner, so nothing waits.
  */
 export function ownerReminderDue(question: AgentQuestion, now: number, since: string): boolean {
   if (question.status !== "open" || question.audience === "supervisor") return false;
   if (question.ownerRemindedAt) return false;
+  if (question.defaultAppliesAfter && Date.parse(question.defaultAppliesAfter) <= now) return false;
   const reachedOwnerAt = Date.parse(question.escalatedToOwnerAt ?? question.askedAt);
   return reachedOwnerAt >= Date.parse(since) && now - reachedOwnerAt >= QUESTION_REMINDER_AFTER_MS;
 }

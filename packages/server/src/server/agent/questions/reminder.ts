@@ -98,13 +98,17 @@ export interface QuestionReminderDependencies {
   }): Promise<void>;
   now(): number;
   warn(error: unknown, agentId: string): void;
+  /** The daemon is stopping: the pass ends before its next question. */
+  stopped?(): boolean;
 }
 
 /**
  * One look at every stored question: the owner gets one reminder for each that has waited
  * `QUESTION_REMINDER_AFTER_MS`. A question whose thread is on screen is left unmarked and checked
  * again on the next pass. The mark is saved before the notice is sent, whether or not any browser
- * is subscribed, so a question is never reminded twice.
+ * is subscribed, so a question is never reminded twice. The cost of that order is a reminder that
+ * is used up without arriving: when the Host stops between the mark and the send, or cannot
+ * reach the push service at that moment, the question is not reminded again.
  */
 export async function remindWaitingQuestions(deps: QuestionReminderDependencies): Promise<void> {
   const { enabled, since } = await deps.setting();
@@ -114,6 +118,7 @@ export async function remindWaitingQuestions(deps: QuestionReminderDependencies)
     if (record.archivedAt || record.internal) continue;
     for (const question of record.questions ?? []) {
       if (!ownerReminderDue(question, now, since) || deps.threadOnScreen(record.id)) continue;
+      if (deps.stopped?.()) return;
       try {
         const claimed = await deps.claim(record.id, question.id, now, since);
         if (!claimed) continue;
