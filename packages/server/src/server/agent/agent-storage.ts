@@ -275,6 +275,8 @@ const STORED_AGENT_SCHEMA = z.object({
   requiresAttention: z.boolean().optional(),
   attentionReason: z.enum(["finished", "error", "permission"]).nullable().optional(),
   attentionTimestamp: z.string().nullable().optional(),
+  /** Somebody marked the result unread. Counts only while `requiresAttention` is true. */
+  markedUnread: z.boolean().optional(),
   internal: z.boolean().optional(),
   archivedAt: z.string().nullable().optional(),
   owner: AgentOwnerSchema.optional(),
@@ -1616,7 +1618,14 @@ export class AgentStorage {
       const record = mutate(existing);
       if (!record) return;
       completeRecordWrite({ record, existing, options });
-      await this.writeRecord(record);
+      try {
+        await this.writeRecord(record);
+      } catch (error) {
+        // What was known of a stop is over when it is taken back, saved or not. Forgotten here, it
+        // also leaves the file with the next write of any kind.
+        if (options.stopFactsWrite && !record.stopSeenByParentAt) this.cache.set(agentId, record);
+        throw error;
+      }
     });
   }
 

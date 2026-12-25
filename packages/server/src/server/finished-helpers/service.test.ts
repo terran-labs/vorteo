@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
 import pino from "pino";
-import { expect, onTestFinished, test } from "vitest";
+import { expect, onTestFinished, test, vi } from "vitest";
 import {
   getFinishedHelperTabLabel,
   getOpenAgentTabLabel,
@@ -14,6 +14,8 @@ import { createAgentMessageDelivery } from "../agent/agent-messages/index.js";
 import { AgentManager } from "../agent/agent-manager.js";
 import { sendPreparedPromptToAgent } from "../agent/agent-prompt.js";
 import { AgentStorage } from "../agent/agent-storage.js";
+import { writeFileAtomic } from "../atomic-file.js";
+import { extractAttention } from "../persistence-hooks.js";
 import { createGraphStore } from "../runs/graph/store.js";
 import { createRunRecordStore } from "../runs/record/store.js";
 import { ScheduleStore } from "../schedule/store.js";
@@ -25,10 +27,16 @@ const MINUTE = 60_000;
 const logger = pino({ level: "silent" });
 
 /** The real records, thread manager, schedules and message delivery, on a clock of our own. */
-async function daemon(before: (home: string) => Promise<unknown> = async () => {}) {
-  const home = await mkdtemp(path.join(os.tmpdir(), "finished-helpers-"));
+async function daemon(
+  before: (home: string) => Promise<unknown> = async () => {},
+  existingHome?: string,
+) {
+  const home = existingHome ?? (await mkdtemp(path.join(os.tmpdir(), "finished-helpers-")));
   await before(home);
-  const storage = new AgentStorage(path.join(home, "agents"), logger);
+  const disk = { write: writeFileAtomic };
+  const storage = new AgentStorage(path.join(home, "agents"), logger, (...file) =>
+    disk.write(...file),
+  );
   await storage.initialize();
   const workspace = (workspaceId: string) =>
     createPersistedWorkspaceRecord({
@@ -95,12 +103,17 @@ async function daemon(before: (home: string) => Promise<unknown> = async () => {
       logger,
     });
   const helpers = open();
-  onTestFinished(async () => {
+  /** As the daemon stops: the records are saved before the notes about them. */
+  const stop = async () => {
     await messages.close();
-    await helpers.stop();
     for (const agent of manager.listAgents({ includeInternal: true }))
       await manager.closeAgent(agent.id);
     await manager.flush();
+    await storage.flush();
+    await helpers.stop();
+  };
+  onTestFinished(async () => {
+    await stop();
     await rm(home, { recursive: true, force: true });
   });
 
@@ -149,6 +162,8 @@ async function daemon(before: (home: string) => Promise<unknown> = async () => {
   };
   return {
     home,
+    disk,
+    stop,
     storage,
     manager,
     messages,
@@ -373,11 +388,11 @@ test("a run lists the hidden thread that started it at once, even one that alrea
     await expect.poll(() => helpers.hiddenSince(starter), { timeout: 10_000 }).toBeNull();
 });
 
-test("a helper stays when an owner may have answered its approval, or marked it unread", async () => {
+test("a helper stays when an owner may have answered its approval, and not for being unread", async () => {
   const { helpers, thread, watch, manager, storage } = await daemon();
   await helpers.start();
   const lead = await thread();
-  const [marked, approved, byAgent] = [await thread(lead), await thread(lead), await thread(lead)];
+  const [approved, byAgent] = [await thread(lead), await thread(lead)];
   const allow = { behavior: "allow" } as const;
   await manager.respondToPermission(approved, "ask", allow, {
     ownerAdmitted: false,
@@ -394,18 +409,41 @@ test("a helper stays when an owner may have answered its approval, or marked it 
   });
   await manager.flush();
   await manager.closeAgent(approved);
-  await manager.clearAgentAttention(marked);
-  await manager.markAgentUnread(marked);
   await helpers.look();
   await watch(25);
   // Nobody opened this one, and its starter has handled it.
   expect(helpers.hiddenSince(byAgent)).not.toBeNull();
   expect(helpers.hiddenSince(approved)).toBeNull();
-  expect(helpers.hiddenSince(marked)).toBeNull();
-  await manager.clearAgentAttention(marked);
+});
+
+test("a helper marked unread stays, also when the clock was set back since it was handled", async () => {
+  const { helpers, thread, watch, manager, storage } = await daemon();
+  await helpers.start();
+  const lead = await thread();
+  vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-12-25T12:00:00.000Z") });
+  onTestFinished(() => void vi.useRealTimers());
+  const [loaded, closed, reloaded] = [await thread(lead), await thread(lead), await thread(lead)];
+  const marked = [loaded, closed, reloaded];
+  await manager.closeAgent(closed);
+  for (const id of marked) await manager.clearAgentAttention(id);
+  vi.setSystemTime(new Date("2026-12-25T11:55:00.000Z"));
+  for (const id of marked) await manager.markAgentUnread(id);
+  await manager.closeAgent(reloaded);
+  const record = storage.getLoadedRecord(reloaded)!;
+  await manager.resumeAgentFromPersistence(record.persistence!, { cwd: record.cwd }, reloaded, {
+    workspaceId: "shared",
+    labels: record.labels,
+    createdByAgentId: lead,
+    attention: extractAttention(record),
+  });
+  await manager.flush();
+  await helpers.look();
+  await watch(25);
+  for (const id of marked) expect(helpers.hiddenSince(id)).toBeNull();
+  for (const id of marked) await manager.clearAgentAttention(id);
   await helpers.look();
   await watch(24);
-  expect(helpers.hiddenSince(marked)).not.toBeNull();
+  for (const id of marked) expect(helpers.hiddenSince(id)).not.toBeNull();
 });
 
 /** Tells the starter that this thread stopped, the way a finish notice that reached it does. */
@@ -470,6 +508,38 @@ test("the 24 hours start when the starter handled the result, and again after ne
   expect(helpers.hiddenSince(helper)).toBeNull();
   await watch(1);
   expect(helpers.hiddenSince(helper)).not.toBeNull();
+});
+
+test.each([
+  ["the daemon keeps running", false],
+  ["the daemon restarts", true],
+])("an old handling that could not be removed does not count when %s", async (_name, restarts) => {
+  const first = await daemon();
+  await first.helpers.start();
+  const lead = await first.thread();
+  const [helper, other] = [await first.thread(lead), await first.thread(lead)];
+  // The first write without the handling is the one that removes it as the next turn starts.
+  let failed = 0;
+  first.disk.write = async (file, text) => {
+    const isRemoval =
+      file.includes(helper) && !JSON.parse(String(text)).stopHandledByParentAt && failed === 0;
+    if (!isRemoval) return writeFileAtomic(file, text);
+    failed += 1;
+    throw new Error("The disk is full");
+  };
+  await first.manager.runAgent(helper, "One more thing");
+  await first.manager.clearAgentAttention(helper);
+  await first.manager.flush();
+  await first.helpers.look();
+  expect(failed).toBe(1);
+
+  if (restarts) await first.stop();
+  const on = restarts ? await daemon(undefined, first.home) : first;
+  if (restarts) await on.helpers.start();
+  await on.helpers.look();
+  await on.watch(25);
+  expect(on.helpers.hiddenSince(other)).not.toBeNull();
+  expect(on.helpers.hiddenSince(helper)).toBeNull();
 });
 
 test("a thread with a child on another machine stays after a crash, and if hiding was off", async () => {

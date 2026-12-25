@@ -135,12 +135,10 @@ function ownerTookPart(thread: StoredAgentRecord, index: HelperIndex): boolean {
  * recorded it. Being told or having read the result is not enough.
  */
 function resultHandled(thread: StoredAgentRecord): string | null {
+  // Somebody marked it unread, to come back to it.
+  if (thread.requiresAttention && thread.markedUnread) return null;
   // An open turn keeps the thread through its `hold`.
-  const handledAt = storedStopFacts(thread, false).stopHandledByParentAt;
-  if (!handledAt) return null;
-  // Somebody marked it unread afterwards, to come back to it.
-  const markedUnread = thread.requiresAttention && (thread.attentionTimestamp ?? "") > handledAt;
-  return markedUnread ? null : handledAt;
+  return storedStopFacts(thread, false).stopHandledByParentAt ?? null;
 }
 
 /** A label alone proves nothing: anybody can write one. The daemon recorded the creator itself. */

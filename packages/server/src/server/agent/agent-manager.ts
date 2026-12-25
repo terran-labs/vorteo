@@ -1353,6 +1353,8 @@ export type AttentionState =
       requiresAttention: true;
       attentionReason: "finished" | "error" | "permission";
       attentionTimestamp: Date;
+      /** Somebody marked it unread, rather than a turn that ended. */
+      markedUnread?: true;
     };
 
 /** Session reads idle release makes itself; none can start or replace a provider process. */
@@ -1449,6 +1451,7 @@ function resolveInitialAttention(input: AttentionState | undefined): AttentionSt
     requiresAttention: true,
     attentionReason: input.attentionReason,
     attentionTimestamp: new Date(input.attentionTimestamp),
+    ...(input.markedUnread ? { markedUnread: true } : {}),
   };
 }
 
@@ -12027,6 +12030,7 @@ export class AgentManager {
           requiresAttention: false,
           attentionReason: null,
           attentionTimestamp: null,
+          markedUnread: undefined,
         };
         await registry.upsert(nextRecord);
         this.dispatchStoredAgentState(nextRecord, { factsOnly: true });
@@ -12054,6 +12058,7 @@ export class AgentManager {
         requiresAttention: true,
         attentionReason: "finished",
         attentionTimestamp: new Date(),
+        markedUnread: true,
       };
       await this.persistSnapshot(liveAgent);
       this.emitState(liveAgent, { persist: false });
@@ -12078,6 +12083,7 @@ export class AgentManager {
         requiresAttention: true,
         attentionReason: "finished",
         attentionTimestamp: updatedAt,
+        markedUnread: true,
       };
       await registry.upsert(nextRecord);
       this.dispatchStoredAgentState(nextRecord, { factsOnly: true });
