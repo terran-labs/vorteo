@@ -64,6 +64,8 @@ export interface QueueDeliveryPort {
   ): Promise<{ turnId: string } | null>;
   /** Whether a turn is running or starting on this thread. */
   turnRunning?(agentId: string): boolean;
+  /** A restart ended the switch this thread had asked for; it stays on its account. */
+  switchDropped?(agentId: string): void;
   changed(snapshot: QueueSnapshot): void;
   failed(error: unknown, agentId: string): void;
 }

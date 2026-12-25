@@ -26,6 +26,8 @@ const RestartContinuationSchema = z.object({
 
 const RecordSchema = z.object({
   restartContinuation: RestartContinuationSchema.optional(),
+  /** The waiting switch in the snapshot came from an agent, not the owner. */
+  switchAskedByAgent: z.boolean().optional(),
   snapshot: SnapshotSchema,
   messageIds: z.array(IdSchema),
   receipts: z.array(
@@ -193,6 +195,8 @@ export class MessageQueueStore {
   private restartRecordsComplete = false;
   /** Called after an acceptance commits, whether by delivery, steering or history repair. */
   onAccepted?: (agentId: string, item: QueueItem) => void;
+  /** Called after recovery commits without the switch an agent had asked to wait for its turn. */
+  onSwitchDropped?: (agentId: string) => void;
   constructor(
     private readonly root: string,
     private readonly now: () => number = Date.now,
@@ -367,13 +371,14 @@ export class MessageQueueStore {
   setProfileSwitch(
     agentId: string,
     pending: QueueSnapshot["pendingProfileSwitch"],
-    failure?: string,
+    options: { failure?: string; askedByAgent?: boolean } = {},
   ): Promise<QueueSnapshot> {
     return this.serial(agentId, async () => {
       const record = await this.load(agentId);
       const snapshot = record.snapshot;
       snapshot.pendingProfileSwitch = pending;
-      if (failure) holdFailedSwitch(snapshot, failure);
+      record.switchAskedByAgent = pending && options.askedByAgent ? true : undefined;
+      if (options.failure) holdFailedSwitch(snapshot, options.failure);
       snapshot.revision += 1;
       await this.commit(record);
       return snapshot;
@@ -850,11 +855,18 @@ export class MessageQueueStore {
     return this.serial(agentId, async () => {
       const record = await this.load(agentId);
       let changed = false;
+      const droppedSwitch = Boolean(
+        record.snapshot.pendingProfileSwitch && record.switchAskedByAgent,
+      );
       if (record.snapshot.pendingProfileSwitch) {
-        holdFailedSwitch(
-          record.snapshot,
-          "The Host restarted during a scheduled switch. Check the account before resuming.",
-        );
+        // The owner decides about their own switch. An unattended thread keeps working instead.
+        if (record.switchAskedByAgent) delete record.snapshot.pendingProfileSwitch;
+        else
+          holdFailedSwitch(
+            record.snapshot,
+            "The Host restarted during a scheduled switch. Check the account before resuming.",
+          );
+        delete record.switchAskedByAgent;
         changed = true;
       }
       for (const item of record.snapshot.items) {
@@ -871,6 +883,7 @@ export class MessageQueueStore {
         record.snapshot.revision += 1;
         await this.commit(record);
       }
+      if (droppedSwitch) this.onSwitchDropped?.(agentId);
       return record.snapshot;
     });
   }
