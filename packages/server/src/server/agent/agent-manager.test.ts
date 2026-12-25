@@ -2561,10 +2561,15 @@ test("steers a tracked autonomous turn without creating a replacement run", asyn
     // The provider started this turn after a Stop; the message puts the thread to work again.
     await expect.poll(storedStop).toBeUndefined();
 
-    // A message can still join a turn while a Stop is ending it. That Stop stays.
+    // Until a Stop finishes it cancels every turn, also one the provider starts meanwhile. A
+    // message that joins such a turn does not end the Stop.
     const pausing = deferred<void>();
     vi.spyOn(storage, "updateQueueGoalHold").mockImplementationOnce(() => pausing.promise);
     const stopping = manager.cancelAgentRun(agent.id, { reason: "manual" });
+    session.pushEvent({ type: "turn_completed", provider: "claude", turnId: "active-turn-0" });
+    session.startCount = 1;
+    session.pushEvent({ type: "turn_started", provider: "claude", turnId: "active-turn-1" });
+    await vi.waitFor(() => expect(manager.getAgent(agent.id)?.activeTurnId).toBe("active-turn-1"));
     const late = await startAgentRun(manager, agent.id, "too late", logger, {
       activeTurnBehavior: "steer",
       runOptions: { clientMessageId: "late-client" },
@@ -23995,13 +24000,23 @@ class PromptRecordingAgentClient extends TestAgentClient {
   readonly sessions: TestAgentSession[] = [];
   readonly prompts: string[] = [];
   whileOpening: (() => Promise<unknown>) | undefined;
+  /** What a turn sends after it starts, instead of completing. */
+  turnEvents: ((prompt: string) => AgentStreamEvent[]) | undefined;
 
   private open(config: AgentSessionConfig): AgentSession {
     const { prompts } = this;
+    const turnEvents = (prompt: string) => this.turnEvents?.(prompt);
     const session = new (class extends TestAgentSession {
       override async startTurn(prompt?: AgentPromptInput): Promise<{ turnId: string }> {
         prompts.push(String(prompt));
-        return super.startTurn();
+        const events = turnEvents(String(prompt));
+        if (!events) return super.startTurn();
+        const turnId = randomUUID();
+        setTimeout(() => {
+          this.pushEvent({ type: "turn_started", provider: this.provider, turnId });
+          for (const event of events) this.pushEvent({ ...event, turnId } as AgentStreamEvent);
+        }, 0);
+        return { turnId };
       }
     })(config);
     this.sessions.push(session);
@@ -24031,13 +24046,14 @@ function openDefaultTimes(workdir: string, client: PromptRecordingAgentClient) {
     new QueueAttachmentStore(queuePath),
   );
   manager.setMessageQueueControl(queue);
+  let minutesLater = 30;
   const times = new QuestionDefaultTimes({
     agentManager: manager,
     agentStorage: storage,
     logger,
     serverId: "local",
     captureFactoryAuthority: async () => ({ read: () => "paused" }),
-    now: () => Date.now() + 30 * 60_000,
+    now: () => Date.now() + minutesLater * 60_000,
   });
   const askWithDefault = async (labels: Record<string, string> = {}) => {
     const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
@@ -24060,6 +24076,10 @@ function openDefaultTimes(workdir: string, client: PromptRecordingAgentClient) {
     storage,
     manager,
     times,
+    tickAfter: async (minutes: number) => {
+      minutesLater += minutes;
+      await times.tick();
+    },
     askWithDefault,
     question: async (agentId: string) => (await manager.readQuestions(agentId))[0],
     stop: async () => {
@@ -24110,6 +24130,60 @@ test("a passed default time wakes its thread once across a restart, never after 
   } finally {
     await daemon.stop();
     await restarted?.stop();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test("a thread is told of a passed default time again only if its provider failed before it acted", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "question-default-retry-"));
+  const client = new PromptRecordingAgentClient();
+  const told = (questionId: string) =>
+    client.prompts.filter((prompt) => prompt.includes(questionId)).length;
+  const daemon = openDefaultTimes(workdir, client);
+  const settled = async (agentId: string, delivered: boolean) => {
+    await expect.poll(() => daemon.manager.getAgent(agentId)?.lifecycle).toBe("idle");
+    await expect
+      .poll(async () => Boolean((await daemon.question(agentId))?.defaultNoticeDeliveredAt))
+      .toBe(delivered);
+  };
+  try {
+    const idle = await daemon.askWithDefault();
+    const acted = await daemon.askWithDefault();
+    client.turnEvents = (prompt) => [
+      ...(prompt.includes(acted.questionId)
+        ? [
+            {
+              type: "timeline" as const,
+              provider: "codex" as const,
+              item: { type: "assistant_message" as const, text: "Shipping tomorrow." },
+            },
+          ]
+        : []),
+      {
+        type: "turn_failed",
+        provider: "codex",
+        error: "No capacity",
+        code: "provider_unavailable",
+      },
+    ];
+    await daemon.times.tick();
+    await expect.poll(() => [told(idle.questionId), told(acted.questionId)]).toEqual([1, 1]);
+    await settled(idle.agentId, false);
+    await settled(acted.agentId, true);
+
+    // The second failure in a row waits twice as long as the first.
+    await daemon.tickAfter(11);
+    await expect.poll(() => told(idle.questionId)).toBe(2);
+    await settled(idle.agentId, false);
+    await daemon.tickAfter(11);
+    expect(told(idle.questionId)).toBe(2);
+    client.turnEvents = undefined;
+    await daemon.tickAfter(11);
+    await expect.poll(() => told(idle.questionId)).toBe(3);
+    await settled(idle.agentId, true);
+    expect(told(acted.questionId)).toBe(1);
+  } finally {
+    await daemon.stop();
     rmSync(workdir, { recursive: true, force: true });
   }
 });
