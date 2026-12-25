@@ -181,4 +181,26 @@ describe("terminateWithTreeKill", () => {
       );
     },
   );
+
+  test.runIf(process.platform !== "win32")(
+    "still stops the process itself when the program that lists processes cannot start",
+    async () => {
+      tempDir = await mkdtemp(join(tmpdir(), "paseo-server-tree-kill-"));
+      const childPidPath = join(tempDir, "descendant.pid");
+      ownerProcess = spawnOwnerWithDescendant({ childPidPath, detachedDescendant: false });
+      await waitForFixtureReady(childPidPath);
+
+      const searchPath = process.env.PATH;
+      process.env.PATH = "";
+      try {
+        const result = await terminateWithTreeKill(ownerProcess, {
+          gracefulTimeoutMs: 100,
+          forceTimeoutMs: 2000,
+        });
+        expect(result).toBe("killed");
+      } finally {
+        process.env.PATH = searchPath;
+      }
+    },
+  );
 });
