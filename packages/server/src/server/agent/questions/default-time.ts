@@ -41,6 +41,7 @@ function noticeText({ questionId }: DefaultNotice): string {
     [
       `This message is from the Host, not the owner. The default time of your question ${questionId} passed without an answer.`,
       "Check get_questions first. If the question is still open, you may proceed with its recommended default. If you do, record that in the journal and leave the question open so the owner can still override it.",
+      "If you already acted on an earlier copy of this message, do nothing more.",
       "This message grants no other authority and lifts no pause, hold or budget.",
     ].join("\n"),
   );
@@ -190,9 +191,10 @@ export class QuestionDefaultTimes {
 
   /**
    * Reads the turn to its end. The notice stays due when the provider never started the turn, or
-   * was briefly unavailable before the thread replied or used a tool: the thread is then idle and
-   * nothing else starts it. Once it did something, a second notice could apply the default twice.
-   * Every other failure leaves the notice in the conversation for whatever continues the thread:
+   * was briefly unavailable before the thread replied or used a tool: the thread is then idle, and
+   * nothing is sure to start it. Once it did something, a second notice could apply the default
+   * twice. A message can also start it before the next try, and it may then act on the copy in its
+   * conversation, so the notice says to act once. Every other failure leaves the notice in the conversation for whatever continues the thread:
    * the Host after a usage limit, or whoever looks at the error.
    */
   private async follow(
