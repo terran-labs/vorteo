@@ -1,6 +1,6 @@
 import { View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { CircleAlert, CircleX, Clock } from "lucide-react-native";
+import { CircleAlert, CircleDashed, CircleX, Clock } from "lucide-react-native";
 import { StatusRing } from "@/components/status-ring";
 import { ReviewWaitHourglass } from "@/task-checklist/review-wait-hourglass";
 import { ROW_SURFACE_VAR } from "@/styles/hover";
@@ -52,6 +52,7 @@ export interface StatusMarkProps {
 const ThemedCircleAlert = withUnistyles(CircleAlert);
 const ThemedCircleX = withUnistyles(CircleX);
 const ThemedClock = withUnistyles(Clock);
+const ThemedCircleDashed = withUnistyles(CircleDashed);
 
 // One mapping per surface and tone, made once, so a glyph's props keep their identity.
 const glyphMappings = new Map<string, (theme: Theme) => { color: string; fill: string }>();
@@ -68,8 +69,9 @@ function glyphMapping(surface: StatusMarkSurface, tone: StatusMarkTone, calm: bo
   return mapping;
 }
 
-// The held clock is an outline in its tone's colour. It keeps that colour on a calm row: the
-// row stays calm because nothing is asked of the owner, and the amber says the wait has an end.
+// The held clock and the stopped ring are outlines in their tone's colour. The clock keeps that
+// colour on a calm row: the row stays calm because nothing is asked of the owner, and the amber
+// says the wait has an end.
 const clockMappings = new Map<string, (theme: Theme) => { color: string }>();
 function clockMapping(tone: StatusMarkTone) {
   let mapping = clockMappings.get(tone);
@@ -131,6 +133,16 @@ export function StatusMark({
       return (
         <View testID={id} style={styles.glyph}>
           <ThemedClock
+            size={STATUS_INDICATOR_ALERT_SIZE}
+            strokeWidth={2.5}
+            uniProps={clockMapping(mark.tone)}
+          />
+        </View>
+      );
+    case "stopped_ring":
+      return (
+        <View testID={id} style={styles.glyph}>
+          <ThemedCircleDashed
             size={STATUS_INDICATOR_ALERT_SIZE}
             strokeWidth={2.5}
             uniProps={clockMapping(mark.tone)}

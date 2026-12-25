@@ -6,6 +6,7 @@ import type { AgentManager, ManagedAgent, WaitForAgentResult } from "./agent-man
 import { curateAgentActivity } from "./activity-curator.js";
 import { selectItemsByProjectedLimit } from "./timeline-projection.js";
 import type { AgentStorage, StoredAgentRecord } from "./agent-storage.js";
+import { storedStopFacts } from "./agent-projections.js";
 import { serializeAgentSnapshot } from "../messages.js";
 import { StoredScheduleSchema } from "@getpaseo/protocol/schedule/types";
 import type { AgentProvider } from "./agent-sdk-types.js";
@@ -228,10 +229,14 @@ export async function serializeSnapshotWithMetadata(
   logger: Logger,
 ) {
   const record = await resolveAgentStorageRecord(agentStorage, snapshot.id, logger);
-  return serializeAgentSnapshot(snapshot, {
-    title: record?.title ?? null,
-    archivedAt: record?.archivedAt ?? null,
-  });
+  return {
+    ...serializeAgentSnapshot(snapshot, {
+      title: record?.title ?? null,
+      archivedAt: record?.archivedAt ?? null,
+    }),
+    // A stored thread's payload carries these already; a live one says the same.
+    ...storedStopFacts(record, Boolean(snapshot.activeTurnId) || snapshot.lifecycle === "running"),
+  };
 }
 
 export function parseDurationString(input: string): number {

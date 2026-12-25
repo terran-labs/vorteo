@@ -3,7 +3,11 @@ import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
 import { clearArchiveAgentPending } from "@/hooks/use-archive-agent";
 import { queryClient } from "@/data/query-client";
 import type { Agent } from "@/stores/session-store";
-import { normalizeAgentSnapshot, projectAgentSnapshot } from "@/utils/agent-snapshots";
+import {
+  normalizeAgentSnapshot,
+  projectAgentSnapshot,
+  starterFacts,
+} from "@/utils/agent-snapshots";
 import { type AgentDirectoryDelta } from "@/utils/agent-directory-sync";
 import { reconcileAgentDirectory } from "@/utils/agent-directory-reconciliation";
 import { resolveProjectPlacement } from "@/utils/project-placement";
@@ -88,8 +92,9 @@ export class AgentDirectoryReplica {
       serverId: this.serverId,
       agent: normalizeAgentSnapshot(payload, this.serverId),
     });
-    // Adoption, reopen, queued messages and provider subagent counts can change without
-    // changing the activity time. Keep the newer directory fields and still apply timeline details.
+    // Adoption, reopen, queued messages, provider subagent counts and what the Host says for the
+    // thread's starter can change without changing the activity time. Keep the newer directory
+    // fields and still apply timeline details.
     const preserveLiveDirectoryFields =
       existing?.updatedAt.getTime() === timelineAgent.updatedAt.getTime() &&
       token.directoryRevision !== this.directoryRevisions.get(token.agentId);
@@ -105,6 +110,7 @@ export class AgentDirectoryReplica {
       activeProviderSubagentCount: preserveLiveDirectoryFields
         ? existing?.activeProviderSubagentCount
         : timelineAgent.activeProviderSubagentCount,
+      ...starterFacts((preserveLiveDirectoryFields && existing) || timelineAgent),
     };
     const accepted = this.storeProjection.accept(normalized);
     this.members.add(accepted.id);

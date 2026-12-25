@@ -992,7 +992,13 @@ describe("DirectorySync session readiness", () => {
     const serverId = "cached-agent-changes";
     serverIds.add(serverId);
     const client = new FakeDirectoryClient();
-    const cachedAgent = createAgent(serverId, "cached-agent");
+    const starterFacts = {
+      stopSeenByParentAt: "2026-08-26T00:01:00.000Z",
+      stopHandledByParentAt: "2026-08-26T00:02:00.000Z",
+      resultSummary: "Every check passed.",
+      quietSince: "2026-08-26T00:03:00.000Z",
+    };
+    const cachedAgent = { ...createAgent(serverId, "cached-agent"), ...starterFacts };
     const releaseNetwork = client.holdAgentFetch();
     const directory = new DirectorySync(
       serverId,
@@ -1041,7 +1047,10 @@ describe("DirectorySync session readiness", () => {
     expect(client.lastAgentOptions).toMatchObject({
       sync: { generation: "g", afterSeq: 7 },
     });
-    expect(useSessionStore.getState().sessions[serverId]?.agents.has(cachedAgent.id)).toBe(true);
+    // The Host sends an unchanged thread nothing, so what it said before has to stay.
+    expect(useSessionStore.getState().sessions[serverId]?.agents.get(cachedAgent.id)).toMatchObject(
+      starterFacts,
+    );
     directory.dispose();
   });
 
