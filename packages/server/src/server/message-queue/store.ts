@@ -671,10 +671,13 @@ export class MessageQueueStore {
       const record = await this.load(agentId);
       const unavailable = reviewUnavailable(record, input.gate);
       if (unavailable) throw new QueueStoreError("delivery_conflict", unavailable);
-      // A Stop ends the turn before the queue is saved as paused. A message taken in between
+      // Checked last, because a Stop can begin while this waits its turn. A message taken then
       // would leave with a turn that never handles it.
       if (input.heldBack?.())
-        throw new QueueStoreError("delivery_conflict", "The queue is being paused or changed.");
+        throw new QueueStoreError(
+          "delivery_conflict",
+          "This turn is ending or the queue is being changed. The message stays in the queue.",
+        );
       if (!reason)
         throw new QueueStoreError("missing", "Give the reason this message belongs in this turn.");
       const item = record.snapshot.items.find((candidate) => candidate.id === input.messageId);

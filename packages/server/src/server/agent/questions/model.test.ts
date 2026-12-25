@@ -178,7 +178,7 @@ test("the owner postpones an open question, and closing it ends the postponement
   expect(revised[0]).toMatchObject({ why: "New", postponedAt: at });
   expect(mutateQuestions(postponed, { ...ask, audience: "owner" }, context)).toBe(postponed);
   const returned = setQuestionPostponed(postponed, { ...postpone, postponed: false }).question;
-  expect(returned).toEqual(asked()[0]);
+  expect(returned).toEqual({ ...asked()[0], broughtBackAt: at });
 
   // Its default never goes ahead while it is put off, nor the moment it comes back.
   const timed = [{ ...postponed[0]!, defaultAppliesAfter: "2026-10-18T10:30:00.000Z" }];
@@ -808,12 +808,16 @@ test("the owner's reminder is due once, thirty minutes after the question reache
   const told = markDefaultNotice([passed], notice, "defaultNoticeDeliveredAt", context.now);
   expect(ownerReminderDue(told[0]!, at(30), since)).toBe(false);
 
-  // Not while the owner has postponed it. Brought back, its wait counts from when it reached them.
-  const setPostponed = (questions: AgentQuestion[], postponed: boolean) =>
-    setQuestionPostponed(questions, { questionId: id, postponed, now: context.now }).questions;
-  const postponed = setPostponed(asked(), true);
+  // Not while the owner has postponed it. Brought back, it waits another thirty minutes.
+  const setPostponed = (questions: AgentQuestion[], postponed: boolean, minutes: number) => {
+    const now = new Date(at(minutes)).toISOString();
+    return setQuestionPostponed(questions, { questionId: id, postponed, now }).questions;
+  };
+  const postponed = setPostponed(asked(), true, 5);
   expect(ownerReminderDue(postponed[0]!, at(60), since)).toBe(false);
-  expect(ownerReminderDue(setPostponed(postponed, false)[0]!, at(60), since)).toBe(true);
+  const broughtBack = setPostponed(postponed, false, 120);
+  expect(ownerReminderDue(broughtBack[0]!, at(149), since)).toBe(false);
+  expect(ownerReminderDue(broughtBack[0]!, at(150), since)).toBe(true);
 
   // A question that reopened because its unread answer was deleted waits another thirty minutes.
   const reopened = { ...open!, reopenedAt: new Date(at(40)).toISOString() };

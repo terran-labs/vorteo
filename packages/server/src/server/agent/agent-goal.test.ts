@@ -14,7 +14,7 @@ function fixture() {
     updatedAt: 1,
   };
   const writes: AgentGoalSetInput[] = [];
-  let stop: { turnId: string | null } | null = null;
+  let stop: { finished: boolean } | null = null;
   const state = (): AgentGoalState => ({
     status: "ready",
     goal,
@@ -34,7 +34,7 @@ function fixture() {
     writes,
     state,
     pressStop: () => {
-      stop = { turnId: null };
+      stop = { finished: false };
     },
     change: (next: AgentGoal | null) => {
       goal = next;

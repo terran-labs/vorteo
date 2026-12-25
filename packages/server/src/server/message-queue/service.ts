@@ -604,13 +604,13 @@ export class MessageQueueService {
   /** Moves one reviewed message from the queue into the running turn. */
   async pickup(
     agentId: string,
-    input: { messageId: string; reason: string; gate: QueueReviewGate },
+    input: { messageId: string; reason: string; gate: QueueReviewGate; heldBack?: () => boolean },
   ): Promise<QueueItem> {
     return this.trackQueueMutation(agentId, async () => {
       await this.initialize();
       const { item, snapshot } = await this.store.pickup(agentId, {
         ...input,
-        heldBack: () => this.delivery?.isHeldBack(agentId) ?? false,
+        heldBack: () => input.heldBack?.() || (this.delivery?.isHeldBack(agentId) ?? false),
       });
       this.publish(snapshot);
       this.wake(agentId);
