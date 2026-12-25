@@ -10,8 +10,9 @@ import { ownerReminderDue, reachedOwnerAt } from "./model.js";
 /**
  * COMPAT(questionReminder): the choice lives beside config.json, never inside it: a daemon from
  * before the setting validates config.json strictly and would refuse to start with an unknown
- * key. It never reads this file, so a rollback needs no preparation. (The same pattern as
- * question-extraction.json, extraction-file.ts.)
+ * key. It never reads this file, so an older daemon starts without any preparation; a rollback
+ * should still delete it, because `since` would be out of date after a later reinstall. (The same
+ * pattern as question-extraction.json, extraction-file.ts.)
  */
 export const QUESTION_REMINDER_FILE = "question-reminder.json";
 

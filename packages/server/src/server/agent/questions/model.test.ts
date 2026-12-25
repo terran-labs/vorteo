@@ -750,13 +750,13 @@ test("the owner's reminder is due once, thirty minutes after the question reache
   const withdrawn = mutateQuestions(asked(), { operation: "withdraw", id }, context);
   expect(ownerReminderDue(withdrawn[0]!, at(30), since)).toBe(false);
 
-  // Once its default time has passed the thread may go on without the owner: nothing waits.
-  const defaultAt = (minutes: number) => ({
-    ...open!,
-    defaultAppliesAfter: new Date(at(minutes)).toISOString(),
-  });
-  expect(ownerReminderDue(defaultAt(15), at(30), since)).toBe(false);
-  expect(ownerReminderDue(defaultAt(45), at(30), since)).toBe(true);
+  // A passed default time ends the wait only once the thread was told: a stopped or paused thread
+  // is not told, and without a reminder nobody would come back to its question.
+  const passed = { ...open!, defaultAppliesAfter: new Date(at(15)).toISOString() };
+  expect(ownerReminderDue(passed, at(30), since)).toBe(true);
+  const notice = dueDefaultNotice(passed, at(15))!;
+  const told = markDefaultNotice([passed], notice, "defaultNoticeDeliveredAt", context.now);
+  expect(ownerReminderDue(told[0]!, at(30), since)).toBe(false);
 
   // A question a supervisor is reviewing has not reached the owner; the wait starts when it does.
   const routed = mutateQuestions([], ask, {

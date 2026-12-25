@@ -4235,22 +4235,23 @@ export class VoiceAssistantWebSocketServer {
       },
       sendTogether: async (reminders) => {
         const longestWaiting = reminders[0]!;
+        // Its own tag and topic, like a single reminder's: a device still showing an earlier
+        // combined notice alerts again, and one that was offline gets both. The app clears it,
+        // because the tag starts with "question:".
+        const tag = `question:reminders:${longestWaiting.question.id}`;
         await this.webPush?.send(
           {
             title: `${reminders.length} questions are waiting`,
             body: clipNotificationText(reminderThreadsLine(reminders), 300),
-            // One tag, so a later notice of this kind replaces an earlier one. It starts with
-            // "question:" like the others, which the app clears once it is on screen.
-            tag: "question:reminders",
-            // Nothing a notification can carry opens the list of questions, so a tap opens the
-            // one that has waited longest.
+            tag,
+            // A tap opens All open questions on the one that has waited longest.
             data: {
               serverId: this.serverId,
               agentId: longestWaiting.agentId,
               questionId: longestWaiting.question.id,
             },
           },
-          { topic: pushTopicFor("question-reminders") },
+          { topic: pushTopicFor(tag) },
         );
       },
       now: () => Date.now(),
