@@ -24,9 +24,10 @@ function middleOf(sorted: number[]): number {
   return sorted.length % 2 ? sorted[half] : Math.round((sorted[half - 1] + sorted[half]) / 2);
 }
 
-/** The time each move was written. A time nobody can read would make every total it is in unreadable. */
-function hasReadableTimes({ moves }: RunToShow): boolean {
-  return moves.every((move) => Number.isFinite(Date.parse(move.at)));
+/** When it started and when each move was written. One unreadable time would spoil a whole total. */
+function hasReadableTimes({ start, moves }: RunToShow): boolean {
+  const times = [start.startedAt, ...moves.map((move) => move.at)];
+  return times.every((time) => Number.isFinite(Date.parse(time)));
 }
 
 /** How the runs of one graph have gone. `newest` gives the steps their order. */

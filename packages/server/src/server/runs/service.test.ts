@@ -357,14 +357,17 @@ it("counts how the runs of a graph have gone", async () => {
   await rewrite(timeless.runId, (lines) =>
     lines.map((line) => JSON.stringify({ ...JSON.parse(line), at: "invalid" })),
   );
+  const undated = path.join(home, "runs", (await start("undated")).runId, "run.json");
+  const undatedStart = JSON.parse(await readFile(undated, "utf8"));
+  await writeFile(undated, JSON.stringify({ ...undatedStart, startedAt: "invalid" }));
 
   expect(await daemon.service.graphStatistics(DRAFT.id)).toEqual({
     runs: {
-      started: 5,
+      started: 6,
       underWay: 2,
       needsInput: 1,
       ended: [{ end: "Done", kind: "done", runs: 1 }],
-      damaged: 2,
+      damaged: 3,
     },
     steps: [
       {
