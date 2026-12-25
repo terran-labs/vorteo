@@ -903,6 +903,48 @@ describe("deriveProjectStatusBucket", () => {
     ).toBe("attention");
   });
 
+  // Finished sub-threads in Spaces of their own once filled Ready to review, though the thread that
+  // started each one reads its result.
+  it.each([
+    { holds: "only a started thread", threads: ["started"], state: "done" },
+    { holds: "the owner's own unread thread too", threads: ["started", "own"], state: "attention" },
+    { holds: "a thread whose starter is archived", threads: ["orphan"], state: "attention" },
+    { holds: "a finished terminal too", threads: ["started"], terminal: true, state: "attention" },
+  ])("reads $state for the owner when a workspace holds $holds", ({ threads, terminal, state }) => {
+    const inWorkspace: Record<string, Agent> = {
+      started: { ...finishedThread("started", "ws-1", false), parentAgentId: "starter" },
+      orphan: { ...finishedThread("orphan", "ws-1", false), parentAgentId: "gone" },
+      own: finishedThread("own", "ws-1", false),
+    };
+    const session = sessionWith({
+      workspaces: [{ ...projectWorkspace("ws-1", "attention"), terminalFinished: terminal }],
+      agents: [
+        agent({ id: "starter", workspaceId: "elsewhere", status: "idle" }),
+        agent({ id: "gone", workspaceId: "elsewhere", status: "idle", archivedAt: new Date(1) }),
+        ...threads.map((id) => inWorkspace[id]),
+      ],
+    });
+    const status = (workspaceTerminalFinished: boolean) =>
+      deriveProjectStatusBucket({
+        workspaces: [workspacePlacement({ workspaceId: "ws-1" })],
+        sessions: {
+          srv: {
+            ...session,
+            serverInfo: {
+              serverId: "srv",
+              hostname: null,
+              version: null,
+              features: { workspaceTerminalFinished },
+            },
+          },
+        },
+        startedThreadsReadDone: true,
+      });
+    expect(status(true)).toBe(state);
+    // An older Host cannot say that a terminal finished, so its workspaces read as before.
+    expect(status(false)).toBe("attention");
+  });
+
   // The workspace's own status follows its newest thread, so an idle newest thread once hid an
   // older thread that was still working.
   it("shows Working when a thread works while the workspace's status reads idle", () => {

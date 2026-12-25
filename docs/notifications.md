@@ -31,6 +31,11 @@ thread. A heartbeat that only repeats the last one is not use, and neither is th
 first one on a connection, so a reconnecting device that nobody touches holds
 nothing back. An app too old to send `windowFocused` counts as focused.
 
+Known limit: the app reads `document.hasFocus()`, which is false while the desktop
+app's built-in browser (a `<webview>`) has the focus. A question in the thread beside
+it then notifies, although the owner is in Vorteo. Closing that needs the desktop main
+process to report its window's focus.
+
 ## Native delivery
 
 Keep the router instance at module scope. Android's `singleTask` Activity can

@@ -7050,6 +7050,59 @@ test.each([
   },
 );
 
+test("a turn that runs out while the thread's own switch waits continues on the chosen account", async () => {
+  const { workdir, logger, home, model, manager, turns, setMoves } = await ownerSendFixture();
+  const root = join(workdir, "queue");
+  const queue = new MessageQueueService(
+    new MessageQueueStore(root),
+    new QueueAttachmentStore(root),
+  );
+  manager.setMessageQueueControl(queue);
+  try {
+    setMoves(false);
+    await queue.startDelivery({
+      prepare: async () => false,
+      load: async (item) => item.text,
+      start: () => null,
+      failed: (error) => {
+        throw error;
+      },
+    });
+    const agent = await manager.createAgent(
+      { provider: "claude", cwd: workdir, model },
+      undefined,
+      {},
+    );
+    await startAgentRun(manager, agent.id, "Start the work", logger);
+    await waitForAgentRunStartWithTimeout(manager, agent.id);
+    let attempts = 0;
+    await manager.queueProfileSwitch(agent.id, { provider: "claude-studio" }, async () => {
+      attempts += 1;
+      // The first try finds the settings changed while it prepared, which asks for another.
+      if (attempts === 1) return { outcome: "refused", refusalCode: "source-changed" };
+      return await switchAgentProfileCommand(
+        turns.switchDependencies,
+        { agentId: agent.id, provider: "claude-studio" },
+        { includeResult: true },
+      );
+    });
+    home.sessions[0]?.failTurn("Usage limit reached.", "quota_exhausted");
+    await expect
+      .poll(async () => (await queue.read(agent.id)).pendingProfileSwitch)
+      .toBeUndefined();
+    expect(manager.getAgent(agent.id)?.provider).toBe("claude-studio");
+    expect(manager.getAgent(agent.id)?.config.usageLimitHold).toBeUndefined();
+    const { items, paused } = await queue.read(agent.id);
+    expect(paused).toBe(false);
+    expect(items.map((item) => item.id)).toEqual([expect.stringMatching(/^usage-limit-/u)]);
+    await manager.closeAgent(agent.id);
+  } finally {
+    queue.close();
+    await manager.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
 test.each([
   // Paid has room on its plan, so the launch rule takes it, as a new launch would.
   { firstTurn: "refused before any work", endsOn: "claude-paid" },

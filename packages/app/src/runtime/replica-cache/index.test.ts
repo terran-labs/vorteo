@@ -341,7 +341,7 @@ describe("ReplicaCache", () => {
     expect((await reader.readWorkspace(SERVER_ID, workspace.id))?.workspace).toEqual(workspace);
   });
 
-  it.each(["createdAt", "lastUserMessageAt"])(
+  it.each(["createdAt", "lastUserMessageAt", "terminalFinished"])(
     "refetches workspaces cached without %s",
     async (field) => {
       const cached = await cacheWithoutBackgroundVisibility();
@@ -1432,6 +1432,9 @@ it("restores a saved thread's profile, holds and Nodes without losing the thread
     historyLookup: { switchId: "switch-1", scope: "all" },
     createdByAgentId: "agent-0",
     permissionWatchedByCreator: true,
+    stopSeenByParentAt: "2026-07-18T08:06:00.000Z",
+    stopHandledByParentAt: "2026-07-18T08:07:00.000Z",
+    resultSummary: "Every check passed.",
     lastUsage: { contextWindowMaxTokens: 200_000, contextWindowUsedTokens: 50_000 },
     runtimeInfo: { provider: "codex", sessionId: "session-1", model: "model-1" },
     nodePolicy: { independent: true, shareWithWorkers: false },
@@ -1451,50 +1454,58 @@ it("restores a saved thread's profile, holds and Nodes without losing the thread
   expect(restored.checkpoint?.agents).toEqual({ generation: "g", afterSeq: 12 });
 });
 
-it("fetches the whole thread list after a reload while a saved thread has an open approval", async () => {
-  const storage = new MemoryStorage();
-  const checkpoint = {
-    agents: { generation: "g", afterSeq: 12 },
-    workspaces: { generation: "g", afterSeq: 12 },
-  };
-  const waiting: Agent = {
-    ...agent(),
-    pendingPermissions: [
-      {
-        id: "permission-1",
-        provider: "codex",
-        name: "Bash",
-        kind: "tool",
-        input: { command: "ls" },
-      },
-    ],
-  };
-  const writer = createCache(storage);
-  commitDirectory(writer, SERVER_ID, {
-    ...directory(checkpoint),
-    agents: new Map([[waiting.id, waiting]]),
-  });
-  await writer.flush();
+it.each<{ saved: string; detail: Partial<Agent> }>([
+  {
+    saved: "has an open approval",
+    detail: {
+      pendingPermissions: [
+        {
+          id: "permission-1",
+          provider: "codex",
+          name: "Bash",
+          kind: "tool",
+          input: { command: "ls" },
+        },
+      ],
+    },
+  },
+  { saved: "had gone quiet", detail: { quietSince: "2026-07-18T08:05:00.000Z" } },
+])(
+  "fetches the whole thread list after a reload while a saved thread $saved",
+  async ({ detail }) => {
+    const storage = new MemoryStorage();
+    const checkpoint = {
+      agents: { generation: "g", afterSeq: 12 },
+      workspaces: { generation: "g", afterSeq: 12 },
+    };
+    const waiting: Agent = { ...agent(), ...detail };
+    const writer = createCache(storage);
+    commitDirectory(writer, SERVER_ID, {
+      ...directory(checkpoint),
+      agents: new Map([[waiting.id, waiting]]),
+    });
+    await writer.flush();
 
-  // The saved copy has no approval to show, so only the Host's full answer can bring it back.
-  const reader = createCache(storage);
-  const restored = await reader.readDirectory(SERVER_ID);
-  expect([...restored.agents.keys()]).toEqual(["agent-1"]);
-  expect(restored.checkpoint).toEqual({ workspaces: checkpoint.workspaces });
+    // The saved copy has neither to show, so only the Host's full answer can bring it back.
+    const reader = createCache(storage);
+    const restored = await reader.readDirectory(SERVER_ID);
+    expect([...restored.agents.keys()]).toEqual(["agent-1"]);
+    expect(restored.checkpoint).toEqual({ workspaces: checkpoint.workspaces });
 
-  // A restored thread saved again before that answer still leads to a full fetch.
-  reader.commitDirectoryMutations(SERVER_ID, [
-    { kind: "agent", type: "upsert", id: "agent-1", value: restored.agents.get("agent-1")! },
-  ]);
-  await reader.flush();
-  const reloaded = await createCache(storage).readDirectory(SERVER_ID);
-  expect(reloaded.checkpoint).toEqual({ workspaces: checkpoint.workspaces });
+    // A restored thread saved again before that answer still leads to a full fetch.
+    reader.commitDirectoryMutations(SERVER_ID, [
+      { kind: "agent", type: "upsert", id: "agent-1", value: restored.agents.get("agent-1")! },
+    ]);
+    await reader.flush();
+    const reloaded = await createCache(storage).readDirectory(SERVER_ID);
+    expect(reloaded.checkpoint).toEqual({ workspaces: checkpoint.workspaces });
 
-  commitDirectory(reader, SERVER_ID, directory(checkpoint));
-  await reader.flush();
-  const answered = await createCache(storage).readDirectory(SERVER_ID);
-  expect(answered.checkpoint).toEqual(checkpoint);
-});
+    commitDirectory(reader, SERVER_ID, directory(checkpoint));
+    await reader.flush();
+    const answered = await createCache(storage).readDirectory(SERVER_ID);
+    expect(answered.checkpoint).toEqual(checkpoint);
+  },
+);
 
 it("persists projectColor across reload and invalidates legacy lossy rows without losing agents", async () => {
   const storage = new MemoryStorage();

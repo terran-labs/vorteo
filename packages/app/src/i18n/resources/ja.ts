@@ -1850,6 +1850,8 @@ export const ja: TranslationResources = {
     statusGroupAccessibility: "{{label}} グループ",
     statusBucket: {
       unfinished: "未完了",
+      stalled: "停滞中",
+      failedSeen: "失敗（報告済み）",
       needsInput: "入力待ち",
       failed: "失敗",
       readyToReview: "レビュー待ち",

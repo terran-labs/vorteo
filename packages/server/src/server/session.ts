@@ -322,7 +322,11 @@ import {
 import { moveAgentCommand } from "./agent/move/command.js";
 import { AgentMoveRefusal } from "./agent/move/refusal.js";
 import { AgentAttachRefusal } from "./agent/agent-attach-refusal.js";
-import { projectAgentSnapshotSummary, toAgentPayload } from "./agent/agent-projections.js";
+import {
+  projectAgentSnapshotSummary,
+  storedStopFacts,
+  toAgentPayload,
+} from "./agent/agent-projections.js";
 import { assertPluginTimelineDataSize } from "./agent/agent-timeline-content.js";
 import { parsePluginClientId } from "./plugins/plugin-session-identity.js";
 import { buildAgentForkContextAttachment } from "./agent/activity-curator.js";
@@ -2897,6 +2901,10 @@ export class Session {
     const storedRecord = await this.agentStorage.get(payload.id);
     payload.title = storedRecord?.title ?? null;
     payload.archivedAt = storedRecord?.archivedAt ?? null;
+    Object.assign(
+      payload,
+      storedStopFacts(storedRecord, Boolean(payload.activeTurn) || payload.status === "running"),
+    );
     const mismatched = this.computeMismatchedNodeIds(
       payload.attachedNodeIds,
       liveFingerprints ?? storedRecord?.config?.attachedNodeFingerprints,

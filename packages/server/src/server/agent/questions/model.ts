@@ -725,11 +725,12 @@ export function setQuestionPostponed(
 /**
  * A default time that passed or nearly passed while the question was put off moves out to the
  * shortest window an agent may set, so its thread is not told to go ahead the moment the owner
- * looks at the question again. One whose thread was already told keeps its time.
+ * looks at the question again. One whose thread was already told keeps its time. Either way the
+ * wait for the owner's reminder starts again.
  */
 function broughtBack(question: AgentQuestion, now: string): AgentQuestion {
   const { postponedAt: _postponed, ...base } = question;
-  return withOwnerWindow(base, now);
+  return withOwnerWindow({ ...base, broughtBackAt: now }, now);
 }
 
 /** A question the owner has again leaves them at least the shortest window before its default. */
@@ -954,7 +955,7 @@ export const QUESTION_REMINDER_AFTER_MS = 30 * 60_000;
  * reviewing has not reached the owner; its wait starts when it is passed up. Once the thread was
  * told that the default time passed it may go on without the owner, so nothing waits. The time
  * alone is not enough: a stopped or paused thread is not told, and still waits for the owner. A
- * question the owner postponed is not due until they bring it back.
+ * question the owner postponed is not due until it has waited again after they bring it back.
  */
 export function ownerReminderDue(question: AgentQuestion, now: number, since: string): boolean {
   if (question.status !== "open" || question.audience === "supervisor") return false;
@@ -965,12 +966,13 @@ export function ownerReminderDue(question: AgentQuestion, now: number, since: st
 }
 
 /**
- * When a question last reached the owner: when it reopened because its unread answer was deleted,
- * when a supervisor passed it up, otherwise when asked.
+ * When a question last reached the owner: when it was asked or a supervisor passed it up, or later,
+ * when it reopened because its unread answer was deleted or the owner brought it back.
  */
 export function reachedOwnerAt(question: AgentQuestion): number {
-  const reached = Date.parse(question.escalatedToOwnerAt ?? question.askedAt);
-  return question.reopenedAt ? Math.max(reached, Date.parse(question.reopenedAt)) : reached;
+  const reached = question.escalatedToOwnerAt ?? question.askedAt;
+  const times = [reached, question.reopenedAt, question.broughtBackAt];
+  return Math.max(...times.flatMap((time) => (time ? [Date.parse(time)] : [])));
 }
 
 /** Marks a due question as reminded; the same list when it is not due. */

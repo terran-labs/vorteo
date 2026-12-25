@@ -317,6 +317,30 @@ describe("AgentStorage", () => {
     );
   });
 
+  test("stop facts survive stale snapshots and whole-record writes, and change only on request", async () => {
+    const worker = createManagedAgent({ id: "stop-facts", persistence: null });
+    worker.labels = { "paseo.parent-agent-id": "lead" };
+    await storage.applySnapshot(worker);
+    const stale = (await storage.get(worker.id))!;
+    const seen = {
+      stopSeenByParentId: "lead",
+      stopSeenByParentAt: "2026-12-24T18:00:00.000Z",
+      resultSummary: "The branch is committed.",
+    };
+    expect(await storage.updateStopFacts(worker.id, () => seen)).toMatchObject(seen);
+    // A snapshot save, and a write of a copy read before the change, both keep them.
+    await storage.applySnapshot(worker);
+    await storage.upsert(stale);
+    const reopened = new AgentStorage(storagePath, logger);
+    expect(await reopened.get(worker.id)).toMatchObject(seen);
+
+    // Nothing to change writes nothing; a null clears one fact and leaves the others.
+    expect(await reopened.updateStopFacts(worker.id, () => seen)).toBeNull();
+    const cleared = await reopened.updateStopFacts(worker.id, () => ({ resultSummary: null }));
+    expect(cleared).toMatchObject({ stopSeenByParentId: "lead" });
+    expect(cleared).not.toHaveProperty("resultSummary");
+  });
+
   test("journal appends preserve order, survive stale snapshots and retry without duplication", async () => {
     const agent = createManagedAgent({ id: "journal" });
     await storage.applySnapshot(agent);

@@ -256,7 +256,12 @@ left in progress.
 Each review uses the same retained thread and does not create a worker. Manual goal pauses,
 usage limits, account quota holds, queue and restart holds prevent these reviews. So does a
 manual Stop: it is stored on the thread as `manuallyStoppedAt` and holds until the thread's next
-turn or until its goal is resumed, also across a restart. The scan skips a stopped thread without
+message or until its goal is resumed, also across a restart. A turn the provider starts by itself
+does not end it; a message that joins such a turn does. Messages include notices from other
+threads, schedules and heartbeats, but not the Host's own restart notice. A message that
+joins a turn before the Stop has finished does not end it: that turn is cancelled too, even when
+the provider started it meanwhile. Neither does `/goal resume` typed in Codex, which the Host does
+not see as a goal change. The scan skips a stopped thread without
 opening it or spending a review slot. A stop another agent makes with `cancel_agent` counts too. Blocked-work
 reviews check the account quota gate per account and model before claiming or starting a turn,
 returning the cap slot and skipping unchanged-review ladder spend when a started turn stops with
@@ -269,6 +274,15 @@ discovery flag survives reloads; it never authorizes continuation. Admission re-
 native goal and rejects paused, completed, limited or uncertain state. The flag changes
 without changing activity timestamps or the review cooldown. Older records acquire it
 when their native goal is next observed.
+
+A manual Stop also pauses the heartbeats a thread set for itself. A due one is held with the
+reason `thread_stopped` instead of starting a turn. It uses up no runs, and once the
+Stop has ended and the thread is idle, the missed ones go out as one. Its expiry date still counts while it
+waits. The Host knows a heartbeat is the thread's own from `createdByAgentId`, recorded by
+`create_heartbeat`, `vorteo heartbeat create` and `vorteo schedule create --target self`. Everything
+else keeps running: schedules that start new threads, schedules someone else set on the thread
+(from the app, or the Host's own Optimizer review), heartbeats set before the Host recorded who set
+them, and **Run now**. Running one of these on a stopped thread is a turn, so it ends the Stop.
 
 ### Condition wakes and Phase 1 limitation
 
@@ -294,7 +308,7 @@ subscriptions when waiting for another agent and Review for owner decisions. A c
 that is already satisfied can wake the thread on its first observation. Replacing or
 explicitly attaching a condition rearms it; leaving blocked status or deleting the item
 cancels it. Refused admission leaves the condition unspent. A manual Stop refuses admission
-until the thread's next turn or until its goal is resumed; a condition that is satisfied by then
+until the thread's next message or until its goal is resumed; a condition that is satisfied by then
 can wake the thread afterwards.
 
 Required checks must all be present and terminal on the pinned current PR head; failure

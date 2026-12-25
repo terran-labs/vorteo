@@ -217,6 +217,7 @@ vi.mock("lucide-react-native", () => ({
   ChartGantt: () => null,
   ChartPie: () => null,
   CircleAlert: () => null,
+  CircleDashed: () => null,
   CircleX: () => null,
   Clock: () => null,
   Globe: () => null,

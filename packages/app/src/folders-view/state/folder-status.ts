@@ -19,15 +19,17 @@ interface NeedOrdered {
 const NEED_GROUP: Record<SidebarStatusKeyState, number> = {
   needs_input: 0,
   failed: 1,
+  stalled: 1,
   attention: 1,
   running: 2,
+  failed_seen: 3,
   waiting: 3,
   quota_held: 3,
   unfinished: 3,
   done: 4,
 };
 
-/** A thread's group among its siblings: waiting for the owner, stopped, working, waiting on something else, done. */
+/** A thread's group among its siblings: waiting for the owner, stopped or stalled, working, in someone else's hands, done. */
 export function threadNeedGroup(thread: NeedOrdered): number {
   return (thread.ownerWait ?? 0) > 0 ? 0 : NEED_GROUP[thread.row.state];
 }

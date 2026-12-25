@@ -46,6 +46,23 @@ export const NodeTelemetrySchema = z.object({
 });
 export type NodeTelemetry = z.infer<typeof NodeTelemetrySchema>;
 
+/**
+ * How long an account's own shell takes to open, with its start-up files and without them.
+ * `warning` is set only when those files make it slow.
+ */
+export const ShellStartSchema = z.object({
+  shell: z.string(),
+  startMs: z.number(),
+  bareMs: z.number().optional(),
+  timedOut: z.boolean().optional(),
+  /** File, line number and tool; never the line itself. */
+  causes: z.array(z.string()).optional(),
+  warning: z.string().optional(),
+  /** Unix seconds. */
+  measuredAt: z.number(),
+});
+export type ShellStart = z.infer<typeof ShellStartSchema>;
+
 // COMPAT(hostTelemetry): added in 26.12.1500, remove after 2027-06-15 once daemon floor >= 26.12.1500.
 export const HostTelemetrySchema = z.object({
   cpuCores: z.number(),
@@ -54,6 +71,8 @@ export const HostTelemetrySchema = z.object({
   totalMemoryMiB: z.number(),
   availableMemoryMiB: z.number(),
   diskFreeBytes: z.number(),
+  // COMPAT(shellStart): added 2026-12-24. Absent from older daemons and until the first measurement.
+  shellStart: ShellStartSchema.optional(),
 });
 export type HostTelemetry = z.infer<typeof HostTelemetrySchema>;
 
@@ -135,6 +154,8 @@ export const NodeSummarySchema = z.object({
   updateError: z.string().optional(),
   hostUpdate: NodeHostUpdateSchema.optional(),
   tailscaleWarning: z.string().optional(),
+  // COMPAT(shellStart): added 2026-12-24. Absent when the node's software or this daemon is older.
+  shellStart: ShellStartSchema.optional(),
   desktop: NodeDesktopInfoSchema.optional(),
   lastSeenAt: z.string().nullable(),
   error: z.string().nullable(),

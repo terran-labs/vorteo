@@ -255,7 +255,9 @@ export const useSidebarSubagentFoldStore = create<SidebarSubagentFoldState>((set
 
 /** A state that asks something of the owner; its line reads lit instead of calm. */
 export function threadWantsYou(state: SidebarStatusKeyState): boolean {
-  return state === "needs_input" || state === "failed" || state === "attention";
+  return (
+    state === "needs_input" || state === "failed" || state === "stalled" || state === "attention"
+  );
 }
 
 /** The thread open on screen, for the lines of one workspace. */

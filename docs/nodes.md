@@ -263,9 +263,29 @@ Returns live `NodeInfo` for placement decisions and UI telemetry.
     "dnsName": "compute-node.tailnet.ts.net",
     "expiresAt": 0
   },
+  "shellStart": {
+    "shell": "zsh",
+    "startMs": 1900,
+    "bareMs": 10,
+    "causes": ["~/.zshenv line 7 loads nvm"],
+    "warning": "This account's zsh takes 1.9 seconds to open. ...",
+    "measuredAt": 1797238000
+  },
   "observedAt": 1797239000
 }
 ```
+
+#### Shell start check
+
+Agent programs open the account's own shell for every command. A start-up file that loads a version manager can add seconds to each one and keep whole cores busy. A `full-user` Node times its shell at install, when the daemon starts and every six hours; `vorteo-node doctor` times it on request. The Host does the same when its daemon starts and reports it as `hostTelemetry.shellStart`.
+
+- `startMs` is the quickest of three starts of `<shell> -l -c "exit 0"`. `bareMs` is the same shell without start-up files, for zsh, bash and fish.
+- `warning` appears when the start-up files add 500 ms or more, or the shell does not open within 15 seconds. That start is then ended with everything it launched. The warning never fails an install.
+- `causes` names up to three likely lines by file, line number and tool. It never contains the line itself, because a start-up file can hold secrets. The list matches known tools and is a hint, not a profile.
+- A slow shell is timed again after five minutes, so the warning clears soon after the file is fixed.
+- Node jobs run under `/bin/sh -c`, which skips these files. A job that starts an agent program or a login shell still pays for them.
+
+Settings shows the time under each Node and for the Host. A slow one also appears under System needs attention.
 
 ### `POST /v1/exec/start`, `POST /v1/exec/wait`, `GET /v1/exec/list`, `POST /v1/exec/cancel`
 

@@ -1,3 +1,4 @@
+import { getParentAgentIdFromLabels } from "@getpaseo/protocol/agent-labels";
 import { activeDeleteCheckOff } from "./delete-check.js";
 import { resolveHistoryLookupAccess } from "./history/access.js";
 import { pendingCodexAsyncQuestions } from "./providers/codex/async-questions.js";
@@ -286,6 +287,7 @@ export function toAgentPayload(
     archivedAt: options?.archivedAt ?? null,
     ...(agent.internal ? { internal: true } : {}),
     ...creatorFields(agent),
+    ...(agent.quietSince && agent.activeTurnId ? { quietSince: agent.quietSince } : {}),
   };
 
   const usage = sanitizeUsage(agent.lastUsage);
@@ -347,6 +349,38 @@ function projectStoredAttention(record: StoredAgentRecord) {
     requiresAttention: record.requiresAttention ?? false,
     attentionReason: record.attentionReason ?? null,
     attentionTimestamp: record.attentionTimestamp ?? null,
+  };
+}
+
+type StopFacts = Pick<
+  AgentSnapshotPayload,
+  "stopSeenByParentAt" | "stopHandledByParentAt" | "resultSummary"
+>;
+
+/**
+ * What the thread list says about a thread's latest stop, read from its stored record. Left out
+ * while a turn is open: they describe a stop the thread has since moved past.
+ */
+export function storedStopFacts(
+  record:
+    | Pick<StoredAgentRecord, keyof StopFacts | "stopSeenByParentId" | "labels">
+    | null
+    | undefined,
+  turnOpen: boolean,
+): StopFacts {
+  if (!record || turnOpen) return {};
+  // The two times are about one starter; they say nothing once the thread has another or none.
+  const seenAt =
+    record.stopSeenByParentId &&
+    record.stopSeenByParentId === getParentAgentIdFromLabels(record.labels)
+      ? record.stopSeenByParentAt
+      : undefined;
+  return {
+    ...(seenAt ? { stopSeenByParentAt: seenAt } : {}),
+    ...(seenAt && record.stopHandledByParentAt
+      ? { stopHandledByParentAt: record.stopHandledByParentAt }
+      : {}),
+    ...(record.resultSummary ? { resultSummary: record.resultSummary } : {}),
   };
 }
 
@@ -418,6 +452,7 @@ export function buildStoredAgentPayload(
     archivedAt: record.archivedAt ?? null,
     ...(record.internal ? { internal: true } : {}),
     ...(record.createdByAgentId !== undefined ? { createdByAgentId: record.createdByAgentId } : {}),
+    ...storedStopFacts(record, record.lastStatus === "running"),
     labels: normalizeLabels(record.labels),
     ...(typeof record.lastError === "string" ? { lastError: record.lastError } : {}),
     ...storedUsagePayload(record.lastUsage),

@@ -6,7 +6,7 @@ import type { AgentManager } from "./agent-manager.js";
 /** Native goal RPCs accept text only. Deliver attachments through the normal
  * prompt path while continuation is blocked, then reconcile before activating. */
 export async function setAgentGoalWithContext(input: {
-  manager: Pick<AgentManager, "setAgentGoal" | "readAgentGoal">;
+  manager: Pick<AgentManager, "setAgentGoal" | "readAgentGoal" | "currentManualStop">;
   agentId: string;
   goal: AgentGoalSetInput;
   clientMessageId?: string;
@@ -15,6 +15,7 @@ export async function setAgentGoalWithContext(input: {
   const { manager, agentId, goal, sendContext, clientMessageId } = input;
   if (!sendContext) return manager.setAgentGoal(agentId, goal, { clientMessageId });
   if (!goal.objective?.trim()) throw new Error("Goal attachments require an objective");
+  const stopBefore = manager.currentManualStop(agentId);
   const accepted = await manager.setAgentGoal(
     agentId,
     { ...goal, status: goal.status === "paused" ? "paused" : "blocked" },
@@ -40,6 +41,9 @@ export async function setAgentGoalWithContext(input: {
   if (current.goal.status !== "blocked") return current;
   if (current.editRevision !== accepted.editRevision) return current;
   if (!current.editRevision && current.goal.updatedAt !== accepted.goal.updatedAt) return current;
+  // A Stop pressed since then pauses the goal in a moment. Activating it would end that Stop.
+  const stop = manager.currentManualStop(agentId);
+  if (stop && stop !== stopBefore) return current;
   return manager.setAgentGoal(agentId, { status: goal.status ?? "active" });
 }
 

@@ -1,4 +1,4 @@
-import { deriveEffectiveWorkspaceStatus } from "@/workspace-status";
+import { deriveEffectiveWorkspaceStatus, reportsFinishedTerminals } from "@/workspace-status";
 import equal from "fast-deep-equal";
 import type { PrHint } from "@/git/pr-hint";
 import { selectPrHintFromStatus } from "@/git/pr-hint";
@@ -17,7 +17,7 @@ import {
   resolveWorkspaceStatusState,
   type SidebarStatusKeyState,
 } from "@/utils/sidebar-agent-state";
-import { buildWorkspaceThreadRows } from "@/utils/workspace-agent-activity";
+import { threadRowBuilder } from "@/utils/workspace-agent-activity";
 import { workspaceReviewTasks } from "@/task-checklist/review-wait";
 import { shortenPath } from "@/utils/shorten-path";
 import type {
@@ -100,9 +100,12 @@ export interface SidebarWorkspaceSession {
   serverId: string;
   workspaces: Map<string, WorkspaceDescriptor>;
   workspaceAgentActivity: Map<string, WorkspaceAgentActivity>;
+  /** This list asked for it and the Host allows it (`deriveEffectiveWorkspaceStatus`). */
+  startedThreadsReadDone?: boolean;
 }
 
 interface SidebarWorkspaceSessionSource {
+  serverInfo?: SessionState["serverInfo"];
   workspaces: Map<string, WorkspaceDescriptor>;
   workspaceAgentActivity: Map<string, WorkspaceAgentActivity>;
 }
@@ -110,6 +113,7 @@ interface SidebarWorkspaceSessionSource {
 export function selectSidebarWorkspaceSessions(
   sessions: Record<string, SidebarWorkspaceSessionSource | undefined>,
   serverIds: readonly string[],
+  startedThreadsReadDone = false,
 ): SidebarWorkspaceSession[] {
   const selected: SidebarWorkspaceSession[] = [];
   for (const serverId of serverIds) {
@@ -121,6 +125,9 @@ export function selectSidebarWorkspaceSessions(
       serverId,
       workspaces: session.workspaces,
       workspaceAgentActivity: session.workspaceAgentActivity,
+      ...(startedThreadsReadDone && reportsFinishedTerminals(session)
+        ? { startedThreadsReadDone: true }
+        : {}),
     });
   }
   return selected;
@@ -141,7 +148,8 @@ export function areSidebarWorkspaceSessionsEqual(
       !rightSession ||
       leftSession.serverId !== rightSession.serverId ||
       leftSession.workspaces !== rightSession.workspaces ||
-      leftSession.workspaceAgentActivity !== rightSession.workspaceAgentActivity
+      leftSession.workspaceAgentActivity !== rightSession.workspaceAgentActivity ||
+      leftSession.startedThreadsReadDone !== rightSession.startedThreadsReadDone
     ) {
       return false;
     }
@@ -181,6 +189,8 @@ export function createSidebarWorkspaceEntry(input: {
   pendingCreateAttempts?: Record<string, PendingCreateAttempt>;
   mergePending?: boolean;
   workspaceAgentActivity?: ReadonlyMap<string, WorkspaceAgentActivity>;
+  /** See `deriveEffectiveWorkspaceStatus`. */
+  startedThreadsReadDone?: boolean;
 }): SidebarWorkspaceEntry {
   const projectViewKey = input.projectViewKey ?? input.workspace.projectId;
   const factoryIssue = input.workspaceAgentActivity?.get(input.workspace.id)?.factoryIssue;
@@ -242,6 +252,7 @@ export interface ProjectStatusSession {
   workspaceAgentActivity: Map<string, WorkspaceAgentActivity>;
   /** The host's agents, so a folded project reads each workspace the way its row does. */
   agents?: ReadonlyMap<string, Agent>;
+  serverInfo?: SessionState["serverInfo"];
 }
 
 const NO_PENDING_ARCHIVE: ReadonlySet<string> = new Set();
@@ -259,6 +270,7 @@ export function deriveProjectStatusBucket(input: {
   workspaces: readonly SidebarWorkspacePlacement[];
   sessions: Record<string, ProjectStatusSession | undefined>;
   pendingCreateAttempts?: Record<string, PendingCreateAttempt>;
+  startedThreadsReadDone?: boolean;
 }): SidebarStatusKeyState {
   const workspaceIdsByServer = new Map<string, string[]>();
   for (const placement of input.workspaces) {
@@ -291,6 +303,9 @@ export function deriveProjectStatusBucket(input: {
   for (const [serverId, workspaceIds] of workspaceIdsByServer) {
     const session = input.sessions[serverId];
     if (!session) continue;
+    const startedThreadsReadDone =
+      input.startedThreadsReadDone === true && reportsFinishedTerminals(session);
+    const buildRows = threadRowBuilder(startedThreadsReadDone);
     for (const workspaceId of workspaceIds) {
       const workspaceKey = resolveWorkspaceMapKeyByIdentity({
         workspaces: session.workspaces,
@@ -303,6 +318,7 @@ export function deriveProjectStatusBucket(input: {
         workspace,
         pendingCreateAttempts: input.pendingCreateAttempts,
         workspaceAgentActivity: session.workspaceAgentActivity,
+        startedThreadsReadDone,
       }).status;
       // The same rule the workspace's own row uses, so a project folded over workspaces that
       // only wait on a review shows Waiting, never Ready to review.
@@ -311,9 +327,7 @@ export function deriveProjectStatusBucket(input: {
         agents
           ? resolveWorkspaceStatusState({
               bucket,
-              threadStates: buildWorkspaceThreadRows(agents, workspace.id).map(
-                (thread) => thread.state,
-              ),
+              threadStates: buildRows(agents, workspace.id).map((thread) => thread.state),
               reviewTaskCount: workspaceReviewTasks(
                 agents.values(),
                 workspace.id,
@@ -321,6 +335,7 @@ export function deriveProjectStatusBucket(input: {
               ).length,
               factoryWorker:
                 session.workspaceAgentActivity.get(workspace.id)?.factoryIssue !== undefined,
+              terminalFinished: workspace.terminalFinished,
             })
           : bucket,
       );
@@ -640,6 +655,7 @@ export function buildSidebarWorkspaceEntries(input: {
             workspace: managedWorkspace,
             pendingCreateAttempts: input.pendingCreateAttempts,
             workspaceAgentActivity: session.workspaceAgentActivity,
+            startedThreadsReadDone: session.startedThreadsReadDone,
           }),
         );
     }
@@ -663,6 +679,7 @@ export function buildSidebarWorkspaceEntries(input: {
       mergePending: input.isPrMergePending?.(placement.serverId, workspace.workspaceDirectory),
       pendingCreateAttempts: input.pendingCreateAttempts,
       workspaceAgentActivity: session.workspaceAgentActivity,
+      startedThreadsReadDone: session.startedThreadsReadDone,
     });
     const statuses: EffectiveWorkspaceStatus[] = [
       { status: entry.statusBucket, enteredAt: entry.statusEnteredAt },
@@ -930,6 +947,7 @@ function indexEnvironmentStatuses(input: {
           workspace,
           pendingCreateAttempts: input.pendingCreateAttempts,
           workspaceAgentActivity: session.workspaceAgentActivity,
+          startedThreadsReadDone: session.startedThreadsReadDone,
         }),
       );
       environmentStatuses.set(key, statuses);
