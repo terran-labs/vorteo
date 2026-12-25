@@ -9,7 +9,7 @@ import {
   type History,
 } from "../model/draft";
 import type { SavedGraph } from "../model/engine";
-import type { SaveResult, StoredDraft } from "../model/flow-store";
+import type { FlowDraft, SaveResult, StoredDraft } from "../model/flow-store";
 import { useFlowStore, useRefreshFlows, type OpenFlow } from "../use-flows";
 import { useStoredDraft } from "./use-stored-draft";
 
@@ -85,27 +85,28 @@ export function useFlowEditor(serverId: string, open: OpenFlow, graph: SavedGrap
     write: writeDraft,
     settle,
   } = useStoredDraft(serverId, open.draft, current);
-  const pending = useRef<(() => void) | null>(null);
+  /** The change the delay still holds. Only a write of it, or a save that took it, ends it. */
+  const pending = useRef<{ graph: SavedGraph; write(): void } | null>(null);
   /** What the device holds: the flow as it was opened, saved or last stored. */
-  const kept = useRef(current);
+  const kept = useRef<FlowDraft>({ basedOn, graph: current });
   const keep = useCallback(async () => {
-    if (await writeDraft(changed ? { basedOn, graph: current } : null)) kept.current = current;
+    const draft = { basedOn, graph: current };
+    if (await writeDraft(changed ? draft : null)) kept.current = draft;
   }, [basedOn, changed, current, writeDraft]);
   useEffect(() => {
     pending.current = null;
-    if (kept.current === current) return undefined;
+    if (kept.current.graph === current && kept.current.basedOn === basedOn) return undefined;
     const write = () => {
-      // A save took this draft over.
-      if (pending.current !== write) return;
+      if (pending.current?.write !== write) return;
       pending.current = null;
       void keep();
     };
-    pending.current = write;
+    pending.current = { graph: current, write };
     const timer = setTimeout(write, DRAFT_DELAY_MS);
     return () => clearTimeout(timer);
-  }, [current, keep]);
+  }, [basedOn, current, keep]);
   // Leaving the page writes what the delay still holds.
-  useEffect(() => () => pending.current?.(), []);
+  useEffect(() => () => pending.current?.write(), []);
 
   const select = useCallback(
     (path: FlowPath | null) => setState((before) => ({ ...before, selected: path })),
@@ -149,12 +150,13 @@ export function useFlowEditor(serverId: string, open: OpenFlow, graph: SavedGrap
     [],
   );
   const save = useCallback(async () => {
-    // The delayed draft would otherwise land after the save that clears it.
-    pending.current = null;
+    // A save can be refused or fail, so until it is done the delayed draft stays on its way.
     const result = await store.save(current, basedOn);
     if (result.kind === "saved") {
+      // It would land after the write that clears the draft. A change made meanwhile still counts.
+      if (pending.current?.graph === current) pending.current = null;
       await writeDraft(null);
-      kept.current = result.graph;
+      kept.current = { basedOn: result.graph.version, graph: result.graph };
       setState((before) => ({
         ...before,
         // What was typed while saving stays; it is then a draft of the new version.

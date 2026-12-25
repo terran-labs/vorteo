@@ -71,14 +71,15 @@ export function deviceFlowStore(storage: KeyedStorage, lock: Lock, serverId: str
     versions: async (id) => (await versionsFor(id)).map((graph) => graph.version),
     check: async (graph) => formatProblems(graph),
     async save(graph, basedOn) {
-      const parsed = graphSchema.safeParse(graph);
-      if (!parsed.success) return { kind: "problems", problems: formatProblems(graph) };
+      const problems = formatProblems(graph);
+      if (problems.length) return { kind: "problems", problems };
+      const format = graphSchema.parse(graph);
       const { graph: saved, newest } = await stored.addVersion(graph.id, (flow) => {
         const versions = versionsOf(flow);
         const last = versions.at(-1)?.version ?? null;
         if (last !== null && last !== basedOn) return { graph: null, newest: last };
         const version = Math.max(0, last ?? 0, ...flow.numbers) + 1;
-        return { graph: { ...parsed.data, version }, newest: version };
+        return { graph: { ...format, version }, newest: version };
       });
       return saved ? { kind: "saved", graph: saved } : { kind: "newer-version", version: newest };
     },
@@ -112,13 +113,10 @@ export function writeFlowDraft(
 
 /** A new flow, with an identity of its own even when its id was used before. */
 export async function startFlow(serverId: string, graph: SavedGraph): Promise<void> {
-  if (STARTER_FLOWS.some(({ id }) => id === graph.id)) {
+  const isStarter = STARTER_FLOWS.some(({ id }) => id === graph.id);
+  if (isStarter || !(await onDevice(serverId).startFlow(graph))) {
     throw new Error(`The flow ${graph.id} exists already.`);
   }
-  const stored = onDevice(serverId);
-  await stored.readChat(graph.id, true);
-  const written = await stored.writeDraft(graph.id, { basedOn: null, graph }, null);
-  if (written.kind === "elsewhere") throw new Error(`The flow ${graph.id} exists already.`);
 }
 
 /** What is stored for a Host and cannot be read. Nothing removes it. */

@@ -183,6 +183,7 @@ export const graphFlows: GraphFlowsWords = {
     "on-first-finish": "Parar os outros",
   },
   problems: {
+    size: "Este fluxo é grande demais. Encurte os textos ou coloque menos formas umas dentro das outras.",
     name: "Dê um nome.",
     profile: "Escolha um perfil de agente.",
     command: "Escreva o comando.",

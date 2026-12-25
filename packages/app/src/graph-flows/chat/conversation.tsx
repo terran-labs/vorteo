@@ -27,7 +27,7 @@ import { useSessionStore } from "@/stores/session-store";
 import type { WorkspaceFileOpenRequest } from "@/workspace/file-open";
 import { WorkspaceFocusProvider } from "@/workspace/focus";
 import { buildWorkspaceTabPersistenceKey, type WorkspaceTabTarget } from "@/workspace-tabs/model";
-import type { FlowThread } from "./use-flow-thread";
+import type { FlowThread } from "./attempt";
 
 const nothing = () => undefined;
 

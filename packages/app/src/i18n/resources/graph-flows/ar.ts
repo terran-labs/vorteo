@@ -180,6 +180,7 @@ export const graphFlows: GraphFlowsWords = {
     "on-first-finish": "إيقاف الجوانب الأخرى",
   },
   problems: {
+    size: "هذا التدفق كبير جدًا. اختصر نصوصه أو قلّل الأشكال المتداخلة.",
     name: "أعطه اسمًا.",
     profile: "اختر ملف وكيل.",
     command: "اكتب الأمر.",

@@ -6,6 +6,7 @@ import { materializeAgentProfile } from "@/agent-profiles/internal/materialize-p
 import { useFetchQuery } from "@/data/query";
 import { queryClient } from "@/data/query-client";
 import { readFlowChat, writeFlowChatThread } from "@/graph-flows/model/flow-store";
+import { deviceLock } from "@/graph-flows/model/shared-storage";
 import {
   getHostRuntimeStore,
   useHostRuntimeClient,
@@ -16,7 +17,13 @@ import { buildWorkspaceDraftAgentConfig } from "@/screens/workspace/workspace-dr
 import { normalizeWorkspaceDescriptor, useSessionStore } from "@/stores/session-store";
 import { normalizeAgentSnapshot } from "@/utils/agent-snapshots";
 import { toErrorMessage } from "@/utils/error-messages";
-import { closeAttempt, isGivenUp, openAttempt, readAttempt } from "./attempt";
+import {
+  flowChat,
+  whileSending,
+  type Answer,
+  type FlowChatState,
+  type FlowThread,
+} from "./attempt";
 import { firstBrief, flowUpdate, type ChatFlow } from "./brief";
 import { flowContent } from "./proposal";
 import { isOwnersThread } from "./thread-check";
@@ -24,68 +31,37 @@ import { isOwnersThread } from "./thread-check";
 /** A hint for people and tools. Any agent can set it, so the panel never finds a thread by it. */
 export const FLOW_CHAT_LABEL = "vorteo.flow-chat";
 
-export interface FlowThread {
-  agentId: string;
-  workspaceId: string;
-}
-
 function threadKey(serverId: string, flowId: string) {
   return ["flow-chat-thread", serverId, flowId] as const;
 }
 
-interface FlowChatState {
-  thread: FlowThread | null;
-  /** This device started a chat that it can no longer use. */
-  lost: boolean;
-  /** A first message that may not have reached the Host. */
-  unsent: string | null;
-}
+/** Long enough for a busy Host; without a limit, one lost answer would hold up every later turn. */
+const FIND_TIMEOUT_MS = 15_000;
 
-async function findThread(client: DaemonClient, threadId: string): Promise<FlowThread | null> {
-  const agent = (await client.fetchAgent({ agentId: threadId }))?.agent;
-  return agent?.workspaceId && isOwnersThread(agent, threadId)
-    ? { agentId: agent.id, workspaceId: agent.workspaceId }
-    : null;
-}
-
-interface FlowOnHost {
-  client: DaemonClient;
-  serverId: string;
-  flowId: string;
-}
-
-/** Whether an unanswered first message made its thread after all. That thread is then the chat. */
-async function settleAttempt(
-  { client, serverId, flowId }: FlowOnHost,
-  uid: string,
-): Promise<{ started: FlowThread | null; text: string | null }> {
-  const attempt = await readAttempt(uid);
-  if (!attempt) return { started: null, text: null };
-  const started = await findThread(client, attempt.threadId);
-  if (started) await writeFlowChatThread(serverId, flowId, uid, started.agentId);
-  const over = started !== null || isGivenUp(attempt);
-  if (over) await closeAttempt(uid);
-  return { started, text: started || !over ? attempt.text : null };
-}
-
-async function readFlowThread(flow: FlowOnHost): Promise<FlowChatState> {
-  const { uid, threadId } = await readFlowChat(flow.serverId, flow.flowId);
-  const { started, text } = await settleAttempt(flow, uid);
-  if (started) return { thread: started, lost: false, unsent: null };
-  const thread = threadId === null ? null : await findThread(flow.client, threadId);
-  return { thread, lost: threadId !== null && thread === null, unsent: text };
+function chatOf(client: DaemonClient, serverId: string, flowId: string) {
+  return flowChat(
+    {
+      storage: AsyncStorage,
+      lock: deviceLock,
+      read: () => readFlowChat(serverId, flowId),
+      remember: (uid, threadId) => writeFlowChatThread(serverId, flowId, uid, threadId),
+      find: async (threadId) => {
+        const found = await client.fetchAgent({ agentId: threadId, timeout: FIND_TIMEOUT_MS });
+        const agent = found?.agent;
+        return agent?.workspaceId && isOwnersThread(agent, threadId)
+          ? { agentId: agent.id, workspaceId: agent.workspaceId }
+          : null;
+      },
+    },
+    `${serverId}:${flowId}`,
+  );
 }
 
 /** The thread this device started about a flow. `undefined` until the Host has answered. */
 export function useFlowThread(
   serverId: string,
   flowId: string,
-): {
-  thread: FlowThread | null | undefined;
-  lost: boolean;
-  unsent: string | null;
-  failed: boolean;
-} {
+): Omit<FlowChatState, "thread"> & { thread: FlowThread | null | undefined; failed: boolean } {
   const client = useHostRuntimeClient(serverId);
   const connected = useHostRuntimeIsConnected(serverId);
   const { data, isError } = useFetchQuery({
@@ -97,7 +73,7 @@ export function useFlowThread(
     retry: 1,
     // The Host may still be making the thread of a message whose answer was lost.
     refetchInterval: ({ state }) => (state.data?.unsent ? 5_000 : false),
-    queryFn: () => readFlowThread({ client: client!, serverId, flowId }),
+    queryFn: () => chatOf(client!, serverId, flowId).state(),
   });
   // A thread archived or handed to another agent meanwhile closes here without another read.
   const threadId = data?.thread?.agentId ?? "";
@@ -107,14 +83,15 @@ export function useFlowThread(
   });
   return {
     thread: lostSince ? null : data?.thread,
+    remembered: data?.remembered ?? null,
     lost: lostSince || data?.lost === true,
     unsent: data?.unsent ?? null,
     failed: isError,
   };
 }
 
-/** The Host still works on, or has settled, the same attempt with other words in it. */
-function isAnotherMessage(error: string | null): boolean {
+/** The Host has, or is still making, this thread from other words. */
+function hasOtherWords(error: string | null): boolean {
   return error?.endsWith("_request_key_conflict") === true;
 }
 
@@ -127,6 +104,8 @@ export async function startFlowThread(input: {
   profile: AgentProfile;
   flow: ChatFlow;
   text: string;
+  /** The chat the owner had before them when they wrote the message, if any. */
+  replaces: string | null;
   words: { title: string; attachment: string; disconnected: string; stillStarting: string };
 }): Promise<void> {
   const { serverId, flow, text, words } = input;
@@ -139,32 +118,28 @@ export async function startFlowThread(input: {
     resolveClient: () => store.getClient(serverId),
     disconnectedMessage: words.disconnected,
   });
-  const onHost = { client, serverId, flowId: flow.id };
-  const show = (thread: FlowThread) =>
-    queryClient.setQueryData(threadKey(serverId, flow.id), {
-      thread,
-      lost: false,
-      unsent: null,
-    } satisfies FlowChatState);
+  const chat = chatOf(client, serverId, flow.id);
+  // Never fails: the message is sent by then, and an error would have the owner send it twice.
+  const show = () => queryClient.invalidateQueries({ queryKey: threadKey(serverId, flow.id) });
 
-  const earlier = await settleAttempt(onHost, uid);
-  if (earlier.started) {
-    // The earlier message did arrive. Other words since then belong in the same chat.
-    if (earlier.text !== text) {
-      await client.sendAgentMessage(earlier.started.agentId, text, {
+  // Decided only now: while the checks above ran, the page may have found the chat it was missing.
+  const start = await chat.start(text, input.replaces);
+  if (start.kind === "existing") {
+    if (!start.delivered) {
+      await client.sendAgentMessage(start.thread.agentId, text, {
         attachments: [flowUpdate(flow, words.attachment)],
       });
-      await rememberShown(earlier.started.agentId, flow);
+      await rememberShown(start.thread.agentId, flow);
     }
-    show(earlier.started);
+    await show();
     return;
   }
 
-  const { threadId } = await openAttempt(uid, text);
+  const { threadId } = start;
   await rememberShown(threadId, flow);
   const profile = materializeAgentProfile(input.profile);
-  const created = await client
-    .createWorkspace({
+  const created = await whileSending(threadId, () =>
+    client.createWorkspace({
       idempotencyKey: `flow-chat:${threadId}`,
       source: { kind: "directory", path: NO_PROJECT_DIRECTORY },
       title: words.title,
@@ -187,28 +162,24 @@ export async function startFlowThread(input: {
         attachments: [firstBrief(flow, words.attachment)],
         labels: { [FLOW_CHAT_LABEL]: uid },
       },
-    })
-    .catch((reason: unknown) => {
-      if (isAnotherMessage(toErrorMessage(reason))) throw new Error(words.stillStarting);
-      throw reason;
-    });
+    }),
+  ).catch(async (reason: unknown) => {
+    if (!hasOtherWords(toErrorMessage(reason))) throw reason;
+    await chat.finish(threadId, text, "other-words");
+    throw new Error(words.stillStarting);
+  });
   if (created.workspace) {
     store.acceptWorkspaceSnapshots(serverId, [normalizeWorkspaceDescriptor(created.workspace)]);
   }
   if (created.agent) {
     store.acceptAgentSnapshot(serverId, normalizeAgentSnapshot(created.agent, serverId));
   }
-  // Read back rather than taken from the answer: a thread can exist although starting it failed.
-  const { started } = await settleAttempt(onHost, uid);
-  if (started) {
-    show(started);
-    return;
-  }
-  // The Host answered for this very attempt and made no thread, so the next one is a new one.
-  if (created.creation?.phase === "failed") await closeAttempt(uid);
-  throw new Error(
-    isAnotherMessage(created.error) ? words.stillStarting : (created.error ?? words.disconnected),
-  );
+  let answer: Answer = created.creation?.phase === "failed" ? "refused" : "made";
+  if (hasOtherWords(created.error)) answer = "other-words";
+  const thread = await chat.finish(threadId, text, answer);
+  if (answer === "other-words") throw new Error(words.stillStarting);
+  if (!thread) throw new Error(created.error ?? words.disconnected);
+  await show();
 }
 
 /** Gives the thread the flow as it is on the page now. */

@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
+import { flowStorage, type KeyedStorage, type Lock } from "@/graph-flows/model/flow-storage";
 import { STARTER_FLOWS } from "@/graph-flows/model/starters";
+import { flowChat } from "./attempt";
 import { latestFlowSource, readProposal } from "./proposal";
 import { isOwnersThread, type ThreadFacts } from "./thread-check";
 
@@ -24,6 +26,66 @@ describe("a flow's chat reopens only the thread the owner's app started", () => 
     ["a thread that is gone", null],
   ])("does not reopen %s", (_name, thread) => {
     expect(isOwnersThread(thread, "remembered")).toBe(false);
+  });
+});
+
+describe("one first message starts one thread at most", () => {
+  /** A chat on real flow storage, with a Host that has only the threads in `made`. */
+  function chatOnDevice() {
+    const entries = new Map<string, string>();
+    const storage = {
+      getItem: async (key: string) => entries.get(key) ?? null,
+      setItem: async (key: string, value: string) => void entries.set(key, value),
+      removeItem: async (key: string) => void entries.delete(key),
+      getAllKeys: async () => [...entries.keys()],
+    } as KeyedStorage;
+    const turns = new Map<string, Promise<unknown>>();
+    const lock: Lock = (name, work) => {
+      const turn = (turns.get(name) ?? Promise.resolve()).then(work, work);
+      turns.set(name, turn);
+      return turn;
+    };
+    const flows = flowStorage(storage, lock, "host");
+    const made = new Set<string>();
+    const chat = flowChat(
+      {
+        storage,
+        lock,
+        read: () => flows.readChat("flow"),
+        remember: (uid, threadId) => flows.writeChatThread("flow", uid, threadId),
+        find: async (id) => (made.has(id) ? { agentId: id, workspaceId: "wks" } : null),
+      },
+      "host:flow",
+    );
+    return { chat, made };
+  }
+
+  it("gives two Sends at the same moment one thread id", async () => {
+    const { chat } = chatOnDevice();
+    const [one, two] = await Promise.all([chat.start("Hello", null), chat.start("Hello", null)]);
+    expect(one).toEqual({ kind: "new", threadId: expect.any(String) });
+    expect(two).toEqual(one);
+  });
+
+  it("sends into a chat the page recovered while Send was under way", async () => {
+    const { chat, made } = chatOnDevice();
+    const first = await chat.start("Hello", null);
+    if (first.kind !== "new") throw new Error("Expected a new thread");
+    // Its answer is lost. The page finds the thread just before the retry decides.
+    made.add(first.threadId);
+    const [state, same, other] = await Promise.all([
+      chat.state(),
+      chat.start("Hello", null),
+      chat.start("Something else", null),
+    ]);
+    expect(state).toMatchObject({ remembered: first.threadId, unsent: null });
+    const thread = { agentId: first.threadId, workspaceId: "wks" };
+    expect(same).toEqual({ kind: "existing", thread, delivered: true });
+    expect(other).toEqual({ kind: "existing", thread, delivered: false });
+    // Starting over from that very chat is a choice, and makes a thread of its own.
+    const over = await chat.start("Hello", first.threadId);
+    expect(over).toMatchObject({ kind: "new" });
+    expect(over).not.toMatchObject({ threadId: first.threadId });
   });
 });
 

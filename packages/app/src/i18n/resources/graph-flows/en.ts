@@ -184,6 +184,7 @@ export const graphFlows = {
     "on-first-finish": "Stop the others",
   },
   problems: {
+    size: "This flow is too large. Shorten its texts, or put fewer shapes inside each other.",
     name: "Give it a name.",
     profile: "Pick an agent profile.",
     command: "Write the command.",

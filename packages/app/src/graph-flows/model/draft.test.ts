@@ -17,9 +17,10 @@ import {
   type FlowPath,
 } from "./draft";
 import { graphSchema, type GraphItem, type SavedGraph } from "./engine";
-import { flowStorage, type KeyedStorage, type Lock } from "./flow-storage";
+import { flowStorage, type KeyedStorage } from "./flow-storage";
 import { deviceFlowStore } from "./flow-store";
-import { formatProblems } from "./problems";
+import { FlowTooLargeError, formatProblems } from "./problems";
+import { turnsByName } from "./shared-storage";
 import { FACTORY_ONE_ISSUE, STARTER_FLOWS } from "./starters";
 
 const words = { step: "New step", path: "outcome", side: "Side" };
@@ -152,22 +153,24 @@ describe("flow draft", () => {
   });
 });
 
-/** One browser's storage. Every call takes a turn, so two tabs' calls fall between each other. */
-function browser(stored: Record<string, string> = {}) {
+/**
+ * One browser's storage, with the lock of a browser that has none of its own. Every call takes a
+ * turn, so two tabs' calls fall between each other. A full one takes nothing new.
+ */
+function browser(stored: Record<string, string> = {}, isFull = () => false) {
   const held = new Map(Object.entries(stored));
   const turn = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
   const storage: KeyedStorage = {
     getAllKeys: () => turn().then(() => [...held.keys()]),
     getItem: (key) => turn().then(() => held.get(key) ?? null),
-    setItem: (key, value) => turn().then(() => void held.set(key, value)),
+    setItem: async (key, value) => {
+      await turn();
+      if (isFull()) throw new Error("full");
+      held.set(key, value);
+    },
     removeItem: (key) => turn().then(() => void held.delete(key)),
   };
-  const waiting = new Map<string, Promise<unknown>>();
-  const lock: Lock = (name, work) => {
-    const done = (waiting.get(name) ?? Promise.resolve()).then(work, work);
-    waiting.set(name, done);
-    return done;
-  };
+  const lock = turnsByName();
   const tab = () => ({
     store: deviceFlowStore(storage, lock, "host"),
     stored: flowStorage(storage, lock, "host"),
@@ -179,12 +182,23 @@ function flowNamed(id: string, version = 1, name = id): SavedGraph {
   return { ...FACTORY_ONE_ISSUE, id, version, name };
 }
 
+/** Deep enough that the format's own check would overflow the stack. */
+function nestedFlow(id: string, version = 1): SavedGraph {
+  let items = FACTORY_ONE_ISSUE.items;
+  for (let level = 0; level < 1500; level += 1) {
+    items = [{ kind: "repeat", items, until: { outcome: "done" }, limit: { rounds: 1 } }] as never;
+  }
+  return { ...flowNamed(id, version), items };
+}
+
 const numbersOf = (versions: readonly SavedGraph[]) => versions.map(({ version }) => version);
 
 describe("flows on this device", () => {
   const good = flowNamed("good");
   const bad = { ...flowNamed("mixed", 2), format: 99 };
   const draft = { basedOn: 1, graph: flowNamed("mixed", 1, "Changed") };
+  const deep = nestedFlow("mixed", 2);
+  const deepDraft = JSON.stringify({ basedOn: 1, graph: deep, stamp: "one" });
   const old = (value: unknown) => ({
     "graph-flows:host": typeof value === "string" ? value : JSON.stringify(value),
   });
@@ -225,6 +239,29 @@ describe("flows on this device", () => {
       { good: [1], mixed: [1] },
       [{ flowId: "mixed", version: 2, raw: "{" }],
     ],
+    [
+      "a version nested too deep in the old single entry",
+      old({
+        good: { versions: [good], draft: null },
+        mixed: { versions: [flowNamed("mixed"), deep], draft },
+      }),
+      { good: [1], mixed: [1] },
+      [{ flowId: "mixed", version: 2, raw: JSON.stringify(deep) }],
+    ],
+    [
+      "a version and a draft nested too deep among the new ones",
+      {
+        "graph-flows:host:version:good:1": JSON.stringify(good),
+        "graph-flows:host:version:mixed:1": JSON.stringify(flowNamed("mixed")),
+        "graph-flows:host:version:mixed:2": JSON.stringify(deep),
+        "graph-flows:host:draft:mixed": deepDraft,
+      },
+      { good: [1], mixed: [1] },
+      [
+        { flowId: "mixed", version: 2, raw: JSON.stringify(deep) },
+        { flowId: "mixed", version: null, raw: deepDraft },
+      ],
+    ],
   ])("keeps and names %s", async (_name, stored, versions, unreadable) => {
     const { held, tab } = browser(stored);
     const { store, stored: device } = tab();
@@ -262,6 +299,18 @@ describe("flows on this device", () => {
     });
   });
 
+  it("splits the old entry inside the first write, without waiting for itself", async () => {
+    const { tab } = browser(old({ mixed: { versions: [flowNamed("mixed")], draft } }));
+    const [{ store }, { stored }] = [tab(), tab()];
+    const [saved, started] = await Promise.all([
+      store.save(flowNamed("mixed"), 1),
+      stored.startFlow(flowNamed("mixed")),
+    ]);
+    expect(saved).toMatchObject({ kind: "saved", graph: { version: 2 } });
+    expect(started).toBe(false);
+    expect((await stored.flow("mixed")).draft).toMatchObject(draft);
+  });
+
   it("splits the old entry once, and brings no discarded draft back", async () => {
     const { tab } = browser(old({ mixed: { versions: [flowNamed("mixed")], draft } }));
     const { stored } = tab();
@@ -269,6 +318,63 @@ describe("flows on this device", () => {
     expect(opened).toMatchObject(draft);
     await stored.writeDraft("mixed", null, opened?.stamp ?? null);
     expect((await tab().stored.flow("mixed")).draft).toBeNull();
+  });
+
+  it("reads the old entry while a full storage has no room to split it", async () => {
+    let full = true;
+    const entry = old({ mixed: { versions: [flowNamed("mixed"), bad], draft } });
+    const { held, tab } = browser(entry, () => full);
+    const read = async () => {
+      const { stored } = tab();
+      const { versions, draft: opened } = await stored.flow("mixed");
+      return [numbersOf(versions), opened, await stored.unreadable()];
+    };
+    const before = await read();
+    expect(before).toMatchObject([[1], draft, [{ flowId: "mixed", version: 2 }]]);
+    expect([...held.keys()]).toEqual(Object.keys(entry));
+    full = false;
+    expect(await read()).toEqual(before);
+  });
+
+  it("refuses a flow it could not read again", async () => {
+    const { held, tab } = browser();
+    const { store, stored } = tab();
+    const graph = nestedFlow("deep");
+    const refused = { kind: "problems", problems: [{ place: null, field: "size" }] };
+    expect(await store.save(graph, null)).toEqual(refused);
+    await expect(stored.writeDraft("deep", { basedOn: null, graph }, null)).rejects.toThrow(
+      FlowTooLargeError,
+    );
+    expect([...held.keys()]).toEqual([]);
+  });
+
+  it("starts a flow only where nothing is stored, and leaves what is there alone", async () => {
+    const key = "graph-flows:host:draft:broken";
+    const { held, tab } = browser({ [key]: "{" });
+    const [one, two] = [tab().stored, tab().stored];
+    // Of two that take the same id at once, one starts it.
+    const mine = [flowNamed("a", 1, "One"), flowNamed("a", 1, "Two")] as const;
+    expect(await Promise.all([one.startFlow(mine[0]), two.startFlow(mine[1])])).toEqual([
+      true,
+      false,
+    ]);
+    const { uid } = await one.readChat("a");
+    await one.writeChatThread("a", uid, "thread");
+    const before = new Map(held);
+    expect(await two.startFlow(mine[1])).toBe(false);
+    expect(await two.startFlow(flowNamed("broken"))).toBe(false);
+    expect(held).toEqual(before);
+    expect((await one.flow("a")).draft).toMatchObject({ graph: { name: "One" } });
+  });
+
+  it("keeps both of two unreadable drafts replaced at once", async () => {
+    const { tab } = browser({ "graph-flows:host:draft:a": "{", "graph-flows:host:draft:b": "[" });
+    await Promise.all([
+      tab().stored.writeDraft("a", { basedOn: null, graph: flowNamed("a") }, null),
+      tab().stored.writeDraft("b", { basedOn: null, graph: flowNamed("b") }, null),
+    ]);
+    const kept = await tab().stored.unreadable();
+    expect(kept.map(({ raw }) => raw).sort()).toEqual(["[", "{"]);
   });
 
   it("keeps an unreadable draft when a new one replaces it", async () => {
@@ -314,12 +420,15 @@ describe("flows on this device", () => {
   });
 
   it("gives a chat's thread only to the flow that started it", async () => {
-    const { stored } = browser().tab();
+    const { held, tab } = browser();
+    const { stored } = tab();
     const { uid } = await stored.readChat("a");
     expect(await stored.writeChatThread("a", uid, "thread")).toBe(true);
     expect(await stored.readChat("a")).toEqual({ uid, threadId: "thread" });
-    const again = await stored.readChat("a", true);
-    expect(again.threadId).toBeNull();
+    // Started again under an id used before, with nothing left of the first one but its chat.
+    expect([...held.keys()]).toEqual(["graph-flows:host:chat:a"]);
+    expect(await stored.startFlow(flowNamed("a"))).toBe(true);
+    expect((await stored.readChat("a")).threadId).toBeNull();
     expect(await stored.writeChatThread("a", uid, "thread")).toBe(false);
   });
 });

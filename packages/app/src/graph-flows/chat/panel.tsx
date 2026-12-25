@@ -22,7 +22,8 @@ import {
   type FlowProposal,
 } from "./proposal";
 import { FlowChatStart } from "./start-box";
-import { sendFlowToThread, useFlowThread, useShownFlow, type FlowThread } from "./use-flow-thread";
+import type { FlowThread } from "./attempt";
+import { sendFlowToThread, useFlowThread, useShownFlow } from "./use-flow-thread";
 
 export interface FlowChatPanelProps {
   serverId: string;
@@ -34,10 +35,12 @@ export interface FlowChatPanelProps {
 /** A flow's chat: the thread this device started, its last proposal one press from the editor. */
 export function FlowChatPanel({ serverId, flow, onOpenProposal }: FlowChatPanelProps) {
   const { t } = useTranslation();
-  const { thread, lost, unsent, failed } = useFlowThread(serverId, flow.id);
-  const [startingNew, setStartingNew] = useState(false);
-  const startNew = useCallback(() => setStartingNew(true), []);
-  const backToThread = useCallback(() => setStartingNew(false), []);
+  const { thread, remembered, lost, unsent, failed } = useFlowThread(serverId, flow.id);
+  // The chat the owner is starting over from. Any other one shows as soon as it exists.
+  const [replacing, setReplacing] = useState<string | null>(null);
+  const startNew = useCallback(() => setReplacing(remembered), [remembered]);
+  const backToThread = useCallback(() => setReplacing(null), []);
+  const startingNew = Boolean(thread) && thread?.agentId === replacing;
   const shown = startingNew ? null : thread;
 
   let body = <Text style={styles.note}>{t("flowChat.loading")}</Text>;
@@ -58,7 +61,7 @@ export function FlowChatPanel({ serverId, flow, onOpenProposal }: FlowChatPanelP
         flow={flow}
         lost={lost}
         unsent={unsent}
-        onStarted={backToThread}
+        replaces={remembered}
       />
     );
   } else if (failed) {
@@ -71,7 +74,7 @@ export function FlowChatPanel({ serverId, flow, onOpenProposal }: FlowChatPanelP
 
   return (
     <View style={styles.panel} testID="flow-chat-panel">
-      {thread && startingNew ? (
+      {startingNew ? (
         <View style={styles.header}>
           <Button variant="ghost" size="sm" onPress={backToThread}>
             {t("flowChat.back")}

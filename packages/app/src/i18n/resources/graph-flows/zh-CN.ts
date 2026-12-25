@@ -180,6 +180,7 @@ export const graphFlows: GraphFlowsWords = {
     "on-first-finish": "停止其他分支",
   },
   problems: {
+    size: "此流程过大。请缩短文字，或减少相互嵌套的形状。",
     name: "请命名。",
     profile: "请选择智能体配置。",
     command: "请填写命令。",

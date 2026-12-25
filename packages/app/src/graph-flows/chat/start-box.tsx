@@ -28,7 +28,7 @@ export function FlowChatStart({
   flow,
   lost,
   unsent,
-  onStarted,
+  replaces,
 }: {
   serverId: string;
   flow: ChatFlow;
@@ -36,7 +36,8 @@ export function FlowChatStart({
   lost: boolean;
   /** A first message that may not have reached the Host. */
   unsent: string | null;
-  onStarted: () => void;
+  /** The chat a new one takes the place of, if any. */
+  replaces: string | null;
 }) {
   const { t } = useTranslation();
   const { profiles } = useAgentProfiles(serverId);
@@ -45,6 +46,8 @@ export function FlowChatStart({
   // Constant, since the box takes its first words from it and the owner writes over them.
   const [firstText] = useState(unsent ?? "");
   const [text, setText] = useState(firstText);
+  // What the owner saw when the box opened. A chat found since then is not theirs to replace.
+  const [replaced] = useState(replaces);
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -69,6 +72,7 @@ export function FlowChatStart({
         profile,
         flow,
         text: message,
+        replaces: replaced,
         words: {
           title: t("flowChat.threadTitle", { name: flow.name }),
           attachment: t("flowChat.attachment"),
@@ -76,12 +80,12 @@ export function FlowChatStart({
           stillStarting: t("flowChat.stillStarting"),
         },
       });
-      onStarted();
     } catch (reason) {
       setError(toErrorMessage(reason));
+    } finally {
       setStarting(false);
     }
-  }, [flow, message, onStarted, profile, serverId, starting, t]);
+  }, [flow, message, profile, replaced, serverId, starting, t]);
   const press = useCallback(() => void send(), [send]);
 
   return (

@@ -185,6 +185,7 @@ export const graphFlows: GraphFlowsWords = {
     "on-first-finish": "ほかの側を止める",
   },
   problems: {
+    size: "このフローは大きすぎます。文章を短くするか、入れ子の図形を減らしてください。",
     name: "名前を付けてください。",
     profile: "エージェントプロファイルを選んでください。",
     command: "コマンドを書いてください。",

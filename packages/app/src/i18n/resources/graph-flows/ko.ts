@@ -181,6 +181,7 @@ export const graphFlows: GraphFlowsWords = {
     "on-first-finish": "다른 갈래 중지",
   },
   problems: {
+    size: "이 플로는 너무 큽니다. 글을 줄이거나 서로 겹쳐 넣은 도형을 줄이세요.",
     name: "이름을 지정하세요.",
     profile: "에이전트 프로필을 선택하세요.",
     command: "명령을 입력하세요.",

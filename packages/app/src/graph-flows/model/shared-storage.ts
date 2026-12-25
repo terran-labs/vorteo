@@ -4,18 +4,26 @@ import type { KeyedStorage, Lock } from "./flow-storage";
 
 export const deviceStorage: KeyedStorage = AsyncStorage;
 
-let last: Promise<unknown> = Promise.resolve();
-
-/** One at a time in this tab, for a device or browser without locks between tabs. */
-function inTurn<Result>(work: () => Promise<Result>): Promise<Result> {
-  const done = last.then(work, work);
-  last = done;
-  return done;
+/** One at a time for each name, as a browser's own locks are, but within this tab or app only. */
+export function turnsByName(): Lock {
+  const last = new Map<string, Promise<unknown>>();
+  return (name, work) => {
+    const done = (last.get(name) ?? Promise.resolve()).then(work, work);
+    last.set(name, done);
+    return done;
+  };
 }
 
+const inTurn = turnsByName();
+
+/**
+ * Holds in every tab where the browser has locks, which is on https and on localhost. A page opened
+ * over plain http has none, so there two tabs can still write in the same instant. A draft's stamp
+ * then catches all but that instant.
+ */
 export const deviceLock: Lock = async (name, work) => {
   const locks = isWeb && typeof navigator !== "undefined" ? navigator.locks : undefined;
-  return locks ? await locks.request(name, work) : inTurn(work);
+  return locks ? await locks.request(name, work) : inTurn(name, work);
 };
 
 /** Tells of every change another tab makes to the stored flows of a Host. */
