@@ -1608,7 +1608,7 @@ export const createWorktree = async ({
       ...(sourcePlan.changeRequestLookupTarget
         ? { changeRequestLookupTarget: sourcePlan.changeRequestLookupTarget }
         : {}),
-      madeBy: readServerId(paseoHome),
+      madeBy: await readServerId(paseoHome),
     });
 
     await seedPaseoConfigFile({ sourceCwd: cwd, targetCwd: worktreePath });

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import type { Logger } from "pino";
 import { z } from "zod";
@@ -12,7 +12,8 @@ import { writeFileAtomic, writeJsonFileAtomic } from "../atomic-file.js";
 // moves aside, where nobody finds it by its usual path, for a last check; a refusal moves it back.
 // Vorteo's lock stays on until the folder is gone, so no prune forgets the worktree meanwhile. Only
 // Git deletes, and only right after that check. Each removal has a note in the Host's home: after a
-// crash the worktree comes back, and whether it may go is decided anew. The branch always stays.
+// crash the worktree comes back, and whether it may go is decided anew. While anything does not fit
+// the note, both folders, Git's entry and the note stay as they are. The branch always stays.
 
 export const ASIDE_SUFFIX = ".vorteo-removing";
 /** Deleting an install of 100,000 files takes minutes on a busy disk. */
@@ -28,8 +29,9 @@ const RemovalSchema = z
     /** The file in which Git keeps the worktree's place, and what it said at first. */
     linkFile: z.string(),
     link: z.string(),
-    /** What the worktree's own `.git` file says. */
+    /** What the worktree's own `.git` file says, and its folder's file number. They prove which it is. */
     gitFile: z.string(),
+    folderId: z.string(),
     /** The last check passed. Part of the folder may be gone already. */
     decided: z.boolean(),
   })
@@ -67,6 +69,7 @@ export function openRemovals(paseoHome: string, logger: Pick<Logger, "info" | "w
       linkFile,
       link: await readFile(linkFile, "utf8"),
       gitFile: await readFile(join(path, ".git"), "utf8"),
+      folderId: await readFolderId(path),
       decided: false,
     };
     await save(removal);
@@ -82,13 +85,18 @@ export function openRemovals(paseoHome: string, logger: Pick<Logger, "info" | "w
 
   async function putBack(removal: Removal): Promise<void> {
     const { path, aside, linkFile, link } = removal;
-    const listed = (await readPlace(removal)) !== "gone";
-    const moved = await pathExists(aside);
-    const taken = moved && (await pathExists(path));
-    if (moved && !taken) await rename(aside, path);
+    const place = await readPlace(removal);
+    const isAside = await pathExists(aside);
+    if (place === "gone") throw new Error(`Git no longer knows the worktree of ${path}`);
+    if (isAside === (await pathExists(path))) {
+      throw new Error(`${isAside ? "Both" : "Neither"} of ${path} and ${aside} exist`);
+    }
+    if ((await readGitFile(isAside ? aside : path, removal)) === null) {
+      throw new Error(`${isAside ? aside : path} has no .git file`);
+    }
+    if (isAside) await rename(aside, path);
     // Also when nothing moved now: a crash may have come between the move back and this.
-    if (listed) await writeFileAtomic(linkFile, taken ? linkAside(removal) : link);
-    if (taken) throw new Error(`${path} is taken, so its worktree stays in ${aside}`);
+    if (place === "aside") await writeFileAtomic(linkFile, link);
     await rm(noteOf(removal), { force: true });
   }
 
@@ -109,17 +117,50 @@ export function openRemovals(paseoHome: string, logger: Pick<Logger, "info" | "w
   }
 
   async function bringBack(removal: Removal): Promise<void> {
-    if (removal.decided) {
-      await refill(removal);
-      // It is whole again. After a crash from here on it only has to move.
-      await save({ ...removal, decided: false });
+    await putBack(removal.decided ? await refill(removal) : removal);
+  }
+
+  /** Restores the tracked files that are missing, from what Git has staged. Overwrites nothing. */
+  async function refill(removal: Removal): Promise<Removal> {
+    const { path, aside, gitFile } = removal;
+    if ((await readPlace(removal)) !== "aside") {
+      throw new Error(`Git no longer has a worktree in ${aside}`);
     }
-    await putBack(removal);
+    if (await pathExists(path)) throw new Error(`${path} is taken, so its worktree stays aside`);
+    let folderId = removal.folderId;
+    if (!(await pathExists(aside))) {
+      await mkdir(aside);
+      folderId = await readFolderId(aside);
+      await save({ ...removal, folderId });
+    }
+    if ((await readGitFile(aside, { gitFile, folderId })) === null) {
+      await writeFile(join(aside, ".git"), gitFile, { flag: "wx" });
+    }
+    const options = { cwd: aside, timeout: REFILL_TIMEOUT_MS };
+    // It ends with 1 for every file that is there already.
+    await runGitCommand(["checkout-index", "--all", "--quiet"], {
+      ...options,
+      acceptExitCodes: [0, 1],
+    });
+    const missing = await runGitCommand(["ls-files", "--deleted"], options);
+    if (missing.stdout !== "") throw new Error(`Git could not restore every file in ${aside}`);
+    // It is whole again. After a crash from here on it only has to move.
+    const whole = { ...removal, folderId, decided: false };
+    await save(whole);
+    return whole;
+  }
+
+  /** Nothing is left of it. What is in the usual place after a deletion is a new worktree. */
+  async function isOver(removal: Removal): Promise<boolean> {
+    const place = await readPlace(removal);
+    if (await pathExists(removal.aside)) return false;
+    if (removal.decided) return place !== "aside";
+    return place === "gone" && !(await pathExists(removal.path));
   }
 
   async function recoverOne(note: string, halfDeleted: boolean): Promise<void> {
     const removal = RemovalSchema.parse(JSON.parse(await readFile(note, "utf8")));
-    if ((await readPlace(removal)) === "gone" && !(await pathExists(removal.aside))) {
+    if (await isOver(removal)) {
       await rm(note, { force: true });
       return;
     }
@@ -166,22 +207,21 @@ async function readPlace(removal: Removal): Promise<"usual" | "aside" | "gone"> 
   throw new Error(`Git has this worktree in another place now: ${link.trim()}`);
 }
 
-/** Restores the tracked files that are missing, from what Git has staged. Overwrites nothing. */
-async function refill(removal: Removal): Promise<void> {
-  const { aside, gitFile } = removal;
-  if ((await readPlace(removal)) !== "aside") {
-    throw new Error(`Git no longer has a worktree in ${aside}`);
+/** A folder keeps this number when it moves. */
+async function readFolderId(folder: string): Promise<string> {
+  return String((await stat(folder, { bigint: true })).ino);
+}
+
+/** The folder's `.git` file, or null while it has none. Fails when this is another folder. */
+async function readGitFile(
+  folder: string,
+  { gitFile, folderId }: Pick<Removal, "gitFile" | "folderId">,
+): Promise<string | null> {
+  const found = await readFile(join(folder, ".git"), "utf8").catch(ifMissing(null));
+  if ((await readFolderId(folder)) !== folderId || (found !== null && found !== gitFile)) {
+    throw new Error(`Something else is in ${folder} now`);
   }
-  await mkdir(aside, { recursive: true });
-  await writeFile(join(aside, ".git"), gitFile, { flag: "wx" }).catch(ifThere);
-  const options = { cwd: aside, timeout: REFILL_TIMEOUT_MS };
-  // It ends with 1 for every file that is there already.
-  await runGitCommand(["checkout-index", "--all", "--quiet"], {
-    ...options,
-    acceptExitCodes: [0, 1],
-  });
-  const missing = await runGitCommand(["ls-files", "--deleted"], options);
-  if (missing.stdout !== "") throw new Error(`Git could not restore every file in ${aside}`);
+  return found;
 }
 
 function ifMissing<T>(value: T) {
@@ -189,8 +229,4 @@ function ifMissing<T>(value: T) {
     if (error.code === "ENOENT") return value;
     throw error;
   };
-}
-
-function ifThere(error: NodeJS.ErrnoException): void {
-  if (error.code !== "EEXIST") throw error;
 }

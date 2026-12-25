@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { closeSync, constants, existsSync, openSync, rmSync, writeFileSync } from "node:fs";
 import {
   chmod,
@@ -7,6 +7,7 @@ import {
   readdir,
   readFile,
   realpath,
+  rename,
   rm,
   symlink,
   truncate,
@@ -14,6 +15,8 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import type { Logger } from "pino";
 import { afterEach, describe, expect, test, vi } from "vitest";
 
@@ -42,7 +45,7 @@ import {
   type MergedWorktreesOptions,
 } from "../worktree-storage/remove-merged.js";
 import { readStorageReport } from "../worktree-storage/report.js";
-import { ASIDE_SUFFIX, openRemovals } from "../worktree-storage/set-aside.js";
+import { ASIDE_SUFFIX, openRemovals, type Removal } from "../worktree-storage/set-aside.js";
 import { createMeasure } from "../worktree-storage/sizes.js";
 import { placeOfThread, readSavedThreads } from "../worktree-storage/threads.js";
 import {
@@ -1036,6 +1039,33 @@ describe("readStorageReport", () => {
       for (const pipe of pipes) closeSync(openSync(pipe, constants.O_RDWR | constants.O_NONBLOCK));
     }
   });
+
+  // A read that blocks the whole process would hold up its time limit too.
+  test.skipIf(process.platform === "win32")(
+    "the command does not wait for a server ID",
+    async () => {
+      const { main, surroundings } = await arrangeMerged();
+      const { paseoHome } = surroundings;
+      await mkdir(join(paseoHome, "agents"), { recursive: true });
+      await write(paseoHome, "projects/projects.json", "[]");
+      await write(paseoHome, "projects/workspaces.json", "[]");
+      execFileSync("mkfifo", [join(paseoHome, "server-id")]);
+      const cwd = fileURLToPath(new URL("../../../", import.meta.url));
+      const command = ["--import", "tsx", "--conditions=source", "scripts/storage-report.ts"];
+      const { stdout } = await promisify(execFile)(
+        process.execPath,
+        [...command, "--home", paseoHome, "--repo", main, "--json"],
+        {
+          cwd,
+          env: { ...process.env, PASEO_SERVER_ID: "" },
+          timeout: 25_000,
+          killSignal: "SIGKILL",
+        },
+      );
+      const { stoppedEarly, worktrees } = JSON.parse(stdout);
+      expect({ stoppedEarly, seen: worktrees.length }).toEqual({ stoppedEarly: false, seen: 2 });
+    },
+  );
 });
 
 describe("openMergedWorktrees", () => {
@@ -1189,20 +1219,26 @@ describe("openMergedWorktrees", () => {
   });
 
   describe("after a crash", () => {
-    /** A Host that starts again with the setting off. */
-    async function restart(arranged: Two): Promise<void> {
-      const merged = open(arranged, { idleDays: null });
+    /** A Host that starts again, with the setting off unless days are given. */
+    async function restart(arranged: Two, idleDays: number | null = null): Promise<void> {
+      const merged = open(arranged, { idleDays });
       merged.start();
       await merged.stop();
     }
 
-    /** Cut off while the folder was being deleted, from the file Git needs to know it on. */
-    async function cutOffDeletion({ main, first, surroundings }: Two): Promise<string> {
-      const { paseoHome } = surroundings;
-      const removal = await openRemovals(paseoHome, createLogger()).setAside(main, first);
-      const notes = join(paseoHome, "worktree-removals");
+    const cutOffLastCheck = ({ main, first, surroundings }: Two) =>
+      openRemovals(surroundings.paseoHome, createLogger()).setAside(main, first);
+
+    async function noteFile({ surroundings }: Two): Promise<string> {
+      const notes = join(surroundings.paseoHome, "worktree-removals");
       const [note = ""] = await readdir(notes);
-      await writeFile(join(notes, note), JSON.stringify({ ...removal, decided: true }));
+      return join(notes, note);
+    }
+
+    /** Cut off while the folder was being deleted, from the file Git needs to know it on. */
+    async function cutOffDeletion(arranged: Two): Promise<string> {
+      const removal = await cutOffLastCheck(arranged);
+      await writeFile(await noteFile(arranged), JSON.stringify({ ...removal, decided: true }));
       await rm(join(removal.aside, ".git"));
       await rm(join(removal.aside, ".gitignore"));
       return removal.aside;
@@ -1210,12 +1246,61 @@ describe("openMergedWorktrees", () => {
 
     test("a worktree set aside for its last check goes back", async () => {
       const arranged = await arrangeTwo();
-      const { main, first, second, surroundings } = arranged;
-      await openRemovals(surroundings.paseoHome, createLogger()).setAside(main, first);
+      const { first, second } = arranged;
+      await cutOffLastCheck(arranged);
       expect(existsSync(first)).toBe(false);
       await restart(arranged);
       expect(await registered(arranged)).toEqual([inPlace(first), inPlace(second)]);
       expect(await readFile(join(first, "build/tracked.txt"), "utf8")).toBe("tracked");
+    });
+
+    const unclear: Array<{ what: string; arrange: (arranged: Two) => Promise<void> }> = [
+      {
+        what: "somebody else's folder is in the second place, and the worktree never moved",
+        arrange: async (arranged) => {
+          const { aside, linkFile, link }: Removal = await cutOffLastCheck(arranged);
+          await rename(aside, arranged.first);
+          await writeFile(linkFile, link);
+          await write(aside, "mine.txt", "mine");
+        },
+      },
+      {
+        what: "Git no longer knows the worktree",
+        arrange: async (arranged) => {
+          const { linkFile } = await cutOffLastCheck(arranged);
+          await rm(dirname(linkFile), { recursive: true });
+        },
+      },
+      {
+        what: "the half-deleted folder belongs to another checkout",
+        arrange: async (arranged) => {
+          const aside = await cutOffDeletion(arranged);
+          await writeFile(join(aside, ".git"), await readFile(join(arranged.second, ".git")));
+        },
+      },
+      {
+        what: "another folder replaced the half-deleted one",
+        arrange: async (arranged) => {
+          const aside = await cutOffDeletion(arranged);
+          await write(`${aside}-new`, "mine.txt", "mine");
+          await rm(aside, { recursive: true });
+          await rename(`${aside}-new`, aside);
+        },
+      },
+    ];
+
+    test.each(unclear)("nothing changes when $what", async ({ arrange }) => {
+      const arranged = await arrangeTwo();
+      await arrange(arranged);
+      const state = async () => ({
+        listed: await registered(arranged),
+        usual: existsSync(arranged.first) && (await readdir(arranged.first)),
+        aside: await readdir(arranged.first + ASIDE_SUFFIX),
+        note: await readFile(await noteFile(arranged), "utf8"),
+      });
+      const before = await state();
+      await restart(arranged, 7);
+      expect(await state()).toEqual(before);
     });
 
     test("a half-deleted worktree stays as it is while the setting is off", async () => {

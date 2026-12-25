@@ -126,9 +126,10 @@ async function main(): Promise<void> {
   // npm runs this in the package's folder; relative paths mean the caller's.
   const from = process.env.INIT_CWD ?? process.cwd();
   const paseoHome = values.home ? resolve(from, values.home) : resolvePaseoHome();
-  const [projects, workspaces] = await Promise.all([
+  const [projects, workspaces, hostId] = await Promise.all([
     readJson(join(paseoHome, "projects", "projects.json"), stop),
     readJson(join(paseoHome, "projects", "workspaces.json"), stop),
+    unlessStopped(readServerId(paseoHome), stop),
   ]);
   const roots = z
     .array(PersistedProjectRecordSchema)
@@ -137,7 +138,7 @@ async function main(): Promise<void> {
     .map((project) => project.rootPath);
   const report = await readStorageReport({
     paseoHome,
-    hostId: readServerId(paseoHome),
+    hostId,
     projectRoots: values.repo?.map((repo) => resolve(from, repo)) ?? roots,
     workspaces: z.array(PersistedWorkspaceRecordSchema).parse(workspaces),
     foldersInUse: [],
