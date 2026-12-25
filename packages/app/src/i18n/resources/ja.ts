@@ -43,6 +43,7 @@ export const ja: TranslationResources = {
   vorteoSetup: en.vorteoSetup,
   // Draft English until the wording is approved, then translated.
   automaticPrimary: en.automaticPrimary,
+  accountOrderFloor: en.accountOrderFloor,
   paneFind: {
     connectionFailure:
       "このチャットを検索できませんでした。ホストへの接続を確認して再試行してください。",

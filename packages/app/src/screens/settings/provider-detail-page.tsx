@@ -48,6 +48,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { Switch } from "@/components/ui/switch";
+import { AccountOrderFloorRow } from "./account-order-floor";
 import { AutomaticEligibilityRow } from "./automatic-primary";
 import {
   canMakePrimary as offersMakePrimary,
@@ -1572,6 +1573,7 @@ function EnvironmentAccessSheet({
         ))}
       </View>
       <AutomaticEligibilityRow account={account} snapshot={snapshot} busy={busy} save={save} />
+      <AccountOrderFloorRow account={account} snapshot={snapshot} busy={busy} save={save} />
       {/* Removing a connection from one environment, or restoring it there, is rare repair work. */}
       <SettingsAdvancedGroup testID="provider-manage-advanced">
         <View style={settingsStyles.card}>

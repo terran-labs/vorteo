@@ -1,6 +1,10 @@
 import { z } from "zod";
 import { CustomDomainChangeSchema } from "@getpaseo/protocol/custom-domain";
 import { InstallationTypeChangeSchema } from "@getpaseo/protocol/installation-type";
+import {
+  InstallationProviderSchema,
+  type InstallationProvider,
+} from "@getpaseo/protocol/installation-provider";
 import { InstallationSettingsSchema } from "@getpaseo/protocol/installation-settings";
 import type { QueuedActionDefinition } from "./queued-agent-actions.js";
 
@@ -21,6 +25,41 @@ const OrdinarySettingsRequestSchema = z.strictObject({
     .partial()
     .refine((settings) => Object.keys(settings).length > 0, "Name at least one setting"),
 });
+
+/**
+ * One connection's floor for "Move in order": the percent left at which threads that move
+ * automatically leave it; null clears it. The only account setting an agent may ask to change,
+ * because it can neither spend money nor widen what agents may do: a wrong value moves threads
+ * earlier or makes them wait. The request names nothing else and the action writes nothing else.
+ */
+const AccountFloorRequestSchema = z.strictObject({
+  /** The connection's exact name, or its id. */
+  connection: z.string().min(1).max(200),
+  percent: z.number().int().min(0).max(90).nullable(),
+});
+
+function sharedConnections(
+  settings: Record<string, unknown> | null | undefined,
+): InstallationProvider[] {
+  const parsed = z.array(InstallationProviderSchema).safeParse(settings?.providerDefinitions ?? []);
+  if (!parsed.success) throw new Error("The shared connections could not be read");
+  return parsed.data;
+}
+
+/** The connection a floor request names: by id, else by exact name; never a guess. */
+function floorTarget(
+  settings: Record<string, unknown> | null | undefined,
+  connection: string,
+): { definitions: InstallationProvider[]; target: InstallationProvider } {
+  const definitions = sharedConnections(settings);
+  const live = definitions.filter((definition) => !definition.removed);
+  const byId = live.filter((definition) => definition.id === connection);
+  const named = byId.length > 0 ? byId : live.filter(({ policy }) => policy.label === connection);
+  if (named.length === 0) throw new Error(`No connection has the name or id "${connection}"`);
+  if (named.length > 1)
+    throw new Error(`${named.length} connections are named "${connection}"; use the id of one`);
+  return { definitions, target: named[0] };
+}
 
 const NameRequestSchema = z.strictObject({ name: z.string().max(200).nullable() });
 const LiveDevRequestSchema = z.strictObject({
@@ -207,6 +246,75 @@ export function installationChangeDefinitions(
           detail: differs.length
             ? `${differs.join(", ")} differ from the request`
             : "the settings match the request",
+        };
+      },
+    },
+    {
+      name: "account-order-floor",
+      // Refused when asked, before anything is queued: the name must match exactly one connection.
+      schema: AccountFloorRequestSchema.superRefine((request, context) => {
+        try {
+          floorTarget(ports.settings.snapshot().settings, request.connection);
+        } catch (error) {
+          context.addIssue({
+            code: "custom",
+            message: error instanceof Error ? error.message : "Unknown connection",
+          });
+        }
+      }),
+      disruption: (request) => {
+        const { connection, percent } = AccountFloorRequestSchema.parse(request);
+        // The owner sees what the request replaces: lowering or clearing a floor lets automatic
+        // work use what the owner kept back.
+        let before = "";
+        try {
+          const floor = floorTarget(ports.settings.snapshot().settings, connection).target.policy
+            .moveOnAtPct;
+          before = floor === undefined ? " It has no floor now." : ` Its floor is ${floor}% now.`;
+        } catch {
+          // The connection is checked when the request is made and again when it runs.
+        }
+        return percent === null || percent === 0
+          ? `Clears the floor of ${connection}: threads use it until it runs out.${before} Nothing restarts.`
+          : `Sets the floor of ${connection} to ${percent}% left: threads that move automatically leave it there.${before} Nothing restarts.`;
+      },
+      async preflight(request) {
+        const { connection } = AccountFloorRequestSchema.parse(request);
+        floorTarget(ports.settings.snapshot().settings, connection);
+      },
+      async capture() {
+        return Object.fromEntries(
+          sharedConnections(ports.settings.snapshot().settings).flatMap(({ id, policy }) =>
+            policy.moveOnAtPct === undefined ? [] : [[id, policy.moveOnAtPct]],
+          ),
+        );
+      },
+      async apply(request) {
+        const { connection, percent } = AccountFloorRequestSchema.parse(request);
+        const current = ports.settings.snapshot();
+        const { definitions, target } = floorTarget(current.settings, connection);
+        // Parsed afresh from the snapshot, so changing the one policy in place touches no other.
+        const providerDefinitions = definitions;
+        if (percent === null) delete target.policy.moveOnAtPct;
+        else target.policy.moveOnAtPct = percent;
+        const snapshot = await ports.settings.update({
+          expectedRevision: current.revision,
+          settings: { providerDefinitions },
+        });
+        return `Floor saved as revision ${snapshot.revision}.`;
+      },
+      async state(request) {
+        const { connection, percent } = AccountFloorRequestSchema.parse(request);
+        const snapshot = ports.settings.snapshot();
+        const floor = floorTarget(snapshot.settings, connection).target.policy.moveOnAtPct ?? null;
+        return {
+          applied: floor === percent,
+          revision: String(snapshot.revision),
+          // Stored is all this reports: each daemon follows the floor once it has the setting.
+          detail:
+            floor === null
+              ? "the connection has no stored floor"
+              : `the stored floor is ${floor}% left`,
         };
       },
     },

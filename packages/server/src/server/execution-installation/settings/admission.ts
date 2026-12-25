@@ -156,10 +156,10 @@ export function createInstallationSettingsReader(
       // Node's fetch keeps no HTTP cache, so no cache mode is needed; the entrypoint builds, which
       // type against Node alone, reject the DOM-only option.
       // COMPAT(projectPolicies, primaryConnection, timeZoneSetting, primaryConnectionAutomatic,
-      // accountOrderMoves, installationGatewayAccounts, paidUsage):
+      // accountOrderMoves, installationGatewayAccounts, paidUsage, accountOrderFloor):
       // older coordinators ignore the query and omit the newer fields.
       const url = new URL(
-        "/api/installation/settings/admission?projectPolicies=1&primaryConnection=1&timeZone=1&automaticPrimary=1&accountOrderMoves=1&gatewayAccounts=1&paidUsage=1",
+        "/api/installation/settings/admission?projectPolicies=1&primaryConnection=1&timeZone=1&automaticPrimary=1&accountOrderMoves=1&gatewayAccounts=1&paidUsage=1&accountOrderFloor=1",
         config.origin,
       );
       let response: Response;

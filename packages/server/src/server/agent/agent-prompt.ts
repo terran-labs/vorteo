@@ -9,6 +9,7 @@ import { prepareAgentMessage, type AgentPromptSource } from "./agent-messages/in
 import type { Logger } from "pino";
 import { randomUUID } from "node:crypto";
 import { isAccountOrderHoldError } from "./account-order/hold-error.js";
+import { automaticQueueItemId } from "../message-queue/automatic-items.js";
 
 import type { AgentPromptInput, AgentRunOptions, AgentStreamEvent } from "./agent-sdk-types.js";
 import type { AgentManager, ManagedAgent } from "./agent-manager.js";
@@ -30,7 +31,7 @@ export type AgentRunController = Pick<
   | "streamAgent"
 > & {
   reloadAgentSession(agentId: string): Promise<unknown>;
-  prepareAccountOrderTurn?(agentId: string): Promise<"ready" | "hold">;
+  prepareAccountOrderTurn?(agentId: string): Promise<"ready" | "hold" | "floor-wait">;
   queueOwnerMessage?(agentId: string, messageId: string, text: string): Promise<void>;
   appendDaemonJournal?(agentId: string, text: string): Promise<void>;
 };
@@ -74,6 +75,8 @@ async function accountOrderHolds(
   options: StartAgentRunOptions | undefined,
 ): Promise<boolean> {
   if (!options?.applyAccountOrder) return false;
+  // Only "hold" stops the owner's own message: at a connection's floor ("floor-wait") it goes
+  // out, because the floor keeps usage back from automatic work, not from the owner.
   return (await agentManager.prepareAccountOrderTurn?.(agentId)) === "hold";
 }
 
@@ -185,6 +188,9 @@ export async function startAgentRun(
     options?.onDispatch?.("out_of_band");
     return { disposition: "out_of_band" };
   }
+  // The owner's own send: the reservation knows it by this mark, so no floor holds it.
+  if (options?.applyAccountOrder)
+    options = { ...options, runOptions: { ...options.runOptions, ownerTurn: true } };
   try {
     await agentManager.reloadStalePluginSession(agentId);
     return await startAgentRunInner(agentManager, agentId, prompt, logger, options);
@@ -364,11 +370,10 @@ async function keepHeldTurn(
 ): Promise<void> {
   try {
     if (typeof prompt === "string" && agentManager.queueOwnerMessage) {
-      await agentManager.queueOwnerMessage(
-        agentId,
-        options?.runOptions?.clientMessageId ?? randomUUID(),
-        prompt,
-      );
+      // Only the owner's own words keep an id the queue reads as theirs.
+      const ownerId = options?.runOptions?.clientMessageId ?? randomUUID();
+      const id = options?.runOptions?.ownerTurn ? ownerId : automaticQueueItemId();
+      await agentManager.queueOwnerMessage(agentId, id, prompt);
       return;
     }
     logger.warn({ agentId }, "A held turn with images or attachments was not sent");
@@ -746,11 +751,12 @@ export function setupFinishNotification(params: SetupFinishNotificationParams): 
         });
         return;
       } catch (error) {
-        // The caller's account would bill: the notification waits in its queue instead.
+        // The caller's account would bill, or is at its owner's floor: the notification waits
+        // in its queue instead, as an item Vorteo wrote by itself.
         if (!isAccountOrderHoldError(error)) throw error;
       }
     }
-    await agentManager.queueOwnerMessage(callerAgentId, randomUUID(), prompt);
+    await agentManager.queueOwnerMessage(callerAgentId, automaticQueueItemId(), prompt);
   }
 
   function notifySafely(reason: FinishNotificationReason, options: NotifySafelyOptions = {}): void {

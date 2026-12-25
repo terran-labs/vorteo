@@ -273,6 +273,7 @@ function ownerSettingsSnapshot(
     accountOrderMovesAware: boolean;
     paidUsageAware: boolean;
     gatewayAccountsAware: boolean;
+    accountOrderFloorAware: boolean;
   },
 ) {
   const catalogs = [snapshot.settings, ...Object.values(snapshot.conflicts?.candidates ?? {})];
@@ -301,7 +302,7 @@ function ownerSettingsSnapshot(
     // ones read the key's presence as the coordinator's support.
     if (client.paidUsageAware) catalog.paidUsage ??= structuredClone(UNSET_PAID_USAGE);
     else delete catalog.paidUsage;
-    if (!client.automaticPrimaryAware) withoutAutomaticPolicy(catalog);
+    withoutUnreadPolicyKeys(catalog, client);
     if (!client.gatewayAccountsAware) withoutGatewayAccounts(catalog);
   }
   return snapshot;
@@ -311,6 +312,21 @@ function ownerSettingsSnapshot(
 // readers reject the Automatic policy key on provider definitions.
 function withoutAutomaticPolicy(catalog: InstallationSettings) {
   for (const provider of catalog.providerDefinitions ?? []) delete provider.policy.automaticPrimary;
+}
+
+// COMPAT(accountOrderFloor): added 2026-12-24, remove after 2027-06-24. Older strict readers
+// reject an account's floor on provider definitions.
+function withoutAccountFloors(catalog: InstallationSettings) {
+  for (const provider of catalog.providerDefinitions ?? []) delete provider.policy.moveOnAtPct;
+}
+
+/** Drops the policy keys this reader has not said it reads. */
+function withoutUnreadPolicyKeys(
+  catalog: InstallationSettings,
+  client: { automaticPrimaryAware: boolean; accountOrderFloorAware: boolean },
+) {
+  if (!client.automaticPrimaryAware) withoutAutomaticPolicy(catalog);
+  if (!client.accountOrderFloorAware) withoutAccountFloors(catalog);
 }
 
 function withoutGatewayAccounts(catalog: InstallationSettings) {
@@ -339,6 +355,7 @@ function ownerSettingsClient(req: Request) {
     accountOrderMovesAware: req.get("X-Vorteo-Account-Order-Moves") === "1",
     paidUsageAware: req.get("X-Vorteo-Paid-Usage") === "1",
     gatewayAccountsAware: req.get("X-Vorteo-Gateway-Accounts") === "1",
+    accountOrderFloorAware: req.get("X-Vorteo-Account-Order-Floor") === "1",
   };
 }
 
@@ -2216,6 +2233,8 @@ export function createInstallationServer(
     else snapshot.settings.paidUsage ??= structuredClone(UNSET_PAID_USAGE);
     const automaticAware = req.query.automaticPrimary === "1";
     if (!automaticAware) withoutAutomaticPolicy(snapshot.settings);
+    // COMPAT(accountOrderFloor): added 2026-12-24, remove after 2027-06-24. Same strict readers.
+    if (req.query.accountOrderFloor !== "1") withoutAccountFloors(snapshot.settings);
     if (kind !== "host") withoutHostOnlyAccounts(snapshot.settings);
     else if (req.query.gatewayAccounts !== "1") withoutGatewayAccounts(snapshot.settings);
     res.json({
@@ -3282,6 +3301,9 @@ export function createInstallationServer(
     res: Response,
     client: ReturnType<typeof ownerSettingsClient>,
   ) => {
+    // COMPAT(accountOrderFloor): added 2026-12-24. Tells an aware client this coordinator stores
+    // an account's floor; a header, so a strict older reader is unaffected.
+    if (client.accountOrderFloorAware) res.setHeader("X-Vorteo-Account-Order-Floor", "1");
     if (!client.gatewayAccountsAware) return;
     res.setHeader("X-Vorteo-Gateway-Accounts", "1");
     if (settings.gatewayDefinitionsUnavailable())
@@ -3462,6 +3484,14 @@ export function createInstallationServer(
       !client.automaticPrimaryAware &&
       input.settings.providerDefinitions &&
       visible.some((provider) => provider.policy.automaticPrimary !== undefined)
+    )
+      throw new InstallationSettingsConflict(current.revision);
+    // COMPAT(accountOrderFloor): added 2026-12-24, remove after 2027-06-24. An older client
+    // never saw the floors, so replacing definitions would clear them.
+    if (
+      !client.accountOrderFloorAware &&
+      input.settings.providerDefinitions &&
+      visible.some((provider) => provider.policy.moveOnAtPct !== undefined)
     )
       throw new InstallationSettingsConflict(current.revision);
     // COMPAT(gatewayAccounts): added 2026-12-09. Older clients read the catalog without gateway

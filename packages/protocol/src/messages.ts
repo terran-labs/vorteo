@@ -571,6 +571,10 @@ export const MutableDaemonConfigSchema = z
     // COMPAT(accountOrderMoves): added 2026-12-09. Whether threads move along the account order.
     // Daemons that know the setting always report the key, so a coordinator projects it only to them.
     accountOrderMoves: InstallationAccountOrderMovesSchema.optional(),
+    // COMPAT(accountOrderFloor): added 2026-12-24. True on daemons that read an account's floor
+    // (`moveOnAtPct` on a provider entry), so a coordinator projects the floor only to them.
+    // Read-only: a patch never changes it and it is never stored.
+    accountOrderFloor: z.boolean().optional(),
     // COMPAT(paidUsage): added 2026-12-11. "When a plan runs out", with the per-account choices
     // keyed by this daemon's local account ids. Daemons that know the setting always report the
     // key, so a coordinator projects it only to them. Stored beside config.json, never in it.
@@ -5660,6 +5664,9 @@ export const ServerInfoStatusPayloadSchema = z
         // COMPAT(accountOrderStatus): added 2026-12-09, remove gate after 2027-06-09. The daemon
         // reports what its move rule sees for each row (usage.account_order.status).
         accountOrderStatus: z.boolean().optional(),
+        // COMPAT(accountOrderFloor): added 2026-12-24, remove gate after 2027-06-24. The daemon
+        // follows a per-account floor and reports it in the order status (reason `floor`).
+        accountOrderFloor: z.boolean().optional(),
         providerAccountLogin: z.boolean().optional(),
         /** Default provider ids accepting Host device login over provider.login.*. */
         pluginDeviceLogin: z.array(z.string()).optional(),

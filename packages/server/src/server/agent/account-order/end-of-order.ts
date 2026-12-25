@@ -58,6 +58,7 @@ const PASSED_OVER: Record<PassedOverReason, string> = {
   plan: "not a Pro or Max plan",
   "no-fresh-reading": "no fresh usage reading",
   out: "out",
+  floor: "at its floor",
   "left-earlier": "left earlier, not back yet",
 };
 
@@ -69,7 +70,7 @@ export class EndOfOrderWaits implements EndOfOrderListener {
 
   async noteWaiting(input: Parameters<EndOfOrderListener["noteWaiting"]>[0]): Promise<void> {
     if ((await this.ports.currentProvider(input.agentId)) !== input.provider) return;
-    const memo = `${input.agentId}:${input.earliestResetAt ?? "unknown"}:${input.modelOnlyElsewhere}:${input.billing?.cause ?? ""}`;
+    const memo = `${input.agentId}:${input.earliestResetAt ?? "unknown"}:${input.modelOnlyElsewhere}:${input.billing?.cause ?? ""}:${input.floor?.pct ?? ""}`;
     if (this.explained.has(memo)) return;
     if (this.explained.size >= MAX_EXPLAINED) this.explained.clear();
     this.explained.add(memo);
@@ -96,13 +97,17 @@ export class EndOfOrderWaits implements EndOfOrderListener {
       ? `Continues at ${formatReturn(input.earliestResetAt, this.ports.timeZone())}.`
       : "Continues when an account in your order has usage again.";
     if (input.billing) return `Waiting: ${billingReason(input.billing)}. ${until}`;
-    const why = input.modelOnlyElsewhere
-      ? `no other account in your order offers ${input.modelLabel}`
-      : "every account in your order is out";
     const accounts = (input.passedOver ?? [])
       .map(({ account, reason }) => `${account}: ${PASSED_OVER[reason]}`)
       .join("; ");
-    return `Waiting: ${why}. ${until}${accounts ? ` (${accounts}.)` : ""}`;
+    const others = accounts ? ` (${accounts}.)` : "";
+    // Not a usage limit: the connection has usage left, which the owner keeps back.
+    if (input.floor)
+      return `Waiting at ${input.floor.account}'s floor: the last ${input.floor.pct}% is kept back from automatic work, and no other account in your order has room. A message you send or queue here still goes out, with anything waiting ahead of it. ${until}${others}`;
+    const why = input.modelOnlyElsewhere
+      ? `no other account in your order offers ${input.modelLabel}`
+      : "every account in your order is out";
+    return `Waiting: ${why}. ${until}${others}`;
   }
 }
 

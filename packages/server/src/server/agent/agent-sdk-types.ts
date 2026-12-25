@@ -303,6 +303,12 @@ export interface AgentRunOptions {
   clientMessageId?: string;
   /** Trusted runtime-only: the owner's own "send now" overrides the account order's hold. */
   accountOrderOverride?: boolean;
+  /**
+   * Trusted runtime-only: the owner's own words start this turn (a message they sent, queued or
+   * answered with), so a connection's floor, which keeps usage back from automatic work, does
+   * not hold it. Never wire input.
+   */
+  ownerTurn?: boolean;
 }
 
 export interface AgentSteerOptions extends AgentRunOptions {
