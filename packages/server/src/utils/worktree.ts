@@ -34,6 +34,7 @@ import {
   writePaseoWorktreeMetadata,
   writePaseoWorktreeRuntimeMetadata,
 } from "./worktree-metadata.js";
+import { readServerId } from "../server/server-id.js";
 import { runGitCommand } from "./run-git-command.js";
 import { getCurrentBranch, resolveRepositoryDefaultBranch } from "./checkout-git.js";
 import { spawnProcess } from "./spawn.js";
@@ -1438,7 +1439,7 @@ export async function pathExists(path: string): Promise<boolean> {
   }
 }
 
-export async function removeDirectoryWithRetries(path: string): Promise<void> {
+async function removeDirectoryWithRetries(path: string): Promise<void> {
   if (!(await pathExists(path))) {
     return;
   }
@@ -1607,6 +1608,7 @@ export const createWorktree = async ({
       ...(sourcePlan.changeRequestLookupTarget
         ? { changeRequestLookupTarget: sourcePlan.changeRequestLookupTarget }
         : {}),
+      madeBy: readServerId(paseoHome),
     });
 
     await seedPaseoConfigFile({ sourceCwd: cwd, targetCwd: worktreePath });

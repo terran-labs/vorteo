@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import pLimit from "p-limit";
 
+import { unlessStopped } from "../../utils/promise-timeout.js";
 import type { StoredAgentRecord } from "../agent/agent-storage.js";
 import { GRAPH_RUN_LABEL, GRAPH_TICKET_LABEL, ticketOfLabel } from "../runs/daemon/labels.js";
 import { encodePlace } from "../runs/record/store.js";
@@ -72,12 +73,13 @@ export interface StorageReport {
   damagedThreadRecords: number;
   /** Only when sizes were asked for. */
   sizes: { worktreesMeasured: number; own: FileTotal; installed: FileTotal } | null;
+  /** Only when sizes were asked for and nothing stopped it before. */
   savedFiles: SavedFiles | null;
 }
 
 export interface StorageReportInput extends Pick<
   SurroundingsInput,
-  "paseoHome" | "workspaces" | "foldersInUse"
+  "paseoHome" | "hostId" | "workspaces" | "foldersInUse"
 > {
   /** One folder in each repository to look at. */
   projectRoots: readonly string[];
@@ -109,46 +111,46 @@ export async function readStorageReport(input: StorageReportInput): Promise<Stor
     sizes: null,
     savedFiles: null,
   };
+  const waiting = new Set(input.projectRoots);
+  const rules = { now, idleMs: idleDays * DAY_MS, stop };
   try {
-    await fillReport(report, input, { now, idleMs: idleDays * DAY_MS, stop });
+    // A read that hangs does not hold the report up. After a stop nobody adds to it any more.
+    await unlessStopped(fillReport(report, waiting, input, rules), stop);
   } catch (error) {
     // Whatever fails once it was stopped fails because of that.
     if (!stop.aborted) throw error;
   }
   report.stoppedEarly = stop.aborted;
+  report.notLookedAt = [...waiting];
+  if (input.measure) report.sizes = totalSizes(report.worktrees);
   return report;
 }
 
+/** Takes from `waiting` what it has looked at. */
 async function fillReport(
   report: StorageReport,
+  waiting: Set<string>,
   input: StorageReportInput,
   rules: KeepRules,
 ): Promise<void> {
   const { stop } = input;
-  const all = (await readRepositories(input.projectRoots, report, stop)).flatMap((repository) =>
+  const repositories = await readRepositories(report, waiting, input);
+  const saved = await readSavedThreads(join(input.paseoHome, "agents"), stop);
+  report.damagedThreadRecords = saved.damaged.length;
+  const threads = saved.records.map(placeOfThread);
+  const surroundings = await readSurroundings({ ...input, threads, damaged: saved.damaged }, stop);
+  const all = repositories.flatMap((repository) =>
     repository.worktrees.map((worktree) => ({ repository, worktree })),
   );
-  const waiting = new Set(all.map(({ worktree }) => worktree.path));
-  try {
-    const saved = await readSavedThreads(join(input.paseoHome, "agents"), stop);
-    report.damagedThreadRecords = saved.damaged.length;
-    const threads = saved.records.map(placeOfThread);
-    const surroundings = await readSurroundings(
-      { ...input, threads, damaged: saved.damaged },
-      stop,
-    );
-    await each(all, LOOKS_AT_ONCE, async ({ repository, worktree }) => {
-      if (stop.aborted) return;
-      const examined = await examineWorktree(worktree, repository, surroundings, rules);
-      // An answer the stop cut short is none.
-      if (stop.aborted) return;
-      waiting.delete(worktree.path);
-      report.worktrees.push(entryFor(examined, repository));
-    });
-    if (input.measure) await measureAll(report, input, saved.records);
-  } finally {
-    report.notLookedAt.push(...waiting);
-  }
+  await each(all, LOOKS_AT_ONCE, async ({ repository, worktree }) => {
+    if (stop.aborted) return;
+    const examined = await examineWorktree(worktree, repository, surroundings, rules);
+    // An answer the stop cut short is none.
+    if (stop.aborted) return;
+    waiting.delete(worktree.path);
+    report.worktrees.push(entryFor(examined, repository));
+  });
+  if (input.measure) await measureAll(report, input, saved.records);
 }
 
 async function measureAll(
@@ -156,13 +158,15 @@ async function measureAll(
   input: StorageReportInput,
   records: readonly StoredAgentRecord[],
 ): Promise<void> {
-  const measure = createMeasure(input.stop);
+  const { stop } = input;
+  const measure = createMeasure(stop);
   const visible = report.worktrees.filter((entry) => entry.keptBecause !== "not-visible");
   await each(visible, WALKS_AT_ONCE, async (entry) => {
-    Object.assign(entry, await measure(entry.path));
+    const size = await measure(entry.path);
+    if (!stop.aborted) Object.assign(entry, size);
   });
-  report.sizes = totalSizes(report.worktrees);
-  report.savedFiles = await readSavedFiles(input, records);
+  const savedFiles = await readSavedFiles(input, records);
+  if (!stop.aborted) report.savedFiles = savedFiles;
 }
 
 async function each<T>(items: readonly T[], atOnce: number, work: (item: T) => Promise<void>) {
@@ -172,16 +176,21 @@ async function each<T>(items: readonly T[], atOnce: number, work: (item: T) => P
 
 /** Every repository once. The report names the folders that Git could not read. */
 async function readRepositories(
-  roots: readonly string[],
   report: StorageReport,
-  stop: AbortSignal,
+  waiting: Set<string>,
+  { projectRoots, stop }: StorageReportInput,
 ): Promise<RepositoryWorktrees[]> {
   const repositories = new Map<string, RepositoryWorktrees>();
-  for (const root of roots) {
+  for (const root of projectRoots) {
     const repository = await readRepository(root, stop).catch(() => null);
-    if (stop.aborted) report.notLookedAt.push(root);
-    else if (repository) repositories.set(repository.commonDir, repository);
-    else report.unreadableRepositories.push(root);
+    stop.throwIfAborted();
+    waiting.delete(root);
+    if (repository) {
+      repositories.set(repository.commonDir, repository);
+      for (const { path } of repository.worktrees) waiting.add(path);
+    } else {
+      report.unreadableRepositories.push(root);
+    }
   }
   return [...repositories.values()];
 }

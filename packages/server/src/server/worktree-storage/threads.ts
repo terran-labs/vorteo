@@ -2,6 +2,7 @@ import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { workerHold } from "@getpaseo/protocol/worker-finish";
 
+import { unlessStopped } from "../../utils/promise-timeout.js";
 import { parseStoredAgentRecord, type StoredAgentRecord } from "../agent/agent-storage.js";
 import { pendingCodexAsyncQuestions } from "../agent/providers/codex/async-questions.js";
 
@@ -73,31 +74,45 @@ export async function readSavedThreads(
   stop?: AbortSignal,
 ): Promise<SavedThreads> {
   const saved: SavedThreads = { records: [], damaged: [] };
-  for (const entry of await readdir(agentsFolder, { withFileTypes: true })) {
-    stop?.throwIfAborted();
+  const entries = await unlessStopped(readdir(agentsFolder, { withFileTypes: true }), stop);
+  for (const entry of entries) {
     if (entry.isDirectory()) {
-      await readFolder(join(agentsFolder, entry.name), entry.name, saved);
+      await readFolder(join(agentsFolder, entry.name), entry.name, saved, stop);
     } else if (entry.name.endsWith(".json")) {
-      await readRecord(join(agentsFolder, entry.name), null, saved);
+      await readRecord(join(agentsFolder, entry.name), null, saved, stop);
     }
   }
   return saved;
 }
 
-async function readFolder(path: string, folder: string, saved: SavedThreads): Promise<void> {
-  const names = await readdir(path).catch(() => null);
+async function readFolder(
+  path: string,
+  folder: string,
+  saved: SavedThreads,
+  stop: AbortSignal | undefined,
+): Promise<void> {
+  const names = await unlessStopped(readdir(path), stop).catch(() => null);
+  stop?.throwIfAborted();
   if (names === null) saved.damaged.push({ cwd: null, folder });
   for (const name of names ?? []) {
-    if (name.endsWith(".json")) await readRecord(join(path, name), folder, saved);
+    if (name.endsWith(".json")) await readRecord(join(path, name), folder, saved, stop);
   }
 }
 
-async function readRecord(path: string, folder: string | null, saved: SavedThreads): Promise<void> {
+async function readRecord(
+  path: string,
+  folder: string | null,
+  saved: SavedThreads,
+  stop: AbortSignal | undefined,
+): Promise<void> {
   let value: unknown;
   try {
-    value = JSON.parse(await readFile(path, "utf8"));
+    const text = readFile(path, { encoding: "utf8", signal: stop });
+    value = JSON.parse(await unlessStopped(text, stop));
     saved.records.push(parseStoredAgentRecord(value));
   } catch (error) {
+    // A record the stop came before is not damaged.
+    stop?.throwIfAborted();
     // A thread deleted since the folder was listed is gone, not damaged.
     if (error instanceof Error && "code" in error && error.code === "ENOENT") return;
     saved.damaged.push({ cwd: cwdOf(value), folder });

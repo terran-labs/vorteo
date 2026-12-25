@@ -26,6 +26,21 @@ function generateServerId(): string {
   return `srv_${rand}`;
 }
 
+/** The identifier this home has already, or null. Unlike `getOrCreateServerId` it writes nothing. */
+export function readServerId(
+  paseoHome: string | undefined,
+  env: NodeJS.ProcessEnv = process.env,
+): string | null {
+  const override = env.PASEO_SERVER_ID?.trim();
+  if (override) return override;
+  if (!paseoHome) return null;
+  try {
+    return readFileSync(getServerIdPath(paseoHome), "utf8").trim() || null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Stable daemon identifier scoped to a given $PASEO_HOME.
  *

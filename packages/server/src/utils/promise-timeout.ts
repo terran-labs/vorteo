@@ -4,6 +4,20 @@ interface TimeoutOptions<T> {
   label: string;
 }
 
+/**
+ * The result of some work, or a failure at the moment it is stopped. An abort signal alone does not
+ * end a file read that hangs before the file is open; such a read then goes on unheard.
+ */
+export function unlessStopped<T>(work: Promise<T>, stop: AbortSignal | undefined): Promise<T> {
+  if (!stop) return work;
+  return new Promise<T>((resolve, reject) => {
+    const onStop = () => reject(new Error("Stopped", { cause: stop.reason }));
+    if (stop.aborted) onStop();
+    stop.addEventListener("abort", onStop, { once: true });
+    work.then(resolve, reject).finally(() => stop.removeEventListener("abort", onStop));
+  });
+}
+
 export function withTimeout<T>(promise: Promise<T>, timeoutMs: number, message: string): Promise<T>;
 export function withTimeout<T>(options: TimeoutOptions<T>): Promise<T>;
 export function withTimeout<T>(

@@ -9,12 +9,13 @@ import {
   UNFINISHED_GIT_FILES,
   type ListedWorktree,
 } from "../../utils/worktree-listing.js";
-import { hasPaseoWorktreeMetadata } from "../../utils/worktree-metadata.js";
+import { readPaseoWorktreeMetadata } from "../../utils/worktree-metadata.js";
 import { VORTEO_WORKTREE_LOCK_REASON, worktreeAdminDir } from "../../utils/worktree.js";
 import { projectDirNameFromCwd } from "../agent/agent-storage.js";
 import { isSameOrInside, realPathOfDeepestExisting } from "../thread-worktree-release/release.js";
 import { findWorktreeLoss, type WorktreeLoss } from "../worktree-loss.js";
 import type { PersistedWorkspaceRecord } from "../workspace-registry.js";
+import { ASIDE_SUFFIX } from "./set-aside.js";
 import { TERMINAL_USE_FILE } from "./terminal-use.js";
 import type { DamagedRecord, ThreadPlace } from "./threads.js";
 
@@ -26,6 +27,7 @@ import type { DamagedRecord, ThreadPlace } from "./threads.js";
 export type KeepReason =
   | "primary"
   | "not-visible"
+  | "half-removed"
   | "locked"
   | "protected-branch"
   | "factory"
@@ -46,6 +48,7 @@ export type KeepReason =
 export const KEEP_REASON_TEXT: Readonly<Record<KeepReason, string>> = {
   primary: "It is a main checkout or a project's own folder",
   "not-visible": "Its folder is not visible here and may belong to another environment",
+  "half-removed": "Its removal was cut off, so it is not in its usual place",
   locked: "Somebody else locked it",
   "protected-branch": "It has a protected branch checked out",
   factory: "It belongs to Factory",
@@ -69,7 +72,6 @@ export type WorkspacePlace = Pick<
   | "workspaceId"
   | "cwd"
   | "worktreeRoot"
-  | "isPaseoOwnedWorktree"
   | "updatedAt"
   | "archivedAt"
   | "protected"
@@ -79,6 +81,8 @@ export type WorkspacePlace = Pick<
 
 export interface SurroundingsInput {
   paseoHome: string;
+  /** This installation's server ID. Null: unknown, and then it counts as having made nothing. */
+  hostId: string | null;
   projectRoots: readonly string[];
   threads: readonly ThreadPlace[];
   damaged: readonly DamagedRecord[];
@@ -181,6 +185,7 @@ export interface WorktreeFacts {
   head: string | null;
   primary: boolean;
   visible: boolean;
+  halfRemoved: boolean;
   lockedByOthers: boolean;
   protectedBranch: boolean;
   madeByVorteo: boolean;
@@ -259,6 +264,7 @@ async function readPlace(
   );
   const workspaceIds = new Set(workspaces.map((workspace) => workspace.workspaceId));
   const maker = await readMaker(path);
+  const marker = await readPaseoWorktreeMetadata(path).catch(() => null);
   const threads = surroundings.threads.filter(
     (thread) =>
       holds(thread.cwd) || workspaceIds.has(thread.workspaceId ?? "") || thread.id === maker,
@@ -274,16 +280,17 @@ async function readPlace(
     head,
     primary: usual === repository.primary || surroundings.projectRoots.some(isRoot),
     visible,
+    halfRemoved: worktree.movedFrom === undefined && path.endsWith(ASIDE_SUFFIX),
     lockedByOthers: worktree.locked && worktree.lockReason !== VORTEO_WORKTREE_LOCK_REASON,
     protectedBranch:
       branch !== null &&
       (PROTECTED_BRANCHES.has(branch) || repository.remoteMain?.endsWith(`/${branch}`) === true),
-    // Vorteo's lock is no proof, because a script also puts it on worktrees made by hand. Its
-    // marker alone is none either: another installation that shares the repository writes the same.
+    // A thread of this Host asked for it, or the marker from its creation names this installation.
+    // Nothing else proves that. A script puts Vorteo's lock on worktrees made by hand, and another
+    // installation's marker is enough for a workspace here to call the worktree Vorteo's.
     madeByVorteo:
       threads.some((thread) => thread.id === maker) ||
-      (workspaces.some((workspace) => workspace.isPaseoOwnedWorktree) &&
-        (await hasPaseoWorktreeMetadata(path))),
+      (surroundings.hostId !== null && marker?.madeBy === surroundings.hostId),
     factory:
       isSameOrInside(usual, join(surroundings.paseoHome, "factory")) ||
       branch?.startsWith("factory/") === true ||
@@ -352,6 +359,7 @@ async function readLastUse(
 function reasonFromPlace(facts: WorktreeFacts, { now, idleMs }: KeepRules): KeepReason | null {
   if (facts.primary) return "primary";
   if (!facts.visible) return "not-visible";
+  if (facts.halfRemoved) return "half-removed";
   if (facts.lockedByOthers) return "locked";
   if (facts.protectedBranch) return "protected-branch";
   if (facts.factory) return "factory";

@@ -13,6 +13,7 @@ import { parseArgs } from "node:util";
 import { z } from "zod";
 
 import { resolvePaseoHome } from "../src/server/paseo-home.js";
+import { readServerId } from "../src/server/server-id.js";
 import {
   PersistedProjectRecordSchema,
   PersistedWorkspaceRecordSchema,
@@ -25,6 +26,10 @@ import {
   type StorageReport,
   type WorktreeEntry,
 } from "../src/server/worktree-storage/report.js";
+import { unlessStopped } from "../src/utils/promise-timeout.js";
+
+/** Time to print what there is. Node would wait forever for a file read that hangs, even to exit. */
+const END_AFTER_STOP_MS = 5_000;
 
 const { values } = parseArgs({
   options: {
@@ -43,8 +48,8 @@ function readNumber(name: "minutes" | "idle-days"): number {
   return value;
 }
 
-async function readJson(path: string): Promise<unknown> {
-  return JSON.parse(await readFile(path, "utf8"));
+async function readJson(path: string, signal: AbortSignal): Promise<unknown> {
+  return JSON.parse(await unlessStopped(readFile(path, { encoding: "utf8", signal }), signal));
 }
 
 function amount({ bytes, files }: FileTotal): string {
@@ -115,12 +120,15 @@ async function main(): Promise<void> {
     stopped.signal,
     AbortSignal.timeout(readNumber("minutes") * 60_000),
   ]);
+  stop.addEventListener("abort", () => {
+    setTimeout(() => process.kill(process.pid, "SIGKILL"), END_AFTER_STOP_MS).unref();
+  });
   // npm runs this in the package's folder; relative paths mean the caller's.
   const from = process.env.INIT_CWD ?? process.cwd();
   const paseoHome = values.home ? resolve(from, values.home) : resolvePaseoHome();
   const [projects, workspaces] = await Promise.all([
-    readJson(join(paseoHome, "projects", "projects.json")),
-    readJson(join(paseoHome, "projects", "workspaces.json")),
+    readJson(join(paseoHome, "projects", "projects.json"), stop),
+    readJson(join(paseoHome, "projects", "workspaces.json"), stop),
   ]);
   const roots = z
     .array(PersistedProjectRecordSchema)
@@ -129,6 +137,7 @@ async function main(): Promise<void> {
     .map((project) => project.rootPath);
   const report = await readStorageReport({
     paseoHome,
+    hostId: readServerId(paseoHome),
     projectRoots: values.repo?.map((repo) => resolve(from, repo)) ?? roots,
     workspaces: z.array(PersistedWorkspaceRecordSchema).parse(workspaces),
     foldersInUse: [],
@@ -140,4 +149,8 @@ async function main(): Promise<void> {
   else print(report);
 }
 
-await main();
+// Not thrown, because Node would then exit at once and hang on a read that hangs.
+await main().catch((error: unknown) => {
+  console.error(error);
+  process.exitCode = 1;
+});

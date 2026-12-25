@@ -41,6 +41,8 @@ export interface MergedWorktreesOptions {
   /** Null or absent turns this off. */
   idleDays: number | null | undefined;
   paseoHome: string;
+  /** This installation's server ID, which it writes into every worktree it makes. */
+  hostId: string;
   projects: Pick<FileBackedProjectRegistry, "list" | "loadedCleanly">;
   workspaces: Pick<FileBackedWorkspaceRegistry, "list" | "loadedCleanly">;
   workspaceLock: WorkspaceLifecycleLock;
@@ -56,7 +58,7 @@ export interface MergedWorktreesOptions {
 }
 
 export interface MergedWorktrees {
-  /** Clears up after a removal that a crash cut off, also when this is turned off. */
+  /** Brings back what a crash cut off. While this is off, only a worktree that is still whole. */
   start(): void;
   /** One look at every worktree. Returns the paths it removed. */
   look(): Promise<string[]>;
@@ -65,7 +67,7 @@ export interface MergedWorktrees {
 }
 
 export function openMergedWorktrees(options: MergedWorktreesOptions): MergedWorktrees {
-  const { idleDays, paseoHome, agentManager, logger, now = Date.now } = options;
+  const { idleDays, paseoHome, hostId, agentManager, logger, now = Date.now } = options;
   const enabled = typeof idleDays === "number";
   const removals = openRemovals(paseoHome, logger);
   const stopped = new AbortController();
@@ -101,6 +103,7 @@ export function openMergedWorktrees(options: MergedWorktreesOptions): MergedWork
     return readSurroundings(
       {
         paseoHome,
+        hostId,
         projectRoots: projects
           .filter((project) => project.kind === "git" && !project.archivedAt)
           .map((project) => project.rootPath),
@@ -154,18 +157,19 @@ export function openMergedWorktrees(options: MergedWorktreesOptions): MergedWork
       // Somebody may have come while this read the files or waited for the locks.
       if (!isFree(await lookAgain(examinePlace, primary, path))) return false;
       const removal = await removals.setAside(primary, path);
-      let last: Examined | null = null;
-      let free = false;
+      const lookAside = () => lookAgain(examineWorktree, primary, removal.aside, path);
+      let free: WorktreeFacts | null = null;
       try {
-        last = await lookAgain(examineWorktree, primary, removal.aside, path);
-        // Who uses it is read once more, because its files took a while.
-        free = isFree(last) && isFree(await lookAgain(examinePlace, primary, removal.aside, path));
+        // All of it twice. A process that still has the folder open may write while the first one
+        // reads, and Git deletes right after the second.
+        const last = isFree(await lookAside()) ? await lookAside() : null;
+        if (last && isFree(last)) free = last.facts;
       } finally {
         if (!free) await removals.putBack(removal);
       }
-      if (!free || !last) return false;
+      if (!free) return false;
       await removals.finish(removal);
-      logRemoval(path, last.facts, remoteMain);
+      logRemoval(path, free, remoteMain);
       options.onRemoved(path);
       return true;
     });
@@ -211,7 +215,7 @@ export function openMergedWorktrees(options: MergedWorktreesOptions): MergedWork
 
   async function lookAtAll(): Promise<string[]> {
     if (!enabled) return [];
-    await removals.recover();
+    await removals.recover({ halfDeleted: true });
     for (const folder of options.terminals.listDirectories()) await seeTerminal(folder);
     const removed: string[] = [];
     const seen = new Set<string>();
@@ -252,7 +256,7 @@ export function openMergedWorktrees(options: MergedWorktreesOptions): MergedWork
     start() {
       if (stop.aborted || timer) return;
       runQuietly(async () => {
-        await removals.recover();
+        await removals.recover({ halfDeleted: enabled });
         return [];
       });
       if (!enabled) return;

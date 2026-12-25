@@ -1,9 +1,10 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, writeFileSync } from "node:fs";
+import { closeSync, constants, existsSync, openSync, rmSync, writeFileSync } from "node:fs";
 import {
   chmod,
   mkdir,
   mkdtemp,
+  readdir,
   readFile,
   realpath,
   rm,
@@ -41,7 +42,7 @@ import {
   type MergedWorktreesOptions,
 } from "../worktree-storage/remove-merged.js";
 import { readStorageReport } from "../worktree-storage/report.js";
-import { openRemovals } from "../worktree-storage/set-aside.js";
+import { ASIDE_SUFFIX, openRemovals } from "../worktree-storage/set-aside.js";
 import { createMeasure } from "../worktree-storage/sizes.js";
 import { placeOfThread, readSavedThreads } from "../worktree-storage/threads.js";
 import {
@@ -776,6 +777,7 @@ describe("ignored files", () => {
 
 const DAY_MS = 24 * 60 * 60_000;
 const LONG_AGO = "2026-01-02T00:00:00.000Z";
+const HOST_ID = "srv_this_host";
 
 function thread(overrides: Partial<StoredAgentRecord>): StoredAgentRecord {
   return {
@@ -788,13 +790,12 @@ function thread(overrides: Partial<StoredAgentRecord>): StoredAgentRecord {
   } as StoredAgentRecord;
 }
 
-/** The archived record of a workspace Vorteo made a worktree for. */
+/** The archived record of a workspace that was opened on a worktree. */
 function archivedWorkspace(cwd: string): WorkspacePlace {
   return {
     workspaceId: cwd,
     cwd,
     worktreeRoot: cwd,
-    isPaseoOwnedWorktree: true,
     updatedAt: LONG_AGO,
     archivedAt: LONG_AGO,
   };
@@ -809,7 +810,7 @@ interface Arranged {
 /** Everything Vorteo writes for a worktree it makes. */
 async function markAsMade(main: string, worktree: string): Promise<void> {
   git(main, "worktree", "lock", "--reason", VORTEO_WORKTREE_LOCK_REASON, worktree);
-  await writePaseoWorktreeMetadata(worktree, { baseRefName: "main" });
+  await writePaseoWorktreeMetadata(worktree, { baseRefName: "main", madeBy: HOST_ID });
 }
 
 /** A worktree Vorteo made, merged, clean and with one archived thread, eight days later. */
@@ -820,6 +821,7 @@ async function arrangeMerged(): Promise<Arranged> {
   await write(worktree, "node_modules/pkg/index.js", "code");
   const surroundings = {
     paseoHome: join(main, "../home"),
+    hostId: HOST_ID,
     projectRoots: [main],
     threads: [placeOfThread(thread({ cwd: worktree }))],
     damaged: [],
@@ -830,9 +832,8 @@ async function arrangeMerged(): Promise<Arranged> {
 }
 
 /** Leaves only Vorteo's lock, which the lock script also puts on worktrees made by hand. */
-async function forgetWhoMadeIt({ main, surroundings }: Arranged): Promise<void> {
+async function forgetWhoMadeIt({ main }: Arranged): Promise<void> {
   await rm(join(main, ".git/worktrees/worktree/paseo"), { recursive: true });
-  surroundings.workspaces = [];
 }
 
 async function commitOnRemoteMain(main: string): Promise<void> {
@@ -951,10 +952,9 @@ describe("examineWorktree", () => {
       expected: "not-vorteo-made",
     },
     {
-      name: "a worktree another installation made stays",
-      arrange: ({ surroundings }) => {
-        surroundings.workspaces = [];
-      },
+      name: "a worktree another installation made stays, although a workspace was opened on it here",
+      arrange: ({ worktree }) =>
+        writePaseoWorktreeMetadata(worktree, { baseRefName: "main", madeBy: "srv_another" }),
       expected: "not-vorteo-made",
     },
     {
@@ -1013,12 +1013,28 @@ describe("readStorageReport", () => {
     });
   });
 
-  // Reading a pipe nobody writes to never ends.
-  test.skipIf(process.platform === "win32")("measures nothing after a stop", async () => {
-    const { worktree } = await arrangeMerged();
-    execFileSync("mkfifo", [join(worktree, "node_modules/.package-lock.json")]);
-    const measure = createMeasure(AbortSignal.abort());
-    expect(await measure(worktree)).toEqual({ own: null, installed: null });
+  // Opening a pipe nobody writes to never ends, and an abort signal does not end it either.
+  test.skipIf(process.platform === "win32")("a stop ends a read that hangs", async () => {
+    const arranged = await arrangeMerged();
+    const { main, worktree, surroundings } = arranged;
+    const agents = join(surroundings.paseoHome, "agents");
+    const pipes = [join(agents, "thread.json"), join(worktree, "node_modules/.package-lock.json")];
+    await mkdir(agents, { recursive: true });
+    execFileSync("mkfifo", pipes);
+    const soon = () => AbortSignal.timeout(200);
+    try {
+      await expect(readSavedThreads(agents, soon())).rejects.toThrow();
+      expect((await createMeasure(soon())(worktree)).installed).toBeNull();
+      expect(await report(arranged, AbortSignal.timeout(2_000))).toMatchObject({
+        stoppedEarly: true,
+        damagedThreadRecords: 0,
+        worktrees: [],
+        notLookedAt: expect.arrayContaining([main]),
+      });
+    } finally {
+      // Node could not end otherwise.
+      for (const pipe of pipes) closeSync(openSync(pipe, constants.O_RDWR | constants.O_NONBLOCK));
+    }
   });
 });
 
@@ -1051,6 +1067,7 @@ describe("openMergedWorktrees", () => {
     return openMergedWorktrees({
       idleDays: 7,
       paseoHome: surroundings.paseoHome,
+      hostId: HOST_ID,
       projects: {
         list: async () => [{ kind: "git", rootPath: main, archivedAt: null }],
         loadedCleanly: async () => true,
@@ -1110,16 +1127,42 @@ describe("openMergedWorktrees", () => {
     expect(await registered(arranged)).toEqual([inPlace(arranged.first)]);
   });
 
-  test("an ignored file that comes after its files were read keeps the worktree", async () => {
+  // The second one is written by a process that still has the folder open after it moved.
+  test.each([
+    { when: "before the folder moves", moment: BEFORE_IT_MOVES, suffix: "" },
+    { when: "after its files were read there", moment: LAST_LOOK, suffix: ASIDE_SUFFIX },
+  ])("an ignored file that comes $when keeps the worktree", async ({ moment, suffix }) => {
     const arranged = await arrangeTwo();
     let asked = 0;
     const listDirectories = () => {
-      if (++asked === BEFORE_IT_MOVES) writeFileSync(join(arranged.first, ".env"), "KEY=1");
+      if (++asked === moment) writeFileSync(join(arranged.first + suffix, ".env"), "KEY=1");
       return [];
     };
     expect(await open(arranged, { listDirectories }).look()).toEqual([arranged.second]);
     expect(await registered(arranged)).toEqual([inPlace(arranged.first)]);
     expect(await readFile(join(arranged.first, ".env"), "utf8")).toBe("KEY=1");
+  });
+
+  test("a worktree Git refuses to delete comes back whole", async () => {
+    const arranged = await arrangeTwo();
+    let asked = 0;
+    const listDirectories = () => {
+      asked += 1;
+      return [];
+    };
+    // Asked right after the last check, when only Git is left to say no.
+    const isRestartDraining = () => {
+      const gitFile = join(arranged.first + ASIDE_SUFFIX, ".git");
+      if (asked === LAST_LOOK) rmSync(gitFile, { force: true });
+      return false;
+    };
+    const agentManager = { listAgents: () => [], isRestartDraining };
+    expect(await open(arranged, { listDirectories, agentManager }).look()).toEqual([
+      arranged.second,
+    ]);
+    expect(await registered(arranged)).toEqual([inPlace(arranged.first)]);
+    expect(existsSync(join(arranged.first, ".git"))).toBe(true);
+    expect(await readdir(join(arranged.surroundings.paseoHome, "worktree-removals"))).toEqual([]);
   });
 
   test("a terminal that was closed a day ago keeps the worktree", async () => {
@@ -1140,28 +1183,26 @@ describe("openMergedWorktrees", () => {
 
   test("a worktree that cannot be removed does not stop the look", async () => {
     const arranged = await arrangeTwo();
-    await mkdir(`${arranged.first}.vorteo-removing`);
+    await mkdir(arranged.first + ASIDE_SUFFIX);
     expect(await open(arranged).look()).toEqual([arranged.second]);
     expect(await registered(arranged)).toEqual([inPlace(arranged.first)]);
   });
 
   describe("after a crash", () => {
-    /** A Host that starts again, also with the setting off, and has cleared up. */
+    /** A Host that starts again with the setting off. */
     async function restart(arranged: Two): Promise<void> {
       const merged = open(arranged, { idleDays: null });
       merged.start();
       await merged.stop();
-      expect(existsSync(join(arranged.surroundings.paseoHome, "worktree-removal.json"))).toBe(
-        false,
-      );
     }
 
     /** Cut off while the folder was being deleted, from the file Git needs to know it on. */
     async function cutOffDeletion({ main, first, surroundings }: Two): Promise<string> {
       const { paseoHome } = surroundings;
       const removal = await openRemovals(paseoHome, createLogger()).setAside(main, first);
-      const note = JSON.stringify({ ...removal, decided: true });
-      await write(paseoHome, "worktree-removal.json", note);
+      const notes = join(paseoHome, "worktree-removals");
+      const [note = ""] = await readdir(notes);
+      await writeFile(join(notes, note), JSON.stringify({ ...removal, decided: true }));
       await rm(join(removal.aside, ".git"));
       await rm(join(removal.aside, ".gitignore"));
       return removal.aside;
@@ -1177,20 +1218,32 @@ describe("openMergedWorktrees", () => {
       expect(await readFile(join(first, "build/tracked.txt"), "utf8")).toBe("tracked");
     });
 
-    test("a worktree that was being deleted goes for good", async () => {
+    test("a half-deleted worktree stays as it is while the setting is off", async () => {
       const arranged = await arrangeTwo();
       const aside = await cutOffDeletion(arranged);
+      const before = await readdir(aside);
       await restart(arranged);
-      expect(existsSync(aside)).toBe(false);
-      expect(await registered(arranged)).toEqual([inPlace(arranged.second)]);
+      expect(await readdir(aside)).toEqual(before);
+      expect(await registered(arranged)).toContainEqual(inPlace(aside));
     });
 
-    test("a file somebody added to a half-deleted worktree stays", async () => {
+    test("a half-deleted worktree comes back and is checked like any other", async () => {
+      const arranged = await arrangeTwo();
+      const aside = await cutOffDeletion(arranged);
+      const unreadable = { list: async () => [], loadedCleanly: async () => false };
+      await expect(open(arranged, { workspaces: unreadable }).look()).rejects.toThrow("could not");
+      expect(await registered(arranged)).toContainEqual(inPlace(arranged.first));
+      expect(await readFile(join(arranged.first, ".gitignore"), "utf8")).toContain("node_modules");
+      expect(await open(arranged).look()).toEqual([arranged.first, arranged.second]);
+      expect(existsSync(aside)).toBe(false);
+    });
+
+    test("a file somebody added to a half-deleted worktree keeps it", async () => {
       const arranged = await arrangeTwo();
       const aside = await cutOffDeletion(arranged);
       await write(aside, "notes/new.md", "new");
-      await restart(arranged);
-      expect(await readFile(join(aside, "notes/new.md"), "utf8")).toBe("new");
+      expect(await open(arranged).look()).toEqual([arranged.second]);
+      expect(await readFile(join(arranged.first, "notes/new.md"), "utf8")).toBe("new");
     });
   });
 

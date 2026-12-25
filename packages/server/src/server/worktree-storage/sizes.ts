@@ -5,6 +5,8 @@ import { lstat, readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 
+import { unlessStopped } from "../../utils/promise-timeout.js";
+
 /** npm's own record of exactly what it installed, so equal files mean equal installs. */
 const INSTALL_RECORD = join("node_modules", ".package-lock.json");
 
@@ -35,7 +37,8 @@ export function createMeasure(stop: AbortSignal) {
   async function installed(worktree: string): Promise<DiskUse | null> {
     if (stop.aborted) return null;
     const folders = [join(worktree, "node_modules")];
-    const record = await readFile(join(worktree, INSTALL_RECORD), "utf8").catch(() => null);
+    const file = readFile(join(worktree, INSTALL_RECORD), { encoding: "utf8", signal: stop });
+    const record = await unlessStopped(file, stop).catch(() => null);
     if (record === null) return diskUse(folders, stop);
     folders.push(...nestedInstalls(record).map((folder) => join(worktree, folder)));
     const key = createHash("sha256").update(record).digest("hex");
