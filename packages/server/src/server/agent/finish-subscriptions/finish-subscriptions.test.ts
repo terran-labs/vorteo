@@ -951,6 +951,38 @@ test("a turn the adoption load applies as history is still reported once", async
   expect(daemon.delivery.prompts[0]).toContain("finished");
 });
 
+test("a child adopted at rest is not reported while another thread's message waits in its queue", async () => {
+  const daemon = await restartedDaemon("close", true);
+  let waiting = true;
+  const read = async () => ({
+    agentId: daemon.child.id,
+    revision: 1,
+    paused: false,
+    items: waiting ? [{ id: "auto-task", delivery: { status: "queued" } }] : [],
+  });
+  daemon.manager.setMessageQueueControl({
+    read,
+    wake: () => {},
+    pause: async () => {},
+    acceptedHistory: async () => [],
+    recordProviderMessageId: async () => {},
+    reconcileHistory: async () => {},
+    suppressHistoryRestoration: async () => {},
+    queueRestartContinuation: async () => {},
+  } as never);
+  await daemon.start();
+  await daemon.adoptFinished();
+  await new Promise((resolve) => setTimeout(resolve, 2 * 250));
+  // Its earlier reply is not the result of the message, which has not gone out.
+  expect(daemon.delivery.prompts).toHaveLength(0);
+  waiting = false;
+  await daemon.finishChildTurn();
+  await until(() => daemon.delivery.prompts.length === 1);
+  expect(daemon.delivery.prompts[0]).toContain("finished");
+  daemon.delivery.acknowledgments[0]!.resolve("steered");
+  await expect.poll(async () => (await daemon.store.list()).length).toBe(0);
+});
+
 test("an adoption that cannot be reopened ends the watch with an honest notice", async () => {
   const daemon = await restartedDaemon("close", true, { reopenFails: true });
   const service = await daemon.start();

@@ -39,6 +39,18 @@ export function createFinishObservation(input: {
 }): FinishObservation {
   const { agentManager, agentStorage } = input;
   type Publish = (snapshot: AgentSnapshotPayload | null, event?: AgentStreamEvent) => void;
+  const isIdle = (agentId: string) =>
+    agentManager.getAgent(agentId)?.lifecycle === "idle" && !agentManager.hasInFlightRun(agentId);
+  /**
+   * An idle child whose queue still holds a message Vorteo saved has not done that work yet. After
+   * a restart nothing in memory links the message to its sender's watch, so reporting the child now
+   * would pass off its previous reply as the result. The live events report its next turn instead.
+   * A child that needs a permission is still reported.
+   */
+  const restsBeforeSavedMessage = async (agentId: string) =>
+    isIdle(agentId) &&
+    agentManager.getAgent(agentId)?.pendingPermissions.size === 0 &&
+    (await agentManager.hasUnsentAutomaticMessage(agentId));
   /**
    * Resolves a child whose hosted session was pending adoption when the watch opened. A busy
    * child reports through live events. An idle one may have finished during the restart, which
@@ -71,7 +83,9 @@ export function createFinishObservation(input: {
         );
       return;
     }
-    if (current.lifecycle === "idle" && !agentManager.hasInFlightRun(agentId))
+    if (await restsBeforeSavedMessage(agentId)) return;
+    // Asked after the queue was read: the message may have started its turn meanwhile.
+    if (isIdle(agentId))
       publish(toAgentPayload(current, { title: current.config.title ?? undefined }), {
         type: "turn_completed",
         provider: current.provider,
@@ -99,6 +113,7 @@ export function createFinishObservation(input: {
             error: stored?.lastError ?? null,
           };
         }
+        if (await restsBeforeSavedMessage(agentId)) return notSettled;
         const result = await agentManager.waitForAgentEvent(agentId, {
           signal,
           waitForActive: true,
