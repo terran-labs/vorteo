@@ -417,6 +417,7 @@ export const ja: TranslationResources = {
     },
     badges: {
       archived: "アーカイブ済み",
+      finishedHelper: "完了したヘルパー",
       pending: "{{count}}件保留中",
       attention: "注意",
       hosted: "再起動後も継続",

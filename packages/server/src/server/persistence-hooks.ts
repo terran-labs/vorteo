@@ -209,8 +209,9 @@ export function extractTimestamps(record: StoredAgentRecord): {
  * is neither, so a resumed agent that drops it silently marks the chat read.
  */
 export function extractAttention(record: StoredAgentRecord): AttentionState {
+  if (record.requiresAttention === false) return { requiresAttention: false };
   if (!record.requiresAttention || !record.attentionReason || !record.attentionTimestamp) {
-    return { requiresAttention: false };
+    return { requiresAttention: false, unknown: true };
   }
   return {
     requiresAttention: true,

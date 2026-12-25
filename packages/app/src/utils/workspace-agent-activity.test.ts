@@ -8,6 +8,7 @@ import { showsReviewWait } from "@/task-checklist/review-wait";
 import { STATUS_KEY_ORDER } from "./sidebar-agent-state";
 import {
   buildWorkspaceAgentActivityIndex,
+  buildWorkspaceHelperRows,
   buildWorkspaceThreadRows,
   deriveThreadStateBucket,
   sameWorkspaceThreadRows,
@@ -27,6 +28,7 @@ function agent(input: {
   pendingPermissionCount?: number;
   pendingPermissions?: Agent["pendingPermissions"];
   archivedAt?: string | null;
+  finishedHelperSince?: string;
   parentAgentId?: string | null;
   title?: string | null;
   tasks?: Agent["tasks"];
@@ -78,6 +80,7 @@ function agent(input: {
     requiresAttention: input.requiresAttention,
     attentionReason: input.attentionReason,
     attentionTimestamp: input.attentionTimestamp ? new Date(input.attentionTimestamp) : null,
+    finishedHelperSince: input.finishedHelperSince,
     archivedAt: input.archivedAt ? new Date(input.archivedAt) : null,
     parentAgentId: input.parentAgentId ?? null,
     labels: {},
@@ -454,6 +457,20 @@ describe("workspace thread rows", () => {
           parentAgentId: "working",
         }),
         agent({ id: "elsewhere", workspaceId: "x", updatedAt: at(6) }),
+        agent({
+          id: "hidden",
+          workspaceId: "w",
+          updatedAt: at(8),
+          parentAgentId: "elsewhere",
+          finishedHelperSince: at(8),
+        }),
+        agent({
+          id: "hidden-child",
+          workspaceId: "w",
+          updatedAt: at(8),
+          parentAgentId: "working",
+          finishedHelperSince: at(8),
+        }),
       ].map((entry) => [entry.id, entry]),
     );
     const rows = buildWorkspaceThreadRows(agents, "w");
@@ -464,6 +481,7 @@ describe("workspace thread rows", () => {
       ["on-review", "waiting"],
       ["seen", "done"],
     ]);
+    expect(buildWorkspaceHelperRows(agents, "w").map((row) => row.agentId)).toEqual(["child"]);
   });
 
   it("moves a thread when its state changes, not while it works", () => {

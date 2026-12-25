@@ -547,6 +547,16 @@ function resolveGraphRuns(persisted: ReturnType<typeof loadPersistedConfig>): bo
   return persisted.daemon?.graphRuns === true;
 }
 
+const DEFAULT_HELPER_QUIET_HOURS = 24;
+
+/** Quiet hours before a finished helper leaves the live list, or null when that is turned off. */
+function resolveFinishedHelperQuietHours(
+  persisted: ReturnType<typeof loadPersistedConfig>,
+): number | null {
+  const setting = persisted.daemon?.hideFinishedHelpers;
+  return setting?.enabled === false ? null : (setting?.quietHours ?? DEFAULT_HELPER_QUIET_HOURS);
+}
+
 function resolveBrowserToolsEnabled(persisted: ReturnType<typeof loadPersistedConfig>): boolean {
   return persisted.daemon?.browserTools?.enabled ?? false;
 }
@@ -593,6 +603,7 @@ function resolveStaticLoadConfigSettings(
     autoArchiveAfterMerge: persisted.daemon?.autoArchiveAfterMerge ?? false,
     threadFolders: resolveThreadFolders(persisted),
     graphRuns: resolveGraphRuns(persisted),
+    finishedHelperQuietHours: resolveFinishedHelperQuietHours(persisted),
     appendSystemPrompt: resolveAppendSystemPrompt(persisted),
     ...resolveProfileLists(persisted),
     hostnames: mergeHostnames([
@@ -625,6 +636,7 @@ export type ResolvedDaemonSettings = Pick<
   | "autoArchiveAfterMerge"
   | "threadFolders"
   | "graphRuns"
+  | "finishedHelperQuietHours"
   | "enableTerminalAgentHooks"
   | "appendSystemPrompt"
   | "terminalProfiles"

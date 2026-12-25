@@ -7463,8 +7463,13 @@ describe("preset fence (#360)", () => {
       serverId: "srv_host",
       workerProfileId: worker.id,
     };
-    const forwardedTo = async (features: Record<string, boolean>) => {
-      const createAgent = vi.fn(async () => ({ id: "dev-thread", provider: "codex" }));
+    const forwardedTo = async (features: Record<string, boolean>, canWriteDown = true) => {
+      let noted: string | null = null;
+      const createAgent = vi.fn(async () => {
+        // This daemon must hold on disk who started it before the other machine knows of it.
+        expect(noted).toBe("host-worker");
+        return { id: "dev-thread", provider: "codex" };
+      });
       const client = {
         getLastServerInfoMessage: () => ({ features }),
         fetchWorkspaces: async () => ({
@@ -7477,12 +7482,17 @@ describe("preset fence (#360)", () => {
         callerAgentId: "host-worker",
         local: {} as never,
         governance: async () => governance,
+        onRemoteChild: async (parentId) => {
+          await new Promise((resolve) => setTimeout(resolve, 5));
+          if (!canWriteDown) throw new Error("Not written down");
+          noted = parentId;
+        },
         hosts: () => ({
           directory: async () => ({}) as never,
           use: async (_serverId, action) => action(client as never),
         }),
       });
-      await resolver.use("srv_dev", (host) =>
+      const created = resolver.use("srv_dev", (host) =>
         host.createAgent(
           {
             provider: "codex/gpt-5.4",
@@ -7493,11 +7503,18 @@ describe("preset fence (#360)", () => {
           {} as never,
         ),
       );
+      if (!canWriteDown) {
+        await expect(created).rejects.toThrow("Not written down");
+        expect(createAgent).not.toHaveBeenCalled();
+        return undefined;
+      }
+      await created;
       return (createAgent.mock.calls[0] as unknown as [{ forwardedGovernance?: unknown }])[0]
         .forwardedGovernance;
     };
     expect(await forwardedTo({ forwardedGovernance: true })).toEqual(governance);
     expect(await forwardedTo({})).toBeUndefined();
+    await forwardedTo({}, false);
   });
 
   it("admits forwarded governance only from a host link that names the parent's other server (C2)", () => {

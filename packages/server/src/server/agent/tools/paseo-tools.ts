@@ -221,6 +221,8 @@ export interface PaseoToolHostDependencies {
   scheduleService?: ScheduleService | null;
   /** Null when this Host does not run saved graphs. Its tools are then not offered. */
   graphRuns?: RunService | null;
+  /** Told, and waited for, before the caller creates a thread on another machine. */
+  onRemoteChild?: (parentId: string) => Promise<void>;
   providerSnapshotManager: ProviderSnapshotManager;
   daemonConfigStore?: Pick<DaemonConfigStore, "get">;
   github?: ForgeService;
@@ -1283,6 +1285,7 @@ function createToolCatalog(
         getStored: (id) => agentStorage.get(id),
         serverId: options.serverId,
       }),
+    onRemoteChild: options.onRemoteChild,
     hosts: () => {
       if (!options.hosts) throw new Error("Connected hosts are not configured");
       return options.hosts();

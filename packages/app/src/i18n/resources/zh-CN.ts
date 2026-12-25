@@ -502,6 +502,7 @@ export const zhCN: TranslationResources = {
     },
     badges: {
       archived: "已归档",
+      finishedHelper: "已完成的助手",
       pending: "{{count}} 个待处理",
       attention: "需要注意",
       hosted: "重启后保留",

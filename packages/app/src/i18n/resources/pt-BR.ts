@@ -445,6 +445,7 @@ export const ptBR: TranslationResources = {
     },
     badges: {
       archived: "Arquivado",
+      finishedHelper: "Ajudante concluído",
       pending: "{{count}} pendente(s)",
       attention: "Atenção",
       hosted: "Sobrevive a reinícios",

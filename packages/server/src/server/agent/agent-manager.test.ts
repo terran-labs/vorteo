@@ -96,7 +96,11 @@ import { createPersistedWorkspaceRecord } from "../workspace-registry.js";
 
 import { projectTimelineRows } from "./timeline-projection.js";
 
-import { getOpenAgentTabLabel, PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
+import {
+  getFinishedHelperTabLabel,
+  getOpenAgentTabLabel,
+  PARENT_AGENT_ID_LABEL,
+} from "@getpaseo/protocol/agent-labels";
 
 import { startAgentRun, setupFinishNotification } from "./agent-prompt.js";
 
@@ -17038,41 +17042,50 @@ test("archiveAgent cascade archives in-memory children with the full archive con
   expect(storedUnrelated?.archivedAt).toBeUndefined();
 });
 
-test("archiveAgent detaches an open same-workspace child instead of cascading", async () => {
-  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-cascade-open-child-"));
-  const storage = new AgentStorage(join(workdir, "agents"), logger);
-  const manager = new AgentManager({
-    clients: { codex: new TestAgentClient() },
-    registry: storage,
-    logger,
-  });
-  const parent = await manager.createAgent(
-    { provider: "codex", cwd: workdir, title: "Parent" },
-    undefined,
-    { workspaceId: "workspace-a" },
-  );
-  const child = await manager.createAgent(
-    { provider: "codex", cwd: workdir, title: "Open child" },
-    undefined,
-    {
-      workspaceId: "workspace-a",
-      labels: {
-        [PARENT_AGENT_ID_LABEL]: parent.id,
-        [DESKTOP_OPEN_AGENT_TAB_LABEL]: "false",
-        [MOBILE_OPEN_AGENT_TAB_LABEL]: "true",
+const FINISHED_HELPER_TAB_LABEL = getFinishedHelperTabLabel(MOBILE_OPEN_AGENT_TAB_LABEL);
+test.each<[string, Record<string, string>]>([
+  ["child", {}],
+  ["finished helper", { [FINISHED_HELPER_TAB_LABEL]: "true" }],
+])(
+  "archiveAgent detaches an open same-workspace %s instead of cascading",
+  async (_name, helperTab) => {
+    const workdir = mkdtempSync(join(tmpdir(), "agent-manager-cascade-open-child-"));
+    const storage = new AgentStorage(join(workdir, "agents"), logger);
+    const manager = new AgentManager({
+      clients: { codex: new TestAgentClient() },
+      registry: storage,
+      logger,
+    });
+    const parent = await manager.createAgent(
+      { provider: "codex", cwd: workdir, title: "Parent" },
+      undefined,
+      { workspaceId: "workspace-a" },
+    );
+    const child = await manager.createAgent(
+      { provider: "codex", cwd: workdir, title: "Open child" },
+      undefined,
+      {
+        workspaceId: "workspace-a",
+        labels: {
+          [PARENT_AGENT_ID_LABEL]: parent.id,
+          [DESKTOP_OPEN_AGENT_TAB_LABEL]: "false",
+          [MOBILE_OPEN_AGENT_TAB_LABEL]: "true",
+          ...helperTab,
+        },
       },
-    },
-  );
+    );
 
-  await manager.archiveAgent(parent.id);
+    await manager.archiveAgent(parent.id);
 
-  const storedChild = await storage.get(child.id);
-  expect(storedChild?.archivedAt).toBeUndefined();
-  expect(storedChild?.labels[PARENT_AGENT_ID_LABEL]).toBeUndefined();
-  expect(storedChild?.labels[DESKTOP_OPEN_AGENT_TAB_LABEL]).toBeUndefined();
-  expect(storedChild?.labels[MOBILE_OPEN_AGENT_TAB_LABEL]).toBeUndefined();
-  expect(manager.getAgent(child.id)?.id).toBe(child.id);
-});
+    const storedChild = await storage.get(child.id);
+    expect(storedChild?.archivedAt).toBeUndefined();
+    expect(storedChild?.labels[PARENT_AGENT_ID_LABEL]).toBeUndefined();
+    expect(storedChild?.labels[DESKTOP_OPEN_AGENT_TAB_LABEL]).toBeUndefined();
+    expect(storedChild?.labels[MOBILE_OPEN_AGENT_TAB_LABEL]).toBeUndefined();
+    expect(storedChild?.labels[FINISHED_HELPER_TAB_LABEL]).toBeUndefined();
+    expect(manager.getAgent(child.id)?.id).toBe(child.id);
+  },
+);
 
 test("archiveAgent detaches a cross-workspace child even when its tab is closed", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-cascade-cross-workspace-child-"));

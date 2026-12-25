@@ -434,6 +434,7 @@ export const ar: TranslationResources = {
     },
     badges: {
       archived: "مؤرشف",
+      finishedHelper: "مساعد أنهى عمله",
       pending: "{{count}}معلق",
       attention: "انتباه",
       hosted: "يستمر بعد إعادة التشغيل",

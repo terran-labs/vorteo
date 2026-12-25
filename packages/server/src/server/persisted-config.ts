@@ -333,6 +333,15 @@ export const PersistedConfigSchema = z
         // `true` lets this Host run saved graphs and offers agents the tools to start and
         // finish them. Absent means off. Read at startup.
         graphRuns: z.boolean().optional(),
+        // A finished helper thread leaves the live list after this many quiet hours. History still
+        // shows it. Absent means on at 24 hours. Read at startup.
+        hideFinishedHelpers: z
+          .object({
+            enabled: z.boolean().optional(),
+            quietHours: z.number().min(1).optional(),
+          })
+          .strict()
+          .optional(),
         enableTerminalAgentHooks: z.boolean().optional(),
         appendSystemPrompt: z.string().optional(),
         terminalProfiles: z.array(TerminalProfileSchema).optional(),

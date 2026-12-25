@@ -113,6 +113,19 @@
         "graphRuns": {
           "type": "boolean"
         },
+        "hideFinishedHelpers": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "quietHours": {
+              "type": "number",
+              "minimum": 1
+            }
+          },
+          "additionalProperties": false
+        },
         "enableTerminalAgentHooks": {
           "type": "boolean"
         },

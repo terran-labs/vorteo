@@ -172,6 +172,7 @@ import {
   hasOpenAgentTab,
   isDelegatedAgent,
   isMigratedFromDevAgent,
+  isFinishedHelperTabLabel,
   isOpenAgentTabLabel,
   MIGRATED_DEV_CONTINUE_NOTICED_LABEL,
   PARENT_AGENT_ID_LABEL,
@@ -1345,7 +1346,8 @@ export interface WaitForAgentStartOptions {
 }
 
 export type AttentionState =
-  | { requiresAttention: false }
+  /** `unknown`: the record did not say whether the result was read. A turn or a reader ends that. */
+  | { requiresAttention: false; unknown?: true }
   | {
       requiresAttention: true;
       attentionReason: "finished" | "error" | "permission";
@@ -1440,7 +1442,7 @@ function hasLiveGoal(session: Pick<AgentSession, "goals">): boolean {
 
 function resolveInitialAttention(input: AttentionState | undefined): AttentionState {
   if (input == null || !input.requiresAttention) {
-    return { requiresAttention: false };
+    return { requiresAttention: false, ...(input?.unknown ? { unknown: true } : {}) };
   }
   return {
     requiresAttention: true,
@@ -1493,6 +1495,8 @@ interface ManagedAgentBase {
   backgroundWork?: import("./agent-sdk-types.js").AgentBackgroundWorkItem[];
   queueGoalHold?: import("../message-queue/goal-hold.js").QueueGoalHold;
   goalSubmissions?: import("./agent-storage.js").GoalSubmission[];
+  /** Set by an answer in this session. The record keeps an earlier one. */
+  ownerAnsweredPermissionAt?: string;
   profileSwitches?: import("./profile-switch/history.js").ProfileSwitchRecord[];
   goalState?: import("@getpaseo/protocol/agent-goals").AgentGoalState;
   blockedGoalReviewNeeded?: boolean;
@@ -1980,7 +1984,7 @@ function detachedAgentLabelPatch(labels: Record<string, string>): AgentLabelPatc
     [PARENT_SERVER_ID_LABEL]: null,
   };
   for (const label of Object.keys(labels)) {
-    if (isOpenAgentTabLabel(label)) {
+    if (isOpenAgentTabLabel(label) || isFinishedHelperTabLabel(label)) {
       patch[label] = null;
     }
   }
@@ -12008,7 +12012,7 @@ export class AgentManager {
         const registry = this.requireRegistry();
         const record = await registry.get(agentId);
         if (!record) throw new Error(`Agent not found: ${agentId}`);
-        if (record.archivedAt || !record.requiresAttention) return;
+        if (record.archivedAt || record.requiresAttention === false) return;
         const nextRecord: StoredAgentRecord = {
           ...record,
           updatedAt: this.nextStoredUpdatedAt(record),
@@ -12021,7 +12025,7 @@ export class AgentManager {
       });
       return;
     }
-    if (agent.attention.requiresAttention) {
+    if (agent.attention.requiresAttention || agent.attention.unknown) {
       agent.attention = { requiresAttention: false };
       await this.persistSnapshot(agent);
       this.emitState(agent, { persist: false });
@@ -16410,7 +16414,7 @@ export class AgentManager {
     requestId: string,
     answer: AgentPermissionResponse,
     // Fails closed: an answer not known to be the owner's never reaches a held thread.
-    answeredBy: { ownerAdmitted: boolean } = { ownerAdmitted: false },
+    answeredBy: { ownerAdmitted: boolean; mayBeOwner?: boolean } = { ownerAdmitted: false },
   ): Promise<AgentPermissionResult | void> {
     const agent = this.requireAgent(agentId);
     const response = heldPermissionAnswer(agent.config, answer, answeredBy);
@@ -16424,6 +16428,8 @@ export class AgentManager {
     try {
       const result = await agent.session.respondToPermission(requestId, response);
       agent.pendingPermissions.delete(requestId);
+      if (answeredBy.ownerAdmitted || answeredBy.mayBeOwner)
+        agent.ownerAnsweredPermissionAt = new Date().toISOString();
 
       try {
         await this.refreshSessionState(agent);
