@@ -11,6 +11,7 @@ import {
   type PreviewBrokerService,
   type PreviewRestartMode,
   type PreviewRestartOutcome,
+  type PreviewRetireSupport,
 } from "./preview-broker-status.js";
 
 export type { PreviewRestartMode };
@@ -31,6 +32,17 @@ const MAX_CONCURRENT_RESTARTS = 3;
 /** One session may hold this many of those slots, so it cannot keep another's restart busy. */
 const MAX_RESTARTS_PER_REQUESTER = 2;
 const MAX_RECEIPT_BYTES = 16 * 1024;
+/** A delete the broker could not finish checking, which it reports by a bare exception name. */
+const UNFINISHED_RETIRE = new Map([
+  [
+    "TimeoutExpired",
+    "The preview broker was too busy to confirm the delete, so the preview may or may not be gone. Press delete again.",
+  ],
+  [
+    "DaemonUnavailable",
+    "The Host did not answer the preview broker, so the preview may or may not be gone. Press delete again.",
+  ],
+]);
 /** A failed outcome stays visible this long unless a newer restart replaces it. */
 const OUTCOME_TTL_MS = 10 * 60_000;
 
@@ -273,7 +285,9 @@ export class PreviewBrokerRestarter {
       return { status: result.status };
     }
     if (result?.status === "failed") {
-      const error = typeof result.error === "string" ? result.error.slice(0, 300) : null;
+      const reported = typeof result.error === "string" ? result.error.slice(0, 300) : null;
+      const unfinished = mode === "retire" && reported ? UNFINISHED_RETIRE.get(reported) : null;
+      const error = unfinished ?? reported;
       this.record(key, workspaceId, { status: "failed", mode, error });
       return { status: "failed", error };
     }
@@ -307,6 +321,27 @@ export interface PreviewRestartRefusal {
 }
 
 /**
+ * Why a delete cannot go to the broker, or null when it can. Only a broker that says it lacks
+ * retire is described that way; silence is its own reason. Support is checked before the entry,
+ * because without a usable status there is no entry either.
+ */
+function retireRefusalMessage(
+  support: PreviewRetireSupport | undefined,
+  broker: PreviewBrokerService | null,
+): string | null {
+  if (support === "unsupported") {
+    return "The installed preview broker does not support retiring reservations";
+  }
+  if (support !== "supported") {
+    return "The preview broker has not reported recently, so this preview was not deleted. Try again in a minute.";
+  }
+  // An earlier delete can finish after its answer: the broker accepts a request for 120 seconds.
+  return broker
+    ? null
+    : "The preview broker lists no reservation for this preview, so it may already be deleted.";
+}
+
+/**
  * Who may restart a preview from the app: only a session admitted with the daemon
  * password, re-checked on every resume. This keeps out agents' CLI shells (the local
  * credential), service, hub and plugin sessions, and in Dev the container's agents.
@@ -322,8 +357,8 @@ export function admitPreviewRestart(input: {
   credential: SessionCredentialKind | null;
   restarter: Pick<PreviewBrokerRestarter, "inFlight" | "atCapacity"> | null;
   brokerAvailable: boolean;
-  /** Must be positively true for `mode: "retire"` so older broker consumers never receive retire. */
-  brokerSupportsRetire?: boolean;
+  /** Must be "supported" for `mode: "retire"` so older broker consumers never receive retire. */
+  brokerRetireSupport?: PreviewRetireSupport;
   workspace: { archivedAt: string | null } | null;
   hasReservation: boolean;
   broker: PreviewBrokerService | null;
@@ -344,15 +379,16 @@ export function admitPreviewRestart(input: {
   if (input.credential !== "password") {
     return { code: "owner_app_only", message: "Only the owner's app can restart a preview here" };
   }
-  if (!input.restarter || !input.brokerAvailable || !input.broker) {
-    return { code: "broker_unavailable", message: "The preview broker is not available" };
-  }
-  if (retire && input.brokerSupportsRetire !== true) {
-    return {
-      code: "broker_unavailable",
-      message: "The installed preview broker does not support retiring reservations",
-    };
-  }
+  const unavailable = {
+    code: "broker_unavailable",
+    message: "The preview broker is not available",
+  } as const;
+  if (!input.restarter || !input.brokerAvailable) return unavailable;
+  const retireRefusal = retire
+    ? retireRefusalMessage(input.brokerRetireSupport, input.broker)
+    : null;
+  if (retireRefusal) return { code: "broker_unavailable", message: retireRefusal };
+  if (!input.broker) return unavailable;
   if ((!input.workspace && !retire) || (input.workspace?.archivedAt && !teardown)) {
     return { code: "workspace_unavailable", message: "The workspace is archived or missing" };
   }

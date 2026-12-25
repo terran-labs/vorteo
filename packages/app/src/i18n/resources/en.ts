@@ -2448,6 +2448,12 @@ export const en = {
       undo: "Undo",
       undoArchive: "Undo archive",
     },
+    questions: {
+      postpone: "Postpone",
+      bringBack: "Bring back",
+      postponed: "Postponed",
+      postponedCount: "{{count}} postponed",
+    },
     threadFamily: {
       started_one: "Started {{count}} thread",
       started_other: "Started {{count}} threads",

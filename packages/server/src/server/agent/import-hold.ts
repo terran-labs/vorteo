@@ -120,6 +120,7 @@ export const HELD_REQUEST_CLASSES = {
     "agent.checklist.mutate.request",
     "agent.history_lookup.disable.request",
     "agent.questions.withdraw.request",
+    "agent.questions.set_postponed.request",
     "previews.action.request",
     "create_terminal_request",
     "schedule/delete",
