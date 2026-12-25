@@ -14,6 +14,11 @@ export function ticketLabel(ticket: Ticket): string {
   return `${ticket.place}/${ticket.try}/${ticket.attempt}`;
 }
 
+/** Names one start of one step among all runs. */
+export function stepKey(runId: string, ticket: Ticket): string {
+  return `${runId}/${ticketLabel(ticket)}`;
+}
+
 export function ticketOfLabel(value: string | undefined): Ticket | null {
   const groups = value ? TICKET_LABEL.exec(value)?.groups : undefined;
   if (!groups) return null;

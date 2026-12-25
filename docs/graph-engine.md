@@ -23,6 +23,7 @@ All of it is under `packages/server/src/server/runs/`.
 | Thread labels            | `daemon/labels.ts`                                 | The two labels that tie a thread to one start of one step                                    |
 | Run service              | `service.ts`                                       | Puts the stores, the driver and the ports together for the daemon and the agent tools        |
 | Command checks           | `ports/command-check.ts`                           | Runs a check command, keeps its output, and runs it again after a daemon restart             |
+| Waits                    | `ports/signal-wait.ts`, `daemon/signal-host.ts`    | Waits for a time or something on GitHub, across a daemon restart                             |
 | Agent steps              | `ports/agent-step.ts`                              | Starts a thread for a step through delegation, sends its brief, reminds it, and times it out |
 | Your steps and questions | `ports/owner-questions.ts`                         | Asks you through the thread that started the run, and turns your answer into a move          |
 | Daemon adapters          | `daemon/thread-host.ts`, `daemon/question-host.ts` | The two ports' view of the daemon's threads and questions                                    |
@@ -68,7 +69,7 @@ A run never stores where it stands. `decide(graph, moves)` walks the graph again
 `createRunService` is the one thing the daemon and the agent tools talk to. It opens both stores, builds the driver, and hands the ports a way to report back.
 
 - **The same thread and key always name the same run.** A start call that is repeated starts nothing new.
-- **A graph with a step nothing can do yet is refused at the start**, not at that step. Today that is a step done by an existing thread or by another graph, and every command except a check.
+- **A graph with a step nothing can do yet is refused at the start**, not at that step. Today that is a step done by an existing thread or by another graph, a built-in action, and a [change command](#change-commands).
 - **A run gets no more than the thread that starts it already has.** A graph with a command step starts only for a thread whose current mode already runs any command without asking, with no tools taken away on the thread, its account, or the provider that account is made from. The run's directory must be inside that thread's own, after links are followed, and the run keeps the path the disk gave. The path is not looked at again before each step. The fuller answer, where you approve a graph's commands yourself, waits for the graph editor.
 - **A run names the graph version it runs.** Saved graphs are shared by every thread on the Host, so "the latest" could be one another thread saved a moment ago.
 - **These checks trust the thread id a tool call declares**, as every Vorteo agent tool does today. An agent that lied about its id could act as another thread here as elsewhere.
@@ -180,6 +181,8 @@ $PASEO_HOME/runs/<runId>/steps/<place>/<attempt>/   files a step leaves behind
 - **A thread that ends its turn without finishing is reminded twice, then the step fails.** It is not reminded while it is held for a usage limit, waits on a permission or a question, has work in the background, or was stopped by somebody.
 - **A thread finishes its step with `finish_step`.** The tool is offered to every thread when the setting is on, and refuses a thread that does no step. A step finished again with another outcome is told that the first one stands and the new one was not recorded.
 - **A check command runs in the run's directory** with a small fixed environment plus the named values. Its whole output is kept as `output.log` in the step's directory. After a daemon restart a leftover process is ended only when its process id and start time both match what was written down, and the check runs again under the same ticket.
+- **A command step can start again by itself.** `retries` gives the number of extra starts after "failed" before that outcome counts. Each start has its own ticket and its own directory. "timed out" is never retried.
+- **A wait looks once a minute until its signal arrives.** It writes down when it began, and the commit it is about, so a daemon restart carries on the same wait. Its time limit is real time, and time the daemon was down counts. Without a limit it can wait for good.
 - **Your questions arrive on the thread that started the run**, asked by the daemon. Every question also offers "Stop the run". A question you or the thread withdraws is asked again, up to five times. An answer given while the daemon was down is read at the next start.
 - **Waiting for room ends** after the step's time limit, or 60 minutes when it has none. A brief still on its way then is not given, a turn it began just then is stopped, and nothing more is tried. The step fails with the last refusal, and you are asked.
 - **A step told to use a different account from another step fails when that cannot be made certain.**
@@ -189,6 +192,34 @@ $PASEO_HOME/runs/<runId>/steps/<place>/<attempt>/   files a step leaves behind
 - **A stop reaches the step's thread, not one turn of it.** A step's thread is made for the step, so this is the step's own work unless somebody gave the thread other work meanwhile. For the drills, leave step threads alone.
 - **The command check reads the account's settings as they are now**, not as they were when the starting thread's session began. A thread whose tools were taken away, then given back in settings without the thread being started again, counts as free to run commands while its session may still be narrowed. For the drills, start from a fresh thread.
 - **A shutdown in the middle of a stop leaves that stop to the next daemon.** The start it waits for never answers once the ports are closed, so the stop is made again from the record after the restart.
+
+### What a wait can wait for
+
+The target of a wait is fixed text in the graph. The save checks refuse one that cannot be looked up.
+
+| Signal                | Target                                                                                       | Passes when               | Fails when                        |
+| --------------------- | -------------------------------------------------------------------------------------------- | ------------------------- | --------------------------------- |
+| `time`                | Minutes from the start of the step, such as `30`, or a moment such as `2026-12-25T09:00:00Z` | The time comes            | Never                             |
+| `pull-request-merged` | `12`, `#12`, `owner/name#12` or the address on github.com                                    | It is merged              | It is closed without a merge      |
+| `pull-request-closed` | As above                                                                                     | It is closed or merged    | Never                             |
+| `workflow-run`        | A workflow's file name, such as `ci.yml`                                                     | The newest run succeeds   | The newest run ends any other way |
+| `named-checks`        | Names of checks, one on each line                                                            | Every one passes or skips | One finishes without passing      |
+
+- **A workflow and named checks are read for one commit**: the one the run's directory stands at when the wait starts. A commit that GitHub does not have yet is waited for.
+- **A pull request without a repository is one of the run's own.** That is the repository `origin` names, on github.com only.
+- **Something that is not on GitHub fails the step.** GitHub not answering does not, until it has lasted an hour.
+- **A wait reads GitHub with the Host's own sign-in.** It is a command step, so the thread that starts the run must run commands freely, as for a check.
+
+### Change commands
+
+A change command changes something outside the run's directory, such as a deploy. **None can run yet.** A graph that holds one can be saved, and no run of it starts.
+
+What is missing is who may allow one. A thread that runs any command freely may start a run with checks. That is not enough here, and no stricter rule exists: the rule needs you to approve the graph itself, and nothing asks for that yet.
+
+Two more things to settle when it is built, because such a command must never be started twice for one ticket:
+
+- **The start must be on disk before the command begins.** The driver writes "about to start", asks the port, and only then writes what the step is tied to. After a crash between the last two it starts the step again under the same ticket. That is right for every other step. For this one the port must first write its own mark in the step's directory, and give "failed" when it finds the mark.
+- **A command at work at a restart is "failed", never run again.** You then decide whether to redo it. The save checks already refuse `retries` and a "failed" marked "again" on such a step.
 
 ## Drills
 
@@ -342,6 +373,7 @@ The specification this work started from is a reference, not a contract. These a
 - The record lives in its own store. The specification suggested generalizing Factory's release record.
 - Runs do not cross machines, and no step is placed on another machine.
 - For each, `stopOthers`, named values and command retries are additions.
+- GitHub not answering fails a wait only after an hour. The specification fails it at once.
 - A place is a path of positions. The specification names steps.
 - Merge reuses Lean's merge gate.
 - After a restart, a start that was never made is started again under the same ticket. The specification uses the next attempt, which leaves the first ticket open with nothing to close it.

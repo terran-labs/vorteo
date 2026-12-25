@@ -1,4 +1,4 @@
-import { stepLabels, ticketLabel } from "../daemon/labels.js";
+import { stepKey, stepLabels } from "../daemon/labels.js";
 import type { RunDriver, StepToCheck, StepToStart, StepToStop } from "../engine/driver.js";
 import type { StepDoer } from "../graph/schema.js";
 import type { StepLink, Ticket } from "../record/moves.js";
@@ -175,10 +175,6 @@ const LOOK_AGAIN_MS = 5 * 60_000;
 const MOST_REMINDERS = 2;
 /** How long a step waits for room when it has no time limit of its own. */
 const LONGEST_WAIT_MINUTES = 60;
-
-function stepKey(runId: string, ticket: Ticket): string {
-  return `${runId}/${ticketLabel(ticket)}`;
-}
 
 function messageId({ run, ticket }: StepToStart, part: string): string {
   return `graph-run:${stepKey(run.runId, ticket)}:${part}`;

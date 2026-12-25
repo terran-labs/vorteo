@@ -103,6 +103,7 @@ function boot(claims?: WorkClaims): Daemon {
         doers: {
           agent: doer((start) => ({ kind: "thread", agentId: `thread-${start.step.name}` })),
           check: doer(() => ({ kind: "command" })),
+          wait: doer(() => ({ kind: "command" })),
           you: doer(() => ({ kind: "question", questionId: "question" })),
         },
         questions: {
@@ -248,6 +249,16 @@ it("refuses to start a graph with a step nothing here can do yet", async () => {
   const verdict = await service.startRun({ ...START, graphId: "with-merge" });
   expect(verdict).toMatchObject({ kind: "refused" });
   expect(JSON.stringify(verdict)).toContain("Carry over");
+  // Also for a thread that runs any command freely: only the owner may allow a change command.
+  const deploy = {
+    kind: "step",
+    name: "Deploy",
+    doer: { by: "command", command: { kind: "change", text: "deploy" } },
+  };
+  await service.saveGraph({ ...DRAFT, id: "with-change", items: [...DRAFT.items, deploy] });
+  const change = await service.startRun({ ...START, graphId: "with-change" });
+  expect(change).toMatchObject({ kind: "refused" });
+  expect(JSON.stringify(change)).toContain("Deploy");
   expect(await service.startRun({ ...START, graphId: "missing" })).toMatchObject({
     kind: "refused",
   });

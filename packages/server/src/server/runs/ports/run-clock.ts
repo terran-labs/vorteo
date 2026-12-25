@@ -1,5 +1,4 @@
-/** A longer delay overflows the timer, which then fires at once. */
-const LONGEST_TIMEOUT_MS = 2 ** 31 - 1;
+import { LONGEST_TIMEOUT_MS } from "./schedule.js";
 
 /**
  * Timers that stand still while their run is paused, so no step runs out of time, tries for room

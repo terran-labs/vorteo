@@ -2,8 +2,10 @@ import type { CreateAgentCommandDependencies } from "../../agent/create-agent/cr
 import { createAgentStepPort } from "../ports/agent-step.js";
 import { createCheckRunner } from "../ports/command-check.js";
 import { createOwnerQuestions } from "../ports/owner-questions.js";
+import { createSignalWaits } from "../ports/signal-wait.js";
 import { createRunService, type RunService } from "../service.js";
 import { createQuestionHost } from "./question-host.js";
+import { createSignalHost } from "./signal-host.js";
 import { createThreadHost } from "./thread-host.js";
 
 export interface GraphRunsOptions {
@@ -80,6 +82,12 @@ export function openGraphRuns({
         whileGoing: facts.whileGoing,
       });
       const checks = createCheckRunner({ stepDirectory, report, onProblem });
+      const waits = createSignalWaits({
+        stepDirectory,
+        report,
+        host: createSignalHost(),
+        onProblem,
+      });
       const questions = createOwnerQuestions({
         host: createQuestionHost({
           agentManager,
@@ -101,6 +109,7 @@ export function openGraphRuns({
             check: checks.check,
             stop: ({ run, ticket }) => checks.stop(ticket, run.runId),
           },
+          wait: waits,
           you: questions,
         },
         questions,
@@ -111,6 +120,7 @@ export function openGraphRuns({
         },
         async close() {
           agent.close();
+          waits.close();
           await Promise.all([questions.close(), checks.close()]);
         },
       };

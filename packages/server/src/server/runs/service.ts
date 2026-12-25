@@ -30,6 +30,7 @@ import {
   type RunRecordStore,
 } from "./record/store.js";
 import {
+  changeSteps,
   commandSteps,
   createRunPorts,
   stepsWithoutDoer,
@@ -259,6 +260,12 @@ function whyNotStart(graph: SavedGraph, input: StartRunInput): string | null {
   const commands = commandSteps(graph);
   if (commands.length && !input.callerRunsCommandsFreely) {
     return `These steps run commands, which this thread may not do without being asked: ${commands.join(", ")}.`;
+  }
+  // Running any command without being asked is not enough here: a change command reaches outside
+  // the run's directory, and only the owner's approval of the graph itself may allow that.
+  const changes = changeSteps(graph);
+  if (changes.length) {
+    return `These steps run a change command, which needs the owner's approval of the graph. This Vorteo cannot ask for that yet: ${changes.join(", ")}.`;
   }
   const undoable = stepsWithoutDoer(graph);
   if (undoable.length) return `This Vorteo cannot yet do these steps: ${undoable.join(", ")}.`;

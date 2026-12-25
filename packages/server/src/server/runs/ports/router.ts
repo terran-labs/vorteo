@@ -8,7 +8,7 @@ import type {
 import type { GraphStep, SavedGraph } from "../graph/schema.js";
 import type { RunStart, StepLink } from "../record/moves.js";
 
-/** One way of doing a step: a thread, a command or a question for You. */
+/** One way of doing a step: a thread, a command, a wait or a question for You. */
 export interface DoerPort {
   /** Called again with the same ticket after a crash, and must not begin the step twice. */
   start(start: StepToStart): Promise<StepLink> | StepLink;
@@ -21,7 +21,7 @@ export interface RunQuestions {
   runEnded(run: RunStart, end: string): Promise<void>;
 }
 
-export type DoerName = "agent" | "check" | "you";
+export type DoerName = "agent" | "check" | "wait" | "you";
 
 export interface RunPortsOptions {
   loadGraph(id: string, version: number): Promise<SavedGraph>;
@@ -36,6 +36,7 @@ export function doerNameOf(step: GraphStep): DoerName | null {
   if (doer.by === "agent-profile") return doer.oneAtATime ? null : "agent";
   if (doer.by === "you") return "you";
   if (doer.by === "command" && doer.command.kind === "check") return "check";
+  if (doer.by === "command" && doer.command.kind === "wait") return "wait";
   return null;
 }
 
@@ -55,6 +56,11 @@ export function stepsWithoutDoer(graph: SavedGraph): string[] {
 /** The steps of a graph that run a command, by name. */
 export function commandSteps(graph: SavedGraph): string[] {
   return stepNames(graph, (step) => step.doer.by === "command");
+}
+
+/** The steps of a graph that run a command which changes something outside, by name. */
+export function changeSteps(graph: SavedGraph): string[] {
+  return stepNames(graph, ({ doer }) => doer.by === "command" && doer.command.kind === "change");
 }
 
 function stepNames(graph: SavedGraph, wanted: (step: GraphStep) => boolean): string[] {

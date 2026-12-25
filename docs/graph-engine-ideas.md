@@ -46,6 +46,11 @@ Each idea says why it waits and what should bring it back.
 26. **Pause a run that cannot reach its owner.** When the starting thread is archived, the run keeps the open question in its record, says why it waits, and asks again when the thread is restored. _Why later:_ run rows move questions off the starting thread, which removes the cause. _Revisit when:_ run rows slip.
 27. **A spawner that cannot lose a process.** A daemon crash between starting a check and writing down its process id leaves a process nothing can name. A child that waits for an acknowledgement before it begins would close that. _Why later:_ the window is a few milliseconds and a check changes nothing outside the worktree. _Revisit when:_ commands that change things outside the worktree are built.
 
+## From building more kinds of steps
+
+37. **A wait for something an earlier step made.** A wait's target is fixed text, so a saved graph cannot wait for the pull request its own step opened. The target could name a value given by an earlier step, checked at save like any other value. _Why later:_ it adds to the format, and a graph saved for one pull request can name its number. _Revisit when:_ a graph that opens a pull request must wait for its merge without Vorteo's own merge step.
+38. **One look at GitHub for many waits.** Each wait asks GitHub by itself once a minute. The checklist's monitor already shares its looks and slows down near GitHub's limit, but it cannot tell a pass from a failure. _Why later:_ a few waits cost little of the limit. _Revisit when:_ dozens of runs wait at once.
+
 ## From building the locks
 
 28. **Keep a claim that ran out when nobody took it.** After a long sleep, a Host renews its own expired claim if it is unchanged. The swap still picks one winner, so no two holders could both have it. _Why later:_ Lean's claim is stricter, and the shared lock was not to change its behavior. _Revisit when:_ runs end because the Host slept for more than two hours.
