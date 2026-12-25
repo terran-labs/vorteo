@@ -8,6 +8,7 @@ import {
   type AutoAnswerVerdict,
   removalCheckKind,
 } from "./auto-answer.js";
+import { HookAskReader, type HookAsk } from "./hook-ask-reader.js";
 import { activeDeleteCheckOff, DELETE_CHECK_MODE } from "../../delete-check.js";
 import { getProviderProbeCwd } from "../../../../utils/provider-probe-cwd.js";
 import {
@@ -1461,6 +1462,15 @@ export function flattenPromptText(text: string, max: number): string {
 function describePrompt(reason: string | undefined, stopped: unknown): { description?: string } {
   const parts = [typeof stopped === "string" ? stopped : undefined, reason].filter(Boolean);
   return parts.length ? { description: parts.join(" ") } : {};
+}
+
+/** Why a removal prompt was not answered automatically: a hook asked, or that is not known. */
+function describeHookAsk(hook: HookAsk | null): string {
+  if (!hook?.asked) return "Vorteo could not read whether a Claude Code hook asked for you.";
+  const reason = hook.reason ? flattenPromptText(hook.reason, MAX_REASON_LENGTH) : "";
+  return reason
+    ? `A Claude Code hook asked for you: "${reason}".`
+    : "A Claude Code hook asked for you.";
 }
 
 /** Why the prompt appeared, kept for the record. The card shows the worded reason. */
@@ -3138,6 +3148,7 @@ class ClaudeAgentSession implements AgentSession {
   private readonly settlementClientIds = new Map<string, string>();
   /** The owner's mark, as the manager last told this session. Never read from the configuration. */
   private deleteCheckOff: DeleteCheckOff | null = null;
+  private readonly hookAsks = new HookAskReader();
   /** Set while a close asks Claude to give back the messages it has not read. */
   private takingBackUnread = false;
   /** Human steers whose text has not reached Claude yet and therefore supersede blocking cards. */
@@ -4719,6 +4730,7 @@ class ClaudeAgentSession implements AgentSession {
           onChildProcess: (child) => {
             this.childProcess = child;
             this.childStartedAt = Date.now();
+            if (child.stdout) this.hookAsks.watch(child.stdout);
             child.once("exit", (code, signal) => this.handleRuntimeExit(child, code, signal));
           },
         },
@@ -7043,10 +7055,18 @@ class ClaudeAgentSession implements AgentSession {
     options: Parameters<CanUseTool>[2],
     metadata: AgentMetadata,
   ): PermissionResult | Promise<PermissionResult | null> | null {
-    const unchecked = this.answerWithoutDeleteCheck(toolName, input, options);
+    const hook = this.hookAsks.about(options.requestId);
+    const unchecked =
+      hook?.asked === false ? this.answerWithoutDeleteCheck(toolName, input, options) : null;
     if (unchecked) return unchecked;
     const verdict = this.scanForAutoAnswer(toolName, input, options, metadata);
-    return verdict?.answer ? this.answerOrNoteBound(verdict, input, options, metadata) : null;
+    if (hook?.asked !== false) {
+      // The prompt itself names only the removal check, so the card says what else is behind it.
+      if (removalCheckKind(options) && (hook || verdict.answer || this.deleteCheckOff))
+        metadata.autoAnswerStopped = describeHookAsk(hook);
+      return null;
+    }
+    return verdict.answer ? this.answerOrNoteBound(verdict, input, options, metadata) : null;
   }
 
   /**
