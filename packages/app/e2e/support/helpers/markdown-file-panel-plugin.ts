@@ -4,7 +4,7 @@ import path from "node:path";
 import { expect, type Page } from "@playwright/test";
 import { pluginRequirements } from "./plugin-fixture";
 import { connectNewWorkspaceDaemonClient } from "./new-workspace";
-import { expectFileTabOpen, openFileFromExplorer } from "./file-explorer";
+import { openFileTab } from "./file-explorer";
 
 /** A directory plugin whose "Rich Markdown" file panel claims `.md`, next to the built-in. */
 export const MARKDOWN_PANEL_PLUGIN_ID = "file-panel-picker-e2e";
@@ -56,8 +56,7 @@ export function filePanelPicker(page: Page) {
 }
 
 export async function openMarkdown(page: Page, name: string): Promise<void> {
-  await openFileFromExplorer(page, name);
-  await expectFileTabOpen(page, name);
+  await openFileTab(page, name);
 }
 
 export async function expectBuiltinMarkdown(page: Page, heading: string): Promise<void> {

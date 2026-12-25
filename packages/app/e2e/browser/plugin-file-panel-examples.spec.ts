@@ -8,11 +8,7 @@ import { connectNewWorkspaceDaemonClient } from "../support/helpers/new-workspac
 import { seedWorkspace } from "../support/helpers/seed-client";
 import { gotoWorkspace } from "../support/helpers/launcher";
 import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-gate";
-import {
-  openFileExplorer,
-  openFileFromExplorer,
-  expectFileTabOpen,
-} from "../support/helpers/file-explorer";
+import { openFileExplorer, openFileTab } from "../support/helpers/file-explorer";
 
 // Full Chromium includes the PDF viewer; the default headless shell does not.
 test.use({ channel: "chromium" });
@@ -36,13 +32,6 @@ function samplePdf() {
   pdf += `xref\n0 6\n0000000000 65535 f \n${offsets.map((offset) => `${String(offset).padStart(10, "0")} 00000 n \n`).join("")}`;
   pdf += `trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
   return pdf;
-}
-
-async function openFile(page: Page, name: string) {
-  // Vorteo's supporting cards collapse again after a resize at this width, so reopen Files.
-  await openFileExplorer(page);
-  await openFileFromExplorer(page, name);
-  await expectFileTabOpen(page, name);
 }
 
 const WIDE = { width: 1280, height: 900 };
@@ -175,7 +164,7 @@ test("directory examples mount the PDF frame and write Markdown through the file
     const gate = await installDaemonWebSocketGate(page);
     await gotoWorkspace(page, workspace.workspaceId);
     await openFileExplorer(page);
-    await openFile(page, "report.pdf");
+    await openFileTab(page, "report.pdf");
     await expect(page.getByTitle("Document preview", { exact: true })).toHaveAttribute(
       "src",
       /^blob:/,
@@ -201,7 +190,7 @@ test("directory examples mount the PDF frame and write Markdown through the file
       await expectPdfViewerReady(page);
     });
 
-    await openFile(page, "notes.md");
+    await openFileTab(page, "notes.md");
     await expect(page.getByRole("radio", { name: "Markdown — Paseo", exact: true })).toBeChecked();
     await expect(
       page.getByRole("radio", { name: "Rich Markdown — markdown-panel", exact: true }),
@@ -264,7 +253,7 @@ test("directory examples mount the PDF frame and write Markdown through the file
       .poll(() => readFile(path.join(workspace.repoPath, "notes.md"), "utf8"))
       .toBe("# Local edit\n");
 
-    await openFile(page, "second.md");
+    await openFileTab(page, "second.md");
     await expect(page.getByRole("textbox", { name: "Rich Markdown editor" })).toContainText(
       "Remembered panel",
     );

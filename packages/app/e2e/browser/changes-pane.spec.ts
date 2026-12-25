@@ -3,15 +3,23 @@ import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { type Locator, type Page } from "@playwright/test";
 import { buildHostWorkspaceRoute } from "../../src/utils/host-routes";
-import { DESKTOP_SETTINGS_URL } from "../support/helpers/app";
+import { DESKTOP_SETTINGS_URL, openSettings } from "../support/helpers/app";
 import { test, expect } from "../support/fixtures";
 import { daemonWsRoutePattern } from "../support/helpers/daemon-port";
 import { getServerId } from "../support/helpers/server-id";
+import { openAgentRoute } from "../support/helpers/mock-agent";
 import { connectSeedClient } from "../support/helpers/seed-client";
 import { openSettingsSection } from "../support/helpers/settings";
 import { waitForPaint } from "../support/helpers/viewport";
 import { createTempGitRepo } from "../support/helpers/workspace";
-import { openChangesPanel, waitForWorkspaceTabsVisible } from "../support/helpers/workspace-tabs";
+import {
+  compactChanges,
+  ensureExplorerSidebar,
+  openChangesPanel,
+  openChangesTreePanel,
+  openDiffOptions,
+  waitForWorkspaceTabsVisible,
+} from "../support/helpers/workspace-tabs";
 
 interface DirtyWorkspace {
   id: string;
@@ -271,8 +279,7 @@ test("Changes opens All changes for a clean checkout", async ({ page }) => {
   await openWorkspaceChangesSurface(page, workspace, 90_000);
 
   const panel = page.getByTestId("working-diff-panel").filter({ visible: true });
-  const tree = page.getByTestId("changes-tree-panel").filter({ visible: true });
-  await expect(tree.getByTestId("changes-diff-status-trigger")).toContainText("All changes");
+  await expect(panel.getByTestId("changes-diff-status-trigger")).toContainText("All changes");
   await expect(panel.getByTestId("diff-file-0")).toHaveAccessibleName("committed-only.ts, +1, -0");
 });
 
@@ -284,9 +291,8 @@ test("All changes combines committed and pending edits and preserves an unfinish
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
   await configureDiffPresentation(page, { layout: "unified", wrapLines: false });
   await openWorkspaceChangesSurface(page, workspace);
-  const tree = page.getByTestId("changes-tree-panel").filter({ visible: true });
   const panel = page.getByTestId("working-diff-panel").filter({ visible: true });
-  const mode = tree.getByRole("button", { name: "Diff mode", exact: true });
+  const mode = panel.getByRole("button", { name: "Diff mode", exact: true });
   await expect(mode).toContainText("All changes");
   await expectNetComparisonFiles(page, ["a-tracked.ts", "b-committed.ts"]);
   await expectRenderedAddedLine(page, "committed");
@@ -312,9 +318,7 @@ test("All changes combines committed and pending edits and preserves an unfinish
   await test.step("committing the same contents preserves the rendered comparison", async () => {
     execFileSync("git", ["add", "--all"], { cwd: workspace.repoPath });
     execFileSync("git", ["commit", "-m", "Commit pending changes"], { cwd: workspace.repoPath });
-    await expect(page.getByTestId("changes-primary-cta")).toContainText("Merge", {
-      timeout: 30_000,
-    });
+    await expectWorkspaceGitAction(page, workspace, "Merge");
     await expect(mode).toContainText("All changes");
     await expectNetComparisonFiles(page, ["a-tracked.ts", "b-committed.ts", "c-untracked.txt"]);
     await expectRenderedAddedLine(page, "working");
@@ -330,24 +334,24 @@ test("Changes keeps a manual comparison when checkout dirtiness changes", async 
   const workspace = await createWorkspaceWithMountedTabDiff();
   await openWorkspaceChanges(page, workspace);
 
-  const tree = page.getByTestId("changes-tree-panel").filter({ visible: true });
-  const mode = tree.getByTestId("changes-diff-status-trigger");
+  const panel = page.getByTestId("working-diff-panel").filter({ visible: true });
+  const mode = panel.getByTestId("changes-diff-status-trigger");
   await expect(mode).toContainText("All changes");
 
   await mode.click();
   await page.getByTestId("changes-diff-mode-committed").click();
   await expect(mode).toContainText("Committed");
-  await expect(tree.getByRole("button", { name: "See uncommitted changes" })).toBeVisible();
+  await expect(panel.getByRole("button", { name: "See uncommitted changes" })).toBeVisible();
 
   execFileSync("git", ["add", "--all"], { cwd: workspace.repoPath });
   execFileSync("git", ["commit", "-m", "Commit working changes"], { cwd: workspace.repoPath });
   await expect(mode).toContainText("Committed");
-  await expect(tree.getByRole("button", { name: "See uncommitted changes" })).toHaveCount(0, {
+  await expect(panel.getByRole("button", { name: "See uncommitted changes" })).toHaveCount(0, {
     timeout: 30_000,
   });
 
   await writeFile(path.join(workspace.repoPath, "new-working-change.txt"), "uncommitted\n");
-  await expect(tree.getByRole("button", { name: "See uncommitted changes" })).toBeVisible({
+  await expect(panel.getByRole("button", { name: "See uncommitted changes" })).toBeVisible({
     timeout: 30_000,
   });
   await expect(mode).toContainText("Committed");
@@ -355,12 +359,14 @@ test("Changes keeps a manual comparison when checkout dirtiness changes", async 
   await selectChangesComparison(page, "Uncommitted");
   execFileSync("git", ["add", "--all"], { cwd: workspace.repoPath });
   execFileSync("git", ["commit", "-m", "Commit new working change"], { cwd: workspace.repoPath });
-  await expect(tree.getByText("No changes to display", { exact: true })).toBeVisible({
+  await expect(panel.getByText("No changes to display", { exact: true })).toBeVisible({
     timeout: 30_000,
   });
   await expect(mode).toContainText("Uncommitted");
   await writeFile(path.join(workspace.repoPath, "another-working-change.txt"), "pending\n");
-  await expect(tree.getByText("another-working-change.txt", { exact: true })).toBeVisible({
+  await expect(
+    changesTree(page).getByText("another-working-change.txt", { exact: true }),
+  ).toBeVisible({
     timeout: 30_000,
   });
   await expect(mode).toContainText("Uncommitted");
@@ -371,8 +377,7 @@ test("an empty Changes comparison links to the populated comparison", async ({ p
   await openWorkspaceChangesSurface(page, workspace);
 
   const panel = page.getByTestId("working-diff-panel").filter({ visible: true });
-  const tree = page.getByTestId("changes-tree-panel").filter({ visible: true });
-  const mode = tree.getByTestId("changes-diff-status-trigger");
+  const mode = panel.getByTestId("changes-diff-status-trigger");
   await mode.click();
   await page.getByTestId("changes-diff-mode-committed").click();
   await expect(panel.getByTestId("diff-file-0")).toHaveAccessibleName("committed-only.ts, +1, -0");
@@ -380,9 +385,8 @@ test("an empty Changes comparison links to the populated comparison", async ({ p
   await mode.click();
   await page.getByTestId("changes-diff-mode-uncommitted").click();
 
-  await expect(tree.getByText("No changes to display", { exact: true })).toBeVisible();
   await expect(panel.getByText("No changes to display", { exact: true })).toBeVisible();
-  const seeCommitted = tree.getByRole("button", { name: "See committed changes" });
+  const seeCommitted = panel.getByRole("button", { name: "See committed changes" });
   await expect(seeCommitted).toBeVisible();
   await seeCommitted.click();
   await expect(mode).toContainText("Committed");
@@ -428,7 +432,10 @@ test("changes file actions open below the right-click without a reserved kebab",
   expect(fileRowBounds).not.toBeNull();
   await fileRow.click({ button: "right", position: { x: 80, y: 10 } });
   await expect(page.getByTestId("diff-file-0-open-file")).toBeVisible();
-  const menuBounds = await page.getByTestId("diff-file-0-context-menu").boundingBox();
+  // The menu is measured off screen before it is placed.
+  const contextMenu = page.getByTestId("diff-file-0-context-menu");
+  await expect.poll(async () => (await contextMenu.boundingBox())?.x ?? -1).toBeGreaterThan(0);
+  const menuBounds = await contextMenu.boundingBox();
   expect(menuBounds).not.toBeNull();
   expect(Math.abs(menuBounds!.x - (fileRowBounds!.x + 80))).toBeLessThanOrEqual(1);
   expect(menuBounds!.y).toBeGreaterThan(fileRowBounds!.y + 10);
@@ -844,10 +851,10 @@ test("Changes keeps review navigation and controls inside its workspace tab", as
 
   const visiblePanel = page.getByTestId("working-diff-panel").filter({ visible: true });
   await expect(visiblePanel).toBeVisible();
-  await expect(visiblePanel.getByTestId("changes-repository-header")).toHaveCount(0);
-  await expect(visiblePanel.getByTestId("changes-branch-switcher")).toHaveCount(0);
-  await expect(visiblePanel.getByTestId("changes-diff-status-trigger")).toHaveCount(0);
-  await expect(visiblePanel.getByTestId("changes-selected-diff-stat")).toHaveCount(0);
+  await expect(visiblePanel.getByTestId("changes-repository-header")).toHaveCount(1);
+  await expect(visiblePanel.getByTestId("changes-branch-switcher")).toHaveCount(1);
+  await expect(visiblePanel.getByTestId("changes-diff-status-trigger")).toHaveCount(1);
+  await expect(visiblePanel.getByTestId("changes-selected-diff-stat")).toHaveCount(1);
   await expect(visiblePanel.getByTestId("changes-header")).toHaveCount(1);
   await expect(diffHeaderForPath(visiblePanel, "src/use-mounted-tab-set.ts")).toHaveAccessibleName(
     "src/use-mounted-tab-set.ts, +37, -1",
@@ -855,37 +862,42 @@ test("Changes keeps review navigation and controls inside its workspace tab", as
   await expect(diffHeaderForPath(visiblePanel, "src/zz-deleted.ts")).toHaveAccessibleName(
     "src/zz-deleted.ts, +0, -1",
   );
+  // The commit action belongs to the workspace toolbar, never to the Changes view.
   await expect(visiblePanel.getByTestId("changes-primary-cta")).toHaveCount(0);
-  await expect(page.getByTestId("changes-primary-cta")).toHaveCount(1);
-  await expect(page.getByTestId("changes-primary-cta")).toContainText("Commit");
+  await expectWorkspaceGitAction(page, workspace, "Commit");
+  await expect(visiblePanel.getByTestId("changes-primary-cta")).toHaveCount(0);
   await expect(visiblePanel.getByTestId("diff-file-0-body")).toBeVisible();
   await visiblePanel.getByTestId("diff-file-0-toggle").click();
   await expect(visiblePanel.getByTestId("diff-file-0-body")).not.toBeVisible();
 
-  await expect(visiblePanel.getByRole("button", { name: "Diff options" })).toHaveCount(0);
+  const options = await openDiffOptions(page);
   await expect(page.getByTestId("changes-open-tab")).toHaveCount(0);
-  const collapseFiles = visiblePanel.getByTestId("changes-toggle-collapse-all");
-  await expect(collapseFiles).toHaveAttribute("aria-label", "Collapse all files");
+  const collapseFiles = options.getByTestId("changes-toggle-collapse-all");
+  await expect(collapseFiles).toContainText("Collapse all files");
   await collapseFiles.click();
-  await expect(collapseFiles).toHaveAttribute("aria-label", "Expand all files");
+  await openDiffOptions(page);
+  await expect(collapseFiles).toContainText("Expand all files");
   await collapseFiles.click();
   await expect(visiblePanel.getByTestId("diff-file-0-body")).toBeVisible();
 
-  const layout = visiblePanel.getByTestId("changes-toggle-layout");
-  await expect(layout).toHaveAttribute("aria-label", "Switch to side-by-side diff");
+  await openDiffOptions(page);
+  const layout = options.getByTestId("changes-toggle-layout");
+  await expect(layout).toHaveAttribute("aria-checked", "false");
   await layout.click();
-  await expect(layout).toHaveAttribute("aria-label", "Switch to unified diff");
+  await openDiffOptions(page);
+  await expect(layout).toHaveAttribute("aria-checked", "true");
 
-  const whitespace = visiblePanel.getByTestId("changes-toggle-whitespace");
-  await expect(whitespace).toHaveAttribute("aria-label", "Hide whitespace");
-  const wrapLines = visiblePanel.getByTestId("changes-toggle-wrap-lines");
-  await expect(wrapLines).toHaveAttribute("aria-label", "Wrap long lines");
+  await expect(options.getByTestId("changes-toggle-whitespace")).toContainText("Hide whitespace");
+  const wrapLines = options.getByTestId("changes-toggle-wrap-lines");
+  await expect(wrapLines).toContainText("Wrap long lines");
+  await wrapLines.click();
+  await openDiffOptions(page);
+  await expect(wrapLines).toContainText("Scroll long lines");
+  await page.keyboard.press("Escape");
   await expect(visiblePanel.getByTestId("changes-refresh")).toHaveAttribute(
     "aria-label",
     "Refresh",
   );
-  await wrapLines.click();
-  await expect(wrapLines).toHaveAttribute("aria-label", "Scroll long lines");
   await expect(page.getByTestId(/^workspace-working-diff-close-/)).toHaveCount(1);
 
   await writeFile(path.join(workspace.repoPath, "src/use-mounted-tab-set.ts"), BEFORE);
@@ -903,26 +915,10 @@ test("Changes keeps review navigation and controls inside its workspace tab", as
   );
 });
 
-// Product regression, reported to Builds on 2026-10-24: since 56b01ba3a phones have no entry
-// point to the Explorer's Changes view, although docs/explorer-sidebar.md still promises the
-// compact overlay. Remove the fixme once phones can open Changes again.
-test.fixme("compact Changes keeps its actions compact and menu-only", async ({ page }) => {
+test("compact Changes keeps its actions compact and menu-only", async ({ page }) => {
   const workspace = await createWorkspaceWithMountedTabDiff();
   await useUnwrappedDiffLines(page);
-  await openWorkspaceChanges(page, workspace);
-  await page.setViewportSize({ width: 480, height: 900 });
-  // The shell survives the breakpoint, so the wide Explorer can still be on screen right after the
-  // resize. Check for the compact tab only once the shell reports the compact layout.
-  await expect(page.getByTestId("compact-shell")).toBeVisible();
-
-  const compactChangesTab = page.getByTestId("explorer-tab-changes").filter({ visible: true });
-  if (!(await compactChangesTab.isVisible())) {
-    await page.getByTestId("workspace-explorer-toggle").first().click();
-  }
-  await expect(compactChangesTab).toBeVisible();
-  if ((await compactChangesTab.getAttribute("aria-expanded")) !== "true")
-    await compactChangesTab.click();
-  const compactExplorer = page.getByTestId("explorer-content-area").filter({ visible: true });
+  const compactExplorer = await openCompactChanges(page, workspace);
   await expect(compactExplorer.getByTestId("changes-header")).toBeVisible();
 
   const actions = compactExplorer.getByTestId("changes-actions-menu-trigger");
@@ -935,10 +931,11 @@ test.fixme("compact Changes keeps its actions compact and menu-only", async ({ p
   if (!actionsBox || !optionsBox || !glyphBox) {
     throw new Error("Compact Changes toolbar geometry could not be measured");
   }
+  // Every phone control keeps at least the app's 44px touch target.
   expect(actionsBox.width).toBe(48);
-  expect(actionsBox.height).toBe(28);
-  expect(optionsBox.width).toBe(32);
-  expect(optionsBox.height).toBe(32);
+  expect(actionsBox.height).toBe(44);
+  expect(optionsBox.width).toBe(44);
+  expect(optionsBox.height).toBe(44);
   expect(glyphBox.width).toBe(18);
   expect(glyphBox.height).toBe(18);
 
@@ -996,12 +993,7 @@ test("compact Changes jumps to a file from the changed-files sheet", async ({ pa
   });
 });
 
-// Product regression, reported to Builds on 2026-10-24: since 56b01ba3a phones have no entry
-// point to the Explorer's Changes view, although docs/explorer-sidebar.md still promises the
-// compact overlay. Remove the fixme once phones can open Changes again.
-test.fixme("Jump to file stays out of the desktop diff and of an empty comparison", async ({
-  page,
-}) => {
+test("Jump to file stays out of the desktop diff and of an empty comparison", async ({ page }) => {
   const committed = await createWorkspaceWithCommittedDiff();
   await openWorkspaceChangesSurface(page, committed, 90_000);
   await expect(page.getByRole("button", { name: "Jump to file" })).toHaveCount(0);
@@ -1020,7 +1012,7 @@ test("canvas diff stays sharp while its workspace pane is resized", async ({ pag
 
   const canvas = page.getByTestId("git-diff-canvas");
   const root = page.getByTestId("git-diff-canvas-root");
-  const handle = page.getByTestId("workspace-explorer-sidebar-resize-handle");
+  const handle = page.getByTestId("changes-tree-rail-resize-handle");
   await expect(handle).toBeVisible();
   await expect
     .poll(async () => {
@@ -1041,11 +1033,11 @@ test("canvas diff stays sharp while its workspace pane is resized", async ({ pag
       };
     }),
   ]);
-  if (!handleBounds) throw new Error("Explorer sidebar resize handle has no bounds");
+  if (!handleBounds) throw new Error("Changed-files tree resize handle has no bounds");
 
   await page.mouse.move(handleBounds.x + handleBounds.width / 2, handleBounds.y + 120);
   await page.mouse.down();
-  await page.mouse.move(handleBounds.x + 120, handleBounds.y + 120);
+  await page.mouse.move(handleBounds.x + 120, handleBounds.y + 120, { steps: 8 });
   await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
 
   const duringDrag = await Promise.all([
@@ -1504,21 +1496,19 @@ async function setOpenChangesPresentation(
   page: Page,
   requestedPresentation: { layout: "unified" | "split"; wrapLines: boolean },
 ): Promise<void> {
-  const diffPanel = page.getByTestId("working-diff-panel").filter({ visible: true });
-  const layoutItem = diffPanel.getByTestId("changes-toggle-layout");
-  const currentLayout =
-    (await layoutItem.getAttribute("aria-label")) === "Switch to unified diff"
-      ? "split"
-      : "unified";
-  if (currentLayout !== requestedPresentation.layout) {
-    await layoutItem.click();
-  }
+  const isSplit = requestedPresentation.layout === "split";
+  await setDiffOption(page, "changes-toggle-layout", isSplit);
+  await setDiffOption(page, "changes-toggle-wrap-lines", requestedPresentation.wrapLines);
+}
 
-  const wrapItem = diffPanel.getByTestId("changes-toggle-wrap-lines");
-  const currentWrapLines = (await wrapItem.getAttribute("aria-label")) === "Scroll long lines";
-  if (currentWrapLines !== requestedPresentation.wrapLines) {
-    await wrapItem.click();
+async function setDiffOption(page: Page, testID: string, selected: boolean): Promise<void> {
+  const option = (await openDiffOptions(page)).getByTestId(testID);
+  if (((await option.getAttribute("aria-checked")) === "true") === selected) {
+    await page.keyboard.press("Escape");
+  } else {
+    await option.click();
   }
+  await expect(option).toBeHidden();
 }
 
 /** Holds every font load in the document until released; later loads pass through. */
@@ -1658,9 +1648,8 @@ async function createWorkspaceWithNetDiff(): Promise<DirtyWorkspace> {
 }
 
 async function expectNetComparisonFiles(page: Page, files: string[]): Promise<void> {
-  const tree = page.getByTestId("changes-tree-panel").filter({ visible: true });
   const panel = page.getByTestId("working-diff-panel").filter({ visible: true });
-  await expect(tree.locator('[data-testid^="diff-tree-file-"][data-testid$="-name"]')).toHaveText(
+  await expect(panel.locator('[data-testid^="diff-tree-file-"][data-testid$="-name"]')).toHaveText(
     files,
   );
   await expect(panel.getByTestId(/^diff-file-\d+$/)).toHaveCount(files.length);
@@ -1848,6 +1837,36 @@ async function createWorkspaceWithStickyTransitionDiff(): Promise<DirtyWorkspace
   return { id: created.workspace.id, repoPath: repo.path };
 }
 
+/**
+ * The toolbar offers the next git action beside an open thread's cards. Opens a thread to read it,
+ * then returns to the Diff tab.
+ */
+async function expectWorkspaceGitAction(
+  page: Page,
+  workspace: DirtyWorkspace,
+  label: string,
+): Promise<void> {
+  const client = await connectSeedClient();
+  try {
+    const agent = await client.createAgent({
+      provider: "mock",
+      model: "ten-second-stream",
+      modeId: "load-test",
+      cwd: workspace.repoPath,
+      workspaceId: workspace.id,
+      title: "Git action",
+    });
+    await openAgentRoute(page, { workspaceId: workspace.id, agentId: agent.id });
+    await ensureExplorerSidebar(page);
+    const action = page.getByTestId("changes-primary-cta").filter({ visible: true });
+    await expect(action).toHaveCount(1);
+    await expect(action).toContainText(label, { timeout: 30_000 });
+  } finally {
+    await client.close();
+  }
+  await openChangesTreePanel(page);
+}
+
 async function openWorkspaceChanges(page: Page, workspace: DirtyWorkspace): Promise<void> {
   await navigateToWorkspaceChanges(page, workspace);
   await expectExpandedMountedTabDiff(page);
@@ -1857,23 +1876,19 @@ async function navigateToWorkspaceChanges(page: Page, workspace: DirtyWorkspace)
   await page.setViewportSize({ width: 1400, height: 900 });
   await page.goto(buildHostWorkspaceRoute(getServerId(), workspace.id));
   await waitForWorkspaceTabsVisible(page);
-  // The Explorer toggle now shows the Files and Changes cards; the shared helper opens Changes
-  // through them and selects the first changed file.
+  // The shared helper opens Diff from the + menu and selects the first changed file.
   await openChangesPanel(page);
 }
 
-/** The Explorer overlay a phone-sized viewport shows, with its Changes tab selected. */
+/** The Changes view a phone-sized viewport opens. */
 async function openCompactChanges(page: Page, workspace: DirtyWorkspace): Promise<Locator> {
   await page.setViewportSize({ width: 390, height: 844 });
   // Reload at the compact size: panel selection starts at the center on a cold
   // mount, independently of any desktop sidebar used earlier in the test.
   await page.goto(buildHostWorkspaceRoute(getServerId(), workspace.id));
   await page.reload();
-  await page.getByTestId("workspace-explorer-toggle").first().click();
-  const changesTab = page.getByTestId("explorer-tab-changes").filter({ visible: true });
-  await expect(changesTab).toBeVisible({ timeout: 30_000 });
-  if ((await changesTab.getAttribute("aria-expanded")) !== "true") await changesTab.click();
-  const explorer = page.getByTestId("explorer-content-area").filter({ visible: true });
+  await openChangesTreePanel(page);
+  const explorer = compactChanges(page);
   await expect(explorer.getByTestId("changes-header")).toBeVisible({ timeout: 30_000 });
   return explorer;
 }
@@ -1945,10 +1960,10 @@ async function selectChangesComparison(
   page: Page,
   comparison: "Committed" | "Uncommitted",
 ): Promise<void> {
-  const tree = page.getByTestId("changes-tree-panel").filter({ visible: true });
-  await tree.getByTestId("changes-diff-status-trigger").click();
+  const panel = page.getByTestId("working-diff-panel").filter({ visible: true });
+  await panel.getByTestId("changes-diff-status-trigger").click();
   await page.getByTestId(`changes-diff-mode-${comparison.toLowerCase()}`).click();
-  await expect(tree.getByTestId("changes-diff-status-trigger")).toContainText(comparison);
+  await expect(panel.getByTestId("changes-diff-status-trigger")).toContainText(comparison);
 }
 
 async function expectWorkingComparisonFiles(
@@ -1961,8 +1976,16 @@ async function expectWorkingComparisonFiles(
   await expect(tree.locator('[data-testid^="diff-tree-file-"][data-testid$="-name"]')).toHaveText(
     paths,
   );
+  // The diff draws only the files near the screen, so scroll down to each header in turn.
+  const scroller = panel.getByTestId("git-diff-scroll");
+  await scroller.evaluate((element) => element.scrollTo({ top: 0 }));
   for (const fileName of paths) {
-    await expect(diffHeaderForPath(panel, `${comparison}/${fileName}`)).toBeAttached();
+    const header = diffHeaderForPath(panel, `${comparison}/${fileName}`);
+    await expect(async () => {
+      if ((await header.count()) === 0)
+        await scroller.evaluate((element) => element.scrollBy({ top: element.clientHeight / 2 }));
+      await expect(header).toBeAttached({ timeout: 250 });
+    }).toPass({ timeout: 30_000 });
   }
 }
 
@@ -1998,7 +2021,7 @@ async function changeCodeTypographyFromSettings(
   page: Page,
   typography: { fontSize: number; fontFamily: string },
 ): Promise<void> {
-  await page.getByTestId("sidebar-settings").click();
+  await openSettings(page);
   await expect(page).toHaveURL(DESKTOP_SETTINGS_URL);
   await openSettingsSection(page, "appearance");
   // Appearance updates retain the mounted form. Keep the same size field while

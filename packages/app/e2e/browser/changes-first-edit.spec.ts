@@ -5,11 +5,16 @@ import { test, expect } from "../support/fixtures";
 import { openChangesTreePanel } from "../support/helpers/workspace-tabs";
 
 function changesTree(page: Page) {
-  return page.getByTestId("changes-tree-panel").filter({ visible: true });
+  return page.getByTestId("changes-file-tree").filter({ visible: true });
 }
 
 async function expectEmptyChanges(page: Page) {
-  await expect(changesTree(page).getByText("No changes to display", { exact: true })).toBeVisible();
+  await expect(
+    page
+      .getByTestId("working-diff-panel")
+      .filter({ visible: true })
+      .getByText("No changes to display", { exact: true }),
+  ).toBeVisible();
 }
 
 async function editReadme(repoPath: string, text: string) {
@@ -23,17 +28,6 @@ async function expectReadmeChanges(page: Page, additions: number) {
   await expect(changesTree(page)).toContainText(`+${additions}`);
 }
 
-async function openEmptyDiff(page: Page) {
-  await changesTree(page).getByTestId("changes-options-menu").click();
-  await page.getByTestId("changes-open-tab").click();
-  await expect(
-    page
-      .getByTestId("working-diff-panel")
-      .filter({ visible: true })
-      .getByText("No changes to display", { exact: true }),
-  ).toBeVisible();
-}
-
 async function expectReadmeDiff(page: Page, additions: number) {
   await expect(
     page.getByTestId("working-diff-panel").filter({ visible: true }).getByTestId("diff-file-0"),
@@ -43,12 +37,7 @@ async function expectReadmeDiff(page: Page, additions: number) {
 async function openDiffFromNewTabMenu(page: Page) {
   await page.getByTestId("workspace-new-tab-button").filter({ visible: true }).first().click();
   await page.getByTestId("workspace-new-tab-menu-diff").filter({ visible: true }).first().click();
-  await expect(
-    page
-      .getByTestId("working-diff-panel")
-      .filter({ visible: true })
-      .getByText("No changes to display", { exact: true }),
-  ).toBeVisible();
+  await expectEmptyChanges(page);
 }
 
 async function refreshDiff(page: Page) {
@@ -89,7 +78,6 @@ test("the full diff follows the first edit to a clean workspace without reloadin
   await workspace.navigateTo();
   await openChangesTreePanel(page);
   await expectEmptyChanges(page);
-  await openEmptyDiff(page);
 
   await editReadme(workspace.repoPath, "first edit\n");
   await expectReadmeDiff(page, 1);

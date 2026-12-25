@@ -6,7 +6,6 @@ import {
   expandFolder,
   expectExplorerEntryHidden,
   expectExplorerEntryVisible,
-  expectFileTabOpen,
   openFileExplorer,
   openFileFromExplorer,
 } from "../support/helpers/file-explorer";
@@ -43,7 +42,7 @@ test.describe("File explorer collapse", () => {
     await expectExplorerEntryVisible(page, "logo.png");
 
     await openFileFromExplorer(page, "logo.png");
-    await expectFileTabOpen(page, "assets/logo.png");
+    await expect(page.getByTestId("workspace-file-pane").filter({ visible: true })).toBeVisible();
 
     await collapseFolder(page, "assets");
     await expectExplorerEntryHidden(page, "logo.png");

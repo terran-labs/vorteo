@@ -1,11 +1,7 @@
 import { mkdir, readFile, rename, rm, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, test, type Page } from "../support/fixtures";
-import {
-  expectFileTabOpen,
-  openFileExplorer,
-  openFileFromExplorer,
-} from "../support/helpers/file-explorer";
+import { openFileTab } from "../support/helpers/file-explorer";
 import type { WithWorkspace } from "../support/helpers/with-workspace";
 import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-gate";
 import {
@@ -26,12 +22,6 @@ function fileCallout(page: Page) {
   return filePane(page).getByRole("alert");
 }
 
-async function openFile(page: Page, filename: string): Promise<void> {
-  await openFileExplorer(page);
-  await openFileFromExplorer(page, filename);
-  await expectFileTabOpen(page, filename);
-}
-
 async function openTrackedFile(
   page: Page,
   withWorkspace: WithWorkspace,
@@ -45,7 +35,7 @@ async function openTrackedFile(
     await writeFile(filePath, input.content);
   }
   await workspace.navigateTo();
-  await openFile(page, input.relativePath);
+  await openFileTab(page, input.relativePath);
   return filePath;
 }
 
