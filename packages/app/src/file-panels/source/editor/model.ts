@@ -71,6 +71,8 @@ export class FileEditorModel {
   private saveSequence = 0;
   private readSequence = 0;
   private eventDuringSave: PluginFileEvent | null = null;
+  private reloading = false;
+  private eventDuringReload: PluginFileEvent | null = null;
   private unwatch: (() => void) | null = null;
   private disposed = false;
 
@@ -114,27 +116,32 @@ export class FileEditorModel {
     await this.write({ force: true });
   }
 
-  /** Replaces the buffer with the file on disk. */
+  /**
+   * Replaces the buffer with the file on disk. The user has given the buffer up, so a change on
+   * disk during the read waits for it instead of conflicting with that buffer again.
+   */
   async reload(): Promise<void> {
     if (this.disposed) return;
     const sequence = ++this.readSequence;
+    this.reloading = true;
     try {
       const content = await this.file.readText();
       if (this.disposed || sequence !== this.readSequence) return;
       this.applyFile(content);
     } catch (error) {
       if (this.disposed || sequence !== this.readSequence) return;
-      if (this.isLoaded()) {
-        this.enterConflict("checkFailed");
-        return;
-      }
-      this.setSnapshot({ ...this.snapshot, status: "failed", error: errorMessage(error) });
+      if (this.isLoaded()) this.enterConflict("checkFailed");
+      else this.setSnapshot({ ...this.snapshot, status: "failed", error: errorMessage(error) });
     }
+    this.reloading = false;
+    const event = this.eventDuringReload;
+    this.eventDuringReload = null;
+    if (event) this.receiveFileEvent(event);
   }
 
   /** Rechecks disk without discarding the open buffer. */
   async retryCheck(): Promise<void> {
-    if (!this.disposed && this.isLoaded()) await this.reconcile();
+    if (!this.disposed && this.isLoaded() && !this.reloading) await this.reconcile();
   }
 
   /**
@@ -158,6 +165,10 @@ export class FileEditorModel {
     if (this.disposed) return;
     if (!this.isLoaded()) {
       if (event.type === "changed") void this.reload();
+      return;
+    }
+    if (this.reloading) {
+      this.eventDuringReload = event;
       return;
     }
     if (this.saving) {

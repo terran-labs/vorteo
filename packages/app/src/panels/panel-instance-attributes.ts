@@ -16,8 +16,12 @@ export interface PanelInstanceAttributes {
 const DEFAULT_ATTRIBUTES: PanelInstanceAttributes = { modified: false };
 interface ModifiedPanel {
   workspaceKey: string;
+  /** Unsaved work by the mount that reported it: the Files tab can hold several files. */
+  sources: ReadonlyMap<object, PanelInstanceAttributes>;
   attributes: PanelInstanceAttributes;
 }
+
+const PANEL_SOURCE = {};
 
 const attributesByPanel = new Map<string, ModifiedPanel>();
 let modifiedWorkspaceKeys: ReadonlySet<string> = new Set();
@@ -50,21 +54,44 @@ export function getPanelInstanceAttributes(
   return attributesByPanel.get(buildPanelInstanceKey(identity))?.attributes ?? DEFAULT_ATTRIBUTES;
 }
 
+/** One tab's unsaved work: modified while any source is, and held by holding every source. */
+function combineSources(
+  sources: ReadonlyMap<object, PanelInstanceAttributes>,
+): PanelInstanceAttributes {
+  const all = [...sources.values()];
+  if (all.length === 1) return all[0];
+  return {
+    modified: true,
+    suspendPendingSave: () => {
+      const resumes = all.map((attributes) => attributes.suspendPendingSave?.());
+      return () => {
+        for (const resume of resumes) resume?.();
+      };
+    },
+  };
+}
+
+/** `source` is the mount reporting, for a tab whose panel mounts several at once. */
 export function setPanelInstanceAttributes(
   identity: PanelInstanceIdentity,
   attributes: PanelInstanceAttributes,
+  source: object = PANEL_SOURCE,
 ): void {
   const key = buildPanelInstanceKey(identity);
-  const previous = attributesByPanel.get(key)?.attributes ?? DEFAULT_ATTRIBUTES;
+  const current = attributesByPanel.get(key);
+  const previous = current?.sources.get(source) ?? DEFAULT_ATTRIBUTES;
   if (
     previous.modified === attributes.modified &&
     previous.suspendPendingSave === attributes.suspendPendingSave
   ) {
     return;
   }
-  if (attributes.modified) {
+  const sources = new Map(current?.sources);
+  if (attributes.modified) sources.set(source, attributes);
+  else sources.delete(source);
+  if (sources.size > 0) {
     const workspaceKey = buildWorkspaceTabPersistenceKey(identity) ?? "";
-    attributesByPanel.set(key, { workspaceKey, attributes });
+    attributesByPanel.set(key, { workspaceKey, sources, attributes: combineSources(sources) });
   } else {
     attributesByPanel.delete(key);
   }
@@ -177,17 +204,18 @@ export function useSetPanelModified(
     registration.active = true;
     return () => {
       registration.active = false;
-      setPanelInstanceAttributes(registration.identity, DEFAULT_ATTRIBUTES);
+      setPanelInstanceAttributes(registration.identity, DEFAULT_ATTRIBUTES, registration);
     };
   }, [registration]);
 
   return useCallback(
     (modified: boolean) => {
       if (!registration.active) return;
-      setPanelInstanceAttributes(registration.identity, {
-        modified,
-        suspendPendingSave: modified ? suspendPendingSave : undefined,
-      });
+      setPanelInstanceAttributes(
+        registration.identity,
+        { modified, suspendPendingSave: modified ? suspendPendingSave : undefined },
+        registration,
+      );
     },
     [registration, suspendPendingSave],
   );

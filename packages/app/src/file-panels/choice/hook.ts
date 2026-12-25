@@ -5,7 +5,12 @@ import { useFilePanelAssociations } from "../associations";
 import { useFilePanels, type FilePanel } from "../panels";
 import { resolveFilePanel, type FilePanelFileKind } from "../resolve";
 import { chosenPanelFor, FilePanelChoiceModel, type FilePanelChoiceSnapshot } from "./model";
-import { getFilePanelChoice, registerFilePanelChoice, subscribeFilePanelChoices } from "./registry";
+import {
+  getFilePanelChoice,
+  registerFilePanelChoice,
+  showFilePanelChoice,
+  subscribeFilePanelChoices,
+} from "./registry";
 
 export type FilePanelChoice = FilePanelChoiceModel<FilePanel>;
 
@@ -51,6 +56,9 @@ export function useFilePanelChoice(input: {
     () => registerFilePanelChoice({ serverId, workspaceId, tabId }, choice),
     [choice, serverId, tabId, workspaceId],
   );
+  useEffect(() => {
+    if (presentable) showFilePanelChoice({ serverId, workspaceId, tabId }, choice);
+  }, [choice, presentable, serverId, tabId, workspaceId]);
 
   return { panel: resolution?.panel ?? null, choice };
 }
