@@ -55,7 +55,13 @@ it("finishes only the step the caller's own labels name", async () => {
   expect(finishes).toEqual([
     [
       { agentId: "thread-1", labels },
-      { outcome: "done", summary: "Built it", values: { files: ["a.ts"] }, commit: null },
+      {
+        step: null,
+        outcome: "done",
+        summary: "Built it",
+        values: { files: ["a.ts"] },
+        commit: null,
+      },
     ],
   ]);
 });

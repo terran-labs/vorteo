@@ -2101,6 +2101,7 @@ function createToolCatalog(
         agents: agentManager,
         callerAgentId,
         runsCommandsFreely: (agentId) => threadRunsCommandsFreely(agentId),
+        maySendMessages: isPaseoToolEnabled(options.paseoToolPolicy, "send_agent_prompt"),
       }),
       ...(agentManager.previews ? createPreviewTools(agentManager.previews, callerAgentId) : []),
     ]) {

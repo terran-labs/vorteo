@@ -5,7 +5,13 @@ import path from "node:path";
 import type { GraphRunDetail, GraphRunSummary } from "@getpaseo/protocol/graph-runs";
 import type { GraphStatistics, GraphSummary } from "@getpaseo/protocol/graphs";
 
-import { GRAPH_RUN_LABEL, GRAPH_TICKET_LABEL, stepKey, ticketOfLabel } from "./daemon/labels.js";
+import {
+  GRAPH_RUN_LABEL,
+  GRAPH_TICKET_LABEL,
+  stepKey,
+  stepOfKey,
+  ticketOfLabel,
+} from "./daemon/labels.js";
 import { decide, stepAt, type FinishVerdict } from "./engine/decide.js";
 import {
   createRunDriver,
@@ -14,7 +20,7 @@ import {
   type RunDriver,
   type StepToStart,
 } from "./engine/driver.js";
-import type { SavedGraph } from "./graph/schema.js";
+import type { GraphStep, SavedGraph } from "./graph/schema.js";
 import {
   createGraphStore,
   GraphFileDamagedError,
@@ -44,6 +50,7 @@ import {
   type RunRecordStore,
 } from "./record/store.js";
 import {
+  borrowingSteps,
   changeSteps,
   commandSteps,
   createRunPorts,
@@ -106,6 +113,11 @@ export interface RunOutside {
   questions: RunQuestions;
   /** Left out, a run shows what its record says and no more. */
   live?: RunLive;
+  /**
+   * Whether the start of an agent's or an existing thread's step got as far as a thread or a brief
+   * that is still there. A daemon that stopped just then did not write down what the step is tied to.
+   */
+  hasBegun(runId: string, ticket: Ticket, step: GraphStep): Promise<boolean>;
   /** Has every brief that the borrowed thread was given by now written down. */
   noticeBriefs(agentId: string): Promise<void>;
   /** Stops watching and waiting, and reports nothing more. Called before the daemon shuts down. */
@@ -167,6 +179,8 @@ export interface StartRunInput {
    * a shell as the daemon's user, so a run must not hand a thread more than it has.
    */
   callerRunsCommandsFreely: boolean;
+  /** Whether the caller may message other threads. A step by an existing thread does just that. */
+  callerMaySendMessages: boolean;
   /**
    * What the run works on, when only one run on one Host may. The run takes the lock before it
    * starts and gives it back when it ends.
@@ -221,6 +235,8 @@ export interface StepThread {
 }
 
 export interface StepFinish {
+  /** The step's id as its brief gave it. Null when the caller named none. */
+  step: string | null;
   outcome: string;
   summary: string;
   values: StepResult["values"];
@@ -300,6 +316,10 @@ function whyNotStart(graph: SavedGraph, input: StartRunInput): string | null {
   const changes = changeSteps(graph);
   if (changes.length) {
     return `These steps run a change command, which needs the owner's approval of the graph. This Vorteo cannot ask for that yet: ${changes.join(", ")}.`;
+  }
+  const borrowing = borrowingSteps(graph);
+  if (borrowing.length && !input.callerMaySendMessages) {
+    return `An existing thread does these steps, and this thread may not send messages to other threads: ${borrowing.join(", ")}.`;
   }
   const undoable = stepsWithoutDoer(graph);
   if (undoable.length) return `This Vorteo cannot yet do these steps: ${undoable.join(", ")}.`;
@@ -423,6 +443,11 @@ export function createRunService(options: RunServiceOptions): RunService {
   };
   /** Runs that ended with no step left to stop. They have no place in the queue again. */
   const over = new Set<string>();
+  /**
+   * What `hasBegun` said of a start when this daemon first saw it. A start this daemon makes is not
+   * asked about again: the queue remembers who has the turn until the tie is written down.
+   */
+  const begunBefore = new Map<string, Promise<boolean>>();
   const clock = createRunClock({ schedule });
   let closed = false;
 
@@ -462,7 +487,10 @@ export function createRunService(options: RunServiceOptions): RunService {
     },
     async waitForTurn({ run, ticket, step }, signal) {
       const turn = turnNeededBy(step);
-      if (turn) await queue.waitForTurn(stepKey(run.runId, ticket), turn, signal);
+      if (!turn) return;
+      const key = stepKey(run.runId, ticket);
+      const request = { key, turn, isPaused: () => clock.isPaused(run.runId) };
+      await queue.waitForTurn(request, signal);
     },
   };
   const outside = options.outside(report, records.stepDirectory, facts);
@@ -602,38 +630,67 @@ export function createRunService(options: RunServiceOptions): RunService {
       over.add(runId);
       return [];
     }
-    return [...(ended === null ? open : []), ...stopping].flatMap((ticket) => {
+    const places = [...(ended === null ? open : []), ...stopping].map(async (ticket) => {
       const step = stepAt(graph, ticket.place);
       const turn = step && turnNeededBy(step);
-      const begun = moves.find(
+      const start = moves.find(
         (move) => move.move === "about-to-start" && sameTicket(move.ticket, ticket),
       );
-      if (!turn || !begun) return [];
-      const isBegun = stopping.includes(ticket) || linkOf(moves, ticket) !== null;
-      const key = stepKey(runId, ticket);
-      return [{ key, turn, since: begun.at, begun: isBegun, paused: isPaused(moves) }];
+      if (!turn || !start) return [];
+      const begun =
+        stopping.includes(ticket) ||
+        linkOf(moves, ticket) !== null ||
+        (await hadBegun(runId, ticket, step));
+      return [
+        { key: stepKey(runId, ticket), turn, since: start.at, begun, paused: isPaused(moves) },
+      ];
     });
+    return (await Promise.all(places)).flat();
+  }
+
+  function hadBegun(runId: string, ticket: Ticket, step: GraphStep): Promise<boolean> {
+    const key = stepKey(runId, ticket);
+    const known = begunBefore.get(key);
+    if (known) return known;
+    const asked = outside.hasBegun(runId, ticket, step);
+    begunBefore.set(key, asked);
+    // Not known is neither yes nor no, so it is asked again. Nobody gets a turn meanwhile.
+    asked.catch(() => begunBefore.delete(key));
+    return asked;
   }
 
   /**
-   * The step whose brief a borrowed thread was given last. Its labels say nothing about the run:
-   * it was there before, and may be lent to another run next. A brief that still waits in its
-   * queue does not count, so a step finished twice does not finish the next one.
+   * The step a thread may finish. A thread made for a step finishes that one. Any other thread says
+   * which step it means: it may be lent to one run after another, and a call can come late.
    */
-  async function lastBriefOf(agentId: string): Promise<{ runId: string; ticket: Ticket } | null> {
-    await outside.noticeBriefs(agentId);
-    let last: { runId: string; ticket: Ticket; at: string } | null = null;
-    for (const runId of (await records.list()).runs) {
-      const found = await readKnown(runId);
-      for (const move of found?.moves ?? []) {
-        if (move.move !== "brief-received" || (last && move.at < last.at)) continue;
-        const { ticket, at } = move;
-        // The graph and not the link: after a crash the tie may not be written down yet.
-        const doer = found && stepAt(found.graph, ticket.place)?.doer;
-        if (doer?.by === "existing-thread" && doer.thread === agentId) last = { runId, ticket, at };
-      }
+  async function stepToFinish(
+    { agentId, labels }: StepThread,
+    named: string | null,
+  ): Promise<{ runId: string; ticket: Ticket } | { refusal: string }> {
+    const runId = labels[GRAPH_RUN_LABEL];
+    const ticket = ticketOfLabel(labels[GRAPH_TICKET_LABEL]);
+    if (runId && ticket) {
+      const isOwn = named === null || named === stepKey(runId, ticket);
+      return isOwn ? { runId, ticket } : { refusal: "This thread was made for another step." };
     }
-    return last;
+    if (named === null) {
+      return {
+        refusal:
+          "This thread was not made for a step. If a run asked it to do one, give the step id from that brief.",
+      };
+    }
+    const asked = stepOfKey(named);
+    if (!asked) return { refusal: `"${named}" is not a step id. Copy it from the brief.` };
+    await outside.noticeBriefs(agentId);
+    const found = await readKnown(asked.runId);
+    const doer = found && stepAt(found.graph, asked.ticket.place)?.doer;
+    if (!found || doer?.by !== "existing-thread" || doer.thread !== agentId) {
+      return { refusal: "No run asked this thread to do that step." };
+    }
+    if (isBriefed(found.moves, asked.ticket)) return asked;
+    return {
+      refusal: "Vorteo has not seen the brief of that step reach this thread yet. Try again soon.",
+    };
   }
 
   async function readRun(runId: string) {
@@ -975,16 +1032,9 @@ export function createRunService(options: RunServiceOptions): RunService {
 
     async finishStep(thread, finish) {
       if (closed) return { kind: "refused", reason: SHUTTING_DOWN };
-      const labelled = {
-        runId: thread.labels[GRAPH_RUN_LABEL],
-        ticket: ticketOfLabel(thread.labels[GRAPH_TICKET_LABEL]),
-      };
-      const { runId, ticket } = labelled.runId
-        ? labelled
-        : ((await lastBriefOf(thread.agentId)) ?? labelled);
-      if (!runId || !ticket) {
-        return { kind: "refused", reason: "This thread is not doing a step of a run." };
-      }
+      const step = await stepToFinish(thread, finish.step);
+      if ("refusal" in step) return { kind: "refused", reason: step.refusal };
+      const { runId, ticket } = step;
       const record = await readRun(runId);
       if (!record) return { kind: "refused", reason: "The run of this step no longer exists." };
       // The labels are the daemon's own. The record must agree with them once it knows the thread.

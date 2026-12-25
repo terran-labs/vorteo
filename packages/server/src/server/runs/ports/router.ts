@@ -54,6 +54,11 @@ export function stepsWithoutDoer(graph: SavedGraph): string[] {
   return stepNames(graph, (step) => !doerNameOf(step));
 }
 
+/** The steps of a graph that an existing thread does, by name. */
+export function borrowingSteps(graph: SavedGraph): string[] {
+  return stepNames(graph, (step) => step.doer.by === "existing-thread");
+}
+
 /** The steps of a graph that run a command, by name. */
 export function commandSteps(graph: SavedGraph): string[] {
   return stepNames(graph, (step) => step.doer.by === "command");

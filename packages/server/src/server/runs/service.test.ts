@@ -45,6 +45,10 @@ interface Daemon {
   questions: string[];
   later: (() => void)[];
   waits: number[];
+  /** Starts of an agent's step that made their thread. Each daemon may be given the last one's. */
+  threads: Set<string>;
+  /** The step's thread is made, and nothing more comes of the start in this daemon. */
+  hangs: boolean;
 }
 
 let home: string;
@@ -73,6 +77,8 @@ function boot(claims?: WorkClaims): Daemon {
     questions: [],
     later: [],
     waits: [],
+    threads: new Set(),
+    hangs: false,
   } as unknown as Daemon;
   const doer = (link: (start: StepToStart) => ReturnType<DoerPort["start"]>): DoerPort => ({
     start(start) {
@@ -110,6 +116,8 @@ function boot(claims?: WorkClaims): Daemon {
               const stopped = new AbortController();
               beginning.set(stepKey(start.run.runId, start.ticket), stopped);
               await facts.waitForTurn(start, stopped.signal);
+              daemon.threads.add(stepKey(start.run.runId, start.ticket));
+              if (daemon.hangs) await new Promise<never>(() => {});
               return agent.start(start);
             },
             async stop({ run, ticket }) {
@@ -137,6 +145,7 @@ function boot(claims?: WorkClaims): Daemon {
           },
           async runEnded() {},
         },
+        hasBegun: async (runId, ticket) => daemon.threads.has(stepKey(runId, ticket)),
         async noticeBriefs() {},
         async close() {
           daemon.closed += 1;
@@ -177,8 +186,9 @@ const START = {
   directory: os.tmpdir(),
   callerDirectory: os.tmpdir(),
   callerRunsCommandsFreely: true,
+  callerMaySendMessages: true,
 };
-const DONE = { outcome: "done", summary: "Built it.", values: {}, commit: null };
+const DONE = { step: null, outcome: "done", summary: "Built it.", values: {}, commit: null };
 
 it("runs a saved graph from a thread's call to its end, and across a daemon restart", async () => {
   const first = boot();
@@ -502,6 +512,50 @@ it("lets one step at a time use a profile, across runs, a restart and a stop", a
   expect([...first.problems, ...second.problems]).toEqual([]);
 });
 
+it("gives a turn back after a restart to the step whose thread was made but not written down", async () => {
+  const doer = { by: "agent-profile", profile: "database", oneAtATime: true };
+  const first = boot();
+  await first.service.saveGraph({
+    ...DRAFT,
+    id: "load",
+    items: [{ kind: "step", name: "Load", doer }],
+  });
+  const starter = { kind: "thread", agentId: STARTER.agentId } as const;
+  const runIds: string[] = [];
+  for (const runKey of ["working", "older", "newer"]) {
+    clock += 1;
+    const verdict = await first.service.startRun({ ...START, graphId: "load", runKey });
+    if (verdict.kind !== "started") throw new Error(verdict.kind);
+    runIds.push(verdict.runId);
+    await expect
+      .poll(async () => (await first.service.viewRun(verdict.runId, STARTER))?.atWork.length)
+      .toBe(1);
+  }
+  const [, older, newer] = runIds;
+  await started(first, "Load");
+  // The older run is paused, so the turn goes to the newer one, whose thread is made.
+  await first.service.pauseRun(older, starter);
+  first.hangs = true;
+  await first.service.finishStep(threadOf(first.starts[0]), DONE);
+  await expect.poll(() => first.threads.size).toBe(2);
+  await first.service.resumeRun(older, starter);
+  await first.service.close();
+
+  // What that daemon knew of the turn is gone, and the older run is first in the records.
+  const second = boot();
+  second.threads = first.threads;
+  await second.service.recover();
+  const load = await started(second, "Load");
+  expect(load.run.runId).toBe(newer);
+  expect((await second.service.viewRun(older, STARTER))?.atWork[0]).toMatchObject({
+    waitsBehind: 1,
+    link: null,
+  });
+  await second.service.finishStep(threadOf(load), DONE);
+  await expect.poll(() => second.starts.map((step) => step.run.runId)).toEqual([newer, older]);
+  expect([...first.problems, ...second.problems]).toEqual([]);
+});
+
 it("ties an existing thread to its step by the record, and lends it to one step at a time", async () => {
   const installer: StepThread = { agentId: "installer", labels: {} };
   const items = [
@@ -509,32 +563,45 @@ it("ties an existing thread to its step by the record, and lends it to one step 
   ];
   const first = boot();
   await first.service.saveGraph({ ...DRAFT, id: "install", items });
+  // A run may not write to a thread that its starter may not write to.
+  const mute = { ...START, graphId: "install", runKey: "mute", callerMaySendMessages: false };
+  expect(await first.service.startRun(mute)).toMatchObject({ kind: "refused" });
   for (const runKey of ["one", "two"]) {
     clock += 1;
     await first.service.startRun({ ...START, graphId: "install", runKey });
     await started(first, "Install");
   }
   const one = first.starts[0];
+  const finishOf = ({ run, ticket }: StepToStart) => ({
+    ...DONE,
+    step: stepKey(run.runId, ticket),
+  });
   expect(first.starts).toHaveLength(1);
   // Its brief still waits behind the thread's other work, so nothing it says is about the step.
-  expect((await first.service.finishStep(installer, DONE)).kind).toBe("refused");
+  expect((await first.service.finishStep(installer, finishOf(one))).kind).toBe("refused");
   await first.report.briefReceived(one.run.runId, one.ticket);
   await first.service.close();
 
   const second = boot();
   await second.service.recover();
   expect(second.checks).toEqual(["Install"]);
-  expect(await second.service.finishStep(installer, DONE)).toEqual({ kind: "accepted" });
+  // A thread that does steps of many runs says which one it finishes, and only its own.
+  expect((await second.service.finishStep(installer, DONE)).kind).toBe("refused");
+  const other: StepThread = { agentId: "other", labels: {} };
+  expect((await second.service.finishStep(other, finishOf(one))).kind).toBe("refused");
+  expect(await second.service.finishStep(installer, finishOf(one))).toEqual({ kind: "accepted" });
   const two = await started(second, "Install");
   expect(two.run.runId).not.toBe(one.run.runId);
-  // Said twice in the same turn, while the next brief waits: the next step is not finished by it.
-  expect(await second.service.finishStep(installer, DONE)).toEqual({
+  // The clock was set back, so the times in the records no longer tell which brief came last.
+  clock -= 60_000;
+  await second.report.briefReceived(two.run.runId, two.ticket);
+  // The first call again, after the thread took the next brief: that step is not finished by it.
+  expect(await second.service.finishStep(installer, finishOf(one))).toEqual({
     kind: "already",
     outcome: "done",
   });
-  clock += 1;
-  await second.report.briefReceived(two.run.runId, two.ticket);
-  expect(await second.service.finishStep(installer, DONE)).toEqual({ kind: "accepted" });
+  expect((await second.service.viewRun(two.run.runId, installer))?.ended).toBeNull();
+  expect(await second.service.finishStep(installer, finishOf(two))).toEqual({ kind: "accepted" });
   await expect
     .poll(async () => (await second.service.viewRun(two.run.runId, installer))?.ended)
     .toBe("Done");

@@ -19,6 +19,13 @@ export function stepKey(runId: string, ticket: Ticket): string {
   return `${runId}/${ticketLabel(ticket)}`;
 }
 
+/** The start that `stepKey` named. Null for any other text. */
+export function stepOfKey(key: string): { runId: string; ticket: Ticket } | null {
+  const slash = key.indexOf("/");
+  const ticket = ticketOfLabel(key.slice(slash + 1));
+  return slash > 0 && ticket ? { runId: key.slice(0, slash), ticket } : null;
+}
+
 /** The id of a message about a step. The same message made again after a crash has the same id. */
 export function stepMessageId(runId: string, ticket: Ticket, part: string): string {
   return `graph-run:${stepKey(runId, ticket)}:${part}`;

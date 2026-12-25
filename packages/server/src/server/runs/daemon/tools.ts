@@ -39,6 +39,8 @@ export interface GraphRunToolsOptions {
   agents: { getAgent(agentId: string): CallingThread | null };
   /** Whether that thread already runs any command without asking. Absent means no thread does. */
   runsCommandsFreely?: (agentId: string) => boolean;
+  /** Whether the caller may use `send_agent_prompt`. Absent means that it may not. */
+  maySendMessages?: boolean;
   callerAgentId?: string;
 }
 
@@ -91,6 +93,7 @@ const CONTROL_STATUS: Record<RunControl, { done: string; already: string }> = {
 };
 
 const finishStepInput = z.strictObject({
+  step: z.string().trim().min(1).optional().describe("The step id, when your brief gives one."),
   outcome: z.string().trim().min(1).describe("One of the outcomes your brief lists."),
   summary: z.string().trim().min(1).describe("What you did and what the next step must know."),
   values: z
@@ -185,6 +188,7 @@ export function createGraphRunTools({
   agents,
   callerAgentId,
   runsCommandsFreely,
+  maySendMessages = false,
 }: GraphRunToolsOptions): PaseoToolDefinition[] {
   if (!runs) return [];
   function requireCaller(): CallingThread {
@@ -241,6 +245,7 @@ export function createGraphRunTools({
           directory: directory ?? caller.cwd,
           callerDirectory: caller.cwd,
           callerRunsCommandsFreely: runsCommandsFreely?.(caller.id) === true,
+          callerMaySendMessages: maySendMessages,
         });
         if (verdict.kind === "refused") {
           return result({ status: "refused", message: verdict.reason });
@@ -289,10 +294,16 @@ export function createGraphRunTools({
       inputSchema: finishStepInput,
       handler: async (input) => {
         const caller = requireCaller();
-        const { outcome, summary, values, commit } = finishStepInput.parse(input);
+        const { step, outcome, summary, values, commit } = finishStepInput.parse(input);
         const verdict = await runs.finishStep(
           { agentId: caller.id, labels: caller.labels },
-          { outcome, summary, values: parseValues(values), commit: commit ?? null },
+          {
+            step: step ?? null,
+            outcome,
+            summary,
+            values: parseValues(values),
+            commit: commit ?? null,
+          },
         );
         return result(finishReply(verdict, outcome));
       },

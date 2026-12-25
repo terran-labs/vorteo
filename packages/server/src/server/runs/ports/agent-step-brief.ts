@@ -1,3 +1,4 @@
+import { stepKey } from "../daemon/labels.js";
 import type { SideWithoutResult } from "../engine/decide.js";
 import type { StepToStart, StopReason } from "../engine/driver.js";
 import type { StepResult } from "../record/moves.js";
@@ -53,9 +54,17 @@ function earlierWork({ given }: StepToStart): string[] {
   return parts;
 }
 
-function howToFinish({ step, given }: StepToStart): string {
+/** Null for a thread made for the step. A borrowed one may do many, so it says which it finishes. */
+function idToGive({ run, ticket, step }: StepToStart): string | null {
+  return step.doer.by === "existing-thread" ? stepKey(run.runId, ticket) : null;
+}
+
+function howToFinish(start: StepToStart): string {
+  const { step, given } = start;
+  const id = idToGive(start);
   const lines = [
     "When the step is done, call the finish_step tool exactly once, with:",
+    ...(id ? [`- step: ${JSON.stringify(id)}. It says which step you finish.`] : []),
     `- outcome: one of ${quotedList(given.outcomes)}. Pick the one that is true.`,
     "- summary: what you did, and what the next step needs to know. The next step sees only this.",
   ];
@@ -117,10 +126,12 @@ export function borrowedStopNotice(stepName: string, why: StopReason): string {
   ].join("\n");
 }
 
-export function stepReminder({ step, given }: StepToStart, isLast: boolean): string {
+export function stepReminder(start: StepToStart, isLast: boolean): string {
+  const { step, given } = start;
+  const id = idToGive(start);
   const lines = [
     `Your step ${JSON.stringify(step.name)} is still open. The run is waiting for it.`,
-    `If the step is done, call finish_step now. The outcome is one of ${quotedList(given.outcomes)}.`,
+    `If the step is done, call finish_step now${id ? `, with step ${JSON.stringify(id)}` : ""}. The outcome is one of ${quotedList(given.outcomes)}.`,
     "If it is not done, carry on, and call finish_step when it is.",
     "If something stands in the way, say what it is.",
   ];

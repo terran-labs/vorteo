@@ -13,6 +13,7 @@ export interface RunClock {
    */
   whileGoing<T>(runId: string, work: (paused: AbortSignal) => Promise<T>): Promise<T>;
   setPaused(runId: string, paused: boolean): void;
+  isPaused(runId: string): boolean;
 }
 
 export interface RunClockOptions {
@@ -64,6 +65,7 @@ export function createRunClock({
   }
 
   return {
+    isPaused: (runId) => paused.has(runId),
     schedule(delayMs, expire, runId) {
       const timer: RunTimer = { runId, leftMs: delayMs, expire, halt: noop };
       timers.add(timer);

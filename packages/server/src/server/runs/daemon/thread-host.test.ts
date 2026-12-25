@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 
 import { createTestLogger } from "../../../test-utils/test-logger.js";
+import type { ProviderPaseoToolsPolicy } from "@getpaseo/protocol/provider-config";
 import { AgentManager } from "../../agent/agent-manager.js";
 import type { AgentSessionConfig } from "../../agent/agent-sdk-types.js";
 import { AgentStorage } from "../../agent/agent-storage.js";
@@ -17,6 +18,7 @@ import { createProviderSnapshotManagerStub } from "../../test-utils/session-stub
 import type { StepToStart } from "../engine/driver.js";
 import { createAgentStepPort, type Delivery } from "../ports/agent-step.js";
 import { createRunClock } from "../ports/run-clock.js";
+import { createBorrowedThreadPort } from "../ports/borrowed-thread.js";
 import { createBorrowedThreadHost } from "./borrowed-thread-host.js";
 import { createThreadHost, type ThreadHostOptions } from "./thread-host.js";
 
@@ -28,6 +30,7 @@ async function setup(options: {
   beforeReopen?: () => Promise<void>;
   /** The provider finds its session stale at this start of a turn, counted from one. */
   staleStart?: number;
+  toolPolicy?: () => ProviderPaseoToolsPolicy | undefined;
 }) {
   const root = await mkdtemp(join(tmpdir(), "thread-host-"));
   const agentStorage = new AgentStorage(join(root, "agents"), logger);
@@ -47,6 +50,7 @@ async function setup(options: {
     },
     registry: agentStorage,
     logger,
+    resolvePaseoToolPolicy: options.toolPolicy,
   });
   onTestFinished(async () => {
     for (const { id } of agentManager.listAgents()) await agentManager.closeAgent(id);
@@ -292,8 +296,9 @@ it("still sees a manual stop the daemon wrote down once the thread is unloaded",
   expect(await host.look(agentId)).toEqual({ kind: "held", why: "stopped" });
 });
 
-it("puts a brief in an existing thread's own queue once, and takes it out while it waits", async () => {
-  const { agentManager, agentStorage, agentId, host, message, prompts, root } = await setup({});
+async function setupLending(options: Parameters<typeof setup>[0] = {}) {
+  const made = await setup(options);
+  const { agentManager, agentStorage, host, root } = made;
   const attachments = new QueueAttachmentStore(root);
   const queue = new MessageQueueService(new MessageQueueStore(join(root, "queues")), attachments);
   agentManager.setMessageQueueControl(queue);
@@ -305,11 +310,26 @@ it("puts a brief in an existing thread's own queue once, and takes it out while 
     logger,
     serverId: "server",
   });
-  expect(await borrowed.whyNot(agentId)).toBeNull();
-  expect(await borrowed.whyNot("elsewhere")).toContain("no thread");
+  return { ...made, attachments, queue, borrowed };
+}
 
-  expect(await borrowed.queue(message)).toBe(true);
-  expect(await borrowed.queue(message)).toBe(true);
+it("puts a brief in an existing thread's own queue once, and takes it out while it waits", async () => {
+  const lending = await setupLending();
+  const { agentManager, agentStorage, agentId, message, prompts, attachments, queue, borrowed } =
+    lending;
+  const { signal } = new AbortController();
+  expect(await borrowed.whyNot(agentId, agentId)).toBeNull();
+  expect(await borrowed.whyNot("elsewhere", agentId)).toContain("no thread");
+
+  // Called off, or paused, while the queue is still being read: it is not put there after all.
+  const cut = new AbortController();
+  const late = expect(borrowed.queue(message, cut.signal)).rejects.toThrow("paused");
+  cut.abort(new Error("paused"));
+  await late;
+  expect((await queue.read(agentId)).items).toEqual([]);
+
+  expect(await borrowed.queue(message, signal)).toBe("waiting");
+  expect(await borrowed.queue(message, signal)).toBe("waiting");
   expect((await queue.read(agentId)).items).toHaveLength(1);
   expect(await borrowed.withdraw(agentId, message.messageId)).toBe(true);
   expect(await borrowed.placeOf(agentId, message.messageId)).toBe("absent");
@@ -317,11 +337,112 @@ it("puts a brief in an existing thread's own queue once, and takes it out while 
   await queue.startDelivery(
     createAgentQueueDelivery({ attachments, agentManager, agentStorage, logger }),
   );
-  await borrowed.queue({ ...message, messageId: "next" });
+  await borrowed.queue({ ...message, messageId: "next" }, signal);
   await vi.waitFor(async () => expect(await borrowed.placeOf(agentId, "next")).toBe("given"));
   expect(await borrowed.withdraw(agentId, "next")).toBe(false);
   // Only the second brief reached the thread, and as another agent's words, not the owner's.
   expect(prompts).toHaveLength(1);
   expect(JSON.stringify(prompts[0])).toContain("agent-message");
   await vi.waitFor(() => expect(agentManager.hasInFlightRun(agentId)).toBe(false));
+});
+
+it("borrows no thread for a starter that may not send messages, loaded or not", async () => {
+  let policy: ProviderPaseoToolsPolicy | undefined = { disabledTools: ["send_agent_prompt"] };
+  const { agentManager, agentId, borrowed } = await setupLending({ toolPolicy: () => policy });
+  expect(await borrowed.whyNot(agentId, agentId)).toContain("may not send messages");
+
+  // After a restart the starter may not be loaded when its run gets to the step.
+  await agentManager.closeAgent(agentId);
+  expect(await borrowed.whyNot(agentId, agentId)).toContain("may not send messages");
+  policy = undefined;
+  expect(await borrowed.whyNot(agentId, agentId)).toBeNull();
+});
+
+function stepFor(thread: string, startedBy: string, runId: string): StepToStart {
+  return {
+    run: {
+      format: 1,
+      runId,
+      startedAt: "2026-12-24T00:00:00.000Z",
+      request: "Ship the button",
+      directory: "/work",
+      fromCommit: null,
+      startedBy: { agentId: startedBy },
+      inner: null,
+      graph: { id: "install", version: 1 },
+      spendingLimitTokens: null,
+    },
+    ticket: { place: "0", try: 1, attempt: 1 },
+    step: {
+      kind: "step",
+      name: "Install",
+      brief: "Install the build.",
+      doer: { by: "existing-thread", thread },
+      outcomes: [],
+      again: [],
+      timeLimitMinutes: null,
+      gives: [],
+    },
+    given: { lastResults: [], sidesWithout: [], againResult: null, values: {}, outcomes: ["done"] },
+  };
+}
+
+it("never delivers a stopped brief that was on its way, and fails a step whose brief was refused", async () => {
+  const { agentId, queue, borrowed } = await setupLending();
+  const troubles: string[] = [];
+  const clock = createRunClock({ schedule: () => () => {} });
+  const port = createBorrowedThreadPort({
+    host: borrowed,
+    report: {
+      async briefReceived() {},
+      async trouble(_runId, _ticket, outcome, summary) {
+        troubles.push(`${outcome}: ${summary}`);
+      },
+    },
+    isOpen: async () => true,
+    waitForTurn: async () => {},
+    onError(_runId, error) {
+      throw error;
+    },
+    schedule: clock.schedule,
+    whileGoing: clock.whileGoing,
+  });
+  onTestFinished(() => port.close());
+
+  const sending = Promise.withResolvers<void>();
+  const admitted = Promise.withResolvers<void>();
+  const sent: string[] = [];
+  let isRefused = false;
+  await queue.startDelivery({
+    prepare: async () => true,
+    async load({ id }) {
+      if (isRefused) throw new Error("The provider is not signed in.");
+      sent.push(id);
+      sending.resolve();
+      await admitted.promise;
+      return "";
+    },
+    // The thread takes nothing just now, so the message goes back to its queue.
+    start: () => null,
+    failed() {},
+  });
+  const stopped = stepFor(agentId, agentId, "run-1");
+  const link = await port.start(stopped);
+  await sending.promise;
+  let isStopMade = false;
+  const stop = port.stop({ ...stopped, link, why: "stop" }).then(() => (isStopMade = true));
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(isStopMade).toBe(false);
+  admitted.resolve();
+  await stop;
+  queue.wake(agentId);
+  expect((await queue.read(agentId)).items).toEqual([]);
+  expect(sent).toHaveLength(1);
+
+  isRefused = true;
+  await port.start(stepFor(agentId, agentId, "run-2"));
+  await vi.waitFor(() =>
+    expect(troubles).toEqual(["failed: The step's brief could not be delivered to the thread."]),
+  );
+  expect((await queue.read(agentId)).items).toEqual([]);
 });

@@ -6033,6 +6033,18 @@ export class AgentManager {
     return this.paseoToolPolicies.get(agentId);
   }
 
+  /** The same for a thread that may not be loaded: then the policy it would be loaded with. */
+  async toolPolicyOf(agentId: string): Promise<ProviderPaseoToolsPolicy | undefined> {
+    if (this.agents.has(agentId) && this.paseoToolPolicies.has(agentId)) {
+      return this.paseoToolPolicies.get(agentId);
+    }
+    const record = await this.registry?.get(agentId);
+    if (!record || !this.paseoToolsEnabled || record.config?.toolAccess === "none") {
+      return { enabled: false };
+    }
+    return this.resolvePaseoToolPolicy(record.provider);
+  }
+
   /**
    * Capability token the daemon's own MCP clients must present to the Agent MCP
    * endpoint when a daemon password is configured. Read by the per-client

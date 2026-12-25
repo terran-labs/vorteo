@@ -4,7 +4,8 @@ import { scheduleTimeout, type Schedule } from "./schedule.js";
 /**
  * Lets one step at a time use something that two steps must not use at once. Nothing about the
  * queue is stored: who is in it, and in which order, is read from the records of the runs each
- * time. So a restart finds the same queue, and a step that was stopped is no longer in it.
+ * time. So a restart finds the same queue, and a step that was stopped is no longer in it. Who had
+ * the turn is found by what it began: a thread or a brief that outlives the daemon.
  */
 
 /** What the step takes a turn at, or null when it needs none. */
@@ -22,15 +23,25 @@ export interface PlaceInQueue {
   turn: string;
   /** When the start was written down. */
   since: string;
-  /** Tied to a thread, or still to be stopped. It has the turn, whatever the order says. */
+  /**
+   * Tied to a thread, still to be stopped, or found to have begun before a restart. It has the
+   * turn, whatever the order says.
+   */
   begun: boolean;
   /** Its run is paused. Until that ends it takes no turn, and others that wait go before it. */
   paused: boolean;
 }
 
+export interface TurnRequest {
+  key: string;
+  turn: string;
+  /** Whether the step's run is paused at this moment. The records are always read a little late. */
+  isPaused(): boolean;
+}
+
 export interface StepQueue {
   /** Resolves once the step has the turn. Throws the signal's reason when it is called off. */
-  waitForTurn(key: string, turn: string, signal: AbortSignal): Promise<void>;
+  waitForTurn(request: TurnRequest, signal: AbortSignal): Promise<void>;
   /** Something was written that may have freed a turn. */
   recheck(): void;
 }
@@ -54,7 +65,7 @@ function isBefore(left: PlaceInQueue, right: PlaceInQueue): boolean {
 /** The starts that have the turn this one waits for, or get it sooner. */
 export function placesAhead(places: PlaceInQueue[], key: string): PlaceInQueue[] {
   const own = places.find((place) => place.key === key);
-  if (!own) return [];
+  if (!own || own.begun) return [];
   return places.filter(
     (place) =>
       place.key !== key &&
@@ -76,23 +87,27 @@ export function createStepQueue({
   const waiting = new Set<() => void>();
   let looking: Promise<unknown> = Promise.resolve();
 
-  async function takeTurn(key: string, turn: string): Promise<boolean> {
+  async function takeTurn({ key, turn, isPaused }: TurnRequest): Promise<boolean> {
     const queue = await places();
     const own = queue.find((place) => place.key === key);
-    // Closed meanwhile, and the stop that closed it also calls off the wait. Or its run is paused.
-    if (!own || own.paused) return false;
+    // Closed meanwhile, and the stop that closed it also calls off the wait. Or its run is paused,
+    // perhaps since the records were read. A turn it had and did not use is free for others.
+    if (!own || own.paused || isPaused()) {
+      if (given.get(turn) === key) given.delete(turn);
+      return false;
+    }
     const holder = given.get(turn);
-    const isHeld = holder !== key && queue.some((place) => place.key === holder);
+    const isHeld = !own.begun && holder !== key && queue.some((place) => place.key === holder);
     if (isHeld || placesAhead(queue, key).length) return false;
     given.set(turn, key);
     return true;
   }
 
   /** One look at a time, so two steps cannot both be told that they are first. */
-  function look(key: string, turn: string): Promise<boolean> {
+  function look(request: TurnRequest): Promise<boolean> {
     const result = looking.then(async () => {
       try {
-        return await takeTurn(key, turn);
+        return await takeTurn(request);
       } catch (error) {
         onProblem(error);
         return false;
@@ -121,13 +136,13 @@ export function createStepQueue({
   }
 
   return {
-    async waitForTurn(key, turn, signal) {
+    async waitForTurn(request, signal) {
       for (;;) {
         signal.throwIfAborted();
         // Listened for before the look, so a change during the look is not missed.
         const change = nextChange(signal);
         try {
-          if (await look(key, turn)) return;
+          if (await look(request)) return;
           await change.heard;
         } finally {
           change.forget();

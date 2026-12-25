@@ -3,9 +3,14 @@ import { expect, it } from "vitest";
 import { createStepQueue, type PlaceInQueue } from "./step-queue.js";
 
 const TURN = "profile:database";
+const { signal } = new AbortController();
 
 function place(key: string, since: string, paused = false): PlaceInQueue {
   return { key, turn: TURN, since, begun: false, paused };
+}
+
+function request(key: string, isPaused = () => false) {
+  return { key, turn: TURN, isPaused };
 }
 
 it("does not give a turn away again before the step that has it is tied to its thread", async () => {
@@ -20,13 +25,12 @@ it("does not give a turn away again before the step that has it is tied to its t
     onProblem: (error) => problems.push(error),
     schedule: () => () => {},
   });
-  const { signal } = new AbortController();
-  await queue.waitForTurn("second", TURN, signal);
+  await queue.waitForTurn(request("second"), signal);
 
   // Its start carries an earlier time, and reached the disk only after the look above.
   places = [place("first", "2026-01-02T03:04:05.000Z"), ...places];
   let hasTurn = false;
-  const first = queue.waitForTurn("first", TURN, signal).then(() => (hasTurn = true));
+  const first = queue.waitForTurn(request("first"), signal).then(() => (hasTurn = true));
   await new Promise((resolve) => setImmediate(resolve));
   expect(hasTurn).toBe(false);
 
@@ -52,10 +56,9 @@ it("passes over a paused run, and gives it its place back when it goes on", asyn
     onProblem: () => {},
     schedule: () => () => {},
   });
-  const { signal } = new AbortController();
   const turns: string[] = [];
   for (const { key } of places) {
-    void queue.waitForTurn(key, TURN, signal).then(() => turns.push(key));
+    void queue.waitForTurn(request(key), signal).then(() => turns.push(key));
   }
   await expect.poll(() => turns).toEqual(["last"]);
 
@@ -63,4 +66,33 @@ it("passes over a paused run, and gives it its place back when it goes on", asyn
   places = [place("paused", older), place("next", newer)];
   queue.recheck();
   await expect.poll(() => turns).toEqual(["last", "paused"]);
+});
+
+it("gives no turn to a run that is paused while the records are read", async () => {
+  const read = Promise.withResolvers<void>();
+  const places = [
+    place("paused", "2026-01-02T03:04:05.000Z"),
+    place("next", "2026-01-02T03:04:06.000Z"),
+  ];
+  const queue = createStepQueue({
+    async places() {
+      const found = structuredClone(places);
+      await read.promise;
+      return found;
+    },
+    onProblem: () => {},
+    schedule: () => () => {},
+  });
+  let isPaused = false;
+  const turns: string[] = [];
+  const first = queue.waitForTurn(
+    request("paused", () => isPaused),
+    signal,
+  );
+  void first.then(() => turns.push("paused"));
+  isPaused = true;
+  places[0].paused = true;
+  read.resolve();
+  await queue.waitForTurn(request("next"), signal);
+  expect(turns).toEqual([]);
 });

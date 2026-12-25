@@ -6,6 +6,7 @@ import {
   createBorrowedThreadPort,
   type BorrowedThreadHost,
   type MessagePlace,
+  type ThreadChange,
 } from "./borrowed-thread.js";
 import { createRunClock } from "./run-clock.js";
 
@@ -45,9 +46,14 @@ class FakeThread implements BorrowedThreadHost {
   readonly told: string[] = [];
   state: ThreadState = { kind: "idle" };
   refusal: string | null = null;
-  /** The next look waits here. */
+  /** The next look waits here, and the next message on its way to the queue there. */
   looking: Promise<void> = Promise.resolve();
-  changed: (what: "queue" | "turn ended") => void = () => {};
+  queueing: Promise<void> = Promise.resolve();
+  private readonly listeners = new Set<(what: ThreadChange) => void>();
+
+  changed(what: ThreadChange): void {
+    for (const listener of this.listeners) listener(what);
+  }
 
   /** The thread's turn is over, and it takes the next message. */
   take(part: string): void {
@@ -57,18 +63,20 @@ class FakeThread implements BorrowedThreadHost {
   async whyNot() {
     return this.refusal;
   }
-  async queue(message: ThreadMessage) {
+  async queue(message: ThreadMessage, signal: AbortSignal) {
     const known = this.places.get(message.messageId);
-    if (known) return known === "waiting";
+    if (known) return known;
+    await this.queueing;
+    signal.throwIfAborted();
     this.places.set(message.messageId, "waiting");
     this.queued.push(message);
-    return true;
+    return "waiting" as const;
   }
   async placeOf(_agentId: string, messageId: string) {
     return this.places.get(messageId) ?? "absent";
   }
   async withdraw(_agentId: string, messageId: string) {
-    if (this.places.get(messageId) !== "waiting") return false;
+    if (!["waiting", "unsure", "failed"].includes(this.places.get(messageId) ?? "")) return false;
     this.places.set(messageId, "absent");
     return true;
   }
@@ -79,11 +87,9 @@ class FakeThread implements BorrowedThreadHost {
     await this.looking;
     return this.state;
   }
-  watch(_agentId: string, onChange: (what: "queue" | "turn ended") => void) {
-    this.changed = onChange;
-    return () => {
-      this.changed = () => {};
-    };
+  watch(_agentId: string, onChange: (what: ThreadChange) => void) {
+    this.listeners.add(onChange);
+    return () => this.listeners.delete(onChange);
   }
 }
 
@@ -114,15 +120,17 @@ function boot(host: FakeThread) {
       },
     },
     isOpen: async () => true,
-    waitForTurn: async () => {},
+    async waitForTurn({ run }) {
+      while (clock.isPaused(run.runId)) await settle();
+    },
     onError(_runId, error) {
       throw error;
     },
     schedule: clock.schedule,
     whileGoing: clock.whileGoing,
   });
-  async function endTurn(): Promise<void> {
-    host.changed("turn ended");
+  async function endTurn(end: ThreadChange = "ended"): Promise<void> {
+    host.changed(end);
     const [next] = [...timers].sort((left, right) => left.delayMs - right.delayMs);
     timers.delete(next);
     next.work();
@@ -163,17 +171,17 @@ it("gives a thread one brief across a restart, and reminds it twice before the s
   expect(second.timers.size).toBe(0);
 });
 
-it("holds back a reminder when the run is paused while the thread is looked at", async () => {
+it.each(["looking", "queueing"] as const)("holds back a reminder paused while %s", async (at) => {
   const thread = new FakeThread();
   const { port, reports, timers, clock, endTurn } = boot(thread);
   await port.start(install);
   thread.take("brief");
   await settle();
-  const looked = Promise.withResolvers<void>();
-  thread.looking = looked.promise;
+  const reached = Promise.withResolvers<void>();
+  thread[at] = reached.promise;
   await endTurn();
   clock.setPaused(install.run.runId, true);
-  looked.resolve();
+  reached.resolve();
   await settle();
   expect(thread.queued).toHaveLength(1);
   expect(timers.size).toBe(0);
@@ -183,6 +191,37 @@ it("holds back a reminder when the run is paused while the thread is looked at",
   const next = [...timers].find(({ delayMs }) => delayMs === 5_000);
   next?.work();
   await settle();
+  expect(thread.queued.at(-1)?.messageId).toContain("reminder-1");
+  expect(reports).toEqual(["brief received"]);
+});
+
+it("queues no brief for a run that is paused just before, and does so at Resume", async () => {
+  const thread = new FakeThread();
+  const { port, clock } = boot(thread);
+  const queueing = Promise.withResolvers<void>();
+  thread.queueing = queueing.promise;
+  const started = port.start(install);
+  await settle();
+  clock.setPaused(install.run.runId, true);
+  queueing.resolve();
+  await settle();
+  expect(thread.queued).toEqual([]);
+  clock.setPaused(install.run.runId, false);
+  expect(await started).toEqual(link);
+  expect(thread.queued).toHaveLength(1);
+});
+
+it("leaves a thread that somebody stopped alone until it has had another turn", async () => {
+  const thread = new FakeThread();
+  const { port, reports, endTurn } = boot(thread);
+  await port.start(install);
+  thread.take("brief");
+  await settle();
+  await endTurn("stopped");
+  // A look much later finds the thread at rest, and still asks nothing of it.
+  await endTurn("queue");
+  expect(thread.queued).toHaveLength(1);
+  await endTurn();
   expect(thread.queued.at(-1)?.messageId).toContain("reminder-1");
   expect(reports).toEqual(["brief received"]);
 });
@@ -202,6 +241,12 @@ it("takes back a brief that still waits, and only tells a thread that already ha
   await late.port.stop({ ...install, link, why: "stop" });
   expect(working.told).toHaveLength(1);
   expect(working.told[0]).toContain("no longer needed");
+  // A usage limit ended that turn before it did anything, so the brief went back to the queue.
+  working.changed("ended");
+  working.places.set("graph-run:run-1/0/1/1:brief", "waiting");
+  working.changed("queue");
+  await settle();
+  expect([...working.places.values()]).toEqual(["absent"]);
   expect([...early.timers, ...late.timers]).toEqual([]);
 });
 

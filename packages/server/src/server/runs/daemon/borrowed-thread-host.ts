@@ -1,10 +1,12 @@
 import { randomUUID } from "node:crypto";
+import type { QueueItem } from "@getpaseo/protocol/message-queue";
 import type { Logger } from "pino";
 
 import type { AgentManager } from "../../agent/agent-manager.js";
 import { prepareAgentMessage, projectAgentMessages } from "../../agent/agent-messages/index.js";
 import { startAgentRun } from "../../agent/agent-prompt.js";
 import type { AgentStorage } from "../../agent/agent-storage.js";
+import { isPaseoToolEnabled } from "../../agent/paseo-tool-policy.js";
 import { QueueStoreError } from "../../message-queue/store.js";
 import type { ThreadHost, ThreadMessage } from "../ports/agent-step.js";
 import type { BorrowedThreadHost, MessagePlace } from "../ports/borrowed-thread.js";
@@ -18,6 +20,18 @@ export interface BorrowedThreadHostOptions {
   agentStorage: AgentStorage;
   logger: Logger;
   serverId: string;
+}
+
+const PLACES: Record<QueueItem["delivery"]["status"], MessagePlace> = {
+  queued: "waiting",
+  dispatching: "sending",
+  uncertain: "unsure",
+  failed: "failed",
+};
+
+function placeIn(items: QueueItem[], messageId: string): MessagePlace {
+  const item = items.find(({ id }) => id === messageId);
+  return item ? PLACES[item.delivery.status] : "absent";
 }
 
 export function createBorrowedThreadHost({
@@ -35,25 +49,30 @@ export function createBorrowedThreadHost({
 
   async function placeOf(agentId: string, messageId: string): Promise<MessagePlace> {
     const queue = agentManager.threadQueue();
-    const { items } = await queue.read(agentId);
-    if (items.some(({ id }) => id === messageId)) return "waiting";
+    const place = placeIn((await queue.read(agentId)).items, messageId);
+    if (place !== "absent") return place;
     const taken = await queue.acceptedHistory(agentId);
     return taken.some(({ item }) => item.id === messageId) ? "given" : "absent";
   }
 
-  async function queueMessage(message: ThreadMessage): Promise<boolean> {
+  async function queueMessage(message: ThreadMessage, signal?: AbortSignal): Promise<MessagePlace> {
     const { agentId, messageId } = message;
     const place = await placeOf(agentId, messageId);
-    if (place !== "absent") return place === "waiting";
-    const { items } = await agentManager.threadQueue().mutate(agentId, {
-      kind: "enqueue",
-      operationId: messageId,
-      messageId,
-      attachments: [],
-      text: envelopeOf(message),
-    });
+    if (place !== "absent") return place;
+    const { items } = await agentManager.threadQueue().mutate(
+      agentId,
+      {
+        kind: "enqueue",
+        operationId: messageId,
+        messageId,
+        attachments: [],
+        text: envelopeOf(message),
+      },
+      // The queue does this last, when nothing else can come before the message is written.
+      { beforeCommit: async () => signal?.throwIfAborted() },
+    );
     // Not there when it was put there once before and somebody took it out.
-    return items.some(({ id }) => id === messageId);
+    return placeIn(items, messageId);
   }
 
   /** Adds the message to the turn the thread is in. False when that turn takes none. */
@@ -71,13 +90,31 @@ export function createBorrowedThreadHost({
     const { disposition } = await startAgentRun(agentManager, agentId, prompt, logger, {
       activeTurnBehavior: "steer",
       deferWhenBusy: true,
+      // A turn that does not begin after all leaves the message for the queue.
+      waitForStart: true,
       runOptions: { origin: "agent", clientMessageId: messageId },
     });
     return disposition !== "deferred";
   }
 
+  /** Borrowing a thread sends it messages, so the starter must be one that may send them. */
+  async function whyNotMessage(starterId: string): Promise<string | null> {
+    const starter = await agentStorage.get(starterId);
+    if (!starter || starter.archivedAt) {
+      return "The thread that started the run is archived or gone, so the run can send no message to another thread.";
+    }
+    const isHeld = Boolean(
+      (agentManager.getAgent(starterId)?.config ?? starter.config)?.importHold,
+    );
+    const policy = await agentManager.toolPolicyOf(starterId);
+    if (!isHeld && isPaseoToolEnabled(policy, "send_agent_prompt")) return null;
+    return "The thread that started the run may not send messages to other threads, so no step of the run can borrow one.";
+  }
+
   return {
-    async whyNot(agentId) {
+    async whyNot(agentId, starterId) {
+      const refusal = await whyNotMessage(starterId);
+      if (refusal) return refusal;
       const record = await agentStorage.get(agentId);
       if (!record) return `This Host has no thread with the id "${agentId}".`;
       if (record.archivedAt) return "The thread that does this step is archived.";
@@ -102,16 +139,16 @@ export function createBorrowedThreadHost({
         if (!item) return false;
         const change = { operationId: randomUUID(), messageId, expectedRevision: item.revision };
         try {
-          if (item.delivery.status === "failed") {
-            await queue.mutate(agentId, { ...change, kind: "resolve", action: "discard" });
-          } else {
+          if (item.delivery.status === "queued") {
             await queue.mutate(agentId, { ...change, kind: "delete" });
+          } else {
+            await queue.mutate(agentId, { ...change, kind: "resolve", action: "discard" });
           }
           return true;
         } catch (error) {
           if (!(error instanceof QueueStoreError)) throw error;
           // Changed since it was read, so it is read again. Anything else that is refused here
-          // is on its way to the thread, or already there.
+          // is on its way to the thread, or already there, or was taken out by somebody else.
           if (error.code !== "revision_conflict") return false;
         }
       }
@@ -134,7 +171,7 @@ export function createBorrowedThreadHost({
 
     watch(agentId, onChange) {
       const unwatchQueue = agentManager.threadQueue().subscribe(agentId, () => onChange("queue"));
-      const unwatchTurns = threads.watch(agentId, () => onChange("turn ended"));
+      const unwatchTurns = threads.watch(agentId, onChange);
       return () => {
         unwatchQueue();
         unwatchTurns();
