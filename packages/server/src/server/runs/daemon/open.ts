@@ -11,6 +11,11 @@ export interface GraphRunsOptions {
   enabled: boolean | undefined;
   paseoHome: string;
   serverId: string;
+  /**
+   * Built-in actions a graph may name when it is saved. None has a doer yet, so a graph that names
+   * one can be read and followed, and is refused when a run is started.
+   */
+  actions: readonly string[];
   /** What `create_agent` uses, so a step's thread starts under the same rules as any worker. */
   create: CreateAgentCommandDependencies;
   /** Turns that went on in the session host through a restart and are not loaded here yet. */
@@ -28,6 +33,7 @@ export function openGraphRuns({
   enabled,
   paseoHome,
   serverId,
+  actions,
   create,
   adoptions,
   waitForResume,
@@ -38,8 +44,7 @@ export function openGraphRuns({
   return createRunService({
     home: paseoHome,
     now: () => new Date(),
-    // No built-in action is built yet, so a graph that names one is refused when saved.
-    actions: new Set(),
+    actions: new Set(actions),
     // Lean Factory builds its claim stores for itself and shares none yet, so a run that names
     // a work item is refused.
     claimsFor: () => null,

@@ -86,6 +86,7 @@ import type { ProjectUpdate } from "./workspace-reconciliation-service.js";
 import type { ScheduleService } from "./schedule/service.js";
 import type { GraphRunSummary } from "@getpaseo/protocol/graph-runs";
 import type { GraphSummary } from "@getpaseo/protocol/graphs";
+import type { PracticeControl } from "./factory/lean/practice/control.js";
 import type { RunService } from "./runs/service.js";
 import { openRunFeed } from "./runs/view/run-feed.js";
 import type { ScheduleChangeEvent } from "./schedule/store.js";
@@ -283,6 +284,10 @@ function ownerCommandLedgerFor(config: WebSocketServerConfig, paseoHome: string)
   return config.ownerCommandLedger ?? new OwnerCommandLedger(paseoHome);
 }
 
+interface FactoryWithPractice {
+  practice: PracticeControl | null;
+}
+
 interface WebSocketServerConfig {
   /** Loaded by the daemon before any thread is shown; a server built without one starts empty. */
   ownerCommandLedger?: OwnerCommandLedger;
@@ -304,6 +309,8 @@ interface WebSocketServerConfig {
   readProfileRouteFacts?: SessionOptions["readProfileRouteFacts"];
   /** Runs of saved graphs. Null while the Host's `daemon.graphRuns` line leaves them off. */
   graphRuns?: RunService | null;
+  /** Null when Lean Factory could not open. Its practice mode is null while graph runs are off. */
+  leanFactory?: FactoryWithPractice | null;
   /** A sign-in started from this daemon finished on the account. */
   onAccountConnected?: (providerId: string) => void;
   /** Loaded by the daemon, whose quota checks read the same resets. */
@@ -887,6 +894,7 @@ export class VoiceAssistantWebSocketServer {
   private unsubscribeTerminalActivity: (() => void) | null = null;
   private unsubscribeScheduleChanges: (() => void) | null = null;
   private readonly graphRuns: RunService | null | undefined;
+  private readonly leanFactory: FactoryWithPractice | null | undefined;
   private readonly closeRunFeed: (() => void) | undefined;
   private readonly browserToolsBroker: BrowserToolsBroker | null;
   private readonly hubRelationships: HubRelationshipManagement | null;
@@ -979,6 +987,7 @@ export class VoiceAssistantWebSocketServer {
     this.readAccountOrderStatus = wsConfig.readAccountOrderStatus;
     this.readProfileRouteFacts = wsConfig.readProfileRouteFacts;
     this.graphRuns = wsConfig.graphRuns;
+    this.leanFactory = wsConfig.leanFactory;
     this.closeRunFeed = this.followGraphRuns();
     this.advertiseDaemonStatusRpc = wsConfig.daemonStatusRpc !== false;
     this.advertiseRelayConfig = wsConfig.relayConfig !== false;
@@ -1657,15 +1666,27 @@ export class VoiceAssistantWebSocketServer {
       onProblem: (runId, error) =>
         this.logger.warn({ err: error, runId }, "A change to a graph run could not be told"),
     });
+    const stopPractice = this.graphPractice?.onChange((projectId) =>
+      this.publishPracticeChanged(projectId),
+    );
     return () => {
       stopGraphs();
       stopRuns();
+      stopPractice?.();
     };
   }
 
   /** Only while the Host's configuration has graph runs on, to a connection that may use them. */
   private offersGraphRuns(session: Session, socket: WebSocketLike): boolean {
     return Boolean(this.graphRuns) && session.canUseGraphRuns(socket);
+  }
+
+  private get graphPractice(): PracticeControl | null | undefined {
+    return this.leanFactory?.practice;
+  }
+
+  private offersGraphPractice(session: Session, socket: WebSocketLike): boolean {
+    return Boolean(this.graphPractice) && this.offersGraphRuns(session, socket);
   }
 
   private publishGraphRunChanged(run: GraphRunSummary): void {
@@ -1677,6 +1698,12 @@ export class VoiceAssistantWebSocketServer {
   private publishGraphChanged(graph: GraphSummary): void {
     for (const session of this.listSessions()) {
       session.emitServerMessage({ type: "graph.changed", payload: { graph } });
+    }
+  }
+
+  private publishPracticeChanged(projectId: string): void {
+    for (const session of this.listSessions()) {
+      session.emitServerMessage({ type: "graph.practice.changed", payload: { projectId } });
     }
   }
 
@@ -2618,6 +2645,7 @@ export class VoiceAssistantWebSocketServer {
       readProfileRouteFacts: this.readProfileRouteFacts,
       graphRuns: this.graphRuns,
       savedGraphs: this.graphRuns,
+      graphPractice: this.graphPractice,
       hubExecutionAgents: options.hubExecutionAgents,
       hubRelationships: options.hubRelationships,
       servicePrincipals: options.servicePrincipals,
@@ -3334,6 +3362,8 @@ export class VoiceAssistantWebSocketServer {
         signedOutAccountHold: true,
         // COMPAT(savedGraphs): added 2026-12-24; retain gate through 2027-06-24.
         savedGraphs: this.offersGraphRuns(session, socket),
+        // COMPAT(graphPractice): added 2026-12-25; retain gate through 2027-06-25.
+        graphPractice: this.offersGraphPractice(session, socket),
         // COMPAT(providerUsageForecast): added 2026-12-06, remove gate after 2027-06-06.
         providerUsageForecast: true,
         // COMPAT(providerUsageRecentHistory): added 2026-12-23, remove gate after 2027-06-23.

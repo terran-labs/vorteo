@@ -75,6 +75,9 @@ import { createActivityLog } from "./activity.js";
 import { createLeanTriage } from "./triage.js";
 import { createConfinedTriageEvaluator, createTriageGitHubAdapter } from "./triage-ports.js";
 import { createShadowObservationStore } from "./shadow-observations.js";
+import { createPracticeControl } from "./practice/control.js";
+import { createFactoryPractice } from "./practice/observer.js";
+import type { GraphStore } from "../../runs/graph/store.js";
 import { localRunnerBinding } from "./runner-provenance.js";
 import { recoverPausedLean, settleLeanStop } from "./pause.js";
 import { createGitClaimStore } from "./machines/claim-git.js";
@@ -209,6 +212,8 @@ export interface LeanBootstrapDependencies {
   paseoHome: string;
   serverId: string;
   logger: Logger;
+  /** Absent while the graph engine is off. There is no practice mode without it. */
+  graphRuns?: { graphs: Pick<GraphStore, "load"> } | null;
   settings(): MutableDaemonConfig;
   readAuthority(): Promise<InstallationAccountsAuthority | null>;
   readRecipeAuthority?(): Promise<{
@@ -300,6 +305,14 @@ export function createLeanBootstrap(deps: LeanBootstrapDependencies) {
     );
   const now = () => new Date();
   const shadow = createShadowObservationStore({ home: deps.paseoHome, now, logger: deps.logger });
+  const practice = deps.graphRuns
+    ? createFactoryPractice({
+        home: deps.paseoHome,
+        graphs: deps.graphRuns.graphs,
+        now,
+        logger: deps.logger,
+      })
+    : null;
   const usage = cachedUsage(deps, now);
   let closing = false;
   let activate: () => void = () => {};
@@ -324,6 +337,23 @@ export function createLeanBootstrap(deps: LeanBootstrapDependencies) {
       throw new InactiveProjectError("Lean Factory requires an enabled project in Lean mode.");
     }
     return record;
+  }
+
+  /** Lean Factory works on the project on this Host, or will once it is no longer paused. */
+  async function isLeanHere(projectId: string, record: ProjectRecord): Promise<boolean> {
+    if (!record.enabled || record.mode !== "lean") return false;
+    if (deps.localEnvironment && record.home?.environment !== deps.localEnvironment) return false;
+    const project = await deps.workspace.projects.get(projectId);
+    return project?.kind === "git" && project.archivedAt === null;
+  }
+
+  async function leanProjectsHere() {
+    const found: { projectId: string; repository: string }[] = [];
+    for (const [projectId, record] of Object.entries((await projects.read()).projects)) {
+      if (await isLeanHere(projectId, record))
+        found.push({ projectId, repository: record.repository });
+    }
+    return found;
   }
 
   const authorizeCustody = deps.authorizeArtifactDirectory;
@@ -1696,6 +1726,7 @@ export function createLeanBootstrap(deps: LeanBootstrapDependencies) {
       executionMode,
       canClaim: usesCoordination ? canClaim : undefined,
       privatePlanPeer: projectPrivatePlanPeer(),
+      practice: practice?.observerFor({ projectId, repository }),
       observeShadow: shadow.writer(
         projectId,
         repository,
@@ -2432,12 +2463,11 @@ export function createLeanBootstrap(deps: LeanBootstrapDependencies) {
         return { valid: false, error: "The default branch release recipe could not be read." };
       }
     },
+    /** Practice mode as the owner's app reads and sets it. Null while the graph engine is off. */
+    practice: practice ? createPracticeControl({ practice, projects: leanProjectsHere }) : null,
     async readShadow(projectId: string) {
       const record = (await projects.read()).projects[projectId];
-      if (!record?.enabled || record.mode !== "lean") return null;
-      if (deps.localEnvironment && record.home?.environment !== deps.localEnvironment) return null;
-      const project = await deps.workspace.projects.get(projectId);
-      if (project?.kind !== "git" || project.archivedAt !== null) return null;
+      if (!record || !(await isLeanHere(projectId, record))) return null;
       return {
         installation: `${deps.serverId}/${projectId}`,
         entries: await shadow.list(projectId, record.repository),

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { FACTORY_ACTIONS, ONE_ISSUE_GRAPH } from "../../factory/lean/practice/one-issue.js";
 import { checkGraph, type GraphCheckContext } from "./checks.js";
 import {
   graphSchema,
@@ -10,7 +11,7 @@ import {
 
 const context: GraphCheckContext = {
   lookupGraph: (id) => (id === buildOnePiece.id ? buildOnePiece : undefined),
-  actions: new Set(["merge", "open-pull-request"]),
+  actions: new Set(["open-pull-request", ...FACTORY_ACTIONS]),
 };
 
 function graph(items: GraphItem[]): SavedGraph {
@@ -289,6 +290,7 @@ describe("checkGraph", () => {
   it.each([
     buildOnePiece,
     softwareChange,
+    ONE_ISSUE_GRAPH,
     {
       ...graph([giveList, { ...each, items: [piece, choose({ Done: [], Dropped: [plan] })] }]),
       name: "Build each piece in its own worktree",

@@ -190,6 +190,87 @@ $PASEO_HOME/runs/<runId>/steps/<place>/<attempt>/   files a step leaves behind
 - **The command check reads the account's settings as they are now**, not as they were when the starting thread's session began. A thread whose tools were taken away, then given back in settings without the thread being started again, counts as free to run commands while its session may still be narrowed. For the drills, start from a fresh thread.
 - **A shutdown in the middle of a stop leaves that stop to the next daemon.** The start it waits for never answers once the ports are closed, so the stop is made again from the record after the restart.
 
+## Practice mode for Factory
+
+**Status: built and off. No real issue has been followed yet.** Practice mode follows Lean Factory's real issues through a saved graph, and shows whether the graph would have taken the same steps. It starts no thread, claims nothing and opens no pull request. Only once 20 issues in a row match does Factory's issue path move onto the engine.
+
+| Part            | File                                  | What it does                                                                     |
+| --------------- | ------------------------------------- | -------------------------------------------------------------------------------- |
+| One-issue graph | `factory/lean/practice/one-issue.ts`  | `factory-one-issue`: Factory's path for one issue, from its plan to its merge    |
+| Sighting        | `factory/lean/practice/sighting.ts`   | Copies what Factory had in front of it at one moment                             |
+| Evidence        | `factory/lean/practice/evidence.ts`   | Tells from plans, commits, verdicts and merges which steps Factory did           |
+| Test files      | `factory/lean/practice/test-files.ts` | Finds the existing test files that a pull request edits, removes or renames      |
+| Position        | `factory/lean/practice/position.ts`   | Says which steps the graph may be at while Factory has the issue at a stage      |
+| Following       | `runs/practice/follow.ts`             | Takes each step into a run's record, or says where the graph wanted another step |
+| Binding         | `factory/lean/practice/binding.ts`    | Reads which graph a project practices with, and refuses anything unclear         |
+| Observer        | `factory/lean/practice/observer.ts`   | What Factory calls: it copies what a pass or a merge shows, and returns          |
+| Control         | `factory/lean/practice/control.ts`    | Shows the report of each project to your app, and turns practice mode on or off  |
+| Rules           | `factory/lean/practice/rules.ts`      | Everything the recorder has to know about Factory, with a version of its own     |
+| Recorder        | `runs/practice/recorder.ts`           | Takes sightings one after another and follows each issue in a run of its own     |
+| Practice log    | `runs/practice/log.ts`                | What was seen and concluded, one line per entry                                  |
+| Report          | `runs/practice/report.ts`             | Counts matches in a row, and which ways the matched issues went                  |
+
+- **The graph can be saved and not started.** The daemon knows its six action names, so the save checks accept them. No doer exists for an action, so starting a run is refused and names the steps.
+- **One Repeat holds every reason to go back** from Build to Merge. A Repeat inside another counts afresh when the outer one starts again, while Factory counts send-backs over the whole life of an issue. "Sent back too often" is therefore an outcome that Factory reports.
+- **Factory's own stage is never evidence.** What was done is read from what it left behind. The stage is used once, for a second comparison: is the graph waiting for the same thing as Factory?
+- **What cannot be seen is marked.** Factory writes down no result for its complete set of checks, so a pass is inferred from the step that needs it. The review of changed tests exists only in the graph, which passes that step by itself.
+- **Factory has no limit on repairs that we found.** The graph asks you after 30 rounds, and that difference is intended.
+- **A new test file is no change to an existing test.** GitHub says of each file whether it was added, edited, removed or renamed, and Factory now keeps that word. A change GitHub does not name counts as an edit.
+
+### Turning it on
+
+There is no screen for it yet. Your own app can already ask for it with `graph.practice.set.request`, for any project that Lean Factory works on here, paused or not. The daemon keeps the choice in `$PASEO_HOME/factory/graph-bindings.json`, which is this Host's own and no part of Factory's policy in Git:
+
+```json
+{
+  "version": 1,
+  "projects": {
+    "<projectId>": {
+      "repository": "owner/name",
+      "graph": { "id": "factory-one-issue", "version": 1 },
+      "mode": "practice",
+      "setAt": "2026-12-24T00:00:00.000Z"
+    }
+  }
+}
+```
+
+- **`practice` is the only mode.** Any other mode, an unknown field, another repository, a version nobody saved or a graph that lacks a step or an outcome Factory has leaves practice mode off, with the reason.
+- **The graph may be changed and must keep Factory's step names and outcomes**, since they are how Factory's work is recognized in it.
+
+- **It needs the graph engine** (`daemon.graphRuns`), which holds the saved graphs, and is looked up when a project's Factory starts. Turned on or off through the app, it takes effect at Factory's next pass, with no restart. A binding written into the file by hand takes effect at the next start of that Factory, or once your app asks for the report. One taken away by hand takes effect at once.
+- **Switching the graph engine off and on again is not noticed.** An issue that was under way the whole time may be compared although nobody looked on in between. Turn practice mode off first.
+- **Turning it on again with the same version changes nothing.** Another version or another graph is a new choice, and the issues under way are not compared.
+- **A file that is damaged is never written over.** What is chosen for other projects stays as it is, even in words this Vorteo does not know. A change that would make the file larger than 1 MB is refused, since the file could not be read afterwards.
+- **`setAt` tells one choice from the next.** An issue that began under another choice is not compared, even when the same graph was chosen again, or while the daemon was down. Whoever edits the file by hand must write a new time.
+- **Factory's start never waits for it.** The binding and the graph are read beside the start, for at most one second. When they are not read by then, practice mode stays off until the next start, a new choice or a report that finds them, and issues under way are not compared. A choice made meanwhile counts, whatever the older reading says. The file is read only when it is a plain file of at most 1 MB.
+- **A page that is out of date replaces nothing.** The app says in `expected` which graph and version it showed as chosen, or `null` for none. When something else is chosen by now, nothing is changed, and the answer has the code `changed`, a sentence and the project as it is, so the app can ask again with what is true. This holds for turning practice mode off as well. A request without `expected` is not compared. When it cannot be read what is chosen, the answer is `refused`.
+- **A report is always about the choice shown with it.** When another version is chosen while a report is made, both are read again.
+
+### Where Factory calls it
+
+- **After each pass has decided what to do** (`service.ts`), and after a merge is written down (`runtime.ts`). Neither call is waited for, and both go on the same when it throws. Once practice mode is known to be off for the project, nothing is copied.
+- **It gets a copy, made in Factory's own code.** The actions a pass is about to do share their plans with what the pass read, so the observer is never handed those objects.
+- **It is given nothing it could act with:** no GitHub client, no way to start or prompt a thread and no way to write Factory's record.
+- **A daemon that stops right after a merge was written down never tells of it.** That issue stays "under way" and is not counted.
+- **The report has no screen yet.** `graph.practice.get.request` gives it to your own app for every project of Lean Factory here. `graph.practice.changed` says that it changed, and the app asks again.
+
+### What it writes
+
+```
+$PASEO_HOME/graph-practice/<projectId>/comparisons.jsonl   what was seen and concluded, one line per entry
+$PASEO_HOME/graph-practice/<projectId>/runs/<runId>/       one run for each issue, as any run is recorded
+```
+
+- **The log is written first** and the run's record is filled up from it, so a restart between the two repeats nothing and loses nothing. These runs lie apart from `$PASEO_HOME/runs/`, so the engine never picks one up and they stay out of a graph's statistics.
+- **A damaged log is not believed in part.** A run that has a second result, goes on after its end or has an identifier that is no run's makes the report fail, and nothing is written, mended or deleted. The same goes for a link in place of any of these directories or of the log, also one that takes its place later.
+- **A log that something else changed is read again from its first line** before anything is counted or written, so what the daemon remembers never outlives the file.
+- **An issue has one of four results:** matched, different, not compared with the reason, or left early. An issue is followed up to its first difference.
+- **The count is of different issues that matched in a row.** An issue that was followed and matched twice counts once. A match counts only while its steps are on record and lead to the end of the graph once more. A difference starts it again, and so does another graph version or another version of the rules. An issue that was not compared or left early neither counts nor starts it again. Neither does a difference that is intended, which is a list in `rules.ts`.
+- **An issue Factory was already building when practice mode began is not compared**, since its earlier steps were not seen.
+- **What tells the recorder something never waits for it.** Sightings are taken one after another behind the caller. At most 50 may wait. An issue with a sighting dropped beyond that, or one that could not be written, is not compared. That is written into the log as soon as everything seen before it is, so a restart does not hide it. What was missed before the issue was claimed does not matter. When the log cannot be written, it is tried again the next time anything is seen or a report is asked for. Two things are not known after a restart: what was still waiting when the daemon stopped, and what could not be written until then.
+- **200 issues are kept for each project.** Those with the oldest results make room. The last difference that speaks against a graph always stays, or the matches before it would count again.
+
 ## Drills still to run
 
 None of these has run on an installed daemon. Each needs `daemon.graphRuns` on and a restart.

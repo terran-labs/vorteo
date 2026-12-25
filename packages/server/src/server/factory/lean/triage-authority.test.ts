@@ -18,7 +18,19 @@ const harness = vi.hoisted(() => ({
   rest: vi.fn(),
   evaluate: vi.fn<(input: TriageEvaluatorInput) => Promise<string | null>>(),
   capturedRuntimeOptions: [] as LeanRuntimeOptions[],
+  stuckFile: null as string | null,
 }));
+
+vi.mock("../../bounded-file-read.js", async (load) => {
+  const actual = await load<typeof import("../../bounded-file-read.js")>();
+  return {
+    ...actual,
+    readBoundedRegularFile: (file: string, maxBytes: number) =>
+      harness.stuckFile && file.endsWith(harness.stuckFile)
+        ? new Promise(() => {})
+        : actual.readBoundedRegularFile(file, maxBytes),
+  };
+});
 
 vi.mock("./github-client.js", () => ({
   createLeanGitHubClient: () => ({ rest: harness.rest }),
@@ -143,6 +155,7 @@ async function setupBootstrapFixture(
     issueNumber?: number;
     issueLabels?: string[];
     onPublisherRead?: () => void;
+    graphRuns?: LeanBootstrapDependencies["graphRuns"];
   },
 ) {
   const issueNumber = options?.issueNumber ?? 42;
@@ -301,6 +314,7 @@ async function setupBootstrapFixture(
     serverId,
     localEnvironment: "host",
     logger: { ...createTestLogger(), warn },
+    graphRuns: options?.graphRuns,
     settings: () => MutableDaemonConfigSchema.parse({}),
     managedBuilderPublication: async () => {
       options?.onPublisherRead?.();
@@ -404,6 +418,52 @@ it("keeps intake epoch stable in review-rehearsal while triage stays disabled", 
       await bootstrap.shutdown();
     }
   } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+it("starts Factory without waiting for graph bindings that are never read", async () => {
+  vi.resetAllMocks();
+  harness.stuckFile = "graph-bindings.json";
+  const commit = "a".repeat(40);
+  const snapshot: ConfigSnapshot = { commit, primary: installation, triageEnabled: false };
+  const none = { issues: [], prs: [], leases: [], verdicts: [], acceptances: [], merged: [] };
+  harness.facts.mockImplementation(async () => ({
+    ...none,
+    pulls: [],
+    defaultBranchSha: commit,
+    readAt: date,
+  }));
+  const home = await mkdtemp(join(tmpdir(), "factory-stuck-binding-"));
+  try {
+    const load = vi.fn();
+    const { bootstrap, warn } = await setupBootstrapFixture(
+      home,
+      () => snapshot,
+      { [commit]: snapshot },
+      { graphRuns: { graphs: { load } } },
+    );
+    const reason = "The graph binding was not read in time.";
+    const wasUpWhenGivenUp: boolean[] = [];
+    warn.mockImplementation((about: { reason?: string }) => {
+      if (about.reason === reason) wasUpWhenGivenUp.push(bootstrap.runtime(projectId) !== null);
+    });
+    try {
+      bootstrap.activate();
+      await bootstrap.mode.start(projectId);
+      await vi.waitFor(() => expect(harness.facts).toHaveBeenCalled(), { timeout: 4000 });
+      expect(bootstrap.runtime(projectId)).not.toBeNull();
+      await vi.waitFor(
+        () => expect(warn).toHaveBeenCalledWith({ projectId, reason }, "Practice mode stays off"),
+        { timeout: 4000 },
+      );
+      // The project's Factory was up before the reading was given up, so it did not wait for it.
+      expect(wasUpWhenGivenUp[0]).toBe(true);
+    } finally {
+      await bootstrap.shutdown();
+    }
+  } finally {
+    harness.stuckFile = null;
     await rm(home, { recursive: true, force: true });
   }
 });

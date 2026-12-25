@@ -17,6 +17,8 @@ import type { ClaimState } from "../project/state.js";
 import { boundPrivatePlan, makePrivatePlan, type PlanLedger } from "./private-plan.js";
 import { createLeanStateStore } from "./state.js";
 import type { LaunchLedger } from "./runners.js";
+import type { PracticeObserver } from "./practice/observer.js";
+import type { Sighting } from "./practice/sighting.js";
 import { createLeanReconciler } from "./service.js";
 import {
   createLeanOperationGroup,
@@ -25,6 +27,7 @@ import {
   type LeanRuntimeOptions,
 } from "./runtime.js";
 import { createMergeGate } from "./merge-gate.js";
+import * as mergeGate from "./merge-gate.js";
 import { createMergeIntentStore } from "./merge-intent.js";
 import { createLeanGitHub } from "./github.js";
 import * as githubAdapter from "./github.js";
@@ -2516,7 +2519,7 @@ it.each([
   },
 );
 
-it("claims a labeled issue and requests a pinned merge after local review and acceptance", async () => {
+async function claimToMerge(observer?: PracticeObserver) {
   const home = await mkdtemp(path.join(os.tmpdir(), "lean-service-"));
   try {
     const state = createLeanStateStore(home);
@@ -2677,6 +2680,7 @@ it("claims a labeled issue and requests a pinned merge after local review and ac
       async recordMerge() {
         facts.issues = [];
       },
+      practice: observer && { issue: 1, observer },
     });
     for (let cycle = 0; cycle < 5; cycle++) await service.reconcile();
     expect(actions).toEqual(["claim", "lead", "send-go", "reviewer"]);
@@ -2685,9 +2689,122 @@ it("claims a labeled issue and requests a pinned merge after local review and ac
     for (let cycle = 0; cycle < 3; cycle++) await service.reconcile();
     expect(actions).toEqual(["claim", "lead", "send-go", "reviewer", "foreman-op"]);
     expect(merged).toEqual(["reviewed"]);
+    return { actions, merged, ledger: await state.read(projectId) };
   } finally {
     await rm(home, { force: true, recursive: true });
   }
+}
+
+/** Writes over everything it can reach, at any depth. */
+function scribble(value: unknown): void {
+  if (typeof value !== "object" || value === null) return;
+  for (const [key, inner] of Object.entries(value)) {
+    scribble(inner);
+    Reflect.set(value, key, "scribbled");
+  }
+  if (Array.isArray(value)) value.push("scribbled");
+}
+
+/** Three ways in which practice mode can go wrong while it looks on. */
+function scribblingPractice(take: (at: string) => Sighting): void {
+  scribble(take(new Date(0).toISOString()));
+}
+function brokenPractice(): never {
+  throw new Error("Practice mode is broken.");
+}
+function stuckPractice(): Promise<never> {
+  return new Promise(() => {});
+}
+
+it("claims a labeled issue and requests a pinned merge after local review and acceptance", async () => {
+  const alone = await claimToMerge();
+  for (const look of [vi.fn(brokenPractice), vi.fn(stuckPractice), vi.fn(scribblingPractice)]) {
+    expect(await claimToMerge({ look })).toEqual(alone);
+    expect(look.mock.calls.length).toBeGreaterThan(alone.actions.length);
+  }
+});
+
+it("records a merge found on GitHub whether practice mode works, fails or is stuck", async () => {
+  const issue = 7;
+  const head = "a".repeat(40);
+  const mergeSha = "b".repeat(40);
+  const at = new Date(0).toISOString();
+
+  async function recordMerge(practice?: LeanRuntimeOptions["practice"]) {
+    const home = await mkdtemp(path.join(os.tmpdir(), "lean-merge-practice-"));
+    const now = () => new Date(at);
+    const { state, input } = operationalFixture(home, now);
+    const effect = vi.fn(async () => {
+      throw new Error("Recording a merge must not reach outside.");
+    });
+    const createAdapter = githubAdapter.createLeanGitHub;
+    const adapter = vi.spyOn(githubAdapter, "createLeanGitHub").mockImplementation((options) => ({
+      ...createAdapter(options),
+      readFacts: async () => ({
+        issues: [],
+        pulls: [],
+        leases: [],
+        verdicts: [],
+        acceptances: [],
+        defaultBranchSha: mergeSha,
+        readAt: at,
+        merged: [{ issue, pr: { number: 9, headSha: head, checks: "passing" }, mergeSha }],
+      }),
+    }));
+    const gate = vi.spyOn(mergeGate, "createMergeGate").mockReturnValue({
+      evaluate: effect,
+      merge: effect,
+      recoverMerged: async () => ({ mergeSha }),
+    });
+    const options: LeanRuntimeOptions = {
+      projectId: input.projectId,
+      issue,
+      repository: "example/synthetic",
+      here: "host/fixture",
+      now,
+      state,
+      paseoHome: home,
+      leaseTtlMs: 60_000,
+      executionMode: async () => "live",
+      laneEpoch: async () => 1,
+      fenceLane: async () => true,
+      canClaim: async () => true,
+      releaseRecipeFiles: async () => [],
+      context: effect,
+      practice,
+      github: { rest: effect },
+      runner: {
+        logger: createTestLogger(),
+        agentManager: { getAgent: () => undefined },
+      } as LeanRuntimeOptions["runner"],
+      workspace: {} as LeanRuntimeOptions["workspace"],
+      operations: { ...input, push: { send: effect } },
+      operationActions: input.actions,
+      enqueue: effect,
+    };
+    const runtime = createLeanRuntime(options, createLeanOperationGroup(options));
+    try {
+      await runtime.reconcile();
+      await runtime.reconcile();
+      expect(effect).not.toHaveBeenCalled();
+      return await state.read(input.projectId);
+    } finally {
+      runtime.detach();
+      adapter.mockRestore();
+      gate.mockRestore();
+      await rm(home, { recursive: true, force: true });
+    }
+  }
+
+  const alone = await recordMerge();
+  expect(alone).toMatchObject({ runtimeMerges: { [issue]: { head, mergeSha, settled: true } } });
+  const seen: Sighting[] = [];
+  const watchingPractice = (take: (at: string) => Sighting) => void seen.push(take(at));
+  for (const look of [watchingPractice, brokenPractice, stuckPractice, scribblingPractice]) {
+    expect(await recordMerge({ look })).toEqual(alone);
+  }
+  const merges = seen.filter(({ kind }) => kind === "merge");
+  expect(merges).toEqual([{ kind: "merge", at, issue, head, carriedOver: false }]);
 });
 
 it("only recovers the private plan for its assigned Builder, claim attempt and head", async () => {

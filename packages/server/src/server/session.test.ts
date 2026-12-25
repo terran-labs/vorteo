@@ -522,6 +522,7 @@ vi.mock("./worktree-bootstrap.js", async (importOriginal) => {
 interface SessionForTestOptions {
   graphRuns?: SessionOptions["graphRuns"];
   savedGraphs?: SessionOptions["savedGraphs"];
+  graphPractice?: SessionOptions["graphPractice"];
   maintenanceRestart?: SessionOptions["maintenanceRestart"];
   coordinatorBootstrap?: SessionOptions["coordinatorBootstrap"];
   workspaceRuntimeStore?: WorkspaceRuntimeStore;
@@ -631,6 +632,7 @@ function createSessionForTest(options: SessionForTestOptions = {}): Session {
     ownerCommands: options.ownerCommands,
     graphRuns: options.graphRuns,
     savedGraphs: options.savedGraphs,
+    graphPractice: options.graphPractice,
     creationService: createTestCreationService(),
     clientId: options.clientId ?? "test-client",
     ...(options.principalId !== undefined ? { principalId: options.principalId } : {}),
@@ -9383,16 +9385,26 @@ test("only the owner's own app may name a folder from outside Vorteo, bring it i
   expect(stopRun).toHaveBeenCalledOnce();
 });
 
-test("only the owner's own app may open, check and save saved graphs, or hear of a new version", async () => {
+test("only the owner's own app may use saved graphs and practice mode, or hear of a change", async () => {
   const targetedMessages: Array<{ source: object; message: SessionOutboundMessage }> = [];
   const paseoHome = managedInstallation([{ kind: "host" }]);
   const graphs = createGraphStore({ home: paseoHome, actions: new Set() });
+  const practicing = { projectId: "p", repository: "a/b", state: "practice" };
+  const setPractice = vi.fn(async ({ expected }: { expected?: object | null }) =>
+    expected === null
+      ? { kind: "changed" as const, reason: "Changed.", project: practicing }
+      : { kind: "refused" as const, reason: "No." },
+  );
   const session = createSessionForTest({
     targetedMessages,
     principalId: "owner",
     clientType: "browser",
     paseoHome,
     savedGraphs: { graphs, graphStatistics: async () => countRuns(null).total() },
+    graphPractice: {
+      show: async () => [{ projectId: "p", repository: "a/b", state: "off" }],
+      set: setPractice,
+    },
   });
   // Both call themselves a browser. Only the first signed in with the daemon password.
   const ownerApp = {};
@@ -9418,11 +9430,23 @@ test("only the owner's own app may open, check and save saved graphs, or hear of
     { type: "graph.get.request", requestId: "get", graphId },
     { type: "graph.check.request", requestId: "check", draft },
     { type: "graph.get_statistics.request", requestId: "statistics", graphId },
+    { type: "graph.practice.get.request", requestId: "practice", graphId },
   ] as const;
-  for (const request of requests) {
+  const practice = {
+    type: "graph.practice.set.request",
+    requestId: "set",
+    projectId: "p",
+    graphId,
+    mode: "live",
+  } as const;
+  for (const request of [...requests, practice]) {
     expect(await ask(localProgram, request)).toMatchObject({ code: "owner_only" });
   }
   expect(await graphs.ids()).toEqual([]);
+  expect(setPractice).not.toHaveBeenCalled();
+  expect(await ask(ownerApp, practice)).toMatchObject({ project: null, code: "refused" });
+  const sent = SessionInboundMessageSchema.parse({ ...practice, expected: null });
+  expect(await ask(ownerApp, sent)).toMatchObject({ project: practicing, code: "changed" });
   for (const request of requests) {
     expect(await ask(ownerApp, request)).toMatchObject({ code: null, error: null });
   }
@@ -9440,14 +9464,14 @@ test("only the owner's own app may open, check and save saved graphs, or hear of
   const follow = {
     type: "session.events.set_subscription.request",
     requestId: "follow",
-    events: ["graph.changed"],
+    events: ["graph.changed", "graph.practice.changed"],
   } as const;
   await ask(localProgram, follow);
   await ask(ownerApp, follow);
   targetedMessages.length = 0;
   session.emitServerMessage({ type: "graph.changed", payload: { graph: { graphId, version: 2 } } });
-  expect(targetedMessages).toHaveLength(1);
-  expect(targetedMessages[0].source).toBe(ownerApp);
+  session.emitServerMessage({ type: "graph.practice.changed", payload: { projectId: "p" } });
+  expect(targetedMessages.map(({ source }) => source === ownerApp)).toEqual([true, true]);
 });
 
 test("only the owner's own app may turn a thread's delete check off", async () => {
