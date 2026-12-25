@@ -2,6 +2,7 @@ import { questionFingerprint, type AgentQuestion } from "@getpaseo/protocol/agen
 import { create } from "zustand";
 import type { Agent } from "@/stores/session-store";
 import type { ComposedAnswer } from "./model";
+import { withoutDeviceMarks } from "./postponed-store";
 
 /**
  * Answers the owner has given that the Host has not confirmed yet. The session store passes every
@@ -191,7 +192,7 @@ export function hostQuestionLists(
       continue;
     lists = withQuestion(lists, entry.questionId, entry.open);
   }
-  return lists;
+  return withoutDeviceMarks(serverId, agentId, lists);
 }
 
 /** Whether an unsaved answer can be sent again as it was: only to the version it was given to. */

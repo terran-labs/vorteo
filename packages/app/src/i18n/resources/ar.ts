@@ -1833,6 +1833,7 @@ export const ar: TranslationResources = {
   },
   sidebar: {
     factoryCard: en.sidebar.factoryCard,
+    questions: en.sidebar.questions,
     threadFamily: en.sidebar.threadFamily,
     statusGroupAccessibility: "مجموعة {{label}}",
     statusBucket: {

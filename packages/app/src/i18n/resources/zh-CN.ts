@@ -1865,6 +1865,7 @@ export const zhCN: TranslationResources = {
   },
   sidebar: {
     factoryCard: en.sidebar.factoryCard,
+    questions: en.sidebar.questions,
     threadFamily: en.sidebar.threadFamily,
     statusGroupAccessibility: "{{label}} 分组",
     statusBucket: {

@@ -1868,6 +1868,7 @@ export const ru: TranslationResources = {
   },
   sidebar: {
     factoryCard: en.sidebar.factoryCard,
+    questions: en.sidebar.questions,
     threadFamily: en.sidebar.threadFamily,
     statusGroupAccessibility: "Группа «{{label}}»",
     statusBucket: {

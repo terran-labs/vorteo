@@ -1881,6 +1881,7 @@ export const ptBR: TranslationResources = {
   },
   sidebar: {
     factoryCard: en.sidebar.factoryCard,
+    questions: en.sidebar.questions,
     threadFamily: en.sidebar.threadFamily,
     statusGroupAccessibility: "Grupo {{label}}",
     statusBucket: {

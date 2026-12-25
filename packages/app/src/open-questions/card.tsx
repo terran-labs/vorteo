@@ -79,6 +79,8 @@ import {
   answeredMetaText,
   blockedTasks,
   groupQuestions,
+  isPostponed,
+  isWaitingQuestion,
   nextQuestionDisclosureTransition,
   questionDisclosureThreadKey,
   supervisorAnswerLabel,
@@ -86,6 +88,8 @@ import {
   type ComposedAnswer,
   type QuestionDisclosureTracker,
 } from "./model";
+import { useToggleQuestionPostponed } from "./postpone";
+import { PostponeButton } from "./postponed-ui";
 import { QuestionDescription } from "./question-description";
 import { QuestionMetaStrip, type QuestionPositionBadge } from "./question-meta";
 import { deleteQuestion, sendQuestionAnswer, type AnswerTarget } from "./send-answer";
@@ -180,10 +184,13 @@ export function OpenQuestionsCard({ serverId, agentId }: { serverId: string; age
   // Threads beneath this one lend their questions, so one waiting there opens this card too.
   const subThreads = useSubThreadQuestions(serverId, agentId);
   const subOpenCount = useMemo(
-    () => subThreads.reduce((count, thread) => count + thread.open.length, 0),
+    () =>
+      subThreads.reduce((count, thread) => count + thread.open.filter(isWaitingQuestion).length, 0),
     [subThreads],
   );
-  const activeOpenCount = groups.open.length + triageQuestions.length + subOpenCount;
+  // A question the owner put off neither opens the card nor keeps it open.
+  const activeOpenCount =
+    groups.open.filter(isWaitingQuestion).length + triageQuestions.length + subOpenCount;
   // Auto-minimize when arriving on a thread with 0 open questions OR when the last open question
   // finishes (`> 0 -> 0`), and auto-expand when open questions are waiting (`0 -> > 0` or arrival
   // with open questions).
@@ -349,8 +356,12 @@ function OpenQuestionsContent({
         : answered,
     [answered, lent.answered],
   );
-  const ownerCount = open.length + subOpenCount;
-  const unansweredCount = ownerCount + triageQuestions.length;
+  const ownerCount = open.filter(isWaitingQuestion).length + subOpenCount;
+  // Postponed questions stay listed here, after the rest and out of the count.
+  const unansweredCount =
+    open.length +
+    triageQuestions.length +
+    subThreads.reduce((count, thread) => count + thread.open.length, 0);
   const summary = useMemo<CardHeaderSummary>(() => {
     // Amber means it waits for the owner; a question another thread reviews does not, yet.
     if (ownerCount > 0) {
@@ -421,6 +432,7 @@ function OpenQuestionsContent({
                 <OpenQuestion
                   key={question.id}
                   serverId={serverId}
+                  agentId={readOnly ? undefined : agentId}
                   question={question}
                   tasks={tasks}
                   first={index === 0}
@@ -630,6 +642,7 @@ function DeleteQuestionModal({
 
 export function OpenQuestion({
   serverId,
+  agentId,
   question,
   tasks,
   first,
@@ -645,6 +658,8 @@ export function OpenQuestion({
   testIDPrefix = "open-question",
 }: {
   serverId?: string;
+  /** The thread that asked. With it the owner can put the question off, or bring it back. */
+  agentId?: string;
   question: AgentQuestion;
   tasks: readonly TodoEntry[];
   first: boolean;
@@ -671,6 +686,7 @@ export function OpenQuestion({
     [question, forgeContext],
   );
   const shorthand = useMemo(() => createQuestionForgeShorthand(forgeContext), [forgeContext]);
+  const togglePostponed = useToggleQuestionPostponed(serverId, agentId, question);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const openDeleteConfirm = useCallback(() => setConfirmDeleteOpen(true), []);
   const closeDeleteConfirm = useCallback(() => setConfirmDeleteOpen(false), []);
@@ -700,6 +716,15 @@ export function OpenQuestion({
       accessibilityState={highlighted ? HIGHLIGHTED_STATE : undefined}
     >
       {context}
+      {serverId && agentId ? (
+        <View style={styles.postpone}>
+          <PostponeButton
+            postponed={isPostponed(question)}
+            onPress={togglePostponed}
+            testID={`${testIDPrefix}-postpone-${question.id}`}
+          />
+        </View>
+      ) : null}
       {/* The words keep a readable line in a wide view; everything else uses the full width. */}
       <View style={styles.prose}>
         <QuestionMetaStrip question={question} position={position} testIDPrefix={testIDPrefix} />
@@ -1023,6 +1048,7 @@ function AnsweredQuestionRow({
 const HIGHLIGHTED_STATE = { selected: true };
 
 const styles = StyleSheet.create((theme) => ({
+  postpone: { flexDirection: "row", justifyContent: "flex-end" },
   question: { gap: theme.spacing[1.5], paddingVertical: theme.spacing[2] },
   prose: { gap: theme.spacing[1.5], width: "100%", maxWidth: 760 },
   highlighted: { backgroundColor: theme.colors.accentSubtle },
