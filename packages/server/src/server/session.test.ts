@@ -7752,6 +7752,26 @@ const NON_OWNER_SIDEBAR_WRITERS = [
   ["a plugin session", "browser", null],
 ] as const;
 
+test.each(NON_OWNER_SIDEBAR_WRITERS)(
+  "F12: %s can neither copy the sidebar nor list archived projects",
+  async (_writer, clientType, principalId) => {
+    const backUpBeforeProjects = vi.fn(async () => "copy");
+    const messages: SessionOutboundMessage[] = [];
+    const session = createSessionForTest({
+      clientType,
+      principalId,
+      messages,
+      sidebarState: { backUpBeforeProjects },
+    });
+    for (const type of ["sidebar.state.back_up.request", "project.list_archived.request"])
+      await session.handleMessage({ type, requestId: type } as SessionInboundMessage);
+    expect(backUpBeforeProjects).not.toHaveBeenCalled();
+    // A refusal is also logged as activity; neither request gets its answer.
+    const answers = messages.filter((message) => message.type !== "activity_log");
+    expect(answers.map((message) => message.type)).toEqual(["rpc_error", "rpc_error"]);
+  },
+);
+
 test.each(SIDEBAR_KEY_CASES)(
   "F12: the owner's app sends %s in a %s and it is kept, without the Host-only keys (F15)",
   async (_key, kind, write) => {

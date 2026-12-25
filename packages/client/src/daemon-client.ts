@@ -8396,6 +8396,31 @@ export class DaemonClient {
     });
   }
 
+  /** Copies the Host's saved sidebar beside itself; the copy's file name, or null if none is saved. */
+  async backUpSidebarState(): Promise<string | null> {
+    this.requireProjectMigration();
+    const { fileName } = await this.sendCorrelatedSessionRequest({
+      message: { type: "sidebar.state.back_up.request" },
+      responseType: "sidebar.state.back_up.response",
+    });
+    return fileName;
+  }
+
+  async listArchivedProjects() {
+    this.requireProjectMigration();
+    const { projects } = await this.sendCorrelatedSessionRequest({
+      message: { type: "project.list_archived.request" },
+      responseType: "project.list_archived.response",
+    });
+    return projects;
+  }
+
+  // COMPAT(projectMigration): added 2026-12-24, remove gate after 2027-06-24.
+  private requireProjectMigration(): void {
+    if (this.lastServerInfoMessage?.features?.projectMigration !== true)
+      throw new Error("Update the host to move projects into folders.");
+  }
+
   private requireSidebarState(): void {
     if (this.lastServerInfoMessage?.features?.sidebarState !== true) {
       throw new Error("Update the host to synchronize sidebar state.");
