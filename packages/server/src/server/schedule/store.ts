@@ -120,6 +120,12 @@ function parseStoredSchedule(
 export interface ScheduleChangeEvent {
   scheduleId: string;
   kind: "upsert" | "delete";
+  /** The thread it wakes, unless it starts a new one each time. */
+  targetAgentId?: string;
+}
+
+function targetOf({ target }: StoredSchedule): Pick<ScheduleChangeEvent, "targetAgentId"> {
+  return target.type === "agent" ? { targetAgentId: target.agentId } : {};
 }
 
 export class ScheduleStore {
@@ -141,9 +147,21 @@ export class ScheduleStore {
     await mkdir(this.dir, { recursive: true });
   }
 
+  async list(): Promise<StoredSchedule[]> {
+    return (await this.readAll()).schedules;
+  }
+
+  /** For a caller that acts on what is missing: throws when any schedule cannot be read. */
+  async listComplete(): Promise<StoredSchedule[]> {
+    const { schedules, invalidFiles } = await this.readAll();
+    if (invalidFiles.size > 0)
+      throw new Error(`${invalidFiles.size} schedule file(s) cannot be read`);
+    return schedules;
+  }
+
   // The service lists schedules on every tick, so a file that is not a valid schedule is
   // reported when it first appears rather than once per second.
-  async list(): Promise<StoredSchedule[]> {
+  private async readAll(): Promise<{ schedules: StoredSchedule[]; invalidFiles: Set<string> }> {
     await this.ensureDir();
     const entries = await readdir(this.dir, { withFileTypes: true });
     const files = await Promise.all(
@@ -167,7 +185,8 @@ export class ScheduleStore {
       }
     }
     this.reportedInvalidFiles = invalidFiles;
-    return schedules.sort((left, right) => left.createdAt.localeCompare(right.createdAt));
+    schedules.sort((left, right) => left.createdAt.localeCompare(right.createdAt));
+    return { schedules, invalidFiles };
   }
 
   async get(id: string): Promise<StoredSchedule | null> {
@@ -247,7 +266,7 @@ export class ScheduleStore {
   private async write(schedule: StoredSchedule): Promise<void> {
     await this.ensureDir();
     await writeJsonFileAtomic(this.filePath(schedule.id), schedule);
-    this.notifyChanged({ scheduleId: schedule.id, kind: "upsert" });
+    this.notifyChanged({ scheduleId: schedule.id, kind: "upsert", ...targetOf(schedule) });
   }
 
   async delete(id: string, assertAllowed?: (schedule: StoredSchedule) => void): Promise<void> {
@@ -256,7 +275,7 @@ export class ScheduleStore {
       if (current) assertAllowed?.(current);
       await this.ensureDir();
       await rm(this.filePath(id), { force: true });
-      if (current) this.notifyChanged({ scheduleId: id, kind: "delete" });
+      if (current) this.notifyChanged({ scheduleId: id, kind: "delete", ...targetOf(current) });
     });
   }
 

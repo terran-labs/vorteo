@@ -18,7 +18,9 @@ import {
   preclaimRecoveryNeedsAttention,
   preclaimDispatchDescription,
   recoveryTargetDescription,
+  REFRESH_FAILED,
 } from "./bootstrap-model";
+import { coordinatorDecisions, type CoordinatorDecisionInput } from "./coordinator-decisions";
 
 test.each([
   ["waiting", "Automatic validation queued", false],
@@ -625,4 +627,132 @@ test("claimed recovery preserves original approval and observes the retained gen
   ]);
   expect(decisions).toHaveLength(1);
   expect(current.plan.original).toEqual(pending.plan.original);
+});
+
+// A wrong rule here hides a decision from the owner, or asks for one nobody needs.
+test("coordinator decisions list only what waits for the owner, once each", () => {
+  const list = <Request>(requests: Request[], patch: { busy?: boolean; error?: string } = {}) => ({
+    requests,
+    busy: false,
+    error: null,
+    ...patch,
+  });
+  const decisions = (patch: Partial<CoordinatorDecisionInput>) =>
+    coordinatorDecisions({
+      updates: null,
+      maintenanceUpdates: null,
+      recoveries: [],
+      maintenanceSetup: null,
+      repairSetup: null,
+      ...patch,
+    }).map((item) => `${item.failed ? "fault" : "decision"} ${item.id.slice(12)}`);
+  const at = "2026-10-15T00:00:00Z";
+  const stage = (name: "claimed" | "recovery_required") => ({
+    execution: { generation: randomUUID(), stage: name, updatedAt: at },
+  });
+
+  const maintenance = (
+    phase: "unprovisioned" | "validating" | "ready" | "unavailable",
+    requests: number,
+    requestId: string = randomUUID(),
+  ) => ({
+    version: 1 as const,
+    installationId: randomUUID(),
+    available: phase === "ready",
+    phase,
+    requests,
+    provisioning: {
+      admissionSha256: "setup",
+      sourceCommit: "b".repeat(40),
+      artifactSha256: "c".repeat(64),
+      requestId,
+    },
+  });
+
+  const waiting = request();
+  const running = { ...request(), status: "approved" as const, ...stage("claimed") };
+  const stopped = { ...request(), status: "approved" as const, ...stage("recovery_required") };
+  const failedStart = {
+    ...request(),
+    status: "canceled" as const,
+    dispatchStatus: {
+      failure: { failedAt: new Date().toISOString(), category: "busy" as const, reason: "Busy" },
+    },
+  };
+  // A running request ahead of a waiting one must not hide it.
+  expect(decisions({ updates: list([running, failedStart, waiting, stopped]) })).toEqual([
+    `decision ${waiting.id}`,
+    `fault ${stopped.id}`,
+  ]);
+  // Two services list one request; the older reading must not ask again for what was decided.
+  const both = (
+    host: ReturnType<typeof list<CoordinatorBootstrapRequest>>,
+    own: ReturnType<typeof list<CoordinatorBootstrapRequest>>,
+  ) =>
+    decisions({
+      updates: host,
+      maintenanceUpdates: own,
+      maintenanceSetup: maintenance("ready", 1, waiting.id),
+    });
+  const decided = { ...waiting, status: "approved" as const, ...stage("claimed") };
+  expect(both(list([waiting]), list([waiting]))).toEqual([`decision ${waiting.id}`]);
+  expect(both(list([decided]), list([waiting], { error: REFRESH_FAILED }))).toEqual([]);
+  expect(both(list([waiting], { error: REFRESH_FAILED }), list([decided]))).toEqual([]);
+  expect(both(list([waiting]), list([decided]))).toEqual([]);
+  expect(both(list([waiting]), list([waiting], { busy: true }))).toEqual([]);
+  // The service moved on to another setup, so its old list says nothing.
+  expect(both(list([]), list([request()]))).toEqual([]);
+  expect(decisions({ updates: list([waiting], { busy: true }) })).toEqual([]);
+  expect(decisions({ updates: list([waiting], { error: "Decision unconfirmed" }) })).toEqual([
+    `fault ${waiting.id}`,
+  ]);
+  expect(decisions({ updates: list([waiting], { error: REFRESH_FAILED }) })).toEqual([
+    `decision ${waiting.id}`,
+  ]);
+  expect(decisions({ updates: list([], { error: "Coordinator unavailable" }) })).toEqual([]);
+
+  const recovery = recoveryRequest();
+  const original = {
+    ...recovery.plan.original,
+    dispatchStatus: { stalled: { since: at, reason: "Not started" } },
+  };
+  const approved = { ...recovery, status: "approved" as const };
+  expect(decisions({ updates: list([original]), recoveries: [list([recovery])] })).toEqual([
+    `decision ${recovery.id}`,
+  ]);
+  expect(decisions({ recoveries: [list([approved])] })).toEqual([]);
+  // While the recovery runs, its stalled original needs nothing either.
+  expect(
+    decisions({
+      updates: list([original]),
+      recoveries: [list([{ ...approved, ...stage("claimed") }])],
+    }),
+  ).toEqual([]);
+  // Approved, then stopped partway: it needs the owner again.
+  expect(
+    decisions({ recoveries: [list([{ ...approved, ...stage("recovery_required") }])] }),
+  ).toEqual([`fault ${recovery.id}`]);
+
+  const setup = (phase: Parameters<typeof maintenance>[0], requests = 0) =>
+    decisions({ maintenanceSetup: maintenance(phase, requests) });
+  expect(setup("unprovisioned")).toEqual(["decision setup"]);
+  expect(setup("unavailable")).toEqual(["fault setup"]);
+  expect([...setup("validating"), ...setup("ready"), ...setup("unprovisioned", 1)]).toEqual([]);
+
+  const repair = {
+    version: 1 as const,
+    installationId: randomUUID(),
+    available: false,
+    requests: 0,
+  };
+  const provisioning = {
+    admissionSha256: "repair",
+    sourceCommit: "b".repeat(40),
+    artifactSha256: "c".repeat(64),
+    originalId: original.id,
+  };
+  expect(
+    decisions({ updates: list([original]), repairSetup: { ...repair, provisioning } }),
+  ).toEqual(["decision repair"]);
+  expect(decisions({ repairSetup: repair })).toEqual([]);
 });

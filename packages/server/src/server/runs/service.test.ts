@@ -10,6 +10,7 @@ import { workItemKey, type WorkItem } from "./locks/work-item.js";
 import type { DoerPort } from "./ports/router.js";
 import {
   createRunService,
+  type RunFacts,
   type RunProblem,
   type RunReport,
   type RunService,
@@ -34,6 +35,7 @@ const DRAFT = {
 interface Daemon {
   service: RunService;
   report: RunReport;
+  schedule: RunFacts["schedule"];
   starts: StepToStart[];
   checks: string[];
   problems: RunProblem[];
@@ -94,8 +96,9 @@ function boot(claims?: WorkClaims): Daemon {
       daemon.later.push(work);
       return () => {};
     },
-    outside(report) {
+    outside(report, _stepDirectory, facts) {
       daemon.report = report;
+      daemon.schedule = facts.schedule;
       return {
         doers: {
           agent: doer((start) => ({ kind: "thread", agentId: `thread-${start.step.name}` })),
@@ -197,6 +200,38 @@ it("runs a saved graph from a thread's call to its end, and across a daemon rest
     result: { summary: "", values: {}, commit: null, attachments: ["output.log"] },
   });
   await expect.poll(async () => (await second.service.viewRun(runId, STARTER))?.ended).toBe("Done");
+  expect([...first.problems, ...second.problems]).toEqual([]);
+});
+
+it("keeps a run paused through a restart, and says who paused it and let it go on", async () => {
+  const first = boot();
+  await first.service.saveGraph(DRAFT);
+  const verdict = await first.service.startRun(START);
+  if (verdict.kind !== "started") throw new Error(verdict.kind);
+  const { runId } = verdict;
+  const build = await started(first, "Build");
+  const starter = { kind: "thread", agentId: STARTER.agentId } as const;
+
+  const stranger = { kind: "thread", agentId: "stranger" } as const;
+  expect((await first.service.pauseRun(runId, stranger)).kind).toBe("refused");
+  expect((await first.service.pauseRun(runId, starter)).kind).toBe("done");
+  expect((await first.service.pauseRun(runId, starter)).kind).toBe("already");
+  // The step at work finishes, and the next one waits for Resume.
+  expect(await first.service.finishStep(threadOf(build), DONE)).toEqual({ kind: "accepted" });
+  await first.service.close();
+
+  const second = boot();
+  await second.service.recover();
+  expect(await second.service.viewRun(runId, STARTER)).toMatchObject({ paused: true, atWork: [] });
+  expect(second.starts).toEqual([]);
+  // A step's own timers stand still too, also in a daemon that never saw the Pause.
+  second.schedule(1_000, () => {}, runId);
+  expect(second.waits).toEqual([]);
+
+  // The owner may let any run go on.
+  expect((await second.service.resumeRun(runId, { kind: "owner" })).kind).toBe("done");
+  expect(second.waits).toEqual([1_000]);
+  await started(second, "Tests");
   expect([...first.problems, ...second.problems]).toEqual([]);
 });
 

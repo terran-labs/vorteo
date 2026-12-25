@@ -9,7 +9,6 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { useHostFeature } from "@/runtime/host-features";
 import { useConversationHighlight, useConversationTargetStore } from "./conversation-target";
 import { Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
@@ -53,7 +52,10 @@ import { AnsweredMediaStrip } from "./answer-media-strip";
 import {
   AnswersOnTheirWay,
   UnsavedAnswerNotice,
+  AnswerWhereaboutsNote,
   useAnswerProgress,
+  useAnswerWhereabouts,
+  useHeldAnswerCount,
   useAnswersOnTheirWay,
   type AnswerScope,
 } from "./answer-status";
@@ -971,6 +973,7 @@ export function AnsweredQuestions({
   visible: boolean;
   onToggle: () => void;
 }) {
+  const heldCount = useHeldAnswerCount(serverId, answered);
   return (
     <View style={styles.answered}>
       <Button
@@ -982,7 +985,9 @@ export function AnsweredQuestions({
         aria-expanded={visible}
         testID="open-questions-answered-toggle"
       >
-        {`Answered (${answered.length})`}
+        {heldCount > 0
+          ? `Answered (${answered.length}), ${heldCount} held up`
+          : `Answered (${answered.length})`}
       </Button>
       {visible
         ? answered.map((question) => (
@@ -1009,10 +1014,10 @@ function AnsweredQuestionRow({
   origin?: string;
 }) {
   const progress = useAnswerProgress(question);
-  const marksWaiting = useHostFeature(serverId, "agentQuestionDelivery");
+  const whereabouts = useAnswerWhereabouts(serverId, question);
   const supervisor = supervisorAnswerLabel(question);
   const answeredText = question.answeredAt
-    ? answeredMetaText(question, formatTimeAgo(new Date(question.answeredAt)), marksWaiting)
+    ? answeredMetaText(question, formatTimeAgo(new Date(question.answeredAt)))
     : null;
   const meta = progress ?? answeredText;
   return (
@@ -1040,6 +1045,7 @@ function AnsweredQuestionRow({
       {meta ? (
         <Text selectable={isNative || undefined} style={styles.meta}>
           {meta}
+          {progress ? null : <AnswerWhereaboutsNote {...whereabouts} />}
         </Text>
       ) : null}
       <UnsavedAnswerNotice serverId={serverId} question={question} />

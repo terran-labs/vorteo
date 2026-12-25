@@ -1065,3 +1065,49 @@ test("a recipient archived during the coalesce window refuses agent-message batc
 
   await delivery.close();
 });
+
+test.each([true, false])(
+  "a message saved in the recipient's queue is not reported as started before it goes out (%s)",
+  async (sent) => {
+    const clock = createClock();
+    let settleQueue!: (started: boolean) => void;
+    const savedInQueue = new Promise<boolean>((resolve) => {
+      settleQueue = resolve;
+    });
+    let attempts = 0;
+    const reported: string[] = [];
+    const delivery = createAgentMessageDelivery({
+      schedule: clock.schedule,
+      dispatch: async () => {
+        attempts += 1;
+        return { savedInQueue };
+      },
+      onError: (error) => {
+        throw error;
+      },
+    });
+    const receipt = delivery.enqueue({
+      recipientId: "worker",
+      messageId: "task",
+      prompt: "Do this",
+      source: { kind: "agent-message", agentId: "coordinator" },
+      onDispatch: () => reported.push("started"),
+      onRemovedUnsent: () => reported.push("removed"),
+    });
+    // Joined before the save, as a sender that waits for the result does.
+    const wait = delivery.waitForDispatch("worker", new AbortController().signal).then(
+      () => reported.push("wait over"),
+      () => reported.push("wait refused"),
+    );
+    clock.advance(2000);
+    await receipt.dispatched;
+    clock.advance(AGENT_MESSAGE_DEFER_RETRY_MS);
+    // Shutdown does not wait for the queue, which sends the text after the restart.
+    await delivery.close();
+    expect(attempts).toBe(1);
+    expect(reported).toEqual([]);
+    settleQueue(sent);
+    await wait;
+    expect(reported).toEqual(sent ? ["started", "wait over"] : ["removed", "wait refused"]);
+  },
+);

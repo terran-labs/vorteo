@@ -46,12 +46,12 @@ const troubleAnswer = z.discriminatedUnion("choice", [
 ]);
 export type TroubleAnswer = z.infer<typeof troubleAnswer>;
 
-/** Who pressed Stop. */
-const stoppedBySchema = z.discriminatedUnion("kind", [
+/** Who pressed Stop, Pause or Resume: the owner in the app, or the thread that started the run. */
+const pressedBySchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("owner") }),
   z.strictObject({ kind: z.literal("thread"), agentId: z.string().min(1) }),
 ]);
-export type StoppedBy = z.infer<typeof stoppedBySchema>;
+export type PressedBy = z.infer<typeof pressedBySchema>;
 
 const moveBody = z.discriminatedUnion("move", [
   z.strictObject({ move: z.literal("about-to-start"), ticket: ticketSchema }),
@@ -90,10 +90,14 @@ const moveBody = z.discriminatedUnion("move", [
   z.strictObject({ move: z.literal("side-stopped"), side: place }),
   z.strictObject({ move: z.literal("asked-you"), place }),
   z.strictObject({ move: z.literal("you-answered"), place, answer: troubleAnswer }),
-  z.strictObject({ move: z.literal("paused") }),
-  z.strictObject({ move: z.literal("resumed") }),
+  /**
+   * From here until "resumed" nothing new begins and nothing follows from a result. Steps at work
+   * go on, and results, answers and Stop are still written down.
+   */
+  z.strictObject({ move: z.literal("paused"), by: pressedBySchema }),
+  z.strictObject({ move: z.literal("resumed"), by: pressedBySchema }),
   /** `by` is absent when Vorteo stopped the run itself, and in records from before it was kept. */
-  z.strictObject({ move: z.literal("stop-pressed"), by: stoppedBySchema.optional() }),
+  z.strictObject({ move: z.literal("stop-pressed"), by: pressedBySchema.optional() }),
   /** The run no longer holds its lock. Its steps are stopped and it ends, as when Stop is pressed. */
   z.strictObject({ move: z.literal("claim-lost") }),
   z.strictObject({ move: z.literal("ended"), end: z.string().min(1) }),
@@ -115,6 +119,11 @@ export const moveSchema = z
     return z.NEVER;
   });
 export type Move = z.infer<typeof moveSchema>;
+
+/** Whether the last word on it was Pause. A run that ended or is being stopped may say so too. */
+export function isPaused(moves: readonly Move[]): boolean {
+  return moves.findLast(({ move }) => move === "paused" || move === "resumed")?.move === "paused";
+}
 
 /** What a run holds a lock on: an issue, or a job only one Host may do at a time. */
 export const workItemSchema = z.discriminatedUnion("kind", [

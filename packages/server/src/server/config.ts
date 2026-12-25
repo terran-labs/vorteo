@@ -537,6 +537,16 @@ function resolveUsageEnabled(persisted: ReturnType<typeof loadPersistedConfig>):
   return persisted.daemon?.usage?.enabled !== false;
 }
 
+const DEFAULT_WORKTREE_IDLE_DAYS = 7;
+
+/** Idle days before a merged worktree is removed, or null unless the configuration turns it on. */
+function resolveMergedWorktreeIdleDays(
+  persisted: ReturnType<typeof loadPersistedConfig>,
+): number | null {
+  const setting = persisted.daemon?.removeMergedWorktrees;
+  return setting?.enabled === true ? (setting.idleDays ?? DEFAULT_WORKTREE_IDLE_DAYS) : null;
+}
+
 /** The Host files threads in folders unless its configuration says `false`. */
 function resolveThreadFolders(persisted: ReturnType<typeof loadPersistedConfig>): boolean {
   return persisted.daemon?.threadFolders !== false;
@@ -545,6 +555,16 @@ function resolveThreadFolders(persisted: ReturnType<typeof loadPersistedConfig>)
 /** The Host runs saved graphs only when its configuration says `true`. */
 function resolveGraphRuns(persisted: ReturnType<typeof loadPersistedConfig>): boolean {
   return persisted.daemon?.graphRuns === true;
+}
+
+const DEFAULT_HELPER_QUIET_HOURS = 24;
+
+/** Quiet hours before a finished helper leaves the live list, or null when that is turned off. */
+function resolveFinishedHelperQuietHours(
+  persisted: ReturnType<typeof loadPersistedConfig>,
+): number | null {
+  const setting = persisted.daemon?.hideFinishedHelpers;
+  return setting?.enabled === false ? null : (setting?.quietHours ?? DEFAULT_HELPER_QUIET_HOURS);
 }
 
 function resolveBrowserToolsEnabled(persisted: ReturnType<typeof loadPersistedConfig>): boolean {
@@ -591,8 +611,10 @@ function resolveStaticLoadConfigSettings(
     usageEnabled: resolveUsageEnabled(persisted),
     browserToolsEnabled: resolveBrowserToolsEnabled(persisted),
     autoArchiveAfterMerge: persisted.daemon?.autoArchiveAfterMerge ?? false,
+    mergedWorktreeIdleDays: resolveMergedWorktreeIdleDays(persisted),
     threadFolders: resolveThreadFolders(persisted),
     graphRuns: resolveGraphRuns(persisted),
+    finishedHelperQuietHours: resolveFinishedHelperQuietHours(persisted),
     appendSystemPrompt: resolveAppendSystemPrompt(persisted),
     ...resolveProfileLists(persisted),
     hostnames: mergeHostnames([
@@ -623,8 +645,10 @@ export type ResolvedDaemonSettings = Pick<
   | "browserToolsEnabled"
   | "git"
   | "autoArchiveAfterMerge"
+  | "mergedWorktreeIdleDays"
   | "threadFolders"
   | "graphRuns"
+  | "finishedHelperQuietHours"
   | "enableTerminalAgentHooks"
   | "appendSystemPrompt"
   | "terminalProfiles"

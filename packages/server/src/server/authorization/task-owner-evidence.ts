@@ -155,6 +155,16 @@ export class TaskOwnerEvidenceStore {
     }
   }
 
+  /** Tells which tasks have a receipt from one reading, without opening any. */
+  async readHolders(): Promise<(taskId: string) => boolean> {
+    const names = await readdir(this.root).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return [];
+      throw error;
+    });
+    const holders = new Set(names);
+    return (taskId) => holders.has(digest(taskId));
+  }
+
   async list(taskId: string): Promise<Receipt[]> {
     const directory = this.directory(taskId);
     let names: string[];

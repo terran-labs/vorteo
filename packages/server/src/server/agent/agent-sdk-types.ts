@@ -289,6 +289,11 @@ export interface AgentRunOptions {
    * commands. Checked and removed immediately before native dispatch. Never wire input.
    */
   ownerCommandDelivery?: import("./agent-messages/envelope.js").OwnerCommandDelivery;
+  /**
+   * Trusted runtime-only: once it aborts, a turn that is not reserved yet never starts. Checked at
+   * the reservation, also when a stale session is reopened, and never given to the provider.
+   */
+  startSignal?: AbortSignal;
   origin?: "agent";
   queuedMessage?: import("@getpaseo/protocol/message-queue").QueueItem;
   intent?: "goal";
@@ -298,6 +303,12 @@ export interface AgentRunOptions {
   clientMessageId?: string;
   /** Trusted runtime-only: the owner's own "send now" overrides the account order's hold. */
   accountOrderOverride?: boolean;
+  /**
+   * Trusted runtime-only: the owner's own words start this turn (a message they sent, queued or
+   * answered with), so a connection's floor, which keeps usage back from automatic work, does
+   * not hold it. Never wire input.
+   */
+  ownerTurn?: boolean;
 }
 
 export interface AgentSteerOptions extends AgentRunOptions {

@@ -1606,6 +1606,8 @@ describe.skipIf(isPlatform("win32"))("worktree POSIX-only", () => {
     });
 
     it("does not treat a copied marker in a non-worktree directory as ownership", async () => {
+      mkdirSync(paseoHome, { recursive: true });
+      writeFileSync(join(paseoHome, "server-id"), "srv_this_host\n");
       const created = await createWorktreePrimitive({
         cwd: repoDir,
         worktreeSlug: "marker-source",
@@ -1614,7 +1616,8 @@ describe.skipIf(isPlatform("win32"))("worktree POSIX-only", () => {
         worktreePath: join(tempDir, "wt-sibling-one"),
       });
       const metadata = await readPaseoWorktreeMetadata(created.worktreePath);
-      expect(metadata).not.toBeNull();
+      // Another installation can read the marker too, so it names the one that made the worktree.
+      expect(metadata).toMatchObject({ madeBy: "srv_this_host" });
 
       // A plain directory with a .git file pointing at a copied admin dir
       // that holds a paseo/worktree.json. Git does not list it as a
@@ -1891,7 +1894,7 @@ describe.skipIf(isPlatform("win32"))("async worktree metadata", () => {
     mkdirSync(join(first, ".git"), { recursive: true });
     mkdirSync(join(second, ".git"), { recursive: true });
     try {
-      await writePaseoWorktreeMetadata(first, { baseRefName: "main" });
+      await writePaseoWorktreeMetadata(first, { baseRefName: "main", madeBy: "srv_first" });
       await writePaseoWorktreeMetadata(second, { baseRefName: "release" });
       const order: string[] = [];
       const runtime = writePaseoWorktreeRuntimeMetadata(first, { worktreePort: 4101 }).then(() =>
@@ -1909,6 +1912,7 @@ describe.skipIf(isPlatform("win32"))("async worktree metadata", () => {
       expect(order.indexOf("first-runtime")).toBeLessThan(order.indexOf("first-naming"));
       expect(await snapshot).toMatchObject({
         baseRefName: "main",
+        madeBy: "srv_first",
         runtime: { worktreePort: 4101 },
         firstAgentBranchAutoName: { status: "pending", placeholderBranchName: "topic" },
       });

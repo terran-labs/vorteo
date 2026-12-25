@@ -56,3 +56,14 @@ Each idea says why it waits and what should bring it back.
 33. **Tie a stop to one turn, not to the thread.** A stop today reaches whatever the step's thread is doing. _Why later:_ a step's thread is made for the step and does nothing else. _Revisit when:_ steps are done by existing threads.
 34. **Judge command authority by the running session.** The check reads the account's settings as they are now. A session started under narrower settings keeps them. _Why later:_ it can only be wrong toward allowing a thread whose settings the owner has since widened. _Revisit when:_ runs are started by threads the owner did not just create.
 35. **Look at a run's directory again before each step.** The run keeps the path the disk gave at the start. A part of that path replaced later is not noticed. _Why later:_ only the daemon's own user can replace it. _Revisit when:_ runs work in directories other users can write.
+
+## From building Pause and Resume
+
+Added 2026-12-24.
+
+36. **Enforce a run's spending limit.** At the limit a run pauses itself and asks you to raise the limit or stop. Pause and Resume are ready for it. The count is not, and three pieces are missing:
+    - **Claude's running total.** The Claude adapter reads only the context window size from `modelUsage`, the running total the SDK recommends for accounting. It covers helpers inside the thread. It starts again from zero when a session is cleared. After a resume it may do either: the SDK's notes say it starts fresh, and the program the SDK ships saves the total with the session and can restore it. Counting every resume as a new start could count the same tokens twice, so compare each reading with the one before.
+    - **One saved total per thread.** The daemon keeps only the last reading. The total must go on counting when a session is resumed, cleared or replaced, and be saved at the end of each turn.
+    - **An open choice: does re-read cached input count?** It can be most of a long thread's tokens. Codex includes it in its input count and Claude reports it apart, so without one rule the same limit means different things on each.
+
+    _Why later:_ the work is in the agent manager and the Claude adapter, and the dashboard would use it too, so it gets its own task. _Revisit when:_ that total exists, or a run spends more than its owner expected.

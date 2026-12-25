@@ -1418,7 +1418,6 @@ function WorkspaceScreenContent({
     [workspaceLayout],
   );
   useOpenAgentTabLabels({
-    client,
     serverId: normalizedServerId,
     tabs: uiTabs,
     enabled: hasHydratedWorkspaceLayoutStore,
