@@ -1106,6 +1106,225 @@ test("notification batches share the run they start or join", async () => {
   }
 });
 
+test("a turn inside one long tool call is never marked quiet", async () => {
+  const session = new SteeringTestSession({ provider: "codex", cwd: process.cwd() });
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-quiet-turn-"));
+  let now = Date.parse("2026-12-24T18:00:00.000Z");
+  const manager = new AgentManager({
+    clients: {
+      codex: new (class extends TestAgentClient {
+        override async createSession(): Promise<AgentSession> {
+          return session;
+        }
+      })(),
+    },
+    logger,
+    now: () => now,
+  });
+  const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    workspaceId: undefined,
+  });
+  const quietSince = () => {
+    manager.sweepQuietTurns();
+    const live = manager.getAgent(agent.id);
+    return live ? toAgentPayload(live).quietSince : undefined;
+  };
+  const build = (status: "running" | "completed") => {
+    session.pushEvent({
+      type: "timeline",
+      provider: "codex",
+      turnId: "active-turn-1",
+      item: {
+        type: "tool_call",
+        callId: "build-1",
+        name: "shell",
+        status,
+        error: null,
+        detail: { type: "shell", command: "npm run build" },
+      },
+    });
+    return expect
+      .poll(() => manager.getTimeline(agent.id))
+      .toContainEqual(expect.objectContaining({ callId: "build-1", status }));
+  };
+  try {
+    const run = manager.streamAgent(agent.id, "build it");
+    void (async () => {
+      for await (const _event of run) {
+      }
+    })();
+    await manager.waitForAgentRunStart(agent.id);
+    await build("running");
+    // The provider says nothing because its one tool call is still working.
+    now += 40 * 60_000;
+    expect(quietSince()).toBeUndefined();
+
+    await build("completed");
+    const lastHeard = new Date(now).toISOString();
+    now += 14 * 60_000;
+    expect(quietSince()).toBeUndefined();
+    now += 60_000;
+    expect(quietSince()).toBe(lastHeard);
+
+    // The provider's next word ends the quiet spell.
+    session.pushEvent({ type: "turn_completed", provider: "codex", turnId: "active-turn-1" });
+    await expect.poll(() => manager.getAgent(agent.id)?.lifecycle).toBe("idle");
+    expect(quietSince()).toBeUndefined();
+  } finally {
+    await manager.closeAgent(agent.id);
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test("a starter's seen and handled times follow its turns and clear when the sub-thread runs again", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-stop-facts-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const starterSession = new (class extends SteeringTestSession {
+    // Claude ends a turn it opened itself this way when it is stopped.
+    override async interrupt(): Promise<void> {
+      this.pushEvent({
+        type: "turn_completed",
+        provider: this.provider,
+        turnId: `active-turn-${this.startCount}`,
+      });
+    }
+  })({ provider: "codex", cwd: workdir });
+  const childSession = new (class extends SteeringTestSession {
+    refuseNextStart = false;
+    override async startTurn(prompt: AgentPromptInput): Promise<{ turnId: string }> {
+      if (this.refuseNextStart) throw new Error("This start fails for the test");
+      return super.startTurn(prompt);
+    }
+  })({ provider: "codex", cwd: workdir });
+  let created = 0;
+  const client = new (class extends TestAgentClient {
+    override async createSession(): Promise<AgentSession> {
+      return ++created === 1 ? starterSession : childSession;
+    }
+  })();
+  const manager = new AgentManager({ clients: { codex: client }, registry: storage, logger });
+  const drain = async (agentId: string) => {
+    for await (const _event of manager.streamAgent(agentId, "work")) {
+    }
+  };
+  // One whole turn of a thread, ended the way `end` says.
+  const turn = async (
+    agentId: string,
+    session: SteeringTestSession,
+    end: "turn_completed" | "turn_canceled",
+    reply?: string,
+  ) => {
+    const run = drain(agentId);
+    await manager.waitForAgentRunStart(agentId);
+    const turnId = `active-turn-${session.startCount}`;
+    if (reply) {
+      session.pushEvent({
+        type: "timeline",
+        provider: "codex",
+        turnId,
+        item: { type: "assistant_message", text: reply },
+      });
+    }
+    session.pushEvent(
+      end === "turn_completed"
+        ? { type: "turn_completed", provider: "codex", turnId }
+        : { type: "turn_canceled", provider: "codex", turnId, reason: "Interrupted" },
+    );
+    await run;
+  };
+  const stored = async (agentId: string) => {
+    await manager.flush();
+    const record = await storage.get(agentId);
+    return {
+      seen: record?.stopSeenByParentAt,
+      handled: record?.stopHandledByParentAt,
+      summary: record?.resultSummary,
+    };
+  };
+  // What a report about the thread's present state carries.
+  const observedNow = (agentId: string) => manager.getAgent(agentId)!.updatedAt.toISOString();
+  try {
+    const starter = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    const child = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+      labels: { [PARENT_AGENT_ID_LABEL]: starter.id },
+    });
+    await turn(
+      child.id,
+      childSession,
+      "turn_completed",
+      "Done. The build passes on main.\n\nDetails follow.",
+    );
+    expect(await stored(child.id)).toEqual({
+      seen: undefined,
+      handled: undefined,
+      summary: "Done. The build passes on main.",
+    });
+    const firstStop = observedNow(child.id);
+
+    // Only the thread that started it counts, and being told is not yet having handled it.
+    await manager.noteStopNoticeTaken(child.id, "another-thread", firstStop);
+    expect((await stored(child.id)).seen).toBeUndefined();
+    await manager.noteStopNoticeTaken(child.id, starter.id, firstStop);
+    expect(await stored(child.id)).toMatchObject({ seen: expect.any(String), handled: undefined });
+
+    // A canceled turn may have dropped the report unread, so the starter no longer counts as told.
+    await turn(starter.id, starterSession, "turn_canceled");
+    expect((await stored(child.id)).seen).toBeUndefined();
+
+    // The same for a turn that was stopped and that its provider then reports as completed.
+    const stoppedTurn = drain(starter.id);
+    await manager.waitForAgentRunStart(starter.id);
+    await manager.noteStopNoticeTaken(child.id, starter.id, firstStop);
+    expect((await stored(child.id)).seen).toEqual(expect.any(String));
+    await manager.cancelAgentRun(starter.id);
+    await stoppedTurn;
+    expect(await stored(child.id)).toMatchObject({ seen: undefined, handled: undefined });
+
+    // Told again, the starter finishing a turn is what counts as handled; a later canceled turn
+    // takes nothing back.
+    await manager.noteStopNoticeTaken(child.id, starter.id, firstStop);
+    await turn(starter.id, starterSession, "turn_completed");
+    await turn(starter.id, starterSession, "turn_canceled");
+    expect(await stored(child.id)).toMatchObject({
+      seen: expect.any(String),
+      handled: expect.any(String),
+    });
+
+    // Running again puts the sub-thread past that stop.
+    const secondTurn = drain(child.id);
+    await manager.waitForAgentRunStart(child.id);
+    expect(await stored(child.id)).toEqual({
+      seen: undefined,
+      handled: undefined,
+      summary: undefined,
+    });
+    childSession.pushEvent({ type: "turn_completed", provider: "codex", turnId: "active-turn-2" });
+    await secondTurn;
+
+    // A late report about the stop it left says nothing about the one it rests in now.
+    await manager.noteStopNoticeTaken(child.id, starter.id, firstStop);
+    expect((await stored(child.id)).seen).toBeUndefined();
+    await manager.noteStopNoticeTaken(child.id, starter.id, observedNow(child.id));
+    expect((await stored(child.id)).seen).toEqual(expect.any(String));
+
+    // A turn that fails to start is a new stop nobody has been told of.
+    childSession.refuseNextStart = true;
+    await expect(drain(child.id)).rejects.toThrow();
+    expect(await stored(child.id)).toEqual({
+      seen: undefined,
+      handled: undefined,
+      summary: undefined,
+    });
+  } finally {
+    await manager.flush().catch(() => undefined);
+    await storage.flush().catch(() => undefined);
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
 test("during a restart hold a message joins a running turn but never starts or replaces one", async () => {
   const session = new SteeringTestSession({ provider: "codex", cwd: process.cwd() });
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-hold-steer-"));
@@ -2526,7 +2745,8 @@ test("steers a tracked autonomous turn without creating a replacement run", asyn
       return session;
     }
   })();
-  const manager = new AgentManager({ clients: { claude: client }, logger });
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const manager = new AgentManager({ clients: { claude: client }, registry: storage, logger });
   let agentId: string | null = null;
 
   try {
@@ -2534,6 +2754,9 @@ test("steers a tracked autonomous turn without creating a replacement run", asyn
       workspaceId: undefined,
     });
     agentId = agent.id;
+    const storedStop = async () => (await storage.get(agent.id))?.manuallyStoppedAt;
+    await manager.cancelAgentRun(agent.id, { reason: "manual" });
+    await expect.poll(storedStop).toBeDefined();
     session.pushEvent({ type: "turn_started", provider: "claude", turnId: "active-turn-0" });
     await vi.waitFor(() => expect(manager.getAgent(agent.id)?.activeTurnId).toBe("active-turn-0"));
 
@@ -2554,8 +2777,31 @@ test("steers a tracked autonomous turn without creating a replacement run", asyn
         clientMessageId: "autonomous-follow-up-client",
       }),
     );
+    // The provider started this turn after a Stop; the message puts the thread to work again.
+    await expect.poll(storedStop).toBeUndefined();
+
+    // Until a Stop finishes it cancels every turn, also one the provider starts meanwhile. A
+    // message that joins such a turn does not end the Stop.
+    const pausing = deferred<void>();
+    vi.spyOn(storage, "updateQueueGoalHold").mockImplementationOnce(() => pausing.promise);
+    const stopping = manager.cancelAgentRun(agent.id, { reason: "manual" });
+    session.pushEvent({ type: "turn_completed", provider: "claude", turnId: "active-turn-0" });
+    session.startCount = 1;
+    session.pushEvent({ type: "turn_started", provider: "claude", turnId: "active-turn-1" });
+    await vi.waitFor(() => expect(manager.getAgent(agent.id)?.activeTurnId).toBe("active-turn-1"));
+    const late = await startAgentRun(manager, agent.id, "too late", logger, {
+      activeTurnBehavior: "steer",
+      runOptions: { clientMessageId: "late-client" },
+    });
+    expect(late).toEqual({ disposition: "steered" });
+    pausing.resolve();
+    await stopping;
+    await storage.flush();
+    expect(session.interruptCount).toBe(1);
+    expect(await storedStop()).toBeDefined();
   } finally {
     if (agentId) await manager.closeAgent(agentId).catch(() => undefined);
+    await manager.flush();
     rmSync(workdir, { recursive: true, force: true });
   }
 });
@@ -23973,13 +24219,23 @@ class PromptRecordingAgentClient extends TestAgentClient {
   readonly sessions: TestAgentSession[] = [];
   readonly prompts: string[] = [];
   whileOpening: (() => Promise<unknown>) | undefined;
+  /** What a turn sends after it starts, instead of completing. */
+  turnEvents: ((prompt: string) => AgentStreamEvent[]) | undefined;
 
   private open(config: AgentSessionConfig): AgentSession {
     const { prompts } = this;
+    const turnEvents = (prompt: string) => this.turnEvents?.(prompt);
     const session = new (class extends TestAgentSession {
       override async startTurn(prompt?: AgentPromptInput): Promise<{ turnId: string }> {
         prompts.push(String(prompt));
-        return super.startTurn();
+        const events = turnEvents(String(prompt));
+        if (!events) return super.startTurn();
+        const turnId = randomUUID();
+        setTimeout(() => {
+          this.pushEvent({ type: "turn_started", provider: this.provider, turnId });
+          for (const event of events) this.pushEvent({ ...event, turnId } as AgentStreamEvent);
+        }, 0);
+        return { turnId };
       }
     })(config);
     this.sessions.push(session);
@@ -24009,13 +24265,14 @@ function openDefaultTimes(workdir: string, client: PromptRecordingAgentClient) {
     new QueueAttachmentStore(queuePath),
   );
   manager.setMessageQueueControl(queue);
+  let minutesLater = 30;
   const times = new QuestionDefaultTimes({
     agentManager: manager,
     agentStorage: storage,
     logger,
     serverId: "local",
     captureFactoryAuthority: async () => ({ read: () => "paused" }),
-    now: () => Date.now() + 30 * 60_000,
+    now: () => Date.now() + minutesLater * 60_000,
   });
   const askWithDefault = async (labels: Record<string, string> = {}) => {
     const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
@@ -24038,6 +24295,10 @@ function openDefaultTimes(workdir: string, client: PromptRecordingAgentClient) {
     storage,
     manager,
     times,
+    tickAfter: async (minutes: number) => {
+      minutesLater += minutes;
+      await times.tick();
+    },
     askWithDefault,
     question: async (agentId: string) => (await manager.readQuestions(agentId))[0],
     stop: async () => {
@@ -24088,6 +24349,60 @@ test("a passed default time wakes its thread once across a restart, never after 
   } finally {
     await daemon.stop();
     await restarted?.stop();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test("a thread is told of a passed default time again only if its provider failed before it acted", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "question-default-retry-"));
+  const client = new PromptRecordingAgentClient();
+  const told = (questionId: string) =>
+    client.prompts.filter((prompt) => prompt.includes(questionId)).length;
+  const daemon = openDefaultTimes(workdir, client);
+  const settled = async (agentId: string, delivered: boolean) => {
+    await expect.poll(() => daemon.manager.getAgent(agentId)?.lifecycle).toBe("idle");
+    await expect
+      .poll(async () => Boolean((await daemon.question(agentId))?.defaultNoticeDeliveredAt))
+      .toBe(delivered);
+  };
+  try {
+    const idle = await daemon.askWithDefault();
+    const acted = await daemon.askWithDefault();
+    client.turnEvents = (prompt) => [
+      ...(prompt.includes(acted.questionId)
+        ? [
+            {
+              type: "timeline" as const,
+              provider: "codex" as const,
+              item: { type: "assistant_message" as const, text: "Shipping tomorrow." },
+            },
+          ]
+        : []),
+      {
+        type: "turn_failed",
+        provider: "codex",
+        error: "No capacity",
+        code: "provider_unavailable",
+      },
+    ];
+    await daemon.times.tick();
+    await expect.poll(() => [told(idle.questionId), told(acted.questionId)]).toEqual([1, 1]);
+    await settled(idle.agentId, false);
+    await settled(acted.agentId, true);
+
+    // The second failure in a row waits twice as long as the first.
+    await daemon.tickAfter(11);
+    await expect.poll(() => told(idle.questionId)).toBe(2);
+    await settled(idle.agentId, false);
+    await daemon.tickAfter(11);
+    expect(told(idle.questionId)).toBe(2);
+    client.turnEvents = undefined;
+    await daemon.tickAfter(11);
+    await expect.poll(() => told(idle.questionId)).toBe(3);
+    await settled(idle.agentId, true);
+    expect(told(acted.questionId)).toBe(1);
+  } finally {
+    await daemon.stop();
     rmSync(workdir, { recursive: true, force: true });
   }
 });
@@ -26227,6 +26542,12 @@ test("automatic recovery preserves a manual stop marker while ordinary manual pr
     await f.manager.setAgentGoal(f.agent.id, { status: "active" });
     // It does end the stored Stop, which holds back wakes and reviews.
     await expect.poll(storedStop).toBeUndefined();
+    // A Stop that lands while a resume is still being saved is newer, so it stays.
+    const resuming = f.manager.setAgentGoal(f.agent.id, { status: "active" });
+    await f.manager.cancelAgentRun(f.agent.id, { reason: "manual" });
+    await resuming;
+    await f.storage.flush();
+    expect(await storedStop()).toBeDefined();
     expect(await f.manager.startRestartRecovery(f.agent.id, "Continue")).toBeNull();
     expect(f.session.nativeDispatches).toBe(0);
     f.session.supportsAutomaticRecoveryDispatch = false;

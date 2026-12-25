@@ -128,7 +128,9 @@ test("opens a populated demo without connecting to a real host", async ({ page }
     "true",
   );
   await expect(page.getByTestId("agent-journal-card")).toBeVisible();
-  await expect(page.getByTestId("sidebar-vorton-compatibility")).toHaveCount(0);
+  await expect(
+    page.getByTestId("global-prompt-row").filter({ hasText: "Vorteo is not fully available" }),
+  ).toHaveCount(0);
   expect(sockets.filter((url) => !url.includes("hot") && !url.includes("message"))).toEqual([]);
   // React logs each nested button twice; only the descendant warning names the subagent row.
   const nestedButtons = invalidDomProps.filter((text) =>

@@ -12,6 +12,7 @@ import {
 } from "@getpaseo/protocol/worker-finish";
 import { pendingCodexAsyncQuestions } from "./providers/codex/async-questions.js";
 import type {
+  AgentProfileSwitchResult,
   AgentProfileThreadUpdateItem,
   HeldRestart,
   ProviderUsage,
@@ -246,11 +247,13 @@ import {
   type ConversationSettingsReading,
   type ResetClears,
 } from "./agent-sdk-types.js";
-import type {
-  AgentUsageLimitResumeAction,
-  ClaudeModelFamily,
-  UsageLimitHold,
+import {
+  hasActiveUsageLimitHold,
+  type AgentUsageLimitResumeAction,
+  type ClaudeModelFamily,
+  type UsageLimitHold,
 } from "@getpaseo/protocol/usage-limit";
+import { describesEarlierStop, QuietTurns, summarizeResult } from "./thread-list-facts.js";
 import {
   AccountQuotaGate,
   USAGE_LIMIT_UNKNOWN_RESET_MS,
@@ -272,7 +275,10 @@ import {
   launchLimitedUntil,
   type LaunchUsageLimits,
 } from "./account-pool/model-windows.js";
-import { usageLimitContinuationText } from "./usage-limit/resume-service.js";
+import {
+  USAGE_LIMIT_ORDER_CONTINUATION_TEXT,
+  usageLimitContinuationText,
+} from "./usage-limit/resume-service.js";
 import { buildArchivedAgentRecord, type ArchivedStoredAgentRecord } from "./agent-archive.js";
 import { advertisedConversationSettings } from "./imported-conversation-settings.js";
 import {
@@ -321,6 +327,7 @@ import type {
   StoredAgentRecord,
   AgentStorage,
   ChecklistWakeGeneration,
+  StopFactsPatch,
   WorkerGovernance,
 } from "./agent-storage.js";
 import type { AgentOwner } from "./agent-owner.js";
@@ -542,6 +549,11 @@ interface ProfileSwitchSettings extends Pick<
   /** The switch resolved a named profile in the same provider family. */
   fromNamedProfile?: true;
 }
+
+/** One try at a switch an agent asked for. A refusal is returned, never thrown. */
+type QueuedProfileSwitchAttempt = () => Promise<
+  Pick<AgentProfileSwitchResult, "outcome" | "refusalCode" | "error">
+>;
 
 /** The marker's field for settings a switch could not keep; absent when it kept them all. */
 function notKeptField(
@@ -1018,7 +1030,15 @@ export type {
 } from "./agent-timeline-store-types.js";
 
 export type AgentManagerEvent =
-  | { type: "agent_state"; agent: ManagedAgent }
+  | {
+      type: "agent_state";
+      agent: ManagedAgent;
+      /**
+       * A re-send after something other than the thread's lifecycle changed. Whoever waits for
+       * the thread to finish must not read it as the end: a stored thread always reads as closed.
+       */
+      factsOnly?: boolean;
+    }
   | { type: "agent_removed"; agentId: string; workspaceId?: string; internal: boolean }
   | { type: "provider_subagent"; event: ProviderSubagentStoreEvent }
   | { type: "timeline_replacement"; agentId: string; epoch: string }
@@ -1474,6 +1494,17 @@ interface ManagedAgentBase {
   workerGovernance?: WorkerGovernance;
   /** The creator holds a live finish subscription for this thread (#659); refreshed on emit. */
   permissionWatchedByCreator?: boolean;
+  /**
+   * Runtime only: when the provider last sent anything, set while the open turn has been silent
+   * with nothing recorded that explains it. See `sweepQuietTurns`.
+   */
+  quietSince?: string;
+  /** Runtime only: stops left since loading, so a late write about an earlier one can tell. */
+  stopsLeft?: number;
+  /** Runtime only: turns canceled since loading. See `noteStopNoticeTaken`. */
+  turnsCanceled?: number;
+  /** Runtime only: `stopsLeft` in the turn last asked to stop. See `settleStopsToldTo`. */
+  turnAskedToStop?: number;
   capabilities: AgentCapabilityFlags;
   config: AgentSessionConfig;
   /** Explicit launch overrides, before per-opening hooks and daemon-owned variables. */
@@ -2006,6 +2037,11 @@ function turnOriginOf(options: AgentRunOptions | undefined): string {
   return "daemon";
 }
 
+/** One press of Stop, finished once it has cancelled what was running. Compared by identity. */
+interface ManualStop {
+  finished: boolean;
+}
+
 export class AgentManager {
   private creatorWatchProbe?: (creatorAgentId: string, childAgentId: string) => boolean;
   private parentWatches?: ParentWatches;
@@ -2021,6 +2057,8 @@ export class AgentManager {
     { originatorAgentId: string; questionId: string; reviewerId: string }
   >();
   private questionEscalationNotifier?: QuestionEscalationNotifier;
+  private readonly quietTurns = new QuietTurns();
+  private quietTurnTimer: ReturnType<typeof setInterval> | null = null;
   /** Threads a guarded archive is taking: new asks on them are refused until it ends. */
   private readonly questionArchiveFences = new Map<string, number>();
   private readonly pendingWorkerCreations = new Map<string, number>();
@@ -2153,6 +2191,103 @@ export class AgentManager {
     return (await this.accountOrderTurnPreparer?.(agentId)) ?? "ready";
   }
 
+  /**
+   * Applies a switch an agent asked for once the thread's turn ends. A thread that switches itself
+   * is always in a turn, so this is its only way to move. It uses the queue's scheduled switch: the
+   * wait is on the queue card, the owner can cancel it, and a switch already waiting stays.
+   */
+  async queueProfileSwitch(
+    agentId: string,
+    target: { provider: string; profileId?: string },
+    attempt: QueuedProfileSwitchAttempt,
+  ): Promise<void> {
+    const control = this.messageQueueControl;
+    if (!control?.scheduleProfileSwitch)
+      throw new ProfileSwitchError("This daemon cannot hold a switch for a busy thread.", "busy");
+    await control.scheduleProfileSwitch(
+      agentId,
+      { ...target, askedByAgent: true },
+      this.waitUntilSwitchable(agentId),
+      (waitAgain) => this.applyQueuedProfileSwitch(agentId, attempt, waitAgain),
+      (err) => this.logger.error({ err, agentId }, "A queued account switch could not finish"),
+    );
+  }
+
+  /**
+   * A refusal leaves the thread working where it was, with a journal line. Throwing would pause its
+   * queue, and an unattended thread has nobody to resume it.
+   */
+  private async applyQueuedProfileSwitch(
+    agentId: string,
+    attempt: QueuedProfileSwitchAttempt,
+    waitAgain: (settled: Promise<void>) => Promise<boolean>,
+  ): Promise<void> {
+    // Closing the thread ends the wait too. Switching would open it again on the new account.
+    const isOpen = async () => {
+      await this.waitForAgentClose(agentId);
+      if (this.agents.has(agentId)) return true;
+      await this.noteWaitingSwitch(
+        agentId,
+        "The account switch was dropped because this thread closed while it waited.",
+      );
+      return false;
+    };
+    if (!(await isOpen())) return;
+    // A turn that ran out of usage continues after the switch. Its continuation is queued first,
+    // under the stop's own key, as an account-order move does.
+    const hold = this.agents.get(agentId)?.config.usageLimitHold;
+    if (hold && !hold.releasedAt && !hold.optOut && !hold.gaveUp)
+      await this.messageQueueControl?.queueUsageLimitContinuation?.(
+        agentId,
+        `${hold.stoppedAt}-${hold.attempts}`,
+        USAGE_LIMIT_ORDER_CONTINUATION_TEXT,
+      );
+    let result = await attempt();
+    // Work the provider starts by itself, such as a finished background task, can begin a turn
+    // first, and settings can change while the switch prepares. Nobody is here to try again.
+    const passing = (code: typeof result.refusalCode) =>
+      code === "busy" || code === "source-changed";
+    for (let tries = 1; tries < 5 && passing(result.refusalCode); tries += 1) {
+      // The owner cancelled it, or the daemon is closing.
+      if (!(await waitAgain(this.waitUntilSwitchable(agentId))) || !(await isOpen())) return;
+      result = await attempt();
+    }
+    if (result.outcome === "switched") return;
+    await this.noteWaitingSwitch(
+      agentId,
+      `The account switch waiting for this thread's turn to end was refused. ${result.error ?? ""}`.trim(),
+    );
+  }
+
+  /** Tells a thread what became of the switch it was told is waiting. A lost note stops nothing. */
+  async noteWaitingSwitch(agentId: string, text: string): Promise<void> {
+    try {
+      await this.appendDaemonJournal(agentId, text);
+    } catch (err) {
+      this.logger.warn({ err, agentId }, "Could not note a waiting account switch in the journal");
+    }
+  }
+
+  private waitUntilSwitchable(agentId: string): Promise<void> {
+    if (!this.isBusyForProfileSwitch(agentId)) return Promise.resolve();
+    return new Promise((done) => {
+      const check = () => {
+        if (this.isBusyForProfileSwitch(agentId)) return;
+        unsubscribe();
+        done();
+      };
+      const unsubscribe = this.subscribe(check, { agentId, replayState: false });
+      // The queue waits on this, so do not depend on a state event following the turn's end.
+      void this.runs.getRun(agentId)?.settledPromise.then(check);
+    });
+  }
+
+  private isBusyForProfileSwitch(agentId: string): boolean {
+    return (
+      this.hasInFlightRun(agentId) || (this.agents.get(agentId)?.pendingPermissions.size ?? 0) > 0
+    );
+  }
+
   private accountOrderReservationCheck?: (
     agent: ManagedAgent,
   ) => { account: string; cause: "plan" | "extra-usage" | "unknown" } | null;
@@ -2184,6 +2319,11 @@ export class AgentManager {
     if (agent) return Boolean(this.accountOrderReservationCheck?.(agent));
     const stored = record ?? this.registry?.getLoadedRecord(agentId);
     return Boolean(stored && this.accountOrderStoredReservationCheck?.(stored));
+  }
+
+  /** Whether a manual Stop of this thread still holds. */
+  isManuallyStopped(record: StoredAgentRecord): boolean {
+    return Boolean(this.manualStopMarks.get(record.id) ?? record.manuallyStoppedAt);
   }
 
   /**
@@ -3494,6 +3634,7 @@ export class AgentManager {
             | "queueStoppedRestartContinuation"
             | "queueHostedSessionContinuation"
             | "queueUsageLimitContinuation"
+            | "scheduleProfileSwitch"
             | "read"
             | "hasPendingItems"
             | "steerSettled"
@@ -3514,8 +3655,11 @@ export class AgentManager {
   private readonly holdProviderStart?: AgentManagerOptions["holdProviderStart"];
   private acceptingAgentRegistrations = true;
   private readonly stoppedRestartContinuations = new Set<string>();
-  /** The stored Stop mark as last requested, because saving it takes a moment. */
-  private readonly manualStopMarks = new Map<string, boolean>();
+  /**
+   * The stored Stop mark as last requested, because saving it takes a moment. Each Stop has its own
+   * object, so whatever ends one can tell that a newer Stop arrived meanwhile.
+   */
+  private readonly manualStopMarks = new Map<string, ManualStop | false>();
   private readonly releasedRestartContinuations = new Set<string>();
   private readonly ownedRestartContinuations = new Set<string>();
   private readonly restartContinuationCaptures = new Map<
@@ -3951,6 +4095,7 @@ export class AgentManager {
           | "abandonRestartContinuation"
           | "queueHostedSessionContinuation"
           | "queueUsageLimitContinuation"
+          | "scheduleProfileSwitch"
           | "read"
           | "hasPendingItems"
           | "steerSettled"
@@ -4053,7 +4198,7 @@ export class AgentManager {
   private blockedWorkRecordEligible(record: StoredAgentRecord): boolean {
     return !(
       record.archivedAt ||
-      // A Stop holds until the thread's next turn or until its goal is resumed.
+      // A Stop holds until the thread's next message or until its goal is resumed.
       (this.manualStopMarks.get(record.id) ?? record.manuallyStoppedAt) ||
       // A held thread is never woken by the daemon; only the owner's own app starts its turns.
       record.config?.importHold ||
@@ -4183,7 +4328,7 @@ export class AgentManager {
     );
   }
 
-  /** The turn never started, so the notice is due again. */
+  /** The thread did nothing with the notice, so it is due again. */
   async takeBackQuestionDefaultNotice(agentId: string, notice: DefaultNotice): Promise<void> {
     await this.recordQuestionDefault(agentId, notice, "defaultNoticeDeliveredAt", null);
     this.logger.info({ agentId, ...notice }, "Question default time notice taken back");
@@ -5389,6 +5534,8 @@ export class AgentManager {
     this.clearAllQuestionEscalationTimers();
     if (this.leadLaunchExpiryTimer) clearInterval(this.leadLaunchExpiryTimer);
     this.leadLaunchExpiryTimer = null;
+    if (this.quietTurnTimer) clearInterval(this.quietTurnTimer);
+    this.quietTurnTimer = null;
   }
 
   private leadLaunchExpiryTimer: ReturnType<typeof setInterval> | null = null;
@@ -9445,8 +9592,7 @@ export class AgentManager {
         "source-changed",
       );
     const source = existing ?? this.profileSwitchSource(storedSource?.record);
-    const isBusy = this.hasInFlightRun(agentId) || (existing?.pendingPermissions.size ?? 0) > 0;
-    if (isBusy)
+    if (this.isBusyForProfileSwitch(agentId))
       throw new ProfileSwitchError(
         "Wait for the current turn and any permission requests to finish before switching.",
         "busy",
@@ -10720,11 +10866,20 @@ export class AgentManager {
     }
   }
 
-  private dispatchStoredAgentState(record: StoredAgentRecord): void {
+  /**
+   * Sends a stored thread's state. A stored thread always reads as closed, so a re-send after
+   * something other than its lifecycle changed says `factsOnly`; only archiving, which is the
+   * thread's end, leaves it out.
+   */
+  private dispatchStoredAgentState(
+    record: StoredAgentRecord,
+    options?: { factsOnly?: boolean },
+  ): void {
     const updatedAt = new Date(record.updatedAt);
     const attention = extractAttention(record);
     this.dispatch({
       type: "agent_state",
+      ...(options?.factsOnly ? { factsOnly: true } : {}),
       agent: {
         id: record.id,
         provider: record.provider,
@@ -11011,7 +11166,7 @@ export class AgentManager {
       const registry = this.requireRegistry();
       const updated = await registry.liftImportHold(agentId, lifted);
       this.ownerQueuedMessages.delete(agentId);
-      if (updated) this.dispatchStoredAgentState(updated);
+      if (updated) this.dispatchStoredAgentState(updated, { factsOnly: true });
     });
   }
 
@@ -11234,6 +11389,7 @@ export class AgentManager {
       input.status === "active" || (input.objective !== undefined && input.status === undefined);
     if (this.isRestartDraining() && activates)
       throw new Error("Goal continuation is held until the installation restart finishes.");
+    const seenStop = this.manualStopMarks.get(agentId);
     const state = await this.withQueueGoalMutation(agentId, () =>
       setGoalWithQueueOwnership(
         input,
@@ -11241,9 +11397,8 @@ export class AgentManager {
         (next) => this.setAgentGoalUnlocked(agentId, next, options),
       ),
     );
-    // The provider starts a resumed goal's turns itself, so the stored Stop ends here. A Stop that
-    // lands meanwhile pauses the goal, which holds the daemon's turns by itself.
-    if (activates && state.status === "ready") this.saveManualStop(agentId, false);
+    // The provider starts a resumed goal's turns itself, so the stored Stop ends here.
+    if (activates && state.status === "ready") this.endStoredStop(agentId, seenStop);
     return state;
   }
 
@@ -11773,7 +11928,7 @@ export class AgentManager {
       const registry = this.requireRegistry();
       if (!(await registry.recordHeldRefusal(agentId, sender))) return;
       const record = await registry.get(agentId);
-      if (record) this.dispatchStoredAgentState(record);
+      if (record) this.dispatchStoredAgentState(record, { factsOnly: true });
     });
   }
 
@@ -11797,7 +11952,7 @@ export class AgentManager {
           attentionTimestamp: null,
         };
         await registry.upsert(nextRecord);
-        this.dispatchStoredAgentState(nextRecord);
+        this.dispatchStoredAgentState(nextRecord, { factsOnly: true });
       });
       return;
     }
@@ -11848,7 +12003,7 @@ export class AgentManager {
         attentionTimestamp: updatedAt,
       };
       await registry.upsert(nextRecord);
-      this.dispatchStoredAgentState(nextRecord);
+      this.dispatchStoredAgentState(nextRecord, { factsOnly: true });
     });
   }
 
@@ -12871,7 +13026,7 @@ export class AgentManager {
       return;
     }
     const stored = await this.registry?.get(agentId);
-    if (stored) this.dispatchStoredAgentState(stored);
+    if (stored) this.dispatchStoredAgentState(stored, { factsOnly: true });
   }
 
   /**
@@ -12972,6 +13127,241 @@ export class AgentManager {
         });
       }
     }
+  }
+
+  /**
+   * A report that `childAgentId` stopped was delivered into a turn of the thread that started it.
+   * `observedAt` is the `updatedAt` of the state the report describes. Recorded only while that
+   * stop is the child's latest: a report about a stop the child has since left says nothing about
+   * the one it rests in now. Not recorded either when a turn of the starter was canceled before
+   * this is saved, since the report may have been dropped with it. The first time stands if the
+   * starter is told of the same stop again.
+   */
+  async noteStopNoticeTaken(
+    childAgentId: string,
+    starterAgentId: string,
+    observedAt: string,
+  ): Promise<void> {
+    const registry = this.registry;
+    if (!registry) return;
+    const child = this.agents.get(childAgentId);
+    if (child && (child.activeTurnId || child.lifecycle === "running")) return;
+    const canceled = this.agents.get(starterAgentId)?.turnsCanceled;
+    const at = new Date(this.now()).toISOString();
+    const saved = await registry.updateStopFacts(childAgentId, (record) =>
+      getParentAgentIdFromLabels(record.labels) !== starterAgentId ||
+      (record.stopSeenByParentAt && record.stopSeenByParentId === starterAgentId) ||
+      describesEarlierStop(record.stopFactsResetAt, observedAt) ||
+      this.agents.get(starterAgentId)?.turnsCanceled !== canceled
+        ? null
+        : {
+            stopSeenByParentId: starterAgentId,
+            stopSeenByParentAt: at,
+            stopHandledByParentAt: null,
+          },
+    );
+    if (saved) this.publishStopFacts(saved);
+  }
+
+  /**
+   * A thread's turn ended as completed. That handles the stops it was told of, unless the turn had
+   * been asked to stop: Claude ends a turn it opened itself as completed when it is stopped, and
+   * then withdraws the messages it had not started. A turn that finishes by itself just as it is
+   * asked to stop counts as stopped too, since not told is the safer mistake.
+   */
+  private settleStopsToldTo(starter: ManagedAgent): void {
+    if (starter.turnAskedToStop === (starter.stopsLeft ?? 0)) this.noteTurnCanceled(starter);
+    else this.trackStopFactsWrite(starter.id, this.markStopsHandledBy(starter.id));
+  }
+
+  private noteTurnCanceled(starter: ManagedAgent): void {
+    starter.turnsCanceled = (starter.turnsCanceled ?? 0) + 1;
+    this.trackStopFactsWrite(starter.id, this.forgetUnhandledStopNotices(starter.id));
+  }
+
+  /**
+   * A thread finished a turn normally: every stop it had been told of counts as handled. This
+   * says the starter got through a turn after being told, not that it read or acted on the result.
+   */
+  private async markStopsHandledBy(starterAgentId: string): Promise<void> {
+    await this.changeStopsToldTo(starterAgentId, {
+      stopHandledByParentAt: new Date(this.now()).toISOString(),
+    });
+  }
+
+  /**
+   * A thread's turn was canceled. A report taken into that turn may have been dropped unread
+   * (Claude withdraws a message it had not started), so the stops it was told of and has not
+   * handled since count as not told. One it had in fact read stays unmarked: nothing tells it
+   * again.
+   */
+  private async forgetUnhandledStopNotices(starterAgentId: string): Promise<void> {
+    await this.changeStopsToldTo(starterAgentId, {
+      stopSeenByParentId: null,
+      stopSeenByParentAt: null,
+    });
+  }
+
+  /**
+   * Changes every sub-thread whose stop `starterAgentId` was told of and has not handled. Called as
+   * its turn ends, and only what it was told by then counts: the writes below take time, and its
+   * next turn can be told of another stop meanwhile.
+   */
+  private async changeStopsToldTo(starterAgentId: string, patch: StopFactsPatch): Promise<void> {
+    const registry = this.registry;
+    if (!registry) return;
+    const endedAt = new Date(this.now()).toISOString();
+    const startedHere = (record: StoredAgentRecord): boolean =>
+      getParentAgentIdFromLabels(record.labels) === starterAgentId;
+    const waiting = (record: StoredAgentRecord): boolean =>
+      startedHere(record) &&
+      record.stopSeenByParentId === starterAgentId &&
+      record.stopSeenByParentAt !== undefined &&
+      record.stopSeenByParentAt <= endedAt &&
+      !record.stopHandledByParentAt;
+    for (const record of await registry.list()) {
+      // The list does not show a told mark that is still being written. The change itself waits
+      // for that write, so only there can the mark be judged.
+      if (!startedHere(record)) continue;
+      const saved = await registry.updateStopFacts(record.id, (current) =>
+        waiting(current) ? patch : null,
+      );
+      if (saved) this.publishStopFacts(saved);
+    }
+  }
+
+  /** Saves the opening sentence of the reply that ended a thread's turn, for the thread list. */
+  private async recordResultSummary(agentId: string): Promise<void> {
+    const registry = this.registry;
+    if (!registry) return;
+    const stopsLeft = this.agents.get(agentId)?.stopsLeft;
+    const summary = summarizeResult(await this.latestReply(agentId));
+    // The thread left this stop meanwhile and its facts were cleared: this reply is not its latest.
+    if (this.agents.get(agentId)?.stopsLeft !== stopsLeft) return;
+    const saved = await registry.updateStopFacts(agentId, () => ({
+      resultSummary: summary ?? null,
+    }));
+    if (saved) this.publishStopFacts(saved);
+  }
+
+  /**
+   * The reply that ended the latest turn, without reading the whole timeline: this runs when
+   * every turn ends. A reply whose opening is no longer in memory gives its remembered part.
+   */
+  private async latestReply(agentId: string): Promise<string | null> {
+    if (this.isPrivateFactoryAcceptance(agentId)) return null;
+    const live = this.timelineStore.has(agentId)
+      ? this.timelineStore.getLastAssistantMessage(agentId)
+      : null;
+    return live ?? (await this.durableTimelineStore?.getLastAssistantMessage(agentId)) ?? null;
+  }
+
+  /**
+   * A thread has left its latest stop: a turn began, a turn failed to start, or its conversation
+   * was rewound. What was recorded about that stop no longer applies.
+   */
+  private leaveLatestStop(agent: ManagedAgent): void {
+    agent.stopsLeft = (agent.stopsLeft ?? 0) + 1;
+    // A thread's `updatedAt` only moves forward, so every state read before this is older than
+    // `resetAt` and every state read from here on is not. That tells a late report about the
+    // stop just left from a report about the next one.
+    const resetAt = this.touchUpdatedAt(agent).toISOString();
+    this.trackStopFactsWrite(agent.id, this.clearStopFacts(agent.id, resetAt));
+  }
+
+  private async clearStopFacts(agentId: string, resetAt: string): Promise<void> {
+    const before = { shown: false };
+    const saved = await this.registry?.updateStopFacts(agentId, (record) => {
+      before.shown = Boolean(record.stopSeenByParentAt || record.resultSummary);
+      return {
+        stopSeenByParentId: null,
+        stopSeenByParentAt: null,
+        stopHandledByParentAt: null,
+        resultSummary: null,
+        stopFactsResetAt: resetAt,
+      };
+    });
+    if (!saved || !before.shown) return;
+    // Facts are left out while a turn is open, so only a thread at rest has a change to send.
+    const live = this.agents.get(agentId);
+    if (!live?.activeTurnId && live?.lifecycle !== "running") this.publishStopFacts(saved);
+  }
+
+  private trackStopFactsWrite(agentId: string, write: Promise<unknown>): void {
+    this.trackBackgroundTask(
+      write.then(
+        () => undefined,
+        (err: unknown) => {
+          this.logger.warn({ err, agentId }, "Failed to save a thread's stop facts");
+        },
+      ),
+    );
+  }
+
+  /**
+   * Re-sends a thread's state after its stored stop facts changed. Marked as facts only: the
+   * thread's lifecycle did not change, and a stored thread's re-send would otherwise read as
+   * closed to whoever waits for it to finish.
+   */
+  private publishStopFacts(record: StoredAgentRecord): void {
+    if (record.internal) return;
+    const live = this.agents.get(record.id);
+    if (live) this.emitState(live, { persist: false, factsOnly: true });
+    else this.dispatchStoredAgentState(record, { factsOnly: true });
+  }
+
+  /** Looks for quiet turns once a minute. */
+  startQuietTurnSweep(intervalMs = 60_000): void {
+    this.quietTurnTimer ??= setInterval(() => {
+      try {
+        this.sweepQuietTurns();
+      } catch (error) {
+        this.logger.warn({ err: error }, "Quiet turn sweep failed");
+      }
+    }, intervalMs);
+    this.quietTurnTimer.unref?.();
+  }
+
+  /**
+   * Sets `quietSince` on each watched turn whose provider has sent nothing for
+   * `QUIET_TURN_AFTER_MS` while nothing on record explains the silence, and removes it when
+   * something does. Clients are told only when the mark appears or goes; the next provider event
+   * or the end of the turn also removes it.
+   */
+  sweepQuietTurns(now = this.now()): void {
+    for (const agentId of this.quietTurns.watched()) {
+      const agent = this.agents.get(agentId);
+      if (!agent?.activeTurnId || agent.lifecycle !== "running") {
+        this.quietTurns.close(agentId);
+        continue;
+      }
+      const since = this.silenceExplained(agent) ? null : this.quietTurns.quietSince(agentId, now);
+      const quietSince = since === null ? undefined : new Date(since).toISOString();
+      if (quietSince === agent.quietSince) continue;
+      agent.quietSince = quietSince;
+      this.emitState(agent, { persist: false, factsOnly: true });
+    }
+  }
+
+  /** Something on record says why an open turn is silent: it is waiting, not stalled. */
+  private silenceExplained(agent: ManagedAgent): boolean {
+    return (
+      Boolean(agent.internal) ||
+      agent.pendingPermissions.size > 0 ||
+      agent.inFlightPermissionResponses.size > 0 ||
+      Boolean(agent.rewind) ||
+      hasActiveUsageLimitHold(agent.config) ||
+      this.countActiveProviderSubagents(agent.id) > 0 ||
+      this.hasRunningBackgroundWork(agent)
+    );
+  }
+
+  /** Any live provider event ends a quiet spell. */
+  private noteProviderEvent(agent: ManagedAgent, event: AgentStreamEvent): void {
+    this.quietTurns.event(agent.id, this.now(), event);
+    if (!agent.quietSince) return;
+    agent.quietSince = undefined;
+    this.emitState(agent, { persist: false, factsOnly: true });
   }
 
   private armQuestionEscalationTimer(
@@ -15049,7 +15439,7 @@ export class AgentManager {
       if (evaluated.item.quotaReserveChanged) {
         this.reserveObservations.delete(record.id);
       }
-      this.dispatchStoredAgentState(nextRecord);
+      this.dispatchStoredAgentState(nextRecord, { factsOnly: true });
       // No timeline notice: a thread that is not loaded has no live timeline to append to, and
       // the change is already saved. The thread shows its new setup when it next loads.
       return updatedItem;
@@ -15120,6 +15510,9 @@ export class AgentManager {
           });
         }
         if (!(error instanceof StartCanceledError)) {
+          // The thread now rests in this failure, which nobody has been told of. As below, a
+          // failure that arrives after its thread was replaced changes nothing.
+          if (this.agents.get(agentId) === agent) this.leaveLatestStop(agent);
           await this.handleStreamEvent(
             agent,
             {
@@ -15283,7 +15676,7 @@ export class AgentManager {
       const turnStartedAt = new Date();
       this.runs.settleForegroundStart(pendingRun, { status: "started", turnId });
       agent.activeForegroundTurnId = turnId;
-      this.openActiveTurn(agent, turnId, turnStartedAt);
+      this.openActiveTurn(agent, turnId, turnStartedAt, true);
       agent.attention = { requiresAttention: false };
       agent.lifecycle = "running";
       this.touchUpdatedAt(agent);
@@ -15431,9 +15824,23 @@ export class AgentManager {
     }
   }
 
-  private openActiveTurn(agent: ActiveManagedAgent, turnId: string, startedAt: Date): void {
+  /**
+   * `startedByHost` is false for a turn the provider opened on its own. Such a turn is not
+   * watched for silence: one picked up after a restart may be inside a tool call this Host never
+   * saw begin.
+   */
+  private openActiveTurn(
+    agent: ActiveManagedAgent,
+    turnId: string,
+    startedAt: Date,
+    startedByHost = false,
+  ): void {
     agent.activeTurnId = turnId;
     agent.activeTurnStartedAt = startedAt;
+    agent.quietSince = undefined;
+    if (startedByHost) this.quietTurns.open(agent.id, this.now());
+    else this.quietTurns.close(agent.id);
+    this.leaveLatestStop(agent);
   }
 
   private applyActiveTurnTerminal(
@@ -15446,6 +15853,8 @@ export class AgentManager {
     if (turnId && agent.activeTurnId !== turnId) return "stale";
     agent.activeTurnId = null;
     agent.activeTurnStartedAt = null;
+    agent.quietSince = undefined;
+    this.quietTurns.close(agent.id);
     return "closed_current";
   }
 
@@ -15527,6 +15936,7 @@ export class AgentManager {
     options?: AgentSteerOptions,
     fallback: "replace" | "defer" = "replace",
   ): Promise<ActiveTurnSteerDispatchResult> {
+    const seenStop = this.manualStopMarks.get(agentId);
     // During a restart hold a message may still join a turn that is already running: that adds
     // no new work, and it lets a coordinator waiting on a child's reply finish its turn. Starting
     // or replacing a turn stays held.
@@ -15542,6 +15952,11 @@ export class AgentManager {
       this.assertAcceptingAgentRegistrations();
       return { status: "inactive" };
     }
+    // A Stop takes a moment to finish and cancels every turn that runs until then, also one the
+    // provider starts meanwhile, so a message joining such a turn does not end it. Starting a
+    // foreground turn ends any older Stop, so one that is still set belongs to that turn.
+    const joinsLaterTurn =
+      agent.activeForegroundTurnId === null && !(seenStop && !seenStop.finished);
     // A refused steer would otherwise fall back to replacing the running turn.
     agent.session.assertPromptFits?.(prompt);
 
@@ -15571,6 +15986,9 @@ export class AgentManager {
         })
       : { status: "unavailable" as const };
     if (result.status === "accepted") {
+      // The provider can start a turn after a Stop. A message that joins it puts the thread to work
+      // again, so wakes and reviews may start it. Restart recovery still counts it as stopped.
+      if (joinsLaterTurn) this.endStoredStop(agentId, seenStop);
       return { status: "steered" };
     }
     if (result.status === "busy") {
@@ -15909,25 +16327,39 @@ export class AgentManager {
         this.settleLifecycle(controlled);
       }
       this.recordManualStop(agentId, true);
+      const stop = this.currentManualStop(agentId);
       try {
-        await this.messageQueueControl?.abandonRestartContinuation?.(agentId);
-        // Revoke automatic goal resumption without changing queue delivery.
-        await this.releaseQueueGoalHold(agentId);
-        await this.pauseGoalForManualStop(agentId);
-      } catch (error) {
-        // Goal confirmation failures must not prevent the user's stop from
-        // reaching the current provider turn.
-        if (this.hasInFlightRun(agentId)) {
-          await this.runForegroundMutation(agentId, () => this.cancelAgentRunNow(agentId));
-        }
-        throw error;
+        return await this.finishManualStop(agentId);
+      } finally {
+        if (stop) stop.finished = true;
       }
-      const hadRun = this.hasInFlightRun(agentId);
-      if (await this.stopQuotaReserveManually(agentId)) {
-        return { status: hadRun ? "settled" : "not_running" };
-      }
-      if (!hadRun) return { status: "not_running" };
     }
+    return this.cancelTrackedRun(agentId);
+  }
+
+  private async finishManualStop(agentId: string): Promise<AgentRunCancellationResult> {
+    try {
+      await this.messageQueueControl?.abandonRestartContinuation?.(agentId);
+      // Revoke automatic goal resumption without changing queue delivery.
+      await this.releaseQueueGoalHold(agentId);
+      await this.pauseGoalForManualStop(agentId);
+    } catch (error) {
+      // Goal confirmation failures must not prevent the user's stop from
+      // reaching the current provider turn.
+      if (this.hasInFlightRun(agentId)) {
+        await this.runForegroundMutation(agentId, () => this.cancelAgentRunNow(agentId));
+      }
+      throw error;
+    }
+    const hadRun = this.hasInFlightRun(agentId);
+    if (await this.stopQuotaReserveManually(agentId)) {
+      return { status: hadRun ? "settled" : "not_running" };
+    }
+    if (!hadRun) return { status: "not_running" };
+    return this.cancelTrackedRun(agentId);
+  }
+
+  private async cancelTrackedRun(agentId: string): Promise<AgentRunCancellationResult> {
     const cancellation = this.runForegroundMutation(agentId, () => this.cancelAgentRunNow(agentId));
     this.pendingCancellations.set(agentId, cancellation);
     try {
@@ -15945,6 +16377,16 @@ export class AgentManager {
     this.saveManualStop(agentId, stopped);
   }
 
+  /** Lets a caller that waits for other work tell whether a newer Stop arrived meanwhile. */
+  currentManualStop(agentId: string): ManualStop | null {
+    return this.manualStopMarks.get(agentId) || null;
+  }
+
+  /** Ends the Stop that was in force when the caller began, never one that came after. */
+  private endStoredStop(agentId: string, seenStop: ManualStop | false | undefined): void {
+    if (this.manualStopMarks.get(agentId) === seenStop) this.saveManualStop(agentId, false);
+  }
+
   /** The stored mark outlives a restart. Saving it never delays the Stop or the next turn. */
   private saveManualStop(agentId: string, stopped: boolean): void {
     const registry = this.registry;
@@ -15954,7 +16396,7 @@ export class AgentManager {
       !registry?.getLoadedRecord(agentId)?.manuallyStoppedAt
     )
       return;
-    this.manualStopMarks.set(agentId, stopped);
+    this.manualStopMarks.set(agentId, stopped ? { finished: false } : false);
     void registry
       ?.setManuallyStopped(agentId, stopped ? new Date(this.now()).toISOString() : null)
       .catch((error: unknown) => {
@@ -16089,6 +16531,10 @@ export class AgentManager {
   }
 
   private async interruptSession(session: AgentSession, agentId: string): Promise<boolean> {
+    // Noted before the provider is asked, since it can end the turn within the call. Every turn
+    // that opens counts up `stopsLeft`, so this never speaks of a later turn.
+    const agent = this.agents.get(agentId);
+    if (agent) agent.turnAskedToStop = agent.stopsLeft ?? 0;
     try {
       const result = await this.waitWithTimeout({
         operation: session.interrupt(),
@@ -16218,7 +16664,7 @@ export class AgentManager {
     this.rewindNotices.delete(agentId);
     const agent = this.agents.get(agentId);
     if (!agent) {
-      if (stored) this.dispatchStoredAgentState(stored);
+      if (stored) this.dispatchStoredAgentState(stored, { factsOnly: true });
       return;
     }
     agent.rewindNotice = null;
@@ -16412,6 +16858,8 @@ export class AgentManager {
     await revert({ messageId: providerMessageId });
     // Closing or archiving retires this object. The same ID may already be open again.
     if (this.agents.get(agentId) !== agent) return;
+    // The conversation changed: the stop its starter was told of is no longer its latest.
+    if (mode !== "files") this.leaveLatestStop(agent);
     if (control.recovery) return;
     await this.finishRewind(agent, mode, control);
   }
@@ -18288,6 +18736,7 @@ export class AgentManager {
     // Only update timestamp for live events, not history replay
     if (!fromHistory) {
       this.touchUpdatedAt(agent);
+      this.noteProviderEvent(agent, event);
       if (this.agentStreamCoalescer.handle(agent.id, event)) {
         this.traceCoalescerBuffered(agent, event, eventTurnId);
         return false;
@@ -18621,6 +19070,10 @@ export class AgentManager {
       this.confirmCarriedSession(agent, event.usage);
       this.scheduleProseQuestionExtraction(agent, eventTurnId);
       void this.handleSupervisorTurnCompleted(agent.id);
+      if (!agent.internal) {
+        this.trackStopFactsWrite(agent.id, this.recordResultSummary(agent.id));
+      }
+      this.settleStopsToldTo(agent);
     }
     void this.refreshRuntimeInfo(agent);
   }
@@ -18800,6 +19253,7 @@ export class AgentManager {
     if (!options?.fromHistory) {
       this.manualQuotaOverrideAgents.delete(agent.id);
       this.carriedTurnOutput.delete(agent.id);
+      this.noteTurnCanceled(agent);
     }
     agent.lastError = undefined;
     this.resolvePendingPermissionsForAgent(agent, event.provider, options, "Interrupted");
@@ -18836,6 +19290,8 @@ export class AgentManager {
     this.runs.trackAutonomousRun(agent.id, eventTurnId ?? null);
     if (eventTurnId) {
       this.openActiveTurn(agent, eventTurnId, new Date());
+    } else {
+      this.leaveLatestStop(agent);
     }
     agent.lastError = undefined;
     agent.attention = { requiresAttention: false };
@@ -19378,7 +19834,10 @@ export class AgentManager {
     return Boolean(creator && this.creatorWatchProbe?.(creator, agent.id));
   }
 
-  private emitState(agent: ManagedAgent, options?: { persist?: boolean }): void {
+  private emitState(
+    agent: ManagedAgent,
+    options?: { persist?: boolean; factsOnly?: boolean },
+  ): void {
     if (agent.createdByAgentId) agent.permissionWatchedByCreator = this.isWatchedByCreator(agent);
     this.markEscalatedPermissions(agent);
     // Keep attention as an edge-triggered unread signal, not a level signal.
@@ -19407,6 +19866,7 @@ export class AgentManager {
     if (this.agents.has(agent.id)) this.broadcastUpdatedAt.set(agent.id, agent.updatedAt);
     this.dispatch({
       type: "agent_state",
+      ...(options?.factsOnly ? { factsOnly: true } : {}),
       agent: { ...agent },
     });
   }

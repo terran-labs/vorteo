@@ -1854,6 +1854,8 @@ export const ar: TranslationResources = {
     statusGroupAccessibility: "مجموعة {{label}}",
     statusBucket: {
       unfinished: "غير مكتمل",
+      stalled: "متوقف بلا نشاط",
+      failedSeen: "فشل، تم الإبلاغ عنه",
       needsInput: "تحتاج إدخالاً",
       failed: "فشل",
       readyToReview: "جاهزة للمراجعة",

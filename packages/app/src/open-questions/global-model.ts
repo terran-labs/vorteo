@@ -268,10 +268,9 @@ export function buildGlobalQuestionList(input: {
     item,
   });
   const approvals = input.standalone.filter((item) => item.kind === "approval");
-  const prompts = input.standalone.filter((item) => item.kind === "prompt");
-  const others = input.standalone.filter(
-    (item) => item.kind !== "approval" && item.kind !== "prompt",
-  );
+  const isPrompt = (item: StandaloneQuestionItem) => item.kind === "prompt" && !item.fault;
+  const prompts = input.standalone.filter(isPrompt);
+  const others = input.standalone.filter((item) => item.kind !== "approval" && !isPrompt(item));
   const list = [
     ...others.filter((item) => item.fault).map(member),
     ...others.filter((item) => !item.fault).map(member),

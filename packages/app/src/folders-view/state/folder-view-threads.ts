@@ -20,6 +20,7 @@ import {
 import {
   buildWorkspaceHelperRows,
   buildWorkspaceThreadRows,
+  rowForStarted,
   type WorkspaceThreadRow,
 } from "@/utils/workspace-agent-activity";
 
@@ -61,17 +62,6 @@ function ownerWaitsOf(
   const waits = buildOwnerWaitIndex({ agents: agents.values(), pendingArchive: pending });
   ownerWaitsByAgents.set(agents, { pending, waits });
   return waits;
-}
-
-/** A finished thread whose starter is still there to read it has nothing for the owner to review. */
-function rowForStarted(
-  row: WorkspaceThreadRow,
-  agent: Agent,
-  agents: ReadonlyMap<string, Agent>,
-): WorkspaceThreadRow {
-  if ((row.state !== "attention" && row.state !== "done") || !agent.parentAgentId) return row;
-  const starter = agents.get(agent.parentAgentId);
-  return starter && !starter.archivedAt ? { ...row, state: "done", finishedForStarter: true } : row;
 }
 
 export function toFolderSidebarThreads({

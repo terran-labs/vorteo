@@ -75,6 +75,8 @@ export class MessageQueueService {
   private readonly stopGenerations = new Map<string, number>();
   private readonly acceptedListeners = new Set<(agentId: string, item: QueueItem) => void>();
   private readonly removedListeners = new Set<(agentId: string, questionId: string) => void>();
+  /** Threads whose own waiting switch a restart ended, until delivery starts and can tell them. */
+  private readonly droppedSwitches: string[] = [];
   constructor(
     private readonly store: MessageQueueStore,
     private readonly attachments: QueueAttachmentStore,
@@ -82,6 +84,7 @@ export class MessageQueueService {
     store.onAccepted = (agentId, item) => {
       for (const listener of this.acceptedListeners) listener(agentId, item);
     };
+    store.onSwitchDropped = (agentId) => this.droppedSwitches.push(agentId);
   }
 
   /** Observe a queued answer that was deleted before it was delivered. */
@@ -123,6 +126,7 @@ export class MessageQueueService {
       },
       changed: (snapshot) => this.publish(snapshot),
     });
+    for (const agentId of this.droppedSwitches.splice(0)) port.switchDropped?.(agentId);
     const stored = await this.store.listAgentIds();
     const held = (await port.recoveryAgentIds?.()) ?? [];
     for (const agentId of new Set([...stored, ...held])) void this.delivery.wake(agentId);
@@ -381,25 +385,33 @@ export class MessageQueueService {
   }
 
   private readonly switching = new Set<string>();
+  /** Every scheduled switch until it ends; `waiting` is false while an attempt runs. */
   private readonly scheduled = new Map<
     string,
-    { id: string; cancel: () => void; done: Promise<void> }
+    { id: string; waiting: boolean; cancel: () => void; done: Promise<void> }
   >();
 
   async cancelScheduledSwitch(agentId: string, id: string): Promise<void> {
     const current = this.scheduled.get(agentId);
     if (current?.id !== id) throw new Error("This switch is no longer waiting.");
     current.cancel();
+    // An attempt that has begun runs to its end, so do not promise that the thread stays.
+    if (!current.waiting)
+      throw new Error(
+        "This switch has already started. If it cannot finish now, it will not be tried again.",
+      );
     await current.done;
   }
 
   /** Acknowledge only after the queue barrier is durable. The owner may close
-   * the app while the current turn runs. Never cancel a permission or turn. */
+   * the app while the current turn runs. Never cancel a permission or turn.
+   * A switch that has to wait again waits through `waitAgain`, so Cancel and
+   * shutdown end that wait too; false means the switch must not go on. */
   async scheduleProfileSwitch(
     agentId: string,
-    target: { provider: string; profileId?: string },
+    target: { provider: string; profileId?: string; askedByAgent?: boolean },
     settled: Promise<void>,
-    applySwitch: () => Promise<void>,
+    applySwitch: (waitAgain: (settled: Promise<void>) => Promise<boolean>) => Promise<void>,
     report: (error: unknown) => void,
   ): Promise<void> {
     if (this.switching.has(agentId)) throw new Error("This thread is already switching profiles.");
@@ -415,11 +427,11 @@ export class MessageQueueService {
     };
     let snapshot: QueueSnapshot;
     try {
-      snapshot = await this.store.setProfileSwitch(agentId, {
-        id,
-        provider: target.provider,
-        profileId: target.profileId,
-      });
+      snapshot = await this.store.setProfileSwitch(
+        agentId,
+        { id, provider: target.provider, profileId: target.profileId },
+        { askedByAgent: target.askedByAgent },
+      );
     } catch (error) {
       finish();
       throw error;
@@ -428,26 +440,41 @@ export class MessageQueueService {
     const cancelled = new Promise<void>((resolve) =>
       controller.signal.addEventListener("abort", () => resolve(), { once: true }),
     );
-    const done = Promise.race([settled, cancelled])
-      .then(async () => {
-        this.scheduled.delete(agentId);
-        if (this.closed) return;
-        if (!controller.signal.aborted) await applySwitch();
+    const entry = {
+      id,
+      waiting: true,
+      cancel: () => controller.abort(),
+      done: Promise.resolve(),
+    };
+    this.scheduled.set(agentId, entry);
+    let closedWhileWaiting = false;
+    // Cancel during an attempt cannot stop it, but no later wait goes on after it.
+    const wait = async (until: Promise<void>): Promise<boolean> => {
+      if (!this.closed) {
+        entry.waiting = true;
+        await Promise.race([until, cancelled]);
+        entry.waiting = false;
+      }
+      closedWhileWaiting = this.closed;
+      return !this.closed && !controller.signal.aborted;
+    };
+    entry.done = wait(settled)
+      .then(async (proceed) => {
+        if (proceed) await applySwitch(wait);
+        // The saved mark stays, so the next start knows that a switch was interrupted.
+        if (closedWhileWaiting) return undefined;
         return this.publish(await this.store.setProfileSwitch(agentId, undefined));
       })
       .catch(async (error: unknown) => {
         report(error);
         this.publish(
-          await this.store.setProfileSwitch(
-            agentId,
-            undefined,
-            "The profile switch failed. Check the account before resuming the queue.",
-          ),
+          await this.store.setProfileSwitch(agentId, undefined, {
+            failure: "The profile switch failed. Check the account before resuming the queue.",
+          }),
         );
       })
       .finally(finish);
-    this.scheduled.set(agentId, { id, cancel: () => controller.abort(), done });
-    void done.catch(report);
+    void entry.done.catch(report);
     this.publish(snapshot);
   }
 
