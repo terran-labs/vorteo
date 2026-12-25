@@ -507,6 +507,10 @@ export type DaemonEvent =
       type: "graph.run.changed";
       payload: Extract<SessionOutboundMessage, { type: "graph.run.changed" }>["payload"];
     }
+  | {
+      type: "graph.changed";
+      payload: Extract<SessionOutboundMessage, { type: "graph.changed" }>["payload"];
+    }
   | { type: "error"; message: string };
 
 export type DaemonEventHandler = (event: DaemonEvent) => void;
@@ -8388,6 +8392,7 @@ export class DaemonClient {
       throw new Error("Update the host to observe usage changes.");
     }
     if (events.includes("graph.run.changed")) this.requireGraphRuns();
+    if (events.includes("graph.changed")) this.requireSavedGraphs();
   }
 
   async changeSidebarState(change: SidebarStateChange) {
@@ -8696,6 +8701,60 @@ export class DaemonClient {
     this.requireGraphRuns();
     return this.sendNamespacedCorrelatedSessionRequest<"graph.run.stop.response">({
       message: { type: "graph.run.stop.request", runId },
+    });
+  }
+
+  private requireSavedGraphs(): void {
+    // COMPAT(savedGraphs): added 2026-12-24. Stays for the same reason as the gate of graph runs.
+    if (this.lastServerInfoMessage?.features?.savedGraphs !== true) {
+      throw new Error("Saved graphs are not available on this host.");
+    }
+  }
+
+  /** The newest version of every saved graph. Follow them with `observeEvents(["graph.changed"])`. */
+  async listGraphs() {
+    this.requireSavedGraphs();
+    return this.sendNamespacedCorrelatedSessionRequest<"graph.list.response">({
+      message: { type: "graph.list.request" },
+    });
+  }
+
+  /** One version of a saved graph, or the newest. Read it with `graphSchema`. */
+  async getGraph(graphId: string, version?: number) {
+    this.requireSavedGraphs();
+    return this.sendNamespacedCorrelatedSessionRequest<"graph.get.response">({
+      message: {
+        type: "graph.get.request",
+        graphId,
+        ...(version === undefined ? {} : { version }),
+      },
+    });
+  }
+
+  /** What a save of the draft would refuse. Saves nothing. */
+  async checkGraph(draft: unknown) {
+    this.requireSavedGraphs();
+    return this.sendNamespacedCorrelatedSessionRequest<"graph.check.response">({
+      message: { type: "graph.check.request", draft },
+    });
+  }
+
+  /**
+   * Saves the draft as the next version, unless one newer than `basedOn` exists. Null is for a new
+   * graph. The host refuses any app but the owner's own.
+   */
+  async saveGraph(draft: unknown, basedOn: number | null) {
+    this.requireSavedGraphs();
+    return this.sendNamespacedCorrelatedSessionRequest<"graph.save.response">({
+      message: { type: "graph.save.request", draft, basedOn },
+    });
+  }
+
+  /** How the runs of a graph have gone, in every version. */
+  async getGraphStatistics(graphId: string) {
+    this.requireSavedGraphs();
+    return this.sendNamespacedCorrelatedSessionRequest<"graph.get_statistics.response">({
+      message: { type: "graph.get_statistics.request", graphId },
     });
   }
 
@@ -10743,6 +10802,8 @@ export class DaemonClient {
         };
       case "graph.run.changed":
         return { type: "graph.run.changed", payload: msg.payload };
+      case "graph.changed":
+        return { type: "graph.changed", payload: msg.payload };
       default:
         return null;
     }

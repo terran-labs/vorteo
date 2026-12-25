@@ -107,6 +107,10 @@ import equal from "fast-deep-equal";
 import { WorkspaceSetupObservation } from "./workspace-setup-observation.js";
 import { SessionDelivery, type OwnedSubscription } from "./session/owned-subscriptions/index.js";
 import { GraphRunSession, type SessionGraphRuns } from "./session/graph-runs/graph-run-session.js";
+import {
+  SavedGraphSession,
+  type SessionSavedGraphs,
+} from "./session/graph-runs/saved-graph-session.js";
 import { v4 as uuidv4 } from "uuid";
 import { lstat, mkdir, mkdtemp, readFile, rename, rm, stat } from "node:fs/promises";
 import { basename, join, resolve, sep } from "path";
@@ -814,6 +818,8 @@ export interface SessionOptions {
   scheduleService: ScheduleService;
   /** Runs of saved graphs. Null while the Host's configuration leaves them off. */
   graphRuns?: SessionGraphRuns | null;
+  /** The saved graphs themselves, and null at the same time. */
+  savedGraphs?: SessionSavedGraphs | null;
   checkoutDiffManager: CheckoutDiffManager;
   github?: ForgeService;
   createAgentMcpTransport?: AgentMcpTransportFactory;
@@ -1281,6 +1287,7 @@ export class Session {
   private readonly workspaceFilesSession: WorkspaceFilesSession;
   private readonly agentConfigSession: AgentConfigSession;
   private readonly graphRunSession: GraphRunSession;
+  private readonly savedGraphSession: SavedGraphSession;
   private readonly projectConfigSession: ProjectConfigSession;
   private readonly daemonSession: DaemonSession;
   private readonly hubExecutionController: HubExecutionController | null;
@@ -1609,6 +1616,12 @@ export class Session {
     });
     this.graphRunSession = new GraphRunSession({
       runs: options.graphRuns,
+      reply: (message) => this.delivery.reply(message),
+      isOwnerApp: () => this.canUseGraphRuns(this.delivery.currentSource),
+      logger: this.sessionLogger,
+    });
+    this.savedGraphSession = new SavedGraphSession({
+      runs: options.savedGraphs,
       reply: (message) => this.delivery.reply(message),
       isOwnerApp: () => this.canUseGraphRuns(this.delivery.currentSource),
       logger: this.sessionLogger,
@@ -5032,6 +5045,12 @@ export class Session {
       case "graph.run.get.request":
       case "graph.run.stop.request":
         return this.graphRunSession.handle(msg);
+      case "graph.list.request":
+      case "graph.get.request":
+      case "graph.check.request":
+      case "graph.save.request":
+      case "graph.get_statistics.request":
+        return this.savedGraphSession.handle(msg);
       default:
         return undefined;
     }
@@ -14440,7 +14459,7 @@ export class Session {
 
   /** One session can hold several connections, and not each of them may see graph runs. */
   private mayHearEvent(event: SessionEventSubscription, source: object): boolean {
-    return event !== "graph.run.changed" || this.canUseGraphRuns(source);
+    return !OWNER_APP_EVENTS.has(event) || this.canUseGraphRuns(source);
   }
 
   private emitSubscribedEvent(message: SessionOutboundMessage, onlySource?: object): boolean {
@@ -14475,8 +14494,8 @@ export class Session {
     delivered: ReadonlySet<object>,
     onlySource?: object,
   ): void {
-    // Nothing here asks who may hear a run, and no older client knows of runs.
-    if (event === "graph.run.changed") return;
+    // Nothing here asks who may hear these, and no older client knows of them.
+    if (OWNER_APP_EVENTS.has(event)) return;
     if (this.onMessageToSource && this.clientSources.size > 0) {
       for (const source of this.clientSources.keys()) {
         if (
@@ -14698,6 +14717,13 @@ const DIRECT_SESSION_EVENT_CATEGORIES = new Set<SessionEventSubscription>([
   "previews.changed",
   "provider.usage.changed",
   "graph.run.changed",
+  "graph.changed",
+]);
+
+/** Told only to a connection that `canUseGraphRuns` admits. */
+const OWNER_APP_EVENTS: ReadonlySet<SessionEventSubscription> = new Set([
+  "graph.run.changed",
+  "graph.changed",
 ]);
 
 const STATUS_SESSION_EVENT_CATEGORIES: Readonly<Record<string, SessionEventSubscription>> = {
@@ -14735,6 +14761,7 @@ function legacyWantsEvent(
     case "schedule.changed":
     case "provider.usage.changed":
     case "graph.run.changed":
+    case "graph.changed":
       return false;
     default:
       return true;
