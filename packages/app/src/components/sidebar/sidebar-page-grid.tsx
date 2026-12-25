@@ -33,6 +33,7 @@ export function SidebarPageGrid({ children }: { children: ReactNode }) {
       DASHBOARD_TITLE,
       t(builtinSidebarNavLabelKey("history")),
       t(builtinSidebarNavLabelKey("schedules")),
+      t("graphFlows.title"),
       t("buildQueue.title"),
       t("sidebar.factoryCard.allTitle"),
     ],
