@@ -79,6 +79,7 @@ import { treeFolderIdForSpace } from "@getpaseo/protocol/sidebar-tree";
 import type { ProjectUpdate } from "./workspace-reconciliation-service.js";
 import type { ScheduleService } from "./schedule/service.js";
 import type { GraphRunSummary } from "@getpaseo/protocol/graph-runs";
+import type { GraphSummary } from "@getpaseo/protocol/graphs";
 import type { RunService } from "./runs/service.js";
 import { openRunFeed } from "./runs/view/run-feed.js";
 import type { ScheduleChangeEvent } from "./schedule/store.js";
@@ -1569,15 +1570,20 @@ export class VoiceAssistantWebSocketServer {
     }
   }
 
-  /** Tells every session about each change to a run. Returns what ends that. */
+  /** Tells every session about each change to a run or a saved graph. Returns what ends that. */
   private followGraphRuns(): (() => void) | undefined {
     if (!this.graphRuns) return undefined;
-    return openRunFeed({
+    const stopGraphs = this.graphRuns.onGraphSaved((graph) => this.publishGraphChanged(graph));
+    const stopRuns = openRunFeed({
       runs: this.graphRuns,
       publish: (run) => this.publishGraphRunChanged(run),
       onProblem: (runId, error) =>
         this.logger.warn({ err: error, runId }, "A change to a graph run could not be told"),
     });
+    return () => {
+      stopGraphs();
+      stopRuns();
+    };
   }
 
   /** Only while the Host's configuration has graph runs on, to a connection that may use them. */
@@ -1588,6 +1594,12 @@ export class VoiceAssistantWebSocketServer {
   private publishGraphRunChanged(run: GraphRunSummary): void {
     for (const session of this.listSessions()) {
       session.emitServerMessage({ type: "graph.run.changed", payload: { run } });
+    }
+  }
+
+  private publishGraphChanged(graph: GraphSummary): void {
+    for (const session of this.listSessions()) {
+      session.emitServerMessage({ type: "graph.changed", payload: { graph } });
     }
   }
 
@@ -2523,6 +2535,7 @@ export class VoiceAssistantWebSocketServer {
       readAccountOrderStatus: this.readAccountOrderStatus,
       readProfileRouteFacts: this.readProfileRouteFacts,
       graphRuns: this.graphRuns,
+      savedGraphs: this.graphRuns,
       hubExecutionAgents: options.hubExecutionAgents,
       hubRelationships: options.hubRelationships,
       servicePrincipals: options.servicePrincipals,
@@ -3235,6 +3248,8 @@ export class VoiceAssistantWebSocketServer {
         graphRuns: this.offersGraphRuns(session, socket),
         usageLimitResume: true,
         signedOutAccountHold: true,
+        // COMPAT(savedGraphs): added 2026-12-24; retain gate through 2027-06-24.
+        savedGraphs: this.offersGraphRuns(session, socket),
         // COMPAT(providerUsageForecast): added 2026-12-06, remove gate after 2027-06-06.
         providerUsageForecast: true,
         // COMPAT(providerUsageRecentHistory): added 2026-12-23, remove gate after 2027-06-23.
@@ -3306,8 +3321,12 @@ export class VoiceAssistantWebSocketServer {
         agentQuestionAnswerMedia: this.agentManager.previews !== null,
         // COMPAT(agentQuestionDismiss): added December 2026; retain until the client floor includes it.
         agentQuestionDismiss: true,
+        // COMPAT(agentQuestionPostpone): added 2026-12-24; retain until the client floor includes it, after 2027-06-24.
+        agentQuestionPostpone: true,
         // COMPAT(agentQuestionEscalation): added December 2026; retain until the client floor includes it.
         agentQuestionEscalation: true,
+        // COMPAT(agentQuestionDefaultWake): added 2026-12-24; retain until the client floor includes it, after 2027-06-24.
+        agentQuestionDefaultWake: true,
         // COMPAT(agentCreatedBy): added November 2026; retain until the client floor includes it.
         agentCreatedBy: true,
         // COMPAT(previews): added November 2026; retain until the client floor includes it.
@@ -4173,8 +4192,9 @@ export class VoiceAssistantWebSocketServer {
   }
 
   /**
-   * Whether the owner has this thread on screen on any connected device: the app is visible, the
-   * thread is the focused one, and the device was used within the presence window.
+   * Whether the owner has this thread on screen on any connected device: the app is visible and
+   * has focus, the thread is the focused one, and the device was used within the presence window.
+   * The Host times that window itself, so a wrong device clock cannot move or stretch it.
    */
   private isThreadOnOwnerScreen(agentId: string): boolean {
     const nowMs = Date.now();
@@ -4182,13 +4202,14 @@ export class VoiceAssistantWebSocketServer {
       // Presence is the client's own claim, so only a socket that could subscribe to question
       // notifications may silence them.
       if (!connection.session.canManageWebPush(ws)) continue;
-      const state = this.getClientActivityState(connection.session, ws);
+      const activity = connection.session.getClientActivity(ws);
       if (
-        state.appVisible &&
-        state.focusedAgentId === agentId &&
-        state.lastActivityAtMs !== null &&
-        // The time comes from the device's own clock, so one far ahead must not count as recent use.
-        Math.abs(nowMs - state.lastActivityAtMs) <= PRESENCE_THRESHOLD_MS
+        activity?.appVisible &&
+        activity.windowFocused &&
+        activity.focusedAgentId === agentId &&
+        activity.usedAtMs !== null &&
+        // Absolute, so setting the Host's clock back cannot stretch the window either.
+        Math.abs(nowMs - activity.usedAtMs) <= PRESENCE_THRESHOLD_MS
       )
         return true;
     }

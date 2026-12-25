@@ -1,4 +1,4 @@
-import { appendFile, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { appendFile, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
@@ -301,6 +301,92 @@ it("lists every run for the owner, the damaged ones too, and lets the owner stop
   ]);
   expect(await daemon.service.showRun(badMove)).toMatchObject({ state: "damaged", nodes: [] });
   expect(await daemon.service.showRun("run-missing")).toBeNull();
+});
+
+it("counts how the runs of a graph have gone", async () => {
+  const daemon = boot();
+  await daemon.service.saveGraph(DRAFT);
+  await daemon.service.saveGraph({ ...DRAFT, id: "another" });
+  const start = async (runKey: string, graphId = DRAFT.id) => {
+    const seen = daemon.starts.length;
+    const verdict = await daemon.service.startRun({ ...START, runKey, graphId });
+    if (verdict.kind !== "started") throw new Error(verdict.kind);
+    await expect.poll(() => daemon.starts.length).toBe(seen + 1);
+    return { runId: verdict.runId, build: await started(daemon, "Build") };
+  };
+  const finishAfter = async (step: StepToStart, outcome: string, ms: number) => {
+    clock += ms;
+    const result = { summary: "", values: {}, commit: null, attachments: [] };
+    await daemon.report.finish(step.run.runId, { ticket: step.ticket, outcome, result });
+  };
+
+  const done = await start("done");
+  await finishAfter(done.build, "done", 60_000);
+  await finishAfter(await started(daemon, "Tests"), "passed", 5_000);
+  await expect
+    .poll(async () => (await daemon.service.summarizeRun(done.runId))?.state)
+    .toBe("ended");
+
+  // The first try fails, the owner says to do it over, and the second is still at work.
+  const redone = await start("redone");
+  clock += 20_000;
+  await daemon.report.trouble(redone.runId, redone.build.ticket, "failed", "No.");
+  await expect.poll(() => daemon.questions).toHaveLength(1);
+  await daemon.report.answer(redone.runId, "0", { choice: "redo" });
+  await expect.poll(() => daemon.starts.at(-1)?.ticket.attempt).toBe(2);
+  await started(daemon, "Build");
+
+  const waiting = await start("waiting");
+  await daemon.report.trouble(waiting.runId, waiting.build.ticket, "failed", "No.");
+  await expect.poll(() => daemon.questions).toHaveLength(2);
+  const damaged = await start("damaged");
+  await appendFile(path.join(home, "runs", damaged.runId, "moves.jsonl"), "not a move\n");
+  await start("other", "another");
+
+  const rewrite = async (runId: string, change: (lines: string[]) => string[]) => {
+    const file = path.join(home, "runs", runId, "moves.jsonl");
+    const lines = change((await readFile(file, "utf8")).trimEnd().split("\n"));
+    const numbered = lines.map((line, at) => JSON.stringify({ ...JSON.parse(line), n: at + 1 }));
+    await writeFile(file, `${numbered.join("\n")}\n`);
+  };
+  // The same start written twice is one try. A time nobody can read makes the run a damaged one.
+  await rewrite(done.runId, (lines) =>
+    lines.flatMap((line) => (line.includes('"move":"started"') ? [line, line] : [line])),
+  );
+  const timeless = await start("timeless");
+  await rewrite(timeless.runId, (lines) =>
+    lines.map((line) => JSON.stringify({ ...JSON.parse(line), at: "invalid" })),
+  );
+  const undated = path.join(home, "runs", (await start("undated")).runId, "run.json");
+  const undatedStart = JSON.parse(await readFile(undated, "utf8"));
+  await writeFile(undated, JSON.stringify({ ...undatedStart, startedAt: "invalid" }));
+
+  expect(await daemon.service.graphStatistics(DRAFT.id)).toEqual({
+    runs: {
+      started: 6,
+      underWay: 2,
+      needsInput: 1,
+      ended: [{ end: "Done", kind: "done", runs: 1 }],
+      damaged: 3,
+    },
+    steps: [
+      {
+        name: "Build",
+        ran: 4,
+        ranAgain: 1,
+        mostTries: 2,
+        took: { middleMs: 20_000, slowestMs: 60_000 },
+      },
+      {
+        name: "Tests",
+        ran: 1,
+        ranAgain: 0,
+        mostTries: 1,
+        took: { middleMs: 5_000, slowestMs: 5_000 },
+      },
+    ],
+    questionsAsked: 2,
+  });
 });
 
 /** The claims as every Host sees them. It outlives a daemon, as GitHub does. */
