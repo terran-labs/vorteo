@@ -1,8 +1,34 @@
+import { readFileSync } from "node:fs";
 import securityPlugin from "./overview.fixture.json" with { type: "json" };
 import { expect, test, type Page, type Locator } from "playwright/test";
 import registry from "./registry.fixture.json" with { type: "json" };
 import { CATEGORIES } from "../src/plugins/categories";
 import copy from "../src/i18n/resources/en.json" with { type: "json" };
+
+// A busy test machine can take longer than the usual five seconds to start a video.
+const PLAYBACK = { timeout: 15_000 };
+
+const demoVideo = readFileSync(new URL("./demo.webm", import.meta.url));
+
+// Dracula's video plays from this local clip, so a slow outside file host cannot fail playback.
+// Media players ask for byte ranges, and WebKit needs them answered.
+async function serveDemoVideo(page: Page) {
+  const dracula = registry.plugins.find((entry) => entry.id === "omercnet/dracula")!;
+  await page.route(dracula.media[1], async (route) => {
+    const range = /^bytes=(\d+)-(\d*)$/.exec(route.request().headers().range ?? "");
+    const start = range ? Number(range[1]) : 0;
+    const end = Math.min(Number(range?.[2] || Infinity), demoVideo.length - 1);
+    await route.fulfill({
+      status: range ? 206 : 200,
+      contentType: "video/webm",
+      headers: {
+        "Accept-Ranges": "bytes",
+        ...(range && { "Content-Range": `bytes ${start}-${end}/${demoVideo.length}` }),
+      },
+      body: demoVideo.subarray(start, end + 1),
+    });
+  });
+}
 
 async function openPlugins(page: Page) {
   await page.goto("/plugins");
@@ -476,6 +502,7 @@ test("links the directory from the site navigation", async ({ page }) => {
 // External deployments own their registry contents; these assertions use the local fixture.
 test.describe("registry fixture layout", () => {
   test.skip(Boolean(process.env.WEBSITE_TEST_URL), "Requires the local registry fixture");
+  test.beforeEach(({ page }) => serveDemoVideo(page));
 
   test("uses density-aware card thumbnails and keeps detail screenshots original", async ({
     page,
@@ -519,7 +546,7 @@ test.describe("registry fixture layout", () => {
     const playing = viewer.getByLabel("Dracula video 2");
     await expect(playing).toHaveAttribute("src", video);
     await expect(playing).toHaveAttribute("controls", "");
-    await expect.poll(() => playing.evaluate(isPaused)).toBe(false);
+    await expect.poll(() => playing.evaluate(isPaused), PLAYBACK).toBe(false);
     // The fixture video is 320x240, so it has to scale up to fill the viewer.
     await expect.poll(() => playing.evaluate(viewerFill)).toBeCloseTo(1, 2);
     await page.keyboard.press("Escape");
@@ -576,7 +603,9 @@ test.describe("registry fixture layout", () => {
       ).toBeVisible();
 
     await tiles.nth(1).click();
-    await expect.poll(() => viewer.getByLabel("Dracula video 2").evaluate(isPaused)).toBe(false);
+    await expect
+      .poll(() => viewer.getByLabel("Dracula video 2").evaluate(isPaused), PLAYBACK)
+      .toBe(false);
     await page.keyboard.press("ArrowRight");
     await shows("Dracula screenshot 3");
     await expect(page.locator("dialog video")).toHaveCount(0);
