@@ -69,9 +69,7 @@ test("applies a contributed theme and falls back when its plugin is gone", async
     await openSettingsSection(page, "appearance");
 
     const sectionTitle = page.getByText("Theme", { exact: true }).first();
-    const picker = page.getByLabel("Plugin themes", { exact: true });
-    await picker.click();
-    const mochaItem = page.getByText("Catppuccin Mocha", { exact: true });
+    const mochaItem = themeChoice(page, "Catppuccin Mocha");
     await expect(mochaItem).toBeVisible({ timeout: 30_000 });
     await page.screenshot({
       path: testInfo.outputPath("plugin-theme-picker.png"),
@@ -80,14 +78,14 @@ test("applies a contributed theme and falls back when its plugin is gone", async
     });
 
     await test.step("a contributed light theme uses the light palette", async () => {
-      await page.getByText("Catppuccin Latte", { exact: true }).click();
-      await expect(picker).toContainText("Catppuccin Latte");
+      const latteItem = themeChoice(page, "Catppuccin Latte");
+      await latteItem.click();
+      await expect(latteItem).toBeChecked();
       await expect(sectionTitle).toHaveCSS("color", LATTE_MUTED_FOREGROUND);
-      await picker.click();
     });
 
     await mochaItem.click();
-    await expect(picker).toContainText("Catppuccin Mocha");
+    await expect(mochaItem).toBeChecked();
     await expect(sectionTitle).toHaveCSS("color", MOCHA_MUTED_FOREGROUND);
     await page.screenshot({
       path: testInfo.outputPath("plugin-theme-applied.png"),
@@ -96,18 +94,13 @@ test("applies a contributed theme and falls back when its plugin is gone", async
 
     await test.step("the selection survives a reload", async () => {
       await page.reload();
-      await expect(page.getByLabel("Plugin themes", { exact: true })).toContainText(
-        "Catppuccin Mocha",
-        { timeout: 30_000 },
-      );
+      await expect(mochaItem).toBeChecked({ timeout: 30_000 });
       await expect(sectionTitle).toHaveCSS("color", MOCHA_MUTED_FOREGROUND);
     });
 
     await test.step("removing the plugin falls back to the default theme", async () => {
       await client.removePlugin(PLUGIN_ID);
-      await expect(page.getByLabel("Plugin themes", { exact: true })).toHaveCount(0, {
-        timeout: 30_000,
-      });
+      await expect(mochaItem).toHaveCount(0, { timeout: 30_000 });
       await expect(sectionTitle).not.toHaveCSS("color", MOCHA_MUTED_FOREGROUND);
       await page.screenshot({
         path: testInfo.outputPath("plugin-theme-fallback.png"),
@@ -169,15 +162,14 @@ test("reaches the last theme when a plugin contributes more themes than fit", as
     await expect(page.getByTestId("settings-sidebar")).toBeVisible();
     await openSettingsSection(page, "appearance");
 
-    await page.getByLabel("Plugin themes", { exact: true }).click();
-    await scrollThemeMenuToLastTheme(page);
+    await scrollToLastTheme(page);
     await page.screenshot({
       path: testInfo.outputPath("plugin-theme-picker-scrolled.png"),
       animations: "disabled",
     });
 
-    await page.getByText(LAST_THEME_NAME, { exact: true }).click();
-    await expect(page.getByLabel("Plugin themes", { exact: true })).toContainText(LAST_THEME_NAME);
+    await themeChoice(page, LAST_THEME_NAME).click();
+    await expect(themeChoice(page, LAST_THEME_NAME)).toBeChecked();
   } finally {
     await client.removePlugin(MANY_THEMES_PLUGIN_ID).catch(() => undefined);
     await client
@@ -188,10 +180,15 @@ test("reaches the last theme when a plugin contributes more themes than fit", as
   }
 });
 
-async function scrollThemeMenuToLastTheme(page: Page) {
-  const firstTheme = page.getByText("Pack theme 1", { exact: true });
-  await expect(firstTheme).toBeVisible({ timeout: 30_000 });
-  await firstTheme.hover();
-  await page.mouse.wheel(0, 4000);
-  await expect(page.getByText(LAST_THEME_NAME, { exact: true })).toBeInViewport({ ratio: 1 });
+/** Contributed themes sit beside the built-in ones, as choices in one group. */
+function themeChoice(page: Page, name: string) {
+  return page
+    .getByRole("radiogroup", { name: "Theme", exact: true })
+    .getByRole("radio", { name, exact: true });
+}
+
+async function scrollToLastTheme(page: Page) {
+  await expect(themeChoice(page, "Pack theme 1")).toBeVisible({ timeout: 30_000 });
+  await themeChoice(page, LAST_THEME_NAME).scrollIntoViewIfNeeded();
+  await expect(themeChoice(page, LAST_THEME_NAME)).toBeInViewport({ ratio: 1 });
 }

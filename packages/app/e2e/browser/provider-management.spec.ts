@@ -1,30 +1,29 @@
 import { mkdir, rename, rm } from "node:fs/promises";
 import path from "node:path";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
-import { expect, test } from "../support/fixtures";
+import { expect, metroTest, test } from "../support/fixtures";
 import { gotoAppShell } from "../support/helpers/app";
 import { connectDaemonClient } from "../support/helpers/daemon-client-loader";
+import { openOwnerHost } from "../support/helpers/owner-host";
 import { getServerId } from "../support/helpers/server-id";
+import { moveDraggedRowOver } from "../support/helpers/keyboard-drag";
 
 // Account management must work without a provider installation. A file cannot
 // contain an executable, so this path stays unavailable on every test host.
-test.use({
-  e2eDaemonConfig: {
-    version: 1,
-    agents: {
-      providers: {
-        codex: { command: [path.join(process.execPath, "unavailable-codex")] },
-      },
+const HOST_CONFIG = {
+  agents: {
+    providers: {
+      codex: { command: [path.join(process.execPath, "unavailable-codex")] },
     },
   },
-});
+};
+test.use({ e2eDaemonConfig: { version: 1, ...HOST_CONFIG } });
 
 for (const width of [1280, 402]) {
-  test(`Vorton provider management at ${width}px`, async ({ page }) => {
-    test.setTimeout(120_000);
-    const client = await connectDaemonClient<DaemonClient>({
-      clientIdPrefix: "provider-management",
-    });
+  metroTest(`Vorton provider management at ${width}px`, async ({ page }) => {
+    metroTest.setTimeout(120_000);
+    const host = await openOwnerHost(page, HOST_CONFIG);
+    const { client } = host;
     const createdIds: string[] = [];
     try {
       for (const name of ["Existing work", "Existing personal"]) {
@@ -33,12 +32,7 @@ for (const width of [1280, 402]) {
       }
       await page.setViewportSize({ width, height: 1000 });
       await gotoAppShell(page);
-      await page.evaluate(() => {
-        const nonce = localStorage.getItem("@paseo:e2e-seed-nonce");
-        if (!nonce) throw new Error("Missing isolated browser seed nonce");
-        localStorage.setItem("@paseo:e2e-disable-default-seed-once", nonce);
-      });
-      await page.goto(`/settings/hosts/${getServerId()}/providers`);
+      await page.goto(`/settings/hosts/${host.serverId}/providers`);
       await expect(
         page.getByTestId("host-page-providers-card").getByTestId("add-codex-account"),
       ).toHaveCount(0);
@@ -105,7 +99,7 @@ for (const width of [1280, 402]) {
       // 471d7f22a removed Paseo/Standard mode, so the Codex account row always shows.
     } finally {
       await client.patchDaemonConfig({ removeProviders: createdIds });
-      await client.close();
+      await host.close();
     }
   });
 }
@@ -163,10 +157,8 @@ test("provider drag order persists, reports save failures, and plugin deletion s
       await source.focus();
       await page.keyboard.press("Space");
       await expect(source).toHaveAttribute("aria-pressed", "true");
-      await page.keyboard.press("ArrowDown");
-      await expect(page.locator('[id^="DndLiveRegion-"]')).toContainText(
-        "over droppable area claude",
-      );
+      const announcement = page.locator('[id^="DndLiveRegion-"]');
+      await moveDraggedRowOver(page, "ArrowDown", announcement, "claude");
       await page.keyboard.press("Space");
       // Other settings panes on the same page have their own alerts.
       await expect(
@@ -180,10 +172,8 @@ test("provider drag order persists, reports save failures, and plugin deletion s
     await source.focus();
     await page.keyboard.press("Space");
     await expect(source).toHaveAttribute("aria-pressed", "true");
-    await page.keyboard.press("ArrowDown");
-    await expect(page.locator('[id^="DndLiveRegion-"]')).toContainText(
-      "over droppable area claude",
-    );
+    const moved = page.locator('[id^="DndLiveRegion-"]');
+    await moveDraggedRowOver(page, "ArrowDown", moved, "claude");
     await page.keyboard.press("Space");
     await expect
       .poll(async () => (await client.getDaemonConfig()).config.providers.codex?.order)

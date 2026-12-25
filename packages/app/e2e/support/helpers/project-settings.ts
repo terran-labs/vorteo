@@ -5,6 +5,7 @@ import { expect, type Page } from "@playwright/test";
 import type { WebSocketRoute } from "@playwright/test";
 import { gotoAppShell, openSettings } from "./app";
 import { daemonWsRoutePattern } from "./daemon-port";
+import { showProjectScreens } from "./new-workspace";
 import { getServerId } from "./server-id";
 import { buildProjectsSettingsRoute } from "@/utils/host-routes";
 import { escapeRegex } from "./regex";
@@ -42,6 +43,8 @@ export function projectsListUrl(): RegExp {
 // --- Navigation ---
 
 export async function openProjects(page: Page): Promise<void> {
+  // Settings lists projects only while the installation shows its project screens.
+  await showProjectScreens(page);
   await gotoAppShell(page);
   await openSettings(page);
   // Projects is a pane in Workspaces & projects on the single settings page.
@@ -65,7 +68,8 @@ export async function navigateToProjectSettings(page: Page, projectName: string)
 }
 
 export async function returnToProjectsList(page: Page): Promise<void> {
-  await page.getByRole("dialog").getByRole("button", { name: "Close", exact: true }).click();
+  // The editor opens over the list, so on a phone it is the last of the stacked dialogs.
+  await page.getByRole("dialog").last().getByRole("button", { name: "Close", exact: true }).click();
   await expect(page).toHaveURL(projectsListUrl());
 }
 

@@ -243,6 +243,11 @@ export async function expectSettingsSidebarScrollOffset(page: Page, offset: numb
   await expect.poll(() => scrollBody.evaluate((node) => node.scrollTop)).toBe(offset);
 }
 
+export async function expectSettingsSidebarStillScrolled(page: Page): Promise<void> {
+  const scrollBody = page.locator('[data-testid="settings-sidebar-scroll-body"]:visible');
+  await expect.poll(() => scrollBody.evaluate((node) => node.scrollTop)).toBeGreaterThan(0);
+}
+
 export async function scrollSettingsDetailDown(page: Page): Promise<number> {
   const scrollBody = page.getByTestId("settings-scroll-page").filter({ visible: true }).first();
   await expect
@@ -334,7 +339,10 @@ export async function expectSettingsHeader(page: Page, title: string): Promise<v
     await expect(scrollPage.getByText(title, { exact: true }).first()).toBeVisible();
     return;
   }
-  await expect(page.getByTestId("page-title")).toHaveText(title);
+  // A page opened from Tools & Skills carries its own heading and no page title.
+  await expect(
+    page.getByTestId("page-title").or(page.getByRole("heading", { name: title, level: 1 })),
+  ).toHaveText(title);
 }
 
 export async function openAddHostFlow(page: Page): Promise<void> {
@@ -380,10 +388,7 @@ export async function toggleHostAdvanced(page: Page): Promise<void> {
 
 export async function openCompactSettings(page: Page, expectedStartRoute: string): Promise<void> {
   await expectAppRoute(page, expectedStartRoute, { timeout: 15_000 });
-  await page.getByRole("button", { name: "Open menu", exact: true }).first().click();
-  const settingsButton = page.locator('[data-testid="sidebar-settings"]:visible').first();
-  await expect(settingsButton).toBeVisible();
-  await settingsButton.click();
+  await openSettings(page);
   await expectAppRoute(page, buildSettingsRoute());
   await expect(page.getByTestId("settings-sidebar")).toBeVisible();
 }
