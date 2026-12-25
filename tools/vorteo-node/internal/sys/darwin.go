@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -471,11 +472,11 @@ func LaunchDetachedConfirm(prevBin, stateDir, attemptID string) error {
   </array>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><false/>
-  <key>StandardOutPath</key><string>%s</string>
+%s  <key>StandardOutPath</key><string>%s</string>
   <key>StandardErrorPath</key><string>%s</string>
 </dict>
 </plist>
-`, xmlEscape(label), envBlock, xmlEscape(prevBin), xmlEscape(stateDir), xmlEscape(logPath), xmlEscape(logPath))
+`, xmlEscape(label), envBlock, xmlEscape(prevBin), xmlEscape(stateDir), confirmSessionTypes(), xmlEscape(logPath), xmlEscape(logPath))
 	if err := os.WriteFile(plistPath, []byte(plist), 0600); err != nil {
 		return fmt.Errorf("write confirm plist: %w", err)
 	}
@@ -615,6 +616,13 @@ func launchdDomain() string {
 var (
 	launchDaemonsDir = "/Library/LaunchDaemons"
 	effectiveUID     = os.Geteuid
+	currentUsername  = func() string {
+		u, err := user.Current()
+		if err != nil {
+			return ""
+		}
+		return u.Username
+	}
 )
 
 func systemPlistPath() string {
@@ -626,29 +634,51 @@ func isSystemPlist(plist string) bool {
 }
 
 // launchdPlistPath finds the unit that runs this Node. Root looks in the system directory first.
-// An ordinary user looks in its own LaunchAgents first and then in the system directory: an
-// administrator may install a system service that runs the Node as that user (UserName in the
-// unit), and that unit is readable though only root may change it.
+// An ordinary user has its own LaunchAgent, or a system service that an administrator installed
+// to run the Node as that user. An installer can leave both files behind, so when both exist the
+// one launchd has loaded counts.
 func launchdPlistPath() string {
 	sysPath := systemPlistPath()
-	sysExists := func() bool {
-		_, err := os.Stat(sysPath)
-		return err == nil
-	}
-	if effectiveUID() == 0 && sysExists() {
+	_, sysErr := os.Stat(sysPath)
+	if effectiveUID() == 0 && sysErr == nil {
 		return sysPath
 	}
-	home, _ := os.UserHomeDir()
-	if home != "" {
-		userPath := filepath.Join(home, "Library", "LaunchAgents", launchdLabel()+".plist")
-		if _, err := os.Stat(userPath); err == nil {
+	userPath := ""
+	if home, _ := os.UserHomeDir(); home != "" {
+		candidate := filepath.Join(home, "Library", "LaunchAgents", launchdLabel()+".plist")
+		if _, err := os.Stat(candidate); err == nil {
+			userPath = candidate
+		}
+	}
+	if effectiveUID() == 0 || sysErr != nil || !systemUnitRunsAsCurrentUser(sysPath) {
+		return userPath
+	}
+	if userPath != "" {
+		_, agentErr := launchctlPrint(fmt.Sprintf("gui/%d/%s", os.Getuid(), launchdLabel()))
+		if agentErr == nil {
+			return userPath
+		}
+		if _, err := launchctlPrint("system/" + launchdLabel()); err != nil {
 			return userPath
 		}
 	}
-	if effectiveUID() != 0 && sysExists() {
-		return sysPath
+	return sysPath
+}
+
+// systemUnitRunsAsCurrentUser tells this user's own Node from one that root or another account
+// runs under the same label on a shared Mac. Without a clear answer the unit is not ours.
+func systemUnitRunsAsCurrentUser(sysPath string) bool {
+	name := currentUsername()
+	if name == "" {
+		return false
 	}
-	return ""
+	var m [][]byte
+	if b, err := os.ReadFile(sysPath); err == nil {
+		m = plistUserNameRE.FindSubmatch(b)
+	} else if out, err := launchctlPrint("system/" + launchdLabel()); err == nil {
+		m = launchctlUserNameRE.FindSubmatch(out)
+	}
+	return len(m) == 2 && string(m[1]) == name
 }
 
 // launchctlPrint asks launchd to describe a service. Any user may ask about a system service,
@@ -667,6 +697,8 @@ var launchctlPrint = func(target string) ([]byte, error) {
 
 var (
 	launchctlProgramRE    = regexp.MustCompile(`(?m)^\s*program = (\S.*?)\s*$`)
+	launchctlUserNameRE   = regexp.MustCompile(`(?m)^\s*username = (\S+)\s*$`)
+	plistUserNameRE       = regexp.MustCompile(`<key>UserName</key>\s*<string>\s*([^<]*?)\s*</string>`)
 	launchctlPropertiesRE = regexp.MustCompile(`(?m)^\s*properties = (.*)$`)
 )
 
@@ -678,29 +710,22 @@ func unprivilegedSystemService() bool {
 	return effectiveUID() != 0 && isSystemPlist(launchdPlistPath())
 }
 
-var plistKeepAliveRE = regexp.MustCompile(`<key>KeepAlive</key>\s*<true\s*/>`)
 var launchctlPidRE = regexp.MustCompile(`(?m)^\s*pid = (\d+)\s*$`)
 
 // ServiceRestartPrecheck refuses a self-update that could leave the Node stopped: a system
-// service running as an ordinary user comes back only if launchd restarts it by itself.
+// service running as an ordinary user comes back only if launchd restarts it by itself. Only
+// launchd's own answer counts, because a unit edited on disk has no effect until it is reloaded.
 func ServiceRestartPrecheck() error {
 	if !unprivilegedSystemService() {
 		return nil
 	}
-	refusal := errors.New("cannot self-update: this system service runs as an ordinary user and is not set to restart itself (KeepAlive), so it would stay stopped after an update")
-	if b, err := os.ReadFile(launchdPlistPath()); err == nil {
-		if !plistKeepAliveRE.Match(b) {
-			return refusal
-		}
-		return nil
-	}
 	out, err := launchctlPrint(launchdTarget())
 	if err != nil {
-		return fmt.Errorf("cannot self-update: the system service file is not readable and launchd would not describe the service: %w", err)
+		return fmt.Errorf("cannot self-update: launchd would not describe this system service: %w", err)
 	}
 	m := launchctlPropertiesRE.FindSubmatch(out)
 	if len(m) < 2 || !strings.Contains(strings.ToLower(string(m[1])), "keepalive") {
-		return refusal
+		return errors.New("cannot self-update: launchd is not set to restart this system service by itself (KeepAlive), so it would stay stopped after an update; add KeepAlive to its unit and reload the service")
 	}
 	return nil
 }
@@ -711,6 +736,15 @@ func confirmDomain() string {
 		return fmt.Sprintf("user/%d", os.Getuid())
 	}
 	return launchdDomain()
+}
+
+// confirmSessionTypes lets the helper load without a desktop session. launchd refuses an agent
+// in the per-user domain ("Bootstrap failed: 5") unless it says it may run in the background.
+func confirmSessionTypes() string {
+	if !unprivilegedSystemService() {
+		return ""
+	}
+	return "  <key>LimitLoadToSessionType</key><string>Background</string>\n"
 }
 
 // restartByExit stops the running service process, which belongs to this user, and lets

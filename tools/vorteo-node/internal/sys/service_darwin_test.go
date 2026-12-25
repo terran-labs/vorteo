@@ -3,6 +3,7 @@
 package sys
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -21,7 +22,24 @@ func TestSystemServiceRunningAsOrdinaryUser(t *testing.T) {
 	prevDir, prevUID := launchDaemonsDir, effectiveUID
 	launchDaemonsDir = daemons
 	effectiveUID = func() int { return 503 }
-	t.Cleanup(func() { launchDaemonsDir, effectiveUID = prevDir, prevUID })
+	prevName, prevPrint := currentUsername, launchctlPrint
+	currentUsername = func() string { return "aubrey" }
+	t.Cleanup(func() {
+		launchDaemonsDir, effectiveUID, currentUsername, launchctlPrint = prevDir, prevUID, prevName, prevPrint
+	})
+	// What launchd has loaded, by target. A target that is absent is not loaded.
+	const system = "system/com.terranlabs.vorteo.node"
+	agent := fmt.Sprintf("gui/%d/com.terranlabs.vorteo.node", os.Getuid())
+	describe := func(properties string) string {
+		return system + " = {\n\tprogram = /state/current\n\tusername = aubrey\n\tpid = 12974\n\tproperties = " + properties + "\n}\n"
+	}
+	loaded := map[string]string{system: describe("keepalive | runatload")}
+	launchctlPrint = func(target string) ([]byte, error) {
+		if text, ok := loaded[target]; ok {
+			return []byte(text), nil
+		}
+		return nil, errors.New("not loaded")
+	}
 
 	if got := launchdPlistPath(); got != "" {
 		t.Fatalf("expected no unit before install, got %q", got)
@@ -50,40 +68,44 @@ func TestSystemServiceRunningAsOrdinaryUser(t *testing.T) {
 	if err := ServiceRestartPrecheck(); err != nil {
 		t.Fatalf("KeepAlive unit must be accepted: %v", err)
 	}
-
-	// Without KeepAlive an exit would leave the Node stopped, so the update is refused first.
-	if err := os.WriteFile(sysPlist, []byte(unit("<false/>")), 0644); err != nil {
-		t.Fatal(err)
+	// launchd refuses a helper in the per-user domain that does not declare this.
+	if !strings.Contains(confirmSessionTypes(), "Background") {
+		t.Fatal("the update helper must declare that it runs without a desktop session")
 	}
+
+	// The file says KeepAlive, but launchd still runs the job it loaded before that edit: an exit
+	// would leave the Node stopped, so the update is refused first.
+	loaded[system] = describe("runatload")
 	if err := ServiceRestartPrecheck(); err == nil || !strings.Contains(err.Error(), "KeepAlive") {
 		t.Fatalf("expected a KeepAlive refusal, got %v", err)
 	}
+	loaded[system] = describe("keepalive | runatload")
 
-	// A unit only root can read: launchd itself is asked for the program and KeepAlive.
+	// On a shared Mac the same label may run root's or another user's Node. That is not ours.
+	currentUsername = func() string { return "someone-else" }
+	if got := launchdPlistPath(); got != "" {
+		t.Fatalf("another user's system unit was taken for our own: %q", got)
+	}
+
+	// A unit only root can read: launchd itself is asked for the user and the program.
 	if err := os.Chmod(sysPlist, 0); err != nil {
 		t.Fatal(err)
 	}
-	prevPrint := launchctlPrint
-	t.Cleanup(func() { launchctlPrint = prevPrint })
-	described := "system/com.terranlabs.vorteo.node = {\n\tprogram = /state/current\n\tpid = 12974\n\tproperties = keepalive | runatload\n}\n"
-	launchctlPrint = func(string) ([]byte, error) { return []byte(described), nil }
 	if os.Getuid() != 0 {
+		if got := launchdPlistPath(); got != "" {
+			t.Fatalf("another user's unreadable unit was taken for our own: %q", got)
+		}
+		currentUsername = func() string { return "aubrey" }
 		if got := ServiceExecutablePath(); got != "/state/current" {
 			t.Fatalf("unreadable unit: program from launchd, got %q", got)
 		}
-		if err := ServiceRestartPrecheck(); err != nil {
-			t.Fatalf("unreadable unit with keepalive must be accepted: %v", err)
-		}
-		described = strings.Replace(described, "keepalive | ", "", 1)
-		if err := ServiceRestartPrecheck(); err == nil {
-			t.Fatal("unreadable unit without keepalive must be refused")
-		}
 	}
+	currentUsername = func() string { return "aubrey" }
 	if err := os.Chmod(sysPlist, 0644); err != nil {
 		t.Fatal(err)
 	}
 
-	// The user's own LaunchAgent still wins when both exist, and root keeps the system domain.
+	// An installer can leave a LaunchAgent file beside the system service: the loaded one counts.
 	agents := filepath.Join(home, "Library", "LaunchAgents")
 	if err := os.MkdirAll(agents, 0755); err != nil {
 		t.Fatal(err)
@@ -92,11 +114,12 @@ func TestSystemServiceRunningAsOrdinaryUser(t *testing.T) {
 	if err := os.WriteFile(userPlist, []byte(unit("<true/>")), 0644); err != nil {
 		t.Fatal(err)
 	}
-	if got := launchdPlistPath(); got != userPlist {
-		t.Fatalf("user unit should win for an ordinary user, got %q", got)
+	if got := launchdPlistPath(); got != sysPlist {
+		t.Fatalf("the loaded system service should win over a leftover file, got %q", got)
 	}
-	if unprivilegedSystemService() {
-		t.Fatal("a user LaunchAgent is not the system service shape")
+	loaded[agent] = "loaded"
+	if got := launchdPlistPath(); got != userPlist || unprivilegedSystemService() {
+		t.Fatalf("the user's loaded LaunchAgent should win, got %q", got)
 	}
 	effectiveUID = func() int { return 0 }
 	if got := launchdPlistPath(); got != sysPlist {
