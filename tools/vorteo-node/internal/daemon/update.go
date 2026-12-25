@@ -333,6 +333,11 @@ func (d *NodeDaemon) verifySelfUpdateRuntimeForOS(goos string) error {
 	if !serviceCheck() {
 		return errors.New("cannot self-update: no registered launchd service found for this Worker")
 	}
+	if !d.updater.skipExecCheck {
+		if err := sys.ServiceRestartPrecheck(); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
