@@ -1,5 +1,49 @@
 # Vorteo changelog
 
+## 26.12.2404 - 2026-12-24
+
+### Fixes
+
+- Claude accounts are checked at different minutes again after the computer sleeps or every check fails at once. They used to fall into step and stay there.
+- Updates approved in Vorteo now run the installer of the release you are on. Before, they could run a copy that was weeks old, which skipped newer steps such as refreshing the preview service.
+- A thread you stop now stays stopped. Checklist wake conditions and automatic blocked-work reviews could start it again on their own; now both leave it alone until its next turn or until you resume its goal, also after a restart. A wake condition met in the meantime is kept and can wake the thread afterwards.
+- Deleting a live preview works again on a busy Host. A preview broker that had not reported for a minute was treated as one that cannot delete, and the button answered "does not support retiring reservations". That message now appears only for a broker that really lacks the feature. If the broker has been silent for ten minutes, the message says so and asks you to try again. A broker that takes longer than 90 seconds to reach the request still ends in "not confirmed".
+- When the broker is too busy to confirm a delete, or the Host does not answer it, the message says so in plain words instead of "TimeoutExpired" or "DaemonUnavailable". Deleting a preview that is already gone says that too.
+- A failed delete no longer shows as "Couldn't start" with a Retry that starts the preview.
+- Setting the Host computer's clock back no longer keeps question notifications quiet for longer.
+- The Host keeps running when a helper program it started stops listening partway through. Before, this could stop the whole Host and every running thread with it, for example during a file transfer to or from a Node.
+- `paseo daemon status` allows 5 seconds to connect when it sends a password or the local credential, was 1.5. The daemon checks the credential before it answers, and its password check is slow on purpose; on a busy machine that is the likely cause of a running, password-protected daemon being reported unreachable, as one nightly CLI test run showed. This is not proven: the failure appeared in one of four full runs checked and could not be reproduced locally. Connections that send no credential keep 1.5 seconds, and so does fetching status details.
+
+### Maintenance
+
+- While graph runs are switched on for a Host, your own app can list its saved graphs, read any version, check a draft and save it as the next version. A draft is refused when somebody saved a newer version after it was started. Each problem names the item it is about.
+- The app can also ask how the runs of a graph have gone, and hears when a graph gets a new version. Nothing in the app uses this yet.
+- While graph runs are switched on for a Host, a save of a graph that is cut short, for example by a full disk, leaves nothing behind and can be made again.
+- A saved graph that cannot be read is listed as damaged, and the other graphs stay in the list.
+- A graph can hold at most 200,000 characters and 64 levels of nesting. A larger one is refused with a reason.
+- While graph runs are switched on for a Host, only your own app hears that a saved graph got a new version. Another program on the computer that asked for the event is no longer told.
+- The test that a usage reading fetched before a reset cannot replace the one fetched after it now accepts the reading time the usage service stamps on every available reading. It failed in every full CI run after that stamp was added.
+- The app is ready for a Host that opens a question again after its queued answer is deleted. No released Host does that yet.
+- While graph runs are switched on for a Host, a run whose start time cannot be read counts as damaged in the statistics of its graph.
+- Five tests that failed in every full CI run now match how Claude models are found since the built-in model list was retired: thinking options, context window sizes and the `provider models claude` list come from what the installed Claude Code advertises and what the daemon has observed. The tests now supply that information and start each case with nothing remembered. The model list test also checks the advertised order.
+- Known limitation, unchanged here: since the built-in list was retired, a Claude model without a `[1m]` suffix that this daemon has never run shows no context limit during its first turn. The limit appears when that turn completes and is remembered afterwards. The context window tests now check that it is remembered.
+- The Claude session usage tests no longer depend on a window observed by an earlier test in the same file.
+- The connected-hosts test now expects a prompt from another host to an archived thread to be refused and to leave the thread archived. Archived threads have refused prompts on purpose since 20 December; the test still expected the prompt to revive the thread and failed in every full CI run. The refusal of a prompt arriving from another host had no test before; the existing refusal test covers only prompts sent on the same host.
+
+### Improvements
+
+- The Host now times the three quiet minutes for question notifications itself, so a device with a wrong clock cannot hold a notification back. Once the app reports whether its window has focus, a thread left visible while you work in another app no longer keeps notifications quiet; until then it does in the desktop app.
+
+### Features
+
+- The Host can now postpone an open question, such as one about a signing key or an account credential, and bring it back. A postponed question stays open on every device and can still be answered, but no longer counts as needing you, and its thread is not told to go ahead with the recommended default. Only your own app can postpone one; agents cannot.
+- When a question's default time passes without your answer, the Host now tells the thread that asked, once, that it may go ahead with its recommended default. The question stays open so you can still override it. A thread you stopped, one that is paused, in error or out of usage, and threads of a paused Factory project are not started. A Stop holds until the thread's next turn, also across a restart.
+
+### Live tweaks
+
+- Postpone any question in the global list: it leaves the main counts and moves to a closed Postponed section at the bottom, with its own count, until you bring it back.
+- Long menus in the phone apps show a scroll indicator again, and pickers stay with their button when Safari moves the page for the keyboard.
+
 ## 26.12.2403 - 2026-12-24
 
 ### Fixes
