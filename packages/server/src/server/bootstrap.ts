@@ -3463,6 +3463,25 @@ export async function createPaseoDaemon(
             await finishSubscriptions.start();
             agentManager.setQuestionEscalationNotifier((notification) => {
               if (!wsServer) return;
+              // The supervisor will not see it, so the question goes to the owner.
+              const promoteToOwner = () => {
+                void agentManager
+                  .handleSupervisorNotificationFailure(
+                    notification.sourceAgentId,
+                    notification.questionId,
+                    notification.recipientId,
+                  )
+                  .catch((escalationError) => {
+                    logger.warn(
+                      {
+                        err: escalationError,
+                        recipientId: notification.recipientId,
+                        questionId: notification.questionId,
+                      },
+                      "Auto-promotion after supervisor notification failure failed",
+                    );
+                  });
+              };
               const receipt = wsServer.agentMessages.enqueue({
                 recipientId: notification.recipientId,
                 messageId: notification.messageId,
@@ -3478,6 +3497,7 @@ export async function createPaseoDaemon(
                 activeTurnBehavior: "steer",
                 unarchive: false,
                 replayedAfterRestart: true,
+                onRemovedUnsent: promoteToOwner,
                 onDispatch: () => {
                   agentManager.markSupervisorQuestionDispatched(
                     notification.sourceAgentId,
@@ -3496,22 +3516,7 @@ export async function createPaseoDaemon(
                   "Supervisor question notification dispatch failed",
                 );
                 if (!isRestartHoldError(error)) {
-                  void agentManager
-                    .handleSupervisorNotificationFailure(
-                      notification.sourceAgentId,
-                      notification.questionId,
-                      notification.recipientId,
-                    )
-                    .catch((escalationError) => {
-                      logger.warn(
-                        {
-                          err: escalationError,
-                          recipientId: notification.recipientId,
-                          questionId: notification.questionId,
-                        },
-                        "Auto-promotion after supervisor notification failure failed",
-                      );
-                    });
+                  promoteToOwner();
                 }
               });
             });

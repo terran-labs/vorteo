@@ -26,8 +26,4 @@ export {
   type OwnerCommandRecords,
   type OwnerCommandSource,
 } from "./envelope.js";
-export {
-  createAgentMessageDelivery,
-  type AgentMessageDelivery,
-  type AgentMessageDispatchResult,
-} from "./delivery.js";
+export { createAgentMessageDelivery, type AgentMessageDelivery } from "./delivery.js";

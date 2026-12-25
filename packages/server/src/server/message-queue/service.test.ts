@@ -787,3 +787,34 @@ it("holds a backlog across stop and switch, preserving order and a pause after f
     await rm(root, { recursive: true, force: true });
   }
 }, 30_000);
+
+it("follows a saved message until a turn takes it or it is removed unsent", async () => {
+  const root = await mkdtemp(join(tmpdir(), "paseo-queue-followed-"));
+  try {
+    const store = new MessageQueueStore(root);
+    const service = new MessageQueueService(store, new QueueAttachmentStore(root));
+    const outcomes: string[] = [];
+    const first = await service.queueFollowedMessage("agent", "sent", "sent");
+    void first.savedInQueue.then((started) => outcomes.push(`sent ${started}`));
+    const removed = await service.queueFollowedMessage("agent", "removed", "removed");
+    await service.mutate("agent", {
+      kind: "delete",
+      operationId: "delete",
+      messageId: "removed",
+      expectedRevision: 0,
+    });
+    expect(await removed.savedInQueue).toBe(false);
+    expect(outcomes).toEqual([]);
+    const item = await store.claim("agent");
+    if (item?.delivery.status !== "dispatching") throw new Error("The message was not claimed");
+    await store.settle({
+      agentId: "agent",
+      messageId: "sent",
+      attemptId: item.delivery.attemptId,
+      outcome: { status: "accepted", turnId: "turn" },
+    });
+    expect(await first.savedInQueue).toBe(true);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

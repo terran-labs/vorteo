@@ -3431,6 +3431,7 @@ function createToolCatalog(
               sessionMode,
               activeTurnBehavior,
               onDispatch: confirmDispatch,
+              onRemovedUnsent: rejectNotification,
             });
           } catch (error) {
             rejectNotification();

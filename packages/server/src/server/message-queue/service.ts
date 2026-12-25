@@ -188,6 +188,49 @@ export class MessageQueueService {
   }
 
   /**
+   * Saves a message Vorteo delivers for another thread, and tells when a turn takes it (true) or
+   * that it was removed before it was sent (false). Resolves once the text is stored.
+   */
+  async queueFollowedMessage(
+    agentId: string,
+    messageId: string,
+    text: string,
+  ): Promise<{ savedInQueue: Promise<boolean> }> {
+    const operation = {
+      kind: "enqueue",
+      operationId: messageId,
+      messageId,
+      attachments: [],
+      text,
+    } satisfies QueueOperation;
+    // Listening starts before the save, because an idle thread may take the message at once.
+    let savedRevision = Infinity;
+    let settle!: (started: boolean) => void;
+    const savedInQueue = new Promise<boolean>((resolve) => {
+      settle = resolve;
+    });
+    const stopAccepted = this.onMessageAccepted((acceptedBy, item) => {
+      if (acceptedBy === agentId && item.id === messageId) finish(true);
+    });
+    const stopChanges = this.subscribe(agentId, (snapshot) => {
+      if (snapshot.revision < savedRevision) return;
+      if (!snapshot.items.some((item) => item.id === messageId)) finish(false);
+    });
+    const finish = (started: boolean) => {
+      stopAccepted();
+      stopChanges();
+      settle(started);
+    };
+    try {
+      savedRevision = (await this.mutate(agentId, operation)).revision;
+    } catch (error) {
+      finish(false);
+      throw error;
+    }
+    return { savedInQueue };
+  }
+
+  /**
    * Queues the prompt that resumes an agent after the restart hold. `interrupted` says what the
    * restart takes from it: a running turn, or background work an idle thread was waiting on.
    */

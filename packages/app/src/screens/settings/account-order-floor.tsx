@@ -93,10 +93,10 @@ export function AccountOrderFloorRow({
     });
   }, [account.definitions, save, snapshot, stored, text]);
   if (!supportsAccountOrderFloor(snapshot)) return null;
-  // Only Claude threads carry their conversation across accounts; elsewhere a move starts afresh.
   const floorText = keepsFloorBack(account, snapshot.settings)
     ? "accountOrderFloor.kept"
     : "accountOrderFloor.yields";
+  // Only Claude threads carry their conversation across accounts; elsewhere a move starts afresh.
   const startsNewSession = account.definitions.some((entry) => entry.providerType !== "claude");
   return (
     <View style={settingsStyles.card}>

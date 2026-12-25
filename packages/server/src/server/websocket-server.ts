@@ -28,7 +28,6 @@ import { type WorkspaceRuntimeStore } from "./workspace-runtime-store/index.js";
 import {
   createAgentMessageDelivery,
   type AgentMessageDelivery,
-  type AgentMessageDispatchResult,
 } from "./agent/agent-messages/index.js";
 import {
   type PromptDispatchDisposition,
@@ -687,26 +686,10 @@ function closeForShutdown(ws: WebSocketLike): Promise<void> {
   return Promise.race([closed, expired]).finally(() => clearTimeout(timer));
 }
 
-/** Saves a message's text in the recipient's queue; false when it cannot be kept there. */
-async function savedToQueue(
-  agentManager: Pick<AgentManager, "queueOwnerMessage">,
-  batch: { recipientId: string; prompt: AgentPromptInput },
-): Promise<boolean> {
-  if (typeof batch.prompt !== "string") return false;
-  try {
-    await agentManager.queueOwnerMessage(batch.recipientId, automaticQueueItemId(), batch.prompt);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-/** What the message module is told: only a message kept at a floor may end in the saved queue. */
-function agentMessageResult(
-  disposition: PromptDispatchDisposition | "queued" | "deferred" | "saved",
-): AgentMessageDispatchResult {
-  if (disposition === "saved") return "queued";
-  // Only owner sends follow the account order, so only they are ever held into the queue.
+/** Only owner sends follow the account order, so only they are ever held into the queue. */
+function agentMessageDisposition(
+  disposition: PromptDispatchDisposition | "queued" | "deferred",
+): PromptDispatchDisposition | "deferred" {
   if (disposition === "queued") throw new Error("An agent message was held unexpectedly.");
   return disposition;
 }
@@ -718,12 +701,28 @@ function agentMessageResult(
  * memory and is tried again. Any other failure stays a failure.
  */
 function keptAtFloor(
-  agentManager: Pick<AgentManager, "queueOwnerMessage">,
+  messageQueue: Pick<MessageQueueService, "queueFollowedMessage">,
   batch: { recipientId: string; prompt: AgentPromptInput; lastAttempt: boolean },
+  logger: Pick<pino.Logger, "warn">,
 ) {
-  return async (error: unknown): Promise<{ disposition: "deferred" | "saved"; skipped?: true }> => {
+  return async (
+    error: unknown,
+  ): Promise<{ disposition: "deferred"; skipped?: true } | { savedInQueue: Promise<boolean> }> => {
     if (!isAccountOrderHoldError(error) || error.billingCause !== "floor") throw error;
-    if (await savedToQueue(agentManager, batch)) return { disposition: "saved" };
+    if (typeof batch.prompt === "string") {
+      try {
+        return await messageQueue.queueFollowedMessage(
+          batch.recipientId,
+          automaticQueueItemId(),
+          batch.prompt,
+        );
+      } catch (saveError) {
+        logger.warn(
+          { err: saveError, agentId: batch.recipientId },
+          "A message held at an account floor could not be saved in the queue",
+        );
+      }
+    }
     if (batch.lastAttempt) throw error;
     return { disposition: "deferred" };
   };
@@ -1009,7 +1008,7 @@ export class VoiceAssistantWebSocketServer {
           (await this.messageQueue.hasPendingItems(batch.recipientId))
         )
           return "yield_to_owner";
-        const { disposition, skipped } = await sendPreparedPromptToAgent({
+        const sent = await sendPreparedPromptToAgent({
           agentManager,
           agentStorage,
           agentId: batch.recipientId,
@@ -1035,9 +1034,10 @@ export class VoiceAssistantWebSocketServer {
           },
           onDispatch: batch.onDispatch,
           logger: this.logger,
-        }).catch(keptAtFloor(agentManager, batch));
-        const result = agentMessageResult(disposition);
-        if (result === "queued") return result;
+        }).catch(keptAtFloor(this.messageQueue, batch, this.logger));
+        if ("savedInQueue" in sent) return sent;
+        const { skipped } = sent;
+        const disposition = agentMessageDisposition(sent.disposition);
         if (skipped && batch.hasAgentMessages) {
           const storedTarget = await agentStorage.get(batch.recipientId);
           if (storedTarget?.archivedAt) {
@@ -1053,7 +1053,7 @@ export class VoiceAssistantWebSocketServer {
         assertQuestionReviewDelivered(batch, skipped);
         if (disposition === "turn_started" && !skipped)
           await waitForAgentRunStartWithTimeout(agentManager, batch.recipientId);
-        return result;
+        return disposition;
       },
       admit: (recipientId, source) => {
         // A held thread refuses another thread's message before anything is prepared; its owner
