@@ -363,8 +363,8 @@ export interface VersionOutput {
  * and every argument that is an absolute path are unchanged. A changed command or such argument,
  * such as the script of `node /path/cli.js`, is seen on the next check; a version a shim selects
  * through files it reads itself is seen once the minute ends. Failures are not cached. A command
- * that is not an absolute path runs every time. One that has not answered within `timeout`, five
- * seconds unless given, is stopped with everything it started.
+ * that is not an absolute path runs every time. One still running after `timeout`, five seconds
+ * unless given, is killed together with its children.
  */
 export async function readVersionOutput(
   command: string,

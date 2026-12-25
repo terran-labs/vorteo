@@ -447,13 +447,36 @@ describe("readVersionOutput", () => {
     ["a search for the command", (cli: string) => findExecutable(cli, 500)],
   ])("%s that hangs leaves neither the launcher nor its child running", async (_name, run) => {
     const cli = path.join(makeTempDir(), "launcher");
-    writeExecutable(cli, `#!/bin/sh\ntrap '' TERM\nsleep 60 &\necho "$$ $!" > "$0.pids"\nwait\n`);
+    // Stopping it must not depend on a program such as pgrep or ps being there to start.
+    process.env.PATH = "";
+    writeExecutable(
+      cli,
+      `#!/bin/sh\ntrap '' TERM\n/bin/sleep 60 &\necho "$$ $!" > "$0.pids"\nwait\n`,
+    );
     await run(cli).catch((error: unknown) => error);
 
     const pids = readFileSync(`${cli}.pids`, "utf8").trim().split(" ").map(Number);
     expect(pids).toHaveLength(2);
     await vi.waitUntil(() => !pids.some(isProcessRunning));
   });
+
+  test.skipIf(isPlatform("win32"))(
+    "keeps the answer of a command that exited but left its output open",
+    async () => {
+      const cli = writeExecutable(
+        path.join(makeTempDir(), "launcher"),
+        `#!/bin/sh\necho 1.0.0\nsleep 60 &\necho $! > "$0.pid"\n`,
+      );
+      try {
+        await expect(readVersionOutput(cli, ["--version"], { timeout: 500 })).resolves.toEqual({
+          stdout: "1.0.0\n",
+          stderr: "",
+        });
+      } finally {
+        process.kill(Number(readFileSync(`${cli}.pid`, "utf8")), "SIGKILL");
+      }
+    },
+  );
 
   test("tells an overlay that removes a variable from one that leaves it", async () => {
     const cli = path.join(makeTempDir(), "cli.js");

@@ -253,10 +253,12 @@ second for it, then publishes the account as ready and adds the notice when the 
 A newer refresh discards that late answer. Until it arrives, an earlier notice is not shown.
 
 Every `--version` run has a time limit, five seconds unless the caller sets its own. At the limit
-the daemon kills the CLI and every process it started, because npm launchers and wrapper scripts
-run the real tool as their own child. The search for an installed CLI stops a silent one the same
-way after two seconds and still counts it as installed. Use `readVersionOutput` for new version
-checks; it applies the limit.
+the daemon kills the CLI together with its children, because npm launchers and wrapper scripts run
+the real tool as their own child. On macOS and Linux it does this through a process group, so a
+child that starts a group of its own is not reached. A CLI that has already exited is judged by its
+exit code, and a background process it left behind keeps running. The search for an installed CLI
+stops a silent one the same way after two seconds and still counts it as installed. Use
+`readVersionOutput` for new version checks; it applies the limit.
 
 ## Claude instructions across resumes
 
