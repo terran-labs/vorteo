@@ -3,6 +3,7 @@ import type { RunDriver, StepToCheck, StepToStart, StepToStop } from "../engine/
 import type { StepDoer } from "../graph/schema.js";
 import type { StepLink, Ticket } from "../record/moves.js";
 import { stepBrief, stepReminder } from "./agent-step-brief.js";
+import type { RunClock } from "./run-clock.js";
 
 /**
  * Does a step with an agent thread. The thread carries the run and the ticket as labels, so a
@@ -121,7 +122,8 @@ export interface AgentStepOptions {
   /** The account that did the step of that name. Null when no thread did it in this run. */
   accountOfStep(runId: string, stepName: string): Promise<string | null>;
   onError(runId: string, error: unknown): void;
-  schedule?: (delayMs: number, expire: () => void) => () => void;
+  /** Stands still while the run is paused, and so do the waits, looks and limits below. */
+  schedule: RunClock["schedule"];
   /** A step began or stopped waiting for room. No move is written for that. */
   onWaiting?: (runId: string) => void;
 }
@@ -172,14 +174,6 @@ const MOST_REMINDERS = 2;
 /** How long a step waits for room when it has no time limit of its own. */
 const LONGEST_WAIT_MINUTES = 60;
 
-/** A longer delay overflows the timer, which then fires at once. */
-const LONGEST_TIMEOUT_MS = 2 ** 31 - 1;
-
-function scheduleTimeout(delayMs: number, expire: () => void) {
-  const timer = setTimeout(expire, Math.min(delayMs, LONGEST_TIMEOUT_MS));
-  return () => clearTimeout(timer);
-}
-
 function stepKey(runId: string, ticket: Ticket): string {
   return `${runId}/${ticketLabel(ticket)}`;
 }
@@ -213,7 +207,7 @@ export function createAgentStepPort({
   isOpen,
   accountOfStep,
   onError,
-  schedule = scheduleTimeout,
+  schedule,
   onWaiting,
 }: AgentStepOptions): AgentStepPort {
   const beginnings = new Map<string, Beginning>();
@@ -221,9 +215,9 @@ export function createAgentStepPort({
   const watched = new Map<string, WatchedStep>();
   const closing = new AbortController();
 
-  function pause(delayMs: number, signal: AbortSignal): Promise<void> {
+  function pause(runId: string, delayMs: number, signal: AbortSignal): Promise<void> {
     return new Promise((resolve) => {
-      const cancel = schedule(delayMs, wake);
+      const cancel = schedule(delayMs, wake, runId);
       function wake() {
         cancel();
         signal.removeEventListener("abort", wake);
@@ -262,7 +256,7 @@ export function createAgentStepPort({
         refusal = error;
       }
       setWaiting(input, true);
-      await pause(delayMs, waiting);
+      await pause(input.run.runId, delayMs, waiting);
     }
   }
 
@@ -356,14 +350,16 @@ export function createAgentStepPort({
   function lookIn(entry: WatchedStep, delayMs: number): void {
     if (!isWatched(entry)) return;
     entry.cancelLook();
-    entry.cancelLook = schedule(delayMs, () => {
+    const { runId } = entry.input.run;
+    const look = () => {
       entry.looking = entry.looking
         .then(() => lookAt(entry))
         .catch((error: unknown) => {
-          onError(entry.input.run.runId, error);
+          onError(runId, error);
           lookIn(entry, LOOK_AGAIN_MS);
         });
-    });
+    };
+    entry.cancelLook = schedule(delayMs, look, runId);
   }
 
   function watch(input: StepToStart, agentId: string): WatchedStep {
@@ -388,17 +384,21 @@ export function createAgentStepPort({
     return entry;
   }
 
-  /** Time spent waiting for room does not count. After a restart the limit starts from zero. */
+  /**
+   * Time spent waiting for room does not count, and neither does time the run was paused. After a
+   * restart the limit starts from zero.
+   */
   function limitTime(entry: WatchedStep): void {
     const { run, ticket, step } = entry.input;
     const minutes = step.timeLimitMinutes;
     if (minutes === null) return;
-    entry.cancelLimit = schedule(minutes * 60_000, () => {
+    const expire = () => {
       release(entry);
       report
         .trouble(run.runId, ticket, "timed out", `The step was not done in ${minutes} minutes.`)
         .catch((error: unknown) => onError(run.runId, error));
-    });
+    };
+    entry.cancelLimit = schedule(minutes * 60_000, expire, run.runId);
   }
 
   async function findOrCreate(
@@ -436,9 +436,10 @@ export function createAgentStepPort({
   async function begin(input: StepToStart, signal: AbortSignal): Promise<StepLink> {
     const overdue = new AbortController();
     const minutes = input.step.timeLimitMinutes ?? LONGEST_WAIT_MINUTES;
-    const cancelWait = schedule(minutes * 60_000, () => {
+    const giveUpWaiting = () => {
       overdue.abort(new Error(`The step waited ${minutes} minutes and could not begin.`));
-    });
+    };
+    const cancelWait = schedule(minutes * 60_000, giveUpWaiting, input.run.runId);
     try {
       return await beginBefore(overdue.signal, input, signal);
     } finally {

@@ -14,7 +14,8 @@ import {
   stepResultSchema,
   workItemSchema,
 } from "../record/moves.js";
-import type { RunService, RunView, StepFinishVerdict } from "../service.js";
+import type { PauseVerdict } from "../engine/driver.js";
+import type { RunService, RunView, StepFinishVerdict, StopRunVerdict } from "../service.js";
 
 /**
  * The agent tools around a run. Every input is flat text: some providers drop nested choices from
@@ -26,7 +27,10 @@ import type { RunService, RunView, StepFinishVerdict } from "../service.js";
 
 type CallingThread = Pick<ManagedAgent, "id" | "cwd" | "labels" | "config">;
 
-type ToolRuns = Pick<RunService, "saveGraph" | "startRun" | "viewRun" | "stopRun" | "finishStep">;
+type ToolRuns = Pick<
+  RunService,
+  "saveGraph" | "startRun" | "viewRun" | "pauseRun" | "resumeRun" | "stopRun" | "finishStep"
+>;
 
 export interface GraphRunToolsOptions {
   /** Absent when this Host does not run saved graphs. No tool is offered then. */
@@ -71,6 +75,19 @@ const startRunInput = z.strictObject({
 });
 
 const runInput = z.strictObject({ runId: z.string().min(1) });
+
+const controlRunInput = z.strictObject({
+  runId: z.string().min(1),
+  action: z.enum(["pause", "resume", "stop"]),
+});
+type RunControl = z.infer<typeof controlRunInput>["action"];
+
+/** What the caller is told: the run changed, or it already stood that way. */
+const CONTROL_STATUS: Record<RunControl, { done: string; already: string }> = {
+  pause: { done: "paused", already: "already paused" },
+  resume: { done: "resumed", already: "was not paused" },
+  stop: { done: "stopping", already: "stopping" },
+};
 
 const finishStepInput = z.strictObject({
   outcome: z.string().trim().min(1).describe("One of the outcomes your brief lists."),
@@ -142,6 +159,17 @@ function finishReply(verdict: StepFinishVerdict): Record<string, unknown> {
     case "refused":
       return { status: "refused", message: verdict.reason };
   }
+}
+
+function control(
+  runs: ToolRuns,
+  action: RunControl,
+  runId: string,
+  agentId: string,
+): Promise<PauseVerdict | StopRunVerdict> {
+  const by = { kind: "thread" as const, agentId };
+  if (action === "stop") return runs.stopRun(runId, by);
+  return action === "pause" ? runs.pauseRun(runId, by) : runs.resumeRun(runId, by);
 }
 
 export function createGraphRunTools({
@@ -217,7 +245,7 @@ export function createGraphRunTools({
       name: "get_graph_run",
       title: "Look at a graph run",
       description:
-        "Read whether a run has ended, which steps are open and what waits for the owner.",
+        "Read whether a run has ended or is paused, which steps are open and what waits for the owner.",
       inputSchema: runInput,
       readOnlyHint: true,
       handler: async (input) => {
@@ -229,20 +257,20 @@ export function createGraphRunTools({
       },
     },
     {
-      name: "stop_graph_run",
-      title: "Stop a graph run",
-      description: "Stop a run that this thread started. Its open steps are stopped too.",
-      inputSchema: runInput,
+      name: "control_graph_run",
+      title: "Pause, resume or stop a graph run",
+      description:
+        "Pause, resume or stop a run that this thread started. Pause lets open steps finish and starts nothing after them. Stop ends the run and its open steps for good.",
+      inputSchema: controlRunInput,
       handler: async (input) => {
         const caller = requireCaller();
-        const verdict = await runs.stopRun(runInput.parse(input).runId, {
-          kind: "thread",
-          agentId: caller.id,
-        });
+        const { runId, action } = controlRunInput.parse(input);
+        const verdict = await control(runs, action, runId, caller.id);
         if (verdict.kind === "refused") {
           return result({ status: "refused", message: verdict.reason });
         }
-        return result({ status: "stopping" });
+        const { done, already } = CONTROL_STATUS[action];
+        return result({ status: verdict.kind === "already" ? already : done });
       },
     },
     {

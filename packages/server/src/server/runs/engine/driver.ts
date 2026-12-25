@@ -1,12 +1,13 @@
 import type { GraphStep, SavedGraph } from "../graph/schema.js";
-import type {
-  Move,
-  MoveBody,
-  RunStart,
-  StepLink,
-  StoppedBy,
-  Ticket,
-  TroubleAnswer,
+import {
+  isPaused,
+  type Move,
+  type MoveBody,
+  type PressedBy,
+  type RunStart,
+  type StepLink,
+  type Ticket,
+  type TroubleAnswer,
 } from "../record/moves.js";
 import type { RunRecord, RunRecordStore } from "../record/store.js";
 import {
@@ -92,9 +93,15 @@ export interface RunPorts {
 
 export type AnswerVerdict = { kind: "accepted" } | { kind: "refused"; reason: string };
 
+/** "already" when the run stood that way before the call. Nothing is written then. */
+export type PauseVerdict =
+  | { kind: "done" }
+  | { kind: "already" }
+  | { kind: "refused"; reason: string };
+
 /**
- * `start`, `finish`, `trouble`, `answer`, `resume` and `stop` return once their own move is on
- * disk. What follows from the move is made afterwards, and `settled` waits for it. A caller is
+ * `start`, `finish`, `trouble`, `answer`, `pause`, `resume` and `stop` return once their own move
+ * is on disk. What follows from the move is made afterwards, and `settled` waits for it. A caller is
  * often the step that just finished, and the next step may need the room that caller still holds,
  * so waiting for the next step inside the call would wait for ever.
  */
@@ -112,10 +119,14 @@ export interface RunDriver {
     attachments?: string[],
   ): Promise<void>;
   answer(runId: string, place: string, answer: TroubleAnswer): Promise<AnswerVerdict>;
-  pause(runId: string): Promise<void>;
-  resume(runId: string): Promise<void>;
+  /**
+   * Nothing new begins and nothing follows from a result until `resume`. Steps at work go on, and
+   * what they and You answer is written down.
+   */
+  pause(runId: string, by: PressedBy): Promise<PauseVerdict>;
+  resume(runId: string, by: PressedBy): Promise<PauseVerdict>;
   /** `by` is left out when no one pressed Stop and Vorteo itself gives the run up. */
-  stop(runId: string, by?: StoppedBy): Promise<void>;
+  stop(runId: string, by?: PressedBy): Promise<void>;
   /** The run no longer holds its lock: its steps are stopped and it ends. */
   loseClaim(runId: string): Promise<void>;
   /** After a restart: makes again every effect whose move is in the record, then carries on. */
@@ -139,6 +150,11 @@ export interface RunDriverOptions {
    * once it says yes again. Left out, every run may.
    */
   mayWork?: (run: RunStart) => boolean;
+  /**
+   * Told what the record says: after each Pause and Resume, in the order they were written, and
+   * at every recovery before anything of the run is made again.
+   */
+  onPauseChange?: (runId: string, paused: boolean) => void;
 }
 
 type StartAction = Extract<Action, { kind: "start-step" }>;
@@ -237,6 +253,7 @@ export function createRunDriver({
   ports,
   onError,
   mayWork = () => true,
+  onPauseChange = noop,
 }: RunDriverOptions): RunDriver {
   const turns = new Map<string, Promise<void>>();
   const following = new Map<string, Set<Promise<void>>>();
@@ -403,6 +420,8 @@ export function createRunDriver({
       if (ended !== null || isStopping(record.moves)) return null;
       // Not while its lock is in doubt. The start stays owed, and recovery makes it later.
       if (!mayWork(record.start)) return null;
+      // Paused since the start was written. It stays owed too, and `resume` makes it.
+      if (isPaused(record.moves)) return null;
       if (!open.some((candidate) => sameTicket(candidate, ticket))) return null;
       let link: Promise<StepLink>;
       try {
@@ -510,13 +529,32 @@ export function createRunDriver({
     return true;
   }
 
-  function isPaused(moves: Move[]): boolean {
-    let paused = false;
-    for (const move of moves) {
-      if (move.move === "paused") paused = true;
-      if (move.move === "resumed") paused = false;
+  function setPaused(runId: string, paused: boolean, by: PressedBy): Promise<PauseVerdict> {
+    return inTurn(runId, async () => {
+      const { moves } = await store.read(runId);
+      if (moves.some(({ move }) => move === "ended")) {
+        return { kind: "refused", reason: "This run has ended." };
+      }
+      if (isStopping(moves)) return { kind: "refused", reason: "This run is being stopped." };
+      if (isPaused(moves) === paused) return { kind: "already" };
+      await store.append(runId, { move: paused ? "paused" : "resumed", by });
+      onPauseChange(runId, paused);
+      return { kind: "done" };
+    });
+  }
+
+  /**
+   * A start may wait a long time for room. It must not hold up the steps already at work, which
+   * may be the very ones that free the room.
+   */
+  function makeOwedStarts(runId: string, effects: Effect[]): void {
+    for (const effect of effects) {
+      if (effect.kind !== "start") continue;
+      follow(runId, async () => {
+        await perform(runId, effect);
+        await advance(runId);
+      });
     }
-    return paused;
   }
 
   /** Call in turn. The effects owed for moves already in the record. */
@@ -524,6 +562,8 @@ export function createRunDriver({
     const record = await store.read(runId);
     const graph = await graphOf(record);
     const { moves, start: run } = record;
+    const paused = isPaused(moves);
+    onPauseChange(runId, paused);
     const effects: Effect[] = [];
     const checks: StepToCheck[] = [];
 
@@ -560,7 +600,7 @@ export function createRunDriver({
       }
       const link = linkOf(moves, ticket);
       if (link) checks.push({ run, ticket, step: action.step, given: action.given, link });
-      else effects.push({ kind: "start", action });
+      else if (!paused) effects.push({ kind: "start", action });
     }
     reserveStarts(runId, effects);
     return { effects, checks };
@@ -640,24 +680,18 @@ export function createRunDriver({
       if (verdict.kind === "accepted") follow(runId);
       return verdict;
     },
-    async pause(runId) {
-      await inTurn(runId, () =>
-        appendWhen(
-          runId,
-          { move: "paused" },
-          (record, decision) => decision.ended === null && !isPaused(record.moves),
-        ),
-      );
-    },
-    async resume(runId) {
-      const resumed = await inTurn(runId, () =>
-        appendWhen(
-          runId,
-          { move: "resumed" },
-          (record, decision) => decision.ended === null && isPaused(record.moves),
-        ),
-      );
-      if (resumed) follow(runId);
+    pause: (runId, by) => setPaused(runId, true, by),
+    async resume(runId, by) {
+      const verdict = await setPaused(runId, false, by);
+      if (verdict.kind === "done") {
+        follow(runId, async () => {
+          // The starts written before the pause and held back by it.
+          const { effects } = await inTurn(runId, () => owed(runId));
+          makeOwedStarts(runId, effects);
+          await advance(runId);
+        });
+      }
+      return verdict;
     },
     async stop(runId, by) {
       await inTurn(runId, () =>
@@ -683,15 +717,7 @@ export function createRunDriver({
     },
     async recover(runId) {
       const { effects, checks } = await inTurn(runId, () => owed(runId));
-      // A start may wait a long time for room. It must not hold up the steps already at work,
-      // which may be the very ones that free the room.
-      for (const effect of effects) {
-        if (effect.kind !== "start") continue;
-        follow(runId, async () => {
-          await perform(runId, effect);
-          await advance(runId);
-        });
-      }
+      makeOwedStarts(runId, effects);
       await Promise.all([
         ...effects.filter((effect) => effect.kind !== "start").map((e) => perform(runId, e)),
         ...checks.map((check) => ports.checkStep(check)),

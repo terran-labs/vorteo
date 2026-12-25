@@ -259,19 +259,33 @@ describe("decide", () => {
     expect(late.kind).toBe("refused");
   });
 
-  it("starts nothing while paused and carries on after Resume", () => {
-    const run = drive(buildOnePiece, scripted({ Plan: [null] }));
-    const ticket = run.moves[0].move === "about-to-start" ? run.moves[0].ticket : null;
-    if (!ticket) throw new Error("Plan did not start.");
-    const paused: Move[] = [
-      ...run.moves,
-      { n: 2, at: "t", move: "paused" },
-      { n: 3, at: "t", move: "finished", ticket, outcome: "done", result: EMPTY_RESULT },
-    ];
-    expect(decide(buildOnePiece, paused).actions).toEqual([]);
-    const resumed: Move[] = [...paused, { n: 4, at: "t", move: "resumed" }];
-    expect(decide(buildOnePiece, resumed).actions).toMatchObject([{ kind: "start-step" }]);
-  });
+  it.each([
+    { finishes: "done", follows: { kind: "start-step" } },
+    { finishes: "failed", follows: { kind: "ask-you", outcome: "failed" } },
+    { finishes: "done", only: true, follows: { kind: "record", body: { move: "ended" } } },
+  ])(
+    "does nothing about a result while paused, and after Resume $follows.kind",
+    ({ finishes, only, follows }) => {
+      const saved = only ? graph([agent("Plan")]) : buildOnePiece;
+      const run = drive(saved, scripted({ Plan: [null] }));
+      const ticket = run.moves[0].move === "about-to-start" ? run.moves[0].ticket : null;
+      if (!ticket) throw new Error("Plan did not start.");
+      const by = { kind: "owner" } as const;
+      const paused: Move[] = [
+        ...run.moves,
+        { n: 2, at: "t", move: "paused", by },
+        { n: 3, at: "t", move: "finished", ticket, outcome: finishes, result: EMPTY_RESULT },
+      ];
+      expect(decide(saved, paused)).toEqual({ ended: null, actions: [], open: [] });
+      const resumed: Move[] = [...paused, { n: 4, at: "t", move: "resumed", by }];
+      expect(decide(saved, resumed).actions).toMatchObject([follows]);
+      // Stop reaches a paused run.
+      const stopped: Move[] = [...paused, { n: 4, at: "t", move: "stop-pressed" }];
+      expect(decide(saved, stopped).actions).toMatchObject([
+        { kind: "record", body: { move: "ended", end: "Stopped" } },
+      ]);
+    },
+  );
 
   it("runs a flaky check again by itself before the failure counts", () => {
     const flaky = graph([agent("Build"), check("Tests", {}, 2), agent("Report")]);

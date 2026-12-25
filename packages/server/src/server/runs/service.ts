@@ -6,17 +6,18 @@ import type { GraphRunDetail, GraphRunSummary } from "@getpaseo/protocol/graph-r
 
 import { GRAPH_RUN_LABEL, GRAPH_TICKET_LABEL, ticketOfLabel } from "./daemon/labels.js";
 import { decide, stepAt, type FinishVerdict } from "./engine/decide.js";
-import { createRunDriver, stopsOwed, type RunDriver } from "./engine/driver.js";
+import { createRunDriver, stopsOwed, type PauseVerdict, type RunDriver } from "./engine/driver.js";
 import type { SavedGraph } from "./graph/schema.js";
 import { createGraphStore, type SaveVerdict } from "./graph/store.js";
 import {
+  isPaused,
   plannedFileSchema,
   whyTooManyPlannedFiles,
   type Move,
+  type PressedBy,
   type RunStart,
   type StepLink,
   type StepResult,
-  type StoppedBy,
   type Ticket,
 } from "./record/moves.js";
 import {
@@ -35,6 +36,7 @@ import {
   type DoerPort,
 } from "./ports/router.js";
 import type { RunQuestions } from "./ports/router.js";
+import { createRunClock, type RunClock } from "./ports/run-clock.js";
 import { CLAIM_TTL_MS } from "./locks/claim-lock.js";
 import { elapsedMs } from "./locks/elapsed-clock.js";
 import { createRunLocks, type RunClaim } from "./locks/run-locks.js";
@@ -66,6 +68,8 @@ export interface RunFacts {
   threadOfStep(runId: string, stepName: string): Promise<string | null>;
   /** Something that shows, and that no move is written for, changed about the run. */
   shownDifferently(runId: string): void;
+  /** A timer that stands still while the run is paused. */
+  schedule: RunClock["schedule"];
 }
 
 export interface RunOutside {
@@ -195,7 +199,7 @@ export interface RunService {
   /** Null when the caller did not start the run and does no step of it. */
   viewRun(runId: string, caller: StepThread): Promise<RunView | null>;
   /** The owner may stop any run, and a thread only the runs it started. */
-  stopRun(runId: string, by: StoppedBy): Promise<StopRunVerdict>;
+  stopRun(runId: string, by: PressedBy): Promise<StopRunVerdict>;
   /** For the owner's app. Runs at work, waiting or damaged are never left out for the limit. */
   listRuns(limit: number): Promise<RunListing>;
   /** Null when there is no such run. A damaged run has no items to show. */
@@ -204,6 +208,12 @@ export interface RunService {
   summarizeRun(runId: string): Promise<GraphRunSummary | null>;
   /** Told after every change to a run, and when one starts. Returns a way to stop listening. */
   onChange(listener: (runId: string) => void): () => void;
+  /**
+   * Holds the run where it is until `resumeRun`. A thread may pause and resume only a run it
+   * started. Whoever passes "owner" must already know that the owner asked for it.
+   */
+  pauseRun(runId: string, by: PressedBy): Promise<PauseVerdict>;
+  resumeRun(runId: string, by: PressedBy): Promise<PauseVerdict>;
   finishStep(thread: StepThread, finish: StepFinish): Promise<StepFinishVerdict>;
   /** After a daemon start: carries on every run that had not ended. Never throws. */
   recover(): Promise<void>;
@@ -301,15 +311,6 @@ function openQuestionPlaces(moves: Move[]): string[] {
   return [...open];
 }
 
-function isPaused(moves: Move[]): boolean {
-  let paused = false;
-  for (const move of moves) {
-    if (move.move === "paused") paused = true;
-    if (move.move === "resumed") paused = false;
-  }
-  return paused;
-}
-
 export function createRunService(options: RunServiceOptions): RunService {
   const { home, now, onProblem, schedule = scheduleTimer } = options;
   const overlap = options.overlap ?? createNoOverlapCheck();
@@ -346,6 +347,7 @@ export function createRunService(options: RunServiceOptions): RunService {
       return move;
     },
   };
+  const clock = createRunClock({ schedule });
   let closed = false;
 
   // The ports report to the driver, and the driver is built from the ports.
@@ -380,6 +382,7 @@ export function createRunService(options: RunServiceOptions): RunService {
       return threads.at(-1) ?? null;
     },
     shownDifferently: changed,
+    schedule: clock.schedule,
   };
   const outside = options.outside(report, records.stepDirectory, facts);
   const locks = createRunLocks({
@@ -416,6 +419,7 @@ export function createRunService(options: RunServiceOptions): RunService {
           // Given back whatever else failed, and again after a restart: a lock already given
           // back stays so. An ended run must never go on renewing.
           holding.delete(run.runId);
+          clock.setPaused(run.runId, false);
           const claim = claimOf(run);
           if (claim) await locks.release(claim);
         }
@@ -426,6 +430,7 @@ export function createRunService(options: RunServiceOptions): RunService {
       const claim = claimOf(run);
       return !claim || (holding.has(run.runId) && locks.isSure(claim));
     },
+    onPauseChange: clock.setPaused,
   });
   const runs = driver;
 
@@ -642,6 +647,16 @@ export function createRunService(options: RunServiceOptions): RunService {
     }
   }
 
+  /** Why this caller may not pause or resume the run. Null when it may. */
+  async function whyNotPause(runId: string, by: PressedBy): Promise<string | null> {
+    if (closed) return SHUTTING_DOWN;
+    const record = await readRun(runId);
+    if (by.kind === "thread" && record?.start.startedBy.agentId !== by.agentId) {
+      return "Only the thread that started a run can pause or resume it.";
+    }
+    return record ? null : "This run no longer exists.";
+  }
+
   return {
     async saveGraph(draft) {
       return graphs.save(draft);
@@ -775,6 +790,16 @@ export function createRunService(options: RunServiceOptions): RunService {
     onChange(listener) {
       listeners.add(listener);
       return () => listeners.delete(listener);
+    },
+
+    async pauseRun(runId, by) {
+      const reason = await whyNotPause(runId, by);
+      return reason ? { kind: "refused", reason } : runs.pause(runId, by);
+    },
+
+    async resumeRun(runId, by) {
+      const reason = await whyNotPause(runId, by);
+      return reason ? { kind: "refused", reason } : runs.resume(runId, by);
     },
 
     async finishStep(thread, finish) {

@@ -16,7 +16,7 @@ import {
   type SavedGraph,
   type StepDoer,
 } from "../graph/schema.js";
-import type { Move, RunStart, StepLink, Ticket } from "../record/moves.js";
+import { isPaused, type Move, type RunStart, type StepLink, type Ticket } from "../record/moves.js";
 import type { RunRecordProblem } from "../record/store.js";
 
 /**
@@ -68,11 +68,6 @@ function endKindOf(end: string): "done" | "failed" | "stopped" {
 
 function isStopping(moves: Move[]): boolean {
   return moves.some((move) => move.move === "stop-pressed" || move.move === "claim-lost");
-}
-
-function isPaused(moves: Move[]): boolean {
-  const last = moves.findLast((move) => move.move === "paused" || move.move === "resumed");
-  return last?.move === "paused";
 }
 
 function threadsOf(moves: Move[]): string[] {

@@ -11,6 +11,7 @@ import {
   type ThreadToCreate,
   type TurnEnd,
 } from "./agent-step.js";
+import { createRunClock } from "./run-clock.js";
 
 const RUN_ID = "run-1";
 const ticket = { place: "0", try: 1, attempt: 1 };
@@ -103,6 +104,15 @@ function setup(threads = new FakeThreads()) {
   const timers = new Set<Timer>();
   const troubles: string[][] = [];
   const errors: unknown[] = [];
+  const time = { nowMs: 0 };
+  const clock = createRunClock({
+    nowMs: () => time.nowMs,
+    schedule(delayMs, expire) {
+      const timer = { delayMs, expire };
+      timers.add(timer);
+      return () => timers.delete(timer);
+    },
+  });
   const port = createAgentStepPort({
     host: threads,
     report: {
@@ -113,11 +123,7 @@ function setup(threads = new FakeThreads()) {
     isOpen: async () => true,
     accountOfStep: async (_runId, step) => (step === "Build" ? "account-1" : null),
     onError: (_runId, error) => errors.push(error),
-    schedule(delayMs, expire) {
-      const timer = { delayMs, expire };
-      timers.add(timer);
-      return () => timers.delete(timer);
-    },
+    schedule: clock.schedule,
   });
   async function fireNext() {
     const next = [...timers].sort((left, right) => left.delayMs - right.delayMs)[0];
@@ -131,7 +137,7 @@ function setup(threads = new FakeThreads()) {
     if (end === "ended") await fireNext();
   }
   const sentIds = () => threads.messages.map(({ messageId }) => messageId);
-  return { port, threads, timers, troubles, errors, fireNext, endTurn, sentIds };
+  return { port, threads, timers, troubles, errors, clock, time, fireNext, endTurn, sentIds };
 }
 
 it("makes one thread and gives one brief when a start is made twice", async () => {
@@ -262,6 +268,32 @@ it("reports a step that ran out of time", async () => {
   expect([...timers].map(({ delayMs }) => delayMs)).toEqual([20 * 60_000]);
   await fireNext();
   expect(troubles).toEqual([["timed out", "The step was not done in 20 minutes."]]);
+});
+
+it("takes no time, room or reminders from a step while its run is paused", async () => {
+  const { port, threads, timers, clock, time, fireNext, sentIds, troubles } = setup();
+  threads.refusals.push(new NoRoomYetError("full"));
+  const started = port.start(buildStep({ timeLimitMinutes: 20 }));
+  await settle();
+  clock.setPaused(RUN_ID, true);
+  // Neither the next try for room nor the end of the wait for it can come while paused.
+  expect(timers.size).toBe(0);
+  clock.setPaused(RUN_ID, false);
+  await fireNext();
+  expect(await started).toEqual(link);
+
+  time.nowMs += 15 * 60_000;
+  clock.setPaused(RUN_ID, true);
+  threads.endTurn("ended");
+  time.nowMs += 60 * 60_000;
+  expect(timers.size).toBe(0);
+  expect(sentIds()).toEqual([BRIEF_ID]);
+
+  clock.setPaused(RUN_ID, false);
+  expect([...timers].map(({ delayMs }) => delayMs)).toEqual([5 * 60_000, 5_000]);
+  await fireNext();
+  expect(sentIds()).toHaveLength(2);
+  expect(troubles).toEqual([]);
 });
 
 it("stops the thread's turn, and a start that still waits for room", async () => {

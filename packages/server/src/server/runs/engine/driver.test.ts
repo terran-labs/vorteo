@@ -17,6 +17,7 @@ import {
 const AT = "2026-01-02T03:04:05.000Z";
 const RUN = "run-1";
 const RESULT = { summary: "", values: {}, commit: null, attachments: [] };
+const BY = { kind: "owner" } as const;
 
 function agent(name: string) {
   return { kind: "step", name, doer: { by: "agent-profile", profile: name } };
@@ -220,6 +221,51 @@ describe("run driver", () => {
     expect(seen.checks).toEqual([]);
     const { moves } = await store.read(RUN);
     expect(moves.map((move) => move.move)).toEqual(["about-to-start", "started"]);
+  });
+
+  it("leaves a paused run paused through a restart, and makes at Resume the start it held back", async () => {
+    await store.create(runStart);
+    const plan: Ticket = { place: "0", try: 1, attempt: 1 };
+    // The start was written, then Pause, and the daemon went down before the start was made.
+    await store.append(RUN, { move: "about-to-start", ticket: plan });
+    await store.append(RUN, { move: "paused", by: BY });
+
+    const seen = outside();
+    const pauses: boolean[] = [];
+    const driver = createRunDriver({
+      store,
+      ports: seen.ports,
+      onPauseChange: (_runId, paused) => pauses.push(paused),
+    });
+    await driver.recover(RUN);
+    await driver.settled(RUN);
+    expect(names(seen)).toEqual([]);
+    expect(await driver.pause(RUN, BY)).toEqual({ kind: "already" });
+    expect(await driver.resume(RUN, BY)).toEqual({ kind: "done" });
+    expect(await driver.resume(RUN, BY)).toEqual({ kind: "already" });
+    await driver.settled(RUN);
+    expect(seen.starts.map((start) => start.ticket)).toEqual([plan]);
+
+    // Paused again with that step at work: its result is kept, and nothing follows from it.
+    await driver.pause(RUN, BY);
+    await driver.finish(RUN, { ticket: plan, outcome: "done", result: RESULT });
+    await driver.settled(RUN);
+    expect(names(seen)).toEqual(["Plan"]);
+    expect(await movesMade()).toEqual([
+      "about-to-start",
+      "paused",
+      "resumed",
+      "started",
+      "paused",
+      "finished",
+    ]);
+
+    await driver.stop(RUN);
+    await driver.settled(RUN);
+    expect(seen.ends).toEqual(["Stopped"]);
+    expect((await driver.resume(RUN, BY)).kind).toBe("refused");
+    // The first is what the restart found. The rest are the calls that changed something.
+    expect(pauses.filter((paused, at) => paused !== pauses[at - 1])).toEqual([true, false, true]);
   });
 
   it("turns a step that cannot start into trouble You are asked about", async () => {

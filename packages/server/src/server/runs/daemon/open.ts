@@ -76,6 +76,7 @@ export function openGraphRuns({
         },
         onError: onProblem,
         onWaiting: facts.shownDifferently,
+        schedule: facts.schedule,
       });
       const checks = createCheckRunner({ stepDirectory, report, onProblem });
       const questions = createOwnerQuestions({
