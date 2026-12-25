@@ -113,6 +113,10 @@ function OpenGatewaySheet({
   }, [form, onClose]);
 
   const { busy, canSave } = state;
+  const header = useMemo(
+    () => ({ ...HEADERS[snapshot.mode], closeBusy: busy === "saving" }),
+    [busy, snapshot.mode],
+  );
   const footer = useMemo(
     () => (
       <ActionFooter>
@@ -148,7 +152,7 @@ function OpenGatewaySheet({
     <AdaptiveModalSheet
       compactFullScreen
       visible
-      header={HEADERS[snapshot.mode]}
+      header={header}
       onClose={close}
       testID="gateway-sheet"
       footer={footer}

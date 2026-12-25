@@ -184,6 +184,8 @@ import {
   AgentQuestionSchema,
   QuestionAnswerRequestSchema,
   QuestionAnswerResponseSchema,
+  QuestionSetPostponedRequestSchema,
+  QuestionSetPostponedResponseSchema,
   QuestionWithdrawRequestSchema,
   QuestionWithdrawResponseSchema,
 } from "./agent-questions.js";
@@ -217,6 +219,19 @@ import {
   GraphRunStopRequestSchema,
   GraphRunStopResponseSchema,
 } from "./graph-runs.js";
+import {
+  GraphChangedMessageSchema,
+  GraphCheckRequestSchema,
+  GraphCheckResponseSchema,
+  GraphGetRequestSchema,
+  GraphGetResponseSchema,
+  GraphGetStatisticsRequestSchema,
+  GraphGetStatisticsResponseSchema,
+  GraphListRequestSchema,
+  GraphListResponseSchema,
+  GraphSaveRequestSchema,
+  GraphSaveResponseSchema,
+} from "./graphs.js";
 import { HeavyJobsGetStatusRequestSchema, HeavyJobsGetStatusResponseSchema } from "./heavy-jobs.js";
 import {
   AgentUsageLimitSetResumeRequestSchema,
@@ -4422,6 +4437,8 @@ export const ClientHeartbeatMessageSchema = z.object({
   lastActivityAt: z.string(),
   appVisible: z.boolean(),
   appVisibilityChangedAt: z.string().optional(),
+  /** Whether the app has input focus, not only a visible window. Absent from older apps. */
+  windowFocused: z.boolean().optional(),
 });
 
 export const PingMessageSchema = z.object({
@@ -4795,6 +4812,8 @@ export const SessionEventSubscriptionSchema = z.enum([
   "provider.usage.changed",
   // COMPAT(graphRuns): added 2026-12-24; request only when the host advertises it.
   "graph.run.changed",
+  // COMPAT(savedGraphs): added 2026-12-24; request only when the host advertises it.
+  "graph.changed",
 ]);
 export type SessionEventSubscription = z.infer<typeof SessionEventSubscriptionSchema>;
 export const SessionEventsSetSubscriptionRequestSchema = z.object({
@@ -5004,6 +5023,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   ChecklistMutateRequestSchema,
   QuestionAnswerRequestSchema,
   QuestionWithdrawRequestSchema,
+  QuestionSetPostponedRequestSchema,
   PreviewsListRequestSchema,
   PreviewsActionRequestSchema,
   AgentGoalGetRequestSchema,
@@ -5014,6 +5034,11 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   GraphRunListRequestSchema,
   GraphRunGetRequestSchema,
   GraphRunStopRequestSchema,
+  GraphListRequestSchema,
+  GraphGetRequestSchema,
+  GraphCheckRequestSchema,
+  GraphSaveRequestSchema,
+  GraphGetStatisticsRequestSchema,
   AgentUsageLimitSetResumeRequestSchema,
   CoordinatorBootstrapListRequestSchema,
   BootstrapPreclaimRecoveryListRequestSchema,
@@ -5751,8 +5776,12 @@ export const ServerInfoStatusPayloadSchema = z
         agentQuestionAnswerMedia: z.boolean().optional(),
         // COMPAT(agentQuestionDismiss): added December 2026; gate owner delete-without-answering RPC.
         agentQuestionDismiss: z.boolean().optional(),
+        // COMPAT(agentQuestionPostpone): added 2026-12-24; gate the owner's postpone RPC. Remove the gate after 2027-06-24.
+        agentQuestionPostpone: z.boolean().optional(),
         // COMPAT(agentQuestionEscalation): added December 2026; daemon routes child questions through supervisor chain before owner inbox.
         agentQuestionEscalation: z.boolean().optional(),
+        // COMPAT(agentQuestionDefaultWake): added 2026-12-24; the daemon wakes a thread once when its question's default time passes.
+        agentQuestionDefaultWake: z.boolean().optional(),
         // COMPAT(agentCreatedBy): added November 2026; agent snapshots carry createdByAgentId.
         agentCreatedBy: z.boolean().optional(),
         // COMPAT(agentBackgroundWork): added December 2026; agent snapshots carry backgroundWork.
@@ -5770,6 +5799,8 @@ export const ServerInfoStatusPayloadSchema = z
         providerUsageChangedEvents: z.boolean().optional(),
         // COMPAT(graphRuns): added 2026-12-24; gates every graph.run message and the graph.run.changed event.
         graphRuns: z.boolean().optional(),
+        // COMPAT(savedGraphs): added 2026-12-24; gates the graph.list, get, check, save and get_statistics messages and the graph.changed event.
+        savedGraphs: z.boolean().optional(),
         // COMPAT(projectedSubagentTimeline): added after v0.8.0, remove gates after 2027-03-14; retain wire field.
         projectedSubagentTimeline: z.boolean().optional(),
         wholeTurnTimeline: z.boolean().optional(),
@@ -10006,6 +10037,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   ChecklistMutateResponseSchema,
   QuestionAnswerResponseSchema,
   QuestionWithdrawResponseSchema,
+  QuestionSetPostponedResponseSchema,
   PreviewsListResponseSchema,
   PreviewsActionResponseSchema,
   PreviewsChangedSchema,
@@ -10018,6 +10050,12 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   GraphRunGetResponseSchema,
   GraphRunStopResponseSchema,
   GraphRunChangedMessageSchema,
+  GraphListResponseSchema,
+  GraphGetResponseSchema,
+  GraphCheckResponseSchema,
+  GraphSaveResponseSchema,
+  GraphGetStatisticsResponseSchema,
+  GraphChangedMessageSchema,
   AgentUsageLimitSetResumeResponseSchema,
   CoordinatorBootstrapListResponseSchema,
   BootstrapPreclaimRecoveryListResponseSchema,

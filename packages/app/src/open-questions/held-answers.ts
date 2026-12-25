@@ -2,6 +2,7 @@ import { questionFingerprint, type AgentQuestion } from "@getpaseo/protocol/agen
 import { create } from "zustand";
 import type { Agent } from "@/stores/session-store";
 import type { ComposedAnswer } from "./model";
+import { withoutDeviceMarks } from "./postponed-store";
 
 /**
  * Answers the owner has given that the Host has not confirmed yet. The session store passes every
@@ -122,8 +123,23 @@ export function withQuestion<T extends QuestionLists>(
 }
 
 /**
- * The Host never reopens a closed question, so an open copy of it was read before the answer was
- * saved, whatever its date. Only a different question under the same id shows as open.
+ * The Host reopens a question only when its queued answer was deleted before delivery, and
+ * stamps it with a later `reopenedAt` each time. An open copy with the same stamp as the version
+ * the owner answered was read before the answer was saved.
+ */
+function reopenedSince(current: AgentQuestion, answered: AgentQuestion): boolean {
+  // The field is newer than some installed protocol copies, so it is read as optional data.
+  const stamp = (question: AgentQuestion) =>
+    Date.parse((question as { reopenedAt?: string }).reopenedAt ?? "");
+  const now = stamp(current);
+  const then = stamp(answered);
+  return Number.isFinite(now) && (!Number.isFinite(then) || now > then);
+}
+
+/**
+ * An open copy of a question the owner answered was read before the answer was saved, whatever
+ * its date, unless the Host marks it reopened. Otherwise only a different question under the
+ * same id shows as open.
  */
 function holdOnThread(agent: Agent, key: string, entry: HeldAnswer): Agent {
   const { questionId, shown, state } = entry;
@@ -138,7 +154,7 @@ function holdOnThread(agent: Agent, key: string, entry: HeldAnswer): Agent {
     setHeldAnswer(key, { ...entry, shown: current, state: "saved" });
     return agent;
   }
-  if (current.askedAt !== entry.open.askedAt) {
+  if (current.askedAt !== entry.open.askedAt || reopenedSince(current, entry.open)) {
     setHeldAnswer(key, null);
     return agent;
   }
@@ -176,7 +192,7 @@ export function hostQuestionLists(
       continue;
     lists = withQuestion(lists, entry.questionId, entry.open);
   }
-  return lists;
+  return withoutDeviceMarks(serverId, agentId, lists);
 }
 
 /** Whether an unsaved answer can be sent again as it was: only to the version it was given to. */

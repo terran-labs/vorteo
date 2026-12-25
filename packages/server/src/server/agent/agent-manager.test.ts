@@ -20592,6 +20592,7 @@ test("an out-of-band command racing idle cleanup waits for the resumed runtime",
 import { createAgentQueueDelivery } from "../message-queue/agent-delivery.js";
 
 import { BlockedTaskReviewService } from "./task-checklist/review-service.js";
+import { QuestionDefaultTimes } from "./questions/default-time.js";
 
 import {
   blockedReviewDue,
@@ -22170,7 +22171,7 @@ test.each([true, false])(
 );
 
 test.each([
-  ...(["active", "usageLimited", "spent", "restart", "queue", "stopped"] as const).map(
+  ...(["active", "usageLimited", "spent", "restart", "queue", "stopped", "ownerStop"] as const).map(
     (condition) => ({ trigger: "review" as const, condition }),
   ),
   ...(
@@ -22181,6 +22182,7 @@ test.each([
       "restart",
       "queue",
       "stopped",
+      "ownerStop",
       "archived",
       "registration",
       "quota",
@@ -22250,7 +22252,8 @@ test.each([
             wakeCondition: { kind: "deadline", at: new Date(now + 1).toISOString() },
           });
       }
-      return { goal };
+      // A Stop pauses a goal, which would refuse the start by itself.
+      return { goal: condition === "ownerStop" ? null : goal };
     },
     onChange() {},
   });
@@ -22292,6 +22295,12 @@ test.each([
     const applyHold = async () => {
       if (condition === "restart") manager.beginRestartDrain(randomUUID());
       if (condition === "queue") await queue.pause(agent.id);
+      if (condition === "ownerStop") {
+        await manager.cancelAgentRun(agent.id, { reason: "manual" });
+        await expect.poll(() => storage.getLoadedRecord(agent.id)?.manuallyStoppedAt).toBeDefined();
+        // The scan skips it too, without opening the thread.
+        expect(blockedReviewDue(storage.getLoadedRecord(agent.id)!, now, () => true)).toBe(false);
+      }
       if (condition === "archived") await manager.archiveAgent(agent.id);
       if (condition === "registration") manager.prepareForShutdown();
       if (condition === "quota")
@@ -23620,6 +23629,61 @@ test("deleting a queued answer reopens its question and never sends the deleted 
   }
 });
 
+test("a postponed question reaches clients without loading its thread and survives a restart", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "question-postpone-"));
+  const storagePath = join(workdir, "agents");
+  const manager = new AgentManager({
+    clients: { codex: new TestAgentClient() },
+    registry: new AgentStorage(storagePath, logger),
+    logger,
+  });
+  const announced = vi.fn();
+  try {
+    const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    const questionId = randomUUID();
+    await manager.mutateQuestions(agent.id, {
+      operation: "ask",
+      id: questionId,
+      question: "Which signing key should releases use?",
+      why: "The release waits for a key.",
+      recommendedDefault: "The current one",
+    });
+    await manager.closeAgent(agent.id);
+    await manager.flush();
+    manager.setQuestionAskedCallback(announced);
+    const seen: (string | undefined)[] = [];
+    manager.subscribe(
+      (event) => {
+        if (event.type === "agent_state") seen.push(event.agent.questions?.[0]?.postponedAt);
+      },
+      { agentId: agent.id, replayState: false },
+    );
+    const { postponedAt } = await manager.setQuestionPostponed(agent.id, {
+      questionId,
+      postponed: true,
+    });
+    expect(postponedAt).toEqual(expect.any(String));
+    expect(seen).toEqual([postponedAt]);
+    expect(manager.getAgent(agent.id)).toBeNull();
+    expect(announced).not.toHaveBeenCalled();
+
+    const reopened = new AgentStorage(storagePath, logger);
+    const record = await reopened.get(agent.id);
+    expect(record?.questions?.[0]).toMatchObject({ status: "open", postponedAt });
+    // An ordinary save made from a copy read before the postponement does not undo it.
+    await reopened.upsert({
+      ...record!,
+      questions: [{ ...record!.questions![0]!, postponedAt: undefined }],
+    });
+    expect((await reopened.get(agent.id))?.questions?.[0]?.postponedAt).toBe(postponedAt);
+  } finally {
+    await manager.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
 test("a daemon start does not wake a thread for a lead launch request that expired", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "question-expiry-"));
   const storage = new AgentStorage(join(workdir, "agents"), logger);
@@ -23659,6 +23723,191 @@ test("a daemon start does not wake a thread for a lead launch request that expir
   } finally {
     queue.close();
     await manager.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+/** Keeps every prompt the provider was given, also across a restart. */
+class PromptRecordingAgentClient extends TestAgentClient {
+  readonly sessions: TestAgentSession[] = [];
+  readonly prompts: string[] = [];
+  whileOpening: (() => Promise<unknown>) | undefined;
+
+  private open(config: AgentSessionConfig): AgentSession {
+    const { prompts } = this;
+    const session = new (class extends TestAgentSession {
+      override async startTurn(prompt?: AgentPromptInput): Promise<{ turnId: string }> {
+        prompts.push(String(prompt));
+        return super.startTurn();
+      }
+    })(config);
+    this.sessions.push(session);
+    return session;
+  }
+
+  override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+    return this.open(config);
+  }
+
+  override async resumeSession(
+    _handle: AgentPersistenceHandle,
+    config?: Partial<AgentSessionConfig>,
+  ): Promise<AgentSession> {
+    await this.whileOpening?.();
+    return this.open({ provider: this.provider, cwd: config?.cwd ?? process.cwd() });
+  }
+}
+
+/** One daemon lifetime over a shared directory, half an hour after its questions were asked. */
+function openDefaultTimes(workdir: string, client: PromptRecordingAgentClient) {
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const manager = new AgentManager({ clients: { codex: client }, registry: storage, logger });
+  const queuePath = join(workdir, "queue");
+  const queue = new MessageQueueService(
+    new MessageQueueStore(queuePath),
+    new QueueAttachmentStore(queuePath),
+  );
+  manager.setMessageQueueControl(queue);
+  const times = new QuestionDefaultTimes({
+    agentManager: manager,
+    agentStorage: storage,
+    logger,
+    serverId: "local",
+    captureFactoryAuthority: async () => ({ read: () => "paused" }),
+    now: () => Date.now() + 30 * 60_000,
+  });
+  const askWithDefault = async (labels: Record<string, string> = {}) => {
+    const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    await manager.setLabels(agent.id, labels);
+    const questionId = randomUUID();
+    await manager.mutateQuestions(agent.id, {
+      operation: "ask",
+      id: questionId,
+      question: "Ship the beta tonight?",
+      why: "Release notes wait for this decision.",
+      recommendedDefault: "Ship tomorrow",
+      defaultAppliesAfter: new Date(Date.now() + 20 * 60_000).toISOString(),
+    });
+    await manager.flush();
+    return { agentId: agent.id, questionId };
+  };
+  return {
+    storage,
+    manager,
+    times,
+    askWithDefault,
+    question: async (agentId: string) => (await manager.readQuestions(agentId))[0],
+    stop: async () => {
+      queue.close();
+      for (const agent of manager.listAgents()) await manager.closeAgent(agent.id);
+      await manager.flush();
+    },
+  };
+}
+
+test("a passed default time wakes its thread once across a restart, never after an answer", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "question-default-time-"));
+  const client = new PromptRecordingAgentClient();
+  const told = (questionId: string) =>
+    client.prompts.filter((prompt) => prompt.includes(questionId)).length;
+  const daemon = openDefaultTimes(workdir, client);
+  let restarted: ReturnType<typeof openDefaultTimes> | undefined;
+  try {
+    const open = await daemon.askWithDefault();
+    const answered = await daemon.askWithDefault();
+    await daemon.manager.closeAgent(answered.agentId);
+    // The answer arrives while the Host is already opening the closed thread to tell it.
+    client.whileOpening = () =>
+      daemon.storage.answerQuestion(answered.agentId, {
+        questionId: answered.questionId,
+        answer: "Ship tomorrow",
+        answeredBy: "mobile:owner-app",
+      });
+    await daemon.times.tick();
+    await expect.poll(() => told(open.questionId)).toBe(1);
+    await expect.poll(() => daemon.manager.getAgent(open.agentId)?.lifecycle).toBe("idle");
+    expect((await daemon.question(answered.agentId))?.status).toBe("answered");
+    await daemon.times.tick();
+    // The question stays with the owner: nothing answered it.
+    expect(await daemon.question(open.agentId)).toMatchObject({
+      status: "open",
+      defaultNoticeDeliveredAt: expect.any(String),
+    });
+    expect(await daemon.question(open.agentId)).not.toHaveProperty("answer");
+    await daemon.stop();
+
+    client.whileOpening = undefined;
+    restarted = openDefaultTimes(workdir, client);
+    await restarted.times.tick();
+    expect(restarted.manager.listAgents()).toEqual([]);
+    expect(told(open.questionId)).toBe(1);
+    expect(told(answered.questionId)).toBe(0);
+  } finally {
+    await daemon.stop();
+    await restarted?.stop();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test("a passed default time does not start a thread that cannot run", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "question-default-held-"));
+  const client = new PromptRecordingAgentClient();
+  const told = (questionId: string) =>
+    client.prompts.filter((prompt) => prompt.includes(questionId)).length;
+  const daemon = openDefaultTimes(workdir, client);
+  let restarted: ReturnType<typeof openDefaultTimes> | undefined;
+  try {
+    const failed = await daemon.askWithDefault();
+    const limited = await daemon.askWithDefault();
+    const stopped = await daemon.askWithDefault();
+    // Factory labels a runner with its role and not its project.
+    const runner = await daemon.askWithDefault({ "factory.role": "worker" });
+    const pausedRole = await daemon.askWithDefault({
+      [PROJECT_FACTORY_ROLE_LABEL]: "factory:foreman",
+    });
+    client.sessions[0]!.pushEvent({
+      type: "turn_failed",
+      provider: "codex",
+      error: "Provider stopped",
+    });
+    await expect.poll(() => daemon.manager.getAgent(failed.agentId)?.lifecycle).toBe("error");
+    await daemon.manager.updateUsageLimitHold(limited.agentId, () => ({
+      stoppedAt: new Date().toISOString(),
+      attempts: 0,
+    }));
+    await daemon.manager.cancelAgentRun(stopped.agentId, { reason: "manual" });
+    await daemon.times.tick();
+    expect(client.prompts).toEqual([]);
+    for (const { agentId } of [failed, limited, stopped, runner, pausedRole]) {
+      // The owner still sees that the time passed.
+      expect((await daemon.question(agentId))?.defaultPassedAt).toBeDefined();
+      expect((await daemon.question(agentId))?.defaultNoticeDeliveredAt).toBeUndefined();
+    }
+    // The wake stays pending and goes out once the thread may run again.
+    await daemon.manager.updateUsageLimitHold(limited.agentId, () => null);
+    await daemon.times.tick();
+    await expect.poll(() => told(limited.questionId)).toBe(1);
+    await daemon.stop();
+
+    // A restart does not undo a Stop. The thread's next turn does.
+    restarted = openDefaultTimes(workdir, client);
+    const { manager, storage, times } = restarted;
+    await times.tick();
+    expect(told(stopped.questionId)).toBe(0);
+    await ensureAgentLoaded(stopped.agentId, {
+      agentManager: manager,
+      agentStorage: storage,
+      logger,
+    });
+    for await (const event of manager.streamAgent(stopped.agentId, "Carry on")) void event;
+    await manager.flush();
+    await times.tick();
+    await expect.poll(() => told(stopped.questionId)).toBe(1);
+  } finally {
+    await daemon.stop();
+    await restarted?.stop();
     rmSync(workdir, { recursive: true, force: true });
   }
 });
@@ -25640,9 +25889,13 @@ test("automatic recovery cannot release an unreleased usage hold", async () => {
 test("automatic recovery preserves a manual stop marker while ordinary manual prompting still works", async () => {
   const f = await restartRecoveryFixture();
   try {
+    const storedStop = async () => (await f.storage.get(f.agent.id))?.manuallyStoppedAt;
     await f.manager.cancelAgentRun(f.agent.id, { reason: "manual" });
+    await expect.poll(storedStop).toBeDefined();
     // Even an active native goal does not give restart recovery the explicit-input privilege.
     await f.manager.setAgentGoal(f.agent.id, { status: "active" });
+    // It does end the stored Stop, which holds back wakes and reviews.
+    await expect.poll(storedStop).toBeUndefined();
     expect(await f.manager.startRestartRecovery(f.agent.id, "Continue")).toBeNull();
     expect(f.session.nativeDispatches).toBe(0);
     f.session.supportsAutomaticRecoveryDispatch = false;
@@ -27611,6 +27864,8 @@ const TURN_CALL_SITE_DECISIONS: Record<string, string> = {
     "checklist review; a held thread is never eligible, and refused when held",
   "agent/task-checklist/wake-service.ts startChecklistConditionWake":
     "checklist wake; a held thread is never eligible, and refused when held",
+  "agent/questions/default-time.ts startQuestionDefaultNotice":
+    "a question's default time passed; a held thread is never eligible, and refused when held",
   "schedule/service.ts runAgent":
     "schedules and heartbeats; refused when held, except the owner's own run-once",
 };
@@ -27618,7 +27873,7 @@ const TURN_CALL_SITE_DECISIONS: Record<string, string> = {
 test("every way to start or steer a turn has a decision for a held thread", () => {
   const root = fileURLToPath(new URL("..", import.meta.url)).replace(/\/$/, "");
   const pattern =
-    /\.(runAgent|streamAgent|replaceAgentRun|steerAgentRun|steerOrReplaceActiveTurn|startBlockedTaskReview|startChecklistConditionWake)\(/g;
+    /\.(runAgent|streamAgent|replaceAgentRun|steerAgentRun|steerOrReplaceActiveTurn|startBlockedTaskReview|startChecklistConditionWake|startQuestionDefaultNotice)\(/g;
   const found = new Set<string>();
   const walk = (dir: string) => {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {

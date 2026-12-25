@@ -1625,6 +1625,11 @@ function SettingsDetailPane({
     () => (bounds ? { ...bounds, hasBackHeader, searching } : null),
     [bounds, hasBackHeader, searching],
   );
+  const insets = useSafeAreaInsets();
+  const chromeStyle = useMemo(
+    () => [desktopStyles.chrome, { paddingTop: insets.top }],
+    [insets.top],
+  );
   return (
     <CombinedSettingsContext.Provider value={layout}>
       <View style={styles.container} onLayout={handleLayout}>
@@ -1647,9 +1652,9 @@ function SettingsDetailPane({
               />
             ) : (
               // The sidebar owns the top-left corner, so a desktop header would hold nothing but
-              // height. Reserve space only where window controls overlap the page, and keep the drag
-              // region over that space.
-              <View style={desktopStyles.chrome}>
+              // height. Reserve space only where window controls or a camera cutout overlap the page,
+              // and keep the drag region over that space.
+              <View style={chromeStyle}>
                 <TitlebarDragRegion />
                 <WindowChromeSafeArea placement="below" />
               </View>

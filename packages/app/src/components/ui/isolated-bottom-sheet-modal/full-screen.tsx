@@ -82,13 +82,25 @@ export function useFullScreenSheetFrame({
     const frame = enabled && isWeb ? (ref.current as unknown as HTMLElement | null) : null;
     if (!frame || typeof ResizeObserver === "undefined") return;
     let height = frame.clientHeight;
+    let tallest = height;
     const observer = new ResizeObserver(() => {
       const shortened = frame.clientHeight < height;
       height = frame.clientHeight;
+      tallest = Math.max(tallest, height);
       if (shortened) revealFocusedField(frame);
     });
+    // With the keyboard already up, moving to another form does not resize the sheet.
+    const revealNextForm = (event: FocusEvent) => {
+      if (height === tallest || !(event.target instanceof HTMLElement)) return;
+      if (!event.target.closest("[data-keyboard-reveal]")) return;
+      requestAnimationFrame(() => revealFocusedField(frame));
+    };
     observer.observe(frame);
-    return () => observer.disconnect();
+    frame.addEventListener("focusin", revealNextForm);
+    return () => {
+      observer.disconnect();
+      frame.removeEventListener("focusin", revealNextForm);
+    };
   }, [enabled]);
   return { ref, style };
 }

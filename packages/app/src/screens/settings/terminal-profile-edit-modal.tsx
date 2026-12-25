@@ -63,7 +63,10 @@ export function TerminalProfileEditModal({
     setArgs(value);
   }, []);
 
-  const sheetHeader = useMemo<SheetHeader>(() => ({ title }), [title]);
+  const sheetHeader = useMemo<SheetHeader>(
+    () => ({ title, closeBusy: isPending }),
+    [isPending, title],
+  );
 
   useEffect(() => {
     if (!visible) {

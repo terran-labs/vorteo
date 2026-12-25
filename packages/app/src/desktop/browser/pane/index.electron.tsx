@@ -548,7 +548,7 @@ function DeviceSizeMenu({
           <Text style={styles.toolbarTooltipText}>{label}</Text>
         </TooltipContent>
       </Tooltip>
-      <DropdownMenuContent align="end" scrollable maxHeight={360}>
+      <DropdownMenuContent align="end" maxHeight={360}>
         {DEVICE_SIZE_PRESETS.map((preset) => (
           <DeviceSizeMenuItem
             key={preset.id}

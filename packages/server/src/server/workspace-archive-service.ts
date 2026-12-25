@@ -33,7 +33,7 @@ import { WorkspaceAutomationBlockedError } from "./workspace-automation-gate.js"
 import { previewBrokerRestarter } from "./preview-broker-restart.js";
 import {
   previewBrokerIsStale,
-  previewBrokerSupportsRetire,
+  previewBrokerRetireSupport,
   readPreviewBrokerStatus,
   type PreviewBrokerStatus,
 } from "./preview-broker-status.js";
@@ -727,7 +727,9 @@ async function resolveArchivePreviewBrokerContext(
   const brokerFresh = Boolean(
     brokerAvailable && brokerStatus && !previewBrokerIsStale(brokerStatus, nowSeconds),
   );
-  const supportsRetire = brokerFresh && previewBrokerSupportsRetire(brokerStatus, nowSeconds);
+  // Archive reads the status as a complete inventory, so it keeps the stricter health rule.
+  const supportsRetire =
+    brokerFresh && previewBrokerRetireSupport(brokerStatus, nowSeconds) === "supported";
   return { restarter, readOrigins, brokerAvailable, brokerStatus, brokerFresh, supportsRetire };
 }
 

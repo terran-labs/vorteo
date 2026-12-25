@@ -4,11 +4,12 @@
 - Only the owner's app can delete a queued answer. A tool or agent bridge that shares the Host's access is refused, because the delete clears the owner's saved answer.
 - A question that a supervising thread had answered returns to the owner when its queued answer is deleted, since no reviewer is left to ask.
 - Questions already stuck this way reopen when their thread next loads or the Host starts, if the queue's saved records prove the answer was plainly deleted. Archived threads are left as they are.
+- A reopened question whose default time has passed, or is about to, gets at least 15 more minutes before its thread may use the default, the same as a postponed question that comes back.
 - Discarding an answer whose delivery failed or could not be confirmed, or choosing Retry on it and then deleting it, never reopens the question: the thread may already have received it.
 
 ## Maintenance review
 
-Scope: the queue store records a deleted answer (`recordRemoval`, `removed`, `removedMessage`, `clearRemovedMessage`) and the owner's retries and discards (`resolved`); the queue service reports the delete; `reopenRemovedAnswer` in `agent-manager.ts` reopens the question through `reopenUndeliveredAnswer` in the question model and `agent-storage.ts`; `session.ts` refuses the delete from anything but the owner's app. Tests: one case in `agent-manager.test.ts`, one in `store.test.ts` (discard, files from before removals and discards were recorded, the ID held until cleared, a late delete from a second device), and one in `session.test.ts` for the owner-only delete.
+Scope: the queue store records a deleted answer (`recordRemoval`, `removed`, `removedMessage`, `clearRemovedMessage`) and the owner's retries and discards (`resolved`); the queue service reports the delete; `reopenRemovedAnswer` in `agent-manager.ts` reopens the question through `reopenUndeliveredAnswer` in the question model and `agent-storage.ts`; `session.ts` refuses the delete from anything but the owner's app. Tests: one case in `agent-manager.test.ts`, one in `store.test.ts` (discard, files from before removals and discards were recorded, the ID held until cleared, a late delete from a second device), one in `session.test.ts` for the owner-only delete, and the reopened default time in the existing default-time case of `questions/model.test.ts`.
 
 Order and safety, after an independent read:
 

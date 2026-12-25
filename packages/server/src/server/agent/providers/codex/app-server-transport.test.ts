@@ -1,3 +1,5 @@
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { describe, expect, test, vi } from "vitest";
 import pino from "pino";
 
@@ -120,6 +122,25 @@ describe("Codex app-server transport", () => {
     await client.dispose();
 
     await expect(request).rejects.toThrow("Codex app-server client is closed");
+  });
+
+  test("a child that closed its input rejects on exit without an uncaught exception", async () => {
+    const child = spawn(process.execPath, [
+      "-e",
+      `require("node:fs").closeSync(0); console.log("closed"); setTimeout(() => process.exit(3), 300);`,
+    ]);
+    const uncaught: Error[] = [];
+    const record = (error: Error) => uncaught.push(error);
+    process.on("uncaughtException", record);
+    try {
+      const client = new CodexAppServerClient(child, createTestLogger());
+      await once(child.stdout, "data");
+      await expect(client.request("model/list", {})).rejects.toThrow("exited with code 3");
+      expect(uncaught).toEqual([]);
+    } finally {
+      process.off("uncaughtException", record);
+      child.kill();
+    }
   });
 
   test("dispose rejects until the child has actually exited", async () => {
