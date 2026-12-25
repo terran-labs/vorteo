@@ -154,26 +154,28 @@ describe("OpenQuestion text selection inside primary content region", () => {
     try {
       act(() => {
         root.render(
-          <div style={NON_SELECTABLE_HOST_STYLE} data-testid="primary-content-host">
-            <OpenQuestion
-              serverId="srv-1"
-              question={CHOICE_QUESTION}
-              tasks={TASKS}
-              first
-              canAnswer
-              onAnswer={NOOP}
-              canDismiss
-              onDismiss={NOOP_DISMISS}
-            />
-            <OpenQuestion
-              serverId="srv-1"
-              question={MULTI_QUESTION}
-              tasks={TASKS}
-              first={false}
-              canAnswer
-              onAnswer={NOOP}
-            />
-          </div>,
+          <QueryClientProvider client={new QueryClient()}>
+            <div style={NON_SELECTABLE_HOST_STYLE} data-testid="primary-content-host">
+              <OpenQuestion
+                serverId="srv-1"
+                question={CHOICE_QUESTION}
+                tasks={TASKS}
+                first
+                canAnswer
+                onAnswer={NOOP}
+                canDismiss
+                onDismiss={NOOP_DISMISS}
+              />
+              <OpenQuestion
+                serverId="srv-1"
+                question={MULTI_QUESTION}
+                tasks={TASKS}
+                first={false}
+                canAnswer
+                onAnswer={NOOP}
+              />
+            </div>
+          </QueryClientProvider>,
         );
       });
 

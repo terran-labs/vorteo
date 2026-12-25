@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/audit"
 	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/daemon"
 	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/identity"
 	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/protocol"
@@ -261,5 +262,34 @@ func TestVersionOutputRetainsLegacyTokenForSelfUpdate(t *testing.T) {
 	newerAccepted := strings.Contains(s, "vorteo-worker ") || strings.Contains(s, "vorteo-node ")
 	if !legacyAccepted || !newerAccepted {
 		t.Fatalf("version output %q failed updater compatibility check", s)
+	}
+}
+
+// Nodes already in use run exactly this command on a new version before they install it.
+func TestAuditVerifyKeepsTheCommandThatUpdatesRelyOn(t *testing.T) {
+	store, err := identity.Init(t.TempDir(), identity.Config{Name: "n", Profile: protocol.ProfileFullUser, ListenAddr: "127.0.0.1:0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	log, err := audit.Open(store.Path("audit"), store.Config().NodeID, store.FP, store.Key, protocol.AuditModeBuffered)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := log.Append(audit.Event{Action: "test"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := log.Close(); err != nil {
+		t.Fatal(err)
+	}
+	events := store.Path("audit", "events.jsonl")
+	verify := []string{"audit", "verify", "--cert", store.Path("node.crt"), "--log", events, "--checkpoint", store.Path("audit", "head.json")}
+	if code := Main(verify); code != 0 {
+		t.Fatalf("a valid log exits %d", code)
+	}
+	if err := os.WriteFile(events, []byte("{}\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if code := Main(verify); code == 0 {
+		t.Fatal("a broken log exits 0")
 	}
 }

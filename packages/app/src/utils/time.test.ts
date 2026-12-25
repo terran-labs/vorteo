@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import {
   describeCompactTimeAgo,
+  describeStartTime,
   describeTimeAgo,
   formatCompactTimeAgo,
   formatCompactTimeAgoAsProse,
@@ -113,6 +114,16 @@ describe("formatDuration", () => {
   it("guards against negative and NaN", () => {
     expect(formatDuration(-1)).toBe("0s");
     expect(formatDuration(Number.NaN)).toBe("0s");
+  });
+});
+
+describe("describeStartTime", () => {
+  it("tells two starts of the same hour apart, today and earlier in the week", () => {
+    const now = new Date(2026, 4, 14, 17, 30);
+    const label = (day: number, minute: number) =>
+      describeStartTime(new Date(2026, 4, day, 12, minute), now).label;
+    expect(new Set([label(14, 5), label(14, 40), label(11, 5), label(11, 40)]).size).toBe(4);
+    expect(describeStartTime(new Date(2026, 3, 1, 9, 5), now).resolution).toBe("static");
   });
 });
 

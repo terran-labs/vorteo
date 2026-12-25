@@ -1,9 +1,15 @@
+import { flowBoard } from "./flow-board/zh-CN";
+import { flowChat } from "./flow-chat/zh-CN";
+import { graphFlows } from "./graph-flows/zh-CN";
 import { previewStatus } from "./preview-status";
 import { en, type TranslationResources } from "./en";
 import { pluginSettings } from "./plugin-settings";
 
 export const zhCN: TranslationResources = {
   previewStatus: previewStatus["zh-CN"],
+  flowBoard,
+  flowChat,
+  graphFlows,
   projectFactory: {
     ...en.projectFactory,
     releases: {
@@ -384,6 +390,20 @@ export const zhCN: TranslationResources = {
       title: "Mode",
       searchPlaceholder: "搜索 modes...",
       selectWithValue: "选择 Agent mode（{{value}}）",
+    },
+    deleteCheck: {
+      bypass: "运行命令时不询问，但遇到看起来有风险的删除仍会停下。",
+      label: "Bypass，不检查删除",
+      description: "运行所有命令都不询问，包括删除整个文件夹甚至主文件夹的命令。",
+      disconnected: "此主机未连接。请在连接后重试。",
+      confirm: {
+        title: "要关闭删除检查吗？",
+        risk: "此线程将不经询问运行所有命令，包括删除整个文件夹（包括主文件夹）的命令。被删除的内容可能无法恢复。",
+        questions: "问题、计划批准以及你设为始终询问的命令仍会交给你处理。",
+        scope: "只更改此线程。它启动的 Agent 使用普通的 Bypass。",
+        until: "在你更改此线程的模式、配置或提供商之前，检查会一直关闭，重启后也是如此。",
+        action: "关闭删除检查",
+      },
     },
     hints: {
       thinking: "Thinking mode",
@@ -1859,10 +1879,13 @@ export const zhCN: TranslationResources = {
   },
   sidebar: {
     factoryCard: en.sidebar.factoryCard,
+    questions: en.sidebar.questions,
     threadFamily: en.sidebar.threadFamily,
     statusGroupAccessibility: "{{label}} 分组",
     statusBucket: {
       unfinished: "未完成",
+      stalled: "停滞",
+      failedSeen: "失败，已告知",
       needsInput: "需要输入",
       failed: "失败",
       readyToReview: "待查看",

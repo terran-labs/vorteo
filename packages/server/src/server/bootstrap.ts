@@ -16,8 +16,10 @@ import { loadPersistedConfig } from "./persisted-config.js";
 import { isRestartHoldError, RestartHoldError } from "./agent/restart-hold.js";
 import { createProseQuestionExtractor } from "./agent/questions/prose-extractor.js";
 import { readQuestionExtractionFile } from "./agent/questions/extraction-file.js";
-import { readBypassApprovalsFile } from "./agent/providers/claude/bypass-approvals.js";
+import { readBypassApprovalsFile } from "./agent/bypass-approvals.js";
+import { loadQuestionReminderSetting } from "./agent/questions/reminder.js";
 import { BlockedTaskReviewService } from "./agent/task-checklist/review-service.js";
+import { QuestionDefaultTimes } from "./agent/questions/default-time.js";
 import { ChecklistWakeService } from "./agent/task-checklist/wake-service.js";
 import { AccountQuotaGate } from "./agent/usage-limit/account-quota-gate.js";
 import { SignedOutAccounts, SignedOutAlerts } from "./agent/sign-in/signed-out-accounts.js";
@@ -928,10 +930,18 @@ export async function createPaseoDaemon(
     questionExtraction: await readQuestionExtractionFile(config.paseoHome, (message) =>
       logger.warn(message),
     ),
-    // Kept outside config.json; see providers/claude/bypass-approvals.ts.
+    // Kept outside config.json; see agent/bypass-approvals.ts.
     bypassApprovals: await readBypassApprovalsFile(config.paseoHome, (message) =>
       logger.warn(message),
     ),
+    // Kept outside config.json; see questions/reminder.ts.
+    questionReminder: {
+      enabled: (
+        await loadQuestionReminderSetting(config.paseoHome, Date.now(), (message) =>
+          logger.warn(message),
+        )
+      ).enabled,
+    },
   };
   const speechService = createSpeechService({
     logger,
@@ -2261,6 +2271,7 @@ export async function createPaseoDaemon(
     ),
   );
   agentManager.startLeadLaunchExpiry();
+  agentManager.startQuietTurnSweep();
   // The preset fence policy is read once and fixed for this process (#360); see fence-policy.ts.
   await loadStartupPresetFencePolicy(config.paseoHome, logger);
   const archiveWorkspaceByIdExternal = (workspaceId: string, requestId: string) =>
@@ -2474,6 +2485,10 @@ export async function createPaseoDaemon(
   notifyScheduleQuotaRecovered = (provider) => scheduleService.notifyQuotaRecovered(provider);
   let checklistMonitoring = false;
   const checklistReady = () => checklistMonitoring && !agentManager.isRestartDraining();
+  const captureFactoryAuthority = async () => {
+    if (!projectFactoryService) throw new Error("Factory pause authority is unavailable");
+    return projectFactoryService.captureWakeAuthority();
+  };
   const checklistWakes = new ChecklistWakeService({
     agentManager,
     agentStorage,
@@ -2496,14 +2511,18 @@ export async function createPaseoDaemon(
         };
       },
     },
-    captureFactoryAuthority: async () => {
-      if (!projectFactoryService) throw new Error("Factory pause authority is unavailable");
-      return projectFactoryService.captureWakeAuthority();
-    },
+    captureFactoryAuthority,
   });
   agentManager.setChecklistWakeConditionsReadiness(checklistReady);
   const monitorAvailable = checklistWakes.isMonitoring.bind(checklistWakes);
   agentManager.setChecklistWakeMonitorAvailability(monitorAvailable);
+  const questionDefaultTimes = new QuestionDefaultTimes({
+    agentManager,
+    agentStorage,
+    logger,
+    serverId,
+    captureFactoryAuthority,
+  });
   const blockedTaskReviews = new BlockedTaskReviewService({
     monitorAvailable,
     agentManager,
@@ -2990,6 +3009,13 @@ export async function createPaseoDaemon(
     waitForRestartHoldRelease: (signal) => agentManager.waitForRestartHoldRelease(signal),
     // A creator that stops watching a child no longer counts as able to answer its approvals.
     onWatchesChanged: (childAgentId) => agentManager.refreshCreatorWatch(childAgentId),
+    onStopNoticeTaken: (childAgentId, starterAgentId, observedAt) => {
+      void agentManager
+        .noteStopNoticeTaken(childAgentId, starterAgentId, observedAt)
+        .catch((error) => {
+          logger.warn({ err: error, childAgentId }, "Failed to record that a starter saw a stop");
+        });
+    },
     messages: () => {
       if (!wsServer) throw new Error("Daemon is not accepting agent messages");
       return wsServer.agentMessages;
@@ -3638,6 +3664,7 @@ export async function createPaseoDaemon(
       scriptHealthMonitor.start();
       if (!dashboardStopRequested) dashboard.start();
       blockedTaskReviews.start();
+      questionDefaultTimes.start();
       usageLimitResumes.start();
       // After listening, so the first system agents never delay startup.
       void systemSeeded.then(activateSystemAgents);
@@ -3647,6 +3674,7 @@ export async function createPaseoDaemon(
       checklistWakes.stop();
       await closeGraphRuns();
       blockedTaskReviews.stop();
+      questionDefaultTimes.stop();
       usageLimitResumes.stop();
       idleSessionRelease.stop();
       localCredential = null;
@@ -3710,6 +3738,7 @@ export async function createPaseoDaemon(
     checklistWakes.stop();
     await closeGraphRuns();
     blockedTaskReviews.stop();
+    questionDefaultTimes.stop();
     usageLimitResumes.stop();
     quotaPreflight.stop();
     // Close ingress before waiting for metadata processes or other teardown.

@@ -12,7 +12,8 @@ import { writeAccountOrderMovesFile } from "./agent/account-order/moves-file.js"
 import { writePaidUsageFile } from "./agent/account-order/paid-usage-file.js";
 import { writeUsageRolloverFile } from "./agent/account-order/usage-rollover-file.js";
 import { writeQuestionExtractionFile } from "./agent/questions/extraction-file.js";
-import { writeBypassApprovalsFile } from "./agent/providers/claude/bypass-approvals.js";
+import { writeBypassApprovalsFile } from "./agent/bypass-approvals.js";
+import { writeQuestionReminderFile } from "./agent/questions/reminder.js";
 import {
   UNSET_ACCOUNT_ORDER_MOVES,
   UNSET_PAID_USAGE,
@@ -110,8 +111,10 @@ interface SupportedMutableConfigPatch {
   usage?: { enabled: boolean };
   /** Kept in memory and in its own file (questions/extraction-file.ts); never in config.json. */
   questionExtraction?: MutableDaemonConfig["questionExtraction"];
-  /** Kept in memory and in its own file (providers/claude/bypass-approvals.ts). */
+  /** Kept in memory and in its own file (agent/bypass-approvals.ts). */
   bypassApprovals?: MutableDaemonConfig["bypassApprovals"];
+  /** Kept in memory and in its own file (questions/reminder.ts); never in config.json. */
+  questionReminder?: MutableDaemonConfig["questionReminder"];
   browserTools?: { enabled?: boolean };
   providers?: MutableDaemonConfig["providers"];
   removeProviders?: string[];
@@ -534,7 +537,7 @@ interface OwnFileChange {
 }
 
 /** How to save a changed choice kept in its own file, and how to put the earlier one back. */
-function ownFileChange<K extends "questionExtraction" | "bypassApprovals">(
+function ownFileChange<K extends "questionExtraction" | "bypassApprovals" | "questionReminder">(
   key: K,
   write: (paseoHome: string, choice: NonNullable<MutableDaemonConfig[K]>) => void,
   paseoHome: string,
@@ -560,6 +563,14 @@ function ownFileChanges(
   return [
     ...ownFileChange("questionExtraction", writeQuestionExtractionFile, paseoHome, current, next),
     ...ownFileChange("bypassApprovals", writeBypassApprovalsFile, paseoHome, current, next),
+    // Putting back "on" starts its wait again, which only delays reminders already due.
+    ...ownFileChange(
+      "questionReminder",
+      (home, choice) => writeQuestionReminderFile(home, choice, Date.now()),
+      paseoHome,
+      current,
+      next,
+    ),
   ];
 }
 
@@ -616,6 +627,7 @@ function pickSupportedPatchFields(patch: MutableDaemonConfigPatch): SupportedMut
     usage: patch.usage,
     questionExtraction: patch.questionExtraction,
     bypassApprovals: patch.bypassApprovals,
+    questionReminder: patch.questionReminder,
     ...(patch.mcp?.injectIntoAgents !== undefined
       ? { mcp: { injectIntoAgents: patch.mcp.injectIntoAgents } }
       : {}),
@@ -1526,6 +1538,7 @@ export class DaemonConfigStore {
           usageRollover: this.current.usageRollover,
           questionExtraction: this.current.questionExtraction,
           bypassApprovals: this.current.bypassApprovals,
+          questionReminder: this.current.questionReminder,
           plugins: this.current.plugins,
           accountOrderMoves: this.current.accountOrderMoves,
           paidUsage: this.current.paidUsage,

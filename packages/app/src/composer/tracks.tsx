@@ -107,7 +107,6 @@ export function ComposerTrackPill({
         minWidth={PANEL_MIN_WIDTH}
         maxWidth={PANEL_MAX_WIDTH}
         maxHeight={PANEL_MAX_HEIGHT}
-        scrollable
         testID={`${testID}-panel`}
       >
         {children}

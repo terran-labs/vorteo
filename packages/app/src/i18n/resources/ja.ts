@@ -1,9 +1,15 @@
+import { flowBoard } from "./flow-board/ja";
+import { flowChat } from "./flow-chat/ja";
+import { graphFlows } from "./graph-flows/ja";
 import { previewStatus } from "./preview-status";
 import { en, type TranslationResources } from "./en";
 import { pluginSettings } from "./plugin-settings";
 
 export const ja: TranslationResources = {
   previewStatus: previewStatus.ja,
+  flowBoard,
+  flowChat,
+  graphFlows,
   projectFactory: {
     ...en.projectFactory,
     lean: {
@@ -293,6 +299,24 @@ export const ja: TranslationResources = {
       title: "モード",
       searchPlaceholder: "モードを検索...",
       selectWithValue: "エージェントモードを選択（{{value}}）",
+    },
+    deleteCheck: {
+      bypass: "確認せずにコマンドを実行します。危険に見える削除では止まります。",
+      label: "Bypass（削除チェックなし）",
+      description:
+        "すべてのコマンドを確認せずに実行します。フォルダ全体やホームフォルダを削除するコマンドも含みます。",
+      disconnected: "このホストは接続されていません。接続後にもう一度お試しください。",
+      confirm: {
+        title: "削除チェックをオフにしますか？",
+        risk: "このスレッドは、すべてのコマンドを確認せずに実行します。ホームフォルダを含め、フォルダ全体を削除するコマンドも含みます。削除したものは元に戻せないことがあります。",
+        questions:
+          "質問、計画の承認、常に確認するよう設定したコマンドは、引き続きあなたに届きます。",
+        scope:
+          "変わるのはこのスレッドだけです。このスレッドが起動するエージェントは通常の Bypass を使います。",
+        until:
+          "このスレッドのモード、プロファイル、プロバイダーのいずれかを変えるまで、再起動後もチェックはオフのままです。",
+        action: "削除チェックをオフにする",
+      },
     },
     hints: {
       thinking: "思考モード",
@@ -1821,10 +1845,13 @@ export const ja: TranslationResources = {
   },
   sidebar: {
     factoryCard: en.sidebar.factoryCard,
+    questions: en.sidebar.questions,
     threadFamily: en.sidebar.threadFamily,
     statusGroupAccessibility: "{{label}} グループ",
     statusBucket: {
       unfinished: "未完了",
+      stalled: "停滞中",
+      failedSeen: "失敗（報告済み）",
       needsInput: "入力待ち",
       failed: "失敗",
       readyToReview: "レビュー待ち",

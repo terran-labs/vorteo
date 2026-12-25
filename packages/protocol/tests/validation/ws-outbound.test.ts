@@ -578,6 +578,31 @@ const SourceSchema = z.object({
     ]) {
       expect(validateWSOutboundMessage({ type: "session", message }).success).toBe(true);
     }
+    // A graph of a later format, and a problem of a later kind, still arrive whole.
+    const graph = { graphId: "ship", version: 3, starred: true };
+    const answered = { code: null, error: null };
+    const problems = [{ place: "1.p:0", rule: "C99", reason: "No.", hint: "Add a step." }];
+    for (const message of [
+      { type: "graph.changed", payload: { graph } },
+      { type: "graph.list.response", payload: { requestId: "r", graphs: [graph], ...answered } },
+      {
+        type: "graph.get.response",
+        payload: {
+          requestId: "r",
+          graphId: "ship",
+          graph: { format: 9, items: [{ kind: "spiral" }] },
+          versions: [1, 3],
+          ...answered,
+        },
+      },
+      {
+        type: "graph.save.response",
+        payload: { requestId: "r", graph: null, code: "odd", problems, error: "No." },
+      },
+    ]) {
+      const checked = validateWSOutboundMessage({ type: "session", message });
+      expect(checked).toMatchObject({ success: true, data: { message } });
+    }
     // A daemon that does not run graphs, or has them off, says nothing about them.
     for (const features of [{}, { graphRuns: false }, { graphRuns: true }]) {
       const payload = { status: "server_info", serverId: "s", features };

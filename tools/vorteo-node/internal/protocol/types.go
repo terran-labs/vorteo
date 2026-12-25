@@ -225,6 +225,7 @@ type NodeInfo struct {
 	UpdateState       string              `json:"updateState,omitempty"`
 	UpdateError       string              `json:"updateError,omitempty"`
 	TailscaleKey      *TailscaleKeyInfo   `json:"tailscaleKey,omitempty"`
+	ShellStart        *ShellStartInfo     `json:"shellStart,omitempty"`
 	ObservedAt        int64               `json:"observedAt"`
 }
 
@@ -237,6 +238,9 @@ type UpdateRequest struct {
 	Channel           string `json:"channel,omitempty"`     // "beta" | "stable" (defaults to Worker's configured channel)
 	ManifestURL       string `json:"manifestUrl,omitempty"` // optional explicit allowlisted manifest URL
 	DryRun            bool   `json:"dryRun,omitempty"`      // check + verify signature without installing
+	// DrainSeconds lets a followed Host release wait on a busy Node: new jobs are refused for up
+	// to this long while every accepted job, running or queued, finishes.
+	DrainSeconds int `json:"drainSeconds,omitempty"`
 }
 
 // UpdateResponse reports the outcome or asynchronous acceptance of a Worker update request.
@@ -255,6 +259,18 @@ type TailscaleKeyInfo struct {
 	ExpiresAt  int64  `json:"expiresAt,omitempty"` // 0 = no expiry
 	ExpiringIn int64  `json:"expiringInSeconds,omitempty"`
 	Warning    string `json:"warning,omitempty"`
+}
+
+// ShellStartInfo reports how long the account's own shell takes to open, with its start-up files and
+// without them. Warning is set only when those files make it slow.
+type ShellStartInfo struct {
+	Shell      string   `json:"shell"`
+	StartMs    int64    `json:"startMs"`
+	BareMs     *int64   `json:"bareMs,omitempty"`
+	TimedOut   bool     `json:"timedOut,omitempty"`
+	Causes     []string `json:"causes,omitempty"` // file, line number and tool; never the line itself
+	Warning    string   `json:"warning,omitempty"`
+	MeasuredAt int64    `json:"measuredAt"`
 }
 
 // TelemetrySnapshot reports live machine resources for placement decisions.

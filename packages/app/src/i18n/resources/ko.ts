@@ -1,9 +1,15 @@
+import { flowBoard } from "./flow-board/ko";
+import { flowChat } from "./flow-chat/ko";
+import { graphFlows } from "./graph-flows/ko";
 import { previewStatus } from "./preview-status";
 import { en, type TranslationResources } from "./en";
 import { pluginSettings } from "./plugin-settings";
 
 export const ko: TranslationResources = {
   previewStatus: previewStatus.ko,
+  flowBoard,
+  flowChat,
+  graphFlows,
   projectFactory: {
     ...en.projectFactory,
     lean: {
@@ -288,6 +294,21 @@ export const ko: TranslationResources = {
       title: "모드",
       searchPlaceholder: "모드 검색...",
       selectWithValue: "에이전트 모드 선택 ({{value}})",
+    },
+    deleteCheck: {
+      bypass: "묻지 않고 명령을 실행합니다. 위험해 보이는 삭제에서는 멈춥니다.",
+      label: "Bypass, 삭제 확인 없음",
+      description: "폴더 전체나 홈 폴더를 삭제하는 명령까지 모든 명령을 묻지 않고 실행합니다.",
+      disconnected: "이 호스트가 연결되어 있지 않습니다. 연결되면 다시 시도하세요.",
+      confirm: {
+        title: "삭제 확인을 끌까요?",
+        risk: "이 스레드는 모든 명령을 묻지 않고 실행합니다. 홈 폴더를 포함해 폴더 전체를 삭제하는 명령도 포함됩니다. 삭제한 내용은 되돌릴 수 없을 수 있습니다.",
+        questions: "질문, 계획 승인, 항상 묻도록 설정한 명령은 계속 사용자에게 전달됩니다.",
+        scope: "이 스레드만 바뀝니다. 이 스레드가 시작하는 에이전트는 일반 Bypass를 사용합니다.",
+        until:
+          "이 스레드의 모드, 프로필 또는 제공자를 바꿀 때까지 다시 시작한 후에도 확인은 꺼진 상태로 유지됩니다.",
+        action: "삭제 확인 끄기",
+      },
     },
     hints: {
       thinking: "사고 모드",
@@ -1806,10 +1827,13 @@ export const ko: TranslationResources = {
   },
   sidebar: {
     factoryCard: en.sidebar.factoryCard,
+    questions: en.sidebar.questions,
     threadFamily: en.sidebar.threadFamily,
     statusGroupAccessibility: "{{label}} 그룹",
     statusBucket: {
       unfinished: "미완료",
+      stalled: "멈춤",
+      failedSeen: "실패, 보고됨",
       needsInput: "입력 필요",
       failed: "실패",
       readyToReview: "검토 대기",

@@ -195,6 +195,47 @@ describe("AgentStorage", () => {
     expect(await reopened.claimBlockedReview(agent.id, now + 7_200_000)).toBe(false);
   });
 
+  test("a waiting question is reminded once, also after a restart, and never on an archived thread", async () => {
+    const agent = createManagedAgent({ id: "asks" });
+    agent.labels = {};
+    await storage.applySnapshot(agent);
+    const waiting = "11111111-1111-4111-8111-111111111111";
+    const [question] = await storage.mutateQuestions(agent.id, {
+      operation: "ask",
+      id: waiting,
+      question: "Ship the beta tonight?",
+      why: "Release notes wait for this decision.",
+      recommendedDefault: "Ship tomorrow morning",
+    });
+    const askedAt = Date.parse(question!.askedAt);
+    const since = new Date(askedAt).toISOString();
+    const due = askedAt + 30 * 60_000;
+    expect(await storage.claimQuestionReminder(agent.id, waiting, due - 1, since)).toBeNull();
+    expect(await storage.claimQuestionReminder(agent.id, waiting, due, since)).toMatchObject({
+      id: waiting,
+      ownerRemindedAt: new Date(due).toISOString(),
+    });
+    // A snapshot taken before the mark does not erase it, and a restart does not remind again.
+    await storage.applySnapshot(agent);
+    const reopened = new AgentStorage(storagePath, logger);
+    expect(await reopened.claimQuestionReminder(agent.id, waiting, due + 60_000, since)).toBeNull();
+
+    const later = "22222222-2222-4222-8222-222222222222";
+    const asked = await reopened.mutateQuestions(agent.id, {
+      operation: "ask",
+      id: later,
+      question: "Tag the release?",
+      why: "The tag starts the upload.",
+      recommendedDefault: "Tag it",
+    });
+    const laterDue = Date.parse(asked.find((entry) => entry.id === later)!.askedAt) + 30 * 60_000;
+    await reopened.upsert({
+      ...(await reopened.get(agent.id))!,
+      archivedAt: "2026-12-24T00:00:00Z",
+    });
+    expect(await reopened.claimQuestionReminder(agent.id, later, laterDue, since)).toBeNull();
+  });
+
   test("blocked goal discovery survives reload and stale snapshots without resetting activity", async () => {
     const agent = createManagedAgent({
       id: "blocked-goal-review",
@@ -274,6 +315,30 @@ describe("AgentStorage", () => {
     expect((await new AgentStorage(storagePath, logger).get("legacy"))?.createdByAgentId).toBe(
       undefined,
     );
+  });
+
+  test("stop facts survive stale snapshots and whole-record writes, and change only on request", async () => {
+    const worker = createManagedAgent({ id: "stop-facts", persistence: null });
+    worker.labels = { "paseo.parent-agent-id": "lead" };
+    await storage.applySnapshot(worker);
+    const stale = (await storage.get(worker.id))!;
+    const seen = {
+      stopSeenByParentId: "lead",
+      stopSeenByParentAt: "2026-12-24T18:00:00.000Z",
+      resultSummary: "The branch is committed.",
+    };
+    expect(await storage.updateStopFacts(worker.id, () => seen)).toMatchObject(seen);
+    // A snapshot save, and a write of a copy read before the change, both keep them.
+    await storage.applySnapshot(worker);
+    await storage.upsert(stale);
+    const reopened = new AgentStorage(storagePath, logger);
+    expect(await reopened.get(worker.id)).toMatchObject(seen);
+
+    // Nothing to change writes nothing; a null clears one fact and leaves the others.
+    expect(await reopened.updateStopFacts(worker.id, () => seen)).toBeNull();
+    const cleared = await reopened.updateStopFacts(worker.id, () => ({ resultSummary: null }));
+    expect(cleared).toMatchObject({ stopSeenByParentId: "lead" });
+    expect(cleared).not.toHaveProperty("resultSummary");
   });
 
   test("journal appends preserve order, survive stale snapshots and retry without duplication", async () => {

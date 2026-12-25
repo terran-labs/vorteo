@@ -14,8 +14,9 @@ import {
   useSidebarViewStore,
   type ThreadSection,
 } from "@/stores/sidebar-view-store";
-import { buildWorkspaceThreadRows } from "@/utils/workspace-agent-activity";
+import { threadRowBuilder } from "@/utils/workspace-agent-activity";
 import { useVortonTouch } from "@/vorton-touch";
+import { reportsFinishedTerminals } from "@/workspace-status";
 import { SIDEBAR_ROW_INSET } from "./indent";
 import { useSidebarScrollTop } from "./list-reach";
 import { useSidebarModel } from "./sidebar-model";
@@ -73,9 +74,10 @@ function useThreadSectionCounts(): Record<ThreadSection, number> {
     (state) => {
       const counts = { active: 0, all: 0 };
       for (const { serverId, workspaceId } of workspaces) {
-        const agents = state.sessions[serverId]?.agents;
-        if (!agents) continue;
-        const rows = buildWorkspaceThreadRows(agents, workspaceId, pendingByServer.get(serverId));
+        const session = state.sessions[serverId];
+        if (!session?.agents) continue;
+        const buildRows = threadRowBuilder(reportsFinishedTerminals(session));
+        const rows = buildRows(session.agents, workspaceId, pendingByServer.get(serverId));
         counts.all += rows.length;
         counts.active += rows.filter((row) => row.state !== "done").length;
       }

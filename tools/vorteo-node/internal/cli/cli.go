@@ -603,6 +603,13 @@ func cmdDoctor(args []string) error {
 	} else if ts.Warning != "" {
 		warnings = append(warnings, ts.Warning)
 	}
+	var shellStart *protocol.ShellStartInfo
+	if cfg.Profile == protocol.ProfileFullUser {
+		shellStart = sys.ShellStartProbe{}.Run(context.Background())
+		if shellStart != nil && shellStart.Warning != "" {
+			warnings = append(warnings, shellStart.Warning)
+		}
+	}
 	if len(store.ActivePeers()) == 0 {
 		warnings = append(warnings, "no active linked Vorteo Hosts yet; run `vorteo-node link <token>`")
 	}
@@ -653,6 +660,7 @@ func cmdDoctor(args []string) error {
 		"arch":          sys.ArchName(),
 		"toolchains":    sys.ProbeToolchains(),
 		"tailscaleKey":  ts,
+		"shellStart":    shellStart,
 		"errors":        hardErrors,
 		"warnings":      warnings,
 	}
@@ -710,6 +718,9 @@ func cmdService(args []string) error {
 	return err
 }
 
+// cmdAudit is a fixed contract. Nodes already in use run `audit verify --cert --log --checkpoint` on
+// a downloaded version and install it only if it exits 0, so renaming the command or a flag, or
+// failing on a log that a Node can open, stops every one of them from updating.
 func cmdAudit(args []string) error {
 	if len(args) < 1 || args[0] != "verify" {
 		return errors.New("usage: vorteo-node audit verify --cert <node.crt> --log <events.jsonl> [--checkpoint <head.json>]")

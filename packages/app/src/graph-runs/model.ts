@@ -1,4 +1,4 @@
-import type { GraphRunNode, GraphRunSummary } from "@getpaseo/protocol/graph-runs";
+import type { GraphRunDetail, GraphRunNode, GraphRunSummary } from "@getpaseo/protocol/graph-runs";
 import type { SidebarStatusKeyState } from "@/utils/sidebar-agent-state";
 
 /**
@@ -83,6 +83,39 @@ export function runTree(nodes: readonly GraphRunNode[]): GraphRunTreeNode[] {
   }
   return top;
 }
+
+/** Whether a place is on a path that was not taken, or in a side or entry the run went on without. */
+export function passedByOf(nodes: readonly GraphRunNode[]): (place: string) => boolean {
+  const branches = nodes.filter((node) => node.taken === false || node.state === "skipped");
+  return (place) => branches.some(({ id }) => place === id || place.startsWith(`${id}.`));
+}
+
+/** The place of the end a finished run came to, or null when more than one could be it. */
+export function endReached(
+  run: Pick<GraphRunDetail, "state" | "end" | "endKind" | "nodes">,
+  passedBy: (place: string) => boolean,
+): string | null {
+  if (run.state !== "ended" || run.endKind === "stopped") return null;
+  const ends = run.nodes.filter(
+    ({ kind, name, id }) => kind === "end" && name === run.end && !passedBy(id),
+  );
+  return ends.length === 1 ? (ends[0]?.id ?? null) : null;
+}
+
+/**
+ * The place to have in view at first: the one that waits for You, which can also be a group or a
+ * step that failed. Else the step going on now, or the last one that was started.
+ */
+export function placeInView(nodes: readonly GraphRunNode[]): string | undefined {
+  const asking = nodes.find((node) => stepMark(node) === "needs_input");
+  if (asking) return asking.id;
+  const steps = nodes.filter(({ kind }) => kind === "step");
+  const now = steps.find(({ state }) => NOW_STATES.has(state ?? ""));
+  const last = steps.findLast(({ state }) => state !== undefined && state !== "not-started");
+  return (now ?? last ?? steps[0])?.id;
+}
+
+const NOW_STATES: ReadonlySet<string> = new Set(["at-work", "waiting-for-room"]);
 
 /** The list with one run as it is now. A run the list does not have is the newest one. */
 export function withChangedRun(

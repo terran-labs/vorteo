@@ -118,11 +118,26 @@ export function expandGlobalCard(kind: GlobalCardKind, exclusive: boolean): void
   }
 }
 
-/** The sections the mounted sidebar currently shows, for controls outside their layout context. */
-export const useGlobalCardsPresence = create<{
+interface GlobalCardsPresence {
   shown: ReadonlySet<GlobalCardKind>;
   exclusive: boolean;
-}>(() => ({ shown: new Set(), exclusive: false }));
+}
+const NOTHING_SHOWN: GlobalCardsPresence = { shown: new Set(), exclusive: false };
+
+/** The sections the mounted sidebar currently shows, for controls outside their layout context. */
+export const useGlobalCardsPresence = create<GlobalCardsPresence>(() => NOTHING_SHOWN);
+
+const presenceReports = new Map<string, GlobalCardsPresence>();
+
+/**
+ * One mounted set of sections says what it shows, or null as it leaves. The loading sidebar still
+ * fades out while the loaded one is up, so each takes back only its own word and the newest counts.
+ */
+export function reportGlobalCardsPresence(reporter: string, presence: GlobalCardsPresence | null) {
+  if (presence) presenceReports.set(reporter, presence);
+  else presenceReports.delete(reporter);
+  useGlobalCardsPresence.setState([...presenceReports.values()].at(-1) ?? NOTHING_SHOWN);
+}
 
 /** The device remembers each card's state; small screens close the others when one opens. */
 export function useGlobalCardDisclosure(kind: GlobalCardKind) {

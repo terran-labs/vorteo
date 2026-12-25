@@ -1,11 +1,9 @@
 /** Between two cells, and under each: the space between the rows of a list. */
 export const SIDEBAR_PAGE_GUTTER = 2;
-/** A cell's inset, icon, the gap after it and its right padding. */
-const CELL_CHROME = 38;
-/** The least space between a title and the count after it. */
-const COUNT_GAP = 4;
-/** "99+" at the count's text size, as a share of the title's. */
-const COUNT_WIDTH = 1.65;
+/** A cell's padding after its title. */
+export const SIDEBAR_PAGE_CELL_END = 4;
+/** A cell's inset, icon, the gap after it and its right padding, with a pixel to spare. */
+const CELL_CHROME = 31 + SIDEBAR_PAGE_CELL_END;
 
 /**
  * About how wide a character of the interface font is, as a share of the text size. It sits a
@@ -23,9 +21,9 @@ function characterWidth(character: string): number {
 }
 
 /**
- * How many columns the page links stand in: as many, up to three, as leave every title whole
- * beside a count. Every link's title decides, shown or not, and every cell keeps room for a count,
- * so nothing moves when a build starts or a Factory appears. An unmeasured sidebar keeps the list.
+ * How many columns the page links stand in: as many, up to three, as leave every title whole.
+ * Every link's title decides, shown or not, and counts and states sit on the icons, so nothing
+ * moves when a build starts or a Factory appears. An unmeasured sidebar keeps the list.
  */
 export function sidebarPageColumns({
   width,
@@ -48,7 +46,7 @@ export function sidebarPageColumns({
       Array.from(title).reduce((sum, character) => sum + characterWidth(character), 0),
     ),
   );
-  const cell = CELL_CHROME + COUNT_GAP + (titleWidth + COUNT_WIDTH) * fontSize;
+  const cell = CELL_CHROME + titleWidth * fontSize;
   const room = width - 2 * inset;
   const fits = (columns: number) =>
     columns * (cell + SIDEBAR_PAGE_GUTTER) <= room + SIDEBAR_PAGE_GUTTER;

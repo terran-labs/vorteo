@@ -70,6 +70,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { isNative } from "@/constants/platform";
 import { ScreenTitle } from "@/components/headers/screen-title";
 import { ScreenHeader } from "@/components/headers/screen-header";
+import { DroppedHeaderSpacer } from "@/components/headers/dropped-header-spacer";
 import { SidebarMenuToggle } from "@/components/headers/menu-header";
 import { TitlebarDragRegion } from "@/components/desktop/titlebar-drag-region";
 
@@ -2910,7 +2911,7 @@ function NewWorkspaceLayout({
   const fullscreenFrame = useFullscreenSlotFrame(fullscreen, contentRef, contentSize);
   return (
     <>
-      {fullscreen ? null : <ScreenHeader left={headerLeft} borderless />}
+      {fullscreen ? <DroppedHeaderSpacer /> : <ScreenHeader left={headerLeft} borderless />}
       <View style={styles.content}>
         <TitlebarDragRegion />
         <View

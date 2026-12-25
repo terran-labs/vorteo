@@ -77,7 +77,7 @@ async function runCreateHeartbeat(
         expression: cron,
         ...(options.timezone?.trim() ? { timezone: options.timezone.trim() } : {}),
       },
-      target: { type: "agent", agentId },
+      target: { type: "self", agentId },
       ...(options.name?.trim() ? { name: options.name.trim() } : {}),
       ...(maxRuns ? { maxRuns } : {}),
       ...(options.expiresIn

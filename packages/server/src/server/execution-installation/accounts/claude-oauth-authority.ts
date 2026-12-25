@@ -126,6 +126,8 @@ async function writeKeychain(service: string, account: string, json: string): Pr
   const line = `add-generic-password -U -a "${account}" -s "${service}" -X "${hex}"\n`;
   if (line.length > SECURITY_STDIN_LIMIT) throw new ClaudeCredentialReadError();
   const pending = execFileAsync("security", ["-i"], { timeout: KEYCHAIN_TIMEOUT_MS });
+  // The command's own failure rejects below; an unheard stream error would end the Host.
+  pending.child.stdin?.on("error", () => undefined);
   pending.child.stdin?.end(line);
   try {
     await pending;

@@ -1,9 +1,15 @@
+import { flowBoard } from "./flow-board/pt-BR";
+import { flowChat } from "./flow-chat/pt-BR";
+import { graphFlows } from "./graph-flows/pt-BR";
 import { previewStatus } from "./preview-status";
 import { en, type TranslationResources } from "./en";
 import { pluginSettings } from "./plugin-settings";
 
 export const ptBR: TranslationResources = {
   previewStatus: previewStatus["pt-BR"],
+  flowBoard,
+  flowChat,
+  graphFlows,
   projectFactory: {
     ...en.projectFactory,
     lean: {
@@ -320,6 +326,23 @@ export const ptBR: TranslationResources = {
       title: "Modo",
       searchPlaceholder: "Buscar modos...",
       selectWithValue: "Selecionar modo do agente ({{value}})",
+    },
+    deleteCheck: {
+      bypass: "Executa comandos sem perguntar. Ainda para em exclusões que parecem arriscadas.",
+      label: "Bypass, sem verificação de exclusão",
+      description:
+        "Executa todos os comandos sem perguntar, até os que apagam pastas inteiras ou sua pasta pessoal.",
+      disconnected: "Este host não está conectado. Tente novamente quando estiver.",
+      confirm: {
+        title: "Desativar a verificação de exclusão?",
+        risk: "Esta conversa vai executar todos os comandos sem perguntar. Isso inclui comandos que apagam pastas inteiras, até sua pasta pessoal. O que eles apagarem pode se perder para sempre.",
+        questions:
+          "Perguntas, aprovações de planos e comandos que você definiu para sempre perguntar ainda chegam até você.",
+        scope: "Só esta conversa muda. Os agentes que ela inicia usam o Bypass normal.",
+        until:
+          "A verificação continua desativada, mesmo após uma reinicialização, até você mudar o modo, o perfil ou o provedor desta conversa.",
+        action: "Desativar verificação",
+      },
     },
     hints: {
       thinking: "Modo de raciocínio",
@@ -1875,10 +1898,13 @@ export const ptBR: TranslationResources = {
   },
   sidebar: {
     factoryCard: en.sidebar.factoryCard,
+    questions: en.sidebar.questions,
     threadFamily: en.sidebar.threadFamily,
     statusGroupAccessibility: "Grupo {{label}}",
     statusBucket: {
       unfinished: "Inacabado",
+      stalled: "Sem atividade",
+      failedSeen: "Com falha, avisado",
       needsInput: "Precisa de resposta",
       failed: "Com falha",
       readyToReview: "Para revisar",

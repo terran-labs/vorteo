@@ -1,9 +1,15 @@
+import { flowBoard } from "./flow-board/fr";
+import { flowChat } from "./flow-chat/fr";
+import { graphFlows } from "./graph-flows/fr";
 import { previewStatus } from "./preview-status";
 import { en, type TranslationResources } from "./en";
 import { pluginSettings } from "./plugin-settings";
 
 export const fr: TranslationResources = {
   previewStatus: previewStatus.fr,
+  flowBoard,
+  flowChat,
+  graphFlows,
   projectFactory: {
     ...en.projectFactory,
     lean: {
@@ -294,6 +300,24 @@ export const fr: TranslationResources = {
       title: "Mode",
       searchPlaceholder: "Rechercher un mode…",
       selectWithValue: "Choisir le mode de l’agent ({{value}})",
+    },
+    deleteCheck: {
+      bypass:
+        "Exécute les commandes sans demander. S’arrête encore devant les suppressions qui semblent risquées.",
+      label: "Bypass, sans contrôle des suppressions",
+      description:
+        "Exécute toutes les commandes sans demander, même celles qui suppriment des dossiers entiers ou votre dossier personnel.",
+      disconnected: "Cet hôte n’est pas connecté. Réessayez quand il le sera.",
+      confirm: {
+        title: "Désactiver le contrôle des suppressions ?",
+        risk: "Ce fil exécutera toutes les commandes sans demander. Cela comprend celles qui suppriment des dossiers entiers, y compris votre dossier personnel. Ce qu’elles suppriment peut être perdu pour toujours.",
+        questions:
+          "Les questions, les approbations de plans et les commandes que vous avez réglées pour toujours demander vous parviennent encore.",
+        scope: "Seul ce fil change. Les agents qu’il lance utilisent le mode Bypass ordinaire.",
+        until:
+          "Le contrôle reste désactivé, même après un redémarrage, jusqu’à ce que vous changiez le mode, le profil ou le fournisseur de ce fil.",
+        action: "Désactiver le contrôle",
+      },
     },
     hints: {
       thinking: "Mode de réflexion",
@@ -1855,10 +1879,13 @@ export const fr: TranslationResources = {
   },
   sidebar: {
     factoryCard: en.sidebar.factoryCard,
+    questions: en.sidebar.questions,
     threadFamily: en.sidebar.threadFamily,
     statusGroupAccessibility: "Groupe {{label}}",
     statusBucket: {
       unfinished: "Inachevé",
+      stalled: "Sans activité",
+      failedSeen: "Échec, signalé",
       needsInput: "Attend une réponse",
       failed: "Échec",
       readyToReview: "À relire",

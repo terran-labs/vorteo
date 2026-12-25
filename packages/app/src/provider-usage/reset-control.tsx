@@ -10,7 +10,7 @@ import { useSessionStore } from "@/stores/session-store";
 import { AdaptiveModalSheet } from "@/components/adaptive-modal-sheet";
 import { Button } from "@/components/ui/button";
 import { CompactAccountButton } from "./compact-account-button";
-import { VORTON_INLINE_PILL } from "@/vorton-touch";
+import { VORTON_INLINE_PILL, VORTON_LAST_LINE_PILL } from "@/vorton-touch";
 import { providerUsageQueryKey } from "./use-provider-usage";
 import {
   currentResetPreparation,
@@ -18,6 +18,7 @@ import {
   resetPresentation,
   selectableResetCredits,
   soonestExpiringReset,
+  type ExpiringReset,
 } from "./reset-state";
 import { providerResetQueryOptions } from "./reset-query";
 import { initialResetFlow, resetFlowReducer } from "./reset-flow";
@@ -193,8 +194,26 @@ function useResetControl({
   };
 }
 
+/** Inline, only the countdown's largest unit fits beside other text; it is still spoken in full. */
+function badgeLabel(
+  badge: string,
+  expiring: ExpiringReset | null,
+  now: number,
+  inline: boolean | undefined,
+): { visible: string; spoken: string } {
+  if (!expiring) return { visible: badge, spoken: badge };
+  const say = (compact: boolean) =>
+    `${badge} · expiring in ${resetExpiryCountdown(expiring, now, { compact })}`;
+  return { visible: say(inline === true), spoken: say(false) };
+}
+
 export function ProviderResetControl(props: {
   compact?: boolean;
+  /**
+   * One text line tall and without an outline, to stand in a row's own line of small text. The
+   * line may let presses through to the row; the badge still takes its own.
+   */
+  inline?: boolean;
   preloaded?: boolean;
   serverId: string | null;
   providerId: string;
@@ -272,8 +291,10 @@ export function ProviderResetControl(props: {
   // A credit about to expire turns the badge red and says how long is left: the count stays the
   // account's total, the time is its soonest expiry.
   const expiring = soonestExpiringReset(query.data, now);
-  const label = expiring ? `${badge} · expiring in ${resetExpiryCountdown(expiring, now)}` : badge;
+  const label = badgeLabel(badge, expiring, now, props.inline);
   const BadgeButton = props.compact ? CompactAccountButton : Button;
+  const short = props.compact || props.inline;
+  const hitArea = badgeHitArea(props);
   // The compact badge sits inside a one-line row of an account tile, so it keeps one text line's
   // height on every layout. Touch layouts extend its hit area instead of its visual height.
   return (
@@ -284,18 +305,22 @@ export function ProviderResetControl(props: {
           variant="ghost"
           size="sm"
           style={[
-            props.compact && styles.shortBadge,
+            short && styles.shortBadge,
+            props.inline && styles.inlineBadge,
             expiring && props.compact && styles.expiringBadge,
           ]}
-          dataSet={props.compact ? VORTON_INLINE_PILL : undefined}
-          hitSlop={props.compact ? INLINE_PILL_HIT_SLOP : undefined}
+          {...hitArea}
           onPress={show}
-          accessibilityLabel={`${name}: ${label}`}
-          textStyle={[styles.text, props.compact && styles.compactText]}
+          accessibilityLabel={`${name}: ${label.spoken}`}
+          textStyle={[
+            styles.text,
+            props.compact && styles.compactText,
+            props.inline && styles.inlineText,
+          ]}
           testID={`provider-reset-${providerId}`}
         >
           <Text numberOfLines={1} style={expiring ? styles.expiringText : styles.textColor}>
-            {label}
+            {label.visible}
           </Text>
         </BadgeButton>
       ) : null}
@@ -331,9 +356,19 @@ export function ProviderResetControl(props: {
 
 /** Grows the 20px pill's native hit area to 44px; the web rule does the same through CSS. */
 const INLINE_PILL_HIT_SLOP = { top: 12, bottom: 12, left: 4, right: 4 };
+const LAST_LINE_PILL_HIT_SLOP = { top: 0, bottom: 8, left: 4, right: 4 };
+
+/** Touch layouts extend a short badge's press area instead of its visual height. */
+function badgeHitArea({ compact, inline }: { compact?: boolean; inline?: boolean }) {
+  if (inline) return { dataSet: VORTON_LAST_LINE_PILL, hitSlop: LAST_LINE_PILL_HIT_SLOP };
+  if (compact) return { dataSet: VORTON_INLINE_PILL, hitSlop: INLINE_PILL_HIT_SLOP };
+  return {};
+}
 
 const styles = StyleSheet.create((theme) => ({
   compactText: { fontSize: theme.fontSize.sm - 2, lineHeight: 16 },
+  inlineText: { fontSize: theme.fontSize.sm },
+  inlineBadge: { pointerEvents: "auto" },
   shortBadge: { height: 20, minHeight: 20, paddingHorizontal: theme.spacing[1.5] },
   textColor: { color: theme.colors.foregroundMuted },
   expiringText: { color: theme.colors.destructive },

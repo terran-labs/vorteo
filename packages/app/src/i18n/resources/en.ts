@@ -1,6 +1,12 @@
+import { flowBoard } from "./flow-board/en";
+import { flowChat } from "./flow-chat/en";
+import { graphFlows } from "./graph-flows/en";
 import { previewStatus } from "./preview-status";
 export const en = {
   previewStatus: previewStatus.en,
+  flowBoard,
+  flowChat,
+  graphFlows,
   projectHostTarget: {
     settingsOfflineOne:
       "{{project}} can't be edited right now because {{environments}} is offline. Bring it back online, then open these settings again.",
@@ -734,6 +740,23 @@ export const en = {
       title: "Mode",
       searchPlaceholder: "Search modes...",
       selectWithValue: "Select agent mode ({{value}})",
+    },
+    deleteCheck: {
+      bypass: "Runs commands without asking. Still stops at deletes that look risky.",
+      label: "Bypass, no delete check",
+      description:
+        "Runs every command without asking, including ones that delete whole folders, even your home folder.",
+      disconnected: "This host is not connected. Try again when it is.",
+      confirm: {
+        title: "Turn off the delete check?",
+        risk: "This thread will run every command without asking. That includes commands that delete whole folders, including your home folder. What they delete may be gone for good.",
+        questions:
+          "Questions, plan approvals and commands you set to always ask still come to you.",
+        scope: "Only this thread changes. Workers it starts use ordinary Bypass.",
+        until:
+          "The check stays off, also after a restart, until you change this thread's mode, profile or provider.",
+        action: "Turn off delete check",
+      },
     },
     hints: {
       thinking: "Thinking mode",
@@ -2417,6 +2440,8 @@ export const en = {
     statusGroupAccessibility: "{{label}} group",
     statusBucket: {
       unfinished: "Unfinished",
+      stalled: "Stalled",
+      failedSeen: "Failed, reported",
       needsInput: "Needs input",
       failed: "Failed",
       readyToReview: "Ready to review",
@@ -2447,6 +2472,36 @@ export const en = {
       notArchived: "“{{title}}” was not archived: {{reason}}",
       undo: "Undo",
       undoArchive: "Undo archive",
+    },
+    questions: {
+      postpone: "Postpone",
+      bringBack: "Bring back",
+      postponed: "Postponed",
+      postponedCount: "{{count}} postponed",
+      countWithFaults_one: "{{count}} item waiting for you, including {{faults}}",
+      countWithFaults_other: "{{count}} items waiting for you, including {{faults}}",
+      faults_one: "{{count}} fault that needs attention",
+      faults_other: "{{count}} faults that need attention",
+      prompts: {
+        tidyTag: "Folders",
+        tidy_one: "Tidy folders? {{count}} folder holds one thread.",
+        tidy_other: "Tidy folders? {{count}} folders hold one thread each.",
+        agentToolTag: "Agent tool",
+        agentToolVersion: "Update {{tool}} from {{from}} to {{to}} on {{computer}}?",
+        agentTool: "Update {{tool}} on {{computer}}?",
+        appTag: "App",
+        faultTag: "Needs attention",
+        desktop: "Update the desktop app?",
+        desktopVersion: "Update the desktop app to {{version}}?",
+        desktopInstalling: "Updating the desktop app",
+        desktopFailed: "The desktop app update failed",
+        hostUnsupported: "Vorteo is not fully available on {{computer}}",
+        modelsTag: "Models",
+        models: "New on {{computer}}: {{models}}",
+        upgrade: "Upgrade",
+        review: "Review",
+        dismiss: "Dismiss",
+      },
     },
     threadFamily: {
       started_one: "Started {{count}} thread",

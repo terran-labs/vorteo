@@ -1,9 +1,15 @@
+import { flowBoard } from "./flow-board/ar";
+import { flowChat } from "./flow-chat/ar";
+import { graphFlows } from "./graph-flows/ar";
 import { previewStatus } from "./preview-status";
 import { en, type TranslationResources } from "./en";
 import { pluginSettings } from "./plugin-settings";
 
 export const ar: TranslationResources = {
   previewStatus: previewStatus.ar,
+  flowBoard,
+  flowChat,
+  graphFlows,
   projectFactory: {
     ...en.projectFactory,
     lean: {
@@ -314,6 +320,22 @@ export const ar: TranslationResources = {
       title: "وضع",
       searchPlaceholder: "أوضاع البحث...",
       selectWithValue: "حدد وضع الوكيل ({{value}})",
+    },
+    deleteCheck: {
+      bypass: "يشغّل الأوامر دون سؤال. لكنه يتوقف عند عمليات الحذف التي تبدو خطرة.",
+      label: "Bypass، دون فحص الحذف",
+      description:
+        "يشغّل كل أمر دون سؤال، حتى الأوامر التي تحذف مجلدات كاملة، بما فيها مجلدك الرئيسي.",
+      disconnected: "هذا المضيف غير متصل. أعد المحاولة عند اتصاله.",
+      confirm: {
+        title: "هل تريد إيقاف فحص الحذف؟",
+        risk: "ستشغّل هذه المحادثة كل أمر دون سؤال. يشمل ذلك الأوامر التي تحذف مجلدات كاملة، بما فيها مجلدك الرئيسي. قد لا يمكن استعادة ما يُحذف.",
+        questions: "الأسئلة والموافقات على الخطط والأوامر التي ضبطتها على السؤال دائمًا تظل تصل إليك.",
+        scope: "يسري التغيير على هذه المحادثة فقط. الوكلاء الذين تبدؤهم يستخدمون وضع Bypass العادي.",
+        until:
+          "يبقى الفحص متوقفًا، حتى بعد إعادة التشغيل، إلى أن تغيّر وضع هذه المحادثة أو ملفها الشخصي أو مزوّدها.",
+        action: "إيقاف فحص الحذف",
+      },
     },
     hints: {
       thinking: "وضع التفكير",
@@ -1827,10 +1849,13 @@ export const ar: TranslationResources = {
   },
   sidebar: {
     factoryCard: en.sidebar.factoryCard,
+    questions: en.sidebar.questions,
     threadFamily: en.sidebar.threadFamily,
     statusGroupAccessibility: "مجموعة {{label}}",
     statusBucket: {
       unfinished: "غير مكتمل",
+      stalled: "متوقف بلا نشاط",
+      failedSeen: "فشل، تم الإبلاغ عنه",
       needsInput: "تحتاج إدخالاً",
       failed: "فشل",
       readyToReview: "جاهزة للمراجعة",

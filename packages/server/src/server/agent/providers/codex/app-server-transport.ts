@@ -14,6 +14,7 @@ const DEFAULT_TIMEOUT_MS = 14 * 24 * 60 * 60 * 1000;
 const APP_SERVER_GRACEFUL_SHUTDOWN_TIMEOUT_MS = 2_000;
 const APP_SERVER_FORCE_SHUTDOWN_TIMEOUT_MS = 1_000;
 const STDERR_BUFFER_LIMIT = 8192;
+const CLOSED_INPUT_EXIT_GRACE_MS = 1_000;
 
 interface JsonRpcRequest {
   id: number;
@@ -252,6 +253,13 @@ export class CodexAppServerClient {
       }
     });
 
+    // A child that closed its input fails a write asynchronously, and an unheard stream error would
+    // end the Host. Its exit usually follows at once and says more, so that is given a moment.
+    child.stdin.on("error", (error: NodeJS.ErrnoException) => {
+      this.logger.debug({ code: error.code }, "Codex app-server closed its input");
+      setTimeout(() => this.handleClosedInput(), CLOSED_INPUT_EXIT_GRACE_MS).unref();
+    });
+
     child.on("error", (err) => {
       this.logger.error({ err }, "Codex app-server child process error");
       this.handleUnexpectedTermination(
@@ -368,6 +376,15 @@ export class CodexAppServerClient {
     this.handleUnexpectedTermination(failure);
     void this.dispose().catch((err) => {
       this.logger.warn({ err }, "Failed to terminate oversized Codex stdout producer");
+    });
+  }
+
+  /** A process that no longer reads can answer nothing, approve nothing and stop nothing. */
+  private handleClosedInput(): void {
+    if (this.disposed) return;
+    this.handleUnexpectedTermination(new Error("Codex app-server stopped reading requests"));
+    void this.dispose().catch((err) => {
+      this.logger.warn({ err }, "Failed to terminate a Codex app-server that closed its input");
     });
   }
 

@@ -6,6 +6,7 @@ import { seenRunKey } from "@/graph-runs/model";
 import { buildFolderTree, flattenFolderTree } from "../model/rows";
 import { EMPTY_TREE_STATE } from "../model/tree-wire";
 import { withGraphRuns } from "./folder-view-runs";
+import { threadNeedGroup } from "./folder-status";
 import { folderPinnedThreads, toFolderSidebarThreads } from "./folder-view-threads";
 import { selectThreadChecklistProgress } from "./thread-checklist-progress";
 
@@ -244,4 +245,54 @@ it("puts a graph's run under the thread that started it, and the threads doing i
   expect(drawn.indexOf("2 step done")).toBe(drawn.indexOf("1 asks needs_input") + 1);
   // A run that went wrong stops asking for a look once its page was opened.
   expect(outline([seenRunKey(entry.serverId, "broken")])).toContain("1 broken done");
+});
+
+it("sorts a started thread's trouble by whether anyone is dealing with it", () => {
+  const entry = space("host-a", "checkout");
+  const open = { phase: "open", turnId: null, startedAt: null, cancellationRequestId: null };
+  const working = { status: "running", turn: open } as Partial<Agent>;
+  const failed: Partial<Agent> = { status: "error", lastError: "Provider exited" };
+  const at = "2026-01-01T00:20:00.000Z";
+  const outOfUsage: Partial<Agent> = { quotaPausedAt: at };
+  const cases: { child: Partial<Agent>; starter?: Partial<Agent>; state: string; group: number }[] =
+    [
+      // One long command sends nothing that moves its times; only the Host can call it quiet.
+      { child: working, state: "running", group: 2 },
+      { child: { ...working, quietSince: at }, state: "stalled", group: 1 },
+      { child: failed, state: "failed", group: 1 },
+      { child: { ...failed, stopHandledByParentAt: at }, state: "failed", group: 1 },
+      { child: { ...failed, stopSeenByParentAt: at }, state: "failed_seen", group: 3 },
+      {
+        child: { ...failed, stopSeenByParentAt: at },
+        starter: outOfUsage,
+        state: "failed",
+        group: 1,
+      },
+      {
+        child: { ...failed, stopSeenByParentAt: at, stopHandledByParentAt: at },
+        starter: outOfUsage,
+        state: "failed_seen",
+        group: 3,
+      },
+    ];
+  for (const { child, starter, state, group } of cases) {
+    const parent = { ...thread(entry.serverId), id: "starter", ...starter };
+    const started = { ...thread(entry.serverId), parentAgentId: parent.id, ...child };
+    const threads = toFolderSidebarThreads({
+      agentsByServer: new Map([
+        [
+          entry.serverId,
+          new Map([
+            [parent.id, parent],
+            [started.id, started],
+          ]),
+        ],
+      ]),
+      workspaceEntries: new Map([[entry.workspaceKey, entry]]),
+      startedThreadsReadDone: true,
+    });
+    const drawn = threads.find(({ id }) => id === started.id);
+    expect(drawn?.row.state).toBe(state);
+    expect(drawn && threadNeedGroup(drawn)).toBe(group);
+  }
 });

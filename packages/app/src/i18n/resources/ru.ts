@@ -1,9 +1,15 @@
+import { flowBoard } from "./flow-board/ru";
+import { flowChat } from "./flow-chat/ru";
+import { graphFlows } from "./graph-flows/ru";
 import { previewStatus } from "./preview-status";
 import { en, type TranslationResources } from "./en";
 import { pluginSettings } from "./plugin-settings";
 
 export const ru: TranslationResources = {
   previewStatus: previewStatus.ru,
+  flowBoard,
+  flowChat,
+  graphFlows,
   projectFactory: {
     ...en.projectFactory,
     lean: {
@@ -293,6 +299,25 @@ export const ru: TranslationResources = {
       title: "Режим",
       searchPlaceholder: "Поиск режимов...",
       selectWithValue: "Выбрать режим агента ({{value}})",
+    },
+    deleteCheck: {
+      bypass:
+        "Выполняет команды без вопросов. Но останавливается перед удалениями, которые выглядят опасными.",
+      label: "Bypass без проверки удаления",
+      description:
+        "Выполняет любую команду без вопросов, даже если она удаляет целые папки или вашу домашнюю папку.",
+      disconnected: "Этот хост не подключён. Повторите попытку, когда он подключится.",
+      confirm: {
+        title: "Отключить проверку удаления?",
+        risk: "Эта ветка будет выполнять любую команду без вопросов. В том числе команды, которые удаляют целые папки, включая домашнюю. Удалённое может пропасть навсегда.",
+        questions:
+          "Вопросы, одобрение планов и команды, о которых вы просили всегда спрашивать, по-прежнему приходят к вам.",
+        scope:
+          "Меняется только эта ветка. Агенты, которых она запускает, работают в обычном режиме Bypass.",
+        until:
+          "Проверка остаётся отключённой, в том числе после перезапуска, пока вы не смените режим, профиль или провайдера этой ветки.",
+        action: "Отключить проверку",
+      },
     },
     hints: {
       thinking: "Режим рассуждений",
@@ -1862,10 +1887,13 @@ export const ru: TranslationResources = {
   },
   sidebar: {
     factoryCard: en.sidebar.factoryCard,
+    questions: en.sidebar.questions,
     threadFamily: en.sidebar.threadFamily,
     statusGroupAccessibility: "Группа «{{label}}»",
     statusBucket: {
       unfinished: "Не завершено",
+      stalled: "Нет активности",
+      failedSeen: "Ошибка, сообщено",
       needsInput: "Ожидает ввода",
       failed: "Ошибка",
       readyToReview: "На проверку",

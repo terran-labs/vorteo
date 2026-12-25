@@ -692,8 +692,11 @@ function AppendSystemPromptCard({ serverId }: { serverId: string }) {
   const [isEditing, setIsEditing] = useState(false);
   const isSaving = mutation.isPending;
   const header = useMemo<SheetHeader>(
-    () => ({ title: t("settings.host.orchestration.systemPrompt.sheetTitle") }),
-    [t],
+    () => ({
+      title: t("settings.host.orchestration.systemPrompt.sheetTitle"),
+      closeBusy: isSaving,
+    }),
+    [isSaving, t],
   );
 
   const hasChanges = draft !== persistedPrompt;

@@ -1,6 +1,10 @@
 import { useShallow } from "zustand/shallow";
 import { useCreateFlowStore, type PendingCreateAttempt } from "@/stores/create-flow-store";
-import { useSessionStore, type WorkspaceDescriptor } from "@/stores/session-store";
+import {
+  useSessionStore,
+  type SessionState,
+  type WorkspaceDescriptor,
+} from "@/stores/session-store";
 import type { WorkspaceAgentActivity } from "@/utils/workspace-agent-activity";
 import { resolveWorkspaceMapKeyByIdentity } from "@/utils/workspace-identity";
 
@@ -9,12 +13,43 @@ interface EffectiveWorkspaceStatus {
   enteredAt: Date | null;
 }
 
-export function deriveEffectiveWorkspaceStatus(input: {
+/**
+ * COMPAT(workspaceTerminalFinished): whether the Host says which workspaces hold a finished
+ * terminal. A workspace's own status does not say whether a thread or a terminal finished, so
+ * without this a finished terminal could be lost beside a finished sub-thread.
+ */
+export function reportsFinishedTerminals(
+  session: { serverInfo?: SessionState["serverInfo"] } | undefined,
+): boolean {
+  return session?.serverInfo?.features?.workspaceTerminalFinished === true;
+}
+
+interface EffectiveWorkspaceStatusInput {
   serverId: string;
   workspace: WorkspaceDescriptor;
   pendingCreateAttempts?: Record<string, PendingCreateAttempt>;
   workspaceAgentActivity?: ReadonlyMap<string, WorkspaceAgentActivity>;
-}): EffectiveWorkspaceStatus {
+  /**
+   * A workspace whose finished threads all report to the threads that started them reads Idle:
+   * their starters read the results, not the owner. A finished terminal still reads Ready to
+   * review. Off, both do; keep it off unless `reportsFinishedTerminals`.
+   */
+  startedThreadsReadDone?: boolean;
+}
+
+export function deriveEffectiveWorkspaceStatus(
+  input: EffectiveWorkspaceStatusInput,
+): EffectiveWorkspaceStatus {
+  const effective = reportedWorkspaceStatus(input);
+  const readElsewhere =
+    input.startedThreadsReadDone &&
+    effective.status === "attention" &&
+    !input.workspace.terminalFinished &&
+    input.workspaceAgentActivity?.get(input.workspace.id)?.finishedForStarters;
+  return readElsewhere ? { ...effective, status: "done" } : effective;
+}
+
+function reportedWorkspaceStatus(input: EffectiveWorkspaceStatusInput): EffectiveWorkspaceStatus {
   const rootAgentActivity = input.workspaceAgentActivity?.get(input.workspace.id);
   if (input.workspace.status !== "needs_input" && rootAgentActivity?.status === "needs_input") {
     return rootAgentActivity;

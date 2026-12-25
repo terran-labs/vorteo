@@ -4,21 +4,13 @@ import { useTranslation } from "react-i18next";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { ChevronDown, ChevronRight, ChevronUp, Flag } from "lucide-react-native";
 import type { GraphRunDetail, GraphRunNode } from "@getpaseo/protocol/graph-runs";
-import { useAgentProfiles } from "@/agent-profiles";
 import { StatusMark } from "@/components/status-mark";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { hoverStyle } from "@/styles/hover";
 import type { Theme } from "@/styles/theme";
-import { navigateToAgent } from "@/utils/navigate-to-agent";
 import { runTree, stepMark, type GraphRunTreeNode } from "./model";
-import { openRunQuestion } from "./open-question";
-import {
-  branchStateWords,
-  doerWords,
-  groupWords,
-  stepStateWords,
-  type NamedProfile,
-} from "./words";
+import { openStep, stepPress, useRunPlace, type RunPlace, type StepPress } from "./step-press";
+import { branchStateWords, doerWords, groupWords, stepStateWords } from "./words";
 
 const mutedColor = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 const ThemedChevronRight = withUnistyles(ChevronRight);
@@ -32,24 +24,10 @@ const BRANCHES: ReadonlySet<string> = new Set(["path", "side", "entry"]);
 /** A step that opens a thread has the rest of its words there. */
 const TEXT_LINES = 4;
 
-interface RunPlace {
-  serverId: string;
-  /** The thread the run asks its questions in. */
-  askedIn: string | undefined;
-  /** The Host's profiles, which a step names by id. */
-  profiles: readonly NamedProfile[];
-}
-
-const NO_PROFILES: readonly NamedProfile[] = [];
-
 /** The steps of a run from top to bottom, with every shape drawn as a group around its own. */
 export function GraphRunDrawing({ serverId, run }: { serverId: string; run: GraphRunDetail }) {
   const items = useMemo(() => runTree(run.nodes), [run.nodes]);
-  const profiles = useAgentProfiles(serverId).profiles ?? NO_PROFILES;
-  const place = useMemo(
-    () => ({ serverId, askedIn: run.startedByAgentId, profiles }),
-    [profiles, run.startedByAgentId, serverId],
-  );
+  const place = useRunPlace(serverId, run);
   return (
     <View style={styles.items} testID="graph-run-drawing">
       <DrawingItems items={items} place={place} />
@@ -90,15 +68,11 @@ function Group({ item, place }: { item: GraphRunTreeNode; place: RunPlace }) {
 /** A group that waits for the owner, such as a Repeat that ran out of tries. */
 function QuestionRow({ node, place }: { node: GraphRunNode; place: RunPlace }) {
   const { t } = useTranslation();
-  const { askedIn, serverId } = place;
-  const { questionId } = node;
-  const open = useCallback(() => {
-    if (askedIn) openRunQuestion({ serverId, agentId: askedIn, questionId });
-  }, [askedIn, questionId, serverId]);
+  const open = useCallback(() => void openStep(node, place), [node, place]);
   return (
     <PressHighlight
       accessibilityRole="button"
-      disabled={!askedIn}
+      disabled={!place.askedIn}
       onPress={open}
       style={[styles.row, styles.rowHover]}
       highlightStyle={styles.pressed}
@@ -125,31 +99,25 @@ function EndRow({ node }: { node: GraphRunNode }) {
   );
 }
 
-type StepPress = { kind: "question" } | { kind: "thread"; threadId: string } | { kind: "text" };
-
-/** What a press on a step opens: what waits for the owner comes first, then its thread. */
-function stepPress(node: GraphRunNode, place: RunPlace): StepPress | null {
-  if (node.needsInput && place.askedIn) return { kind: "question" };
-  if (node.threadId) return { kind: "thread", threadId: node.threadId };
-  return node.resultText ? { kind: "text" } : null;
-}
-
-function StepRow({ node, place }: { node: GraphRunNode; place: RunPlace }) {
+export function StepRow({
+  node,
+  place,
+  askedFor = false,
+}: {
+  node: GraphRunNode;
+  place: RunPlace;
+  /** Its text was asked for elsewhere, so it is open from the start. */
+  askedFor?: boolean;
+}) {
   const { t } = useTranslation();
-  const { questionId, resultText } = node;
-  const { askedIn, serverId } = place;
-  const press = stepPress(node, place);
-  const pressKind = press?.kind ?? null;
-  const threadId = press?.kind === "thread" ? press.threadId : null;
+  const { resultText } = node;
+  const pressKind = stepPress(node, place)?.kind ?? null;
   const [toggled, setToggled] = useState(false);
   // What a failed step said is open until it is closed; a check's output waits to be asked for.
-  const textOpen = toggled !== (node.state === "failed");
+  const textOpen = toggled !== (askedFor || node.state === "failed");
   const open = useCallback(() => {
-    if (pressKind === "question" && askedIn) {
-      openRunQuestion({ serverId, agentId: askedIn, questionId });
-    } else if (threadId !== null) navigateToAgent({ serverId, agentId: threadId });
-    else if (pressKind === "text") setToggled((before) => !before);
-  }, [askedIn, pressKind, questionId, serverId, threadId]);
+    if (!openStep(node, place)) setToggled((before) => !before);
+  }, [node, place]);
   const mark = stepMark(node);
   const state = stepStateWords(node, t);
   const doer = doerWords(node.doer, place.profiles, t);
@@ -158,12 +126,12 @@ function StepRow({ node, place }: { node: GraphRunNode; place: RunPlace }) {
   return (
     <View testID={`graph-run-step-${node.id}`}>
       <PressHighlight
-        accessibilityRole={press ? "button" : undefined}
+        accessibilityRole={pressKind ? "button" : undefined}
         accessibilityLabel={[name, doer, state].filter(Boolean).join(", ")}
         aria-expanded={pressKind === "text" ? textOpen : undefined}
-        disabled={!press}
+        disabled={!pressKind}
         onPress={open}
-        style={[styles.row, press !== null && styles.rowHover]}
+        style={[styles.row, pressKind !== null && styles.rowHover]}
         highlightStyle={styles.pressed}
       >
         <View style={styles.mark}>

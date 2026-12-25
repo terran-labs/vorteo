@@ -121,10 +121,10 @@ export interface MenuSurfaceProps {
   width?: number;
   minWidth?: number;
   maxWidth?: number;
+  /** A lower limit than the visible area, which always caps the menu; what is past it scrolls. */
   maxHeight?: number;
   fullWidth?: boolean;
   horizontalPadding?: number;
-  scrollable?: boolean;
   testID?: string;
   /** Limits ordinary app shortcuts to the time this menu owns keyboard focus. */
   keyboardFocusScope?: KeyboardFocusScope;
@@ -227,7 +227,6 @@ function MenuPopoverSurface({
   maxHeight,
   fullWidth = false,
   horizontalPadding = 16,
-  scrollable = false,
   testID,
   keyboardFocusScope,
 }: MenuSurfaceProps): ReactElement | null {
@@ -289,7 +288,6 @@ function MenuPopoverSurface({
             maxHeight={maxHeight}
             fullWidth={fullWidth}
             horizontalPadding={horizontalPadding}
-            scrollable={scrollable}
             testID={testID}
             keyboardFocusScope={keyboardFocusScope}
           >
@@ -303,7 +301,6 @@ function MenuPopoverSurface({
               anchorRef={getAnchor(page.id)}
               minWidth={minWidth}
               maxHeight={maxHeight}
-              scrollable={scrollable}
               testID={testID ? `${testID}-${page.id}` : undefined}
             />
           ))}
@@ -324,7 +321,6 @@ function MenuFlyout({
   anchorRef,
   minWidth,
   maxHeight,
-  scrollable,
   testID,
 }: {
   page: MenuPageDefinition;
@@ -332,7 +328,6 @@ function MenuFlyout({
   anchorRef: React.RefObject<View | null> | null;
   minWidth?: number;
   maxHeight?: number;
-  scrollable?: boolean;
   testID?: string;
 }): ReactElement | null {
   const menu = useMenuContext("MenuFlyout");
@@ -365,7 +360,6 @@ function MenuFlyout({
       offset={-SUBMENU_OVERLAP}
       minWidth={minWidth}
       maxHeight={maxHeight}
-      scrollable={scrollable}
       backdrop={false}
       onPointerEnter={handleHoverIn}
       onPointerLeave={handleHoverOut}
