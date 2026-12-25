@@ -1,9 +1,15 @@
+import { flowBoard } from "./flow-board/pt-BR";
+import { flowChat } from "./flow-chat/pt-BR";
+import { graphFlows } from "./graph-flows/pt-BR";
 import { previewStatus } from "./preview-status";
 import { en, type TranslationResources } from "./en";
 import { pluginSettings } from "./plugin-settings";
 
 export const ptBR: TranslationResources = {
   previewStatus: previewStatus["pt-BR"],
+  flowBoard,
+  flowChat,
+  graphFlows,
   projectFactory: {
     ...en.projectFactory,
     lean: {
@@ -320,6 +326,23 @@ export const ptBR: TranslationResources = {
       title: "Modo",
       searchPlaceholder: "Buscar modos...",
       selectWithValue: "Selecionar modo do agente ({{value}})",
+    },
+    deleteCheck: {
+      bypass: "Executa comandos sem perguntar. Ainda para em exclusões que parecem arriscadas.",
+      label: "Bypass, sem verificação de exclusão",
+      description:
+        "Executa todos os comandos sem perguntar, até os que apagam pastas inteiras ou sua pasta pessoal.",
+      disconnected: "Este host não está conectado. Tente novamente quando estiver.",
+      confirm: {
+        title: "Desativar a verificação de exclusão?",
+        risk: "Esta conversa vai executar todos os comandos sem perguntar. Isso inclui comandos que apagam pastas inteiras, até sua pasta pessoal. O que eles apagarem pode se perder para sempre.",
+        questions:
+          "Perguntas, aprovações de planos e comandos que você definiu para sempre perguntar ainda chegam até você.",
+        scope: "Só esta conversa muda. Os agentes que ela inicia usam o Bypass normal.",
+        until:
+          "A verificação continua desativada, mesmo após uma reinicialização, até você mudar o modo, o perfil ou o provedor desta conversa.",
+        action: "Desativar verificação",
+      },
     },
     hints: {
       thinking: "Modo de raciocínio",
@@ -4141,13 +4164,13 @@ export const ptBR: TranslationResources = {
           "Este projeto serve para evoluir esta instalação do Vorteo. Ele usa o checkout a partir do qual a instalação foi construída e também guarda espaços de trabalho de manutenção gerenciados pelo daemon, como o Vorteo :: Mechanic. O daemon o recria e depende dele, então ele não pode ser removido nem renomeado.",
       },
       readFailures: {
-        invalidTitle: "Não foi possível analisar paseo.json",
+        invalidTitle: "Não foi possível analisar {{file}}",
         invalidDescription: "Corrija o arquivo no disco e recarregue.",
         missingTitle: "Este host não tem este projeto",
         missingSingleHost: "O host selecionado não tem registro deste projeto.",
-        transportTitle: "Não foi possível carregar paseo.json",
+        transportTitle: "Não foi possível carregar {{file}}",
         transportFallback: "O host não respondeu.",
-        failedTitle: "Não foi possível carregar paseo.json",
+        failedTitle: "Não foi possível carregar {{file}}",
         failedDescription: "Recarregue para tentar novamente.",
       },
       worktree: {
@@ -4158,7 +4181,7 @@ export const ptBR: TranslationResources = {
           "Veja a documentação para mais detalhes e as variáveis de ambiente disponíveis para estes comandos",
         setup: "Configuração",
         setupAccessibility: "Comandos de configuração do worktree",
-        uncommittedTitle: "Faça commit das alterações no paseo.json",
+        uncommittedTitle: "Faça commit das alterações no {{file}}",
         uncommittedDescription:
           "Novos worktrees usam o script de configuração do branch base selecionado.",
         teardown: "Desmontagem",
@@ -4202,8 +4225,8 @@ export const ptBR: TranslationResources = {
       },
       writeFailures: {
         staleTitle: "Configuração alterada no disco",
-        staleDescription: "Recarregue para buscar o paseo.json mais recente antes de salvar.",
-        failedTitle: "Não foi possível salvar paseo.json",
+        staleDescription: "Recarregue para buscar o {{file}} mais recente antes de salvar.",
+        failedTitle: "Não foi possível salvar {{file}}",
         failedDescription: "Tente novamente ou recarregue a versão mais recente do disco.",
       },
       actions: {

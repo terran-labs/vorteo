@@ -14,6 +14,7 @@ import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { Tooltip, TooltipContent, TooltipText, TooltipTrigger } from "@/components/ui/tooltip";
 import { useIsCompactFormFactor } from "@/constants/layout";
+import { i18n } from "@/i18n/i18next";
 import { isNative, isWeb } from "@/constants/platform";
 import { selectPendingArchiveAgentIds, usePendingArchiveState } from "@/hooks/use-archive-agent";
 import { useReportActionError } from "@/hooks/use-action-error";
@@ -70,6 +71,7 @@ import {
   PostponedRow,
   PostponedSection,
 } from "./postponed-ui";
+import { usePromptRows, type PromptRow } from "./prompt-rows";
 import { onGlobalQuestionsExpanded, onGoToThreadFromGlobal } from "./single-slot";
 import { isSystemFaultRow, systemRowLine, type SystemRow } from "./system-rows";
 import { useOpenSystemRow, useSystemRows } from "./use-system-rows";
@@ -310,6 +312,12 @@ interface StandaloneView {
   body: ReactNode;
   /** The short tag on its thumbnail, where a question says what kind of answer it takes. */
   tag: string;
+  /** The mark its row carries, repeated on its thumbnail: the warning mark on a fault. */
+  icon?: ReactNode;
+  /** The line under its title in the thumbnail bar. */
+  railSubtitle?: string;
+  /** Extra text the search matches, beside its title. */
+  searchContext?: string;
   /** Its row in the sidebar section, with the row's extra button when it has one. */
   row: (action: ReactNode) => ReactNode;
   /** Puts it off, or brings it back when it is postponed. */
@@ -409,6 +417,7 @@ function useGlobalQuestionList(
   const systemOpen = useOpenSystemRow(system.rows, beforeNavigate);
   const openSystemRow = systemOpen.open;
   const questions = useMemo(() => collectGlobalOpenQuestions(threads), [threads]);
+  const prompts = usePromptRows();
   const openUpdate = useCallback(() => openAt?.(INSTALLATION_UPDATE_KEY), [openAt]);
   const views = useMemo(() => {
     const map = new Map<string, StandaloneView>();
@@ -428,6 +437,7 @@ function useGlobalQuestionList(
         },
         body: <InstallationUpdateItem {...update} onBeforeNavigate={beforeNavigate} />,
         tag: "Update",
+        icon: updateFailed(update) ? FAULT_ICON : undefined,
         row: (action) => (
           <InstallationUpdateRow entry={update.entry} onOpen={openUpdate} action={action} />
         ),
@@ -451,8 +461,21 @@ function useGlobalQuestionList(
         },
         body: <SystemRowItem row={row} onOpen={openSystemRow} />,
         tag: fault ? "Needs attention" : "System",
+        icon: fault ? FAULT_ICON : undefined,
         row: (action) => <SystemRowItem row={row} onOpen={openSystemRow} action={action} />,
         open: () => openSystemRow(row),
+      });
+    }
+    for (const prompt of prompts) {
+      const { key, stamp } = prompt;
+      const postponed = isKeptPostponed(marks, key, stamp);
+      map.set(key, {
+        toggle: () => toggleItemPostponed(key, stamp, postponed),
+        item: { key, kind: "prompt", title: prompt.line, fault: false, counts: true, postponed },
+        body: <PromptRowItem prompt={prompt} onBeforeOpen={beforeNavigate} card />,
+        tag: prompt.tag,
+        row: (action) => <PromptRowItem prompt={prompt} action={action} />,
+        open: prompt.onOpen,
       });
     }
     // The first one still listed as a card; what is above it draws its own line.
@@ -479,6 +502,10 @@ function useGlobalQuestionList(
         },
         body: card(true),
         tag: "Approval",
+        railSubtitle: approval.projectLabel ?? undefined,
+        searchContext: [approval.projectLabel, approval.request.name, approval.request.description]
+          .filter(Boolean)
+          .join(" "),
         // Its row is a whole card with buttons of its own, so Postpone stands with them.
         row: () => (
           <View>
@@ -490,7 +517,7 @@ function useGlobalQuestionList(
       });
     }
     return map;
-  }, [approvals, beforeNavigate, marks, openSystemRow, openUpdate, system.rows, update]);
+  }, [approvals, beforeNavigate, marks, openSystemRow, openUpdate, prompts, system.rows, update]);
   const list = useMemo(
     () =>
       buildGlobalQuestionList({
@@ -514,10 +541,13 @@ function useGlobalQuestionList(
             standalone: {
               body: view?.body ?? null,
               tag: view?.tag ?? "",
+              icon: view?.icon,
               counts: member.item.counts,
               postponed: member.item.postponed === true,
               onTogglePostponed: member.item.counts ? view?.toggle : undefined,
             },
+            railSubtitle: view?.railSubtitle,
+            searchContext: view?.searchContext,
           };
         }
         const { key, thread, question } = member.entry;
@@ -707,7 +737,6 @@ export function GlobalOpenQuestionsCard({ onBeforeNavigate }: { onBeforeNavigate
     [hasMembers, next, openNext, openModal, postponed],
   );
   if (!hasMembers) return null;
-  const onlyThreads = list.every((member) => member.source === "question");
   return (
     <>
       <GlobalCard
@@ -715,7 +744,7 @@ export function GlobalOpenQuestionsCard({ onBeforeNavigate }: { onBeforeNavigate
         title="Questions"
         icon={HEADING_ICON}
         count={count}
-        countLabel={questionsCountLabel(count, approvals.length > 0, !onlyThreads)}
+        countLabel={questionsCountLabel(count, active)}
         countTone={fault ? "attention" : undefined}
         actions={headerActions}
         testID="global-open-questions-card"
@@ -843,11 +872,23 @@ function PostponedMemberRow({
   );
 }
 
-function questionsCountLabel(count: number, approvals: boolean, installation: boolean): string {
-  if (approvals) return `${count} open questions and approvals across all threads`;
+/** The count in words, for the members it counts: what is postponed is in neither. */
+function questionsCountLabel(count: number, active: readonly GlobalListItem[]): string {
+  const others = active.flatMap((member) => (member.source === "standalone" ? [member.item] : []));
+  const faults = others.filter((item) => item.fault).length;
+  // A fault is in the count but is not a question, so the label names it apart.
+  if (faults > 0) {
+    return i18n.t("sidebar.questions.countWithFaults", {
+      count,
+      faults: i18n.t("sidebar.questions.faults", { count: faults }),
+    });
+  }
+  if (others.some((item) => item.kind === "approval")) {
+    return `${count} open questions and approvals across all threads`;
+  }
   const noun = count === 1 ? "question" : "questions";
   // An update or a system item is the installation's question, not a thread's.
-  return installation ? `${count} open ${noun}` : `${count} open ${noun} across all threads`;
+  return others.length > 0 ? `${count} open ${noun}` : `${count} open ${noun} across all threads`;
 }
 
 /**
@@ -899,6 +940,72 @@ function SystemRowItem({
 }
 
 /**
+ * A prompt as an ordinary row: pressing the line does what its main button did, and the button
+ * beside it puts it away. In the full view (`card`) both are named buttons under the line, and
+ * the view closes first so what the prompt opens is not left behind it.
+ */
+function PromptRowItem({
+  prompt,
+  onBeforeOpen,
+  action,
+  card = false,
+}: {
+  prompt: PromptRow;
+  onBeforeOpen?: () => void;
+  action?: ReactNode;
+  card?: boolean;
+}) {
+  const touch = useVortonTouch();
+  const buttonSize = touch ? "md" : "sm";
+  const { onOpen } = prompt;
+  const open = useCallback(() => {
+    onBeforeOpen?.();
+    onOpen();
+  }, [onBeforeOpen, onOpen]);
+  const rowStyle = useMemo(
+    () => [
+      styles.questionRow,
+      touch ? styles.questionRowTouch : styles.questionRowDesktop,
+      styles.questionRowHoverable,
+    ],
+    [touch],
+  );
+  if (card) {
+    return (
+      <View style={styles.promptCard} testID="global-prompt-card">
+        <Text style={styles.promptCardText}>{prompt.line}</Text>
+        <View style={styles.promptCardActions}>
+          <Button size={buttonSize} variant="outline" onPress={open}>
+            {prompt.openLabel}
+          </Button>
+          <Button size={buttonSize} variant="ghost" onPress={prompt.onDismiss}>
+            {prompt.dismissLabel}
+          </Button>
+        </View>
+      </View>
+    );
+  }
+  return (
+    <View style={rowStyle} testID="global-prompt-row">
+      <PressHighlight
+        onPress={open}
+        style={styles.questionRowMain}
+        accessibilityRole="button"
+        accessibilityLabel={`${prompt.line} ${prompt.openLabel}`}
+      >
+        <Text style={styles.questionRowText} numberOfLines={1}>
+          {prompt.line}
+        </Text>
+      </PressHighlight>
+      {action}
+      <Button size={buttonSize} variant="ghost" onPress={prompt.onDismiss}>
+        {prompt.dismissLabel}
+      </Button>
+    </View>
+  );
+}
+
+/**
  * The installation's update as an ordinary row: one line that opens the full view, where its
  * release notes and decisions are. Installing restarts the Host, so the row itself decides
  * nothing.
@@ -939,6 +1046,11 @@ function InstallationUpdateRow({
       {entry.kind === "progress" ? (
         <View aria-hidden importantForAccessibility="no-hide-descendants">
           <ThemedSpinner size={14} uniProps={mutedIcon} />
+        </View>
+      ) : null}
+      {entry.kind === "notice" && entry.upgrade.status === "failed" ? (
+        <View aria-hidden importantForAccessibility="no-hide-descendants">
+          {FAULT_ICON}
         </View>
       ) : null}
     </View>
@@ -1147,6 +1259,9 @@ const styles = StyleSheet.create((theme) => ({
     paddingBottom: theme.spacing[1],
   },
   questionRowText: { color: theme.colors.foreground, fontSize: theme.fontSize.sm },
+  promptCard: { gap: theme.spacing[3], padding: theme.spacing[4] },
+  promptCardText: { color: theme.colors.foreground, fontSize: theme.fontSize.base },
+  promptCardActions: { flexDirection: "row", alignItems: "center", gap: theme.spacing[2] },
   // Matches `projectIconActionButton` in sidebar-workspace-list.tsx (24x24 desktop, 44x44 touch).
   expandActionButton: {
     borderRadius: theme.borderRadius.md,

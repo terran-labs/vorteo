@@ -6,7 +6,9 @@ import {
   readAutoAnswerSetting,
   type AutoAnswerSetting,
   type AutoAnswerVerdict,
+  removalCheckKind,
 } from "./auto-answer.js";
+import { activeDeleteCheckOff, DELETE_CHECK_MODE } from "../../delete-check.js";
 import { getProviderProbeCwd } from "../../../../utils/provider-probe-cwd.js";
 import {
   isPrivateAcceptanceNativeSession,
@@ -224,6 +226,7 @@ import {
   type ImportableProviderSession,
   type ImportProviderSessionContext,
   type ImportProviderSessionInput,
+  type DeleteCheckOff,
   type ImportHoldLifted,
   type ListImportableSessionsOptions,
   type NativeSessionLocation,
@@ -3089,6 +3092,8 @@ class ClaudeContextUsageState {
 
 class ClaudeAgentSession implements AgentSession {
   readonly provider = "claude" as const;
+  /** Claude reports each message it starts or cancels, so an accepted steer can be confirmed. */
+  readonly reportsSteerSettlement = true;
   readonly capabilities = CLAUDE_CAPABILITIES;
 
   private readonly config: ClaudeAgentConfig;
@@ -3126,6 +3131,15 @@ class ClaudeAgentSession implements AgentSession {
    * let them escape the adapter boundary.
    */
   private readonly unstartedMessageUuids = new Set<string>();
+  /**
+   * Steers whose caller asked to hear what became of them, by SDK message UUID. The value is the
+   * caller's own message ID, the only name that leaves the adapter.
+   */
+  private readonly settlementClientIds = new Map<string, string>();
+  /** The owner's mark, as the manager last told this session. Never read from the configuration. */
+  private deleteCheckOff: DeleteCheckOff | null = null;
+  /** Set while a close asks Claude to give back the messages it has not read. */
+  private takingBackUnread = false;
   /** Human steers whose text has not reached Claude yet and therefore supersede blocking cards. */
   private readonly permissionClearingSteerUuids = new Set<string>();
   private claudeSessionId: string | null;
@@ -3312,6 +3326,17 @@ class ClaudeAgentSession implements AgentSession {
   liftImportHold(lifted: ImportHoldLifted): void {
     delete this.config.importHold;
     this.config.importHoldLifted = lifted;
+  }
+
+  async setDeleteCheckOff(mark: DeleteCheckOff | null): Promise<void> {
+    if (mark && this.currentMode !== DELETE_CHECK_MODE)
+      throw new Error("The delete check can be off only in Bypass mode.");
+    this.deleteCheckOff = mark;
+  }
+
+  /** Any other mode ends the owner's mark; a later return to Bypass is the ordinary one. */
+  private endDeleteCheckOffOutsideBypass(): void {
+    if (this.currentMode !== DELETE_CHECK_MODE) this.deleteCheckOff = null;
   }
 
   get id(): string | null {
@@ -3528,7 +3553,16 @@ class ClaudeAgentSession implements AgentSession {
       return { status: "unavailable" };
     }
     this.enqueueSteer(input, message, options.clearPendingPermissions === true);
+    this.rememberSettlementRequest(message.uuid, options);
     return { status: "accepted", ...(message.uuid ? { providerMessageId: message.uuid } : {}) };
+  }
+
+  private rememberSettlementRequest(
+    uuid: string | undefined,
+    options: SteerActiveTurnOptions,
+  ): void {
+    if (uuid && options.reportSettlement && options.clientMessageId)
+      this.settlementClientIds.set(uuid, options.clientMessageId);
   }
 
   private enqueueSteer(
@@ -3646,6 +3680,7 @@ class ClaudeAgentSession implements AgentSession {
       this.planResumeMode = normalized;
     }
     this.currentMode = normalized;
+    this.endDeleteCheckOffOutsideBypass();
   }
 
   async setModel(modelId: string | null): Promise<void> {
@@ -4006,6 +4041,7 @@ class ClaudeAgentSession implements AgentSession {
     // Close admission and capture exact ownership before the query pump or SDK
     // callbacks can detach these handles during asynchronous cleanup.
     this.closed = true;
+    this.takingBackUnread = runtime.query !== null && this.unstartedMessageUuids.size > 0;
     this.closePromise = Promise.resolve().then(() => this.closeSession(runtime));
     return this.closePromise;
   }
@@ -4027,6 +4063,15 @@ class ClaudeAgentSession implements AgentSession {
     this.closed = true;
     // Nothing below may end the CLI while its account is mid-renewal.
     await this.waitForRenewalBeforeStop();
+    // Take back messages Claude has not read while it can still answer and the sender still
+    // listens, so a queued answer returns to its queue instead of becoming unconfirmed.
+    if (runtime.query)
+      await this.awaitWithTimeout(
+        this.withdrawUnstartedMessages(runtime.query),
+        "close withdraw unread messages",
+        1_000,
+      );
+    this.takingBackUnread = false;
     // Observe native failure immediately, even when history never settles. History
     // still gates replay-state cleanup, so close can remain pending after child exit.
     await Promise.all([
@@ -4553,6 +4598,7 @@ class ClaudeAgentSession implements AgentSession {
     this.query = null;
     this.reviewHandshake = null;
     this.input = null;
+    this.forgetUnsettledSteers();
     this.queryPumpPromise = null;
     this.queryRestartNeeded = false;
     // Ending the input retires the process on purpose. Detach first so its
@@ -5628,6 +5674,7 @@ class ClaudeAgentSession implements AgentSession {
     // failing against a dead transport forever.
     this.query = null;
     this.input = null;
+    this.forgetUnsettledSteers();
     this.dispatchEvents([
       this.buildTurnFailedEvent(
         `Claude stopped unexpectedly (${signal ? `signal ${signal}` : `exit code ${code ?? "unknown"}`}). Any background shells, monitors or other work it had running were terminated with it.`,
@@ -5730,19 +5777,25 @@ class ClaudeAgentSession implements AgentSession {
       );
     };
     // Leaving the pump makes the SDK end the CLI, so a closed or retired query waits here too.
-    const leavePump = async (): Promise<true> => {
+    const leavePump = async (message: SDKMessage): Promise<boolean> => {
+      // A close still waiting for Claude's answer about unread messages needs the connection, and
+      // Claude's own report of what became of them may arrive first.
+      if (this.takingBackUnread && this.query === activeQuery) {
+        this.forgetStartedMessage(message);
+        return false;
+      }
       await this.waitForRenewalBeforeStop();
       return true;
     };
     const handlePumpedMessage = async (message: SDKMessage): Promise<boolean> => {
-      if (!this.ownsQuery(activeQuery)) return leavePump();
+      if (!this.ownsQuery(activeQuery)) return leavePump(message);
       this.processingSdkMessages++;
       try {
         this.runtimeSafety.observe(message);
         logRawMessage(message);
         consecutiveInterruptAbortRecoveries = 0;
         if (await this.handleMissingResumedConversation(message, activeQuery)) return true;
-        if (!this.ownsQuery(activeQuery)) return leavePump();
+        if (!this.ownsQuery(activeQuery)) return leavePump(message);
         await this.routeSdkMessageFromPump(message);
         return false;
       } finally {
@@ -5791,6 +5844,7 @@ class ClaudeAgentSession implements AgentSession {
       if (this.query === activeQuery) {
         this.query = null;
         this.input = null;
+        this.forgetUnsettledSteers();
       }
     }
   }
@@ -6030,6 +6084,7 @@ class ClaudeAgentSession implements AgentSession {
     if (this.query === activeQuery) {
       this.query = null;
       this.input = null;
+      this.forgetUnsettledSteers();
     }
     this.persistence = null;
     this.persistedHistory = [];
@@ -6106,7 +6161,10 @@ class ClaudeAgentSession implements AgentSession {
     let withdrewAll = true;
     for (const uuid of uuids) {
       try {
-        if (!(await cancelAsyncMessage.call(query, uuid))) withdrewAll = false;
+        // A message Claude would not give back was already dequeued; its own lifecycle frame
+        // says what became of it.
+        if (await cancelAsyncMessage.call(query, uuid)) this.settleSteer(uuid, "withdrawn");
+        else withdrewAll = false;
       } catch (error) {
         withdrewAll = false;
         this.logger.warn({ err: error }, "Failed to withdraw a queued Claude message");
@@ -6210,6 +6268,28 @@ class ClaudeAgentSession implements AgentSession {
     if (!lifecycle || lifecycle.state === "queued") return;
     this.unstartedMessageUuids.delete(lifecycle.commandUuid);
     this.permissionClearingSteerUuids.delete(lifecycle.commandUuid);
+    // "completed" without an earlier "started" still means Claude took the message.
+    this.settleSteer(
+      lifecycle.commandUuid,
+      lifecycle.state === "cancelled" ? "withdrawn" : "started",
+    );
+  }
+
+  /**
+   * The CLI that held these steers is gone, so no report can come and nothing is left to
+   * withdraw. Only steers: a new turn may already have added its own prompt.
+   */
+  private forgetUnsettledSteers(): void {
+    for (const uuid of this.settlementClientIds.keys()) this.unstartedMessageUuids.delete(uuid);
+    this.settlementClientIds.clear();
+  }
+
+  /** Tell the caller that asked what became of its steer, once. */
+  private settleSteer(uuid: string, outcome: "started" | "withdrawn"): void {
+    const clientMessageId = this.settlementClientIds.get(uuid);
+    if (!clientMessageId) return;
+    this.settlementClientIds.delete(uuid);
+    this.pushEvent({ type: "steer_settled", provider: "claude", clientMessageId, outcome });
   }
 
   private appendTaskStateEvent(message: SDKMessage, events: AgentStreamEvent[]): void {
@@ -6790,6 +6870,7 @@ class ClaudeAgentSession implements AgentSession {
     }
     const changed = this.currentMode !== mode;
     this.currentMode = mode;
+    this.endDeleteCheckOffOutsideBypass();
     if (mode !== "plan") {
       this.planResumeMode = mode;
     }
@@ -6864,10 +6945,10 @@ class ClaudeAgentSession implements AgentSession {
     );
     const reason = kind === "tool" ? describeClaudePermissionReason(options) : undefined;
     // Await only when an automatic answer may apply, so an ordinary request is raised at once.
-    const verdict =
-      kind === "tool" ? this.scanForAutoAnswer(toolName, input, options, metadata) : null;
-    if (verdict?.answer) {
-      const automatic = await this.answerOrNoteBound(verdict, input, options, metadata);
+    const pending =
+      kind === "tool" ? this.answerToolPrompt(toolName, input, options, metadata) : null;
+    if (pending) {
+      const automatic = await pending;
       if (automatic) return automatic;
     }
     const toolDetail =
@@ -6954,6 +7035,69 @@ class ClaudeAgentSession implements AgentSession {
       });
     });
   };
+
+  /** An automatic answer to a tool prompt, or null at once when none can apply. */
+  private answerToolPrompt(
+    toolName: string,
+    input: Record<string, unknown>,
+    options: Parameters<CanUseTool>[2],
+    metadata: AgentMetadata,
+  ): PermissionResult | Promise<PermissionResult | null> | null {
+    const unchecked = this.answerWithoutDeleteCheck(toolName, input, options);
+    if (unchecked) return unchecked;
+    const verdict = this.scanForAutoAnswer(toolName, input, options, metadata);
+    return verdict?.answer ? this.answerOrNoteBound(verdict, input, options, metadata) : null;
+  }
+
+  /**
+   * Answers the removal check's prompt in a thread whose delete check the owner turned off, whatever
+   * the command deletes. Null to go on as usual: questions and plans never come here, and an ask
+   * rule of the owner's, any prompt that does not say it is that check, a cancelled call or a newer
+   * owner message still decide as they do without the mark. Each answer leaves a log line and a note
+   * in the conversation.
+   */
+  private answerWithoutDeleteCheck(
+    toolName: string,
+    input: Record<string, unknown>,
+    options: Parameters<CanUseTool>[2],
+  ): PermissionResult | null {
+    const mark = activeDeleteCheckOff(
+      { deleteCheckOff: this.deleteCheckOff ?? undefined },
+      { id: this.agentId, modeId: this.currentMode },
+    );
+    const kind = mark ? removalCheckKind(options) : null;
+    if (!mark || !kind || options.signal?.aborted) return null;
+    if (this.permissionClearingSteerUuids.size > 0) return null;
+    const command = typeof input.command === "string" ? input.command : JSON.stringify(input);
+    const answeredAt = new Date().toISOString();
+    // The command and Claude Code's reason may name private paths or hold secrets, so the log keeps
+    // only the kind of reason and the command's digest and length.
+    this.logger.info(
+      {
+        toolUseId: options.toolUseID,
+        toolName,
+        reason: kind,
+        commandSha256: createHash("sha256").update(command).digest("hex"),
+        commandLength: command.length,
+        deleteCheckOffSince: mark.at,
+        answeredAt,
+      },
+      "Approved without a delete check: the owner turned it off for this thread",
+    );
+    this.enqueueTimeline({
+      type: "notification",
+      level: "info",
+      message: "Approved without a delete check: you turned it off for this thread.",
+      details: [
+        `Tool: ${toolName}`,
+        `Reason from Claude Code: ${options.decisionReason}`,
+        `Time: ${answeredAt}`,
+        "Command:",
+        command,
+      ].join("\n"),
+    });
+    return { behavior: "allow", updatedInput: input };
+  }
 
   /** Scans a tool request for the automatic answer, recording a delete it finds for the card. */
   private scanForAutoAnswer(

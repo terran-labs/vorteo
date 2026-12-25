@@ -8,6 +8,7 @@ const tree = {
     redwood: { id: "redwood", name: "Redwood Homes", parentId: null, createdAt: "" },
     permits: { id: "permits", name: "Permits", parentId: "redwood", createdAt: "" },
   },
+  folderPlacesByServer: {},
   folderPlaces: {
     permits: { serverId: "demo", path: "/projects/gone" },
     redwood: { serverId: "demo", path: "/projects/gone" },

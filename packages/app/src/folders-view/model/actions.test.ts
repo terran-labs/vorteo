@@ -7,6 +7,7 @@ import {
   type SidebarStatePatch,
 } from "@getpaseo/protocol/sidebar-state";
 import { createFolderSidebarActions, setAllFoldersCollapsedPatch, type ThreadRef } from "./actions";
+import { folderPlacesOf } from "./folder-places";
 import {
   buildFolderTree,
   flattenFolderTree,
@@ -124,6 +125,18 @@ test("moving, removing and re-filing keep every folder and thread, through the H
   expect(actions.setFolderPinned({ folderId: jobs, pinned: true })).toBe(true);
   expect(actions.setFolderPinned({ folderId: jobs, pinned: true })).toBe(false);
   expect(actions.setFolderPlace(jobs, { serverId: "host", path: "/work/jobs" })).toBe(true);
+  // The first machine stays where an older app reads it; a second one is stored beside it.
+  expect(actions.setFolderPlaces(jobs, { laptop: "/home/jobs" })).toBe(true);
+  expect(state().folderPlaces).toEqual({ [jobs]: { serverId: "host", path: "/work/jobs" } });
+  expect(state().folderPlacesByServer).toEqual({ [jobs]: { laptop: { path: "/home/jobs" } } });
+  // Clearing the first machine leaves the other one, and clearing the folder's place takes all.
+  expect(actions.setFolderPlaces(jobs, { host: null })).toBe(true);
+  expect(folderPlacesOf(readTreeState(state()), jobs)).toEqual([
+    { serverId: "laptop", path: "/home/jobs" },
+  ]);
+  expect(actions.setFolderPlace(jobs, null)).toBe(true);
+  expect(folderPlacesOf(readTreeState(state()), jobs)).toEqual([]);
+  expect(actions.setFolderPlaces(jobs, { host: "/work/jobs", laptop: "/home/jobs" })).toBe(true);
   expect(actions.renameFolder(jobs, "  ")).toBe(false);
   expect(actions.removeFolder(jobs)).toBe(true);
   // A removed folder's pin and place go with it.

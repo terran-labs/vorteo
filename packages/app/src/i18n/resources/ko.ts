@@ -1,9 +1,15 @@
+import { flowBoard } from "./flow-board/ko";
+import { flowChat } from "./flow-chat/ko";
+import { graphFlows } from "./graph-flows/ko";
 import { previewStatus } from "./preview-status";
 import { en, type TranslationResources } from "./en";
 import { pluginSettings } from "./plugin-settings";
 
 export const ko: TranslationResources = {
   previewStatus: previewStatus.ko,
+  flowBoard,
+  flowChat,
+  graphFlows,
   projectFactory: {
     ...en.projectFactory,
     lean: {
@@ -288,6 +294,21 @@ export const ko: TranslationResources = {
       title: "모드",
       searchPlaceholder: "모드 검색...",
       selectWithValue: "에이전트 모드 선택 ({{value}})",
+    },
+    deleteCheck: {
+      bypass: "묻지 않고 명령을 실행합니다. 위험해 보이는 삭제에서는 멈춥니다.",
+      label: "Bypass, 삭제 확인 없음",
+      description: "폴더 전체나 홈 폴더를 삭제하는 명령까지 모든 명령을 묻지 않고 실행합니다.",
+      disconnected: "이 호스트가 연결되어 있지 않습니다. 연결되면 다시 시도하세요.",
+      confirm: {
+        title: "삭제 확인을 끌까요?",
+        risk: "이 스레드는 모든 명령을 묻지 않고 실행합니다. 홈 폴더를 포함해 폴더 전체를 삭제하는 명령도 포함됩니다. 삭제한 내용은 되돌릴 수 없을 수 있습니다.",
+        questions: "질문, 계획 승인, 항상 묻도록 설정한 명령은 계속 사용자에게 전달됩니다.",
+        scope: "이 스레드만 바뀝니다. 이 스레드가 시작하는 에이전트는 일반 Bypass를 사용합니다.",
+        until:
+          "이 스레드의 모드, 프로필 또는 제공자를 바꿀 때까지 다시 시작한 후에도 확인은 꺼진 상태로 유지됩니다.",
+        action: "삭제 확인 끄기",
+      },
     },
     hints: {
       thinking: "사고 모드",
@@ -4062,13 +4083,13 @@ export const ko: TranslationResources = {
           "이 프로젝트는 이 Vorteo 설치를 발전시키기 위한 곳입니다. 설치를 빌드한 체크아웃을 기반으로 하며, Vorteo :: Mechanic처럼 데몬이 관리하는 유지 관리 워크스페이스도 담고 있습니다. 데몬이 다시 만들고 의존하므로 제거하거나 이름을 바꿀 수 없습니다.",
       },
       readFailures: {
-        invalidTitle: "paseo.json을 파싱할 수 없습니다",
+        invalidTitle: "{{file}}을 파싱할 수 없습니다",
         invalidDescription: "디스크의 파일을 수정한 후 다시 로드하세요.",
         missingTitle: "이 호스트에는 이 프로젝트가 없습니다",
         missingSingleHost: "선택한 호스트에 이 프로젝트의 기록이 없습니다.",
-        transportTitle: "paseo.json을 불러올 수 없습니다",
+        transportTitle: "{{file}}을 불러올 수 없습니다",
         transportFallback: "호스트가 응답하지 않았습니다.",
-        failedTitle: "paseo.json을 불러올 수 없습니다",
+        failedTitle: "{{file}}을 불러올 수 없습니다",
         failedDescription: "다시 로드하여 재시도하세요.",
       },
       worktree: {
@@ -4078,7 +4099,7 @@ export const ko: TranslationResources = {
         docsTooltip: "자세한 내용과 이 명령에 사용할 수 있는 환경 변수는 문서를 참조하세요",
         setup: "설정",
         setupAccessibility: "워크트리 설정 명령",
-        uncommittedTitle: "paseo.json 변경 사항을 커밋하세요",
+        uncommittedTitle: "{{file}} 변경 사항을 커밋하세요",
         uncommittedDescription: "새 워크트리는 선택한 기본 브랜치의 설정 스크립트를 사용합니다.",
         teardown: "정리",
         teardownAccessibility: "워크트리 정리 명령",
@@ -4122,8 +4143,8 @@ export const ko: TranslationResources = {
       },
       writeFailures: {
         staleTitle: "디스크에서 구성이 변경되었습니다",
-        staleDescription: "저장하기 전에 다시 로드하여 최신 paseo.json을 가져오세요.",
-        failedTitle: "paseo.json을 저장할 수 없습니다",
+        staleDescription: "저장하기 전에 다시 로드하여 최신 {{file}}을 가져오세요.",
+        failedTitle: "{{file}}을 저장할 수 없습니다",
         failedDescription: "다시 시도하거나 디스크에서 최신 버전을 다시 로드하세요.",
       },
       actions: {

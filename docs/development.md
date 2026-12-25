@@ -544,6 +544,31 @@ exact ref also resolves through its stored branch name.
 
 Worktrees inherit committed Git state only; uncommitted source-checkout changes are not copied.
 
+## Project config file name
+
+A directory's settings file is `vorteo.json`. Upstream Paseo's `paseo.json` keeps working, so a
+repository shared with Paseo users needs no change.
+
+- **Reading.** `vorteo.json` is used when it exists, otherwise `paseo.json`. They are never
+  merged: when both exist, `vorteo.json` wins whole. The local pair follows the same rule:
+  `vorteo.local.json`, otherwise `paseo.local.json`.
+- **Writing.** The settings editor saves to the file it read and creates `vorteo.json` when
+  neither exists. Vorteo never renames, deletes or rewrites an existing `paseo.json` on its own.
+- **Changes on disk.** The daemon's cache and the stale-save check follow the file in use. A
+  `vorteo.json` that appears beside a `paseo.json` is picked up on the next read, and a save
+  based on the earlier read is refused as stale.
+- **One resolver.** `packages/server/src/utils/paseo-config-file.ts` decides the name for every
+  daemon reader and writer, including the copy seeded into a new worktree and the committed-setup
+  comparison. The copy is made only when the worktree checked out neither file, so an uncommitted
+  `vorteo.json` never overrides a committed `paseo.json` there. Internal names such as `PaseoConfig` keep upstream's spelling. The preview helper
+  and broker in `docker/tailscale` apply the same rule; the helper still creates
+  `paseo.local.json` when no local file exists, because every daemon reads that name.
+- **Wire.** `read_project_config_response` carries an optional `configFileName` naming the file
+  in use, or the one a first save would create. Older daemons omit it.
+
+The sections below say `paseo.json` and `paseo.local.json`; each applies to whichever file of
+the pair is in use. This repository keeps its own `paseo.json`.
+
 ## paseo.json service scripts
 
 `paseo.local.json` holds machine-local overrides and is ignored by Git. The daemon merges each of

@@ -1,4 +1,4 @@
-import { bypassApprovalSetting } from "./providers/claude/bypass-approvals.js";
+import { bypassApprovalSetting } from "./bypass-approvals.js";
 import path from "node:path";
 import { getProviderProbeCwd } from "../../utils/provider-probe-cwd.js";
 import type { Logger } from "pino";
@@ -604,6 +604,16 @@ function forwardSkillRefresh(inner: AgentSession): AgentSession["refreshSkills"]
   return inner.refreshSkills?.bind(inner);
 }
 
+/** What only the owner sets on a thread. */
+function forwardOwnerMarks(
+  inner: AgentSession,
+): Pick<ForwardedAgentSession, "liftImportHold" | "setDeleteCheckOff"> {
+  return {
+    liftImportHold: inner.liftImportHold?.bind(inner),
+    setDeleteCheckOff: inner.setDeleteCheckOff?.bind(inner),
+  };
+}
+
 // Every session member must cross this boundary, including optional capabilities.
 type ForwardedAgentSession = { [K in keyof Required<AgentSession>]: AgentSession[K] };
 
@@ -651,6 +661,9 @@ export function wrapSessionProvider(provider: AgentProvider, inner: AgentSession
     get ambiguousSteerAcknowledgement() {
       return inner.ambiguousSteerAcknowledgement;
     },
+    get reportsSteerSettlement() {
+      return inner.reportsSteerSettlement;
+    },
     closeIfIdle: inner.closeIfIdle?.bind(inner),
     isDurablyHosted: inner.isDurablyHosted?.bind(inner),
     get hostedStatus() {
@@ -665,7 +678,7 @@ export function wrapSessionProvider(provider: AgentProvider, inner: AgentSession
     setModel: inner.setModel?.bind(inner),
     setThinkingOption: inner.setThinkingOption?.bind(inner),
     setFeature: inner.setFeature?.bind(inner),
-    liftImportHold: inner.liftImportHold?.bind(inner),
+    ...forwardOwnerMarks(inner),
     revertConversation: inner.revertConversation?.bind(inner),
     revertFiles: inner.revertFiles?.bind(inner),
     revertBoth: inner.revertBoth?.bind(inner),
