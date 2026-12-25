@@ -26,6 +26,7 @@ import { ArtifactLinkProvider } from "@/previews/inline-artifact";
 import { filledHoverStyle, hoverStyle } from "@/styles/hover";
 import type { Theme } from "@/styles/theme";
 import { navigateToAgent } from "@/utils/navigate-to-agent";
+import { onOneLine } from "@/utils/one-line";
 import type { AgentQuestion } from "@getpaseo/protocol/agent-questions";
 import { openConversationTarget } from "./conversation-target";
 import { ExpandedOpenQuestionsModal, type ExpandedQuestionEntry } from "./expanded-modal";
@@ -43,6 +44,7 @@ import {
   type QuestionHostInput,
   type ThreadApproval,
   type ThreadQuestions,
+  visibleText,
 } from "./global-model";
 import {
   InstallationUpdateItem,
@@ -413,16 +415,23 @@ function useGlobalQuestionList(
     }
     approvals.forEach((approval, index) => {
       const key = `approval:${approval.key}`;
-      const card = (
+      // `first` leaves out the line above: only a later row in the section has one above it.
+      const card = (first: boolean) => (
         <ArtifactLinkProvider serverId={approval.serverId} agentId={approval.agentId} lazy>
-          <ApprovalItem approval={approval} first={index === 0} onBeforeNavigate={beforeNavigate} />
+          <ApprovalItem approval={approval} first={first} onBeforeNavigate={beforeNavigate} />
         </ArtifactLinkProvider>
       );
       map.set(key, {
-        item: { key, kind: "approval", title: approval.threadTitle, fault: false, counts: true },
-        body: card,
+        item: {
+          key,
+          kind: "approval",
+          title: onOneLine(visibleText(approval.threadTitle)),
+          fault: false,
+          counts: true,
+        },
+        body: card(true),
         tag: "Approval",
-        row: card,
+        row: card(index === 0),
         open: () => openApprovalInThread(approval, beforeNavigate),
       });
     });
@@ -448,7 +457,11 @@ function useGlobalQuestionList(
             question: standInQuestion(member.item),
             tasks: NO_TASKS,
             readOnly: true,
-            standalone: { body: view?.body ?? null, tag: view?.tag ?? "" },
+            standalone: {
+              body: view?.body ?? null,
+              tag: view?.tag ?? "",
+              counts: member.item.counts,
+            },
           };
         }
         const { key, thread, question } = member.entry;
@@ -480,7 +493,8 @@ function useGlobalQuestionList(
     [beforeNavigate, list, views],
   );
   const next = useMemo<NextTarget | null>(() => {
-    const first = list[0];
+    // An install in progress waits for nothing, so Next passes it over.
+    const first = list.find((member) => member.source === "question" || member.item.counts);
     if (!first) return null;
     if (first.source === "question") {
       const { thread, question } = first.entry;

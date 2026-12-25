@@ -86,8 +86,14 @@ export interface ExpandedQuestionEntry {
    * A member no thread asked, such as the installation's update or a System item. It keeps its
    * place in the outline, the pager and the search like any question, with `question` standing in
    * for its title; `body` is its card and `tag` what its thumbnail says instead of an answer kind.
+   * `counts` is false while it waits for nothing, such as an install in progress.
    */
-  standalone?: { body: ReactNode; tag: string };
+  standalone?: { body: ReactNode; tag: string; counts: boolean };
+}
+
+/** How many entries wait for the owner. */
+function waitingCount(entries: readonly ExpandedQuestionEntry[]): number {
+  return entries.filter((entry) => entry.standalone?.counts !== false).length;
 }
 
 type FilterBucket = "all" | "media" | "choice" | "multi" | "confirm" | "text" | "timed";
@@ -537,7 +543,7 @@ export function computeExpandedQuestionsSubtitle({
 }): string {
   const bucketCounts = computeBucketCounts(entries);
   const parts: string[] = [];
-  const totalWaiting = entries.length + leadingCount;
+  const totalWaiting = waitingCount(entries) + leadingCount;
   parts.push(`${totalWaiting} waiting`);
   if (bucketCounts.media > 0) parts.push(`${bucketCounts.media} with previews`);
   if (bucketCounts.timed > 0) parts.push(`${bucketCounts.timed} timed`);
@@ -1004,6 +1010,7 @@ export function ExpandedOpenQuestionsModal({
   // One row: the counts sit beside the title, the chips fill the middle on a wide window, and
   // search is an icon until it is wanted. With one question there is nothing to search or filter.
   const searchable = entries.length > 1;
+  const waiting = waitingCount(entries) + leadingCount;
   const inlineChips = !compact && filter.hasFilters ? filter.strip() : null;
   const header = useMemo(
     () => ({
@@ -1011,7 +1018,7 @@ export function ExpandedOpenQuestionsModal({
       leading: MODAL_ICON,
       // A phone's row has room for the name and one count; the cards carry the rest.
       title: compact ? "Questions" : title,
-      subtitle: compact ? `${entries.length + leadingCount} waiting` : subtitleText,
+      subtitle: compact ? `${waiting} waiting` : subtitleText,
       ...(inlineChips ? { inline: inlineChips } : {}),
       ...(headerActions ? { actions: headerActions } : {}),
       ...(searchable
@@ -1027,15 +1034,14 @@ export function ExpandedOpenQuestionsModal({
     }),
     [
       compact,
-      entries.length,
       filterResetKey,
       headerActions,
       inlineChips,
-      leadingCount,
       searchable,
       subtitleText,
       testID,
       title,
+      waiting,
     ],
   );
 
