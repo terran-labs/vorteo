@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import type { SavedGraph } from "../graph/schema.js";
 import type { Move } from "../record/moves.js";
 import { createRunRecordStore, RunNotFoundError } from "../record/store.js";
@@ -11,6 +12,7 @@ import {
 } from "./follow.js";
 import { createPracticeLog, type PracticeEntry, type PracticeResult } from "./log.js";
 import {
+  checkEntries,
   emptyHistory,
   isAbout,
   reportOf,
@@ -131,11 +133,12 @@ export function createPracticeRecorder<Sighting>(
   let tail = Promise.resolve();
 
   /** Reads all of the log, and throws when any of it is damaged or out of its place. */
-  async function readLog(): Promise<{ entries: PracticeEntry[]; told: PracticeHistory }> {
-    const entries = await log.load();
-    const told = emptyHistory();
-    for (const entry of entries) takeEntry(told, entry);
-    return { entries, told };
+  function readLog(): Promise<{ entries: PracticeEntry[]; told: PracticeHistory }> {
+    return log.load((entries) => {
+      const told = emptyHistory();
+      for (const entry of entries) takeEntry(told, entry);
+      return { entries, told };
+    });
   }
 
   async function known(): Promise<PracticeHistory> {
@@ -150,9 +153,10 @@ export function createPracticeRecorder<Sighting>(
     return history;
   }
 
-  /** Written first and only then believed. */
+  /** Checked, then written, and only then believed. */
   async function write(entries: PracticeEntry[]): Promise<void> {
     const all = await known();
+    checkEntries(all, entries);
     await log.append(entries);
     for (const entry of entries) takeEntry(all, entry);
     if (entries.length) options.onWritten?.();
@@ -207,9 +211,11 @@ export function createPracticeRecorder<Sighting>(
     const { runId, at, issue, graph } = run.began;
     let written: number;
     try {
+      await log.refuseLinks();
       written = (await records.read(runId)).moves.length;
     } catch (error) {
       if (!(error instanceof RunNotFoundError)) throw error;
+      await log.refuseLinks();
       await records.create({
         format: 1,
         runId,
@@ -225,8 +231,10 @@ export function createPracticeRecorder<Sighting>(
       });
       written = 0;
     }
-    for (const { n: _n, at: _at, ...body } of moves.slice(written))
+    for (const { n: _n, at: _at, ...body } of moves.slice(written)) {
+      await log.refuseLinks();
       await records.append(runId, body);
+    }
   }
 
   async function makeRoom(): Promise<void> {
@@ -239,6 +247,7 @@ export function createPracticeRecorder<Sighting>(
     all.concluded = all.concluded.filter(({ began }) => !gone.has(began.runId));
     for (const runId of gone) {
       all.runs.delete(runId);
+      await log.refuseLinks();
       await records.remove(runId);
     }
   }
@@ -248,7 +257,8 @@ export function createPracticeRecorder<Sighting>(
     { graph, setAt: chosenAt }: PracticeChoice,
   ): Promise<PracticeRun | null> {
     if (begins === "not-yet") return null;
-    const runId = `issue-${issue}-${Date.parse(at).toString(36)}`;
+    // The time alone is not enough: an issue may be given back and claimed within a millisecond.
+    const runId = `issue-${issue}-${Date.parse(at).toString(36)}-${randomBytes(4).toString("hex")}`;
     const about = { at, runId, repository, issue, claim };
     await write([{ entry: "began", ...about, graph, chosenAt, rules: rules.version }]);
     await makeRoom();
@@ -394,9 +404,17 @@ export function createPracticeRecorder<Sighting>(
     onProblem(error);
   }
 
+  /**
+   * Every turn begins with this. What is in memory counts only while the log is still the file it
+   * came from; otherwise all of it is read and checked again.
+   */
+  async function recall(): Promise<void> {
+    if (!(await log.isAsLeft())) forget();
+  }
+
   /** Does something after everything seen so far, for whoever waits for its answer. */
   function inTurn<Result>(work: () => Promise<Result>): Promise<Result> {
-    const done = tail.then(work);
+    const done = tail.then(recall).then(work);
     tail = done.then(() => undefined, forget);
     return done;
   }
@@ -430,6 +448,7 @@ export function createPracticeRecorder<Sighting>(
         lastSeen.set(issue, looks);
         waiting += 1;
         tail = tail
+          .then(recall)
           .then(() => take(seen))
           .catch((error: unknown) => failed(issue, error))
           .finally(() => {
@@ -452,6 +471,7 @@ export function createPracticeRecorder<Sighting>(
         const choice = await chosenNow(now().toISOString());
         const subject = choice && { graph: choice.graph, rules: rules.version };
         if (subject) await prove(subject);
+        if (!(await log.isAsLeft())) throw new Error("The practice log changed meanwhile.");
         return reportOf(await known(), { subject, paths: rules.paths, proven });
       }),
     settled: () => tail,

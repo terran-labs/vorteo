@@ -1,11 +1,23 @@
-import { mkdir, mkdtemp, readdir, rm, symlink, writeFile } from "node:fs/promises";
+import {
+  appendFile,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rename,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { graphSchema, type GraphItem } from "../graph/schema.js";
 import { createRunRecordStore } from "../record/store.js";
 import type { Deed } from "./follow.js";
+import type { PracticeEntry } from "./log.js";
 import { createPracticeRecorder, type PracticeChoice, type PracticeRules } from "./recorder.js";
+import { checkEntries, emptyHistory, takeEntry } from "./report.js";
 
 /** What a made-up worker shows: everything it has done so far, and whether it is finished. */
 interface Seen {
@@ -101,7 +113,7 @@ function open({
     clock += 60_000;
     recorder.see({ issue, at: new Date(clock).toISOString(), done, over });
   };
-  return { ...recorder, see, choose, problems };
+  return { ...recorder, recorder, see, choose, problems };
 }
 
 const BUILT: Seen["done"] = [["Build", "done"]];
@@ -213,10 +225,13 @@ function issuesUpTo(last: number): number[] {
   return Array.from({ length: last }, (_, index) => index + 1);
 }
 
+function textOf(lines: Line[]): string {
+  return lines.map((line) => `${JSON.stringify(line)}\n`).join("");
+}
+const logFile = () => path.join(home, "project", "comparisons.jsonl");
 async function writeLog(lines: Line[]): Promise<void> {
   await mkdir(path.join(home, "project"), { recursive: true });
-  const text = lines.map((line) => `${JSON.stringify(line)}\n`).join("");
-  await writeFile(path.join(home, "project", "comparisons.jsonl"), text);
+  await writeFile(logFile(), textOf(lines));
 }
 
 // The first issue took the longest, and by then the clock had been set back.
@@ -361,4 +376,91 @@ it.each([
     [2, "matched"],
     [1, "not-compared"],
   ]);
+});
+
+it.each(["graph-practice", "graph-practice/project", "graph-practice/project/runs"])(
+  "writes nothing through a link that took the place of %s, even with nothing new to tell",
+  async (place) => {
+    const practice = open({ directory: path.join(home, "graph-practice", "project") });
+    practice.see(1, BUILT);
+    await practice.settled();
+    const outside = path.join(home, "outside");
+    await mkdir(outside);
+    await rename(path.join(home, place), path.join(home, "moved"));
+    await symlink(outside, path.join(home, place));
+
+    // It looks different from the sighting before and tells of no other step, as on a hold.
+    practice.see(1, BUILT, false);
+    await practice.settled();
+    expect(practice.problems).toHaveLength(1);
+    expect(await readdir(outside)).toEqual([]);
+  },
+);
+
+it("reads its log again when something else has changed it", async () => {
+  const nineteen = issuesUpTo(19).flatMap((issue) => matched(issue));
+  await writeLog(nineteen);
+  const practice = open();
+  expect((await practice.report()).matchedInARow).toBe(19);
+  // A difference that somebody put back counts, although it was not there a moment ago.
+  await writeLog([...nineteen, began(50), ...ended("run-50", AGAINST)]);
+  expect((await practice.report()).matchedInARow).toBe(0);
+  await writeLog(nineteen);
+  expect((await practice.report()).matchedInARow).toBe(19);
+
+  await appendFile(logFile(), textOf(ended("run-5", MATCHED)));
+  const damaged = await readFile(logFile(), "utf8");
+  practice.see(20, PASSED, true);
+  await practice.settled();
+  expect(practice.problems).toHaveLength(1);
+  await expect(practice.report()).rejects.toThrow("damaged");
+  expect(await readFile(logFile(), "utf8")).toBe(damaged);
+});
+
+const TORN = '{"entry":"clos';
+it.each([
+  { why: "has a second result", text: textOf([...matched(1), ...ended("run-1", MATCHED)]) },
+  { why: "has a line that is no entry", text: textOf([...matched(1), { entry: "odd" }]) },
+])("does not mend the end of a log that $why", async ({ text }) => {
+  await writeLog([]);
+  await writeFile(logFile(), text + TORN);
+  await expect(open().report()).rejects.toThrow("damaged");
+  expect(await readFile(logFile(), "utf8")).toBe(text + TORN);
+});
+
+it("mends the end of a sound log that a crash cut short", async () => {
+  await writeLog(matched(1));
+  // A crash may cut a letter of several bytes in two.
+  await appendFile(logFile(), Buffer.from([...Buffer.from(TORN), 0xc3]));
+  expect((await open().report()).matchedInARow).toBe(1);
+  expect(await readFile(logFile(), "utf8")).toBe(textOf(matched(1)));
+});
+
+it("follows an issue twice that began twice within a millisecond", async () => {
+  const practice = open();
+  practice.recorder.see({ issue: 1, at: CHOSEN_AT, done: PASSED, over: true });
+  practice.recorder.see({ issue: 1, at: CHOSEN_AT, done: BUILT });
+  const { issues } = await practice.report();
+  expect(issues.map(({ result }) => result?.kind)).toEqual([undefined, "matched"]);
+  expect(practice.problems).toEqual([]);
+  expect((await open().report()).issues).toHaveLength(2);
+});
+
+it("writes no entry that it could not read again", async () => {
+  const practice = open();
+  practice.see(1, PASSED, true);
+  await practice.settled();
+  const sound = await readFile(logFile(), "utf8");
+  practice.see(0.5, PASSED, true);
+  await practice.settled();
+  expect(practice.problems).toHaveLength(1);
+  expect(await readFile(logFile(), "utf8")).toBe(sound);
+
+  const history = emptyHistory();
+  const closed: PracticeEntry = { entry: "closed", at: CHOSEN_AT, runId: "run-1" };
+  const graph = { id: "small", version: 1 };
+  const about = { repository: "example/synthetic", issue: 1, claim: null, rules: 1 };
+  takeEntry(history, { ...closed, entry: "began", ...about, graph, chosenAt: CHOSEN_AT });
+  expect(() => checkEntries(history, [closed, closed])).toThrow("damaged");
+  expect(history.runs.get("run-1")?.closed).toBe(false);
 });

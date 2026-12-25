@@ -245,7 +245,8 @@ $PASEO_HOME/graph-practice/<projectId>/runs/<runId>/       one run for each issu
 ```
 
 - **The log is written first** and the run's record is filled up from it, so a restart between the two repeats nothing and loses nothing. These runs lie apart from `$PASEO_HOME/runs/`, so the engine never picks one up and they stay out of a graph's statistics.
-- **A damaged log is not believed in part.** A run that has a second result, goes on after its end or has an identifier that is no run's makes the report fail, and nothing is written or deleted. The same goes for a link in place of any of these directories or of the log.
+- **A damaged log is not believed in part.** A run that has a second result, goes on after its end or has an identifier that is no run's makes the report fail, and nothing is written, mended or deleted. The same goes for a link in place of any of these directories or of the log, also one that takes its place later.
+- **A log that something else changed is read again from its first line** before anything is counted or written, so what the daemon remembers never outlives the file.
 - **An issue has one of four results:** matched, different, not compared with the reason, or left early. An issue is followed up to its first difference.
 - **The count is of different issues that matched in a row.** An issue that was followed and matched twice counts once. A match counts only while its steps are on record and lead to the end of the graph once more. A difference starts it again, and so does another graph version or another version of the rules. An issue that was not compared or left early neither counts nor starts it again. Neither does a difference that is intended, which is a list in `rules.ts`.
 - **An issue Factory was already building when practice mode began is not compared**, since its earlier steps were not seen.

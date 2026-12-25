@@ -93,6 +93,16 @@ export function takeEntry({ runs, concluded }: PracticeHistory, entry: PracticeE
   }
 }
 
+/** Throws as `takeEntry` would for any of the entries, and leaves the history as it is. */
+export function checkEntries({ runs }: PracticeHistory, entries: readonly PracticeEntry[]): void {
+  const trial = emptyHistory();
+  for (const { runId } of entries) {
+    const run = runs.get(runId);
+    if (run) trial.runs.set(runId, { ...run, deeds: [...run.deeds], met: [...run.met] });
+  }
+  for (const entry of entries) takeEntry(trial, entry);
+}
+
 export function isAbout({ began }: PracticeRun, { graph, rules }: PracticeSubject): boolean {
   const sameGraph = began.graph.id === graph.id && began.graph.version === graph.version;
   return sameGraph && began.rules === rules;
