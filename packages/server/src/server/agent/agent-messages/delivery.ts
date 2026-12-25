@@ -18,6 +18,8 @@ interface Message {
   activeTurnBehavior?: "steer" | "interrupt";
   beforeDispatch?: () => void;
   onDispatch?: (disposition: PromptDispatchDisposition) => void;
+  /** See `StartAgentRunOptions.onSteerTaken`. */
+  onSteerTaken?: () => void;
   onOwnerCommandSettled?: (outcome: OwnerCommandDeliveryOutcome) => void;
   /**
    * The sender sends this message again after a daemon restart, as finish subscriptions do. A
@@ -87,6 +89,8 @@ interface DispatchRequest {
    */
   lastAttempt: boolean;
   onDispatch(disposition: PromptDispatchDisposition): void;
+  /** Absent when no message of the batch asks for it. */
+  onSteerTaken?: () => void;
   onOwnerCommandSettled(id: string, outcome: OwnerCommandDeliveryOutcome): void;
 }
 interface Dependencies {
@@ -358,6 +362,13 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
           }
         }
       },
+      ...(messages.some((message) => message.onSteerTaken)
+        ? {
+            onSteerTaken: () => {
+              for (const message of messages) message.onSteerTaken?.();
+            },
+          }
+        : {}),
     };
     try {
       for (const message of messages) message.beforeDispatch?.();

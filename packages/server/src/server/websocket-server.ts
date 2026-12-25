@@ -1008,6 +1008,7 @@ export class VoiceAssistantWebSocketServer {
               : {}),
           },
           onDispatch: batch.onDispatch,
+          onSteerTaken: batch.onSteerTaken,
           logger: this.logger,
         });
         // Only owner sends follow the account order, so only they are ever held into the queue.

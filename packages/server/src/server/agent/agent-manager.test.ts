@@ -53,6 +53,7 @@ import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
 
 import { createTestLogger } from "../../test-utils/test-logger.js";
+import { createTestAgentMessages } from "../test-utils/agent-messages.js";
 
 import {
   AgentManager,
@@ -1179,7 +1180,7 @@ test("a turn inside one long tool call is never marked quiet", async () => {
 test("a starter's seen and handled times follow its turns and clear when the sub-thread runs again", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-stop-facts-"));
   const storage = new AgentStorage(join(workdir, "agents"), logger);
-  const starterSession = new (class extends SteeringTestSession {
+  const starterSession = new (class extends ReportingSteerSession {
     // Claude ends a turn it opened itself this way when it is stopped.
     override async interrupt(): Promise<void> {
       this.pushEvent({
@@ -1232,8 +1233,10 @@ test("a starter's seen and handled times follow its turns and clear when the sub
     );
     await run;
   };
+  const noted: Promise<void>[] = [];
   const stored = async (agentId: string) => {
     await manager.flush();
+    await Promise.all(noted);
     const record = await storage.get(agentId);
     return {
       seen: record?.stopSeenByParentAt,
@@ -1307,8 +1310,47 @@ test("a starter's seen and handled times follow its turns and clear when the sub
     // A late report about the stop it left says nothing about the one it rests in now.
     await manager.noteStopNoticeTaken(child.id, starter.id, firstStop);
     expect((await stored(child.id)).seen).toBeUndefined();
-    await manager.noteStopNoticeTaken(child.id, starter.id, observedNow(child.id));
-    expect((await stored(child.id)).seen).toEqual(expect.any(String));
+
+    // A report that joins a running turn counts once the model takes it, for a provider that says so.
+    const secondStop = observedNow(child.id);
+    const messages = createTestAgentMessages({
+      agentManager: manager,
+      agentStorage: storage,
+      logger,
+    });
+    const startTurnAndReport = async () => {
+      const run = drain(starter.id);
+      await manager.waitForAgentRunStart(starter.id);
+      await messages.enqueue({
+        recipientId: starter.id,
+        prompt: "The sub-thread finished.",
+        source: { kind: "agent-notification", agentId: child.id, event: "finished" },
+        activeTurnBehavior: "steer",
+        unarchive: false,
+        onSteerTaken: () =>
+          void noted.push(manager.noteStopNoticeTaken(child.id, starter.id, secondStop)),
+      }).dispatched;
+      expect((await stored(child.id)).seen).toBeUndefined();
+      return { run };
+    };
+    // Stopped before that, the starter was not told, even if the model turns out to have begun.
+    const stoppedEarly = await startTurnAndReport();
+    await manager.cancelAgentRun(starter.id);
+    await stoppedEarly.run;
+    starterSession.settleLastSteer("started");
+    expect((await stored(child.id)).seen).toBeUndefined();
+    // Taken only after the turn it was sent into has ended, it belongs to the next turn.
+    const lastReply = await startTurnAndReport();
+    starterSession.pushEvent({
+      type: "turn_completed",
+      provider: "codex",
+      turnId: `active-turn-${starterSession.startCount}`,
+    });
+    starterSession.settleLastSteer("started");
+    await lastReply.run;
+    expect(await stored(child.id)).toMatchObject({ seen: expect.any(String), handled: undefined });
+    await turn(starter.id, starterSession, "turn_completed");
+    expect((await stored(child.id)).handled).toEqual(expect.any(String));
 
     // A turn that fails to start is a new stop nobody has been told of.
     childSession.refuseNextStart = true;
