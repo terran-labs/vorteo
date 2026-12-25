@@ -217,13 +217,20 @@ export function createThreadHost({
     look,
 
     watch(agentId, onTurnEnd) {
-      return agentManager.subscribe(
+      const unsubEvents = agentManager.subscribe(
         (event) => {
           const end = turnEndOf(event);
           if (end) onTurnEnd(end);
         },
         { agentId, replayState: false },
       );
+      const unsubManualStop = agentManager.onManualStop((stoppedAgentId) => {
+        if (stoppedAgentId === agentId) onTurnEnd("stopped");
+      });
+      return () => {
+        unsubEvents();
+        unsubManualStop();
+      };
     },
   };
 }

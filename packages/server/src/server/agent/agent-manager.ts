@@ -1320,7 +1320,7 @@ export interface AgentManagerOptions {
 
 export type ThreadQueue = Pick<
   MessageQueueService,
-  "read" | "mutate" | "acceptedHistory" | "subscribe"
+  "read" | "mutate" | "messageState" | "subscribe"
 >;
 
 export type ActiveTurnSteerDispatchResult =
@@ -3705,12 +3705,14 @@ export class AgentManager {
             | "hasPendingItems"
             | "steerSettled"
             | "mutate"
+            | "messageState"
             | "subscribe"
           >
         >)
     | null = null;
   private messageQueueAcceptedSubscription: (() => void) | null = null;
   private messageQueueRemovedSubscription: (() => void) | null = null;
+  private readonly manualStopListeners = new Set<(agentId: string) => void>();
   /**
    * The Previews gallery service. It lives here only so agent tools and client sessions,
    * which already hold the manager, reach it without another constructor parameter.
@@ -4172,6 +4174,7 @@ export class AgentManager {
           | "hasPendingItems"
           | "steerSettled"
           | "mutate"
+          | "messageState"
           | "subscribe"
         >
       >,
@@ -13006,9 +13009,15 @@ export class AgentManager {
   /** The messages that wait for a thread's turn to end, on disk. Throws before it is opened. */
   threadQueue(): ThreadQueue {
     const queue = this.messageQueueControl;
-    if (!queue?.read || !queue.mutate || !queue.subscribe)
+    if (!queue?.read || !queue.mutate || !queue.messageState || !queue.subscribe)
       throw new Error("This daemon cannot queue messages for a thread.");
     return queue as ThreadQueue;
+  }
+
+  /** Notifies listeners whenever a thread is manually stopped, running or idle. */
+  onManualStop(listener: (agentId: string) => void): () => void {
+    this.manualStopListeners.add(listener);
+    return () => this.manualStopListeners.delete(listener);
   }
 
   /** Queue an owner message for a thread; it is delivered now or when the active turn ends. */
@@ -16559,6 +16568,9 @@ export class AgentManager {
     if (stopped) this.stoppedRestartContinuations.add(agentId);
     else this.stoppedRestartContinuations.delete(agentId);
     this.saveManualStop(agentId, stopped);
+    if (stopped) {
+      for (const listener of this.manualStopListeners) listener(agentId);
+    }
   }
 
   /** Lets a caller that waits for other work tell whether a newer Stop arrived meanwhile. */

@@ -78,6 +78,11 @@ interface Settlement {
 type QueueRecord = z.infer<typeof RecordSchema>;
 type RestartContinuation = z.infer<typeof RestartContinuationSchema>;
 
+export type QueueMessageState =
+  | { kind: "pending"; item: QueueItem }
+  | { kind: "accepted" }
+  | { kind: "absent" };
+
 export class QueueStoreError extends Error {
   constructor(
     readonly code:
@@ -825,6 +830,25 @@ export class MessageQueueStore {
 
   acceptedHistory(agentId: string): Promise<QueueRecord["submissions"]> {
     return this.serial(agentId, async () => (await this.load(agentId)).submissions);
+  }
+
+  /**
+   * Reads one message's state across pending items and accepted history in a single serialized
+   * store operation, so a concurrent `requeueQuotaRejected` cannot slip between two separate reads.
+   */
+  messageState(agentId: string, messageId: string): Promise<QueueMessageState> {
+    return this.serial(agentId, async () => {
+      const record = await this.load(agentId);
+      const item = record.snapshot.items.find((candidate) => candidate.id === messageId);
+      if (item) return { kind: "pending", item };
+      if (
+        record.accepted.some((receipt) => receipt.messageId === messageId) ||
+        record.submissions.some((entry) => entry.item.id === messageId)
+      ) {
+        return { kind: "accepted" };
+      }
+      return { kind: "absent" };
+    });
   }
 
   suppressHistoryRestoration(agentId: string, messageIds: readonly string[]): Promise<void> {

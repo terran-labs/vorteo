@@ -4,7 +4,6 @@ import type { Logger } from "pino";
 
 import type { AgentManager } from "../../agent/agent-manager.js";
 import { prepareAgentMessage, projectAgentMessages } from "../../agent/agent-messages/index.js";
-import { startAgentRun } from "../../agent/agent-prompt.js";
 import type { AgentStorage } from "../../agent/agent-storage.js";
 import { isPaseoToolEnabled } from "../../agent/paseo-tool-policy.js";
 import { QueueStoreError } from "../../message-queue/store.js";
@@ -48,11 +47,9 @@ export function createBorrowedThreadHost({
   }
 
   async function placeOf(agentId: string, messageId: string): Promise<MessagePlace> {
-    const queue = agentManager.threadQueue();
-    const place = placeIn((await queue.read(agentId)).items, messageId);
-    if (place !== "absent") return place;
-    const taken = await queue.acceptedHistory(agentId);
-    return taken.some(({ item }) => item.id === messageId) ? "given" : "absent";
+    const state = await agentManager.threadQueue().messageState(agentId, messageId);
+    if (state.kind === "pending") return PLACES[state.item.delivery.status];
+    return state.kind === "accepted" ? "given" : "absent";
   }
 
   async function queueMessage(message: ThreadMessage, signal?: AbortSignal): Promise<MessagePlace> {
@@ -71,8 +68,9 @@ export function createBorrowedThreadHost({
       // The queue does this last, when nothing else can come before the message is written.
       { beforeCommit: async () => signal?.throwIfAborted() },
     );
-    // Not there when it was put there once before and somebody took it out.
-    return placeIn(items, messageId);
+    // Not in the pending list when it was already accepted or somebody took it out before.
+    const placed = placeIn(items, messageId);
+    return placed === "absent" ? placeOf(agentId, messageId) : placed;
   }
 
   /** Adds the message to the turn the thread is in. False when that turn takes none. */
@@ -87,14 +85,15 @@ export function createBorrowedThreadHost({
         item.type === "tool_call" && told?.type === "tool_call" && item.callId === told.callId,
     );
     if (isTold) return true;
-    const { disposition } = await startAgentRun(agentManager, agentId, prompt, logger, {
-      activeTurnBehavior: "steer",
-      deferWhenBusy: true,
-      // A turn that does not begin after all leaves the message for the queue.
-      waitForStart: true,
-      runOptions: { origin: "agent", clientMessageId: messageId },
-    });
-    return disposition !== "deferred";
+    // Only steer into an active turn. Never fall through to starting a new foreground turn,
+    // whose start timeout could enqueue a second copy while the first turn still delivers.
+    const result = await agentManager.steerOrReplaceActiveTurn(
+      agentId,
+      prompt,
+      { origin: "agent", clientMessageId: messageId },
+      "defer",
+    );
+    return result.status === "steered";
   }
 
   /** Borrowing a thread sends it messages, so the starter must be one that may send them. */
@@ -157,6 +156,7 @@ export function createBorrowedThreadHost({
     async tell(message) {
       const record = await agentStorage.get(message.agentId);
       if (!record || record.archivedAt) return;
+      if ((await placeOf(message.agentId, message.messageId)) !== "absent") return;
       const isTold = await joinTurn(message).catch((error: unknown) => {
         logger.warn(
           { err: error, agentId: message.agentId },

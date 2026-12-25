@@ -224,6 +224,13 @@ it("leaves a thread that somebody stopped alone until it has had another turn", 
   await endTurn();
   expect(thread.queued.at(-1)?.messageId).toContain("reminder-1");
   expect(reports).toEqual(["brief received"]);
+
+  // A manual stop withdraws a pending reminder while leaving ordinary queued messages alone.
+  thread.places.set("owner-msg", "waiting");
+  thread.changed("stopped");
+  await settle();
+  expect(thread.places.get("graph-run:run-1/0/1/1:reminder-1")).toBe("absent");
+  expect(thread.places.get("owner-msg")).toBe("waiting");
 });
 
 it("takes back a brief that still waits, and only tells a thread that already has it", async () => {

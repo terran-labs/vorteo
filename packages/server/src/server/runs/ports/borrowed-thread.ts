@@ -115,6 +115,10 @@ function messageId({ run, ticket }: Pick<StepToStart, "run" | "ticket">, part: s
   return stepMessageId(run.runId, ticket, part);
 }
 
+function isStopped(state: ThreadState): boolean {
+  return state.kind === "held" && state.why === "stopped";
+}
+
 export function createBorrowedThreadPort({
   host,
   report,
@@ -126,6 +130,7 @@ export function createBorrowedThreadPort({
 }: BorrowedThreadOptions): BorrowedThreadPort {
   const beginnings = new Map<string, AbortController>();
   const lent = new Map<string, LentThread>();
+  const keepingOut = new Set<() => void>();
   const closing = new AbortController();
 
   function isWatched(entry: LentThread): boolean {
@@ -179,16 +184,23 @@ export function createBorrowedThreadPort({
    * A turn that meets a usage limit before it did anything puts its brief back in the queue. That
    * comes before the next turn, so the end of that one is where this stops listening.
    */
-  function keepOut(agentId: string, id: string, runId: string): void {
+  function keepOut(agentId: string, id: string, runId: string): () => void {
     let turnsOver = 0;
-    const unwatch = host.watch(agentId, (what) => {
+    let unwatch = () => {};
+    const stop = (): void => {
+      keepingOut.delete(stop);
+      unwatch();
+    };
+    unwatch = host.watch(agentId, (what) => {
       if (what === "queue") {
         host.withdraw(agentId, id).catch((error: unknown) => onError(runId, error));
         return;
       }
       turnsOver += 1;
-      if (turnsOver === 2) unwatch();
+      if (turnsOver === 2) stop();
     });
+    keepingOut.add(stop);
+    return stop;
   }
 
   async function giveUp(entry: LentThread, summary: string): Promise<void> {
@@ -282,6 +294,10 @@ export function createBorrowedThreadPort({
     if (!isWatched(entry)) return;
     if (state.kind === "gone") {
       await giveUp(entry, "The thread was archived or deleted before it finished the step.");
+    } else if (isStopped(state)) {
+      entry.asking.abort(new ThreadStoppedError());
+      await takeBack(entry.input, entry.agentId, REMINDERS);
+      lookIn(entry, LOOK_AGAIN_MS);
     } else if (state.kind === "idle" && place === "given") {
       await remind(entry, paused);
     } else {
@@ -316,10 +332,18 @@ export function createBorrowedThreadPort({
     });
   }
 
+  async function withdrawRemindersIfStopped(entry: LentThread): Promise<void> {
+    if (!isWatched(entry)) return;
+    if (!isStopped(await host.look(entry.agentId))) return;
+    if (!isWatched(entry)) return;
+    entry.asking.abort(new ThreadStoppedError());
+    await takeBack(entry.input, entry.agentId, REMINDERS);
+  }
+
   /** Only once the brief is in the queue, or its absence would look like somebody's doing. */
-  function watch(input: StepToStart, agentId: string, firstLookMs: number): void {
+  function watch(input: StepToStart, agentId: string, firstLookMs: number): LentThread | null {
     const key = stepKey(input.run.runId, input.ticket);
-    if (lent.has(key)) return;
+    if (lent.has(key)) return null;
     const entry: LentThread = {
       key,
       input,
@@ -337,8 +361,10 @@ export function createBorrowedThreadPort({
         void noticeSoon(entry);
       } else if (what === "stopped") {
         // The thread stays at rest until it has had another turn. The looks go on, because it
-        // may be archived meanwhile.
+        // may be archived meanwhile. Any reminder already waiting in the queue is taken back so
+        // resuming the queue cannot restart a thread the owner stopped.
         entry.asking.abort(new ThreadStoppedError());
+        void inOrder(entry, () => takeBack(entry.input, entry.agentId, REMINDERS));
         lookIn(entry, LOOK_AGAIN_MS);
       } else {
         if (entry.asking.signal.aborted) entry.asking = new AbortController();
@@ -347,6 +373,7 @@ export function createBorrowedThreadPort({
     });
     void noticeSoon(entry);
     lookIn(entry, firstLookMs);
+    return entry;
   }
 
   /** Null when the run was paused before the brief was in the queue. */
@@ -385,7 +412,10 @@ export function createBorrowedThreadPort({
     // Given before a crash: the thread's turn may have ended while nobody was listening. A step
     // called off meanwhile has no more to look at, and its stop has seen to the brief.
     if (!signal.aborted) {
-      watch(input, agentId, place === "given" ? AFTER_RESTART_MS : LOOK_AGAIN_MS);
+      const entry = watch(input, agentId, place === "given" ? AFTER_RESTART_MS : LOOK_AGAIN_MS);
+      if (entry && place === "given") {
+        await inOrder(entry, () => withdrawRemindersIfStopped(entry));
+      }
     }
     return { kind: "queue", agentId };
   }
@@ -428,15 +458,29 @@ export function createBorrowedThreadPort({
       };
       // It may have arrived. The thread is told first: once the brief is out of the queue, a stop
       // made again after a crash would find no trace of it.
-      if ((await placeAtRest(agentId, briefId)) === "unsure") await callOff();
-      if ((await takeOut(agentId, briefId)) === "absent") return;
-      keepOut(agentId, briefId, run.runId);
+      const place = await placeAtRest(agentId, briefId);
+      if (place === "unsure") await callOff();
+      if (
+        place === "absent" ||
+        (place !== "given" && (await takeOut(agentId, briefId)) === "absent")
+      ) {
+        return;
+      }
+      const stopKeepingOut = keepOut(agentId, briefId, run.runId);
+      // Checked again after the watch is up, so a quota requeue that landed between the check
+      // above and the watch cannot leave the canceled brief queued unseen.
+      if ((await takeOut(agentId, briefId)) === "absent") {
+        stopKeepingOut();
+        return;
+      }
       await callOff();
     },
 
     async check(input) {
       const agentId = input.link.kind === "queue" ? input.link.agentId : threadOf(input);
-      watch(input, agentId, AFTER_RESTART_MS);
+      const entry = watch(input, agentId, AFTER_RESTART_MS);
+      if (!entry) return;
+      await inOrder(entry, () => withdrawRemindersIfStopped(entry));
     },
 
     async noticeBriefs(agentId) {
@@ -447,6 +491,7 @@ export function createBorrowedThreadPort({
     close() {
       closing.abort();
       for (const entry of lent.values()) release(entry);
+      for (const stop of keepingOut) stop();
     },
   };
 }
