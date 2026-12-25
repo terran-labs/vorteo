@@ -229,6 +229,10 @@ function resolveComposerButtonIconSize(touch: boolean): number {
   return touch || !isWeb ? ICON_SIZE.lg : ICON_SIZE.md;
 }
 
+function isTextLocked(isSubmitLoading: boolean, isSubmitWaiting: boolean | undefined): boolean {
+  return isSubmitLoading || isSubmitWaiting === true;
+}
+
 function resolveIsComposerLocked(
   submitBehavior: "clear" | "preserve-and-lock",
   isSubmitLoading: boolean,
@@ -929,6 +933,8 @@ interface ComposerProps {
   submitIcon?: "arrow" | "return";
   /** Externally controlled loading state. When true, disables the submit button. */
   isSubmitLoading?: boolean;
+  /** A sent prompt is held until it can start: the text is locked, the pickers stay in place. */
+  isSubmitWaiting?: boolean;
   /** When true, waits for pasted forge links to resolve before enabling submit. */
   waitForForgeAutoAttachOnSubmit?: boolean;
   submitBehavior?: "clear" | "preserve-and-lock";
@@ -1242,6 +1248,7 @@ function ComposerContentImpl({
   submitButtonTestID,
   submitIcon = "arrow",
   isSubmitLoading = false,
+  isSubmitWaiting,
   waitForForgeAutoAttachOnSubmit = false,
   submitBehavior = "clear",
   blurOnSubmit = false,
@@ -2909,7 +2916,7 @@ function ComposerContentImpl({
                   placeholder={messagePlaceholder}
                   autoFocus={messageInputAutoFocus}
                   autoFocusKey={`${serverId}:${agentId}:${autoFocusKey ?? ""}`}
-                  disabled={isSubmitLoading}
+                  disabled={isTextLocked(isSubmitLoading, isSubmitWaiting)}
                   leftContent={agentControls ? null : leftContent}
                   rightContent={rightContent}
                   rewinding={Boolean(rewind)}

@@ -3193,6 +3193,7 @@ export const en = {
       initialPromptRequired: "Initial prompt is required",
       noProviders: "No available providers on the selected host",
       modelDefaultsLoading: "Model defaults are still loading",
+      waitingForModels: "Your message will be sent when the models finish loading.",
       noModelAvailable: "No model is available for the selected provider",
       workspaceDirectoryNotFound: "Thread directory not found",
       hostDisconnected: "Host is not connected",

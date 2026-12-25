@@ -2587,6 +2587,7 @@ export const ru: TranslationResources = {
       initialPromptRequired: "Требуется начальный промпт",
       noProviders: "На выбранном хосте нет доступных провайдеров",
       modelDefaultsLoading: "Настройки модели по умолчанию всё ещё загружаются",
+      waitingForModels: "Сообщение будет отправлено, когда модели загрузятся.",
       noModelAvailable: "Для выбранного провайдера нет доступных моделей.",
       workspaceDirectoryNotFound: "Каталог рабочего пространства не найден",
       hostDisconnected: "Хост не подключён",

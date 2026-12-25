@@ -36,6 +36,10 @@ import { composerWorkspaceAttachment } from "@/composer/attachments/workspace";
 import { useAgentInputDraft } from "@/composer/draft/input-draft";
 import type { CreateAgentInitialValues } from "@/hooks/use-agent-form-state";
 import { useDraftAgentCreateFlow, type DraftCreateAttempt } from "@/composer/draft/create-flow";
+import type { MessagePayload } from "@/composer/types";
+import { useSubmitWhenReady } from "@/composer/draft/submit-when-ready";
+import { useLastUsedProfile } from "@/create-agent-preferences/last-used-profile";
+import { useLibraryStartState } from "@/execution-installation/library-start";
 import { resolveTurnPresentation, TURN_LIVENESS_IDLE } from "@/timeline/turn-liveness";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { buildWorkspaceDraftAgentConfig } from "@/screens/workspace/workspace-draft-agent-config";
@@ -392,6 +396,44 @@ function resolveImportPillPress(
   return onOpenImportSheet ?? null;
 }
 
+function useSubmitWhenModelsLoad(input: {
+  isConnected: boolean;
+  composerState: NonNullable<ReturnType<typeof useAgentInputDraft>["composerState"]>;
+  selectionKey: string;
+  submit: (message: MessagePayload) => Promise<void>;
+}) {
+  const { isConnected, composerState, selectionKey, submit } = input;
+  const { isLoading: lastUsedLoading } = useLastUsedProfile();
+  const { isLoading: libraryLoading } = useLibraryStartState();
+  const { isModelLoading, providerDefinitions, selectedProfileId, selectedProvider } =
+    composerState;
+  const loading = isModelLoading || lastUsedLoading || libraryLoading;
+  const hasChoice = selectedProvider !== null || providerDefinitions.length === 0;
+  return useSubmitWhenReady({
+    mustWait: isConnected && isModelLoading,
+    ready: !isConnected || (!loading && hasChoice),
+    selectionKey: `${selectionKey}|${selectedProfileId ?? ""}`,
+    submit,
+  });
+}
+
+function DraftFormNotice(props: { isWaitingForModels: boolean; error: string }) {
+  const { t } = useTranslation();
+  if (props.isWaitingForModels) {
+    return (
+      <Text style={styles.waitingText} accessibilityLiveRegion="polite">
+        {t("providerSelection.readiness.waitingForModels")}
+      </Text>
+    );
+  }
+  if (!props.error) return null;
+  return (
+    <View style={styles.errorContainer}>
+      <Text style={styles.errorText}>{props.error}</Text>
+    </View>
+  );
+}
+
 export function WorkspaceDraftAgentTab({
   serverId,
   workspaceId,
@@ -641,6 +683,12 @@ export function WorkspaceDraftAgentTab({
       });
     },
   });
+  const { submitWhenReady, isWaiting: isWaitingForModels } = useSubmitWhenModelsLoad({
+    isConnected,
+    composerState,
+    selectionKey: formInputsKey,
+    submit: handleCreateFromInput,
+  });
   const turnPresentation = useMemo(
     () => resolveTurnPresentation(TURN_LIVENESS_IDLE, pendingMessageSubmissions.length > 0),
     [pendingMessageSubmissions],
@@ -783,11 +831,7 @@ export function WorkspaceDraftAgentTab({
               disabled={isSubmitting}
               canChooseFolder={executionServerId !== serverId}
             />
-            {formErrorMessage ? (
-              <View style={styles.errorContainer}>
-                <Text style={styles.errorText}>{formErrorMessage}</Text>
-              </View>
-            ) : null}
+            <DraftFormNotice isWaitingForModels={isWaitingForModels} error={formErrorMessage} />
           </View>
         </ScrollView>
       )}
@@ -813,10 +857,11 @@ export function WorkspaceDraftAgentTab({
         serverId={serverId}
         workspaceId={workspaceId}
         externalKeyboardShift={true}
-        onSubmitGoal={handleCreateFromInput}
+        onSubmitGoal={submitWhenReady}
         isPaneFocused={isPaneFocused}
-        onSubmitMessage={handleCreateFromInput}
+        onSubmitMessage={submitWhenReady}
         isSubmitLoading={isSubmitting}
+        isSubmitWaiting={isWaitingForModels}
         blurOnSubmit={true}
         textSource={draftInput.textSource}
         onChangeText={draftInput.editText}
@@ -929,5 +974,8 @@ const styles = StyleSheet.create((theme) => ({
   },
   errorText: {
     color: theme.colors.destructive,
+  },
+  waitingText: {
+    color: theme.colors.foregroundMuted,
   },
 }));
