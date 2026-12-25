@@ -315,7 +315,11 @@ test("a directly connected B opens and archives its MCP child from A's track", a
   try {
     await openFleetParentWithDirectB(page, fleet);
     await openFleetChild(page, fleet);
-    await expect(page.getByRole("button", { name: "MCP child on B", exact: true })).toBeVisible();
+    await expect(
+      page
+        .getByTestId("workspace-tabs-row")
+        .getByRole("button", { name: "MCP child on B", exact: true }),
+    ).toBeVisible();
     await submitMessage(page, "DIRECT_B_TARGET");
     await expect(page.getByText("DIRECT_B_TARGET", { exact: true })).toBeVisible();
     expect((await fleet.a.fetchAgent(fleet.remote.agentId))?.agent.lastUserMessageAt).toBeNull();
@@ -326,7 +330,12 @@ test("a directly connected B opens and archives its MCP child from A's track", a
     });
     await page.getByRole("button", { name: "Archive MCP child on B", exact: true }).click();
     await expectManagedSubagentArchived({ client: fleet.b }, fleet.remote.agentId);
-    await expect(subagentRow(page, fleet.remote.agentId)).toHaveCount(0);
+    // A's own unrelated thread shares the child's ID, and the Threads card lists it too.
+    await expect(
+      page
+        .getByTestId(`subagents-track-row-${fleet.remote.agentId}`)
+        .filter({ hasText: "MCP child on B", visible: true }),
+    ).toHaveCount(0);
     expect((await fleet.a.fetchAgent(fleet.remote.agentId))?.agent.archivedAt).toBeNull();
     await expect(page.getByText(/already connected through another route/)).toHaveCount(0);
   } finally {
@@ -362,7 +371,11 @@ test("an unavailable B child opens its cached workspace with existing reconnecti
         .filter({ visible: true })
         .first(),
     ).toContainText("B workspace");
-    await expect(page.getByRole("button", { name: "MCP child on B", exact: true })).toBeVisible();
+    await expect(
+      page
+        .getByTestId("workspace-tabs-row")
+        .getByRole("button", { name: "MCP child on B", exact: true }),
+    ).toBeVisible();
     await expect(page.getByText(/already connected through another route/)).toHaveCount(0);
   } finally {
     await fleet.close();

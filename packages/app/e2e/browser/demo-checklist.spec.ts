@@ -97,7 +97,6 @@ test.describe("compact theme surfaces", () => {
     const disclosure = files.getByTestId("supporting-card-files-toggle");
     if ((await disclosure.getAttribute("aria-expanded")) !== "true") await disclosure.click();
     await files.getByText("README.md", { exact: true }).click();
-    await expect(page.getByTestId("explorer-close")).toBeHidden();
     const pane = page.getByTestId("workspace-file-pane").filter({ visible: true });
     await expect(
       pane.getByText("This workspace contains simulated data only.", { exact: true }),

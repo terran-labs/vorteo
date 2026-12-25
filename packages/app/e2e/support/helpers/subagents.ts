@@ -228,11 +228,12 @@ export async function expectArchiveFinishedInProgress(
   await expect(page.getByRole("tooltip").filter({ hasText: label })).toBeVisible();
 }
 
-export async function expectArchiveFinishedRetry(page: Page): Promise<void> {
+/** A failed Clear says why under the rows and leaves the same action ready to press again. */
+export async function expectArchiveFinishedRetry(page: Page, reason: string): Promise<void> {
   const action = page
     .getByTestId("subagents-group-paseo")
     .getByTestId("subagents-track-archive-finished");
-  await expect(action).toHaveAccessibleName("Retry clearing finished");
+  await expect(page.getByTestId("subagents-track-archive-result")).toContainText(reason);
   await expect(action).toBeEnabled();
 }
 

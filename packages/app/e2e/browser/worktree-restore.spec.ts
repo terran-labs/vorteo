@@ -57,7 +57,7 @@ test.describe("Worktree restore", () => {
 
   async function createArchivedMissingWorktree(
     prefix: string,
-    options: { agentCount?: number; keepAgentsArchived?: boolean } = {},
+    options: { agentCount?: number } = {},
   ) {
     const project = await openProjectViaDaemon(worktreeClient, tempRepo.path);
     createdProjectIds.add(project.projectKey);
@@ -86,20 +86,12 @@ test.describe("Worktree restore", () => {
       .poll(() => existsSync(worktree.workspaceDirectory), { timeout: 30_000 })
       .toBe(false);
 
-    // Match the remote cloud-race record: workspace archived and absent, while
-    // the surviving closed agent record is not agent-archived. Refresh now owns
-    // only agent lifecycle, so its expected cwd failure cannot recover the workspace.
-    if (options.keepAgentsArchived) {
-      for (const archivedAgent of agents) {
-        await expect
-          .poll(() => fetchAgentArchivedAt(client, archivedAgent.id), { timeout: 30_000 })
-          .not.toBeNull();
-      }
-    } else {
-      await client.refreshAgent(agent.id).catch(() => undefined);
+    // Archiving a workspace archives its threads, and since 9f67e444a they stay archived until
+    // the workspace itself is restored.
+    for (const archivedAgent of agents) {
       await expect
-        .poll(() => fetchAgentArchivedAt(client, agent.id), { timeout: 30_000 })
-        .toBeNull();
+        .poll(() => fetchAgentArchivedAt(client, archivedAgent.id), { timeout: 30_000 })
+        .not.toBeNull();
     }
     expect(existsSync(worktree.workspaceDirectory)).toBe(false);
 
@@ -111,7 +103,6 @@ test.describe("Worktree restore", () => {
     await gotoAppShell(page);
     await waitForSidebarHydration(page);
     await openSessions(page);
-    await expectSessionRowNotArchived(page, seeded.agent.title);
     await page.getByTestId(`agent-row-${getServerId()}-${seeded.agent.id}`).click();
     await expect(page.getByText("Thread archived", { exact: true })).toBeVisible({
       timeout: 30_000,
@@ -227,7 +218,7 @@ test.describe("Worktree restore", () => {
     page,
   }) => {
     const { agent, worktree } = await openArchivedWorkspaceFromHistory(page, "restore-ready");
-    expect(await fetchAgentArchivedAt(client, agent.id)).toBeNull();
+    expect(await fetchAgentArchivedAt(client, agent.id)).not.toBeNull();
     expect(existsSync(worktree.workspaceDirectory)).toBe(false);
     await expect(
       worktreeClient.inspectWorkspaceRecovery(worktree.workspaceId),
@@ -275,7 +266,8 @@ test.describe("Worktree restore", () => {
         page.getByTestId(`workspace-tab-agent_${agent.id}`).filter({ visible: true }).first(),
       ).toBeVisible({ timeout: 30_000 });
       await expect(page.getByTestId("workspace-recovery-action")).toHaveCount(0);
-      expect(await fetchAgentArchivedAt(client, agent.id)).toBeNull();
+      // Restoring brings the workspace back; the thread waits for its own Unarchive.
+      expect(await fetchAgentArchivedAt(client, agent.id)).not.toBeNull();
     } finally {
       unsubscribeSecondaryWorkspaceUpdate();
       if (updateTimeout) {
@@ -309,7 +301,6 @@ test.describe("Worktree restore", () => {
   }) => {
     const { agents, worktree } = await createArchivedMissingWorktree("restore-agents", {
       agentCount: 2,
-      keepAgentsArchived: true,
     });
     const [firstAgent, secondAgent] = agents;
     if (!firstAgent || !secondAgent) {
@@ -481,8 +472,9 @@ test.describe("Worktree restore", () => {
       title: `unrecoverable-${randomUUID().slice(0, 8)}`,
     });
     await archiveLocalWorkspaceFromDaemon(worktreeClient, project.workspaceId);
-    await client.refreshAgent(agent.id).catch(() => undefined);
-    await expect.poll(() => fetchAgentArchivedAt(client, agent.id), { timeout: 30_000 }).toBeNull();
+    await expect
+      .poll(() => fetchAgentArchivedAt(client, agent.id), { timeout: 30_000 })
+      .not.toBeNull();
 
     const displacedProjectPath = `${tempRepo.path}-missing`;
     await rename(tempRepo.path, displacedProjectPath);
@@ -490,7 +482,6 @@ test.describe("Worktree restore", () => {
       await gotoAppShell(page);
       await waitForSidebarHydration(page);
       await openSessions(page);
-      await expectSessionRowNotArchived(page, agent.title);
       await page.getByTestId(`agent-row-${getServerId()}-${agent.id}`).click();
 
       await expect(page.getByText("Thread unavailable", { exact: true })).toBeVisible({

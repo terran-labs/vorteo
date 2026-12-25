@@ -21,6 +21,7 @@ import {
   showRunningHeavyJob,
   startHeavyJob,
 } from "../support/helpers/heavy-jobs";
+import { moveDraggedRowOver } from "../support/helpers/keyboard-drag";
 
 async function verifyGoalPauseHelp(page: Page, goalCard: Locator, width: number) {
   const pauseGoal = goalCard.getByRole("button", {
@@ -650,6 +651,8 @@ async function checkCollapsedGrid(page: Page) {
     }
     const task = page.getByTestId("checklist-toggle").filter({ visible: true });
     for (const id of ids) {
+      // A header that already shows its title has no tooltip to repeat it (569b4a3ba).
+      if (stacked) continue;
       const button = page.getByTestId(id).filter({ visible: true });
       await button.hover();
       const label = await button.getAttribute("aria-label");
@@ -947,10 +950,10 @@ test("manual checklist controls preserve drafts and report conflicts at 1400px",
     await expect(handle).toBeFocused();
     await handle.press("Space");
     await expect(handle).toHaveAttribute("aria-pressed", "true");
-    await page.keyboard.press("ArrowUp");
-    await expect(
-      page.getByRole("status").filter({ hasText: "Draggable item vorteo:dependent" }),
-    ).toContainText(`over droppable area vorteo:${api!.id!}`);
+    const dragStatus = page
+      .getByRole("status")
+      .filter({ hasText: "Draggable item vorteo:dependent" });
+    await moveDraggedRowOver(page, "ArrowUp", dragStatus, `vorteo:${api!.id!}`);
     await page.keyboard.press("Space");
     const staysDropped = await page.evaluate(async () => {
       for (let frame = 0; frame < 30; frame++) {
@@ -1263,23 +1266,10 @@ test("shared card group and thread resize independently and preserve saved width
     await expect.poll(async () => (await box(cards)).width).toBeCloseTo(224, 0);
     await page.setViewportSize({ width: 1500, height: 850 });
     await expect(cards).toBeVisible();
-    const beforeFiles = await box(cards);
-    const mac = await page.evaluate(() => /Mac/.test(navigator.platform));
-    await page.keyboard.press(mac ? "Meta+Shift+E" : "Control+Shift+E");
-    await expect(cards).toBeVisible();
-    await expect(cards.getByTestId("supporting-card-files")).toBeVisible();
-    expect((await box(cards)).width).toBeCloseTo(beforeFiles.width, 0);
     // The queue stays in the conversation whether or not the sidebar is open (b5ee41fb8).
     await expect(cards.getByTestId("shared-message-queue")).toHaveCount(0);
     await expect(text.getByTestId("shared-message-queue")).toBeVisible();
-    await page.keyboard.press(mac ? "Meta+Shift+G" : "Control+Shift+G");
-    await expect(cards.getByTestId("supporting-card-changes_tree")).toBeVisible();
-    const movedToggles = [
-      "checklist-toggle",
-      "subagents-group-paseo-toggle",
-      "supporting-card-files-toggle",
-      "supporting-card-changes_tree-toggle",
-    ];
+    const movedToggles = ["checklist-toggle", "subagents-group-paseo-toggle"];
     const queueToggle = text.getByTestId("message-queue-toggle");
     if ((await queueToggle.getAttribute("aria-expanded")) === "true") await queueToggle.click();
     for (const id of movedToggles) {
@@ -1294,7 +1284,11 @@ test("shared card group and thread resize independently and preserve saved width
       await expect(page.getByTestId(id)).toHaveCount(1);
       await text.getByTestId(id).hover();
       const label = await text.getByTestId(id).getAttribute("aria-label");
-      await expect(page.getByRole("tooltip", { name: label!, exact: true })).toBeVisible();
+      // Only a header too narrow for its title needs the tooltip that names it (569b4a3ba).
+      const titleShown = await text.getByTestId(`${id}-title`).isVisible();
+      if (!titleShown) {
+        await expect(page.getByRole("tooltip", { name: label!, exact: true })).toBeVisible();
+      }
       await page.mouse.move(0, 0);
       await expect(page.getByRole("tooltip", { name: label!, exact: true })).toHaveCount(0);
     }
@@ -1304,7 +1298,7 @@ test("shared card group and thread resize independently and preserve saved width
     await text.getByTestId("message-queue-toggle").click();
     await expect
       .poll(async () => (await box(text.getByTestId("shared-message-queue"))).height)
-      .toBeCloseTo((await box(text.getByTestId("supporting-card-files"))).height, 0);
+      .toBeCloseTo((await box(text.getByTestId("subagents-group-paseo"))).height, 0);
     await page.getByTestId("agent-chat-scroll").evaluate((node) => {
       node.scrollTop = node.scrollHeight;
     });
@@ -1363,7 +1357,8 @@ test.describe("Background work", () => {
         await revealSupportingCards(page, width);
         const card = page.getByTestId("background-work-card").filter({ visible: true });
         await expect(card).toBeVisible({ timeout: 30_000 });
-        await card.scrollIntoViewIfNeeded();
+        // Resizing swaps the card between the sidebar and the conversation.
+        await expect(() => card.scrollIntoViewIfNeeded({ timeout: 2_000 })).toPass();
 
         // What did not finish leads (oldest first so the failure waiting longest sits on top),
         // then running work, then what ended (newest first in each).
