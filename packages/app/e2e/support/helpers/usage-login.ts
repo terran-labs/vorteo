@@ -114,7 +114,8 @@ export default function contribute(server) {
 export async function expectCodexReportedWindows(page: Page, shape: "seven-day-only" | "Spark") {
   const card = page.locator('[data-testid^="usage-report-"]').filter({ hasText: "Codex" }).first();
   await expect(card.getByText("Weekly", { exact: true })).toBeVisible();
-  await expect(card.getByText(/^11% · resets /)).toBeVisible();
+  await expect(card.getByText("11% used", { exact: true })).toBeVisible();
+  await expect(card.getByText(/^resets in /).first()).toBeVisible();
   await expect(card.getByText("Session", { exact: true })).toHaveCount(0);
   if (shape === "Spark") {
     await expect(card.getByText("GPT-5.3-Codex-Spark · 5-hour", { exact: true })).toBeVisible();
@@ -128,6 +129,8 @@ export async function expectLoginUsageFreshness(page: Page, text: string, compac
     await expect(card.getByTestId("usage-freshness")).toHaveText(text);
     return;
   }
+  // Pressing Refresh closes its tooltip and leaves the pointer there; hover it anew.
+  await page.mouse.move(0, 0);
   await card.getByRole("button", { name: "Refresh Claude", exact: true }).hover();
   await expect(page.getByTestId("usage-freshness-tooltip")).toHaveText(text);
   await page.mouse.move(0, 0);

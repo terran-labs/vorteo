@@ -1,4 +1,6 @@
-const HIDE_DEVELOPER_TOASTS = "#error-toast { display: none !important; }";
+// Expo's own error toast, and the app's copy of it, which only development builds show.
+const HIDE_DEVELOPER_TOASTS =
+  '#error-toast, [data-testid="development-console-error"] { display: none !important; }';
 
 /** @param {import('@playwright/test').Page} page */
 export async function hideDeveloperToasts(page) {

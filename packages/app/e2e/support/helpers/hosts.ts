@@ -9,6 +9,7 @@ import {
   openSettingsHost,
   settingsHostConnections,
 } from "./settings";
+import { sidebarRowButton } from "./workspace-ui";
 
 const REGISTRY_KEY = "@paseo:daemon-registry";
 const SEED_NONCE_KEY = "@paseo:e2e-seed-nonce";
@@ -223,7 +224,9 @@ export async function expectHostBadgeIconOnly(page: Page, target: HostBadgeTarge
   await expect(badge).toBeVisible({ timeout: 15_000 });
   await expect(badge).not.toHaveText(target.hostName);
   await expect(
-    page.getByTestId(`sidebar-workspace-row-${target.serverId}:${target.workspaceId}`),
+    sidebarRowButton(
+      page.getByTestId(`sidebar-workspace-row-${target.serverId}:${target.workspaceId}`),
+    ),
   ).toHaveAccessibleName(new RegExp(target.hostName));
 }
 
