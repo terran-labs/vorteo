@@ -185,12 +185,30 @@ $PASEO_HOME/runs/<runId>/steps/<place>/<attempt>/   files a step leaves behind
 | Evidence        | `factory/lean/practice/evidence.ts`  | Tells from plans, commits, verdicts and merges which steps Factory did           |
 | Position        | `factory/lean/practice/position.ts`  | Says which steps the graph may be at while Factory has the issue at a stage      |
 | Following       | `runs/practice/follow.ts`            | Takes each step into a run's record, or says where the graph wanted another step |
+| Rules           | `factory/lean/practice/rules.ts`     | Everything the recorder has to know about Factory, with a version of its own     |
+| Recorder        | `runs/practice/recorder.ts`          | Takes sightings one after another and follows each issue in a run of its own     |
+| Practice log    | `runs/practice/log.ts`               | What was seen and concluded, one line per entry                                  |
+| Report          | `runs/practice/report.ts`            | Counts matches in a row, and which ways the matched issues went                  |
 
 - **The graph can be saved and not started.** The daemon knows its six action names, so the save checks accept them. No doer exists for an action, so starting a run is refused and names the steps.
 - **One Repeat holds every reason to go back** from Build to Merge. A Repeat inside another counts afresh when the outer one starts again, while Factory counts send-backs over the whole life of an issue. "Sent back too often" is therefore an outcome that Factory reports.
 - **Factory's own stage is never evidence.** What was done is read from what it left behind. The stage is used once, for a second comparison: is the graph waiting for the same thing as Factory?
 - **What cannot be seen is marked.** Factory writes down no result for its complete set of checks, so a pass is inferred from the step that needs it. The review of changed tests exists only in the graph, which passes that step by itself.
 - **Factory has no limit on repairs that we found.** The graph asks you after 30 rounds, and that difference is intended.
+
+### What it writes
+
+```
+$PASEO_HOME/graph-practice/<projectId>/comparisons.jsonl   what was seen and concluded, one line per entry
+$PASEO_HOME/graph-practice/<projectId>/runs/<runId>/       one run for each issue, as any run is recorded
+```
+
+- **The log is written first** and the run's record is filled up from it, so a restart between the two repeats nothing and loses nothing. These runs lie apart from `$PASEO_HOME/runs/`, so the engine never picks one up and they stay out of a graph's statistics.
+- **An issue has one of four results:** matched, different, not compared with the reason, or left early. An issue is followed up to its first difference.
+- **The count is of matches in a row.** A difference starts it again, and so does another graph version or another version of the rules. An issue that was not compared or left early neither counts nor starts it again. Neither does a difference that is intended, which is a list in `rules.ts`.
+- **An issue Factory was already building when practice mode began is not compared**, since its earlier steps were not seen.
+- **What tells the recorder something never waits for it.** Sightings are taken one after another behind the caller. At most 50 may wait. An issue with a sighting dropped beyond that, or one that could not be written, is not compared.
+- **200 issues are kept for each project.** The oldest with a result make room.
 
 ## Drills still to run
 
