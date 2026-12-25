@@ -9641,6 +9641,54 @@ test.each(["hold_edit", "failed edit", "delete", "successful edit", "send now"] 
   },
 );
 
+// Deleting a queued answer clears the owner's saved answer, so it needs what answering needs.
+test("only the owner's app can delete a queued answer", async () => {
+  const home = mkdtempSync(join(tmpdir(), "queued-answer-delete-"));
+  const messageQueue = new MessageQueueService(
+    new MessageQueueStore(join(home, "queue")),
+    new QueueAttachmentStore(home),
+  );
+  const questionId = "3f0c1c52-8a55-4a55-9b7e-6a0c0c6f2d11";
+  try {
+    await messageQueue.queueQuestionAnswer("asker", questionId, "Answer: Ship tomorrow");
+    const [answer] = (await messageQueue.read("asker")).items;
+    const attempt = async (clientType: "browser" | "cli") => {
+      const messages: SessionOutboundMessage[] = [];
+      const session = createSessionForTest({
+        paseoHome: home,
+        messages,
+        principalId: "owner",
+        clientType,
+        agentManager: { forgetOwnerQueuedMessage: () => {} },
+        agentStorage: { get: async () => ({ id: "asker" }) as never },
+        messageQueue,
+      });
+      await session.handleMessage({
+        type: "agent.queue.mutate.request",
+        requestId: "delete",
+        agentId: "asker",
+        operation: {
+          kind: "delete",
+          operationId: `delete-${clientType}`,
+          messageId: answer!.id,
+          expectedRevision: answer!.revision,
+        },
+      });
+      await session.cleanup();
+      const response = findByType(messages, "agent.queue.mutate.response");
+      return {
+        refused: response?.payload.error?.message ?? null,
+        left: (await messageQueue.read("asker")).items.length,
+      };
+    };
+    expect(await attempt("cli")).toEqual({ refused: expect.stringContaining("owner"), left: 1 });
+    expect(await attempt("browser")).toEqual({ refused: null, left: 0 });
+  } finally {
+    messageQueue.close();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
 // Refuse by default: every request that can name a thread is classified
 // for the hold, so a request added later without a decision fails here instead of reaching a held
 // thread unchecked.

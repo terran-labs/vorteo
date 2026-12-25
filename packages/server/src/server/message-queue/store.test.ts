@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
@@ -651,6 +651,12 @@ it("reads only a proven plain delete as removed, and a late delete misses the re
     action: "discard",
   });
   expect(await store.removedMessage("agent", "discarded")).toBeNull();
+  // The same in a file from before discards were recorded, where only the receipt can tell.
+  const file = (await readdir(root)).find((name) => name.endsWith(".json"));
+  const { resolved, ...older } = JSON.parse(await readFile(join(root, file!), "utf8"));
+  expect(resolved).toEqual(["discarded"]);
+  await writeFile(join(root, file!), JSON.stringify(older));
+  expect(await new MessageQueueStore(root).removedMessage("agent", "discarded")).toBeNull();
 
   // Deleted while plainly queued, in a file from before removals were recorded: the receipt
   // proves it, and the time is saved so a second read reports the same removal.

@@ -1016,19 +1016,23 @@ const OPERATION_PROOF_LIMIT = 500_000;
 /**
  * Whether the saved receipts prove that `messageId` left the queue by a plain delete, with no
  * retry or discard of an attempt before it. A receipt keeps only its operation's hash, so each
- * candidate operation is rebuilt and compared. Too many candidates proves nothing.
+ * candidate operation is rebuilt and compared. Only receipts after the message's own enqueue can
+ * name it. Too many candidates proves nothing.
  */
 function provesPlainDelete(record: QueueRecord, messageId: string): boolean {
   if (record.resolved?.includes(messageId)) return false;
+  // An answer is queued under its own message ID; without that receipt, every one is searched.
+  const queuedAt = record.receipts.findIndex((receipt) => receipt.operationId === messageId);
+  const receipts = record.receipts.slice(queuedAt + 1);
   // An operation names a message revision below the queue revision its receipt recorded.
-  const candidates = record.receipts.reduce((sum, receipt) => sum + receipt.revision * 3, 0);
+  const candidates = receipts.reduce((sum, receipt) => sum + receipt.revision * 3, 0);
   if (candidates > OPERATION_PROOF_LIMIT) return false;
   const hash = (operation: QueueOperation) =>
     createHash("sha256")
       .update(JSON.stringify(OperationSchema.parse(operation)))
       .digest("hex");
   let deleted = false;
-  for (const { operationId, fingerprint, revision } of record.receipts) {
+  for (const { operationId, fingerprint, revision } of receipts) {
     for (let expectedRevision = 0; expectedRevision < revision; expectedRevision += 1) {
       const target = { operationId, messageId, expectedRevision };
       if (hash({ kind: "resolve", ...target, action: "retry" }) === fingerprint) return false;

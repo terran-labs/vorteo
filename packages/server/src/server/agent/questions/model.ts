@@ -764,7 +764,9 @@ export function markAnswerDelivered(
   now: string,
 ): AgentQuestion[] {
   const question = requireQuestion(questions, questionId);
-  if (question.answerDeliveredAt) return questions;
+  // An open question has no answer to deliver. Marking it would keep the next one from ever being
+  // queued, as when an answer deleted at the same moment was already on its way.
+  if (question.answerDeliveredAt || question.status === "open") return questions;
   return retainQuestions(replaceQuestion(questions, { ...question, answerDeliveredAt: now }));
 }
 
