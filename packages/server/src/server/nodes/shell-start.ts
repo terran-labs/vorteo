@@ -78,7 +78,12 @@ async function timeStart(probe: ShellStartProbe, args: string[]): Promise<TimedS
   // The last tick is when the shell was still open for certain.
   let lastTick = began;
   const ticker = setInterval(() => {
-    lastTick = performance.now();
+    const tick = performance.now();
+    // After a freeze this timer runs before the news that the shell ended. Counting the tick only
+    // once waiting events are handled keeps the freeze out of the shell's time.
+    setImmediate(() => {
+      lastTick = tick;
+    });
   }, TICK_MS);
   const timer = setTimeout(() => {
     limitPassed = true;
