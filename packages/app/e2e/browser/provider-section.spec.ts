@@ -70,6 +70,9 @@ test("old Claude CLI explains missing models and clears the warning after upgrad
     await client.patchDaemonConfig({
       providers: {
         [provider]: {
+          // The same command's model list is reused for a minute, even on a forced refresh, so the
+          // upgraded program runs from a command of its own.
+          command: [...command, "--upgraded"],
           env: {
             CATALOG_CLAUDE_VERSION: "2.1.293",
             PASEO_HARNESS_LATEST_VERSION: "2.1.293",
