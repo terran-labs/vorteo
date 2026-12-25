@@ -10,6 +10,8 @@ import { AgentManager } from "../agent/agent-manager.js";
 
 import { AgentStorage } from "../agent/agent-storage.js";
 
+import { ensureAgentLoaded } from "../agent/agent-loading.js";
+
 import { createAgentCommand } from "../agent/create-agent/create.js";
 
 import type {
@@ -886,6 +888,72 @@ describe("ScheduleService", () => {
       expect.stringContaining(`Schedule fired (id=${schedule.id}, run=`),
       undefined,
     ]);
+  });
+
+  test("a Stop holds only the check-ins a thread set for itself, across a restart, until its next turn", async () => {
+    const ran: string[] = [];
+    const open = () => {
+      const manager = new AgentManager({
+        logger: createTestLogger(),
+        clients: createTestAgentClients(),
+        registry: agentStorage,
+      });
+      const service = createScheduleService({
+        paseoHome: tempDir,
+        logger: createTestLogger(),
+        agentManager: manager,
+        agentStorage,
+        providerSnapshotManager: NO_UNATTENDED_SCHEDULE_POLICY,
+        now: () => now,
+        runner: async (schedule) => {
+          ran.push(schedule.name!);
+          return { agentId: null, output: "ran" };
+        },
+      });
+      return { manager, service };
+    };
+    const first = open();
+    const agent = await first.manager.createAgent({ provider: "claude", cwd: tempDir }, undefined, {
+      workspaceId: undefined,
+    });
+    const every = {
+      prompt: "Check on the build",
+      cadence: { type: "every" as const, everyMs: 60_000 },
+      runOnCreate: false,
+      target: { type: "agent" as const, agentId: agent.id },
+    };
+    const own = await first.service.createOrReplace({
+      ...every,
+      name: "own",
+      createdByAgentId: agent.id,
+    });
+    await first.service.create({ ...every, name: "from the owner" });
+    await first.manager.cancelAgentRun(agent.id, { reason: "manual" });
+    now = new Date(now.getTime() + 61_000);
+    await first.service.tick();
+    expect(ran).toEqual(["from the owner"]);
+
+    // Stored marks only: the restarted Host has not opened the thread.
+    await first.manager.flush();
+    const { manager, service } = open();
+    now = new Date(now.getTime() + 180_000);
+    await service.tick();
+    expect(ran).toEqual(["from the owner", "from the owner"]);
+    const held = await service.inspect(own.id);
+    expect(held).toMatchObject({ runs: [], nextRunAt: own.nextRunAt, status: "active" });
+
+    await ensureAgentLoaded(agent.id, {
+      agentManager: manager,
+      agentStorage,
+      logger: createTestLogger(),
+    });
+    for await (const event of manager.streamAgent(agent.id, "Carry on")) void event;
+    now = new Date(now.getTime() + 31_000);
+    await service.tick();
+    await service.tick();
+    // The missed check-ins go out as one.
+    expect(ran.filter((name) => name === "own")).toHaveLength(1);
+    expect((await service.inspect(own.id)).quotaState).toBeUndefined();
   });
 
   test("titles scheduled new agents from the schedule prompt", async () => {

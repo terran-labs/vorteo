@@ -4286,6 +4286,7 @@ function createToolCatalog(
           ...(timezone !== undefined ? { timezone } : {}),
         }),
         target: { type: "agent", agentId: callerAgentId },
+        createdByAgentId: callerAgentId,
         ...(name?.trim() ? { name: name.trim() } : {}),
         ...(maxRuns === undefined ? {} : { maxRuns }),
         ...(expiresAt === undefined ? {} : { expiresAt }),
