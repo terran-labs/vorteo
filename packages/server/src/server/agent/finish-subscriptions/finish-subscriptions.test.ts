@@ -389,17 +389,24 @@ test("a quota-latched parent keeps the finish notification until the latch clear
   expect(state.service.isWatchedBy("parent", "child")).toBe(false);
   // A restart while the outcome waits delivers that outcome, without observing the child again.
   await expect.poll(async () => (await state.store.list())[0]?.captured?.status).toBe("idle");
-  // The stored copy keeps only what the notice formats.
+  // The stored copy keeps only what the notice formats and when the child was observed.
   const stored = (await state.store.list())[0]!.captured!;
   expect(stored.lastMessage).toHaveLength(4000);
-  expect(Object.keys(stored.final ?? {}).sort()).toEqual(["labels", "status", "title"]);
+  expect(Object.keys(stored.final ?? {}).sort()).toEqual([
+    "labels",
+    "status",
+    "title",
+    "updatedAt",
+  ]);
   await state.service.close();
   const restarted = await scenario(state.home);
   await until(() => restarted.delivery.prompts.length === 1);
   expect(restarted.delivery.prompts[0]).toContain("Partial work saved");
   expect(restarted.observation.openedSignals).toHaveLength(0);
+  restarted.delivery.dispatches[0]?.("steered");
   restarted.delivery.acknowledgments[0]!.resolve("steered");
   await expect.poll(async () => (await restarted.store.list()).length).toBe(0);
+  expect(restarted.stopNoticesTaken).toEqual([["child", "parent", "2026-01-01T00:00:00.000Z"]]);
 });
 
 test("permission checkpoint retains intent and completion reports after permission clears", async () => {

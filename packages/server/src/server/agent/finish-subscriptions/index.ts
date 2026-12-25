@@ -375,14 +375,20 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
   }
   /**
    * Every subscription write rewrites one JSON file, so a stored outcome keeps only what its
-   * notice formats: the snapshot's status, title and labels, and the response the notice shows.
+   * notice formats, the snapshot's status, title and labels and the response the notice shows,
+   * and the snapshot's time, by which a delivery after a restart is recorded (`stopNotice`).
    */
   function storedOutcome(result: FinishObservationResult): FinishObservationResult {
     const final = result.final;
     return {
       ...result,
       final: final
-        ? ({ status: final.status, title: final.title, labels: final.labels } as typeof final)
+        ? ({
+            status: final.status,
+            title: final.title,
+            labels: final.labels,
+            updatedAt: final.updatedAt,
+          } as typeof final)
         : null,
       lastMessage: result.lastMessage?.slice(0, FINISH_NOTIFICATION_MESSAGE_LIMIT) ?? null,
     };

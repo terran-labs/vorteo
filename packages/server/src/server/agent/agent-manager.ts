@@ -1467,6 +1467,8 @@ interface ManagedAgentBase {
   stopsLeft?: number;
   /** Runtime only: turns canceled since loading. See `noteStopNoticeTaken`. */
   turnsCanceled?: number;
+  /** Runtime only: `stopsLeft` in the turn last asked to stop. See `settleStopsToldTo`. */
+  turnAskedToStop?: number;
   capabilities: AgentCapabilityFlags;
   config: AgentSessionConfig;
   /** Explicit launch overrides, before per-opening hooks and daemon-owned variables. */
@@ -12579,6 +12581,22 @@ export class AgentManager {
   }
 
   /**
+   * A thread's turn ended as completed. That handles the stops it was told of, unless the turn had
+   * been asked to stop: Claude ends a turn it opened itself as completed when it is stopped, and
+   * then withdraws the messages it had not started. A turn that finishes by itself just as it is
+   * asked to stop counts as stopped too, since not told is the safer mistake.
+   */
+  private settleStopsToldTo(starter: ManagedAgent): void {
+    if (starter.turnAskedToStop === (starter.stopsLeft ?? 0)) this.noteTurnCanceled(starter);
+    else this.trackStopFactsWrite(starter.id, this.markStopsHandledBy(starter.id));
+  }
+
+  private noteTurnCanceled(starter: ManagedAgent): void {
+    starter.turnsCanceled = (starter.turnsCanceled ?? 0) + 1;
+    this.trackStopFactsWrite(starter.id, this.forgetUnhandledStopNotices(starter.id));
+  }
+
+  /**
    * A thread finished a turn normally: every stop it had been told of counts as handled. This
    * says the starter got through a turn after being told, not that it read or acted on the result.
    */
@@ -12605,13 +12623,17 @@ export class AgentManager {
   private async changeStopsToldTo(starterAgentId: string, patch: StopFactsPatch): Promise<void> {
     const registry = this.registry;
     if (!registry) return;
+    const startedHere = (record: StoredAgentRecord): boolean =>
+      getParentAgentIdFromLabels(record.labels) === starterAgentId;
     const waiting = (record: StoredAgentRecord): boolean =>
+      startedHere(record) &&
       record.stopSeenByParentId === starterAgentId &&
       Boolean(record.stopSeenByParentAt) &&
-      !record.stopHandledByParentAt &&
-      getParentAgentIdFromLabels(record.labels) === starterAgentId;
+      !record.stopHandledByParentAt;
     for (const record of await registry.list()) {
-      if (!waiting(record)) continue;
+      // The list does not show a told mark that is still being written. The change itself waits
+      // for that write, so only there can the mark be judged.
+      if (!startedHere(record)) continue;
       const saved = await registry.updateStopFacts(record.id, (current) =>
         waiting(current) ? patch : null,
       );
@@ -15699,6 +15721,10 @@ export class AgentManager {
   }
 
   private async interruptSession(session: AgentSession, agentId: string): Promise<boolean> {
+    // Noted before the provider is asked, since it can end the turn within the call. Every turn
+    // that opens counts up `stopsLeft`, so this never speaks of a later turn.
+    const agent = this.agents.get(agentId);
+    if (agent) agent.turnAskedToStop = agent.stopsLeft ?? 0;
     try {
       const result = await this.waitWithTimeout({
         operation: session.interrupt(),
@@ -18194,7 +18220,7 @@ export class AgentManager {
       if (!agent.internal) {
         this.trackStopFactsWrite(agent.id, this.recordResultSummary(agent.id));
       }
-      this.trackStopFactsWrite(agent.id, this.markStopsHandledBy(agent.id));
+      this.settleStopsToldTo(agent);
     }
     void this.refreshRuntimeInfo(agent);
   }
@@ -18374,8 +18400,7 @@ export class AgentManager {
     if (!options?.fromHistory) {
       this.manualQuotaOverrideAgents.delete(agent.id);
       this.carriedTurnOutput.delete(agent.id);
-      agent.turnsCanceled = (agent.turnsCanceled ?? 0) + 1;
-      this.trackStopFactsWrite(agent.id, this.forgetUnhandledStopNotices(agent.id));
+      this.noteTurnCanceled(agent);
     }
     agent.lastError = undefined;
     this.resolvePendingPermissionsForAgent(agent, event.provider, options, "Interrupted");

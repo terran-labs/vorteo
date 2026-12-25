@@ -1398,7 +1398,9 @@ const agentSnapshotPayloadShape = {
   // remove the gate after 2027-06-24. `stopSeenByParentAt`: when the thread that started this one
   // took the notice of its latest stop into a turn. `stopHandledByParentAt`: when that starter
   // next finished a turn normally. Both are absent while unknown and are cleared when this thread
-  // starts another turn or its starter changes. Absent from older daemons; older clients ignore them.
+  // starts another turn, fails to start one, is rewound, or its starter changes. The first is also
+  // taken back when the starter's turn is stopped before it handled the notice. Absent from older
+  // daemons; older clients ignore them.
   stopSeenByParentAt: z.string().optional(),
   stopHandledByParentAt: z.string().optional(),
   // COMPAT(agentResultSummary): added 2026-12-24, advertised by

@@ -15,6 +15,11 @@ const RESULT_SUMMARY_MIN = 40;
  */
 const RESULT_SUMMARY_SOURCE_LIMIT = 4000;
 
+/** Drops the half of a character, such as an emoji, that a cut by length can leave at the end. */
+function withoutHalfCharacter(text: string): string {
+  return text.replace(/[\uD800-\uDBFF]$/, "");
+}
+
 /** The opening sentence, or sentences while they stay under `RESULT_SUMMARY_MIN` characters. */
 function openingSentences(text: string): string {
   const sentenceEnd = /(?:[.!?](?=["')\]]*(?:\s|$))|[。！？])["')\]」』]*/gu;
@@ -50,21 +55,11 @@ export function describesEarlierStop(resetAt: string | undefined, observedAt: st
   return !(Date.parse(observedAt) >= Date.parse(resetAt));
 }
 
-/**
- * The opening sentence of a reply as plain text, at most `RESULT_SUMMARY_LIMIT` characters, or
- * undefined when the reply has no prose. Code blocks, headings, rules and tables are skipped; a
- * reply that is only a heading gives that heading. Only the first
- * `RESULT_SUMMARY_SOURCE_LIMIT` characters are read, so a reply whose prose starts later has none.
- */
-export function summarizeResult(reply: string | null | undefined): string | undefined {
-  if (!reply) return undefined;
-  const lines = reply
-    .slice(0, RESULT_SUMMARY_SOURCE_LIMIT)
-    .replace(/(```|~~~)[\s\S]*?(?:\1|$)/g, "\n")
-    .split(/\r?\n/);
-  let prose = "";
-  let heading = "";
-  for (const raw of lines) {
+/** The first paragraph of prose, or the first heading without one, and the last line it uses. */
+function openingText(lines: string[]): { text: string; lastLine: number } | undefined {
+  let prose: { text: string; lastLine: number } | undefined;
+  let heading: { text: string; lastLine: number } | undefined;
+  for (const [index, raw] of lines.entries()) {
     const line = raw.trim();
     const startsItem = /^(?:[-*+]|\d+[.)])\s/.test(line);
     if (!line || (prose && startsItem)) {
@@ -76,16 +71,36 @@ export function summarizeResult(reply: string | null | undefined): string | unde
     if (!text) continue;
     if (line.startsWith("#")) {
       if (prose) break;
-      heading ||= text;
+      heading ??= { text, lastLine: index };
       continue;
     }
-    prose = prose ? `${prose} ${text}` : text;
+    prose = { text: prose ? `${prose.text} ${text}` : text, lastLine: index };
   }
-  const text = prose || heading;
-  if (!text) return undefined;
-  const sentence = openingSentences(text);
-  if (sentence.length <= RESULT_SUMMARY_LIMIT) return sentence;
-  const cut = sentence.slice(0, RESULT_SUMMARY_LIMIT - 1);
+  return prose ?? heading;
+}
+
+/**
+ * The opening sentence of a reply as plain text, at most `RESULT_SUMMARY_LIMIT` characters, or
+ * undefined when the reply has no prose. Code blocks, headings, rules and tables are skipped; a
+ * reply that is only a heading gives that heading. Only the first
+ * `RESULT_SUMMARY_SOURCE_LIMIT` characters are read, so a reply whose prose starts later has none.
+ */
+export function summarizeResult(reply: string | null | undefined): string | undefined {
+  if (!reply) return undefined;
+  const lines = withoutHalfCharacter(reply.slice(0, RESULT_SUMMARY_SOURCE_LIMIT))
+    .replace(/(```|~~~)[\s\S]*?(?:\1|$)/g, "\n")
+    .split(/\r?\n/);
+  const opening = openingText(lines);
+  if (!opening) return undefined;
+  const sentence = openingSentences(opening.text);
+  // The reply goes on where reading stopped, so a sentence that runs up to there is not whole.
+  const unfinished =
+    reply.length > RESULT_SUMMARY_SOURCE_LIMIT &&
+    opening.lastLine === lines.length - 1 &&
+    sentence.length === opening.text.length;
+  if (!unfinished && sentence.length <= RESULT_SUMMARY_LIMIT) return sentence;
+  if (sentence.length < RESULT_SUMMARY_LIMIT) return `${sentence}…`;
+  const cut = withoutHalfCharacter(sentence.slice(0, RESULT_SUMMARY_LIMIT - 1));
   const lastSpace = cut.lastIndexOf(" ");
   return `${(lastSpace > RESULT_SUMMARY_LIMIT / 2 ? cut.slice(0, lastSpace) : cut).trimEnd()}…`;
 }

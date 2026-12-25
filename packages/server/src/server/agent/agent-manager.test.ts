@@ -1151,7 +1151,16 @@ test("a turn inside one long tool call is never marked quiet", async () => {
 test("a starter's seen and handled times follow its turns and clear when the sub-thread runs again", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-stop-facts-"));
   const storage = new AgentStorage(join(workdir, "agents"), logger);
-  const starterSession = new SteeringTestSession({ provider: "codex", cwd: workdir });
+  const starterSession = new (class extends SteeringTestSession {
+    // Claude ends a turn it opened itself this way when it is stopped.
+    override async interrupt(): Promise<void> {
+      this.pushEvent({
+        type: "turn_completed",
+        provider: this.provider,
+        turnId: `active-turn-${this.startCount}`,
+      });
+    }
+  })({ provider: "codex", cwd: workdir });
   const childSession = new (class extends SteeringTestSession {
     refuseNextStart = false;
     override async startTurn(prompt: AgentPromptInput): Promise<{ turnId: string }> {
@@ -1236,6 +1245,15 @@ test("a starter's seen and handled times follow its turns and clear when the sub
     // A canceled turn may have dropped the report unread, so the starter no longer counts as told.
     await turn(starter.id, starterSession, "turn_canceled");
     expect((await stored(child.id)).seen).toBeUndefined();
+
+    // The same for a turn that was stopped and that its provider then reports as completed.
+    const stoppedTurn = drain(starter.id);
+    await manager.waitForAgentRunStart(starter.id);
+    await manager.noteStopNoticeTaken(child.id, starter.id, firstStop);
+    expect((await stored(child.id)).seen).toEqual(expect.any(String));
+    await manager.cancelAgentRun(starter.id);
+    await stoppedTurn;
+    expect(await stored(child.id)).toMatchObject({ seen: undefined, handled: undefined });
 
     // Told again, the starter finishing a turn is what counts as handled; a later canceled turn
     // takes nothing back.
