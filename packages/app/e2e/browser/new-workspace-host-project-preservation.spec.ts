@@ -6,10 +6,11 @@ import {
   startIsolatedHostDaemon,
 } from "../support/helpers/isolated-host-daemon";
 import {
-  expectNewWorkspaceProjectSelected,
+  expectNewWorkspacePickedProject,
   openGlobalNewWorkspaceComposer,
+  pickNewWorkspaceProject,
   selectNewWorkspaceHost,
-  selectNewWorkspaceProject,
+  showProjectScreens,
 } from "../support/helpers/new-workspace";
 import { connectSeedClient, type SeedDaemonClient } from "../support/helpers/seed-client";
 import { getServerId } from "../support/helpers/server-id";
@@ -85,7 +86,7 @@ async function openNewWorkspaceFromContextProject(
     workspaceId: scenario.contextWorkspaceId,
   });
   await openGlobalNewWorkspaceComposer(page);
-  await expectNewWorkspaceProjectSelected(page, "Context project");
+  await expectNewWorkspacePickedProject(page, "Context project");
 }
 
 const test = base.extend<{ crossHostProject: CrossHostProjectScenario }>({
@@ -185,19 +186,25 @@ const test = base.extend<{ crossHostProject: CrossHostProjectScenario }>({
 test.describe("New workspace host project preservation", () => {
   test.describe.configure({ timeout: 180_000 });
 
+  // A directory belongs to the host it was picked on, so only the project picker carries a choice
+  // to another host.
+  test.beforeEach(async ({ page }) => {
+    await showProjectScreens(page);
+  });
+
   test("keeps the equivalent project selected when one host has another clone", async ({
     page,
     crossHostProject,
   }) => {
     await openNewWorkspaceFromContextProject(page, crossHostProject);
-    await selectNewWorkspaceProject(page, {
+    await pickNewWorkspaceProject(page, {
       projectKey: crossHostProject.sharedProjectKey,
       projectViewKey: crossHostProject.selectedProjectViewKey,
       projectDisplayName: SHARED_PROJECT_NAME,
     });
     await selectNewWorkspaceHost(page, SECONDARY_HOST_LABEL);
 
-    await expectNewWorkspaceProjectSelected(page, SHARED_PROJECT_NAME);
+    await expectNewWorkspacePickedProject(page, SHARED_PROJECT_NAME);
   });
 
   // Product regression, reported to Builds on 2026-10-25: choosing another host in the Environment
@@ -216,18 +223,18 @@ test.describe("New workspace host project preservation", () => {
       workspaceId: crossHostProject.primarySharedWorkspaceId,
     });
     await openGlobalNewWorkspaceComposer(page);
-    await expectNewWorkspaceProjectSelected(page, SHARED_PROJECT_NAME);
+    await expectNewWorkspacePickedProject(page, SHARED_PROJECT_NAME);
 
     await selectNewWorkspaceHost(page, SECONDARY_HOST_LABEL);
 
-    await expectNewWorkspaceProjectSelected(page, SHARED_PROJECT_NAME);
+    await expectNewWorkspacePickedProject(page, SHARED_PROJECT_NAME);
 
     await addConnectedHostsAndReload(page, [crossHostProject.secondaryHost], {
       primaryLabel: PRIMARY_HOST_LABEL,
     });
-    await expectNewWorkspaceProjectSelected(page, SHARED_PROJECT_NAME);
+    await expectNewWorkspacePickedProject(page, SHARED_PROJECT_NAME);
     await selectNewWorkspaceHost(page, SECONDARY_HOST_LABEL);
 
-    await expectNewWorkspaceProjectSelected(page, SHARED_PROJECT_NAME);
+    await expectNewWorkspacePickedProject(page, SHARED_PROJECT_NAME);
   });
 });

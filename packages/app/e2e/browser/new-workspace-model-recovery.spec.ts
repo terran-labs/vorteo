@@ -65,11 +65,11 @@ test("restores the remembered profile when a provider recovers after New workspa
     await waitForSidebarHydration(page);
     await setProviderAvailability(client, workspace.repoPath, false);
     await openGlobalNewWorkspaceComposer(page);
-    await expect(page.getByTestId("new-workspace-profile-selector")).toBeVisible();
+    await expect(
+      page.getByTestId("agent-preset-selector").filter({ visible: true }).first(),
+    ).toBeVisible();
 
     await setProviderAvailability(client, workspace.repoPath, true);
-    // The picker keeps showing the account it fell back to, so reopen the remembered account.
-    await page.getByTestId(`preset-account-${PROVIDER}`).click();
     await expectRememberedProfile(page, PROFILE);
   } finally {
     await profiles.restore();

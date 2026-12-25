@@ -20,14 +20,11 @@ import { createMockIdleAgent, openWorkspaceWithAgents } from "../support/helpers
 import { seedWorkspace } from "../support/helpers/seed-client";
 import {
   closeMobileAgentSidebar,
-  closeMobileExplorer,
   expectMobileAgentSidebarHidden,
   expectMobileAgentSidebarVisible,
-  expectMobileExplorerHidden,
-  expectMobileExplorerVisible,
   swipeOpenMobileAgentSidebar,
-  swipeOpenMobileExplorer,
 } from "../support/helpers/sidebar";
+import { openFilesPanel } from "../support/helpers/workspace-tabs";
 import { readScrollMetrics } from "../support/helpers/agent-bottom-anchor";
 import {
   expectTimelinePromptPositionPreserved,
@@ -114,7 +111,7 @@ test("focusing the feed preserves assistant text selection and code copy control
 
     const code = feed.locator('[data-paseo-markdown-language="bash"]');
     await code.hover();
-    await code.locator("[data-paseo-markdown-ignore]").click();
+    await code.getByRole("button", { name: "Copy code", exact: true }).click();
     await expect(feed).not.toBeFocused();
     expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("echo example");
     await expectComposerDraft(page, "Keep this draft");
@@ -246,20 +243,29 @@ test.describe("touch screen wide enough for the desktop layout", () => {
   });
 });
 
+function phoneFiles(page: Page) {
+  return page.getByTestId("file-explorer-tree-scroll").filter({ visible: true });
+}
+
 const COMPACT_PANELS = [
   {
     name: "agent list",
     open: swipeOpenMobileAgentSidebar,
+    opensOverFullscreen: true,
     expectOpen: expectMobileAgentSidebarVisible,
     close: closeMobileAgentSidebar,
     expectClosed: expectMobileAgentSidebarHidden,
   },
   {
-    name: "Explorer",
-    open: swipeOpenMobileExplorer,
-    expectOpen: expectMobileExplorerVisible,
-    close: closeMobileExplorer,
-    expectClosed: expectMobileExplorerHidden,
+    // Phones show Files as a card in the conversation; the right-hand Explorer panel is gone.
+    name: "Files card",
+    // The card sits in the conversation, which a fullscreen editor covers.
+    open: openFilesPanel,
+    opensOverFullscreen: false,
+    expectOpen: (page: Page) => expect(phoneFiles(page)).toBeVisible(),
+    close: (page: Page) =>
+      page.getByTestId("supporting-card-files-toggle").filter({ visible: true }).click(),
+    expectClosed: (page: Page) => expect(phoneFiles(page)).toHaveCount(0),
   },
 ] as const;
 
@@ -298,6 +304,7 @@ for (const panel of COMPACT_PANELS) {
         await expectComposerDraft(page, draft);
       });
 
+      if (!panel.opensOverFullscreen) return;
       await test.step("a fullscreen editor blurred under the panel stays blurred", async () => {
         await composerLocator(page).click();
         await enterComposerFullscreen(page);
