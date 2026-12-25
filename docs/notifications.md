@@ -20,9 +20,16 @@ eligibility remain daemon concerns.
 The Host pushes a new question to every subscribed browser unless the asking
 thread is on the owner's screen on any connected device
 (`isThreadOnOwnerScreen` in `websocket-server.ts`). On screen means that the app
-is visible, that thread is the focused one, and the device was used within
-`PRESENCE_THRESHOLD_MS`. The app open on another thread does not count. Finished
-and permission notices follow a different rule, `computeNotificationPlan`.
+is visible and has input focus, that thread is the focused one, and the device
+was used within `PRESENCE_THRESHOLD_MS`. The app open on another thread does not
+count. Finished and permission notices follow a different rule,
+`computeNotificationPlan`.
+
+The Host times that window on its own clock, from the last heartbeat that showed
+new use: a last-used time that moved by more than a second, or another focused
+thread. A heartbeat that only repeats the last one is not use, and neither is the
+first one on a connection, so a reconnecting device that nobody touches holds
+nothing back. An app too old to send `windowFocused` counts as focused.
 
 ## Native delivery
 

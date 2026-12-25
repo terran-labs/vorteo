@@ -39,6 +39,7 @@ import {
   type HostNodeIdentity,
 } from "./identity.js";
 import { ExecutionNodeRegistry } from "./registry.js";
+import { openRootPushSession } from "./root-transfer-fs.js";
 import { requiredPermissionForInbound } from "../authorization/operation-permissions.js";
 import {
   canonicalReceiptJson,
@@ -1208,6 +1209,31 @@ describe("Execution Node security hardening", () => {
       expect(await readdir(stageRoot)).toEqual([]);
     } finally {
       await new Promise<void>((resolve) => srv.close(() => resolve()));
+    }
+  });
+
+  it("a transfer whose helper closed its input rejects without an uncaught exception", async () => {
+    const root = await makeTempDir("vorteo-closed-input-");
+    await writeFile(path.join(root, "ok.txt"), "abc");
+    const helper = path.join(root, "helper.sh");
+    await writeFile(
+      helper,
+      `#!/bin/sh\nexec 0<&-\necho '{"ok":true,"size":3,"sha256":"x"}'\nexec sleep 5\n`,
+      { mode: 0o755 },
+    );
+    const uncaught: Error[] = [];
+    const record = (error: Error) => uncaught.push(error);
+    process.on("uncaughtException", record);
+    try {
+      const session = await openRootPushSession(root, path.join(root, "ok.txt"), {
+        pythonExecutable: helper,
+      });
+      await expect(session.readChunk(0, 3)).rejects.toThrow("EPIPE");
+      await session.close();
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(uncaught).toEqual([]);
+    } finally {
+      process.off("uncaughtException", record);
     }
   });
 

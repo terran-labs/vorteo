@@ -794,6 +794,7 @@ function useAnchorMeasure(
   anchorRef: React.RefObject<View | null>,
   searchQuery: string,
   windowHeight: number,
+  area: VisibleArea,
   setters: MeasuredAnchorSetters,
 ) {
   const { setReferenceLeft, setReferenceTop, setReferenceWidth, setReferenceAtOrigin } = setters;
@@ -826,12 +827,14 @@ function useAnchorMeasure(
     measure();
     const raf = requestAnimationFrame(measure);
     return () => cancelAnimationFrame(raf);
+    // Safari pans the page under the keyboard without a resize; only the visible area reports it.
   }, [
     anchorRef,
     isMobile,
     isOpen,
     searchQuery,
     windowHeight,
+    area,
     setReferenceLeft,
     setReferenceTop,
     setReferenceWidth,
@@ -1528,7 +1531,7 @@ export function Combobox({
     setReferenceWidth,
   });
 
-  useAnchorMeasure(isOpen, isMobile, anchorRef, searchQuery, windowHeight, {
+  useAnchorMeasure(isOpen, isMobile, anchorRef, searchQuery, windowHeight, area, {
     setReferenceLeft,
     setReferenceTop,
     setReferenceWidth,

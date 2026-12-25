@@ -144,6 +144,8 @@ export class WorkingFolderChecker {
       this.deliver(null);
     });
     helper.on("error", () => undefined);
+    // The exit handler or the timeout answers the check; an unheard stream error would end the Host.
+    helper.stdin?.on("error", () => undefined);
     this.helper = helper;
     return helper;
   }
