@@ -78,6 +78,65 @@ export function pendingQuestionBlockReason(
   return hasUndeliveredAnswer ? "undelivered_answer" : null;
 }
 
+/** The answers in one thread's queue, and what holds that queue. Built by the queue service. */
+export interface QueuedAnswers {
+  paused: boolean;
+  /** The first message failed or is unconfirmed, so nothing behind it is delivered. */
+  blocked?: "delivery_failed" | "delivery_unconfirmed";
+  /** By question ID; `sending` when the answer is on its way whatever the queue's pause says. */
+  answers: ReadonlyMap<string, { sending: boolean }>;
+}
+
+export interface AnswerDeliveryContext {
+  status: string;
+  archived: boolean;
+  /** A usage limit stopped the thread and its reset has not passed. */
+  usageLimited: boolean;
+  queue: QueuedAnswers | null;
+}
+
+function answerHoldReason(
+  { status, usageLimited, queue }: AnswerDeliveryContext,
+  sending: boolean,
+): string | undefined {
+  if (queue?.blocked) return queue.blocked;
+  if (sending) return undefined;
+  if (queue?.paused) return "queue_paused";
+  if (usageLimited) return "usage_limit";
+  return status === "error" ? "turn_failed" : undefined;
+}
+
+/**
+ * Says where each saved answer that is still in its thread's queue is waiting. An answer that is
+ * not queued, or whose thread is archived, will not be delivered as things stand, so it says
+ * nothing. Returns new objects for the questions it changes: the stored list is never changed and
+ * the field is never saved. Safe to run again on its own result.
+ */
+export function withAnswerDelivery(
+  questions: AgentQuestion[],
+  thread: AnswerDeliveryContext,
+): AgentQuestion[] {
+  const affected = (question: AgentQuestion) =>
+    question.answerDelivery !== undefined ||
+    (question.status === "answered" && !question.answerDeliveredAt);
+  if (!questions.some(affected)) return questions;
+  return questions.map((question) => {
+    if (!affected(question)) return question;
+    const { answerDelivery: _earlier, ...plain } = question;
+    const queued = thread.archived ? undefined : thread.queue?.answers.get(question.id);
+    if (!queued || question.status !== "answered" || question.answerDeliveredAt) return plain;
+    const reason = answerHoldReason(thread, queued.sending);
+    return {
+      ...plain,
+      answerDelivery: {
+        state: reason ? "not_running" : "next_turn",
+        since: question.answeredAt ?? question.askedAt,
+        ...(reason ? { reason } : {}),
+      },
+    };
+  });
+}
+
 export const QUESTION_GUIDANCE =
   "Resolve questions from the request, code, or sensible defaults whenever possible. Use update_questions for every question you ask the user or owner, including confirmations, clarifications, preferences and choices. Ask in conversation only when question tools are unavailable. Ask from the thread that owns the work; never proxy, copy, or re-ask a child or domain thread's owner question from a parent or coordinator thread, and leave any thread with an open question unarchived until answered or withdrawn. Pass audience \"owner\" on ask for product, UX, visual, priority, or authorization decisions that must go straight to the owner. Keep the question to one plain line, explain why it matters in why with Markdown (paragraphs, nested bullets, numbered steps, bold and inline code), list any checklist task IDs it blocks, and always give recommendedDefault. Use confirm for yes or no, choice for one named alternative, multi for multiple selections and text for open-ended answers. Include recommendedOptionIds for each non-text input. Mark a choice needsNote when it requires the owner's words, such as Change. Keep option descriptions and recommendedDefault short and plain. When the owner compares images, audio tracks or video cuts, attach the matching files directly to each choice or multi option with media: [{ path, caption? }]. Use absolute paths on the question’s host. Images open in the gallery and audio or video clips play in the card. In conversation, use ordinary Markdown file links for inline clip playback. Continue independent work while waiting. The owner's answer arrives as a message in this thread. Set defaultAppliesAfter only when, after weighing what waiting costs and how easily the default could be undone, you judge the owner would be fine coming back to find it applied; otherwise let the question wait. The Host messages this thread once when defaultAppliesAfter passes without an answer; you may then proceed with the recommended default. Record that in the journal and leave the question open so the owner can still override it. Withdraw a question as soon as it no longer needs the owner. Never answer your own question.";
 

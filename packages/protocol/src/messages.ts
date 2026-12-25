@@ -5782,6 +5782,10 @@ export const ServerInfoStatusPayloadSchema = z
         agentQuestionEscalation: z.boolean().optional(),
         // COMPAT(agentQuestionDefaultWake): added 2026-12-24; the daemon wakes a thread once when its question's default time passes.
         agentQuestionDefaultWake: z.boolean().optional(),
+        // COMPAT(agentQuestionDelivery): added December 2026; answered questions whose answer is
+        // still queued carry answerDelivery. Listing summaries include them for clients that
+        // declare waiting_question_answers.
+        agentQuestionDelivery: z.boolean().optional(),
         // COMPAT(agentCreatedBy): added November 2026; agent snapshots carry createdByAgentId.
         agentCreatedBy: z.boolean().optional(),
         // COMPAT(agentBackgroundWork): added December 2026; agent snapshots carry backgroundWork.

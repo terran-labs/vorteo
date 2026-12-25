@@ -87,6 +87,23 @@ switch, and describe an empty list as free choice, only when the flag is present
 with an empty list before the change choose freely on an updated daemon without re-applying their
 profile. Remove the gate after 2027-06-23 once the supported daemon floor advertises the flag.
 
+### Where a saved answer is waiting
+
+`COMPAT(agentQuestionDelivery)`, added 2026-12-24: the optional
+`server_info.features.agentQuestionDelivery` flag means that, in thread payloads, an answered
+question whose answer is still in its thread's queue carries the optional `answerDelivery` field
+(`state`, `since` and an optional `reason`). `state` and `reason` are open strings: clients show an
+unknown value as plain waiting. `since` is when the answer was given. An answer that is no longer
+queued, or whose thread is archived, carries no field, because it will not be delivered as things
+stand. The field is computed when a payload is sent and is never stored; the reply to an answer
+request does not carry it.
+
+Listing summaries include such questions beside the open ones only for clients that declare
+`waiting_question_answers`. That declaration promises the client drops an answered, undelivered
+question it kept once a summary from a Host with the flag omits it: the answer was delivered, or
+is not waiting any more. Other clients get only open questions in summaries, as from older
+daemons. Remove the gates after 2027-06-24 once the supported floors advertise both.
+
 ### Lean Factory discovery and owner actions
 
 The optional `server_info.features.factoryLean` flag means the daemon has native Lean read handlers

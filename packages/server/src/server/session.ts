@@ -180,6 +180,7 @@ import {
   ensureUnarchivedAgentLoaded,
   loadTimelineHistory,
 } from "./agent/agent-loading.js";
+import { withAnswerDelivery } from "./agent/questions/model.js";
 import {
   sendPromptToAgent,
   waitForAgentRunStartWithTimeout,
@@ -2869,6 +2870,13 @@ export class Session {
     if (this.messageQueue && typeof this.messageQueue.queuedCountSync === "function") {
       payload.queuedMessageCount = this.messageQueue.queuedCountSync(payload.id);
     }
+    if (payload.questions)
+      payload.questions = withAnswerDelivery(payload.questions, {
+        status: payload.status,
+        archived: Boolean(payload.archivedAt),
+        usageLimited: Boolean(payload.usageLimitHold && !payload.usageLimitHold.releasedAt),
+        queue: this.messageQueue?.queuedAnswersSync?.(payload.id) ?? null,
+      });
     if (typeof this.agentManager.countActiveProviderSubagents === "function") {
       const activeCount = this.agentManager.countActiveProviderSubagents(payload.id);
       payload.activeProviderSubagentCount = activeCount;
@@ -11352,6 +11360,8 @@ export class Session {
           },
           syncEnabled: Boolean(request.sync),
           projection: request.projection ?? "full",
+          waitingAnswers: () =>
+            this.supportsForSource(CLIENT_CAPS.waitingQuestionAnswers, owner.source),
           emit: (message) => {
             if (message.type === "agent_update") owner.emit(message);
           },
@@ -11379,7 +11389,9 @@ export class Session {
               ...rawPayload,
               entries: rawPayload.entries.map((entry) => ({
                 ...entry,
-                agent: projectAgentSnapshotSummary(entry.agent),
+                agent: projectAgentSnapshotSummary(entry.agent, {
+                  waitingAnswers: this.supports(CLIENT_CAPS.waitingQuestionAnswers),
+                }),
               })),
             }
           : rawPayload;

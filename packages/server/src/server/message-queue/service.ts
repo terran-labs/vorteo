@@ -1,10 +1,15 @@
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import type { QueueItem, QueueOperation, QueueSnapshot } from "@getpaseo/protocol/message-queue";
 import { QueueAttachmentStore, type CapturedAttachmentSource } from "./attachments.js";
 import { MessageQueueStore, QueueStoreError, type QueueMutationOptions } from "./store.js";
 import { QueueDeliveryWorker, type QueueDeliveryPort } from "./delivery.js";
 import type { AgentStreamEvent } from "../agent/agent-sdk-types.js";
-import { answerMessageId, answeredQuestionId } from "../agent/questions/model.js";
+import {
+  answerMessageId,
+  answeredQuestionId,
+  type QueuedAnswers,
+} from "../agent/questions/model.js";
 import { allSettledOrThrow } from "../../utils/cancellable-work.js";
 
 interface QuestionAnswerQueueOptions extends Pick<QueueMutationHooks, "afterCommit"> {
@@ -15,6 +20,24 @@ type QueueListener = (snapshot: QueueSnapshot) => void;
 
 interface QueueMutationHooks extends Pick<QueueMutationOptions, "afterCommit"> {
   beforeCommit?: () => Promise<void>;
+}
+
+/** Null when the queue holds no answer, which is nearly always. */
+function summarizeQueuedAnswers({ items, paused }: QueueSnapshot): QueuedAnswers | null {
+  const answers = new Map<string, { sending: boolean }>();
+  for (const item of items) {
+    const questionId = answeredQuestionId(item.id);
+    if (questionId)
+      answers.set(questionId, {
+        sending: item.sendNow !== undefined || item.delivery.status === "dispatching",
+      });
+  }
+  if (answers.size === 0) return null;
+  const head = items[0]?.delivery.status;
+  let blocked: QueuedAnswers["blocked"];
+  if (head === "failed") blocked = "delivery_failed";
+  else if (head === "uncertain") blocked = "delivery_unconfirmed";
+  return { paused, ...(blocked ? { blocked } : {}), answers };
 }
 
 /** A queued answer's delete is recorded, and its ID may be used again for a later answer. */
@@ -41,6 +64,7 @@ export class MessageQueueService {
   private readonly listeners = new Map<string, Set<QueueListener>>();
   private readonly queuedAgents = new Set<string>();
   private readonly queuedCounts = new Map<string, number>();
+  private readonly queuedAnswers = new Map<string, QueuedAnswers>();
   private readonly countListeners = new Set<(agentId: string, count: number) => void>();
   private closed = false;
   private readonly automaticAdmissionEpoch = new Map<string, number>();
@@ -487,6 +511,11 @@ export class MessageQueueService {
     return snapshot;
   }
 
+  /** The answers in the agent's queue when it last changed; null when it holds none. */
+  queuedAnswersSync(agentId: string): QueuedAnswers | null {
+    return this.queuedAnswers.get(agentId) ?? null;
+  }
+
   /** Synchronously returns the cached count of durable queued items for an agent. */
   queuedCountSync(agentId: string): number {
     return this.queuedCounts.get(agentId) ?? 0;
@@ -658,7 +687,16 @@ export class MessageQueueService {
 
   private publish(snapshot: QueueSnapshot): void {
     const count = snapshot.items.length;
+    const previousAnswers = this.queuedAnswersSync(snapshot.agentId);
+    const answers = summarizeQueuedAnswers(snapshot);
+    if (answers) this.queuedAnswers.set(snapshot.agentId, answers);
+    else this.queuedAnswers.delete(snapshot.agentId);
+    const previousCount = this.queuedCountSync(snapshot.agentId);
     this.setQueuedCount(snapshot.agentId, count);
+    // A pause, or a failure at the front, changes where an answer is waiting without changing
+    // the count, so listeners hear of that too.
+    if (count === previousCount && !isDeepStrictEqual(previousAnswers, answers))
+      for (const listener of this.countListeners) listener(snapshot.agentId, count);
     if (count > 0 || snapshot.deliveryError) this.queuedAgents.add(snapshot.agentId);
     else this.queuedAgents.delete(snapshot.agentId);
     const listeners = this.listeners.get(snapshot.agentId);
