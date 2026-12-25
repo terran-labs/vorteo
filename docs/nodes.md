@@ -682,7 +682,11 @@ History lists the latest 20 completed jobs. Runtime starts when the scheduler di
 
 ### Follow the Host release
 
-The Host can pin a verified Node release. A linked Mac Node on the same channel installs it when idle if it is newer. A Host with no pin does nothing. The Node verifies the signed version and rejects mismatches. It waits for running and queued work to finish and respects a paused queue. The Host retries deferred checks at most once every 15 minutes.
+The Host can pin a verified Node release. A linked Mac Node on the same channel installs it if it is newer. A Host with no pin does nothing. The Node verifies the signed version and rejects mismatches. A Node linked to two Hosts takes the newest of their releases and never goes back.
+
+The update never stops a job. An idle Node updates at once when no result is waiting to be read. A busy one is left alone for 30 minutes. After that the Host asks it to refuse new jobs for up to 15 minutes while its running and queued jobs finish, and then it updates. If they do not finish in time, or its owner pauses the queue meanwhile, the Node takes new jobs again. It refuses another such pause for 90 minutes, whichever linked Host asks, and each Host asks at most every two hours. Job records live in memory, so the Node also waits until each finished job's result has been read, or ten minutes have passed since it finished. A paused Node stays as it is until it resumes. An attempt that does not take is repeated after 15 minutes, then after longer gaps of up to four hours. The Host saves this record, so restarting it does not start the wait over. A Node too old to know the pause request updates only when it is idle.
+
+The Node's row in Settings shows its version, the available version and why it has not updated yet.
 
 This defaults on when the Node permits Host updates and uses the official release source. Turn off **Follow Host release** in the Mac menu to keep manual updates. The Linux tray offers **Check for the Host’s Node release** and shows the verified version to install locally. Linux does not support the detached rollback helper needed for automatic installation.
 
