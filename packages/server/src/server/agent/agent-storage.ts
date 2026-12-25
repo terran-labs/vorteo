@@ -21,6 +21,7 @@ import {
   escalateQuestion,
   markAnswerDelivered,
   reopenUndeliveredAnswer,
+  markOwnerReminded,
   markDefaultNotice,
   mutateQuestions,
   QuestionError,
@@ -1258,6 +1259,34 @@ export class AgentStorage {
       { questionsWrite: true },
     );
     return committed === null ? null : structuredClone(committed);
+  }
+
+  /**
+   * Marks a question as reminded if the owner is due its one reminder, and returns it; null when
+   * the thread is archived or the question is not due. The mark is saved before anything is sent,
+   * so a restart can lose a reminder but never repeat one.
+   */
+  async claimQuestionReminder(
+    agentId: string,
+    questionId: string,
+    now: number,
+    since: string,
+  ): Promise<AgentQuestion | null> {
+    await this.load();
+    let claimed: AgentQuestion | null = null;
+    await this.queueRecordMutation(
+      agentId,
+      (record) => {
+        if (!record || record.archivedAt) return null;
+        const questions = record.questions ?? [];
+        const marked = markOwnerReminded(questions, questionId, now, since);
+        if (marked === questions) return null;
+        claimed = marked.find((question) => question.id === questionId) ?? null;
+        return { ...record, questions: marked };
+      },
+      { questionsWrite: true },
+    );
+    return claimed ? structuredClone(claimed) : null;
   }
 
   async markAnswerDelivered(agentId: string, questionId: string): Promise<AgentQuestion[]> {
