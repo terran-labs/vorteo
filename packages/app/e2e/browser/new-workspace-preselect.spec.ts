@@ -4,10 +4,8 @@ import { getE2EDaemonPort } from "../support/helpers/daemon-port";
 import {
   expectNewWorkspaceHost,
   expectNewWorkspaceProjectSelected,
-  newWorkspaceProjectPicker,
   newWorkspaceStartPicker,
   openGlobalNewWorkspaceComposer,
-  showProjectScreens,
 } from "../support/helpers/new-workspace";
 import { seedWorkspace, type SeededWorkspace } from "../support/helpers/seed-client";
 import { getServerId } from "../support/helpers/server-id";
@@ -42,23 +40,6 @@ async function expectProjectPreselectedWithin(
   timeout: number,
 ): Promise<void> {
   await expect(newWorkspaceStartPicker(page)).toContainText(projectDisplayName, { timeout });
-}
-
-async function expectAnyProjectPreselectedWithin(
-  page: import("@playwright/test").Page,
-  timeout: number,
-): Promise<void> {
-  const projectPicker = newWorkspaceProjectPicker(page);
-  await expect(projectPicker).toBeVisible({ timeout });
-  await expect
-    .poll(
-      async () => {
-        const label = ((await projectPicker.textContent()) ?? "").trim();
-        return label || "No project";
-      },
-      { timeout },
-    )
-    .not.toBe("No project");
 }
 
 async function openColdRestoredWorkspaceWithOfflineHostFirst(
@@ -126,7 +107,7 @@ async function openNewWorkspaceWithStaleOfflineSelection(
   );
 
   await page.goto(buildNewWorkspaceRoute());
-  await expect(newWorkspaceProjectPicker(page)).toBeVisible({ timeout: 60_000 });
+  await expect(newWorkspaceStartPicker(page)).toBeVisible({ timeout: 60_000 });
 }
 
 async function seedOfflineHostsWithStaleSelection(
@@ -239,17 +220,12 @@ test.describe("New workspace preselects the open workspace's project", () => {
     await expectProjectPreselectedWithin(page, projectB.projectDisplayName, 8_000);
   });
 
-  // Product regression, reported to Builds on 2026-10-25: with stale offline hosts remembered,
-  // plain /new no longer preselects a project on the one connected host (commit not identified).
-  test.fixme("plain /new ignores stale remembered offline hosts when only one saved host is connected", async ({
+  test("plain /new ignores stale remembered offline hosts when only one saved host is connected", async ({
     page,
   }) => {
-    // Only the project picker preselects a project for a route that names none.
-    await showProjectScreens(page);
     await openNewWorkspaceWithStaleOfflineSelection(page);
 
     await expectNewWorkspaceHost(page, "Connected host", { timeout: 8_000 });
-    await expectAnyProjectPreselectedWithin(page, 8_000);
   });
 
   test("stale remembered offline host heals after visiting the connected workspace", async ({

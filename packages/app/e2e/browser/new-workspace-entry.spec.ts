@@ -3,7 +3,6 @@ import { gotoAppShell } from "../support/helpers/app";
 import {
   connectNewWorkspaceDaemonClient,
   expectNewWorkspaceControlsEnabled,
-  expectNewWorkspacePickedProject,
   expectNewWorkspaceProjectSelected,
   expectNewWorkspaceHost,
   newWorkspaceHostTile,
@@ -14,7 +13,6 @@ import {
   openNewWorkspaceComposer,
   openNewWorkspacePlacePickerWithShortcut,
   selectNewWorkspaceProject,
-  showProjectScreens,
 } from "../support/helpers/new-workspace";
 import { openComposerPicker } from "../support/helpers/model-profile";
 import { getE2EDaemonPort } from "../support/helpers/daemon-port";
@@ -163,9 +161,6 @@ test.describe("New workspace entry points", () => {
     const draftText = "keep this new workspace draft";
 
     try {
-      // Without a project or directory in the route, only the project picker opens on the
-      // remembered project.
-      await showProjectScreens(page);
       await seedSavedSettingsHosts(page, [
         {
           serverId,
@@ -181,8 +176,8 @@ test.describe("New workspace entry points", () => {
         .click();
       await expect(page).toHaveURL(/\/workspace\//, { timeout: 30_000 });
 
-      await page.goto(`/new?serverId=${encodeURIComponent(serverId)}`);
-      await expectNewWorkspacePickedProject(page, rememberedProject.projectDisplayName);
+      await openGlobalNewWorkspaceComposer(page);
+      await expectNewWorkspaceProjectSelected(page, rememberedProject.projectDisplayName);
 
       const composer = page.getByRole("textbox", { name: "Message agent..." });
       await expect(composer).toBeEditable({ timeout: 30_000 });
@@ -194,7 +189,7 @@ test.describe("New workspace entry points", () => {
 
       await expect(page).toHaveURL(/\/new(?:\?.*)?$/, { timeout: 30_000 });
       await expect(composer).toHaveValue(draftText);
-      await expectNewWorkspacePickedProject(page, rememberedProject.projectDisplayName);
+      await expectNewWorkspaceProjectSelected(page, rememberedProject.projectDisplayName);
     } finally {
       await otherProject.cleanup();
       await rememberedProject.cleanup();

@@ -2799,12 +2799,14 @@ export function NewWorkspaceScreen({
           onContinue={handleContinueInRelatedWorkspace}
           onCreateNew={handleCreateNewWorkspaceInstead}
         />
-        <FolderStartLines
-          folderStart={placeStart}
-          isolation={effectiveIsolation}
-          multiplicity={supportsWorkspaceMultiplicity}
-          folderModeLost={folderModeLost}
-        />
+        {isComposerFullscreen ? null : (
+          <FolderStartLines
+            folderStart={placeStart}
+            isolation={effectiveIsolation}
+            multiplicity={supportsWorkspaceMultiplicity}
+            folderModeLost={folderModeLost}
+          />
+        )}
         {composer}
         {errorMessage ? <Text style={styles.errorText}>{errorMessage}</Text> : null}
       </NewWorkspaceLayout>

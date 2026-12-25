@@ -262,48 +262,6 @@ export async function expectNewWorkspaceProjectSelected(
   await expect(start).toContainText(projectDisplayName);
 }
 
-/**
- * Turns on "Show project screens" (Settings, Threads) for this device, which gives New thread its
- * project picker back. Call it before the page's first visit.
- */
-export async function showProjectScreens(page: Page): Promise<void> {
-  await page.addInitScript(() => {
-    const key = "@paseo:app-settings";
-    const stored = JSON.parse(localStorage.getItem(key) ?? "{}");
-    const settings = { chatDisplay: "full", ...stored, showProjectScreens: true };
-    localStorage.setItem(key, JSON.stringify(settings));
-  });
-}
-
-/** New thread's project picker, shown only with {@link showProjectScreens}. */
-export function newWorkspaceProjectPicker(page: Page): Locator {
-  return page.getByRole("button", { name: "Thread project", exact: true });
-}
-
-export async function expectNewWorkspacePickedProject(
-  page: Page,
-  projectDisplayName: string,
-): Promise<void> {
-  const picker = newWorkspaceProjectPicker(page);
-  await expect(picker).toBeVisible({ timeout: 30_000 });
-  await expect(picker).toContainText(projectDisplayName);
-}
-
-/** Picks a project in New thread's project picker, shown only with {@link showProjectScreens}. */
-export async function pickNewWorkspaceProject(
-  page: Page,
-  input: { projectKey: string; projectDisplayName: string; projectViewKey?: string },
-): Promise<void> {
-  await newWorkspaceProjectPicker(page).click({ timeout: 30_000 });
-
-  const projectViewKey = input.projectViewKey ?? projectEquivalenceViewKey(input.projectKey);
-  const option = page.getByTestId(`new-workspace-project-picker-option-${projectViewKey}`);
-  await expect(option).toBeVisible({ timeout: 30_000 });
-  await option.click();
-
-  await expectNewWorkspacePickedProject(page, input.projectDisplayName);
-}
-
 export async function fillNewWorkspaceDraft(page: Page, draft: string): Promise<void> {
   const composer = page.getByRole("textbox", { name: "Message agent..." });
   await expect(composer).toBeVisible({ timeout: 30_000 });

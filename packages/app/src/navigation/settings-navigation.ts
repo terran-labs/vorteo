@@ -52,9 +52,9 @@ export function returnFromSettings(view: SettingsView): void {
     // A bundled provider's screens open from its card in Accounts; other plugins keep their place.
     parent = buildSettingsSectionRoute(pluginProviderId(view.pluginId) ? "accounts" : "projects");
   }
-  if (view.kind === "project") parent = buildSettingsSectionRoute("projects");
-  // A folder's settings open from the sidebar: closing them returns there, not to Settings.
-  if (view.kind === "folder") {
+  // A folder's or project's settings open from the sidebar: closing them returns there, not to
+  // Settings.
+  if (view.kind === "folder" || view.kind === "project") {
     if (router.canGoBack()) router.back();
     else if (!navigateToLastWorkspace()) router.replace(buildOpenProjectRoute());
     return;
