@@ -1990,6 +1990,11 @@ function turnOriginOf(options: AgentRunOptions | undefined): string {
   return "daemon";
 }
 
+/** One press of Stop, with the turn it was ending, if any. Compared by identity. */
+interface ManualStop {
+  readonly turnId: string | null;
+}
+
 export class AgentManager {
   private creatorWatchProbe?: (creatorAgentId: string, childAgentId: string) => boolean;
   private parentWatches?: ParentWatches;
@@ -3494,9 +3499,9 @@ export class AgentManager {
   private readonly stoppedRestartContinuations = new Set<string>();
   /**
    * The stored Stop mark as last requested, because saving it takes a moment. Each Stop has its own
-   * symbol, so whatever ends one can tell that a newer Stop arrived meanwhile.
+   * object, so whatever ends one can tell that a newer Stop arrived meanwhile.
    */
-  private readonly manualStopMarks = new Map<string, symbol | false>();
+  private readonly manualStopMarks = new Map<string, ManualStop | false>();
   private readonly releasedRestartContinuations = new Set<string>();
   private readonly ownedRestartContinuations = new Set<string>();
   private readonly restartContinuationCaptures = new Map<
@@ -15281,6 +15286,10 @@ export class AgentManager {
       this.assertAcceptingAgentRegistrations();
       return { status: "inactive" };
     }
+    // A Stop takes a moment to cancel its turn, and a message can still join that turn. Starting a
+    // foreground turn ends any older Stop, so one that is still set belongs to that turn.
+    const joinsLaterTurn =
+      agent.activeForegroundTurnId === null && !(seenStop && seenStop.turnId === expectedTurnId);
     // A refused steer would otherwise fall back to replacing the running turn.
     agent.session.assertPromptFits?.(prompt);
 
@@ -15311,8 +15320,8 @@ export class AgentManager {
       : { status: "unavailable" as const };
     if (result.status === "accepted") {
       // The provider can start a turn after a Stop. A message that joins it puts the thread to work
-      // again, as one that starts a turn does.
-      this.endStoredStop(agentId, seenStop);
+      // again, so wakes and reviews may start it. Restart recovery still counts it as stopped.
+      if (joinsLaterTurn) this.endStoredStop(agentId, seenStop);
       return { status: "steered" };
     }
     if (result.status === "busy") {
@@ -15614,8 +15623,13 @@ export class AgentManager {
     this.saveManualStop(agentId, stopped);
   }
 
+  /** Lets a caller that waits for other work tell whether a newer Stop arrived meanwhile. */
+  currentManualStop(agentId: string): ManualStop | null {
+    return this.manualStopMarks.get(agentId) || null;
+  }
+
   /** Ends the Stop that was in force when the caller began, never one that came after. */
-  private endStoredStop(agentId: string, seenStop: symbol | false | undefined): void {
+  private endStoredStop(agentId: string, seenStop: ManualStop | false | undefined): void {
     if (this.manualStopMarks.get(agentId) === seenStop) this.saveManualStop(agentId, false);
   }
 
@@ -15628,7 +15642,9 @@ export class AgentManager {
       !registry?.getLoadedRecord(agentId)?.manuallyStoppedAt
     )
       return;
-    this.manualStopMarks.set(agentId, stopped ? Symbol("stop") : false);
+    const agent = this.agents.get(agentId);
+    const turnId = agent?.activeForegroundTurnId ?? agent?.activeTurnId ?? null;
+    this.manualStopMarks.set(agentId, stopped ? { turnId } : false);
     void registry
       ?.setManuallyStopped(agentId, stopped ? new Date(this.now()).toISOString() : null)
       .catch((error: unknown) => {

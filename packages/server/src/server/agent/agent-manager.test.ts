@@ -2533,6 +2533,21 @@ test("steers a tracked autonomous turn without creating a replacement run", asyn
     );
     // The provider started this turn after a Stop; the message puts the thread to work again.
     await expect.poll(storedStop).toBeUndefined();
+
+    // A message can still join a turn while a Stop is ending it. That Stop stays.
+    const pausing = deferred<void>();
+    vi.spyOn(storage, "updateQueueGoalHold").mockImplementationOnce(() => pausing.promise);
+    const stopping = manager.cancelAgentRun(agent.id, { reason: "manual" });
+    const late = await startAgentRun(manager, agent.id, "too late", logger, {
+      activeTurnBehavior: "steer",
+      runOptions: { clientMessageId: "late-client" },
+    });
+    expect(late).toEqual({ disposition: "steered" });
+    pausing.resolve();
+    await stopping;
+    await storage.flush();
+    expect(session.interruptCount).toBe(1);
+    expect(await storedStop()).toBeDefined();
   } finally {
     if (agentId) await manager.closeAgent(agentId).catch(() => undefined);
     await manager.flush();
