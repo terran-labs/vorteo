@@ -219,8 +219,8 @@ export interface PaseoToolHostDependencies {
   scheduleService?: ScheduleService | null;
   /** Null when this Host does not run saved graphs. Its tools are then not offered. */
   graphRuns?: RunService | null;
-  /** Told just before the caller creates a thread on another machine. */
-  onRemoteChild?: (parentId: string) => void;
+  /** Told, and waited for, before the caller creates a thread on another machine. */
+  onRemoteChild?: (parentId: string) => Promise<void>;
   providerSnapshotManager: ProviderSnapshotManager;
   daemonConfigStore?: Pick<DaemonConfigStore, "get">;
   github?: ForgeService;

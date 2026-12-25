@@ -7323,7 +7323,12 @@ describe("preset fence (#360)", () => {
       workerProfileId: worker.id,
     };
     const forwardedTo = async (features: Record<string, boolean>) => {
-      const createAgent = vi.fn(async () => ({ id: "dev-thread", provider: "codex" }));
+      let noted: string | null = null;
+      const createAgent = vi.fn(async () => {
+        // This daemon must hold on disk who started it before the other machine knows of it.
+        expect(noted).toBe("host-worker");
+        return { id: "dev-thread", provider: "codex" };
+      });
       const client = {
         getLastServerInfoMessage: () => ({ features }),
         fetchWorkspaces: async () => ({
@@ -7336,6 +7341,10 @@ describe("preset fence (#360)", () => {
         callerAgentId: "host-worker",
         local: {} as never,
         governance: async () => governance,
+        onRemoteChild: async (parentId) => {
+          await new Promise((resolve) => setTimeout(resolve, 5));
+          noted = parentId;
+        },
         hosts: () => ({
           directory: async () => ({}) as never,
           use: async (_serverId, action) => action(client as never),

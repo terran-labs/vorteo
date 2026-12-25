@@ -10116,6 +10116,7 @@ export class Session {
         requestId,
         response,
         ownerAdmitted: this.isOwnerApp(source),
+        mayBeOwner: true,
         logger: this.sessionLogger,
       });
       // COMPAT(ownedSubscriptions): added in v0.8.0, remove after 2027-03-09.

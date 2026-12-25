@@ -120,6 +120,12 @@ function parseStoredSchedule(
 export interface ScheduleChangeEvent {
   scheduleId: string;
   kind: "upsert" | "delete";
+  /** The thread it wakes, unless it starts a new one each time. */
+  targetAgentId?: string;
+}
+
+function targetOf({ target }: StoredSchedule): Pick<ScheduleChangeEvent, "targetAgentId"> {
+  return target.type === "agent" ? { targetAgentId: target.agentId } : {};
 }
 
 export class ScheduleStore {
@@ -260,7 +266,7 @@ export class ScheduleStore {
   private async write(schedule: StoredSchedule): Promise<void> {
     await this.ensureDir();
     await writeJsonFileAtomic(this.filePath(schedule.id), schedule);
-    this.notifyChanged({ scheduleId: schedule.id, kind: "upsert" });
+    this.notifyChanged({ scheduleId: schedule.id, kind: "upsert", ...targetOf(schedule) });
   }
 
   async delete(id: string, assertAllowed?: (schedule: StoredSchedule) => void): Promise<void> {
@@ -269,7 +275,7 @@ export class ScheduleStore {
       if (current) assertAllowed?.(current);
       await this.ensureDir();
       await rm(this.filePath(id), { force: true });
-      if (current) this.notifyChanged({ scheduleId: id, kind: "delete" });
+      if (current) this.notifyChanged({ scheduleId: id, kind: "delete", ...targetOf(current) });
     });
   }
 

@@ -1,6 +1,16 @@
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import {
+  hasOpenAgentTab,
+  OPEN_AGENT_TAB,
+  OPEN_FINISHED_HELPER_TAB,
+} from "@getpaseo/protocol/agent-labels";
 import type { Agent } from "@/stores/session-store";
 import type { WorkspaceTab } from "@/workspace-tabs/model";
+
+/** Looking at a finished helper protects it like any open tab, and does not list it again. */
+function openTabValue(agent: Agent): string {
+  return agent.finishedHelperSince ? OPEN_FINISHED_HELPER_TAB : OPEN_AGENT_TAB;
+}
 
 export function getAgentTabsNeedingOpenLabel(input: {
   tabs: WorkspaceTab[];
@@ -16,9 +26,8 @@ export function getAgentTabsNeedingOpenLabel(input: {
     const agent = input.getAgent(tab.target.agentId);
     if (
       agent?.parentAgentId &&
-      // Looking at a finished helper changes nothing about it, so it stays out of the live list.
-      !agent.finishedHelperSince &&
-      agent.labels[input.label] !== "true" &&
+      agent.labels[input.label] !== OPEN_AGENT_TAB &&
+      agent.labels[input.label] !== openTabValue(agent) &&
       !input.pendingAgentIds.has(agent.id)
     ) {
       agentIds.add(agent.id);
@@ -36,17 +45,22 @@ export class OpenTabLabelOfflineError extends Error {
  * Clears a thread's open-tab label; its tab may close once this resolves. A sub-agent's label keeps
  * it from being archived with its parent, so its tab waits for the server. Any other thread closes
  * at once, connected or not, and a label left from its time as a sub-agent goes in the background.
+ * So does a sub-agent whose label was never written: there is nothing to clear.
  */
 export async function clearOpenTabLabel(input: {
   agent: Pick<Agent, "id" | "parentAgentId" | "labels"> | null | undefined;
   client: Pick<DaemonClient, "updateAgent"> | null | undefined;
   resolveLabel: () => Promise<string>;
+  /** A write was sent that the thread may not show yet. */
+  wasSent: boolean;
 }): Promise<void> {
-  const { agent, client, resolveLabel } = input;
+  const { agent, client, resolveLabel, wasSent } = input;
   if (!agent) return;
   if (agent.parentAgentId) {
+    const label = await resolveLabel();
+    if (!wasSent && !hasOpenAgentTab({ [label]: agent.labels[label] })) return;
     if (!client) throw new OpenTabLabelOfflineError();
-    await client.updateAgent(agent.id, { labels: { [await resolveLabel()]: "false" } });
+    await client.updateAgent(agent.id, { labels: { [label]: "false" } });
     return;
   }
   if (client) void clearLeftoverLabel(agent, client, resolveLabel);
@@ -59,7 +73,7 @@ async function clearLeftoverLabel(
 ): Promise<void> {
   try {
     const label = await resolveLabel();
-    if (agent.labels[label] !== "true") return;
+    if (!hasOpenAgentTab({ [label]: agent.labels[label] })) return;
     await client.updateAgent(agent.id, { labels: { [label]: "false" } });
   } catch (error) {
     console.warn("[OpenAgentTabLabels] Failed to clear a leftover label", {
@@ -90,6 +104,8 @@ export interface OpenTabLabelWriter {
   sync(): void;
   // Forgets every write and backoff, for example when the client changes.
   reset(): void;
+  // Whether a write for this agent was sent and the store does not show it yet.
+  wasSent(agentId: string): boolean;
   dispose(): void;
 }
 
@@ -105,7 +121,7 @@ export function createOpenTabLabelWriter(deps: {
   getTabs: () => WorkspaceTab[];
   getAgent: (agentId: string) => Agent | null | undefined;
   resolveLabel: () => Promise<string>;
-  updateAgent: (agentId: string, label: string) => Promise<void>;
+  updateAgent: (agentId: string, label: string, value: string) => Promise<void>;
   warn: (message: string, context: Record<string, unknown>) => void;
 }): OpenTabLabelWriter {
   const writes = new Map<string, OpenTabLabelWriteState>();
@@ -115,6 +131,7 @@ export function createOpenTabLabelWriter(deps: {
   let disposed = false;
   let labelRetryAt: number | null = null;
   let resolvedLabel: string | null = null;
+  let sendingAgentId: string | null = null;
   let wakeTimer: ReturnType<typeof setTimeout> | null = null;
 
   function clearWake(): void {
@@ -154,7 +171,7 @@ export function createOpenTabLabelWriter(deps: {
       // hold: the write it was waiting on has been seen.
       if (
         !openAgentIds.has(agentId) ||
-        (label !== null && (current === "true" || current !== write.labelAtWrite))
+        (label !== null && (current === OPEN_AGENT_TAB || current !== write.labelAtWrite))
       ) {
         writes.delete(agentId);
       } else if (write.holdUntil > now) {
@@ -183,10 +200,12 @@ export function createOpenTabLabelWriter(deps: {
       holdUntil: 0,
       labelAtWrite: undefined,
     };
-    write.labelAtWrite = deps.getAgent(agentId)?.labels[label];
+    const agent = deps.getAgent(agentId);
+    write.labelAtWrite = agent?.labels[label];
     let holdMs: number;
     try {
-      await deps.updateAgent(agentId, label);
+      sendingAgentId = agentId;
+      await deps.updateAgent(agentId, label, agent ? openTabValue(agent) : OPEN_AGENT_TAB);
       write.failures = 0;
       write.unconfirmedWrites += 1;
       holdMs = backoff(
@@ -200,6 +219,7 @@ export function createOpenTabLabelWriter(deps: {
       holdMs = backoff(FAILED_WRITE_RETRY_MS, FAILED_WRITE_RETRY_MAX_MS, write.failures);
     }
     if (isCurrent()) {
+      sendingAgentId = null;
       write.holdUntil = Date.now() + holdMs;
       writes.set(agentId, write);
     }
@@ -270,6 +290,7 @@ export function createOpenTabLabelWriter(deps: {
     rerun = false;
     labelRetryAt = null;
     resolvedLabel = null;
+    sendingAgentId = null;
     writes.clear();
     clearWake();
   }
@@ -278,6 +299,7 @@ export function createOpenTabLabelWriter(deps: {
     trigger,
     sync,
     reset,
+    wasSent: (agentId) => sendingAgentId === agentId || writes.has(agentId),
     dispose() {
       disposed = true;
       reset();

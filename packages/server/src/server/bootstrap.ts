@@ -56,7 +56,7 @@ import {
 import { assertWorkspaceUnprotected } from "./workspace-lifecycle/policy.js";
 import { createWorkspaceLifecycleLock } from "./workspace-lifecycle/lock.js";
 import { createRestartRecovery } from "./agent/restart-recovery/index.js";
-import { openFinishedHelpers } from "./finished-helpers/open.js";
+import { openFinishedHelpers, tellFinishedHelpers } from "./finished-helpers/open.js";
 import { NO_FINISHED_HELPERS, type FinishedHelpers } from "./finished-helpers/service.js";
 import { createIdleRuntimeCleanup } from "./agent/idle-runtime-cleanup/index.js";
 import {
@@ -3103,7 +3103,7 @@ export async function createPaseoDaemon(
     announce: (agentIds) => wsServer?.resendThreads(agentIds),
     logger: logger.child({ module: "finished-helpers" }),
   });
-  scheduleService.onChange(() => finishedHelpers.changed("schedules"));
+  tellFinishedHelpers(finishedHelpers, { schedules: scheduleService, runs: graphRuns });
 
   const createAgentToolHostDependencies = (
     runtime: PaseoToolRuntimeContext,

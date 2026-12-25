@@ -57,9 +57,28 @@ export function isMigratedFromDevAgent(agent: AgentLabelSource): boolean {
   return agent.labels?.[MIGRATED_FROM_DEV_LABEL] === "true";
 }
 
+/** What an app writes as the label of an open tab. */
+export const OPEN_AGENT_TAB = "true";
+/**
+ * The tab shows a finished helper that the live list leaves out. It protects the thread as any open
+ * tab does, and does not list it again. Written only for a thread that carries
+ * `finishedHelperSince`, so never to a daemon that does not know this value.
+ */
+export const OPEN_FINISHED_HELPER_TAB = "finished-helper";
+
+/** Open in a tab somewhere, so archiving its parent leaves it alone. */
 export function hasOpenAgentTab(labels: Record<string, unknown> | null | undefined): boolean {
   return Object.entries(labels ?? {}).some(
-    ([label, value]) => isOpenAgentTabLabel(label) && value === "true",
+    ([label, value]) =>
+      isOpenAgentTabLabel(label) &&
+      (value === OPEN_AGENT_TAB || value === OPEN_FINISHED_HELPER_TAB),
+  );
+}
+
+/** Open in a tab that also keeps it in the live list. */
+export function isListedForOpenTab(labels: Record<string, unknown> | null | undefined): boolean {
+  return Object.entries(labels ?? {}).some(
+    ([label, value]) => isOpenAgentTabLabel(label) && value === OPEN_AGENT_TAB,
   );
 }
 

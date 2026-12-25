@@ -4,6 +4,7 @@ import { AgentGoalStatusSchema } from "@getpaseo/protocol/agent-goals";
 import { z } from "zod";
 import type { StoredAgentRecord } from "../agent/agent-storage.js";
 import { writeJsonFileAtomic } from "../atomic-file.js";
+import type { RemoteParents } from "./remote-parents.js";
 
 /**
  * What this daemon saw of its threads and no thread record says: how the last turn ended, the goal
@@ -18,7 +19,6 @@ const ThreadNoteSchema = z.strictObject({
   goal: z.union([z.literal("none"), AgentGoalStatusSchema]).optional(),
   /** Open items on the provider's own checklist as the last turn ended. */
   openProviderTasks: z.number().int().nonnegative().optional(),
-  startedRemoteChild: z.literal(true).optional(),
   /** The last signs of life, and how long nothing changed them. */
   quiet: z.strictObject({ signs: z.string(), ms: z.number().nonnegative() }).optional(),
   /** The record's `updatedAt` as this was saved. Another one at startup voids what was seen. */
@@ -33,7 +33,7 @@ const MemorySchema = z.strictObject({
   threads: z.record(z.string(), ThreadNoteSchema),
 });
 
-export type ThreadSighting = Omit<ThreadNote, "startedRemoteChild" | "quiet" | "stamp">;
+export type ThreadSighting = Omit<ThreadNote, "quiet" | "stamp">;
 
 /** A look comes every 15 minutes. A longer step means the computer slept, and counts as this. */
 const LONGEST_STEP_MS = 20 * 60_000;
@@ -47,7 +47,6 @@ export interface HelperMemory {
   seen(agentId: string): ThreadSighting;
   /** A new turn or a changed goal. The quiet time starts again when the signs of life change. */
   note(agentId: string, sighting: ThreadSighting): void;
-  noteRemoteChild(agentId: string): void;
   /** True too for a thread from before this memory began. */
   mayHaveRemoteChild(thread: RecordStamp): boolean;
   /**
@@ -57,12 +56,16 @@ export interface HelperMemory {
    * starts again the next time it is.
    */
   look(atRest: ReadonlyMap<string, string>): ReadonlyMap<string, number>;
+  /** Threads whose quiet time is running. */
+  counting(): string[];
+  isCounting(agentId: string): boolean;
   /** Starts the thread's quiet time again. */
   restartQuiet(agentId: string): void;
 }
 
 export function createHelperMemory(
   paseoHome: string,
+  remoteParents: Pick<RemoteParents, "has">,
   timer: () => number = () => performance.now(),
 ): HelperMemory {
   const file = path.join(paseoHome, "finished-helpers.json");
@@ -86,10 +89,8 @@ export function createHelperMemory(
       for (const { id, updatedAt } of records) {
         const note = saved?.threads[id];
         if (!note) continue;
-        const { startedRemoteChild } = note;
-        // The record moved on while nobody here watched: a crash, or an older version ran.
+        // Otherwise the record moved on while nobody here watched: a crash, or an older version ran.
         if (note.stamp === updatedAt) threads.set(id, note);
-        else if (startedRemoteChild) threads.set(id, { startedRemoteChild });
       }
       for (const [id, note] of sinceStart) change(id, note);
     },
@@ -105,11 +106,8 @@ export function createHelperMemory(
     },
     seen: (agentId) => threads.get(agentId) ?? {},
     note: (agentId, sighting) => void change(agentId, sighting),
-    noteRemoteChild: (agentId) => void change(agentId, { startedRemoteChild: true }),
     mayHaveRemoteChild: ({ id, createdAt }) =>
-      newestBefore === null ||
-      !(createdAt > newestBefore) ||
-      Boolean(threads.get(id)?.startedRemoteChild),
+      newestBefore === null || !(createdAt > newestBefore) || remoteParents.has(id),
     look(atRest) {
       const now = timer();
       const step = lastLook === null ? 0 : Math.min(Math.max(0, now - lastLook), LONGEST_STEP_MS);
@@ -124,6 +122,8 @@ export function createHelperMemory(
       }
       return quiet;
     },
+    counting: () => [...threads].flatMap(([id, { quiet }]) => (quiet ? [id] : [])),
+    isCounting: (agentId) => threads.get(agentId)?.quiet !== undefined,
     restartQuiet(agentId) {
       if (threads.has(agentId)) change(agentId, { quiet: undefined });
     },

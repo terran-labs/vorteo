@@ -4,16 +4,22 @@ import os from "node:os";
 import path from "node:path";
 import pino from "pino";
 import { expect, onTestFinished, test } from "vitest";
-import { getOpenAgentTabLabel, PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
+import {
+  getOpenAgentTabLabel,
+  OPEN_FINISHED_HELPER_TAB,
+  PARENT_AGENT_ID_LABEL,
+} from "@getpaseo/protocol/agent-labels";
 import type { AgentPromptSource } from "../agent/agent-prompt.js";
 import { createAgentMessageDelivery } from "../agent/agent-messages/index.js";
 import { AgentManager } from "../agent/agent-manager.js";
 import { sendPreparedPromptToAgent } from "../agent/agent-prompt.js";
 import { AgentStorage } from "../agent/agent-storage.js";
+import { createGraphStore } from "../runs/graph/store.js";
+import { createRunRecordStore } from "../runs/record/store.js";
 import { ScheduleStore } from "../schedule/store.js";
 import { createTestAgentClient } from "../test-utils/fake-agent-client.js";
 import { createPersistedWorkspaceRecord } from "../workspace-registry.js";
-import { openFinishedHelpers } from "./open.js";
+import { noteScheduleChange, openFinishedHelpers } from "./open.js";
 
 const MINUTE = 60_000;
 const logger = pino({ level: "silent" });
@@ -64,14 +70,17 @@ async function daemon(before: (home: string) => Promise<unknown> = async () => {
   });
   let timer = 0;
   const announced: string[][] = [];
-  const open = () =>
+  const schedules = new ScheduleStore(path.join(home, "schedules"), logger, (change) =>
+    noteScheduleChange(helpers, change),
+  );
+  const open = (quietHours: number | null = 24) =>
     openFinishedHelpers({
-      quietHours: 24,
+      quietHours,
       paseoHome: home,
       serverId: "here",
       agentManager: manager,
       agentStorage: storage,
-      schedules: new ScheduleStore(path.join(home, "schedules"), logger),
+      schedules,
       workspaces: { getLoadedRecord: workspace },
       previews: { globalLiveUrls: async () => ({ revision: 1, versions: [], variantSets: [] }) },
       finishSubscriptions: { hasPendingForCaller: () => false, hasPendingForChild: () => false },
@@ -107,10 +116,10 @@ async function daemon(before: (home: string) => Promise<unknown> = async () => {
     return id;
   };
   /** Looks again every 20 minutes for this long. */
-  const watch = async (hours: number) => {
+  const watch = async (hours: number, by = helpers) => {
     for (let look = 0; look < hours * 3; look += 1) {
       timer += 20 * MINUTE;
-      await helpers.look();
+      await by.look();
     }
   };
   const records = async () => {
@@ -131,6 +140,7 @@ async function daemon(before: (home: string) => Promise<unknown> = async () => {
     watch,
     records,
     announced,
+    schedules,
   };
 }
 
@@ -208,6 +218,9 @@ test.each<[string, AgentPromptSource]>([
   expect(helpers.hiddenSince(helper)).toBeNull();
   await watch(1);
   expect(helpers.hiddenSince(below)).not.toBeNull();
+  // A look from History protects it from its parent's archive and lists nothing.
+  await manager.setLabels(below, { [getOpenAgentTabLabel("phone")]: OPEN_FINISHED_HELPER_TAB });
+  expect(helpers.hiddenSince(below)).not.toBeNull();
   await manager.setLabels(below, { [getOpenAgentTabLabel("phone")]: "true" });
   expect(helpers.hiddenSince(below)).toBeNull();
 });
@@ -242,4 +255,143 @@ test("nothing is hidden while a fact cannot be read", async () => {
   await unread.helpers.look();
   await unread.watch(25);
   expect(unread.helpers.hiddenSince(kept)).toBeNull();
+});
+
+type Daemon = Awaited<ReturnType<typeof daemon>>;
+
+test.each<[string, (on: Daemon, helper: string) => Promise<unknown>]>([
+  [
+    "a pin that is taken off again",
+    async ({ manager }, helper) => {
+      await manager.updateAgentMetadata(helper, {
+        labels: { "vorteo.pinned-at": "2026-12-24T00:00:00.000Z" },
+      });
+      await manager.updateAgentMetadata(helper, { labels: { "vorteo.pinned-at": "" } });
+    },
+  ],
+  [
+    "a schedule that is deleted again",
+    async ({ schedules }, helper) => {
+      const at = "2026-12-24T00:00:00.000Z";
+      const { id } = await schedules.create({
+        name: "Wake it",
+        prompt: "Go on",
+        cadence: { type: "every", everyMs: MINUTE },
+        target: { type: "agent", agentId: helper },
+        status: "active",
+        createdAt: at,
+        updatedAt: at,
+        nextRunAt: at,
+        lastRunAt: null,
+        pausedAt: null,
+        expiresAt: null,
+        maxRuns: null,
+        runs: [],
+      });
+      await schedules.delete(id);
+    },
+  ],
+])("%s between two looks starts the 24 hours again", async (_name, happens) => {
+  const on = await daemon();
+  const { helpers, thread, watch, manager } = on;
+  await helpers.start();
+  const lead = await thread();
+  const loaded = await thread(lead);
+  const closed = await thread(lead);
+  const quiet = await thread(lead);
+  await manager.closeAgent(closed);
+  await helpers.look();
+  await watch(23);
+  for (const helper of [loaded, closed]) await happens(on, helper);
+  await watch(23);
+  expect(helpers.hiddenSince(quiet)).not.toBeNull();
+  for (const helper of [loaded, closed]) expect(helpers.hiddenSince(helper)).toBeNull();
+  await watch(2);
+  for (const helper of [loaded, closed]) expect(helpers.hiddenSince(helper)).not.toBeNull();
+});
+
+test("a run lists the hidden thread that started it at once, even one that already ended", async () => {
+  const { helpers, thread, watch, home } = await daemon();
+  await helpers.start();
+  const lead = await thread();
+  const starters = [await thread(lead), await thread(lead)];
+  await helpers.look();
+  await watch(24);
+  for (const starter of starters) expect(helpers.hiddenSince(starter)).not.toBeNull();
+
+  const doer = { by: "agent-profile", profile: "planner" };
+  const items = [{ kind: "step", name: "Plan", doer }];
+  await createGraphStore({ home, actions: new Set() }).save({
+    format: 1,
+    id: "ship",
+    name: "Ship",
+    spendingLimitTokens: null,
+    items,
+  });
+  const runs = createRunRecordStore({ home, now: () => new Date() });
+  for (const [at, starter] of starters.entries()) {
+    await runs.create({
+      format: 1,
+      runId: `run-${at}`,
+      startedAt: new Date().toISOString(),
+      request: "Ship it",
+      directory: home,
+      fromCommit: null,
+      startedBy: { agentId: starter },
+      inner: null,
+      graph: { id: "ship", version: 1 },
+      spendingLimitTokens: null,
+    });
+    if (at === 1) await runs.append(`run-${at}`, { move: "ended", end: "done" });
+    helpers.runChanged(`run-${at}`);
+  }
+  for (const starter of starters)
+    await expect.poll(() => helpers.hiddenSince(starter), { timeout: 10_000 }).toBeNull();
+});
+
+test("a helper stays when an owner may have answered its approval, or its result may be unread", async () => {
+  const { helpers, thread, watch, manager, storage } = await daemon();
+  await helpers.start();
+  const lead = await thread();
+  const [approved, byAgent, unknown] = [await thread(lead), await thread(lead), await thread(lead)];
+  const allow = { behavior: "allow" } as const;
+  await manager.respondToPermission(approved, "ask", allow, {
+    ownerAdmitted: false,
+    mayBeOwner: true,
+  });
+  await manager.respondToPermission(byAgent, "ask", allow, { ownerAdmitted: false });
+  // A session that is loaded again does not know who answered. The record does.
+  await manager.closeAgent(approved);
+  const { persistence, cwd, labels } = storage.getLoadedRecord(approved)!;
+  await manager.resumeAgentFromPersistence(persistence!, { cwd }, approved, {
+    workspaceId: "shared",
+    labels,
+    createdByAgentId: lead,
+  });
+  await manager.closeAgent(approved);
+  await manager.closeAgent(unknown);
+  await storage.upsert({ ...storage.getLoadedRecord(unknown)!, requiresAttention: undefined });
+  await helpers.look();
+  await watch(25);
+  expect(helpers.hiddenSince(byAgent)).not.toBeNull();
+  expect(helpers.hiddenSince(approved)).toBeNull();
+  expect(helpers.hiddenSince(unknown)).toBeNull();
+});
+
+test("a thread with a child on another machine stays after a crash, and if hiding was off", async () => {
+  const { helpers, open, thread, watch } = await daemon();
+  await helpers.start();
+  const lead = await thread();
+  const [whileOn, whileOff, none] = [await thread(lead), await thread(lead), await thread(lead)];
+  await helpers.look();
+  await helpers.noteRemoteChild(whileOn);
+  await open(null).noteRemoteChild(whileOff);
+  // The first one never stopped, so it saved nothing more.
+  const restarted = open();
+  onTestFinished(() => restarted.stop());
+  await restarted.start();
+  await watch(25, restarted);
+  expect(restarted.hiddenSince(none)).not.toBeNull();
+  expect(restarted.hiddenSince(whileOn)).toBeNull();
+  expect(restarted.hiddenSince(whileOff)).toBeNull();
 });

@@ -1,7 +1,10 @@
 import type { Logger } from "pino";
+import { getParentAgentIdFromLabels } from "@getpaseo/protocol/agent-labels";
 import type { AgentManager, AgentManagerEvent, ManagedAgent } from "../agent/agent-manager.js";
+import type { AgentStorage } from "../agent/agent-storage.js";
 import { takePicture, type HelperIndex, type HelperPicture, type HelperSources } from "./facts.js";
 import type { HelperMemory, ThreadSighting } from "./memory.js";
+import type { RemoteParents } from "./remote-parents.js";
 
 const HOUR_MS = 60 * 60_000;
 /** The quiet time grows by one look at most, so this is also how late a thread may be hidden. */
@@ -25,7 +28,12 @@ export interface FinishedHelpers {
   hiddenSince(agentId: string): string | null;
   /** Something one of these files says has changed. */
   changed(part: keyof HelperIndex): void;
-  noteRemoteChild(parentId: string): void;
+  /** A graph run began, or moved on. */
+  runChanged(runId: string): void;
+  /** Something was queued, planned or cancelled for this thread, so its quiet hours start again. */
+  stirred(agentId: string): void;
+  /** Settles once it is on disk. Call it before the thread is created on the other machine. */
+  noteRemoteChild(parentId: string): Promise<void>;
   /** One look at every thread. The timer calls it, and so do tests. */
   look(): Promise<void>;
 }
@@ -36,7 +44,9 @@ export const NO_FINISHED_HELPERS: FinishedHelpers = {
   async stop() {},
   hiddenSince: () => null,
   changed() {},
-  noteRemoteChild() {},
+  runChanged() {},
+  stirred() {},
+  async noteRemoteChild() {},
   async look() {},
 };
 
@@ -46,6 +56,9 @@ export interface FinishedHelpersDependencies {
   sources: HelperSources;
   readers: HelperIndexReaders;
   memory: HelperMemory;
+  remoteParents: RemoteParents;
+  /** Tells of every saved thread record, once it can be read. A closed thread has no event. */
+  onRecordSaved: AgentStorage["onRecordSaved"];
   /** Sends these threads again to every client. Nothing about them was written. */
   announce(agentIds: readonly string[]): void;
   logger: Logger;
@@ -72,8 +85,8 @@ const ENDINGS = {
 export function createFinishedHelpers(deps: FinishedHelpersDependencies): FinishedHelpers {
   const { sources, memory, logger } = deps;
   const quietMs = deps.quietHours * HOUR_MS;
-  /** What clients were told: the thread, and when its last turn ended. */
-  const hidden = new Map<string, string>();
+  /** What clients were told: the thread, when its last turn ended, and its last signs of life. */
+  const hidden = new Map<string, { since: string; signs: string }>();
   /** Found not to belong there any more, which not every client was told yet. */
   const doubted = new Set<string>();
   let index: HelperIndex | null = null;
@@ -83,6 +96,9 @@ export function createFinishedHelpers(deps: FinishedHelpersDependencies): Finish
   let timer: ReturnType<typeof setInterval> | null = null;
   let settling: ReturnType<typeof setTimeout> | null = null;
   const stale = new Set<keyof HelperIndex>();
+  /** Quiet hours started again since the last save. */
+  let unsaved = false;
+  let saving = Promise.resolve();
 
   /** One picture answers everything that is asked before the daemon turns to something else. */
   function pictureNow(from: HelperIndex): HelperPicture {
@@ -99,8 +115,9 @@ export function createFinishedHelpers(deps: FinishedHelpersDependencies): Finish
   function stillHidden(agentId: string): boolean {
     if (doubted.has(agentId) || !index || !sources.hasEveryRecord()) return false;
     const now = pictureNow(index);
-    // A turn that came and went leaves it finished again, and its quiet hours start again.
-    if (!now.isFinished(agentId) || memory.seen(agentId).turn?.at !== hidden.get(agentId))
+    // A turn or a run that came and went leaves it finished again, and so does a result dealt with
+    // in another way. Each starts its quiet hours again.
+    if (!now.isFinished(agentId) || now.signsOfLife(agentId) !== hidden.get(agentId)?.signs)
       return false;
     const workspaceId = now.workspaceOf(agentId);
     if (!workspaceId) return false;
@@ -111,11 +128,43 @@ export function createFinishedHelpers(deps: FinishedHelpersDependencies): Finish
     return here.some((other) => !hidden.has(other));
   }
 
+  function restartQuiet(agentId: string): void {
+    if (hidden.has(agentId)) doubted.add(agentId);
+    if (!memory.isCounting(agentId)) return;
+    memory.restartQuiet(agentId);
+    unsaved = true;
+  }
+
   /** Something happened, so the thread is listed and its quiet hours start again. */
   function reveal(agentId: string): void {
+    restartQuiet(agentId);
     hidden.delete(agentId);
     doubted.delete(agentId);
-    memory.restartQuiet(agentId);
+  }
+
+  /** While a fact cannot be read, nobody can say that a thread still rests. */
+  function rests(agentId: string): boolean {
+    const from = index;
+    return (
+      from !== null &&
+      safely("Could not check a quiet thread", () => pictureNow(from).isFinished(agentId), false)
+    );
+  }
+
+  /**
+   * Looks at once at a thread that changed, and at those above it. A pin that is set and taken off
+   * between two looks would leave no other trace. Only a thread whose hours run costs a picture.
+   */
+  function noteChange(agentId: string): void {
+    picture = null;
+    const seen = new Set<string>();
+    let id: string | null = agentId;
+    while (id && !seen.has(id)) {
+      seen.add(id);
+      if (memory.isCounting(id) && !rests(id)) restartQuiet(id);
+      id = getParentAgentIdFromLabels(sources.record(id)?.labels);
+    }
+    settleSoon();
   }
 
   function safely<T>(what: string, act: () => T, otherwise: T): T {
@@ -127,7 +176,19 @@ export function createFinishedHelpers(deps: FinishedHelpersDependencies): Finish
     }
   }
 
+  function saveMemory(): Promise<void> {
+    unsaved = false;
+    // One after another, so an older save cannot land last.
+    saving = saving
+      .then(() => memory.save(sources.records()))
+      .catch((error: unknown) =>
+        logger.warn({ err: error }, "Could not save what was seen of finished helpers"),
+      );
+    return saving;
+  }
+
   function recheck(): void {
+    for (const id of memory.counting()) if (!hidden.has(id) && !rests(id)) restartQuiet(id);
     const back: string[] = [];
     for (;;) {
       const next = [...hidden.keys()].filter(
@@ -210,16 +271,18 @@ export function createFinishedHelpers(deps: FinishedHelpersDependencies): Finish
     hidden.clear();
     for (const id of ready) {
       const since = memory.seen(id).turn?.at;
-      if (since && now.workspaceOf(id) && !stays.has(id)) hidden.set(id, since);
+      if (since && now.workspaceOf(id) && !stays.has(id))
+        hidden.set(id, { since, signs: now.signsOfLife(id) });
     }
     const moved = [...new Set([...before.keys(), ...hidden.keys()])].filter(
-      (id) => before.get(id) !== hidden.get(id),
+      (id) => before.get(id)?.since !== hidden.get(id)?.since,
     );
     if (moved.length > 0) deps.announce(moved);
   }
 
   async function lookOnce(): Promise<void> {
     try {
+      await deps.remoteParents.ready();
       const next = await readParts(["runs", "schedules", "previewing", "hasOwnerReceipt"]);
       if (stopped) return;
       if (!next || !sources.hasEveryRecord()) throw new Error("A thread record cannot be read");
@@ -229,11 +292,9 @@ export function createFinishedHelpers(deps: FinishedHelpersDependencies): Finish
       logger.warn({ err: error }, "Could not tell which helpers are finished; all stay listed");
       showAll();
     }
-    await memory
-      .save(sources.records())
-      .catch((error: unknown) =>
-        logger.warn({ err: error }, "Could not save what was seen of finished helpers"),
-      );
+    // What changed while the files were read may be missing from them.
+    if (stale.size > 0) settleSoon();
+    await saveMemory();
   }
 
   function look(): Promise<void> {
@@ -244,8 +305,10 @@ export function createFinishedHelpers(deps: FinishedHelpersDependencies): Finish
   }
 
   async function settle(): Promise<void> {
-    if (stopped || !index) return;
-    if (stale.size > 0) {
+    // Its files were read before what waits here changed.
+    if (looking) await looking;
+    if (stopped) return;
+    if (index && stale.size > 0) {
       try {
         const next = await readParts([...stale]);
         if (stopped) return;
@@ -253,14 +316,15 @@ export function createFinishedHelpers(deps: FinishedHelpersDependencies): Finish
       } catch (error) {
         logger.warn({ err: error }, "Could not read what changed; every helper stays listed");
         showAll();
-        return;
       }
     }
-    recheck();
+    if (index) recheck();
+    if (unsaved) await saveMemory();
   }
 
   function settleSoon(): void {
-    if (stopped || settling || hidden.size === 0) return;
+    if (stopped || settling) return;
+    if (hidden.size === 0 && !unsaved && memory.counting().length === 0) return;
     settling = setTimeout(() => {
       settling = null;
       void settle();
@@ -298,10 +362,15 @@ export function createFinishedHelpers(deps: FinishedHelpersDependencies): Finish
       if (stopped || (event.type === "agent_stream" && event.event.type === "timeline")) return;
       picture = null;
       noteEvent(event);
-      settleSoon();
+      if (event.type === "agent_stream") noteChange(event.agentId);
+      else if (event.type === "agent_state") noteChange(event.agent.id);
+      else settleSoon();
     },
     { includeInternal: true, replayState: false },
   );
+  const unsubscribeRecords = deps.onRecordSaved((agentId) => {
+    if (!stopped) noteChange(agentId);
+  });
 
   return {
     enabled: true,
@@ -319,17 +388,14 @@ export function createFinishedHelpers(deps: FinishedHelpersDependencies): Finish
       await looking;
       stopped = true;
       unsubscribe();
-      await memory
-        .save(sources.records())
-        .catch((error: unknown) =>
-          logger.warn({ err: error }, "Could not save what was seen of finished helpers"),
-        );
+      unsubscribeRecords();
+      await saveMemory();
     },
     hiddenSince(agentId) {
-      const since = hidden.get(agentId);
-      if (!since) return null;
+      const shown = hidden.get(agentId);
+      if (!shown) return null;
       if (safely("Could not check a finished helper", () => stillHidden(agentId), false))
-        return since;
+        return shown.since;
       // Only one client asked. The recheck tells them all.
       doubted.add(agentId);
       settleSoon();
@@ -339,9 +405,21 @@ export function createFinishedHelpers(deps: FinishedHelpersDependencies): Finish
       stale.add(part);
       settleSoon();
     },
-    noteRemoteChild(parentId) {
-      memory.noteRemoteChild(parentId);
+    runChanged(runId) {
+      // Only a run nobody here knows can start needing a thread. That one ended is seen later.
+      if (index?.runs.isLive(runId)) return;
+      stale.add("runs");
       settleSoon();
+    },
+    stirred(agentId) {
+      if (stopped) return;
+      restartQuiet(agentId);
+      settleSoon();
+    },
+    async noteRemoteChild(parentId) {
+      const saved = deps.remoteParents.note(parentId);
+      noteChange(parentId);
+      await saved;
     },
     look,
   };

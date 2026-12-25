@@ -42,6 +42,7 @@ export async function clearOpenAgentTabLabel(input: {
     agent: getStoredAgent(input.serverId, input.agentId),
     client: input.client,
     resolveLabel: resolveOpenAgentTabLabel,
+    wasSent: hostLabelWriters.get(input.serverId)?.writer.wasSent(input.agentId) ?? false,
   });
 }
 
@@ -62,8 +63,8 @@ function acquireHostLabelWriter(serverId: string, client: DaemonClient): HostLab
       getTabs: () => [...tabsByInstance.values()].flat(),
       getAgent: (agentId) => getStoredAgent(serverId, agentId),
       resolveLabel: resolveOpenAgentTabLabel,
-      updateAgent: (agentId, label) =>
-        host.client.updateAgent(agentId, { labels: { [label]: "true" } }),
+      updateAgent: (agentId, label, value) =>
+        host.client.updateAgent(agentId, { labels: { [label]: value } }),
       warn: (message, context) => console.warn(message, context),
     }),
   };

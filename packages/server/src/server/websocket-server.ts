@@ -283,7 +283,7 @@ interface WebSocketServerConfig {
   /** The Host's `daemon.threadFolders` line. `false` withholds the capability; absent means on. */
   threadFolders?: boolean;
   /** Which threads are finished helpers, unless the Host turned that off. */
-  finishedHelpers?: Pick<FinishedHelpers, "enabled" | "hiddenSince">;
+  finishedHelpers?: Pick<FinishedHelpers, "enabled" | "hiddenSince" | "stirred">;
   coordinatorBootstrap?: SessionOptions["coordinatorBootstrap"];
   allowedOrigins?: Set<string>;
   hostnames?: HostnamesConfig;
@@ -955,6 +955,7 @@ export class VoiceAssistantWebSocketServer {
       new MessageQueueStore(join(paseoHome, "message-queues")),
       this.queueAttachments,
     );
+    this.messageQueue.onQueuedCountChanged((agentId) => this.finishedHelpers?.stirred(agentId));
     this.agentStorage = agentStorage;
     const ownerCommandLedger = ownerCommandLedgerFor(wsConfig, paseoHome);
     agentManager.setOwnerCommandRecords(ownerCommandLedger);

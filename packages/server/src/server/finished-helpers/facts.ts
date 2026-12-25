@@ -2,7 +2,7 @@ import { isAgentBackgroundWorkRunning } from "@getpaseo/protocol/agent-backgroun
 import {
   getParentAddressFromLabels,
   getParentAgentIdFromLabels,
-  hasOpenAgentTab,
+  isListedForOpenTab,
 } from "@getpaseo/protocol/agent-labels";
 import type { StoredSchedule } from "@getpaseo/protocol/schedule/types";
 import { workerHold } from "@getpaseo/protocol/worker-finish";
@@ -48,6 +48,7 @@ type LiveThread = Pick<
 export interface HelperSources {
   serverId: string;
   records(): readonly StoredAgentRecord[];
+  record(agentId: string): StoredAgentRecord | null;
   /** False when a record could not be read, so nobody knows whose child it is. */
   hasEveryRecord(): boolean;
   loaded(): readonly LiveThread[];
@@ -112,13 +113,14 @@ function holdOf(
 }
 
 /**
- * What the owner did in the thread, as far as it is stored. An answered approval, a dismissed
- * question, an edited checklist and a new name are not, so nobody can tell those here.
+ * What the owner did in the thread, as far as it is stored. A dismissed question, an edited
+ * checklist and a new name are not, so nobody can tell those here.
  */
 function ownerTookPart(thread: StoredAgentRecord, index: HelperIndex): boolean {
   return (
     Boolean(thread.lastUserMessageAt) ||
     Boolean(thread.goalSubmissions?.length) ||
+    Boolean(thread.ownerAnsweredPermissionAt) ||
     (thread.questions ?? []).some(
       (question) => question.status === "answered" && question.answeredByRole !== "supervisor",
     ) ||
@@ -127,14 +129,15 @@ function ownerTookPart(thread: StoredAgentRecord, index: HelperIndex): boolean {
 }
 
 /**
- * Which handling of the last result the quiet hours start from. Null while nobody has dealt with
- * it, and another value starts the hours again. This is the only place that decides it. Today a
- * result is dealt with once it was read. No record says when that was, so the hours start when
- * this daemon first sees it.
+ * Which handling of the last result the quiet hours start from. Null while nobody is known to have
+ * dealt with it, and another value starts the hours again. This is the only place that decides it.
+ * Today a result is dealt with once it was read. No record says when that was, so the hours start
+ * when this daemon first sees it.
  */
 function resultHandled(thread: StoredAgentRecord, live: LiveThread | undefined): string | null {
   const unread = live ? live.attention.requiresAttention : thread.requiresAttention;
-  return unread ? null : "read";
+  // A record that does not say so may be unread.
+  return unread === false ? "read" : null;
 }
 
 /** A label alone proves nothing: anybody can write one. The daemon recorded the creator itself. */
@@ -238,7 +241,7 @@ export function takePicture(
         index.schedules.some((schedule) => scheduleNeedsThread(schedule, id)),
       hasLivePreview: index.previewing.has(id),
       pinned: Boolean(labels[THREAD_PINNED_AT_LABEL]?.trim()),
-      openInTab: hasOpenAgentTab(labels),
+      openInTab: isListedForOpenTab(labels),
       reserved:
         Boolean(labels[PROJECT_FACTORY_ROLE_LABEL] || labels[SYSTEM_AGENT_LABEL]) ||
         names.some((name) => index.runs.namedThreads.has(name)) ||

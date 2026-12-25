@@ -10,6 +10,8 @@ export interface RunStandings {
    * or when the record cannot say.
    */
   outermostEnd(runId: string): number | null;
+  /** Whether this run was there and had not ended. */
+  isLive(runId: string): boolean;
   /** Runs this thread started. Their results and questions arrive there. */
   startedBy(agentId: string): string[];
   /** Threads a saved graph names as the doer of a step, as the graph writes them. */
@@ -77,6 +79,7 @@ export async function readRunStandings(home: string): Promise<RunStandings> {
       }
       return end;
     },
+    isLive: (runId) => standings.get(runId)?.endedAt === null,
     startedBy: (agentId) =>
       [...standings].flatMap(([runId, run]) => (run.startedBy === agentId ? [runId] : [])),
     namedThreads,

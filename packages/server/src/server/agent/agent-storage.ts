@@ -262,6 +262,11 @@ const STORED_AGENT_SCHEMA = z.object({
    * with the record's other changes, not on every streamed update, so it can trail the live value.
    */
   lastUsage: z.record(z.string(), z.number()).optional(),
+  /**
+   * When the owner last answered an approval here, or a client that may be the owner's did. Never an
+   * agent's tool. Absent for one answered before this was kept.
+   */
+  ownerAnsweredPermissionAt: z.string().optional(),
   requiresAttention: z.boolean().optional(),
   attentionReason: z.enum(["finished", "error", "permission"]).nullable().optional(),
   attentionTimestamp: z.string().nullable().optional(),
@@ -337,6 +342,7 @@ export class AgentStorage {
   private loaded = false;
   /** A record or a folder of records was there and could not be read. */
   private recordsMissing = false;
+  private readonly savedListeners = new Set<(agentId: string) => void>();
   private baseDir: string;
   private loadPromise: Promise<StoredAgentRecord[]> | null = null;
   private logger: Logger;
@@ -369,6 +375,12 @@ export class AgentStorage {
   /** What `list` returns, without waiting. Empty until the records are loaded. */
   loadedRecords(): StoredAgentRecord[] {
     return Array.from(this.cache.values());
+  }
+
+  /** Told of every saved record, once `getLoadedRecord` answers with it. */
+  onRecordSaved(listener: (agentId: string) => void): () => void {
+    this.savedListeners.add(listener);
+    return () => this.savedListeners.delete(listener);
   }
 
   /** False when a record could not be read, so nobody knows what it says. */
@@ -1546,6 +1558,13 @@ export class AgentStorage {
     this.cache.set(agentId, record);
     this.indexOwner(record);
     this.pathById.set(agentId, nextPath);
+    for (const listener of this.savedListeners) {
+      try {
+        listener(agentId);
+      } catch (error) {
+        this.logger.warn({ err: error, agentId }, "A listener for saved records failed");
+      }
+    }
   }
 
   beginDelete(agentId: string): void {
@@ -2061,6 +2080,8 @@ function preserveOwnedRecordFields({ record, existing, options }: OwnedRecordFie
   // The creator is recorded with the thread's first write and never changes afterwards (#659).
   if (existing.createdByAgentId !== undefined) record.createdByAgentId = existing.createdByAgentId;
   if (!options.manualStopWrite) record.manuallyStoppedAt = existing.manuallyStoppedAt;
+  // A session loaded again does not know of it, and an owner who took part did so for good.
+  record.ownerAnsweredPermissionAt ??= existing.ownerAnsweredPermissionAt;
   if (!options.blockedReviewWrite) {
     record.providerLimitReviewAt = existing.providerLimitReviewAt;
     record.lastBlockedReviewAt = existing.lastBlockedReviewAt;

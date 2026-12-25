@@ -219,8 +219,8 @@ export function createHostResolver(input: {
   lockedCwd?: string;
   /** The caller's governance from this daemon's records (#360 C2); never from tool input. */
   governance?: () => Promise<ForwardedGovernance | null>;
-  /** Told just before a thread is created on another machine. */
-  onRemoteChild?: (parentId: string) => void;
+  /** Told, and waited for, before a thread is created on another machine. */
+  onRemoteChild?: (parentId: string) => Promise<void>;
 }) {
   return {
     directory: () => input.hosts().directory(),
@@ -257,7 +257,7 @@ export function createHostResolver(input: {
               client.getLastServerInfoMessage()?.features?.forwardedGovernance === true
                 ? await input.governance?.()
                 : null;
-            if (input.callerAgentId) input.onRemoteChild?.(input.callerAgentId);
+            if (input.callerAgentId) await input.onRemoteChild?.(input.callerAgentId);
             const snapshot = await client.createAgent({
               ...(forwardedGovernance ? { forwardedGovernance } : {}),
               config: {

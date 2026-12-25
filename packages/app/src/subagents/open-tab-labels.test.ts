@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { OPEN_FINISHED_HELPER_TAB } from "@getpaseo/protocol/agent-labels";
 import type { Agent } from "@/stores/session-store";
 import type { WorkspaceTab } from "@/workspace-tabs/model";
 import {
@@ -17,14 +18,14 @@ function tab(agentId: string, createdAt: number): WorkspaceTab {
 function agent(input: {
   id: string;
   parentAgentId?: string | null;
-  open?: boolean;
+  open?: boolean | string;
   finishedHelperSince?: string;
 }): Agent {
   return {
     id: input.id,
     parentAgentId: input.parentAgentId ?? null,
     finishedHelperSince: input.finishedHelperSince,
-    labels: input.open ? { [label]: "true" } : {},
+    labels: input.open ? { [label]: input.open === true ? "true" : input.open } : {},
   } as Agent;
 }
 
@@ -46,7 +47,7 @@ describe("getAgentTabsNeedingOpenLabel", () => {
     ).toEqual(["background-child", "focused-child"]);
   });
 
-  it("skips tabs already marked or being marked, and hidden finished helpers", () => {
+  it("skips tabs already marked or being marked, and marks a hidden helper again once it is listed", () => {
     const agents = new Map([
       ["marked", agent({ id: "marked", parentAgentId: "parent", open: true })],
       ["pending", agent({ id: "pending", parentAgentId: "parent" })],
@@ -55,19 +56,21 @@ describe("getAgentTabsNeedingOpenLabel", () => {
         agent({
           id: "hidden",
           parentAgentId: "parent",
+          open: OPEN_FINISHED_HELPER_TAB,
           finishedHelperSince: "2026-12-24T00:00:00.000Z",
         }),
       ],
+      ["back", agent({ id: "back", parentAgentId: "parent", open: OPEN_FINISHED_HELPER_TAB })],
     ]);
 
     expect(
       getAgentTabsNeedingOpenLabel({
-        tabs: [tab("marked", 1), tab("pending", 2), tab("hidden", 3)],
+        tabs: [tab("marked", 1), tab("pending", 2), tab("hidden", 3), tab("back", 4)],
         getAgent: (agentId) => agents.get(agentId),
         label,
         pendingAgentIds: new Set(["pending"]),
       }),
-    ).toEqual([]);
+    ).toEqual(["back"]);
   });
 });
 
@@ -86,14 +89,25 @@ describe("clearOpenTabLabel", () => {
   }
 
   it("lets a thread's tab close at once, without a server or while one does not answer", async () => {
-    await clearOpenTabLabel({ agent: agent({ id: "root" }), client: null, resolveLabel });
+    await clearOpenTabLabel({
+      agent: agent({ id: "root" }),
+      client: null,
+      resolveLabel,
+      wasSent: false,
+    });
 
     const server = silentServer();
-    await clearOpenTabLabel({ agent: agent({ id: "root" }), client: server, resolveLabel });
+    await clearOpenTabLabel({
+      agent: agent({ id: "root" }),
+      client: server,
+      resolveLabel,
+      wasSent: false,
+    });
     await clearOpenTabLabel({
       agent: agent({ id: "former-child", open: true }),
       client: server,
       resolveLabel,
+      wasSent: false,
     });
     await vi.waitFor(() =>
       expect(server.writes).toEqual([{ agentId: "former-child", labels: { [label]: "false" } }]),
@@ -102,16 +116,28 @@ describe("clearOpenTabLabel", () => {
 
   it("keeps a sub-agent's tab open until the server has cleared its label", async () => {
     const child = agent({ id: "child", parentAgentId: "parent", open: true });
-    await expect(clearOpenTabLabel({ agent: child, client: null, resolveLabel })).rejects.toThrow(
-      OpenTabLabelOfflineError,
-    );
+    await expect(
+      clearOpenTabLabel({ agent: child, client: null, resolveLabel, wasSent: false }),
+    ).rejects.toThrow(OpenTabLabelOfflineError);
     await expect(
       clearOpenTabLabel({
         agent: child,
         client: { updateAgent: () => Promise.reject(new Error("Refused")) },
         resolveLabel,
+        wasSent: false,
       }),
     ).rejects.toThrow("Refused");
+  });
+
+  it("closes a sub-agent's tab at once when no label was written, and waits when one was sent", async () => {
+    const child = agent({ id: "child", parentAgentId: "parent" });
+    const server = silentServer();
+    for (const client of [null, server])
+      await clearOpenTabLabel({ agent: child, client, resolveLabel, wasSent: false });
+    expect(server.writes).toEqual([]);
+    await expect(
+      clearOpenTabLabel({ agent: child, client: null, resolveLabel, wasSent: true }),
+    ).rejects.toThrow(OpenTabLabelOfflineError);
   });
 });
 
@@ -155,6 +181,7 @@ describe("createOpenTabLabelWriter", () => {
 
     await storeUpdates();
     expect(writes).toEqual(["first"]);
+    expect([writer.wasSent("first"), writer.wasSent("second")]).toEqual([true, false]);
 
     // The write is acknowledged, but the store does not show the label yet.
     resolvers[0]();
@@ -271,6 +298,27 @@ describe("createOpenTabLabelWriter", () => {
     openTabs = [];
     writer.sync();
     expect(vi.getTimerCount()).toBe(0);
+    writer.dispose();
+  });
+
+  it("marks the tab of a hidden helper without listing it", async () => {
+    vi.useFakeTimers();
+    const hidden = agent({
+      id: "hidden",
+      parentAgentId: "parent",
+      finishedHelperSince: "2026-12-24T00:00:00.000Z",
+    });
+    const values: string[] = [];
+    const writer = createOpenTabLabelWriter({
+      getTabs: () => [tab("hidden", 1)],
+      getAgent: () => hidden,
+      resolveLabel: async () => label,
+      updateAgent: async (_agentId, _label, value) => void values.push(value),
+      warn: () => {},
+    });
+    writer.trigger();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(values).toEqual([OPEN_FINISHED_HELPER_TAB]);
     writer.dispose();
   });
 });

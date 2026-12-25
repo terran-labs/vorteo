@@ -1438,6 +1438,8 @@ interface ManagedAgentBase {
   backgroundWork?: import("./agent-sdk-types.js").AgentBackgroundWorkItem[];
   queueGoalHold?: import("../message-queue/goal-hold.js").QueueGoalHold;
   goalSubmissions?: import("./agent-storage.js").GoalSubmission[];
+  /** Set by an answer in this session. The record keeps an earlier one. */
+  ownerAnsweredPermissionAt?: string;
   profileSwitches?: import("./profile-switch/history.js").ProfileSwitchRecord[];
   goalState?: import("@getpaseo/protocol/agent-goals").AgentGoalState;
   blockedGoalReviewNeeded?: boolean;
@@ -15505,7 +15507,7 @@ export class AgentManager {
     requestId: string,
     answer: AgentPermissionResponse,
     // Fails closed: an answer not known to be the owner's never reaches a held thread.
-    answeredBy: { ownerAdmitted: boolean } = { ownerAdmitted: false },
+    answeredBy: { ownerAdmitted: boolean; mayBeOwner?: boolean } = { ownerAdmitted: false },
   ): Promise<AgentPermissionResult | void> {
     const agent = this.requireAgent(agentId);
     const response = heldPermissionAnswer(agent.config, answer, answeredBy);
@@ -15519,6 +15521,8 @@ export class AgentManager {
     try {
       const result = await agent.session.respondToPermission(requestId, response);
       agent.pendingPermissions.delete(requestId);
+      if (answeredBy.ownerAdmitted || answeredBy.mayBeOwner)
+        agent.ownerAnsweredPermissionAt = new Date().toISOString();
 
       try {
         await this.refreshSessionState(agent);
