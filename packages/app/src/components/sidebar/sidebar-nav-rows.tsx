@@ -1,16 +1,18 @@
 import { SidebarBuildQueuePageRow } from "@/build-queue/sidebar-row";
+import { SidebarGraphsPageRow } from "@/graph-flows/sidebar-row";
 import { useOpenNewWorkspace } from "@/hooks/use-open-new-workspace";
 import { useLayoutSetting } from "@/layout-settings/use-layout-setting";
 import { resolveHomeLinksParts } from "@/components/sidebar/home-links";
 import { router, usePathname } from "expo-router";
 import { CalendarClock, History, Plus, Search } from "lucide-react-native";
-import { memo, useCallback, useMemo, useRef, type ComponentType, type ReactNode } from "react";
+import { memo, useCallback, useMemo, useRef, type ComponentType } from "react";
 import { useTranslation } from "react-i18next";
 import { View, type StyleProp, type ViewStyle } from "react-native";
-import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import { withUnistyles } from "react-native-unistyles";
 import { SidebarAllFactoriesPageRow } from "@/components/sidebar/factory-page-row";
 import { SidebarHeaderRow } from "@/components/sidebar/sidebar-header-row";
 import { SidebarDashboardIcon } from "@/components/sidebar/leading-slot";
+import { DASHBOARD_TITLE, SidebarPageGrid } from "@/components/sidebar/sidebar-page-grid";
 import { SidebarPageRow } from "@/components/sidebar/sidebar-page-row";
 import { useIsDockedChrome } from "@/appearance/shape";
 import type { Theme } from "@/styles/theme";
@@ -37,8 +39,6 @@ interface SidebarNavRowProps {
 interface SidebarNavRowsProps extends SidebarNavRowProps {
   /** Style for the group wrapper, which the sidebar owns. */
   style?: StyleProp<ViewStyle>;
-  /** Sits to the right of the first row, which shrinks to make room. */
-  firstRowTrailing?: ReactNode;
 }
 
 export type SidebarPageId = "dashboard" | "history" | "schedules";
@@ -68,22 +68,16 @@ const PAGE_ROWS: Record<SidebarPageId, ComponentType<SidebarNavRowProps>> = {
 };
 
 /**
- * Global dashboard, history, schedules, build queue and Factory navigation plus any configured
- * plugin header items. The build queue and the Factories are labelled rows with Home links as icons
- * too: they come and go with their work and carry its counts, which an icon in the Home bar has no
- * room for. A docked frame lists them with the global sections and the threads instead.
+ * Any configured plugin header items as rows, then the global dashboard, history, schedules, build
+ * queue and Factory links as a grid. The build queue and the Factories are labelled links with Home
+ * links as icons too: they come and go with their work and carry its counts, which an icon in the
+ * Home bar has no room for. A docked frame lists them with the global sections and the threads
+ * instead, and Dashboard as a row.
  */
-export function SidebarNavRows({ style, onBeforeNavigate, firstRowTrailing }: SidebarNavRowsProps) {
+export function SidebarNavRows({ style, onBeforeNavigate }: SidebarNavRowsProps) {
   const { items } = useSidebarNavItems("header");
   const pages = useSidebarPageRows();
   const docked = useIsDockedChrome();
-  const workRows = docked ? null : (
-    <>
-      <SidebarBuildQueuePageRow onBeforeNavigate={onBeforeNavigate} />
-      <SidebarAllFactoriesPageRow onBeforeNavigate={onBeforeNavigate} />
-    </>
-  );
-
   const visibleItems = useMemo(
     () => items.filter((item) => item.visible && !(item.kind === "builtin")),
     [items],
@@ -105,26 +99,28 @@ export function SidebarNavRows({ style, onBeforeNavigate, firstRowTrailing }: Si
     const Row = BUILTIN_ROWS[item.id];
     return <Row key={item.key} onBeforeNavigate={onBeforeNavigate} />;
   });
-  for (const page of pages) {
+  const pageLinks = pages.map((page) => {
     const Row = PAGE_ROWS[page];
-    rows.push(<Row key={page} onBeforeNavigate={onBeforeNavigate} />);
-  }
-  // Alone, they need no group: an empty one would leave a gap while neither has anything to show.
-  if (rows.length === 0) return workRows;
-  const [firstRow, ...restRows] = rows;
+    return <Row key={page} onBeforeNavigate={onBeforeNavigate} />;
+  });
+  const links = docked ? (
+    pageLinks
+  ) : (
+    <SidebarPageGrid>
+      {pageLinks}
+      <SidebarGraphsPageRow onBeforeNavigate={onBeforeNavigate} />
+      <SidebarBuildQueuePageRow onBeforeNavigate={onBeforeNavigate} />
+      <SidebarAllFactoriesPageRow onBeforeNavigate={onBeforeNavigate} />
+    </SidebarPageGrid>
+  );
+  // The build queue and the Factories alone need no group: an empty one would leave a gap while
+  // neither has anything to show.
+  if (rows.length + pages.length === 0) return docked ? null : links;
 
   return (
     <View ref={groupRef} collapsable={false} style={style}>
-      {firstRowTrailing ? (
-        <View style={styles.firstRow}>
-          <View style={styles.firstRowItem}>{firstRow}</View>
-          {firstRowTrailing}
-        </View>
-      ) : (
-        firstRow
-      )}
-      {restRows}
-      {workRows}
+      {rows}
+      {links}
     </View>
   );
 }
@@ -137,7 +133,7 @@ function DashboardSidebarRow({ onBeforeNavigate }: SidebarNavRowProps) {
   }, [onBeforeNavigate]);
   return (
     <SidebarPageRow
-      label="Dashboard"
+      label={DASHBOARD_TITLE}
       selected={selected}
       onPress={navigate}
       testID="sidebar-dashboard"
@@ -273,14 +269,3 @@ const BUILTIN_ROWS: Record<BuiltinSidebarNavId, ComponentType<SidebarNavRowProps
   search: SidebarSearchRow,
   schedules: SidebarSchedulesRow,
 };
-
-const styles = StyleSheet.create({
-  firstRow: {
-    flexDirection: "row",
-    alignItems: "center",
-  },
-  firstRowItem: {
-    flex: 1,
-    minWidth: 0,
-  },
-});

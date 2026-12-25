@@ -94,6 +94,17 @@ export const NodeDesktopInfoSchema = z.object({
 });
 export type NodeDesktopInfo = z.infer<typeof NodeDesktopInfoSchema>;
 
+// COMPAT(nodeHostUpdate): added in 26.12.2405, remove after 2027-06-24 once daemon floor >= 26.12.2405.
+/** Present while a Node is behind the Node release its Host ships, saying why. */
+export const NodeHostUpdateSchema = z.object({
+  version: z.string(),
+  // An open string: a newer Host may name a reason this client does not know.
+  state: z.string(),
+  since: z.string(),
+  error: z.string().optional(),
+});
+export type NodeHostUpdate = z.infer<typeof NodeHostUpdateSchema>;
+
 export const NodeSummarySchema = z.object({
   nodeId: z.string(),
   label: z.string(),
@@ -122,6 +133,7 @@ export const NodeSummarySchema = z.object({
   // COMPAT(executionNodeUpdate): added in 26.12.1500, remove after 2027-06-15 once daemon floor >= 26.12.1500.
   updateState: z.string().optional(),
   updateError: z.string().optional(),
+  hostUpdate: NodeHostUpdateSchema.optional(),
   tailscaleWarning: z.string().optional(),
   desktop: NodeDesktopInfoSchema.optional(),
   lastSeenAt: z.string().nullable(),

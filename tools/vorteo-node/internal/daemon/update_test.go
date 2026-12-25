@@ -1650,3 +1650,103 @@ func TestCompanionSyncGateAndPanicContainment(t *testing.T) {
 		t.Fatalf("expected the panic recorded as a handled failure, got %+v", rec)
 	}
 }
+
+func TestFollowedUpdateWaitsForAcceptedJobsAndNeverStopsOne(t *testing.T) {
+	d, client, baseURL, cleanup := startUpdateTestDaemon(
+		t, "", protocol.ProfileFullUser, nil,
+		[]protocol.Capability{protocol.CapExec, protocol.CapTelemetry, protocol.CapSelfUpdate},
+	)
+	defer cleanup()
+	var started []string
+	start := func(command string) int {
+		t.Helper()
+		body, _ := json.Marshal(map[string]string{"command": command, "cwd": d.Store.Root})
+		resp, err := client.Post(baseURL+"/v1/exec/start", "application/json", bytes.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var job protocol.JobSnapshot
+		if json.NewDecoder(resp.Body).Decode(&job) == nil && job.JobID != "" {
+			started = append(started, job.JobID)
+		}
+		return resp.StatusCode
+	}
+	if code := start("sleep 1.5"); code >= 300 {
+		t.Fatalf("exec/start status = %d", code)
+	}
+
+	// Out of time: the job keeps running and new work is accepted again.
+	if !d.Scheduler.CloseIntakeForUpdate() {
+		t.Fatal("a busy Node refused to hold new jobs back")
+	}
+	if code := start("true"); code < 400 {
+		t.Fatalf("a new job was accepted while the Node waited to update: %d", code)
+	}
+	if d.waitForAcceptedJobs(100*time.Millisecond, "26.12.25-beta.1", "host", "tenant") {
+		t.Fatal("the update went ahead with a job still running")
+	}
+	if d.Scheduler.ActiveCount() != 1 {
+		t.Fatal("the running job was stopped")
+	}
+	if code := start("true"); code >= 300 {
+		t.Fatalf("new jobs stayed refused after the wait ended: %d", code)
+	}
+
+	// Another linked Host cannot start the next wait straight away.
+	if d.holdNewJobs() {
+		t.Fatal("a second wait began right after the first")
+	}
+	d.updater.lastFollowDrain = time.Now().Add(-followDrainGap)
+
+	// Finished, but nobody has read the results: a restart would lose them.
+	if !d.holdNewJobs() {
+		t.Fatal("a later wait was refused")
+	}
+	for deadline := time.Now().Add(20 * time.Second); d.Scheduler.ActiveCount() > 0; {
+		if time.Now().After(deadline) {
+			t.Fatal("the jobs did not finish")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if d.waitForAcceptedJobs(600*time.Millisecond, "26.12.25-beta.1", "host", "tenant") {
+		t.Fatal("the update went ahead with unread results")
+	}
+
+	// Read: admission is closed for the update.
+	if len(started) != 2 {
+		t.Fatalf("started jobs = %v", started)
+	}
+	for _, id := range started {
+		if _, err := d.Scheduler.Wait(context.Background(), "", protocol.ExecWaitRequest{JobID: id, TimeoutSec: 10}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !d.Scheduler.CloseIntakeForUpdate() {
+		t.Fatal("a wait was refused")
+	}
+	if !d.waitForAcceptedJobs(10*time.Second, "26.12.25-beta.1", "host", "tenant") {
+		t.Fatal("the update did not go ahead after the results were read")
+	}
+	if d.Scheduler.ActiveCount() != 0 || !d.Scheduler.IsUpdateDraining() {
+		t.Fatal("the update must begin idle and with admission closed")
+	}
+
+	// A paused queue never empties, so waiting on it would only refuse work.
+	d.Scheduler.SetUpdateDraining(false)
+	d.Scheduler.SetLocalPaused(true)
+	if d.Scheduler.CloseIntakeForUpdate() {
+		t.Fatal("a paused Node was asked to wait")
+	}
+
+	// Pausing during a wait ends it at once.
+	d.Scheduler.SetLocalPaused(false)
+	if !d.Scheduler.CloseIntakeForUpdate() {
+		t.Fatal("a wait was refused")
+	}
+	d.Scheduler.SetLocalPaused(true)
+	begun := time.Now()
+	if d.waitForAcceptedJobs(time.Minute, "26.12.25-beta.1", "host", "tenant") || time.Since(begun) > 10*time.Second {
+		t.Fatal("a pause did not end the wait")
+	}
+}

@@ -71,6 +71,7 @@ export function GoalDetails({ control, draft, onClose, onCreated }: GoalDetailsP
   );
   return (
     <AdaptiveModalSheet
+      compactFullScreen
       visible
       onClose={onClose}
       header={header}

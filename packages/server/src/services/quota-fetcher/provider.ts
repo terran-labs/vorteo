@@ -29,6 +29,8 @@ export interface ProviderUsageFetcher {
   /** Enforces the floor for resolved reads and returns the same object on a cache hit.
    * The service still enforces the floor for rejected requests. */
   readonly cachesPollResults?: boolean;
+  /** Until when the provider asked not to be read, in epoch milliseconds; undefined when it did not. */
+  retryAtMs?(): number | undefined;
   fetchUsage(options?: ProviderUsageFetchOptions): Promise<ProviderUsage>;
 }
 

@@ -35,28 +35,33 @@ export function createIssueWorkClaims(options: {
     return claim ? { kind: "held", expiresAtMs: claim.record.expiresAt * 1000 } : { kind: "lost" };
   }
 
+  async function renew(item: WorkItem, generation: string): Promise<HoldVerdict> {
+    try {
+      const lease = await port.renew(issueOf(item), generation);
+      return { kind: "held", expiresAtMs: Date.parse(lease.expiresAt) };
+    } catch (error) {
+      // The port throws both for a lost claim and for a failure to reach GitHub.
+      if ((await check(item, generation)).kind === "lost") return { kind: "lost" };
+      throw error;
+    }
+  }
+
   return {
     check,
+    renew,
     async take(item, generation) {
       const taken = await port.acquire(issueOf(item), generation);
       if (taken.outcome === "refused") return { kind: "refused", reason: taken.reason };
       if (taken.outcome === "foreign")
         return { kind: "elsewhere", installation: taken.lease?.installation ?? null };
-      return {
-        kind: "taken",
-        expiresAtMs: Date.parse(taken.lease.expiresAt),
-        continueFrom: taken.continueFrom,
-      };
-    },
-    async renew(item, generation) {
-      try {
-        const lease = await port.renew(issueOf(item), generation);
-        return { kind: "held", expiresAtMs: Date.parse(lease.expiresAt) };
-      } catch (error) {
-        // The port throws both for a lost claim and for a failure to reach GitHub.
-        if ((await check(item, generation)).kind === "lost") return { kind: "lost" };
-        throw error;
+      let expiresAtMs = Date.parse(taken.lease.expiresAt);
+      if (taken.outcome === "held") {
+        // This run took it earlier, and nobody here knows how long ago.
+        const renewed = await renew(item, generation);
+        if (renewed.kind === "lost") return { kind: "elsewhere", installation: null };
+        expiresAtMs = renewed.expiresAtMs;
       }
+      return { kind: "taken", expiresAtMs, continueFrom: taken.continueFrom };
     },
     async release(item, generation) {
       const issue = issueOf(item);

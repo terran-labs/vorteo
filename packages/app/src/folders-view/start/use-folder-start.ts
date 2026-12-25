@@ -59,6 +59,7 @@ function useStartPlaces(input: {
       treeArchived: state.treeArchived,
       folderForward: state.folderForward,
       folderPlaces: state.folderPlaces,
+      folderPlacesByServer: state.folderPlacesByServer,
       startingPlaces: state.startingPlaces,
     })),
   );

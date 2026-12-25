@@ -29,8 +29,13 @@ export interface WorkerFinishFacts {
   lastError?: string | null;
   /** Provider permission prompts and retained async questions waiting for an answer. */
   pendingPermissionCount: number;
-  /** The question box: open owner questions need the owner; answered ones wait to be delivered. */
-  questions?: readonly Pick<AgentQuestion, "status" | "answerDeliveredAt" | "audience">[] | null;
+  /**
+   * The question box: open owner questions need the owner unless postponed; answered ones
+   * wait to be delivered.
+   */
+  questions?:
+    | readonly Pick<AgentQuestion, "status" | "answerDeliveredAt" | "audience" | "postponedAt">[]
+    | null;
   /** Open questions under quiet supervisor review; the supervisor's reply or promotion will wake the thread. */
   triageQuestions?: readonly Pick<AgentQuestion, "status">[] | null;
   /** Checklist items: a blocked or review item waits on something that will wake the thread. */
@@ -40,11 +45,16 @@ export interface WorkerFinishFacts {
   goalState?: AgentGoalState | null;
 }
 
+/** Open questions that ask for the owner now. One the owner postponed is open but not counted. */
 export function countOpenQuestions(
-  questions: readonly Pick<AgentQuestion, "status" | "audience">[] | null | undefined,
+  questions:
+    | readonly Pick<AgentQuestion, "status" | "audience" | "postponedAt">[]
+    | null
+    | undefined,
 ): number {
   return (questions ?? []).filter(
-    (question) => question.status === "open" && question.audience !== "supervisor",
+    (question) =>
+      question.status === "open" && question.audience !== "supervisor" && !question.postponedAt,
   ).length;
 }
 
@@ -60,12 +70,17 @@ export function hasRecordedWait(facts: WorkerFinishFacts): boolean {
     (facts.questions ?? []).some(
       (question) => question.status === "open" && question.audience === "supervisor",
     ) || (facts.triageQuestions ?? []).some((question) => question.status === "open");
+  // The owner's later answer wakes the thread, so a postponed question keeps it from being cleared.
+  const postponedQuestion = (facts.questions ?? []).some(
+    (question) => question.status === "open" && Boolean(question.postponedAt),
+  );
   const usageHeld = hasActiveUsageLimitHold(facts);
   const goal = facts.goalState?.goal?.status;
   return (
     waitingTask ||
     undeliveredAnswer ||
     supervisorQuestion ||
+    postponedQuestion ||
     usageHeld ||
     goal === "active" ||
     goal === "usageLimited"

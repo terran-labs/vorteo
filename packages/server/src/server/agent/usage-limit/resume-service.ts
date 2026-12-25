@@ -4,7 +4,7 @@ import type { UsageLimitHold } from "@getpaseo/protocol/usage-limit";
 import type { ProviderUsage } from "@getpaseo/protocol/messages";
 import type { AgentManager } from "../agent-manager.js";
 import type { AgentStorage, StoredAgentRecord } from "../agent-storage.js";
-import { USAGE_LIMIT_UNKNOWN_RESET_MS } from "./account-quota-gate.js";
+import { holdGraceMs, USAGE_LIMIT_UNKNOWN_RESET_MS } from "./account-quota-gate.js";
 
 /** Set by the app on a thread that continues another one elsewhere. */
 export const CONTINUED_FROM_LABEL = "paseo:continued-from";
@@ -34,6 +34,8 @@ interface UsageLimitResumeOptions {
   onProviderRecovered?: (provider: string, model?: string) => void;
   /** Rechecks waiting queues held by quota telemetry even when no thread has a stored hold. */
   recheckWaitingQueues?: () => Promise<void>;
+  /** When the account last had a reset that Vorteo made or saw confirmed. */
+  knownResetAt?: (provider: string) => number | null;
   logger: Logger;
   now?: () => number;
   /** Wait after the reported reset before continuing, so the provider has rolled the window. */
@@ -268,7 +270,10 @@ export class UsageLimitResumeService {
   }
 
   private dueAt(provider: string, hold: UsageLimitHold): number {
-    if (hold.resetsAt) return Date.parse(hold.resetsAt) + this.graceMs;
+    if (hold.resetsAt) {
+      const knownResetAt = this.options.knownResetAt?.(provider) ?? null;
+      return Date.parse(hold.resetsAt) + holdGraceMs(hold, knownResetAt, this.graceMs);
+    }
     if (
       hold.attempts === 0 &&
       this.options.agentManager.resolveProviderType(provider) === "claude"

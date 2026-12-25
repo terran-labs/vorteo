@@ -4,7 +4,7 @@ import { Text, View, type GestureResponderEvent } from "react-native";
 import { useTranslation } from "react-i18next";
 import { useStoreWithEqualityFn } from "zustand/traditional";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { Archive, ChevronDown, ChevronRight, Pin, PinOff } from "lucide-react-native";
+import { Archive, ChevronDown, ChevronRight, Pin, PinOff, Workflow } from "lucide-react-native";
 import { StatusMark } from "@/components/status-mark";
 import {
   ContextMenu,
@@ -15,6 +15,7 @@ import {
 } from "@/components/ui/context-menu";
 import type { MenuPageDefinition } from "@/components/ui/dropdown-menu";
 import { isWeb } from "@/constants/platform";
+import { useStartTime } from "@/hooks/use-time-ago";
 import {
   useSidebarThreadPinController,
   useThreadPinState,
@@ -31,6 +32,7 @@ import {
   useArchiveAgent,
   usePendingArchiveAgentIds,
 } from "@/hooks/use-archive-agent";
+import { confirmArchiveOverWaitingQuestions } from "@/open-questions/archive-questions";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import {
   commitSidebarArchive,
@@ -42,6 +44,7 @@ import {
 } from "./undoable-archive";
 import { toErrorMessage } from "@/utils/error-messages";
 import type { SidebarWorkspaceEntry } from "@/hooks/use-sidebar-workspaces-list";
+import { openGraphRun } from "@/graph-runs/routes";
 import { OpenQuestionCountBadge } from "@/open-questions/workspace-count";
 import { useSessionStore } from "@/stores/session-store";
 import { useSidebarThreadFoldStore } from "@/stores/sidebar-thread-fold-store";
@@ -49,6 +52,7 @@ import type { Theme } from "@/styles/theme";
 import { useIsDockedChrome } from "@/appearance/shape";
 import { hoverSurface, rowSurface } from "@/styles/hover";
 import { navigateToAgent } from "@/utils/navigate-to-agent";
+import { formatMessageTimestamp } from "@/utils/time";
 import { threadRowStateWord } from "@/utils/sidebar-agent-state";
 import { STATUS_EXPLANATION } from "./explanations";
 import {
@@ -114,6 +118,7 @@ const ThemedChevronRight = withUnistyles(ChevronRight);
 const ThemedPin = withUnistyles(Pin);
 const ThemedPinOff = withUnistyles(PinOff);
 const ThemedArchive = withUnistyles(Archive);
+const ThemedWorkflow = withUnistyles(Workflow);
 const mutedColor = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 const PIN_THREAD_ICON = <ThemedPin size={14} uniProps={mutedColor} />;
 const UNPIN_THREAD_ICON = <ThemedPinOff size={14} uniProps={mutedColor} />;
@@ -290,6 +295,8 @@ export function useSidebarArchiveThreadAction({
       // Interrupting work needs the owner's yes.
       const interruptConfirmed = isRunning();
       if (interruptConfirmed && !(await confirmInterrupt())) return;
+      // Questions on the thread or beneath it would leave the list unanswered.
+      if (!(await confirmArchiveOverWaitingQuestions(serverId, [agentId]))) return;
 
       setAgentArchiving({ queryClient, serverId, agentId, isArchiving: true });
       const commitArchive = () =>
@@ -361,7 +368,7 @@ export function PinnedThreadLines({
   );
 }
 
-function PinnedThreadLine({
+export function PinnedThreadLine({
   thread,
   indentLevel,
   onBeforeNavigate,
@@ -520,6 +527,8 @@ export function WorkspaceThreadLine({
     agentId: row.agentId,
     title: resolveAgentLabel(row.title) ?? t("sidebar.threads.untitled"),
   });
+  // A run is neither pinned nor archived, so it has only the menu its list gives it, if any.
+  const hasMenu = contextMenu ? contextMenu.content !== null : row.run === undefined;
   return (
     <ContextMenu onOpenChange={contextMenu?.onOpenChange}>
       <WorkspaceThreadLineBody
@@ -534,6 +543,7 @@ export function WorkspaceThreadLine({
         projectName={projectName}
         quietState={quietState}
         showPinMarker={isPinned && !projectName}
+        hasMenu={hasMenu}
       />
       <ContextMenuContent
         align="start"
@@ -595,10 +605,15 @@ function useThreadLineDescription({
     enabled: held,
   });
   const tooltipLabel = quotaSummary?.heading ?? word;
-  const a11yLabel = row.migratedFromDev
-    ? `${title}, ${migratedTooltip}, ${tooltipLabel}`
-    : `${title}, ${tooltipLabel}`;
+  const startedAt = runStartedAt(row);
+  const started =
+    startedAt && t("graphRuns.startedAt", { time: formatMessageTimestamp(startedAt) });
+  const a11yLabel = [title, row.migratedFromDev && migratedTooltip, tooltipLabel, started]
+    .filter(Boolean)
+    .join(", ");
   const tipParts: string[] = [];
+  if (row.run !== undefined) tipParts.push(t("graphRuns.kind"));
+  if (started) tipParts.push(started);
   if (projectName) tipParts.push(projectName);
   if (quotaSummary?.description) tipParts.push(quotaSummary.description);
   // Waiting and Unfinished look alike at a glance; the tooltip says which one it is.
@@ -619,6 +634,27 @@ function showsStateWord(outlined: boolean, quietState: boolean, docked: boolean)
   return docked || !quietState;
 }
 
+/** Tells a run of a graph from a thread. */
+function RunIcon({ row }: { row: WorkspaceThreadRow }) {
+  return row.run === undefined ? null : <ThemedWorkflow size={12} uniProps={mutedColor} />;
+}
+
+/** When a run started, or null for a thread and for a run whose Host does not say. */
+function runStartedAt({ run }: WorkspaceThreadRow): Date | null {
+  const at = run?.startedAt === undefined ? null : new Date(run.startedAt);
+  return at && Number.isFinite(at.getTime()) ? at : null;
+}
+
+/** Tells the runs of one graph apart, which share its name. */
+function RunStart({ row }: { row: WorkspaceThreadRow }) {
+  const started = useStartTime(runStartedAt(row));
+  return started ? (
+    <Text style={styles.word} numberOfLines={1} testID={`sidebar-run-start-${row.agentId}`}>
+      {started}
+    </Text>
+  ) : null;
+}
+
 function WorkspaceThreadLineBody({
   serverId,
   row,
@@ -631,6 +667,7 @@ function WorkspaceThreadLineBody({
   projectName,
   quietState,
   showPinMarker,
+  hasMenu,
 }: {
   serverId: string;
   row: WorkspaceThreadRow;
@@ -643,6 +680,7 @@ function WorkspaceThreadLineBody({
   projectName?: string;
   quietState: boolean;
   showPinMarker: boolean;
+  hasMenu: boolean;
 }) {
   // Right click on the web and a long press on touch open the line's menu.
   const menu = useContextMenu();
@@ -652,6 +690,7 @@ function WorkspaceThreadLineBody({
   const word = threadRowStateWord(row, t);
   const title = resolveAgentLabel(row.title) ?? t("sidebar.threads.untitled");
   const wantsYou = threadWantsYou(row.state);
+  const isRun = row.run !== undefined;
   const outlined = lit !== null;
   const docked = useIsDockedChrome();
   const isSelected = outlined ? lit : selected && !docked;
@@ -679,11 +718,12 @@ function WorkspaceThreadLineBody({
   const tooltipDetails = description ? `${tooltipLabel} · ${description}` : tooltipLabel;
   const handlePress = useCallback(() => {
     onBeforeNavigate?.();
-    navigateToAgent({ serverId, agentId: row.agentId });
-  }, [onBeforeNavigate, row.agentId, serverId]);
+    if (isRun) openGraphRun({ serverId, runId: row.agentId });
+    else navigateToAgent({ serverId, agentId: row.agentId });
+  }, [isRun, onBeforeNavigate, row.agentId, serverId]);
   const handleLongPress = useCallback(() => {
-    if (!isWeb) menu.setOpen(true);
-  }, [menu]);
+    if (!isWeb && hasMenu) menu.setOpen(true);
+  }, [hasMenu, menu]);
   const statusMark = (
     <StatusMark
       state={row.state}
@@ -720,6 +760,7 @@ function WorkspaceThreadLineBody({
         testID={`sidebar-workspace-thread-${row.agentId}`}
       >
         {disclosure ? null : <View style={styles.markSlot}>{statusMark}</View>}
+        <RunIcon row={row} />
         {outlined ? (
           <FadingSingleLineText
             containerStyle={styles.titleClip}
@@ -744,6 +785,7 @@ function WorkspaceThreadLineBody({
         {row.openQuestions > 0 ? (
           <OpenQuestionCountBadge slim count={row.openQuestions} since={row.questionsSince} />
         ) : null}
+        <RunStart row={row} />
         {showPinMarker ? (
           <ThemedPin
             size={12}
@@ -760,7 +802,11 @@ function WorkspaceThreadLineBody({
     </View>
   );
   return (
-    <ContextMenuTrigger contextOnly style={outlined ? styles.outlinedTrigger : undefined}>
+    <ContextMenuTrigger
+      contextOnly
+      enabled={hasMenu}
+      style={outlined ? styles.outlinedTrigger : undefined}
+    >
       {insideHoverCard ? (
         line
       ) : (
@@ -770,6 +816,7 @@ function WorkspaceThreadLineBody({
           <TooltipContent>
             <View style={styles.tip}>
               <StatusMark state={row.state} surface="popover" />
+              <RunIcon row={row} />
               {docked && outlined ? (
                 <TooltipText label={title} description={tooltipDetails} />
               ) : (

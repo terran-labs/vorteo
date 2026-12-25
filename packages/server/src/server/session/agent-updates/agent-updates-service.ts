@@ -26,8 +26,17 @@ interface AgentUpdatesSubscriptionState {
   projection: AgentDirectoryProjection;
   filter?: AgentUpdatesFilter;
   isProviderVisible: (provider: string) => boolean;
+  /** Whether this observer's client wants answers that are still queued in its summaries. */
+  waitingAnswers?: () => boolean;
   isBootstrapping: boolean;
   pendingUpdatesByAgentId: Map<string, AgentUpdatePayload>;
+}
+
+function summaryFor(
+  sub: AgentUpdatesSubscriptionState,
+  payload: AgentSnapshotPayload,
+): AgentSnapshotPayload {
+  return projectAgentSnapshotSummary(payload, { waitingAnswers: sub.waitingAnswers?.() === true });
 }
 
 /** Owns filtered agent snapshots and live updates for independent observers. */
@@ -39,6 +48,7 @@ export interface AgentUpdatesService {
     filter?: AgentUpdatesFilter;
     syncEnabled?: boolean;
     projection?: AgentDirectoryProjection;
+    waitingAnswers?: () => boolean;
   }): void;
   flushBootstrapped(
     subscriptionId: string,
@@ -239,6 +249,7 @@ export function createAgentUpdatesService(deps: AgentUpdatesServiceDeps): AgentU
     filter?: AgentUpdatesFilter;
     syncEnabled?: boolean;
     projection?: AgentDirectoryProjection;
+    waitingAnswers?: () => boolean;
   }): void {
     subscriptions.set(input.subscriptionId, {
       ...input,
@@ -328,9 +339,7 @@ export function createAgentUpdatesService(deps: AgentUpdatesServiceDeps): AgentU
       deps.refreshPayloadCounts?.(currentPayload);
       latestPayload = currentPayload;
       const projectedAgent =
-        matches && sub.projection === "summary"
-          ? projectAgentSnapshotSummary(currentPayload)
-          : currentPayload;
+        matches && sub.projection === "summary" ? summaryFor(sub, currentPayload) : currentPayload;
       bufferOrEmit(
         sub,
         sequence(
@@ -400,8 +409,7 @@ export function createAgentUpdatesService(deps: AgentUpdatesServiceDeps): AgentU
           matchesAgentUpdatesFilter({ agent: payload, project, filter: sub.filter }),
       );
       for (const sub of targets) {
-        const projected =
-          sub.projection === "summary" ? projectAgentSnapshotSummary(payload) : payload;
+        const projected = sub.projection === "summary" ? summaryFor(sub, payload) : payload;
         bufferOrEmit(
           sub,
           sequence(
@@ -503,9 +511,7 @@ export function createAgentUpdatesService(deps: AgentUpdatesServiceDeps): AgentU
           const currentEnriched = deps.refreshPayloadCounts ? { ...enriched } : enriched;
           deps.refreshPayloadCounts?.(currentEnriched);
           const projected =
-            sub.projection === "summary"
-              ? projectAgentSnapshotSummary(currentEnriched)
-              : currentEnriched;
+            sub.projection === "summary" ? summaryFor(sub, currentEnriched) : currentEnriched;
           bufferOrEmit(sub, { kind: "upsert", agent: projected, project });
         }
       } catch (error) {

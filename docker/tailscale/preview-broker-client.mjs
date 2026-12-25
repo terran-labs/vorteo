@@ -231,17 +231,26 @@ function localProjectConfigSupported() {
   }
 }
 
-// Daemons that merge paseo.local.json get the wrapper there, so a preview never dirties the
-// committed paseo.json of a shared checkout. Older daemons only read paseo.json.
+// The file the daemon uses in a directory: vorteo.json whole when it exists, else paseo.json,
+// and the same for the local pair. With neither present this names the paseo file, which
+// every daemon reads.
+export function projectConfigPath(cwd, local = false) {
+  const names = local ? ["vorteo.local.json", "paseo.local.json"] : ["vorteo.json", "paseo.json"];
+  return join(cwd, names.find((name) => existsSync(join(cwd, name))) ?? names[1]);
+}
+
+// Daemons that merge the local file get the wrapper there, so a preview never dirties the
+// committed project file of a shared checkout. Older daemons only read paseo.json.
 export function wrapPreviewCommand(cwd, name, prefix, useLocalConfig) {
-  const projectPath = join(cwd, "paseo.json");
+  const projectPath = projectConfigPath(cwd);
   const projectText = readFileSync(projectPath, "utf8");
   const project = JSON.parse(projectText);
   const committed = project.scripts?.[name]?.command;
-  // Callers wrap only services the daemon listed. One absent from paseo.json can only
-  // have come from paseo.local.json, which proves the daemon merges it even when an
+  // Callers wrap only services the daemon listed. One absent from the project file can only
+  // have come from the local file, which proves the daemon merges it even when an
   // older pinned CLI cannot report the capability.
-  if (committed === undefined && existsSync(join(cwd, "paseo.local.json"))) useLocalConfig = true;
+  const localPath = projectConfigPath(cwd, true);
+  if (committed === undefined && existsSync(localPath)) useLocalConfig = true;
   if (!useLocalConfig) {
     if (typeof committed !== "string") throw Error("Preview service configuration is missing");
     if (committed.startsWith(prefix)) return;
@@ -251,10 +260,9 @@ export function wrapPreviewCommand(cwd, name, prefix, useLocalConfig) {
     replace(projectPath, JSON.stringify(project, null, 2) + "\n");
     return;
   }
-  const localPath = join(cwd, "paseo.local.json");
   const localText = existsSync(localPath) ? readFileSync(localPath, "utf8") : null;
   const local = localText === null ? {} : JSON.parse(localText);
-  // A machine-local service may be declared only in paseo.local.json.
+  // A machine-local service may be declared only in the local file.
   const current = local.scripts?.[name]?.command ?? committed;
   if (typeof current !== "string") throw Error("Preview service configuration is missing");
   if (current.startsWith(prefix)) return;

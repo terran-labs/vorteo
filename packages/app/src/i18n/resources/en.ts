@@ -1,6 +1,12 @@
+import { flowBoard } from "./flow-board/en";
+import { flowChat } from "./flow-chat/en";
+import { graphFlows } from "./graph-flows/en";
 import { previewStatus } from "./preview-status";
 export const en = {
   previewStatus: previewStatus.en,
+  flowBoard,
+  flowChat,
+  graphFlows,
   projectHostTarget: {
     settingsOfflineOne:
       "{{project}} can't be edited right now because {{environments}} is offline. Bring it back online, then open these settings again.",
@@ -2035,6 +2041,13 @@ export const en = {
           title: 'Archive "{{workspaceName}}"?',
           confirm: "Archive",
           cancel: "Cancel",
+          archivedThread: "{{count}} thread will be archived",
+          archivedThreads: "{{count}} threads will be archived",
+          threadElsewhere: "{{count}} is elsewhere in the sidebar",
+          threadsElsewhere: "{{count}} are elsewhere in the sidebar",
+          runningThread: "{{count}} is running and will be stopped",
+          runningThreads: "{{count}} are running and will be stopped",
+          threadsLoading: "Its threads are still loading. All of them will be archived",
           uncommittedChanges: "Uncommitted changes",
           uncommittedChangesWithDiff: "Uncommitted changes ({{diffStat}})",
           addedLine: "{{count}} added line",
@@ -2281,6 +2294,68 @@ export const en = {
       description: "Check your connection and try again.",
     },
   },
+  graphRuns: {
+    kind: "Graph run",
+    untitled: "Graph run",
+    unavailable: "This host does not show graph runs.",
+    missing: "This graph run is no longer on this host.",
+    loadFailed: "Unable to load this graph run",
+    startedAt: "Started {{time}}",
+    endedAt: "Ended {{time}}",
+    limit: "Limit: {{tokens}} tokens. Use is not counted yet.",
+    damagedTitle: "This run's record is damaged",
+    damagedDescription: "The host cannot carry this run on. What can still be read is below.",
+    openQuestion: "Open question",
+    state: {
+      working: "Working",
+      needsInput: "Needs input",
+      paused: "Paused",
+      stopping: "Stopping",
+      damaged: "Damaged",
+      stopped: "Stopped",
+      stoppedByYou: "Stopped by you",
+      stoppedByThread: "Stopped by the thread that started it",
+      ended: "Ended",
+      endedWith: "Ended: {{end}}",
+      failed: "Failed",
+    },
+    step: {
+      notStarted: "Not started",
+      waitingForRoom: "Waiting for room",
+      done: "Done",
+      doneWith: "Done: {{outcome}}",
+      failedWith: "Failed: {{outcome}}",
+      skipped: "Skipped",
+    },
+    doer: {
+      you: "You",
+      thread: "Thread: {{name}}",
+      command: "Command: {{name}}",
+      graph: "Graph: {{name}}",
+    },
+    group: {
+      choose: "Choose a path",
+      path: "If {{outcome}}",
+      repeat: "Repeat",
+      repeatUpTo: "Repeat, up to {{limit}} tries",
+      repeatTry: "Repeat, try {{number}} of {{limit}}",
+      together: "Together",
+      forEach: "For each: {{name}}",
+      eachOne: "Each one",
+      end: "End: {{name}}",
+      taken: "Path taken",
+      notTaken: "Not taken",
+    },
+    stop: {
+      action: "Stop",
+      title: "Stop {{name}}?",
+      message: "Threads working on its steps stop too. You cannot resume a stopped run.",
+      confirm: "Stop run",
+      keep: "Keep going",
+      failed: "Unable to stop this run: {{reason}}",
+      noReason: "The host gave no reason.",
+    },
+  },
   sidebar: {
     factoryCard: {
       title: "Factory",
@@ -2379,6 +2454,29 @@ export const en = {
       undo: "Undo",
       undoArchive: "Undo archive",
     },
+    questions: {
+      postpone: "Postpone",
+      bringBack: "Bring back",
+      postponed: "Postponed",
+      postponedCount: "{{count}} postponed",
+      countWithFaults_one: "{{count}} item waiting for you, including {{faults}}",
+      countWithFaults_other: "{{count}} items waiting for you, including {{faults}}",
+      faults_one: "{{count}} fault that needs attention",
+      faults_other: "{{count}} faults that need attention",
+      prompts: {
+        tidyTag: "Folders",
+        tidy_one: "Tidy folders? {{count}} folder holds one thread.",
+        tidy_other: "Tidy folders? {{count}} folders hold one thread each.",
+        agentToolTag: "Agent tool",
+        agentToolVersion: "Update {{tool}} from {{from}} to {{to}} on {{computer}}?",
+        agentTool: "Update {{tool}} on {{computer}}?",
+        modelsTag: "Models",
+        models: "New on {{computer}}: {{models}}",
+        upgrade: "Upgrade",
+        review: "Review",
+        dismiss: "Dismiss",
+      },
+    },
     threadFamily: {
       started_one: "Started {{count}} thread",
       started_other: "Started {{count}} threads",
@@ -2397,6 +2495,11 @@ export const en = {
       archiveFinishedTitle_one: "Archive {{count}} finished thread?",
       archiveFinishedTitle_other: "Archive {{count}} finished threads?",
       archiveFinishedMessage: "They leave the sidebar, with any finished threads under them.",
+      archiveWaitingTitle: "Archive with questions waiting?",
+      archiveWaiting_one:
+        "{{count}} question is still waiting for your answer here. Archiving removes it from your Questions list unanswered.",
+      archiveWaiting_other:
+        "{{count}} questions are still waiting for your answer here. Archiving removes them from your Questions list unanswered.",
       archiveFinishedFailed_one: "{{count}} thread was not archived.",
       archiveFinishedFailed_other: "{{count}} threads were not archived.",
       show: "Show the threads it started",
@@ -2461,6 +2564,13 @@ export const en = {
     },
     pinned: {
       title: "Pinned",
+    },
+    listHeader: {
+      folders: "Folders",
+      showPinned: "Show pinned",
+      hidePinned: "Hide pinned",
+      showStatus: "Show by status",
+      showFolders: "Show folders",
     },
     host: {
       noHost: "No host",
@@ -4827,13 +4937,13 @@ export const en = {
           "This project is for evolving this Vorteo installation. It is backed by the checkout the installation was built from, and it also holds upkeep threads the daemon manages, such as the Vorteo :: Mechanic. The daemon recreates and relies on it, so it can't be removed or renamed.",
       },
       readFailures: {
-        invalidTitle: "paseo.json couldn't be parsed",
+        invalidTitle: "{{file}} couldn't be parsed",
         invalidDescription: "Fix the file on disk, then reload.",
         missingTitle: "This host doesn't have this project",
         missingSingleHost: "The selected host has no record of this project.",
-        transportTitle: "Couldn't load paseo.json",
+        transportTitle: "Couldn't load {{file}}",
         transportFallback: "The host didn't respond.",
-        failedTitle: "Couldn't load paseo.json",
+        failedTitle: "Couldn't load {{file}}",
         failedDescription: "Reload to try again.",
       },
       worktree: {
@@ -4844,7 +4954,7 @@ export const en = {
           "See docs for more details and the environment variables available to these commands",
         setup: "Setup",
         setupAccessibility: "Worktree setup commands",
-        uncommittedTitle: "Commit paseo.json changes",
+        uncommittedTitle: "Commit {{file}} changes",
         uncommittedDescription:
           "New worktrees use the setup script from the base branch you select.",
         teardown: "Teardown",
@@ -4888,8 +4998,8 @@ export const en = {
       },
       writeFailures: {
         staleTitle: "Config changed on disk",
-        staleDescription: "Reload to fetch the latest paseo.json before saving.",
-        failedTitle: "Couldn't save paseo.json",
+        staleDescription: "Reload to fetch the latest {{file}} before saving.",
+        failedTitle: "Couldn't save {{file}}",
         failedDescription: "Try again, or reload the latest version from disk.",
       },
       actions: {

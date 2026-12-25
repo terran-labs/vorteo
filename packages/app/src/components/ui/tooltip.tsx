@@ -28,7 +28,7 @@ import {
   type StyleProp,
   type ViewStyle,
 } from "react-native";
-import { useWindowDimensions } from "@/appearance/interface-geometry";
+import { useVisibleArea } from "./visible-area";
 import { FadeIn, FadeOut, ReduceMotion } from "react-native-reanimated";
 import { StyleSheet } from "react-native-unistyles";
 import { useIsCompactFormFactor } from "@/constants/layout";
@@ -258,7 +258,10 @@ function computePosition({
   }
 
   const padding = 12;
-  x = Math.max(padding, Math.min(displayArea.width - contentWidth - padding, x));
+  x = Math.max(
+    displayArea.x + padding,
+    Math.min(displayArea.x + displayArea.width - contentWidth - padding, x),
+  );
   y = Math.max(
     displayArea.y + padding,
     Math.min(displayArea.y + displayArea.height - contentHeight - padding, y),
@@ -576,7 +579,7 @@ function OpenTooltipContent({
 }: TooltipContentProps): ReactElement {
   const ctx = useTooltipContext("TooltipContent");
   const host = useContext(TooltipHostContext);
-  const { width: screenWidth, height: screenHeight } = useWindowDimensions();
+  const area = useVisibleArea();
   const handleOverlayKey = useCallback(
     (event: KeyboardInputEvent) => {
       if (event.key !== "Escape") return false;
@@ -613,7 +616,7 @@ function OpenTooltipContent({
     return () => {
       cancelled = true;
     };
-  }, [ctx.triggerRef, screenWidth, screenHeight]);
+  }, [ctx.triggerRef, area]);
 
   useEffect(() => {
     if (!isWeb) return;
@@ -631,17 +634,16 @@ function OpenTooltipContent({
 
   useEffect(() => {
     if (!triggerRect || !contentSize) return;
-    const displayArea = { x: 0, y: 0, width: screenWidth, height: screenHeight };
     const result = computePosition({
       triggerRect,
       contentSize,
-      displayArea,
+      displayArea: area,
       side,
       align,
       offset,
     });
     setPosition(result);
-  }, [triggerRect, contentSize, side, align, offset, screenWidth, screenHeight]);
+  }, [triggerRect, contentSize, side, align, offset, area]);
 
   const handleLayout = useCallback(
     (event: { nativeEvent: { layout: { width: number; height: number } } }) => {
@@ -657,10 +659,10 @@ function OpenTooltipContent({
         position: "absolute" as const,
         top: position?.y ?? -9999,
         left: position?.x ?? -9999,
-        maxWidth: Math.min(maxWidth, Math.max(0, screenWidth - 24)),
+        maxWidth: Math.min(maxWidth, Math.max(0, area.width - 24)),
       },
     ],
-    [maxWidth, position?.x, position?.y, screenWidth],
+    [area.width, maxWidth, position?.x, position?.y],
   );
   const contentStyle = useMemo(() => [styles.content, style], [style]);
 

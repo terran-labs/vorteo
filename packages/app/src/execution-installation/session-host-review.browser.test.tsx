@@ -26,7 +26,8 @@ vi.mock("./use-installation-upgrades", () => ({
   useInstallationUpgradeStatus: () => ({ data: null }),
   useAgentActionReceipts: () => ({ data: [] }),
 }));
-vi.mock("@/contexts/toast-api-context", () => ({
+vi.mock("@/contexts/toast-api-context", async (original) => ({
+  ...(await original<typeof import("@/contexts/toast-api-context")>()),
   useToast: () => ({ error: vi.fn(), show: vi.fn() }),
 }));
 vi.mock("@/utils/copy-to-clipboard", () => ({ copyToClipboard: vi.fn() }));
@@ -480,7 +481,8 @@ test("a pending session host request raises one System notice while controls are
     });
     await act(() => model.initialize());
     await act(() => model.lock());
-    act(() => root.render(<InstallationRestartBanner placement="sidebar" />));
+    // The wide sidebar lists System items in its Questions list; the rail keeps the icon.
+    act(() => root.render(<InstallationRestartBanner placement="rail" />));
     const banner = () =>
       container.querySelector<HTMLElement>('[data-testid="installation-restart-banner"]');
 
@@ -488,12 +490,6 @@ test("a pending session host request raises one System notice while controls are
     await act(() => model.refresh());
     expect(banner()?.getAttribute("aria-label")).toBe("System needs attention (1)");
     expect(banner()?.getAttribute("aria-expanded")).toBeNull();
-    expect(
-      container.querySelector('[data-testid="installation-restart-banner-title"]')?.textContent,
-    ).toBe("System needs attention");
-    expect(
-      container.querySelector('[data-testid="installation-restart-banner-count"]')?.textContent,
-    ).toBe("1");
 
     // Queued work does not need another approval notice.
     summary = { ...idle, sessionHost: { requested: 0, queued: 1, running: 0 } };

@@ -100,7 +100,7 @@ export function TaskEnvironmentSelection({
       {/* COMPAT(projectsRoot): folder browsing remains only for daemons without a shared
           Projects folder. Remove after 2027-04-22. */}
       {browsing && client ? (
-        <AdaptiveModalSheet visible header={header} onClose={close}>
+        <AdaptiveModalSheet compactFullScreen visible header={header} onClose={close}>
           <ProjectDirectoryBrowser client={client} onSelect={choose} />
         </AdaptiveModalSheet>
       ) : null}

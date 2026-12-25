@@ -10,6 +10,9 @@ export const SET_PREFERRED_PLACE_LABEL = "Set preferred place";
 export const CLEAR_PREFERRED_PLACE_LABEL = "Clear preferred place";
 export const FOLDER_SAVE_FAILED = "That could not be saved. The folder may have changed.";
 export const PLACE_BROWSE_LABEL = "Choose another directory";
+export const PLACE_CLEAR_LABEL = "Clear";
+export const PLACE_PER_MACHINE_HINT =
+  "New threads in this folder start in the directory of the machine they run on.";
 export const PLACE_DIRECTORY_MISSING = "That directory was not found on this Host.";
 export const MOVE_TARGET_GONE = "That folder is no longer available.";
 export const MOVE_INTO_ITSELF = "A folder cannot move into itself or one of its subfolders.";
@@ -21,6 +24,11 @@ export const DROP_HOST_OFFLINE =
 export const DROP_HOST_KEEPS_NO_SPOTS =
   "Update the Host that keeps the sidebar to keep a thread where you put it.";
 export const MOVE_DONE = "Moved";
+/** What moved and into which folder, or null for the top level. */
+export function moveDoneMessage(name: string | undefined, folder: string | null | undefined) {
+  if (!name || folder === undefined) return MOVE_DONE;
+  return `Moved “${name}” to ${folder ?? "the top level"}`;
+}
 export const MOVE_UNDO = "Undo";
 export const MOVE_UNDO_FAILED = "That could not be undone.";
 export const TIDY_TITLE = "Tidy folders";
@@ -30,8 +38,6 @@ export const TIDY_ITS_THREAD = "Its thread";
 export const TIDY_NOW = "Tidy now";
 export const TIDY_NOT_NOW = "Not now";
 export const TIDY_NAME_BLANK = "Type a name, or untick this folder.";
-export const TIDY_NOTICE_ONE = "1 folder holds one thread.";
-export const TIDY_NOTICE_MANY = "{count} folders hold one thread each.";
 export const TIDY_SKIPPED = "Skipped {names}.";
 export const TIDY_INCOMPLETE = "Still loading. Tidy is available when every list has loaded.";
 export const TIDY_BLOCKED_FILTERS = "Tidy is off while the list is filtered.";
@@ -84,3 +90,5 @@ export const TIDY_FOLDERS_NEEDS_SIDEBAR = "Close Settings to tidy from the sideb
 export const UNDO_LAST_TIDY_HINT = "Put back the folders the last tidy folded.";
 export const UNDO_LAST_TIDY_NONE = "Nothing to undo.";
 export const UNDO_LAST_TIDY_DONE = "Last tidy undone";
+export const PLACE_WAITING_FOR_HOST =
+  "Waiting for the machine that keeps your sidebar. You can save when it is connected.";

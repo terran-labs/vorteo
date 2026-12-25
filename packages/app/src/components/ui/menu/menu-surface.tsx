@@ -33,7 +33,7 @@ import { currentPageId, isSubPageOpen } from "./menu-navigation";
 import { AnchoredSurface, MenuOverlay } from "./menu-overlay";
 import { isHoverPointer } from "./menu-pointer";
 import { getMenuSheetBottomPadding } from "./menu-sheet-layout";
-import type { Alignment, Placement } from "../anchor";
+import type { Alignment, Placement, Rect } from "../anchor";
 import type { KeyboardFocusScope } from "@/keyboard/actions";
 
 const ThemedChevronLeft = withUnistyles(ChevronLeft);
@@ -113,16 +113,18 @@ export interface MenuSurfaceProps {
   sheetTitle?: string;
   /** Controls on the right of the sheet's root title. */
   sheetTrailing?: ReactNode;
+  /** Opens the popover here instead of at the trigger, for a right click on the trigger's row. */
+  anchorRect?: Rect | null;
   side?: Placement;
   align?: Alignment;
   offset?: number;
   width?: number;
   minWidth?: number;
   maxWidth?: number;
+  /** A lower limit than the visible area, which always caps the menu; what is past it scrolls. */
   maxHeight?: number;
   fullWidth?: boolean;
   horizontalPadding?: number;
-  scrollable?: boolean;
   testID?: string;
   /** Limits ordinary app shortcuts to the time this menu owns keyboard focus. */
   keyboardFocusScope?: KeyboardFocusScope;
@@ -215,6 +217,7 @@ function useSubAnchors(): {
 function MenuPopoverSurface({
   children,
   pages = [],
+  anchorRect = null,
   side = "bottom",
   align = "start",
   offset = 4,
@@ -224,7 +227,6 @@ function MenuPopoverSurface({
   maxHeight,
   fullWidth = false,
   horizontalPadding = 16,
-  scrollable = false,
   testID,
   keyboardFocusScope,
 }: MenuSurfaceProps): ReactElement | null {
@@ -275,7 +277,7 @@ function MenuPopoverSurface({
           <AnchoredSurface
             open={menu.open}
             onClose={handleClose}
-            anchorRect={menu.anchorRect}
+            anchorRect={anchorRect ?? menu.anchorRect}
             anchorRef={menu.triggerRef}
             side={side}
             align={align}
@@ -286,7 +288,6 @@ function MenuPopoverSurface({
             maxHeight={maxHeight}
             fullWidth={fullWidth}
             horizontalPadding={horizontalPadding}
-            scrollable={scrollable}
             testID={testID}
             keyboardFocusScope={keyboardFocusScope}
           >
@@ -300,7 +301,6 @@ function MenuPopoverSurface({
               anchorRef={getAnchor(page.id)}
               minWidth={minWidth}
               maxHeight={maxHeight}
-              scrollable={scrollable}
               testID={testID ? `${testID}-${page.id}` : undefined}
             />
           ))}
@@ -321,7 +321,6 @@ function MenuFlyout({
   anchorRef,
   minWidth,
   maxHeight,
-  scrollable,
   testID,
 }: {
   page: MenuPageDefinition;
@@ -329,7 +328,6 @@ function MenuFlyout({
   anchorRef: React.RefObject<View | null> | null;
   minWidth?: number;
   maxHeight?: number;
-  scrollable?: boolean;
   testID?: string;
 }): ReactElement | null {
   const menu = useMenuContext("MenuFlyout");
@@ -362,7 +360,6 @@ function MenuFlyout({
       offset={-SUBMENU_OVERLAP}
       minWidth={minWidth}
       maxHeight={maxHeight}
-      scrollable={scrollable}
       backdrop={false}
       onPointerEnter={handleHoverIn}
       onPointerLeave={handleHoverOut}

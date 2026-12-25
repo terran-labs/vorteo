@@ -28,6 +28,8 @@ export interface NewRequest {
 interface NewButtonProps {
   parentId: string | null;
   onNew: (request: NewRequest) => void;
+  /** False where no dialog would answer a new folder. */
+  offersFolder?: boolean;
   testID?: string;
 }
 
@@ -57,6 +59,7 @@ export function newButtonHandlers({
 export function NewButton({
   parentId,
   onNew,
+  offersFolder = true,
   testID = `folder-sidebar-new-${parentId ?? "top"}`,
 }: NewButtonProps): ReactNode {
   const [open, setOpen] = useState(false);
@@ -111,9 +114,11 @@ export function NewButton({
         <DropdownMenuItem onSelect={handlers.thread} testID={`${testID}-thread`}>
           {NEW_THREAD_LABEL}
         </DropdownMenuItem>
-        <DropdownMenuItem onSelect={handlers.folder} testID={`${testID}-folder`}>
-          {NEW_FOLDER_LABEL}
-        </DropdownMenuItem>
+        {offersFolder ? (
+          <DropdownMenuItem onSelect={handlers.folder} testID={`${testID}-folder`}>
+            {NEW_FOLDER_LABEL}
+          </DropdownMenuItem>
+        ) : null}
       </DropdownMenuContent>
     </DropdownMenu>
   );

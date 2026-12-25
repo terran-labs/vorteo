@@ -1,9 +1,15 @@
+import { flowBoard } from "./flow-board/zh-CN";
+import { flowChat } from "./flow-chat/zh-CN";
+import { graphFlows } from "./graph-flows/zh-CN";
 import { previewStatus } from "./preview-status";
 import { en, type TranslationResources } from "./en";
 import { pluginSettings } from "./plugin-settings";
 
 export const zhCN: TranslationResources = {
   previewStatus: previewStatus["zh-CN"],
+  flowBoard,
+  flowChat,
+  graphFlows,
   projectFactory: {
     ...en.projectFactory,
     releases: {
@@ -1542,6 +1548,13 @@ export const zhCN: TranslationResources = {
           title: "归档「{{workspaceName}}」？",
           confirm: "归档",
           cancel: "取消",
+          archivedThread: "将归档 {{count}} 个线程",
+          archivedThreads: "将归档 {{count}} 个线程",
+          threadElsewhere: "其中 {{count}} 个在侧边栏的其他位置",
+          threadsElsewhere: "其中 {{count}} 个在侧边栏的其他位置",
+          runningThread: "其中 {{count}} 个正在运行，将被停止",
+          runningThreads: "其中 {{count}} 个正在运行，将被停止",
+          threadsLoading: "线程仍在加载，全部都会被归档",
           uncommittedChanges: "未 commit 的变更",
           uncommittedChangesWithDiff: "未 commit 的变更（{{diffStat}}）",
           addedLine: "新增 {{count}} 行",
@@ -1788,8 +1801,71 @@ export const zhCN: TranslationResources = {
       description: "请检查网络连接后重试。",
     },
   },
+  graphRuns: {
+    kind: "图运行",
+    untitled: "图运行",
+    unavailable: "此主机不显示图运行。",
+    missing: "此主机上已没有这次运行。",
+    loadFailed: "无法加载这次运行",
+    startedAt: "开始于 {{time}}",
+    endedAt: "结束于 {{time}}",
+    limit: "上限：{{tokens}} 个 token。尚未统计用量。",
+    damagedTitle: "这次运行的记录已损坏",
+    damagedDescription: "主机无法继续这次运行。仍可读取的内容显示在下方。",
+    openQuestion: "待回答问题",
+    state: {
+      working: "工作中",
+      needsInput: "需要输入",
+      paused: "已暂停",
+      stopping: "正在停止",
+      damaged: "已损坏",
+      stopped: "已停止",
+      stoppedByYou: "由你停止",
+      stoppedByThread: "由启动它的线程停止",
+      ended: "已结束",
+      endedWith: "已结束：{{end}}",
+      failed: "失败",
+    },
+    step: {
+      notStarted: "未开始",
+      waitingForRoom: "等待空位",
+      done: "完成",
+      doneWith: "完成：{{outcome}}",
+      failedWith: "失败：{{outcome}}",
+      skipped: "已跳过",
+    },
+    doer: {
+      you: "你",
+      thread: "线程：{{name}}",
+      command: "命令：{{name}}",
+      graph: "图：{{name}}",
+    },
+    group: {
+      choose: "选择路径",
+      path: "如果 {{outcome}}",
+      repeat: "重复",
+      repeatUpTo: "重复，最多 {{limit}} 次",
+      repeatTry: "重复，第 {{number}} 次，共 {{limit}} 次",
+      together: "同时进行",
+      forEach: "逐个处理：{{name}}",
+      eachOne: "每一项",
+      end: "结束：{{name}}",
+      taken: "已走的路径",
+      notTaken: "未走的路径",
+    },
+    stop: {
+      action: "停止",
+      title: "停止 {{name}}？",
+      message: "正在执行其步骤的线程也会停止。已停止的运行无法恢复。",
+      confirm: "停止运行",
+      keep: "继续运行",
+      failed: "无法停止这次运行：{{reason}}",
+      noReason: "主机没有给出原因。",
+    },
+  },
   sidebar: {
     factoryCard: en.sidebar.factoryCard,
+    questions: en.sidebar.questions,
     threadFamily: en.sidebar.threadFamily,
     statusGroupAccessibility: "{{label}} 分组",
     statusBucket: {
@@ -1882,6 +1958,13 @@ export const zhCN: TranslationResources = {
     },
     pinned: {
       title: "已置顶",
+    },
+    listHeader: {
+      folders: "文件夹",
+      showPinned: "显示已置顶",
+      hidePinned: "隐藏已置顶",
+      showStatus: "按状态显示",
+      showFolders: "显示文件夹",
     },
     host: {
       noHost: "没有 Host",
@@ -3980,13 +4063,13 @@ export const zhCN: TranslationResources = {
           "此项目用于改进此 Vorteo 安装。它基于构建此安装所用的检出代码，同时包含由守护进程管理的维护工作区，例如 Vorteo :: Mechanic。守护进程会重新创建并依赖它，因此无法移除或重命名。",
       },
       readFailures: {
-        invalidTitle: "无法解析 paseo.json",
+        invalidTitle: "无法解析 {{file}}",
         invalidDescription: "修复磁盘上的文件，然后重新加载。",
         missingTitle: "这个 Host 没有这个 Project",
         missingSingleHost: "所选 Host 没有这个 Project 的记录。",
-        transportTitle: "无法加载 paseo.json",
+        transportTitle: "无法加载 {{file}}",
         transportFallback: "Host 没有响应。",
-        failedTitle: "无法加载 paseo.json",
+        failedTitle: "无法加载 {{file}}",
         failedDescription: "重新加载以重试。",
       },
       worktree: {
@@ -3996,7 +4079,7 @@ export const zhCN: TranslationResources = {
         docsTooltip: "查看命令可用的环境变量和更多细节",
         setup: "Setup",
         setupAccessibility: "Worktree setup 命令",
-        uncommittedTitle: "提交 paseo.json 更改",
+        uncommittedTitle: "提交 {{file}} 更改",
         uncommittedDescription: "新工作树使用所选基础分支中的设置脚本。",
         teardown: "Teardown",
         teardownAccessibility: "Worktree teardown 命令",
@@ -4039,8 +4122,8 @@ export const zhCN: TranslationResources = {
       },
       writeFailures: {
         staleTitle: "磁盘上的配置已变更",
-        staleDescription: "保存前请重新加载最新的 paseo.json。",
-        failedTitle: "无法保存 paseo.json",
+        staleDescription: "保存前请重新加载最新的 {{file}}。",
+        failedTitle: "无法保存 {{file}}",
         failedDescription: "重试，或从磁盘重新加载最新版本。",
       },
       actions: {

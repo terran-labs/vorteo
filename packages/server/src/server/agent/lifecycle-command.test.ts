@@ -7,6 +7,7 @@ import type { StoredAgentRecord } from "./agent-storage.js";
 import {
   archiveAgentCommand,
   cancelAgentRunCommand,
+  attachAgentCommand,
   detachAgentCommand,
   setAgentModeCommand,
   updateAgentCommand,
@@ -54,6 +55,10 @@ class FakeLifecycleAgentManager implements LifecycleAgentManager {
   readonly notifiedAgentIds: string[] = [];
   readonly modeUpdates: Array<{ agentId: string; modeId: string }> = [];
   readonly detachedAgentIds: string[] = [];
+  readonly attachedAgents: Array<{ agentId: string; parentAgentId: string }> = [];
+  readonly restoredParentWatches: Array<{ parentAgentId: string; childAgentId: string }> = [];
+  /** Children whose parent still holds a finish watch on them. */
+  readonly parentWatchedAgentIds = new Set<string>();
   inFlightAgentIds = new Set<string>();
   readonly settledDuringCancellationAgentIds = new Set<string>();
   readonly rejectedCancellationAgentIds = new Set<string>();
@@ -115,6 +120,26 @@ class FakeLifecycleAgentManager implements LifecycleAgentManager {
   async closeAgent(agentId: string): Promise<void> {
     this.closedAgentIds.push(agentId);
     this.liveAgents.delete(agentId);
+  }
+
+  async attachAgent(agentId: string, parent: { agentId: string; serverId?: string }) {
+    this.attachedAgents.push({ agentId, parentAgentId: parent.agentId });
+    const existing = this.storage.records.get(agentId) ?? storedAgent(agentId);
+    const record = {
+      ...existing,
+      labels: { ...existing.labels, [PARENT_AGENT_ID_LABEL]: parent.agentId },
+    };
+    this.storage.records.set(agentId, record);
+    return { record, live: this.liveAgents.has(agentId), attached: true };
+  }
+
+  async removeParentWatch(childAgentId: string): Promise<boolean> {
+    return this.parentWatchedAgentIds.delete(childAgentId);
+  }
+
+  async restoreParentWatch(parentAgentId: string, childAgentId: string): Promise<boolean> {
+    this.restoredParentWatches.push({ parentAgentId, childAgentId });
+    return true;
   }
 
   async setLabels(agentId: string, labels: Record<string, string>): Promise<void> {
@@ -514,11 +539,13 @@ describe("agent lifecycle commands", () => {
       },
     });
     const manager = new FakeLifecycleAgentManager(storage);
+    manager.parentWatchedAgentIds.add("agent-1");
 
     await expect(detachAgentCommand({ agentManager: manager }, "agent-1")).resolves.toEqual({
       agentId: "agent-1",
       live: false,
       previousParentAgentId: "parent-agent",
+      removedParentSubscription: true,
       record: {
         ...storedAgent("agent-1"),
         labels: { team: "infra" },
@@ -538,8 +565,53 @@ describe("agent lifecycle commands", () => {
       agentId: "agent-1",
       live: false,
       previousParentAgentId: null,
+      removedParentSubscription: false,
       record: storedAgent("agent-1"),
     });
+  });
+
+  test("attach puts a thread back under its creator and refuses anything else", async () => {
+    const storage = new FakeLifecycleAgentStorage();
+    const manager = new FakeLifecycleAgentManager(storage);
+    const dependencies = { agentManager: manager, agentStorage: storage };
+    storage.records.set("creator", storedAgent("creator"));
+    storage.records.set("other", storedAgent("other"));
+    storage.records.set("child", { ...storedAgent("child"), createdByAgentId: "creator" });
+    // Created by a thread this daemon does not hold.
+    storage.records.set("orphan", { ...storedAgent("orphan"), createdByAgentId: "elsewhere" });
+    // Its creator was later placed beneath it.
+    storage.records.set("looped", { ...storedAgent("looped"), createdByAgentId: "below" });
+    storage.records.set("below", {
+      ...storedAgent("below"),
+      labels: { [PARENT_AGENT_ID_LABEL]: "middle" },
+    });
+    storage.records.set("middle", {
+      ...storedAgent("middle"),
+      labels: { [PARENT_AGENT_ID_LABEL]: "looped" },
+    });
+
+    const refusals = [
+      { agentId: "child", parentAgentId: "other", code: "not-creator" },
+      { agentId: "orphan", parentAgentId: "elsewhere", code: "remote-parent" },
+      { agentId: "looped", parentAgentId: "below", code: "loop" },
+    ];
+    for (const { code, ...request } of refusals) {
+      await expect(attachAgentCommand(dependencies, request)).rejects.toMatchObject({ code });
+    }
+    expect(manager.attachedAgents).toEqual([]);
+
+    await expect(
+      attachAgentCommand(dependencies, {
+        agentId: "child",
+        parentAgentId: "creator",
+        subscribe: true,
+      }),
+    ).resolves.toMatchObject({ attached: true, subscribed: true });
+    expect(manager.attachedAgents).toEqual([{ agentId: "child", parentAgentId: "creator" }]);
+    expect(manager.restoredParentWatches).toEqual([
+      { parentAgentId: "creator", childAgentId: "child" },
+    ]);
+    expect(storage.records.get("child")?.createdByAgentId).toBe("creator");
   });
 
   test("toggling one node preserves existing pins on other nodes unless repinNodeIds is explicit (S-d/S-c)", async () => {

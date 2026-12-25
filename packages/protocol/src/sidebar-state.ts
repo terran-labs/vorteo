@@ -4,6 +4,7 @@ import {
   applyOrdinaryTreeEdits,
   applyStructuralTreePatch,
   classifySidebarPatch,
+  settleFolderPlaces,
   validateSidebarTreePatch,
 } from "./sidebar-tree.js";
 
@@ -42,6 +43,9 @@ export const SidebarFolderPlaceSchema = z.object({
   path: PlacePathSchema,
 });
 export type SidebarFolderPlace = z.infer<typeof SidebarFolderPlaceSchema>;
+/** A folder's directory on one machine. The machine is the key it is stored under. */
+export const SidebarFolderServerPlaceSchema = z.object({ path: PlacePathSchema });
+export type SidebarFolderServerPlace = z.infer<typeof SidebarFolderServerPlaceSchema>;
 /** Where a daemon's new threads start when no folder says otherwise. */
 export const SidebarStartingPlaceSchema = z.object({ path: PlacePathSchema });
 export type SidebarStartingPlace = z.infer<typeof SidebarStartingPlaceSchema>;
@@ -93,6 +97,16 @@ export const SidebarStateSchema = z.object({
   // `features.threadFolders` writes them. They are keyed by folder id beside the folder record,
   // never on it: an older client renames a folder by writing its whole record back.
   folderPlaces: z.record(FolderIdSchema, SidebarFolderPlaceSchema).optional(),
+  // COMPAT(folderPlacesPerMachine): added 2026-12-23; drop the `folderPlaces` fallback and the
+  // gate after 2027-06-23, once the supported app and Host floors include it. A folder's directory
+  // on each machine, folder id to daemon server id. It is a record beside `folderPlaces`, never a
+  // field in it: an older app rewrites a place whole and would strip the field. Readers go through
+  // `resolveFolderPlacePath`. Absent until a client that sees `features.folderPlacesPerMachine`
+  // writes it. At most `SIDEBAR_FOLDER_PLACE_SERVERS_LIMIT` machines a folder; the schema stays
+  // structural, so `applySidebarStatePatch` keeps that limit.
+  folderPlacesByServer: z
+    .record(FolderIdSchema, z.record(PlaceServerIdSchema, SidebarFolderServerPlaceSchema))
+    .optional(),
   /** Keyed by daemon server id. */
   startingPlaces: z.record(PlaceServerIdSchema, SidebarStartingPlaceSchema).optional(),
   /** A removed folder's id maps to where its threads show now; `null` is the top level. */
@@ -160,6 +174,15 @@ export const SidebarStatePatchSchema = SidebarStateSchema.partial().extend({
   // `features.threadFolders` is advertised. In `folderForward` a `null` is a value (the top
   // level), not a removal; the Host writes it when a folder is removed.
   folderPlaces: z.record(FolderIdSchema, SidebarFolderPlaceSchema.nullable()).optional(),
+  // COMPAT(folderPlacesPerMachine): added 2026-12-23; see the state field. Older Hosts strip it,
+  // so send it only when `features.folderPlacesPerMachine` is advertised. It merges by folder and
+  // then by machine: a `null` machine removes that machine's directory, a `null` folder all of them.
+  folderPlacesByServer: z
+    .record(
+      FolderIdSchema,
+      z.record(PlaceServerIdSchema, SidebarFolderServerPlaceSchema.nullable()).nullable(),
+    )
+    .optional(),
   startingPlaces: z.record(PlaceServerIdSchema, SidebarStartingPlaceSchema.nullable()).optional(),
   treeFolders: z.record(FolderIdSchema, SidebarTreeFolderSchema.nullable()).optional(),
   treeOrder: z.record(z.string(), KeysSchema.nullable()).optional(),
@@ -248,6 +271,11 @@ export function mergeSidebarStatePatch(
   if (right.collapsedFolders)
     result.collapsedFolders = { ...left.collapsedFolders, ...right.collapsedFolders };
   if (right.folderPlaces) result.folderPlaces = { ...left.folderPlaces, ...right.folderPlaces };
+  if (right.folderPlacesByServer)
+    result.folderPlacesByServer = mergeFolderPlacesByServer(
+      left.folderPlacesByServer,
+      right.folderPlacesByServer,
+    );
   if (right.startingPlaces)
     result.startingPlaces = { ...left.startingPlaces, ...right.startingPlaces };
   if (right.folderForward) result.folderForward = { ...left.folderForward, ...right.folderForward };
@@ -257,6 +285,25 @@ export function mergeSidebarStatePatch(
   else if (earlierPlacement) result.placeFirst = earlierPlacement;
   else delete result.placeFirst;
   return result;
+}
+
+type PatchedFolderPlacesByServer = NonNullable<SidebarStatePatch["folderPlacesByServer"]>;
+
+/**
+ * Per-machine places merge by folder and then by machine, so two devices that set one folder's
+ * directory on different machines keep both. A `null` folder stands until a later patch names a
+ * machine for it again; the removal of the other machines is then not carried by the merged patch,
+ * so a client that replaces a folder's directories names each removed machine with a `null`.
+ */
+function mergeFolderPlacesByServer(
+  left: PatchedFolderPlacesByServer | undefined,
+  right: PatchedFolderPlacesByServer,
+): PatchedFolderPlacesByServer {
+  // Built from entries: a folder id such as `__proto__` must stay an ordinary key.
+  const merged = new Map(Object.entries(left ?? {}));
+  for (const [id, servers] of Object.entries(right))
+    merged.set(id, servers === null ? null : { ...merged.get(id), ...servers });
+  return Object.fromEntries(merged);
 }
 
 /**
@@ -464,7 +511,14 @@ function applyOrdinaryPatch(state: SidebarState, patch: SidebarStatePatch): Side
         itemFolder: withoutRemovedKeys(merged.itemFolder),
         childOrder: withoutRemovedKeys(merged.childOrder),
         collapsedFolders: compactOptionalTrueFlags(merged.collapsedFolders),
-        folderPlaces: withoutRemovedKeys(merged.folderPlaces),
+        ...settleFolderPlaces({
+          stored: state,
+          patch,
+          merged: {
+            folderPlaces: withoutRemovedKeys(merged.folderPlaces),
+            folderPlacesByServer: merged.folderPlacesByServer,
+          },
+        }),
         startingPlaces: withoutRemovedKeys(merged.startingPlaces),
         treeFolders: withoutRemovedKeys(merged.treeFolders),
         treeOrder: withoutRemovedKeys(merged.treeOrder),

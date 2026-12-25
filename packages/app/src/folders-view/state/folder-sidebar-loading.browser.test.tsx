@@ -195,15 +195,17 @@ test("hides unhydrated orphaned subagents and shows no loading bars beside the r
 
   const renderList = () => (
     <QueryClientProvider client={new QueryClient()}>
-      <ToastProvider>
-        <FolderSidebarProvider active workspaceEntries={workspaceEntries}>
-          <FolderSidebarList
-            workspaceEntries={workspaceEntries}
-            projects={[]}
-            projectNames={new Map()}
-          />
-        </FolderSidebarProvider>
-      </ToastProvider>
+      <PortalProvider>
+        <ToastProvider>
+          <FolderSidebarProvider active workspaceEntries={workspaceEntries}>
+            <FolderSidebarList
+              workspaceEntries={workspaceEntries}
+              projects={[]}
+              projectNames={new Map()}
+            />
+          </FolderSidebarProvider>
+        </ToastProvider>
+      </PortalProvider>
     </QueryClientProvider>
   );
 

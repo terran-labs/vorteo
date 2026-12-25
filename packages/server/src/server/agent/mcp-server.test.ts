@@ -56,7 +56,6 @@ import {
   createAgentMcpServer,
   serveStatelessAgentMcpRequest,
 } from "./mcp-server.js";
-import { runLaunchCheck } from "./create-agent/launch-check.js";
 import { PaseoToolInputError } from "./tools/types.js";
 
 import { AgentManager, type ManagedAgent } from "./agent-manager.js";
@@ -283,6 +282,21 @@ it("a busy thread's own switch waits for its turn to end; another thread's only 
     expect(manager.getAgent(other.id)?.journal?.at(-1)?.text).toContain("signed out");
     expect(switches(other.id)).toBe(0);
     expect((await queue.read(other.id)).paused).toBe(false);
+
+    // Refused because another turn began meanwhile, it waits again, and Cancel still ends that wait.
+    let attempts = 0;
+    let endNext = async () => {};
+    await manager.queueProfileSwitch(other.id, { provider: "codex" }, async () => {
+      attempts += 1;
+      endNext = await beginTurn(other.id);
+      return { outcome: "refused", refusalCode: "busy" };
+    });
+    const { id } = (await waiting(other.id))!;
+    await vi.waitFor(() => queue.cancelScheduledSwitch(other.id, id));
+    expect(await waiting(other.id)).toBeUndefined();
+    await endNext();
+    expect(attempts).toBe(1);
+    expect(await queue.read(other.id)).toMatchObject({ paused: false });
   } finally {
     queue.close();
     await manager.flush();
@@ -4178,77 +4192,75 @@ describe("create_agent MCP tool", () => {
     });
   });
 
-  it("the launch check reports a missing Node registry and delegation turned off by stage, and starts nothing", async () => {
+  it("logs a create_agent call the input check refuses by field name only, over MCP and direct", async () => {
     const { agentManager, agentStorage, spies } = createTestDeps();
-    const parent = {
+    spies.agentManager.getAgent.mockReturnValue({
       id: "parent-agent",
-      config: { attachedNodeIds: ["node_a"], attachedNodeFingerprints: { node_a: "fp_a" } },
+      config: {},
       cwd: existingCwd,
       workspaceId: "wks_parent",
       provider: "codex",
       currentModeId: "full-access",
       labels: {},
-    } as ManagedAgent;
-    spies.agentManager.getAgent.mockReturnValue(parent);
-    let registry: { listNodes: () => Promise<unknown[]> } | undefined;
-    // The catalog the thread's own tools use, so the check meets the rules its launches meet.
-    const catalog = createPaseoToolCatalog({
+    } as ManagedAgent);
+    const records: unknown[] = [];
+    const recording: ReturnType<typeof createTestLogger> = Object.assign(
+      Object.create(createTestLogger()),
+      {
+        warn: (fields: { event?: string }) => {
+          if (fields.event === "launch_refused") records.push(fields);
+        },
+        child: () => recording,
+      },
+    );
+    const options = {
       agentManager,
       agentStorage,
       providerSnapshotManager: createOpenCodeManager().manager,
-      daemonConfigStore: daemonConfigStoreStub([
-        {
-          id: "remote",
-          name: "Remote",
-          provider: "codex",
-          model: "gpt-5.4",
-          nodeAccess: { mode: "selected", nodeIds: ["node_a"] },
-        },
-      ]),
-      executionNodes: () => registry as never,
       callerAgentId: "parent-agent",
-      logger,
-    });
-    const neverStarts = async (): Promise<never> => {
-      throw new Error("A dry run must not start or archive a thread.");
+      logger: recording,
     };
-    const check = () =>
-      runLaunchCheck(
-        { catalogFor: async () => catalog, waitForFirstTurn: neverStarts, archive: neverStarts },
-        { callerAgentId: "parent-agent", profileId: "remote", provider: "codex" },
-      );
+    const refused = {
+      event: "launch_refused",
+      path: "create_agent",
+      callerAgentId: "parent-agent",
+      requestedProfileId: null,
+      requestedProvider: null,
+      stage: "request",
+      refusalCode: null,
+      errorName: "PaseoToolInputError",
+    };
+    const badTypes = { title: 7, initialPrompt: "secret-prompt", provider: "secret-provider" };
+    const unknownField = {
+      title: "secret-title",
+      initialPrompt: "secret-prompt",
+      provider: "codex/gpt-5.4",
+      background: false,
+      "secret text as a key": 1,
+    };
 
-    // Tonight's defect: the tool path had no Node registry.
-    expect(await check()).toMatchObject({
-      ok: false,
-      stage: "nodes",
-      message: "Execution node registry is unavailable on this daemon.",
-    });
-    registry = { listNodes: async () => [{ nodeId: "node_a", fingerprint: "fp_a" }] };
-    const passed = await check();
-    expect(passed).toMatchObject({ ok: true, stage: null, message: null });
-    // A dry run never claims the stages it cannot reach.
-    expect(passed.notCovered.length).toBeGreaterThan(0);
+    // The MCP SDK checks input before the tool runs, and its answer to the thread stays its own.
+    const client = await connectInMemoryMcpClient(await createAgentMcpServer(options));
+    const answer = await client.callTool({ name: "create_agent", arguments: badTypes });
+    expect(answer.isError).toBe(true);
+    expect(JSON.stringify(answer.content)).toContain("Input validation error");
+    await client.close();
+    expect(records).toEqual([
+      { ...refused, refusalMessage: expect.stringMatching(/^Input check refused: .*title/) },
+    ]);
 
-    spies.agentManager.getAgent.mockReturnValue({
-      ...parent,
-      config: {
-        ...parent.config,
-        profileLaunch: {
-          profile: { id: "lead", name: "Lead", provider: "codex", delegation: "off" },
-          workers: [],
-        },
-      },
-    } as ManagedAgent);
-    expect(await check()).toMatchObject({ ok: false, stage: "fence", code: "delegation-disabled" });
-
-    // The input check's own error text is a JSON list of issues; the owner reads sentences.
-    const badInput = await runLaunchCheck(
-      { catalogFor: async () => catalog, waitForFirstTurn: neverStarts, archive: neverStarts },
-      { callerAgentId: "parent-agent", provider: "codex" },
+    // Providers with their own tool bridge call the catalog, which checks the input itself.
+    records.length = 0;
+    const catalog = createPaseoToolCatalog(options);
+    await expect(catalog.executeTool("create_agent", badTypes)).rejects.toThrow();
+    await expect(catalog.executeTool("create_agent", unknownField)).rejects.toThrow(
+      /Unrecognized key/,
     );
-    expect(badInput).toMatchObject({ ok: false, stage: "request" });
-    expect(badInput.message).toMatch(/^provider must be provider\/model/);
+    expect(records).toEqual([
+      { ...refused, refusalMessage: expect.stringMatching(/^Input check refused: .*title/) },
+      { ...refused, refusalMessage: "Input check refused: background, (unnamed field)" },
+    ]);
+    expect(JSON.stringify(records)).not.toContain("secret");
     expect(spies.agentManager.createAgent).not.toHaveBeenCalled();
   });
 

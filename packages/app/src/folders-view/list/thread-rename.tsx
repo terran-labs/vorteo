@@ -15,11 +15,14 @@ export function useThreadRename({
   serverId,
   agentId,
   title,
+  enabled,
 }: {
   serverId: string;
   agentId: string;
   /** The thread's own title, empty while it has none. */
   title: string;
+  /** False for a row that is not a thread. */
+  enabled: boolean;
 }): { ref: (node: unknown) => void; dialog: ReactNode } {
   const { t } = useTranslation();
   const classic = useIsClassicTheme();
@@ -27,7 +30,7 @@ export function useThreadRename({
   const [open, setOpen] = useState(false);
   const show = useCallback(() => setOpen(true), []);
   const close = useCallback(() => setOpen(false), []);
-  const ref = useRowRenameDoubleClick({ enabled: classic, onRename: show });
+  const ref = useRowRenameDoubleClick({ enabled: enabled && classic, onRename: show });
   const submit = useCallback(
     async (next: string) => {
       const client = useSessionStore.getState().sessions[serverId]?.client;

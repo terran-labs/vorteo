@@ -8,7 +8,7 @@ import { DELETE_SCAN_RULE_VERSION, scanForDelete, type DeleteScanResult } from "
  * - evaluateAutoAnswer: the mode, the tool and the scan that must find no delete,
  * - AUTO_ANSWER_*_LIMIT: how often, before the owner is asked anyway.
  *
- * The owner's switch (bypass-approvals.ts) turns the whole policy off. Anything not listed here
+ * The owner's switch (agent/bypass-approvals.ts) turns the whole policy off. Anything not listed here
  * asks the owner: known dangerous targets (a critical path, the working directory or an ancestor, a
  * possibly-empty variable, a drive root, a mounted drive, an unplaceable Windows path), a matched
  * ask rule, every other tool and mode, and any wording not matched below.

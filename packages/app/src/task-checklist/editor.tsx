@@ -154,6 +154,7 @@ export function ChecklistEditor({
   );
   return (
     <AdaptiveModalSheet
+      compactFullScreen
       visible={active}
       onClose={onClose}
       header={header}

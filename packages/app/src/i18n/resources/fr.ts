@@ -1,9 +1,15 @@
+import { flowBoard } from "./flow-board/fr";
+import { flowChat } from "./flow-chat/fr";
+import { graphFlows } from "./graph-flows/fr";
 import { previewStatus } from "./preview-status";
 import { en, type TranslationResources } from "./en";
 import { pluginSettings } from "./plugin-settings";
 
 export const fr: TranslationResources = {
   previewStatus: previewStatus.fr,
+  flowBoard,
+  flowChat,
+  graphFlows,
   projectFactory: {
     ...en.projectFactory,
     lean: {
@@ -1533,6 +1539,13 @@ export const fr: TranslationResources = {
           title: "Archiver « {{workspaceName}} » ?",
           confirm: "Archiver",
           cancel: "Annuler",
+          archivedThread: "{{count}} fil sera archivé",
+          archivedThreads: "{{count}} fils seront archivés",
+          threadElsewhere: "{{count}} se trouve ailleurs dans la barre latérale",
+          threadsElsewhere: "{{count}} se trouvent ailleurs dans la barre latérale",
+          runningThread: "{{count}} est en cours et sera arrêté",
+          runningThreads: "{{count}} sont en cours et seront arrêtés",
+          threadsLoading: "Ses fils sont encore en cours de chargement. Ils seront tous archivés",
           uncommittedChanges: "Modifications non commitées",
           uncommittedChangesWithDiff: "Modifications non commitées ({{diffStat}})",
           addedLine: "{{count}} ligne ajoutée",
@@ -1782,8 +1795,73 @@ export const fr: TranslationResources = {
       description: "Vérifiez votre connexion et réessayez.",
     },
   },
+  graphRuns: {
+    kind: "Exécution de graphe",
+    untitled: "Exécution de graphe",
+    unavailable: "Cet hôte n’affiche pas les exécutions de graphes.",
+    missing: "Cette exécution n’est plus sur cet hôte.",
+    loadFailed: "Impossible de charger cette exécution",
+    startedAt: "Commencée {{time}}",
+    endedAt: "Terminée {{time}}",
+    limit: "Limite : {{tokens}} jetons. L’utilisation n’est pas encore comptée.",
+    damagedTitle: "L’enregistrement de cette exécution est endommagé",
+    damagedDescription:
+      "L’hôte ne peut pas poursuivre cette exécution. Ce qui reste lisible est ci-dessous.",
+    openQuestion: "Question ouverte",
+    state: {
+      working: "En cours",
+      needsInput: "Attend une réponse",
+      paused: "En pause",
+      stopping: "Arrêt en cours",
+      damaged: "Endommagée",
+      stopped: "Arrêté",
+      stoppedByYou: "Arrêtée par vous",
+      stoppedByThread: "Arrêtée par le fil qui l’a lancée",
+      ended: "Terminée",
+      endedWith: "Terminée : {{end}}",
+      failed: "Échec",
+    },
+    step: {
+      notStarted: "Pas commencé",
+      waitingForRoom: "Attend une place",
+      done: "Fait",
+      doneWith: "Fait : {{outcome}}",
+      failedWith: "Échec : {{outcome}}",
+      skipped: "Ignoré",
+    },
+    doer: {
+      you: "Vous",
+      thread: "Fil : {{name}}",
+      command: "Commande : {{name}}",
+      graph: "Graphe : {{name}}",
+    },
+    group: {
+      choose: "Choisir un chemin",
+      path: "Si {{outcome}}",
+      repeat: "Répéter",
+      repeatUpTo: "Répéter, jusqu’à {{limit}} essais",
+      repeatTry: "Répéter, essai {{number}} sur {{limit}}",
+      together: "Ensemble",
+      forEach: "Pour chacun : {{name}}",
+      eachOne: "Chacun",
+      end: "Fin : {{name}}",
+      taken: "Chemin suivi",
+      notTaken: "Non suivi",
+    },
+    stop: {
+      action: "Arrêter",
+      title: "Arrêter {{name}} ?",
+      message:
+        "Les fils qui travaillent sur ses étapes s’arrêtent aussi. Une exécution arrêtée ne peut pas reprendre.",
+      confirm: "Arrêter l’exécution",
+      keep: "Continuer",
+      failed: "Impossible d’arrêter cette exécution : {{reason}}",
+      noReason: "L’hôte n’a donné aucune raison.",
+    },
+  },
   sidebar: {
     factoryCard: en.sidebar.factoryCard,
+    questions: en.sidebar.questions,
     threadFamily: en.sidebar.threadFamily,
     statusGroupAccessibility: "Groupe {{label}}",
     statusBucket: {
@@ -1879,6 +1957,13 @@ export const fr: TranslationResources = {
     },
     pinned: {
       title: "Épinglés",
+    },
+    listHeader: {
+      folders: "Dossiers",
+      showPinned: "Afficher les épinglés",
+      hidePinned: "Masquer les épinglés",
+      showStatus: "Afficher par statut",
+      showFolders: "Afficher les dossiers",
     },
     host: {
       noHost: "Aucun hôte",
@@ -4070,13 +4155,13 @@ export const fr: TranslationResources = {
           "Ce projet sert à faire évoluer cette installation de Vorteo. Il s'appuie sur le checkout à partir duquel l'installation a été construite et contient aussi les espaces de maintenance gérés par le daemon, comme l'Vorteo :: Mechanic. Le daemon le recrée et en dépend, il ne peut donc être ni retiré ni renommé.",
       },
       readFailures: {
-        invalidTitle: "Impossible d’analyser paseo.json",
+        invalidTitle: "Impossible d’analyser {{file}}",
         invalidDescription: "Corrigez le fichier sur le disque, puis rechargez.",
         missingTitle: "Ce projet n’existe pas sur cet hôte",
         missingSingleHost: "L’hôte sélectionné n’a aucune trace de ce projet.",
-        transportTitle: "Impossible de charger paseo.json",
+        transportTitle: "Impossible de charger {{file}}",
         transportFallback: "L’hôte n’a pas répondu.",
-        failedTitle: "Impossible de charger paseo.json",
+        failedTitle: "Impossible de charger {{file}}",
         failedDescription: "Rechargez pour réessayer.",
       },
       worktree: {
@@ -4087,7 +4172,7 @@ export const fr: TranslationResources = {
           "Consultez la documentation pour plus de détails et la liste des variables d’environnement disponibles pour ces commandes",
         setup: "Configuration",
         setupAccessibility: "Commandes de configuration du worktree",
-        uncommittedTitle: "Commitez les modifications de paseo.json",
+        uncommittedTitle: "Commitez les modifications de {{file}}",
         uncommittedDescription:
           "Les nouveaux worktrees utilisent le script de configuration de la branche de base sélectionnée.",
         teardown: "Démontage",
@@ -4134,8 +4219,8 @@ export const fr: TranslationResources = {
       writeFailures: {
         staleTitle: "Configuration modifiée sur le disque",
         staleDescription:
-          "Rechargez pour récupérer la dernière version de paseo.json avant d’enregistrer.",
-        failedTitle: "Impossible d’enregistrer paseo.json",
+          "Rechargez pour récupérer la dernière version de {{file}} avant d’enregistrer.",
+        failedTitle: "Impossible d’enregistrer {{file}}",
         failedDescription: "Réessayez ou rechargez la dernière version depuis le disque.",
       },
       actions: {

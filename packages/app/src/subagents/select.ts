@@ -16,6 +16,7 @@ import type { AgentProfile, ProviderSubagentDescriptorPayload } from "@getpaseo/
 import { presetNickname } from "@/agent-profiles/nickname";
 import { useAgentProfiles } from "@/agent-profiles/internal/use-agent-profiles";
 import { deriveWorkspaceAgentVisibility } from "@/workspace-tabs/agent-visibility";
+import { isPostponed } from "@/open-questions/model";
 
 export interface PaseoSubagentRow {
   kind: "paseo";
@@ -148,6 +149,9 @@ function describeOwnWaitReason(agent: Agent): string | null {
       )
     : false;
   if (undeliveredAnswer) return "delivering answer";
+  if (agent.questions?.some((question) => question.status === "open" && isPostponed(question))) {
+    return "postponed question";
+  }
   if (hasActiveUsageLimitHold(agent)) return "usage limit";
   const goal = agent.goalState?.goal?.status;
   if (goal === "usageLimited") return "usage limit";
@@ -163,7 +167,10 @@ function ownWorkerFacts(agent: Agent): ManagedWorkerFacts {
     pendingPermissionCount: agent.pendingPermissions.length,
     // A summary leaves answered questions out and the merge keeps an older copy, so an
     // answer's delivery is read only from a full snapshot. The daemon checks it on archive.
-    questions: agent.isSummary ? undefined : agent.questions,
+    // Open ones are current there, and one the owner postponed keeps its worker waiting.
+    questions: agent.isSummary
+      ? agent.questions?.filter((question) => question.status === "open")
+      : agent.questions,
     triageQuestions: agent.triageQuestions,
     tasks: agent.tasks,
     usageLimitHold: agent.usageLimitHold,

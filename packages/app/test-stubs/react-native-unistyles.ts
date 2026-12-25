@@ -208,5 +208,9 @@ export const useUnistyles = () => ({
 export const UnistylesRuntime = {
   getTheme: () => testTheme,
   setTheme: () => undefined,
+  // Read on the next render; nothing here re-renders by itself, unlike the real library.
+  updateTheme: (_name: string, update: (theme: typeof testTheme) => typeof testTheme) => {
+    Object.assign(testTheme, update(testTheme));
+  },
   themeName: "light",
 };

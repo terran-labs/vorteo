@@ -12,6 +12,7 @@ import { SetPlaceDialog, type PlaceDirectory } from "@/folders-view/dialogs/set-
 import { TidyDialog } from "@/folders-view/dialogs/tidy-dialog";
 import { MOVE_DONE, MOVE_UNDO, MOVE_UNDO_FAILED } from "@/folders-view/dialogs/words";
 import type { FolderSidebarActions } from "@/folders-view/model/actions";
+import { folderPlacesOf } from "@/folders-view/model/folder-places";
 import { folderTreeEntries, type FolderTree } from "@/folders-view/model/rows";
 import type { TidyPlan } from "@/folders-view/model/tidy";
 import { treeThreadEntry, type ThreadRef, type TreeState } from "@/folders-view/model/tree-wire";
@@ -249,13 +250,14 @@ function SetPlaceHost({
   directories: readonly PlaceDirectory[];
 }) {
   const folder = treeState.treeFolders[folderId];
+  const places = useMemo(() => folderPlacesOf(treeState, folderId), [folderId, treeState]);
   useCloseWhenGone(folder === undefined, onClose);
   if (!folder) return null;
   return (
     <SetPlaceDialog
       folder={folder}
       directories={directories}
-      current={treeState.folderPlaces[folderId] ?? null}
+      places={places}
       actions={actions}
       onClose={onClose}
     />
@@ -293,7 +295,10 @@ export function tidyReportLines(kept: number, namesFailed: boolean): string | nu
   return detail === "" ? null : detail;
 }
 
-export function showMoveUndo(toast: ToastApi, { undo }: { undo: () => Promise<boolean> }): void {
+export function showMoveUndo(
+  toast: ToastApi,
+  { undo, message = MOVE_DONE }: { undo: () => Promise<boolean>; message?: string },
+): void {
   let dismiss = () => {};
   async function onUndo(): Promise<void> {
     const undone = undo();
@@ -304,7 +309,7 @@ export function showMoveUndo(toast: ToastApi, { undo }: { undo: () => Promise<bo
     void onUndo();
   }
   dismiss = showAfterPendingArchives(() =>
-    toast.show(createElement(UndoToast, { message: MOVE_DONE, onUndo: pressUndo }), {
+    toast.show(createElement(UndoToast, { message, onUndo: pressUndo }), {
       durationMs: MOVE_UNDO_MS,
     }),
   );
