@@ -1,6 +1,6 @@
 ### Features
 
-- On Android, the bars around the installed app follow the theme it was installed with. A new Appearance setting, "Full screen when installed", hides them. Reinstall the app, or let Chrome refresh it, to see the change.
+- On Android, whatever the system still draws around the installed app follows the theme it was installed with.
 
 ## Maintenance review
 
