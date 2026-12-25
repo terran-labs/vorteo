@@ -45,6 +45,7 @@ import {
   unblockPaseoConfigWrites,
 } from "../support/helpers/project-settings";
 import { gotoAppShell } from "../support/helpers/app";
+import { expectAppRoute } from "../support/helpers/route-assertions";
 import { openMobileAgentSidebar } from "../support/helpers/sidebar";
 import {
   addProjectFlowInput,
@@ -52,6 +53,7 @@ import {
   openAddProjectFlow,
 } from "../support/helpers/add-project-flow";
 import { createTempGitRepo } from "../support/helpers/workspace";
+import { buildOpenProjectRoute } from "@/utils/host-routes";
 
 const updatedSetup = ["npm install", "npm run build"];
 
@@ -341,11 +343,11 @@ test.describe("Projects settings — compact navigation", () => {
     editableProject,
   }) => {
     await gotoAppShell(page);
-    const opened = page.url();
+    await expectAppRoute(page, buildOpenProjectRoute(), { timeout: 15_000 });
     await openMobileAgentSidebar(page);
     await openProjectSettings(page, editableProject.name);
     await closeProjectSettings(page);
-    await expect(page).toHaveURL(opened);
+    await expectAppRoute(page, buildOpenProjectRoute());
   });
 });
 

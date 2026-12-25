@@ -3,7 +3,6 @@ import { pluginProviderId } from "@/plugins/settings/routes";
 import { navigateToLastWorkspace } from "@/stores/navigation-active-workspace-store";
 import {
   buildOpenProjectRoute,
-  buildProjectSettingsRoute,
   buildProviderSettingsRoute,
   buildSettingsHostSectionRoute,
   buildSettingsRoute,
@@ -28,10 +27,6 @@ export type SettingsView =
 
 export function openHostOverview(serverId: string): void {
   router.push(buildSettingsHostSectionRoute(serverId, "host"));
-}
-
-export function openProjectSettings(serverId: string, projectId: string): void {
-  router.push(buildProjectSettingsRoute(serverId, projectId));
 }
 
 /** Opens Accounts & profiles with the provider expanded in place. */

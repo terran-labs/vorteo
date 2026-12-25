@@ -5219,6 +5219,8 @@ test("supervisor maintenance is visible and cancellable without offering an init
 test("a new thread keeps its draft and profile when it moves to a directory on another environment", async ({
   page,
 }, info) => {
+  // Names the step that is stuck, instead of the whole test running out of time.
+  page.setDefaultTimeout(20_000);
   const host = await connectInstallationDaemon(config, "host");
   const dev = await connectInstallationDaemon(config, "container");
   const membership = { key: `shared-project-${randomUUID()}`, name: "Shared creation project" };
@@ -5253,6 +5255,8 @@ test("a new thread keeps its draft and profile when it moves to a directory on a
       );
       await fillComposerDraft(page, "Keep this draft and start it in Host.");
       const picker = await openComposerPicker(page);
+      if (info.project.name === "phone")
+        await picker.getByRole("button", { name: "Nodes", exact: true }).click();
       await picker
         .getByTestId(`preset-environment-${daemons[1]!.serverId}`)
         .getByRole("button")
@@ -5312,9 +5316,12 @@ test("a new thread keeps its draft and profile when it moves to a directory on a
       await page.goto(`${origin}/new?serverId=${daemons[1]!.serverId}`);
       await expectComposerVisible(page, { timeout: 60_000 });
       await fillComposerDraft(page, "Start on Host in a directory it does not list yet.");
-      await page.getByTestId("new-thread-directory-trigger").click();
-      await page.getByTestId("new-thread-directory-browse").click();
-      await expect(page.getByTestId("project-directory-browser")).toBeVisible();
+      // The page has just loaded, and browsing is refused until the environment is connected.
+      await expect(async () => {
+        await page.getByTestId("new-thread-directory-trigger").click();
+        await page.getByTestId("new-thread-directory-browse").click();
+        await expect(page.getByTestId("project-directory-browser")).toBeVisible({ timeout: 2000 });
+      }).toPass({ timeout: 30_000 });
       await page.getByTestId("project-directory-host-path").fill(unlisted);
       await page.getByTestId("project-directory-open-path").click();
       await page.getByTestId("project-directory-select").click();
