@@ -63,6 +63,12 @@ export function useFlowKeeper(serverId: string): Keeper | null {
   });
 }
 
+/** Whether a Host lets this app see and choose which Factory projects practice with a flow. */
+export function useGraphPracticeOffered(serverId: string): boolean {
+  // COMPAT(graphPractice): added 2026-12-25. Stays for the same reason as the gate of graph runs.
+  return useSessionStore((state) => infoOf(serverId)(state)?.features?.graphPractice === true);
+}
+
 /** The Host whose flows the app's navigation opens, or null while none runs graphs. */
 export function useGraphFlowsServerId(): string | null {
   const hosts = useHosts();

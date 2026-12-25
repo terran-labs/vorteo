@@ -29,7 +29,8 @@ function flowsKey(serverId: string) {
   return ["graph-flows", serverId] as const;
 }
 
-function clientOf(serverId: string) {
+/** Throws while the Host is disconnected. */
+export function clientOf(serverId: string) {
   const client = getHostRuntimeStore().getClient(serverId);
   if (!client) throw new Error(i18n.t("workspace.terminal.hostDisconnected"));
   return client;
@@ -94,12 +95,12 @@ export function useFlowsOutOfReach(serverId: string): boolean {
   return useFlowKeeper(serverId) === "host" && !connected;
 }
 
-export function useFlows(serverId: string) {
+export function useFlows(serverId: string, enabled = true) {
   const { store, ready, key } = useFlowSource(serverId);
   return useFetchQuery<FlowSummary[]>({
     queryKey: [...key, "list"],
     queryFn: () => store.list(),
-    enabled: ready,
+    enabled: enabled && ready,
     dataShape: "list",
     staleTimeMs: 0,
   });

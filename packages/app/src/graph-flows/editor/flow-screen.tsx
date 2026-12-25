@@ -22,6 +22,7 @@ import { mutedIconColorMapping } from "@/components/ui/icon-button-chrome";
 import { ScrollView } from "@/components/ui/scroll-view";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useToast } from "@/contexts/toast-api-context";
+import { FlowPracticeSection } from "../board/practice-section";
 import { FlowStatisticsSection } from "../board/statistics-section";
 import { FlowWorkSection } from "../board/work-section";
 import { itemAt } from "../model/draft";
@@ -266,6 +267,7 @@ function FlowSections({
         </SettingsSection>
       ) : null}
       <FlowWorkSection serverId={serverId} flow={graph} active={active} />
+      <FlowPracticeSection serverId={serverId} flow={graph} active={active} />
       <FlowStatisticsSection serverId={serverId} flow={graph} active={active} />
     </>
   );
