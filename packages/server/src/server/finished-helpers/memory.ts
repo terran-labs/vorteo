@@ -30,8 +30,15 @@ const MemorySchema = z.strictObject({
   format: z.literal(1),
   /** The newest thread as this file began. What an older thread did before is not known. */
   newestBefore: z.string(),
+  /**
+   * True only while no daemon runs. After a crash nobody knows what happened to a thread last, so
+   * its quiet time is not taken over.
+   */
+  stopped: z.boolean(),
   threads: z.record(z.string(), ThreadNoteSchema),
 });
+
+type Memory = z.infer<typeof MemorySchema>;
 
 export type ThreadSighting = Omit<ThreadNote, "quiet" | "stamp">;
 
@@ -41,9 +48,13 @@ const LONGEST_STEP_MS = 20 * 60_000;
 type RecordStamp = Pick<StoredAgentRecord, "id" | "createdAt" | "updatedAt">;
 
 export interface HelperMemory {
-  /** Reads the file and drops what no longer fits the records. */
+  /**
+   * Reads the file, drops what no longer fits the records, and marks the file as in use. Throws
+   * when it cannot do that, and then nothing was loaded. Once it worked it does nothing.
+   */
   load(records: readonly RecordStamp[]): Promise<void>;
-  save(records: readonly RecordStamp[]): Promise<void>;
+  /** `stopped` says that nothing here will change any more. */
+  save(records: readonly RecordStamp[], stopped: boolean): Promise<void>;
   seen(agentId: string): ThreadSighting;
   /** A new turn or a changed goal. The quiet time starts again when the signs of life change. */
   note(agentId: string, sighting: ThreadSighting): void;
@@ -59,7 +70,7 @@ export interface HelperMemory {
   /** Threads whose quiet time is running. */
   counting(): string[];
   isCounting(agentId: string): boolean;
-  /** Starts the thread's quiet time again. */
+  /** Starts the thread's quiet time again, and also works before the file was read. */
   restartQuiet(agentId: string): void;
 }
 
@@ -72,29 +83,42 @@ export function createHelperMemory(
   let threads = new Map<string, ThreadNote>();
   let newestBefore: string | null = null;
   let lastLook: number | null = null;
+  const restartedEarly = new Set<string>();
   const change = (agentId: string, next: Partial<ThreadNote>) =>
     threads.set(agentId, { ...threads.get(agentId), ...next });
 
   return {
     async load(records) {
+      if (newestBefore !== null) return;
       // A file that is missing or cannot be used starts everything again.
       const saved = await readFile(file, "utf8")
         .then((text) => MemorySchema.parse(JSON.parse(text)))
         .catch(() => null);
-      newestBefore =
-        saved?.newestBefore ??
-        records.reduce((newest, { createdAt }) => (createdAt > newest ? createdAt : newest), "");
+      const inUse: Memory = {
+        format: 1,
+        newestBefore:
+          saved?.newestBefore ??
+          records.reduce((newest, { createdAt }) => (createdAt > newest ? createdAt : newest), ""),
+        stopped: false,
+        threads: saved?.threads ?? {},
+      };
+      await writeJsonFileAtomic(file, inUse);
+      newestBefore = inUse.newestBefore;
       const sinceStart = threads;
       threads = new Map();
       for (const { id, updatedAt } of records) {
         const note = saved?.threads[id];
         if (!note) continue;
         // Otherwise the record moved on while nobody here watched: a crash, or an older version ran.
-        if (note.stamp === updatedAt) threads.set(id, note);
+        if (note.stamp !== updatedAt) continue;
+        threads.set(
+          id,
+          saved?.stopped && !restartedEarly.has(id) ? note : { ...note, quiet: undefined },
+        );
       }
       for (const [id, note] of sinceStart) change(id, note);
     },
-    async save(records) {
+    async save(records, stopped) {
       // Until the old file was read, saving would lose what it says.
       if (newestBefore === null) return;
       const kept: Record<string, ThreadNote> = {};
@@ -102,7 +126,8 @@ export function createHelperMemory(
         const note = threads.get(id);
         if (note) kept[id] = { ...note, stamp: updatedAt };
       }
-      await writeJsonFileAtomic(file, { format: 1, newestBefore, threads: kept });
+      const memory: Memory = { format: 1, newestBefore, stopped, threads: kept };
+      await writeJsonFileAtomic(file, memory);
     },
     seen: (agentId) => threads.get(agentId) ?? {},
     note: (agentId, sighting) => void change(agentId, sighting),
@@ -125,6 +150,7 @@ export function createHelperMemory(
     counting: () => [...threads].flatMap(([id, { quiet }]) => (quiet ? [id] : [])),
     isCounting: (agentId) => threads.get(agentId)?.quiet !== undefined,
     restartQuiet(agentId) {
+      if (newestBefore === null) restartedEarly.add(agentId);
       if (threads.has(agentId)) change(agentId, { quiet: undefined });
     },
   };

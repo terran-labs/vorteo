@@ -1,15 +1,18 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { OPEN_FINISHED_HELPER_TAB } from "@getpaseo/protocol/agent-labels";
+import { getFinishedHelperTabLabel } from "@getpaseo/protocol/agent-labels";
 import type { Agent } from "@/stores/session-store";
 import type { WorkspaceTab } from "@/workspace-tabs/model";
 import {
   clearOpenTabLabel,
+  createOpenTabLabelHosts,
   createOpenTabLabelWriter,
   getAgentTabsNeedingOpenLabel,
+  groupTabsByExecutionServer,
   OpenTabLabelOfflineError,
 } from "./open-tab-labels";
 
 const label = "paseo.open-agent-tab.client-1";
+const helperLabel = getFinishedHelperTabLabel(label);
 
 function tab(agentId: string, createdAt: number): WorkspaceTab {
   return { tabId: `agent_${agentId}`, target: { kind: "agent", agentId }, createdAt };
@@ -18,14 +21,18 @@ function tab(agentId: string, createdAt: number): WorkspaceTab {
 function agent(input: {
   id: string;
   parentAgentId?: string | null;
-  open?: boolean | string;
+  open?: boolean;
+  helperTab?: boolean;
   finishedHelperSince?: string;
 }): Agent {
   return {
     id: input.id,
     parentAgentId: input.parentAgentId ?? null,
     finishedHelperSince: input.finishedHelperSince,
-    labels: input.open ? { [label]: input.open === true ? "true" : input.open } : {},
+    labels: {
+      ...(input.open ? { [label]: "true" } : {}),
+      ...(input.helperTab ? { [helperLabel]: "true" } : {}),
+    },
   } as Agent;
 }
 
@@ -56,11 +63,12 @@ describe("getAgentTabsNeedingOpenLabel", () => {
         agent({
           id: "hidden",
           parentAgentId: "parent",
-          open: OPEN_FINISHED_HELPER_TAB,
+          open: true,
+          helperTab: true,
           finishedHelperSince: "2026-12-24T00:00:00.000Z",
         }),
       ],
-      ["back", agent({ id: "back", parentAgentId: "parent", open: OPEN_FINISHED_HELPER_TAB })],
+      ["back", agent({ id: "back", parentAgentId: "parent", open: true, helperTab: true })],
     ]);
 
     expect(
@@ -157,6 +165,8 @@ describe("createOpenTabLabelWriter", () => {
       getTabs: () => [tab("first", 1), tab("second", 2)],
       getAgent: (agentId) => agents.get(agentId),
       resolveLabel: async () => label,
+      canSend: () => true,
+      hidesFinishedHelpers: () => true,
       updateAgent: (agentId) => {
         writes.push(agentId);
         return updateAgent(agentId);
@@ -261,6 +271,8 @@ describe("createOpenTabLabelWriter", () => {
       getTabs: () => openTabs,
       getAgent: (agentId) => agents.get(agentId),
       resolveLabel: async () => label,
+      canSend: () => true,
+      hidesFinishedHelpers: () => true,
       updateAgent: async (agentId) => {
         writes.push(agentId);
       },
@@ -301,24 +313,123 @@ describe("createOpenTabLabelWriter", () => {
     writer.dispose();
   });
 
-  it("marks the tab of a hidden helper without listing it", async () => {
+  it("lists a hidden helper's tab as open for every daemon, and says so only to one that hides", async () => {
     vi.useFakeTimers();
     const hidden = agent({
       id: "hidden",
       parentAgentId: "parent",
       finishedHelperSince: "2026-12-24T00:00:00.000Z",
     });
-    const values: string[] = [];
-    const writer = createOpenTabLabelWriter({
-      getTabs: () => [tab("hidden", 1)],
-      getAgent: () => hidden,
+    const written = async (hidesFinishedHelpers: boolean, shown: Agent) => {
+      const writes: Record<string, string>[] = [];
+      const writer = createOpenTabLabelWriter({
+        getTabs: () => [tab("hidden", 1)],
+        getAgent: () => shown,
+        resolveLabel: async () => label,
+        canSend: () => true,
+        hidesFinishedHelpers: () => hidesFinishedHelpers,
+        updateAgent: async (_agentId, labels) => void writes.push(labels),
+        warn: () => {},
+      });
+      writer.trigger();
+      await vi.advanceTimersByTimeAsync(0);
+      writer.dispose();
+      return writes;
+    };
+    expect(await written(true, hidden)).toEqual([{ [label]: "true", [helperLabel]: "true" }]);
+    // The thread came from the cache, and the daemon is an older one now.
+    expect(await written(false, hidden)).toEqual([{ [label]: "true" }]);
+    const listed = agent({ id: "hidden", parentAgentId: "parent", open: true, helperTab: true });
+    expect(await written(true, listed)).toEqual([{ [label]: "true", [helperLabel]: "false" }]);
+  });
+});
+
+describe("createOpenTabLabelHosts", () => {
+  /** A connection that can be lost, and that may lose the answer to a write. */
+  function connection(isConnected: boolean) {
+    const writes: string[] = [];
+    const listeners = new Set<(status: { status: "connected" }) => void>();
+    const client = {
+      isConnected,
+      writes,
+      updateAgent: async (agentId: string) => {
+        writes.push(agentId);
+        throw new Error("Connection lost");
+      },
+      subscribeConnectionStatus: (listener: (status: { status: "connected" }) => void) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+      connect() {
+        client.isConnected = true;
+        listeners.forEach((listener) => listener({ status: "connected" }));
+      },
+    };
+    return client;
+  }
+  const child = agent({ id: "child", parentAgentId: "parent" });
+  const settled = () => new Promise((resolve) => setTimeout(resolve, 0));
+  function openHosts(agents: Record<string, Agent>) {
+    return createOpenTabLabelHosts({
+      getAgent: (serverId, agentId) => (agentId === "child" ? agents[serverId] : null),
+      hidesFinishedHelpers: () => true,
       resolveLabel: async () => label,
-      updateAgent: async (_agentId, _label, value) => void values.push(value),
       warn: () => {},
     });
-    writer.trigger();
-    await vi.advanceTimersByTimeAsync(0);
-    expect(values).toEqual([OPEN_FINISHED_HELPER_TAB]);
-    writer.dispose();
+  }
+
+  it("marks a tab on the server that runs its thread, not on the workspace's own", async () => {
+    const [host, dev] = [connection(true), connection(true)];
+    const inDev: WorkspaceTab = {
+      ...tab("child", 1),
+      target: {
+        kind: "agent",
+        agentId: "child",
+        environment: { serverId: "dev", workspaceId: "work" },
+      },
+    };
+    const groups = groupTabsByExecutionServer([inDev, tab("root", 2)], "host");
+    const hosts = openHosts({ dev: child });
+    const screen = Symbol("screen");
+    hosts.setTabs(
+      screen,
+      new Map([
+        ["host", { client: host, tabs: groups.get("host") ?? [] }],
+        ["dev", { client: dev, tabs: groups.get("dev") ?? [] }],
+      ]),
+    );
+    await settled();
+    expect([host.writes, dev.writes]).toEqual([[], ["child"]]);
+    hosts.setTabs(screen, new Map());
+  });
+
+  it("closes a tab offline when its label never left, and waits when it may have", async () => {
+    const client = connection(false);
+    const hosts = openHosts({ dev: child });
+    const screen = Symbol("screen");
+    hosts.setTabs(screen, new Map([["dev", { client, tabs: [tab("child", 1)] }]]));
+    await settled();
+    const close = () =>
+      clearOpenTabLabel({
+        agent: child,
+        client: null,
+        resolveLabel: async () => label,
+        wasSent: hosts.wasSent("dev", "child"),
+      });
+    expect(client.writes).toEqual([]);
+    await close();
+
+    // The write leaves with the connection, and its answer is lost.
+    client.connect();
+    await settled();
+    expect(client.writes).toEqual(["child"]);
+    await expect(close()).rejects.toThrow(OpenTabLabelOfflineError);
+    // A new connection does not make that known.
+    hosts.setTabs(
+      screen,
+      new Map([["dev", { client: connection(false), tabs: [tab("child", 1)] }]]),
+    );
+    await expect(close()).rejects.toThrow(OpenTabLabelOfflineError);
+    hosts.setTabs(screen, new Map());
   });
 });

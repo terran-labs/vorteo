@@ -4,7 +4,7 @@ import {
   getOpenAgentTabLabel,
   hasOpenAgentTab,
   isListedForOpenTab,
-  OPEN_FINISHED_HELPER_TAB,
+  getFinishedHelperTabLabel,
   isDelegatedAgent,
   isOpenAgentTabLabel,
   PARENT_AGENT_ID_LABEL,
@@ -31,8 +31,10 @@ describe("agent label policy", () => {
     expect(hasOpenAgentTab({ [desktopLabel]: "false", [mobileLabel]: "true" })).toBe(true);
     expect(hasOpenAgentTab({ [desktopLabel]: "false", [mobileLabel]: "false" })).toBe(false);
     expect(hasOpenAgentTab({})).toBe(false);
-    const lookedAt = { [desktopLabel]: OPEN_FINISHED_HELPER_TAB };
+    const lookedAt = { [desktopLabel]: "true", [getFinishedHelperTabLabel(desktopLabel)]: "true" };
     expect([hasOpenAgentTab(lookedAt), isListedForOpenTab(lookedAt)]).toEqual([true, false]);
+    // Another app shows it as well.
+    expect(isListedForOpenTab({ ...lookedAt, [mobileLabel]: "true" })).toBe(true);
   });
 
   test("recognizes only client-scoped open-tab labels", () => {

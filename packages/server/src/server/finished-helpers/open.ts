@@ -50,9 +50,7 @@ export interface FinishedHelpersOptions extends Pick<
 /** The answers from this daemon's own files and services. */
 export function openFinishedHelpers(options: FinishedHelpersOptions): FinishedHelpers {
   const { quietHours, paseoHome, agentManager, agentStorage, finishSubscriptions } = options;
-  const remoteParents = createRemoteParents(paseoHome, (error) =>
-    options.logger.warn({ err: error }, "Could not save who started a thread on another machine"),
-  );
+  const remoteParents = createRemoteParents(paseoHome);
   if (typeof quietHours !== "number")
     return {
       ...NO_FINISHED_HELPERS,
@@ -91,7 +89,9 @@ export function openFinishedHelpers(options: FinishedHelpersOptions): FinishedHe
         const workspace = options.workspaces.getLoadedRecord(workspaceId ?? "");
         return (
           !workspace ||
-          Boolean(workspace.archivedAt || workspace.protected || activeFactoryMembership(workspace))
+          // History leaves out background workspaces, so a hidden thread there would be nowhere.
+          Boolean(workspace.archivedAt || workspace.background || workspace.protected) ||
+          Boolean(activeFactoryMembership(workspace))
         );
       },
     },

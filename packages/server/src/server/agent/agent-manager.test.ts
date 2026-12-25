@@ -97,9 +97,8 @@ import { createPersistedWorkspaceRecord } from "../workspace-registry.js";
 import { projectTimelineRows } from "./timeline-projection.js";
 
 import {
+  getFinishedHelperTabLabel,
   getOpenAgentTabLabel,
-  OPEN_AGENT_TAB,
-  OPEN_FINISHED_HELPER_TAB,
   PARENT_AGENT_ID_LABEL,
 } from "@getpaseo/protocol/agent-labels";
 
@@ -16448,9 +16447,13 @@ test("archiveAgent cascade archives in-memory children with the full archive con
   expect(storedUnrelated?.archivedAt).toBeUndefined();
 });
 
-test.each([OPEN_AGENT_TAB, OPEN_FINISHED_HELPER_TAB])(
-  "archiveAgent detaches an open same-workspace child (%s) instead of cascading",
-  async (openTab) => {
+const FINISHED_HELPER_TAB_LABEL = getFinishedHelperTabLabel(MOBILE_OPEN_AGENT_TAB_LABEL);
+test.each<[string, Record<string, string>]>([
+  ["child", {}],
+  ["finished helper", { [FINISHED_HELPER_TAB_LABEL]: "true" }],
+])(
+  "archiveAgent detaches an open same-workspace %s instead of cascading",
+  async (_name, helperTab) => {
     const workdir = mkdtempSync(join(tmpdir(), "agent-manager-cascade-open-child-"));
     const storage = new AgentStorage(join(workdir, "agents"), logger);
     const manager = new AgentManager({
@@ -16471,7 +16474,8 @@ test.each([OPEN_AGENT_TAB, OPEN_FINISHED_HELPER_TAB])(
         labels: {
           [PARENT_AGENT_ID_LABEL]: parent.id,
           [DESKTOP_OPEN_AGENT_TAB_LABEL]: "false",
-          [MOBILE_OPEN_AGENT_TAB_LABEL]: openTab,
+          [MOBILE_OPEN_AGENT_TAB_LABEL]: "true",
+          ...helperTab,
         },
       },
     );
@@ -16483,6 +16487,7 @@ test.each([OPEN_AGENT_TAB, OPEN_FINISHED_HELPER_TAB])(
     expect(storedChild?.labels[PARENT_AGENT_ID_LABEL]).toBeUndefined();
     expect(storedChild?.labels[DESKTOP_OPEN_AGENT_TAB_LABEL]).toBeUndefined();
     expect(storedChild?.labels[MOBILE_OPEN_AGENT_TAB_LABEL]).toBeUndefined();
+    expect(storedChild?.labels[FINISHED_HELPER_TAB_LABEL]).toBeUndefined();
     expect(manager.getAgent(child.id)?.id).toBe(child.id);
   },
 );

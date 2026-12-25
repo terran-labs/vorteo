@@ -170,6 +170,7 @@ import {
   hasOpenAgentTab,
   isDelegatedAgent,
   isMigratedFromDevAgent,
+  isFinishedHelperTabLabel,
   isOpenAgentTabLabel,
   MIGRATED_DEV_CONTINUE_NOTICED_LABEL,
   PARENT_AGENT_ID_LABEL,
@@ -1290,7 +1291,8 @@ export interface WaitForAgentStartOptions {
 }
 
 export type AttentionState =
-  | { requiresAttention: false }
+  /** `unknown`: the record did not say whether the result was read. A turn or a reader ends that. */
+  | { requiresAttention: false; unknown?: true }
   | {
       requiresAttention: true;
       attentionReason: "finished" | "error" | "permission";
@@ -1385,7 +1387,7 @@ function hasLiveGoal(session: Pick<AgentSession, "goals">): boolean {
 
 function resolveInitialAttention(input: AttentionState | undefined): AttentionState {
   if (input == null || !input.requiresAttention) {
-    return { requiresAttention: false };
+    return { requiresAttention: false, ...(input?.unknown ? { unknown: true } : {}) };
   }
   return {
     requiresAttention: true,
@@ -1916,7 +1918,7 @@ function detachedAgentLabelPatch(labels: Record<string, string>): AgentLabelPatc
     [PARENT_SERVER_ID_LABEL]: null,
   };
   for (const label of Object.keys(labels)) {
-    if (isOpenAgentTabLabel(label)) {
+    if (isOpenAgentTabLabel(label) || isFinishedHelperTabLabel(label)) {
       patch[label] = null;
     }
   }
@@ -11601,7 +11603,7 @@ export class AgentManager {
         const registry = this.requireRegistry();
         const record = await registry.get(agentId);
         if (!record) throw new Error(`Agent not found: ${agentId}`);
-        if (record.archivedAt || !record.requiresAttention) return;
+        if (record.archivedAt || record.requiresAttention === false) return;
         const nextRecord: StoredAgentRecord = {
           ...record,
           updatedAt: this.nextStoredUpdatedAt(record),
@@ -11614,7 +11616,7 @@ export class AgentManager {
       });
       return;
     }
-    if (agent.attention.requiresAttention) {
+    if (agent.attention.requiresAttention || agent.attention.unknown) {
       agent.attention = { requiresAttention: false };
       await this.persistSnapshot(agent);
       this.emitState(agent, { persist: false });

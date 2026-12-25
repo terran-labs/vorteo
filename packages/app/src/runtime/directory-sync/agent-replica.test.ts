@@ -1,5 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { DaemonClient, FetchAgentsEntry } from "@getpaseo/client/internal/daemon-client";
+import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
 import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
 import {
   selectAgentTimelineState,
@@ -8,6 +9,7 @@ import {
 } from "@/stores/session-store";
 import { buildDraftStoreKey } from "@/stores/draft-keys";
 import { useDraftStore } from "@/stores/draft-store";
+import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import { normalizeAgentSnapshot } from "@/utils/agent-snapshots";
 import type { DirectoryReplicaMutation } from "@/runtime/replica-cache";
 import { AgentDirectoryReplica } from "./agent-replica";
@@ -490,6 +492,49 @@ describe("AgentDirectoryReplica", () => {
       store.clearSession(serverId);
     },
   );
+
+  it("keeps what was typed in a sub-agent that left with its parent while open in a tab here", () => {
+    const [hostId, devId] = ["agent-replica-owner", "agent-replica-runs-it"];
+    const store = useSessionStore.getState();
+    store.initializeSession(devId, null as unknown as DaemonClient);
+    const hydrated = vi.spyOn(useWorkspaceLayoutStore.persist, "hasHydrated");
+    hydrated.mockReturnValue(true);
+    const replica = new AgentDirectoryReplica(
+      devId,
+      () => undefined,
+      () => undefined,
+    );
+    const child = {
+      ...payload("child"),
+      labels: { [PARENT_AGENT_ID_LABEL]: "parent" },
+    };
+    const draftKey = buildDraftStoreKey({ serverId: devId, agentId: "agent" });
+    const draftAfter = (leaves: () => void) => {
+      replica.commitSnapshot([entry(child)], []);
+      useDraftStore
+        .getState()
+        .saveDraftInput({ draftKey, draft: { text: "Not sent yet", attachments: [] } });
+      leaves();
+      return useDraftStore.getState().getDraftInput(draftKey)?.text;
+    };
+    const archived = () => replica.applyDelta({ kind: "remove", agentId: "agent" });
+
+    expect(draftAfter(archived)).toBeUndefined();
+    // Its tab is in a workspace of the other server, which only shows it.
+    useWorkspaceLayoutStore.getState().openTab({
+      workspaceKey: `${hostId}:workspace`,
+      intent: "new",
+      target: {
+        kind: "agent",
+        agentId: "agent",
+        environment: { serverId: devId, workspaceId: "work" },
+      },
+    });
+    expect(draftAfter(archived)).toBe("Not sent yet");
+    expect(draftAfter(() => replica.remove("agent"))).toBeUndefined();
+    hydrated.mockRestore();
+    store.clearSession(devId);
+  });
 
   it("keeps a timeline-hydrated agent when a sequenced catch-up carries no entries", () => {
     const serverId = "agent-replica-timeline-membership";

@@ -5,8 +5,8 @@ import path from "node:path";
 import pino from "pino";
 import { expect, onTestFinished, test } from "vitest";
 import {
+  getFinishedHelperTabLabel,
   getOpenAgentTabLabel,
-  OPEN_FINISHED_HELPER_TAB,
   PARENT_AGENT_ID_LABEL,
 } from "@getpaseo/protocol/agent-labels";
 import type { AgentPromptSource } from "../agent/agent-prompt.js";
@@ -17,6 +17,7 @@ import { AgentStorage } from "../agent/agent-storage.js";
 import { createGraphStore } from "../runs/graph/store.js";
 import { createRunRecordStore } from "../runs/record/store.js";
 import { ScheduleStore } from "../schedule/store.js";
+import { extractAttention } from "../persistence-hooks.js";
 import { createTestAgentClient } from "../test-utils/fake-agent-client.js";
 import { createPersistedWorkspaceRecord } from "../workspace-registry.js";
 import { noteScheduleChange, openFinishedHelpers } from "./open.js";
@@ -37,6 +38,7 @@ async function daemon(before: (home: string) => Promise<unknown> = async () => {
       cwd: home,
       kind: "worktree",
       displayName: workspaceId,
+      background: workspaceId === "background",
       createdAt: "2026-12-01T00:00:00.000Z",
       updatedAt: "2026-12-01T00:00:00.000Z",
     });
@@ -152,6 +154,8 @@ test("a finished helper is hidden after 24 quiet hours, and nothing about it is 
   const helper = await thread(lead);
   const below = await thread(helper);
   const alone = await thread(lead, "its-own-worktree");
+  // History does not show a background workspace, so nobody could find one hidden there.
+  const inBackground = [await thread(lead, "background"), await thread(lead, "background")];
   // A closed session says less than a loaded one, and still enough.
   await manager.closeAgent(below);
   await helpers.look();
@@ -162,7 +166,7 @@ test("a finished helper is hidden after 24 quiet hours, and nothing about it is 
   expect(announced.map((ids) => ids.toSorted())).toEqual([[helper, below].toSorted()]);
   for (const id of [helper, below]) expect(helpers.hiddenSince(id)).toEqual(expect.any(String));
   // The last thread of a workspace stays, and so does a thread nobody else started.
-  for (const id of [alone, lead]) expect(helpers.hiddenSince(id)).toBeNull();
+  for (const id of [alone, lead, ...inBackground]) expect(helpers.hiddenSince(id)).toBeNull();
   expect(await records()).toEqual(before);
 
   await helpers.stop();
@@ -219,9 +223,11 @@ test.each<[string, AgentPromptSource]>([
   await watch(1);
   expect(helpers.hiddenSince(below)).not.toBeNull();
   // A look from History protects it from its parent's archive and lists nothing.
-  await manager.setLabels(below, { [getOpenAgentTabLabel("phone")]: OPEN_FINISHED_HELPER_TAB });
+  const openTab = getOpenAgentTabLabel("phone");
+  const lookedAt = getFinishedHelperTabLabel(openTab);
+  await manager.setLabels(below, { [openTab]: "true", [lookedAt]: "true" });
   expect(helpers.hiddenSince(below)).not.toBeNull();
-  await manager.setLabels(below, { [getOpenAgentTabLabel("phone")]: "true" });
+  await manager.setLabels(below, { [lookedAt]: "false" });
   expect(helpers.hiddenSince(below)).toBeNull();
 });
 
@@ -259,6 +265,26 @@ test("nothing is hidden while a fact cannot be read", async () => {
 
 type Daemon = Awaited<ReturnType<typeof daemon>>;
 
+const wakeAndForget = async ({ schedules }: Daemon, helper: string) => {
+  const at = "2026-12-24T00:00:00.000Z";
+  const { id } = await schedules.create({
+    name: "Wake it",
+    prompt: "Go on",
+    cadence: { type: "every", everyMs: MINUTE },
+    target: { type: "agent", agentId: helper },
+    status: "active",
+    createdAt: at,
+    updatedAt: at,
+    nextRunAt: at,
+    lastRunAt: null,
+    pausedAt: null,
+    expiresAt: null,
+    maxRuns: null,
+    runs: [],
+  });
+  await schedules.delete(id);
+};
+
 test.each<[string, (on: Daemon, helper: string) => Promise<unknown>]>([
   [
     "a pin that is taken off again",
@@ -269,28 +295,7 @@ test.each<[string, (on: Daemon, helper: string) => Promise<unknown>]>([
       await manager.updateAgentMetadata(helper, { labels: { "vorteo.pinned-at": "" } });
     },
   ],
-  [
-    "a schedule that is deleted again",
-    async ({ schedules }, helper) => {
-      const at = "2026-12-24T00:00:00.000Z";
-      const { id } = await schedules.create({
-        name: "Wake it",
-        prompt: "Go on",
-        cadence: { type: "every", everyMs: MINUTE },
-        target: { type: "agent", agentId: helper },
-        status: "active",
-        createdAt: at,
-        updatedAt: at,
-        nextRunAt: at,
-        lastRunAt: null,
-        pausedAt: null,
-        expiresAt: null,
-        maxRuns: null,
-        runs: [],
-      });
-      await schedules.delete(id);
-    },
-  ],
+  ["a schedule that is deleted again", wakeAndForget],
 ])("%s between two looks starts the 24 hours again", async (_name, happens) => {
   const on = await daemon();
   const { helpers, thread, watch, manager } = on;
@@ -362,20 +367,35 @@ test("a helper stays when an owner may have answered its approval, or its result
   await manager.respondToPermission(byAgent, "ask", allow, { ownerAdmitted: false });
   // A session that is loaded again does not know who answered. The record does.
   await manager.closeAgent(approved);
-  const { persistence, cwd, labels } = storage.getLoadedRecord(approved)!;
-  await manager.resumeAgentFromPersistence(persistence!, { cwd }, approved, {
-    workspaceId: "shared",
-    labels,
-    createdByAgentId: lead,
-  });
+  const loadAgain = async (id: string) => {
+    const record = storage.getLoadedRecord(id)!;
+    await manager.resumeAgentFromPersistence(record.persistence!, { cwd: record.cwd }, id, {
+      workspaceId: "shared",
+      labels: record.labels,
+      createdByAgentId: lead,
+      attention: extractAttention(record),
+    });
+    await manager.flush();
+  };
+  await loadAgain(approved);
   await manager.closeAgent(approved);
   await manager.closeAgent(unknown);
   await storage.upsert({ ...storage.getLoadedRecord(unknown)!, requiresAttention: undefined });
+  // Loading a session is not reading its result, whether it stays loaded or not.
+  await loadAgain(unknown);
   await helpers.look();
   await watch(25);
   expect(helpers.hiddenSince(byAgent)).not.toBeNull();
   expect(helpers.hiddenSince(approved)).toBeNull();
   expect(helpers.hiddenSince(unknown)).toBeNull();
+  await manager.closeAgent(unknown);
+  await helpers.look();
+  await watch(25);
+  expect(helpers.hiddenSince(unknown)).toBeNull();
+  await manager.clearAgentAttention(unknown);
+  await helpers.look();
+  await watch(24);
+  expect(helpers.hiddenSince(unknown)).not.toBeNull();
 });
 
 test("a thread with a child on another machine stays after a crash, and if hiding was off", async () => {
@@ -394,4 +414,38 @@ test("a thread with a child on another machine stays after a crash, and if hidin
   expect(restarted.hiddenSince(none)).not.toBeNull();
   expect(restarted.hiddenSince(whileOn)).toBeNull();
   expect(restarted.hiddenSince(whileOff)).toBeNull();
+});
+
+test("no thread is created on another machine while nobody could write down who started it", async () => {
+  const { helpers, open, thread, home } = await daemon();
+  await helpers.start();
+  const lead = await thread();
+  // A file where the folder belongs.
+  const folder = path.join(home, "finished-helpers-remote");
+  await writeFile(folder, "");
+  for (const host of [helpers, open(null)])
+    await expect(host.noteRemoteChild(lead)).rejects.toThrow("No thread was created");
+  await rm(folder);
+  // It was not taken as written down, so the next try writes it.
+  await helpers.noteRemoteChild(lead);
+  expect(await readdir(folder)).toEqual([`${lead}.json`]);
+});
+
+test("a crash does not bring back quiet hours that a short-lived schedule ended", async () => {
+  const on = await daemon();
+  const { helpers, open, thread, watch } = on;
+  await helpers.start();
+  const lead = await thread();
+  const helper = await thread(lead);
+  await helpers.look();
+  await watch(23);
+  await wakeAndForget(on, helper);
+  // The first one never stopped, so nothing says what it last knew.
+  const restarted = open();
+  onTestFinished(() => restarted.stop());
+  await restarted.start();
+  await watch(23, restarted);
+  expect(restarted.hiddenSince(helper)).toBeNull();
+  await watch(2, restarted);
+  expect(restarted.hiddenSince(helper)).not.toBeNull();
 });

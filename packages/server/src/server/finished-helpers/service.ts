@@ -32,7 +32,10 @@ export interface FinishedHelpers {
   runChanged(runId: string): void;
   /** Something was queued, planned or cancelled for this thread, so its quiet hours start again. */
   stirred(agentId: string): void;
-  /** Settles once it is on disk. Call it before the thread is created on the other machine. */
+  /**
+   * Settles once it is on disk. Call it before the thread is created on the other machine, and do
+   * not create that one when this rejects.
+   */
   noteRemoteChild(parentId: string): Promise<void>;
   /** One look at every thread. The timer calls it, and so do tests. */
   look(): Promise<void>;
@@ -96,9 +99,6 @@ export function createFinishedHelpers(deps: FinishedHelpersDependencies): Finish
   let timer: ReturnType<typeof setInterval> | null = null;
   let settling: ReturnType<typeof setTimeout> | null = null;
   const stale = new Set<keyof HelperIndex>();
-  /** Quiet hours started again since the last save. */
-  let unsaved = false;
-  let saving = Promise.resolve();
 
   /** One picture answers everything that is asked before the daemon turns to something else. */
   function pictureNow(from: HelperIndex): HelperPicture {
@@ -130,9 +130,7 @@ export function createFinishedHelpers(deps: FinishedHelpersDependencies): Finish
 
   function restartQuiet(agentId: string): void {
     if (hidden.has(agentId)) doubted.add(agentId);
-    if (!memory.isCounting(agentId)) return;
     memory.restartQuiet(agentId);
-    unsaved = true;
   }
 
   /** Something happened, so the thread is listed and its quiet hours start again. */
@@ -176,15 +174,12 @@ export function createFinishedHelpers(deps: FinishedHelpersDependencies): Finish
     }
   }
 
-  function saveMemory(): Promise<void> {
-    unsaved = false;
-    // One after another, so an older save cannot land last.
-    saving = saving
-      .then(() => memory.save(sources.records()))
-      .catch((error: unknown) =>
-        logger.warn({ err: error }, "Could not save what was seen of finished helpers"),
-      );
-    return saving;
+  async function saveMemory(): Promise<void> {
+    try {
+      await memory.save(sources.records(), stopped);
+    } catch (error) {
+      logger.warn({ err: error }, "Could not save what was seen of finished helpers");
+    }
   }
 
   function recheck(): void {
@@ -282,6 +277,7 @@ export function createFinishedHelpers(deps: FinishedHelpersDependencies): Finish
 
   async function lookOnce(): Promise<void> {
     try {
+      await memory.load(sources.records());
       await deps.remoteParents.ready();
       const next = await readParts(["runs", "schedules", "previewing", "hasOwnerReceipt"]);
       if (stopped) return;
@@ -319,12 +315,11 @@ export function createFinishedHelpers(deps: FinishedHelpersDependencies): Finish
       }
     }
     if (index) recheck();
-    if (unsaved) await saveMemory();
   }
 
   function settleSoon(): void {
     if (stopped || settling) return;
-    if (hidden.size === 0 && !unsaved && memory.counting().length === 0) return;
+    if (hidden.size === 0 && memory.counting().length === 0) return;
     settling = setTimeout(() => {
       settling = null;
       void settle();
@@ -378,7 +373,6 @@ export function createFinishedHelpers(deps: FinishedHelpersDependencies): Finish
       if (stopped || timer) return;
       timer = setInterval(() => void look(), LOOK_INTERVAL_MS);
       timer.unref();
-      await memory.load(sources.records());
       await look();
     },
     async stop() {
@@ -417,9 +411,8 @@ export function createFinishedHelpers(deps: FinishedHelpersDependencies): Finish
       settleSoon();
     },
     async noteRemoteChild(parentId) {
-      const saved = deps.remoteParents.note(parentId);
+      await deps.remoteParents.note(parentId);
       noteChange(parentId);
-      await saved;
     },
     look,
   };

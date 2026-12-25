@@ -135,9 +135,11 @@ function ownerTookPart(thread: StoredAgentRecord, index: HelperIndex): boolean {
  * when this daemon first sees it.
  */
 function resultHandled(thread: StoredAgentRecord, live: LiveThread | undefined): string | null {
-  const unread = live ? live.attention.requiresAttention : thread.requiresAttention;
-  // A record that does not say so may be unread.
-  return unread === false ? "read" : null;
+  // A record that does not say so may be unread, and so may the thread loaded from it.
+  const isRead = live
+    ? !live.attention.requiresAttention && !live.attention.unknown
+    : thread.requiresAttention === false;
+  return isRead ? "read" : null;
 }
 
 /** A label alone proves nothing: anybody can write one. The daemon recorded the creator itself. */

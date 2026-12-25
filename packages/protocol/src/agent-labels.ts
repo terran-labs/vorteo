@@ -57,28 +57,38 @@ export function isMigratedFromDevAgent(agent: AgentLabelSource): boolean {
   return agent.labels?.[MIGRATED_FROM_DEV_LABEL] === "true";
 }
 
-/** What an app writes as the label of an open tab. */
+/** What an app writes as the label of an open tab. Every daemon understands only this. */
 export const OPEN_AGENT_TAB = "true";
+
 /**
- * The tab shows a finished helper that the live list leaves out. It protects the thread as any open
- * tab does, and does not list it again. Written only for a thread that carries
- * `finishedHelperSince`, so never to a daemon that does not know this value.
+ * Beside the open-tab label of the same app: its tab shows a finished helper that the live list
+ * leaves out, so the tab does not list it again. A label of its own, so a daemon that does not know
+ * it still sees an open tab and protects the thread.
  */
-export const OPEN_FINISHED_HELPER_TAB = "finished-helper";
+const FINISHED_HELPER_TAB_LABEL_PREFIX = "paseo.open-finished-helper.";
+
+export function getFinishedHelperTabLabel(openAgentTabLabel: string): string {
+  return `${FINISHED_HELPER_TAB_LABEL_PREFIX}${openAgentTabLabel.slice(OPEN_AGENT_TAB_LABEL_PREFIX.length)}`;
+}
+
+export function isFinishedHelperTabLabel(label: string): boolean {
+  return label.startsWith(FINISHED_HELPER_TAB_LABEL_PREFIX);
+}
 
 /** Open in a tab somewhere, so archiving its parent leaves it alone. */
 export function hasOpenAgentTab(labels: Record<string, unknown> | null | undefined): boolean {
   return Object.entries(labels ?? {}).some(
-    ([label, value]) =>
-      isOpenAgentTabLabel(label) &&
-      (value === OPEN_AGENT_TAB || value === OPEN_FINISHED_HELPER_TAB),
+    ([label, value]) => isOpenAgentTabLabel(label) && value === OPEN_AGENT_TAB,
   );
 }
 
 /** Open in a tab that also keeps it in the live list. */
 export function isListedForOpenTab(labels: Record<string, unknown> | null | undefined): boolean {
   return Object.entries(labels ?? {}).some(
-    ([label, value]) => isOpenAgentTabLabel(label) && value === OPEN_AGENT_TAB,
+    ([label, value]) =>
+      isOpenAgentTabLabel(label) &&
+      value === OPEN_AGENT_TAB &&
+      labels?.[getFinishedHelperTabLabel(label)] !== OPEN_AGENT_TAB,
   );
 }
 
