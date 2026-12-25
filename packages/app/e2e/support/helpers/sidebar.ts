@@ -33,7 +33,9 @@ async function expectContextMenuAtPointer(
   const bounds = await page.getByTestId(menuTestID).boundingBox();
   if (!bounds) throw new Error(`Could not measure ${menuTestID}`);
   expect(Math.abs(bounds.x - anchor.x)).toBeLessThanOrEqual(2);
-  expect(Math.abs(bounds.y - (anchor.y + 4))).toBeLessThanOrEqual(2);
+  // A long menu moves up to stay on screen, so it need only reach the pointer.
+  expect(bounds.y).toBeLessThanOrEqual(anchor.y + 6);
+  expect(bounds.y + bounds.height).toBeGreaterThanOrEqual(anchor.y);
 }
 
 /**
@@ -52,11 +54,19 @@ export function workspaceRowInGroup(page: Page, workspaceId: string): Locator {
   return outsidePinnedSection(page, `sidebar-workspace-row-${getServerId()}:${workspaceId}`);
 }
 
-/** A workspace row's copy under Pinned. */
+/**
+ * A closed sidebar section keeps its rows, folded to no height, so a row that is hidden this way
+ * is still in the page but never on screen.
+ */
+export async function expectSidebarRowFoldedAway(row: Locator): Promise<void> {
+  await expect(row).not.toBeInViewport({ timeout: 10_000 });
+}
+
+/** A workspace's row in the sidebar's Pinned card. */
 export function pinnedWorkspaceRow(page: Page, workspaceId: string): Locator {
   return page
-    .getByTestId("sidebar-pinned-section")
-    .getByTestId(`sidebar-workspace-row-${getServerId()}:${workspaceId}`);
+    .getByTestId("global-pinned-card")
+    .getByTestId(`global-pinned-workspace-${getServerId()}:${workspaceId}`);
 }
 
 /**
@@ -92,15 +102,25 @@ export async function movePointerAwayFromWorkspaceHoverCard(page: Page): Promise
   await page.mouse.move(1200, 400, { steps: 5 });
 }
 
+/** The row's button. It carries focus and selection; the row around it also holds its controls. */
+export function workspaceRowButton(page: Page, workspaceId: string): Locator {
+  return page
+    .getByTestId(`sidebar-workspace-row-${getServerId()}:${workspaceId}`)
+    .getByTestId("sidebar-workspace-navigation");
+}
+
 export async function focusWorkspaceRowWithKeyboard(
   page: Page,
   workspaceId: string,
 ): Promise<void> {
-  const row = page.getByTestId(`sidebar-workspace-row-${getServerId()}:${workspaceId}`);
+  const row = workspaceRowButton(page, workspaceId);
   await row.focus();
   await page.keyboard.press("Shift+Tab");
-  await page.keyboard.press("Tab");
-  await expect(row).toBeFocused();
+  // The row above can reveal its own buttons once focused, so Tab past them.
+  await expect(async () => {
+    await page.keyboard.press("Tab");
+    await expect(row).toBeFocused({ timeout: 250 });
+  }).toPass({ timeout: 10_000, intervals: [0] });
 }
 
 export async function expectWorkspaceHoverCardOpen(page: Page): Promise<void> {
@@ -278,8 +298,12 @@ export async function selectAllProjectsFilter(page: Page): Promise<void> {
 }
 
 export async function closeSidebarDisplayPreferences(page: Page): Promise<void> {
-  await page.keyboard.press("Escape");
-  await expect(page.locator('[data-testid="sidebar-display-title-source"]:visible')).toHaveCount(0);
+  const menu = page.locator('[data-testid="sidebar-display-title-source"]:visible');
+  // Escape on a sub-page that is still closing only goes back to the main menu, so press again.
+  await expect(async () => {
+    if (await menu.count()) await page.keyboard.press("Escape");
+    await expect(menu).toHaveCount(0, { timeout: 1_500 });
+  }).toPass({ timeout: 10_000 });
 }
 
 /** Chooses one of the sidebar's two thread lists in the heading above them. */
@@ -309,56 +333,46 @@ export async function closeMobileAgentSidebar(page: Page): Promise<void> {
   await closeButton.click();
 }
 
+function mobileSidebarToolbar(page: Page) {
+  return page.getByTestId("sidebar-footer-overflow").first();
+}
+
 // The mobile sidebar panel animates via translateX. Waiting for its header to be fully visible
 // prevents a close click from targeting a button while the panel is still moving.
 export async function expectMobileAgentSidebarVisible(page: Page): Promise<void> {
-  await expect(page.getByTestId("sidebar-sessions")).toBeInViewport({ ratio: 1, timeout: 5_000 });
+  await expect(mobileSidebarToolbar(page)).toBeInViewport({ ratio: 1, timeout: 5_000 });
 }
 
 export async function expectMobileAgentSidebarHidden(page: Page): Promise<void> {
-  await expect(page.getByTestId("sidebar-sessions")).not.toBeInViewport({ timeout: 5_000 });
+  await expect(mobileSidebarToolbar(page)).not.toBeInViewport({ timeout: 5_000 });
 }
 
-/** Help and support opens from the sidebar's More menu; its own trigger stays hidden. */
-/** Drag from the left edge: the only way to open the list while fullscreen hides the header. */
+/**
+ * Swipe from the left edge: the only way to open the list while fullscreen hides the header. The
+ * web app answers a real touch and leaves mouse drags to text selection (docs/mobile-panels.md).
+ */
 export async function swipeOpenMobileAgentSidebar(page: Page): Promise<void> {
   const viewport = page.viewportSize();
   if (!viewport) throw new Error("viewport size is required");
   const y = Math.round(viewport.height / 2);
-  await page.mouse.move(8, y);
-  await page.mouse.down();
-  await page.mouse.move(40, y, { steps: 4 });
-  await page.mouse.move(Math.round(viewport.width * 0.7), y, { steps: 12 });
-  await page.mouse.up();
-}
-
-/** Drag from the right edge to open the compact Explorer over the agent. */
-export async function swipeOpenMobileExplorer(page: Page): Promise<void> {
-  const viewport = page.viewportSize();
-  if (!viewport) throw new Error("viewport size is required");
-  const y = Math.round(viewport.height / 2);
-  await page.mouse.move(viewport.width - 8, y);
-  await page.mouse.down();
-  await page.mouse.move(viewport.width - 40, y, { steps: 4 });
-  await page.mouse.move(Math.round(viewport.width * 0.3), y, { steps: 12 });
-  await page.mouse.up();
-}
-
-export async function closeMobileExplorer(page: Page): Promise<void> {
-  const closeButton = page.getByTestId("explorer-close");
-  await expect(closeButton).toBeInViewport({ ratio: 1, timeout: 5_000 });
-  await closeButton.click();
-}
-
-export async function expectMobileExplorerVisible(page: Page): Promise<void> {
-  await expect(page.getByTestId("explorer-content-area")).toBeInViewport({
-    ratio: 1,
-    timeout: 5_000,
-  });
-}
-
-export async function expectMobileExplorerHidden(page: Page): Promise<void> {
-  await expect(page.getByTestId("explorer-content-area")).not.toBeInViewport({
-    timeout: 5_000,
-  });
+  const endX = Math.round(viewport.width * 0.7);
+  const input = await page.context().newCDPSession(page);
+  // Each command waits for a frame. The app reads a slow first move as a long press, so the
+  // touches carry the times of a real swipe instead of the times they happened to be sent.
+  let timestamp = Date.now() / 1000;
+  const touch = async (type: "touchStart" | "touchMove" | "touchEnd", x?: number) => {
+    await input.send("Input.dispatchTouchEvent", {
+      type,
+      touchPoints: x === undefined ? [] : [{ x, y }],
+      timestamp,
+    });
+    timestamp += 0.016;
+  };
+  try {
+    await touch("touchStart", 8);
+    for (const x of [24, 40, 80, 140, 200, endX]) await touch("touchMove", x);
+    await touch("touchEnd");
+  } finally {
+    await input.detach();
+  }
 }

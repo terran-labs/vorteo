@@ -131,11 +131,11 @@ test("workspace schedule creation, pause, resume and deletion update the Schedul
     scheduleId = created.id;
     await openAgentRoute(page, agent);
     const badge = page.getByTestId(`workspace-scheduled-${agent.workspaceId}`);
-    await expect(badge).toHaveAccessibleName(/^Scheduled workspace/);
+    await expect(badge).toHaveAccessibleName(/^Scheduled thread/);
     await client.schedulePause({ id: scheduleId });
-    await expect(badge).toHaveAccessibleName(/^Paused workspace/, { timeout: 25_000 });
+    await expect(badge).toHaveAccessibleName(/^Paused thread/, { timeout: 25_000 });
     await client.scheduleResume({ id: scheduleId });
-    await expect(badge).toHaveAccessibleName(/^Scheduled workspace/, { timeout: 25_000 });
+    await expect(badge).toHaveAccessibleName(/^Scheduled thread/, { timeout: 25_000 });
     await client.setWorkspaceLifecycle({ workspaceId: agent.workspaceId, protected: true });
     await client.scheduleDelete({ id: scheduleId });
     scheduleId = undefined;

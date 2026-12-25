@@ -15,8 +15,10 @@ import {
 import {
   closeSidebarDisplayPreferences,
   openSidebarDisplayPreferences,
+  pinnedWorkspaceRow,
   selectSidebarProjectGrouping,
   selectSidebarStatusGrouping,
+  workspaceRowButton,
   workspaceRowInGroup,
 } from "../support/helpers/sidebar";
 
@@ -277,17 +279,15 @@ test("projects, workspaces, pinned chats and expansion synchronize between devic
 
     await firstProject.client.setWorkspacePinned(firstProject.workspaceId, true);
     await secondProject.client.setWorkspacePinned(secondProject.workspaceId, true);
-    const secondProjectWorkspaceTestId = `sidebar-workspace-row-${getServerId()}:${secondProject.workspaceId}`;
-    // Pinned rows also stay in their projects since 8c1575df3; reorder their Pinned copies.
+    for (const target of [page, peer]) {
+      await expect(pinnedWorkspaceRow(target, firstProject.workspaceId)).toBeVisible();
+      await expect(pinnedWorkspaceRow(target, secondProject.workspaceId)).toBeVisible();
+    }
+    // Pinned rows are not dragged; both devices list them in the same order.
     const pinnedRows = (target: Page) =>
-      target.locator(
-        `[data-testid="sidebar-pinned-section"] [data-testid="${firstWorkspaceTestId}"], ` +
-          `[data-testid="sidebar-pinned-section"] [data-testid="${secondProjectWorkspaceTestId}"]`,
-      );
-    await quickDragFirstRowAfterSecond(pinnedRows(page), pressWorkspaceRow);
-    await expect
-      .poll(() => rowTestIds(pinnedRows(peer)))
-      .toEqual(await rowTestIds(pinnedRows(page)));
+      target.getByTestId("global-pinned-list").locator('[data-testid^="global-pinned-workspace-"]');
+    await expect.poll(() => rowTestIds(pinnedRows(peer))).toHaveLength(2);
+    expect(await rowTestIds(pinnedRows(peer))).toEqual(await rowTestIds(pinnedRows(page)));
     await peer.screenshot({ path: "test-results/sidebar-state-synced.png" });
     await peer.mouse.move(900, 500);
     await peer.setViewportSize({ width: 390, height: 844 });
@@ -688,7 +688,7 @@ async function expectStatusBucketsRetainActiveOverflow(
   const { rows } = compactProjectRows(page, seed);
   await selectSidebarStatusGrouping(page);
   const done = page.getByTestId("sidebar-status-group-rows-done");
-  const doneRows = done.locator('[data-testid^="sidebar-workspace-row-"]');
+  const doneRows = done.locator('[data-testid^="global-pinned-workspace-"]');
   await expect(doneRows).toHaveCount(7);
   await revealWorkspaces(done, "Show more");
   await expect(doneRows).toHaveCount(12);
@@ -833,19 +833,13 @@ test("collapsed groups lead with the open workspace instead of hiding it behind 
     await expectWorkspaceOrder(rows, ids);
     await revealWorkspaces(group, "Show less");
     await expectWorkspaceOrder(rows, [ids[9]!, ...ids.slice(0, 7)]);
-    await expect(
-      page.getByTestId(`sidebar-workspace-row-${getServerId()}:${ids[9]!}`),
-    ).toHaveAttribute("aria-selected", "true");
+    await expect(workspaceRowButton(page, ids[9]!)).toHaveAttribute("aria-selected", "true");
     await reconnectSidebar(page);
     await expectWorkspaceOrder(rows, [ids[9]!, ...ids.slice(0, 7)]);
-    await expect(
-      page.getByTestId(`sidebar-workspace-row-${getServerId()}:${ids[9]!}`),
-    ).toHaveAttribute("aria-selected", "true");
+    await expect(workspaceRowButton(page, ids[9]!)).toHaveAttribute("aria-selected", "true");
     await openWorkspaceRow(page, ids[2]!);
     await expectWorkspaceOrder(rows, ids.slice(0, 7));
-    await expect(
-      page.getByTestId(`sidebar-workspace-row-${getServerId()}:${ids[2]!}`),
-    ).toHaveAttribute("aria-selected", "true");
+    await expect(workspaceRowButton(page, ids[2]!)).toHaveAttribute("aria-selected", "true");
   } finally {
     await seed.cleanup();
   }

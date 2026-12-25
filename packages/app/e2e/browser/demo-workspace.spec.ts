@@ -1,6 +1,11 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import { THEMES as STRATA_THEMES } from "../../../../plugins/strata/client/themes";
 import { resizeAndSettle } from "../support/helpers/viewport";
+import { closeMenuWithEscape } from "../support/helpers/menus";
+
+function filesTree(page: Page) {
+  return page.getByTestId("file-explorer-tree-scroll").filter({ visible: true });
+}
 
 test("opens a populated demo without connecting to a real host", async ({ page }) => {
   const sockets: string[] = [];
@@ -18,14 +23,18 @@ test("opens a populated demo without connecting to a real host", async ({ page }
   page.on("websocket", (socket) => sockets.push(socket.url()));
   await page.setViewportSize({ width: 1800, height: 1000 });
   await page.goto("/?demo=1");
-  const workspace = page.getByTestId("sidebar-workspace-thread-demo-agent-0");
+  // A folded Project previews the same threads beside the sidebar, so look inside it.
+  const workspace = page
+    .getByTestId("floating-sidebar")
+    .getByTestId("sidebar-workspace-thread-demo-agent-0");
   await expect(workspace).toBeVisible({ timeout: 30_000 });
   // The Demo draws the folder sidebar read-only, so the Project's folder offers no menu.
   const project = page
     .locator('[data-testid^="folder-sidebar-folder-"]')
     .filter({ hasText: "Atlas" })
     .first();
-  await expect(project.locator("button")).toHaveCount(0);
+  await expect(project).toBeVisible();
+  // Project screens are off by default, so pressing the name folds the Project.
   await project.focus();
   await page.keyboard.press("Enter");
   await expect(workspace).toBeHidden();
@@ -69,14 +78,16 @@ test("opens a populated demo without connecting to a real host", async ({ page }
     .getByTestId("workspace-shared-toolbar")
     .getByTestId("workspace-explorer-toggle")
     .click();
+  await collapsedToggle.click();
+  await expect(cards).toBeVisible();
   const mac = await page.evaluate(() => /Mac/.test(navigator.platform));
   await page.keyboard.press(mac ? "Meta+Shift+E" : "Control+Shift+E");
-  await expect(cards).toBeVisible();
+  await expect(filesTree(page)).toBeVisible();
   await page.getByTestId("sidebar-footer-overflow").click();
-  await expect(page.getByTestId("theme-preview-scriptorium")).toBeVisible();
-  await page.getByTestId("theme-preview-scriptorium").click();
+  await expect(page.getByTestId("theme-preview-ember")).toBeVisible();
+  await page.getByTestId("theme-preview-ember").click();
   await page.mouse.move(800, 900);
-  await expect(page.locator("html")).toHaveAttribute("data-vorteo-appearance", "scriptorium");
+  await expect(page.locator("html")).toHaveAttribute("data-vorteo-appearance", "ember");
   await page.keyboard.press("Escape");
   const sidebar = page.getByTestId("floating-sidebar");
   const expandedWidth = (await sidebar.boundingBox())!.width;
@@ -118,10 +129,12 @@ test("opens a populated demo without connecting to a real host", async ({ page }
   await expect(page.getByTestId("compact-project-rail")).toBeVisible();
   await page.keyboard.press(mac ? "Meta+b" : "Control+.");
   await expect(page.getByTestId("sidebar-toolbar")).toBeVisible();
-  await expect(page.getByTestId("supporting-card-files")).toBeVisible();
+  await expect(filesTree(page)).toBeVisible();
 
   await expect(page.getByText("README.md", { exact: true }).first()).toBeVisible();
   await expect(page.getByTestId("demo-controls")).toBeVisible();
+  // Files is a tab of its own, so go back to the thread for its cards.
+  await page.getByTestId("workspace-tab-agent_demo-agent-0").click();
   await expect(page.getByTestId("agent-task-progress-card")).toBeVisible();
   await expect(page.getByRole("progressbar").first().locator("svg")).toHaveAttribute(
     "aria-hidden",
@@ -190,8 +203,7 @@ for (const theme of ["starship-dark"]) {
 
     const mac = await page.evaluate(() => /Mac/.test(navigator.platform));
     await page.keyboard.press(mac ? "Meta+Shift+E" : "Control+Shift+E");
-    const files = page.getByTestId("supporting-card-files");
-    await files.getByText("README.md", { exact: true }).click();
+    await filesTree(page).getByText("README.md", { exact: true }).click();
     const pane = page.getByTestId("workspace-file-pane").filter({ visible: true });
     await pane.getByRole("radio", { name: "Source", exact: true }).click();
     const editor = pane.locator(".cm-content");
@@ -199,12 +211,15 @@ for (const theme of ["starship-dark"]) {
     await expect(editor).toHaveCSS("font-family", /monospace|Mono/);
     await expect(editor).toContainText("simulated data");
     await page.keyboard.press(mac ? "Meta+Shift+G" : "Control+Shift+G");
-    await expect(page.getByTestId("supporting-card-changes_tree")).toBeVisible();
+    const changes = page.getByTestId("working-diff-panel").filter({ visible: true });
+    await expect(changes).toBeVisible();
+    // Files keeps its open document when its tab is shown again.
+    await page.keyboard.press(mac ? "Meta+Shift+E" : "Control+Shift+E");
+    await expect(editor).toBeVisible();
     await page.screenshot({ path: info.outputPath(`${theme}-editor-files.png`) });
     await editor.fill("# Atlas\n\nTheme surface review.\n");
     await page.keyboard.press(mac ? "Meta+s" : "Control+s");
-    const changes = page.getByTestId("supporting-card-changes_tree");
-    await changes.getByText("README.md", { exact: true }).click();
+    await page.keyboard.press(mac ? "Meta+Shift+G" : "Control+Shift+G");
     await expect(page.getByTestId("git-diff-canvas").filter({ visible: true })).toBeVisible();
     await expect(page.getByTestId("diff-file-0").filter({ visible: true })).toHaveAccessibleName(
       "README.md, +3, -5",
@@ -270,10 +285,6 @@ test("restores responsive sidebars without replacing manual preferences", async 
   const rail = page.getByTestId("compact-project-rail");
   await expect(cards).toBeVisible();
   const expandedWidth = (await sidebar.boundingBox())!.width;
-  // Files remains selected through automatic collapse and reopening.
-  const mac = await page.evaluate(() => /mac/i.test(navigator.platform));
-  await page.keyboard.press(mac ? "Meta+Shift+E" : "Control+Shift+E");
-  await expect(page.getByTestId("supporting-card-files")).toBeVisible();
   await resizeAndSettle(page, { width: 1300, height: 1000 });
   await expect(cards).toBeHidden();
   await expect.poll(async () => (await sidebar.boundingBox())!.width).toBe(expandedWidth);
@@ -377,15 +388,6 @@ test("shares card disclosure preferences across workspaces and reloads without f
   await page.reload();
   await expect(tasks).toHaveAttribute("aria-expanded", "false");
   await expect(journal).toHaveAttribute("aria-expanded", "false");
-  const mac = await page.evaluate(() => /Mac/.test(navigator.platform));
-  await page.keyboard.press(mac ? "Meta+Shift+E" : "Control+Shift+E");
-  const files = page.getByTestId("supporting-card-files-toggle").filter({ visible: true });
-  await expect(files).toHaveAttribute("aria-expanded", "true");
-  await files.click();
-  await page.reload();
-  await expect(files).toHaveAttribute("aria-expanded", "false");
-  await page.keyboard.press(mac ? "Meta+Shift+E" : "Control+Shift+E");
-  await expect(files).toHaveAttribute("aria-expanded", "true");
   await resizeAndSettle(page, { width: 390, height: 844 });
   // A fresh inline layout has its own defaults, independent of desktop choices.
   await expect(tasks).toHaveAttribute("aria-expanded", "true");
@@ -498,13 +500,12 @@ test("sidebar drags into a compact rail with persistent controls and interactive
     page.getByTestId("sidebar-workspace-thread-demo-agent-0").getByText("+1", { exact: true }),
   ).toHaveCount(0);
   await expect(page.getByTestId("sidebar-search")).toBeVisible();
-  // Schedules still fits beside the fixed controls; History and Settings move into the menu.
+  // Schedules and History are rows at any width; Settings is in the menu.
   await expect(page.getByTestId("sidebar-schedules")).toBeVisible();
-  await expect(page.getByTestId("sidebar-sessions")).toHaveCount(0);
+  await expect(page.getByTestId("sidebar-sessions")).toBeVisible();
   await page.getByTestId("sidebar-footer-overflow").click();
-  await expect(page.getByRole("menuitem", { name: "History", exact: true })).toBeVisible();
   await expect(page.getByRole("menuitem", { name: "Settings", exact: true })).toBeVisible();
-  await page.keyboard.press("Escape");
+  await closeMenuWithEscape(page);
   await dragTo(180);
   await expect(page.getByTestId("compact-project-rail")).toHaveCount(0);
   await dragTo(155);
@@ -527,7 +528,7 @@ test("sidebar drags into a compact rail with persistent controls and interactive
   await expect(rail.getByRole("button", { name: "Settings", exact: true })).toHaveCount(0);
   await page.getByTestId("sidebar-footer-overflow").click();
   await expect(page.getByRole("menuitem").first()).toHaveText("Settings");
-  await page.keyboard.press("Escape");
+  await closeMenuWithEscape(page);
 
   await project.click();
   const preview = page.getByTestId("project-rail-preview");
@@ -553,8 +554,8 @@ test("sidebar drags into a compact rail with persistent controls and interactive
   await expect(page.getByTestId("compact-project-rail")).toBeVisible();
   await dragTo(350);
   await expect(page.getByTestId("compact-project-rail")).toHaveCount(0);
-  await expect(page.getByTestId("sidebar-settings")).toBeVisible();
   await page.getByTestId("sidebar-footer-overflow").click();
+  await expect(page.getByTestId("sidebar-settings")).toBeVisible();
   const theme = page.getByTestId("theme-preview-starship-light");
   const before = await page.locator("body").evaluate((el) => getComputedStyle(el).backgroundColor);
   await theme.hover();

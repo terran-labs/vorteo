@@ -128,7 +128,7 @@ test("searches keyboard shortcuts from Settings help", async ({ page }) => {
   const search = page.getByPlaceholder("Search shortcuts");
 
   await search.fill("command+n");
-  await expect(dialog.getByText("New thread", { exact: true })).toBeVisible();
+  await expect(dialog.getByText("New thread", { exact: true }).first()).toBeVisible();
 
   await search.fill("interrupt");
 
@@ -139,7 +139,7 @@ test("searches keyboard shortcuts from Settings help", async ({ page }) => {
   await expect(dialog.getByText("No results found", { exact: true })).toBeVisible();
 
   await search.fill("");
-  await expect(dialog.getByText("New thread", { exact: true })).toBeVisible();
+  await expect(dialog.getByText("New thread", { exact: true }).first()).toBeVisible();
 });
 
 test("keeps diagnostics available from Settings after globalizing the sheet", async ({ page }) => {
@@ -186,13 +186,13 @@ async function openCompactSidebar(page: Page): Promise<void> {
   await expect(compactToolbar(page)).toBeVisible();
 }
 
-// Collapse, Search, History, Schedules, Settings and More share the toolbar line.
+// Collapse, Search, New and More share the toolbar line.
 const TOOLBAR_BUTTON_TEST_IDS =
-  /^sidebar-(collapse|search|sessions|schedules|settings|footer-overflow)$/;
+  /^(sidebar-(collapse|search|footer-overflow)|folder-sidebar-new-top)$/;
 
 async function expectFingerSizedToolbarTargets(page: Page): Promise<void> {
   const buttons = compactToolbar(page).getByTestId(TOOLBAR_BUTTON_TEST_IDS);
-  await expect(buttons).toHaveCount(6);
+  await expect(buttons).toHaveCount(4);
   for (const button of await buttons.all()) {
     const bounds = (await button.boundingBox())!;
     // Flex layout can report a 44px box as 43.99999px; round to a hundredth before comparing.
