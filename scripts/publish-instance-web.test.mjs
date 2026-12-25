@@ -1026,6 +1026,12 @@ test("prepared primary builds bind the checkout, dependencies and committed snap
   await fs.writeFile(path.join(root, "packages/client/src/index.ts"), "changed\n");
   await assert.rejects(claimed.verify(), /drifted/);
   await fs.writeFile(path.join(root, "packages/client/src/index.ts"), "export {};\n");
+  // A build script committed after the outputs were recorded makes them stale.
+  const manifest = path.join(root, "packages/client/package.json");
+  await fs.writeFile(manifest, JSON.stringify({ name: "client", scripts: { build: "new" } }));
+  git(root, ["commit", "-qam", "new build script"]);
+  await assert.rejects(claimPreparedWebBuild(options), /evidence required/);
+  git(root, ["reset", "-q", "--hard", sourceCommit]);
   await fs.writeFile(path.join(root, "node_modules/.package-lock.json"), '{"changed":true}');
   await assert.rejects(claimed.verify(), /dependencies changed/);
   await claimed.release();

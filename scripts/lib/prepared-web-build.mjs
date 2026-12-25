@@ -59,7 +59,8 @@ async function inputs(root) {
   const expoCli = await preparedExpoCli(root);
   return {
     root,
-    dependencyKey: dependencyKey(root, "worktree", { npmVersion }),
+    // The build scripts too: a changed one makes the recorded outputs stale.
+    dependencyKey: dependencyKey(root, "worktree", { npmVersion, allScripts: true }),
     generatedSources,
     installedLock: digest(await fs.readFile(path.join(modules, ".package-lock.json"))),
     expoCli: {
