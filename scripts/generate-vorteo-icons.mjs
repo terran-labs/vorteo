@@ -13,7 +13,9 @@ const white = path.join(brand, "vorteo-white.png");
 const color = path.join(brand, "vorteo-color.png");
 const dark = path.join(brand, "vorteo-dark.png");
 const hash = crypto.createHash("sha256").update(fs.readFileSync(white)).digest("hex").slice(0, 12);
-const magick = (...args) => execFileSync("magick", args, { cwd: root });
+// A master's raw pixels run far past Node's 1 MB default.
+const magick = (...args) =>
+  execFileSync("magick", args, { cwd: root, maxBuffer: 64 * 1024 * 1024 });
 function png(source, target, size, background = "none", badge) {
   // Existing content-addressed public URLs must retain their original bytes.
   if (target.startsWith("packages/app/public/") && fs.existsSync(path.join(root, target))) return;

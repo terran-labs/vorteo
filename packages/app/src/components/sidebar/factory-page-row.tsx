@@ -68,7 +68,7 @@ export function useAllFactoriesLink({ onBeforeNavigate }: { onBeforeNavigate?: (
   label: string;
   /** The state, unless on, and the counts of issues; null with nothing to say. */
   status: ReactNode;
-  /** The issues counted, together, where there is room for one number. */
+  /** The issues counted, together, for the icon of a link among others in a row. */
   total: number;
   /** The state `status` names; null for simply on. */
   notOn: StatusBadgeVariant | null;

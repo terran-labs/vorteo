@@ -34,7 +34,7 @@ export function useBuildQueueLink({ onBeforeNavigate }: { onBeforeNavigate?: () 
   label: string;
   /** The running and waiting pills; null without jobs. */
   counts: ReactNode;
-  /** Both together, where there is room for one number. */
+  /** Both together, for the icon of a link among others in a row. */
   total: number;
   open: () => void;
 } {

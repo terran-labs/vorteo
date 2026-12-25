@@ -171,7 +171,10 @@ export function AgentProfilePage({
       model.setSubmitting(false);
     }
   }, [onDelete, onBack, model]);
-  const header = useMemo(() => ({ title: profile.name || "New profile" }), [profile.name]);
+  const header = useMemo(
+    () => ({ title: profile.name || "New profile", closeBusy: state.isSubmitting }),
+    [profile.name, state.isSubmitting],
+  );
   const actions = useMemo(
     () => (
       <ActionFooter>

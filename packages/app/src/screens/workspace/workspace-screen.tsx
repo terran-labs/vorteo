@@ -46,6 +46,7 @@ import { StyleSheet } from "react-native-unistyles";
 import invariant from "tiny-invariant";
 import { SidebarMenuToggle } from "@/components/headers/sidebar-menu-toggle";
 import { ScreenHeader } from "@/components/headers/screen-header";
+import { DroppedHeaderSpacer } from "@/components/headers/dropped-header-spacer";
 import { MenuHeader } from "@/components/headers/menu-header";
 import { FloatingHeaderLayout } from "@/components/floating-header";
 import { StreamTopOverlayProvider, supportsStreamTopOverlay } from "@/agent-stream/top-overlay";
@@ -4247,6 +4248,6 @@ function resolveCompactHeaderLayout(input: {
   activeTab: WorkspaceTabDescriptor | null;
   composerFullscreen: boolean;
 }): { header: ReactNode; floating: boolean } {
-  if (input.composerFullscreen) return { header: null, floating: false };
+  if (input.composerFullscreen) return { header: <DroppedHeaderSpacer />, floating: false };
   return { header: input.header, floating: floatsHeaderOverContent(input.activeTab) };
 }

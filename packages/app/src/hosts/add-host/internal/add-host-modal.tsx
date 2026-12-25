@@ -265,7 +265,10 @@ function AddHostModalContent({ visible, onClose, onCancel, onSaved }: AddHostMod
     }),
     [t],
   );
-  const header = useMemo<SheetHeader>(() => ({ title: t("pairing.direct.title") }), [t]);
+  const header = useMemo<SheetHeader>(
+    () => ({ title: t("pairing.direct.title"), closeBusy: isSaving }),
+    [isSaving, t],
+  );
 
   // Each open mounts a fresh form (see AddHostModal), so closing needs no reset.
   const handleClose = useCallback(() => {

@@ -213,7 +213,10 @@ function Editor({
   const close = useCallback(() => {
     if (!pending) panel.setState({ target: null });
   }, [pending]);
-  const header = useMemo(() => ({ title: t("projectFactory.instructions") }), [t]);
+  const header = useMemo(
+    () => ({ title: t("projectFactory.instructions"), closeBusy: pending }),
+    [pending, t],
+  );
   const save = useCallback(() => void model.write({ additions: draft }), [model, draft]);
   const accept = useCallback(() => void model.write({ accept: true }), [model]);
   const dismiss = useCallback(() => void model.write({ accept: false }), [model]);

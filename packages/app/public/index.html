@@ -95,9 +95,9 @@
          receives the app page instead and reports that the app cannot be installed. -->
     <link rel="manifest" href="/manifest-vorteo-a2d5836d6b64.json" crossorigin="use-credentials" />
     <script>
-      // The manifest's colour fills Android's navigation bar area around the installed app, so each
-      // built-in theme has its own copy, plus one that hides Android's bars. Keyed by the theme's
-      // canvas colour: [normal, full screen]. Written by scripts/generate-install-manifests.mjs.
+      // An installed app always opens full screen on Android. The manifest's colour fills whatever
+      // Android still draws around it, so each built-in theme has its own pair of files. Keyed by the
+      // theme's canvas colour: [normal, full screen]. Written by scripts/generate-install-manifests.mjs.
       // install-manifests:start
       var INSTALL_MANIFESTS = {
         default: ["a2d5836d6b64", "3a8275225520"],
@@ -109,6 +109,12 @@
       };
       // install-manifests:end
       var installCanvas = "default";
+      // An earlier version stored a choice here; full screen is now the rule.
+      try {
+        localStorage.removeItem("vorteo-full-screen-install-v1");
+      } catch (_) {
+        /* Storage may be unavailable; nothing reads the old choice. */
+      }
       // Only Android draws its own bars around an installed web app. Chrome on a large Android
       // screen may ask for the desktop site and then names itself Linux, so a touch-screen Linux
       // browser counts too; a desktop install treats the full-screen file like the normal one.
@@ -129,20 +135,11 @@
         }
       };
       // Points the one manifest link at the theme's file; any other colour keeps the default. The
-      // app calls this again when the theme or the full-screen switch changes; see
-      // src/appearance/install-manifest.ts.
+      // app calls this again when the theme changes; see src/appearance/install-manifest.ts.
       window.__vorteoLinkInstallManifest = function (canvas) {
         if (canvas) installCanvas = String(canvas).toLowerCase();
-        var fullScreen = false;
-        try {
-          // A stored choice copied from another device must not apply where the switch is hidden.
-          fullScreen =
-            window.__vorteoCanInstallFullScreen() &&
-            localStorage.getItem("vorteo-full-screen-install-v1") === "on";
-        } catch (_) {
-          /* Storage may be unavailable; the normal file still installs. */
-        }
         var hashes = INSTALL_MANIFESTS[installCanvas] || INSTALL_MANIFESTS.default;
+        var fullScreen = window.__vorteoCanInstallFullScreen();
         var href = "/manifest-vorteo-" + hashes[fullScreen ? 1 : 0] + ".json";
         var link = document.querySelector('link[rel="manifest"]');
         if (!link) return;

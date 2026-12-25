@@ -82,6 +82,18 @@ export interface ExpandedQuestionEntry {
   searchContext?: string;
   /** Secondary line shown under the question title in the desktop outline rail. */
   railSubtitle?: string;
+  /**
+   * A member no thread asked, such as the installation's update or a System item. It keeps its
+   * place in the outline, the pager and the search like any question, with `question` standing in
+   * for its title; `body` is its card and `tag` what its thumbnail says instead of an answer kind.
+   * `counts` is false while it waits for nothing, such as an install in progress.
+   */
+  standalone?: { body: ReactNode; tag: string; counts: boolean };
+}
+
+/** How many entries wait for the owner. */
+function waitingCount(entries: readonly ExpandedQuestionEntry[]): number {
+  return entries.filter((entry) => entry.standalone?.counts !== false).length;
 }
 
 type FilterBucket = "all" | "media" | "choice" | "multi" | "confirm" | "text" | "timed";
@@ -110,8 +122,11 @@ function matchesSearch(entry: ExpandedQuestionEntry, needle: string): boolean {
   return false;
 }
 
-function matchesBucket(question: AgentQuestion, bucket: FilterBucket): boolean {
+function matchesBucket(entry: ExpandedQuestionEntry, bucket: FilterBucket): boolean {
   if (bucket === "all") return true;
+  // The other filters sort by how a question is answered, which a standalone member is not.
+  if (entry.standalone) return false;
+  const { question } = entry;
   if (bucket === "media") return questionMediaCount(question) > 0;
   if (bucket === "timed") return Boolean(question.defaultAppliesAfter);
   return questionInputKind(question.input) === bucket;
@@ -128,6 +143,7 @@ function computeBucketCounts(entries: readonly ExpandedQuestionEntry[]) {
     timed: 0,
   };
   for (const entry of entries) {
+    if (entry.standalone) continue;
     const q = entry.question;
     counts[questionInputKind(q.input)] += 1;
     if (questionMediaCount(q) > 0) counts.media += 1;
@@ -298,7 +314,9 @@ function RailItem({
       </View>
       <View style={styles.railMeta}>
         <View style={styles.kindTag}>
-          <Text style={styles.kindTagText}>{questionKindLabel(kind)}</Text>
+          <Text style={styles.kindTagText}>
+            {entry.standalone ? entry.standalone.tag : questionKindLabel(kind)}
+          </Text>
         </View>
         <QuestionForgeSummaryBadge links={forgeLinks} compact />
         {mediaCount > 0 ? (
@@ -318,12 +336,14 @@ function RailItem({
             <Text style={styles.metaChipText}>{String(blockCount)}</Text>
           </View>
         ) : null}
-        <QuestionAskedTime
-          askedAt={entry.question.askedAt}
-          waitingSince={openOwnerWaitSince(entry.question)}
-          compact
-          testID={`open-questions-modal-rail-asked-${entry.question.id}`}
-        />
+        {entry.standalone ? null : (
+          <QuestionAskedTime
+            askedAt={entry.question.askedAt}
+            waitingSince={openOwnerWaitSince(entry.question)}
+            compact
+            testID={`open-questions-modal-rail-asked-${entry.question.id}`}
+          />
+        )}
       </View>
       {entry.railSubtitle ? (
         <FadeText style={styles.railSubtitle}>{entry.railSubtitle}</FadeText>
@@ -375,26 +395,32 @@ function ModalQuestionCard({
       style={[styles.decisionCard, active && styles.decisionCardActive]}
       testID={`open-questions-modal-item-${entry.question.id}`}
     >
-      <SidebarSurfaceContext.Provider value={false}>
-        <ArtifactLinkProvider serverId={entry.serverId} agentId={entry.agentId} lazy>
-          <OpenQuestion
-            serverId={entry.serverId}
-            question={entry.question}
-            tasks={entry.tasks}
-            first
-            canAnswer={canAnswer}
-            onAnswer={onAnswer}
-            canDismiss={canDismiss}
-            onDismiss={dismissSupported && !entry.readOnly ? onDismiss : undefined}
-            onShowTasks={entry.onShowTasks}
-            context={entry.context}
-            forgeContext={entry.forgeContext}
-            position={position}
-            highlighted={false}
-            testIDPrefix="modal-open-question"
-          />
-        </ArtifactLinkProvider>
-      </SidebarSurfaceContext.Provider>
+      {entry.standalone ? (
+        <SidebarSurfaceContext.Provider value={false}>
+          {entry.standalone.body}
+        </SidebarSurfaceContext.Provider>
+      ) : (
+        <SidebarSurfaceContext.Provider value={false}>
+          <ArtifactLinkProvider serverId={entry.serverId} agentId={entry.agentId} lazy>
+            <OpenQuestion
+              serverId={entry.serverId}
+              question={entry.question}
+              tasks={entry.tasks}
+              first
+              canAnswer={canAnswer}
+              onAnswer={onAnswer}
+              canDismiss={canDismiss}
+              onDismiss={dismissSupported && !entry.readOnly ? onDismiss : undefined}
+              onShowTasks={entry.onShowTasks}
+              context={entry.context}
+              forgeContext={entry.forgeContext}
+              position={position}
+              highlighted={false}
+              testIDPrefix="modal-open-question"
+            />
+          </ArtifactLinkProvider>
+        </SidebarSurfaceContext.Provider>
+      )}
     </View>
   );
 }
@@ -517,7 +543,7 @@ export function computeExpandedQuestionsSubtitle({
 }): string {
   const bucketCounts = computeBucketCounts(entries);
   const parts: string[] = [];
-  const totalWaiting = entries.length + leadingCount;
+  const totalWaiting = waitingCount(entries) + leadingCount;
   parts.push(`${totalWaiting} waiting`);
   if (bucketCounts.media > 0) parts.push(`${bucketCounts.media} with previews`);
   if (bucketCounts.timed > 0) parts.push(`${bucketCounts.timed} timed`);
@@ -814,10 +840,7 @@ export function ExpandedOpenQuestionsWorkspace({
   const chipsInList = compact || !filterProp;
   const needle = filterText.trim().toLowerCase();
   const filtered = useMemo(
-    () =>
-      entries.filter(
-        (entry) => matchesBucket(entry.question, bucket) && matchesSearch(entry, needle),
-      ),
+    () => entries.filter((entry) => matchesBucket(entry, bucket) && matchesSearch(entry, needle)),
     [bucket, entries, needle],
   );
 
@@ -987,6 +1010,7 @@ export function ExpandedOpenQuestionsModal({
   // One row: the counts sit beside the title, the chips fill the middle on a wide window, and
   // search is an icon until it is wanted. With one question there is nothing to search or filter.
   const searchable = entries.length > 1;
+  const waiting = waitingCount(entries) + leadingCount;
   const inlineChips = !compact && filter.hasFilters ? filter.strip() : null;
   const header = useMemo(
     () => ({
@@ -994,7 +1018,7 @@ export function ExpandedOpenQuestionsModal({
       leading: MODAL_ICON,
       // A phone's row has room for the name and one count; the cards carry the rest.
       title: compact ? "Questions" : title,
-      subtitle: compact ? `${entries.length + leadingCount} waiting` : subtitleText,
+      subtitle: compact ? `${waiting} waiting` : subtitleText,
       ...(inlineChips ? { inline: inlineChips } : {}),
       ...(headerActions ? { actions: headerActions } : {}),
       ...(searchable
@@ -1010,15 +1034,14 @@ export function ExpandedOpenQuestionsModal({
     }),
     [
       compact,
-      entries.length,
       filterResetKey,
       headerActions,
       inlineChips,
-      leadingCount,
       searchable,
       subtitleText,
       testID,
       title,
+      waiting,
     ],
   );
 

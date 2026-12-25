@@ -30,6 +30,7 @@ import { ActionFooter, ActionFooterLeading } from "@/components/ui/action-footer
 import { Button } from "@/components/ui/button";
 import { LinkedText } from "@/components/ui/linked-text";
 import { StatusBadge } from "@/components/ui/status-badge";
+import { useIsCompactFormFactor } from "@/constants/layout";
 import { isNative, isWeb } from "@/constants/platform";
 import { useReportActionError } from "@/hooks/use-action-error";
 import {
@@ -41,6 +42,7 @@ import type { SupportingCardUpdate } from "@/stores/panel-store/state";
 import { useSessionStore } from "@/stores/session-store";
 import { SidebarSurfaceContext } from "@/styles/surface-backdrop";
 import type { Theme } from "@/styles/theme";
+import { useIsStrataTheme } from "@/styles/use-is-strata-theme";
 import type { TodoEntry } from "@/types/stream";
 import { storeFetchedAgentDetail } from "@/utils/fetched-agent-detail";
 import { formatTimeAgo } from "@/utils/time";
@@ -759,6 +761,10 @@ function BlockedTasks({
   const [, setTasksExpanded] = useCardDisclosure("tasks");
   const expandTasks = useCallback(() => setTasksExpanded(true), [setTasksExpanded]);
   const showTasks = onShowTasks ?? expandTasks;
+  // On a phone a long task name wraps inside the card instead of running off its edge. The Strata
+  // themes keep their own chip.
+  const strata = useIsStrataTheme();
+  const wraps = useIsCompactFormFactor() && !strata;
   return (
     <View style={styles.blocks}>
       <Text style={styles.blocksLabel}>Blocks</Text>
@@ -768,9 +774,8 @@ function BlockedTasks({
           variant="outline"
           size="md"
           leftIcon={ListTodo}
-          // A long task name wraps inside the card instead of running off its edge.
-          style={styles.blockedTask}
-          textStyle={styles.blockedTaskText}
+          style={wraps ? styles.wrappingTask : undefined}
+          textStyle={wraps ? styles.wrappingTaskText : undefined}
           onPress={showTasks}
           accessibilityHint={onShowTasks ? "Opens the thread" : "Opens the Tasks card"}
           testID={`${testIDPrefix}-task-${task.id}`}
@@ -1051,9 +1056,8 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     gap: theme.spacing[1],
   },
-  // The Strata themes keep their own chip.
-  blockedTask: theme.appearance ? { flexShrink: 1, maxWidth: "100%" } : {},
-  blockedTaskText: theme.appearance ? { flexShrink: 1 } : {},
+  wrappingTask: { flexShrink: 1, maxWidth: "100%" },
+  wrappingTaskText: { flexShrink: 1 },
   answered: { paddingTop: theme.spacing[1], alignItems: "flex-start" },
   answeredToggle: { marginLeft: theme.spacing[1] },
   triageRow: { gap: theme.spacing[1], paddingVertical: theme.spacing[2] },

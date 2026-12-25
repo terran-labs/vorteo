@@ -243,7 +243,10 @@ export function ProjectEditSheet({
     void chooseImage();
   }, [chooseImage]);
 
-  const header = useMemo<SheetHeader>(() => ({ title: t("settings.project.edit.title") }), [t]);
+  const header = useMemo<SheetHeader>(
+    () => ({ title: t("settings.project.edit.title"), closeBusy: isSaving }),
+    [isSaving, t],
+  );
 
   const footer = useMemo(
     () => (
