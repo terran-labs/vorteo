@@ -107,6 +107,19 @@
         "autoArchiveAfterMerge": {
           "type": "boolean"
         },
+        "removeMergedWorktrees": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "idleDays": {
+              "type": "number",
+              "minimum": 1
+            }
+          },
+          "additionalProperties": false
+        },
         "threadFolders": {
           "type": "boolean"
         },

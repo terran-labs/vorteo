@@ -5,7 +5,7 @@
 //          [--base origin/main] [--root <directory>] [--no-install]
 // The default location is a sibling of the repository: ../<repo>-<slug>.
 // PASEO_TASK_WORKTREE_ROOT overrides the parent directory.
-import { existsSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import {
   VORTEO_WORKTREE_LOCK_REASON,
@@ -14,6 +14,7 @@ import {
   parseArgs,
   repositoryRoot,
 } from "./lib/delivery-git.mjs";
+import { MADE_BY_THREAD_FILE } from "../packages/server/src/utils/worktree-listing.ts";
 import { isMainModule } from "./is-main-module.mjs";
 import { installDependencies } from "./lib/dependency-cache.mjs";
 
@@ -54,7 +55,7 @@ export function planTaskWorktree({
   return { repository, base, branch: branchName, location };
 }
 
-export function createTaskWorktree(plan, { install = true } = {}) {
+export function createTaskWorktree(plan, { install = true, env = process.env } = {}) {
   if (existsSync(plan.location)) throw new Error(`${plan.location} already exists`);
   const remote = plan.base.includes("/") ? plan.base.split("/")[0] : null;
   if (remote) git(plan.repository, ["fetch", "--quiet", "--prune", remote]);
@@ -71,6 +72,11 @@ export function createTaskWorktree(plan, { install = true } = {}) {
     VORTEO_WORKTREE_LOCK_REASON,
     plan.location,
   ]);
+  // Who made it. A Host removes a merged worktree by itself only when it knows this thread.
+  if (env.PASEO_AGENT_ID) {
+    const gitDir = git(plan.location, ["rev-parse", "--absolute-git-dir"]);
+    writeFileSync(path.join(gitDir, MADE_BY_THREAD_FILE), `${env.PASEO_AGENT_ID}\n`);
+  }
   if (install && existsSync(path.join(plan.location, "package-lock.json"))) {
     // Each worktree owns its dependencies; a shared install writes through to other checkouts.
     // A copy-on-write clone of a cached install gives the same isolation without the disk cost.

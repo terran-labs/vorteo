@@ -537,6 +537,16 @@ function resolveUsageEnabled(persisted: ReturnType<typeof loadPersistedConfig>):
   return persisted.daemon?.usage?.enabled !== false;
 }
 
+const DEFAULT_WORKTREE_IDLE_DAYS = 7;
+
+/** Idle days before a merged worktree is removed, or null unless the configuration turns it on. */
+function resolveMergedWorktreeIdleDays(
+  persisted: ReturnType<typeof loadPersistedConfig>,
+): number | null {
+  const setting = persisted.daemon?.removeMergedWorktrees;
+  return setting?.enabled === true ? (setting.idleDays ?? DEFAULT_WORKTREE_IDLE_DAYS) : null;
+}
+
 /** The Host files threads in folders unless its configuration says `false`. */
 function resolveThreadFolders(persisted: ReturnType<typeof loadPersistedConfig>): boolean {
   return persisted.daemon?.threadFolders !== false;
@@ -601,6 +611,7 @@ function resolveStaticLoadConfigSettings(
     usageEnabled: resolveUsageEnabled(persisted),
     browserToolsEnabled: resolveBrowserToolsEnabled(persisted),
     autoArchiveAfterMerge: persisted.daemon?.autoArchiveAfterMerge ?? false,
+    mergedWorktreeIdleDays: resolveMergedWorktreeIdleDays(persisted),
     threadFolders: resolveThreadFolders(persisted),
     graphRuns: resolveGraphRuns(persisted),
     finishedHelperQuietHours: resolveFinishedHelperQuietHours(persisted),
@@ -634,6 +645,7 @@ export type ResolvedDaemonSettings = Pick<
   | "browserToolsEnabled"
   | "git"
   | "autoArchiveAfterMerge"
+  | "mergedWorktreeIdleDays"
   | "threadFolders"
   | "graphRuns"
   | "finishedHelperQuietHours"

@@ -341,6 +341,25 @@ test.each([
   },
 );
 
+test("merged worktrees are removed only when the configuration turns it on", async () => {
+  const paseoHome = await mkdtemp(path.join(os.tmpdir(), "paseo-config-merged-worktrees-"));
+  roots.push(paseoHome);
+  const persisted = loadPersistedConfig(paseoHome);
+  const idleDays = (removeMergedWorktrees?: { enabled?: boolean; idleDays?: number }) => {
+    const { daemon } = PersistedConfigSchema.parse({ daemon: { removeMergedWorktrees } });
+    return resolveConfigFromPersisted(
+      paseoHome,
+      { ...persisted, daemon: { ...persisted.daemon, ...daemon } },
+      { env: { PASEO_PASSWORD: "synthetic-audit-password" } },
+    ).mergedWorktreeIdleDays;
+  };
+  expect(idleDays()).toBeNull();
+  expect(idleDays({ idleDays: 3 })).toBeNull();
+  expect(idleDays({ enabled: true })).toBe(7);
+  expect(idleDays({ enabled: true, idleDays: 30 })).toBe(30);
+  expect(() => idleDays({ enabled: true, idleDays: 0 })).toThrow();
+});
+
 test("the Host files threads unless daemon.threadFolders is false", async () => {
   const paseoHome = await mkdtemp(path.join(os.tmpdir(), "paseo-config-thread-folders-"));
   roots.push(paseoHome);
