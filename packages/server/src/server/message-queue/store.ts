@@ -459,6 +459,19 @@ export class MessageQueueStore {
     });
   }
 
+  /** Whether a pause, a restart hold or a profile switch saved since the claim now forbids it. */
+  canStillDeliver(agentId: string): Promise<boolean> {
+    return this.serial(agentId, async () => {
+      const { snapshot, restartContinuation } = await this.load(agentId);
+      return !(
+        restartContinuation?.phase === "held" ||
+        snapshot.pendingProfileSwitch ||
+        snapshot.paused ||
+        snapshot.deliveryError
+      );
+    });
+  }
+
   // Only the admission owner may release an attempt, and only before invoking
   // the provider. Recovery never calls this method.
   release(agentId: string, claimed: QueueItem): Promise<QueueSnapshot> {
@@ -471,6 +484,31 @@ export class MessageQueueStore {
         item.delivery.attemptId === claimed.delivery.attemptId;
       if (!item || !isCurrent)
         throw new QueueStoreError("delivery_conflict", "The delivery claim is no longer current.");
+      item.delivery = { status: "queued" };
+      item.revision += 1;
+      record.snapshot.revision += 1;
+      await this.commit(record);
+      return record.snapshot;
+    });
+  }
+
+  /**
+   * Returns a claimed message the provider gave back unread to the queue, in place. Unlike
+   * `release` this also takes an attempt already marked uncertain, since the provider's own
+   * word that it withdrew the message settles the doubt. Null when the attempt is not current.
+   */
+  requeueWithdrawn(input: {
+    agentId: string;
+    messageId: string;
+    attemptId: string;
+  }): Promise<QueueSnapshot | null> {
+    return this.serial(input.agentId, async () => {
+      const record = await this.load(input.agentId);
+      const item = record.snapshot.items.find((candidate) => candidate.id === input.messageId);
+      if (!item) return null;
+      const { delivery } = item;
+      if (delivery.status !== "dispatching" && delivery.status !== "uncertain") return null;
+      if (delivery.attemptId !== input.attemptId) return null;
       item.delivery = { status: "queued" };
       item.revision += 1;
       record.snapshot.revision += 1;

@@ -20,6 +20,7 @@ import {
   UNCONFIRMED_DELIVERY_REASON,
 } from "./store.js";
 import {
+  JOIN_REPORT_GRACE_MS,
   QueueDeliveryWorker,
   UNCONFIRMED_DELIVERY_BOUND_MS,
   type QueueDeliveryPort,
@@ -926,7 +927,7 @@ it("reports failure when requeueQuotaRejected refuses at the 100-item capacity",
   }
 });
 
-it("hands an answer at the front of the queue to the running turn, once", async () => {
+it("keeps an answer handed to the running turn claimed until the provider reports on it", async () => {
   const root = await mkdtemp(join(tmpdir(), "paseo-delivery-join-"));
   try {
     const store = new MessageQueueStore(root);
@@ -942,27 +943,40 @@ it("hands an answer at the front of the queue to the running turn, once", async 
       (await store.read("agent")).items.map((item) => [item.id, item.delivery.status]);
     await add("earlier");
     await add("answer");
-    const outcomes: Array<{ turnId: string } | null | Error> = [null, { turnId: "running" }];
+    const outcomes: Array<{ turnId: string } | null | Error> = [null];
     const joined: string[] = [];
     const started: string[] = [];
-    const worker = new QueueDeliveryWorker(store, {
-      load: async (item) => item.text,
-      // The turn is running, so ordinary delivery starts nothing.
-      prepare: async () => false,
-      start: (_agentId, item) => {
-        started.push(item.id);
-        return null;
+    let clock = 1_000_000;
+    let turnRunning = true;
+    let pauseWhileLoading = false;
+    const worker = new QueueDeliveryWorker(
+      store,
+      {
+        load: async (item) => {
+          if (pauseWhileLoading) await store.pause("agent");
+          return item.text;
+        },
+        // The turn is running, so ordinary delivery starts nothing.
+        prepare: async () => false,
+        start: (_agentId, item) => {
+          started.push(item.id);
+          return null;
+        },
+        canJoin: () => true,
+        turnRunning: () => turnRunning,
+        join: async (_agentId, item) => {
+          joined.push(item.id);
+          // A planned null is a refusal; with nothing planned the turn takes the message.
+          const planned = outcomes.shift();
+          const outcome = planned === undefined ? { turnId: "running" } : planned;
+          if (outcome instanceof Error) throw outcome;
+          return outcome;
+        },
+        changed: () => {},
+        failed: () => {},
       },
-      canJoin: () => true,
-      join: async (_agentId, item) => {
-        joined.push(item.id);
-        const outcome = outcomes.shift() ?? null;
-        if (outcome instanceof Error) throw outcome;
-        return outcome;
-      },
-      changed: () => {},
-      failed: () => {},
-    });
+      () => clock,
+    );
 
     // A message queued earlier keeps its turn: the answer behind it is not handed over.
     expect(await worker.joinRunningTurn("agent", "answer")).toBe(false);
@@ -978,8 +992,33 @@ it("hands an answer at the front of the queue to the running turn, once", async 
     expect(await worker.joinRunningTurn("agent", "answer")).toBe(false);
     expect(await queue()).toEqual([["answer", "queued"]]);
 
-    // Taken: accepted through the store.
+    // A pause that lands after the claim takes it back before the provider is asked.
+    pauseWhileLoading = true;
+    expect(await worker.joinRunningTurn("agent", "answer")).toBe(false);
+    expect(joined).toEqual(["answer"]);
+    expect(await queue()).toEqual([["answer", "queued"]]);
+    pauseWhileLoading = false;
+    const paused = await store.read("agent");
+    await store.mutate("agent", {
+      kind: "pause",
+      operationId: "resume",
+      paused: false,
+      expectedRevision: paused.revision,
+    });
+
+    // Handed over is not delivered: the item stays claimed and nothing is recorded.
     expect(await worker.joinRunningTurn("agent", "answer")).toBe(true);
+    expect(await queue()).toEqual([["answer", "dispatching"]]);
+    expect(await store.acceptedHistory("agent")).toEqual([]);
+    // Taken back unread, as when the owner stops the turn: queued again, where it was.
+    await worker.steerSettled("agent", "answer", "withdrawn");
+    expect(await queue()).toEqual([["answer", "queued"]]);
+
+    // Handed over again, and delivered only when the model has started it.
+    expect(await worker.joinRunningTurn("agent", "answer")).toBe(true);
+    await worker.steerSettled("agent", "someone-else", "started");
+    expect(await queue()).toEqual([["answer", "dispatching"]]);
+    await worker.steerSettled("agent", "answer", "started");
     expect(await queue()).toEqual([]);
     expect((await store.acceptedHistory("agent")).map((entry) => entry.item.id)).toEqual([
       "answer",
@@ -987,16 +1026,31 @@ it("hands an answer at the front of the queue to the running turn, once", async 
     // A repeat of the same answer is a no-op, so the thread never receives it twice.
     await add("answer");
     expect(await worker.joinRunningTurn("agent", "answer")).toBe(false);
-    expect(joined).toEqual(["answer", "answer"]);
+    expect(joined).toEqual(["answer", "answer", "answer"]);
 
-    // A failure after the provider was asked is left uncertain for the existing history
-    // check; it is never handed over a second time.
+    // The turn ends with no report: after a short wait the attempt is left uncertain for the
+    // existing history check, and is never handed over a second time.
+    await add("unreported");
+    expect(await worker.joinRunningTurn("agent", "unreported")).toBe(true);
+    turnRunning = false;
+    await worker.wake("agent");
+    expect(await queue()).toEqual([["unreported", "dispatching"]]);
+    clock += JOIN_REPORT_GRACE_MS + 1;
+    await worker.wake("agent");
+    expect(await queue()).toEqual([["unreported", "uncertain"]]);
+    expect(await worker.joinRunningTurn("agent", "unreported")).toBe(false);
+    // A late report from the provider still settles it.
+    await worker.steerSettled("agent", "unreported", "started");
+    expect(await queue()).toEqual([]);
+
+    // A failure after the provider was asked is uncertain at once.
+    turnRunning = true;
     await add("second-answer");
     outcomes.push(new Error("connection lost"));
     expect(await worker.joinRunningTurn("agent", "second-answer")).toBe(false);
     expect(await queue()).toEqual([["second-answer", "uncertain"]]);
     expect(await worker.joinRunningTurn("agent", "second-answer")).toBe(false);
-    expect(joined).toEqual(["answer", "answer", "second-answer"]);
+    expect(joined).toEqual(["answer", "answer", "answer", "unreported", "second-answer"]);
     expect(started).toEqual([]);
     worker.close();
   } finally {

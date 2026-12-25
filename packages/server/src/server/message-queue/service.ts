@@ -174,6 +174,11 @@ export class MessageQueueService {
     void this.delivery?.joinRunningTurn(agentId, messageId);
   }
 
+  /** The provider's report on a message that was handed to a running turn. */
+  steerSettled(agentId: string, clientMessageId: string, outcome: "started" | "withdrawn"): void {
+    void this.delivery?.steerSettled(agentId, clientMessageId, outcome);
+  }
+
   /**
    * Queue a message from the owner that did not come through the composer, such as
    * preview feedback. The caller's stable ID makes a retry enqueue at most once.
@@ -211,8 +216,9 @@ export class MessageQueueService {
       return;
 
     const snapshot = await this.read(agentId);
-    // Existing queued work already supplies continuation. User-paused queues stay paused.
-    if (snapshot.paused || snapshot.items.length) return;
+    // Existing queued work already supplies continuation. User-paused queues stay paused. A
+    // message already handed to the running turn is not waiting work and resumes nothing.
+    if (snapshot.paused || snapshot.items.some((item) => item.delivery.status === "queued")) return;
     const id = `restart-${requestId}-${agentId}`;
     await this.mutate(agentId, {
       kind: "enqueue",
@@ -276,7 +282,7 @@ export class MessageQueueService {
     interrupted: "turn" | "background" = "turn",
   ): Promise<void> {
     const snapshot = await this.read(agentId);
-    if (snapshot.paused || snapshot.items.length) return;
+    if (snapshot.paused || snapshot.items.some((item) => item.delivery.status === "queued")) return;
     const id = `session-host-${cause}-${agentId}`;
     await this.mutate(agentId, {
       kind: "enqueue",

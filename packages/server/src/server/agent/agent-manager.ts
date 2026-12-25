@@ -659,6 +659,12 @@ export class RestartInterruptionError extends Error {
   }
 }
 
+export type SteerSettledListener = (
+  agentId: string,
+  clientMessageId: string,
+  outcome: "started" | "withdrawn",
+) => void;
+
 /** The steer was refused before the provider could hold the message. */
 export class SteerNotAdmittedError extends Error {
   constructor() {
@@ -3348,6 +3354,7 @@ export class AgentManager {
   private ownerCommandRecords: OwnerCommandRecords | null = null;
   private onAgentArchived?: AgentArchivedCallback;
   private onWorkspaceStateMayHaveChanged?: (params: { cwd: string }) => void;
+  private readonly steerSettledListeners = new Set<SteerSettledListener>();
   private messageQueueControl:
     | (Pick<
         MessageQueueService,
@@ -3377,6 +3384,7 @@ export class AgentManager {
             | "queueUsageLimitContinuation"
             | "read"
             | "hasPendingItems"
+            | "steerSettled"
           >
         >)
     | null = null;
@@ -3827,6 +3835,7 @@ export class AgentManager {
           | "queueUsageLimitContinuation"
           | "read"
           | "hasPendingItems"
+          | "steerSettled"
         >
       >,
   ): void {
@@ -15045,6 +15054,79 @@ export class AgentManager {
     };
   }
 
+  /**
+   * Whether a queued answer may be handed to this thread's running turn. Only a session that
+   * reports what became of a steered message qualifies: its acknowledgement alone proves nothing.
+   */
+  canJoinQueuedAnswer(agentId: string): boolean {
+    const session = this.getAgent(agentId)?.session;
+    return (
+      session?.steerActiveTurn !== undefined &&
+      session.reportsSteerSettlement === true &&
+      session.ambiguousSteerAcknowledgement !== true &&
+      !this.isRestartDraining() &&
+      this.hasInFlightRun(agentId)
+    );
+  }
+
+  /**
+   * Hands a queued answer to the running turn without ending or replacing it. Null means the
+   * provider was never given the message, so the queue may release its claim; a throw means it
+   * may hold it. A result is a hand-over, not delivery: the session's `steer_settled` event
+   * says whether the model started the message or the provider gave it back.
+   */
+  async joinQueuedAnswer(
+    agentId: string,
+    prompt: AgentPromptInput,
+    item: QueueItem,
+    clientMessageId: string,
+    stillAllowed: () => boolean,
+  ): Promise<{ turnId: string } | null> {
+    if (!this.canJoinQueuedAnswer(agentId)) return null;
+    const agent = this.requireSessionAgent(agentId);
+    const turnId = agent.activeForegroundTurnId ?? agent.activeTurnId;
+    if (!turnId) return null;
+    const options = { clientMessageId, queuedMessage: item };
+    let handed = false;
+    try {
+      // Everything ordinary delivery would refuse is refused here, before the provider is asked.
+      this.assertQuotaNotPaused(agentId);
+      this.assertHeldTurnAllowed(agentId, options, "check");
+      agent.session.assertPromptFits?.(prompt, options);
+      const admission = await this.runSteerAdmission(agent, turnId, async () => {
+        // A pause, a restart hold or a Stop can begin while the admission waited its turn.
+        if (!stillAllowed() || this.isRestartDraining()) return { status: "unavailable" as const };
+        const handOff = this.handOff(agentId, prompt, options);
+        handed = true;
+        const result = await agent.session.steerActiveTurn!(handOff.prompt, {
+          ...handOff.options,
+          expectedTurnId: turnId,
+          reportSettlement: true,
+        });
+        if (result.status !== "accepted") {
+          handOff.declined();
+          return result;
+        }
+        handOff.accepted();
+        await this.recordAcceptedSteer(
+          agent,
+          prompt,
+          clientMessageId,
+          turnId,
+          result.providerMessageId,
+          undefined,
+          undefined,
+          handOff.delivered,
+        );
+        return result;
+      });
+      return admission.status === "accepted" ? { turnId } : null;
+    } catch (error) {
+      if (!handed) return null;
+      throw error;
+    }
+  }
+
   private assertSteerAdmissionOwnsTurn(agent: ActiveManagedAgent, expectedTurnId: string): void {
     if (agent.activeTurnId !== expectedTurnId) {
       throw new SteerNotAdmittedError();
@@ -16806,7 +16888,36 @@ export class AgentManager {
     return this.providerSubagents.apply(agent.id, provider, event);
   }
 
+  /**
+   * Observe what became of a steered message whose sender asked for a `steer_settled` report.
+   * Listeners are called as soon as the session reports it, ahead of the turn's own events.
+   */
+  onSteerSettled(listener: SteerSettledListener): () => void {
+    this.steerSettledListeners.add(listener);
+    return () => this.steerSettledListeners.delete(listener);
+  }
+
+  private notifySteerSettled(
+    agentId: string,
+    event: Extract<AgentStreamEvent, { type: "steer_settled" }>,
+  ): void {
+    this.messageQueueControl?.steerSettled?.(agentId, event.clientMessageId, event.outcome);
+    for (const listener of this.steerSettledListeners) {
+      try {
+        listener(agentId, event.clientMessageId, event.outcome);
+      } catch (error) {
+        this.logger.warn({ err: error, agentId }, "A steer settlement listener failed");
+      }
+    }
+  }
+
   private enqueueSessionEvent(agentId: string, event: AgentStreamEvent): void {
+    // Not held behind a steer admission or a starting turn: the sender must hear this even when
+    // the turn it belongs to has already been finalized, as after Stop.
+    if (event.type === "steer_settled") {
+      this.notifySteerSettled(agentId, event);
+      return;
+    }
     const privateAcceptance = this.isPrivateFactoryAcceptance(agentId);
     this.logger.trace(
       {
