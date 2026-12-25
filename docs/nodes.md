@@ -524,7 +524,7 @@ Every exec submission/completion/cancel, filesystem op, transfer init/commit, pe
 }
 ```
 
-- **Signature Verification:** `ECDSA-P256-SHA256` over domain-separated digest `SHA-256("vorteo-node-audit-v1\x00" || rawRecord)`. Transmitting canonical UTF-8 `rawRecord` avoids IEEE-754 float64 precision loss on 64-bit nanosecond timestamps in Node.js witnesses.
+- **Signature Verification:** `ECDSA-P256-SHA256` over domain-separated digest `SHA-256("vorteo-node-audit-v1\x00" || rawRecord)`. Transmitting canonical UTF-8 `rawRecord` avoids IEEE-754 float64 precision loss on 64-bit nanosecond timestamps in Node.js witnesses. Verification uses the stored bytes of each record, because Nodes up to `26.12.25-beta.27` could sign text cut inside a character as the escape `\ufffd`, which reads back as different bytes.
 - **Audit Modes (`--audit-mode`):**
   - `buffered` (default): Appends signed entries locally and reconciles asynchronously with linked Host witnesses.
   - `strict`: **Log-before-mutate**, blocks command execution, filesystem writes/deletes, and transfer commits if durable audit logging or witness acknowledgement fails.

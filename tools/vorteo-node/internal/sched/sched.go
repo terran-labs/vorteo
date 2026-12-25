@@ -675,7 +675,7 @@ func (s *Scheduler) LocalJobs() []LocalJobSummary {
 		cmd := strings.TrimSpace(j.req.Command)
 		j.mu.Unlock()
 		if len(cmd) > 80 {
-			cmd = cmd[:77] + "..."
+			cmd = strings.ToValidUTF8(cmd[:77], "") + "..."
 		}
 		return LocalJobSummary{
 			JobID:      snap.JobID,
@@ -862,7 +862,7 @@ func (s *Scheduler) Submit(access profile.AccessContext, req protocol.ExecStartR
 		cmdSummary = strings.Join(req.Argv, " ")
 	}
 	if len(cmdSummary) > 240 {
-		cmdSummary = cmdSummary[:240] + "..."
+		cmdSummary = strings.ToValidUTF8(cmdSummary[:240], "") + "..."
 	}
 	cmdHash := sha256.Sum256([]byte(cmdSummary))
 	submitMeta := map[string]string{
