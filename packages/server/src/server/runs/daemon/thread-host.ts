@@ -46,6 +46,24 @@ async function sayingNoRoom<T>(work: () => Promise<T>): Promise<T> {
   }
 }
 
+/**
+ * Stops waiting once the signal aborts. A provider may never finish opening a session, and a Stop
+ * must not wait for that. The work itself goes on, so it has to heed the signal too.
+ */
+async function untilAborted<T>(signal: AbortSignal, work: () => Promise<T>): Promise<T> {
+  signal.throwIfAborted();
+  let abort!: () => void;
+  const aborted = new Promise<never>((_resolve, reject) => {
+    abort = () => reject(signal.reason);
+    signal.addEventListener("abort", abort, { once: true });
+  });
+  try {
+    return await Promise.race([work(), aborted]);
+  } finally {
+    signal.removeEventListener("abort", abort);
+  }
+}
+
 function hasLabels(record: StoredAgentRecord, labels: Record<string, string>): boolean {
   return Object.entries(labels).every(([name, value]) => record.labels[name] === value);
 }
@@ -178,7 +196,10 @@ export function createThreadHost({
       });
     },
 
-    deliver: (message, signal) => sayingNoRoom(() => send(message, signal)),
+    // What is left of a delivery that was called off starts no turn: the reservation checks the
+    // same signal.
+    deliver: (message, signal) =>
+      sayingNoRoom(() => untilAborted(signal, () => send(message, signal))),
 
     async stopTurn(agentId) {
       const record = await agentStorage.get(agentId);

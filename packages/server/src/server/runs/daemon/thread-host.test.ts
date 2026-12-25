@@ -167,7 +167,19 @@ async function startStep(options: Parameters<typeof setup>[0]) {
   await port.start(STEP);
   await untilAtRest();
   expect(prompts).toHaveLength(1);
-  return { agentManager, clock, deliveries, fireNext, prompts, troubles, untilAtRest };
+  const stop = () =>
+    port.stop({ ...STEP, why: "stop", link: { kind: "thread" as const, agentId } });
+  return {
+    agentId,
+    agentManager,
+    clock,
+    deliveries,
+    fireNext,
+    prompts,
+    stop,
+    troubles,
+    untilAtRest,
+  };
 }
 
 it("gives a reminder once a session the provider found stale is reopened", async () => {
@@ -209,6 +221,56 @@ it.each([
     expect(step.troubles).toEqual([]);
   },
 );
+
+/** False when it still waits after three seconds. */
+function endsSoon(work: Promise<unknown> | undefined): Promise<boolean> {
+  const ended = Promise.resolve(work).then(
+    () => true,
+    () => true,
+  );
+  return Promise.race([
+    ended,
+    new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 3_000)),
+  ]);
+}
+
+it.each([
+  { when: "its plugin was reloaded", staleStart: undefined, isPausedFirst: false },
+  { when: "the provider found it stale", staleStart: 2, isPausedFirst: false },
+  // The next reminder then waits for the same reopening before it can load the thread.
+  { when: "it was stale before a pause and Resume", staleStart: 2, isPausedFirst: true },
+])("stops at once while a session is reopened because $when", async (row) => {
+  const reopening = Promise.withResolvers<void>();
+  const reopened = Promise.withResolvers<void>();
+  const step = await startStep({
+    staleStart: row.staleStart,
+    beforeReopen() {
+      reopening.resolve();
+      return reopened.promise;
+    },
+  });
+  // The cleanup waits for the reopening, also when an expectation fails.
+  onTestFinished(() => reopened.resolve());
+  if (!row.staleStart) step.agentManager.invalidatePluginSessions();
+  step.fireNext();
+  await reopening.promise;
+  if (row.isPausedFirst) {
+    step.clock.setPaused("run-1", true);
+    expect(await endsSoon(step.deliveries.at(-1))).toBe(true);
+    step.clock.setPaused("run-1", false);
+    await step.untilAtRest();
+    step.fireNext();
+    await vi.waitFor(() => expect(step.deliveries).toHaveLength(3));
+  }
+  expect(await endsSoon(step.stop())).toBe(true);
+
+  reopened.resolve();
+  await vi.waitFor(() => expect(step.agentManager.getAgent(step.agentId)).not.toBeNull());
+  // A turn that still got through would begin in the background.
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  expect(step.prompts).toHaveLength(1);
+  expect(step.troubles).toEqual([]);
+});
 
 it("still sees a manual stop the daemon wrote down once the thread is unloaded", async () => {
   const { agentManager, agentId, host } = await setup({
