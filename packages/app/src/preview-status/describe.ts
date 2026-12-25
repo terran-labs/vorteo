@@ -137,6 +137,8 @@ function stoppedLine(
  * preview that is ready, or one the broker checked after the outcome, shows the broker's state.
  * A stop's outcome instead gives way once the preview and its server have both stopped, since
  * a failed stop matters most while the preview still runs.
+ * A delete's outcome is told where it was pressed. Here it would read as a failed start, with
+ * a Retry that starts the preview, so the broker's own state shows instead.
  */
 function currentRestart(
   preview: WorkspaceScriptPreview,
@@ -146,6 +148,7 @@ function currentRestart(
   if (!restart) return null;
   // A stop in flight shows until the broker reports the preview stopped.
   if (restart.status === "stopping") return preview.state === "stopped" ? null : restart;
+  if (restart.mode === "retire") return null;
   const checked = preview.checkedAt ? Date.parse(preview.checkedAt) : Number.NaN;
   const at = Date.parse(restart.at);
   const checkedSince = !Number.isNaN(checked) && !Number.isNaN(at) && checked > at;
