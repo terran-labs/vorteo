@@ -222,10 +222,11 @@ export function useMoveProjects(
   const storable = canStoreFolders(sync);
   const live = useMemo(() => {
     if (!storable) return [];
-    const ready = machines.filter(
-      ({ loaded, serverId }) => loaded && Object.hasOwn(tree.treeSetup, serverId),
+    // Every loaded machine takes part in the plan, because a project's key can depend on them all.
+    const loaded = machines.filter((machine) => machine.loaded);
+    return planMove({ machines: loaded, tree, archived: [] }).outcomes.filter(({ project }) =>
+      Object.hasOwn(tree.treeSetup, project.serverId),
     );
-    return planMove({ machines: ready, tree, archived: [] }).outcomes;
   }, [machines, storable, tree]);
 
   const move = useCallback(async () => {
