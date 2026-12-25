@@ -174,6 +174,24 @@ $PASEO_HOME/runs/<runId>/steps/<place>/<attempt>/   files a step leaves behind
 - **The command check reads the account's settings as they are now**, not as they were when the starting thread's session began. A thread whose tools were taken away, then given back in settings without the thread being started again, counts as free to run commands while its session may still be narrowed. For the drills, start from a fresh thread.
 - **A shutdown in the middle of a stop leaves that stop to the next daemon.** The start it waits for never answers once the ports are closed, so the stop is made again from the record after the restart.
 
+## Practice mode for Factory
+
+**Status: being built. Nothing is connected to Factory yet.** Practice mode will follow Lean Factory's real issues through a saved graph, and show whether the graph would have taken the same steps. It starts no thread, claims nothing and opens no pull request. Only once 20 issues in a row match does Factory's issue path move onto the engine.
+
+| Part            | File                                 | What it does                                                                     |
+| --------------- | ------------------------------------ | -------------------------------------------------------------------------------- |
+| One-issue graph | `factory/lean/practice/one-issue.ts` | `factory-one-issue`: Factory's path for one issue, from its plan to its merge    |
+| Sighting        | `factory/lean/practice/sighting.ts`  | Copies what Factory had in front of it at one moment                             |
+| Evidence        | `factory/lean/practice/evidence.ts`  | Tells from plans, commits, verdicts and merges which steps Factory did           |
+| Position        | `factory/lean/practice/position.ts`  | Says which steps the graph may be at while Factory has the issue at a stage      |
+| Following       | `runs/practice/follow.ts`            | Takes each step into a run's record, or says where the graph wanted another step |
+
+- **The graph can be saved and not started.** The daemon knows its six action names, so the save checks accept them. No doer exists for an action, so starting a run is refused and names the steps.
+- **One Repeat holds every reason to go back** from Build to Merge. A Repeat inside another counts afresh when the outer one starts again, while Factory counts send-backs over the whole life of an issue. "Sent back too often" is therefore an outcome that Factory reports.
+- **Factory's own stage is never evidence.** What was done is read from what it left behind. The stage is used once, for a second comparison: is the graph waiting for the same thing as Factory?
+- **What cannot be seen is marked.** Factory writes down no result for its complete set of checks, so a pass is inferred from the step that needs it. The review of changed tests exists only in the graph, which passes that step by itself.
+- **Factory has no limit on repairs that we found.** The graph asks you after 30 rounds, and that difference is intended.
+
 ## Drills still to run
 
 None of these has run on an installed daemon. Each needs `daemon.graphRuns` on and a restart.
