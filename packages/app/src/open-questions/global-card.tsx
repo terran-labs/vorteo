@@ -1,6 +1,6 @@
 import { router } from "expo-router";
 import { ArrowUpRight, Maximize2 } from "lucide-react-native";
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Text, View, type GestureResponderEvent } from "react-native";
 import { useVortonTouch } from "@/vorton-touch";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
@@ -32,12 +32,14 @@ import { ExpandedOpenQuestionsModal, type ExpandedQuestionEntry } from "./expand
 import { clearQuestionFocusRequest, useQuestionFocusRequest } from "./focus-request";
 import { ApprovalItem } from "./approval-item";
 import {
+  buildGlobalQuestionList,
   collectGlobalOpenQuestions,
   collectThreadApprovals,
   collectThreadQuestions,
-  globalOpenQuestionCount,
-  selectNextGlobalQuestionTarget,
-  type NextGlobalQuestionTarget,
+  globalListSummary,
+  type GlobalListItem,
+  type GlobalOpenQuestion,
+  type StandaloneQuestionItem,
   type QuestionHostInput,
   type ThreadApproval,
   type ThreadQuestions,
@@ -64,13 +66,7 @@ const ThemedSpinner = withUnistyles(LoadingSpinner);
  * 1-click quick pill rendered as a DOM sibling (never nested inside another button).
  * Jumps directly to the oldest-waiting FIFO question thread and opens its thread question card.
  */
-function SidebarNextQuestionPill({
-  target,
-  onPress,
-}: {
-  target: NextGlobalQuestionTarget;
-  onPress: () => void;
-}) {
+function SidebarNextQuestionPill({ target, onPress }: { target: NextTarget; onPress: () => void }) {
   const handlePress = useCallback(
     (event: GestureResponderEvent) => {
       event.stopPropagation?.();
@@ -78,7 +74,7 @@ function SidebarNextQuestionPill({
     },
     [onPress],
   );
-  const label = target.kind === "question" ? "Open next question" : "Open next approval";
+  const { label } = target;
   const pillStyle = useMemo(() => [styles.nextQuestionPill, styles.nextQuestionPillHoverable], []);
   return (
     <Tooltip enabledOnDesktop enabledOnMobile={false}>
@@ -87,7 +83,7 @@ function SidebarNextQuestionPill({
           onPress={handlePress}
           style={pillStyle}
           accessibilityRole="button"
-          accessibilityLabel={`${label}: ${target.threadTitle}`}
+          accessibilityLabel={`${label}: ${target.title}`}
           testID="global-open-questions-next"
         >
           <Text style={styles.nextQuestionPillText} numberOfLines={1}>
@@ -101,7 +97,7 @@ function SidebarNextQuestionPill({
         </PressHighlight>
       </TooltipTrigger>
       <TooltipContent side="top" offset={6}>
-        <TooltipText label={label} description={`${target.threadTitle} — ${target.summary}`} />
+        <TooltipText label={label} description={target.description} />
       </TooltipContent>
     </Tooltip>
   );
@@ -260,22 +256,23 @@ function ModalQuestionContext({
 }
 
 /**
- * Every waiting question, oldest first across threads, and the waiting approvals, as the
- * All open questions modal and the full-page view show them.
+ * Everything waiting for the owner, in the one order every surface uses, as the All open
+ * questions modal and the full-page view show it.
  */
 export function useGlobalOpenQuestionsFeed(onBeforeNavigate?: () => void): OpenQuestionsFeed {
   const threads = useThreadQuestions();
   const approvals = useThreadApprovals();
   const beforeNavigate = useCallback(() => onBeforeNavigate?.(), [onBeforeNavigate]);
-  return useOpenQuestionEntries(threads, approvals, beforeNavigate);
+  const { entries, overlay } = useGlobalQuestionList(threads, approvals, beforeNavigate);
+  return { entries, approvals, leadingContent: overlay, leadingCount: 0 };
 }
 
 interface OpenQuestionsFeed {
+  /** Every member of the list: thread questions and what waits beside them. */
   entries: ExpandedQuestionEntry[];
   approvals: ThreadApproval[];
-  /** What the view lists above the questions: a waiting update, system items, then approvals. */
+  /** Dialogs the list's members open; nothing is listed here. */
   leadingContent: ReactNode;
-  /** How many of those wait for the owner; an install in progress is listed but not counted. */
   leadingCount: number;
 }
 
@@ -284,17 +281,177 @@ function updateFailed(update: InstallationUpdateState | null): boolean {
   return update?.entry.kind === "notice" && update.entry.upgrade.status === "failed";
 }
 
-function useOpenQuestionEntries(
+const INSTALLATION_UPDATE_KEY = "installation:update";
+const NO_TASKS: readonly never[] = [];
+
+/** What a member that no thread asked draws in each place, and what opening it does. */
+interface StandaloneView {
+  item: StandaloneQuestionItem;
+  /** Its card in the full view. */
+  body: ReactNode;
+  /** The short tag on its thumbnail, where a question says what kind of answer it takes. */
+  tag: string;
+  /** Its row in the sidebar section. */
+  row: ReactNode;
+  /** What Next does when this is the first member. */
+  open: () => void;
+}
+
+/** What Next opens: the first member of the list. */
+interface NextTarget {
+  label: string;
+  title: string;
+  description: string;
+  open: () => void;
+}
+
+/**
+ * The thumbnail bar, pager, search and filters read a question, so a member that is not one
+ * carries a stand-in that says the same thing. It is never sent anywhere.
+ */
+function standInQuestion(item: StandaloneQuestionItem): AgentQuestion {
+  return {
+    id: item.key,
+    question: item.title,
+    why: item.title,
+    recommendedDefault: item.title,
+    askedAt: new Date(0).toISOString(),
+    askedBy: "installation",
+    status: "open",
+  };
+}
+
+function openQuestionInThread(entry: GlobalOpenQuestion, beforeNavigate: () => void): void {
+  onGoToThreadFromGlobal();
+  beforeNavigate();
+  openConversationTarget(
+    {
+      serverId: entry.thread.serverId,
+      agentId: entry.thread.agentId,
+      kind: "question",
+      id: entry.question.id,
+      seq: entry.question.askedSeq ?? null,
+      epoch: entry.question.askedEpoch ?? null,
+    },
+    navigateToAgent,
+  );
+}
+
+function openApprovalInThread(approval: ThreadApproval, beforeNavigate: () => void): void {
+  // Request metadata is untyped; only a real position is passed on.
+  const askedSeq = approval.request.metadata?.askedSeq;
+  const askedEpoch = approval.request.metadata?.askedEpoch;
+  onGoToThreadFromGlobal();
+  beforeNavigate();
+  openConversationTarget(
+    {
+      serverId: approval.serverId,
+      agentId: approval.agentId,
+      kind: "permission",
+      id: approval.request.id,
+      seq: typeof askedSeq === "number" ? askedSeq : null,
+      epoch: typeof askedEpoch === "string" ? askedEpoch : null,
+    },
+    navigateToAgent,
+  );
+}
+
+/**
+ * The global Questions list with what each member draws: built once from the shared model, so
+ * the sidebar section, the full view and Next cannot hold different members.
+ *
+ * `openAt` opens the full view on a member; the full view itself has no use for it.
+ */
+function useGlobalQuestionList(
   threads: readonly ThreadQuestions[],
-  approvals: ThreadApproval[],
+  approvals: readonly ThreadApproval[],
   beforeNavigate: () => void,
-): OpenQuestionsFeed {
+  openAt?: (key: string) => void,
+): {
+  list: GlobalListItem[];
+  views: ReadonlyMap<string, StandaloneView>;
+  entries: ExpandedQuestionEntry[];
+  count: number;
+  fault: boolean;
+  next: NextTarget | null;
+  /** The unlock dialog a locked System row opens. */
+  overlay: ReactNode;
+} {
   const update = useInstallationUpdate();
   const system = useSystemRows(update);
   const systemOpen = useOpenSystemRow(system.rows, beforeNavigate);
+  const openSystemRow = systemOpen.open;
+  const questions = useMemo(() => collectGlobalOpenQuestions(threads), [threads]);
+  const openUpdate = useCallback(() => openAt?.(INSTALLATION_UPDATE_KEY), [openAt]);
+  const views = useMemo(() => {
+    const map = new Map<string, StandaloneView>();
+    if (update) {
+      map.set(INSTALLATION_UPDATE_KEY, {
+        item: {
+          key: INSTALLATION_UPDATE_KEY,
+          kind: "update",
+          title: installationUpdateLine(update.entry),
+          fault: updateFailed(update),
+          counts: installationUpdateWaits(update.entry),
+        },
+        body: <InstallationUpdateItem {...update} onBeforeNavigate={beforeNavigate} />,
+        tag: "Update",
+        row: <InstallationUpdateRow entry={update.entry} onOpen={openUpdate} />,
+        open: openUpdate,
+      });
+    }
+    for (const row of system.rows) {
+      const fault = isSystemFaultRow(row);
+      const line = <SystemRowItem row={row} onOpen={openSystemRow} />;
+      map.set(row.key, {
+        item: { key: row.key, kind: "system", title: systemRowLine(row), fault, counts: true },
+        body: line,
+        tag: fault ? "Needs attention" : "System",
+        row: line,
+        open: () => openSystemRow(row),
+      });
+    }
+    approvals.forEach((approval, index) => {
+      const key = `approval:${approval.key}`;
+      const card = (
+        <ArtifactLinkProvider serverId={approval.serverId} agentId={approval.agentId} lazy>
+          <ApprovalItem approval={approval} first={index === 0} onBeforeNavigate={beforeNavigate} />
+        </ArtifactLinkProvider>
+      );
+      map.set(key, {
+        item: { key, kind: "approval", title: approval.threadTitle, fault: false, counts: true },
+        body: card,
+        tag: "Approval",
+        row: card,
+        open: () => openApprovalInThread(approval, beforeNavigate),
+      });
+    });
+    return map;
+  }, [approvals, beforeNavigate, openSystemRow, openUpdate, system.rows, update]);
+  const list = useMemo(
+    () =>
+      buildGlobalQuestionList({
+        questions,
+        standalone: [...views.values()].map((view) => view.item),
+      }),
+    [questions, views],
+  );
   const entries = useMemo<ExpandedQuestionEntry[]>(
     () =>
-      collectGlobalOpenQuestions(threads).map(({ key, thread, question }) => {
+      list.map((member) => {
+        if (member.source === "standalone") {
+          const view = views.get(member.key);
+          return {
+            key: member.key,
+            serverId: "",
+            agentId: "",
+            question: standInQuestion(member.item),
+            tasks: NO_TASKS,
+            readOnly: true,
+            standalone: { body: view?.body ?? null, tag: view?.tag ?? "" },
+          };
+        }
+        const { key, thread, question } = member.entry;
         const origin = [thread.projectLabel, thread.hostLabel].filter(Boolean).join(" · ");
         return {
           key,
@@ -320,49 +477,34 @@ function useOpenQuestionEntries(
           railSubtitle: [thread.threadTitle, thread.projectLabel].filter(Boolean).join(" · "),
         };
       }),
-    [beforeNavigate, threads],
+    [beforeNavigate, list, views],
   );
-  const leadingContent = useMemo(
-    () => (
-      <>
-        {update ? (
-          <View style={styles.modalUpdate}>
-            <InstallationUpdateItem {...update} onBeforeNavigate={beforeNavigate} />
-          </View>
-        ) : null}
-        {system.rows.length > 0 ? (
-          <View style={styles.modalUpdate}>
-            {system.rows.map((row) => (
-              <SystemRowItem key={row.key} row={row} onOpen={systemOpen.open} />
-            ))}
-          </View>
-        ) : null}
-        <OwnerUnlockDialog visible={systemOpen.unlockVisible} onClose={systemOpen.closeUnlock} />
-        {approvals.length > 0 ? (
-          <View style={styles.modalApprovals}>
-            {approvals.map((approval, index) => (
-              <ArtifactLinkProvider
-                key={approval.key}
-                serverId={approval.serverId}
-                agentId={approval.agentId}
-                lazy
-              >
-                <ApprovalItem
-                  approval={approval}
-                  first={index === 0}
-                  onBeforeNavigate={beforeNavigate}
-                />
-              </ArtifactLinkProvider>
-            ))}
-          </View>
-        ) : null}
-      </>
-    ),
-    [approvals, beforeNavigate, system.rows, systemOpen, update],
+  const next = useMemo<NextTarget | null>(() => {
+    const first = list[0];
+    if (!first) return null;
+    if (first.source === "question") {
+      const { thread, question } = first.entry;
+      return {
+        label: "Open next question",
+        title: thread.threadTitle,
+        description: `${thread.threadTitle} — ${question.question}`,
+        open: () => openQuestionInThread(first.entry, beforeNavigate),
+      };
+    }
+    const view = views.get(first.key);
+    if (!view) return null;
+    return {
+      label: first.item.kind === "approval" ? "Open next approval" : "Open next item",
+      title: first.item.title,
+      description: first.item.title,
+      open: view.open,
+    };
+  }, [beforeNavigate, list, views]);
+  const overlay = useMemo(
+    () => <OwnerUnlockDialog visible={systemOpen.unlockVisible} onClose={systemOpen.closeUnlock} />,
+    [systemOpen.closeUnlock, systemOpen.unlockVisible],
   );
-  const leadingCount =
-    approvals.length + system.count + Number(update ? installationUpdateWaits(update.entry) : 0);
-  return { entries, approvals, leadingContent, leadingCount };
+  return { list, views, entries, ...globalListSummary(list), next, overlay };
 }
 
 /** Opens the full-page Open questions view from the modal header. */
@@ -406,11 +548,7 @@ function GlobalOpenQuestionsModal({
     onClose();
     onBeforeNavigate?.();
   }, [onBeforeNavigate, onClose]);
-  const { entries, leadingContent, leadingCount } = useOpenQuestionEntries(
-    threads,
-    approvals,
-    beforeModalNavigate,
-  );
+  const { entries, overlay } = useGlobalQuestionList(threads, approvals, beforeModalNavigate);
   const openFullPage = useCallback(() => {
     beforeModalNavigate();
     router.navigate("/questions");
@@ -425,8 +563,7 @@ function GlobalOpenQuestionsModal({
       onClose={onClose}
       title="All open questions"
       entries={entries}
-      leadingContent={leadingContent}
-      leadingCount={leadingCount}
+      leadingContent={overlay}
       initialFocusedKey={initialFocusedKey}
       headerActions={headerActions}
       testID="global-open-questions-modal"
@@ -460,15 +597,18 @@ export function RequestedQuestionModal() {
 export function GlobalOpenQuestionsCard({ onBeforeNavigate }: { onBeforeNavigate?: () => void }) {
   const threads = useThreadQuestions();
   const approvals = useThreadApprovals();
-  const update = useInstallationUpdate();
-  // A waiting update is one more question; an install in progress is listed without counting.
-  const updateWaits = update ? installationUpdateWaits(update.entry) : false;
-  // The installation's own items are rows of this list too, each counted once.
-  const system = useSystemRows(update);
-  const systemOpen = useOpenSystemRow(system.rows, onBeforeNavigate);
-  const count = globalOpenQuestionCount(threads, approvals) + Number(updateWaits) + system.count;
-  // Only something broken changes the count's tone; a decision reads as any other question.
-  const fault = system.fault || updateFailed(update);
+  // `key` is the member the full view opens on; null opens it at the top.
+  const [modal, setModal] = useState<{ key: string | null } | null>(null);
+  const openModal = useCallback(() => setModal({ key: null }), []);
+  const openModalAt = useCallback((key: string) => setModal({ key }), []);
+  const closeModal = useCallback(() => setModal(null), []);
+  const beforeNavigate = useCallback(() => onBeforeNavigate?.(), [onBeforeNavigate]);
+  const { list, views, count, fault, next, overlay } = useGlobalQuestionList(
+    threads,
+    approvals,
+    beforeNavigate,
+    openModalAt,
+  );
   const isCompact = useIsCompactFormFactor();
   const globalExpanded = usePanelStore(
     (state) =>
@@ -483,48 +623,19 @@ export function GlobalOpenQuestionsCard({ onBeforeNavigate }: { onBeforeNavigate
       onGlobalQuestionsExpanded({ isCompact });
     }
   }, [globalExpanded, isCompact]);
-  // `key` is the question the full view opens on; null opens it at the top.
-  const [modal, setModal] = useState<{ key: string | null } | null>(null);
-  const openModal = useCallback(() => setModal({ key: null }), []);
-  const openModalAt = useCallback((key: string) => setModal({ key }), []);
-  const closeModal = useCallback(() => setModal(null), []);
-  // The oldest waiting question across threads, or else the first waiting approval.
-  const openQuestions = useMemo(() => collectGlobalOpenQuestions(threads), [threads]);
-  // The full view is for answering questions, so it is offered only while one is waiting; an
-  // update is answered there too, and system items are listed there.
-  const hasQuestions = openQuestions.length > 0 || Boolean(update) || system.count > 0;
-  const nextTarget = useMemo(
-    () => selectNextGlobalQuestionTarget(openQuestions, approvals),
-    [openQuestions, approvals],
-  );
-  const openNextQuestion = useCallback(() => {
-    if (!nextTarget) return;
-    onGoToThreadFromGlobal();
-    onBeforeNavigate?.();
-    openConversationTarget(
-      {
-        serverId: nextTarget.serverId,
-        agentId: nextTarget.agentId,
-        kind: nextTarget.kind,
-        id: nextTarget.id,
-        seq: nextTarget.seq,
-        epoch: nextTarget.epoch,
-      },
-      navigateToAgent,
-    );
-  }, [nextTarget, onBeforeNavigate]);
+  const hasMembers = list.length > 0;
+  const openNext = next?.open;
   const headerActions = useMemo(
     () => (
       <>
-        {nextTarget ? (
-          <SidebarNextQuestionPill target={nextTarget} onPress={openNextQuestion} />
-        ) : null}
-        {hasQuestions ? <SidebarExpandQuestionsButton onPress={openModal} /> : null}
+        {next && openNext ? <SidebarNextQuestionPill target={next} onPress={openNext} /> : null}
+        {hasMembers ? <SidebarExpandQuestionsButton onPress={openModal} /> : null}
       </>
     ),
-    [hasQuestions, nextTarget, openNextQuestion, openModal],
+    [hasMembers, next, openNext, openModal],
   );
-  if (count === 0 && !update) return null;
+  if (!hasMembers) return null;
+  const onlyThreads = list.every((member) => member.source === "question");
   return (
     <>
       <GlobalCard
@@ -532,43 +643,25 @@ export function GlobalOpenQuestionsCard({ onBeforeNavigate }: { onBeforeNavigate
         title="Questions"
         icon={HEADING_ICON}
         count={count}
-        countLabel={questionsCountLabel(
-          count,
-          approvals.length > 0,
-          updateWaits || system.count > 0,
-        )}
+        countLabel={questionsCountLabel(count, approvals.length > 0, !onlyThreads)}
         countTone={fault ? "attention" : undefined}
         actions={headerActions}
         testID="global-open-questions-card"
       >
-        {update ? <InstallationUpdateRow entry={update.entry} onOpen={openModal} /> : null}
-        {system.rows.map((row) => (
-          <SystemRowItem key={row.key} row={row} onOpen={systemOpen.open} />
-        ))}
-        {approvals.map((approval, index) => (
-          <ArtifactLinkProvider
-            key={approval.key}
-            serverId={approval.serverId}
-            agentId={approval.agentId}
-            lazy
-          >
-            <ApprovalItem
-              approval={approval}
-              first={index === 0}
+        {list.map((member) =>
+          member.source === "question" ? (
+            <GlobalQuestionRow
+              key={member.key}
+              questionKey={member.key}
+              thread={member.entry.thread}
+              question={member.entry.question}
+              onOpen={openModalAt}
               onBeforeNavigate={onBeforeNavigate}
             />
-          </ArtifactLinkProvider>
-        ))}
-        {openQuestions.map(({ key, thread, question }) => (
-          <GlobalQuestionRow
-            key={key}
-            questionKey={key}
-            thread={thread}
-            question={question}
-            onOpen={openModalAt}
-            onBeforeNavigate={onBeforeNavigate}
-          />
-        ))}
+          ) : (
+            <Fragment key={member.key}>{views.get(member.key)?.row}</Fragment>
+          ),
+        )}
       </GlobalCard>
       <GlobalOpenQuestionsModal
         threads={threads}
@@ -578,7 +671,7 @@ export function GlobalOpenQuestionsCard({ onBeforeNavigate }: { onBeforeNavigate
         onBeforeNavigate={onBeforeNavigate}
         initialFocusedKey={modal?.key ?? null}
       />
-      <OwnerUnlockDialog visible={systemOpen.unlockVisible} onClose={systemOpen.closeUnlock} />
+      {overlay}
     </>
   );
 }
@@ -866,18 +959,6 @@ const styles = StyleSheet.create((theme) => ({
     paddingLeft: theme.spacing[2],
   },
   questionRowText: { color: theme.colors.foreground, fontSize: theme.fontSize.sm },
-  modalUpdate: {
-    borderRadius: theme.borderRadius.lg,
-    backgroundColor: theme.colors.surface1,
-    overflow: "hidden",
-  },
-  modalApprovals: {
-    borderRadius: theme.borderRadius.lg,
-    borderWidth: 1,
-    borderColor: theme.colors.controlBorder,
-    backgroundColor: theme.colors.surface1,
-    overflow: "hidden",
-  },
   // Matches `projectIconActionButton` in sidebar-workspace-list.tsx (24x24 desktop, 44x44 touch).
   expandActionButton: {
     borderRadius: theme.borderRadius.md,

@@ -1,4 +1,4 @@
-import { act } from "react";
+import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { beforeEach, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
@@ -28,11 +28,20 @@ vi.mock("./card", () => ({
   useQuestionAnswer: vi.fn(),
   useQuestionDismiss: vi.fn(),
 }));
-// The full view, reduced to what this file is about: once open it shows the update above the
-// questions, as the real one does.
+// The full view, reduced to what this file is about: once open it shows the update's own card
+// among its members, as the real one does.
 vi.mock("./expanded-modal", () => ({
-  ExpandedOpenQuestionsModal: (props: { visible: boolean; leadingContent?: unknown }) =>
-    props.visible ? props.leadingContent : null,
+  ExpandedOpenQuestionsModal: (props: {
+    visible: boolean;
+    entries: { key: string; standalone?: { body: ReactNode } }[];
+  }) =>
+    props.visible ? (
+      <>
+        {props.entries.map((entry) => (
+          <div key={entry.key}>{entry.standalone?.body}</div>
+        ))}
+      </>
+    ) : null,
 }));
 vi.mock("@/build-queue/sidebar-row", () => ({ SidebarBuildQueueRow: () => null }));
 vi.mock("@/previews/global-live-previews-card", () => ({ GlobalLivePreviewsCard: () => null }));
