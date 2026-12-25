@@ -2456,6 +2456,10 @@ export async function createPaseoDaemon(
   notifyScheduleQuotaRecovered = (provider) => scheduleService.notifyQuotaRecovered(provider);
   let checklistMonitoring = false;
   const checklistReady = () => checklistMonitoring && !agentManager.isRestartDraining();
+  const captureFactoryAuthority = async () => {
+    if (!projectFactoryService) throw new Error("Factory pause authority is unavailable");
+    return projectFactoryService.captureWakeAuthority();
+  };
   const checklistWakes = new ChecklistWakeService({
     agentManager,
     agentStorage,
@@ -2478,27 +2482,17 @@ export async function createPaseoDaemon(
         };
       },
     },
-    captureFactoryAuthority: async () => {
-      if (!projectFactoryService) throw new Error("Factory pause authority is unavailable");
-      return projectFactoryService.captureWakeAuthority();
-    },
+    captureFactoryAuthority,
   });
   agentManager.setChecklistWakeConditionsReadiness(checklistReady);
   const monitorAvailable = checklistWakes.isMonitoring.bind(checklistWakes);
   agentManager.setChecklistWakeMonitorAvailability(monitorAvailable);
-  const pausedFactoryProjects = async () => {
-    const list = await projectFactoryService?.list();
-    return new Set(
-      (list?.projects ?? [])
-        .filter((project) => project.paused || project.drain)
-        .map((project) => project.projectId),
-    );
-  };
   const questionDefaultTimes = new QuestionDefaultTimes({
     agentManager,
     agentStorage,
     logger,
-    pausedFactoryProjects,
+    serverId,
+    captureFactoryAuthority,
   });
   const blockedTaskReviews = new BlockedTaskReviewService({
     monitorAvailable,
@@ -2507,7 +2501,14 @@ export async function createPaseoDaemon(
     logger,
     // Read on every scan so the host setting applies without a restart.
     enabled: () => daemonConfigStore.get().blockedWorkReview === true,
-    pausedFactoryProjects,
+    pausedFactoryProjects: async () => {
+      const list = await projectFactoryService?.list();
+      return new Set(
+        (list?.projects ?? [])
+          .filter((project) => project.paused || project.drain)
+          .map((project) => project.projectId),
+      );
+    },
     // Only a run that will really happen within a day counts as a wake: a schedule held for
     // quota may never fire, and a weekly one would hide a stalled thread for a week.
     scheduledWakes: async () => {

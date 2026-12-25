@@ -783,18 +783,6 @@ export interface DefaultNotice {
   appliesAfterMs: number;
 }
 
-const DEFAULT_NOTICE_ID = /^question-default-([0-9a-f-]{36})-(\d+)$/i;
-
-/** The stable queue message ID delivers each notice at most once, across restarts. */
-export function defaultNoticeMessageId(notice: DefaultNotice): string {
-  return `question-default-${notice.questionId}-${notice.appliesAfterMs}`;
-}
-
-export function defaultNoticeOf(messageId: string): DefaultNotice | null {
-  const match = DEFAULT_NOTICE_ID.exec(messageId);
-  return match ? { questionId: match[1]!, appliesAfterMs: Number(match[2]) } : null;
-}
-
 function isNoticeFor(question: AgentQuestion, notice: DefaultNotice): boolean {
   return (
     question.id === notice.questionId &&
@@ -829,17 +817,20 @@ export function dueDefaultNotice(question: AgentQuestion, nowMs: number): Defaul
 
 export type DefaultNoticeMark = "defaultPassedAt" | "defaultNoticeDeliveredAt";
 
-/** Stamped once. Neither mark answers the question or says that its default was applied. */
+/**
+ * Stamps an open question once, or takes the stamp back when `at` is null. Neither mark answers
+ * the question or says that its default was applied.
+ */
 export function markDefaultNotice(
   questions: AgentQuestion[],
   notice: DefaultNotice,
   mark: DefaultNoticeMark,
-  now: string,
+  at: string | null,
 ): AgentQuestion[] {
   const question = questions.find((item) => isNoticeFor(item, notice));
-  if (!question || question[mark]) return questions;
-  if (mark === "defaultPassedAt" && question.status !== "open") return questions;
-  return replaceQuestion(questions, { ...question, [mark]: now });
+  if (!question || Boolean(question[mark]) === (at !== null)) return questions;
+  if (at !== null && question.status !== "open") return questions;
+  return replaceQuestion(questions, { ...question, [mark]: at ?? undefined });
 }
 
 const ANSWER_MESSAGE_PREFIX = "question-answer-";

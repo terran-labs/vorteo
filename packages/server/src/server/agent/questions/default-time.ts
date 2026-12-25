@@ -1,59 +1,46 @@
 import type { AgentQuestion } from "@getpaseo/protocol/agent-questions";
-import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
 import type { Logger } from "pino";
 import { ensureUnarchivedAgentLoaded } from "../agent-loading.js";
 import type { AgentManager } from "../agent-manager.js";
 import { formatSystemNotificationPrompt } from "../agent-messages/index.js";
-import type { AgentStorage, StoredAgentRecord } from "../agent-storage.js";
-import { factoryProjectOf } from "../task-checklist/blocked-review.js";
-import { defaultNoticeMessageId, dueDefaultNotice, type DefaultNotice } from "./model.js";
+import type { AgentStreamEvent } from "../agent-sdk-types.js";
+import type { StoredAgentRecord } from "../agent-storage.js";
+import {
+  readFactoryAdmission,
+  type FactoryAuthorityOptions,
+} from "../task-checklist/factory-authority.js";
+import { dueDefaultNotice, type DefaultNotice } from "./model.js";
 
 const SCAN_INTERVAL_MS = 30_000;
 /** Threads that came due while the daemon was off are woken a few at a time. */
 const THREADS_PER_SCAN = 3;
-/** A closed thread that could not be told, or a failure, is not tried again before this long. */
+/** After a failure, a thread is not tried again before this long. */
 const RETRY_INTERVAL_MS = 10 * 60_000;
+/**
+ * A closed thread that was opened and then refused, for a paused goal its record does not show, is
+ * not opened again before this long. Once something else opens it, the next scan tells it.
+ */
+const REOPEN_INTERVAL_MS = 6 * 60 * 60_000;
 
 interface DueThread {
   record: StoredAgentRecord;
   due: { question: AgentQuestion; notice: DefaultNotice }[];
 }
 
-function noticeText(question: AgentQuestion): string {
-  // The wording is the agent's own, but it must not be able to close the envelope around it.
-  const wording = question.question.replaceAll("<", "‹").replaceAll(">", "›");
+/** Names the question by ID alone, so its wording can never read as the Host's own. */
+function noticeText({ questionId }: DefaultNotice): string {
   return formatSystemNotificationPrompt(
     [
-      `This message is from the Host, not the owner. The default time of your question "${wording}" (${question.id}) passed without an answer.`,
+      `This message is from the Host, not the owner. The default time of your question ${questionId} passed without an answer.`,
       "Check get_questions first. If the question is still open, you may proceed with its recommended default. If you do, record that in the journal and leave the question open so the owner can still override it.",
       "This message grants no other authority and lifts no pause, hold or budget.",
     ].join("\n"),
   );
 }
 
-/** A thread belongs to the Factory project of its nearest ancestor that has a Factory role. */
-function inPausedFactory(
-  record: StoredAgentRecord,
-  records: ReadonlyMap<string, StoredAgentRecord>,
-  paused: ReadonlySet<string> | null,
-): boolean {
-  const seen = new Set<string>();
-  let current: StoredAgentRecord | undefined = record;
-  while (current && !seen.has(current.id)) {
-    seen.add(current.id);
-    const project = factoryProjectOf(current);
-    if (project !== null) return paused === null || paused.has(project);
-    current = records.get(current.labels[PARENT_AGENT_ID_LABEL] ?? "");
-  }
-  return false;
-}
-
-interface QuestionDefaultTimesOptions {
+interface QuestionDefaultTimesOptions extends FactoryAuthorityOptions {
   agentManager: AgentManager;
-  agentStorage: AgentStorage;
   logger: Logger;
-  /** Factory projects the owner has paused or drained. A failed read makes every one wait. */
-  pausedFactoryProjects: () => Promise<ReadonlySet<string>>;
   now?: () => number;
 }
 
@@ -66,9 +53,8 @@ export class QuestionDefaultTimes {
   private timer: ReturnType<typeof setInterval> | null = null;
   private stopped = false;
   private scanning = false;
-  /** Notices this lifetime queued, so one the owner removed from the queue stays removed. */
-  private readonly queued = new Set<string>();
   private readonly retryAfter = new Map<string, number>();
+  private readonly reopenAfter = new Map<string, number>();
   private readonly now: () => number;
 
   constructor(private readonly options: QuestionDefaultTimesOptions) {
@@ -99,13 +85,10 @@ export class QuestionDefaultTimes {
       const threads = this.dueThreads(records);
       if (!threads.length) return;
       await this.recordPassed(threads);
-      const paused = await this.pausedFactoryProjects();
-      const byId = new Map(records.map((record) => [record.id, record]));
       let woken = 0;
       for (const thread of threads) {
         if (woken >= THREADS_PER_SCAN || !this.canContinue()) return;
-        if (inPausedFactory(thread.record, byId, paused)) continue;
-        if (await this.tell(thread)) woken += 1;
+        if (await this.wake(thread)) woken += 1;
       }
     } finally {
       this.scanning = false;
@@ -134,7 +117,12 @@ export class QuestionDefaultTimes {
       for (const { question, notice } of due) {
         if (question.defaultPassedAt) continue;
         await this.options.agentManager
-          .recordQuestionDefault(record.id, notice, "defaultPassedAt")
+          .recordQuestionDefault(
+            record.id,
+            notice,
+            "defaultPassedAt",
+            new Date(this.now()).toISOString(),
+          )
           .catch((error: unknown) => {
             this.options.logger.warn(
               { err: error, agentId: record.id },
@@ -144,44 +132,68 @@ export class QuestionDefaultTimes {
       }
   }
 
-  private async pausedFactoryProjects(): Promise<ReadonlySet<string> | null> {
+  /**
+   * Starts one turn on a thread that can run now; its next question waits for a later scan. True
+   * when this opened or started the thread, whether or not it could be told.
+   */
+  private async wake({ record, due }: DueThread): Promise<boolean> {
+    const { agentManager, logger } = this.options;
+    const agentId = record.id;
+    const { notice } = due[0]!;
+    if ((this.retryAfter.get(agentId) ?? 0) > this.now()) return false;
+    let allows: (() => boolean) | null = null;
+    const canContinue = () => allows?.() === true && this.canContinue();
+    let opened = false;
     try {
-      return await this.options.pausedFactoryProjects();
+      if (!agentManager.getAgent(agentId)) {
+        if ((this.reopenAfter.get(agentId) ?? 0) > this.now()) return false;
+        allows = (await readFactoryAdmission(this.options, agentId)).allows;
+        if (!canContinue() || !(await agentManager.canOpenForDaemonNotice(agentId))) return false;
+        if (!canContinue()) return false;
+        opened = true;
+        await ensureUnarchivedAgentLoaded(agentId, this.options);
+      }
+      // Read after the thread is open, because a project can be paused while it loads.
+      allows = (await readFactoryAdmission(this.options, agentId)).allows;
+      const stream = canContinue()
+        ? await agentManager.startQuestionDefaultNotice(
+            agentId,
+            notice,
+            noticeText(notice),
+            canContinue,
+          )
+        : null;
+      if (stream) void this.follow(agentId, notice, stream);
+      else if (opened) this.reopenAfter.set(agentId, this.now() + REOPEN_INTERVAL_MS);
+      return opened || stream !== null;
     } catch (error) {
-      this.options.logger.warn({ err: error }, "Could not read paused Factory projects");
-      return null;
+      this.retryAfter.set(agentId, this.now() + RETRY_INTERVAL_MS);
+      logger.warn({ err: error, agentId }, "A question's default time notice was not started");
+      return opened;
     }
   }
 
-  /**
-   * Queues one notice for a thread that can run now; its next question waits for a later scan.
-   * True when this started work, whether or not the notice could be queued.
-   */
-  private async tell({ record, due }: DueThread): Promise<boolean> {
+  /** Reads the turn to its end. A turn the provider never started leaves the notice due. */
+  private async follow(
+    agentId: string,
+    notice: DefaultNotice,
+    stream: AsyncGenerator<AgentStreamEvent>,
+  ): Promise<void> {
     const { agentManager, logger } = this.options;
-    const agentId = record.id;
-    const next = due.find(({ notice }) => !this.queued.has(defaultNoticeMessageId(notice)));
-    if (!next || (this.retryAfter.get(agentId) ?? 0) > this.now()) return false;
-    let opened = false;
+    let started = false;
     try {
-      if (!(await agentManager.canTakeDaemonNotice(agentId))) return false;
-      if (!agentManager.getAgent(agentId)) {
-        // Only a loaded thread shows whether its goal is paused or over budget.
-        opened = true;
-        this.retryAfter.set(agentId, this.now() + RETRY_INTERVAL_MS);
-        await ensureUnarchivedAgentLoaded(agentId, this.options);
-        if (!this.canContinue() || !(await agentManager.canTakeDaemonNotice(agentId))) return true;
+      for await (const event of stream) {
+        if (started || event.type !== "turn_started") continue;
+        started = true;
+        logger.info({ agentId, ...notice }, "Question default time notice turn started");
       }
-      const text = noticeText(next.question);
-      if (!(await agentManager.queueQuestionDefaultNotice(agentId, next.notice, text)))
-        return opened;
-      this.queued.add(defaultNoticeMessageId(next.notice));
-      this.retryAfter.delete(agentId);
-      return true;
     } catch (error) {
-      this.retryAfter.set(agentId, this.now() + RETRY_INTERVAL_MS);
-      logger.warn({ err: error, agentId }, "A question's default time notice was not queued");
-      return opened;
+      logger.warn({ err: error, agentId }, "A question's default time turn failed");
     }
+    if (started) return;
+    this.retryAfter.set(agentId, this.now() + RETRY_INTERVAL_MS);
+    await agentManager.takeBackQuestionDefaultNotice(agentId, notice).catch((error: unknown) => {
+      logger.warn({ err: error, agentId }, "An unstarted default time notice was not taken back");
+    });
   }
 }
