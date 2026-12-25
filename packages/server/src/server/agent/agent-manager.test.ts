@@ -2518,6 +2518,84 @@ test("does not replace a newer foreground turn after unavailable steer fallback 
   }
 });
 
+test("a turn that Send now is interrupting cannot take another queued message", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-send-now-pickup-"));
+  const interrupted = deferred<void>();
+  const session = new (class extends SteeringTestSession {
+    override async interrupt(): Promise<void> {
+      this.interruptCount += 1;
+      await interrupted.promise;
+      this.pushEvent({ type: "turn_canceled", provider: "claude", turnId: "active-turn-0" });
+    }
+  })({ provider: "claude", cwd: workdir });
+  const client = new (class extends TestAgentClient {
+    override async createSession() {
+      return session;
+    }
+  })();
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const manager = new AgentManager({ clients: { claude: client }, registry: storage, logger });
+  const queue = new MessageQueueService(
+    new MessageQueueStore(join(workdir, "queue")),
+    new QueueAttachmentStore(workdir),
+  );
+  manager.setMessageQueueControl(queue);
+  try {
+    const { id } = await manager.createAgent({ provider: "claude", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    session.pushEvent({ type: "turn_started", provider: "claude", turnId: "active-turn-0" });
+    await vi.waitFor(() => expect(manager.getAgent(id)?.activeTurnId).toBe("active-turn-0"));
+    for (const messageId of ["first", "second"])
+      await queue.mutate(
+        id,
+        { kind: "enqueue", operationId: messageId, messageId, text: messageId, attachments: [] },
+        { composed: true },
+      );
+    await queue.mutate(
+      id,
+      {
+        kind: "set_review",
+        operationId: "review",
+        enabled: true,
+        expectedRevision: (await queue.read(id)).revision,
+      },
+      { reviewScope: manager.queueReviewScope(id)! },
+    );
+    expect((await manager.reviewQueuedMessages(id)).available).toBe(true);
+    await manager.acceptQueuedMessage(id, { id: "first", reason: "It helps this turn." });
+
+    const sending = manager.startQueuedMessageNow(
+      id,
+      "now",
+      {
+        id: "now",
+        revision: 0,
+        text: "now",
+        attachments: [],
+        createdAt: new Date().toISOString(),
+        delivery: { status: "queued" },
+        sendNow: { expectedTurnId: "active-turn-0" },
+      },
+      () => true,
+    );
+    await vi.waitFor(() => expect(session.interruptCount).toBe(1));
+    // The turn is still the running one, but whatever it took now would end with it.
+    expect(manager.getAgent(id)?.activeTurnId).toBe("active-turn-0");
+    await expect(
+      manager.acceptQueuedMessage(id, { id: "second", reason: "It helps this turn." }),
+    ).rejects.toMatchObject({ code: "delivery_conflict" });
+    expect((await queue.read(id)).items.map((item) => item.id)).toEqual(["second"]);
+    interrupted.resolve();
+    await (await sending)?.return(undefined);
+  } finally {
+    interrupted.resolve();
+    queue.close();
+    await manager.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
 test("steers a tracked autonomous turn without creating a replacement run", async () => {
   const session = new SteeringTestSession({ provider: "claude", cwd: process.cwd() });
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-autonomous-steer-"));

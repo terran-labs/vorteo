@@ -9093,7 +9093,8 @@ export class Session {
                   queueOperation: msg.operation,
                 }),
               // Queue review shows only what the owner typed, and is tied to today's account.
-              composed: fromOwnerApp && msg.operation.kind === "enqueue",
+              composed:
+                fromOwnerApp && (msg.operation.kind === "enqueue" || msg.operation.kind === "edit"),
               reviewScope:
                 msg.operation.kind === "set_review"
                   ? (this.agentManager.queueReviewScope(msg.agentId) ?? undefined)

@@ -733,6 +733,47 @@ it.each([36, 100])(
   },
 );
 
+it("a message the agent cannot act on as text, or whose turn Send now is ending, is not taken", async () => {
+  const { store, gate, enable } = await reviewQueueFixture(1);
+  const long = "é".repeat(4001);
+  for (const [id, text] of [
+    ["command", " /compact"],
+    ["long", long],
+  ])
+    await store.mutate(
+      "agent",
+      { kind: "enqueue", operationId: id!, messageId: id!, text: text!, attachments: [] },
+      undefined,
+      { composed: true },
+    );
+  await enable();
+  const review = await store.reviewQueue("agent", gate);
+  // A long message can be read ahead, with the reason it cannot be taken. A command is withheld.
+  expect(review).toMatchObject({
+    messages: [{ id: "m1" }, { id: "long", notTakeable: expect.stringMatching(/too long/i) }],
+    withheld: 1,
+  });
+  const take = (messageId: string) =>
+    store.pickup("agent", { messageId, reason: "Relevant", gate });
+  await expect(take("command")).rejects.toMatchObject({ code: "delivery_conflict" });
+  await expect(take("long")).rejects.toThrow(/too long/i);
+
+  await store.mutate("agent", {
+    kind: "send_now",
+    operationId: "now",
+    messageId: "long",
+    expectedRevision: 0,
+    expectedTurnId: "turn-1",
+  });
+  await expect(take("m1")).rejects.toMatchObject({ code: "delivery_conflict" });
+  expect((await store.reviewQueue("agent", gate)).available).toBe(false);
+  expect((await store.read("agent")).items.map((item) => item.id)).toEqual([
+    "long",
+    "m1",
+    "command",
+  ]);
+});
+
 it("queue review withholds private, edited, uncomposed and attached messages and stops on pause or a switch", async () => {
   const { store, gate, enable } = await reviewQueueFixture(4);
   await store.mutate("agent", {
@@ -757,14 +798,19 @@ it("queue review withholds private, edited, uncomposed and attached messages and
   expect(await shown()).toEqual(["m1", "m3", "m4"]);
 
   // An edit after review: the reviewed revision can no longer be taken.
-  await store.mutate("agent", {
-    kind: "edit",
-    operationId: "edit-3",
-    messageId: "m3",
-    expectedRevision: 0,
-    text: "Message 3, changed",
-    attachments: [],
-  });
+  await store.mutate(
+    "agent",
+    {
+      kind: "edit",
+      operationId: "edit-3",
+      messageId: "m3",
+      expectedRevision: 0,
+      text: "Message 3, changed",
+      attachments: [],
+    },
+    undefined,
+    { composed: true },
+  );
   await expect(
     store.pickup("agent", { messageId: "m3", reason: "Relevant", gate }),
   ).rejects.toMatchObject({ code: "revision_conflict" });

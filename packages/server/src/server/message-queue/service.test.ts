@@ -873,6 +873,16 @@ it("lets the agent take a message beside an answer joining its turn, and none on
       paused: true,
       items: [{ id: "first" }, { id: "third" }],
     });
+
+    // Resumed, then shutting down: nothing leaves the queue any more.
+    await service.mutate("agent", {
+      kind: "pause",
+      operationId: "resume",
+      paused: false,
+      expectedRevision: (await service.read("agent")).revision,
+    });
+    service.close();
+    await expect(take("first")).rejects.toMatchObject({ code: "delivery_conflict" });
   } finally {
     service.close();
     await rm(root, { recursive: true, force: true });

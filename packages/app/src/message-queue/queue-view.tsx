@@ -606,7 +606,9 @@ function openToAgentReview(item: QueueItem): boolean {
     !item.sendNow &&
     !isBeingEdited(item) &&
     item.attachments.length === 0 &&
-    !item.context?.length
+    !item.context?.length &&
+    // A command runs only when it is sent as a message, as in the Host's `reviewable`.
+    !item.text.trimStart().startsWith("/")
   );
 }
 

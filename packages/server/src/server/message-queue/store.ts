@@ -118,7 +118,7 @@ export interface QueueMutationOptions {
    * that is used again then never matches a saved operation on its earlier message.
    */
   revisionFromQueue?: boolean;
-  /** The owner wrote the enqueued message in the app's composer, so queue review may show it. */
+  /** The owner's app wrote this enqueue or edit. Review shows only what stays the owner's words. */
   composed?: boolean;
   /** The account the thread runs on now; turning queue review on ties it to this account. */
   reviewScope?: QueueReviewScope;
@@ -138,6 +138,14 @@ export interface QueueReviewGate extends QueueReviewScope {
 /** The most excerpts one review returns, and the most characters of each message it shows. */
 export const REVIEW_EXCERPT_LIMIT = 20;
 export const REVIEW_EXCERPT_CHARS = 400;
+/**
+ * The longest message the agent may take, in UTF-8 bytes. A provider may cut a longer tool result,
+ * and the message would count as received though the agent saw only part. The smallest known limit
+ * is Codex's 10,000 tokens, about 40,000 bytes; this stays far below it for the ones not published.
+ */
+export const PICKUP_BYTE_LIMIT = 8000;
+const TOO_LONG_TO_TAKE =
+  "Too long to take into a turn. It stays queued and is sent whole in its turn.";
 
 export interface QueueReviewExcerpt {
   id: string;
@@ -147,6 +155,8 @@ export interface QueueReviewExcerpt {
   excerpt: string;
   /** Characters in the whole message; more than the excerpt when it was cut. */
   length: number;
+  /** Why this message can be read here but not taken. */
+  notTakeable?: string;
 }
 
 export type QueueReviewResult =
@@ -177,6 +187,9 @@ export function reviewUnavailable(
   if (snapshot.pendingProfileSwitch)
     return "A profile switch is waiting, so queued messages stay for the next account.";
   if (snapshot.paused) return "The owner paused the queue.";
+  // Send now stops the running turn to start its own.
+  if (snapshot.items.some((item) => item.sendNow))
+    return "The owner is sending a message now, which ends this turn.";
   if (gate.turnId === null)
     return "No turn is running. Queued messages are delivered in order when the thread is idle.";
   return null;
@@ -185,7 +198,7 @@ export function reviewUnavailable(
 /**
  * Whether review may show this message. Only plain text the owner typed qualifies: a message
  * with files or context cannot be handed over as text, and one from another source has no
- * record of who wrote it.
+ * record of who wrote it. A provider runs a slash command only when it is sent as a message.
  */
 export function reviewable(item: QueueItem, now: number): boolean {
   return (
@@ -196,8 +209,13 @@ export function reviewable(item: QueueItem, now: number): boolean {
     !activeEditHold(item, now) &&
     item.attachments.length === 0 &&
     (item.context?.length ?? 0) === 0 &&
-    item.text.trim().length > 0
+    item.text.trim().length > 0 &&
+    !item.text.trimStart().startsWith("/")
   );
+}
+
+function tooLongToTake(item: QueueItem): boolean {
+  return Buffer.byteLength(item.text, "utf8") > PICKUP_BYTE_LIMIT;
 }
 
 function excerptOf(text: string): string {
@@ -639,6 +657,7 @@ export class MessageQueueStore {
           createdAt: item.createdAt,
           excerpt: excerptOf(item.text),
           length: item.text.length,
+          ...(tooLongToTake(item) ? { notTakeable: TOO_LONG_TO_TAKE } : {}),
         });
         if (item.review?.previewedRevision !== item.revision) {
           item.review = { ...item.review, previewedRevision: item.revision };
@@ -687,6 +706,7 @@ export class MessageQueueStore {
           "delivery_conflict",
           "This message is not open to queue review. It stays in the queue.",
         );
+      if (tooLongToTake(item)) throw new QueueStoreError("delivery_conflict", TOO_LONG_TO_TAKE);
       if (item.review?.previewedRevision !== item.revision)
         throw new QueueStoreError(
           "revision_conflict",
@@ -1264,10 +1284,20 @@ function apply(
     snapshot.items = [item, ...snapshot.items.filter((entry) => entry.id !== item.id)];
     return;
   }
+  editContent(item, operation, options?.composed === true);
+}
+
+function editContent(
+  item: QueueItem,
+  operation: Extract<QueueOperation, { kind: "edit" }>,
+  byOwner: boolean,
+): void {
   assertContent(operation);
   item.text = operation.text;
   item.attachments = operation.attachments;
   item.context = operation.context;
+  // Words another client wrote are no longer the owner's own.
+  if (item.review && !byOwner) delete item.review.composed;
   // Submitting the edit releases its hold in the same commit.
   delete item.editHold;
   item.revision += 1;

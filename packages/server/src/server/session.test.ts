@@ -9970,11 +9970,11 @@ test("only the owner's app can open the queue to agent review, and only its mess
         ownerApp,
       ),
     ).toBeNull();
-    const setPrivate = (operationId: string, hidden: boolean) => ({
+    const setPrivate = (operationId: string, hidden: boolean, expectedRevision = 0) => ({
       kind: "set_private" as const,
       operationId,
       messageId: "owner",
-      expectedRevision: 0,
+      expectedRevision,
       private: hidden,
     });
     expect(await mutate(setPrivate("cli-private", true), commandLine)).toBe("delivery_conflict");
@@ -9989,7 +9989,35 @@ test("only the owner's app can open the queue to agent review, and only its mess
     const gate = { provider: "claude", turnId: "turn" };
     const review = await messageQueue.reviewQueue(agent.id, gate);
     expect(review.available && review.messages.map((message) => message.id)).toEqual(["owner"]);
-    expect(await mutate(setPrivate("owner-private", true), ownerApp)).toBeNull();
+
+    // Words another client puts in the owner's message are not the owner's: neither shown nor
+    // taken. The owner's own edit keeps a message open to review.
+    const edit = async (id: string, operationId: string) => ({
+      kind: "edit" as const,
+      operationId,
+      messageId: id,
+      expectedRevision:
+        (await messageQueue.read(agent.id)).items.find((item) => item.id === id)?.revision ?? 0,
+      text: `Changed by ${operationId}`,
+      attachments: [],
+    });
+    const reviewed = async () => {
+      const result = await messageQueue.reviewQueue(agent.id, gate);
+      return result.available && result.messages.map((message) => message.excerpt);
+    };
+    expect(await mutate(await edit("owner", "owner-edit"), ownerApp)).toBeNull();
+    expect(await reviewed()).toEqual(["Changed by owner-edit"]);
+    expect(await mutate(enqueue("rewritten"), ownerApp)).toBeNull();
+    expect(await reviewed()).toEqual(["Changed by owner-edit", "From rewritten"]);
+    expect(await mutate(await edit("rewritten", "cli-edit"), commandLine)).toBeNull();
+    expect(await reviewed()).toEqual(["Changed by owner-edit"]);
+    await expect(
+      messageQueue.pickup(agent.id, { messageId: "rewritten", reason: "Relevant", gate }),
+    ).rejects.toMatchObject({ code: "delivery_conflict" });
+    // An owner's later edit does not vouch for a message another client has rewritten.
+    expect(await mutate(await edit("rewritten", "owner-later"), ownerApp)).toBeNull();
+    expect(await reviewed()).toEqual(["Changed by owner-edit"]);
+    expect(await mutate(setPrivate("owner-private", true, 1), ownerApp)).toBeNull();
     const after = await messageQueue.reviewQueue(agent.id, gate);
     expect(after.available && after.messages).toEqual([]);
   } finally {
