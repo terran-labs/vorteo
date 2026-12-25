@@ -1236,12 +1236,12 @@ describe("openMergedWorktrees", () => {
     }
 
     /** Cut off while the folder was being deleted, from the file Git needs to know it on. */
-    async function cutOffDeletion(arranged: Two): Promise<string> {
+    async function cutOffDeletion(arranged: Two): Promise<Removal> {
       const removal = await cutOffLastCheck(arranged);
       await writeFile(await noteFile(arranged), JSON.stringify({ ...removal, decided: true }));
       await rm(join(removal.aside, ".git"));
       await rm(join(removal.aside, ".gitignore"));
-      return removal.aside;
+      return removal;
     }
 
     test("a worktree set aside for its last check goes back", async () => {
@@ -1274,17 +1274,40 @@ describe("openMergedWorktrees", () => {
       {
         what: "the half-deleted folder belongs to another checkout",
         arrange: async (arranged) => {
-          const aside = await cutOffDeletion(arranged);
+          const { aside } = await cutOffDeletion(arranged);
           await writeFile(join(aside, ".git"), await readFile(join(arranged.second, ".git")));
         },
       },
       {
         what: "another folder replaced the half-deleted one",
         arrange: async (arranged) => {
-          const aside = await cutOffDeletion(arranged);
+          const { aside } = await cutOffDeletion(arranged);
           await write(`${aside}-new`, "mine.txt", "mine");
           await rm(aside, { recursive: true });
           await rename(`${aside}-new`, aside);
+        },
+      },
+      {
+        what: "a link to the worktree is in the second place",
+        arrange: async (arranged) => {
+          const { aside } = await cutOffLastCheck(arranged);
+          await rename(aside, `${aside}-moved`);
+          await symlink(`${aside}-moved`, aside);
+        },
+      },
+      {
+        what: "a link that leads nowhere is in the usual place",
+        arrange: async (arranged) => {
+          await cutOffDeletion(arranged);
+          await symlink(`${arranged.first}-nowhere`, arranged.first);
+        },
+      },
+      {
+        what: "the half-deleted folder is back in the usual place and Git no longer knows it",
+        arrange: async (arranged) => {
+          const { aside, linkFile } = await cutOffDeletion(arranged);
+          await rename(aside, arranged.first);
+          await rm(dirname(linkFile), { recursive: true });
         },
       },
     ];
@@ -1292,10 +1315,11 @@ describe("openMergedWorktrees", () => {
     test.each(unclear)("nothing changes when $what", async ({ arrange }) => {
       const arranged = await arrangeTwo();
       await arrange(arranged);
+      const inside = async (folder: string) => existsSync(folder) && (await readdir(folder));
       const state = async () => ({
         listed: await registered(arranged),
-        usual: existsSync(arranged.first) && (await readdir(arranged.first)),
-        aside: await readdir(arranged.first + ASIDE_SUFFIX),
+        usual: await inside(arranged.first),
+        aside: await inside(arranged.first + ASIDE_SUFFIX),
         note: await readFile(await noteFile(arranged), "utf8"),
       });
       const before = await state();
@@ -1303,9 +1327,22 @@ describe("openMergedWorktrees", () => {
       expect(await state()).toEqual(before);
     });
 
+    test("a new worktree in the place of a deleted one stays, and the note goes", async () => {
+      const arranged = await arrangeTwo();
+      const { main, first, surroundings } = arranged;
+      const { aside, linkFile } = await cutOffDeletion(arranged);
+      git(main, "worktree", "add", "-b", "again", first);
+      await rm(aside, { recursive: true });
+      await rm(dirname(linkFile), { recursive: true });
+      await restart(arranged);
+      expect(await readdir(join(surroundings.paseoHome, "worktree-removals"))).toEqual([]);
+      expect(await registered(arranged)).toContainEqual(expect.objectContaining({ path: first }));
+      expect(await readFile(join(first, "build/tracked.txt"), "utf8")).toBe("tracked");
+    });
+
     test("a half-deleted worktree stays as it is while the setting is off", async () => {
       const arranged = await arrangeTwo();
-      const aside = await cutOffDeletion(arranged);
+      const { aside } = await cutOffDeletion(arranged);
       const before = await readdir(aside);
       await restart(arranged);
       expect(await readdir(aside)).toEqual(before);
@@ -1314,7 +1351,7 @@ describe("openMergedWorktrees", () => {
 
     test("a half-deleted worktree comes back and is checked like any other", async () => {
       const arranged = await arrangeTwo();
-      const aside = await cutOffDeletion(arranged);
+      const { aside } = await cutOffDeletion(arranged);
       const unreadable = { list: async () => [], loadedCleanly: async () => false };
       await expect(open(arranged, { workspaces: unreadable }).look()).rejects.toThrow("could not");
       expect(await registered(arranged)).toContainEqual(inPlace(arranged.first));
@@ -1325,7 +1362,7 @@ describe("openMergedWorktrees", () => {
 
     test("a file somebody added to a half-deleted worktree keeps it", async () => {
       const arranged = await arrangeTwo();
-      const aside = await cutOffDeletion(arranged);
+      const { aside } = await cutOffDeletion(arranged);
       await write(aside, "notes/new.md", "new");
       expect(await open(arranged).look()).toEqual([arranged.second]);
       expect(await readFile(join(arranged.first, "notes/new.md"), "utf8")).toBe("new");

@@ -1,11 +1,11 @@
 import { createHash } from "node:crypto";
-import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
-import { basename, dirname, join } from "node:path";
+import { lstat, mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { basename, dirname, join, resolve } from "node:path";
 import type { Logger } from "pino";
 import { z } from "zod";
 
 import { runGitCommand } from "../../utils/run-git-command.js";
-import { lockVorteoWorktree, pathExists, worktreeAdminDir } from "../../utils/worktree.js";
+import { lockVorteoWorktree, samePaths, worktreeAdminDir } from "../../utils/worktree.js";
 import { writeFileAtomic, writeJsonFileAtomic } from "../atomic-file.js";
 
 // Deletes a worktree so that a refusal or a crash at any moment loses nothing. The folder first
@@ -59,7 +59,9 @@ export function openRemovals(paseoHome: string, logger: Pick<Logger, "info" | "w
     const adminDir = await worktreeAdminDir(path);
     if (!adminDir) throw new Error("Git's folder for this worktree was not found");
     const aside = path + ASIDE_SUFFIX;
-    if (await pathExists(aside)) throw new Error(`${aside} is in the way`);
+    const folderId = await readFolderId(path);
+    if (folderId === null) throw new Error(`${path} is gone`);
+    if ((await readFolderId(aside)) !== null) throw new Error(`${aside} is in the way`);
     await lockVorteoWorktree(repository, path);
     const linkFile = join(adminDir, "gitdir");
     const removal: Removal = {
@@ -69,7 +71,7 @@ export function openRemovals(paseoHome: string, logger: Pick<Logger, "info" | "w
       linkFile,
       link: await readFile(linkFile, "utf8"),
       gitFile: await readFile(join(path, ".git"), "utf8"),
-      folderId: await readFolderId(path),
+      folderId,
       decided: false,
     };
     await save(removal);
@@ -86,9 +88,10 @@ export function openRemovals(paseoHome: string, logger: Pick<Logger, "info" | "w
   async function putBack(removal: Removal): Promise<void> {
     const { path, aside, linkFile, link } = removal;
     const place = await readPlace(removal);
-    const isAside = await pathExists(aside);
+    const isAside = (await readFolderId(aside)) !== null;
+    const isUsual = (await readFolderId(path)) !== null;
     if (place === "gone") throw new Error(`Git no longer knows the worktree of ${path}`);
-    if (isAside === (await pathExists(path))) {
+    if (isAside === isUsual) {
       throw new Error(`${isAside ? "Both" : "Neither"} of ${path} and ${aside} exist`);
     }
     if ((await readGitFile(isAside ? aside : path, removal)) === null) {
@@ -123,14 +126,16 @@ export function openRemovals(paseoHome: string, logger: Pick<Logger, "info" | "w
   /** Restores the tracked files that are missing, from what Git has staged. Overwrites nothing. */
   async function refill(removal: Removal): Promise<Removal> {
     const { path, aside, gitFile } = removal;
+    if ((await readFolderId(path)) !== null) {
+      throw new Error(`Something is in ${path}, so nothing was restored`);
+    }
     if ((await readPlace(removal)) !== "aside") {
       throw new Error(`Git no longer has a worktree in ${aside}`);
     }
-    if (await pathExists(path)) throw new Error(`${path} is taken, so its worktree stays aside`);
     let folderId = removal.folderId;
-    if (!(await pathExists(aside))) {
+    if ((await readFolderId(aside)) === null) {
       await mkdir(aside);
-      folderId = await readFolderId(aside);
+      folderId = (await readFolderId(aside)) ?? folderId;
       await save({ ...removal, folderId });
     }
     if ((await readGitFile(aside, { gitFile, folderId })) === null) {
@@ -150,12 +155,14 @@ export function openRemovals(paseoHome: string, logger: Pick<Logger, "info" | "w
     return whole;
   }
 
-  /** Nothing is left of it. What is in the usual place after a deletion is a new worktree. */
+  /** Nothing is left of it, or it was deleted and a new worktree is in its usual place. */
   async function isOver(removal: Removal): Promise<boolean> {
+    const { path, aside, folderId, decided } = removal;
     const place = await readPlace(removal);
-    if (await pathExists(removal.aside)) return false;
-    if (removal.decided) return place !== "aside";
-    return place === "gone" && !(await pathExists(removal.path));
+    const usualId = await readFolderId(path);
+    if ((await readFolderId(aside)) !== null) return false;
+    if (usualId === null) return place === "gone";
+    return decided && place !== "aside" && usualId !== folderId && (await isWorktree(path));
   }
 
   async function recoverOne(note: string, halfDeleted: boolean): Promise<void> {
@@ -165,7 +172,7 @@ export function openRemovals(paseoHome: string, logger: Pick<Logger, "info" | "w
       return;
     }
     if (removal.decided && !halfDeleted) {
-      throw new Error(`Files may be missing in ${removal.aside}, and removing is turned off`);
+      throw new Error(`Files of ${removal.path} may be missing, and removing is turned off`);
     }
     await bringBack(removal);
     logger.info({ path: removal.path }, "Brought back a worktree whose removal was cut off");
@@ -207,9 +214,19 @@ async function readPlace(removal: Removal): Promise<"usual" | "aside" | "gone"> 
   throw new Error(`Git has this worktree in another place now: ${link.trim()}`);
 }
 
-/** A folder keeps this number when it moves. */
-async function readFolderId(folder: string): Promise<string> {
-  return String((await stat(folder, { bigint: true })).ino);
+/** The number a folder keeps when it moves, or null when nothing is there. Fails on a link. */
+async function readFolderId(path: string): Promise<string | null> {
+  const found = await lstat(path, { bigint: true }).catch(ifMissing(null));
+  if (found && !found.isDirectory()) throw new Error(`${path} is a link or a file, not a folder`);
+  return found && String(found.ino);
+}
+
+/** Whether this folder and an entry of Git's name each other. */
+async function isWorktree(folder: string): Promise<boolean> {
+  const adminDir = await worktreeAdminDir(folder);
+  if (!adminDir) return false;
+  const link = await readFile(join(adminDir, "gitdir"), "utf8").catch(ifMissing(null));
+  return link !== null && samePaths(resolve(adminDir, link.trim()), join(folder, ".git"));
 }
 
 /** The folder's `.git` file, or null while it has none. Fails when this is another folder. */
@@ -217,8 +234,9 @@ async function readGitFile(
   folder: string,
   { gitFile, folderId }: Pick<Removal, "gitFile" | "folderId">,
 ): Promise<string | null> {
+  const isSame = (await readFolderId(folder)) === folderId;
   const found = await readFile(join(folder, ".git"), "utf8").catch(ifMissing(null));
-  if ((await readFolderId(folder)) !== folderId || (found !== null && found !== gitFile)) {
+  if (!isSame || (found !== null && found !== gitFile)) {
     throw new Error(`Something else is in ${folder} now`);
   }
   return found;
