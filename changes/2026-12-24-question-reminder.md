@@ -11,7 +11,7 @@
 - A question is not reminded once its thread was told that the default time passed: the thread may go on without the owner. A thread that is not told, such as a stopped or paused one, still gets its reminder.
 - A reminder is lost, and not sent later, if the Host restarts or cannot reach the push service at the moment it is due. The mark is saved before the notice is sent so that a question is never reminded twice.
 - A postponed question is not reminded. One you bring back that was never reminded and first reached you more than 30 minutes ago can be reminded within about a minute.
-- A question that reopens because you deleted its unread answer waits another 30 minutes before its reminder.
+- A question that reopens because you deleted its unread answer waits another 30 minutes before its reminder. One you were already reminded of is not reminded again.
 - Paused threads and paused Factory projects are reminded like any other, as they are for the first notice.
 - A provider's own question prompts are not stored and are not reminded.
 - There is no switch in Settings yet; the configuration key is ready for one.
