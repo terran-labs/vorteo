@@ -1,6 +1,6 @@
 ### Improvements
 
-- `npm run storage:report` lists every worktree with its threads and the one reason it must stay, and says which could be freed. With `--measure` it also adds up sizes and counts files, dependency folders apart. It removes nothing, and a time limit or Ctrl-C ends it early.
+- `npx tsx --conditions=source packages/server/scripts/storage-report.ts` lists every worktree with its threads and the one reason it must stay, and says which could be freed. With `--measure` it also adds up sizes and counts files, dependency folders apart. It removes nothing, and a time limit or Ctrl-C ends it early.
 
 ## Maintenance review
 

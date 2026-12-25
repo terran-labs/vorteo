@@ -200,7 +200,7 @@ Without `--apply` it only reports. It removes a worktree only when the archive c
 To see what could be freed, run the storage report. It removes and changes nothing, has Git write nothing and does not fetch, so "merged" means merged as this machine last fetched it:
 
 ```sh
-npm run storage:report -- [--measure] [--minutes 10] [--idle-days 7] [--repo <dir>] [--home <dir>] [--json]
+npx tsx --conditions=source packages/server/scripts/storage-report.ts [--measure] [--minutes 10] [--idle-days 7] [--repo <dir>] [--home <dir>] [--json]
 ```
 
 For each worktree of the Host's projects it says whether it is clean and merged, when it was last used, which threads worked in it and the one reason it must stay. It reads saved records, so it cannot see open terminals, or a thread that works in a worktree from another folder unless that thread made the worktree.

@@ -104,7 +104,6 @@
     "prepack": "npm run build:clean && npm --prefix ../.. run build:daemon-web-ui",
     "start": "node dist/scripts/supervisor-entrypoint.js",
     "typecheck": "tsgo -p tsconfig.server.typecheck.json --noEmit",
-    "storage:report": "tsx --conditions=source scripts/storage-report.ts",
     "generate:config-schema": "tsx scripts/generate-config-schema.ts",
     "measure:agent-tools": "tsx scripts/measure-agent-tools-context.ts",
     "measure:git-observation": "tsx scripts/measure-git-observation.ts",

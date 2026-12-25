@@ -1,7 +1,7 @@
 // Lists what could be reclaimed on this machine: every worktree with its state, its threads and
 // the one reason it must stay. Removes and changes nothing.
-// Usage: npm run storage:report -- [--measure] [--minutes 10] [--idle-days 7] [--repo <dir>]
-//          [--home <dir>] [--json]
+// Usage: npx tsx --conditions=source packages/server/scripts/storage-report.ts
+//          [--measure] [--minutes 10] [--idle-days 7] [--repo <dir>] [--home <dir>] [--json]
 // --measure also counts files and adds up sizes, dependency folders apart, and the saved
 // conversations. That walks the disk, so nothing runs it by itself. The time limit or Ctrl-C ends
 // the work, and the report then holds what was done by that time.
