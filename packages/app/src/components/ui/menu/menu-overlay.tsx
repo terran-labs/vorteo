@@ -24,7 +24,7 @@ import {
 import { Keyframe, runOnJS } from "react-native-reanimated";
 import { StyleSheet } from "react-native-unistyles";
 import { FloatingScrollView, FloatingSurface } from "@/components/ui/floating";
-import { isWeb } from "@/constants/platform";
+import { isNative, isWeb } from "@/constants/platform";
 import type { KeyboardFocusScope } from "@/keyboard/actions";
 import { getOverlayRoot, OverlayLayerProvider, useOverlayLayer } from "@/lib/overlay-root";
 import {
@@ -412,8 +412,8 @@ export function AnchoredSurface({
       >
         <FloatingScrollView
           bounces={false}
-          // The faded edge says there is more, and rows keep their full width.
-          showsVerticalScrollIndicator={false}
+          // On web the faded edge says there is more; native has no fade, so its indicator does.
+          showsVerticalScrollIndicator={isNative}
           keyboardShouldPersistTaps="handled"
           style={scrollViewportStyle}
           contentContainerStyle={SCROLL_CONTENT_STYLE}
