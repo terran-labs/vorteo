@@ -179,7 +179,7 @@ function DraftNotices({ editor, problems, saved: { newest, newer } }: StatusProp
       {newer ? (
         <>
           <Text style={styles.text}>{t("graphFlows.notes.newer", { version: newer.version })}</Text>
-          <Button size="sm" variant="secondary" onPress={keepMine}>
+          <Button size="sm" variant="secondary" onPress={keepMine} disabled={newer.loading}>
             {t("graphFlows.actions.keepMine")}
           </Button>
         </>

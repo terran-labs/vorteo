@@ -580,6 +580,28 @@ describe("flows the Host keeps", () => {
     },
   );
 
+  it("brings no version back whose draft was discarded while the old entry had no room", async () => {
+    const legacy = {
+      mine: {
+        versions: [flowNamed("mine")],
+        draft: { basedOn: 1, graph: flowNamed("mine", 1, "Changed") },
+      },
+    };
+    const entry: [string, string] = ["graph-flows:host", JSON.stringify(legacy)];
+    // Room for the note that the draft is gone, and for no part of the old entry.
+    const space = { room: lengthOf(entry) + 200 };
+    const { held, hostTab } = browser(Object.fromEntries([entry]), space);
+    const { store, stored } = hostTab(hostWith({ mine: [flowNamed("mine", 1, "Theirs")] }));
+    const { draft } = await store.open("mine");
+    expect(draft).toMatchObject({ graph: { name: "Changed" } });
+    await stored.writeDraft("mine", null, draft?.stamp ?? null);
+    for (const room of [space.room, Infinity]) {
+      space.room = room;
+      expect(await store.open("mine")).toMatchObject({ newest: { name: "Theirs" }, draft: null });
+    }
+    expect(held.get(entry[0])).toBe(entry[1]);
+  });
+
   const mine = flowNamed("flow", 1, "Mine");
   const [first, theirs] = [flowNamed("flow", 1, "First"), flowNamed("flow", 2, "Theirs")];
   it.each<[string, SavedGraph[], number | null, object]>([

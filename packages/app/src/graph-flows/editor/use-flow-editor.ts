@@ -43,7 +43,7 @@ export interface FlowEditor {
   take(version: SavedGraph): void;
   /** Takes a version saved elsewhere, unless there are changes here that it does not contain. */
   follow(newest: SavedGraph): void;
-  /** Counts the draft as started from another version, whose content may not be known. */
+  /** Counts the draft as started from another version. Null while its content is not known. */
   rebase(version: number, saved: SavedGraph | null): void;
   save(): Promise<SaveResult>;
   /** The draft as another tab stored it, while the two differ. Neither replaces the other. */
@@ -114,7 +114,11 @@ export function useFlowEditor(serverId: string, open: OpenFlow, graph: SavedGrap
     latest.current = current;
   }, [current]);
   /** What the device holds, or will once the last write is through. Null when a write failed. */
-  const kept = useRef<FlowDraft | null>({ basedOn, graph: current });
+  const kept = useRef<FlowDraft | null>(
+    // A stored draft that says what is saved already, as after a Save whose answer was lost, is
+    // settled now. Left there, it would count as unsaved once a newer version arrives.
+    changed || !open.draft?.stamp ? { basedOn, graph: current } : null,
+  );
   const send = useCallback(
     async (next: FlowDraft, isDraft: boolean) => {
       // Known before it is written, or an Undo to what was held until now would not be stored.
@@ -172,7 +176,8 @@ export function useFlowEditor(serverId: string, open: OpenFlow, graph: SavedGrap
       setState((before) => ({
         ...before,
         basedOn: version,
-        saved: other ?? before.saved,
+        // Never compared with another version than this one, or an Undo to that would drop the draft.
+        saved: other,
         conflict: null,
       })),
     [],
@@ -187,7 +192,15 @@ export function useFlowEditor(serverId: string, open: OpenFlow, graph: SavedGrap
   const follow = useCallback(
     (newest: SavedGraph) => {
       const same = sameFlow(newest, current);
-      if (!same && changed && current !== starter) return;
+      if (!same && changed && current !== starter) {
+        // It may be the one they count from, whose content was not known until now.
+        setState((before) =>
+          before.saved === null && before.basedOn === newest.version
+            ? { ...before, saved: newest }
+            : before,
+        );
+        return;
+      }
       setState((before) => {
         // Changed since it was compared, so the next look decides.
         if (before.history.graph !== current) return before;
@@ -243,7 +256,11 @@ export function useFlowEditor(serverId: string, open: OpenFlow, graph: SavedGrap
     if (!elsewhere) return;
     settle();
     replace(elsewhere.graph);
-    setState((before) => ({ ...before, basedOn: elsewhere.basedOn }));
+    setState((before) => ({
+      ...before,
+      basedOn: elsewhere.basedOn,
+      saved: before.saved?.version === elsewhere.basedOn ? before.saved : null,
+    }));
   }, [elsewhere, replace, settle]);
   const keepThis = useCallback(() => {
     settle();

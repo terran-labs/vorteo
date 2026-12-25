@@ -170,6 +170,11 @@ function textOf(value: unknown): string | null {
   }
 }
 
+function draftIn(entries: readonly Entry[], id: string): HeldDraft | null {
+  const found = entries.find((entry) => entry.kind === "draft" && entry.id === id);
+  return found?.kind === "draft" ? found.draft : null;
+}
+
 /**
  * What the one entry of before held, as the entries of now, each with the text to store. Where a
  * part cannot be written out by itself, the whole entry stands in for it.
@@ -426,11 +431,13 @@ export function flowStorage(
     /** Writes or removes a draft, unless another writer than `mine` has changed it since. */
     writeDraft(id: string, draft: FlowDraft | null, mine: string | null): Promise<DraftWrite> {
       return lock(`${root}:${id}`, async () => {
-        await splitOldEntry();
+        const left = await splitOldEntry();
         const raw = await storage.getItem(draftKey(id));
-        const held = raw === null ? null : readStoredDraft(raw);
+        const own = raw === null ? null : readStoredDraft(raw);
+        if (raw !== null && !own && !isDiscarded(raw)) await rescue(id, null, raw);
+        // Without room to split the old entry, the draft in it is still the one that is read.
+        const held = own ?? draftIn(left, id);
         if (held && held.stamp !== mine) return { kind: "elsewhere", draft: seen(held) };
-        if (raw !== null && !held && !isDiscarded(raw)) await rescue(id, null, raw);
         const upTo = takenUp(raw, held, mine);
         return { kind: "written", stamp: await putDraft(id, draft, upTo) };
       });

@@ -1,3 +1,4 @@
+import { MAX_GRAPH_CHARACTERS } from "@getpaseo/protocol/saved-graph";
 import { graphSchema, type SavedGraph } from "@/graph-flows/model/engine";
 import { readFlow } from "@/graph-flows/model/problems";
 import { flowSteps } from "@/graph-flows/model/steps";
@@ -61,8 +62,12 @@ function flowInReply(text: string): string | null {
   return fenced && parseFlow(fenced, 1) ? fenced : null;
 }
 
-/** An agent writes no version, or a guess: the Host numbers versions itself. */
+/**
+ * An agent writes no version, or a guess: the Host numbers versions itself. The text is measured
+ * before it is parsed, since the flow no longer shows its blank space or the version it came with.
+ */
 function parseFlow(text: string, version: number): SavedGraph | null {
+  if (text.length > MAX_GRAPH_CHARACTERS) return null;
   try {
     const json: unknown = JSON.parse(text);
     return typeof json === "object" && json !== null ? readFlow({ ...json, version }) : null;

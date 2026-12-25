@@ -111,6 +111,11 @@ describe("a proposal is read from untrusted text", () => {
       JSON.stringify({ ...flow, name: "a".repeat(200_000) }),
       "unreadable",
     ],
+    [
+      "a small flow padded to over 200,000 characters",
+      JSON.stringify(flow) + " ".repeat(200_000),
+      "unreadable",
+    ],
     ["1,500 Repeats inside each other", `{"format":1,"items":[${nested(1500)}]}`, "unreadable"],
   ])("reads %s without throwing", (_name, json, kind) => {
     const text = `Here is my change.\n\n<!-- flow ${json} -->`;
