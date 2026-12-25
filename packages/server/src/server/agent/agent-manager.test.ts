@@ -22079,7 +22079,7 @@ test.each([true, false])(
 );
 
 test.each([
-  ...(["active", "usageLimited", "spent", "restart", "queue", "stopped"] as const).map(
+  ...(["active", "usageLimited", "spent", "restart", "queue", "stopped", "ownerStop"] as const).map(
     (condition) => ({ trigger: "review" as const, condition }),
   ),
   ...(
@@ -22090,6 +22090,7 @@ test.each([
       "restart",
       "queue",
       "stopped",
+      "ownerStop",
       "archived",
       "registration",
       "quota",
@@ -22159,7 +22160,8 @@ test.each([
             wakeCondition: { kind: "deadline", at: new Date(now + 1).toISOString() },
           });
       }
-      return { goal };
+      // A Stop pauses a goal, which would refuse the start by itself.
+      return { goal: condition === "ownerStop" ? null : goal };
     },
     onChange() {},
   });
@@ -22201,6 +22203,12 @@ test.each([
     const applyHold = async () => {
       if (condition === "restart") manager.beginRestartDrain(randomUUID());
       if (condition === "queue") await queue.pause(agent.id);
+      if (condition === "ownerStop") {
+        await manager.cancelAgentRun(agent.id, { reason: "manual" });
+        await expect.poll(() => storage.getLoadedRecord(agent.id)?.manuallyStoppedAt).toBeDefined();
+        // The scan skips it too, without opening the thread.
+        expect(blockedReviewDue(storage.getLoadedRecord(agent.id)!, now, () => true)).toBe(false);
+      }
       if (condition === "archived") await manager.archiveAgent(agent.id);
       if (condition === "registration") manager.prepareForShutdown();
       if (condition === "quota")
@@ -25667,9 +25675,13 @@ test("automatic recovery cannot release an unreleased usage hold", async () => {
 test("automatic recovery preserves a manual stop marker while ordinary manual prompting still works", async () => {
   const f = await restartRecoveryFixture();
   try {
+    const storedStop = async () => (await f.storage.get(f.agent.id))?.manuallyStoppedAt;
     await f.manager.cancelAgentRun(f.agent.id, { reason: "manual" });
+    await expect.poll(storedStop).toBeDefined();
     // Even an active native goal does not give restart recovery the explicit-input privilege.
     await f.manager.setAgentGoal(f.agent.id, { status: "active" });
+    // It does end the stored Stop, which holds back wakes and reviews.
+    await expect.poll(storedStop).toBeUndefined();
     expect(await f.manager.startRestartRecovery(f.agent.id, "Continue")).toBeNull();
     expect(f.session.nativeDispatches).toBe(0);
     f.session.supportsAutomaticRecoveryDispatch = false;

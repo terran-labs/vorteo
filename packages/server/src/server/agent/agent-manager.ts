@@ -3396,6 +3396,8 @@ export class AgentManager {
   private readonly holdProviderStart?: AgentManagerOptions["holdProviderStart"];
   private acceptingAgentRegistrations = true;
   private readonly stoppedRestartContinuations = new Set<string>();
+  /** The stored Stop mark as last requested, because saving it takes a moment. */
+  private readonly manualStopMarks = new Map<string, boolean>();
   private readonly releasedRestartContinuations = new Set<string>();
   private readonly ownedRestartContinuations = new Set<string>();
   private readonly restartContinuationCaptures = new Map<
@@ -3919,6 +3921,8 @@ export class AgentManager {
   private blockedWorkRecordEligible(record: StoredAgentRecord): boolean {
     return !(
       record.archivedAt ||
+      // A Stop holds until the thread's next turn or until its goal is resumed.
+      (this.manualStopMarks.get(record.id) ?? record.manuallyStoppedAt) ||
       // A held thread is never woken by the daemon; only the owner's own app starts its turns.
       record.config?.importHold ||
       record.internal ||
@@ -3967,7 +3971,6 @@ export class AgentManager {
   private daemonNoticeAllowed(agentId: string): boolean {
     const record = this.registry?.getLoadedRecord(agentId);
     if (!record || !this.blockedWorkRecordEligible(record)) return false;
-    if (record.manuallyStoppedAt || this.stoppedRestartContinuations.has(agentId)) return false;
     if (!this.acceptingAgentRegistrations || this.isRestartDraining()) return false;
     if (this.isAccountSignedOut(record.provider)) return false;
     if (this.accountOrderWouldHold(agentId, record)) return false;
@@ -10960,13 +10963,17 @@ export class AgentManager {
       input.status === "active" || (input.objective !== undefined && input.status === undefined);
     if (this.isRestartDraining() && activates)
       throw new Error("Goal continuation is held until the installation restart finishes.");
-    return this.withQueueGoalMutation(agentId, () =>
+    const state = await this.withQueueGoalMutation(agentId, () =>
       setGoalWithQueueOwnership(
         input,
         this.queueGoalPort(agentId, async () => false),
         (next) => this.setAgentGoalUnlocked(agentId, next, options),
       ),
     );
+    // The provider starts a resumed goal's turns itself, so the stored Stop ends here. A Stop that
+    // lands meanwhile pauses the goal, which holds the daemon's turns by itself.
+    if (activates && state.status === "ready") this.saveManualStop(agentId, false);
+    return state;
   }
 
   private async setAgentGoalUnlocked(
@@ -15434,15 +15441,22 @@ export class AgentManager {
     }
   }
 
-  /** The stored mark outlives a restart. Saving it never delays the Stop or the next turn. */
   private recordManualStop(agentId: string, stopped: boolean): void {
-    const registry = this.registry;
     if (stopped) this.stoppedRestartContinuations.add(agentId);
-    else if (
-      !this.stoppedRestartContinuations.delete(agentId) &&
+    else this.stoppedRestartContinuations.delete(agentId);
+    this.saveManualStop(agentId, stopped);
+  }
+
+  /** The stored mark outlives a restart. Saving it never delays the Stop or the next turn. */
+  private saveManualStop(agentId: string, stopped: boolean): void {
+    const registry = this.registry;
+    if (
+      !stopped &&
+      !this.manualStopMarks.get(agentId) &&
       !registry?.getLoadedRecord(agentId)?.manuallyStoppedAt
     )
       return;
+    this.manualStopMarks.set(agentId, stopped);
     void registry
       ?.setManuallyStopped(agentId, stopped ? new Date(this.now()).toISOString() : null)
       .catch((error: unknown) => {

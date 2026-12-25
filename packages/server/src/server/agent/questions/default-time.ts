@@ -17,8 +17,9 @@ const THREADS_PER_SCAN = 3;
 /** After a failure, a thread is not tried again before this long. */
 const RETRY_INTERVAL_MS = 10 * 60_000;
 /**
- * A closed thread that was opened and then refused, for a paused goal its record does not show, is
- * not opened again before this long. Once something else opens it, the next scan tells it.
+ * A closed thread that failed to open, or was opened and then refused for a paused goal its record
+ * does not show, is not opened again before this long. Once something else opens it, the next scan
+ * tells it.
  */
 const REOPEN_INTERVAL_MS = 6 * 60 * 60_000;
 
@@ -168,6 +169,7 @@ export class QuestionDefaultTimes {
       return opened || stream !== null;
     } catch (error) {
       this.retryAfter.set(agentId, this.now() + RETRY_INTERVAL_MS);
+      if (opened) this.reopenAfter.set(agentId, this.now() + REOPEN_INTERVAL_MS);
       logger.warn({ err: error, agentId }, "A question's default time notice was not started");
       return opened;
     }
