@@ -390,6 +390,14 @@ test("interrupt discards a queued steer so it cannot resume the stopped turn", a
   await session.close();
 });
 
+test("closing the session takes back a steer Claude has not read", async () => {
+  const { session, query, settled } = await startSteeredTurn("queued-steer-close-session");
+
+  await session.close();
+  expect(query()?.cancelAsyncMessage).toHaveBeenCalledWith(query()?.prompts[1]?.uuid);
+  expect(settled).toEqual(["withdrawn"]);
+});
+
 test("interrupt still stops the turn when Claude has already dequeued the steer", async () => {
   const { session, query, turn, settled } = await startSteeredTurn("queued-steer-declined-session");
   query()?.cancelAsyncMessage.mockResolvedValue(false);
@@ -417,6 +425,11 @@ test("a steer Claude has already read is no longer discardable on interrupt", as
   // Frames are translated in order, so the marker landing proves the lifecycle frame was read.
   query()?.emit({ type: "assistant", message: { content: "STEER_READ" } });
   await consumeUntil(turn, (event) => collectAssistantText([event]).includes("STEER_READ"));
+  expect(settled).toEqual(["started"]);
+  // A cancel after it was read changes nothing: a second report would send the message twice.
+  query()?.emit(buildCommandLifecycle(query()?.prompts[1]?.uuid, "cancelled"));
+  query()?.emit({ type: "assistant", message: { content: "LATE_CANCEL" } });
+  await consumeUntil(turn, (event) => collectAssistantText([event]).includes("LATE_CANCEL"));
   expect(settled).toEqual(["started"]);
 
   await session.interrupt();

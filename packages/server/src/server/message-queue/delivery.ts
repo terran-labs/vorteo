@@ -301,8 +301,12 @@ export class QueueDeliveryWorker {
         await release();
         throw error;
       }
-      // The provider may hold the message. The history check at the front settles which.
-      if (this.joined.get(agentId) === claim) await this.lapseJoin(agentId, claim, error);
+      if (this.joined.get(agentId) !== claim) return false;
+      claim.handed = true;
+      // A report that arrived before the failure already says what became of the message.
+      // Without one the provider may hold it, and the history check at the front settles which.
+      if (claim.early) await this.applySettlement(agentId, claim, claim.early);
+      else await this.lapseJoin(agentId, claim, error);
       return false;
     }
     if (!joined) return release();

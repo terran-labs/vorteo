@@ -175,8 +175,12 @@ export class MessageQueueService {
   }
 
   /** The provider's report on a message that was handed to a running turn. */
-  steerSettled(agentId: string, clientMessageId: string, outcome: "started" | "withdrawn"): void {
-    void this.delivery?.steerSettled(agentId, clientMessageId, outcome);
+  async steerSettled(
+    agentId: string,
+    clientMessageId: string,
+    outcome: "started" | "withdrawn",
+  ): Promise<void> {
+    await this.delivery?.steerSettled(agentId, clientMessageId, outcome);
   }
 
   /**

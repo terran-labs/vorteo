@@ -587,7 +587,7 @@ export type AgentStreamEvent =
   | { type: "turn_canceled"; provider: AgentProvider; reason: string; turnId?: string }
   /**
    * What became of an accepted steer whose caller asked with `reportSettlement`. `started`: the
-   * model began reading the message; it is sent before the `turn_completed` of the turn that
+   * provider took the message into a turn, though that request can still fail; it is sent before the `turn_completed` of the turn that
    * read it. `withdrawn`: the message was taken back or cancelled unread, and the model will
    * never see it. A message still unread when its turn ends is neither: it stays with the
    * provider and settles later, normally as `started` when it opens the next turn. A session

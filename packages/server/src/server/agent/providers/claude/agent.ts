@@ -4042,6 +4042,14 @@ class ClaudeAgentSession implements AgentSession {
     this.closed = true;
     // Nothing below may end the CLI while its account is mid-renewal.
     await this.waitForRenewalBeforeStop();
+    // Take back messages Claude has not read while it can still answer and the sender still
+    // listens, so a queued answer returns to its queue instead of becoming unconfirmed.
+    if (runtime.query)
+      await this.awaitWithTimeout(
+        this.withdrawUnstartedMessages(runtime.query),
+        "close withdraw unread messages",
+        1_000,
+      );
     // Observe native failure immediately, even when history never settles. History
     // still gates replay-state cleanup, so close can remain pending after child exit.
     await Promise.all([
@@ -4568,6 +4576,7 @@ class ClaudeAgentSession implements AgentSession {
     this.query = null;
     this.reviewHandshake = null;
     this.input = null;
+    this.forgetUnsettledSteers();
     this.queryPumpPromise = null;
     this.queryRestartNeeded = false;
     // Ending the input retires the process on purpose. Detach first so its
@@ -5643,6 +5652,7 @@ class ClaudeAgentSession implements AgentSession {
     // failing against a dead transport forever.
     this.query = null;
     this.input = null;
+    this.forgetUnsettledSteers();
     this.dispatchEvents([
       this.buildTurnFailedEvent(
         `Claude stopped unexpectedly (${signal ? `signal ${signal}` : `exit code ${code ?? "unknown"}`}). Any background shells, monitors or other work it had running were terminated with it.`,
@@ -5806,6 +5816,7 @@ class ClaudeAgentSession implements AgentSession {
       if (this.query === activeQuery) {
         this.query = null;
         this.input = null;
+        this.forgetUnsettledSteers();
       }
     }
   }
@@ -6045,6 +6056,7 @@ class ClaudeAgentSession implements AgentSession {
     if (this.query === activeQuery) {
       this.query = null;
       this.input = null;
+      this.forgetUnsettledSteers();
     }
     this.persistence = null;
     this.persistedHistory = [];
@@ -6228,11 +6240,20 @@ class ClaudeAgentSession implements AgentSession {
     if (!lifecycle || lifecycle.state === "queued") return;
     this.unstartedMessageUuids.delete(lifecycle.commandUuid);
     this.permissionClearingSteerUuids.delete(lifecycle.commandUuid);
-    // "completed" without an earlier "started" still means the model read it.
+    // "completed" without an earlier "started" still means Claude took the message.
     this.settleSteer(
       lifecycle.commandUuid,
       lifecycle.state === "cancelled" ? "withdrawn" : "started",
     );
+  }
+
+  /**
+   * The CLI that held these steers is gone, so no report can come and nothing is left to
+   * withdraw. Only steers: a new turn may already have added its own prompt.
+   */
+  private forgetUnsettledSteers(): void {
+    for (const uuid of this.settlementClientIds.keys()) this.unstartedMessageUuids.delete(uuid);
+    this.settlementClientIds.clear();
   }
 
   /** Tell the caller that asked what became of its steer, once. */

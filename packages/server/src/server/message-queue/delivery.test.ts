@@ -946,6 +946,7 @@ it("keeps an answer handed to the running turn claimed until the provider report
     const outcomes: Array<{ turnId: string } | null | Error> = [null];
     const joined: string[] = [];
     const started: string[] = [];
+    let reportEarly = false;
     let clock = 1_000_000;
     let turnRunning = true;
     let pauseWhileLoading = false;
@@ -966,6 +967,7 @@ it("keeps an answer handed to the running turn claimed until the provider report
         turnRunning: () => turnRunning,
         join: async (_agentId, item) => {
           joined.push(item.id);
+          if (reportEarly) await worker.steerSettled("agent", item.id, "withdrawn");
           // A planned null is a refusal; with nothing planned the turn takes the message.
           const planned = outcomes.shift();
           const outcome = planned === undefined ? { turnId: "running" } : planned;
@@ -1043,14 +1045,27 @@ it("keeps an answer handed to the running turn claimed until the provider report
     await worker.steerSettled("agent", "unreported", "started");
     expect(await queue()).toEqual([]);
 
-    // A failure after the provider was asked is uncertain at once.
     turnRunning = true;
     await add("second-answer");
+    // A failure after the provider gave the message back leaves it queued, not uncertain.
+    reportEarly = true;
+    outcomes.push(new Error("connection lost"));
+    expect(await worker.joinRunningTurn("agent", "second-answer")).toBe(false);
+    expect(await queue()).toEqual([["second-answer", "queued"]]);
+    reportEarly = false;
+    // A failure after the provider was asked, with no report, is uncertain at once.
     outcomes.push(new Error("connection lost"));
     expect(await worker.joinRunningTurn("agent", "second-answer")).toBe(false);
     expect(await queue()).toEqual([["second-answer", "uncertain"]]);
     expect(await worker.joinRunningTurn("agent", "second-answer")).toBe(false);
-    expect(joined).toEqual(["answer", "answer", "answer", "unreported", "second-answer"]);
+    expect(joined).toEqual([
+      "answer",
+      "answer",
+      "answer",
+      "unreported",
+      "second-answer",
+      "second-answer",
+    ]);
     expect(started).toEqual([]);
     worker.close();
   } finally {

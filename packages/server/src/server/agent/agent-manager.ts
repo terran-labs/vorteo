@@ -16901,7 +16901,18 @@ export class AgentManager {
     agentId: string,
     event: Extract<AgentStreamEvent, { type: "steer_settled" }>,
   ): void {
-    this.messageQueueControl?.steerSettled?.(agentId, event.clientMessageId, event.outcome);
+    const saved = this.messageQueueControl?.steerSettled?.(
+      agentId,
+      event.clientMessageId,
+      event.outcome,
+    );
+    // Tracked so a shutdown waits for a returned answer to be saved as queued again.
+    if (saved)
+      this.trackBackgroundTask(
+        saved.catch((error: unknown) => {
+          this.logger.warn({ err: error, agentId }, "A steer settlement was not saved");
+        }),
+      );
     for (const listener of this.steerSettledListeners) {
       try {
         listener(agentId, event.clientMessageId, event.outcome);
