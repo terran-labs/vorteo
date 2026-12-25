@@ -34,5 +34,5 @@ export function describeNodeHostUpdate(node: NodeSummary): string | null {
   if (node.status !== "online")
     return `Node software ${update.version} is available. This node is not online.`;
   const since = new Date(update.since).toLocaleString();
-  return `Node software ${node.version}, ${update.version} is available. ${reason(node, update.version, update.state, since)}`;
+  return `Node software ${node.version}. Version ${update.version} is available. ${reason(node, update.version, update.state, since)}`;
 }

@@ -478,7 +478,11 @@ function NodeHostUpdateLine({ node }: { node: NodeSummary }) {
   const text = describeNodeHostUpdate(node);
   if (!text) return null;
   return (
-    <Text style={settingsStyles.rowHint} testID={`settings-node-host-update-${node.nodeId}`}>
+    <Text
+      style={settingsStyles.rowHint}
+      selectable
+      testID={`settings-node-host-update-${node.nodeId}`}
+    >
       {text}
     </Text>
   );
