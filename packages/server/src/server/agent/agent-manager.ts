@@ -1990,9 +1990,9 @@ function turnOriginOf(options: AgentRunOptions | undefined): string {
   return "daemon";
 }
 
-/** One press of Stop, with the turn it was ending, if any. Compared by identity. */
+/** One press of Stop, finished once it has cancelled what was running. Compared by identity. */
 interface ManualStop {
-  readonly turnId: string | null;
+  finished: boolean;
 }
 
 export class AgentManager {
@@ -15286,10 +15286,11 @@ export class AgentManager {
       this.assertAcceptingAgentRegistrations();
       return { status: "inactive" };
     }
-    // A Stop takes a moment to cancel its turn, and a message can still join that turn. Starting a
+    // A Stop takes a moment to finish and cancels every turn that runs until then, also one the
+    // provider starts meanwhile, so a message joining such a turn does not end it. Starting a
     // foreground turn ends any older Stop, so one that is still set belongs to that turn.
     const joinsLaterTurn =
-      agent.activeForegroundTurnId === null && !(seenStop && seenStop.turnId === expectedTurnId);
+      agent.activeForegroundTurnId === null && !(seenStop && !seenStop.finished);
     // A refused steer would otherwise fall back to replacing the running turn.
     agent.session.assertPromptFits?.(prompt);
 
@@ -15587,25 +15588,39 @@ export class AgentManager {
         this.settleLifecycle(controlled);
       }
       this.recordManualStop(agentId, true);
+      const stop = this.currentManualStop(agentId);
       try {
-        await this.messageQueueControl?.abandonRestartContinuation?.(agentId);
-        // Revoke automatic goal resumption without changing queue delivery.
-        await this.releaseQueueGoalHold(agentId);
-        await this.pauseGoalForManualStop(agentId);
-      } catch (error) {
-        // Goal confirmation failures must not prevent the user's stop from
-        // reaching the current provider turn.
-        if (this.hasInFlightRun(agentId)) {
-          await this.runForegroundMutation(agentId, () => this.cancelAgentRunNow(agentId));
-        }
-        throw error;
+        return await this.finishManualStop(agentId);
+      } finally {
+        if (stop) stop.finished = true;
       }
-      const hadRun = this.hasInFlightRun(agentId);
-      if (await this.stopQuotaReserveManually(agentId)) {
-        return { status: hadRun ? "settled" : "not_running" };
-      }
-      if (!hadRun) return { status: "not_running" };
     }
+    return this.cancelTrackedRun(agentId);
+  }
+
+  private async finishManualStop(agentId: string): Promise<AgentRunCancellationResult> {
+    try {
+      await this.messageQueueControl?.abandonRestartContinuation?.(agentId);
+      // Revoke automatic goal resumption without changing queue delivery.
+      await this.releaseQueueGoalHold(agentId);
+      await this.pauseGoalForManualStop(agentId);
+    } catch (error) {
+      // Goal confirmation failures must not prevent the user's stop from
+      // reaching the current provider turn.
+      if (this.hasInFlightRun(agentId)) {
+        await this.runForegroundMutation(agentId, () => this.cancelAgentRunNow(agentId));
+      }
+      throw error;
+    }
+    const hadRun = this.hasInFlightRun(agentId);
+    if (await this.stopQuotaReserveManually(agentId)) {
+      return { status: hadRun ? "settled" : "not_running" };
+    }
+    if (!hadRun) return { status: "not_running" };
+    return this.cancelTrackedRun(agentId);
+  }
+
+  private async cancelTrackedRun(agentId: string): Promise<AgentRunCancellationResult> {
     const cancellation = this.runForegroundMutation(agentId, () => this.cancelAgentRunNow(agentId));
     this.pendingCancellations.set(agentId, cancellation);
     try {
@@ -15642,9 +15657,7 @@ export class AgentManager {
       !registry?.getLoadedRecord(agentId)?.manuallyStoppedAt
     )
       return;
-    const agent = this.agents.get(agentId);
-    const turnId = agent?.activeForegroundTurnId ?? agent?.activeTurnId ?? null;
-    this.manualStopMarks.set(agentId, stopped ? { turnId } : false);
+    this.manualStopMarks.set(agentId, stopped ? { finished: false } : false);
     void registry
       ?.setManuallyStopped(agentId, stopped ? new Date(this.now()).toISOString() : null)
       .catch((error: unknown) => {
