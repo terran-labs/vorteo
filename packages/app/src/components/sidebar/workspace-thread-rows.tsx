@@ -52,7 +52,6 @@ import type { Theme } from "@/styles/theme";
 import { useIsDockedChrome } from "@/appearance/shape";
 import { hoverSurface, rowSurface } from "@/styles/hover";
 import { navigateToAgent } from "@/utils/navigate-to-agent";
-import { formatMessageTimestamp } from "@/utils/time";
 import { threadRowStateWord } from "@/utils/sidebar-agent-state";
 import { STATUS_EXPLANATION } from "./explanations";
 import {
@@ -605,9 +604,8 @@ function useThreadLineDescription({
     enabled: held,
   });
   const tooltipLabel = quotaSummary?.heading ?? word;
-  const startedAt = runStartedAt(row);
-  const started =
-    startedAt && t("graphRuns.startedAt", { time: formatMessageTimestamp(startedAt) });
+  const startTime = useStartTime(runStartedAt(row));
+  const started = startTime.full && t("graphRuns.startedAt", { time: startTime.full });
   const a11yLabel = [title, row.migratedFromDev && migratedTooltip, tooltipLabel, started]
     .filter(Boolean)
     .join(", ");
@@ -625,7 +623,7 @@ function useThreadLineDescription({
     tipParts.push(t("sidebar.threads.openQuestions", { count: row.openQuestions }));
   }
   const description = tipParts.length > 0 ? tipParts.join(" · ") : undefined;
-  return { tooltipLabel, a11yLabel, description };
+  return { tooltipLabel, a11yLabel, description, runStart: startTime.short };
 }
 
 /** An outlined line never prints its state; a quiet stock line prints it only in a docked frame. */
@@ -646,11 +644,10 @@ function runStartedAt({ run }: WorkspaceThreadRow): Date | null {
 }
 
 /** Tells the runs of one graph apart, which share its name. */
-function RunStart({ row }: { row: WorkspaceThreadRow }) {
-  const started = useStartTime(runStartedAt(row));
-  return started ? (
+function RunStart({ row, time }: { row: WorkspaceThreadRow; time: string }) {
+  return time ? (
     <Text style={styles.word} numberOfLines={1} testID={`sidebar-run-start-${row.agentId}`}>
-      {started}
+      {time}
     </Text>
   ) : null;
 }
@@ -706,7 +703,7 @@ function WorkspaceThreadLineBody({
   );
   const migratedBadge = t("sidebar.threads.migratedFromDevBadge");
   const migratedTooltip = t("sidebar.threads.migratedFromDevTooltip");
-  const { tooltipLabel, a11yLabel, description } = useThreadLineDescription({
+  const { tooltipLabel, a11yLabel, description, runStart } = useThreadLineDescription({
     serverId,
     row,
     title,
@@ -785,7 +782,7 @@ function WorkspaceThreadLineBody({
         {row.openQuestions > 0 ? (
           <OpenQuestionCountBadge slim count={row.openQuestions} since={row.questionsSince} />
         ) : null}
-        <RunStart row={row} />
+        <RunStart row={row} time={runStart} />
         {showPinMarker ? (
           <ThemedPin
             size={12}

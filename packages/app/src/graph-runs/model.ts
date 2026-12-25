@@ -102,15 +102,20 @@ export function endReached(
   return ends.length === 1 ? (ends[0]?.id ?? null) : null;
 }
 
-/** The step to have in view at first: the one going on now, else the last one that was started. */
-export function stepInView(nodes: readonly GraphRunNode[]): string | undefined {
+/**
+ * The place to have in view at first: the one that waits for You, which can also be a group or a
+ * step that failed. Else the step going on now, or the last one that was started.
+ */
+export function placeInView(nodes: readonly GraphRunNode[]): string | undefined {
+  const asking = nodes.find((node) => stepMark(node) === "needs_input");
+  if (asking) return asking.id;
   const steps = nodes.filter(({ kind }) => kind === "step");
   const now = steps.find(({ state }) => NOW_STATES.has(state ?? ""));
   const last = steps.findLast(({ state }) => state !== undefined && state !== "not-started");
   return (now ?? last ?? steps[0])?.id;
 }
 
-const NOW_STATES: ReadonlySet<string> = new Set(["needs-input", "at-work", "waiting-for-room"]);
+const NOW_STATES: ReadonlySet<string> = new Set(["at-work", "waiting-for-room"]);
 
 /** The list with one run as it is now. A run the list does not have is the newest one. */
 export function withChangedRun(

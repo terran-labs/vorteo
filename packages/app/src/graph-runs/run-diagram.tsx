@@ -7,56 +7,11 @@ import { SettingsCard } from "@/components/settings";
 import { StatusMark } from "@/components/status-mark";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { DiagramCanvas, FAINT, diagramStyles, useBoxPosition } from "@/graph-flows/editor/diagram";
-import {
-  NODE,
-  layoutFlow,
-  type Diagram,
-  type DiagramBox,
-  type DiagramEntry,
-} from "@/graph-flows/editor/diagram-layout";
-import { useFlowKeeper, useFlowVersion } from "@/graph-flows/use-flows";
-import { endReached, passedByOf, stepInView, stepMark } from "./model";
+import type { Diagram, DiagramBox } from "@/graph-flows/editor/diagram-layout";
+import { endReached, passedByOf, placeInView, stepMark } from "./model";
 import { StepRow } from "./run-drawing";
 import { openStep, stepPress, useRunPlace, type RunPlace } from "./step-press";
 import { branchStateWords, doerWords, groupWords, stepStateWords } from "./words";
-
-/** A step's name, who does it and how it stands, one below another. */
-const STEP_HEIGHT = 74;
-
-/** What a run went through in each For each. Until its list is known that is one, without a name. */
-function entriesOf(nodes: readonly GraphRunNode[]): Map<string, DiagramEntry[]> {
-  const entries = new Map<string, DiagramEntry[]>();
-  for (const { id, kind, name, parentId } of nodes) {
-    if (kind === "for-each") entries.set(id, []);
-    if (kind === "entry") entries.get(parentId ?? "")?.push({ place: id, name });
-  }
-  return entries;
-}
-
-/**
- * The drawing of the flow a run follows, in the version it was started with. Null while that is on
- * its way or when it cannot be had: an older Host, or a flow that is damaged or gone. Also null
- * when the Host names a place the drawing does not have, so nothing it sent goes missing.
- */
-export function useRunDiagram(serverId: string, run: GraphRunDetail): Diagram | null {
-  const { graphId, graphVersion, nodes } = run;
-  const onHost = useFlowKeeper(serverId) === "host" && graphId !== undefined;
-  const { data: graph } = useFlowVersion(
-    serverId,
-    graphId ?? "",
-    onHost ? (graphVersion ?? null) : null,
-  );
-  return useMemo(() => {
-    if (!graph || nodes.length === 0) return null;
-    const diagram = layoutFlow(graph, {
-      stepHeight: STEP_HEIGHT,
-      labelWidth: NODE.width,
-      entries: entriesOf(nodes),
-    });
-    const places = new Set(diagram.boxes.map(({ place }) => place));
-    return nodes.every(({ id }) => places.has(id)) ? diagram : null;
-  }, [graph, nodes]);
-}
 
 /** A run on the drawing of its flow. What a step said is below it, when nothing else shows it. */
 export function GraphRunDiagram({
@@ -110,7 +65,7 @@ export function GraphRunDiagram({
           diagram={diagram}
           drawBox={drawBox}
           isFaint={passedBy}
-          openAt={stepInView(nodes)}
+          openAt={placeInView(nodes)}
           testID="graph-run-diagram"
         />
       </SettingsCard>
