@@ -686,18 +686,18 @@ describe("ProviderUsageService", () => {
       await service.listUsage();
       service.startHistorySampling();
       await vi.advanceTimersByTimeAsync(5 * 60_000);
-      expect(minutes).toEqual({ first: [0, 4], second: [0, 3] });
+      expect(minutes).toEqual({ first: [0, 3], second: [0, 4] });
 
       // A sleeping computer makes both overdue, so both are read on waking, then spread again.
       vi.setSystemTime(start + 20 * 60_000);
       await vi.advanceTimersByTimeAsync(6 * 60_000);
-      expect(minutes).toEqual({ first: [0, 4, 21, 25], second: [0, 3, 21, 24] });
+      expect(minutes).toEqual({ first: [0, 3, 21, 24], second: [0, 4, 21, 25] });
 
       refuseFirstUntil = start + 48 * 60_000;
       await vi.advanceTimersByTimeAsync(21 * 60_000);
-      expect(minutes.first).toEqual([0, 4, 21, 25, 28]);
+      expect(minutes.first).toEqual([0, 3, 21, 24, 27]);
       await vi.advanceTimersByTimeAsync(60_000);
-      expect(minutes.first).toEqual([0, 4, 21, 25, 28, 48]);
+      expect(minutes.first).toEqual([0, 3, 21, 24, 27, 48]);
       await service.stopHistorySampling();
     } finally {
       vi.useRealTimers();

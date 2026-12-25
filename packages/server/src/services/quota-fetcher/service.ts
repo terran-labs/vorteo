@@ -597,9 +597,9 @@ export class ProviderUsageService {
 
   /**
    * How much later than usual an account's next check comes. Accounts read at the same moment
-   * would stay together: at startup, after the owner refreshes, after the computer slept. When
-   * more of them share a moment than the interval needs, their next checks move a sample tick
-   * apart, around the usual time, so none follows much sooner than the provider accepts.
+   * would stay together: at startup, after the owner refreshes, after the computer slept. As many
+   * as the interval needs in one moment keep it; the rest wait one more sample tick each time,
+   * until all are spread. No check comes sooner than usual.
    */
   private pollDelayMs(
     fetchers: readonly ProviderUsageFetcher[],
@@ -612,9 +612,9 @@ export class ProviderUsageService {
       return result?.status === "rejected" || result?.value.kind === "read";
     });
     const position = readNow.indexOf(fetcher);
+    if (position < 0) return 0;
     const ticks = Math.ceil((fetcher.minPollIntervalMs ?? 0) / this.sampleIntervalMs);
-    if (position < 0 || readNow.length <= Math.ceil(paced.length / ticks)) return 0;
-    return (Math.floor(ticks / 2) - (position % ticks)) * this.sampleIntervalMs;
+    return position < Math.ceil(paced.length / ticks) ? 0 : this.sampleIntervalMs;
   }
 
   /**
