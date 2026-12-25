@@ -1478,6 +1478,8 @@ else if (command === "stalled-process") {
           signal: new AbortController().signal,
         }) as ChildProcess;
         child.stdout!.once("data", ready);
+        // The session pauses this output until the SDK reads it, and this adapter stands in for it.
+        child.stdout!.resume();
         let initialized = false;
         // An injected SDK adapter leaves an active turn and both close requests unanswered.
         return {
