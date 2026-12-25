@@ -63,12 +63,35 @@ const DEPENDENCY_FIELDS = [
   "peerDependencies",
 ];
 
+// The only scripts `npm ci` runs by itself.
+const INSTALL_SCRIPTS = new Set([
+  "preinstall",
+  "install",
+  "postinstall",
+  "prepublish",
+  "preprepare",
+  "prepare",
+  "postprepare",
+  "dependencies",
+]);
+
+/** The scripts that can change an install. An ordinary command such as "test" cannot, unless an
+ * install script runs other scripts; then every script counts. */
+function installScripts(scripts) {
+  const kept = Object.entries(scripts).filter(([name]) => INSTALL_SCRIPTS.has(name));
+  const runsOthers = kept.some(([, command]) => /\b(npm|npx|pnpm|yarn)\b|run-[sp]\b/.test(command));
+  return runsOthers ? scripts : Object.fromEntries(kept);
+}
+
 /** Drops our own package versions, which the version hook changes on every
- * commit. npm links workspaces whatever their version, so third-party
- * contents, the part worth caching, stay the same. */
+ * commit, and the scripts an install never runs. npm links workspaces whatever
+ * their version, so third-party contents, the part worth caching, stay the same. */
 function withoutWorkspaceVersions(manifest, workspaceNames) {
   const result = { ...manifest };
   delete result.version;
+  const scripts = installScripts(result.scripts ?? {});
+  delete result.scripts;
+  if (Object.keys(scripts).length > 0) result.scripts = scripts;
   for (const field of DEPENDENCY_FIELDS) {
     if (!result[field]) continue;
     result[field] = { ...result[field] };
