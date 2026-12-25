@@ -1,5 +1,5 @@
 import type { AgentProfile } from "@getpaseo/protocol/messages";
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
@@ -26,20 +26,27 @@ function profileOption(profile: AgentProfile): SelectFieldOption<string> {
 export function FlowChatStart({
   serverId,
   flow,
+  lost,
+  unsent,
   onStarted,
 }: {
   serverId: string;
   flow: ChatFlow;
+  /** The earlier chat is archived, gone, or no longer the owner's own. */
+  lost: boolean;
+  /** A first message that may not have reached the Host. */
+  unsent: string | null;
   onStarted: () => void;
 }) {
   const { t } = useTranslation();
   const { profiles } = useAgentProfiles(serverId);
   const library = useLibraryStart();
   const [chosenId, setChosenId] = useState<string | null>(null);
-  const [text, setText] = useState("");
+  // Constant, since the box takes its first words from it and the owner writes over them.
+  const [firstText] = useState(unsent ?? "");
+  const [text, setText] = useState(firstText);
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const attempt = useRef<{ message: string; id: string } | null>(null);
 
   // The owner's one default profile for the installation, then a provider's default.
   const profile = useMemo(() => {
@@ -54,11 +61,6 @@ export function FlowChatStart({
   const canSend = message !== "" && profile !== undefined && !starting;
   const send = useCallback(async () => {
     if (!profile || !message || starting) return;
-    // The same words to the same agent are one attempt, however often Send is pressed.
-    const key = JSON.stringify([profile.id, message]);
-    if (attempt.current?.message !== key) {
-      attempt.current = { message: key, id: crypto.randomUUID() };
-    }
     setStarting(true);
     setError(null);
     try {
@@ -67,11 +69,11 @@ export function FlowChatStart({
         profile,
         flow,
         text: message,
-        attemptId: attempt.current.id,
         words: {
           title: t("flowChat.threadTitle", { name: flow.name }),
           attachment: t("flowChat.attachment"),
           disconnected: t("flowChat.disconnected"),
+          stillStarting: t("flowChat.stillStarting"),
         },
       });
       onStarted();
@@ -84,11 +86,17 @@ export function FlowChatStart({
 
   return (
     <View style={styles.box} testID="flow-chat-start">
+      {lost || unsent ? (
+        <Text style={styles.intro} testID="flow-chat-notice">
+          {t(unsent ? "flowChat.unsent" : "flowChat.lost")}
+        </Text>
+      ) : null}
       <Text style={styles.intro}>{t("flowChat.intro")}</Text>
       <FormTextInput
         multiline
         numberOfLines={5}
         style={styles.input}
+        initialValue={firstText}
         placeholder={t("flowChat.placeholder")}
         accessibilityLabel={t("flowChat.message")}
         onChangeText={setText}

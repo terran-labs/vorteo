@@ -1,4 +1,4 @@
-import { useCallback } from "react";
+import { useCallback, useState } from "react";
 import { Text, View } from "react-native";
 import { ChevronDown } from "lucide-react-native";
 import { useTranslation } from "react-i18next";
@@ -6,15 +6,16 @@ import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuHint,
   DropdownMenuItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { useProjectFactory } from "@/components/sidebar/factory-instructions";
 import { mutedIconColorMapping } from "@/components/ui/icon-button-chrome";
-import type { FactoryScopeEntry } from "@/screens/factory/all-factories-model";
 import { useProjectNames } from "@/screens/factory/project-names";
 import { hoverStyle } from "@/styles/hover";
-import type { BoardProject } from "./board-project";
+import { useFactoryList, type BoardProject, type ListedFactory } from "./board-project";
 import { SAMPLE_PROJECT } from "./routes";
 
 const ThemedChevronDown = withUnistyles(ChevronDown);
@@ -22,18 +23,24 @@ const ThemedChevronDown = withUnistyles(ChevronDown);
 /** Chooses whose tasks the Factory flow shows: one of this Host's Factories, or the sample. */
 export function ProjectPicker({ serverId, project }: { serverId: string; project: BoardProject }) {
   const { t } = useTranslation();
-  const { chosen, projects, choose } = project;
+  const { chosen, choose } = project;
+  const [open, setOpen] = useState(false);
+  // The list is read when someone looks at it, so a board that shows the sample asks for nothing.
+  const { projects, loading, failed } = useFactoryList(serverId, open);
   const projectId = chosen?.kind === "project" ? chosen.projectId : null;
-  const named = useProjectNames()(serverId, projectId ?? "");
-  const listed = projects.find((entry) => entry.projectId === projectId)?.name;
+  // What the board has read about the project it shows; this asks for nothing itself.
+  const shown = useProjectFactory(serverId, projectId ?? "", false).data;
+  const names = useProjectNames();
+  const nameOf = (id: string, repository: string | null | undefined) =>
+    names(serverId, id) ?? repository ?? id;
   const sample = t("projectFactory.scope.sample");
-  const title = projectId ? (named ?? listed ?? projectId) : sample;
+  const title = projectId ? nameOf(projectId, shown?.repository) : sample;
   const chooseSample = useCallback(() => choose(SAMPLE_PROJECT), [choose]);
   if (!chosen) return null;
   return (
     <View style={styles.row}>
       <Text style={styles.label}>{t("flowBoard.tasksFrom")}</Text>
-      <DropdownMenu>
+      <DropdownMenu open={open} onOpenChange={setOpen}>
         <DropdownMenuTrigger
           style={styles.trigger}
           accessibilityRole="button"
@@ -48,12 +55,17 @@ export function ProjectPicker({ serverId, project }: { serverId: string; project
         <DropdownMenuContent align="start">
           {projects.map((entry) => (
             <ProjectOption
-              key={entry.key}
+              key={entry.projectId}
               entry={entry}
+              name={nameOf(entry.projectId, entry.repository)}
               selected={entry.projectId === projectId}
               choose={choose}
             />
           ))}
+          {loading ? <DropdownMenuHint>{t("projectFactory.loading")}</DropdownMenuHint> : null}
+          {failed ? (
+            <DropdownMenuHint>{t("projectFactory.states.unavailable")}</DropdownMenuHint>
+          ) : null}
           {projects.length ? <DropdownMenuSeparator /> : null}
           <DropdownMenuItem selected={chosen.kind === "sample"} onSelect={chooseSample}>
             {sample}
@@ -66,19 +78,21 @@ export function ProjectPicker({ serverId, project }: { serverId: string; project
 
 function ProjectOption({
   entry,
+  name,
   selected,
   choose,
 }: {
-  entry: FactoryScopeEntry;
+  entry: ListedFactory;
+  name: string;
   selected: boolean;
   choose: (project: string) => void;
 }) {
   const { t } = useTranslation();
   const select = useCallback(() => choose(entry.projectId), [choose, entry.projectId]);
-  const state = entry.status === "on" ? null : t(`projectFactory.scope.states.${entry.status}`);
+  const state = entry.state === "on" ? null : t(`projectFactory.scope.states.${entry.state}`);
   return (
     <DropdownMenuItem selected={selected} onSelect={select}>
-      {state ? `${entry.name} · ${state}` : entry.name}
+      {state ? `${name} · ${state}` : name}
     </DropdownMenuItem>
   );
 }

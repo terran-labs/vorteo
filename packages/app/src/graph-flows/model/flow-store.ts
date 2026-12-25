@@ -1,8 +1,17 @@
-import { z } from "zod";
-import AsyncStorage from "@/storage/app-storage";
-import { readValidatedJson } from "@/storage/validated-storage";
 import { graphSchema, type SavedGraph } from "./engine";
-import { formatProblems, readDraft, type FlowProblem } from "./problems";
+import {
+  flowStorage,
+  type DraftWrite,
+  type FlowChat,
+  type FlowDraft,
+  type KeyedStorage,
+  type Lock,
+  type StoredDraft,
+  type StoredFlow,
+  type Unreadable,
+} from "./flow-storage";
+import { formatProblems, type FlowProblem } from "./problems";
+import { deviceLock, deviceStorage } from "./shared-storage";
 import { STARTER_FLOWS } from "./starters";
 
 export interface FlowSummary {
@@ -29,116 +38,119 @@ export interface FlowStore {
   save(graph: SavedGraph, basedOn: number | null): Promise<SaveResult>;
 }
 
-const storedFlow = z.object({
-  /** Versions saved on this device. Version 1 of a starter flow is not among them. */
-  versions: z.array(graphSchema),
-  draft: z.object({ basedOn: z.number().int().nullable(), graph: z.unknown() }).nullable(),
-});
-const storedFlows = z.record(z.string(), storedFlow);
-type StoredFlow = z.infer<typeof storedFlow>;
-type StoredFlows = z.infer<typeof storedFlows>;
-
-const EMPTY: StoredFlow = { versions: [], draft: null };
-
-function storageKey(serverId: string): string {
-  return `graph-flows:${serverId}`;
+/** Every version, oldest first. Where a starter has the same number, the owner's own one counts. */
+function versionsOf({ id, versions }: StoredFlow): SavedGraph[] {
+  const starters = STARTER_FLOWS.filter(
+    (starter) => starter.id === id && !versions.some(({ version }) => version === starter.version),
+  );
+  return [...starters, ...versions].sort((a, b) => a.version - b.version);
 }
 
-async function readFlows(serverId: string): Promise<StoredFlows> {
-  return (await readValidatedJson(AsyncStorage, storageKey(serverId), storedFlows)) ?? {};
-}
-
-let lastWrite: Promise<unknown> = Promise.resolve();
-
-/** One change at a time, each on what is stored now, so two never undo each other. */
-function changeFlow<Result>(
-  serverId: string,
-  id: string,
-  change: (flow: StoredFlow) => { flow: StoredFlow; result: Result },
-): Promise<Result> {
-  const write = async () => {
-    const flows = await readFlows(serverId);
-    const { flow, result } = change(flows[id] ?? EMPTY);
-    await AsyncStorage.setItem(storageKey(serverId), JSON.stringify({ ...flows, [id]: flow }));
-    return result;
-  };
-  const written = lastWrite.then(write, write);
-  lastWrite = written;
-  return written;
-}
-
-function versionsOf(id: string, flow: StoredFlow | undefined): SavedGraph[] {
-  return [...STARTER_FLOWS.filter((starter) => starter.id === id), ...(flow?.versions ?? [])];
-}
-
-/** Keeps versions in this browser. They have the right format; no Host has checked their rules. */
-export function flowStoreFor(serverId: string): FlowStore {
+/** Keeps versions on this device. They have the right format; no Host has checked their rules. */
+export function deviceFlowStore(storage: KeyedStorage, lock: Lock, serverId: string): FlowStore {
+  const stored = flowStorage(storage, lock, serverId);
+  const versionsFor = async (id: string) => versionsOf(await stored.flow(id));
   return {
     async list() {
-      const flows = await readFlows(serverId);
-      const ids = new Set([...STARTER_FLOWS.map((flow) => flow.id), ...Object.keys(flows)]);
-      return [...ids].flatMap((id) => {
-        const newest = versionsOf(id, flows[id]).at(-1);
-        const shown = newest ?? readDraft(flows[id]?.draft?.graph);
-        return shown ? [{ id, name: shown.name, version: newest?.version ?? null }] : [];
-      });
+      const flows = await stored.flows();
+      const starters = STARTER_FLOWS.filter(({ id }) => !flows.some((flow) => flow.id === id));
+      return [
+        ...starters.map(({ id, name, version }) => ({ id, name, version })),
+        ...flows.flatMap((flow) => {
+          const newest = versionsOf(flow).at(-1);
+          const shown = newest ?? flow.draft?.graph;
+          return shown ? [{ id: flow.id, name: shown.name, version: newest?.version ?? null }] : [];
+        }),
+      ];
     },
     async get(id, version) {
-      const versions = versionsOf(id, (await readFlows(serverId))[id]);
+      const versions = await versionsFor(id);
       if (version === undefined) return versions.at(-1) ?? null;
       return versions.find((graph) => graph.version === version) ?? null;
     },
-    async versions(id) {
-      return versionsOf(id, (await readFlows(serverId))[id]).map((graph) => graph.version);
-    },
+    versions: async (id) => (await versionsFor(id)).map((graph) => graph.version),
     check: async (graph) => formatProblems(graph),
     async save(graph, basedOn) {
       const parsed = graphSchema.safeParse(graph);
       if (!parsed.success) return { kind: "problems", problems: formatProblems(graph) };
-      return changeFlow<SaveResult>(serverId, graph.id, (flow) => {
-        const newest = versionsOf(graph.id, flow).at(-1)?.version ?? null;
-        if (newest !== null && newest !== basedOn) {
-          return { flow, result: { kind: "newer-version", version: newest } };
-        }
-        const saved = { ...parsed.data, version: (newest ?? 0) + 1 };
-        return {
-          flow: { versions: [...flow.versions, saved], draft: null },
-          result: { kind: "saved", graph: saved },
-        };
+      const { graph: saved, newest } = await stored.addVersion(graph.id, (flow) => {
+        const versions = versionsOf(flow);
+        const last = versions.at(-1)?.version ?? null;
+        if (last !== null && last !== basedOn) return { graph: null, newest: last };
+        const version = Math.max(0, last ?? 0, ...flow.numbers) + 1;
+        return { graph: { ...parsed.data, version }, newest: version };
       });
+      return saved ? { kind: "saved", graph: saved } : { kind: "newer-version", version: newest };
     },
   };
 }
 
-export interface FlowDraft {
-  basedOn: number | null;
-  graph: SavedGraph;
+export function flowStoreFor(serverId: string): FlowStore {
+  return deviceFlowStore(deviceStorage, deviceLock, serverId);
+}
+
+export type { FlowDraft, StoredDraft, Unreadable };
+
+function onDevice(serverId: string) {
+  return flowStorage(deviceStorage, deviceLock, serverId);
 }
 
 /** Unfinished changes stay on this device, wherever versions are saved. */
-export async function readFlowDraft(serverId: string, id: string): Promise<FlowDraft | null> {
-  const draft = (await readFlows(serverId))[id]?.draft;
-  const graph = readDraft(draft?.graph);
-  return draft && graph ? { basedOn: draft.basedOn, graph } : null;
+export async function readFlowDraft(serverId: string, id: string): Promise<StoredDraft | null> {
+  return (await onDevice(serverId).flow(id)).draft;
 }
 
-export async function writeFlowDraft(
+/** `mine` is the stamp of the draft as this writer last saw it; null for none. */
+export function writeFlowDraft(
   serverId: string,
   id: string,
   draft: FlowDraft | null,
-): Promise<void> {
-  await changeFlow(serverId, id, (flow) => ({ flow: { ...flow, draft }, result: null }));
+  mine: string | null,
+): Promise<DraftWrite> {
+  return onDevice(serverId).writeDraft(id, draft, mine);
 }
 
-/** An id the daemon accepts, made from a name and used by no other flow. */
-export function freeFlowId(name: string, taken: ReadonlySet<string>): string {
+/** A new flow, with an identity of its own even when its id was used before. */
+export async function startFlow(serverId: string, graph: SavedGraph): Promise<void> {
+  if (STARTER_FLOWS.some(({ id }) => id === graph.id)) {
+    throw new Error(`The flow ${graph.id} exists already.`);
+  }
+  const stored = onDevice(serverId);
+  await stored.readChat(graph.id, true);
+  const written = await stored.writeDraft(graph.id, { basedOn: null, graph }, null);
+  if (written.kind === "elsewhere") throw new Error(`The flow ${graph.id} exists already.`);
+}
+
+/** What is stored for a Host and cannot be read. Nothing removes it. */
+export function readUnreadable(serverId: string): Promise<Unreadable[]> {
+  return onDevice(serverId).unreadable();
+}
+
+/** The flow's own random id on this device, made when first asked for, and its chat's thread. */
+export function readFlowChat(serverId: string, id: string): Promise<FlowChat> {
+  return onDevice(serverId).readChat(id);
+}
+
+/** False, with nothing written, when the flow is no longer the one with this `uid`. */
+export function writeFlowChatThread(
+  serverId: string,
+  id: string,
+  uid: string,
+  threadId: string | null,
+): Promise<boolean> {
+  return onDevice(serverId).writeChatThread(id, uid, threadId);
+}
+
+/**
+ * An id the daemon accepts: the name in plain letters, then a random part, so that flows given the
+ * same name on two devices never become versions of one flow. Made once; a rename keeps it.
+ */
+export function newFlowId(name: string): string {
   const words = name
     .toLowerCase()
     .replace(/[^a-z0-9]+/gu, "-")
-    .replace(/^-+|-+$/gu, "")
-    .slice(0, 50);
-  const base = words || "flow";
-  let id = base;
-  for (let count = 2; taken.has(id); count += 1) id = `${base}-${count}`;
-  return id;
+    .slice(0, 48)
+    .replace(/^-+|-+$/gu, "");
+  const random = Array.from({ length: 8 }, () => Math.floor(Math.random() * 36).toString(36));
+  return `${words || "flow"}-${random.join("")}`;
 }

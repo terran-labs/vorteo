@@ -1,0 +1,40 @@
+import type { FlowBoardStrings } from "./en";
+
+export const flowBoard: FlowBoardStrings = {
+  title: "看板",
+  work: "工作",
+  openFlow: "打开流程",
+  tasksFrom: "任务来源",
+  columns: {
+    needsInput: "需要你处理",
+    waiting: "等待中",
+    elsewhere: "不在此流程中",
+    finished: "已完成",
+  },
+  fixedOrder:
+    "Factory 仍按自己的固定顺序运行这些任务。此流程只是该顺序的图示，更改它目前不会改变 Factory。",
+  sampleNotice: "示例数据。这些议题和会话都是虚构的，因此这里的内容都无法打开。",
+  noTasks: "还没有任务。下次安装后，此流程的运行会显示在这里。",
+  noReason: "未说明原因。请打开议题查看。",
+  reviewReason: "正在等待你审核。",
+  factoryOff: "此项目的 Factory 已关闭。",
+  notRead: "无法读取 Factory 的议题。",
+  notKnown: "读取队列前未知",
+  notFound: "此流程未保存在此设备上。",
+  statistics: {
+    title: "统计",
+    notYet: "此流程的统计将随下次安装提供。",
+    finished: "7 天内完成",
+    finishedDetail: "随测试版发布时计入",
+    waiting: "等待中",
+    waitingDetail: "需要你处理:{{number}}",
+    inProgress: "进行中",
+    inProgressDetail: "处于此流程的某个步骤",
+    perIssue: "每个议题用时",
+    notRecorded: "Factory 尚未记录此数据",
+    repairing: "修复中",
+    repairingDetail: "频率尚未记录",
+    perDay: "每日完成",
+    perDayLabel: "{{days}} 天内完成的议题:{{total}}",
+  },
+};

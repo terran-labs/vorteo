@@ -25,9 +25,11 @@ export function TextField({
   hint,
   readOnly,
   testID,
+  onBlur,
 }: FieldFrame & {
   value: string;
   onChange: (value: string) => void;
+  onBlur?: () => void;
   multiline?: boolean;
   mono?: boolean;
   placeholder?: string;
@@ -38,6 +40,7 @@ export function TextField({
       <FormTextInput
         initialValue={value}
         onChangeText={onChange}
+        onBlur={onBlur}
         editable={!readOnly}
         multiline={multiline}
         placeholder={placeholder}

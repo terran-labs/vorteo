@@ -3,11 +3,17 @@ import { flowSteps } from "@/graph-flows/model/steps";
 import { isAgentToolCallItem, type StreamItem } from "@/types/stream";
 
 /**
+ * A reply is untrusted text. These limits are far above any real flow, and below what overflows
+ * the stack of a browser that reads one: a Repeat is two levels of nesting, a Choose four.
+ */
+export const MAX_FLOW_CHARACTERS = 200_000;
+export const MAX_FLOW_NESTING = 64;
+
+/**
  * The mark an agent puts a proposed flow in: `<!-- flow {…} -->`, on one line. The thread view
  * leaves HTML comments out, so the owner reads the words and the panel reads the flow.
  */
-const MARKED_FLOW = /<!--\s*flow\s+(\{.*\})\s*-->/gu;
-const FENCED_FLOW = /```json\s*\n([\s\S]*?)\n\s*```/gu;
+const FLOW_MARK = /^<!--\s{0,8}flow\s{1,8}(?=\{)/u;
 
 export function markFlow(graph: SavedGraph): string {
   return `<!-- flow ${JSON.stringify(graph)} -->`;
@@ -22,39 +28,91 @@ export interface FlowSource {
 
 export type FlowProposal =
   | { kind: "flow"; graph: SavedGraph; savedVersion: number | null }
-  /** The agent marked a flow that does not have the format. */
+  /** The agent marked a flow that is too large, nests too deep or does not have the format. */
   | { kind: "unreadable" };
 
-function lastMatch(text: string, pattern: RegExp): string | null {
-  return [...text.matchAll(pattern)].at(-1)?.[1] ?? null;
+/** The last complete mark. Each part of the text is read once, however many marks it holds. */
+function lastMarkedFlow(text: string): string | null {
+  let end = text.length;
+  for (
+    let at = text.lastIndexOf("<!--");
+    at >= 0;
+    at = at ? text.lastIndexOf("<!--", at - 1) : -1
+  ) {
+    const mark = FLOW_MARK.exec(text.slice(at, at + 32))?.[0];
+    if (!mark) continue;
+    const line = text.slice(at + mark.length, end).split("\n", 1)[0] ?? "";
+    const close = line.lastIndexOf("-->");
+    if (close >= 0) return line.slice(0, close);
+    end = at;
+  }
+  return null;
+}
+
+/** The last closed block of JSON in a reply. */
+function lastFencedJson(text: string): string | null {
+  const block = text
+    .split("```")
+    .slice(0, -1)
+    .findLast((part) => /^json[ \t]*\n/u.test(part.slice(0, 32)));
+  return block?.slice("json".length) ?? null;
 }
 
 function flowInReply(text: string): string | null {
-  if (text.includes("<!--")) {
-    const marked = lastMatch(text, MARKED_FLOW);
-    if (marked) return marked;
-  }
-  if (!text.includes("```json")) return null;
-  const fenced = lastMatch(text, FENCED_FLOW);
+  const marked = text.includes("<!--") ? lastMarkedFlow(text) : null;
+  if (marked) return marked;
+  const fenced = text.includes("```json") ? lastFencedJson(text) : null;
   // Other JSON in a reply is not a flow, and not a mistake either.
   return fenced && parseFlow(fenced, 1) ? fenced : null;
 }
 
+/** Counted from the text, since a parser that recurses is what the limit protects. */
+function nestsTooDeep(json: string): boolean {
+  let depth = 0;
+  let quoted = false;
+  for (let index = 0; index < json.length; index += 1) {
+    const character = json[index];
+    if (quoted) {
+      if (character === "\\") index += 1;
+      else if (character === '"') quoted = false;
+    } else if (character === '"') quoted = true;
+    else if (character === "{" || character === "[") {
+      depth += 1;
+      if (depth > MAX_FLOW_NESTING) return true;
+    } else if (character === "}" || character === "]") depth -= 1;
+  }
+  return false;
+}
+
 /** An agent writes no version, or a guess: the Host numbers versions itself. */
 function parseFlow(text: string, version: number): SavedGraph | null {
-  const json = parseJson(text);
-  if (typeof json !== "object" || json === null) return null;
-  const parsed = graphSchema.safeParse({ ...json, version });
-  return parsed.success ? parsed.data : null;
+  if (text.length > MAX_FLOW_CHARACTERS || nestsTooDeep(text)) return null;
+  try {
+    const json: unknown = JSON.parse(text);
+    if (typeof json !== "object" || json === null) return null;
+    const parsed = graphSchema.safeParse({ ...json, version });
+    return parsed.success ? parsed.data : null;
+  } catch {
+    return null;
+  }
 }
 
 function field(value: unknown, key: string): unknown {
   return typeof value === "object" && value !== null ? Reflect.get(value, key) : undefined;
 }
 
+/** Empty when a tool answered with something no JSON can hold. */
+function jsonText(value: unknown): string {
+  try {
+    return JSON.stringify(value) ?? "";
+  } catch {
+    return "";
+  }
+}
+
 /** The version a `save_graph` call answered with. Providers wrap the answer in different ways. */
 function versionSaved(output: unknown): number | null {
-  const answer = (JSON.stringify(output) ?? "").replace(/\\+n|[\\\s]/gu, "");
+  const answer = jsonText(output).replace(/\\+n|[\\\s]/gu, "");
   if (!answer.includes('"status":"saved"')) return null;
   const version = /"version":(\d+)/u.exec(answer)?.[1];
   return version ? Number(version) : null;
@@ -86,12 +144,9 @@ export function latestFlowSource(items: readonly StreamItem[]): FlowSource | nul
   return null;
 }
 
-function parseJson(text: string): unknown {
-  try {
-    return JSON.parse(text);
-  } catch {
-    return null;
-  }
+/** Whether another agent wrote in the thread. The Host records its messages apart from the owner's. */
+export function otherAgentWrote(items: readonly StreamItem[]): boolean {
+  return items.some((item) => isAgentToolCallItem(item) && Boolean(item.payload.data.agentMessage));
 }
 
 /** Null when the thread's newest flow is another graph. */

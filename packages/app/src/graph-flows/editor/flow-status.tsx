@@ -8,7 +8,9 @@ import { useToast } from "@/contexts/toast-api-context";
 import type { SavedGraph } from "../model/engine";
 import type { FlowProblem } from "../model/problems";
 import { cannotRunYet, flowSteps } from "../model/steps";
+import { UnreadableNotice } from "../unreadable-notice";
 import { useFlowVersion } from "../use-flows";
+import { notStoredWords } from "../words";
 import type { FlowEditor } from "./use-flow-editor";
 import { VersionMenu } from "./versions";
 
@@ -31,6 +33,7 @@ export function FlowStatus(props: StatusProps) {
   return (
     <View style={styles.status}>
       <StatusBadges {...props} newest={newest} />
+      <UnreadableNotice serverId={props.serverId} flowId={props.graph.id} />
       {viewing === null ? (
         <DraftNotices {...props} newest={newest} />
       ) : (
@@ -71,6 +74,36 @@ function StatusBadges({
         />
       ) : null}
       {later ? <StatusBadge label={t("graphFlows.notes.cannotRun", { count: later })} /> : null}
+    </View>
+  );
+}
+
+/**
+ * Says that what is on screen is not stored: another tab changed the draft, or the storage refused
+ * it. It belongs where it stays in view while the flow is edited.
+ */
+export function NotStoredNotice({ editor }: { editor: FlowEditor }) {
+  const { t } = useTranslation();
+  const { elsewhere, keepThis, notKept, takeOther } = editor;
+  if (!elsewhere && !notKept) return null;
+  return (
+    <View style={styles.notStored}>
+      {notKept ? (
+        <Text style={styles.warning} accessibilityRole="alert">
+          {notStoredWords(notKept.error, t)} {t("graphFlows.notes.copyFirst")}
+        </Text>
+      ) : null}
+      {elsewhere ? (
+        <View style={styles.line} accessibilityRole="alert" testID="flow-elsewhere">
+          <Text style={styles.warning}>{t("graphFlows.notes.elsewhere")}</Text>
+          <Button size="sm" variant="secondary" onPress={takeOther}>
+            {t("graphFlows.actions.takeOther")}
+          </Button>
+          <Button size="sm" variant="ghost" onPress={keepThis}>
+            {t("graphFlows.actions.keepThis")}
+          </Button>
+        </View>
+      ) : null}
     </View>
   );
 }
@@ -142,6 +175,8 @@ function DraftNotices({
 
 const styles = StyleSheet.create((theme) => ({
   status: { gap: theme.spacing[2], marginBottom: theme.spacing[4] },
+  notStored: { gap: theme.spacing[2] },
   line: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: theme.spacing[2] },
   text: { flexShrink: 1, color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },
+  warning: { flexShrink: 1, color: theme.colors.statusWarning, fontSize: theme.fontSize.sm },
 }));

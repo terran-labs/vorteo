@@ -13,10 +13,12 @@ import { hoverStyle } from "@/styles/hover";
 import { columnTone, dotStyles, type ColumnTone } from "./column-tone";
 import { boardColumns, type BoardColumn, type FlowStep } from "./placement";
 import { TaskCard } from "./task-card";
-import type { FlowTask } from "./tasks";
+import type { FlowTaskList } from "./tasks";
 
 interface ShownColumn extends BoardColumn {
   title: string;
+  /** How many tasks it holds, or a dash while that is not known. */
+  count: string;
   tone: ColumnTone;
 }
 
@@ -31,15 +33,16 @@ interface BoardProps {
  */
 export function TaskBoard({
   steps,
-  tasks,
+  list,
   serverId,
 }: {
   steps: readonly FlowStep[];
-  tasks: readonly FlowTask[];
+  list: FlowTaskList;
   serverId: string;
 }) {
   const { t } = useTranslation();
   const compact = useIsCompactFormFactor();
+  const { tasks, waitingKnown } = list;
   const columns = useMemo(() => {
     const names = {
       "needs-input": t("flowBoard.columns.needsInput"),
@@ -48,13 +51,14 @@ export function TaskBoard({
       finished: t("flowBoard.columns.finished"),
     };
     let stepIndex = 0;
-    return boardColumns(steps, tasks).map((column): ShownColumn => {
+    return boardColumns(steps, tasks, waitingKnown).map((column): ShownColumn => {
       const tone = columnTone(column.kind, stepIndex);
       if (column.kind === "step") stepIndex += 1;
       const title = column.kind === "step" ? (column.name ?? "") : names[column.kind];
-      return Object.assign({}, column, { title, tone });
+      const count = column.known ? String(column.tasks.length) : "—";
+      return Object.assign({}, column, { title, count, tone });
     });
-  }, [steps, t, tasks]);
+  }, [steps, t, tasks, waitingKnown]);
   return compact ? (
     <ColumnTabs columns={columns} serverId={serverId} />
   ) : (
@@ -115,7 +119,7 @@ function ColumnTabs({ columns, serverId }: BoardProps) {
     () =>
       columns.map((column) => ({
         value: column.id,
-        label: `${column.title} ${column.tasks.length}`,
+        label: `${column.title} ${column.count}`,
         testID: `flow-column-tab-${column.id}`,
       })),
     [columns],
@@ -161,7 +165,7 @@ function Column({
       <Text style={styles.title} numberOfLines={1}>
         {column.title}
       </Text>
-      <Text style={styles.count}>{column.tasks.length}</Text>
+      <Text style={styles.count}>{column.count}</Text>
     </>
   );
   const Chevron = folded ? ThemedChevronRight : ThemedChevronDown;
@@ -171,7 +175,7 @@ function Column({
         <PressHighlight
           onPress={onToggle}
           accessibilityRole="button"
-          accessibilityLabel={`${column.title} ${column.tasks.length}`}
+          accessibilityLabel={`${column.title} ${column.count}`}
           accessibilityState={expansion}
           aria-expanded={!folded}
           style={[styles.header, styles.headerButton]}
@@ -184,7 +188,8 @@ function Column({
       )}
       {folded ? null : (
         <View style={styles.body}>
-          {column.tasks.length === 0 ? (
+          {column.known ? null : <Text style={styles.empty}>{t("flowBoard.notKnown")}</Text>}
+          {column.known && column.tasks.length === 0 ? (
             <Text style={styles.empty}>{t("projectFactory.board.empty")}</Text>
           ) : null}
           {column.tasks.map((task) => (

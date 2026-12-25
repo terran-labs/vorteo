@@ -89,18 +89,37 @@ export function ProposalNotice({ marks }: { marks: FlowProposalMarks }) {
   );
 }
 
-/** The flow's chat. It fills its parent and scrolls by itself, so no scroll view may hold it. */
-export function FlowChat({
-  serverId,
-  editor,
-  newest,
-  onOpenProposal,
-}: {
+interface FlowChatProps {
   serverId: string;
   editor: FlowEditor;
   newest: number | null;
   onOpenProposal: (graph: SavedGraph) => void;
-}) {
+}
+
+/**
+ * The flow's chat. It sends the flow being edited, so it is off while an older version is on
+ * screen: an agent would otherwise answer about a flow the owner is not looking at.
+ */
+export function FlowChat({
+  viewing,
+  onView,
+  ...chat
+}: FlowChatProps & { viewing: number | null; onView: (version: number | null) => void }) {
+  const { t } = useTranslation();
+  const toNewest = useCallback(() => onView(null), [onView]);
+  if (viewing === null) return <EditedFlowChat {...chat} />;
+  return (
+    <View style={styles.off} testID="flow-chat-off">
+      <Text style={styles.text}>{t("graphFlows.notes.chatOff", { version: viewing })}</Text>
+      <Button size="sm" variant="secondary" onPress={toNewest}>
+        {t("graphFlows.actions.toNewest")}
+      </Button>
+    </View>
+  );
+}
+
+/** It fills its parent and scrolls by itself, so no scroll view may hold it. */
+function EditedFlowChat({ serverId, editor, newest, onOpenProposal }: FlowChatProps) {
   const { t } = useTranslation();
   const { changed, graph } = editor;
   const flow = useMemo(
@@ -117,6 +136,7 @@ export function FlowChat({
 }
 
 const styles = StyleSheet.create((theme) => ({
+  off: { alignItems: "flex-start", gap: theme.spacing[3], padding: theme.spacing[4] },
   notice: {
     flexDirection: "row",
     flexWrap: "wrap",

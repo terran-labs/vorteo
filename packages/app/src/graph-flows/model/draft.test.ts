@@ -17,6 +17,8 @@ import {
   type FlowPath,
 } from "./draft";
 import { graphSchema, type GraphItem, type SavedGraph } from "./engine";
+import { flowStorage, type KeyedStorage, type Lock } from "./flow-storage";
+import { deviceFlowStore } from "./flow-store";
 import { formatProblems } from "./problems";
 import { FACTORY_ONE_ISSUE, STARTER_FLOWS } from "./starters";
 
@@ -128,8 +130,196 @@ describe("flow draft", () => {
     expect(undo(history).graph).toBe(FACTORY_ONE_ISSUE);
   });
 
+  it.each([
+    ["Plan B", "Plan B", "Plan B"],
+    // The name of another step is refused, so the step keeps its last own name.
+    ["Plan", "Pla", "Pla"],
+  ])("typed over as %s, a step takes no other step's references", (typed, name, reference) => {
+    let graph = renameItem(FACTORY_ONE_ISSUE, build, "");
+    for (let end = 1; end <= typed.length; end += 1) {
+      graph = renameItem(graph, build, typed.slice(0, end));
+    }
+    expect(itemAt(graph, build)).toMatchObject({ name });
+    expect(itemAt(graph, ["items", 0])).toMatchObject({ name: "Plan" });
+    expect(itemAt(graph, ["items", 1, "items", 2])).toMatchObject({
+      doer: { otherAccountThan: reference },
+    });
+  });
+
   it("says which item has an unfinished field", () => {
     const graph = renameItem(FACTORY_ONE_ISSUE, build, "");
     expect(formatProblems(graph)).toContainEqual({ place: "1.0", field: "name" });
+  });
+});
+
+/** One browser's storage. Every call takes a turn, so two tabs' calls fall between each other. */
+function browser(stored: Record<string, string> = {}) {
+  const held = new Map(Object.entries(stored));
+  const turn = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+  const storage: KeyedStorage = {
+    getAllKeys: () => turn().then(() => [...held.keys()]),
+    getItem: (key) => turn().then(() => held.get(key) ?? null),
+    setItem: (key, value) => turn().then(() => void held.set(key, value)),
+    removeItem: (key) => turn().then(() => void held.delete(key)),
+  };
+  const waiting = new Map<string, Promise<unknown>>();
+  const lock: Lock = (name, work) => {
+    const done = (waiting.get(name) ?? Promise.resolve()).then(work, work);
+    waiting.set(name, done);
+    return done;
+  };
+  const tab = () => ({
+    store: deviceFlowStore(storage, lock, "host"),
+    stored: flowStorage(storage, lock, "host"),
+  });
+  return { held, tab };
+}
+
+function flowNamed(id: string, version = 1, name = id): SavedGraph {
+  return { ...FACTORY_ONE_ISSUE, id, version, name };
+}
+
+const numbersOf = (versions: readonly SavedGraph[]) => versions.map(({ version }) => version);
+
+describe("flows on this device", () => {
+  const good = flowNamed("good");
+  const bad = { ...flowNamed("mixed", 2), format: 99 };
+  const draft = { basedOn: 1, graph: flowNamed("mixed", 1, "Changed") };
+  const old = (value: unknown) => ({
+    "graph-flows:host": typeof value === "string" ? value : JSON.stringify(value),
+  });
+
+  it.each([
+    [
+      "one bad version in the old single entry",
+      old({
+        good: { versions: [good], draft: null },
+        mixed: { versions: [flowNamed("mixed"), bad], draft },
+      }),
+      { good: [1], mixed: [1] },
+      [{ flowId: "mixed", version: 2, raw: JSON.stringify(bad) }],
+    ],
+    [
+      "flows named after what every object has",
+      old(
+        `{"good":${JSON.stringify({ versions: [good], draft: null })},` +
+          `"constructor":${JSON.stringify({ draft: { basedOn: null, graph: flowNamed("constructor") } })},` +
+          `"__proto__":${JSON.stringify({ versions: [flowNamed("__proto__")], draft: null })}}`,
+      ),
+      { good: [1] },
+      [{ flowId: "__proto__", version: 1, raw: JSON.stringify(flowNamed("__proto__")) }],
+    ],
+    [
+      "an old entry that is not JSON",
+      old('{"good":'),
+      {},
+      [{ flowId: null, version: null, raw: '{"good":' }],
+    ],
+    [
+      "one bad entry among the new ones",
+      {
+        "graph-flows:host:version:good:1": JSON.stringify(good),
+        "graph-flows:host:version:mixed:1": JSON.stringify(flowNamed("mixed")),
+        "graph-flows:host:version:mixed:2": "{",
+      },
+      { good: [1], mixed: [1] },
+      [{ flowId: "mixed", version: 2, raw: "{" }],
+    ],
+  ])("keeps and names %s", async (_name, stored, versions, unreadable) => {
+    const { held, tab } = browser(stored);
+    const { store, stored: device } = tab();
+    await store.list();
+    const flows = await device.flows();
+    const read: Record<string, number[]> = {};
+    for (const flow of flows) if (flow.versions.length) read[flow.id] = numbersOf(flow.versions);
+    expect(read).toEqual(versions);
+    expect(await device.unreadable()).toEqual(unreadable);
+    for (const [key, value] of Object.entries(stored)) expect(held.get(key)).toBe(value);
+    if (!("mixed" in versions)) return;
+    // A save never takes the number of a version that cannot be read.
+    expect(await store.save(flowNamed("mixed"), 1)).toMatchObject({ graph: { version: 3 } });
+    expect(await tab().stored.unreadable()).toEqual(unreadable);
+  });
+
+  it.each(["constructor", "toString", "valueof"])("saves a flow with the id %s", async (word) => {
+    const id = word.toLowerCase();
+    const { store, stored } = browser().tab();
+    await stored.writeDraft(id, { basedOn: null, graph: flowNamed(id) }, null);
+    expect(await store.save(flowNamed(id), null)).toMatchObject({ graph: { version: 1 } });
+    expect(await store.save(flowNamed("__proto__"), null)).toMatchObject({ kind: "problems" });
+    expect((await store.list()).map((flow) => flow.id)).toContain(id);
+  });
+
+  it("gives the owner's own version over a starter's with the same number", async () => {
+    const mine = { ...FACTORY_ONE_ISSUE, name: "Mine" };
+    const key = `graph-flows:host:version:${mine.id}:${mine.version}`;
+    const { store } = browser({ [key]: JSON.stringify(mine) }).tab();
+    expect(await store.versions(mine.id)).toEqual([mine.version]);
+    expect(await store.get(mine.id, mine.version)).toEqual(await store.get(mine.id));
+    expect(await store.get(mine.id)).toEqual(mine);
+    expect(await store.save(mine, mine.version)).toMatchObject({
+      graph: { version: mine.version + 1 },
+    });
+  });
+
+  it("splits the old entry once, and brings no discarded draft back", async () => {
+    const { tab } = browser(old({ mixed: { versions: [flowNamed("mixed")], draft } }));
+    const { stored } = tab();
+    const opened = (await stored.flow("mixed")).draft;
+    expect(opened).toMatchObject(draft);
+    await stored.writeDraft("mixed", null, opened?.stamp ?? null);
+    expect((await tab().stored.flow("mixed")).draft).toBeNull();
+  });
+
+  it("keeps an unreadable draft when a new one replaces it", async () => {
+    const { tab } = browser({ "graph-flows:host:draft:mixed": "{" });
+    await tab().stored.writeDraft("mixed", draft, null);
+    expect((await tab().stored.flow("mixed")).draft).toMatchObject(draft);
+    expect(await tab().stored.unreadable()).toEqual([{ flowId: "mixed", version: null, raw: "{" }]);
+  });
+
+  it.each<
+    [
+      string,
+      (one: ReturnType<ReturnType<typeof browser>["tab"]>, two: typeof one) => Promise<unknown>[],
+      unknown[],
+      string[],
+    ]
+  >([
+    [
+      "save different flows",
+      (one, two) => [one.store.save(flowNamed("a"), null), two.store.save(flowNamed("b"), null)],
+      [{ kind: "saved" }, { kind: "saved" }],
+      ["version:a:1", "version:b:1"],
+    ],
+    [
+      "save the same flow from the same version",
+      (one, two) => [one.store.save(flowNamed("a"), null), two.store.save(flowNamed("a"), null)],
+      [{ kind: "saved" }, { kind: "newer-version", version: 1 }],
+      ["version:a:1"],
+    ],
+    [
+      "write the same draft",
+      (one, two) => [
+        one.stored.writeDraft("a", { basedOn: null, graph: flowNamed("a", 1, "One") }, null),
+        two.stored.writeDraft("a", { basedOn: null, graph: flowNamed("a", 1, "Two") }, null),
+      ],
+      [{ kind: "written" }, { kind: "elsewhere", draft: { graph: { name: "One" } } }],
+      ["draft:a"],
+    ],
+  ])("two tabs that %s", async (_name, write, answers, keys) => {
+    const { held, tab } = browser();
+    expect(await Promise.all(write(tab(), tab()))).toMatchObject(answers);
+    expect([...held.keys()].map((key) => key.replace("graph-flows:host:", ""))).toEqual(keys);
+  });
+
+  it("gives a chat's thread only to the flow that started it", async () => {
+    const { stored } = browser().tab();
+    const { uid } = await stored.readChat("a");
+    expect(await stored.writeChatThread("a", uid, "thread")).toBe(true);
+    expect(await stored.readChat("a")).toEqual({ uid, threadId: "thread" });
+    const again = await stored.readChat("a", true);
+    expect(again.threadId).toBeNull();
+    expect(await stored.writeChatThread("a", uid, "thread")).toBe(false);
   });
 });

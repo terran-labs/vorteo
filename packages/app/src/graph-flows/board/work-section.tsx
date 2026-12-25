@@ -46,7 +46,7 @@ function GraphRunWork({ serverId, flow }: FlowSectionProps) {
   return (
     <WorkFrame list={list}>
       {list.tasks.length === 0 ? <Text style={styles.text}>{t("flowBoard.noTasks")}</Text> : null}
-      <TaskBoard steps={steps} tasks={list.tasks} serverId={serverId} />
+      <TaskBoard steps={steps} list={list} serverId={serverId} />
     </WorkFrame>
   );
 }
@@ -100,7 +100,7 @@ function SampleWork({ serverId, steps, lead }: WorkProps) {
   return (
     <WorkFrame list={list} lead={lead} badge={SAMPLE_BADGE}>
       <Text style={styles.text}>{t("flowBoard.sampleNotice")}</Text>
-      <TaskBoard steps={steps} tasks={list.tasks} serverId={serverId} />
+      <TaskBoard steps={steps} list={list} serverId={serverId} />
     </WorkFrame>
   );
 }
@@ -123,7 +123,7 @@ function ProjectWork({
     [stopped, t],
   );
   const missing = !state && availability !== "ready" && availability !== "loading";
-  let content = <TaskBoard steps={steps} tasks={list.tasks} serverId={serverId} />;
+  let content = <TaskBoard steps={steps} list={list} serverId={serverId} />;
   if (missing) {
     const words =
       availability === "offline"

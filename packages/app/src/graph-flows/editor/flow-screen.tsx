@@ -34,7 +34,7 @@ import {
   useOpenFlow,
   type OpenFlow,
 } from "../use-flows";
-import { itemTitle } from "../words";
+import { itemTitle, notStoredWords } from "../words";
 import { FlowDiagram } from "./diagram";
 import {
   FlowChat,
@@ -44,7 +44,7 @@ import {
   useProposalMarks,
   type FlowProposalMarks,
 } from "./flow-chat";
-import { FlowStatus } from "./flow-status";
+import { FlowStatus, NotStoredNotice } from "./flow-status";
 import { FlowSettings, ItemPanel } from "./item-panel";
 import { FlowOutline } from "./outline";
 import { useFlowEditor, type FlowEditor } from "./use-flow-editor";
@@ -119,6 +119,17 @@ function FlowPage({
     () => <PaneSwitch pane={pane} onChange={setPane} compact={compact} />,
     [compact, pane, setPane],
   );
+  const notStored = editor.elsewhere !== null || editor.notKept !== null;
+  const fixedHeader = useMemo(
+    () =>
+      compact || notStored ? (
+        <View style={styles.fixedHeader}>
+          {compact ? paneSwitch : null}
+          <NotStoredNotice editor={editor} />
+        </View>
+      ) : undefined,
+    [compact, editor, notStored, paneSwitch],
+  );
   const title = graph.name || t("graphFlows.unnamed");
   const chat = (
     <View style={styles.chat}>
@@ -126,6 +137,8 @@ function FlowPage({
         serverId={serverId}
         editor={editor}
         newest={versions.at(-1) ?? null}
+        viewing={viewing}
+        onView={view}
         onOpenProposal={marks.open}
       />
     </View>
@@ -144,7 +157,7 @@ function FlowPage({
       title={title}
       onBack={onBack}
       actions={actions}
-      fixedHeader={compact ? paneSwitch : undefined}
+      fixedHeader={fixedHeader}
       wide
       headerTitle
       fullWidth
@@ -271,6 +284,7 @@ function ItemSheet(props: Shared) {
   const header = useMemo(() => ({ title }), [title]);
   return (
     <AdaptiveModalSheet header={header} visible={selected !== null} onClose={close}>
+      <NotStoredNotice editor={editor} />
       {selected ? <ItemPanel {...props} path={selected} /> : null}
     </AdaptiveModalSheet>
   );
@@ -302,7 +316,7 @@ function FlowActions({
         toast.error(t("graphFlows.notes.newer", { version: result.version }));
       } else toast.error(t("graphFlows.notes.cannotSave"));
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : String(error));
+      toast.error(notStoredWords(error, t));
     } finally {
       setSaving(false);
     }
@@ -361,6 +375,7 @@ function FlowActions({
 const styles = StyleSheet.create((theme) => ({
   columns: { flex: 1, flexDirection: "row", minHeight: 0 },
   grow: { flex: 1, minWidth: 0 },
+  fixedHeader: { gap: theme.spacing[2] },
   rail: {
     width: 380,
     minHeight: 0,

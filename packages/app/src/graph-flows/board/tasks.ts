@@ -27,6 +27,8 @@ export interface FlowTask {
 export interface FlowTaskList {
   status: "loading" | "ready" | "failed";
   tasks: readonly FlowTask[];
+  /** False while the queue has not been read: what waits in it is then unknown, not nothing. */
+  waitingKnown: boolean;
   /** Why the read failed. Tasks from an earlier read can still show beside it. */
   message: string | null;
   updatedAt: string | null;

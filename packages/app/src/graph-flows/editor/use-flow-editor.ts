@@ -9,8 +9,9 @@ import {
   type History,
 } from "../model/draft";
 import type { SavedGraph } from "../model/engine";
-import { writeFlowDraft, type SaveResult } from "../model/flow-store";
+import type { SaveResult, StoredDraft } from "../model/flow-store";
 import { useFlowStore, useRefreshFlows, type OpenFlow } from "../use-flows";
+import { useStoredDraft } from "./use-stored-draft";
 
 const DRAFT_DELAY_MS = 400;
 
@@ -34,6 +35,14 @@ export interface FlowEditor {
   /** Counts the draft as started from a newer version. */
   rebase(version: number): void;
   save(): Promise<SaveResult>;
+  /** The draft as another tab stored it, while the two differ. Neither replaces the other. */
+  elsewhere: StoredDraft | null;
+  /** Why the last change could not be stored on this device; null once it is. */
+  notKept: { error: unknown } | null;
+  /** Puts the other tab's draft on screen, as one step to undo. */
+  takeOther(): void;
+  /** Stores what is on screen in place of the other tab's draft. */
+  keepThis(): void;
 }
 
 interface EditorState {
@@ -70,22 +79,31 @@ export function useFlowEditor(serverId: string, open: OpenFlow, graph: SavedGrap
     [current, saved],
   );
 
+  const {
+    elsewhere,
+    notKept,
+    write: writeDraft,
+    settle,
+  } = useStoredDraft(serverId, open.draft, current);
   const pending = useRef<(() => void) | null>(null);
-  const opened = useRef(current);
+  /** What the device holds: the flow as it was opened, saved or last stored. */
+  const kept = useRef(current);
+  const keep = useCallback(async () => {
+    if (await writeDraft(changed ? { basedOn, graph: current } : null)) kept.current = current;
+  }, [basedOn, changed, current, writeDraft]);
   useEffect(() => {
     pending.current = null;
-    if (opened.current === current) return undefined;
+    if (kept.current === current) return undefined;
     const write = () => {
       // A save took this draft over.
       if (pending.current !== write) return;
       pending.current = null;
-      opened.current = current;
-      void writeFlowDraft(serverId, current.id, changed ? { basedOn, graph: current } : null);
+      void keep();
     };
     pending.current = write;
     const timer = setTimeout(write, DRAFT_DELAY_MS);
     return () => clearTimeout(timer);
-  }, [basedOn, changed, current, serverId]);
+  }, [current, keep]);
   // Leaving the page writes what the delay still holds.
   useEffect(() => () => pending.current?.(), []);
 
@@ -135,7 +153,8 @@ export function useFlowEditor(serverId: string, open: OpenFlow, graph: SavedGrap
     pending.current = null;
     const result = await store.save(current, basedOn);
     if (result.kind === "saved") {
-      opened.current = result.graph;
+      await writeDraft(null);
+      kept.current = result.graph;
       setState((before) => ({
         ...before,
         // What was typed while saving stays; it is then a draft of the new version.
@@ -149,7 +168,17 @@ export function useFlowEditor(serverId: string, open: OpenFlow, graph: SavedGrap
       refresh();
     }
     return result;
-  }, [basedOn, current, refresh, store]);
+  }, [basedOn, current, refresh, store, writeDraft]);
+  const takeOther = useCallback(() => {
+    if (!elsewhere) return;
+    settle();
+    replace(elsewhere.graph);
+    setState((before) => ({ ...before, basedOn: elsewhere.basedOn }));
+  }, [elsewhere, replace, settle]);
+  const keepThis = useCallback(() => {
+    settle();
+    void keep();
+  }, [keep, settle]);
 
   return {
     graph: current,
@@ -165,6 +194,10 @@ export function useFlowEditor(serverId: string, open: OpenFlow, graph: SavedGrap
     replace,
     rebase,
     save,
+    elsewhere,
+    notKept,
+    takeOther,
+    keepThis,
   };
 }
 

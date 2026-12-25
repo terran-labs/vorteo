@@ -3,6 +3,7 @@ import type { FlowTaskList } from "./tasks";
 const NONE: FlowTaskList = {
   status: "ready",
   tasks: [],
+  waitingKnown: true,
   message: null,
   updatedAt: null,
   retry: () => undefined,

@@ -7,7 +7,8 @@ export const STATISTICS_DAYS = 14;
 /** What a flow did and is doing. Null stands for a figure nobody records, never for zero. */
 export interface FlowStatistics {
   needsInput: number;
-  waiting: number;
+  /** Null while the queue has not been read. */
+  waiting: number | null;
   inProgress: number;
   repairing: number;
   /** Tasks finished on each of the last days, oldest first, ending today. */
@@ -22,17 +23,18 @@ const REPAIR_STAGES = new Set(["repair", "sent-back"]);
 
 export function flowStatistics(input: {
   tasks: readonly FlowTask[];
+  waitingKnown: boolean;
   repairing: number;
   finishedPerDay: FlowStatistics["finishedPerDay"];
   hoursPerTask: FlowStatistics["hoursPerTask"];
 }): FlowStatistics {
-  const { tasks, repairing, finishedPerDay, hoursPerTask } = input;
+  const { tasks, waitingKnown, repairing, finishedPerDay, hoursPerTask } = input;
   const open = tasks.filter((task) => task.at !== "finished");
   const checks = open.map((task) => task.pull?.checks);
   const passing = checks.filter((state) => state === "passing").length;
   return {
     needsInput: open.filter((task) => task.at === "needs-input").length,
-    waiting: open.filter((task) => task.at === "waiting").length,
+    waiting: waitingKnown ? open.filter((task) => task.at === "waiting").length : null,
     inProgress: open.filter((task) => typeof task.at === "object").length,
     repairing,
     finishedPerDay,

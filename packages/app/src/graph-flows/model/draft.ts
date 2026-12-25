@@ -29,13 +29,16 @@ export function samePath(a: FlowPath | null, b: FlowPath | null): boolean {
   return a !== null && b !== null && a.length === b.length && a.every((part, i) => part === b[i]);
 }
 
-const PLACE_PREFIX: Record<string, string> = { items: "", paths: "p:", sides: "s:" };
+const PLACE_PREFIX = new Map<unknown, string>([
+  ["paths", "p:"],
+  ["sides", "s:"],
+]);
 
 /** The path in the run record's notation: `1.p:0.2` is item 2 of path 0 of item 1. */
 export function placeOf(path: FlowPath): string {
   const parts: string[] = [];
   for (let index = 1; index < path.length; index += 2) {
-    parts.push(`${PLACE_PREFIX[String(path[index - 1])] ?? ""}${path[index]}`);
+    parts.push(`${PLACE_PREFIX.get(path[index - 1]) ?? ""}${path[index]}`);
   }
   return parts.join(".");
 }
@@ -203,16 +206,32 @@ export function duplicateItem(graph: SavedGraph, path: FlowPath): FlowEdit {
   return insertItem(graph, list, index + 1, copyItem(item, stepNames(graph)));
 }
 
-/** Renames a step or an end. A step told to use another account than this one keeps pointing at it. */
+/** Whether another step has this name. Two alike would leave nothing to tell them apart by. */
+export function nameTaken(graph: SavedGraph, path: FlowPath, name: string): boolean {
+  if (itemAt(graph, path)?.kind !== "step") return false;
+  let taken = false;
+  visitItems(graph, (item, at) => {
+    if (item.kind === "step" && item.name.trim() === name.trim() && !samePath(at, path)) {
+      taken = true;
+    }
+  });
+  return taken;
+}
+
+/**
+ * Renames a step or an end. A step told to use another account than this one keeps pointing at it.
+ * Another step's name is refused, or references to the two would become one.
+ */
 export function renameItem(graph: SavedGraph, path: FlowPath, name: string): SavedGraph {
   const item = itemAt(graph, path);
   if (item?.kind !== "step" && item?.kind !== "end") return graph;
+  if (nameTaken(graph, path, name)) return graph;
   const before = item.name;
   const renamed = updateItem(graph, path, (entry) =>
     entry.kind === "step" || entry.kind === "end" ? { ...entry, name } : entry,
   );
-  // Two steps can share a name while one is being typed; then nothing says which is meant. A
-  // cleared name is followed like any other, so clearing and typing anew keeps the reference.
+  // A flow from elsewhere can hold two steps with one name; then nothing says which is meant.
+  // A cleared name is followed like any other, so clearing and typing anew keeps the reference.
   if (item.kind === "end" || stepNames(renamed).has(before)) return renamed;
   const follow = (entry: GraphItem): GraphItem =>
     entry.kind === "step"

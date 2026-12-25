@@ -17,6 +17,7 @@ import {
   flowChange,
   flowContent,
   latestFlowSource,
+  otherAgentWrote,
   readProposal,
   type FlowProposal,
 } from "./proposal";
@@ -30,10 +31,10 @@ export interface FlowChatPanelProps {
   onOpenProposal: (graph: SavedGraph) => void;
 }
 
-/** A flow's chat: one thread per flow, with the flow it last proposed one press from the editor. */
+/** A flow's chat: the thread this device started, its last proposal one press from the editor. */
 export function FlowChatPanel({ serverId, flow, onOpenProposal }: FlowChatPanelProps) {
   const { t } = useTranslation();
-  const { thread, failed } = useFlowThread(serverId, flow.id);
+  const { thread, lost, unsent, failed } = useFlowThread(serverId, flow.id);
   const [startingNew, setStartingNew] = useState(false);
   const startNew = useCallback(() => setStartingNew(true), []);
   const backToThread = useCallback(() => setStartingNew(false), []);
@@ -50,7 +51,16 @@ export function FlowChatPanel({ serverId, flow, onOpenProposal }: FlowChatPanelP
       />
     );
   } else if (shown === null) {
-    body = <FlowChatStart key={flow.id} serverId={serverId} flow={flow} onStarted={backToThread} />;
+    body = (
+      <FlowChatStart
+        key={flow.id}
+        serverId={serverId}
+        flow={flow}
+        lost={lost}
+        unsent={unsent}
+        onStarted={backToThread}
+      />
+    );
   } else if (failed) {
     body = (
       <Text style={styles.note} accessibilityRole="alert">
@@ -113,7 +123,12 @@ function ThreadActions({
   );
 }
 
-function useProposal(serverId: string, agentId: string, flowId: string): FlowProposal | null {
+interface ThreadProposal {
+  proposal: FlowProposal | null;
+  otherAgent: boolean;
+}
+
+function useProposal(serverId: string, agentId: string, flowId: string): ThreadProposal {
   const [tail, head] = useSessionStore(
     useShallow((state) => {
       const session = state.sessions[serverId];
@@ -124,13 +139,18 @@ function useProposal(serverId: string, agentId: string, flowId: string): FlowPro
     () => latestFlowSource(head ?? []) ?? latestFlowSource(tail ?? []),
     [head, tail],
   );
+  const otherAgent = useMemo(
+    () => otherAgentWrote(head ?? []) || otherAgentWrote(tail ?? []),
+    [head, tail],
+  );
   const text = source?.text ?? null;
   const savedVersion = source?.savedVersion ?? null;
   // Every streamed word makes new lists. The flow is read again only when its text changes.
-  return useMemo(
+  const proposal = useMemo(
     () => (text === null ? null : readProposal({ text, savedVersion }, flowId)),
     [flowId, savedVersion, text],
   );
+  return { proposal, otherAgent };
 }
 
 function FlowThreadBody({
@@ -145,10 +165,15 @@ function FlowThreadBody({
   onOpenProposal: (graph: SavedGraph) => void;
 }) {
   const active = useIsFocused();
-  const proposal = useProposal(serverId, thread.agentId, flow.id);
+  const { proposal, otherAgent } = useProposal(serverId, thread.agentId, flow.id);
   return (
     <>
-      <FlowProposalBar flow={flow} proposal={proposal} onOpenProposal={onOpenProposal} />
+      <FlowProposalBar
+        flow={flow}
+        proposal={proposal}
+        otherAgent={otherAgent}
+        onOpenProposal={onOpenProposal}
+      />
       {/* The thread view is a large one; the flow stays usable if it ever fails to draw. */}
       <OptionalSectionBoundary name="FlowChat" key={thread.agentId}>
         <FlowConversation serverId={serverId} thread={thread} active={active} />
@@ -161,10 +186,12 @@ function FlowThreadBody({
 function FlowProposalBar({
   flow,
   proposal,
+  otherAgent,
   onOpenProposal,
 }: {
   flow: ChatFlow;
   proposal: FlowProposal | null;
+  otherAgent: boolean;
   onOpenProposal: (graph: SavedGraph) => void;
 }) {
   const { t } = useTranslation();
@@ -211,6 +238,11 @@ function FlowProposalBar({
           <Text style={styles.detail} numberOfLines={3}>
             {difference}
           </Text>
+          {otherAgent ? (
+            <Text style={styles.detail} testID="flow-chat-other-agent">
+              {t("flowChat.otherAgent")}
+            </Text>
+          ) : null}
           <Button size="sm" onPress={open} style={styles.barAction} testID="flow-chat-open-flow">
             {t("flowChat.openInEditor")}
           </Button>

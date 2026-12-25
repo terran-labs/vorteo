@@ -16,15 +16,23 @@ const selectedIcon = <ThemedGraphs size={14} uniProps={selectedIconColor} />;
 
 /** Graphs as a page row, after Schedules. It shows only while a Host runs graphs. */
 export function SidebarGraphsPageRow({ onBeforeNavigate }: { onBeforeNavigate?: () => void }) {
-  const { t } = useTranslation();
   const serverId = useGraphFlowsServerId();
+  return serverId ? <GraphsRow serverId={serverId} onBeforeNavigate={onBeforeNavigate} /> : null;
+}
+
+function GraphsRow({
+  serverId,
+  onBeforeNavigate,
+}: {
+  serverId: string;
+  onBeforeNavigate?: () => void;
+}) {
+  const { t } = useTranslation();
   const selected = /^\/h\/[^/]+\/flows(?:\/|$)/u.test(usePathname());
   const open = useCallback(() => {
-    if (!serverId) return;
     onBeforeNavigate?.();
     router.navigate(flowsRoute(serverId));
   }, [onBeforeNavigate, serverId]);
-  if (!serverId) return null;
   return (
     <SidebarPageRow
       label={t("graphFlows.title")}
