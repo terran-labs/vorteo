@@ -1670,6 +1670,8 @@ describe("delivery executor", () => {
       expect((await only(executor)).noticeSentAt).toBe(at());
     });
     expect(createAgent).not.toHaveBeenCalled();
+    // A tick joins a pass that is still running, so let the notice's pass end first.
+    await runtime.tick();
     t.pastNotice();
     runtime.tick();
     await vi.waitFor(() =>
