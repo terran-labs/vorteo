@@ -617,7 +617,7 @@ function describeAgentReview(snapshot: QueueSnapshot): string {
 /** What review means for one message, or null when there is nothing to say. */
 function describeItemReview(item: QueueItem, snapshot: QueueSnapshot | undefined): string | null {
   if (!snapshot?.review?.enabled) return null;
-  if (item.review?.private) return "Private from agent review";
+  if (item.review?.private) return "Hidden from the agent until sent";
   if (item.review?.previewedRevision === item.revision && openToAgentReview(item))
     return "Read by the agent, still waiting";
   return null;
@@ -948,8 +948,12 @@ function QueueRowNotes({ item, snapshot }: { item: QueueItem; snapshot?: QueueSn
   const noteInset = useQueueRowNoteInset();
   return (
     <>
-      {isBeingEdited(item) ? <Text style={[styles.secondary, noteInset]}>Being edited</Text> : null}
-      {reviewNote ? <Text style={[styles.secondary, noteInset]}>{reviewNote}</Text> : null}
+      {isBeingEdited(item) ? (
+        <Text style={[styles.secondary, styles.passiveNote, noteInset]}>Being edited</Text>
+      ) : null}
+      {reviewNote ? (
+        <Text style={[styles.secondary, styles.passiveNote, noteInset]}>{reviewNote}</Text>
+      ) : null}
     </>
   );
 }
@@ -1235,7 +1239,7 @@ function QueueActions({
           ) : null}
           {reviewChoice ? (
             <DropdownMenuItem disabled={!control.canMutate} onSelect={togglePrivate}>
-              {hidden ? "Allow in agent review" : "Keep private from agent review"}
+              {hidden ? "Let the agent read this ahead" : "Hide from the agent until sent"}
             </DropdownMenuItem>
           ) : null}
           {queued ? (
@@ -1381,6 +1385,8 @@ const styles = StyleSheet.create((theme) => ({
   heading: {
     flex: 1,
   },
+  // Sits closer to its own message than to the next one.
+  passiveNote: { marginTop: -theme.spacing[1], marginBottom: theme.spacing[2] },
   secondary: {
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.sm,

@@ -2,6 +2,7 @@
 
 - A queued message the agent takes into its turn now appears in the conversation straight away, once, and in the same place after a reload.
 - The Queue card says nothing about agent review while it is off. The switch moved to an options menu in the card's heading, and while review is on the card shows one short line.
+- A message kept from the agent now says "Hidden from the agent until sent", in the same words as its menu, and sits closer to its own message than to the next one.
 - An imported thread that is still held can no longer read ahead in its queue or take a message.
 
 ## Maintenance review
