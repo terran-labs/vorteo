@@ -14443,8 +14443,7 @@ export class Session {
 
   /** One session can hold several connections, and not each of them may see graph runs. */
   private mayHearEvent(event: SessionEventSubscription, source: object): boolean {
-    const aboutGraphs = event === "graph.run.changed" || event === "graph.changed";
-    return !aboutGraphs || this.canUseGraphRuns(source);
+    return !OWNER_APP_EVENTS.has(event) || this.canUseGraphRuns(source);
   }
 
   private emitSubscribedEvent(message: SessionOutboundMessage, onlySource?: object): boolean {
@@ -14479,8 +14478,8 @@ export class Session {
     delivered: ReadonlySet<object>,
     onlySource?: object,
   ): void {
-    // Nothing here asks who may hear a run, and no older client knows of runs.
-    if (event === "graph.run.changed") return;
+    // Nothing here asks who may hear these, and no older client knows of them.
+    if (OWNER_APP_EVENTS.has(event)) return;
     if (this.onMessageToSource && this.clientSources.size > 0) {
       for (const source of this.clientSources.keys()) {
         if (
@@ -14701,6 +14700,12 @@ const DIRECT_SESSION_EVENT_CATEGORIES = new Set<SessionEventSubscription>([
   "schedule.changed",
   "previews.changed",
   "provider.usage.changed",
+  "graph.run.changed",
+  "graph.changed",
+]);
+
+/** Told only to a connection that `canUseGraphRuns` admits. */
+const OWNER_APP_EVENTS: ReadonlySet<SessionEventSubscription> = new Set([
   "graph.run.changed",
   "graph.changed",
 ]);

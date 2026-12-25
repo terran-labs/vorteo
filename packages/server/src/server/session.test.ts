@@ -9365,9 +9365,7 @@ test("only the owner's own app may open, check and save saved graphs, or hear of
   // Both call themselves a browser. Only the first signed in with the daemon password.
   const ownerApp = {};
   const localProgram = {};
-  for (const source of [ownerApp, localProgram]) {
-    session.updateClientCapabilities({ [CLIENT_CAPS.ownedSubscriptions]: true }, source);
-  }
+  for (const source of [ownerApp, localProgram]) session.updateClientCapabilities(null, source);
   session.setSourceCredential(ownerApp, "password");
   session.setSourceCredential(localProgram, "local");
   const ask = async (source: object, msg: SessionInboundMessage) => {
