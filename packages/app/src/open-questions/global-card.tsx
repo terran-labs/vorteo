@@ -794,6 +794,9 @@ export function GlobalOpenQuestionsCard({ onBeforeNavigate }: { onBeforeNavigate
     if (!hasMembers) setModal(null);
   }, [hasMembers]);
   if (!hasMembers) return null;
+  let gridState: "error" | "warning" | null = null;
+  if (fault) gridState = "error";
+  else if (count > 0) gridState = "warning";
   return (
     <>
       <GlobalCard
@@ -806,7 +809,7 @@ export function GlobalOpenQuestionsCard({ onBeforeNavigate }: { onBeforeNavigate
         actions={headerActions}
         onRowPress={openModal}
         gridStackable
-        gridState={fault ? "error" : null}
+        gridState={gridState}
         gridFullRowActions={fullRowActions}
         testID="global-open-questions-card"
       >

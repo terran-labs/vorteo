@@ -50,6 +50,7 @@ import { useVortonTouch } from "@/vorton-touch";
 import { QuestionAnswerControls } from "./answer-controls";
 import { AnsweredMediaStrip } from "./answer-media-strip";
 import {
+  AnswerProgressSpinner,
   AnswersOnTheirWay,
   UnsavedAnswerNotice,
   AnswerWhereaboutsNote,
@@ -110,6 +111,7 @@ const EMPTY_TASKS: TodoEntry[] = [];
 const HEADING_ICON = <TaskCardIcon kind="question" />;
 /** Shown once every question on the thread has its answer. */
 const ANSWERED_ICON = <TaskCardIcon kind="questionsAnswered" />;
+const SENDING_ACTION_ICON = <AnswerProgressSpinner size={12} accent />;
 const ThemedClockIcon = withUnistyles(Clock);
 const mutedTriageIcon = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 const TRIAGE_CLOCK_LEADING = <ThemedClockIcon size={13} uniProps={mutedTriageIcon} />;
@@ -404,6 +406,7 @@ function OpenQuestionsContent({
     headingAction = (
       <TaskCardAction
         onPress={openModal}
+        leftIcon={sendingCount > 0 ? SENDING_ACTION_ICON : undefined}
         accessibilityLabel={`Show ${allAnswered.length} answered ${
           allAnswered.length === 1 ? "question" : "questions"
         }`}
@@ -1046,10 +1049,13 @@ function AnsweredQuestionRow({
         testIDPrefix={`answered-question-media-${question.id}`}
       />
       {meta ? (
-        <Text selectable={isNative || undefined} style={styles.meta}>
-          {meta}
-          {progress ? null : <AnswerWhereaboutsNote {...whereabouts} />}
-        </Text>
+        <View style={styles.metaRow}>
+          {progress ? <AnswerProgressSpinner size={12} accent /> : null}
+          <Text selectable={isNative || undefined} style={styles.meta}>
+            {meta}
+            {progress ? null : <AnswerWhereaboutsNote {...whereabouts} />}
+          </Text>
+        </View>
       ) : null}
       <UnsavedAnswerNotice serverId={serverId} question={question} />
     </View>
@@ -1081,9 +1087,15 @@ const styles = StyleSheet.create((theme) => ({
     ...(isWeb ? { userSelect: "text" as const } : {}),
   },
   meta: {
+    flexShrink: 1,
     color: theme.colors.foregroundExtraMuted,
     fontSize: theme.fontSize.base,
     ...(isWeb ? { userSelect: "text" as const } : {}),
+  },
+  metaRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[1.5],
   },
   blocksLabel: { color: theme.colors.foregroundExtraMuted, fontSize: theme.fontSize.base },
   label: { color: theme.colors.foregroundMuted, fontWeight: theme.fontWeight.medium },

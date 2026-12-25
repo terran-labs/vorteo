@@ -27,6 +27,7 @@ import type { Theme } from "@/styles/theme";
 import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
 import { VORTON_INLINE_PILL } from "@/vorton-touch";
 import type { TodoEntry } from "@/types/stream";
+import { AllCaughtUpIllustration, FilterEmptyIllustration } from "./all-caught-up-art";
 import { AnswersOnTheirWay, type AnswerScope } from "./answer-status";
 import { AnsweredQuestions, OpenQuestion, useQuestionAnswer, useQuestionDismiss } from "./card";
 import type { AnswerInput } from "./held-answers";
@@ -578,8 +579,8 @@ function measureCardTop(
  * The card column fills the view. Cards span it so choices and their pictures get the room;
  * each card caps its own prose to a readable line (see `OpenQuestion`).
  */
-function MainColumn({ children }: { children: ReactNode }) {
-  return <View style={styles.mainInner}>{children}</View>;
+function MainColumn({ children, grow = false }: { children: ReactNode; grow?: boolean }) {
+  return <View style={[styles.mainInner, grow && styles.mainInnerGrow]}>{children}</View>;
 }
 
 export function computeExpandedQuestionsSubtitle({
@@ -615,6 +616,8 @@ function EmptyQuestionsState({
   hasEntries,
   answersLead,
   answeredCount,
+  postponedCount,
+  sendingScope,
   onResetFilters,
   emptyAction,
 }: {
@@ -622,24 +625,39 @@ function EmptyQuestionsState({
   /** Opened to read answers with nothing waiting: the answers lead, without the notice. */
   answersLead: boolean;
   answeredCount: number;
+  postponedCount: number;
+  sendingScope?: AnswerScope;
   onResetFilters: () => void;
   emptyAction?: ReactNode;
 }) {
   if (answersLead && answeredCount > 0 && !hasEntries) return null;
-  return (
-    <View style={styles.emptyBox}>
-      <Text style={styles.emptyTitle}>
-        {hasEntries
-          ? "No open questions match your current filter."
-          : "All caught up — no open questions waiting."}
-      </Text>
-      {hasEntries ? (
+  if (hasEntries) {
+    return (
+      <View style={styles.emptyBox} testID="open-questions-empty">
+        <FilterEmptyIllustration />
+        <View style={styles.emptyCopy}>
+          <Text style={styles.emptyTitle}>No matching questions</Text>
+          <Text style={styles.emptySubtitle}>No open questions match your current filter.</Text>
+        </View>
         <Button variant="outline" size="md" onPress={onResetFilters}>
           Reset filters
         </Button>
-      ) : (
-        emptyAction
-      )}
+      </View>
+    );
+  }
+  const subtitle =
+    postponedCount > 0
+      ? `No open questions waiting · ${postponedCountLabel(postponedCount)}.`
+      : "No open questions waiting.";
+  return (
+    <View style={styles.emptyBox} testID="open-questions-empty">
+      <AllCaughtUpIllustration />
+      <View style={styles.emptyCopy}>
+        <Text style={styles.emptyTitle}>All caught up</Text>
+        <Text style={styles.emptySubtitle}>{subtitle}</Text>
+      </View>
+      <AnswersOnTheirWay scope={sendingScope} centered />
+      {emptyAction}
     </View>
   );
 }
@@ -946,6 +964,78 @@ function OpenedCards({
   ));
 }
 
+function resolveEmptyLayout(input: {
+  entries: readonly ExpandedQuestionEntry[];
+  cardsCount: number;
+  leadingCount: number;
+  answeredCount: number;
+  answeredOpen: boolean;
+  openedCount: number;
+  postponedCount: number;
+  showRail: boolean;
+}) {
+  const hasWaitingEntries = input.entries.some((entry) => !isPostponedEntry(entry));
+  const showEmpty = input.cardsCount === 0 && input.leadingCount === 0;
+  const answersTakeLead = input.answeredOpen && input.answeredCount > 0 && !hasWaitingEntries;
+  const centerEmpty =
+    showEmpty &&
+    !answersTakeLead &&
+    input.openedCount === 0 &&
+    (input.showRail || input.postponedCount === 0) &&
+    input.answeredCount === 0;
+  const sendingInEmpty = showEmpty && !hasWaitingEntries && !answersTakeLead;
+  return {
+    hasWaitingEntries,
+    showEmpty: showEmpty && !answersTakeLead,
+    centerEmpty,
+    sendingInEmpty,
+  };
+}
+
+function QuestionsRail({
+  testID,
+  filtered,
+  postponed,
+  needle,
+  resolvedActiveKey,
+  onJump,
+  onOpenPostponed,
+}: {
+  testID: string;
+  filtered: readonly ExpandedQuestionEntry[];
+  postponed: readonly ExpandedQuestionEntry[];
+  needle: string;
+  resolvedActiveKey: string | null;
+  onJump: (key: string) => void;
+  onOpenPostponed: (key: string) => void;
+}) {
+  return (
+    <View style={styles.rail}>
+      <ScrollView
+        style={styles.paneScroll}
+        contentContainerStyle={styles.railContent}
+        testID={`${testID}-rail`}
+      >
+        {filtered.map((entry, idx) => (
+          <RailItem
+            key={entry.key}
+            entry={entry}
+            index={idx}
+            active={entry.key === resolvedActiveKey}
+            onJump={onJump}
+          />
+        ))}
+        <PostponedList
+          entries={postponed}
+          open={needle !== ""}
+          activeKey={resolvedActiveKey}
+          onOpen={onOpenPostponed}
+        />
+      </ScrollView>
+    </View>
+  );
+}
+
 /**
  * Shared full-width Open Questions workspace body (filter pills, desktop outline rail, wide
  * decision cards, approvals, and calm empty state) rendered inside both `ExpandedOpenQuestionsModal`
@@ -1044,39 +1134,42 @@ export function ExpandedOpenQuestionsWorkspace({
   );
   const showRail = showsRail(compact, filtered.length, postponed.length);
   const showPager = compact && filtered.length > 1;
+  const { hasWaitingEntries, showEmpty, centerEmpty, sendingInEmpty } = resolveEmptyLayout({
+    entries,
+    cardsCount: cards.length,
+    leadingCount,
+    answeredCount: answered.length,
+    answeredOpen: answeredOpen === true,
+    openedCount: opened.length,
+    postponedCount: postponed.length,
+    showRail,
+  });
+  const listContentStyle = useMemo(
+    () => [
+      showPager ? styles.mainContentWithPager : styles.mainContent,
+      centerEmpty && styles.mainContentCentered,
+    ],
+    [centerEmpty, showPager],
+  );
   return (
     <View style={styles.root}>
       <View style={styles.workspace}>
         {showRail ? (
-          <View style={styles.rail}>
-            <ScrollView
-              style={styles.paneScroll}
-              contentContainerStyle={styles.railContent}
-              testID={`${testID}-rail`}
-            >
-              {filtered.map((entry, idx) => (
-                <RailItem
-                  key={entry.key}
-                  entry={entry}
-                  index={idx}
-                  active={entry.key === resolvedActiveKey}
-                  onJump={jumpToEntry}
-                />
-              ))}
-              <PostponedList
-                entries={postponed}
-                open={needle !== ""}
-                activeKey={resolvedActiveKey}
-                onOpen={openPostponed}
-              />
-            </ScrollView>
-          </View>
+          <QuestionsRail
+            testID={testID}
+            filtered={filtered}
+            postponed={postponed}
+            needle={needle}
+            resolvedActiveKey={resolvedActiveKey}
+            onJump={jumpToEntry}
+            onOpenPostponed={openPostponed}
+          />
         ) : null}
 
         <ScrollView
           ref={mainScrollRef}
           style={styles.paneScroll}
-          contentContainerStyle={showPager ? styles.mainContentWithPager : styles.mainContent}
+          contentContainerStyle={listContentStyle}
           keyboardShouldPersistTaps="handled"
           automaticallyAdjustKeyboardInsets={fullScreenSheet}
           onLayout={handleListLayout}
@@ -1084,7 +1177,7 @@ export function ExpandedOpenQuestionsWorkspace({
           scrollEventThrottle={64}
           testID={`${testID}-list`}
         >
-          <MainColumn>
+          <MainColumn grow={centerEmpty}>
             {chipsInList ? filter.strip(true) : null}
             {leadingContent}
 
@@ -1100,14 +1193,18 @@ export function ExpandedOpenQuestionsWorkspace({
               />
             ))}
 
-            {cards.length === 0 && leadingCount === 0 ? (
-              <EmptyQuestionsState
-                hasEntries={entries.some((entry) => !isPostponedEntry(entry))}
-                answersLead={answeredOpen === true}
-                answeredCount={answered.length}
-                onResetFilters={resetFilters}
-                emptyAction={emptyAction}
-              />
+            {showEmpty ? (
+              <View style={centerEmpty ? styles.emptyCenterWrap : undefined}>
+                <EmptyQuestionsState
+                  hasEntries={hasWaitingEntries}
+                  answersLead={answeredOpen === true}
+                  answeredCount={answered.length}
+                  postponedCount={postponed.length}
+                  sendingScope={sendingInEmpty ? sendingScope : undefined}
+                  onResetFilters={resetFilters}
+                  emptyAction={emptyAction}
+                />
+              </View>
             ) : null}
 
             {/* Without the thumbnail bar, the section stands under the queue it was taken from. */}
@@ -1125,7 +1222,7 @@ export function ExpandedOpenQuestionsWorkspace({
               onCardNode={registerCardNode}
             />
 
-            <AnswersOnTheirWay scope={sendingScope} />
+            {sendingInEmpty ? null : <AnswersOnTheirWay scope={sendingScope} />}
             <AnsweredSection
               serverId={answeredServerId}
               answered={answered}
@@ -1461,6 +1558,9 @@ const styles = StyleSheet.create((theme) => ({
     padding: { xs: theme.spacing[2], md: theme.spacing[4] },
     paddingBottom: theme.spacing[8],
   },
+  mainContentCentered: {
+    flexGrow: 1,
+  },
   mainContentWithPager: {
     padding: { xs: theme.spacing[2], md: theme.spacing[4] },
     // Clears the floating pager, so the last card's buttons are never under it.
@@ -1500,6 +1600,14 @@ const styles = StyleSheet.create((theme) => ({
     width: "100%",
     gap: { xs: theme.spacing[2], md: theme.spacing[4] },
   },
+  mainInnerGrow: {
+    flexGrow: 1,
+  },
+  emptyCenterWrap: {
+    flexGrow: 1,
+    justifyContent: "center",
+    alignItems: "center",
+  },
   decisionCard: {
     borderRadius: theme.borderRadius.lg,
     borderWidth: 1,
@@ -1513,12 +1621,25 @@ const styles = StyleSheet.create((theme) => ({
     borderColor: theme.appearance ? "transparent" : theme.colors.accent,
   },
   emptyBox: {
+    width: "100%",
+    maxWidth: 460,
+    alignSelf: "center",
     paddingVertical: theme.spacing[8],
     paddingHorizontal: theme.spacing[4],
     alignItems: "center",
-    gap: theme.spacing[3],
+    gap: theme.spacing[4],
+  },
+  emptyCopy: {
+    alignItems: "center",
+    gap: theme.spacing[1.5],
   },
   emptyTitle: {
+    color: theme.colors.foreground,
+    fontSize: theme.fontSize.lg,
+    fontWeight: theme.fontWeight.semibold,
+    textAlign: "center",
+  },
+  emptySubtitle: {
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.base,
     textAlign: "center",

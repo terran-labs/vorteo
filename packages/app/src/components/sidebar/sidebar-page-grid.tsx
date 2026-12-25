@@ -37,7 +37,7 @@ export function useSidebarQuestionsFitsCell() {
 
 /**
  * The page links in one to three columns by the sidebar's width, read row by row. A link that has
- * nothing to show leaves no hole, and a last row that is not full ends early.
+ * nothing to show leaves no hole, and an incomplete last row stretches across the grid width.
  */
 export function SidebarPageGrid({ children }: { children: ReactNode }) {
   const { t } = useTranslation();
@@ -86,8 +86,9 @@ export function SidebarPageCell({
 
 const CELL_WIDTH = {
   1: { width: "100%" },
-  2: { width: "50%" },
-  3: { width: "33.333%" },
+  // flexGrow balances an odd last row (e.g. a lone trailing Questions tile) across the full grid width.
+  2: { flexBasis: "50%", minWidth: "50%", flexGrow: 1 },
+  3: { flexBasis: "33.333%", minWidth: "33.333%", flexGrow: 1 },
 } as const;
 
 const styles = StyleSheet.create({

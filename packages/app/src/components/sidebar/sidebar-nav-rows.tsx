@@ -373,24 +373,15 @@ function CollapsedGridCardRow({ entry }: { entry: CollapsedGridCardEntry }) {
       ) : null,
     [entry.testID, fullExpandStyle, handleOpenAll, isQuestions],
   );
-  const gridActions = useMemo(
-    () =>
-      isQuestions ? (
-        <View style={gridCardStyles.cellActions}>
-          {cellChevron}
-          {cellExpandAll}
-        </View>
-      ) : null,
-    [cellChevron, cellExpandAll, isQuestions],
-  );
   // Counts drop when a 1-column row is too narrow; discrete chevron (after title) + Expand-all stay.
   const fullRowCounts = useMemo(
-    () => (
-      <View style={gridCardStyles.fullRowTrailing}>
-        {entry.badge}
-        {entry.fullRowActions}
-      </View>
-    ),
+    () =>
+      entry.badge || entry.fullRowActions ? (
+        <View style={gridCardStyles.fullRowTrailing}>
+          {entry.badge}
+          {entry.fullRowActions}
+        </View>
+      ) : null,
     [entry.badge, entry.fullRowActions],
   );
   return (
@@ -403,9 +394,10 @@ function CollapsedGridCardRow({ entry }: { entry: CollapsedGridCardEntry }) {
       testID={`${entry.testID}-grid-row`}
       icon={entry.icon}
       afterTitle={fullChevron}
+      cellAfterTitle={cellChevron}
       trailing={fullRowCounts}
       persistentTrailing={fullExpandAll}
-      gridActions={gridActions}
+      cellTrailing={cellExpandAll}
       hoverGroupName={isQuestions ? QUESTIONS_ROW_HOVER_GROUP : undefined}
       fullWidth={isQuestions && !questionsFitsCell}
       total={entry.count}
@@ -415,12 +407,6 @@ function CollapsedGridCardRow({ entry }: { entry: CollapsedGridCardEntry }) {
 }
 
 const gridCardStyles = StyleSheet.create((theme) => ({
-  cellActions: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 0,
-    flexShrink: 0,
-  },
   fullRowTrailing: {
     flexDirection: "row",
     alignItems: "center",
