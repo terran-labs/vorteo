@@ -6,7 +6,7 @@ import { expect, it, onTestFinished, vi } from "vitest";
 import { createTestLogger } from "../../../test-utils/test-logger.js";
 import type { ProviderPaseoToolsPolicy } from "@getpaseo/protocol/provider-config";
 import { AgentManager } from "../../agent/agent-manager.js";
-import type { AgentClient } from "../../agent/agent-sdk-types.js";
+import type { AgentClient, AgentStreamEvent } from "../../agent/agent-sdk-types.js";
 import { AgentStorage } from "../../agent/agent-storage.js";
 import { StaleProviderSessionError } from "../../agent/stale-provider-session-error.js";
 import { createTestAgentClient } from "../../test-utils/fake-agent-client.js";
@@ -759,16 +759,15 @@ it("sends exactly one Stop notice when the active turn ends during admission and
 
   // End the active turn right during Stop admission, after hasInFlightRun() returned true and
   // before steering admission runs.
-  const realGetTimelineRows = agentManager.getTimelineRows.bind(agentManager);
+  const realSteerOrReplace = agentManager.steerOrReplaceActiveTurn.bind(agentManager);
   let endedActiveTurn = false;
-  agentManager.getTimelineRows = async (id) => {
-    const rows = await realGetTimelineRows(id);
+  agentManager.steerOrReplaceActiveTurn = async (id, prompt, options, fallback) => {
     if (!endedActiveTurn && id === agentId) {
       endedActiveTurn = true;
       finishActiveTurn.resolve();
       await firstDone;
     }
-    return rows;
+    return realSteerOrReplace(id, prompt, options, fallback);
   };
 
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
@@ -792,4 +791,275 @@ it("sends exactly one Stop notice when the active turn ends during admission and
     String(prompt).includes("no longer needed"),
   );
   expect(stopNotices).toHaveLength(1);
+});
+
+it("drops an unpaused persisted graph reminder on a manually stopped thread before graph recovery", async () => {
+  const root = await mkdtemp(join(tmpdir(), "thread-host-unpaused-reminder-"));
+  const closers: Array<() => Promise<void>> = [];
+  onTestFinished(async () => {
+    for (const close of closers.toReversed()) await close();
+    await rm(root, { recursive: true, force: true });
+  });
+
+  const bootDaemon = async (prompts: unknown[]) => {
+    const agentStorage = new AgentStorage(join(root, "agents"), logger);
+    await agentStorage.initialize();
+    const agentManager = new AgentManager({
+      clients: {
+        codex: createTestAgentClient("codex", {
+          onStartTurn(prompt) {
+            prompts.push(prompt);
+          },
+        }),
+      },
+      registry: agentStorage,
+      logger,
+    });
+    const attachments = new QueueAttachmentStore(root);
+    const store = new MessageQueueStore(join(root, "queues"));
+    const queue = new MessageQueueService(store, attachments);
+    agentManager.setMessageQueueControl(queue);
+    const threads = createThreadHost({
+      create: {
+        agentManager,
+        agentStorage,
+        logger,
+        serverId: "server",
+        providerSnapshotManager: createProviderSnapshotManagerStub().manager,
+      },
+      pendingAdoption: () => false,
+      waitForResume: () => Promise.resolve(),
+    });
+    const borrowed = createBorrowedThreadHost({
+      threads,
+      agentManager,
+      agentStorage,
+      logger,
+      serverId: "server",
+    });
+    let closed = false;
+    const close = async () => {
+      if (closed) return;
+      closed = true;
+      queue.close();
+      for (const { id } of agentManager.listAgents()) await agentManager.closeAgent(id);
+      await agentManager.flushForShutdown();
+      await agentStorage.flush();
+    };
+    closers.push(close);
+    return { agentStorage, agentManager, attachments, store, queue, borrowed, close };
+  };
+
+  // Persist a reminder in an UNPAUSED queue and manually stop the thread before shutdown.
+  const first = await bootDaemon([]);
+  const agent = await first.agentManager.createAgent({ provider: "codex", cwd: root }, undefined, {
+    workspaceId: undefined,
+  });
+  const agentId = agent.id;
+  const { signal } = new AbortController();
+  const reminderId = "graph-run:run-1/0/1/1:reminder-1";
+  await first.borrowed.queue(
+    { agentId, fromAgentId: agentId, messageId: reminderId, text: "Please finish the step." },
+    signal,
+  );
+  await first.agentManager.cancelAgentRun(agentId, { reason: "manual" });
+  await vi.waitFor(async () =>
+    expect((await first.agentStorage.get(agentId))?.manuallyStoppedAt).toBeDefined(),
+  );
+  expect((await first.queue.read(agentId)).paused).toBe(false);
+  await first.close();
+
+  // Restart and start queue delivery BEFORE graph recovery ever runs.
+  const promptsAfterRestart: unknown[] = [];
+  const second = await bootDaemon(promptsAfterRestart);
+  await second.queue.startDelivery(
+    createAgentQueueDelivery({
+      attachments: second.attachments,
+      agentManager: second.agentManager,
+      agentStorage: second.agentStorage,
+      logger,
+    }),
+  );
+  await vi.waitFor(async () => expect((await second.queue.read(agentId)).items).toEqual([]));
+  expect(promptsAfterRestart).toEqual([]);
+  expect((await second.agentStorage.get(agentId))?.manuallyStoppedAt).toBeDefined();
+
+  // An ordinary owner message still wakes the thread normally.
+  await second.queue.queueOwnerMessage(agentId, "owner-followup", "Please check this now.");
+  await vi.waitFor(() => expect(promptsAfterRestart).toHaveLength(1));
+  await vi.waitFor(() => expect(second.agentManager.hasInFlightRun(agentId)).toBe(false));
+  expect(String(promptsAfterRestart[0])).toContain("Please check this now.");
+  expect(JSON.stringify(promptsAfterRestart)).not.toContain(reminderId);
+});
+
+it("does not re-queue or start a new turn for a Stop notice already steered before restart", async () => {
+  const root = await mkdtemp(join(tmpdir(), "thread-host-steered-stop-"));
+  const closers: Array<() => Promise<void>> = [];
+  const finishActiveTurn = Promise.withResolvers<void>();
+  onTestFinished(async () => {
+    finishActiveTurn.resolve();
+    for (const close of closers.toReversed()) await close();
+    await rm(root, { recursive: true, force: true });
+  });
+
+  const activeTurnRunning = Promise.withResolvers<void>();
+  const persistedHistory: AgentStreamEvent[] = [];
+  const steeredPrompts: unknown[] = [];
+  const turnsAfterSteer: unknown[] = [];
+  let recordUnexpectedTurns = false;
+
+  const bootDaemon = async (mode: "before-restart" | "after-restart") => {
+    const agentStorage = new AgentStorage(join(root, "agents"), logger);
+    await agentStorage.initialize();
+    const agentManager = new AgentManager({
+      clients: {
+        codex: createTestAgentClient("codex", {
+          beforeTurnComplete:
+            mode === "before-restart"
+              ? async (prompt) => {
+                  if (String(prompt) === "working") {
+                    activeTurnRunning.resolve();
+                    await finishActiveTurn.promise;
+                  }
+                }
+              : undefined,
+          steerActiveTurn:
+            mode === "before-restart"
+              ? async (prompt, options) => {
+                  steeredPrompts.push(prompt);
+                  persistedHistory.push({
+                    type: "timeline",
+                    provider: "codex",
+                    item: {
+                      type: "user_message",
+                      text: String(prompt),
+                      ...(options.clientMessageId
+                        ? { clientMessageId: options.clientMessageId }
+                        : {}),
+                    },
+                  });
+                  return { status: "accepted" };
+                }
+              : undefined,
+          onStartTurn(prompt) {
+            if (recordUnexpectedTurns) turnsAfterSteer.push(prompt);
+          },
+          historyEvents: mode === "after-restart" ? persistedHistory : undefined,
+        }),
+      },
+      registry: agentStorage,
+      logger,
+    });
+    const attachments = new QueueAttachmentStore(root);
+    const store = new MessageQueueStore(join(root, "queues"));
+    const queue = new MessageQueueService(store, attachments);
+    agentManager.setMessageQueueControl(queue);
+    const threads = createThreadHost({
+      create: {
+        agentManager,
+        agentStorage,
+        logger,
+        serverId: "server",
+        providerSnapshotManager: createProviderSnapshotManagerStub().manager,
+      },
+      pendingAdoption: () => false,
+      waitForResume: () => Promise.resolve(),
+    });
+    const borrowed = createBorrowedThreadHost({
+      threads,
+      agentManager,
+      agentStorage,
+      logger,
+      serverId: "server",
+    });
+    const clock = createRunClock({ schedule: () => () => {} });
+    const port = createBorrowedThreadPort({
+      host: borrowed,
+      report: {
+        async briefReceived() {},
+        async trouble() {},
+      },
+      isOpen: async () => true,
+      waitForTurn: async () => {},
+      onError(_runId, error) {
+        throw error;
+      },
+      schedule: clock.schedule,
+      whileGoing: clock.whileGoing,
+    });
+    let closed = false;
+    const close = async () => {
+      if (closed) return;
+      closed = true;
+      port.close();
+      queue.close();
+      for (const { id } of agentManager.listAgents()) await agentManager.closeAgent(id);
+      await agentManager.flushForShutdown();
+      await agentStorage.flush();
+    };
+    closers.push(close);
+    return { agentStorage, agentManager, attachments, store, queue, borrowed, port, close };
+  };
+
+  const first = await bootDaemon("before-restart");
+  const agent = await first.agentManager.createAgent({ provider: "codex", cwd: root }, undefined, {
+    workspaceId: undefined,
+  });
+  const agentId = agent.id;
+  const { signal } = new AbortController();
+  const briefId = "graph-run:run-1/0/1/1:brief";
+  await first.borrowed.queue(
+    { agentId, fromAgentId: agentId, messageId: briefId, text: "Install the build." },
+    signal,
+  );
+  const claimed = await first.store.claim(agentId);
+  if (claimed?.delivery.status === "dispatching") {
+    await first.store.settle({
+      agentId,
+      messageId: briefId,
+      attemptId: claimed.delivery.attemptId,
+      outcome: { status: "accepted", turnId: "turn-1" },
+    });
+  }
+
+  // Start an active turn and steer the Stop notice into it (timeline only, not the queue).
+  const firstTurn = first.agentManager.streamAgent(agentId, "working");
+  const firstDone = (async () => {
+    for await (const _ of firstTurn) {
+      // Drain active turn.
+    }
+  })();
+  await activeTurnRunning.promise;
+
+  const step = stepFor(agentId, agentId, "run-1");
+  await first.port.stop({ ...step, link: { kind: "queue", agentId }, why: "stop" });
+  expect(steeredPrompts).toHaveLength(1);
+  expect((await first.queue.read(agentId)).items).toEqual([]);
+
+  // Finish the turn; replaying Stop while idle or unloaded in the same process must not re-send.
+  finishActiveTurn.resolve();
+  await firstDone;
+  recordUnexpectedTurns = true;
+  await first.port.stop({ ...step, link: { kind: "queue", agentId }, why: "stop" });
+  await first.agentManager.closeAgent(agentId);
+  await first.port.stop({ ...step, link: { kind: "queue", agentId }, why: "stop" });
+  expect((await first.queue.read(agentId)).items).toEqual([]);
+  expect(turnsAfterSteer).toEqual([]);
+  await first.close();
+
+  // Restart without stop-made recorded and replay Stop on the restarted daemon.
+  const second = await bootDaemon("after-restart");
+  await second.queue.startDelivery(
+    createAgentQueueDelivery({
+      attachments: second.attachments,
+      agentManager: second.agentManager,
+      agentStorage: second.agentStorage,
+      logger,
+    }),
+  );
+  await second.port.stop({ ...step, link: { kind: "queue", agentId }, why: "stop" });
+  await new Promise((resolve) => setTimeout(resolve, 25));
+
+  expect((await second.queue.read(agentId)).items).toEqual([]);
+  expect(turnsAfterSteer).toEqual([]);
 });

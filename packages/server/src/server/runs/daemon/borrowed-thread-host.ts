@@ -2,8 +2,10 @@ import { randomUUID } from "node:crypto";
 import type { QueueItem } from "@getpaseo/protocol/message-queue";
 import type { Logger } from "pino";
 
+import { ensureAgentLoadedForTimeline } from "../../agent/agent-loading.js";
 import type { AgentManager } from "../../agent/agent-manager.js";
 import { prepareAgentMessage, projectAgentMessages } from "../../agent/agent-messages/index.js";
+import type { AgentTimelineItem } from "../../agent/agent-sdk-types.js";
 import type { AgentStorage } from "../../agent/agent-storage.js";
 import { isPaseoToolEnabled } from "../../agent/paseo-tool-policy.js";
 import { QueueStoreError } from "../../message-queue/store.js";
@@ -73,18 +75,45 @@ export function createBorrowedThreadHost({
     return placed === "absent" ? placeOf(agentId, messageId) : placed;
   }
 
+  /** Whether the notice is already in the thread's timeline, whether running, idle or unloaded. */
+  async function isInTimeline(message: ThreadMessage): Promise<boolean> {
+    const { agentId, messageId } = message;
+    const prompt = envelopeOf(message);
+    const [told] = projectAgentMessages({ type: "user_message", text: prompt });
+    const matches = (rows: readonly { item: AgentTimelineItem }[]) =>
+      rows.some(
+        ({ item }) =>
+          (item.type === "tool_call" &&
+            told?.type === "tool_call" &&
+            item.callId === told.callId) ||
+          (item.type === "user_message" &&
+            (item.clientMessageId === messageId || item.messageId === messageId)),
+      );
+    if (agentManager.getAgent(agentId) && !agentManager.needsTimelineHydration(agentId)) {
+      return matches(await agentManager.getTimelineRows(agentId));
+    }
+    try {
+      const saved = await agentManager.readSavedTimelineRows(agentId, undefined, {
+        useRetainedTimeline: true,
+      });
+      return matches(saved.rows);
+    } catch {
+      // No saved or retained timeline is available; hydrate from persisted provider history below.
+    }
+    const loaded = await ensureAgentLoadedForTimeline(agentId, {
+      agentManager,
+      agentStorage,
+      logger,
+    });
+    if (!loaded) return false;
+    return matches(await agentManager.getTimelineRows(agentId));
+  }
+
   /** Adds the message to the turn the thread is in. False when that turn takes none. */
   async function joinTurn(message: ThreadMessage): Promise<boolean> {
     const { agentId, messageId } = message;
     if (!agentManager.hasInFlightRun(agentId)) return false;
     const prompt = envelopeOf(message);
-    const [told] = projectAgentMessages({ type: "user_message", text: prompt });
-    const rows = await agentManager.getTimelineRows(agentId);
-    const isTold = rows.some(
-      ({ item }) =>
-        item.type === "tool_call" && told?.type === "tool_call" && item.callId === told.callId,
-    );
-    if (isTold) return true;
     // Only steer into an active turn. Never fall through to starting a new foreground turn,
     // whose start timeout could enqueue a second copy while the first turn still delivers.
     const result = await agentManager.steerOrReplaceActiveTurn(
@@ -157,6 +186,16 @@ export function createBorrowedThreadHost({
       const record = await agentStorage.get(message.agentId);
       if (!record || record.archivedAt) return;
       if ((await placeOf(message.agentId, message.messageId)) !== "absent") return;
+      const alreadyTold = await isInTimeline(message).catch((error: unknown) => {
+        logger.warn(
+          { err: error, agentId: message.agentId },
+          "A graph run could not read the thread's timeline before telling it to stop",
+        );
+        return false;
+      });
+      if (alreadyTold) return;
+      const latestRecord = await agentStorage.get(message.agentId);
+      if (!latestRecord || latestRecord.archivedAt) return;
       const isTold = await joinTurn(message).catch((error: unknown) => {
         logger.warn(
           { err: error, agentId: message.agentId },

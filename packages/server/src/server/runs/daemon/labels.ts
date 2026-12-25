@@ -6,8 +6,10 @@ import type { Ticket } from "../record/moves.js";
  */
 export const GRAPH_RUN_LABEL = "vorteo.graph-run";
 export const GRAPH_TICKET_LABEL = "vorteo.graph-ticket";
+export const GRAPH_RUN_MESSAGE_PREFIX = "graph-run:";
 
 const TICKET_LABEL = /^(?<place>[^/]+)\/(?<round>[1-9]\d*)\/(?<attempt>[1-9]\d*)$/u;
+const REMINDER_PART = /^reminder-[1-9]\d*$/u;
 
 /** A place holds digits, letters, dots and colons, never a slash. */
 export function ticketLabel(ticket: Ticket): string {
@@ -28,7 +30,16 @@ export function stepOfKey(key: string): { runId: string; ticket: Ticket } | null
 
 /** The id of a message about a step. The same message made again after a crash has the same id. */
 export function stepMessageId(runId: string, ticket: Ticket, part: string): string {
-  return `graph-run:${stepKey(runId, ticket)}:${part}`;
+  return `${GRAPH_RUN_MESSAGE_PREFIX}${stepKey(runId, ticket)}:${part}`;
+}
+
+/** Whether a queued message id is a graph-run reminder (`graph-run:<stepKey>:reminder-<n>`). */
+export function isGraphReminderMessageId(messageId: string): boolean {
+  if (!messageId.startsWith(GRAPH_RUN_MESSAGE_PREFIX)) return false;
+  const rest = messageId.slice(GRAPH_RUN_MESSAGE_PREFIX.length);
+  const colon = rest.lastIndexOf(":");
+  if (colon <= 0) return false;
+  return stepOfKey(rest.slice(0, colon)) !== null && REMINDER_PART.test(rest.slice(colon + 1));
 }
 
 export function ticketOfLabel(value: string | undefined): Ticket | null {

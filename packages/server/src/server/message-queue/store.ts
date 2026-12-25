@@ -640,6 +640,31 @@ export class MessageQueueStore {
   }
 
   /**
+   * Removes an obsolete queued or claimed item that must not start a turn, without recording an
+   * acceptance receipt. Null when the item already changed or left the queue.
+   */
+  drop(agentId: string, target: QueueItem): Promise<QueueSnapshot | null> {
+    return this.serial(agentId, async () => {
+      const record = await this.load(agentId);
+      const item = record.snapshot.items.find((candidate) => candidate.id === target.id);
+      if (!item) return null;
+      const matchesQueued =
+        target.delivery.status === "queued" &&
+        item.delivery.status === "queued" &&
+        item.revision === target.revision;
+      const matchesClaimed =
+        target.delivery.status === "dispatching" &&
+        item.delivery.status === "dispatching" &&
+        item.delivery.attemptId === target.delivery.attemptId;
+      if (!matchesQueued && !matchesClaimed) return null;
+      record.snapshot.items = record.snapshot.items.filter((candidate) => candidate.id !== item.id);
+      record.snapshot.revision += 1;
+      await this.commit(record);
+      return record.snapshot;
+    });
+  }
+
+  /**
    * Shows the agent bounded excerpts of the messages it may take into its running turn, and
    * records which revision of each it saw. Nothing is delivered or reordered.
    */

@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { GRAPH_RUN_MESSAGE_PREFIX } from "../runs/daemon/labels.js";
 
 /**
  * Queue items Vorteo writes by itself carry one of these id prefixes: a scheduled run, a notice
@@ -10,7 +11,7 @@ import { randomUUID } from "node:crypto";
  */
 const AUTOMATIC_ID_PREFIXES = [
   "auto-",
-  "graph-run:",
+  GRAPH_RUN_MESSAGE_PREFIX,
   "schedule-",
   "restart-",
   "session-host-",
