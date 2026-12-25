@@ -1,4 +1,9 @@
-import { folderPlaceChanges, folderPlacesOf, type FolderPlaceRecords } from "./folder-places";
+import {
+  directoryKey,
+  folderPlaceChanges,
+  folderPlacesOf,
+  type FolderPlaceRecords,
+} from "./folder-places";
 import { treeFolderIdForProject, type TreePatch, type TreeState } from "./tree-wire";
 
 /** A project as one machine stores it. */
@@ -23,6 +28,7 @@ export interface MigratingProject {
  * | ----------------- | ----------------------------------------------------------------- |
  * | `internal`        | Vorteo's or Factory's own record                                  |
  * | `has-folder`      | A folder already has this directory on this machine               |
+ * | `reopened-folder` | In use again, and its folder is archived: the folder comes back    |
  * | `add-directory`   | The project's folder is there without a directory on this machine |
  * | `other-directory` | The project's folder has another directory here; it is kept       |
  * | `folder-removed`  | The owner removed the project's folder; it is not made again      |
@@ -33,6 +39,7 @@ export interface MigratingProject {
 export type ProjectOutcome =
   | "internal"
   | "has-folder"
+  | "reopened-folder"
   | "add-directory"
   | "other-directory"
   | "folder-removed"
@@ -47,10 +54,48 @@ export interface ProjectMigrationPlan {
   patches: TreePatch[];
 }
 
-const FOLDER_NAME_MAX_LENGTH = 200;
+export const FOLDER_NAME_MAX_LENGTH = 200;
 
 function folderName(project: MigratingProject): string {
   return (project.name.trim() || project.key).slice(0, FOLDER_NAME_MAX_LENGTH);
+}
+
+function directoryId(serverId: string, path: string): string {
+  return JSON.stringify([serverId, directoryKey(path)]);
+}
+
+/** The folders that have each directory, archived ones included. */
+function foldersByDirectory(tree: TreeState): Map<string, string[]> {
+  const folders = new Map<string, string[]>();
+  for (const id of Object.keys(tree.treeFolders)) {
+    for (const { serverId, path } of folderPlacesOf(tree, id)) {
+      const key = directoryId(serverId, path);
+      folders.set(key, [...(folders.get(key) ?? []), id]);
+    }
+  }
+  return folders;
+}
+
+/** Whether an existing folder has a directory on this machine. */
+function hasPlaceOn(tree: TreeState, id: string, serverId: string): boolean {
+  if (!Object.hasOwn(tree.treeFolders, id)) return false;
+  return folderPlacesOf(tree, id).some((place) => place.serverId === serverId);
+}
+
+/**
+ * Of the folders a project in use has, the one to take out of the archive; null when one is drawn.
+ * An archived folder is not drawn, so without this the project would be nowhere to be seen.
+ */
+function folderToReopen(tree: TreeState, ids: readonly string[], own: string): string | null {
+  if (ids.some((id) => !Object.hasOwn(tree.treeArchived, id))) return null;
+  return ids.includes(own) ? own : (ids[0] ?? null);
+}
+
+/** Whether a folder the sidebar draws has this directory. */
+export function hasDrawnFolder(tree: TreeState, serverId: string, path: string): boolean {
+  return (foldersByDirectory(tree).get(directoryId(serverId, path)) ?? []).some(
+    (id) => !Object.hasOwn(tree.treeArchived, id),
+  );
 }
 
 /**
@@ -67,11 +112,7 @@ export function planProjectMigration(input: {
   editId: string;
 }): ProjectMigrationPlan {
   const { tree, projects, at, editId } = input;
-  const held = new Set(
-    Object.keys(tree.treeFolders).flatMap((id) =>
-      folderPlacesOf(tree, id).map((place) => JSON.stringify([place.serverId, place.path])),
-    ),
-  );
+  const holders = foldersByDirectory(tree);
   const liveKeys = new Set(
     projects.filter((project) => project.archivedAt === null).map((project) => project.key),
   );
@@ -79,6 +120,13 @@ export function planProjectMigration(input: {
   const archived: NonNullable<TreePatch["treeArchived"]> = {};
   // Every directory given to a folder, by folder and machine; the first record for a machine wins.
   const given = new Map<string, Record<string, string>>();
+
+  function create(id: string, project: MigratingProject, live: boolean): ProjectOutcome {
+    created[id] ??= { id, name: folderName(project), parentId: null, createdAt: at };
+    if (live) return "new-folder";
+    archived[id] = { at: project.archivedAt ?? at, threads: [] };
+    return "archived-folder";
+  }
 
   const outcomes = projects.map((project) => {
     const id = treeFolderIdForProject(project.key);
@@ -88,24 +136,28 @@ export function planProjectMigration(input: {
       outcome,
     });
     if (project.internal) return settle("internal", null);
-    if (held.has(JSON.stringify([project.serverId, project.directory])))
-      return settle("has-folder", null);
+    const holding = holders.get(directoryId(project.serverId, project.directory)) ?? [];
+    if (holding.length > 0) {
+      const back = project.archivedAt === null ? folderToReopen(tree, holding, id) : null;
+      if (back === null) return settle("has-folder", null);
+      archived[back] = null;
+      return settle("reopened-folder", back);
+    }
     const exists = Object.hasOwn(tree.treeFolders, id);
     if (!exists && Object.hasOwn(tree.folderForward, id)) return settle("folder-removed", null);
     // An archived record never gives its old directory to a folder that is in use.
     const live = liveKeys.has(project.key);
     if (project.archivedAt !== null && (exists || live)) return settle("archived-copy");
     const places = given.get(id) ?? {};
-    const taken =
-      Object.hasOwn(places, project.serverId) ||
-      (exists && folderPlacesOf(tree, id).some((place) => place.serverId === project.serverId));
+    const taken = Object.hasOwn(places, project.serverId) || hasPlaceOn(tree, id, project.serverId);
+    if (!taken) given.set(id, { ...places, [project.serverId]: project.directory });
+    if (folderToReopen(tree, exists ? [id] : [], id) !== null) {
+      archived[id] = null;
+      return settle("reopened-folder");
+    }
     if (taken) return settle("other-directory");
-    given.set(id, { ...places, [project.serverId]: project.directory });
     if (exists) return settle("add-directory");
-    created[id] ??= { id, name: folderName(project), parentId: null, createdAt: at };
-    if (live) return settle("new-folder");
-    archived[id] = { at: project.archivedAt ?? at, threads: [] };
-    return settle("archived-folder");
+    return settle(create(id, project, live));
   });
 
   const records: FolderPlaceRecords = tree;

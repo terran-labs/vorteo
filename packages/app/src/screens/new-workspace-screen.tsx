@@ -12,11 +12,8 @@ import { FolderPlus, ChevronDown } from "lucide-react-native";
 import { LaunchControl } from "@/screens/new-workspace/form/launch-control";
 import type { PressableStateCallbackType } from "react-native";
 import type { RefObject } from "react";
-import { useShortcutKeys } from "@/hooks/use-shortcut-keys";
-import { getHostProjectSourceDirectory } from "@/projects/host-projects";
 import { useUnistyles } from "react-native-unistyles";
 import { Folder } from "lucide-react-native";
-import { projectIconPlaceholderLabelFromDisplayName } from "@/utils/project-display-name";
 import { Pressable } from "react-native";
 import { GitBranch } from "lucide-react-native";
 import { GitPullRequest } from "lucide-react-native";
@@ -65,11 +62,9 @@ import {
   resolveComposerAttachmentSubmitFormat,
   splitComposerAttachmentsForSubmit,
 } from "@/composer/attachments/submit";
-import { ProjectIconView } from "@/components/project-icon-view";
 import { Combobox, ComboboxItem } from "@/components/ui/combobox";
 import type { ComboboxOption as ComboboxOptionType, ComboboxProps } from "@/components/ui/combobox";
 import { ComboboxTrigger } from "@/components/ui/combobox-trigger";
-import { Shortcut } from "@/components/ui/shortcut";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 
 import { isNative } from "@/constants/platform";
@@ -106,7 +101,6 @@ import {
 import { normalizeWorkspaceDescriptor, type WorkspaceDescriptor } from "@/stores/session-store";
 import { useWorkspace } from "@/stores/session-store-hooks";
 import { buildNewWorkspaceDraftKey, generateDraftId } from "@/stores/draft-keys";
-import { useOpenAddProject } from "@/hooks/use-open-add-project";
 import { isActiveCreateFlowForDraft, useCreateFlowStore } from "@/stores/create-flow-store";
 import {
   useWorkspaceDraftSubmissionStore,
@@ -127,8 +121,6 @@ import {
   useHostProjects,
   type HostProjectListItem,
 } from "@/projects/host-projects";
-import { useProjectIcons } from "@/projects/icons";
-import { useNewWorkspaceProjectStore } from "@/stores/new-workspace-project-store";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 import type { ComposerAttachment } from "@/attachments/types";
 import {
@@ -171,13 +163,6 @@ import {
   resolveNewWorkspaceAutomaticServerId,
   resolveNewWorkspaceInitialServerId,
 } from "./new-workspace-initial-context";
-import { buildNewWorkspaceProjectIconTargets } from "./new-workspace/project-icon-targets";
-import {
-  NO_PROJECT_DIRECTORY,
-  NO_PROJECT_OPTION_ID,
-  useNewWorkspaceProjectPicker,
-} from "./new-workspace/project-picker";
-
 import { ImportSessionButton } from "./new-workspace/import-session-button";
 import { LaunchPickerCollapse } from "@/composer/draft/launch-transition";
 import { useImportSession } from "@/hooks/use-import-session";
@@ -210,8 +195,11 @@ import {
   type FolderStartRequest,
 } from "@/folders-view/start/folder-start";
 import { FolderStartLines } from "@/folders-view/start/folder-start-lines";
-import { useProjectScreensShown } from "@/projects/project-screens";
-import { useSheetStart, type SheetPlaceChoice } from "./new-workspace/folder-choice";
+import {
+  NO_PROJECT_DIRECTORY,
+  useSheetStart,
+  type SheetPlaceChoice,
+} from "./new-workspace/folder-choice";
 import { captureWorkspaceDraftCleanup } from "./new-workspace/background-handoff";
 import { useNewWorkspaceScreenPresence } from "./new-workspace/screen-presence";
 
@@ -375,20 +363,18 @@ function RefPickerTrigger({
   );
 }
 
-function ProjectPickerTrigger({
+function SheetPlaceTrigger({
   pickerAnchorRef,
   onPress,
   disabled,
   badgePressableStyle,
   label,
   tooltipLabel,
-  projectViewKey,
-  iconDataUri,
   iconColor,
   iconSize,
   heading,
-  testID = "new-workspace-project-picker-trigger",
-  accessibilityLabel = "Thread project",
+  testID,
+  accessibilityLabel,
 }: {
   pickerAnchorRef: React.RefObject<View | null>;
   onPress: () => void;
@@ -396,17 +382,12 @@ function ProjectPickerTrigger({
   badgePressableStyle: React.ComponentProps<typeof Pressable>["style"];
   label: string;
   tooltipLabel: string;
-  /** The folder and directory controls reuse this trigger under their own names. */
-  testID?: string;
-  accessibilityLabel?: string;
-  projectViewKey: string | null;
-  iconDataUri: string | null;
+  testID: string;
+  accessibilityLabel: string;
   iconColor: string;
   iconSize: number;
   heading?: string;
 }) {
-  const placeholderLabel = projectIconPlaceholderLabelFromDisplayName(label);
-  const placeholderInitial = placeholderLabel.charAt(0).toUpperCase() || "?";
   return (
     <Tooltip>
       <TooltipTrigger asChild triggerRefProp="ref">
@@ -426,17 +407,7 @@ function ProjectPickerTrigger({
             ) : null}
             <View style={styles.projectLabelRow}>
               <View style={styles.badgeIconBox}>
-                {projectViewKey ? (
-                  <ProjectIconView
-                    iconDataUri={iconDataUri}
-                    initial={placeholderInitial}
-                    projectViewKey={projectViewKey}
-                    size={ICON_SIZE.md}
-                    textStyle={styles.projectIconFallbackText}
-                  />
-                ) : (
-                  <Folder size={iconSize} color={iconColor} />
-                )}
+                <Folder size={iconSize} color={iconColor} />
               </View>
               <Text style={styles.badgeText} numberOfLines={1}>
                 {label}
@@ -556,58 +527,6 @@ function IsolationOptionItem({
   );
 }
 
-function ProjectOptionItem({
-  testID,
-  projectViewKey,
-  iconDataUri,
-  label,
-  description,
-  selected,
-  active,
-  disabled,
-  onPress,
-}: {
-  testID: string;
-  projectViewKey: string;
-  iconDataUri: string | null;
-  label: string;
-  description: string | undefined;
-  selected: boolean;
-  active: boolean;
-  disabled: boolean;
-  onPress: () => void;
-}) {
-  const placeholderLabel = projectIconPlaceholderLabelFromDisplayName(label);
-  const placeholderInitial = placeholderLabel.charAt(0).toUpperCase() || "?";
-  const leadingSlot = useMemo(
-    () => (
-      <View style={styles.rowIconBox}>
-        <ProjectIconView
-          iconDataUri={iconDataUri}
-          initial={placeholderInitial}
-          projectViewKey={projectViewKey}
-          size={ICON_SIZE.md}
-          textStyle={styles.projectIconFallbackText}
-        />
-      </View>
-    ),
-    [iconDataUri, placeholderInitial, projectViewKey],
-  );
-
-  return (
-    <ComboboxItem
-      testID={testID}
-      label={label}
-      description={description}
-      selected={selected}
-      active={active}
-      disabled={disabled}
-      onPress={onPress}
-      leadingSlot={leadingSlot}
-    />
-  );
-}
-
 function NewWorkspacePickerOption({
   option,
   selected,
@@ -651,83 +570,6 @@ function NewWorkspacePickerOption({
       accessibilityLabel={isBranch ? item.accessibilityLabel : undefined}
       iconColor={theme.colors.foregroundMuted}
       iconSize={theme.iconSize.sm}
-    />
-  );
-}
-
-function NewWorkspaceProjectPickerOption({
-  option,
-  selected,
-  active,
-  onPress,
-  projectByOptionId,
-  projectIconDataByProjectViewKey,
-  selectedServerId,
-  isPending,
-  supportsWorkspaceMultiplicity,
-}: {
-  option: ComboboxOptionType;
-  selected: boolean;
-  active: boolean;
-  onPress: () => void;
-  projectByOptionId: Map<string, HostProjectListItem>;
-  projectIconDataByProjectViewKey: Map<string, string | null>;
-  selectedServerId: string;
-  isPending: boolean;
-  supportsWorkspaceMultiplicity: boolean;
-}) {
-  if (option.id === NO_PROJECT_OPTION_ID) {
-    return (
-      <ComboboxItem
-        testID="new-workspace-project-picker-option-none"
-        label={option.label}
-        description="A top-level thread with no starting folder"
-        selected={selected}
-        active={active}
-        disabled={isPending}
-        onPress={onPress}
-      />
-    );
-  }
-  const project = projectByOptionId.get(option.id);
-  if (!project) return <View key={option.id} />;
-  const sourceDirectory =
-    getHostProjectSourceDirectory(project, selectedServerId) ?? project.iconWorkingDir;
-
-  return (
-    <ProjectOptionItem
-      testID={`new-workspace-project-picker-option-${project.viewKey}`}
-      projectViewKey={project.viewKey}
-      iconDataUri={projectIconDataByProjectViewKey.get(project.viewKey) ?? null}
-      label={project.projectName}
-      description={sourceDirectory}
-      selected={selected}
-      active={active}
-      disabled={
-        isPending ||
-        (!supportsWorkspaceMultiplicity &&
-          !project.hosts.some((host) => host.worktreeSupport !== "unsupported"))
-      }
-      onPress={onPress}
-    />
-  );
-}
-
-function AddProjectPickerAction({ onPress }: { onPress: () => void }) {
-  const { t } = useTranslation();
-  const openProjectKeys = useShortcutKeys("new-agent");
-  const shortcut = useMemo(
-    () => (openProjectKeys ? <Shortcut chord={openProjectKeys} /> : null),
-    [openProjectKeys],
-  );
-
-  return (
-    <ComboboxItem
-      testID="new-workspace-project-picker-add-project"
-      label={t("sidebar.actions.addProject")}
-      onPress={onPress}
-      leadingSlot={addProjectIcon}
-      trailingSlot={shortcut}
     />
   );
 }
@@ -1526,8 +1368,6 @@ interface NewWorkspaceInitialContextState {
   openHostPicker: () => void;
   projects: HostProjectListItem[];
   routeProject: HostProjectListItem | null;
-  routeProjectContextViewKey: string | null;
-  lastActiveProject: HostProjectListItem | null;
 }
 
 function useNewWorkspaceInitialContext({
@@ -1604,8 +1444,6 @@ function useNewWorkspaceInitialContext({
     openHostPicker,
     projects,
     routeProject,
-    routeProjectContextViewKey: projectViewKey?.trim() || routePlacement?.viewKey || null,
-    lastActiveProject,
   };
 }
 
@@ -1683,7 +1521,7 @@ function SheetChoiceControlView({
   );
   return (
     <View style={isCompact ? undefined : styles.desktopControl}>
-      <ProjectPickerTrigger
+      <SheetPlaceTrigger
         testID={testID}
         accessibilityLabel={words.title}
         pickerAnchorRef={control.anchorRef}
@@ -1693,8 +1531,6 @@ function SheetChoiceControlView({
         heading={heading}
         label={control.triggerLabel}
         tooltipLabel={words.tooltip}
-        projectViewKey={null}
-        iconDataUri={null}
         iconColor={iconColor}
         iconSize={iconSize}
       />
@@ -1720,7 +1556,7 @@ function SheetChoiceControlView({
 /**
  * The folder and directory controls as the form lays them out. On a compact layout the first
  * control carries the screen title in the header; the directory joins the rows below when a folder
- * leads. Both are null while the project choice stands.
+ * leads.
  */
 function sheetPlaceElements(input: {
   place: NewWorkspaceFormStackInput["place"];
@@ -1730,9 +1566,8 @@ function sheetPlaceElements(input: {
   badgePressableStyle: React.ComponentProps<typeof Pressable>["style"];
   iconColor: string;
   iconSize: number;
-}): { heading: ReactElement | null; row: ReactElement | null } {
+}): { heading: ReactElement; row: ReactElement | null } {
   const { place, title, isCompact, ...shared } = input;
-  if (place === null) return { heading: null, row: null };
   const compactTitle = isCompact ? title : undefined;
   const directory = (
     <SheetChoiceControlView
@@ -1760,11 +1595,11 @@ function sheetPlaceElements(input: {
 }
 
 /**
- * The folder and directory controls for the form, or null while the project choice stands. A
- * directory that is not listed is asked for in the directory sheet.
+ * The folder and directory controls for the form. A directory that is not listed is asked for in
+ * the directory sheet.
  */
 function useSheetPlaceControls(input: {
-  choice: SheetPlaceChoice | null;
+  choice: SheetPlaceChoice;
   browse: (client: DaemonClient, title: string) => Promise<string | null>;
   resolveClient: () => DaemonClient;
   onDirectoryChange: (currentOptionId: string, nextOptionId: string) => void;
@@ -1774,7 +1609,6 @@ function useSheetPlaceControls(input: {
   const folderAnchorRef = useRef<View>(null);
   const directoryAnchorRef = useRef<View>(null);
   return useMemo(() => {
-    if (choice === null) return null;
     const { directory } = choice;
     return {
       folder: choice.folder ? { ...choice.folder, anchorRef: folderAnchorRef } : null,
@@ -1805,22 +1639,11 @@ interface NewWorkspaceFormStackInput {
   isCompact: boolean;
   isPending: boolean;
   title: string;
-  project: FormPickerControl & {
-    options: ComboboxOptionType[];
-    triggerLabel: string;
-    selectedProject: HostProjectListItem | null;
-    iconDataByProjectViewKey: Map<string, string | null>;
-    selectedOptionId: string;
-    onSelect: (id: string) => void;
-    onAddProject: () => void;
-    renderOption: RefPickerRenderOption;
-  };
-  /** Stands where the project choice does when folders stand in for projects; null keeps it. */
   place: {
     /** Null when the folder sidebar is not drawn, so there is no folder to choose. */
     folder: SheetChoiceControl | null;
     directory: SheetChoiceControl & { onBrowse: () => void };
-  } | null;
+  };
   host: FormPickerControl & {
     allHosts: HostProfile[];
     selectedServerId: string;
@@ -1857,14 +1680,9 @@ interface NewWorkspaceFormStackInput {
 function useNewWorkspaceFormStack(input: NewWorkspaceFormStackInput) {
   const { theme } = useUnistyles();
   const { t } = useTranslation();
-  const { isCompact, isPending, title, project, place, isolation, base, launch } = input;
+  const { isCompact, isPending, title, place, isolation, base, launch } = input;
 
   const isolationTriggerLabel = isolationLabel(t, isolation.effectiveIsolation);
-  const addProjectAction = useMemo(
-    () => <AddProjectPickerAction onPress={project.onAddProject} />,
-    [project.onAddProject],
-  );
-
   const badgePressableStyle = useCallback(
     ({ pressed }: PressableStateCallbackType) => [
       styles.badge,
@@ -1877,44 +1695,6 @@ function useNewWorkspaceFormStack(input: NewWorkspaceFormStackInput) {
 
   const desktopControlStyle = isCompact ? undefined : styles.desktopControl;
 
-  const projectControl = (
-    <View style={desktopControlStyle}>
-      <ProjectPickerTrigger
-        pickerAnchorRef={project.anchorRef}
-        onPress={project.open}
-        disabled={isPending}
-        badgePressableStyle={isCompact ? styles.compactProjectTrigger : badgePressableStyle}
-        heading={isCompact ? title : undefined}
-        label={project.triggerLabel}
-        tooltipLabel={t("newWorkspace.tooltips.project")}
-        projectViewKey={project.selectedProject?.viewKey ?? null}
-        iconDataUri={
-          project.selectedProject
-            ? (project.iconDataByProjectViewKey.get(project.selectedProject.viewKey) ?? null)
-            : null
-        }
-        iconColor={theme.colors.foregroundMuted}
-        iconSize={theme.iconSize.sm}
-      />
-      <Combobox
-        options={project.options}
-        value={project.selectedOptionId}
-        onSelect={project.onSelect}
-        searchable
-        searchPlaceholder="Search projects"
-        title="Project"
-        open={project.openState}
-        onOpenChange={project.onOpenChange}
-        desktopPlacement="bottom-start"
-        desktopMinWidth={360}
-        anchorRef={project.anchorRef}
-        emptyText="No projects available."
-        renderOption={project.renderOption}
-        footer={addProjectAction}
-      />
-    </View>
-  );
-
   const placeControls = sheetPlaceElements({
     place,
     title,
@@ -1924,7 +1704,7 @@ function useNewWorkspaceFormStack(input: NewWorkspaceFormStackInput) {
     iconColor: theme.colors.foregroundMuted,
     iconSize: theme.iconSize.sm,
   });
-  const headingControl = placeControls.heading ?? projectControl;
+  const headingControl = placeControls.heading;
   const directoryRow = placeControls.row;
 
   const isolationControl = isolation.canCreateWorktree ? (
@@ -2059,8 +1839,6 @@ export function NewWorkspaceScreen({
     openHostPicker,
     projects,
     routeProject,
-    routeProjectContextViewKey,
-    lastActiveProject,
   } = useNewWorkspaceInitialContext({
     serverId,
     sourceDirectory: sourceDirectoryProp,
@@ -2081,13 +1859,10 @@ export function NewWorkspaceScreen({
   >({ workspace: null });
   const [pendingAction, setPendingAction] = useState<"chat" | "empty" | "terminal" | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
-  const [projectPickerOpen, setProjectPickerOpen] = useState(false);
-  const openAddProjectPicker = useOpenAddProject();
   const [isolationPickerOpen, setIsolationPickerOpen] = useState(false);
   const [pickerSearchQuery, setPickerSearchQuery] = useState("");
   const [debouncedPickerSearchQuery, setDebouncedPickerSearchQuery] = useState("");
   const pickerAnchorRef = useRef<View>(null);
-  const projectPickerAnchorRef = useRef<View>(null);
   const isolationPickerAnchorRef = useRef<View>(null);
   const hostPickerAnchorRef = useRef<View | null>(null);
   const isDraftHandoffActive = useIsNewWorkspaceDraftHandoffActive({ draftId, selectedServerId });
@@ -2145,30 +1920,8 @@ export function NewWorkspaceScreen({
   const { workspace } = creationResult;
   const client = useHostRuntimeClient(selectedServerId);
   const isConnected = useHostRuntimeIsConnected(selectedServerId);
-  const lastManualProjectViewKey = useNewWorkspaceProjectStore((state) => state.lastManualViewKey);
-  const rememberManualProject = useNewWorkspaceProjectStore((state) => state.rememberManualProject);
-  const projectScreensShown = useProjectScreensShown();
-  const {
-    selectedProject: pickedProject,
-    selectedSourceDirectory: pickedSourceDirectory,
-    projectPickerOptions,
-    projectByOptionId,
-    selectedProjectOptionId,
-    projectTriggerLabel,
-    handleSelectProjectOption: selectProjectOption,
-  } = useNewWorkspaceProjectPicker({
-    selectedServerId,
-    projects,
-    routeProject,
-    routeProjectContextViewKey,
-    lastActiveProject,
-    lastManualProjectViewKey,
-    onManualProjectSelected: rememberManualProject,
-    allowAllProjects: supportsWorkspaceMultiplicity,
-  });
   // Folder mode: a thread opened from a tree folder starts in the folder's place unless the owner
-  // picks another here. Without the project screens the sheet asks for a folder and a directory,
-  // and the project is whichever is rooted in that directory.
+  // picks another here, and the project is whichever is rooted in that directory.
   const {
     folderStart,
     folderModeLost,
@@ -2176,33 +1929,21 @@ export function NewWorkspaceScreen({
     placeStart,
     sidebarSaving,
     title: screenTitle,
-    notePickedProject,
     sheetFolderId,
     selectedProject,
     selectedSourceDirectory,
     place: sheetPlaceChoice,
   } = useSheetStart({
-    projectScreensShown,
     routeFolderId: folderId,
     routeServerId: serverId,
     routeProject,
     routeDirectory: sourceDirectoryProp,
     serverId: selectedServerId,
-    pickedProject,
-    pickedSourceDirectory,
     projects,
     defaultTitle: t("newWorkspace.title"),
   });
   // Each failed thread attempt from this sheet sends the next one under a new key.
   const folderAttempt = useRef(0);
-  const projectIconTargets = useMemo(
-    () => buildNewWorkspaceProjectIconTargets(projects, selectedServerId),
-    [projects, selectedServerId],
-  );
-
-  const projectIconDataByProjectViewKey = useProjectIcons({
-    projects: projectIconTargets,
-  });
   const draftKey = buildNewWorkspaceDraftKey(draftId);
   const forkDraftSetup = usePendingWorkspaceDraftSetup(draftId);
   const draftContextScopeKey = useDraftWorkspaceAttachmentScopeKey(draftId);
@@ -2361,26 +2102,6 @@ export function NewWorkspaceScreen({
     [chatDraft],
   );
 
-  const handleSelectProjectOption = useCallback(
-    (id: string) => {
-      // selectProjectOption enforces selectability (worktree-only when
-      // multiplicity is off, any project when it's on); don't re-gate here on
-      // canCreateWorktree or non-git projects become unselectable.
-      selectProjectOption(id);
-      const pickedViewKey = projectByOptionId.get(id)?.viewKey;
-      if (pickedViewKey) notePickedProject(pickedViewKey);
-      setProjectPickerOpen(false);
-      clearPickerSelectionForTargetChange(selectedProjectOptionId, id);
-    },
-    [
-      clearPickerSelectionForTargetChange,
-      notePickedProject,
-      projectByOptionId,
-      selectProjectOption,
-      selectedProjectOptionId,
-    ],
-  );
-
   const handleSelectWorkspaceHost = useCallback(
     (id: string) => {
       if (
@@ -2408,32 +2129,22 @@ export function NewWorkspaceScreen({
     [clearPickerSelectionForTargetChange, handleSelectHost, selectedServerId, chatDraft],
   );
 
-  const handleAddProject = useCallback(() => {
-    setProjectPickerOpen(false);
-    openAddProjectPicker(selectedServerId);
-  }, [openAddProjectPicker, selectedServerId]);
-
   const openPicker = useCallback(() => {
     setPickerOpen(true);
   }, []);
 
-  const openProjectPicker = useCallback(() => {
-    setProjectPickerOpen(true);
-  }, []);
-
-  // Cmd/Ctrl+P opens the project picker with its search focused so the user can
-  // switch projects from the keyboard. Registered only while this screen is
-  // mounted, so the shortcut doesn't swallow the browser's native print
-  // elsewhere; gated on having projects to pick.
-  const openSheetPlace = sheetPlaceChoice?.openFirst;
+  // Cmd/Ctrl+P opens the folder choice, or the directory's when there is none, with its
+  // search focused. Registered only while this screen is mounted, so the shortcut doesn't
+  // swallow the browser's native print elsewhere.
+  const openSheetPlace = sheetPlaceChoice.openFirst;
   const handleProjectPick = useCallback(() => {
-    (openSheetPlace ?? openProjectPicker)();
+    openSheetPlace();
     return true;
-  }, [openProjectPicker, openSheetPlace]);
+  }, [openSheetPlace]);
   useKeyboardActionHandler({
     handlerId: "new-workspace-project-pick",
     actions: PROJECT_PICK_ACTIONS,
-    enabled: projectPickerOptions.length > 0,
+    enabled: true,
     priority: 0,
     handle: handleProjectPick,
   });
@@ -2457,12 +2168,7 @@ export function NewWorkspaceScreen({
     }
   }, []);
 
-  const handleProjectPickerOpenChange = useCallback((nextOpen: boolean) => {
-    setProjectPickerOpen(nextOpen);
-  }, []);
-
   const projectDirectory = useNewWorkspaceProjectDirectory();
-  const resolveProjectDirectory = projectDirectory.resolve;
   const ensureWorkspace = useCallback(
     async (input: {
       cwd: string;
@@ -2480,11 +2186,7 @@ export function NewWorkspaceScreen({
       const connectedClient = withConnectedClient();
       // No project: never a worktree. It starts in the sheet's directory when folders gave one,
       // else in the node's home folder.
-      const sourceDirectory =
-        selectedSourceDirectory ??
-        (selectedProject
-          ? await resolveProjectDirectory(selectedProject, connectedClient)
-          : NO_PROJECT_DIRECTORY);
+      const sourceDirectory = selectedSourceDirectory ?? NO_PROJECT_DIRECTORY;
       const createsWorktree =
         selectedProject !== null &&
         (!supportsWorkspaceMultiplicity || effectiveIsolation === "worktree");
@@ -2545,7 +2247,6 @@ export function NewWorkspaceScreen({
       return normalizedWorkspace;
     },
     [
-      resolveProjectDirectory,
       creationIdentity,
       creationResult,
       sheetFolderId,
@@ -2934,29 +2635,6 @@ export function NewWorkspaceScreen({
     isCompact,
     isPending,
     title: screenTitle,
-    project: {
-      anchorRef: projectPickerAnchorRef,
-      open: openProjectPicker,
-      openState: projectPickerOpen,
-      onOpenChange: handleProjectPickerOpenChange,
-      options: projectPickerOptions,
-      renderOption: (props) => (
-        <NewWorkspaceProjectPickerOption
-          {...props}
-          projectByOptionId={projectByOptionId}
-          projectIconDataByProjectViewKey={projectIconDataByProjectViewKey}
-          selectedServerId={selectedServerId}
-          isPending={isPending}
-          supportsWorkspaceMultiplicity={supportsWorkspaceMultiplicity}
-        />
-      ),
-      iconDataByProjectViewKey: projectIconDataByProjectViewKey,
-      selectedProject,
-      selectedOptionId: selectedProjectOptionId,
-      triggerLabel: projectTriggerLabel,
-      onSelect: handleSelectProjectOption,
-      onAddProject: handleAddProject,
-    },
     place: sheetPlace,
     host: {
       anchorRef: hostPickerAnchorRef,
@@ -3122,7 +2800,6 @@ export function NewWorkspaceScreen({
         />
         <FolderStartLines
           folderStart={placeStart}
-          projectScreensShown={projectScreensShown}
           isolation={effectiveIsolation}
           multiplicity={supportsWorkspaceMultiplicity}
           folderModeLost={folderModeLost}
@@ -3263,8 +2940,6 @@ function NewWorkspaceLayout({
     </>
   );
 }
-
-const PROJECT_ICON_FALLBACK_FONT_SIZE = 10;
 
 const styles = StyleSheet.create((theme) => ({
   composerSlot: { width: "100%", flexShrink: 1, minHeight: 0 },
@@ -3409,12 +3084,6 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     justifyContent: "center",
     flexShrink: 0,
-  },
-  projectIconFallbackText: {
-    // Single uppercase initial inside an iconSize.md (16px) square — below the
-    // smallest font-size token, so it stays a literal sized to the box.
-    fontSize: PROJECT_ICON_FALLBACK_FONT_SIZE,
-    fontWeight: "600",
   },
   rowIconBox: {
     width: theme.iconSize.md,

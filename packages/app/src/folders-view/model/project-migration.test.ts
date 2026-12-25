@@ -72,4 +72,16 @@ test("every project is accounted for, nothing the owner has is changed, and a se
   expect(Object.keys(done.treeArchived ?? {})).toEqual([id("old")]);
   expect(done.treeFolders).not.toHaveProperty(id("gone"));
   expect(plan(done, "two").patches).toEqual([]);
+
+  // Opened again here and on another machine, an archived project gets its folder back.
+  projects.push(project("m2", "old"), project("m5", "old", { directory: "/m5/old/" }));
+  const again = plan(done, "three");
+  expect(again.outcomes.slice(-2).map(({ outcome }) => outcome)).toEqual([
+    "reopened-folder",
+    "reopened-folder",
+  ]);
+  const back = again.patches.reduce(applySidebarStatePatch, done);
+  expect(back.treeArchived ?? {}).toEqual({});
+  expect(folderPlacesOf(readTreeState(back), id("old"))).toHaveLength(2);
+  expect(plan(back, "four").patches).toEqual([]);
 });

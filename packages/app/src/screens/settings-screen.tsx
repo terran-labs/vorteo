@@ -150,8 +150,7 @@ import { PluginSettingsContent } from "@/plugins/settings";
 import { useInstalledPlugins } from "@/plugins/registry";
 import ProjectSettingsScreen from "@/screens/project-settings-screen";
 import { FolderSettingsScreen } from "@/folders-view/settings/folder-settings-screen";
-import { useProjectScreensShown } from "@/projects/project-screens";
-import { ProjectScreensSection } from "@/projects/project-screens-section";
+import { MoveProjectsSection } from "@/folders-view/settings/move-projects-section";
 import { SETTINGS_DESKTOP_SIDEBAR_WIDTH, useIsCompactFormFactor } from "@/constants/layout";
 import { useEnableBuiltInDaemonOption } from "@/desktop/hooks/use-enable-built-in-daemon-option";
 import { buildSettingsHostSectionRoute, buildSettingsSectionRoute } from "@/utils/host-routes";
@@ -240,11 +239,9 @@ function useAvailabilityContext(): SettingsAvailabilityContext {
   const hardwareKeyboardPresent = useHardwareKeyboardPresent();
   const hasInstallation = readExecutionInstallation() !== null;
   const isLab = useIsLabInstallation();
-  const projectScreens = useProjectScreensShown();
   return useMemo(
     () => ({
       isLab,
-      projectScreens,
       isDesktopApp,
       hardwareKeyboardPresent,
       isWeb,
@@ -252,7 +249,7 @@ function useAvailabilityContext(): SettingsAvailabilityContext {
       hasHosts: hosts.length > 0,
       hasInstallation,
     }),
-    [hasInstallation, hosts.length, isDesktopApp, hardwareKeyboardPresent, isLab, projectScreens],
+    [hasInstallation, hosts.length, isDesktopApp, hardwareKeyboardPresent, isLab],
   );
 }
 
@@ -1429,13 +1426,9 @@ const PANE_RENDERERS: Record<string, (context: PaneContext) => ReactNode> = {
     <LanguageSection settings={context.settings} handleLanguageChange={context.onLanguageChange} />
   ),
   "workspaces.newWorkspace": () => <WorkspaceDefaultsSection />,
-  // The project list is a bare card; the heading gives it the same rhythm as every other pane.
-  "workspaces.projects": (context) => (
-    <SettingsSection title="Projects">{installationPane("projects")(context)}</SettingsSection>
-  ),
   "workspaces.importConversations": () => <ImportConversationsSection />,
   "workspaces.workspaces": installationPane("workspaces"),
-  "workspaces.projectScreens": () => <ProjectScreensSection />,
+  "workspaces.moveProjects": () => <MoveProjectsSection />,
   // Unified Nodes section under Work (retires the colliding Workers / legacy Environments labels).
   // The section title already reads "Nodes", so the pane body needs no duplicate heading.
   "environments.environments": (context) => (

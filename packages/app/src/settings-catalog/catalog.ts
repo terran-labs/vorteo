@@ -57,8 +57,6 @@ export interface SettingsAvailability {
   requiresInstallation?: boolean;
   /** Lab installations only: the tools for developing Vorteo itself. */
   labOnly?: boolean;
-  /** A screen that names projects: offered only while "Show project screens" is on. */
-  projectScreensOnly?: boolean;
   /** Replaced by an installation-wide page when an installation exists. */
   withoutInstallation?: boolean;
 }
@@ -353,14 +351,6 @@ export const SETTINGS_PANES: readonly SettingsPaneDefinition[] = [
     requiresHost: true,
   },
   {
-    id: "workspaces.projects",
-    section: "projects",
-    label: "Projects",
-    legacySlugs: ["workspaces.projects", "projects"],
-    requiresHost: true,
-    projectScreensOnly: true,
-  },
-  {
     // Opens the Bring in conversations sheet; conversations land in projects, so it sits by them.
     id: "workspaces.importConversations",
     section: "projects",
@@ -384,12 +374,13 @@ export const SETTINGS_PANES: readonly SettingsPaneDefinition[] = [
     requiresHost: true,
   },
   {
-    // The one switch that brings the screens naming projects back, while folders stand in.
-    id: "workspaces.projectScreens",
+    id: "workspaces.moveProjects",
     section: "projects",
-    label: "Project screens",
+    label: "Projects without a folder",
+    // The Projects list and the project screens' switch were here; their links still lead here.
+    legacySlugs: ["workspaces.projects", "projects", "workspaces.projectScreens"],
     requiresHost: true,
-    keywords: ["projects", "folders", "repositories", "group by project", "project picker"],
+    keywords: ["projects", "repositories", "folders", "move", "migrate"],
   },
   {
     // Libraries hub (Skills library › & Plugins › drill-ins) sits at the top of Tools & Skills.
@@ -1375,11 +1366,10 @@ export const SETTINGS_ENTRIES: readonly SettingsEntryDefinition[] = [
   },
   // No per-account "Default profile" rows.
   {
-    id: "workspaces.projects.list",
-    pane: "workspaces.projects",
-    label: "Projects",
-    labelKey: "settings.hostSections.projects",
-    keywords: ["repositories", "folders", "project settings"],
+    id: "workspaces.moveProjects.move",
+    pane: "workspaces.moveProjects",
+    label: "Move projects into folders",
+    keywords: ["projects", "repositories", "folders", "migrate"],
     scope: installation,
   },
   {
@@ -1396,13 +1386,6 @@ export const SETTINGS_ENTRIES: readonly SettingsEntryDefinition[] = [
     label: "Archive merged PR threads",
     keywords: ["auto archive", "pull request", "cleanup"],
     scope: environment,
-  },
-  {
-    id: "workspaces.projectScreens.show",
-    pane: "workspaces.projectScreens",
-    label: "Show project screens",
-    keywords: ["projects", "folders", "repositories", "project picker", "group by project"],
-    scope: device,
   },
 
   // Environments
@@ -1708,8 +1691,6 @@ export interface SettingsAvailabilityContext {
   hasInstallation: boolean;
   /** Absent means not a Lab. */
   isLab?: boolean;
-  /** The device's "Show project screens" setting. Absent means off. */
-  projectScreens?: boolean;
 }
 
 export function isAvailable(
@@ -1730,7 +1711,6 @@ export function isAvailable(
 /** Screens shown only where the installation or the device has asked for them. */
 function isOptedIn(item: SettingsAvailability, context: SettingsAvailabilityContext): boolean {
   if (item.labOnly && !context.isLab) return false;
-  if (item.projectScreensOnly && !context.projectScreens) return false;
   return true;
 }
 

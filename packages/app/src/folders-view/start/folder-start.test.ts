@@ -9,7 +9,6 @@ import {
   retainedThreadLabels,
   routePickedPlace,
   sheetComposerDirectory,
-  sheetPickedPlace,
   sheetStartTarget,
 } from "./folder-start";
 
@@ -185,26 +184,6 @@ describe("folderThreadOptions", () => {
   });
 });
 
-describe("sheetPickedPlace", () => {
-  const pick = {
-    pick: { serverId: "demo", viewKey: "redwood" },
-    selectedViewKey: "redwood",
-    selectedSourceDirectory: "/redwood/oak",
-  };
-
-  it("drops a pick made on another daemon than the sheet now targets", () => {
-    expect(sheetPickedPlace({ ...pick, serverId: "studio" })).toBeNull();
-    expect(sheetPickedPlace({ ...pick, serverId: "demo" })).toEqual({
-      serverId: "demo",
-      path: "/redwood/oak",
-    });
-  });
-
-  it("does not count a pick the picker refused", () => {
-    expect(sheetPickedPlace({ ...pick, serverId: "demo", selectedViewKey: "cedar" })).toBeNull();
-  });
-});
-
 describe("retainedThreadLabels", () => {
   it("keeps the labels consumed with the pending submission for a retried create", () => {
     const labels = { [THREAD_FOLDER_ID_LABEL]: "kitchen" };
@@ -230,7 +209,6 @@ describe("sheetStartTarget", () => {
   const oak = { name: "oak", hosts: [{ serverId: "demo", iconWorkingDir: "/redwood/oak" }] };
   const elm = { name: "elm", hosts: [{ serverId: "demo", iconWorkingDir: "/redwood/elm" }] };
   const base = {
-    picker: { project: elm, sourceDirectory: "/redwood/elm" },
     projects: [oak, elm],
     serverId: "demo",
   };
@@ -243,15 +221,7 @@ describe("sheetStartTarget", () => {
     // Nothing resolved: the node's home, with no project.
     [null, { project: null, sourceDirectory: null }],
   ])("starts in %s with no project chosen", (startDirectory, expected) => {
-    expect(sheetStartTarget({ ...base, projectScreensShown: false, startDirectory })).toEqual(
-      expected,
-    );
-  });
-
-  it("keeps the picker's project and directory while the project screens are shown", () => {
-    expect(
-      sheetStartTarget({ ...base, projectScreensShown: true, startDirectory: "/redwood/oak" }),
-    ).toEqual(base.picker);
+    expect(sheetStartTarget({ ...base, startDirectory })).toEqual(expected);
   });
 
   it.each([
@@ -276,7 +246,6 @@ describe("sheetStartTarget", () => {
     const target = sheetStartTarget({
       ...base,
       serverId: "other",
-      projectScreensShown: false,
       startDirectory: "/redwood/oak",
     });
     expect(target.project).toBeNull();

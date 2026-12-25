@@ -15,7 +15,6 @@ import {
 import { ProfileLibrarySection } from "@/agent-profiles/library/profile-library-section";
 import { Button } from "@/components/ui/button";
 import { settingsStyles } from "@/styles/settings";
-import ProjectsScreen from "@/screens/projects-screen";
 import {
   HostAgentsPage,
   HostConnectionsPage,
@@ -31,7 +30,6 @@ import { SharedPluginsPage } from "./shared-plugins-page";
 import { MetadataGenerationPage } from "./metadata-generation-page";
 
 export const INSTALLATION_SETTINGS_SECTIONS = [
-  "projects",
   "connections",
   "pair-device",
   "agents",
@@ -106,8 +104,6 @@ export function InstallationSettingsContent({
   }
 
   switch (section) {
-    case "projects":
-      return <ProjectsScreen />;
     case "agents":
       return (
         <InstallationSettingsStatus title="Agent tools">
