@@ -801,6 +801,13 @@ test("the owner's reminder is due once, thirty minutes after the question reache
   const told = markDefaultNotice([passed], notice, "defaultNoticeDeliveredAt", context.now);
   expect(ownerReminderDue(told[0]!, at(30), since)).toBe(false);
 
+  // Not while the owner has postponed it. Brought back, its wait counts from when it reached them.
+  const setPostponed = (questions: AgentQuestion[], postponed: boolean) =>
+    setQuestionPostponed(questions, { questionId: id, postponed, now: context.now }).questions;
+  const postponed = setPostponed(asked(), true);
+  expect(ownerReminderDue(postponed[0]!, at(60), since)).toBe(false);
+  expect(ownerReminderDue(setPostponed(postponed, false)[0]!, at(60), since)).toBe(true);
+
   // A question a supervisor is reviewing has not reached the owner; the wait starts when it does.
   const routed = mutateQuestions([], ask, {
     ...context,

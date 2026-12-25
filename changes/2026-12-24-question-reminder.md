@@ -10,6 +10,7 @@
 - Questions already waiting when this is installed, or when reminders are switched back on, are not reminded.
 - A question is not reminded once its thread was told that the default time passed: the thread may go on without the owner. A thread that is not told, such as a stopped or paused one, still gets its reminder.
 - A reminder is lost, and not sent later, if the Host restarts or cannot reach the push service at the moment it is due. The mark is saved before the notice is sent so that a question is never reminded twice.
+- A postponed question is not reminded. One you bring back that was never reminded and first reached you more than 30 minutes ago can be reminded within about a minute.
 - Paused threads and paused Factory projects are reminded like any other, as they are for the first notice.
 - A provider's own question prompts are not stored and are not reminded.
 - There is no switch in Settings yet; the configuration key is ready for one.
@@ -23,3 +24,5 @@ Second commit, after an independent read. Scope: the notes now say when a remind
 Third commit, kept separate so it can be read and dropped alone. Scope: a pass with more than three reminders due marks them all and sends one notice per device ("N questions are waiting", the first two thread names and how many more), with the fixed tag `question:reminders` and the longest-waiting question as the tap target. No wire field and no setting is added. This is the coordinator's provisional decision, reported to the owner. One test case covers the grouped pass; a pass whose claims fall back to three or fewer sends them one by one and has no test of its own. Rollback: revert this commit alone.
 
 Fourth commit, after the second independent read, on top of the default-time wake, which it needs. Scope: a combined notice has its own tag and push topic (`question:reminders:<id>` of the longest-waiting question), because with one shared tag a second notice replaced the first without alerting again; a question is skipped once its thread was told that the default time passed (`defaultNoticeDeliveredAt`), no longer from the time alone, because an idle, stopped or paused thread would then get neither a wake nor a reminder; and the notes say what a tap opens. This replaces what the second and third paragraphs say about the default time and the tag. The rule test covers a passed default time before and after the thread was told. A thread that is busy when the default time passes is told when its turn ends, so its question can still be reminded in between.
+
+Fifth commit, on top of main with the owner's Postpone. Scope: a question with `postponedAt` is not due a reminder until the owner brings it back. The two changes merge without a conflict, so the rule test covers both states.
