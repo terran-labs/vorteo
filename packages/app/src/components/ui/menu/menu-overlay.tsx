@@ -1,4 +1,3 @@
-import { useWindowDimensions, getInterfaceWindow } from "@/appearance/interface-geometry";
 import { navigateMenuKeyboard } from "./keyboard-navigation";
 import { useOverlayRegistration, type KeyboardInputEvent } from "@/keyboard";
 import { Modal } from "@/components/ui/modal";
@@ -30,6 +29,7 @@ import type { KeyboardFocusScope } from "@/keyboard/actions";
 import { getOverlayRoot, OverlayLayerProvider, useOverlayLayer } from "@/lib/overlay-root";
 import {
   computePosition,
+  EDGE_PADDING,
   getTransformOrigin,
   measureElement,
   type Alignment,
@@ -37,6 +37,7 @@ import {
   type Rect,
   type Size,
 } from "../anchor";
+import { useVisibleArea } from "../visible-area";
 
 const SCROLL_CONTENT_STYLE = { flexGrow: 1 } as const;
 const CONTENT_ENTERING_DURATION_MS = 150;
@@ -108,6 +109,9 @@ function surfaceKey(placed: boolean): "placed" | "measuring" {
  * Resolves where an anchored surface sits: measures the anchor, measures the content, and runs
  * the two through `computePosition`. Returns nulls until both measurements have landed, which is
  * why the surface renders off-screen at -9999 rather than at 0,0 on its first frame.
+ *
+ * No surface is taller or wider than the visible area: `heightLimit` and `widthLimit` are what is
+ * left for it there, and content past the height scrolls.
  */
 export function useAnchoredPosition({
   open,
@@ -116,7 +120,6 @@ export function useAnchoredPosition({
   side,
   align,
   offset,
-  scrollable,
   maxHeight,
 }: {
   open: boolean;
@@ -125,11 +128,12 @@ export function useAnchoredPosition({
   side: Placement;
   align: Alignment;
   offset: number;
-  scrollable: boolean;
   maxHeight?: number;
   revision?: string | number;
 }) {
-  const { width: viewportWidth, height: viewportHeight } = useWindowDimensions();
+  const area = useVisibleArea();
+  const widthLimit = Math.max(area.width - EDGE_PADDING * 2, 0);
+  const heightLimit = Math.min(maxHeight ?? Infinity, Math.max(area.height - EDGE_PADDING * 2, 0));
   const [triggerRect, setTriggerRect] = useState<Rect | null>(null);
   const [contentSize, setContentSize] = useState<Size | null>(null);
   const [position, setPosition] = useState<{ x: number; y: number } | null>(null);
@@ -137,17 +141,11 @@ export function useAnchoredPosition({
 
   const visibleContentSize = useMemo(() => {
     if (!contentSize) return null;
-    if (!scrollable) return contentSize;
-
-    const viewportMaxHeight = Math.max(viewportHeight - 16, 0);
-    const resolvedMaxHeight =
-      typeof maxHeight === "number" ? Math.min(maxHeight, viewportMaxHeight) : viewportMaxHeight;
-
     return {
-      width: contentSize.width,
-      height: Math.min(contentSize.height, resolvedMaxHeight),
+      width: Math.min(contentSize.width, widthLimit),
+      height: Math.min(contentSize.height, heightLimit),
     };
-  }, [contentSize, scrollable, maxHeight, viewportHeight]);
+  }, [contentSize, widthLimit, heightLimit]);
 
   useEffect(() => {
     if (!open) {
@@ -180,17 +178,16 @@ export function useAnchoredPosition({
     return () => {
       cancelled = true;
     };
-  }, [anchorRect, anchorRef, open, viewportWidth, viewportHeight]);
+    // The page can move under the menu when the area changes, as when the keyboard opens.
+  }, [anchorRect, anchorRef, open, area]);
 
   useEffect(() => {
     if (!triggerRect || !visibleContentSize) return;
 
-    const { width: screenWidth, height: screenHeight } = getInterfaceWindow();
-    // measureInWindow and Modal both use full-screen coordinates, so the display area starts at 0.
     const result = computePosition({
       triggerRect,
       contentSize: visibleContentSize,
-      displayArea: { x: 0, y: 0, width: screenWidth, height: screenHeight },
+      displayArea: area,
       placement: side,
       alignment: align,
       offset,
@@ -198,7 +195,7 @@ export function useAnchoredPosition({
 
     setPosition({ x: result.x, y: result.y });
     setActualPlacement(result.actualPlacement);
-  }, [triggerRect, visibleContentSize, side, align, offset, viewportWidth, viewportHeight]);
+  }, [triggerRect, visibleContentSize, side, align, offset, area]);
 
   const onContentLayout = useCallback(
     (event: { nativeEvent: { layout: { width: number; height: number } } }) => {
@@ -211,7 +208,15 @@ export function useAnchoredPosition({
     [],
   );
 
-  return { position, actualPlacement, contentSize, visibleContentSize, onContentLayout };
+  return {
+    position,
+    actualPlacement,
+    contentSize,
+    area,
+    widthLimit,
+    heightLimit,
+    onContentLayout,
+  };
 }
 
 export interface AnchoredSurfaceProps {
@@ -230,7 +235,6 @@ export interface AnchoredSurfaceProps {
   maxHeight?: number;
   fullWidth?: boolean;
   horizontalPadding?: number;
-  scrollable?: boolean;
   /** A submenu sits inside its parent's overlay and must not paint a second backdrop. */
   backdrop?: boolean;
   /**
@@ -263,7 +267,6 @@ export function AnchoredSurface({
   maxHeight,
   fullWidth = false,
   horizontalPadding = 16,
-  scrollable = false,
   backdrop = true,
   onPointerEnter,
   onPointerLeave,
@@ -274,8 +277,7 @@ export function AnchoredSurface({
 }: AnchoredSurfaceProps): ReactElement | null {
   const { t } = useTranslation();
   const surfaceNativeID = useId();
-  const { width: screenWidth } = useWindowDimensions();
-  const { position, actualPlacement, contentSize, visibleContentSize, onContentLayout } =
+  const { position, actualPlacement, contentSize, area, widthLimit, heightLimit, onContentLayout } =
     useAnchoredPosition({
       open,
       anchorRect,
@@ -283,7 +285,6 @@ export function AnchoredSurface({
       side,
       align,
       offset,
-      scrollable,
       maxHeight,
     });
 
@@ -312,25 +313,37 @@ export function AnchoredSurface({
     return () => cancelAnimationFrame(frame);
   }, [open, placed, surfaceNativeID]);
 
+  // The keyboard shrinks the menu around the field that opened it, or around a focused row.
+  useEffect(() => {
+    if (!isWeb || !placed || typeof document === "undefined") return;
+    const surface = document.getElementById(surfaceNativeID);
+    const focused = document.activeElement;
+    if (focused && focused !== surface && surface?.contains(focused)) {
+      focused.scrollIntoView({ block: "nearest" });
+    }
+  }, [heightLimit, placed, surfaceNativeID]);
+
   const frameStyle = useMemo<StyleProp<ViewStyle>>(() => {
     const resolvedWidthStyle: ViewStyle = fullWidth
-      ? { width: screenWidth - horizontalPadding * 2 }
+      ? { width: area.width - horizontalPadding * 2 }
       : {
-          ...(typeof width === "number" ? { width } : null),
-          ...(typeof minWidth === "number" ? { minWidth } : null),
-          ...(typeof maxWidth === "number" ? { maxWidth } : null),
+          ...(typeof width === "number" ? { width: Math.min(width, widthLimit) } : null),
+          ...(typeof minWidth === "number" ? { minWidth: Math.min(minWidth, widthLimit) } : null),
+          maxWidth: Math.min(maxWidth ?? widthLimit, widthLimit),
         };
     return [
       resolvedWidthStyle,
       {
         position: "absolute" as const,
         top: position?.y ?? -9999,
-        left: fullWidth ? horizontalPadding : (position?.x ?? -9999),
+        left: fullWidth ? area.x + horizontalPadding : (position?.x ?? -9999),
         transformOrigin: getTransformOrigin(actualPlacement, align),
       },
     ];
   }, [
-    screenWidth,
+    area.x,
+    area.width,
+    widthLimit,
     fullWidth,
     horizontalPadding,
     width,
@@ -342,10 +355,7 @@ export function AnchoredSurface({
     align,
   ]);
 
-  const scrollViewportStyle = useMemo(
-    () => [visibleContentSize ? { height: visibleContentSize.height } : null],
-    [visibleContentSize],
-  );
+  const scrollViewportStyle = useMemo(() => ({ maxHeight: heightLimit }), [heightLimit]);
   const surfaceDataSet = useMemo(
     () => ({
       menuSurface: "true",
@@ -400,18 +410,16 @@ export function AnchoredSurface({
               })
         }
       >
-        {scrollable ? (
-          <FloatingScrollView
-            bounces={false}
-            showsVerticalScrollIndicator
-            style={scrollViewportStyle}
-            contentContainerStyle={SCROLL_CONTENT_STYLE}
-          >
-            {measured}
-          </FloatingScrollView>
-        ) : (
-          measured
-        )}
+        <FloatingScrollView
+          bounces={false}
+          // The faded edge says there is more, and rows keep their full width.
+          showsVerticalScrollIndicator={false}
+          keyboardShouldPersistTaps="handled"
+          style={scrollViewportStyle}
+          contentContainerStyle={SCROLL_CONTENT_STYLE}
+        >
+          {measured}
+        </FloatingScrollView>
       </FloatingSurface>
     </>
   );
