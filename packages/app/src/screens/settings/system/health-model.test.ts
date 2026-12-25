@@ -52,6 +52,7 @@ describe("collectSystemRows", () => {
   const update = item({ id: "upgrades", needsUnlock: true });
   const blocked = item({ id: "blocked-host", needsUnlock: true });
   const live = item({ id: "live-dev" });
+  const coordinator = item({ id: "coordinator:1", card: "coordinator" });
   const rows = (
     items: SystemHealthItem[],
     extra: Partial<Parameters<typeof collectSystemRows>[0]> = {},
@@ -85,6 +86,16 @@ describe("collectSystemRows", () => {
       "more locked items than can be named",
       rows([restart, update, blocked, live], { locked: true, extras: 1 }),
       ["unlock:-:unlock", "more:-"],
+    ],
+    [
+      "a coordinator decision by name beside locked items that fold",
+      rows([coordinator, restart, update, blocked, live], { locked: true }),
+      ["decision:coordinator:1", "unlock:-:unlock"],
+    ],
+    [
+      "a coordinator decision that failed as a fault",
+      rows([{ ...coordinator, failed: true }]),
+      ["fault:coordinator:1"],
     ],
   ])("lists %s", (_name, list, expected) => {
     expect(shape(list)).toEqual(expected);

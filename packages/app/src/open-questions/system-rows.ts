@@ -73,28 +73,30 @@ export function collectSystemRows(input: {
 }): SystemRow[] {
   const items = input.items.filter((item) => !(input.updateListed && item.id === "upgrades"));
   const rows: SystemRow[] = [];
-  if (input.locked && items.length > MAX_LOCKED_SYSTEM_ROWS) {
-    const count = items.reduce((total, item) => total + item.count, 0);
+  // Coordinator decisions are readable while locked, so they are never folded into a count.
+  const folded = items.filter((item) => item.card !== "coordinator");
+  const folds = input.locked && folded.length > MAX_LOCKED_SYSTEM_ROWS;
+  for (const item of folds ? items.filter((entry) => !folded.includes(entry)) : items) {
+    rows.push({
+      key: `system:${item.id}`,
+      kind: isSystemHealthFault(item) ? "fault" : "decision",
+      label: item.label,
+      status: item.status,
+      count: item.count,
+      item,
+      needsUnlock: input.locked && item.needsUnlock === true,
+    });
+  }
+  if (folds) {
+    const count = folded.reduce((total, item) => total + item.count, 0);
     rows.push({
       key: "system:unlock",
       kind: "unlock",
-      label: `${items.length} system items`,
+      label: `${folded.length} system items`,
       status: "Unlock to review",
       count,
       needsUnlock: true,
     });
-  } else {
-    for (const item of items) {
-      rows.push({
-        key: `system:${item.id}`,
-        kind: isSystemHealthFault(item) ? "fault" : "decision",
-        label: item.label,
-        status: item.status,
-        count: item.count,
-        item,
-        needsUnlock: input.locked && item.needsUnlock === true,
-      });
-    }
   }
   for (const computer of input.skillReviews ?? []) {
     rows.push({

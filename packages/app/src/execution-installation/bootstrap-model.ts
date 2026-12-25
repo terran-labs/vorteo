@@ -42,6 +42,9 @@ interface BootstrapPanelState<
 
 /** A status refresh that failed; the panel retries on its own. */
 export const REFRESH_FAILED = "Could not refresh coordinator status. Reconnect Host and retry.";
+/** The Host is not connected; the panel keeps what it last read. */
+export const HOST_UNREACHABLE =
+  "Host connection unavailable. Last known coordinator status is shown.";
 
 export class BootstrapPanelModel<
   Request extends BootstrapReviewRequest = CoordinatorBootstrapRequest,
@@ -101,7 +104,7 @@ export class BootstrapPanelModel<
     if (this.refreshToken) return;
     const client = this.resolveClient();
     if (!client) {
-      this.refreshError = "Host connection unavailable. Last known coordinator status is shown.";
+      this.refreshError = HOST_UNREACHABLE;
       if (this.state.available)
         this.publish({
           error: this.refreshError,

@@ -2974,8 +2974,6 @@ export const ar: TranslationResources = {
   },
   staleInterface: {
     title: "هذا التبويب قديم",
-    description:
-      "تغيّر Vorteo منذ تحميل هذا التبويب، لذا قد لا تعمل بعض الأزرار. أعد التحميل عندما تكون جاهزًا.",
     reload: "إعادة التحميل",
   },
   buildQueue: {
