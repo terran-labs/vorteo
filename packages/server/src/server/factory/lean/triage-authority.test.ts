@@ -450,8 +450,9 @@ it("starts Factory with nobody looking on when the graph bindings are never read
       // Well within the time that Factory allows for its own start.
       await vi.waitFor(() => expect(harness.facts).toHaveBeenCalled(), { timeout: 4000 });
       expect(bootstrap.runtime(projectId)).not.toBeNull();
-      for (const options of harness.capturedRuntimeOptions)
-        expect(options.practice).toBeUndefined();
+      const take = vi.fn();
+      for (const options of harness.capturedRuntimeOptions) options.practice?.look(take);
+      expect(take).not.toHaveBeenCalled();
       const reason = "The graph binding was not read in time.";
       expect(warn).toHaveBeenCalledWith({ projectId, reason }, "Practice mode stays off");
     } finally {

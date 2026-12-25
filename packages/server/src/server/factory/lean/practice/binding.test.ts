@@ -63,7 +63,8 @@ it.each([
   { why: "a step without an outcome", graph: renamed, names: '"changes needed"' },
 ])("stays off for $why, and says so", async ({ entry = GOOD, graph, names }) => {
   await write({ version: 1, projects: { project: entry } });
-  expect(await read(graph)).toEqual({ kind: "refused", reason: expect.stringContaining(names) });
+  const reason = expect.stringContaining(names);
+  expect(await read(graph)).toMatchObject({ kind: "refused", reason });
 });
 
 it("stays off when the file is damaged, or is only a link to one", async () => {

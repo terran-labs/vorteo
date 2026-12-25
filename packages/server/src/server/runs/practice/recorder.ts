@@ -78,6 +78,8 @@ export interface PracticeRecorderOptions<Sighting> {
   loadGraph(id: string, version: number): Promise<SavedGraph>;
   now(): Date;
   onProblem(error: unknown): void;
+  /** The report has changed. */
+  onWritten?(): void;
 }
 
 export interface PracticeRecorder<Sighting> {
@@ -153,6 +155,7 @@ export function createPracticeRecorder<Sighting>(
     const all = await known();
     await log.append(entries);
     for (const entry of entries) takeEntry(all, entry);
+    if (entries.length) options.onWritten?.();
   }
 
   function resultEntries(

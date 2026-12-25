@@ -211,6 +211,13 @@ import {
   AgentContextGetBreakdownResponseSchema,
 } from "./agent-context.js";
 import {
+  GraphPracticeChangedMessageSchema,
+  GraphPracticeGetRequestSchema,
+  GraphPracticeGetResponseSchema,
+  GraphPracticeSetRequestSchema,
+  GraphPracticeSetResponseSchema,
+} from "./graph-practice.js";
+import {
   GraphRunChangedMessageSchema,
   GraphRunGetRequestSchema,
   GraphRunGetResponseSchema,
@@ -4814,6 +4821,8 @@ export const SessionEventSubscriptionSchema = z.enum([
   "graph.run.changed",
   // COMPAT(savedGraphs): added 2026-12-24; request only when the host advertises it.
   "graph.changed",
+  // COMPAT(graphPractice): added 2026-12-25; request only when the host advertises it.
+  "graph.practice.changed",
 ]);
 export type SessionEventSubscription = z.infer<typeof SessionEventSubscriptionSchema>;
 export const SessionEventsSetSubscriptionRequestSchema = z.object({
@@ -5039,6 +5048,8 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   GraphCheckRequestSchema,
   GraphSaveRequestSchema,
   GraphGetStatisticsRequestSchema,
+  GraphPracticeGetRequestSchema,
+  GraphPracticeSetRequestSchema,
   AgentUsageLimitSetResumeRequestSchema,
   CoordinatorBootstrapListRequestSchema,
   BootstrapPreclaimRecoveryListRequestSchema,
@@ -5798,6 +5809,8 @@ export const ServerInfoStatusPayloadSchema = z
         graphRuns: z.boolean().optional(),
         // COMPAT(savedGraphs): added 2026-12-24; gates the graph.list, get, check, save and get_statistics messages and the graph.changed event.
         savedGraphs: z.boolean().optional(),
+        // COMPAT(graphPractice): added 2026-12-25; gates the graph.practice messages and the graph.practice.changed event.
+        graphPractice: z.boolean().optional(),
         // COMPAT(projectedSubagentTimeline): added after v0.8.0, remove gates after 2027-03-14; retain wire field.
         projectedSubagentTimeline: z.boolean().optional(),
         wholeTurnTimeline: z.boolean().optional(),
@@ -10053,6 +10066,9 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   GraphSaveResponseSchema,
   GraphGetStatisticsResponseSchema,
   GraphChangedMessageSchema,
+  GraphPracticeGetResponseSchema,
+  GraphPracticeSetResponseSchema,
+  GraphPracticeChangedMessageSchema,
   AgentUsageLimitSetResumeResponseSchema,
   CoordinatorBootstrapListResponseSchema,
   BootstrapPreclaimRecoveryListResponseSchema,

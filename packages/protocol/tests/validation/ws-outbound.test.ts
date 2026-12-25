@@ -603,8 +603,29 @@ const SourceSchema = z.object({
       const checked = validateWSOutboundMessage({ type: "session", message });
       expect(checked).toMatchObject({ success: true, data: { message } });
     }
+    // So does a project in a state, or an issue with a result, that this app has no word for.
+    const issue = { runId: "issue-7-x", issue: 7, graphVersion: 3, beganAt: "now", result: "odd" };
+    const paths = [{ path: "sideways", issues: 1 }];
+    const report = { matchedInARow: 1, matchesNeeded: 20, paths, issues: [issue], likely: true };
+    const about = { projectId: "p", repository: "a/b", graph: { graphId: "ship", version: 3 } };
+    const projects = [{ ...about, state: "resting", since: "now", report }];
+    const [project] = projects;
+    for (const message of [
+      {
+        type: "graph.practice.get.response",
+        payload: { requestId: "r", graphId: "ship", projects, ...answered },
+      },
+      {
+        type: "graph.practice.set.response",
+        payload: { requestId: "r", projectId: "p", project, ...answered },
+      },
+      { type: "graph.practice.changed", payload: { projectId: "p" } },
+    ]) {
+      const checked = validateWSOutboundMessage({ type: "session", message });
+      expect(checked).toMatchObject({ success: true, data: { message } });
+    }
     // A daemon that does not run graphs, or has them off, says nothing about them.
-    for (const features of [{}, { graphRuns: false }, { graphRuns: true }]) {
+    for (const features of [{}, { graphRuns: false }, { graphRuns: true, graphPractice: true }]) {
       const payload = { status: "server_info", serverId: "s", features };
       const message = { type: "status", payload };
       expect(validateWSOutboundMessage({ type: "session", message }).success).toBe(true);

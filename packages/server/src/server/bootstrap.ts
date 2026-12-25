@@ -3418,6 +3418,7 @@ export async function createPaseoDaemon(
                 // The owner's app launches route through the session's own create path.
                 readProfileRouteFacts: createAgentCommandDependencies.readProfileRouteFacts,
                 graphRuns,
+                leanFactory,
                 onAccountConnected: (providerId) =>
                   signedOutAccounts.confirmSignedIn(providerId, "sign-in"),
                 resetCredits,

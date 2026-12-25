@@ -8,6 +8,7 @@ import {
 } from "@getpaseo/protocol/saved-graph";
 import { z } from "zod";
 import { withTimeout } from "../../../../utils/promise-timeout.js";
+import { writeFileAtomic } from "../../../atomic-file.js";
 import { readBoundedRegularFile } from "../../../bounded-file-read.js";
 import { TOLD } from "./evidence.js";
 
@@ -45,7 +46,14 @@ export interface BoundProject {
 export type BindingVerdict =
   | { kind: "none" }
   | { kind: "practice"; binding: GraphBinding }
-  | { kind: "refused"; reason: string };
+  | { kind: "refused"; reason: string; binding?: GraphBinding };
+
+const UNREADABLE_FILE = "The file of graph bindings cannot be read.";
+
+/** Why a mode cannot be chosen. Only looking on exists. */
+export function whyNotMode(mode: string): string {
+  return `This Vorteo can only practice with a graph, and the mode is "${mode}".`;
+}
 
 /** What the graph lacks for Factory's work to be followed through it. Null when it has it all. */
 export function whyNotFollowable(graph: SavedGraph): string | null {
@@ -71,7 +79,6 @@ export function createGraphBindings({
   loadGraph(id: string, version: number): Promise<SavedGraph>;
 }) {
   const file = path.join(home, "factory", "graph-bindings.json");
-  const refused = (reason: string): BindingVerdict => ({ kind: "refused", reason });
 
   function isMissing(): Promise<boolean> {
     return lstat(file).then(
@@ -91,29 +98,64 @@ export function createGraphBindings({
     }
   }
 
+  /** Why a version of a graph cannot be practiced with. Null when it can. */
+  async function whyNotUsable({ id, version }: GraphBinding["graph"]): Promise<string | null> {
+    const graph = await loadGraph(id, version).catch((error: Error) => error);
+    return graph instanceof Error ? graph.message : whyNotFollowable(graph);
+  }
+
+  async function whyRefused(
+    { graph, mode, repository: boundTo }: z.infer<typeof bindingSchema>,
+    repository: string,
+  ): Promise<string | null> {
+    if (mode !== "practice") return whyNotMode(mode);
+    if (boundTo.toLowerCase() !== repository.toLowerCase())
+      return `The graph was chosen while the project was ${boundTo}.`;
+    return whyNotUsable(graph);
+  }
+
   async function verdictOn({ projectId, repository }: BoundProject): Promise<BindingVerdict> {
     const saved = await readAll();
     if (saved === null) return { kind: "none" };
     const all = fileSchema.safeParse(saved);
-    if (!all.success) return refused("The file of graph bindings cannot be read.");
+    if (!all.success) return { kind: "refused", reason: UNREADABLE_FILE };
     if (!Object.hasOwn(all.data.projects, projectId)) return { kind: "none" };
     const entry = bindingSchema.safeParse(all.data.projects[projectId]);
-    if (!entry.success) return refused("The project's graph binding cannot be read.");
-    const { graph: named, mode, repository: boundTo, setAt } = entry.data;
-    if (mode !== "practice")
-      return refused(`This Vorteo can only practice with a graph, and the mode is "${mode}".`);
-    if (boundTo.toLowerCase() !== repository.toLowerCase())
-      return refused(`The graph was chosen while the project was ${boundTo}.`);
-    const graph = await loadGraph(named.id, named.version).catch((error: Error) => error);
-    if (graph instanceof Error) return refused(graph.message);
-    const lacking = whyNotFollowable(graph);
-    return lacking ? refused(lacking) : { kind: "practice", binding: { graph: named, setAt } };
+    if (!entry.success)
+      return { kind: "refused", reason: "The project's graph binding cannot be read." };
+    const { graph, setAt } = entry.data;
+    const binding = { graph, setAt };
+    const reason = await whyRefused(entry.data, repository);
+    return reason === null ? { kind: "practice", binding } : { kind: "refused", reason, binding };
   }
+
+  /**
+   * Puts one project's entry in, or takes it out. A file that cannot be read is left as it is. The
+   * caller waits for one change before it makes the next, or the first would be lost.
+   */
+  async function change(
+    projectId: string,
+    entry: z.infer<typeof bindingSchema> | null,
+  ): Promise<void> {
+    const saved = await readAll();
+    const all = fileSchema.safeParse(saved === null ? { version: 1, projects: {} } : saved);
+    if (!all.success) throw new Error(UNREADABLE_FILE);
+    const others = Object.entries(all.data.projects).filter(([id]) => id !== projectId);
+    const projects = Object.fromEntries(entry ? [...others, [projectId, entry]] : others);
+    await writeFileAtomic(file, `${JSON.stringify({ version: 1, projects }, null, 2)}\n`);
+  }
+
+  const inTime = <Value>(reading: Promise<Value>): Promise<Value> =>
+    withTimeout(reading, TIME_LIMIT_MS, "The graph binding was not read in time.");
 
   return {
     /** Rejects when no answer comes in time. What is read after that is never looked at. */
-    read: (project: BoundProject): Promise<BindingVerdict> =>
-      withTimeout(verdictOn(project), TIME_LIMIT_MS, "The graph binding was not read in time."),
+    read: (project: BoundProject): Promise<BindingVerdict> => inTime(verdictOn(project)),
+    whyNotUsable: (graph: GraphBinding["graph"]) => inTime(whyNotUsable(graph)),
+    /** Written for practice and nothing else. Whether the graph can be used is asked before. */
+    practice: ({ projectId, repository }: BoundProject, { graph, setAt }: GraphBinding) =>
+      change(projectId, { repository, graph, mode: "practice", setAt }),
+    remove: (projectId: string) => change(projectId, null),
   };
 }
 export type GraphBindings = ReturnType<typeof createGraphBindings>;

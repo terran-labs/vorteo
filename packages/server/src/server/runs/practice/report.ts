@@ -35,6 +35,7 @@ export interface PracticeSubject {
 export interface PracticeIssue {
   runId: string;
   issue: number;
+  graph: { id: string; version: number };
   beganAt: string;
   endedAt: string | null;
   /** Null while the issue is under way. */
@@ -174,6 +175,7 @@ export function reportOf(
     issues: [...runs.values()].toReversed().map((run) => ({
       runId: run.began.runId,
       issue: run.began.issue,
+      graph: run.began.graph,
       beganAt: run.began.at,
       endedAt: run.result?.at ?? null,
       result: resultOf(run),

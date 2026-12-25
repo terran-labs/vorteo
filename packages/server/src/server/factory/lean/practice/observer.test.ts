@@ -18,6 +18,7 @@ import {
 
 const projectId = "prj_0123456789abcdef";
 const repository = "example/synthetic";
+const project = { projectId, repository };
 
 let home: string;
 beforeEach(async () => {
@@ -29,10 +30,10 @@ afterEach(async () => {
 
 async function bind(id = projectId): Promise<void> {
   const graph = { id: ONE_ISSUE_GRAPH.id, version: ONE_ISSUE_GRAPH.version };
-  const project = { repository, graph, mode: "practice", setAt: at };
+  const entry = { repository, graph, mode: "practice", setAt: at };
   await mkdir(path.join(home, "factory"));
   const file = path.join(home, "factory", "graph-bindings.json");
-  await writeFile(file, JSON.stringify({ version: 1, projects: { [id]: project } }));
+  await writeFile(file, JSON.stringify({ version: 1, projects: { [id]: entry } }));
 }
 
 function open(load = async () => ONE_ISSUE_GRAPH) {
@@ -50,20 +51,20 @@ function open(load = async () => ONE_ISSUE_GRAPH) {
 it("follows an issue from its claim to its merge", async () => {
   await bind();
   const practice = open();
-  const observer = await practice.observerFor(projectId, repository);
+  const observer = await practice.observerFor(project);
   const made = claimed();
   const events: Event[] = [...planned, ...ready("one"), judges("sent-back"), ...ready("two")];
   for (const event of [...events, ...accepted]) {
     event(made);
     const { merged } = made;
-    observer?.look((seenAt) =>
+    observer.look((seenAt) =>
       merged
         ? takeMergeSighting({ issue: 7, head: merged.head, intents: {}, at: seenAt })
         : takePassSighting({ ...passOf(made), sensitivePaths: [], at: seenAt }),
     );
   }
 
-  expect(await practice.report(projectId, repository)).toMatchObject({
+  expect(await practice.report(project)).toMatchObject({
     subject: { graph: { id: ONE_ISSUE_GRAPH.id, version: 1 } },
     matchedInARow: 1,
     issues: [{ issue: 7, result: { kind: "matched" } }],
@@ -74,42 +75,47 @@ it("follows an issue from its claim to its merge", async () => {
 it("tells of what it cannot read, and throws nothing at Factory", async () => {
   await bind();
   const practice = open();
-  const observer = await practice.observerFor(projectId, repository);
+  const observer = await practice.observerFor(project);
   const unreadable = () => {
     throw new Error("These facts cannot be read.");
   };
-  expect(observer?.look(unreadable)).toBeUndefined();
+  expect(observer.look(unreadable)).toBeUndefined();
   expect(practice.warn).toHaveBeenCalledOnce();
 });
 
-it("does not exist for a project that is bound to no graph, and leaves no trace", async () => {
+it("takes no copy and leaves no trace while a project is bound to no graph", async () => {
   const practice = open();
-  expect(await practice.observerFor(projectId, repository)).toBeUndefined();
+  const take = vi.fn();
+  (await practice.observerFor(project)).look(take);
   await expect(access(path.join(home, "graph-practice"))).rejects.toThrow("ENOENT");
   // No project's identifier may lead out of the directory of practice records.
   await bind("..");
-  expect(await practice.observerFor("..", repository)).toBeUndefined();
+  (await practice.observerFor({ projectId: "..", repository })).look(take);
+  expect(take).not.toHaveBeenCalled();
   expect(practice.warn).toHaveBeenCalledOnce();
 });
 
 it("gives up on a graph that is not read in time, and does not look on once it is", async () => {
   await bind();
   const first = open();
-  const observer = await first.observerFor(projectId, repository);
-  observer?.look((seenAt) =>
+  const observer = await first.observerFor(project);
+  observer.look((seenAt) =>
     takePassSighting({ ...passOf(claimed()), sensitivePaths: [], at: seenAt }),
   );
-  expect((await first.report(projectId, repository)).issues).toMatchObject([{ result: null }]);
+  expect((await first.report(project)).issues).toMatchObject([{ result: null }]);
 
   let arrive = (_graph: typeof ONE_ISSUE_GRAPH): void => {};
   const load = vi.fn(async () => ONE_ISSUE_GRAPH);
   load.mockReturnValueOnce(new Promise((resolve) => (arrive = resolve)));
   const practice = open(load);
-  expect(await practice.observerFor(projectId, repository)).toBeUndefined();
+  const late = await practice.observerFor(project);
   arrive(ONE_ISSUE_GRAPH);
+  const take = vi.fn();
+  late.look(take);
+  expect(take).not.toHaveBeenCalled();
   expect(practice.warn).toHaveBeenCalledOnce();
   // Factory went on without being watched, so the issue under way proves nothing any more.
-  expect((await practice.report(projectId, repository)).issues).toMatchObject([
+  expect((await practice.report(project)).issues).toMatchObject([
     { result: { kind: "not-compared" } },
   ]);
 });

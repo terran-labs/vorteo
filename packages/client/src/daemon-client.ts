@@ -511,6 +511,10 @@ export type DaemonEvent =
       type: "graph.changed";
       payload: Extract<SessionOutboundMessage, { type: "graph.changed" }>["payload"];
     }
+  | {
+      type: "graph.practice.changed";
+      payload: Extract<SessionOutboundMessage, { type: "graph.practice.changed" }>["payload"];
+    }
   | { type: "error"; message: string };
 
 export type DaemonEventHandler = (event: DaemonEvent) => void;
@@ -1716,6 +1720,19 @@ function buildFetchAgentsRequest(
       ? { includeBackground: options.includeBackground }
       : {}),
   });
+}
+
+function graphEventOf(msg: SessionOutboundMessage): DaemonEvent | null {
+  switch (msg.type) {
+    case "graph.run.changed":
+      return { type: "graph.run.changed", payload: msg.payload };
+    case "graph.changed":
+      return { type: "graph.changed", payload: msg.payload };
+    case "graph.practice.changed":
+      return { type: "graph.practice.changed", payload: msg.payload };
+    default:
+      return null;
+  }
 }
 
 export class DaemonClient {
@@ -8415,6 +8432,7 @@ export class DaemonClient {
     }
     if (events.includes("graph.run.changed")) this.requireGraphRuns();
     if (events.includes("graph.changed")) this.requireSavedGraphs();
+    if (events.includes("graph.practice.changed")) this.requireGraphPractice();
   }
 
   async changeSidebarState(change: SidebarStateChange) {
@@ -8777,6 +8795,40 @@ export class DaemonClient {
     this.requireSavedGraphs();
     return this.sendNamespacedCorrelatedSessionRequest<"graph.get_statistics.response">({
       message: { type: "graph.get_statistics.request", graphId },
+    });
+  }
+
+  private requireGraphPractice(): void {
+    // COMPAT(graphPractice): added 2026-12-25. Stays for the same reason as the gate of graph runs.
+    if (this.lastServerInfoMessage?.features?.graphPractice !== true) {
+      throw new Error("Practice mode is not available on this host.");
+    }
+  }
+
+  /**
+   * Which Factory projects practice with the graph, and how that went. Follow changes with
+   * `observeEvents(["graph.practice.changed"])` and ask again.
+   */
+  async getGraphPractice(graphId: string) {
+    this.requireGraphPractice();
+    return this.sendNamespacedCorrelatedSessionRequest<"graph.practice.get.response">({
+      message: { type: "graph.practice.get.request", graphId },
+    });
+  }
+
+  /**
+   * Turns practice mode on with a version of the graph, or off. Only looking on is possible: the
+   * host refuses any other mode, and any app but the owner's own.
+   */
+  async setGraphPractice(
+    projectId: string,
+    choice:
+      | { mode: "practice"; graphId: string; version: number }
+      | { mode: "off"; graphId: string },
+  ) {
+    this.requireGraphPractice();
+    return this.sendNamespacedCorrelatedSessionRequest<"graph.practice.set.response">({
+      message: { type: "graph.practice.set.request", projectId, ...choice },
     });
   }
 
@@ -10822,12 +10874,8 @@ export class DaemonClient {
           type: "schedule.changed",
           payload: msg.payload,
         };
-      case "graph.run.changed":
-        return { type: "graph.run.changed", payload: msg.payload };
-      case "graph.changed":
-        return { type: "graph.changed", payload: msg.payload };
       default:
-        return null;
+        return graphEventOf(msg);
     }
   }
 

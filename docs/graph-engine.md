@@ -188,6 +188,7 @@ $PASEO_HOME/runs/<runId>/steps/<place>/<attempt>/   files a step leaves behind
 | Following       | `runs/practice/follow.ts`             | Takes each step into a run's record, or says where the graph wanted another step |
 | Binding         | `factory/lean/practice/binding.ts`    | Reads which graph a project practices with, and refuses anything unclear         |
 | Observer        | `factory/lean/practice/observer.ts`   | What Factory calls: it copies what a pass or a merge shows, and returns          |
+| Control         | `factory/lean/practice/control.ts`    | Shows the report of each project to your app, and turns practice mode on or off  |
 | Rules           | `factory/lean/practice/rules.ts`      | Everything the recorder has to know about Factory, with a version of its own     |
 | Recorder        | `runs/practice/recorder.ts`           | Takes sightings one after another and follows each issue in a run of its own     |
 | Practice log    | `runs/practice/log.ts`                | What was seen and concluded, one line per entry                                  |
@@ -202,7 +203,7 @@ $PASEO_HOME/runs/<runId>/steps/<place>/<attempt>/   files a step leaves behind
 
 ### Turning it on
 
-There is no screen for it yet. The daemon reads `$PASEO_HOME/factory/graph-bindings.json`, which is this Host's own and no part of Factory's policy in Git:
+There is no screen for it yet. Your own app can already ask for it with `graph.practice.set.request`, for any project that Lean Factory works on here, paused or not. The daemon keeps the choice in `$PASEO_HOME/factory/graph-bindings.json`, which is this Host's own and no part of Factory's policy in Git:
 
 ```json
 {
@@ -221,17 +222,20 @@ There is no screen for it yet. The daemon reads `$PASEO_HOME/factory/graph-bindi
 - **`practice` is the only mode.** Any other mode, an unknown field, another repository, a version nobody saved or a graph that lacks a step or an outcome Factory has leaves practice mode off, with the reason.
 - **The graph may be changed and must keep Factory's step names and outcomes**, since they are how Factory's work is recognized in it.
 
-- **It needs the graph engine** (`daemon.graphRuns`), which holds the saved graphs, and is looked up when a project's Factory starts. A binding written later takes effect at the next start of that Factory. A binding taken away takes effect at once.
+- **It needs the graph engine** (`daemon.graphRuns`), which holds the saved graphs, and is looked up when a project's Factory starts. Turned on or off through the app, it takes effect at Factory's next pass, with no restart. A binding written into the file by hand takes effect at the next start of that Factory, or once your app asks for the report. One taken away by hand takes effect at once.
+- **Switching the graph engine off and on again is not noticed.** An issue that was under way the whole time may be compared although nobody looked on in between. Turn practice mode off first.
+- **Turning it on again with the same version changes nothing.** Another version or another graph is a new choice, and the issues under way are not compared.
+- **A file that is damaged is never written over.** What is chosen for other projects stays as it is, even in words this Vorteo does not know.
 - **`setAt` tells one choice from the next.** An issue that began under another choice is not compared, even when the same graph was chosen again, or while the daemon was down. Whoever edits the file by hand must write a new time.
 - **Factory's start waits at most one second for it.** A binding or a graph that is not read by then leaves practice mode off until the next start, and issues under way are not compared. The file is read only when it is a plain file of at most 1 MB.
 
 ### Where Factory calls it
 
-- **After each pass has decided what to do** (`service.ts`), and after a merge is written down (`runtime.ts`). Neither call is waited for, and both go on the same when it throws. Without a binding there is nothing to call.
+- **After each pass has decided what to do** (`service.ts`), and after a merge is written down (`runtime.ts`). Neither call is waited for, and both go on the same when it throws. While practice mode is off for the project, nothing is copied.
 - **It gets a copy, made in Factory's own code.** The actions a pass is about to do share their plans with what the pass read, so the observer is never handed those objects.
 - **It is given nothing it could act with:** no GitHub client, no way to start or prompt a thread and no way to write Factory's record.
 - **A daemon that stops right after a merge was written down never tells of it.** That issue stays "under way" and is not counted.
-- **The report has no reader yet.** No message, tool or screen shows it.
+- **The report has no screen yet.** `graph.practice.get.request` gives it to your own app for every project of Lean Factory here. `graph.practice.changed` says that it changed, and the app asks again.
 
 ### What it writes
 
