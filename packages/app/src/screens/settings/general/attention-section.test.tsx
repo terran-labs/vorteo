@@ -62,6 +62,9 @@ vi.mock("@/execution-installation/primary-connection", () => ({
   usePrimaryConnection: () => state.primary,
   useAutomaticPrimary: () => state.standaloneAutomatic,
 }));
+vi.mock("@/execution-installation/use-coordinator-decisions", () => ({
+  useCoordinatorDecisions: () => [],
+}));
 vi.mock("@/execution-installation/panel", () => ({
   useInstallationSystemModel: () =>
     state.system ? { subscribe: () => () => {}, getState: () => state.system } : null,

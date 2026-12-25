@@ -1,6 +1,7 @@
 import { nodeParent, isManagedWorker, sharedWorkerBinding } from "./node-sharing.js";
 import { AgentAttachRefusal } from "./agent-attach-refusal.js";
 import { AccountOrderHoldError, isAccountOrderHoldError } from "./account-order/hold-error.js";
+import type { AccountOrderHold, AccountOrderTurnStarter } from "./account-order/owner-send.js";
 import { isSameModel, keepsRunningModel } from "./account-order/running-model.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { isRestartHoldError, RestartHoldError } from "./restart-hold.js";
@@ -171,6 +172,7 @@ import {
   hasOpenAgentTab,
   isDelegatedAgent,
   isMigratedFromDevAgent,
+  isFinishedHelperTabLabel,
   isOpenAgentTabLabel,
   MIGRATED_DEV_CONTINUE_NOTICED_LABEL,
   PARENT_AGENT_ID_LABEL,
@@ -639,6 +641,24 @@ export const RUN_ASKED_BY_PREFIX = `${DAEMON_ASKED_BY_PREFIX}run:`;
 
 export function isRunQuestion(question: { askedBy: string } | undefined): boolean {
   return question?.askedBy.startsWith(RUN_ASKED_BY_PREFIX) === true;
+}
+
+/**
+ * Whoever asked for the turn may have called it off while its session was loaded or reopened. Every
+ * way through that comes back to the reservation, which asks here before it changes anything.
+ */
+function assertStartStillWanted(options: AgentRunOptions | undefined): void {
+  options?.startSignal?.throwIfAborted();
+  options?.automaticRecoveryPermit?.assertValidForDispatch();
+}
+
+/** What a provider may see: the signal that can call the turn off is for the reservation only. */
+function withoutStartSignal<Options extends AgentRunOptions>(
+  options: Options | undefined,
+): Options | undefined {
+  if (!options?.startSignal) return options;
+  const { startSignal: _startSignal, ...rest } = options;
+  return rest as Options;
 }
 
 function submittedPromptText(prompt: AgentPromptInput): string {
@@ -1326,7 +1346,8 @@ export interface WaitForAgentStartOptions {
 }
 
 export type AttentionState =
-  | { requiresAttention: false }
+  /** `unknown`: the record did not say whether the result was read. A turn or a reader ends that. */
+  | { requiresAttention: false; unknown?: true }
   | {
       requiresAttention: true;
       attentionReason: "finished" | "error" | "permission";
@@ -1421,7 +1442,7 @@ function hasLiveGoal(session: Pick<AgentSession, "goals">): boolean {
 
 function resolveInitialAttention(input: AttentionState | undefined): AttentionState {
   if (input == null || !input.requiresAttention) {
-    return { requiresAttention: false };
+    return { requiresAttention: false, ...(input?.unknown ? { unknown: true } : {}) };
   }
   return {
     requiresAttention: true,
@@ -1474,6 +1495,8 @@ interface ManagedAgentBase {
   backgroundWork?: import("./agent-sdk-types.js").AgentBackgroundWorkItem[];
   queueGoalHold?: import("../message-queue/goal-hold.js").QueueGoalHold;
   goalSubmissions?: import("./agent-storage.js").GoalSubmission[];
+  /** Set by an answer in this session. The record keeps an earlier one. */
+  ownerAnsweredPermissionAt?: string;
   profileSwitches?: import("./profile-switch/history.js").ProfileSwitchRecord[];
   goalState?: import("@getpaseo/protocol/agent-goals").AgentGoalState;
   blockedGoalReviewNeeded?: boolean;
@@ -1961,7 +1984,7 @@ function detachedAgentLabelPatch(labels: Record<string, string>): AgentLabelPatc
     [PARENT_SERVER_ID_LABEL]: null,
   };
   for (const label of Object.keys(labels)) {
-    if (isOpenAgentTabLabel(label)) {
+    if (isOpenAgentTabLabel(label) || isFinishedHelperTabLabel(label)) {
       patch[label] = null;
     }
   }
@@ -2082,7 +2105,7 @@ export class AgentManager {
   private refusedLaunchRecovery?: RefusedLaunchRecovery;
   private accountQuotaGate: AccountQuotaGate | null = null;
   private signedOutAccounts: SignedOutAccounts | null = null;
-  private accountOrderTurnPreparer?: (agentId: string) => Promise<"ready" | "hold">;
+  private accountOrderTurnPreparer?: (agentId: string) => Promise<"ready" | "hold" | "floor-wait">;
   private accountOrderClosedThreads?: AccountOrderClosedThreads;
   /** One load per stop or hold episode keeps closed-thread checks from loading every pass. */
   private readonly accountOrderLoadAttempts = new Set<string>();
@@ -2175,7 +2198,7 @@ export class AgentManager {
   }
 
   setAccountOrderTurnPreparer(
-    prepare: (agentId: string) => Promise<"ready" | "hold">,
+    prepare: (agentId: string) => Promise<"ready" | "hold" | "floor-wait">,
     closedThreads?: AccountOrderClosedThreads,
   ): void {
     this.accountOrderTurnPreparer = prepare;
@@ -2185,9 +2208,11 @@ export class AgentManager {
   /**
    * The owner's account order admits the turn about to start, moving the thread first when it
    * should. "hold" means the turn must not go out now: the account the order chose would bill per
-   * use and no other account in the order can take it.
+   * use and no other account in the order can take it. "floor-wait" means the thread's account
+   * is at the owner's floor with nowhere to move: a turn Vorteo starts by itself waits, and the
+   * owner's own message goes out.
    */
-  async prepareAccountOrderTurn(agentId: string): Promise<"ready" | "hold"> {
+  async prepareAccountOrderTurn(agentId: string): Promise<"ready" | "hold" | "floor-wait"> {
     return (await this.accountOrderTurnPreparer?.(agentId)) ?? "ready";
   }
 
@@ -2290,11 +2315,12 @@ export class AgentManager {
 
   private accountOrderReservationCheck?: (
     agent: ManagedAgent,
-  ) => { account: string; cause: "plan" | "extra-usage" | "unknown" } | null;
+    starter?: AccountOrderTurnStarter,
+  ) => AccountOrderHold | null;
 
   private accountOrderStoredReservationCheck?: (
     record: StoredAgentRecord,
-  ) => { account: string; cause: "plan" | "extra-usage" | "unknown" } | null;
+  ) => AccountOrderHold | null;
 
   /**
    * The one check that authorizes a turn on an account the owner's order chose. It runs inside
@@ -2302,12 +2328,8 @@ export class AgentManager {
    * The optional stored-record check lets callers such as schedules hold unloaded threads too.
    */
   setAccountOrderReservationCheck(
-    check: (
-      agent: ManagedAgent,
-    ) => { account: string; cause: "plan" | "extra-usage" | "unknown" } | null,
-    checkStored?: (
-      record: StoredAgentRecord,
-    ) => { account: string; cause: "plan" | "extra-usage" | "unknown" } | null,
+    check: (agent: ManagedAgent, starter?: AccountOrderTurnStarter) => AccountOrderHold | null,
+    checkStored?: (record: StoredAgentRecord) => AccountOrderHold | null,
   ): void {
     this.accountOrderReservationCheck = check;
     this.accountOrderStoredReservationCheck = checkStored;
@@ -2316,9 +2338,30 @@ export class AgentManager {
   /** Whether the account order would hold a new turn on this thread now (loaded or stored). */
   accountOrderWouldHold(agentId: string, record?: StoredAgentRecord | null): boolean {
     const agent = this.agents.get(agentId);
-    if (agent) return Boolean(this.accountOrderReservationCheck?.(agent));
-    const stored = record ?? this.registry?.getLoadedRecord(agentId);
-    return Boolean(stored && this.accountOrderStoredReservationCheck?.(stored));
+    const stored = agent ? null : (record ?? this.registry?.getLoadedRecord(agentId));
+    const hold = agent
+      ? this.accountOrderReservationCheck?.(agent)
+      : stored && this.accountOrderStoredReservationCheck?.(stored);
+    if (hold?.cause === "floor") this.moveOnFromFloor(agentId);
+    return Boolean(hold);
+  }
+
+  /**
+   * A turn Vorteo started was held at a connection's floor. The order moves the thread on when
+   * another account can take it, so the caller's next try finds it there; with nowhere to go,
+   * the thread's line says why it waits. A closed thread is loaded for this only when its saved
+   * record shows a real move, and at most once an hour.
+   */
+  private moveOnFromFloor(agentId: string): void {
+    const hour = new Date(this.now()).toISOString().slice(0, 13);
+    void this.loadForAccountOrder(agentId, `floor-${hour}`)
+      .then((loaded) => (loaded ? this.prepareAccountOrderTurn(agentId) : undefined))
+      .catch((error: unknown) => {
+        this.logger.warn(
+          { agentId, errorName: error instanceof Error ? error.name : "unknown" },
+          "Could not move a thread on from its account's floor",
+        );
+      });
   }
 
   /** Whether a manual Stop of this thread still holds. */
@@ -2343,10 +2386,26 @@ export class AgentManager {
     }
   }
 
-  private assertAccountOrderAdmits(agent: ManagedAgent, options?: AgentRunOptions): void {
+  private assertAccountOrderAdmits(
+    agent: ManagedAgent,
+    options?: AgentRunOptions,
+    only?: "floor",
+  ): void {
     if (options?.accountOrderOverride) return;
-    const hold = this.accountOrderReservationCheck?.(agent);
-    if (hold) throw new AccountOrderHoldError(hold.account, hold.cause);
+    // The owner's own words are never held at a floor. A queued turn was judged by the order's
+    // admission a moment ago. Every other start meets the floor here, whoever makes it.
+    const queued = options?.queuedMessage && !options.queuedMessage.sendNow;
+    const owner = options?.ownerTurn || options?.ownerCommandDelivery;
+    // A new thread's first turn runs on the account its launch chose: a launch that followed a
+    // profile's order was kept off a connection at its floor there, and an account named for
+    // the thread is its creator's pick.
+    const first = agent.lastUserMessageAt === null;
+    let starter: AccountOrderTurnStarter = queued ? "judged" : "automatic";
+    if (owner || first) starter = "owner";
+    const hold = this.accountOrderReservationCheck?.(agent, starter);
+    if (!hold || (only && hold.cause !== only)) return;
+    if (hold.cause === "floor") this.moveOnFromFloor(agent.id);
+    throw new AccountOrderHoldError(hold.account, hold.cause);
   }
 
   /** Holds a thread's queue until the account order would let its next turn go out. */
@@ -3622,6 +3681,8 @@ export class AgentManager {
             | "queueQuestionAnswer"
             | "queueOwnerMessage"
             | "onMessageAccepted"
+            | "reviewQueue"
+            | "pickup"
             | "onAnswerRemoved"
             | "removedAnswer"
             | "clearRemovedAnswer"
@@ -3660,6 +3721,8 @@ export class AgentManager {
    * object, so whatever ends one can tell that a newer Stop arrived meanwhile.
    */
   private readonly manualStopMarks = new Map<string, ManualStop | false>();
+  /** Interruptions under way by thread, whoever asked: Stop, Send now, a quota or a restart. */
+  private readonly interrupting = new Map<string, number>();
   private readonly releasedRestartContinuations = new Set<string>();
   private readonly ownedRestartContinuations = new Set<string>();
   private readonly restartContinuationCaptures = new Map<
@@ -4084,6 +4147,8 @@ export class AgentManager {
           | "queueQuestionAnswer"
           | "queueOwnerMessage"
           | "onMessageAccepted"
+          | "reviewQueue"
+          | "pickup"
           | "onAnswerRemoved"
           | "removedAnswer"
           | "clearRemovedAnswer"
@@ -4437,6 +4502,8 @@ export class AgentManager {
             return null;
           if (!admissionAllowsStart() || !triggerEligible()) return null;
           if (trigger.kind === "review") {
+            // Asked before the claim: a review held afterwards would be used up without running.
+            if (this.accountOrderWouldHold(agentId)) return null;
             if (!(await registry.claimBlockedReview(agentId, this.now()))) return null;
             if (!admissionAllowsStart()) return null;
             // No await between the last admission check and synchronous run reservation.
@@ -4572,7 +4639,8 @@ export class AgentManager {
   /**
    * Every prompt passes here on its way to a provider, whichever way its text arrived. An
    * owner command record goes through as written only when this hand-off is the daemon's own
-   * delivery of it, once. The delivery permit is spent here and never reaches the provider.
+   * delivery of it, once. The delivery permit is spent here and never reaches the provider, and
+   * neither does the signal that could call the turn off until it was reserved.
    */
   private handOff<Options extends AgentRunOptions>(
     agentId: string,
@@ -4580,7 +4648,8 @@ export class AgentManager {
     options: Options | undefined,
   ): OwnerCommandHandOff<Options> {
     this.assertHeldTurnAllowed(agentId, options);
-    const { ownerCommandDelivery: permit, ...rest } = options ?? ({} as Options);
+    const { ownerCommandDelivery: permit, ...rest } =
+      withoutStartSignal(options) ?? ({} as Options);
     const delivered = new Set<string>();
     const checked = quoteUnissuedOwnerCommandRecords(
       prompt,
@@ -11943,7 +12012,7 @@ export class AgentManager {
         const registry = this.requireRegistry();
         const record = await registry.get(agentId);
         if (!record) throw new Error(`Agent not found: ${agentId}`);
-        if (record.archivedAt || !record.requiresAttention) return;
+        if (record.archivedAt || record.requiresAttention === false) return;
         const nextRecord: StoredAgentRecord = {
           ...record,
           updatedAt: this.nextStoredUpdatedAt(record),
@@ -11956,7 +12025,7 @@ export class AgentManager {
       });
       return;
     }
-    if (agent.attention.requiresAttention) {
+    if (agent.attention.requiresAttention || agent.attention.unknown) {
       agent.attention = { requiresAttention: false };
       await this.persistSnapshot(agent);
       this.emitState(agent, { persist: false });
@@ -12920,6 +12989,87 @@ export class AgentManager {
     if (!queue?.queueOwnerMessage)
       throw new Error("This daemon cannot deliver messages to the thread.");
     await queue.queueOwnerMessage(agentId, messageId, text);
+  }
+
+  /** Whether this turn is over or being stopped, so nothing more should be handed to it. */
+  private turnIsEnding(agentId: string, turnId: string | null): boolean {
+    const stop = this.manualStopMarks.get(agentId);
+    return (
+      (stop && !stop.finished) ||
+      this.pendingCancellations.has(agentId) ||
+      this.interrupting.has(agentId) ||
+      this.queueReviewGate(agentId).turnId !== turnId
+    );
+  }
+
+  /** The account and running turn a queue review or pickup by this thread is checked against. */
+  private queueReviewGate(agentId: string): import("../message-queue/store.js").QueueReviewGate {
+    const agent = this.requireAgent(agentId);
+    return {
+      provider: agent.provider,
+      ...(agent.config.profileId ? { profileId: agent.config.profileId } : {}),
+      turnId: agent.activeForegroundTurnId ?? agent.activeTurnId ?? null,
+    };
+  }
+
+  /** The account queue review would be tied to if the owner turned it on now. */
+  queueReviewScope(agentId: string): import("../message-queue/store.js").QueueReviewScope | null {
+    const agent = this.agents.get(agentId);
+    if (!agent) return null;
+    return {
+      provider: agent.provider,
+      ...(agent.config.profileId ? { profileId: agent.config.profileId } : {}),
+    };
+  }
+
+  /** Excerpts of the queued owner messages this thread may take into its running turn. */
+  async reviewQueuedMessages(agentId: string) {
+    const queue = this.messageQueueControl;
+    if (!queue?.reviewQueue)
+      return { available: false as const, reason: "This daemon has no queue review." };
+    const review = await queue.reviewQueue(agentId, this.queueReviewGate(agentId));
+    if (!review.available) return review;
+    const { snapshot: _snapshot, ...shown } = review;
+    return shown;
+  }
+
+  /** Takes one reviewed message out of this thread's queue and returns it to the running turn. */
+  async acceptQueuedMessage(
+    agentId: string,
+    input: import("../message-queue/review-tools.js").AcceptQueuedMessageInput,
+  ) {
+    const queue = this.messageQueueControl;
+    if (!queue?.pickup) throw new Error("This daemon has no queue review.");
+    const gate = this.queueReviewGate(agentId);
+    const item = await queue.pickup(agentId, {
+      messageId: input.id,
+      reason: input.reason,
+      gate,
+      heldBack: () => this.turnIsEnding(agentId, gate.turnId),
+    });
+    // The provider never echoes a message it received as a tool result, so the conversation
+    // gets it here, under the identity a reload restores it with from the queue's record.
+    const agent = this.agents.get(agentId);
+    if (agent) {
+      // The message has left the queue, so the agent must get it whatever happens here.
+      try {
+        this.recordSubmittedPrompt(agent, item.text, item.id, "accepted", {
+          messageId: item.id,
+          ...(gate.turnId ? { turnId: gate.turnId } : {}),
+          queuedMessage: item,
+        });
+        this.emitState(agent);
+      } catch (error) {
+        this.logger.error({ err: error, agentId }, "Could not show a taken queue message");
+      }
+    }
+    return {
+      accepted: true as const,
+      id: item.id,
+      from: "owner" as const,
+      text: item.text,
+      note: "The owner sent this message to this thread. It has left the queue; handle it in this turn.",
+    };
   }
 
   async readJournal(
@@ -15613,8 +15763,8 @@ export class AgentManager {
     const existingAgent = this.requireSessionAgent(agentId);
     this.assertNotAutomaticallyClosing(agentId);
     this.assertQuotaNotPaused(agentId);
-    existingAgent.session.assertPromptFits?.(prompt, options);
-    options?.automaticRecoveryPermit?.assertValidForDispatch();
+    existingAgent.session.assertPromptFits?.(prompt, withoutStartSignal(options));
+    assertStartStillWanted(options);
     // The money check: synchronous, with nothing between it and the reservation below.
     this.assertAccountOrderAdmits(existingAgent, options);
     this.assertSignedInForAutomaticTurn(existingAgent, options);
@@ -15878,7 +16028,7 @@ export class AgentManager {
 
     const agent = this.requireSessionAgent(agentId);
     // An undeliverable prompt must not cancel the turn it would replace.
-    agent.session.assertPromptFits?.(prompt, options);
+    agent.session.assertPromptFits?.(prompt, withoutStartSignal(options));
     return this.replaceForegroundTurn(agent, prompt, options);
   }
 
@@ -16168,6 +16318,9 @@ export class AgentManager {
     prompt: AgentPromptInput,
     options?: AgentRunOptions,
   ): Promise<AsyncGenerator<AgentStreamEvent>> {
+    // A turn held at a floor must not cancel the turn it would replace. A billing hold still does:
+    // the owner's interrupt stops the running turn and its message waits.
+    this.assertAccountOrderAdmits(agent, options, "floor");
     const hold = new ReplacementHold();
     // Claim before waiting for the mutation lane. A suspended start can resume first.
     this.requestStartCancellation(agent.id);
@@ -16261,7 +16414,7 @@ export class AgentManager {
     requestId: string,
     answer: AgentPermissionResponse,
     // Fails closed: an answer not known to be the owner's never reaches a held thread.
-    answeredBy: { ownerAdmitted: boolean } = { ownerAdmitted: false },
+    answeredBy: { ownerAdmitted: boolean; mayBeOwner?: boolean } = { ownerAdmitted: false },
   ): Promise<AgentPermissionResult | void> {
     const agent = this.requireAgent(agentId);
     const response = heldPermissionAnswer(agent.config, answer, answeredBy);
@@ -16275,6 +16428,8 @@ export class AgentManager {
     try {
       const result = await agent.session.respondToPermission(requestId, response);
       agent.pendingPermissions.delete(requestId);
+      if (answeredBy.ownerAdmitted || answeredBy.mayBeOwner)
+        agent.ownerAnsweredPermissionAt = new Date().toISOString();
 
       try {
         await this.refreshSessionState(agent);
@@ -16455,6 +16610,17 @@ export class AgentManager {
   }
 
   private async cancelAgentRunNow(agentId: string): Promise<AgentRunCancellationResult> {
+    this.interrupting.set(agentId, (this.interrupting.get(agentId) ?? 0) + 1);
+    try {
+      return await this.interruptCurrentRun(agentId);
+    } finally {
+      const remaining = (this.interrupting.get(agentId) ?? 1) - 1;
+      if (remaining) this.interrupting.set(agentId, remaining);
+      else this.interrupting.delete(agentId);
+    }
+  }
+
+  private async interruptCurrentRun(agentId: string): Promise<AgentRunCancellationResult> {
     const agent = this.requireSessionAgent(agentId);
     const run = this.runToInterrupt(agent);
     if (!run) {

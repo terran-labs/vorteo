@@ -40,9 +40,11 @@ interface ShadowRegistry {
   setScopedTheme: (theme?: string) => void;
   getScopedTheme: () => string | undefined;
   hasScopedTheme: (theme: string) => boolean;
+  addStyles: (styles: object[]) => { hash: string };
 }
 let CSSState: new (services: unknown) => Stylesheet;
 let UnistylesListener: new (services: unknown) => Listener;
+let UnistylesRegistry: new (services: unknown) => { css: Stylesheet };
 let UnistylesRuntime: new (services: unknown) => Runtime;
 let UnistylesShadowRegistry: new (services: unknown) => ShadowRegistry;
 
@@ -51,6 +53,7 @@ beforeAll(async () => {
   await import(path.join(packageRoot, "lib/module/web/index.js"));
   ({ CSSState } = await import(path.join(packageRoot, "lib/module/web/css/state.js")));
   ({ UnistylesListener } = await import(path.join(packageRoot, "lib/module/web/listener.js")));
+  ({ UnistylesRegistry } = await import(path.join(packageRoot, "lib/module/web/registry.js")));
   ({ UnistylesRuntime } = await import(path.join(packageRoot, "lib/module/web/runtime.js")));
   ({ UnistylesShadowRegistry } = await import(
     path.join(packageRoot, "lib/module/web/shadowRegistry.js")
@@ -220,6 +223,40 @@ describe("Unistyles web theme changes (#609)", () => {
       fontSize: { content: 16 },
     }));
     expect(emits).toBe(1);
+  });
+
+  it("keeps combined styles at their own text size, drawn before or after a size change", () => {
+    const theme = { fontSize: { sm: 13, base: 15 } };
+    const sheet = ({ fontSize }: typeof theme) => ({
+      sm: { fontSize: fontSize.sm, uni__dependencies: [THEME] },
+      base: { fontSize: fontSize.base, uni__dependencies: [THEME] },
+      padded: { padding: 4, uni__dependencies: [THEME] },
+    });
+    const style = (key: string) => ({
+      unistyles_test: Object.defineProperties(
+        {},
+        { __uni__key: { value: key }, __uni__stylesheet: { value: sheet } },
+      ),
+    });
+    const services = {
+      runtime: { miniRuntime: {}, getTheme: () => theme },
+      state: { CSSVars: false },
+    } as Record<string, unknown>;
+    const listener = new UnistylesListener(services);
+    const registry = new UnistylesRegistry(services);
+    Object.assign(services, { listener, registry });
+    const shadowRegistry = new UnistylesShadowRegistry(services);
+    const textSize = ({ hash }: { hash: string }) =>
+      new RegExp(`\\.${hash}\\s*\\{[^}]*font-size:\\s*(\\d+)`).exec(registry.css.getStyles())?.[1];
+
+    const before = shadowRegistry.addStyles([style("base"), style("padded")]);
+    // The small size becomes what the base size was, so both styles have held the same values.
+    theme.fontSize = { sm: 15, base: 18 };
+    listener.emitChanges([THEME]);
+    const after = shadowRegistry.addStyles([style("sm"), style("padded")]);
+
+    expect(textSize(before)).toBe("18");
+    expect(textSize(after)).toBe("15");
   });
 });
 

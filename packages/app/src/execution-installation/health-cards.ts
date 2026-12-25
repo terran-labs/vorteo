@@ -15,6 +15,7 @@ export type HealthCard =
   | "helper"
   | "session-host"
   | "instructions"
+  | "coordinator"
   | "upgrades";
 
 /** The collapsed section that holds a card. */

@@ -152,6 +152,7 @@ export const es: TranslationResources = {
   vorteoSetup: en.vorteoSetup,
   // Draft English until the wording is approved, then translated.
   automaticPrimary: en.automaticPrimary,
+  accountOrderFloor: en.accountOrderFloor,
   paneFind: {
     connectionFailure:
       "No se pudo buscar en este chat. Comprueba la conexión con el host y vuelve a intentarlo.",
@@ -527,6 +528,7 @@ export const es: TranslationResources = {
     },
     badges: {
       archived: "Archivado",
+      finishedHelper: "Ayudante terminado",
       pending: "{{count}}pendiente",
       attention: "Atención",
       hosted: "Sobrevive a reinicios",
@@ -3133,8 +3135,6 @@ export const es: TranslationResources = {
   },
   staleInterface: {
     title: "Esta pestaña está desactualizada",
-    description:
-      "Vorteo ha cambiado desde que se cargó esta pestaña, así que algunos botones pueden no funcionar. Recarga cuando quieras.",
     reload: "Recargar",
   },
   buildQueue: {

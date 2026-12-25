@@ -11,6 +11,7 @@ import {
   type ThreadToCreate,
   type TurnEnd,
 } from "./agent-step.js";
+import { createRunClock } from "./run-clock.js";
 
 const RUN_ID = "run-1";
 const ticket = { place: "0", try: 1, attempt: 1 };
@@ -63,6 +64,8 @@ class FakeThreads implements ThreadHost {
 
   /** The next message waits here, as while the daemon loads the thread. */
   loading: Promise<void> = Promise.resolve();
+  /** The next look waits here. */
+  looking: Promise<void> = Promise.resolve();
 
   async findThread() {
     return this.created.length ? { agentId: link.agentId, provider: "account-1" } : null;
@@ -84,6 +87,7 @@ class FakeThreads implements ThreadHost {
     this.stopped.push(agentId);
   }
   async look() {
+    await this.looking;
     return this.state;
   }
   watch(_agentId: string, onTurnEnd: (end: TurnEnd) => void) {
@@ -103,6 +107,15 @@ function setup(threads = new FakeThreads()) {
   const timers = new Set<Timer>();
   const troubles: string[][] = [];
   const errors: unknown[] = [];
+  const time = { nowMs: 0 };
+  const clock = createRunClock({
+    nowMs: () => time.nowMs,
+    schedule(delayMs, expire) {
+      const timer = { delayMs, expire };
+      timers.add(timer);
+      return () => timers.delete(timer);
+    },
+  });
   const port = createAgentStepPort({
     host: threads,
     report: {
@@ -113,11 +126,8 @@ function setup(threads = new FakeThreads()) {
     isOpen: async () => true,
     accountOfStep: async (_runId, step) => (step === "Build" ? "account-1" : null),
     onError: (_runId, error) => errors.push(error),
-    schedule(delayMs, expire) {
-      const timer = { delayMs, expire };
-      timers.add(timer);
-      return () => timers.delete(timer);
-    },
+    schedule: clock.schedule,
+    whileGoing: clock.whileGoing,
   });
   async function fireNext() {
     const next = [...timers].sort((left, right) => left.delayMs - right.delayMs)[0];
@@ -131,7 +141,7 @@ function setup(threads = new FakeThreads()) {
     if (end === "ended") await fireNext();
   }
   const sentIds = () => threads.messages.map(({ messageId }) => messageId);
-  return { port, threads, timers, troubles, errors, fireNext, endTurn, sentIds };
+  return { port, threads, timers, troubles, errors, clock, time, fireNext, endTurn, sentIds };
 }
 
 it("makes one thread and gives one brief when a start is made twice", async () => {
@@ -217,13 +227,23 @@ it("gives up on a step that never gets room, and says what it waited for", async
   expect(timers.size).toBe(0);
 });
 
-it("does not give a reminder that was on its way when the step was stopped", async () => {
-  const { port, threads, endTurn, sentIds, troubles } = setup();
+it("does not give a reminder that was on its way when the run was paused or the step stopped", async () => {
+  const { port, threads, clock, fireNext, endTurn, sentIds, troubles } = setup();
   const step = buildStep();
   await port.start(step);
+  const loadedInPause = Promise.withResolvers<void>();
+  threads.loading = loadedInPause.promise;
+  await endTurn();
+  clock.setPaused(RUN_ID, true);
+  loadedInPause.resolve();
+  await settle();
+  expect(sentIds()).toEqual([BRIEF_ID]);
+
+  // It is on its way again after Resume.
   const loaded = Promise.withResolvers<void>();
   threads.loading = loaded.promise;
-  await endTurn();
+  clock.setPaused(RUN_ID, false);
+  await fireNext();
   const stopped = port.stop({ run: step.run, ticket, step: step.step, why: "stop", link });
   loaded.resolve();
   await stopped;
@@ -262,6 +282,44 @@ it("reports a step that ran out of time", async () => {
   expect([...timers].map(({ delayMs }) => delayMs)).toEqual([20 * 60_000]);
   await fireNext();
   expect(troubles).toEqual([["timed out", "The step was not done in 20 minutes."]]);
+});
+
+it("takes no time, room or reminders from a step while its run is paused", async () => {
+  const { port, threads, timers, clock, time, fireNext, sentIds, troubles } = setup();
+  threads.refusals.push(new NoRoomYetError("full"));
+  const started = port.start(buildStep({ timeLimitMinutes: 20 }));
+  await settle();
+  clock.setPaused(RUN_ID, true);
+  // Neither the next try for room nor the end of the wait for it can come while paused.
+  expect(timers.size).toBe(0);
+  clock.setPaused(RUN_ID, false);
+  await fireNext();
+  expect(await started).toEqual(link);
+
+  time.nowMs += 15 * 60_000;
+  clock.setPaused(RUN_ID, true);
+  threads.endTurn("ended");
+  time.nowMs += 60 * 60_000;
+  expect(timers.size).toBe(0);
+  expect(sentIds()).toEqual([BRIEF_ID]);
+
+  clock.setPaused(RUN_ID, false);
+  expect([...timers].map(({ delayMs }) => delayMs)).toEqual([5 * 60_000, 5_000]);
+
+  // Paused once more after the timer fired, while the thread is still being looked at.
+  const looked = Promise.withResolvers<void>();
+  threads.looking = looked.promise;
+  await fireNext();
+  clock.setPaused(RUN_ID, true);
+  looked.resolve();
+  await settle();
+  expect(sentIds()).toEqual([BRIEF_ID]);
+  expect(timers.size).toBe(0);
+
+  clock.setPaused(RUN_ID, false);
+  await fireNext();
+  expect(sentIds()).toEqual([BRIEF_ID, "graph-run:run-1/0/1/1:reminder-1"]);
+  expect(troubles).toEqual([]);
 });
 
 it("stops the thread's turn, and a start that still waits for room", async () => {

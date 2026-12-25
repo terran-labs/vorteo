@@ -341,6 +341,7 @@ import {
   type AgentSessionConfig,
 } from "./agent/agent-sdk-types.js";
 import type { StoredAgentRecord } from "./agent/agent-storage.js";
+import type { FinishedHelpers } from "./finished-helpers/service.js";
 import type { StoredAgentAvailabilityBatch } from "./agent/stored-agent-availability.js";
 import type { AgentStorage } from "./agent/agent-storage.js";
 import {
@@ -841,6 +842,8 @@ export interface SessionOptions {
    */
   workspaceMatchSuggestions?: WorkspaceMatchSuggestions;
   workspaceLock?: WorkspaceLifecycleLock;
+  /** Which threads the live list leaves out. */
+  finishedHelpers?: Pick<FinishedHelpers, "hiddenSince">;
   sidebarState?: SidebarStateStore;
   daemonConfigStore: DaemonConfigStore;
   pluginRuntime?: {
@@ -1221,6 +1224,7 @@ export class Session {
   private readonly workspaceRecovery: WorkspaceRecoveryService;
   private readonly sidebarState: SidebarStateStore | undefined;
   private readonly workspaceLock: WorkspaceLifecycleLock | undefined;
+  private readonly finishedHelpers: SessionOptions["finishedHelpers"];
   private readonly daemonConfigStore: DaemonConfigStore;
   private readonly pushNotifications: PushNotifications;
   private readonly webPush: WebPush | undefined;
@@ -1313,6 +1317,7 @@ export class Session {
   constructor(options: SessionOptions) {
     this.sidebarState = options.sidebarState;
     this.workspaceLock = options.workspaceLock;
+    this.finishedHelpers = options.finishedHelpers;
     this.coordinatorBootstrap = options.coordinatorBootstrap;
     this.maintenanceRestart = options.maintenanceRestart;
     const {
@@ -1741,7 +1746,7 @@ export class Session {
       enrichAgentPayload: (payload) => this.enrichAgentPayload(payload),
       buildStoredAgentPayload: (record, validProviders) =>
         this.buildStoredAgentPayload(record, validProviders),
-      refreshPayloadCounts: (payload) => this.attachBadgeCounts(payload),
+      refreshPayloadCounts: (payload) => this.attachDerivedFacts(payload),
       isProviderVisibleToClient: (provider) => this.isProviderVisibleToClient(provider),
       buildProjectPlacementForWorkspaceId: (workspaceId) =>
         this.buildProjectPlacementForWorkspaceId(workspaceId),
@@ -2870,7 +2875,19 @@ export class Session {
     return mismatched.length > 0 ? mismatched : undefined;
   }
 
-  private attachBadgeCounts(payload: AgentSnapshotPayload): void {
+  /** Sends these threads again as they are now, for a fact that is not part of any record. */
+  resendThreads(agentIds: readonly string[]): void {
+    for (const agentId of agentIds)
+      void this.emitBadgeCountAgentUpdate(agentId).catch((error: unknown) => {
+        this.sessionLogger.error({ err: error, agentId }, "Failed to send a thread again");
+      });
+  }
+
+  /** What no record says: badge counts, and whether the live list leaves the thread out. */
+  private attachDerivedFacts(payload: AgentSnapshotPayload): void {
+    const finishedSince = this.finishedHelpers?.hiddenSince(payload.id);
+    if (finishedSince) payload.finishedHelperSince = finishedSince;
+    else delete payload.finishedHelperSince;
     if (this.messageQueue && typeof this.messageQueue.queuedCountSync === "function") {
       payload.queuedMessageCount = this.messageQueue.queuedCountSync(payload.id);
     }
@@ -2912,7 +2929,7 @@ export class Session {
     if (mismatched) {
       payload.mismatchedNodeIds = mismatched;
     }
-    this.attachBadgeCounts(payload);
+    this.attachDerivedFacts(payload);
     return payload;
   }
 
@@ -2934,7 +2951,7 @@ export class Session {
     if (mismatched) {
       payload.mismatchedNodeIds = mismatched;
     }
-    this.attachBadgeCounts(payload);
+    this.attachDerivedFacts(payload);
     return payload;
   }
 
@@ -9073,6 +9090,17 @@ export class Session {
         await this.updateQueueSubscription(msg.agentId, msg.subscribed);
       }
       const fromOwnerApp = this.isOwnerApp(this.delivery.currentSource);
+      if (
+        msg.type === "agent.queue.mutate.request" &&
+        (msg.operation.kind === "set_review" || msg.operation.kind === "set_private") &&
+        !fromOwnerApp
+      ) {
+        // What an agent may read ahead of delivery is the owner's choice alone.
+        throw new QueueStoreError(
+          "delivery_conflict",
+          "Only the owner can change this, from an app signed in with this Host's password.",
+        );
+      }
       this.assertMayDeleteQueuedAnswer(msg);
       const snapshot =
         msg.type === "agent.queue.mutate.request"
@@ -9089,6 +9117,13 @@ export class Session {
                       : "",
                   queueOperation: msg.operation,
                 }),
+              // Queue review shows only what the owner typed, and is tied to today's account.
+              composed:
+                fromOwnerApp && (msg.operation.kind === "enqueue" || msg.operation.kind === "edit"),
+              reviewScope:
+                msg.operation.kind === "set_review"
+                  ? (this.agentManager.queueReviewScope(msg.agentId) ?? undefined)
+                  : undefined,
               afterCommit: () =>
                 this.updateOwnerQueueMark({
                   agentId: msg.agentId,
@@ -9604,7 +9639,8 @@ export class Session {
               agentId: msg.agentId,
               prompt: buildAgentPrompt(msg.input.objective ?? "", msg.images, msg.attachments),
               messageId: msg.clientMessageId ?? uuidv4(),
-              runOptions: { intent: "goal" },
+              // The owner's own goal: no floor holds it, as with any message they send.
+              runOptions: { intent: "goal", ownerTurn: this.isOwnerAccountOrderSend() },
               activeTurnBehavior: "steer",
               logger: this.sessionLogger,
             });
@@ -10174,6 +10210,7 @@ export class Session {
         requestId,
         response,
         ownerAdmitted: this.isOwnerApp(source),
+        mayBeOwner: true,
         logger: this.sessionLogger,
       });
       // COMPAT(ownedSubscriptions): added in v0.8.0, remove after 2027-03-09.

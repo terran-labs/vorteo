@@ -41,6 +41,7 @@ export const ko: TranslationResources = {
   vorteoSetup: en.vorteoSetup,
   // Draft English until the wording is approved, then translated.
   automaticPrimary: en.automaticPrimary,
+  accountOrderFloor: en.accountOrderFloor,
   paneFind: {
     connectionFailure: "이 채팅을 검색할 수 없습니다. 호스트 연결을 확인하고 다시 시도하세요.",
     historyChangedFailure: "검색 중에 채팅이 변경되었습니다. 다시 검색하세요.",
@@ -406,6 +407,7 @@ export const ko: TranslationResources = {
     },
     badges: {
       archived: "보관됨",
+      finishedHelper: "완료된 도우미",
       pending: "대기 {{count}}개",
       attention: "주의",
       hosted: "재시작 후에도 유지",
@@ -2960,8 +2962,6 @@ export const ko: TranslationResources = {
   },
   staleInterface: {
     title: "이 탭은 최신 상태가 아닙니다",
-    description:
-      "이 탭을 불러온 뒤 Vorteo가 변경되어 일부 버튼이 작동하지 않을 수 있습니다. 준비되면 새로고침하세요.",
     reload: "새로고침",
   },
   buildQueue: {

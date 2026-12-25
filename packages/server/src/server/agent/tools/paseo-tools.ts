@@ -190,6 +190,7 @@ import {
 } from "../access-ceiling/admit.js";
 import { createPauseGoalTool } from "./pause-goal.js";
 import { createJournalTools } from "../journal/tools.js";
+import { createQueueReviewTools } from "../../message-queue/review-tools.js";
 import { runsCommandsFreely } from "../../runs/daemon/command-authority.js";
 import { createGraphRunTools } from "../../runs/daemon/tools.js";
 import type { RunService } from "../../runs/service.js";
@@ -220,6 +221,8 @@ export interface PaseoToolHostDependencies {
   scheduleService?: ScheduleService | null;
   /** Null when this Host does not run saved graphs. Its tools are then not offered. */
   graphRuns?: RunService | null;
+  /** Told, and waited for, before the caller creates a thread on another machine. */
+  onRemoteChild?: (parentId: string) => Promise<void>;
   providerSnapshotManager: ProviderSnapshotManager;
   daemonConfigStore?: Pick<DaemonConfigStore, "get">;
   github?: ForgeService;
@@ -973,12 +976,14 @@ export const HELD_TOOL_CLASSES = {
     "factory_lean_call",
     "save_graph",
     "start_graph_run",
-    "stop_graph_run",
+    "control_graph_run",
     "finish_step",
     "update_thread_goal",
     "pause_goal",
     "speak",
     "computer_call",
+    // Taking a message starts work on it, so a held thread may not read ahead or take one.
+    "queue_review",
   ]),
 } satisfies Record<string, ReadonlySet<string>>;
 
@@ -1280,6 +1285,7 @@ function createToolCatalog(
         getStored: (id) => agentStorage.get(id),
         serverId: options.serverId,
       }),
+    onRemoteChild: options.onRemoteChild,
     hosts: () => {
       if (!options.hosts) throw new Error("Connected hosts are not configured");
       return options.hosts();
@@ -2093,6 +2099,7 @@ function createToolCatalog(
     }
     for (const tool of [
       ...createJournalTools(agentManager, callerAgentId),
+      ...createQueueReviewTools(agentManager, callerAgentId),
       ...createThreadHistoryTools(agentManager, callerAgentId),
       ...createChecklistTools(agentManager, callerAgentId),
       ...createQuestionTools(agentManager, callerAgentId),
@@ -3431,6 +3438,7 @@ function createToolCatalog(
               sessionMode,
               activeTurnBehavior,
               onDispatch: confirmDispatch,
+              onRemovedUnsent: rejectNotification,
             });
           } catch (error) {
             rejectNotification();
@@ -3549,7 +3557,7 @@ function createToolCatalog(
     {
       title: "Get agent status",
       description:
-        "Return the latest snapshot for an agent, including lifecycle state, capabilities, and pending permissions.",
+        "Return an agent's latest snapshot: lifecycle state, capabilities and pending permissions.",
       inputSchema: {
         agentId: z.string(),
       },
@@ -3797,7 +3805,7 @@ function createToolCatalog(
     {
       title: "Move threads",
       description:
-        "Move threads to another workspace of your project that uses the same folder. Each stays the same thread: its conversation, checklist, questions, journal and artifacts go with it, and a running turn is not interrupted. Nothing else follows: its sub-agents, the terminals and scripts it started and its browser tabs stay with the OLD workspace, and archiving that workspace later archives or stops them. Check each result: artifacts.stayed counts versions left in the old workspace, and artifactsError means the thread moved but its artifacts did not (call again for that thread to retry).",
+        "Move threads to another workspace of your project that uses the same folder. Each keeps its conversation, checklist, questions, journal, artifacts and running turn. Its sub-agents, terminals, scripts and browser tabs stay with the OLD workspace, and archiving that workspace later archives or stops them. Check each result: artifacts.stayed counts versions left in the old workspace, and artifactsError means the thread moved but its artifacts did not (call again for that thread to retry).",
       inputSchema: {
         agentIds: z.array(z.string()).min(1).max(50).describe("Threads to move."),
         workspaceId: z.string().min(1).describe("Workspace the threads should live in."),
@@ -3874,7 +3882,7 @@ function createToolCatalog(
     "rename_workspace",
     {
       title: "Rename workspace",
-      description: "Rename a workspace by setting its user-visible title.",
+      description: "Rename a workspace.",
       inputSchema: {
         workspaceId: z
           .string()
@@ -3955,8 +3963,7 @@ function createToolCatalog(
     "start_workspace_script",
     {
       title: "Start workspace script",
-      description:
-        "Start one configured workspace script through Vorteo's managed workspace-script launcher.",
+      description: "Start one configured workspace script.",
       inputSchema: {
         workspaceId: z.string().describe("Workspace ID of the script."),
         scriptName: z.string().min(1).describe("Script name in vorteo.json."),
@@ -3982,7 +3989,7 @@ function createToolCatalog(
     "stop_workspace_script",
     {
       title: "Stop workspace script",
-      description: "Stop a running workspace script through its supervised terminal lifecycle.",
+      description: "Stop a running workspace script.",
       inputSchema: {
         workspaceId: z.string().describe("Workspace ID of the script."),
         scriptName: z.string().min(1).describe("Script name in vorteo.json."),

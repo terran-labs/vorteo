@@ -12,11 +12,14 @@ import { EditingTextInput } from "@/components/ui/text-input";
 import { MaintenanceNotice } from "./maintenance-notice";
 import { settingsStyles } from "@/styles/settings";
 import { toErrorMessage } from "@/utils/error-messages";
+import {
+  maintenanceClient,
+  maintenanceUpdates,
+  refreshCoordinatorSetup,
+} from "./coordinator-setup-status";
 import { readExecutionInstallation } from "./policy";
 import { startPolling } from "@/runtime/polling";
 
-import { MaintenanceClient } from "./maintenance-client";
-import { BootstrapPanelModel } from "./bootstrap-model";
 import { BootstrapReview, BootstrapBanner } from "./bootstrap-panel";
 
 type Status = z.infer<typeof CoordinatorMaintenanceStatusSchema>;
@@ -33,16 +36,10 @@ export function MaintenanceProvisioning({ banner = false }: { banner?: boolean }
   const [error, setError] = useState<string | null>(null);
   const eligible = isWeb && installation?.origin === window.location.origin;
   const client = useMemo(
-    () =>
-      installationId
-        ? new MaintenanceClient(installationId, {
-            fetch: (url, init) => fetch(url, init),
-            now: Date.now,
-          })
-        : null,
+    () => (installationId ? maintenanceClient(installationId) : null),
     [installationId],
   );
-  const model = useMemo(() => new BootstrapPanelModel(() => client), [client]);
+  const model = maintenanceUpdates;
   const refresh = useCallback(async () => {
     if (!eligible || !client) return;
     const next = await client.status();
@@ -72,6 +69,7 @@ export function MaintenanceProvisioning({ banner = false }: { banner?: boolean }
       if (!client) return;
       await client.provision(proposal.admissionSha256, ownerPassword);
       await refresh();
+      void refreshCoordinatorSetup();
     } catch (failure) {
       setError(toErrorMessage(failure));
     } finally {

@@ -92,9 +92,9 @@ export class AgentDirectoryReplica {
       serverId: this.serverId,
       agent: normalizeAgentSnapshot(payload, this.serverId),
     });
-    // Adoption, reopen, queued messages, provider subagent counts and what the Host says for the
-    // thread's starter can change without changing the activity time. Keep the newer directory
-    // fields and still apply timeline details.
+    // Adoption, reopen, queued messages, provider subagent counts, what the Host says for the
+    // thread's starter and leaving the live list can change without changing the activity time.
+    // Keep the newer directory fields and still apply timeline details.
     const preserveLiveDirectoryFields =
       existing?.updatedAt.getTime() === timelineAgent.updatedAt.getTime() &&
       token.directoryRevision !== this.directoryRevisions.get(token.agentId);
@@ -111,6 +111,9 @@ export class AgentDirectoryReplica {
         ? existing?.activeProviderSubagentCount
         : timelineAgent.activeProviderSubagentCount,
       ...starterFacts((preserveLiveDirectoryFields && existing) || timelineAgent),
+      finishedHelperSince: preserveLiveDirectoryFields
+        ? existing?.finishedHelperSince
+        : timelineAgent.finishedHelperSince,
     };
     const accepted = this.storeProjection.accept(normalized);
     this.members.add(accepted.id);

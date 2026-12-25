@@ -10,6 +10,7 @@ import {
   QueueSnapshotSchema as SnapshotSchema,
   QueueOperationSchema as OperationSchema,
   QUEUE_EDIT_HOLD_EXPIRED_CODE,
+  QUEUE_PICKUP_RECEIPT_LIMIT,
   type QueueEditHoldOperation,
   type QueueOperation,
   type QueueSnapshot,
@@ -40,6 +41,8 @@ const RecordSchema = z.object({
     QueueAcceptedMessageSchema.extend({
       restoreMissing: z.boolean().optional(),
       clientMessageId: z.string().optional(),
+      /** Taken by the agent mid-turn: the provider holds no echo of it to join. */
+      takenInTurn: z.boolean().optional(),
     }),
   ),
   providerMessageIds: z.array(z.object({ messageId: IdSchema, providerMessageId: z.string() })),
@@ -115,6 +118,109 @@ export interface QueueMutationOptions {
    * that is used again then never matches a saved operation on its earlier message.
    */
   revisionFromQueue?: boolean;
+  /** The owner's app wrote this enqueue or edit. Review shows only what stays the owner's words. */
+  composed?: boolean;
+  /** The account the thread runs on now; turning queue review on ties it to this account. */
+  reviewScope?: QueueReviewScope;
+}
+
+/** The account queue review is tied to. */
+export interface QueueReviewScope {
+  provider: string;
+  profileId?: string;
+}
+
+/** What a review or pickup is checked against: the thread's account now and its running turn. */
+export interface QueueReviewGate extends QueueReviewScope {
+  turnId: string | null;
+}
+
+/** The most excerpts one review returns, and the most characters of each message it shows. */
+export const REVIEW_EXCERPT_LIMIT = 20;
+export const REVIEW_EXCERPT_CHARS = 400;
+/**
+ * The longest message the agent may take, in UTF-8 bytes. A provider may cut a longer tool result,
+ * and the message would count as received though the agent saw only part. The smallest known limit
+ * is Codex's 10,000 tokens, about 40,000 bytes; this stays far below it for the ones not published.
+ */
+export const PICKUP_BYTE_LIMIT = 8000;
+const TOO_LONG_TO_TAKE =
+  "Too long to take into a turn. It stays queued and is sent whole in its turn.";
+
+export interface QueueReviewExcerpt {
+  id: string;
+  /** One-based place in the queue, counting every waiting message. */
+  position: number;
+  createdAt: string;
+  excerpt: string;
+  /** Characters in the whole message; more than the excerpt when it was cut. */
+  length: number;
+  /** Why this message can be read here but not taken. */
+  notTakeable?: string;
+}
+
+export type QueueReviewResult =
+  | { available: false; reason: string }
+  | {
+      available: true;
+      messages: QueueReviewExcerpt[];
+      /** Reviewable messages beyond the ones shown. */
+      more: number;
+      /** Waiting messages that review does not show. */
+      withheld: number;
+      /** Set when showing an excerpt changed the saved queue. */
+      snapshot: QueueSnapshot | null;
+    };
+
+/** Why the queue as a whole cannot be reviewed now, or null when it can. */
+export function reviewUnavailable(
+  record: Pick<QueueRecord, "snapshot" | "restartContinuation">,
+  gate: QueueReviewGate,
+): string | null {
+  const { snapshot } = record;
+  const review = snapshot.review;
+  if (!review?.enabled) return "Queue review is off for this thread.";
+  if (review.provider !== gate.provider || (review.profileId ?? null) !== (gate.profileId ?? null))
+    return "Queue review was turned on for a different account. The owner must turn it on again for this one.";
+  if (record.restartContinuation?.phase === "held")
+    return "The queue is held for an installation restart.";
+  if (snapshot.pendingProfileSwitch)
+    return "A profile switch is waiting, so queued messages stay for the next account.";
+  if (snapshot.paused) return "The owner paused the queue.";
+  // Send now stops the running turn to start its own.
+  if (snapshot.items.some((item) => item.sendNow))
+    return "The owner is sending a message now, which ends this turn.";
+  if (gate.turnId === null)
+    return "No turn is running. Queued messages are delivered in order when the thread is idle.";
+  return null;
+}
+
+/**
+ * Whether review may show this message. Only plain text the owner typed qualifies: a message
+ * with files or context cannot be handed over as text, and one from another source has no
+ * record of who wrote it. A provider runs a slash command only when it is sent as a message.
+ */
+export function reviewable(item: QueueItem, now: number): boolean {
+  return (
+    item.review?.composed === true &&
+    item.review.private !== true &&
+    item.delivery.status === "queued" &&
+    !item.sendNow &&
+    !activeEditHold(item, now) &&
+    item.attachments.length === 0 &&
+    (item.context?.length ?? 0) === 0 &&
+    item.text.trim().length > 0 &&
+    !item.text.trimStart().startsWith("/")
+  );
+}
+
+function tooLongToTake(item: QueueItem): boolean {
+  return Buffer.byteLength(item.text, "utf8") > PICKUP_BYTE_LIMIT;
+}
+
+function excerptOf(text: string): string {
+  const flat = text.trim();
+  return flat.length > REVIEW_EXCERPT_CHARS ? `${flat.slice(0, REVIEW_EXCERPT_CHARS - 1)}…` : flat;
 }
 
 // The daemon is the single writer. Each task's read/modify/commit belongs in this
@@ -525,6 +631,120 @@ export class MessageQueueStore {
       record.snapshot.revision += 1;
       await this.commit(record);
       return record.snapshot;
+    });
+  }
+
+  /**
+   * Shows the agent bounded excerpts of the messages it may take into its running turn, and
+   * records which revision of each it saw. Nothing is delivered or reordered.
+   */
+  reviewQueue(agentId: string, gate: QueueReviewGate): Promise<QueueReviewResult> {
+    return this.serial(agentId, async () => {
+      const record = await this.load(agentId);
+      const reason = reviewUnavailable(record, gate);
+      if (reason) return { available: false, reason };
+      const now = this.now();
+      const messages: QueueReviewExcerpt[] = [];
+      let eligible = 0;
+      let changed = false;
+      record.snapshot.items.forEach((item, index) => {
+        if (!reviewable(item, now)) return;
+        eligible += 1;
+        if (messages.length >= REVIEW_EXCERPT_LIMIT) return;
+        messages.push({
+          id: item.id,
+          position: index + 1,
+          createdAt: item.createdAt,
+          excerpt: excerptOf(item.text),
+          length: item.text.length,
+          ...(tooLongToTake(item) ? { notTakeable: TOO_LONG_TO_TAKE } : {}),
+        });
+        if (item.review?.previewedRevision !== item.revision) {
+          item.review = { ...item.review, previewedRevision: item.revision };
+          changed = true;
+        }
+      });
+      // Like an edit hold, a preview changes no content, so no revision moves.
+      if (changed) await this.commit(record);
+      return {
+        available: true,
+        messages,
+        more: eligible - messages.length,
+        withheld: record.snapshot.items.length - eligible,
+        snapshot: changed ? record.snapshot : null,
+      };
+    });
+  }
+
+  /**
+   * Takes one reviewed message out of the queue into the running turn and records it as
+   * received, with the agent's reason. Every other message keeps its place. The message must
+   * be the revision the agent was last shown, so an edit made since is never taken unseen.
+   */
+  pickup(
+    agentId: string,
+    input: { messageId: string; reason: string; gate: QueueReviewGate; heldBack?: () => boolean },
+  ): Promise<{ item: QueueItem; snapshot: QueueSnapshot }> {
+    const reason = input.reason.trim().slice(0, 500);
+    return this.serial(agentId, async () => {
+      const record = await this.load(agentId);
+      const unavailable = reviewUnavailable(record, input.gate);
+      if (unavailable) throw new QueueStoreError("delivery_conflict", unavailable);
+      // Checked last, because a Stop can begin while this waits its turn. A message taken then
+      // would leave with a turn that never handles it.
+      if (input.heldBack?.())
+        throw new QueueStoreError(
+          "delivery_conflict",
+          "This turn is ending or the queue is being changed. The message stays in the queue.",
+        );
+      if (!reason)
+        throw new QueueStoreError("missing", "Give the reason this message belongs in this turn.");
+      const item = record.snapshot.items.find((candidate) => candidate.id === input.messageId);
+      if (!item) throw new QueueStoreError("missing", "The queued message no longer exists.");
+      if (!reviewable(item, this.now()))
+        throw new QueueStoreError(
+          "delivery_conflict",
+          "This message is not open to queue review. It stays in the queue.",
+        );
+      if (tooLongToTake(item)) throw new QueueStoreError("delivery_conflict", TOO_LONG_TO_TAKE);
+      if (item.review?.previewedRevision !== item.revision)
+        throw new QueueStoreError(
+          "revision_conflict",
+          "The queued message changed since it was reviewed. Review the queue again.",
+        );
+      const acceptedAt = new Date(this.now()).toISOString();
+      const taken: QueueItem = { ...item };
+      delete taken.editHold;
+      record.accepted.push({
+        messageId: item.id,
+        attemptId: `pickup-${randomUUID()}`,
+        turnId: input.gate.turnId,
+      });
+      record.submissions.push({
+        item: taken,
+        turnId: input.gate.turnId,
+        acceptedAt,
+        takenInTurn: true,
+      });
+      record.snapshot.items = record.snapshot.items.filter((entry) => entry.id !== item.id);
+      const review = record.snapshot.review ?? { enabled: true };
+      record.snapshot.review = {
+        ...review,
+        pickups: [
+          ...(review.pickups ?? []),
+          {
+            messageId: item.id,
+            excerpt: excerptOf(item.text),
+            reason,
+            acceptedAt,
+            turnId: input.gate.turnId,
+          },
+        ].slice(-QUEUE_PICKUP_RECEIPT_LIMIT),
+      };
+      record.snapshot.revision += 1;
+      await this.commit(record);
+      this.notifyAccepted(agentId, [taken]);
+      return { item: taken, snapshot: record.snapshot };
     });
   }
 
@@ -1019,6 +1239,10 @@ function apply(
     if (operation.paused) clearImmediateRequests(snapshot);
     return;
   }
+  if (operation.kind === "set_review") {
+    setReview(snapshot, operation, options?.reviewScope);
+    return;
+  }
   const item = snapshot.items.find((candidate) => candidate.id === operation.messageId);
   if (!item) throw new QueueStoreError("missing", "The queued message no longer exists.");
   if (item.revision !== operation.expectedRevision)
@@ -1039,6 +1263,13 @@ function apply(
     removeQueued(record, item, now, options?.recordRemoval === true);
     return;
   }
+  if (operation.kind === "set_private") {
+    // The revision moves, so an excerpt the agent already saw no longer lets it take the message.
+    item.review = { ...item.review, private: operation.private };
+    delete item.review.previewedRevision;
+    item.revision += 1;
+    return;
+  }
   if (operation.kind === "send_now") {
     // Sending the unedited text would lose the edit. The editor saves first, which releases it.
     if (activeEditHold(item, now))
@@ -1053,10 +1284,20 @@ function apply(
     snapshot.items = [item, ...snapshot.items.filter((entry) => entry.id !== item.id)];
     return;
   }
+  editContent(item, operation, options?.composed === true);
+}
+
+function editContent(
+  item: QueueItem,
+  operation: Extract<QueueOperation, { kind: "edit" }>,
+  byOwner: boolean,
+): void {
   assertContent(operation);
   item.text = operation.text;
   item.attachments = operation.attachments;
   item.context = operation.context;
+  // Words another client wrote are no longer the owner's own.
+  if (item.review && !byOwner) delete item.review.composed;
   // Submitting the edit releases its hold in the same commit.
   delete item.editHold;
   item.revision += 1;
@@ -1146,6 +1387,7 @@ function enqueue(
     revision: options?.revisionFromQueue ? snapshot.revision : 0,
     createdAt: new Date().toISOString(),
     delivery: { status: "queued" },
+    ...(options?.composed ? { review: { composed: true } } : {}),
   };
   if (options?.insertAtFront) {
     snapshot.items.splice(frontInsertIndex(snapshot.items), 0, created);
@@ -1153,6 +1395,34 @@ function enqueue(
     snapshot.items.push(created);
   }
   record.messageIds.push(operation.messageId);
+}
+
+function setReview(
+  snapshot: QueueSnapshot,
+  operation: Extract<QueueOperation, { kind: "set_review" }>,
+  scope: QueueReviewScope | undefined,
+): void {
+  if (snapshot.revision !== operation.expectedRevision)
+    throw new QueueStoreError(
+      "revision_conflict",
+      "The queue changed. Refresh before changing queue review.",
+    );
+  const pickups = snapshot.review?.pickups;
+  if (!operation.enabled) {
+    snapshot.review = { enabled: false, ...(pickups ? { pickups } : {}) };
+    return;
+  }
+  if (!scope)
+    throw new QueueStoreError(
+      "delivery_conflict",
+      "Open the thread before turning on queue review, so it can be tied to its account.",
+    );
+  snapshot.review = {
+    enabled: true,
+    provider: scope.provider,
+    ...(scope.profileId ? { profileId: scope.profileId } : {}),
+    ...(pickups ? { pickups } : {}),
+  };
 }
 
 function frontInsertIndex(items: readonly QueueItem[]): number {

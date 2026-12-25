@@ -8,6 +8,11 @@ import { HISTORY_SAMPLE_INTERVAL_MS } from "../../../services/quota-fetcher/serv
 import { ACCOUNT_READING_MAX_AGE_MS } from "../../factory/project/account-choice.js";
 
 const LOW_REMAINING_PCT = 1;
+/**
+ * How far above its floor a connection must read before a thread that left it at the floor may
+ * return, so a reading that hovers around the floor never moves a thread back and forth.
+ */
+export const FLOOR_RETURN_MARGIN_PCT = 10;
 export const NATURAL_RESET_WAIT_MS = 15 * 60_000;
 const GOOGLE_READING_MAX_AGE_MS =
   ANTIGRAVITY_MIN_POLL_INTERVAL_MS + HISTORY_SAMPLE_INTERVAL_MS + ANTIGRAVITY_USAGE_TIMEOUT_MS;
@@ -54,6 +59,17 @@ export interface RowFacts {
   } | null;
   /** An active recorded stop or hold scoped to this thread's model. */
   readonly stop: { readonly resetsAt: string | null } | null;
+  /**
+   * The owner's floor for this connection: the percent left at or below which automatic work
+   * stops using it. Absent: the connection is used until it is about to run out (1% left).
+   */
+  readonly floorPct?: number;
+  /**
+   * The floor is where threads move on, not a reserve: once no connection in the order has
+   * room, what is left under it is used up. Only the last connection of its provider family in
+   * the owner's order keeps its floor back, so this is absent there.
+   */
+  readonly floorYields?: true;
 }
 
 export interface ThreadAtBoundary {
@@ -88,6 +104,13 @@ export type Capacity =
   | {
       readonly kind: "limited";
       readonly exhausted: boolean;
+      /**
+       * A reading at or below the owner's floor limits the connection, and its provider has not
+       * refused it: what is left is kept back from automatic work.
+       */
+      readonly atFloor?: true;
+      /** At a floor that yields (RowFacts.floorYields): usable once nothing has room. */
+      readonly spendable?: true;
       readonly binding: Binding | null;
       readonly resetAtMs: number | null;
     };
@@ -123,6 +146,11 @@ export type MoveDecision =
       readonly billing?: true;
       /** For a billing wait, what that reading shows. */
       readonly cause?: "plan" | "extra-usage";
+      /**
+       * The thread's connection is at the owner's floor, not out, and no other account can take
+       * the thread: turns Vorteo starts by itself wait; the owner's own message still goes out.
+       */
+      readonly floorPct?: number;
     };
 
 interface MoveInput {
@@ -162,8 +190,7 @@ export function decideMove({ order, rows, thread, nowMs }: MoveInput): MoveDecis
   if (!here.ready) return { kind: "stay", reason: "unmeasured" };
   const current = capacityOf(here, nowMs);
   if (current.kind !== "limited") return { kind: "stay", reason: current.kind };
-  if (thread.movesBeforeRefusal === false && here.stop === null)
-    return { kind: "stay", reason: "not-refused" };
+  if (waitsForRefusal(thread, here, current)) return { kind: "stay", reason: "not-refused" };
   if (current.resetAtMs !== null && current.resetAtMs - nowMs <= NATURAL_RESET_WAIT_MS)
     return { kind: "stay", reason: "resets-soon" };
 
@@ -176,8 +203,85 @@ export function decideMove({ order, rows, thread, nowMs }: MoveInput): MoveDecis
       from: current,
       nowMs,
     });
+  return (
+    spendYieldingFloor({ ordered, thread, here, fromRow, current, nowMs }) ??
+    withoutDestination(here, current, next.earliestReset)
+  );
+}
+
+/**
+ * Nothing has room. What a floor that yields held back is used now, in the owner's order: the
+ * thread stays on its own connection when that is the first such one, or moves to it. Null when
+ * no connection is under such a floor.
+ */
+function spendYieldingFloor(input: {
+  ordered: readonly (RowFacts | undefined)[];
+  thread: ThreadAtBoundary;
+  here: RowFacts;
+  fromRow: number;
+  current: Extract<Capacity, { kind: "limited" }>;
+  nowMs: number;
+}): MoveDecision | null {
+  const { ordered, thread, here, fromRow, current, nowMs } = input;
+  const spend = firstSpendable(ordered, thread, nowMs);
+  if (!spend || thread.model === null) return null;
+  if (spend.row === here) return { kind: "stay", reason: "no-room" };
+  return moveTo(spend, {
+    fromRow,
+    model: thread.model,
+    why: current.exhausted ? "out" : "below",
+    from: current,
+    nowMs,
+  });
+}
+
+/**
+ * The first connection in the order, the thread's own included, that is under a floor that
+ * yields and not out. A thread that left such a connection at its floor may come back to use it
+ * up: the wait recorded when it left guards against a connection that ran out, and this reading
+ * shows it has not.
+ */
+function firstSpendable(
+  ordered: readonly (RowFacts | undefined)[],
+  thread: ThreadAtBoundary,
+  nowMs: number,
+): { readonly row: RowFacts; readonly toRow: number } | null {
+  for (const [toRow, row] of ordered.entries()) {
+    if (!row) continue;
+    const own = row.providerId === thread.providerId;
+    if (!own && (thread.model === null || !eligibleDestination(row, thread, thread.model)))
+      continue;
+    const capacity = capacityOf(row, nowMs);
+    if (capacity.kind === "limited" && capacity.spendable) return { row, toRow };
+  }
+  return null;
+}
+
+/**
+ * A family whose move starts a new session waits for its provider's refusal. A floor is the
+ * owner's instruction to move on a reading, in every family, so a reading at it is enough.
+ */
+function waitsForRefusal(
+  thread: ThreadAtBoundary,
+  here: RowFacts,
+  current: Extract<Capacity, { kind: "limited" }>,
+): boolean {
+  const floorReading = here.floorPct !== undefined && current.binding !== null;
+  return thread.movesBeforeRefusal === false && here.stop === null && !floorReading;
+}
+
+/** What a limited thread does when no account in the order takes it. */
+function withoutDestination(
+  here: RowFacts,
+  current: Extract<Capacity, { kind: "limited" }>,
+  earliestReset: number,
+): MoveDecision {
+  const earliestResetAt = isoTime(earliestReset);
+  // At its floor, not out: what is left is kept back, so turns Vorteo starts wait here.
+  if (current.atFloor && here.floorPct !== undefined)
+    return { kind: "wait", earliestResetAt, floorPct: here.floorPct };
   if (!current.exhausted) return { kind: "stay", reason: "no-room" };
-  return { kind: "wait", earliestResetAt: isoTime(next.earliestReset) };
+  return { kind: "wait", earliestResetAt };
 }
 
 type Destination =
@@ -240,9 +344,39 @@ export function eligibleDestination(
   );
 }
 
+/**
+ * Windows that never limit a connection with a floor: Codex's code review allowance is no limit
+ * on the thread's own turns, and used up it would otherwise hide the floor behind "out".
+ */
+const WINDOWS_WITHOUT_FLOOR: ReadonlySet<string> = new Set(["code_review"]);
+
+/**
+ * The percent left at or below which this window stops automatic work on the connection: the
+ * owner's floor where one is set, otherwise the 1% every connection has. The floor is compared
+ * with every window that limits the model, the five-hour one as well as the weekly one; to judge
+ * the weekly window alone, return LOW_REMAINING_PCT here for every other window.
+ */
+function lowMark(row: RowFacts, _window: Binding): number {
+  return Math.max(row.floorPct ?? LOW_REMAINING_PCT, LOW_REMAINING_PCT);
+}
+
+/**
+ * The connection is at the owner's floor: a window the floor applies to limits it with something
+ * still left, and its provider has not refused it. From the floor down to the last percent what
+ * is left is kept back; at 0, or after a refusal, the connection is out as without a floor.
+ */
+function heldAtFloor(row: RowFacts, binding: Binding | null): boolean {
+  if (row.floorPct === undefined || row.stop !== null || binding === null) return false;
+  return binding.remainingPct > 0;
+}
+
 export function capacityOf(row: RowFacts, nowMs: number): Capacity {
   const windows = measuredWindows(row.usage, nowMs, row.providerType);
-  const limits = windows.filter(({ remainingPct }) => remainingPct <= LOW_REMAINING_PCT);
+  const limits = windows.filter(
+    (window) =>
+      window.remainingPct <= lowMark(row, window) &&
+      !(row.floorPct !== undefined && WINDOWS_WITHOUT_FLOOR.has(window.windowId)),
+  );
   const binding = limits.reduce<Binding | null>(
     (current, window) =>
       current === null || window.remainingPct < current.remainingPct ? window : current,
@@ -254,6 +388,8 @@ export function capacityOf(row: RowFacts, nowMs: number): Capacity {
     return {
       kind: "limited",
       exhausted: row.stop !== null || binding?.remainingPct === 0,
+      ...(heldAtFloor(row, binding) ? { atFloor: true as const } : {}),
+      ...(heldAtFloor(row, binding) && row.floorYields ? { spendable: true as const } : {}),
       binding,
       resetAtMs: latestKnownReset(resets, nowMs),
     };

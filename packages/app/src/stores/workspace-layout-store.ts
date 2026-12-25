@@ -815,6 +815,26 @@ function isTargetOpenAsTab(layout: WorkspaceLayout | undefined, target: Workspac
   return collectAllTabs(layout.root).some((tab) => panelResourceKey(tab.target) === resourceKey);
 }
 
+/** True too until the tabs of the last visit were read, since nobody can say yet. */
+export function isAgentOpenInTab(serverId: string, agentId: string): boolean {
+  if (!useWorkspaceLayoutStore.persist.hasHydrated()) return true;
+  const { layoutByWorkspace, sheetsByWorkspace } = useWorkspaceLayoutStore.getState();
+  const showsIt = (workspaceKey: string, { target }: WorkspaceTab) =>
+    target.kind === "agent" &&
+    target.agentId === agentId &&
+    (target.environment
+      ? target.environment.serverId === serverId
+      : workspaceKey.startsWith(`${serverId}:`));
+  return (
+    Object.entries(layoutByWorkspace).some(([key, layout]) =>
+      collectAllTabs(layout.root).some((tab) => showsIt(key, tab)),
+    ) ||
+    Object.entries(sheetsByWorkspace).some(([key, sheets]) =>
+      sheets?.some(({ tab }) => showsIt(key, tab)),
+    )
+  );
+}
+
 function resolveSheetPolicy(
   state: Pick<WorkspaceLayoutStore, "layoutMode" | "layoutByWorkspace">,
   workspaceKey: string,

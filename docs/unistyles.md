@@ -369,6 +369,14 @@ colors. Keep this patch until upstream reads the scheme through separate lists.
 The desktop browser E2E checks both transition directions in an isolated Electron
 process, because Playwright's focus emulation prevents real hidden-page behavior.
 
+Two hunks keep numbers right after a text size change. `deepMergeObjects` joins the
+`uni__dependencies` lists of combined styles as a list; the stock merge turned them
+into an object, so the element never subscribed to theme updates. A class that reads
+the theme is named by its source style as well as its values. Styles that hold equal
+numbers under one theme can need different ones after a change, so they must not share
+a class. Do not put a change counter in the class name instead: classes without a ref
+are never released, so each change would leave rules and listeners behind.
+
 Register every dependency patch in `scripts/postinstall-patches.mjs`. A file in
 `patches/` is inert unless that script knows which installed package activates
 it.

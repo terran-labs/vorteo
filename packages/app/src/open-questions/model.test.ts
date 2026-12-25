@@ -1,6 +1,7 @@
 import type { AgentQuestion } from "@getpaseo/protocol/agent-questions";
 import { expect, test } from "vitest";
 import {
+  answerWhereabouts,
   openBoxContent,
   answeredFrom,
   blockedTasks,
@@ -64,6 +65,25 @@ test("workspace count sums open questions across active threads only", () => {
     { id: "legacy", workspaceId: "w", archivedAt: null },
   ];
   expect(workspaceOpenQuestionCount(agents, "w", new Set(["pending"]))).toBe(2);
+});
+
+test("an answer is called waiting only while the Host says so, and held only by a stopped thread", () => {
+  const since = "2026-10-18T10:05:00.000Z";
+  const held = { answerDelivery: { state: "not_running", since, reason: "from_a_newer_host" } };
+  expect(answerWhereabouts(held, true)?.heldSince).toBe(since);
+  // The thread has it, whatever an older copy said.
+  expect(answerWhereabouts({ ...held, answerDeliveredAt: since }, true)?.heldSince).toBeUndefined();
+  const unknown = answerWhereabouts(
+    { answerDelivery: { state: "from_a_newer_host", since } },
+    true,
+  );
+  expect(unknown).not.toBeNull();
+  expect(unknown?.heldSince).toBeUndefined();
+  // Unmarked by a Host that marks waiting answers, it may have been discarded or delivered.
+  expect(answerWhereabouts({}, true)).toBeNull();
+  expect(answerWhereabouts({}, false)).not.toBeNull();
+  // Before the Host's details load, a question kept from an earlier visit proves nothing.
+  expect(answerWhereabouts({}, null)).toBeNull();
 });
 
 test("answered rows name the interface that answered", () => {
