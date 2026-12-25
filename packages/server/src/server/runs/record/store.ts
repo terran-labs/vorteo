@@ -252,7 +252,7 @@ async function withFile<T>(
   }
 }
 
-async function syncDirectory(directory: string): Promise<void> {
+export async function syncDirectory(directory: string): Promise<void> {
   // Windows does not support opening directories for fsync.
   if (process.platform === "win32") return;
   await withFile(directory, "r", (handle) => handle.sync());

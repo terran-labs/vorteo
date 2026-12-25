@@ -489,17 +489,29 @@ export function createReleaseUpgradeRuntime(input: {
   const directOutcome = (upgradeId: string) =>
     path.join(upgradeDirectory, upgradeId, "host-release.json");
 
-  /** Starts the engine's Host release build detached, so it survives this coordinator. */
   /**
-   * Whether the source checkout's installer engine can build the Host release without
-   * restarting the Host. Its parser refuses unknown options before writing an outcome, so
-   * an older engine given the option would leave the upgrade waiting.
+   * The installer engine an interface upgrade runs: the one this installation's releases carry.
+   * The source checkout only fetches release commits and never checks them out, so its engine
+   * can be weeks old. It serves only an installation whose releases have none.
+   */
+  function upgradeEngine(sourceDirectory: string): string {
+    try {
+      return releaseEngine();
+    } catch {
+      return path.join(sourceDirectory, INSTALLER_ENGINE);
+    }
+  }
+
+  /**
+   * Whether that engine can build the Host release without restarting the Host. Its parser
+   * refuses unknown options before writing an outcome, so an older engine given the option
+   * would leave the upgrade waiting.
    */
   function engineBuildsOnly(): boolean {
     const deployment = config.deployment;
     if (!deployment || !directHostUpgrades(config)) return false;
     try {
-      return readFileSync(path.join(deployment.sourceDirectory, INSTALLER_ENGINE), "utf8").includes(
+      return readFileSync(upgradeEngine(deployment.sourceDirectory), "utf8").includes(
         '"build-only"',
       );
     } catch {
@@ -510,6 +522,7 @@ export function createReleaseUpgradeRuntime(input: {
   const hostBuildOutcome = (upgradeId: string) =>
     path.join(upgradeDirectory, upgradeId, "host-build.json");
 
+  /** Starts the engine's Host release build detached, so it survives this coordinator. */
   function launchHostBuild(upgrade: UpgradeJob): void {
     const deployment = config.deployment;
     if (!deployment) throw new Error("The installation deployment is unknown");
@@ -519,7 +532,7 @@ export function createReleaseUpgradeRuntime(input: {
     spawnDetached(
       hostNode,
       [
-        path.join(deployment.sourceDirectory, INSTALLER_ENGINE),
+        upgradeEngine(deployment.sourceDirectory),
         "host-release",
         "--build-only",
         "--root",
@@ -542,7 +555,7 @@ export function createReleaseUpgradeRuntime(input: {
       await startHostInstaller(
         hostNode,
         [
-          path.join(deployment.sourceDirectory, INSTALLER_ENGINE),
+          upgradeEngine(deployment.sourceDirectory),
           "host-release",
           "--root",
           deployment.installRoot,
@@ -558,7 +571,7 @@ export function createReleaseUpgradeRuntime(input: {
   }
 
   /** The installer engine in the coordinator's own release, else in the Host's. */
-  function adoptionEngine(): string {
+  function releaseEngine(): string {
     const releases: string[] = [];
     try {
       releases.push(releaseOfEntrypoint(entrypoint));
@@ -583,7 +596,7 @@ export function createReleaseUpgradeRuntime(input: {
   /** dev-release.mjs beside the installer engine this coordinator would run, if it has one. */
   function devReleaseTool(): string | null {
     try {
-      const tool = path.join(path.dirname(adoptionEngine()), "dev-release.mjs");
+      const tool = path.join(path.dirname(releaseEngine()), "dev-release.mjs");
       return existsSync(tool) ? tool : null;
     } catch {
       return null;
@@ -697,7 +710,7 @@ export function createReleaseUpgradeRuntime(input: {
     spawnDetached(
       hostNode,
       [
-        adoptionEngine(),
+        releaseEngine(),
         "adopt",
         "--root",
         installationRootOf(configFile, config.public.installationId) ?? path.dirname(configFile),

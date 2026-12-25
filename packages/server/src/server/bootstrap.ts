@@ -18,6 +18,7 @@ import { createProseQuestionExtractor } from "./agent/questions/prose-extractor.
 import { readQuestionExtractionFile } from "./agent/questions/extraction-file.js";
 import { readBypassApprovalsFile } from "./agent/providers/claude/bypass-approvals.js";
 import { BlockedTaskReviewService } from "./agent/task-checklist/review-service.js";
+import { QuestionDefaultTimes } from "./agent/questions/default-time.js";
 import { ChecklistWakeService } from "./agent/task-checklist/wake-service.js";
 import { AccountQuotaGate } from "./agent/usage-limit/account-quota-gate.js";
 import { SignedOutAccounts, SignedOutAlerts } from "./agent/sign-in/signed-out-accounts.js";
@@ -2474,6 +2475,10 @@ export async function createPaseoDaemon(
   notifyScheduleQuotaRecovered = (provider) => scheduleService.notifyQuotaRecovered(provider);
   let checklistMonitoring = false;
   const checklistReady = () => checklistMonitoring && !agentManager.isRestartDraining();
+  const captureFactoryAuthority = async () => {
+    if (!projectFactoryService) throw new Error("Factory pause authority is unavailable");
+    return projectFactoryService.captureWakeAuthority();
+  };
   const checklistWakes = new ChecklistWakeService({
     agentManager,
     agentStorage,
@@ -2496,14 +2501,18 @@ export async function createPaseoDaemon(
         };
       },
     },
-    captureFactoryAuthority: async () => {
-      if (!projectFactoryService) throw new Error("Factory pause authority is unavailable");
-      return projectFactoryService.captureWakeAuthority();
-    },
+    captureFactoryAuthority,
   });
   agentManager.setChecklistWakeConditionsReadiness(checklistReady);
   const monitorAvailable = checklistWakes.isMonitoring.bind(checklistWakes);
   agentManager.setChecklistWakeMonitorAvailability(monitorAvailable);
+  const questionDefaultTimes = new QuestionDefaultTimes({
+    agentManager,
+    agentStorage,
+    logger,
+    serverId,
+    captureFactoryAuthority,
+  });
   const blockedTaskReviews = new BlockedTaskReviewService({
     monitorAvailable,
     agentManager,
@@ -3638,6 +3647,7 @@ export async function createPaseoDaemon(
       scriptHealthMonitor.start();
       if (!dashboardStopRequested) dashboard.start();
       blockedTaskReviews.start();
+      questionDefaultTimes.start();
       usageLimitResumes.start();
       // After listening, so the first system agents never delay startup.
       void systemSeeded.then(activateSystemAgents);
@@ -3647,6 +3657,7 @@ export async function createPaseoDaemon(
       checklistWakes.stop();
       await closeGraphRuns();
       blockedTaskReviews.stop();
+      questionDefaultTimes.stop();
       usageLimitResumes.stop();
       idleSessionRelease.stop();
       localCredential = null;
@@ -3710,6 +3721,7 @@ export async function createPaseoDaemon(
     checklistWakes.stop();
     await closeGraphRuns();
     blockedTaskReviews.stop();
+    questionDefaultTimes.stop();
     usageLimitResumes.stop();
     quotaPreflight.stop();
     // Close ingress before waiting for metadata processes or other teardown.

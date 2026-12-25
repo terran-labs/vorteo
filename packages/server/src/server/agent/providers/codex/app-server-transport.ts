@@ -252,6 +252,12 @@ export class CodexAppServerClient {
       }
     });
 
+    // A child that closed its input fails a write asynchronously, and an unheard stream error would
+    // end the Host. The exit handler below rejects the pending requests.
+    child.stdin.on("error", (error: NodeJS.ErrnoException) => {
+      this.logger.debug({ code: error.code }, "Codex app-server closed its input");
+    });
+
     child.on("error", (err) => {
       this.logger.error({ err }, "Codex app-server child process error");
       this.handleUnexpectedTermination(

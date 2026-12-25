@@ -706,6 +706,16 @@ describe("projectAgentSnapshotSummary", () => {
           askedBy: "agent-1",
         },
         {
+          id: "q-postponed",
+          question: "Which signing key?",
+          why: "Needed for the release",
+          recommendedDefault: "the current one",
+          status: "open",
+          askedAt: "2026-11-30T00:01:30.000Z",
+          askedBy: "agent-1",
+          postponedAt: "2026-11-30T00:02:00.000Z",
+        },
+        {
           id: "q-answered",
           question: "Earlier choice?",
           why: "Resolved",
@@ -761,7 +771,11 @@ describe("projectAgentSnapshotSummary", () => {
 
     expect(summary.backgroundWork).toEqual(agent.backgroundWork);
     expect("journal" in summary).toBe(false);
-    expect(summary.questions?.map((q) => q.id)).toEqual(["q-open"]);
+    // A postponed question stays listed, with its mark, so every client can file it apart.
+    expect(summary.questions?.map((q) => [q.id, q.postponedAt])).toEqual([
+      ["q-open", undefined],
+      ["q-postponed", "2026-11-30T00:02:00.000Z"],
+    ]);
     expect(summary.tasks).toEqual([
       {
         id: "t-1",
@@ -782,7 +796,7 @@ describe("projectAgentSnapshotSummary", () => {
 
     // Input snapshot remains untouched.
     expect(full.journal).toHaveLength(1);
-    expect(full.questions).toHaveLength(2);
+    expect(full.questions).toHaveLength(3);
     expect(full.tasks?.[0]?.description).toContain("Long description");
     expect(full.persistence?.metadata).toMatchObject({
       systemPrompt: "Huge system prompt",

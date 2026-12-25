@@ -3,12 +3,13 @@ import { realpath } from "node:fs/promises";
 import path from "node:path";
 
 import type { GraphRunDetail, GraphRunSummary } from "@getpaseo/protocol/graph-runs";
+import type { GraphStatistics, GraphSummary } from "@getpaseo/protocol/graphs";
 
 import { GRAPH_RUN_LABEL, GRAPH_TICKET_LABEL, ticketOfLabel } from "./daemon/labels.js";
 import { decide, stepAt, type FinishVerdict } from "./engine/decide.js";
 import { createRunDriver, stopsOwed, type RunDriver } from "./engine/driver.js";
 import type { SavedGraph } from "./graph/schema.js";
-import { createGraphStore, type SaveVerdict } from "./graph/store.js";
+import { createGraphStore, type GraphStore, type SaveVerdict } from "./graph/store.js";
 import {
   plannedFileSchema,
   whyTooManyPlannedFiles,
@@ -41,6 +42,7 @@ import { createRunLocks, type RunClaim } from "./locks/run-locks.js";
 import { createNoOverlapCheck, type OverlapCheck } from "./locks/overlap.js";
 import type { WorkClaims } from "./locks/work-claims.js";
 import type { WorkItem } from "./locks/work-item.js";
+import { countRuns } from "./view/graph-statistics.js";
 import {
   damagedRun,
   detailOfRun,
@@ -191,6 +193,12 @@ export type StepFinishVerdict =
 
 export interface RunService {
   saveGraph(draft: unknown): Promise<SaveVerdict>;
+  /** The saved graphs themselves, for the owner's app. */
+  readonly graphs: GraphStore;
+  /** Told of every new version of a graph, whoever saved it. Returns a way to stop listening. */
+  onGraphSaved(listener: (graph: GraphSummary) => void): () => void;
+  /** Counted from the records of its runs each time. Nothing about it is stored. */
+  graphStatistics(graphId: string): Promise<GraphStatistics>;
   startRun(input: StartRunInput): Promise<StartRunVerdict>;
   /** Null when the caller did not start the run and does no step of it. */
   viewRun(runId: string, caller: StepThread): Promise<RunView | null>;
@@ -331,7 +339,14 @@ export function createRunService(options: RunServiceOptions): RunService {
   const changed = (runId: string): void => {
     for (const listener of listeners) listener(runId);
   };
-  const graphs = createGraphStore({ home, actions: options.actions });
+  const graphListeners = new Set<(graph: GraphSummary) => void>();
+  const graphs = createGraphStore({
+    home,
+    actions: options.actions,
+    onSaved(graph) {
+      for (const listener of graphListeners) listener(graph);
+    },
+  });
   const recordStore = createRunRecordStore({ home, now });
   /** Every move goes through here, so whoever shows a run hears of each one. */
   const records: RunRecordStore = {
@@ -645,6 +660,25 @@ export function createRunService(options: RunServiceOptions): RunService {
   return {
     async saveGraph(draft) {
       return graphs.save(draft);
+    },
+
+    graphs,
+
+    onGraphSaved(listener) {
+      graphListeners.add(listener);
+      return () => graphListeners.delete(listener);
+    },
+
+    async graphStatistics(graphId) {
+      // Without a newest version that can be read, the steps come in the order they ran.
+      const newest = await graphs.latest(graphId).catch(() => null);
+      const count = countRuns(newest);
+      const { starts } = await records.listStarts();
+      // One at a time, as in the list, and none is kept once it is counted.
+      for (const start of starts) {
+        if (start.graph.id === graphId) count.add(await openToShow(start));
+      }
+      return count.total();
     },
 
     async startRun(input) {
