@@ -1,6 +1,6 @@
 ### Fixes
 
-- The composer's profile picker greys out a saved profile when no connected account offers its model or reasoning level. Before, you could pick one that could not start as saved. A profile with several models stays available while any account can run one of them.
+- The composer's profile picker greys out a saved profile when no connected account offers its model or reasoning level. Before, you could pick one whose saved settings no account could use. A profile with several models stays available while any account can run one of them.
 
 ## Maintenance review
 

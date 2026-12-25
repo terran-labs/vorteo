@@ -183,6 +183,21 @@ export interface UseAgentProfilePickerInput {
    */
   availableProviders: readonly string[];
   target: AgentProfileApplyTarget;
+  /** The folder a draft's thread will start in. A live thread uses its own. */
+  draftWorkingDir?: string;
+}
+
+/** The Host routes a launch with the thread's folder, whose own config can add models. */
+function useThreadFolder({ serverId, target, draftWorkingDir }: UseAgentProfilePickerInput) {
+  const agentCwd = useSessionStore((state) =>
+    target.kind === "agent"
+      ? (state.sessions[serverId ?? ""]?.agents.get(target.agentId)?.cwd ?? null)
+      : null,
+  );
+  const { entries: folderEntries } = useProvidersSnapshot(serverId, {
+    cwd: target.kind === "agent" ? agentCwd : draftWorkingDir,
+  });
+  return { agentCwd, folderEntries };
 }
 
 /**
@@ -228,11 +243,7 @@ export function useAgentProfilePicker(
   const supportsAfterTurn = useHostFeature(serverId, "agentProfileSwitchAfterTurn");
   const hostFullerRecord = useHostFeature(serverId, "agentProfileSwitchFullerRecord");
   const client = useSessionStore((state) => state.sessions[serverId ?? ""]?.client ?? null);
-  const agentCwd = useSessionStore((state) =>
-    target.kind === "agent"
-      ? (state.sessions[serverId ?? ""]?.agents.get(target.agentId)?.cwd ?? null)
-      : null,
-  );
+  const { agentCwd, folderEntries } = useThreadFolder(input);
   const projectPath =
     target.kind === "draft" ? target.controls.project?.iconWorkingDir || null : agentCwd;
   const toast = useToast();
@@ -518,7 +529,7 @@ export function useAgentProfilePicker(
           profile,
           available: availableProviders,
           providers: daemonConfig?.providers ?? {},
-          entries,
+          entries: folderEntries,
           useAccountOrder: canRouteExistingProfile,
         }),
         provider: profile.provider,
@@ -539,6 +550,7 @@ export function useAgentProfilePicker(
       applicableProfiles,
       availableProviders,
       entries,
+      folderEntries,
       formatFeatureCount,
       daemonConfig,
       canRouteExistingProfile,

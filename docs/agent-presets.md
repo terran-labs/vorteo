@@ -151,7 +151,7 @@ Vorteo has one product behavior. There is no Standard or Paseo mode switch. Lega
 
 The profile picker shows Environment, Account and Profile cards on desktop, with collapsible sections on mobile. Environment selection chooses where work runs. Profiles are installation-wide, and their availability controls provide explicit environment exclusions. Selecting a different environment in an existing chat opens a handoff review in the same project. Review the working directory before creating the successor. The source chat retains its history, paths, attachments and provider state. Profile editing and account connections remain in the shared Settings interface. Credentials and runtime capabilities remain environment-specific.
 
-The composer's Profiles tab lists every saved profile and greys out one that no connected account can run: each of its model lines names a model or reasoning level that no account of that line's type offers. Accounts whose model list is still loading do not count against it. Manage profiles says what is missing.
+The composer's Profiles tab lists every saved profile and greys out one that no connected account can run: each of its model lines names a model or reasoning level that no account of that line's type offers. Accounts whose model list is still loading do not count against it. Models that a provider reads from the thread's own folder count too. Manage profiles says what is missing.
 
 Check [implementation and deployment status](#implementation-and-deployment-status) before relying on the reserve policy below.
 
