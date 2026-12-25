@@ -5757,16 +5757,18 @@ describe("Claude automatic answers to removal prompts", () => {
   // The owner turned the delete check off for one thread: tool prompts are approved, no others.
   test("without the delete check, approves tool prompts, and still asks what only the owner decides", async () => {
     const id = "thread-1";
+    const logged: string[] = [];
     const open = async (threadId: string) => {
+      const mark = { threadId, at: "2026-12-24T00:00:00.000Z" };
       const session = await new ClaudeAgentClient({
-        logger: createTestLogger(),
+        logger: pino({ level: "info" }, { write: (line: string) => void logged.push(line) }),
         resolveBinary: async () => "/test/claude/bin",
       }).createSession(
         {
           provider: "claude",
           cwd: process.cwd(),
           modeId: "bypassPermissions",
-          deleteCheckOff: { threadId, at: "2026-12-24T00:00:00.000Z" },
+          deleteCheckOff: mark,
         },
         { agentId: id },
       );
@@ -5800,17 +5802,33 @@ describe("Claude automatic answers to removal prompts", () => {
             .catch(() => "closed"),
           new Promise((resolve) => setTimeout(() => resolve("asked"), 50)),
         ]);
-      return { session, internal, notes, ask };
+      return { session, internal, notes, ask, mark };
     };
     const rm = { command: "rm -rf /etc/example" };
-    const { session, internal, notes, ask } = await open(id);
+    const { session, internal, notes, ask, mark } = await open(id);
     const copied = await open("another-thread");
     try {
+      // The configuration alone never turns it off; only the manager's word does.
+      expect(await ask("Bash", rm)).toBe("asked");
+      await session.setDeleteCheckOff!(mark);
+      await copied.session.setDeleteCheckOff!(copied.mark);
       expect(await ask("Bash", rm)).toEqual({ behavior: "allow", updatedInput: rm });
       expect(notes).toHaveLength(1);
       expect(notes[0]).toContain(rm.command);
+      const lines = logged.filter((line) => line.includes("Approved without a delete check"));
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).not.toContain("/etc");
 
       expect(await ask("Bash", rm, { matchedAskRule: { source: "user" } })).toBe("asked");
+      // As Claude Code 2.1.356 sends them: an ask rule on a command has no reason, a hook its own.
+      for (const decisionReason of [
+        undefined,
+        "my guard wants a person",
+        "Your organization requires approval for this tool",
+        "A permission rule denies a command in this shell -c script",
+        "Dangerous rm operation of a kind not known yet: /etc",
+      ])
+        expect(await ask("Bash", rm, { decisionReason }), decisionReason).toBe("asked");
       expect(await ask("ExitPlanMode", { plan: "Tidy up" })).toBe("asked");
       expect(await ask("AskUserQuestion", { questions: [] })).toBe("asked");
       expect(await copied.ask("Bash", rm)).toBe("asked");
@@ -5818,6 +5836,7 @@ describe("Claude automatic answers to removal prompts", () => {
       // Another mode ends it, and a return to Bypass does not bring it back.
       internal.currentMode = "default";
       internal.endDeleteCheckOffOutsideBypass();
+      await expect(session.setDeleteCheckOff!(mark)).rejects.toThrow("only in Bypass mode");
       internal.currentMode = "bypassPermissions";
       expect(await ask("Bash", rm)).toBe("asked");
       expect(notes).toHaveLength(1);

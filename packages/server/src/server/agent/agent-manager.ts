@@ -239,7 +239,6 @@ import {
   type AgentRuntimeInfo,
   type ImportedTimelineEntry,
   type ImportableProviderSession,
-  type DeleteCheckOff,
   type ImportHoldLifted,
   type ImportHoldRefusal,
   type ListImportableSessionsOptions,
@@ -287,10 +286,13 @@ import {
   toStoredAgentRecord,
 } from "./agent-projections.js";
 import {
+  activeDeleteCheckOff,
   carryDeleteCheckOff,
   DELETE_CHECK_BACK_ON,
   DELETE_CHECK_MODE,
   DeleteCheckError,
+  endStoredDeleteCheckOff,
+  losesDeleteCheckOff,
 } from "./delete-check.js";
 import {
   assertImportHoldMode,
@@ -8906,6 +8908,9 @@ export class AgentManager {
     await this.recheckProfileSwitchSource(agentId, input, expectedSource, existing);
     await this.checkProfileSwitchScope(input, expectedSource);
 
+    // Said here only when the switch itself ends the mark. One it carried and the new session's mode
+    // then ended is said when that session is registered.
+    const endsDeleteCheckOff = losesDeleteCheckOff(source.config, storedConfig);
     const { record } = await this.openSwitchedProfileSession({
       agentId,
       existing,
@@ -8923,7 +8928,7 @@ export class AgentManager {
       carriedFeatures: input.carriedFeatures,
     });
     await this.finalizeProfileSwitch(agentId, record, earlierSwitches);
-    this.noteDeleteCheckEndedBySwitch(agentId, source.config);
+    this.noteDeleteCheckBackOn(agentId, endsDeleteCheckOff);
     return this.requireAgent(agentId);
   }
 
@@ -10844,39 +10849,56 @@ export class AgentManager {
   async setDeleteCheck(agentId: string, input: { off: boolean }): Promise<void> {
     return this.runLifecycleMutation(agentId, () =>
       this.withLiveInteractiveSessionUnlocked(agentId, async (agent) => {
-        const { session } = agent;
-        if (!input.off) {
-          await session.setDeleteCheckOff?.(null);
-          delete agent.config.deleteCheckOff;
-        } else {
-          const modes = await session.getAvailableModes();
-          if (!modes.some(({ id }) => id === DELETE_CHECK_MODE)) {
-            throw new DeleteCheckError("This thread cannot run in Bypass mode.");
-          }
-          if (!session.setDeleteCheckOff) {
-            throw new DeleteCheckError(
-              "This thread's session started before this option existed, or its provider has no delete check. Reload the thread and try again.",
-            );
-          }
-          if ((await session.getCurrentMode()) !== DELETE_CHECK_MODE) {
-            await this.applyAgentMode(agent, DELETE_CHECK_MODE, { ownerManualEdit: true });
-          }
-          const mark: DeleteCheckOff = { threadId: agentId, at: new Date().toISOString() };
-          // Saved before it counts: a restart in between must not leave the session running
-          // without a check that the thread shows as on.
-          await this.persistSnapshot({
-            ...agent,
-            config: { ...agent.config, deleteCheckOff: mark },
-            updatedAt: this.nextAgentUpdatedAt(agent.updatedAt),
-          });
-          await session.setDeleteCheckOff(mark);
-          agent.config.deleteCheckOff = mark;
+        try {
+          if (input.off) await this.turnDeleteCheckOff(agent);
+          else await this.turnDeleteCheckOn(agent);
+        } finally {
+          // Also after a failure: the mode may have changed, and the app must show what holds now.
+          this.touchUpdatedAt(agent);
+          this.emitState(agent);
         }
         this.logger.info({ agentId, off: input.off }, "The owner set the delete check of a thread");
-        this.touchUpdatedAt(agent);
-        this.emitState(agent);
       }),
     );
+  }
+
+  private async turnDeleteCheckOff(agent: ActiveManagedAgent): Promise<void> {
+    const { session } = agent;
+    const modes = await session.getAvailableModes();
+    if (!modes.some(({ id }) => id === DELETE_CHECK_MODE))
+      throw new DeleteCheckError("This thread cannot run in Bypass mode.");
+    if (!session.setDeleteCheckOff)
+      throw new DeleteCheckError(
+        "This thread's session started before this option existed, or its provider has no delete check. Reload the thread and try again.",
+      );
+    if ((await session.getCurrentMode()) !== DELETE_CHECK_MODE)
+      await this.applyAgentMode(agent, DELETE_CHECK_MODE, { ownerManualEdit: true });
+    // On the thread before the session hears of it, and saved: every other save in between then
+    // writes it too, and the session never runs without a check that the thread shows as on.
+    agent.config.deleteCheckOff = { threadId: agent.id, at: new Date().toISOString() };
+    try {
+      await this.persistSnapshot(agent);
+      await session.setDeleteCheckOff(agent.config.deleteCheckOff);
+    } catch (error) {
+      // The session may have taken it before its reply was lost. If it cannot be told to drop it,
+      // the thread goes on showing the check as off.
+      await session.setDeleteCheckOff?.(null).then(
+        () => delete agent.config.deleteCheckOff,
+        (clearError: unknown) =>
+          this.logger.warn(
+            { err: clearError, agentId: agent.id },
+            "Could not turn the delete check on again after a failure",
+          ),
+      );
+      throw error;
+    }
+  }
+
+  /** Accepted only once it is saved, or a restart would bring the mark back. */
+  private async turnDeleteCheckOn(agent: ActiveManagedAgent): Promise<void> {
+    await agent.session.setDeleteCheckOff?.(null);
+    delete agent.config.deleteCheckOff;
+    await this.persistSnapshot(agent);
   }
 
   /** Any other mode ends the owner's mark. The provider session ends its own copy the same way. */
@@ -10886,15 +10908,44 @@ export class AgentManager {
   ): void {
     if (!agent.config.deleteCheckOff || agent.currentModeId === DELETE_CHECK_MODE) return;
     delete agent.config.deleteCheckOff;
+    // The session ended its own when its mode changed. A hosted one also keeps what to tell its host
+    // after a lost connection, and must forget that.
+    void agent.session
+      .setDeleteCheckOff?.(null)
+      .catch((error: unknown) =>
+        this.logger.warn(
+          { err: error, agentId: agent.id },
+          "Could not clear the delete check mark",
+        ),
+      );
     if (!byOwner) this.noteDeleteCheckBackOn(agent.id);
   }
 
-  private noteDeleteCheckEndedBySwitch(agentId: string, before: AgentSessionConfig): void {
-    if (!before.deleteCheckOff || this.agents.get(agentId)?.config.deleteCheckOff) return;
-    this.noteDeleteCheckBackOn(agentId);
+  /**
+   * Gives a session that just opened, or was found running, the mark its thread's record holds. One
+   * that has ended goes, and the conversation says so. If the session cannot be told, the thread
+   * asks while it shows the check as off; it never deletes unasked while it shows it as on.
+   */
+  private async tellSessionDeleteCheckOff(agent: ActiveManagedAgent): Promise<void> {
+    if (!agent.config.deleteCheckOff) return;
+    const mark = activeDeleteCheckOff(agent.config, { id: agent.id, modeId: agent.currentModeId });
+    if (!mark) {
+      delete agent.config.deleteCheckOff;
+      this.noteDeleteCheckBackOn(agent.id);
+      return;
+    }
+    try {
+      await agent.session.setDeleteCheckOff?.(mark);
+    } catch (error) {
+      this.logger.warn(
+        { err: error, agentId: agent.id },
+        "Could not turn the delete check off in the opened session",
+      );
+    }
   }
 
-  private noteDeleteCheckBackOn(agentId: string): void {
+  private noteDeleteCheckBackOn(agentId: string, ended = true): void {
+    if (!ended) return;
     this.trackBackgroundTask(
       this.appendTimelineItem(agentId, {
         type: "notification",
@@ -14972,6 +15023,7 @@ export class AgentManager {
       if (input.dryRun || !evaluated.hasChanges) return evaluated.item;
       applyEvaluatedProfileUpdateToConfig(storedConfig, evaluated);
       const updatedItem: AgentProfileThreadUpdateItem = { ...evaluated.item, outcome: "updated" };
+      endStoredDeleteCheckOff(storedConfig, stored);
       const nextRecord: StoredAgentRecord = {
         ...record,
         config: storedConfig as StoredAgentRecord["config"],
@@ -16940,6 +16992,7 @@ export class AgentManager {
       }
 
       await this.refreshSessionState(managed, { emit: false });
+      await this.tellSessionDeleteCheckOff(managed);
       this.assertAgentRegistrationActive(managed);
       managed.lifecycle = "idle";
       // Stamping now over a restored timestamp rewrote the workspace's "last used" in the

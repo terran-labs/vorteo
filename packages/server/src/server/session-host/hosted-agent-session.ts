@@ -301,6 +301,8 @@ export class HostedAgentSession implements AgentSession {
   private heldOverflowed = false;
   /** Wakes a reattach backoff early, for close(). */
   private wakeRecovery: (() => void) | null = null;
+  /** The owner's delete check mark as last given to the host, which drops it at every attach. */
+  private deleteCheckOff: DeleteCheckOff | null = null;
   /** An interrupt asked for while reattaching, sent once the session is attached again. */
   private interruptPending = false;
   private persistenceSource: AgentPersistenceHandle | null = null;
@@ -669,8 +671,17 @@ export class HostedAgentSession implements AgentSession {
       // A caller may hold this across a reattach to a host that no longer offers the call.
       if (this.snapshot.capabilities?.deleteCheck !== true)
         throw new HostedCallUnsupportedError("setDeleteCheckOff");
+      this.deleteCheckOff = mark;
       await this.invoke({ method: "setDeleteCheckOff", mark });
     };
+  }
+
+  /** The host dropped the mark when this worker attached again; a failure leaves the check on. */
+  private restoreDeleteCheckOff(): void {
+    if (!this.deleteCheckOff) return;
+    this.setDeleteCheckOff?.(this.deleteCheckOff).catch((error: unknown) =>
+      this.options.logger.warn({ err: error }, "Could not turn the delete check off again"),
+    );
   }
 
   async closeIfIdle(): Promise<void> {
@@ -1179,6 +1190,7 @@ export class HostedAgentSession implements AgentSession {
       // The host kept the session, so its snapshot reports any turn the cut call started.
       this.turnCallCut = false;
       this.bind(next.channel);
+      this.restoreDeleteCheckOff();
       if (next.lossy) this.emit(this.lossyNotice(), null);
       if (this.interruptPending) {
         this.interruptPending = false;

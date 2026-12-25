@@ -146,7 +146,9 @@ const SERIALIZABLE_CONFIG_SCHEMA = z
     importHoldLifted: z
       .object({ since: z.string(), at: z.string(), origin: IMPORT_ORIGIN_SCHEMA.optional() })
       .optional(),
-    deleteCheckOff: z.object({ threadId: z.string(), at: z.string() }).optional(),
+    deleteCheckOff: z
+      .object({ threadId: z.string(), at: z.string(), ended: z.boolean().optional() })
+      .optional(),
     factoryReviewHead: z
       .string()
       .regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/)

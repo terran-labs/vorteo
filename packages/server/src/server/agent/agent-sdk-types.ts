@@ -775,6 +775,8 @@ export interface DeleteCheckOff {
   /** The thread it was given to; it has no effect in any other. */
   threadId: string;
   at: string;
+  /** Over since a change made while the thread was not loaded, and not yet said in it. */
+  ended?: boolean;
 }
 
 /** What stays on the thread for good once the owner lifts its hold. */
@@ -1150,7 +1152,8 @@ export interface AgentSession {
    */
   liftImportHold?(lifted: ImportHoldLifted): void;
   /**
-   * Turns the check for deletes in Bypass mode off (the owner's mark) or on (null). Absent for a
+   * Turns the check for deletes in Bypass mode off (the owner's mark) or on (null). The session
+   * holds it only in memory and only from this call, never from its configuration. Absent for a
    * provider without that check.
    */
   setDeleteCheckOff?(mark: DeleteCheckOff | null): Promise<void>;

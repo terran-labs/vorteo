@@ -297,6 +297,9 @@ export async function createAgentSessionPort(session: AgentSession): Promise<Hos
     snapshot: () => toHostedJson(snapshot()),
     settling: () => session.isProviderSettling?.() === true,
     canStopRuntime,
+    // The thread's record says whether its delete check is off, and that is in the worker. What an
+    // earlier worker said may have ended since, and an older worker does not know of it.
+    attaching: () => void session.setDeleteCheckOff?.(null).catch(() => undefined),
     subscribe(listener) {
       listeners.add(listener);
       return () => listeners.delete(listener);

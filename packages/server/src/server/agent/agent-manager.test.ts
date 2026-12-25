@@ -104,7 +104,11 @@ import { StaleProviderSessionError } from "./stale-provider-session-error.js";
 import { findNativeSessionBusyError, NativeSessionBusyError } from "./native-session-busy.js";
 
 import { ensureAgentLoaded, ensureUnarchivedAgentLoaded } from "./agent-loading.js";
-import { carryDeleteCheckOff, DELETE_CHECK_BACK_ON } from "./delete-check.js";
+import {
+  carryDeleteCheckOff,
+  DELETE_CHECK_BACK_ON,
+  endStoredDeleteCheckOff,
+} from "./delete-check.js";
 
 import type {
   AgentTimelineFetchOptions,
@@ -9844,7 +9848,9 @@ test("the delete check goes off only in an existing thread, and comes back with 
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-delete-check-"));
   const storage = new AgentStorage(join(workdir, "agents"), logger);
   const opened: Array<AgentSessionConfig | undefined> = [];
+  /** What each session was told, in order. */
   const marks: unknown[] = [];
+  let loseReply = false;
   class BypassSession extends TestAgentSession {
     private mode: string;
     constructor(config: AgentSessionConfig) {
@@ -9863,6 +9869,7 @@ test("the delete check goes off only in an existing thread, and comes back with 
     }
     async setDeleteCheckOff(mark: unknown): Promise<void> {
       marks.push(mark);
+      if (mark && loseReply) throw new Error("The session host connection was lost.");
     }
   }
   class BypassClient extends TestAgentClient {
@@ -9905,9 +9912,19 @@ test("the delete check goes off only in an existing thread, and comes back with 
   );
   expect(agent.config.deleteCheckOff).toBeUndefined();
   expect(opened.at(-1)?.deleteCheckOff).toBeUndefined();
+  expect(marks).toEqual([]);
+
+  // The session took it but the reply was lost: it is told to drop it, and nothing stays behind.
+  loseReply = true;
+  await expect(manager.setDeleteCheck(id, { off: true })).rejects.toThrow("connection was lost");
+  loseReply = false;
+  expect(marks.splice(0)).toEqual([expect.objectContaining({ threadId: id }), null]);
+  await manager.flush();
+  expect(manager.getAgent(id)?.config.deleteCheckOff).toBeUndefined();
+  expect((await storage.get(id))?.config?.deleteCheckOff).toBeUndefined();
 
   await manager.setDeleteCheck(id, { off: true });
-  expect(marks).toEqual([expect.objectContaining({ threadId: id })]);
+  expect(marks.splice(0)).toEqual([expect.objectContaining({ threadId: id })]);
   expect(toAgentPayload(manager.getAgent(id)!)).toMatchObject({
     currentModeId: "bypassPermissions",
     deleteCheckOff: true,
@@ -9920,7 +9937,7 @@ test("the delete check goes off only in an existing thread, and comes back with 
   await manager.closeAgent(id);
   const restarted = newManager();
   await ensureAgentLoaded(id, { agentManager: restarted, agentStorage: storage, logger });
-  expect(opened.at(-1)?.deleteCheckOff?.threadId).toBe(id);
+  expect(marks.splice(0)).toEqual([expect.objectContaining({ threadId: id })]);
 
   // A resume request's free-form metadata cannot bring it, not even under the thread's own id.
   const other = "00000000-0000-4000-8000-000000000905";
@@ -9931,7 +9948,7 @@ test("the delete check goes off only in an existing thread, and comes back with 
     other,
   );
   expect(opened.at(-1)?.modeId).toBe("bypassPermissions");
-  expect(opened.at(-1)?.deleteCheckOff).toBeUndefined();
+  expect(marks).toEqual([]);
 
   // Another mode ends it for good, with one line unless the owner clicked it.
   await restarted.setAgentMode(id, "default");
@@ -9945,6 +9962,7 @@ test("the delete check goes off only in an existing thread, and comes back with 
   // A move to another account of the same Claude family keeps it; the target cannot bring its own.
   await restarted.setDeleteCheck(id, { off: true });
   const kept = restarted.getAgent(id)!.config.deleteCheckOff;
+  marks.length = 0;
   const switchTo = (config: Partial<AgentSessionConfig>) =>
     restarted.switchAgentProfile(id, {
       config: { ...restarted.getAgent(id)!.config, ...config },
@@ -9952,12 +9970,12 @@ test("the delete check goes off only in an existing thread, and comes back with 
       carriedContextChars: 0,
     });
   expect((await switchTo({ deleteCheckOff: mark })).config.deleteCheckOff).toEqual(kept);
-  expect(opened.at(-1)?.deleteCheckOff).toEqual(kept);
+  expect(marks.splice(0)).toEqual([kept]);
   expect(await notesOf(restarted, id)).toHaveLength(1);
 
   // Any other switch ends it.
   expect((await switchTo({ modeId: "default" })).config.deleteCheckOff).toBeUndefined();
-  expect(opened.at(-1)?.deleteCheckOff).toBeUndefined();
+  expect(marks).toEqual([]);
   expect(await notesOf(restarted, id)).toHaveLength(2);
   const from = { provider: "claude", cwd: workdir, modeId: "bypassPermissions" };
   const profile = { profileLaunch: { profile: { id: "saved" } } } as Partial<AgentSessionConfig>;
@@ -9969,7 +9987,39 @@ test("the delete check goes off only in an existing thread, and comes back with 
     );
   expect(carry({ provider: "claude-b" })).toEqual(mark);
   expect(carry(profile)).toBeUndefined();
+  // A move by request leaves the saved profile.
+  expect(
+    carryDeleteCheckOff({ ...from, ...profile, deleteCheckOff: mark }, from, {
+      sameClaudeFamily: true,
+    }),
+  ).toEqual(mark);
   expect(carry({ provider: "codex" }, false)).toBeUndefined();
+
+  // Turning the check on again counts only once it is saved, or a restart would undo it.
+  await restarted.setDeleteCheck(id, { off: true });
+  const save = vi.spyOn(storage, "applySnapshot").mockRejectedValueOnce(new Error("disk full"));
+  await expect(restarted.setDeleteCheck(id, { off: false })).rejects.toThrow("disk full");
+  save.mockRestore();
+  expect(marks.at(-1)).toBeNull();
+
+  // Changed to another mode while it was not loaded: a return to Bypass does not revive it, and the
+  // conversation says so when it opens.
+  await restarted.setDeleteCheck(id, { off: true });
+  await restarted.flush();
+  await restarted.closeAgent(id);
+  const stored = structuredClone((await storage.get(id))!);
+  endStoredDeleteCheckOff(stored.config as AgentSessionConfig, {
+    modeChanged: true,
+    modeId: "plan",
+  });
+  await storage.upsert({ ...stored, lastModeId: "bypassPermissions" });
+  marks.length = 0;
+  const reopened = newManager();
+  await ensureAgentLoaded(id, { agentManager: reopened, agentStorage: storage, logger });
+  expect(reopened.getAgent(id)).toMatchObject({ currentModeId: "bypassPermissions" });
+  expect(reopened.getAgent(id)?.config.deleteCheckOff).toBeUndefined();
+  expect(marks).toEqual([]);
+  expect((await notesOf(reopened, id)).length).toBeGreaterThan(0);
 });
 
 test("importProviderSession imports the selected session without listing and publishes ready state", async () => {

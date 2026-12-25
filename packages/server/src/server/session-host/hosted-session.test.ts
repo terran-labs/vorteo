@@ -925,6 +925,40 @@ test("changed skills cross the host, and a host or provider without the call is 
   expect(legacy.refreshSkills).toBeUndefined();
 });
 
+// The running session outlives its worker, and only the worker knows whether the owner still wants
+// the check off: a crash, a rollback or a mode change in between must not leave it off.
+test("a hosted session drops the delete check mark at every attach, until its worker gives it again", async () => {
+  const fixture = await hostedFixture();
+  const session = await fixture.client.createSession(config, { agentId: "deletes" });
+  const provider: AgentSession = fixture.hosted[0]!;
+  const given: unknown[] = [];
+  provider.setDeleteCheckOff = async (mark) => void given.push(mark);
+  await session.getRuntimeInfo();
+  await expect.poll(() => session.setDeleteCheckOff).toBeDefined();
+  const mark = { threadId: "deletes", at: "2026-12-24T00:00:00.000Z" };
+  await session.setDeleteCheckOff!(mark);
+  expect(given.splice(0)).toEqual([mark]);
+
+  // The same worker after a lost connection gives it again.
+  fixture.connector.current()?.close();
+  await expect.poll(() => given).toEqual([null, mark]);
+  // Once it has ended, it does not come back that way.
+  await session.setDeleteCheckOff!(null);
+  given.length = 0;
+  fixture.connector.current()?.close();
+  await expect.poll(() => given).toEqual([null]);
+  await session.getRuntimeInfo();
+  expect(given).toEqual([null]);
+
+  // Another worker, which may be older and never mention it.
+  await session.setDeleteCheckOff!(mark);
+  given.length = 0;
+  const other = await connectSessionHost({ socketPath: fixture.socketPath, token: fixture.token });
+  cleanups.push(() => other.close());
+  await other.attach({ sessionId: "deletes", afterSeq: null });
+  expect(given).toEqual([null]);
+});
+
 test("a steer result crosses the host, and an accepted steer is never reported as failed", async () => {
   const fixture = await hostedFixture();
   const session = await fixture.client.createSession(config, { agentId: "steer" });

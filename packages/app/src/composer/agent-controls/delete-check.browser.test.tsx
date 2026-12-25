@@ -130,4 +130,10 @@ test("a host that does not offer it shows ordinary Bypass alone", async () => {
   act(() => root.render(<Picker />));
   await expect.element(page.getByRole("button", { name: "Bypass" })).toBeVisible();
   await expect.element(page.getByRole("button", { name: UNCHECKED })).not.toBeInTheDocument();
+
+  // Before the host has answered, a thread whose check is off never looks like ordinary Bypass.
+  act(() => setHost({ supported: false, off: true }));
+  await expect
+    .element(page.getByRole("button", { name: UNCHECKED }))
+    .toHaveAttribute("aria-pressed", "true");
 });

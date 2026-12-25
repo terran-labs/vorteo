@@ -6,7 +6,7 @@ import {
   readAutoAnswerSetting,
   type AutoAnswerSetting,
   type AutoAnswerVerdict,
-  type ClaudePermissionPromptOptions,
+  removalCheckKind,
 } from "./auto-answer.js";
 import { activeDeleteCheckOff, DELETE_CHECK_MODE } from "../../delete-check.js";
 import { getProviderProbeCwd } from "../../../../utils/provider-probe-cwd.js";
@@ -1471,15 +1471,6 @@ function recordPromptReason(
   if (options.decisionReason) metadata.decisionReason = options.decisionReason;
   if (options.blockedPath) metadata.blockedPath = options.blockedPath;
   if (options.matchedAskRule) metadata.matchedAskRule = { ...options.matchedAskRule };
-}
-
-/** One of the owner's "always ask" rules raised the prompt, by the SDK's field or its wording. */
-function matchedOwnerAskRule(options: ClaudePermissionPromptOptions): boolean {
-  return (
-    Boolean(options.matchedAskRule) ||
-    options.decisionReasonType === "rule" ||
-    /\b(?:ask|permission) rule\b/i.test(options.decisionReason ?? "")
-  );
 }
 
 export function describeClaudePermissionReason(options: {
@@ -3145,6 +3136,8 @@ class ClaudeAgentSession implements AgentSession {
    * caller's own message ID, the only name that leaves the adapter.
    */
   private readonly settlementClientIds = new Map<string, string>();
+  /** The owner's mark, as the manager last told this session. Never read from the configuration. */
+  private deleteCheckOff: DeleteCheckOff | null = null;
   /** Set while a close asks Claude to give back the messages it has not read. */
   private takingBackUnread = false;
   /** Human steers whose text has not reached Claude yet and therefore supersede blocking cards. */
@@ -3336,13 +3329,14 @@ class ClaudeAgentSession implements AgentSession {
   }
 
   async setDeleteCheckOff(mark: DeleteCheckOff | null): Promise<void> {
-    if (mark) this.config.deleteCheckOff = mark;
-    else delete this.config.deleteCheckOff;
+    if (mark && this.currentMode !== DELETE_CHECK_MODE)
+      throw new Error("The delete check can be off only in Bypass mode.");
+    this.deleteCheckOff = mark;
   }
 
   /** Any other mode ends the owner's mark; a later return to Bypass is the ordinary one. */
   private endDeleteCheckOffOutsideBypass(): void {
-    if (this.currentMode !== DELETE_CHECK_MODE) delete this.config.deleteCheckOff;
+    if (this.currentMode !== DELETE_CHECK_MODE) this.deleteCheckOff = null;
   }
 
   get id(): string | null {
@@ -7056,28 +7050,33 @@ class ClaudeAgentSession implements AgentSession {
   }
 
   /**
-   * Answers a tool prompt in a thread whose delete check the owner turned off, whatever it deletes.
-   * Null to go on as usual: questions and plans never come here, and an ask rule of the owner's, a
-   * cancelled call or a newer owner message still decide as they do without the mark. Each answer
-   * leaves a log line and a note in the conversation.
+   * Answers the removal check's prompt in a thread whose delete check the owner turned off, whatever
+   * the command deletes. Null to go on as usual: questions and plans never come here, and an ask
+   * rule of the owner's, any prompt that does not say it is that check, a cancelled call or a newer
+   * owner message still decide as they do without the mark. Each answer leaves a log line and a note
+   * in the conversation.
    */
   private answerWithoutDeleteCheck(
     toolName: string,
     input: Record<string, unknown>,
     options: Parameters<CanUseTool>[2],
   ): PermissionResult | null {
-    const mark = activeDeleteCheckOff(this.config, { id: this.agentId, modeId: this.currentMode });
-    if (!mark || options.signal?.aborted || matchedOwnerAskRule(options)) return null;
+    const mark = activeDeleteCheckOff(
+      { deleteCheckOff: this.deleteCheckOff ?? undefined },
+      { id: this.agentId, modeId: this.currentMode },
+    );
+    const kind = mark ? removalCheckKind(options) : null;
+    if (!mark || !kind || options.signal?.aborted) return null;
     if (this.permissionClearingSteerUuids.size > 0) return null;
     const command = typeof input.command === "string" ? input.command : JSON.stringify(input);
-    const reason = options.decisionReason?.trim() || "none given";
     const answeredAt = new Date().toISOString();
-    // The command may hold secrets, so the log keeps only its digest and length.
+    // The command and Claude Code's reason may name private paths or hold secrets, so the log keeps
+    // only the kind of reason and the command's digest and length.
     this.logger.info(
       {
         toolUseId: options.toolUseID,
         toolName,
-        reason,
+        reason: kind,
         commandSha256: createHash("sha256").update(command).digest("hex"),
         commandLength: command.length,
         deleteCheckOffSince: mark.at,
@@ -7091,7 +7090,7 @@ class ClaudeAgentSession implements AgentSession {
       message: "Approved without a delete check: you turned it off for this thread.",
       details: [
         `Tool: ${toolName}`,
-        `Reason from Claude Code: ${reason}`,
+        `Reason from Claude Code: ${options.decisionReason}`,
         `Time: ${answeredAt}`,
         "Command:",
         command,

@@ -32,7 +32,9 @@ export function useDeleteCheckEntry(
   const off = useSessionStore(
     (state) => state.sessions[serverId]?.agents?.get(agentId)?.deleteCheckOff === true,
   );
-  const offered = supported && Boolean(control?.modeOptions.some(({ id }) => id === BYPASS_MODE));
+  // A thread shown before its host has answered still shows that its check is off.
+  const offered =
+    (supported || off) && Boolean(control?.modeOptions.some(({ id }) => id === BYPASS_MODE));
   const close = useCallback(() => setConfirming(false), []);
   const turnOff = useCallback(async () => {
     if (!client) throw new Error(t("agentControls.deleteCheck.disconnected"));
