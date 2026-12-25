@@ -97,11 +97,12 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     gap: 3,
     minWidth: HOST_BADGE_ICON_SIZE,
-    // Outweighs a sibling's `flexShrink: 1` by enough that the badge is effectively fully
-    // squeezed before that sibling gives up its first pixel. An equal factor would split the
-    // loss in proportion to length, which hands the most space to the longest hostname —
-    // exactly backwards. The icon has a fixed width, so the badge never disappears outright.
-    flexShrink: 100,
+    // Outweighs a sibling's `flexShrink: 1` by enough that the badge is fully squeezed before that
+    // sibling loses even a fraction of a pixel, which already cuts its last letters: 100 was too
+    // little. An equal factor would split the loss in proportion to length, which hands the most
+    // space to the longest hostname — exactly backwards. The icon has a fixed width, so the badge
+    // never disappears outright.
+    flexShrink: 100_000,
   },
   icon: {
     flexShrink: 0,

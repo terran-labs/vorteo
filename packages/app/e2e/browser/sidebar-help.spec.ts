@@ -162,7 +162,7 @@ test.describe("compact sidebar help", () => {
     await expectFingerSizedToolbarTargets(page);
     await tapMoreNearTargetEdge(page);
     await expect(
-      page.locator('[data-testid="sidebar-display-grouping"]:visible').first(),
+      page.locator('[data-testid="sidebar-display-title-source"]:visible').first(),
     ).toBeVisible();
   });
 

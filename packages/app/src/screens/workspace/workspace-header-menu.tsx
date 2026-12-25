@@ -34,6 +34,8 @@ import {
   iconButtonChromeStyle,
   useIconButtonChromeStyle,
 } from "@/components/ui/icon-button-chrome";
+import { useWorkspaceHasDiffStat } from "@/composer/workspace-diff-stat";
+import { workspaceMenuMark, type WorkspaceMenuMark } from "@/screens/workspace/workspace-menu-mark";
 import { TerminalProfileIcon } from "@/components/terminal-profile-icon";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import {
@@ -54,6 +56,7 @@ export const WorkspaceOverflowItemsContext = createContext<{
   items: ReactNode;
   extraItems?: ReactNode;
   pages: ReturnType<typeof useWorkspaceLabelMenuPages>;
+  mark: WorkspaceMenuMark | null;
 } | null>(null);
 
 interface WorkspaceMenuPresentation {
@@ -63,8 +66,8 @@ interface WorkspaceMenuPresentation {
   leadingItems?: ReactNode;
   /** Pages those leading rows open, alongside the label and plugin pages. */
   extraPages?: readonly MenuPageDefinition[];
-  /** Something inside the menu needs looking at, so the trigger carries a dot. */
-  needsAttention?: boolean;
+  /** What the trigger's dot says about the workspace, or null for no dot. */
+  mark?: WorkspaceMenuMark | null;
   includeCompactPluginButtons?: boolean;
   overflow?: boolean;
   enabled?: boolean;
@@ -97,14 +100,34 @@ function WorkspaceHeaderMenuTriggerIcon() {
   );
 }
 
-/** The ⋯ with a dot on it, for when something inside the menu needs looking at. */
-function WorkspaceHeaderMenuAttentionTriggerIcon() {
+/** The menu's icon with a dot on it, for when the closed menu has something to tell. */
+export function WorkspaceMenuMarkedIcon({
+  mark,
+  children,
+}: {
+  mark: WorkspaceMenuMark;
+  children: ReactNode;
+}) {
   return (
     <View>
-      <WorkspaceHeaderMenuTriggerIcon />
-      <View style={styles.attentionDot} testID="workspace-header-menu-attention" />
+      {children}
+      <View style={[styles.markDot, styles[mark]]} testID={`workspace-header-menu-${mark}`} />
     </View>
   );
+}
+
+export function workspaceMenuLabelKey(mark: WorkspaceMenuMark | null) {
+  switch (mark) {
+    case null:
+      return "workspace.header.actions.workspaceActions";
+    case "unhealthy":
+      return "workspace.header.actions.workspaceActionsUnhealthy";
+    case "running":
+    case "healthy":
+      return "workspace.header.actions.workspaceActionsRunning";
+    case "changed":
+      return "workspace.header.actions.workspaceActionsChanged";
+  }
 }
 
 /**
@@ -126,7 +149,7 @@ function WorkspaceHeaderActionsMenu({
   extraItems,
   leadingItems,
   extraPages,
-  needsAttention,
+  mark,
   includeCompactPluginButtons = false,
   overflow = false,
   enabled = true,
@@ -153,7 +176,7 @@ function WorkspaceHeaderActionsMenu({
       extraItems={extraItems}
       leadingItems={leadingItems}
       extraPages={extraPages}
-      needsAttention={needsAttention}
+      mark={mark}
       includeCompactPluginButtons={includeCompactPluginButtons}
     >
       {children}
@@ -167,7 +190,7 @@ function WorkspaceHeaderActionsMenuLoaded({
   extraItems,
   leadingItems,
   extraPages,
-  needsAttention = false,
+  mark = null,
   includeCompactPluginButtons,
   overflow,
   enabled,
@@ -271,8 +294,8 @@ function WorkspaceHeaderActionsMenuLoaded({
     </>
   );
   const overflowValue = useMemo(
-    () => (enabled ? { items, pages, extraItems } : null),
-    [enabled, items, pages, extraItems],
+    () => (enabled ? { items, pages, extraItems, mark } : null),
+    [enabled, items, pages, extraItems, mark],
   );
   if (overflow) {
     return (
@@ -290,14 +313,12 @@ function WorkspaceHeaderActionsMenuLoaded({
           style={workspaceHeaderMenuButtonStyle}
           hitSlop={COMPACT_HEADER_BUTTON_HIT_SLOP}
           accessibilityRole="button"
-          accessibilityLabel={
-            needsAttention
-              ? t("workspace.header.actions.workspaceActionsUnhealthy")
-              : t("workspace.header.actions.workspaceActions")
-          }
+          accessibilityLabel={t(workspaceMenuLabelKey(mark))}
         >
-          {needsAttention ? (
-            <WorkspaceHeaderMenuAttentionTriggerIcon />
+          {mark ? (
+            <WorkspaceMenuMarkedIcon mark={mark}>
+              <WorkspaceHeaderMenuTriggerIcon />
+            </WorkspaceMenuMarkedIcon>
           ) : (
             <WorkspaceHeaderMenuTriggerIcon />
           )}
@@ -340,6 +361,7 @@ export function WorkspaceHeaderMenuDesktop(
     children?: ReactNode;
     leadingItems?: ReactNode;
     extraPages?: readonly MenuPageDefinition[];
+    mark?: WorkspaceMenuMark | null;
   },
 ) {
   return <WorkspaceHeaderActionsMenu {...props} />;
@@ -394,8 +416,8 @@ export interface WorkspaceHeaderMenuMobileProps extends WorkspaceHeaderWorkspace
  * the rarer launches stay here alongside the workspace actions.
  *
  * The header has no room for a scripts button either, so scripts are a page of this menu, and the
- * ⋯ carries a dot while a running service is unhealthy. Plugin header buttons are rows here for the
- * same reason.
+ * ⋯ carries a dot for what they do. The wide header's change count has no room either, so the dot
+ * also stands for changed files. Plugin header buttons are rows here for the same reason.
  */
 export function WorkspaceHeaderMenuMobile({
   normalizedServerId,
@@ -423,6 +445,8 @@ export function WorkspaceHeaderMenuMobile({
   }, [normalizedServerId, router]);
   // The menu owns the script actions, so a restart started from a page outlives the sheet.
   const scriptsMenu = useWorkspaceScriptsMenuPages(scripts);
+  const hasChanges = useWorkspaceHasDiffStat(normalizedServerId, normalizedWorkspaceId);
+  const mark = workspaceMenuMark(scriptsMenu.tone, hasChanges);
 
   return (
     <WorkspaceHeaderActionsMenu
@@ -430,7 +454,7 @@ export function WorkspaceHeaderMenuMobile({
       normalizedWorkspaceId={normalizedWorkspaceId}
       leadingItems={scriptsMenu.trigger}
       extraPages={scriptsMenu.pages}
-      needsAttention={scriptsMenu.needsAttention}
+      mark={mark}
       includeCompactPluginButtons
     >
       {children}
@@ -480,21 +504,33 @@ export function WorkspaceHeaderMenuMobile({
   );
 }
 
-const ATTENTION_DOT_SIZE = 6;
+const MARK_DOT_SIZE = 6;
 
 const styles = StyleSheet.create((theme) => ({
   headerMenuProfileIconWrapper: {
     width: 16,
     height: 16,
   },
-  // Same red as the Scripts row's unhealthy ▶, so the dot and the row it leads to agree.
-  attentionDot: {
+  markDot: {
     position: "absolute",
     top: -1,
     right: -2,
-    width: ATTENTION_DOT_SIZE,
-    height: ATTENTION_DOT_SIZE,
+    width: MARK_DOT_SIZE,
+    height: MARK_DOT_SIZE,
     borderRadius: theme.borderRadius.full,
+  },
+  // The Scripts row's ▶ colours, so the dot and the row it leads to agree.
+  unhealthy: {
     backgroundColor: theme.colors.palette.red[500],
+  },
+  running: {
+    backgroundColor: theme.colors.palette.blue[500],
+  },
+  healthy: {
+    backgroundColor: theme.colors.palette.green[500],
+  },
+  // A changed file's dot on its tab has this colour too.
+  changed: {
+    backgroundColor: theme.colors.foregroundMuted,
   },
 }));

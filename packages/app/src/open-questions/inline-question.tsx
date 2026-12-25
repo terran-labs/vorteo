@@ -29,6 +29,7 @@ import type { Theme } from "@/styles/theme";
 import type { TodoEntry } from "@/types/stream";
 import { formatTimeAgo } from "@/utils/time";
 import { AnsweredMediaStrip } from "./answer-media-strip";
+import { UnsavedAnswerNotice, useAnswerProgress } from "./answer-status";
 import { TriageQuestionItem, useQuestionAnswer, useQuestionDismiss } from "./card";
 import {
   openConversationTarget,
@@ -252,11 +253,10 @@ export const InlineTimelineQuestion = memo(function InlineTimelineQuestion({
     highlighted,
   );
   const isCompact = useIsCompactFormFactor();
-  const { canAnswer, pendingId, answer } = useQuestionAnswer(serverId, agentId, readOnly);
+  const { canAnswer, answer } = useQuestionAnswer(serverId, agentId, readOnly);
   const {
     supported: dismissSupported,
     canDismiss,
-    pendingId: dismissingId,
     dismiss,
   } = useQuestionDismiss(serverId, agentId, readOnly);
   const containerRef = useRef<View>(null);
@@ -297,10 +297,8 @@ export const InlineTimelineQuestion = memo(function InlineTimelineQuestion({
           tasks={tasks}
           first
           canAnswer={canAnswer}
-          pending={pendingId === question.id}
           onAnswer={answer}
           canDismiss={canDismiss}
-          dismissing={dismissingId === question.id}
           onDismiss={onDismiss}
           forgeContext={forgeContext}
           readOnly={readOnly}
@@ -384,9 +382,11 @@ function InlineAnsweredQuestion({
   expanded: boolean;
   onToggle: () => void;
 }) {
-  const relativeTime = question.answeredAt
+  const progress = useAnswerProgress(question);
+  const answeredAgo = question.answeredAt
     ? formatTimeAgo(new Date(question.answeredAt))
     : undefined;
+  const relativeTime = progress ?? answeredAgo;
   if (!expanded) {
     return (
       <PressHighlight
@@ -428,11 +428,13 @@ function InlineAnsweredQuestion({
         serverId={serverId}
         testIDPrefix={`inline-answered-media-${question.id}`}
       />
+      {progress ? <Text style={styles.answeredMeta}>{progress}</Text> : null}
       {supervisor && relativeTime ? (
         <Text selectable={isNative || undefined} style={styles.answeredMeta}>
           {answeredMetaText(question, relativeTime)}
         </Text>
       ) : null}
+      <UnsavedAnswerNotice serverId={serverId} question={question} />
     </View>
   );
 }

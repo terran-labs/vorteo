@@ -555,7 +555,14 @@ function runChromium({ checkout, port, nonce, bundleTimeoutMs, bootTimeoutMs }) 
   try {
     return execFileSync(
       process.execPath,
-      [smoke, String(port), nonce, String(bundleTimeoutMs), String(bootTimeoutMs)],
+      [
+        smoke,
+        String(port),
+        nonce,
+        String(bundleTimeoutMs),
+        String(bootTimeoutMs),
+        path.join(checkout, REVISION_RECORD),
+      ],
       {
         cwd: checkout,
         env: {

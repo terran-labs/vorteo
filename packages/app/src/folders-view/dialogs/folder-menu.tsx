@@ -3,7 +3,7 @@ import { Fragment, useCallback, useMemo, useState, type ReactNode } from "react"
 import { MoreVertical } from "lucide-react-native";
 import { useTranslation } from "react-i18next";
 import { withUnistyles } from "react-native-unistyles";
-import { useProjectMenuTarget } from "@/components/sidebar-workspace-list";
+import { useProjectFolderMenu } from "@/components/sidebar-workspace-list";
 import { WorkspaceMenuItems } from "@/components/sidebar/sidebar-workspace-menu";
 import {
   sidebarTrailingActionStyles,
@@ -17,6 +17,7 @@ import {
   DropdownMenuTrigger,
   type MenuPageDefinition,
 } from "@/components/ui/dropdown-menu";
+import type { Rect } from "@/components/ui/menu";
 import { Tooltip, TooltipContent, TooltipText, TooltipTrigger } from "@/components/ui/tooltip";
 import type { FolderSidebarActions } from "@/folders-view/model/actions";
 import type { TreeFolder } from "@/folders-view/model/tree-wire";
@@ -24,6 +25,7 @@ import type {
   SidebarProjectEntry,
   SidebarWorkspaceEntry,
 } from "@/hooks/sidebar-workspaces-view-model";
+import { useSidebarWorkspacePinController } from "@/hooks/use-sidebar-workspace-pin";
 import type { Theme } from "@/styles/theme";
 import { useSidebarFocusAction } from "@/sidebar-focus/context";
 import { useActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
@@ -54,6 +56,14 @@ export interface FolderMenuRequest {
   folderId: string;
 }
 
+/** Lifted to the row, which keeps its controls shown while the menu is up. */
+export interface FolderMenuState {
+  open: boolean;
+  /** Where a right click asked for the menu; null opens it at the ⋮. */
+  anchorRect: Rect | null;
+  onOpenChange: (open: boolean) => void;
+}
+
 interface FolderMenuProps {
   folder: TreeFolder;
   pinned: boolean;
@@ -68,22 +78,15 @@ interface FolderMenuProps {
   project?: SidebarProjectEntry;
   /** The Space this folder stands for, while the sidebar lists it: its own actions join the menu. */
   space?: SidebarWorkspaceEntry;
-  /** Controlled open state so a hover-overlaid row can keep the trigger visible while open. */
-  open?: boolean;
-  onOpenChange?: (open: boolean) => void;
+  state?: FolderMenuState;
 }
 
-/** A folder's menu. A Project's folder also opens its settings, a Space's its own row's actions. */
-export function FolderMenu({
-  project,
-  space,
-  open: controlledOpen,
-  onOpenChange: controlledOnOpenChange,
-  ...props
-}: FolderMenuProps) {
+/** A folder's menu. A Project's or a Space's folder adds the actions its own row had. */
+export function FolderMenu({ project, space, state, ...menuProps }: FolderMenuProps) {
   const { t } = useTranslation();
   const [internalOpen, setInternalOpen] = useState(false);
-  const open = controlledOpen ?? internalOpen;
+  const open = state?.open ?? internalOpen;
+  const props = { ...menuProps, anchorRect: state?.anchorRect ?? null };
   const opened = useOpenedOnce(open);
   const actionSize = useSidebarActionSize();
   const fillRow = useSidebarRowActionFill();
@@ -99,16 +102,14 @@ export function FolderMenu({
   );
   const menuLabel = t("sidebar.folders.actions.menu");
   let content: ReactNode = null;
-  if (opened && project) {
-    content = <ProjectFolderMenuContent {...props} project={project} space={space} />;
-  } else if (opened) {
-    content = <FolderMenuContent {...props} space={space} />;
-  }
+  if (opened && project) content = <ProjectFolderMenu {...props} project={project} />;
+  else if (opened && space) content = <SpaceFolderMenu {...props} space={space} />;
+  else if (opened) content = <FolderMenuView {...props} />;
   return (
     <DropdownMenu
       compactMode="sheet"
       open={open}
-      onOpenChange={controlledOnOpenChange ?? setInternalOpen}
+      onOpenChange={state?.onOpenChange ?? setInternalOpen}
     >
       <Tooltip delayDuration={300} enabledOnDesktop={!open}>
         <TooltipTrigger asChild passive>
@@ -130,21 +131,21 @@ export function FolderMenu({
   );
 }
 
-function ProjectFolderMenuContent({
+function ProjectFolderMenu({
   project,
   ...props
-}: FolderMenuContentProps & { project: SidebarProjectEntry }) {
-  const { settingsTarget } = useProjectMenuTarget(project);
-  return <FolderMenuContent {...props} settingsTarget={settingsTarget} />;
-}
-
-function FolderMenuContent({ space, ...props }: FolderMenuContentProps) {
-  return space ? <SpaceFolderMenu {...props} space={space} /> : <FolderMenuView {...props} />;
+}: FolderMenuViewProps & { project: SidebarProjectEntry }) {
+  const { settingsTarget, items } = useProjectFolderMenu(project);
+  return (
+    <FolderMenuView {...props} settingsTarget={settingsTarget}>
+      {items}
+    </FolderMenuView>
+  );
 }
 
 const NO_PIN = () => {};
 
-/** Today's Space row actions, with the same conditions, minus what the folder already offers. */
+/** A Space row's actions, with the same conditions, minus what the folder already offers. */
 function SpaceFolderMenu({
   space,
   ...props
@@ -159,6 +160,12 @@ function SpaceFolderMenu({
     canPin: false,
     onToggleWorkspacePin: NO_PIN,
   });
+  const toggleSpacePin = useSidebarWorkspacePinController();
+  // Unpinning the Space takes the pin of this folder along.
+  const unpin = useMemo(
+    () => (space.pinnedAt == null ? undefined : () => toggleSpacePin(space)),
+    [space, toggleSpacePin],
+  );
   const session = useWorkspaceSessionMenu(space.serverId, space.workspaceId);
   const labelTarget = useMemo(
     () => ({
@@ -172,10 +179,9 @@ function SpaceFolderMenu({
   return (
     <>
       {session.sheet}
-      <FolderMenuView {...props} pages={pages}>
+      <FolderMenuView {...props} onUnpin={unpin} pages={pages}>
         <WorkspaceMenuItems
           surface="dropdown"
-          spaceActionsOnly
           testIDPrefix={`folder-sidebar-menu-${props.folder.id}`}
           workspaceKey={space.workspaceKey}
           serverId={space.serverId}
@@ -187,6 +193,8 @@ function SpaceFolderMenu({
           onMarkAsUnread={actions.canMarkUnread ? actions.handleMarkAsUnread : undefined}
           onImportSession={session.onImportSession}
           importSessionDisabled={session.importSessionDisabled}
+          onShowSetup={session.onShowSetup}
+          openInFileManagerPath={space.workspaceDirectory}
           onArchive={actions.handleArchive}
           archiveLabel={t("sidebar.workspace.actions.archive")}
           archiveStatus={actions.isArchiving ? "pending" : "idle"}
@@ -198,16 +206,13 @@ function SpaceFolderMenu({
   );
 }
 
-interface FolderMenuContentProps extends Omit<
-  FolderMenuProps,
-  "project" | "open" | "onOpenChange"
-> {
+interface FolderMenuViewProps extends Omit<FolderMenuProps, "project" | "space" | "state"> {
+  anchorRect: Rect | null;
   /** Where the Project's settings open; only a Project's own folder has one. */
   settingsTarget?: { serverId: string; projectId: string } | null;
-}
-
-interface FolderMenuViewProps extends Omit<FolderMenuContentProps, "space"> {
-  /** The Space's own actions, drawn before Delete folder. */
+  /** What Unpin does where the folder's Space is pinned too. */
+  onUnpin?: () => void;
+  /** The Space's or Project's own actions, drawn before Delete folder. */
   children?: ReactNode;
   pages?: readonly MenuPageDefinition[];
 }
@@ -221,6 +226,8 @@ function FolderMenuView({
   actions,
   onRequest,
   onFailed,
+  onUnpin,
+  anchorRect,
   settingsTarget = null,
   children,
   pages,
@@ -287,7 +294,9 @@ function FolderMenuView({
           break;
         case "pin":
         case "unpin":
-          if (!actions.setFolderPinned({ folderId: id, pinned: kind === "pin" })) onFailed?.(kind);
+          if (kind === "unpin" && onUnpin) onUnpin();
+          else if (!actions.setFolderPinned({ folderId: id, pinned: kind === "pin" }))
+            onFailed?.(kind);
           break;
         case "clear-place":
           if (!actions.setFolderPlace(id, null)) onFailed?.(kind);
@@ -299,12 +308,13 @@ function FolderMenuView({
           onRequest({ kind, folderId: id });
       }
     },
-    [actions, focus, id, onFailed, onRequest, removeFolder, settingsTarget],
+    [actions, focus, id, onFailed, onRequest, onUnpin, removeFolder, settingsTarget],
   );
 
   return (
     <DropdownMenuContent
-      align="end"
+      anchorRect={anchorRect}
+      align={anchorRect === null ? "end" : "start"}
       width={children ? 260 : 220}
       pages={pages}
       sheetTitle={t("sidebar.folders.actions.menu")}
@@ -316,9 +326,9 @@ function FolderMenuView({
         hasChildren,
         collapsed,
         projectSettings: settingsTarget !== null,
-        space: children !== undefined,
+        ownActions: children !== undefined,
       }).map((kind) =>
-        kind === "space" ? (
+        kind === "own-actions" ? (
           <Fragment key={kind}>{children}</Fragment>
         ) : (
           <FolderMenuRow

@@ -13,7 +13,7 @@ import { useToast } from "@/contexts/toast-context";
 import type { ToastApi } from "@/components/toast-host";
 import { useIsDockedChrome } from "@/appearance/shape";
 import { useSidebarModel } from "@/components/sidebar/sidebar-model";
-import { FolderMenu } from "@/folders-view/dialogs/folder-menu";
+import { FolderMenu, type FolderMenuState } from "@/folders-view/dialogs/folder-menu";
 import { spacesByFolderId } from "@/folders-view/dialogs/folder-menu-model";
 import { NewButton } from "@/folders-view/dialogs/new-button";
 import { tidyBlockedReason } from "@/folders-view/dialogs/tidy-dialog-model";
@@ -26,6 +26,7 @@ import {
   type FolderSidebarActions,
 } from "@/folders-view/model/actions";
 import { threadsWithHelpers, type FolderTree } from "@/folders-view/model/rows";
+import { canStopRun } from "@/graph-runs/model";
 import { findTidyCandidates, type TidyPlan } from "@/folders-view/model/tidy";
 import {
   readTreeState,
@@ -89,6 +90,7 @@ import {
   type FolderThreadFamily,
 } from "./folder-thread-menu";
 import type { FolderThreadMenuState } from "./folder-thread-line";
+import { GraphRunContextMenuBody, GraphRunMenu } from "./graph-run-menu";
 import { MoveThreadButton } from "./move-thread-button";
 import { archiveAwareToasts, liveArchiveToasts, showHeld } from "./toast-wait";
 import { undoLastTidy as runUndoLastTidy, type UndoLastTidyPorts } from "./undo-last-tidy";
@@ -201,7 +203,7 @@ function useTidyBlock(setupInFlight: boolean): TidyBlock | null {
 }
 
 /** The sidebar's New > Thread: the start sheet as the existing New control opens it, in a folder. */
-function useStartThreadInFolder(onBeforeNavigate?: () => void) {
+export function useStartThreadInFolder(onBeforeNavigate?: () => void) {
   const selection = useActiveWorkspaceSelection();
   const serverId = selection?.serverId ?? null;
   const workspace = useWorkspace(serverId, selection?.workspaceId ?? null);
@@ -390,32 +392,36 @@ function removeAndReport(
   return true;
 }
 
-interface FolderRequestControlsInput {
+interface FolderRowControlsInput {
   treeState: TreeState;
   tree: FolderTree<FolderSidebarThread>;
   actions: FolderSidebarActions;
-  setupInFlight: boolean;
   /** Every Project, filtered or not, so a Project's folder offers its settings under a filter. */
   projects: readonly SidebarProjectEntry[];
   onBeforeNavigate?: () => void;
 }
 
-export interface FolderRequestControls {
+interface FolderRequestControlsInput extends FolderRowControlsInput {
+  setupInFlight: boolean;
+}
+
+/** What one row offers, wherever it is drawn: its menus, its New button and what they depend on. */
+export interface FolderRowControls {
   /** What each row's menu depends on, which the list keeps with the row. */
   folderMenuFacts: (folderId: string) => FolderMenuFacts;
   isPlacedByHand: (thread: FolderSidebarThread) => boolean;
   /** The title of the thread a row is drawn under, or null for a row of its own. */
   starterTitleOf: (threadKey: string) => string | null;
-  renderFolderMenu: (
-    row: FolderMenuRow,
-    state?: { open: boolean; onOpenChange: (open: boolean) => void },
-  ) => ReactNode;
+  renderFolderMenu: (row: FolderMenuRow, state?: FolderMenuState) => ReactNode;
   renderNewButton: (parentId: string | null) => ReactNode;
   renderThreadMenu: (row: DrawnThreadRow, title: string, state: FolderThreadMenuState) => ReactNode;
   renderThreadContextMenu: (
     row: DrawnThreadRow,
     title: string,
   ) => { content: ReactNode; width?: number };
+}
+
+export interface FolderRequestControls extends FolderRowControls {
   /** The tidy notice and the paused-edits line, drawn under the top New button. */
   notices: ReactNode;
 }
@@ -449,22 +455,15 @@ function useEditFailedToast(): () => void {
 }
 
 /**
- * The list's controls: the folder menu, the New buttons, a thread's Move to folder and the notices.
- * They only open requests; the one dialog host draws the dialogs.
+ * The list's controls: every row's own (`useFolderRowControls`) and the notices. It also tells the
+ * sidebar around the list what can be tidied and folded, so only the one list calls it.
  */
 export function useFolderRequestControls({
-  treeState,
-  tree,
-  actions,
   setupInFlight,
-  projects,
-  onBeforeNavigate,
+  ...input
 }: FolderRequestControlsInput): FolderRequestControls {
-  const toast = useToast();
-  const open = useFolderSidebarRequest((state) => state.open);
-  const startThread = useStartThreadInFolder(onBeforeNavigate);
-  const handlers = useMemo(() => folderRequestHandlers({ open, startThread }), [open, startThread]);
-  const threadFoldersSupported = useThreadFoldersSupported();
+  const { treeState, tree } = input;
+  const rowControls = useFolderRowControls(input);
   const tidyBlocked = useTidyBlock(setupInFlight);
   const tidyReady = tidyBlocked === null;
   const dismissed = useTidyNoticeDismissal((state) => state.dismissed);
@@ -533,6 +532,27 @@ export function useFolderRequestControls({
     setAllFoldersCollapsed,
   ]);
   useEffect(() => () => clearCollapseAll(), [clearCollapseAll]);
+  const notices = useMemo(() => (setupInFlight ? <PausedEditsLine /> : null), [setupInFlight]);
+  return { ...rowControls, notices };
+}
+
+/**
+ * What a row of the folder sidebar offers, in the list or in the Pinned section: the folder menu,
+ * the New button and a thread's menus. They only open requests; the one dialog host draws the
+ * dialogs.
+ */
+export function useFolderRowControls({
+  treeState,
+  tree,
+  actions,
+  projects,
+  onBeforeNavigate,
+}: FolderRowControlsInput): FolderRowControls {
+  const toast = useToast();
+  const open = useFolderSidebarRequest((state) => state.open);
+  const startThread = useStartThreadInFolder(onBeforeNavigate);
+  const handlers = useMemo(() => folderRequestHandlers({ open, startThread }), [open, startThread]);
+  const threadFoldersSupported = useThreadFoldersSupported();
   const onFailed = useEditFailedToast();
   const menuActions = useMemo<FolderSidebarActions>(
     () => ({
@@ -565,7 +585,7 @@ export function useFolderRequestControls({
   const renderFolderMenu = useCallback(
     (
       { project, space, hasPlace, folder, pinned, hasChildren, collapsed }: FolderMenuRow,
-      state?: { open: boolean; onOpenChange: (open: boolean) => void },
+      state?: FolderMenuState,
     ) => (
       <FolderMenu
         folder={folder}
@@ -578,8 +598,7 @@ export function useFolderRequestControls({
         onFailed={onFailed}
         project={project}
         space={space}
-        open={state?.open}
-        onOpenChange={state?.onOpenChange}
+        state={state}
       />
     ),
     [handlers, menuActions, onFailed],
@@ -615,6 +634,12 @@ export function useFolderRequestControls({
     (row: DrawnThreadRow, title: string, state: FolderThreadMenuState) => {
       const { thread } = row;
       if (thread.archived) return null;
+      if (thread.isRun) {
+        const { serverId, id: runId } = thread;
+        // A docked frame shows no ⋮ on a row; its right click and long press offer the same.
+        if (docked || !canStopRun(thread.row.run?.state ?? "")) return null;
+        return <GraphRunMenu serverId={serverId} runId={runId} title={title} {...state} />;
+      }
       if (docked) {
         return threadFoldersSupported ? (
           <MoveThreadButton
@@ -648,6 +673,11 @@ export function useFolderRequestControls({
   const renderThreadContextMenu = useCallback(
     (row: DrawnThreadRow, title: string) => {
       const { thread, workspace } = row;
+      if (thread.isRun) {
+        const { serverId, id: runId } = thread;
+        const body = <GraphRunContextMenuBody serverId={serverId} runId={runId} title={title} />;
+        return { width: 200, content: canStopRun(thread.row.run?.state ?? "") ? body : null };
+      }
       const family = threadFamily(row);
       return {
         width: workspace ? 260 : 220,
@@ -669,7 +699,6 @@ export function useFolderRequestControls({
     },
     [handlers, sortAutomatically, threadFoldersSupported],
   );
-  const notices = useMemo(() => (setupInFlight ? <PausedEditsLine /> : null), [setupInFlight]);
   return {
     folderMenuFacts,
     isPlacedByHand,
@@ -678,7 +707,6 @@ export function useFolderRequestControls({
     renderNewButton,
     renderThreadMenu,
     renderThreadContextMenu,
-    notices,
   };
 }
 

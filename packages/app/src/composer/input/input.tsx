@@ -2062,7 +2062,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       fullscreen: isFullscreen,
       hasSendableContent,
       allowEmptySubmit,
-      canQueue: showMobileQueue,
+      canQueue: showMobileQueue && !rewinding,
       isSubmitLoading,
     });
     const primaryAction = resolvePrimaryAction({

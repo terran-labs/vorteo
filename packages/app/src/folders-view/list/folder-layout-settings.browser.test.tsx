@@ -11,6 +11,7 @@ import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { FloatingPanelPortalHost } from "@/components/ui/floating-panel-portal";
 import { RetainedPanelActivity } from "@/components/retained-panel";
+import { GlobalPinnedCard } from "@/components/sidebar/global-pinned-card";
 import { FlatList } from "@/components/ui/scroll-view";
 import { ToastProvider } from "@/contexts/toast-context";
 import { DEFAULT_CLIENT_SETTINGS, type AppSettings } from "@/hooks/use-settings";
@@ -34,6 +35,7 @@ import { buildWorkspaceTabPersistenceKey } from "@/workspace-tabs/model";
 import type { SidebarViewMode } from "@/folders-view/directories/view-mode";
 import { FolderSidebarProvider } from "../state/folder-sidebar-provider";
 import {
+  enterSpaceByName,
   NOTHING_SHOWN,
   openThread as revealThread,
   useFoldedFolderAround,
@@ -42,14 +44,16 @@ import {
 } from "../state/reveal-on-open";
 import { NO_SPACE_FOLDS, useSpaceFolds } from "../state/space-folds";
 import { FOLDER_LIST_SCROLL_ID } from "../state/row-position";
+import { useNoteOpenAtStart } from "../state/use-reveal-on-open";
 import { useFolderCollapseAllState } from "./folder-requests";
 import { FolderSidebarSwitch } from "./folder-sidebar-mount";
 import { useShowOpenThread } from "./use-show-open-thread";
 
 const SERVER = "host";
-const { route, listedSpaces } = vi.hoisted(() => ({
+const { route, listedSpaces, workspaceEntries } = vi.hoisted(() => ({
   route: { params: {} as Record<string, string> },
   listedSpaces: new Map<string, SidebarWorkspaceEntry>(),
+  workspaceEntries: new Map<string, SidebarWorkspaceEntry>(),
 }));
 
 vi.mock("expo-router", () => {
@@ -105,10 +109,17 @@ vi.mock("@/runtime/host-runtime", () => {
   };
 });
 
-// The sidebar's model comes from the whole sidebar; the list reads its unfiltered Projects and Spaces.
+// The sidebar's model comes from the whole sidebar; the list reads its unfiltered Projects and
+// Spaces, and Pinned the Spaces and the pinned ones among them.
 vi.mock("@/components/sidebar/sidebar-model", () => {
-  const model = { allProjects: [], projects: [], allWorkspaceEntriesByKey: listedSpaces };
-  return { useSidebarModel: () => model };
+  const model = {
+    allProjects: [],
+    projects: [],
+    allWorkspaceEntriesByKey: listedSpaces,
+    workspaceEntriesByKey: workspaceEntries,
+    pinnedGroups: { pinnedChats: [] },
+  };
+  return { useSidebarModel: () => model, useOptionalSidebarModel: () => model };
 });
 
 const day = (date: number) => new Date(Date.UTC(2026, 11, date));
@@ -131,7 +142,7 @@ const space: WorkspaceDescriptor = {
   scripts: [],
 };
 const entry = createSidebarWorkspaceEntry({ serverId: SERVER, workspace: space });
-const workspaceEntries = new Map([[entry.workspaceKey, entry]]);
+workspaceEntries.set(entry.workspaceKey, entry);
 
 /** A quiet thread filed in the Kitchen folder; `created` and `active` are days of the month. */
 function thread(id: string, created: number, active: number, rest: Partial<Agent> = {}): Agent {
@@ -183,6 +194,7 @@ function mountSidebar(
   threads: Agent[],
   settings: Partial<AppSettings>,
   viewMode: SidebarViewMode = "folders",
+  listTopComponent: ReactElement | null = null,
 ): HTMLDivElement {
   const session = useSessionStore.getState();
   session.initializeSession(SERVER, null);
@@ -212,7 +224,7 @@ function mountSidebar(
                   groupMode="project"
                   workspaceEntries={workspaceEntries}
                   projects={[]}
-                  listTopComponent={null}
+                  listTopComponent={listTopComponent}
                 >
                   {null}
                 </FolderSidebarSwitch>
@@ -278,9 +290,10 @@ const orderedThreads = [
 
 it("sorts a folder's threads newest first, or by recent activity, below pins and around a thread dragged to third", async () => {
   const container = mountSidebar(orderedThreads, { threadOrder: "newest" });
-  expect(drawnThreads(container)).toEqual(["pinned", "newest", "busy", "placed", "asking"]);
+  // The one that stopped with a problem leads either order: need comes before the clock.
+  expect(drawnThreads(container)).toEqual(["pinned", "asking", "newest", "placed", "busy"]);
   await setClock("recent");
-  expect(drawnThreads(container)).toEqual(["pinned", "busy", "asking", "placed", "newest"]);
+  expect(drawnThreads(container)).toEqual(["pinned", "asking", "busy", "placed", "newest"]);
 });
 
 it.each([
@@ -312,9 +325,47 @@ it.each([
     expect(await sortItem("busy")).toBeNull();
     const item = await sortItem("placed");
     await act(async () => item!.click());
-    expect(drawnThreads(container)).toEqual(["pinned", "placed", "newest", "busy", "asking"]);
+    expect(drawnThreads(container)).toEqual(["pinned", "asking", "placed", "newest", "busy"]);
   },
 );
+
+it("opens a folder's own menu at the mouse on a right click, and leaves a held finger to the drag", async () => {
+  await page.viewport(1280, 800);
+  await expect.poll(() => Dimensions.get("window").width).toBe(1280);
+  listedSpaces.set("oak", entry);
+  const container = mountSidebar([], {});
+  const id = "s:host:oak";
+  await act(async () => {
+    useSidebarFolderStore.setState({
+      treeFolders: {
+        [id]: { id, name: space.name, parentId: null, createdAt: day(1).toISOString() },
+      },
+    });
+  });
+  const row = find(container, `folder-sidebar-folder-${id}`)!;
+  const menuItem = (action: string) => find(document.body, `folder-sidebar-menu-${id}-${action}`);
+  const { left, top } = row.getBoundingClientRect();
+  const at = { clientX: left + 90, clientY: top + 10, bubbles: true, cancelable: true };
+
+  await act(async () => {
+    row.dispatchEvent(new PointerEvent("contextmenu", { ...at, pointerType: "touch" }));
+  });
+  expect(menuItem("rename")).toBeNull();
+
+  const click = new PointerEvent("contextmenu", { ...at, pointerType: "mouse" });
+  await act(async () => void row.dispatchEvent(click));
+  await vi.waitFor(() => expect(menuItem("rename")).not.toBeNull());
+  expect(click.defaultPrevented).toBe(true);
+  // The Space's own actions stand in the folder's menu, for its row is the only one the Space has.
+  expect(menuItem("archive")).not.toBeNull();
+
+  // Beside the open menu a right click closes it, and does not count as one on the row again.
+  const backdrop = document.querySelector(`[aria-label="${i18n.t("menu.backdrop")}"]`)!;
+  await act(async () => {
+    backdrop.dispatchEvent(new PointerEvent("contextmenu", { ...at, pointerType: "mouse" }));
+  });
+  await vi.waitFor(() => expect(menuItem("rename")).toBeNull());
+});
 
 it("keeps the most urgent thread first until the setting asks for newest first", async () => {
   const container = mountSidebar(orderedThreads, {});
@@ -363,6 +414,136 @@ async function moveMouse(clientX: number, clientY: number): Promise<void> {
     document.dispatchEvent(new MouseEvent("mousemove", at));
   });
 }
+
+it("opens a closed folder above a dragged thread held over it, until the drag ends, and the thread stays under the pointer", async () => {
+  useSidebarFolderStore.setState({ treeCollapsed: { kitchen: true } });
+  const container = mountSidebar([asking, loose], {});
+  // The folder stands above the thread, so what it shows when it opens pushes the thread down.
+  await act(async () => {
+    useSidebarFolderStore.setState({
+      treeOrder: { root: ["folder:kitchen", "thread:host:loose"] },
+    });
+  });
+  expect(drawnThreads(container)).toEqual(["loose"]);
+  const row = find(container, "sidebar-workspace-thread-loose")!;
+  const from = row.getBoundingClientRect();
+  const folder = find(container, "folder-sidebar-folder-kitchen")!.getBoundingClientRect();
+  const x = from.left + 30;
+  await act(async () => {
+    const at = { clientX: x, clientY: from.top + 8, button: 0, bubbles: true };
+    row.dispatchEvent(new MouseEvent("mousedown", at));
+  });
+  await moveMouse(x, from.top + 18);
+  const pointerY = folder.top + folder.height / 2;
+  await moveMouse(x, pointerY);
+  await vi.waitFor(() => expect(drawnThreads(container)).toEqual(["asking", "loose"]), {
+    timeout: 3000,
+  });
+  // Let the list measure the rows it has just drawn, so the place below is where the row stays.
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  });
+  const staysUnderPointer = () =>
+    vi.waitFor(() => {
+      const held = find(container, "sidebar-workspace-thread-loose")!;
+      expect(held.contains(document.elementFromPoint(x, pointerY))).toBe(true);
+    });
+  await staysUnderPointer();
+  // A notice that appears above the list moves the list, and not the held thread.
+  const list = find(container, "folder-sidebar-list")!;
+  const listTop = list.getBoundingClientRect().top;
+  const notice = document.createElement("div");
+  notice.style.cssText = "height:40px;flex-shrink:0";
+  list.before(notice);
+  expect(list.getBoundingClientRect().top).toBeGreaterThan(listTop);
+  await staysUnderPointer();
+  notice.remove();
+  await act(async () => {
+    document.dispatchEvent(new KeyboardEvent("keydown", { code: "Escape", bubbles: true }));
+  });
+  await vi.waitFor(() => expect(drawnThreads(container)).toEqual(["loose"]));
+  expect(useSidebarFolderStore.getState().treeCollapsed).toEqual({ kitchen: true });
+});
+
+it("keeps the place a keyboard drag was sent to when a notice appears above the list", async () => {
+  const names = ["one", "two", "three", "four"];
+  const container = mountSidebar(
+    // The newest comes first, whichever date the list goes by.
+    names.map((id, index) =>
+      thread(id, 9 - index, 9 - index, { labels: { [THREAD_FOLDER_ID_LABEL]: "" } }),
+    ),
+    {},
+  );
+  expect(drawnThreads(container)).toEqual(names);
+  await act(async () => {
+    useSidebarSyncStatus.setState({
+      status: "synced",
+      hostSnapshotApplied: true,
+      threadFoldersSupported: true,
+      threadSpotSupport: "supported",
+    });
+  });
+  const press = (target: EventTarget, code: string) =>
+    act(async () => {
+      target.dispatchEvent(new KeyboardEvent("keydown", { code, bubbles: true, cancelable: true }));
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+  await press(find(container, "sidebar-workspace-thread-one")!.closest("[data-row-key]")!, "Space");
+  await press(document, "ArrowDown");
+  await press(document, "ArrowDown");
+  const notice = document.createElement("div");
+  notice.style.cssText = "height:70px;flex-shrink:0";
+  await act(async () => {
+    find(container, "folder-sidebar-list")!.before(notice);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  });
+  await press(document, "Enter");
+  await vi.waitFor(() => expect(drawnThreads(container)).toEqual(["two", "three", "one", "four"]));
+  notice.remove();
+});
+
+it("leaves a closed folder closed when the list scrolls it away from a still pointer", async () => {
+  useSidebarFolderStore.setState({ treeCollapsed: { kitchen: true } });
+  const others = Array.from({ length: 60 }, (_, index) =>
+    thread(`other-${index}`, 3, 3, { labels: { [THREAD_FOLDER_ID_LABEL]: "" } }),
+  );
+  const container = mountSidebar([asking, ...others], {});
+  const key = (agent: Agent) => `thread:host:${agent.id}`;
+  await act(async () => {
+    useSidebarFolderStore.setState({
+      treeOrder: {
+        root: [...others.slice(0, 30).map(key), "folder:kitchen", ...others.slice(30).map(key)],
+      },
+    });
+  });
+  const folder = find(container, "folder-sidebar-folder-kitchen")!;
+  const scroller = find(container, "folder-sidebar-scroll")!;
+  // The middle of the list, where the drag does not scroll it by itself.
+  folder.scrollIntoView({ block: "center" });
+  const { left, top, height } = folder.getBoundingClientRect();
+  const row = document
+    .elementFromPoint(left + 60, top + height * 2.5)!
+    .closest('[data-testid^="sidebar-workspace-thread-"]')!;
+  const from = row.getBoundingClientRect();
+  await act(async () => {
+    const at = { clientX: left + 30, clientY: from.top + 8, button: 0, bubbles: true };
+    row.dispatchEvent(new MouseEvent("mousedown", at));
+  });
+  await moveMouse(left + 30, from.top + 18);
+  await moveMouse(left + 30, top + height / 2);
+  await vi.waitFor(() => expect(find(container, "draggable-tree-into")).not.toBeNull());
+  const before = scroller.scrollTop;
+  scroller.scrollTop = before + height * 3;
+  expect(scroller.scrollTop).toBeGreaterThan(before);
+  // Longer than a folder waits before it opens.
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 900));
+  });
+  expect(drawnThreads(container)).not.toContain("asking");
+  await act(async () => {
+    document.dispatchEvent(new KeyboardEvent("keydown", { code: "Escape", bubbles: true }));
+  });
+});
 
 /** The browser tests' stand-in for Unistyles has one theme object and no way to update it. */
 function dockLook(): void {
@@ -442,12 +623,12 @@ it("keeps the state word and draws no tree line when the setting asks for words"
 });
 
 it("shows a thread opened from elsewhere, leaves Focus for it, and folds its folder again afterwards", async () => {
-  useSidebarSyncStatus.setState({ threadFoldersSupported: true, hostSnapshotApplied: true });
   const inRoof = { labels: { [THREAD_FOLDER_ID_LABEL]: "roof" } };
   const kitchen = Array.from({ length: 40 }, (_, index) =>
     thread(`k${String.fromCharCode(97 + (index % 26)).repeat(1 + Math.floor(index / 26))}`, 1, 1),
   );
   route.params = { serverId: SERVER, workspaceId: space.id };
+  openTab("shingles");
   const container = mountSidebar([...kitchen, thread("shingles", 2, 2, inRoof)], {});
   await act(async () => {
     const { treeFolders } = useSidebarFolderStore.getState();
@@ -476,8 +657,11 @@ it("shows a thread opened from elsewhere, leaves Focus for it, and folds its fol
     });
   const roof = () => find(container, "folder-sidebar-folder-roof")!;
 
-  // The thread restored at start leaves Focus alone; one that is asked for does not.
-  await act(async () => openTab("shingles"));
+  // The thread open at start leaves Focus alone; asked for by name it does not.
+  await act(async () =>
+    useSidebarSyncStatus.setState({ threadFoldersSupported: true, hostSnapshotApplied: true }),
+  );
+  await expect.poll(() => useThreadReveal.getState().shown?.key).toBe("thread:host:shingles");
   expect(useSidebarFocusStore.getState().focus).not.toBeNull();
   await askedIn("shingles");
   await expect.poll(() => inView("shingles")).toBe(true);
@@ -496,6 +680,56 @@ it("shows a thread opened from elsewhere, leaves Focus for it, and folds its fol
   await act(async () => openTab("ka"));
   await expect.poll(() => inView("ka")).toBe(true);
   expect(row("shingles")).toBeNull();
+});
+
+it("leaves Focus for a thread opened after the start, first of all or by its Space's name", async () => {
+  useSidebarSyncStatus.setState({ threadFoldersSupported: true, hostSnapshotApplied: true });
+  route.params = { serverId: SERVER, workspaceId: space.id };
+  mountSidebar([asking, loose], {});
+  const focus = () => useSidebarFocusStore.getState().focus;
+  const focusKitchen = () =>
+    act(async () => {
+      const target = { kind: "folder", folderId: "kitchen" } as const;
+      useSidebarFocusStore.getState().setFocus({ target, ancestors: [] });
+    });
+
+  await focusKitchen();
+  await act(async () => openTab("loose"));
+  expect(focus()).toBeNull();
+
+  await focusKitchen();
+  await act(async () => openTab("asking"));
+  expect(focus()).not.toBeNull();
+  await act(async () => {
+    const row = { key: "folder:kitchen", top: null };
+    const tapped = { leaving: true, isBelow: () => false, row };
+    useThreadReveal.setState((state) => enterSpaceByName(state, tapped));
+    openTab("loose");
+  });
+  expect(focus()).toBeNull();
+});
+
+it.each([
+  { opened: ["loose"], keeps: true },
+  { opened: ["asking", "loose"], keeps: false },
+])("before the sidebar is first drawn, opening $opened keeps Focus: $keeps", async (start) => {
+  function AppFrame() {
+    useNoteOpenAtStart();
+    return null;
+  }
+  useSidebarSyncStatus.setState({ threadFoldersSupported: true, hostSnapshotApplied: true });
+  route.params = { serverId: SERVER, workspaceId: space.id };
+  const [restored, ...later] = start.opened;
+  openTab(restored!);
+  mount(<AppFrame />);
+  const atStart = () => useThreadReveal.getState().openAtStart;
+  await expect.poll(atStart).toBe(`thread:host:${restored}`);
+  await act(async () => later.forEach(openTab));
+  const target = { kind: "folder", folderId: "kitchen" } as const;
+  useSidebarFocusStore.getState().setFocus({ target, ancestors: [] });
+  mountSidebar([asking, loose], {});
+  await expect.poll(() => useThreadReveal.getState().shown?.key).toBe("thread:host:loose");
+  expect(useSidebarFocusStore.getState().focus !== null).toBe(start.keeps);
 });
 
 it("shows an opened thread behind the finished lines above it, and leaves what is folded since", async () => {
@@ -594,6 +828,62 @@ it("opens a docked Space by its name and folds the others on this device alone, 
   expect(open()).toEqual(["s:host:oak", "s:host:elm"]);
   await setAll(true);
   expect(find(container, "folder-sidebar-folder-s:host:elm")).toBeNull();
+});
+
+it("leaves Pinned in view when a pin is pressed, and scrolls to the thread's row once it is not", async () => {
+  useSidebarSyncStatus.setState({ threadFoldersSupported: true, hostSnapshotApplied: true });
+  const kitchen = Array.from({ length: 40 }, (_, index) =>
+    thread(`k${String.fromCharCode(97 + (index % 26)).repeat(1 + Math.floor(index / 26))}`, 3, 3),
+  );
+  // Older than the others, so the folder's last row.
+  const last = thread("tiles", 1, 1);
+  const pinned = thread("shingles", 2, 2, {
+    labels: { [THREAD_FOLDER_ID_LABEL]: "roof", [THREAD_PINNED_AT_LABEL]: day(5).toISOString() },
+  });
+  route.params = { serverId: SERVER, workspaceId: space.id };
+  const container = mountSidebar([...kitchen, last, pinned], {}, "folders", <GlobalPinnedCard />);
+  await act(async () => {
+    const { treeFolders, treeOrder } = useSidebarFolderStore.getState();
+    const roof = { id: "roof", name: "Roof", parentId: null, createdAt: day(2).toISOString() };
+    useSidebarFolderStore.setState({
+      treeFolders: { ...treeFolders, roof },
+      treeOrder: { ...treeOrder, root: ["folder:kitchen", "folder:roof"] },
+      treeCollapsed: { roof: true },
+    });
+  });
+  const scroller = find(container, "folder-sidebar-scroll")!;
+  const pin = () =>
+    find(find(container, "global-pinned-list")!, "sidebar-workspace-thread-shingles");
+  const row = (id: string) =>
+    scroller.querySelector(`[data-row-key] [data-testid="sidebar-workspace-thread-${id}"]`);
+  function inView(element: Element | null): boolean {
+    const view = scroller.getBoundingClientRect();
+    const box = element?.getBoundingClientRect();
+    return box !== undefined && box.top >= view.top && box.bottom <= view.bottom;
+  }
+  /** Opens the thread, as a press on any of its rows does, and lets the scroll end. */
+  async function open(agentId: string): Promise<void> {
+    await act(async () => {
+      useWorkspaceLayoutStore.getState().openTab({
+        workspaceKey,
+        target: { kind: "agent", agentId },
+        intent: "reveal",
+      });
+      await new Promise((resolve) => setTimeout(resolve, 400));
+    });
+  }
+
+  expect(inView(pin())).toBe(true);
+  await open("shingles");
+  expect(row("shingles")).not.toBeNull();
+  expect(inView(row("shingles"))).toBe(false);
+  expect(inView(pin())).toBe(true);
+
+  await open("tiles");
+  expect(inView(row("tiles"))).toBe(true);
+  expect(inView(pin())).toBe(false);
+  await open("shingles");
+  expect(inView(row("shingles"))).toBe(true);
 });
 
 interface DrawerRow {

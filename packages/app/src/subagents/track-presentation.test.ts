@@ -16,7 +16,7 @@ import {
   subagentRowState,
 } from "./track-presentation";
 import { fitTriageStrip, selectVisibleTriagePills } from "@/agent-stream/card-triage-strip";
-import { managedWorkerBucket } from "./row-group";
+import { managedWorkerBucket, subagentRowGroup } from "./row-group";
 // From the controller's module, where Clear finished has always taken its rule from.
 import { isClearableSubagent } from "./archive-finished";
 
@@ -42,6 +42,7 @@ function row(
     pendingPermissionCount: overrides.pendingPermissionCount,
     openQuestionCount: overrides.openQuestionCount,
     recordedWait: overrides.recordedWait,
+    taskState: overrides.taskState,
     waitReason: overrides.waitReason,
     unfinishedBelow: overrides.unfinishedBelow,
     hasRunningBelow: overrides.hasRunningBelow,
@@ -566,6 +567,33 @@ describe("buildSubagentRowDetails", () => {
     expect(subagentRowState(withChild)).toBe("waiting");
     expect(buildSubagentRowDetails(i18n.t, blocked)).toEqual(["Waiting · blocked task"]);
     expect(buildSubagentRowDetails(i18n.t, withChild)).toEqual(["Waiting · active sub-agents"]);
+  });
+
+  it("reads open tasks as the sidebar does: Unfinished, or Waiting once a task needs an answer", () => {
+    const notStarted = row({ id: "t1", taskState: "unfinished" });
+    const asksForTask = row({ id: "t2", taskState: "waiting", openQuestionCount: 1 });
+    const alsoBlocked = row({ ...asksForTask, id: "t3", recordedWait: true });
+    const asksPermission = row({ ...asksForTask, id: "t4", pendingPermissionCount: 1 });
+    const stillWorking = row({
+      id: "t5",
+      taskState: "waiting",
+      openQuestionCount: 1,
+      status: "running",
+    });
+    const asksOnly = row({ id: "t6", openQuestionCount: 1 });
+
+    expect(
+      [notStarted, asksForTask, alsoBlocked, asksPermission, stillWorking, asksOnly].map(
+        managedWorkerBucket,
+      ),
+    ).toEqual(["unfinished", "waiting", "waiting", "needs_input", "running", "needs_input"]);
+    expect(buildSubagentRowDetails(i18n.t, notStarted)).toEqual(["Unfinished · open tasks"]);
+    expect(buildSubagentRowDetails(i18n.t, asksForTask)).toEqual(["Waiting · needs your answer"]);
+    // It still waits for the owner, so it keeps its place at the top of the card.
+    expect(subagentRowGroup(asksForTask)).toBe("needsYou");
+    expect(isClearableSubagent(notStarted)).toBe(false);
+    const summary = buildSubagentHeaderSummary(i18n.t, [notStarted, row({ id: "ended" })], "paseo");
+    expect(summary.accessibilityLabel).toBe("1 unfinished, 1 finished");
   });
 });
 

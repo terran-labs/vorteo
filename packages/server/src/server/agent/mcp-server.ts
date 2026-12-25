@@ -10,7 +10,7 @@ import type {
 
 import { addModelVisibleStructuredContent } from "./tools/paseo-tool-serialization.js";
 import { createPaseoToolCatalog, type PaseoToolHostDependencies } from "./tools/paseo-tools.js";
-import type { PaseoToolResult } from "./tools/types.js";
+import type { PaseoToolCatalog, PaseoToolResult } from "./tools/types.js";
 import type { Logger } from "pino";
 
 export type AgentMcpServerOptions = PaseoToolHostDependencies;
@@ -28,6 +28,29 @@ function toMcpToolResult(result: PaseoToolResult): CallToolResult {
         }
       : {}),
     ...(modelVisibleResult.isError !== undefined ? { isError: modelVisibleResult.isError } : {}),
+  };
+}
+
+interface InputValidatingServer {
+  validateToolInput?(tool: unknown, args: unknown, toolName: string): Promise<unknown>;
+}
+
+/**
+ * The SDK checks a tool's input before calling it and offers no hook for a refusal, so a refused
+ * launch would leave no record. This wraps the SDK's private check and passes its answer through
+ * unchanged; without that method, launches still work and only the record is lost.
+ */
+function recordRefusedLaunchInput(server: McpServer, catalog: PaseoToolCatalog): void {
+  const validating = server as unknown as InputValidatingServer;
+  const validate = validating.validateToolInput?.bind(server);
+  if (!validate) return;
+  validating.validateToolInput = async (tool, args, toolName) => {
+    try {
+      return await validate(tool, args, toolName);
+    } catch (error) {
+      if (toolName === "create_agent") await catalog.logRefusedCreateAgentInput?.(args ?? {});
+      throw error;
+    }
   };
 }
 
@@ -52,6 +75,7 @@ export async function createAgentMcpServer(options: AgentMcpServerOptions): Prom
     );
   }
 
+  recordRefusedLaunchInput(server, catalog);
   return server;
 }
 

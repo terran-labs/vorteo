@@ -121,7 +121,6 @@ export const REVIEW_EXCERPT_CHARS = 400;
 
 export interface QueueReviewExcerpt {
   id: string;
-  revision: number;
   /** One-based place in the queue, counting every waiting message. */
   position: number;
   createdAt: string;
@@ -559,7 +558,6 @@ export class MessageQueueStore {
         if (messages.length >= REVIEW_EXCERPT_LIMIT) return;
         messages.push({
           id: item.id,
-          revision: item.revision,
           position: index + 1,
           createdAt: item.createdAt,
           excerpt: excerptOf(item.text),
@@ -585,11 +583,11 @@ export class MessageQueueStore {
   /**
    * Takes one reviewed message out of the queue into the running turn and records it as
    * received, with the agent's reason. Every other message keeps its place. The message must
-   * be the revision the agent was shown, so an edit made since is never taken unseen.
+   * be the revision the agent was last shown, so an edit made since is never taken unseen.
    */
   pickup(
     agentId: string,
-    input: { messageId: string; revision: number; reason: string; gate: QueueReviewGate },
+    input: { messageId: string; reason: string; gate: QueueReviewGate },
   ): Promise<{ item: QueueItem; snapshot: QueueSnapshot }> {
     const reason = input.reason.trim().slice(0, 500);
     return this.serial(agentId, async () => {
@@ -605,7 +603,7 @@ export class MessageQueueStore {
           "delivery_conflict",
           "This message is not open to queue review. It stays in the queue.",
         );
-      if (item.revision !== input.revision || item.review?.previewedRevision !== item.revision)
+      if (item.review?.previewedRevision !== item.revision)
         throw new QueueStoreError(
           "revision_conflict",
           "The queued message changed since it was reviewed. Review the queue again.",

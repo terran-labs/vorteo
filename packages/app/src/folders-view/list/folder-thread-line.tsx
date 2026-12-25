@@ -106,6 +106,7 @@ function ThreadFamilyCount({
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [label, needYou, working, fold?.label],
   );
+  // The badge is the count alone; how many are working is in the hover.
   const badge = (
     <SidebarCountBadge
       label={String(count)}
@@ -173,6 +174,11 @@ interface FolderThreadLineProps {
   nested?: boolean;
   /** Present when threads are drawn under this one. */
   parent?: FolderThreadParent;
+  /**
+   * False where the line stands away from the threads under it, as in the Pinned section: it still
+   * counts them, and nothing folds out.
+   */
+  foldsOut?: boolean;
   /** The line's hover-revealed ⋮ actions menu, given the title and lifted open state. */
   renderMenu?: (title: string, state: FolderThreadMenuState) => ReactNode;
   /** Optional shared right-click context menu matching the hover ⋮ menu. */
@@ -198,10 +204,12 @@ function useThreadContextMenu({
 
 /** A thread in the folder sidebar, drawn for the active theme's frame. */
 export function FolderThreadLine(props: FolderThreadLineProps) {
+  // The card describes a conversation in its Space, and a run has none; its line has a tooltip.
+  const workspace = props.row.run === undefined ? props.workspace : undefined;
   return useIsDockedChrome() ? (
-    <DockedFolderThreadLine {...props} />
+    <DockedFolderThreadLine {...props} workspace={workspace} />
   ) : (
-    <FloatingFolderThreadLine {...props} />
+    <FloatingFolderThreadLine {...props} workspace={workspace} />
   );
 }
 
@@ -226,6 +234,7 @@ function ThreadHoverCard({
       title,
       state: row.state,
       openQuestions: row.openQuestions,
+      questionsSince: row.questionsSince,
       quotaResetsAt: row.quotaResetsAt,
       quotaProvider: row.quotaProvider,
       migratedFromDev: row.migratedFromDev,
@@ -236,6 +245,7 @@ function ThreadHoverCard({
       row.agentId,
       row.migratedFromDev,
       row.openQuestions,
+      row.questionsSince,
       row.quotaProvider,
       row.quotaResetsAt,
       row.state,
@@ -402,13 +412,14 @@ function FloatingFolderThreadLine({
   workspace,
   nested = true,
   parent,
+  foldsOut = true,
   onBeforeNavigate,
   renderMenu,
   renderContextMenu,
 }: FolderThreadLineProps) {
   const { t } = useTranslation();
   const touch = useVortonTouch();
-  const fold = useThreadFold(parent);
+  const fold = useThreadFold(foldsOut ? parent : undefined);
   const parentKey = parent?.threadKey ?? null;
   const compact = useIsCompactFormFactor();
   const [menuOpen, setMenuOpen] = useState(false);
@@ -457,6 +468,7 @@ function FloatingFolderThreadLine({
     serverId,
     agentId: row.agentId,
     title: resolveAgentLabel(row.title) ?? "",
+    enabled: row.run === undefined,
   });
   const overlayMenu = useMemo(() => {
     if (inlineMenu || !menuNode) return null;

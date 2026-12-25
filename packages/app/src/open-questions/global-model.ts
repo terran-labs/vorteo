@@ -220,6 +220,74 @@ export function countOtherWaitingGlobalItems(
   return count;
 }
 
+/**
+ * Something waiting for the owner that no thread asked as a question: the installation's update,
+ * a System item, a tool approval. It stands in the same list as thread questions.
+ */
+export interface StandaloneQuestionItem {
+  /** Unique across the whole list and stable while the item lasts. */
+  key: string;
+  kind: "update" | "system" | "approval";
+  /** The item in one line, as its row and its thumbnail show it. */
+  title: string;
+  /** Something is broken: it leads the list and gives the count its warning tone. */
+  fault: boolean;
+  /** False for something listed without waiting, such as an install in progress. */
+  counts: boolean;
+}
+
+/** One member of the global Questions list, whatever it came from. */
+export type GlobalListItem =
+  | { key: string; source: "question"; entry: GlobalOpenQuestion }
+  | { key: string; source: "standalone"; item: StandaloneQuestionItem };
+
+/**
+ * The one list every Questions surface reads: the sidebar section, the full view's thumbnails,
+ * cards and pager, its search and filters, every count, and Next. A kind of item added here is in
+ * all of them; nothing may be listed beside this list instead of in it.
+ *
+ * Order: faults first, then the installation's update and System decisions as given, then tool
+ * approvals, since each is a thread stopped mid-work, then thread questions oldest first. Next
+ * takes the first member.
+ */
+export function buildGlobalQuestionList(input: {
+  questions: readonly GlobalOpenQuestion[];
+  standalone: readonly StandaloneQuestionItem[];
+}): GlobalListItem[] {
+  const member = (item: StandaloneQuestionItem): GlobalListItem => ({
+    key: item.key,
+    source: "standalone",
+    item,
+  });
+  const approvals = input.standalone.filter((item) => item.kind === "approval");
+  const others = input.standalone.filter((item) => item.kind !== "approval");
+  return [
+    ...others.filter((item) => item.fault).map(member),
+    ...others.filter((item) => !item.fault).map(member),
+    ...approvals.map(member),
+    ...input.questions.map(
+      (entry): GlobalListItem => ({ key: entry.key, source: "question", entry }),
+    ),
+  ];
+}
+
+/** What the list's members add up to: the number beside Questions everywhere. */
+export function globalListSummary(list: readonly GlobalListItem[]): {
+  count: number;
+  fault: boolean;
+} {
+  let count = 0;
+  let fault = false;
+  for (const member of list) {
+    if (member.source === "question") count += 1;
+    else {
+      if (member.item.counts) count += 1;
+      if (member.item.fault) fault = true;
+    }
+  }
+  return { count, fault };
+}
+
 /** Thread questions and outstanding tool approvals in the resizable questions section. */
 export function globalOpenQuestionCount(
   threads: readonly ThreadQuestions[],
@@ -373,8 +441,25 @@ function escalatedToOwner(request: AgentPermissionRequest): boolean {
 }
 
 /**
- * Every pending approval the owner has to answer, across hosts: tool, plan, mode and other kinds. Only hosts that record
- * creators take part; elsewhere approvals stay in their own threads, as before.
+ * The pending requests on one thread that are the owner's to answer. A provider's own question
+ * prompt counts like any other kind: nothing else lists it outside its thread, so leaving it out
+ * would hide a waiting question from the owner. The global list, its count and the sidebar's
+ * waiting flag all read this one rule.
+ */
+export function ownerPendingRequests(
+  agent: Pick<Agent, "id"> & Partial<Pick<Agent, "pendingPermissions">>,
+  agents: ReadonlyMap<string, RoutingAgent>,
+): AgentPermissionRequest[] {
+  const pending = agent.pendingPermissions ?? [];
+  if (pending.length === 0) return [];
+  if (approvalBelongsToOwner(agent.id, agents)) return pending;
+  return pending.filter((request) => escalatedToOwner(request) || isBypassSafetyStop(request));
+}
+
+/**
+ * Every pending approval the owner has to answer, across hosts: tool, plan, mode, a provider's
+ * own question prompt and other kinds. Only hosts that record creators take part; elsewhere
+ * approvals stay in their own threads, as before.
  */
 export function collectThreadApprovals(hosts: readonly QuestionHostInput[]): ThreadApproval[] {
   const approvals: ThreadApproval[] = [];
@@ -384,15 +469,7 @@ export function collectThreadApprovals(hosts: readonly QuestionHostInput[]): Thr
     const byId = new Map(agents.map((agent) => [agent.id, agent]));
     for (const agent of agents) {
       if (agent.archivedAt || host.pendingArchive.has(agent.id)) continue;
-      // Every kind except a question blocks the thread the same way; questions have their own card.
-      const blocking = (agent.pendingPermissions ?? []).filter(
-        (request) => request.kind !== "question",
-      );
-      if (blocking.length === 0) continue;
-      const ownersThread = approvalBelongsToOwner(agent.id, byId);
-      const requests = ownersThread
-        ? blocking
-        : blocking.filter((request) => escalatedToOwner(request) || isBypassSafetyStop(request));
+      const requests = ownerPendingRequests(agent, byId);
       if (requests.length === 0) continue;
       const workspace = agent.workspaceId ? host.workspaces.get(agent.workspaceId) : undefined;
       const modeLabel = agent.currentModeId

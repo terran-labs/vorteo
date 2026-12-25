@@ -208,6 +208,15 @@ import {
   AgentContextGetBreakdownRequestSchema,
   AgentContextGetBreakdownResponseSchema,
 } from "./agent-context.js";
+import {
+  GraphRunChangedMessageSchema,
+  GraphRunGetRequestSchema,
+  GraphRunGetResponseSchema,
+  GraphRunListRequestSchema,
+  GraphRunListResponseSchema,
+  GraphRunStopRequestSchema,
+  GraphRunStopResponseSchema,
+} from "./graph-runs.js";
 import { HeavyJobsGetStatusRequestSchema, HeavyJobsGetStatusResponseSchema } from "./heavy-jobs.js";
 import {
   AgentUsageLimitSetResumeRequestSchema,
@@ -498,6 +507,10 @@ export const MutableDaemonConfigSchema = z
     // model call that looks for questions asked in plain text at the end of a turn. Daemons that
     // can store the choice always report the key. Stored beside config.json, never in it.
     questionExtraction: z.object({ enabled: z.boolean() }).optional(),
+    // COMPAT(bypassApprovals): added December 2026; absent means the daemon has no such setting.
+    // Whether Vorteo answers Claude Code's removal prompt in Bypass mode when nothing in the
+    // command deletes. Stored beside config.json, never in it.
+    bypassApprovals: z.object({ enabled: z.boolean() }).optional(),
     browserTools: MutableBrowserToolsConfigSchema.default({ enabled: false }),
     providers: z.record(z.string(), MutableDaemonProviderConfigSchema).default({}),
     metadataGeneration: MutableMetadataGenerationConfigSchema.default({ providers: [] }),
@@ -574,6 +587,7 @@ export const MutableDaemonConfigPatchSchema = z
     mcp: z.object({ injectIntoAgents: z.boolean().optional() }).passthrough().optional(),
     usage: z.object({ enabled: z.boolean() }).optional(),
     questionExtraction: z.object({ enabled: z.boolean() }).optional(),
+    bypassApprovals: z.object({ enabled: z.boolean() }).optional(),
     browserTools: MutableBrowserToolsConfigSchema.partial().optional(),
     providers: z
       .record(z.string(), MutableDaemonProviderConfigSchema.partial().passthrough())
@@ -1145,6 +1159,16 @@ export const ProfileSwitchTimelineItemSchema = z.object({
   carryAbandoned: z.boolean().optional(),
   // Optional: older daemons and retained markers have no report.
   handoff: ProfileSwitchHandoffReportSchema.optional(),
+  // Optional: older daemons never report, and most switches keep every setting.
+  settingsNotKept: z
+    .array(
+      z.object({
+        kind: z.enum(["mode", "thinking", "feature"]),
+        id: z.string(),
+        label: z.string().optional(),
+      }),
+    )
+    .optional(),
 });
 
 // zod-aot 0.20.4 miscompiles this as a nested discriminated union by omitting
@@ -3289,6 +3313,10 @@ export const AgentProfileSwitchRequestMessageSchema = z.object({
   expectedSwitchId: z.string().optional(),
   dryRun: z.boolean().optional(),
   explanation: z.string().optional(),
+  // COMPAT(agentProfileSwitchStrictFeatures): added 2026-12-24. Refuse, instead of dropping, a
+  // feature that is on and that the target account does not offer. An older daemon strips it
+  // and refuses such a switch anyway, so no gate is needed.
+  strictFeatures: z.boolean().optional(),
   sourceScope: z
     .object({
       provider: z.string(),
@@ -3325,6 +3353,8 @@ export const AgentProfileSwitchResultSchema = z.object({
   auditError: z.string().optional(),
   /** Why the thread cannot switch, such as `busy` or `out-of-scope`. Open set of codes. */
   refusalCode: z.string().optional(),
+  /** Features that were on and that the new account does not offer; the switch turned them off. */
+  droppedFeatures: z.array(z.string()).optional(),
   /**
    * Present on dry-run results. `sourceEligible` means the source thread passed eligibility and
    * scope checks; the target account is not checked, and provider and settings fields are omitted.
@@ -3426,7 +3456,31 @@ export const AgentDetachRequestMessageSchema = z.object({
 
 export const AgentDetachResponseMessageSchema = z.object({
   type: z.literal("agent.detach.response"),
-  payload: AgentActionResponsePayloadSchema,
+  payload: AgentActionResponsePayloadSchema.extend({
+    /** The parent the thread had before this detach; null when it had none. Absent from older daemons. */
+    previousParentAgentId: z.string().nullable().optional(),
+    /** Whether the parent's finish watch on this thread was removed. Absent from older daemons. */
+    removedParentSubscription: z.boolean().optional(),
+  }),
+});
+
+// Puts a detached thread back under the thread that created it, on the same daemon. Sent only
+// to daemons that advertise `features.agentAttach`.
+export const AgentAttachRequestMessageSchema = z.object({
+  type: z.literal("agent.attach.request"),
+  agentId: z.string(),
+  parentAgentId: z.string(),
+  /** Restore the parent's finish watch on this thread. Omitted means no. */
+  subscribe: z.boolean().optional(),
+  requestId: z.string(),
+});
+
+export const AgentAttachResponseMessageSchema = z.object({
+  type: z.literal("agent.attach.response"),
+  payload: AgentActionResponsePayloadSchema.extend({
+    /** Why a refused attach was refused; an open string so newer daemons can add reasons. */
+    refusal: z.string().optional(),
+  }),
 });
 
 // Moves a thread to another workspace on the same daemon. Sent only to daemons that
@@ -4580,27 +4634,6 @@ export const AgentOwnerCommandCancelRequestSchema = z.object({
   commandId: z.string(),
 });
 
-/**
- * Asks whether a thread could start a worker, without starting one: the daemon runs the same
- * `create_agent` tool path the thread uses, as that thread, up to but not including registering
- * the new thread. Gated by `features.launchCheck`; only the owner's app, signed in with the
- * daemon password and connected directly, is accepted. Name a saved profile, an account
- * (`provider`), or neither for the caller's default profile.
- */
-export const AgentLaunchCheckRequestSchema = z.object({
-  type: z.literal("agent.launch.check.request"),
-  requestId: z.string(),
-  /** The thread to test as. */
-  callerAgentId: z.string(),
-  profileId: z.string().optional(),
-  provider: z.string().optional(),
-  /**
-   * Also start a real worker with a one-word prompt and archive it. Uses quota. Skipped when
-   * the dry run refuses.
-   */
-  start: z.boolean().optional(),
-});
-
 export const SubscribeTerminalRequestSchema = z.object({
   type: z.literal("subscribe_terminal_request"),
   terminalId: z.string(),
@@ -4758,6 +4791,10 @@ export const SessionEventSubscriptionSchema = z.enum([
   "schedule.changed",
   // COMPAT(previewsChangedEvents): added December 2026; request only when the host advertises it.
   "previews.changed",
+  // COMPAT(providerUsageChangedEvents): added 2026-12-24; request only when the host advertises it.
+  "provider.usage.changed",
+  // COMPAT(graphRuns): added 2026-12-24; request only when the host advertises it.
+  "graph.run.changed",
 ]);
 export type SessionEventSubscription = z.infer<typeof SessionEventSubscriptionSchema>;
 export const SessionEventsSetSubscriptionRequestSchema = z.object({
@@ -4974,6 +5011,9 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   AgentGoalClearRequestSchema,
   AgentContextGetBreakdownRequestSchema,
   HeavyJobsGetStatusRequestSchema,
+  GraphRunListRequestSchema,
+  GraphRunGetRequestSchema,
+  GraphRunStopRequestSchema,
   AgentUsageLimitSetResumeRequestSchema,
   CoordinatorBootstrapListRequestSchema,
   BootstrapPreclaimRecoveryListRequestSchema,
@@ -4990,6 +5030,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   AgentProfileSwitchRequestMessageSchema,
   AgentProfileApplyUpdatesRequestMessageSchema,
   AgentDetachRequestMessageSchema,
+  AgentAttachRequestMessageSchema,
   AgentNativeSessionContinueInCopyRequestMessageSchema,
   AgentMoveRequestMessageSchema,
   AgentHistoryLookupDisableRequestMessageSchema,
@@ -5079,7 +5120,6 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   WorkspaceScriptRestartPreviewRequestSchema,
   AgentOwnerCommandRunRequestSchema,
   AgentOwnerCommandCancelRequestSchema,
-  AgentLaunchCheckRequestSchema,
   SubscribeTerminalRequestSchema,
   UnsubscribeTerminalRequestSchema,
   TerminalInputSchema,
@@ -5600,6 +5640,9 @@ export const ServerInfoStatusPayloadSchema = z
         bulkWorkerArchive: z.boolean().optional(),
         // COMPAT(agentMove): added 2026-12-08; gate moving a thread to another workspace.
         agentMove: z.boolean().optional(),
+        // COMPAT(agentAttach): added 2026-12-23, remove the gate after 2027-06-23. Gates
+        // `agent.attach.request`, which puts a detached thread back under its creator.
+        agentAttach: z.boolean().optional(),
         agentGoals: z.boolean().optional(),
         // COMPAT(agentContextBreakdown): added 2026-10-21; gate the on-demand context breakdown request.
         agentContextBreakdown: z.boolean().optional(),
@@ -5720,6 +5763,10 @@ export const ServerInfoStatusPayloadSchema = z
         artifactsV2: z.boolean().optional(),
         // COMPAT(previewsChangedEvents): added December 2026; gates the previews.changed event subscription.
         previewsChangedEvents: z.boolean().optional(),
+        // COMPAT(providerUsageChangedEvents): added 2026-12-24; gates the provider.usage.changed event subscription.
+        providerUsageChangedEvents: z.boolean().optional(),
+        // COMPAT(graphRuns): added 2026-12-24; gates every graph.run message and the graph.run.changed event.
+        graphRuns: z.boolean().optional(),
         // COMPAT(projectedSubagentTimeline): added after v0.8.0, remove gates after 2027-03-14; retain wire field.
         projectedSubagentTimeline: z.boolean().optional(),
         wholeTurnTimeline: z.boolean().optional(),
@@ -5894,9 +5941,9 @@ export const ServerInfoStatusPayloadSchema = z
         ownerCommandOrigin: z.boolean().optional(),
         // COMPAT(ownerCommandSubmissionKey): added 2026-12, review after 2027-06-12.
         ownerCommandSubmissionKey: z.boolean().optional(),
-        // COMPAT(launchCheck): added in Vorteo 2026-12, remove gate after 2027-06-24.
-        // The daemon accepts agent.launch.check.request. It still refuses every caller but the
-        // owner's app signed in with the daemon password.
+        // COMPAT(launchCheck): added in Vorteo 2026-12, remove after 2027-06-24. Betas 26.12.2401
+        // and 26.12.2402 sent true for a launch self-test. Retired: daemons no longer send it or
+        // accept its request, and clients ignore it.
         launchCheck: z.boolean().optional(),
         // COMPAT(previewStop): added in Vorteo 2026-11, remove gate after 2027-05-23.
         // workspace.script.restart_preview.request accepts mode "stop", and script payloads
@@ -7196,41 +7243,6 @@ export const AgentOwnerCommandRunResponseMessageSchema = z.object({
      * this thread) or "invalid_command". Clients show the error text for an unknown code.
      */
     refusalCode: z.string().nullable().optional(),
-    error: z.string().nullable(),
-  }),
-});
-
-export const AgentLaunchCheckResponseMessageSchema = z.object({
-  type: z.literal("agent.launch.check.response"),
-  payload: z.object({
-    requestId: z.string(),
-    callerAgentId: z.string(),
-    /** True when nothing the dry run covers would refuse the launch. */
-    ok: z.boolean(),
-    /** Where the launch stopped, such as "request", "resolve" or "nodes". Null when ok. */
-    stage: z.string().nullable(),
-    /** The refusal's code when it has one, such as "delegation-off". */
-    code: z.string().nullable(),
-    /** The exact text the thread would be given. Null when ok. */
-    message: z.string().nullable(),
-    /** Stages the dry run cannot exercise, in the daemon's words. Never empty for a dry run. */
-    notCovered: z.array(z.string()),
-    /** Present only when a real worker was requested and the dry run passed. */
-    started: z
-      .object({
-        /** The worker's thread, when one was created. */
-        agentId: z.string().nullable(),
-        /** How its first turn ended: "completed", "failed", "timeout" or "not-started". */
-        outcome: z.string(),
-        /** The launch or first-turn error, when there was one. */
-        error: z.string().nullable(),
-        archived: z.boolean(),
-        /** Why the worker's thread was left in place, when it could not be archived. */
-        archiveError: z.string().nullable(),
-      })
-      .optional(),
-    /** Set when the request itself was refused, such as "owner_app_only". */
-    refusalCode: z.string().nullable(),
     error: z.string().nullable(),
   }),
 });
@@ -9134,6 +9146,11 @@ export const ProviderUsageWindowSchema = z.object({
    * `features.providerUsageRecentHistory`; empty when nothing was recorded in that time.
    */
   recentHistory: z.array(z.object({ at: z.string(), usedPct: z.number() })).optional(),
+  /**
+   * A usage reset was applied and this value is not measured yet. With percents, the reset is
+   * known to clear the window; without them, whether it did is not known.
+   */
+  updating: z.boolean().optional(),
   /** The window's full length in milliseconds, when the provider states it. */
   lengthMs: z.number().optional(),
   /**
@@ -9180,6 +9197,8 @@ export const ProviderUsageSchema = z.object({
   sourceLabel: z.string().nullable().optional(),
   fetchedAt: z.string().nullable().optional(),
   nextRefreshAt: z.string().nullable().optional(),
+  /** When a reset was applied whose balances the provider has not reported yet. */
+  resetAppliedAt: z.string().optional(),
   windows: z.array(ProviderUsageWindowSchema),
   // Provider-declared coding limits, including windows whose usage is missing.
   // Omission means applicability is unknown; balances never establish reserve capacity.
@@ -9212,6 +9231,12 @@ export const ProviderUsageListResponseMessageSchema = z.object({
       })
       .optional(),
   }),
+});
+
+/** An account's usage changed outside the usual polling. Clients read the usage list again. */
+export const ProviderUsageChangedMessageSchema = z.object({
+  type: z.literal("provider.usage.changed"),
+  payload: z.object({ subscriptionId: z.string().optional() }),
 });
 
 export const UsageProblemSchema = z.discriminatedUnion("kind", [
@@ -9920,7 +9945,6 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   WorkspaceScriptRestartPreviewResponseMessageSchema,
   AgentOwnerCommandRunResponseMessageSchema,
   AgentOwnerCommandCancelResponseMessageSchema,
-  AgentLaunchCheckResponseMessageSchema,
   LegacyListAvailableEditorsResponseMessageSchema,
   LegacyOpenInEditorResponseMessageSchema,
   ArchiveWorkspaceResponseMessageSchema,
@@ -9990,6 +10014,10 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   AgentGoalClearResponseSchema,
   AgentContextGetBreakdownResponseSchema,
   HeavyJobsGetStatusResponseSchema,
+  GraphRunListResponseSchema,
+  GraphRunGetResponseSchema,
+  GraphRunStopResponseSchema,
+  GraphRunChangedMessageSchema,
   AgentUsageLimitSetResumeResponseSchema,
   CoordinatorBootstrapListResponseSchema,
   BootstrapPreclaimRecoveryListResponseSchema,
@@ -10006,6 +10034,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   AgentProfileSwitchResponseMessageSchema,
   AgentProfileApplyUpdatesResponseMessageSchema,
   AgentDetachResponseMessageSchema,
+  AgentAttachResponseMessageSchema,
   AgentNativeSessionContinueInCopyResponseMessageSchema,
   AgentMoveResponseMessageSchema,
   AgentHistoryLookupDisableResponseMessageSchema,
@@ -10091,6 +10120,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   RefreshProvidersSnapshotResponseMessageSchema,
   ProviderDiagnosticResponseMessageSchema,
   ProviderUsageListResponseMessageSchema,
+  ProviderUsageChangedMessageSchema,
   ProviderQuotaObservationResponseMessageSchema,
   CodexAccountCreateResponseSchema,
   ClaudeAccountCreateResponseSchema,
@@ -10254,10 +10284,6 @@ export type WorkspaceScriptRestartPreviewRequest = z.infer<
 >;
 export type AgentOwnerCommandRunRequest = z.infer<typeof AgentOwnerCommandRunRequestSchema>;
 export type AgentOwnerCommandCancelRequest = z.infer<typeof AgentOwnerCommandCancelRequestSchema>;
-export type AgentLaunchCheckRequest = z.infer<typeof AgentLaunchCheckRequestSchema>;
-export type AgentLaunchCheckResult = z.infer<
-  typeof AgentLaunchCheckResponseMessageSchema
->["payload"];
 export type WorkspaceScriptPreview = z.infer<typeof WorkspaceScriptPreviewSchema>;
 export type WorkspaceScriptListResponseMessage = z.infer<
   typeof WorkspaceScriptListResponseMessageSchema
@@ -10301,6 +10327,7 @@ export type AgentProfileApplyUpdatesResponseMessage = z.infer<
   typeof AgentProfileApplyUpdatesResponseMessageSchema
 >;
 export type AgentDetachResponseMessage = z.infer<typeof AgentDetachResponseMessageSchema>;
+export type AgentAttachResponseMessage = z.infer<typeof AgentAttachResponseMessageSchema>;
 export type AgentNativeSessionContinueInCopyResponseMessage = z.infer<
   typeof AgentNativeSessionContinueInCopyResponseMessageSchema
 >;
@@ -10526,6 +10553,7 @@ export type AgentProfileApplyUpdatesRequestMessage = z.infer<
   typeof AgentProfileApplyUpdatesRequestMessageSchema
 >;
 export type AgentDetachRequestMessage = z.infer<typeof AgentDetachRequestMessageSchema>;
+export type AgentAttachRequestMessage = z.infer<typeof AgentAttachRequestMessageSchema>;
 export type AgentNativeSessionContinueInCopyRequestMessage = z.infer<
   typeof AgentNativeSessionContinueInCopyRequestMessageSchema
 >;

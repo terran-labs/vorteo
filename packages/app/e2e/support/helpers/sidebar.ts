@@ -227,8 +227,8 @@ export async function pinWorkspaceFromSidebar(page: Page, workspaceId: string): 
 }
 
 export async function archiveWorkspaceFromSidebar(page: Page, workspaceId: string): Promise<void> {
-  // A clean workspace archives with no prompt. Managed worktree backing may raise
-  // a browser confirm for unsynced work, so accept it when present.
+  // An empty, clean workspace archives with no prompt. One with threads, or a worktree with
+  // unsynced work, raises a browser confirm, so accept it when present.
   page.once("dialog", (dialog) => void dialog.accept());
   await clickArchiveWorkspaceMenuItem(page, workspaceId);
 }
@@ -252,7 +252,7 @@ export async function expectWorkspaceAbsentFromSidebar(
 export async function openSidebarDisplayPreferences(page: Page): Promise<void> {
   await page.locator('[data-testid="sidebar-footer-overflow"]:visible').first().click();
   await expect(
-    page.locator('[data-testid="sidebar-display-grouping"]:visible').first(),
+    page.locator('[data-testid="sidebar-display-title-source"]:visible').first(),
   ).toBeVisible({ timeout: 10_000 });
 }
 
@@ -279,19 +279,22 @@ export async function selectAllProjectsFilter(page: Page): Promise<void> {
 
 export async function closeSidebarDisplayPreferences(page: Page): Promise<void> {
   await page.keyboard.press("Escape");
-  await expect(page.locator('[data-testid="sidebar-display-grouping"]:visible')).toHaveCount(0);
+  await expect(page.locator('[data-testid="sidebar-display-title-source"]:visible')).toHaveCount(0);
+}
+
+/** Chooses one of the sidebar's two thread lists in the heading above them. */
+async function openThreadSection(page: Page, section: "active" | "all"): Promise<void> {
+  const option = page.locator(`[data-testid="thread-section-${section}"]:visible`).first();
+  await option.click();
+  await expect(option).toHaveAttribute("aria-checked", "true");
 }
 
 export async function selectSidebarStatusGrouping(page: Page): Promise<void> {
-  await openSidebarDisplayPage(page, "sidebar-display-grouping");
-  await page.getByTestId("sidebar-grouping-status").click();
-  await closeSidebarDisplayPreferences(page);
+  await openThreadSection(page, "active");
 }
 
 export async function selectSidebarProjectGrouping(page: Page): Promise<void> {
-  await openSidebarDisplayPage(page, "sidebar-display-grouping");
-  await page.getByTestId("sidebar-grouping-project").click();
-  await closeSidebarDisplayPreferences(page);
+  await openThreadSection(page, "all");
 }
 
 export async function openMobileAgentSidebar(page: Page): Promise<void> {

@@ -353,6 +353,7 @@ function readingStatus(
   now: number,
 ): string | null {
   if (usage?.authRecovery) return "Account disconnected";
+  if (usage?.resetAppliedAt) return "Updating after reset";
   if (!window) return missingUsageLabel(view, usage);
   const issue = view.kind === "ready" ? (view.refreshError ?? usage?.refreshError) : undefined;
   if (issue) return "Last known usage; refresh unavailable";

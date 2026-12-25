@@ -3,8 +3,8 @@ import { gotoAppShell } from "../support/helpers/app";
 import { openCommandCenter } from "../support/helpers/command-center";
 import { seedWorkspace } from "../support/helpers/seed-client";
 
-const GROUP_BY_STATUS = "Group by status";
-const GROUP_BY_PROJECT = "Group by project";
+const GROUP_BY_STATUS = "Show active threads";
+const GROUP_BY_PROJECT = "Show all threads";
 
 // Result rows carry no testID of their own, so the entries are addressed by their visible label.
 async function runGroupingEntry(page: Page, label: string, absent: string): Promise<void> {

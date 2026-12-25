@@ -52,6 +52,7 @@ import { filterSelectableModels } from "@/provider-selection/model-catalog";
 import { ArrowDown, ArrowUp, ChevronRight, GripVertical } from "lucide-react-native";
 import { Button } from "@/components/ui/button";
 import { UsageLimitResumeSwitch } from "@/usage-limit/account-switch";
+import { pollingInterval } from "@/runtime/polling";
 
 type ProviderDefinition = ReturnType<typeof buildProviderDefinitions>[number];
 type ProviderEntry = NonNullable<ReturnType<typeof useProvidersSnapshot>["entries"]>[number];
@@ -681,7 +682,7 @@ export function ProvidersSection({ serverId, runtimeOnly = false }: ProvidersSec
       return null;
     },
     staleTimeMs: 60_000,
-    refetchInterval: 60_000,
+    refetchInterval: pollingInterval({ activeMs: 60_000, idleMs: 300_000 }),
     retry: false,
   });
   const { patchConfig } = useDaemonConfig(serverId);

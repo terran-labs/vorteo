@@ -20,10 +20,11 @@ export function buildDesktopFrameStyle(input: DesktopFrameStyleInput): StyleProp
     shouldHideDesktopContent,
     availableHeight,
   } = input;
+  // A minimum height beats a maximum one, so the fixed height itself gives way to the room there is.
+  const fixedHeight =
+    desktopFixedHeight != null ? Math.min(desktopFixedHeight, availableHeight ?? Infinity) : null;
   const fixedHeightStyle =
-    desktopFixedHeight != null
-      ? { minHeight: desktopFixedHeight, maxHeight: desktopFixedHeight }
-      : null;
+    fixedHeight != null ? { minHeight: fixedHeight, maxHeight: fixedHeight } : null;
   const hiddenStyle = shouldHideDesktopContent ? { opacity: 0 } : null;
   const availableHeightStyle =
     typeof availableHeight === "number"

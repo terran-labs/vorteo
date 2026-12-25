@@ -498,7 +498,7 @@ export class MessageQueueService {
   /** Moves one reviewed message from the queue into the running turn. */
   async pickup(
     agentId: string,
-    input: { messageId: string; revision: number; reason: string; gate: QueueReviewGate },
+    input: { messageId: string; reason: string; gate: QueueReviewGate },
   ): Promise<QueueItem> {
     return this.trackQueueMutation(agentId, async () => {
       await this.initialize();

@@ -244,7 +244,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDefinition[] = [
   {
     id: "about",
     group: "System",
-    label: "About & Help",
+    label: "Help & About",
     subtitle: "Version · What's new · Shortcuts · Diagnostics",
     keywords: [
       "about",
@@ -669,14 +669,6 @@ export const SETTINGS_ENTRIES: readonly SettingsEntryDefinition[] = [
     labelKey: "sidebar.help.diagnostics",
     keywords: ["help", "debug", "support", "logs"],
     scope: device,
-  },
-  {
-    id: "general.help.launchTest",
-    pane: "general.about",
-    label: "Test worker launches",
-    hint: "Opens Profiles, where the test checks each profile and account.",
-    keywords: ["help", "launch", "worker", "self-test", "delegation", "refused", "profiles"],
-    scope: installation,
   },
   {
     id: "general.help.discord",
@@ -1551,6 +1543,15 @@ export const SETTINGS_ENTRIES: readonly SettingsEntryDefinition[] = [
     scope: environment,
   },
   {
+    id: "system.overview.bypassApprovals",
+    pane: "system.overview",
+    label: "Approve harmless commands in Bypass mode",
+    labelKey: "settings.host.agents.bypassApprovals.title",
+    hint: "On by default. Commands that delete still ask you.",
+    keywords: ["permission", "approval", "prompt", "bypass", "shell", "delete", "rm"],
+    scope: environment,
+  },
+  {
     id: "maintenance.installation.access",
     pane: "maintenance.installation",
     label: "Installation owner",
@@ -1585,7 +1586,21 @@ export const SETTINGS_ENTRIES: readonly SettingsEntryDefinition[] = [
   {
     id: "maintenance.installation.authorization",
     pane: "maintenance.installation",
-    label: "Automatic maintenance authorization",
+    label: "Full maintenance delegation",
+    keywords: [
+      "automatic maintenance authorization",
+      "auto approve",
+      "maintain the host",
+      "maintain system services",
+    ],
+    requiresInstallation: true,
+    scope: installation,
+  },
+  {
+    id: "maintenance.installation.requestReadiness",
+    pane: "maintenance.installation",
+    label: "Request readiness",
+    keywords: ["automatic", "manual", "needs approval"],
     requiresInstallation: true,
     scope: installation,
   },

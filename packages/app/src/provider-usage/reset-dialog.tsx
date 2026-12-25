@@ -109,7 +109,10 @@ function ResetReview({ flow }: Pick<ResetDialogProps, "flow">) {
           </>
         )}
       </View>
-      <Text style={styles.text}>Uses 1 reset credit. Tasks stay paused until you resume them.</Text>
+      <Text style={styles.text}>
+        Uses 1 reset credit. Threads set to continue after a usage limit resume on their own; others
+        wait for you.
+      </Text>
       {flow.uncertain ? (
         <Text style={styles.text}>
           The previous result is unverified. Retrying uses the same operation and cannot spend a
@@ -232,7 +235,7 @@ export function ResetDialogActions(props: ResetDialogProps) {
             loading={flow.busy}
             style={styles.touchTarget}
           >
-            Retry result recovery
+            Unlock threads
           </Button>
         ) : null}
       </ActionFooterTrailing>
@@ -251,7 +254,7 @@ export function ResetDialogContent(props: ResetDialogProps) {
       </View>
       {flow.stage === "review" ? <ResetReview flow={flow} /> : null}
       {flow.stage === "browse" ? <ResetBrowse {...props} /> : null}
-      {props.readFailed ? (
+      {props.readFailed && flow.stage !== "result" ? (
         <Text style={styles.text}>
           Could not refresh account details. Displayed data may be stale.
         </Text>

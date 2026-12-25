@@ -107,7 +107,6 @@ describe("OpenQuestion GitHub PR links and formatted description", () => {
           tasks={EMPTY_TASKS}
           first
           canAnswer
-          pending={false}
           onAnswer={NOOP_ANSWER}
           forgeContext={TEST_FORGE_CONTEXT}
         />,

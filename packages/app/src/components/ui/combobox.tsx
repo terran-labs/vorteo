@@ -15,13 +15,11 @@ import {
   useRef,
   useState,
 } from "react";
-import type { ReactElement, ReactNode } from "react";
+import type { ReactElement, ReactNode, RefObject } from "react";
 import {
   View,
   Text,
   Pressable,
-  Platform,
-  StatusBar,
   type LayoutChangeEvent,
   type PressableStateCallbackType,
   type StyleProp,
@@ -73,6 +71,8 @@ import { FloatingSurface } from "@/components/ui/floating";
 import { useDismissKeyboardOnOpen } from "@/components/ui/keyboard-dismiss";
 import { getOverlayRoot, OverlayLayerProvider, useOverlayLayer } from "@/lib/overlay-root";
 import { buildDesktopFrameStyle } from "./combobox-frame-style";
+import { useRevealActiveItem } from "./scroll-reveal";
+import { useVisibleArea, type VisibleArea } from "./visible-area";
 
 export { buildDesktopFrameStyle } from "./combobox-frame-style";
 
@@ -417,6 +417,7 @@ export function ComboboxEmpty({ children }: { children: ReactNode }): ReactEleme
 type RenderOptionFn = NonNullable<ComboboxProps["renderOption"]>;
 
 interface OptionRowProps {
+  rowRef: RefObject<View | null> | undefined;
   option: ComboboxOption;
   selected: boolean;
   active: boolean;
@@ -424,24 +425,29 @@ interface OptionRowProps {
   renderOption: RenderOptionFn | undefined;
 }
 
-function OptionRow({ option, selected, active, onSelect, renderOption }: OptionRowProps) {
+function OptionRow({ rowRef, option, selected, active, onSelect, renderOption }: OptionRowProps) {
   const handlePress = useCallback(() => onSelect(option.id), [onSelect, option.id]);
-  if (renderOption) {
-    return <View>{renderOption({ option, selected, active, onPress: handlePress })}</View>;
-  }
   return (
-    <ComboboxItem
-      label={option.label}
-      description={option.description}
-      kind={option.kind}
-      selected={selected}
-      active={active}
-      onPress={handlePress}
-    />
+    <View ref={rowRef} collapsable={false}>
+      {renderOption ? (
+        renderOption({ option, selected, active, onPress: handlePress })
+      ) : (
+        <ComboboxItem
+          label={option.label}
+          description={option.description}
+          kind={option.kind}
+          selected={selected}
+          active={active}
+          onPress={handlePress}
+        />
+      )}
+    </View>
   );
 }
 
 interface OptionsListProps {
+  /** Follows the highlighted row, for a list that scrolls to it. */
+  activeItemRef?: RefObject<View | null>;
   options: ComboboxOption[];
   value: string;
   activeIndex: number;
@@ -451,6 +457,7 @@ interface OptionsListProps {
 }
 
 function OptionsList({
+  activeItemRef,
   options,
   value,
   activeIndex,
@@ -466,6 +473,7 @@ function OptionsList({
       {options.map((opt, index) => (
         <OptionRow
           key={opt.id}
+          rowRef={index === activeIndex ? activeItemRef : undefined}
           option={opt}
           selected={opt.id === value}
           active={index === activeIndex}
@@ -485,9 +493,7 @@ interface DesktopPositionInput {
   referenceLeft: number | null;
   referenceAtOrigin: boolean;
   desktopContentWidth: number | null;
-  windowWidth: number;
-  windowHeight: number;
-  collisionPadding: number;
+  area: VisibleArea;
   floatingTop: number | null;
   floatingLeft: number | null;
   floatingStyles: ReturnType<typeof useFloating>["floatingStyles"];
@@ -541,30 +547,30 @@ function computeDesktopPosition(input: DesktopPositionInput): DesktopPositionRes
     referenceTop,
     referenceLeft,
     desktopContentWidth,
-    windowWidth,
-    windowHeight,
-    collisionPadding,
+    area,
     floatingLeft,
     floatingStyles,
     desktopPreventInitialFlash,
     referenceWidth,
   } = input;
 
+  // The lowest a picker may end, counted from the bottom of the window like the offsets below.
+  const lowestBottom = area.windowHeight - area.y - area.height + COLLISION_PADDING;
   const desktopAboveSearchBottom =
     isDesktopAboveSearch && referenceTop !== null
-      ? Math.max(windowHeight - referenceTop, collisionPadding)
+      ? Math.max(area.windowHeight - referenceTop, lowestBottom)
       : null;
   const useMeasuredTopStartPosition = shouldUseMeasuredTopStart(input);
   const clampedMeasuredTopStartLeft =
     useMeasuredTopStartPosition && referenceLeft !== null && desktopContentWidth !== null
       ? Math.max(
-          collisionPadding,
-          Math.min(windowWidth - desktopContentWidth - collisionPadding, referenceLeft),
+          area.x + COLLISION_PADDING,
+          Math.min(area.x + area.width - desktopContentWidth - COLLISION_PADDING, referenceLeft),
         )
       : null;
   const measuredTopStartBottom =
     useMeasuredTopStartPosition && referenceTop !== null
-      ? Math.max(windowHeight - referenceTop + 5, collisionPadding)
+      ? Math.max(area.windowHeight - referenceTop + 5, lowestBottom)
       : null;
 
   const resolvedPositionReady = resolvePositionReady(
@@ -721,12 +727,13 @@ function useDesktopFloatingUpdate(
   isMobile: boolean,
   orderedVisibleOptionsLength: number,
   searchQuery: string,
+  area: VisibleArea,
   update: () => unknown,
 ) {
   useLayoutEffect(() => {
     if (!isOpen || isMobile) return;
     void update();
-  }, [isOpen, isMobile, orderedVisibleOptionsLength, searchQuery, update]);
+  }, [isOpen, isMobile, orderedVisibleOptionsLength, searchQuery, area, update]);
 }
 
 function useResetSearchOnOpen(
@@ -888,11 +895,17 @@ function runIfSubmitSearch(
   }
 }
 
-function computeCollisionPadding(): number {
-  const basePadding = 16;
-  if (Platform.OS !== "android") return basePadding;
-  const statusBarHeight = StatusBar.currentHeight ?? 0;
-  return Math.max(basePadding, statusBarHeight + basePadding);
+/** Clear space kept between a picker and the edges of the visible area. */
+const COLLISION_PADDING = 16;
+
+/** The same space as the positioning library takes it: in from each edge of the window it knows. */
+function collisionPaddingFor(area: VisibleArea, windowWidth: number, windowHeight: number) {
+  return {
+    top: area.y + COLLISION_PADDING,
+    left: area.x + COLLISION_PADDING,
+    right: windowWidth - area.x - area.width + COLLISION_PADDING,
+    bottom: windowHeight - area.y - area.height + COLLISION_PADDING,
+  };
 }
 
 function scrollDesktopOptionsToEnd(scrollRef: React.RefObject<ScrollView | null>) {
@@ -926,7 +939,7 @@ function maybePinDesktopOptionsToBottom(
 }
 
 interface FloatingMiddlewareInput {
-  collisionPadding: number;
+  collisionPadding: ReturnType<typeof collisionPaddingFor>;
   desktopPlacement: ComboboxDesktopPlacement;
   isDesktopAboveSearch: boolean;
   setAvailableSize: FloatingSizeSetters["setAvailableSize"];
@@ -1238,8 +1251,14 @@ function DesktopComboboxOptionsBody(props: {
   handleSelect: (id: string) => void;
   renderOption: RenderOptionFn | undefined;
 }): ReactElement {
+  const reveal = useRevealActiveItem({
+    activeIndex: props.activeIndex,
+    listKey: props.searchQuery,
+    scrollRef: props.desktopOptionsScrollRef,
+  });
   const list = (
     <OptionsList
+      activeItemRef={reveal.activeItemRef}
       options={props.orderedVisibleOptions}
       value={props.value}
       activeIndex={props.activeIndex}
@@ -1274,12 +1293,17 @@ function DesktopComboboxOptionsBody(props: {
         </ScrollView>
       ) : (
         <ScrollView
-          contentContainerStyle={styles.desktopScrollContent}
+          ref={props.desktopOptionsScrollRef}
           keyboardShouldPersistTaps="handled"
           showsVerticalScrollIndicator={false}
           style={styles.desktopScroll}
+          onLayout={reveal.onViewportLayout}
+          onScroll={reveal.onScroll}
+          scrollEventThrottle={16}
         >
-          {list}
+          <View ref={reveal.contentRef} collapsable={false} style={styles.desktopScrollContent}>
+            {list}
+          </View>
         </ScrollView>
       )}
     </>
@@ -1447,6 +1471,7 @@ export function Combobox({
 
   const [internalOpen, setInternalOpen] = useState(false);
   const { isControlled, isOpen } = resolveControlledOpen(open, internalOpen);
+  const area = useVisibleArea({ active: isOpen });
 
   const setOpen = useCallback(
     (nextOpen: boolean) => applySetOpen(isControlled, setInternalOpen, onOpenChange, nextOpen),
@@ -1470,7 +1495,10 @@ export function Combobox({
 
   useResetSearchOnOpen(isOpen, setSearchQueryWithCallback, bumpSearchResetKey);
 
-  const collisionPadding = useMemo(computeCollisionPadding, []);
+  const collisionPadding = useMemo(
+    () => collisionPaddingFor(area, windowWidth, windowHeight),
+    [area, windowWidth, windowHeight],
+  );
 
   const middleware = useMemo(
     () =>
@@ -1524,9 +1552,7 @@ export function Combobox({
     referenceLeft,
     referenceAtOrigin,
     desktopContentWidth,
-    windowWidth,
-    windowHeight,
-    collisionPadding,
+    area,
     floatingTop,
     floatingLeft,
     floatingStyles,
@@ -1604,7 +1630,14 @@ export function Combobox({
     if (isOpen) onActiveOptionChange?.(activeOptionId);
   }, [isOpen, activeOptionId, onActiveOptionChange]);
 
-  useDesktopFloatingUpdate(isOpen, isMobile, orderedVisibleOptions.length, searchQuery, update);
+  useDesktopFloatingUpdate(
+    isOpen,
+    isMobile,
+    orderedVisibleOptions.length,
+    searchQuery,
+    area,
+    update,
+  );
 
   useActiveIndexSync(
     isOpen,

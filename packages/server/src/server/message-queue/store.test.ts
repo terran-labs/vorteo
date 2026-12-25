@@ -668,13 +668,13 @@ it.each([36, 100])(
       reason: "Queue review is off for this thread.",
     });
     await expect(
-      store.pickup("agent", { messageId: "m30", revision: 0, reason: "Relevant", gate }),
+      store.pickup("agent", { messageId: "m30", reason: "Relevant", gate }),
     ).rejects.toMatchObject({ code: "delivery_conflict" });
 
     await enable();
     // Not shown yet: an agent cannot take a message it has not reviewed.
     await expect(
-      store.pickup("agent", { messageId: "m30", revision: 0, reason: "Relevant", gate }),
+      store.pickup("agent", { messageId: "m30", reason: "Relevant", gate }),
     ).rejects.toMatchObject({ code: "revision_conflict" });
 
     const review = await store.reviewQueue("agent", gate);
@@ -684,15 +684,14 @@ it.each([36, 100])(
     expect(review.messages[0]).toMatchObject({ id: "m1", position: 1, excerpt: "Message 1" });
     // Beyond the bound: never shown, so it cannot be taken either.
     await expect(
-      store.pickup("agent", { messageId: "m30", revision: 0, reason: "Relevant", gate }),
+      store.pickup("agent", { messageId: "m30", reason: "Relevant", gate }),
     ).rejects.toMatchObject({ code: "revision_conflict" });
     await expect(
-      store.pickup("agent", { messageId: "m7", revision: 0, reason: "  ", gate }),
+      store.pickup("agent", { messageId: "m7", reason: "  ", gate }),
     ).rejects.toMatchObject({ code: "missing" });
 
     const taken = await store.pickup("agent", {
       messageId: "m7",
-      revision: 0,
       reason: "It corrects the file I am editing now.",
       gate,
     });
@@ -716,7 +715,7 @@ it.each([36, 100])(
     ]);
     // Taken once: neither a second pickup nor ordinary delivery can send it again.
     await expect(
-      restarted.pickup("agent", { messageId: "m7", revision: 0, reason: "Again", gate }),
+      restarted.pickup("agent", { messageId: "m7", reason: "Again", gate }),
     ).rejects.toMatchObject({ code: "missing" });
     expect((await restarted.claim("agent"))?.id).toBe("m1");
 
@@ -727,7 +726,7 @@ it.each([36, 100])(
     const again = await afterCrash.reviewQueue("agent", gate);
     if (!again.available) throw new Error(again.reason);
     expect(again.messages[0]).toMatchObject({ id: "m2", position: 2 });
-    await afterCrash.pickup("agent", { messageId: "m2", revision: 0, reason: "Relevant", gate });
+    await afterCrash.pickup("agent", { messageId: "m2", reason: "Relevant", gate });
     expect((await afterCrash.read("agent")).items.map((item) => item.id)).toEqual(
       expectedOrder.filter((id) => id !== "m2"),
     );
@@ -767,18 +766,12 @@ it("queue review withholds private, edited, uncomposed and attached messages and
     attachments: [],
   });
   await expect(
-    store.pickup("agent", { messageId: "m3", revision: 0, reason: "Relevant", gate }),
-  ).rejects.toMatchObject({ code: "revision_conflict" });
-  await expect(
-    store.pickup("agent", { messageId: "m3", revision: 1, reason: "Relevant", gate }),
+    store.pickup("agent", { messageId: "m3", reason: "Relevant", gate }),
   ).rejects.toMatchObject({ code: "revision_conflict" });
   // A private or uncomposed message stays out even when named directly.
-  for (const [messageId, revision] of [
-    ["m2", 1],
-    ["feedback", 0],
-  ] as const) {
+  for (const messageId of ["m2", "feedback"]) {
     await expect(
-      store.pickup("agent", { messageId, revision, reason: "Relevant", gate }),
+      store.pickup("agent", { messageId, reason: "Relevant", gate }),
     ).rejects.toMatchObject({ code: "delivery_conflict" });
   }
   // A message being edited in the app is withheld until the editor lets go.
@@ -799,7 +792,7 @@ it("queue review withholds private, edited, uncomposed and attached messages and
   ]) {
     expect((await store.reviewQueue("agent", other)).available).toBe(false);
     await expect(
-      store.pickup("agent", { messageId: "m1", revision: 0, reason: "Relevant", gate: other }),
+      store.pickup("agent", { messageId: "m1", reason: "Relevant", gate: other }),
     ).rejects.toMatchObject({ code: "delivery_conflict" });
   }
   await store.setProfileSwitch("agent", { id: "switch", provider: "claude" });
@@ -808,7 +801,7 @@ it("queue review withholds private, edited, uncomposed and attached messages and
   await store.pause("agent");
   expect(await shown()).toMatch(/paused/);
   await expect(
-    store.pickup("agent", { messageId: "m1", revision: 0, reason: "Relevant", gate }),
+    store.pickup("agent", { messageId: "m1", reason: "Relevant", gate }),
   ).rejects.toMatchObject({ code: "delivery_conflict" });
   // Nothing left the queue through any refusal.
   expect((await store.read("agent")).items.map((item) => item.id)).toEqual([

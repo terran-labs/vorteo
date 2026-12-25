@@ -193,7 +193,10 @@ function PolicyForm({
   const review = useCallback(() => {
     if (save.data) void openExternalUrl(save.data.url);
   }, [save.data]);
-  const header = useMemo(() => ({ title: t("projectFactory.lean.editPolicy") }), [t]);
+  const header = useMemo(
+    () => ({ title: t("projectFactory.lean.editPolicy"), closeBusy: save.isPending }),
+    [save.isPending, t],
+  );
   const footer = useMemo(
     () => (
       <ActionFooter>
@@ -234,6 +237,7 @@ function PolicyForm({
   return (
     <>
       <AdaptiveModalSheet
+        compactFullScreen
         visible
         onClose={close}
         header={header}

@@ -29,7 +29,8 @@ function trimNonEmpty(value: string | null | undefined): string | null {
   return trimmed.length > 0 ? trimmed : null;
 }
 
-function areHeaderLabelsEquivalent(
+/** Whether two header names read the same, so a header can say them once. */
+export function areHeaderLabelsEquivalent(
   a: string | null | undefined,
   b: string | null | undefined,
 ): boolean {

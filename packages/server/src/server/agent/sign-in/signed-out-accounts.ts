@@ -3,6 +3,7 @@ import type { Logger } from "pino";
 import { z } from "zod";
 import { writeJsonFileAtomic } from "../../atomic-file.js";
 import type { ProviderUsage } from "../../messages.js";
+import { KEPT_READING_DETAIL } from "../../../services/quota-fetcher/kept-reading.js";
 
 /**
  * The turn-failure code a provider stamps when the account's sign-in itself was rejected. Claude
@@ -55,7 +56,7 @@ export interface SignedOutAccountsOptions {
 
 /** A reading rebuilt from past limit messages. It was never checked against the provider. */
 const REMEMBERED_READING_DETAIL = "claude-limit-observation";
-/** A provider's last good reading, handed out again while it backs off from a rate limit. */
+/** A provider's last good reading, handed out again while it backs off from a rate limit; a failed check's stand-in carries KEPT_READING_DETAIL. */
 const BACKED_OFF_READING_SUFFIX = "-rate-limited";
 
 /** A reading the provider did not answer just now, so it says nothing about the sign-in today. */
@@ -63,7 +64,9 @@ function isCached(reading: ProviderUsage): boolean {
   return (
     reading.details?.some(
       (detail) =>
-        detail.id === REMEMBERED_READING_DETAIL || detail.id.endsWith(BACKED_OFF_READING_SUFFIX),
+        detail.id === REMEMBERED_READING_DETAIL ||
+        detail.id === KEPT_READING_DETAIL ||
+        detail.id.endsWith(BACKED_OFF_READING_SUFFIX),
     ) ?? false
   );
 }

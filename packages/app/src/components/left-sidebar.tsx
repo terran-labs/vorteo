@@ -121,6 +121,7 @@ import {
 import { useSidebarDisplayPreferenceSection } from "@/components/sidebar/display-preferences/menu";
 import { SidebarInsetContext, SidebarSeparator } from "@/components/sidebar/sidebar-separator";
 import { DesktopSidebarSections } from "@/components/sidebar/desktop-sidebar-sections";
+import { useSidebarListTop, useSidebarPinsPlace } from "@/components/sidebar/list-top";
 import { reportSidebarTopBlockEnd, useSidebarScrollTop } from "@/components/sidebar/list-reach";
 import {
   SidebarStickyShortcuts,
@@ -128,6 +129,13 @@ import {
 } from "@/components/sidebar/sticky-shortcuts";
 import { SidebarNavRows } from "@/components/sidebar/sidebar-nav-rows";
 import { SidebarGlobalCards } from "@/components/sidebar/global-cards";
+import {
+  StickyThreadSectionHeading,
+  ThreadSectionHeading,
+  useHasThreadSections,
+  useOpenThreadSection,
+} from "@/components/sidebar/thread-sections";
+import { ThreadSectionsFrame } from "@/components/sidebar/thread-sections-frame";
 import {
   resolveHomeBarLayout,
   resolveHomeLinksParts,
@@ -755,8 +763,8 @@ function useHomeBarLayout(input: {
 /**
  * Where the lists that span every project sit. A floating frame scrolls them, pins included, with
  * the list. A docked frame holds them in a fixed panel of its upper box, or in the footer while
- * Home links are rows, and keeps pins in the list; its phone sheet has one box, so there the panel
- * scrolls too.
+ * Home links are rows, and keeps pins with the list (see useSidebarPinsPlace); its phone sheet has
+ * one box, so there the panel scrolls too.
  */
 function useSidebarGlobalsPlacement() {
   const docked = useIsDockedChrome();
@@ -764,7 +772,6 @@ function useSidebarGlobalsPlacement() {
   return {
     fixedPanel: docked && homePanel,
     footerGlobals: docked && !homePanel,
-    pinnedInList: docked,
   };
 }
 
@@ -1064,7 +1071,16 @@ function SidebarToolbar({
     [theme.iconSize.sm, theme.colors.foregroundMuted],
   );
   const folderCollapseAll = useFolderCollapseAllState();
-  const { projects: sidebarProjects } = useSidebarModel();
+  const { projects: sidebarProjects, workspaceGroups } = useSidebarModel();
+  // The menu folds the rows of the chosen list.
+  const openThreads = useOpenThreadSection();
+  const activeThreadsOpen = useHasThreadSections() && openThreads === "active";
+  const collapsedGroupKeys = useSidebarCollapsedSectionsStore(
+    (state) => state.collapsedWorkspaceGroupKeys,
+  );
+  const setAllGroupsCollapsed = useSidebarCollapsedSectionsStore(
+    (state) => state.setAllWorkspaceGroupsCollapsed,
+  );
   const collapsedProjectKeys = useSidebarCollapsedSectionsStore(
     (state) => state.collapsedProjectKeys,
   );
@@ -1072,6 +1088,12 @@ function SidebarToolbar({
     (state) => state.setAllProjectsCollapsed,
   );
   const collapseAllAction = useMemo(() => {
+    if (activeThreadsOpen) {
+      const keys = workspaceGroups.map((group) => group.key);
+      if (keys.length === 0) return null;
+      const anyExpanded = keys.some((key) => !collapsedGroupKeys.has(key));
+      return { anyExpanded, onSelect: () => setAllGroupsCollapsed(keys, anyExpanded) };
+    }
     if (folderCollapseAll.collapsibleFolderIds.length > 0 && folderCollapseAll.setAllCollapsed) {
       const nextCollapsed = folderCollapseAll.anyExpanded;
       const run = folderCollapseAll.setAllCollapsed;
@@ -1095,6 +1117,10 @@ function SidebarToolbar({
       },
     };
   }, [
+    activeThreadsOpen,
+    collapsedGroupKeys,
+    setAllGroupsCollapsed,
+    workspaceGroups,
     collapsedProjectKeys,
     folderCollapseAll.anyExpanded,
     folderCollapseAll.collapsibleFolderIds.length,
@@ -1179,13 +1205,6 @@ function SidebarToolbar({
                 testID="sidebar-footer-overflow"
               >
                 <MoreVertical size={theme.iconSize.md} color={theme.colors.foregroundMuted} />
-                {capabilitiesReview.missingCount > 0 ? (
-                  <View
-                    style={styles.capabilitiesDot}
-                    testID="sidebar-thread-capabilities-dot"
-                    accessibilityLabel={`${capabilitiesReview.missingCount} threads are missing nodes`}
-                  />
-                ) : null}
               </DropdownMenuTrigger>
             </TooltipTrigger>
             <TooltipContent side={rail ? "right" : "bottom"}>
@@ -1566,19 +1585,32 @@ function MobileSidebar({
   );
 
   const placement = useSidebarGlobalsPlacement();
+  const threadSections = useHasThreadSections();
+  const pinsPlace = useSidebarPinsPlace(sidebarStructure, groupMode);
   const navigation = useMemo(
     () =>
       placement.footerGlobals ? (
         <SidebarNavRows style={styles.scrollingNavGroup} onBeforeNavigate={closeSidebar} />
       ) : (
-        <View style={styles.scrollingNavGroup} testID="home-globals-panel">
+        <View
+          style={styles.scrollingNavGroup}
+          onLayout={threadSections ? reportScrollingTopBlock : undefined}
+          testID="home-globals-panel"
+        >
           <SidebarNavRows onBeforeNavigate={closeSidebar} />
           <SidebarGlobalCards onBeforeNavigate={closeSidebar} />
-          {/* The Build queue row joins the panel here once its page exists. */}
+          {threadSections ? <ThreadSectionHeading /> : null}
         </View>
       ),
-    [closeSidebar, placement.footerGlobals],
+    [closeSidebar, placement.footerGlobals, threadSections],
   );
+  useEffect(() => () => reportSidebarTopBlockEnd(0), []);
+  const listTop = useSidebarListTop({
+    place: pinsPlace,
+    groupMode,
+    navigation,
+    onBeforeNavigate: closeSidebar,
+  });
   const [mobileSidebarHeight, setMobileSidebarHeight] = useState<number | null>(null);
   const { width: mobileWindowWidth } = useWindowDimensions();
   const [mobileSidebarWidth, setMobileSidebarWidth] = useState(() =>
@@ -1612,13 +1644,13 @@ function MobileSidebar({
       <SidebarAgentListSkeleton />
     </>
   );
-  const mobileWorkspaceList = (
+  const mobileWorkspaceList = (top: ReactElement | undefined) => (
     <FolderSidebarSwitch
       structure={sidebarStructure}
       groupMode={groupMode}
       workspaceEntries={workspaceEntriesByKey}
       projects={projects}
-      listTopComponent={navigation}
+      listTopComponent={top}
       onBeforeNavigate={closeSidebar}
     >
       <SidebarWorkspaceList
@@ -1640,8 +1672,8 @@ function MobileSidebar({
         onImportSession={handleImportSession}
         parentGestureRef={closeGestureRef}
         dragGestureHostActive={active}
-        showPinnedSection={placement.pinnedInList}
-        listTopComponent={navigation}
+        showPinnedSection={pinsPlace.inTodaysList}
+        listTopComponent={top}
         listHeaderComponent={undefined}
       />
     </FolderSidebarSwitch>
@@ -1679,8 +1711,11 @@ function MobileSidebar({
               })}
               skeleton={mobileSkeleton}
             >
-              {mobileWorkspaceList}
+              <ThreadSectionsFrame top={listTop.scrolling}>
+                {mobileWorkspaceList}
+              </ThreadSectionsFrame>
             </SidebarSkeletonReveal>
+            {threadSections ? <StickyThreadSectionHeading /> : null}
           </View>
 
           <SidebarBottomFooter
@@ -1885,6 +1920,7 @@ function DesktopSidebar({
   });
   // The footer moves into the docked lower box; the parts and their order stay the same.
   const placement = useSidebarGlobalsPlacement();
+  const pinsPlace = useSidebarPinsPlace(sidebarStructure, groupMode);
   const twoPanel = resolveDesktopSidebarPanels({ docked, compact, homePanel: true }).length === 2;
 
   const startWidthRef = useRef(visibleSidebarWidth);
@@ -2064,7 +2100,7 @@ function DesktopSidebar({
       >
         <SidebarNavRows />
         <SidebarGlobalCards />
-        {/* The Build queue row joins the panel here once its page exists. */}
+        <ThreadSectionHeading />
       </View>
     );
   }, [placement.fixedPanel, placement.footerGlobals]);
@@ -2074,6 +2110,11 @@ function DesktopSidebar({
     if (!stickyShortcuts || compact) reportSidebarTopBlockEnd(0);
     return () => reportSidebarTopBlockEnd(0);
   }, [compact, stickyShortcuts]);
+  const listTop = useSidebarListTop({
+    place: pinsPlace,
+    groupMode,
+    navigation: desktopNavigation,
+  });
   const sidebarTop = (
     <View style={styles.sidebarDragArea}>
       <DesktopSidebarTopRow toolbar={toolbar} controlHeight={theme.shape.sidebarControlHeight}>
@@ -2083,7 +2124,6 @@ function DesktopSidebar({
         <View style={styles.homePanel} testID="home-globals-panel">
           <SidebarNavRows />
           <SidebarGlobalCards />
-          {/* The Build queue row joins the panel here once its page exists. */}
           {twoPanel ? null : <SidebarSeparator edge="bottom" testID="home-globals-divider" />}
         </View>
       ) : null}
@@ -2102,9 +2142,40 @@ function DesktopSidebar({
       <SidebarAgentListSkeleton />
     </>
   );
+  const desktopWorkspaceList = (top: ReactElement | undefined) => (
+    <FolderSidebarSwitch
+      structure={sidebarStructure}
+      groupMode={groupMode}
+      workspaceEntries={workspaceEntriesByKey}
+      projects={projects}
+      listTopComponent={top}
+    >
+      <SidebarWorkspaceList
+        collapsedProjectKeys={collapsedProjectKeys}
+        onToggleProjectCollapsed={toggleProjectCollapsed}
+        shortcutIndexByWorkspaceKey={shortcutIndexByWorkspaceKey}
+        groupMode={groupMode}
+        workspaceGroups={workspaceGroups}
+        projectIconTargets={projectIconTargets}
+        pinnedGroups={pinnedGroups}
+        projects={projects}
+        hasProjectsBeforeFilter={hasProjectsBeforeFilter}
+        hasActiveProjectFilter={hasActiveProjectFilter}
+        workspaceEntriesByKey={workspaceEntriesByKey}
+        isRefreshing={isManualRefresh && isRevalidating}
+        onRefresh={handleRefresh}
+        onAddProject={handleOpenProject}
+        onImportSession={handleImportSession}
+        showPinnedSection={pinsPlace.inTodaysList}
+        listTopComponent={top}
+        listHeaderComponent={undefined}
+      />
+    </FolderSidebarSwitch>
+  );
   const desktopWorkspaceSection = (
     <View style={styles.workspaceSection}>
       {stickyShortcuts ? <SidebarStickyShortcuts /> : null}
+      {listTop.still}
       <SidebarSkeletonReveal
         loading={isSidebarSkeletonLoading({
           isInitialLoad,
@@ -2114,34 +2185,7 @@ function DesktopSidebar({
         })}
         skeleton={desktopSkeleton}
       >
-        <FolderSidebarSwitch
-          structure={sidebarStructure}
-          groupMode={groupMode}
-          workspaceEntries={workspaceEntriesByKey}
-          projects={projects}
-          listTopComponent={desktopNavigation}
-        >
-          <SidebarWorkspaceList
-            collapsedProjectKeys={collapsedProjectKeys}
-            onToggleProjectCollapsed={toggleProjectCollapsed}
-            shortcutIndexByWorkspaceKey={shortcutIndexByWorkspaceKey}
-            groupMode={groupMode}
-            workspaceGroups={workspaceGroups}
-            projectIconTargets={projectIconTargets}
-            pinnedGroups={pinnedGroups}
-            projects={projects}
-            hasProjectsBeforeFilter={hasProjectsBeforeFilter}
-            hasActiveProjectFilter={hasActiveProjectFilter}
-            workspaceEntriesByKey={workspaceEntriesByKey}
-            isRefreshing={isManualRefresh && isRevalidating}
-            onRefresh={handleRefresh}
-            onAddProject={handleOpenProject}
-            onImportSession={handleImportSession}
-            showPinnedSection={placement.pinnedInList}
-            listTopComponent={desktopNavigation}
-            listHeaderComponent={undefined}
-          />
-        </FolderSidebarSwitch>
+        <ThreadSectionsFrame top={listTop.scrolling}>{desktopWorkspaceList}</ThreadSectionsFrame>
       </SidebarSkeletonReveal>
     </View>
   );
@@ -2411,16 +2455,6 @@ const styles = StyleSheet.create((theme) => ({
   touchIconButton: { width: SIDEBAR_TOUCH_CONTROL_HEIGHT, height: SIDEBAR_TOUCH_CONTROL_HEIGHT },
   // The rows' quiet hover and selected fills, so toolbar icons never outshine the list.
   footerIconHoverable: hoverStyle({ backgroundColor: theme.colors.surfaceSidebarHover }),
-  capabilitiesDot: {
-    position: "absolute",
-    top: theme.spacing[1],
-    right: theme.spacing[1],
-    width: 8,
-    height: 8,
-    borderRadius: 4,
-    backgroundColor: theme.colors.statusWarning,
-    pointerEvents: "none",
-  },
   footerIconTint: hoverStyle(
     { color: theme.colors.foreground },
     { color: theme.colors.foregroundMuted },

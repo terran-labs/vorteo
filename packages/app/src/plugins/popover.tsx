@@ -58,15 +58,7 @@ type PluginPopoverSurfaceProps = Pick<
  */
 export function PluginPopoverSurface(props: PluginPopoverSurfaceProps) {
   const { minWidth = 280, maxWidth = 420, maxHeight = 440, ...rest } = props;
-  return (
-    <MenuSurface
-      {...rest}
-      minWidth={minWidth}
-      maxWidth={maxWidth}
-      maxHeight={maxHeight}
-      scrollable
-    />
-  );
+  return <MenuSurface {...rest} minWidth={minWidth} maxWidth={maxWidth} maxHeight={maxHeight} />;
 }
 
 export function PluginPopoverContent({ children }: { children: ReactNode }) {

@@ -21,7 +21,6 @@ import {
   measureFloatingPanelPortalHost,
   useFloatingPanelPortalHostName,
 } from "@/components/ui/floating-panel-portal";
-import { getInterfaceWindow } from "@/appearance/interface-geometry";
 import { isWeb } from "@/constants/platform";
 import { useHoverSafeZone } from "@/hooks/use-hover-safe-zone";
 import {
@@ -34,6 +33,7 @@ import {
   type Size,
 } from "./anchor";
 import { isMousePointer } from "./mouse-pointer";
+import { useVisibleArea } from "./visible-area";
 
 const CLOSE_GRACE_MS = 100;
 
@@ -386,6 +386,7 @@ function HoverCardSurface({
   contentRef: RefObject<View | null>;
 }): ReactElement {
   const portalHostName = useFloatingPanelPortalHostName();
+  const area = useVisibleArea();
   const [anchor, setAnchor] = useState<{ triggerRect: Rect; hostRect: Rect } | null>(null);
   const [contentSize, setContentSize] = useState<Size | null>(null);
   const [position, setPosition] = useState<{ x: number; y: number } | null>(null);
@@ -407,19 +408,17 @@ function HoverCardSurface({
 
   useEffect(() => {
     if (!anchor || !contentSize) return;
-    // The trigger and the card are measured without interface zoom, so the window is too.
-    const { width, height } = getInterfaceWindow();
     const { x, y } = computePosition({
       triggerRect: anchor.triggerRect,
       contentSize,
-      displayArea: { x: 0, y: 0, width, height },
+      displayArea: area,
       placement,
       flipHorizontal: true,
       alignment,
       offset,
     });
     setPosition({ x: x - anchor.hostRect.x, y: y - anchor.hostRect.y });
-  }, [alignment, anchor, contentSize, offset, placement]);
+  }, [alignment, anchor, area, contentSize, offset, placement]);
 
   const handleLayout = useCallback(
     (event: { nativeEvent: { layout: { width: number; height: number } } }) => {
@@ -434,12 +433,11 @@ function HoverCardSurface({
       position: "absolute" as const,
       top: position?.y ?? -9999,
       left: position?.x ?? -9999,
-      // Resizing the window closes the card, so this height holds while it is open. A card with
-      // more to say than the window can show scrolls.
-      maxHeight: getInterfaceWindow().height - EDGE_PADDING * 2,
+      // A card with more to say than the window can show scrolls.
+      maxHeight: Math.max(area.height - EDGE_PADDING * 2, 0),
       overflowY: "auto" as const,
     }),
-    [position?.x, position?.y],
+    [area.height, position?.x, position?.y],
   );
   const surfaceStyle = useMemo(() => [styles.surface, style], [style]);
 

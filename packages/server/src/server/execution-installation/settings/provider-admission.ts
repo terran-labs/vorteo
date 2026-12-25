@@ -8,7 +8,12 @@ import {
   InstallationSettingsAdmissionError,
   type InstallationSettingsAdmission,
 } from "./admission.js";
-import { readInstallationProviders, projectInstallationProviders } from "./providers.js";
+import {
+  installationProviderSkipRefusal,
+  planInstallationProviders,
+  readInstallationProviders,
+  requireInstallationProviders,
+} from "./providers.js";
 
 function candidateProviders(current: MutableDaemonConfig, patch: MutableDaemonConfigPatch) {
   const providers = structuredClone(current.providers);
@@ -102,7 +107,9 @@ function assertProviderEdits(
     );
     if (matches.length !== 1)
       throw new Error("Shared providers must be edited through the installation coordinator.");
-    const expected = projectInstallationProviders(
+    // An edit names this local entry itself, so a definition that cannot be applied to it
+    // refuses the edit instead of being skipped.
+    const expected = requireInstallationProviders(
       matches,
       admission.serverId,
       selected,
@@ -126,6 +133,19 @@ function assertProviderEdits(
     )
       throw new Error("Shared providers must be edited through the installation coordinator.");
   }
+}
+
+// A name, a description and a list position cannot change what a launched thread may do, so a
+// rename or reorder that has not reached this daemon yet never refuses a launch. A reorder
+// changes the position of every provider at once; comparing it here turned one projection that
+// could not finish into a refusal on every provider. Everything a launch depends on is still
+// compared: on or off, models, tool limits, the automatic choice and the account binding.
+const PRESENTATION_KEYS = ["label", "description", "order"] as const;
+
+function launchPolicy(serverId: string, providers: MutableDaemonConfig["providers"]) {
+  const entries = structuredClone(readInstallationProviders(serverId, providers));
+  for (const entry of entries) for (const key of PRESENTATION_KEYS) delete entry.policy[key];
+  return entries;
 }
 
 export function assertInstallationProviderLaunch(
@@ -153,16 +173,21 @@ export function assertInstallationProviderLaunch(
     throw new InstallationSettingsAdmissionError(
       "The shared provider is disabled or excluded from this environment.",
     );
-  const expected = projectInstallationProviders(
-    [definition],
-    admission.serverId,
-    current.providers,
-  );
-  const observed = readInstallationProviders(admission.serverId, {
+  const plan = planInstallationProviders([definition], admission.serverId, current.providers);
+  // This provider's own shared settings cannot be applied here, so it stays unavailable here.
+  // That refuses this provider only: the projection applies every other definition regardless.
+  const unapplied = plan.skipped[0];
+  if (unapplied)
+    throw new InstallationSettingsAdmissionError(
+      unapplied.reason === "not_set_up"
+        ? "The shared provider is not set up in this environment."
+        : `${installationProviderSkipRefusal(unapplied.reason)}.`,
+    );
+  const observed = launchPolicy(admission.serverId, {
     [providerId]: current.providers[providerId],
   });
-  const projected = readInstallationProviders(admission.serverId, {
-    [providerId]: expected[providerId],
+  const projected = launchPolicy(admission.serverId, {
+    [providerId]: plan.providers[providerId],
   });
   if (!isDeepStrictEqual(observed, projected))
     throw new InstallationSettingsAdmissionError(

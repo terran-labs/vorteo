@@ -28,6 +28,7 @@ import type {
 } from "@getpaseo/protocol/quota-reserve";
 import type {
   ProviderResetAttempt,
+  ProviderResetCredit,
   ProviderResetOutcome,
   ProviderResetSnapshot,
 } from "@getpaseo/protocol/provider-reset";
@@ -1179,11 +1180,22 @@ export class QuotaObserverDisposedError extends Error {
   }
 }
 
+/** What a spent reset credit clears, as far as the provider's own fields say. */
+export type ResetClears =
+  | { scope: "account" }
+  /** Usage window IDs. Whether other used-up windows were cleared is not known. */
+  | { scope: "windows"; windowIds: readonly string[] };
+
 export interface ProviderResetCreditSession {
   readonly canRedeem: boolean;
   readonly canSelectCredit?: boolean;
   read(): Promise<ProviderResetSnapshot>;
   consume(attempt: ProviderResetAttempt): Promise<ProviderResetOutcome>;
+  /**
+   * Present when the provider can refuse a usage check right after a reset, so the reset itself
+   * has to say what changed. Without it, usage is read again before the reset is reported.
+   */
+  clears?(credit: ProviderResetCredit | null): ResetClears;
   dispose(): Promise<void>;
 }
 

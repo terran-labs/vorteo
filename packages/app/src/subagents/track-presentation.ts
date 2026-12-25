@@ -237,7 +237,9 @@ export function buildSubagentRowDetails(t: TFunction, row: SubagentRow): string[
   const state = row.kind === "paseo" ? data.statusBucket : null;
   const baseStatus = state ? agentStateWord(state, t) : t(`subagents.providerStatus.${row.status}`);
   let status = baseStatus;
-  if (row.kind === "paseo" && state === "waiting" && row.waitReason) {
+  if (row.kind === "paseo" && state === "waiting" && row.openQuestionCount) {
+    status = `${baseStatus} · needs your answer`;
+  } else if (row.kind === "paseo" && state === "waiting" && row.waitReason) {
     status = `${baseStatus} · ${row.waitReason}`;
   } else if (state === "unfinished") {
     status = `${baseStatus} · open tasks`;

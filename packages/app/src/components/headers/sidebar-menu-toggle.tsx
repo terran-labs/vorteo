@@ -18,9 +18,12 @@ import {
   iconButtonChromeGlyphSize,
   mutedIconColorMapping,
 } from "@/components/ui/icon-button-chrome";
+import { VorteoMarkIcon } from "@/components/ui/vorteo-mark-icon";
+import { useLayoutSetting } from "@/layout-settings/use-layout-setting";
 
 const ThemedPanelLeftClose = withUnistyles(PanelLeftClose);
 const ThemedPanelLeft = withUnistyles(PanelLeft);
+const ThemedVorteoMarkIcon = withUnistyles(VorteoMarkIcon);
 
 type SessionState = ReturnType<typeof useSessionStore.getState>;
 type HostSession = NonNullable<SessionState["sessions"][string]>;
@@ -79,6 +82,7 @@ const MOBILE_MENU_LINE_WIDTH = 16;
 const MOBILE_MENU_LINE_SHORT_WIDTH = 8;
 const MOBILE_MENU_LINE_HEIGHT = 1.5;
 
+/** The menu lines, or the Vorteo mark where the home links are icons, as in the sidebar's bar. */
 function MobileMenuIcon({
   extraMuted,
   hasSafetyStop,
@@ -86,6 +90,7 @@ function MobileMenuIcon({
   extraMuted: boolean;
   hasSafetyStop: boolean;
 }) {
+  const drawsMark = useLayoutSetting("homeLinks") === "icons";
   const color = extraMuted ? styles.mobileMenuLineExtraMuted : styles.mobileMenuLineMuted;
   const lineStyle = useMemo(() => [styles.mobileMenuLine, color], [color]);
   const shortLineStyle = useMemo(
@@ -93,12 +98,23 @@ function MobileMenuIcon({
     [color],
   );
   return (
-    <View style={styles.mobileMenuIconWrapper} pointerEvents="none">
-      <View style={styles.mobileMenuIcon}>
-        <View style={lineStyle} />
-        <View style={lineStyle} />
-        <View style={shortLineStyle} />
-      </View>
+    <View
+      style={drawsMark ? styles.mobileMarkWrapper : styles.mobileMenuIconWrapper}
+      pointerEvents="none"
+    >
+      {drawsMark ? (
+        <ThemedVorteoMarkIcon
+          size={18}
+          uniProps={extraMuted ? extraMutedIconColorMapping : mutedIconColorMapping}
+          testID="phone-home-vorteo-mark"
+        />
+      ) : (
+        <View style={styles.mobileMenuIcon}>
+          <View style={lineStyle} />
+          <View style={lineStyle} />
+          <View style={shortLineStyle} />
+        </View>
+      )}
       {hasSafetyStop ? <View style={styles.safetyDot} testID="sidebar-menu-safety-dot" /> : null}
     </View>
   );
@@ -232,6 +248,13 @@ const styles = StyleSheet.create((theme) => ({
     position: "relative",
     width: MOBILE_MENU_LINE_WIDTH,
     height: 12,
+    justifyContent: "center",
+    alignItems: "center",
+  },
+  mobileMarkWrapper: {
+    position: "relative",
+    width: 20,
+    height: 20,
     justifyContent: "center",
     alignItems: "center",
   },

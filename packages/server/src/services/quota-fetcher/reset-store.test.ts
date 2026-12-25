@@ -2,6 +2,7 @@ import { mkdtemp, rm, readdir, writeFile, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, test } from "vitest";
+import type { ProviderResetOutcome } from "@getpaseo/protocol/provider-reset";
 import { ResetCreditStore } from "./reset-store.js";
 
 const directories: string[] = [];
@@ -102,4 +103,26 @@ test("duplicate confirmations spend once and return the persisted result after r
   );
   expect(await new ResetCreditStore(directory).confirm(input, consume)).toBe("reset");
   expect(spent).toBe(1);
+});
+
+test("a completed reset is still known after a restart, and a claim that reset nothing is not", async () => {
+  const { directory, store } = await createStore();
+  const claim = async (providerId: string, outcome: ProviderResetOutcome) => {
+    const operation = await store.prepare({ accountId: providerId, providerId });
+    await store.confirm(
+      { accountId: providerId, operationId: operation.idempotencyKey },
+      async () => outcome,
+    );
+    return Date.parse(operation.createdAt);
+  };
+  const preparedAt = await claim("reset", "reset");
+  await claim("refused", "noCredit");
+  await writeFile(join(directory, "damaged.json"), "{broken");
+
+  const restarted = new ResetCreditStore(directory);
+  expect(restarted.knownResetAt("reset")).toBeNull();
+  await restarted.load();
+  expect(restarted.knownResetAt("reset")).toBe(store.knownResetAt("reset"));
+  expect(restarted.knownResetAt("reset")).toBeGreaterThanOrEqual(preparedAt);
+  expect(restarted.knownResetAt("refused")).toBeNull();
 });

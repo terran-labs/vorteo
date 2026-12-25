@@ -24,17 +24,27 @@ export function drawnRowTop(key: string): number | null {
   return box.height > 0 && box.top >= view.top && box.bottom <= view.bottom ? box.top : null;
 }
 
-/** The thread's row in the Pinned section shows, as when it was pressed there. Web only. */
+/**
+ * The thread's row in the Pinned section shows, as when it was pressed there: neither folded nor
+ * scrolled away, also not in Pinned's own box. Web only.
+ */
 function showsAmongPins(key: string, scroller: HTMLElement): boolean {
   const threadId = parseTreeThreadEntry(key)?.threadId;
   if (threadId === undefined) return false;
-  const box = scroller
-    .querySelector(
-      `[data-testid="global-pinned-list"] [data-testid="sidebar-workspace-thread-${CSS.escape(threadId)}"]`,
-    )
-    ?.getBoundingClientRect();
-  const view = scroller.getBoundingClientRect();
-  return !!box && box.height > 0 && box.top >= view.top && box.bottom <= view.bottom;
+  const pin = scroller.querySelector<HTMLElement>(
+    `[data-testid="global-pinned-list"] [data-testid="sidebar-workspace-thread-${CSS.escape(threadId)}"]`,
+  );
+  if (pin === null) return false;
+  const box = pin.getBoundingClientRect();
+  const middle = (box.top + box.bottom) / 2;
+  for (let around = pin.parentElement; around !== null; around = around.parentElement) {
+    if (around === scroller || getComputedStyle(around).overflowY !== "visible") {
+      const view = around.getBoundingClientRect();
+      if (middle <= view.top || middle >= view.bottom) return false;
+    }
+    if (around === scroller) return true;
+  }
+  return false;
 }
 
 /**
@@ -48,10 +58,24 @@ export function showDrawnRow({ key, top }: RowToShow, animated: boolean): (() =>
   if (drawn === null) return null;
   const { row, scroller } = drawn;
   if (top === null && showsAmongPins(key, scroller)) return null;
-  const view = scroller.getBoundingClientRect();
   // The interface zoom scales what is measured, and not the scroll position.
+  const view = scroller.getBoundingClientRect();
   const scale = view.height / scroller.offsetHeight || 1;
   if (top !== null) scroller.scrollTop += (row.getBoundingClientRect().top - top) / scale;
+  return bringRowIntoView(row, scroller, animated);
+}
+
+/**
+ * Scrolls just far enough to show a row with one more row's height beside it; a row that already
+ * shows leaves the list still. Returns the cancel of a running scroll. Web only.
+ */
+export function bringRowIntoView(
+  row: HTMLElement,
+  scroller: HTMLElement,
+  animated: boolean,
+): (() => void) | null {
+  const view = scroller.getBoundingClientRect();
+  const scale = view.height / scroller.offsetHeight || 1;
   const box = row.getBoundingClientRect();
   const room = Math.min(box.height, view.height / 3);
   let distance = 0;
@@ -71,9 +95,11 @@ export function showDrawnRow({ key, top }: RowToShow, animated: boolean): (() =>
  * not drawn it, or is hidden. Null for a row that is not a thread's: the page cannot tell where that
  * one is. Web only.
  */
-export function showListedRowOnPage(key: string, scroller: HTMLElement): boolean | null {
+export function showListedRowOnPage(key: string, list: HTMLElement): boolean | null {
   const threadId = parseTreeThreadEntry(key)?.threadId;
   if (threadId === undefined) return null;
+  // The list may stand inside the scroller it shares with the sections above it.
+  const scroller = list.closest<HTMLElement>(`[data-testid="${FOLDER_LIST_SCROLL_ID}"]`) ?? list;
   if (showsAmongPins(key, scroller)) return true;
   const rows = scroller.querySelectorAll(
     `[data-testid="sidebar-workspace-thread-${CSS.escape(threadId)}"]`,

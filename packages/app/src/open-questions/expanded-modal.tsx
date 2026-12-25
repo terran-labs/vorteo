@@ -12,7 +12,9 @@ import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { TaskCardIcon } from "@/agent-stream/task-card-icon";
 import { AdaptiveModalSheet, FULL_SHEET_SNAP_POINTS } from "@/components/adaptive-modal-sheet";
 import type { ContextBridge } from "@/components/ui/isolated-bottom-sheet-modal";
+import { useIsInsideFullScreenSheet } from "@/components/ui/bottom-sheet-scope";
 import { Button } from "@/components/ui/button";
+import { FadeText } from "@/components/ui/fade-text";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { ScrollView } from "@/components/ui/scroll-view";
 import { useIsCompactFormFactor } from "@/constants/layout";
@@ -25,15 +27,12 @@ import type { Theme } from "@/styles/theme";
 import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
 import { VORTON_INLINE_PILL } from "@/vorton-touch";
 import type { TodoEntry } from "@/types/stream";
-import {
-  AnsweredQuestions,
-  OpenQuestion,
-  useQuestionAnswer,
-  useQuestionDismiss,
-  type AnswerInput,
-} from "./card";
+import { AnswersOnTheirWay, type AnswerScope } from "./answer-status";
+import { AnsweredQuestions, OpenQuestion, useQuestionAnswer, useQuestionDismiss } from "./card";
+import type { AnswerInput } from "./held-answers";
 import { QuestionForgeSummaryBadge } from "./forge-links";
 import { extractQuestionForgeLinks, type QuestionForgeContext } from "./forge-references";
+import { openOwnerWaitSince } from "./long-wait";
 import {
   QuestionAskedTime,
   questionInputKind,
@@ -68,15 +67,13 @@ export interface ExpandedQuestionEntry {
   /** Optional shared answer controller (used in single-thread mode). */
   answerState?: {
     canAnswer: boolean;
-    pending: boolean;
     onAnswer: (input: AnswerInput) => void;
   };
   /** Optional shared delete controller (used in single-thread mode). */
   dismissState?: {
     supported: boolean;
     canDismiss: boolean;
-    pending: boolean;
-    onDismiss: (questionId: string) => Promise<unknown>;
+    onDismiss: (questionId: string) => void;
   };
   onShowTasks?: () => void;
   /** Rendered above the question body inside the decision card (e.g. thread origin + Open). */
@@ -85,6 +82,18 @@ export interface ExpandedQuestionEntry {
   searchContext?: string;
   /** Secondary line shown under the question title in the desktop outline rail. */
   railSubtitle?: string;
+  /**
+   * A member no thread asked, such as the installation's update or a System item. It keeps its
+   * place in the outline, the pager and the search like any question, with `question` standing in
+   * for its title; `body` is its card and `tag` what its thumbnail says instead of an answer kind.
+   * `counts` is false while it waits for nothing, such as an install in progress.
+   */
+  standalone?: { body: ReactNode; tag: string; counts: boolean };
+}
+
+/** How many entries wait for the owner. */
+function waitingCount(entries: readonly ExpandedQuestionEntry[]): number {
+  return entries.filter((entry) => entry.standalone?.counts !== false).length;
 }
 
 type FilterBucket = "all" | "media" | "choice" | "multi" | "confirm" | "text" | "timed";
@@ -113,8 +122,11 @@ function matchesSearch(entry: ExpandedQuestionEntry, needle: string): boolean {
   return false;
 }
 
-function matchesBucket(question: AgentQuestion, bucket: FilterBucket): boolean {
+function matchesBucket(entry: ExpandedQuestionEntry, bucket: FilterBucket): boolean {
   if (bucket === "all") return true;
+  // The other filters sort by how a question is answered, which a standalone member is not.
+  if (entry.standalone) return false;
+  const { question } = entry;
   if (bucket === "media") return questionMediaCount(question) > 0;
   if (bucket === "timed") return Boolean(question.defaultAppliesAfter);
   return questionInputKind(question.input) === bucket;
@@ -131,6 +143,7 @@ function computeBucketCounts(entries: readonly ExpandedQuestionEntry[]) {
     timed: 0,
   };
   for (const entry of entries) {
+    if (entry.standalone) continue;
     const q = entry.question;
     counts[questionInputKind(q.input)] += 1;
     if (questionMediaCount(q) > 0) counts.media += 1;
@@ -301,7 +314,9 @@ function RailItem({
       </View>
       <View style={styles.railMeta}>
         <View style={styles.kindTag}>
-          <Text style={styles.kindTagText}>{questionKindLabel(kind)}</Text>
+          <Text style={styles.kindTagText}>
+            {entry.standalone ? entry.standalone.tag : questionKindLabel(kind)}
+          </Text>
         </View>
         <QuestionForgeSummaryBadge links={forgeLinks} compact />
         {mediaCount > 0 ? (
@@ -321,16 +336,17 @@ function RailItem({
             <Text style={styles.metaChipText}>{String(blockCount)}</Text>
           </View>
         ) : null}
-        <QuestionAskedTime
-          askedAt={entry.question.askedAt}
-          compact
-          testID={`open-questions-modal-rail-asked-${entry.question.id}`}
-        />
+        {entry.standalone ? null : (
+          <QuestionAskedTime
+            askedAt={entry.question.askedAt}
+            waitingSince={openOwnerWaitSince(entry.question)}
+            compact
+            testID={`open-questions-modal-rail-asked-${entry.question.id}`}
+          />
+        )}
       </View>
       {entry.railSubtitle ? (
-        <Text style={styles.railSubtitle} numberOfLines={1}>
-          {entry.railSubtitle}
-        </Text>
+        <FadeText style={styles.railSubtitle}>{entry.railSubtitle}</FadeText>
       ) : null}
     </PressHighlight>
   );
@@ -354,17 +370,11 @@ function ModalQuestionCard({
   const localAnswer = useQuestionAnswer(entry.serverId, entry.agentId, entry.readOnly);
   const localDismiss = useQuestionDismiss(entry.serverId, entry.agentId, entry.readOnly);
   const canAnswer = entry.answerState ? entry.answerState.canAnswer : localAnswer.canAnswer;
-  const pending = entry.answerState
-    ? entry.answerState.pending
-    : localAnswer.pendingId === entry.question.id;
   const onAnswer = entry.answerState ? entry.answerState.onAnswer : localAnswer.answer;
   const dismissSupported = entry.dismissState
     ? entry.dismissState.supported
     : localDismiss.supported;
   const canDismiss = entry.dismissState ? entry.dismissState.canDismiss : localDismiss.canDismiss;
-  const dismissing = entry.dismissState
-    ? entry.dismissState.pending
-    : localDismiss.pendingId === entry.question.id;
   const onDismiss = entry.dismissState ? entry.dismissState.onDismiss : localDismiss.dismiss;
   const position = useMemo(() => ({ index, total, active }), [active, index, total]);
   const handleLayout = useCallback(
@@ -385,28 +395,32 @@ function ModalQuestionCard({
       style={[styles.decisionCard, active && styles.decisionCardActive]}
       testID={`open-questions-modal-item-${entry.question.id}`}
     >
-      <SidebarSurfaceContext.Provider value={false}>
-        <ArtifactLinkProvider serverId={entry.serverId} agentId={entry.agentId} lazy>
-          <OpenQuestion
-            serverId={entry.serverId}
-            question={entry.question}
-            tasks={entry.tasks}
-            first
-            canAnswer={canAnswer}
-            pending={pending}
-            onAnswer={onAnswer}
-            canDismiss={canDismiss}
-            dismissing={dismissing}
-            onDismiss={dismissSupported && !entry.readOnly ? onDismiss : undefined}
-            onShowTasks={entry.onShowTasks}
-            context={entry.context}
-            forgeContext={entry.forgeContext}
-            position={position}
-            highlighted={false}
-            testIDPrefix="modal-open-question"
-          />
-        </ArtifactLinkProvider>
-      </SidebarSurfaceContext.Provider>
+      {entry.standalone ? (
+        <SidebarSurfaceContext.Provider value={false}>
+          {entry.standalone.body}
+        </SidebarSurfaceContext.Provider>
+      ) : (
+        <SidebarSurfaceContext.Provider value={false}>
+          <ArtifactLinkProvider serverId={entry.serverId} agentId={entry.agentId} lazy>
+            <OpenQuestion
+              serverId={entry.serverId}
+              question={entry.question}
+              tasks={entry.tasks}
+              first
+              canAnswer={canAnswer}
+              onAnswer={onAnswer}
+              canDismiss={canDismiss}
+              onDismiss={dismissSupported && !entry.readOnly ? onDismiss : undefined}
+              onShowTasks={entry.onShowTasks}
+              context={entry.context}
+              forgeContext={entry.forgeContext}
+              position={position}
+              highlighted={false}
+              testIDPrefix="modal-open-question"
+            />
+          </ArtifactLinkProvider>
+        </SidebarSurfaceContext.Provider>
+      )}
     </View>
   );
 }
@@ -529,7 +543,7 @@ export function computeExpandedQuestionsSubtitle({
 }): string {
   const bucketCounts = computeBucketCounts(entries);
   const parts: string[] = [];
-  const totalWaiting = entries.length + leadingCount;
+  const totalWaiting = waitingCount(entries) + leadingCount;
   parts.push(`${totalWaiting} waiting`);
   if (bucketCounts.media > 0) parts.push(`${bucketCounts.media} with previews`);
   if (bucketCounts.timed > 0) parts.push(`${bucketCounts.timed} timed`);
@@ -781,6 +795,7 @@ export function ExpandedOpenQuestionsWorkspace({
   answered = EMPTY_ANSWERED,
   answeredOpen,
   answeredOrigins,
+  sendingScope,
   leadingContent,
   leadingCount = 0,
   initialFocusedKey,
@@ -798,6 +813,8 @@ export function ExpandedOpenQuestionsWorkspace({
   answeredOpen?: boolean;
   /** The asking thread's title by question id, for answers that came from another thread. */
   answeredOrigins?: ReadonlyMap<string, string>;
+  /** The threads whose unconfirmed answers this view mentions; every thread when absent. */
+  sendingScope?: AnswerScope;
   leadingContent?: ReactNode;
   leadingCount?: number;
   initialFocusedKey?: string | null;
@@ -814,6 +831,7 @@ export function ExpandedOpenQuestionsWorkspace({
 }) {
   const answeredServerId = serverId ?? entries[0]?.serverId;
   const compact = useIsCompactFormFactor();
+  const fullScreenSheet = useIsInsideFullScreenSheet();
   const ownFilter = useQuestionFilter(entries);
   const filter = filterProp ?? ownFilter;
   const { bucket } = filter;
@@ -822,10 +840,7 @@ export function ExpandedOpenQuestionsWorkspace({
   const chipsInList = compact || !filterProp;
   const needle = filterText.trim().toLowerCase();
   const filtered = useMemo(
-    () =>
-      entries.filter(
-        (entry) => matchesBucket(entry.question, bucket) && matchesSearch(entry, needle),
-      ),
+    () => entries.filter((entry) => matchesBucket(entry, bucket) && matchesSearch(entry, needle)),
     [bucket, entries, needle],
   );
 
@@ -877,6 +892,7 @@ export function ExpandedOpenQuestionsWorkspace({
           style={styles.paneScroll}
           contentContainerStyle={showPager ? styles.mainContentWithPager : styles.mainContent}
           keyboardShouldPersistTaps="handled"
+          automaticallyAdjustKeyboardInsets={fullScreenSheet}
           onLayout={handleListLayout}
           onScroll={handleScroll}
           scrollEventThrottle={64}
@@ -908,6 +924,7 @@ export function ExpandedOpenQuestionsWorkspace({
               />
             ) : null}
 
+            <AnswersOnTheirWay scope={sendingScope} />
             <AnsweredSection
               serverId={answeredServerId}
               answered={answered}
@@ -945,6 +962,7 @@ export function ExpandedOpenQuestionsModal({
   answered = EMPTY_ANSWERED,
   answeredOpen,
   answeredOrigins,
+  sendingScope,
   leadingContent,
   leadingCount = 0,
   initialFocusedKey,
@@ -961,6 +979,8 @@ export function ExpandedOpenQuestionsModal({
   answered?: readonly AgentQuestion[];
   answeredOpen?: boolean;
   answeredOrigins?: ReadonlyMap<string, string>;
+  /** The threads whose unconfirmed answers this view mentions; every thread when absent. */
+  sendingScope?: AnswerScope;
   /** Optional leading items rendered above questions (e.g. pending approvals in global mode). */
   leadingContent?: ReactNode;
   leadingCount?: number;
@@ -990,6 +1010,7 @@ export function ExpandedOpenQuestionsModal({
   // One row: the counts sit beside the title, the chips fill the middle on a wide window, and
   // search is an icon until it is wanted. With one question there is nothing to search or filter.
   const searchable = entries.length > 1;
+  const waiting = waitingCount(entries) + leadingCount;
   const inlineChips = !compact && filter.hasFilters ? filter.strip() : null;
   const header = useMemo(
     () => ({
@@ -997,7 +1018,7 @@ export function ExpandedOpenQuestionsModal({
       leading: MODAL_ICON,
       // A phone's row has room for the name and one count; the cards carry the rest.
       title: compact ? "Questions" : title,
-      subtitle: compact ? `${entries.length + leadingCount} waiting` : subtitleText,
+      subtitle: compact ? `${waiting} waiting` : subtitleText,
       ...(inlineChips ? { inline: inlineChips } : {}),
       ...(headerActions ? { actions: headerActions } : {}),
       ...(searchable
@@ -1013,15 +1034,14 @@ export function ExpandedOpenQuestionsModal({
     }),
     [
       compact,
-      entries.length,
       filterResetKey,
       headerActions,
       inlineChips,
-      leadingCount,
       searchable,
       subtitleText,
       testID,
       title,
+      waiting,
     ],
   );
 
@@ -1043,6 +1063,7 @@ export function ExpandedOpenQuestionsModal({
       visible={visible}
       onClose={onClose}
       header={header}
+      compactFullScreen
       snapPoints={FULL_SHEET_SNAP_POINTS}
       desktopMaxWidth={1680}
       desktopHeight="100%"
@@ -1058,6 +1079,7 @@ export function ExpandedOpenQuestionsModal({
         answered={answered}
         answeredOpen={answeredOpen}
         answeredOrigins={answeredOrigins}
+        sendingScope={sendingScope}
         leadingContent={leadingContent}
         leadingCount={leadingCount}
         initialFocusedKey={initialFocusedKey}

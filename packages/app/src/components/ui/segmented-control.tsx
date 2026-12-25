@@ -17,6 +17,10 @@ type SegmentedControlIconRenderer = (props: { color: string; size: number }) => 
 export interface SegmentedControlOption<T extends string> {
   value: T;
   label: string;
+  /** A quiet number after the label. `accessibilityLabel` should say what it counts. */
+  count?: number;
+  /** Replaces the label for assistive technology; start it with the label. */
+  accessibilityLabel?: string;
   icon?: SegmentedControlIconRenderer;
   disabled?: boolean;
   testID?: string;
@@ -238,7 +242,7 @@ function SegmentItem<T extends string>({
       aria-checked={isSelected}
       aria-disabled={option.disabled}
       // Named even when the label is hidden behind an icon.
-      accessibilityLabel={option.label}
+      accessibilityLabel={option.accessibilityLabel ?? option.label}
       tabIndex={isTabStop ? 0 : -1}
       disabled={option.disabled}
       testID={option.testID}
@@ -255,6 +259,14 @@ function SegmentItem<T extends string>({
       {hideLabels ? null : (
         <Text style={labelStyle} numberOfLines={1}>
           {option.label}
+        </Text>
+      )}
+      {option.count === undefined ? null : (
+        <Text
+          style={[styles.label, labelSizeStyle, styles.count, isSelected && styles.labelSelected]}
+          numberOfLines={1}
+        >
+          {option.count}
         </Text>
       )}
     </Pressable>
@@ -292,11 +304,13 @@ const styles = StyleSheet.create((theme) => {
     segmentMd: {
       ...geometry.segmentedSegmentMd,
     },
-    // The fill alone is about 1.1 to 1.3:1 against a card, so the selected segment also carries
-    // an outline that clears 3:1 in every theme; the others reserve the same border.
+    // The standard themes mark the selected segment with a fill and its brighter label, never an
+    // outline. Themes that frame their controls keep the outline over the quieter fill. Every
+    // segment reserves the same border, so nothing shifts when the choice moves.
     segmentSelected: {
-      backgroundColor: theme.colors.surface3,
-      borderColor: theme.colors.foregroundMuted,
+      backgroundColor:
+        theme.affordance === "hairline" ? theme.colors.surface3 : theme.colors.surface4,
+      borderColor: theme.affordance === "hairline" ? theme.colors.foregroundMuted : "transparent",
     },
     segmentHoverable: hoverStyle({ backgroundColor: theme.colors.hoverFill }),
     segmentPressed: {
@@ -321,6 +335,9 @@ const styles = StyleSheet.create((theme) => {
     },
     labelSelected: {
       color: theme.colors.foreground,
+    },
+    count: {
+      fontVariant: ["tabular-nums"],
     },
   };
 });

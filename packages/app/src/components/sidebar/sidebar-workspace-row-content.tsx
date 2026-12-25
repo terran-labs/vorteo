@@ -120,7 +120,6 @@ const ThemedPin = withUnistyles(Pin);
 export function SidebarWorkspaceRowFrame({
   workspace,
   loading,
-  showProjectIcon,
   isDragging = false,
   showPinMarker = false,
   indentLevel = 0,
@@ -129,7 +128,6 @@ export function SidebarWorkspaceRowFrame({
 }: {
   workspace: SidebarWorkspaceEntry;
   loading?: boolean;
-  showProjectIcon?: boolean;
   isDragging?: boolean;
   showPinMarker?: boolean;
   /** Whether this row has the thread count that folds its threads out (project list rows). */
@@ -214,7 +212,6 @@ export function SidebarWorkspaceRowFrame({
       <WorkspaceHoverCard
         workspace={workspace}
         loading={loading}
-        showProjectIcon={showProjectIcon}
         prHint={workspace.prHint}
         isDragging={isDragging}
         disabled={contextMenuOpen}
@@ -322,15 +319,12 @@ export const SidebarWorkspaceRowContent = memo(function SidebarWorkspaceRowConte
       <View style={styles.workspaceRowContent}>
         <View style={[styles.workspaceRowMain, styles.alignedRow, titleGap]}>
           {leadingProjectName ? (
-            <ProjectStatusIndicator
+            <WorkspaceProjectIcon
+              workspace={workspace}
+              projectName={leadingProjectName}
               iconDataUri={leadingProjectIconDataUri}
-              displayName={leadingProjectName}
-              projectViewKey={workspace.projectViewKey}
-              statusBucket={workspace.statusBucket}
               backdrop={backdrop}
               loading={isLoading}
-              explain
-              testID={`sidebar-row-project-icon-${workspace.workspaceKey}`}
             />
           ) : (
             <WorkspaceRowStatus
@@ -338,6 +332,7 @@ export const SidebarWorkspaceRowContent = memo(function SidebarWorkspaceRowConte
               serverId={workspace.serverId}
               workspaceId={workspace.workspaceId}
               bucket={workspace.statusBucket}
+              factoryWorker={workspace.factoryIssue !== undefined}
               surface={backdrop}
               loading={isLoading}
               reserveIdleSpace={reserveIdleStatusIndicatorSpace}
@@ -473,6 +468,43 @@ function HeldWorkspaceStatus({
   );
 }
 
+/**
+ * The project's icon on a row that stands outside its project. Its corner carries the state the
+ * plain mark would show, so it agrees with the status group the row stands in.
+ */
+function WorkspaceProjectIcon({
+  workspace,
+  projectName,
+  iconDataUri,
+  backdrop,
+  loading,
+}: {
+  workspace: SidebarWorkspaceEntry;
+  projectName: string;
+  iconDataUri: string | null;
+  backdrop: SidebarSurfaceBackdrop;
+  loading: boolean;
+}) {
+  const { state } = useWorkspaceStatusState({
+    serverId: workspace.serverId,
+    workspaceId: workspace.workspaceId,
+    bucket: workspace.statusBucket,
+    factoryWorker: workspace.factoryIssue !== undefined,
+  });
+  return (
+    <ProjectStatusIndicator
+      iconDataUri={iconDataUri}
+      displayName={projectName}
+      projectViewKey={workspace.projectViewKey}
+      statusBucket={workspace.usageLimitHeld ? "quota_held" : state}
+      backdrop={backdrop}
+      loading={loading}
+      explain
+      testID={`sidebar-row-project-icon-${workspace.workspaceKey}`}
+    />
+  );
+}
+
 /** A workspace row's own status: the held clock, or the ordinary indicator. */
 function WorkspaceRowStatus({
   usageLimitHeld,
@@ -493,6 +525,7 @@ export function WorkspaceStatusIndicator({
   serverId,
   workspaceId,
   bucket: statusBucket,
+  factoryWorker,
   surface = "surfaceSidebar",
   loading = false,
   reserveIdleSpace = true,
@@ -506,6 +539,8 @@ export function WorkspaceStatusIndicator({
   serverId: string;
   workspaceId: string;
   bucket: SidebarWorkspaceEntry["statusBucket"];
+  /** Every agent in the workspace works one Factory issue. */
+  factoryWorker?: boolean;
   surface?: SidebarSurfaceBackdrop;
   loading?: boolean;
   reserveIdleSpace?: boolean;
@@ -519,6 +554,7 @@ export function WorkspaceStatusIndicator({
     serverId,
     workspaceId,
     bucket: statusBucket,
+    factoryWorker,
   });
   // Waiting draws the review hourglass below; every other state draws its own mark.
   const bucket = state === "waiting" ? statusBucket : state;

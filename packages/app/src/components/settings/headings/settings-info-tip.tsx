@@ -55,7 +55,12 @@ export function SettingsInfoTip({
           <ThemedTipIcon icon={icon} uniProps={mutedIconMapping} />
         </Pressable>
       </TooltipTrigger>
-      <TooltipContent side="top" align="start" offset={8}>
+      <TooltipContent
+        side="top"
+        align="start"
+        offset={8}
+        testID={testID ? `${testID}-tooltip` : undefined}
+      >
         <Text style={styles.tooltipText}>{info}</Text>
       </TooltipContent>
     </Tooltip>

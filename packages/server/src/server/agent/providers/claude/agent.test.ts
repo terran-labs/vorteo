@@ -27,7 +27,11 @@ import {
   toClaudeSdkMcpConfig,
 } from "./agent.js";
 import { readPackage } from "../../../orchestration-skills/internal/inventory.js";
-import type { AutoAnswerSetting } from "./auto-answer.js";
+import {
+  AUTO_ANSWER_TURN_LIMIT,
+  AUTO_ANSWER_WINDOW_LIMIT,
+  type AutoAnswerSetting,
+} from "./auto-answer.js";
 import { indexDiscoveredClaudeModels, resetClaudeDiscoveryCache } from "./discovery-cache.js";
 import { createImportDescriptorScheduler } from "./import-descriptor-scheduler.js";
 import { claudeMemoryPoolDirectory } from "./memory-pool.js";
@@ -5594,7 +5598,7 @@ describe("Claude question permission notifications", () => {
 
 // #659 part B: Vorteo answers Claude Code's removal prompt itself only in Bypass mode, for an
 // unanalysable command its own scan finds no delete in, and only when the owner's setting reads
-// a clear "on". Until part B2 supplies that setting, every case here must ask.
+// a clear "on".
 describe("Claude automatic answers to removal prompts", () => {
   const UNRESOLVED =
     "Dangerous rm operation not ruled out \u2014 too many nested command substitutions to analyze";
@@ -5683,19 +5687,22 @@ describe("Claude automatic answers to removal prompts", () => {
   });
 
   test("with the setting on, allows each call once, applies no rule, records it, and stops at the turn bound", async () => {
-    const { results, requested, notes } = await prompt({ setting: async () => true, times: 6 });
-    expect(results).toHaveLength(6);
-    for (const result of results.slice(0, 5)) {
+    const { results, requested, notes } = await prompt({
+      setting: async () => true,
+      times: AUTO_ANSWER_TURN_LIMIT + 1,
+    });
+    expect(results).toHaveLength(AUTO_ANSWER_TURN_LIMIT + 1);
+    for (const result of results.slice(0, AUTO_ANSWER_TURN_LIMIT)) {
       expect(result).toEqual({ behavior: "allow", updatedInput: { command: NO_DELETE } });
     }
-    // The sixth in one turn asks, and the card says why.
-    expect(results[5]).toBe("asked");
+    // The next one in the same turn asks, and the card says why.
+    expect(results[AUTO_ANSWER_TURN_LIMIT]).toBe("asked");
     expect(requested).toHaveLength(1);
     expect(requested[0]!.description).toContain(
-      "Vorteo stopped answering automatically: 5 removal prompts were already answered in this turn.",
+      `Vorteo stopped answering automatically: ${AUTO_ANSWER_TURN_LIMIT} removal prompts were already answered in this turn.`,
     );
     const info = notes.filter((note) => note.level === "info");
-    expect(info).toHaveLength(5);
+    expect(info).toHaveLength(AUTO_ANSWER_TURN_LIMIT);
     expect(info[0]!.message).toBe(
       "Approved automatically in Bypass mode: no delete command found.",
     );
@@ -5703,14 +5710,16 @@ describe("Claude automatic answers to removal prompts", () => {
     expect(info[0]!.details).toContain(NO_DELETE);
   });
 
-  test("new turns cannot reset the bound: 20 in 10 minutes, then it asks", async () => {
+  test("new turns cannot reset the bound: past the limit in 10 minutes it asks", async () => {
     const { results, requested } = await prompt({
       setting: async () => true,
-      times: 21,
+      times: AUTO_ANSWER_WINDOW_LIMIT + 1,
       newTurnEachTime: true,
     });
-    expect(results.slice(0, 20).every((result) => result !== "asked")).toBe(true);
-    expect(results[20]).toBe("asked");
+    expect(results.slice(0, AUTO_ANSWER_WINDOW_LIMIT).every((result) => result !== "asked")).toBe(
+      true,
+    );
+    expect(results[AUTO_ANSWER_WINDOW_LIMIT]).toBe("asked");
     expect(requested[0]!.description).toContain("in this thread in the last 10 minutes");
   });
 

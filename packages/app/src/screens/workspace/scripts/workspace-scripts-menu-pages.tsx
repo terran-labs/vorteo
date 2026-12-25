@@ -24,7 +24,12 @@ import {
   runningPreviewListLabel,
   usePreviewDescription,
 } from "@/preview-status/use-preview-description";
-import { scriptToneColorMapping, summarizeScripts, type ScriptsSummary } from "./script-status";
+import {
+  scriptToneColorMapping,
+  summarizeScripts,
+  type ScriptsSummary,
+  type ScriptTone,
+} from "./script-status";
 import {
   useWorkspaceScriptActions,
   type WorkspaceScriptActions,
@@ -76,8 +81,8 @@ export interface WorkspaceScriptsMenuPages {
   /** The root row that leads to the scripts page. Null when the workspace has no scripts. */
   trigger: ReactElement | null;
   pages: MenuPageDefinition[];
-  /** A running service reports unhealthy, so the menu's own trigger should say so. */
-  needsAttention: boolean;
+  /** What the scripts are doing as a set, for the mark on the menu's own trigger. */
+  tone: ScriptTone;
 }
 
 /**
@@ -142,7 +147,7 @@ export function useWorkspaceScriptsMenuPages({
     ];
   }, [actions, liveTerminalIds, onOpenUrlInBrowserTab, onViewTerminal, scripts, t]);
 
-  return { trigger, pages, needsAttention: summary.tone === "unhealthy" };
+  return { trigger, pages, tone: summary.tone };
 }
 
 /** The root row: ▶ in the colour of the whole set, and what is running as its value. */

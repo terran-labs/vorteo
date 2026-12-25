@@ -6,13 +6,11 @@ import type { PaseoToolDefinition, PaseoToolResult } from "../agent/tools/types.
 // tokens there. AcceptQueuedMessageSchema checks the values when a message is taken.
 const QueueReviewSchema = z.object({
   id: z.string().optional(),
-  revision: z.number().optional(),
   reason: z.string().optional(),
 });
 export const AcceptQueuedMessageSchema = z
   .object({
     id: z.string().min(1).max(200),
-    revision: z.number().int().nonnegative(),
     reason: z.string().trim().min(1).max(500),
   })
   .strict();
@@ -29,8 +27,9 @@ function requireCaller(callerAgentId: string | undefined): string {
 
 /**
  * Queue review for the calling thread, as one tool to keep the tool list small: without
- * arguments it shows what is waiting, with all three it takes one message into the running
- * turn. It answers that review is off unless the owner turned it on for this thread and the
+ * arguments it shows what is waiting, with both it takes one message into the running turn.
+ * The queue remembers which revision this thread was shown, so an edit since is never taken.
+ * It answers that review is off unless the owner turned it on for this thread and the
  * account it runs on.
  */
 export function createQueueReviewTools(
@@ -41,8 +40,7 @@ export function createQueueReviewTools(
     {
       name: "queue_review",
       title: "Review your queue or take a message into this turn",
-      description:
-        "Owner-enabled. No arguments: list queued messages. id, revision, reason: take one now.",
+      description: "Owner-enabled. Lists queued messages, or takes one now by id with a reason.",
       inputSchema: QueueReviewSchema,
       handler: async (input) => {
         const agentId = requireCaller(callerAgentId);

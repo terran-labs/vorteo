@@ -68,7 +68,6 @@ import {
   switchAgentProfileCommand,
 } from "../profile-switch/command.js";
 import {
-  checkAgentLaunch,
   createAgentCommand,
   leadLaunchCreateInput,
   logRefusal,
@@ -76,12 +75,7 @@ import {
   type CreateAgentCommandDependencies,
   type CreateAgentFromMcpInput,
 } from "../create-agent/create.js";
-import {
-  launchFailureStageOf,
-  logLaunchFailure,
-  noteLaunchFailureStage,
-  type LaunchPath,
-} from "../create-agent/launch-log.js";
+import { logLaunchFailure, type LaunchPath } from "../create-agent/launch-log.js";
 import {
   leadLaunchQuestion,
   type LeadLaunchBinding,
@@ -1064,6 +1058,9 @@ function createToolCatalog(
         throw error;
       }
     };
+  /** The same record for create_agent input refused before the tool's handler runs. */
+  const loggingRefusedInput = (parse: () => Promise<unknown>): Promise<unknown> =>
+    loggingLaunchFailures("create_agent", parse)(undefined, undefined);
   // Report-only access ceiling (#530): logs, never refuses, never awaited. See admit.ts.
   // Every hook below runs inside guardCeiling, including reading its own arguments.
   const ceilingReport = (operation: CeilingOperation) =>
@@ -1379,25 +1376,14 @@ function createToolCatalog(
       if (!tool) {
         throw new PaseoToolInputError(`Vorteo tool not found: ${name}`);
       }
-      return tool.handler(await parseToolInput(tool, input), context);
+      const parse = () => parseToolInput(tool, input);
+      const parsed = name === "create_agent" ? await loggingRefusedInput(parse) : await parse();
+      return tool.handler(parsed, context);
     },
-    async checkCreateAgent(input: unknown): Promise<void> {
-      // The same gates executeTool applies, then the tool's own preparation, then the create
-      // command's admission. Nothing is registered or started.
-      try {
-        if (callerAgentId && (await agentManager.getToolAccess(callerAgentId)) === "none") {
-          throw new PaseoToolInputError("Daemon tools are unavailable for this agent.");
-        }
-        await assertImportHoldAllows("create_agent", input);
-        const tool = tools.get("create_agent");
-        if (!tool) throw new PaseoToolInputError("Vorteo tool not found: create_agent");
-        const { launch } = await createAgentLaunchInput(await parseToolInput(tool, input));
-        await checkAgentLaunch(createAgentDependencies(), launch);
-      } catch (error) {
-        // A check is not a launch: it is reported to the owner, not written as a refusal.
-        noteLaunchFailureStage(error, launchFailureStageOf(error) ?? "request");
-        throw error;
-      }
+    async logRefusedCreateAgentInput(input: unknown): Promise<void> {
+      const tool = tools.get("create_agent");
+      if (!tool) return;
+      await loggingRefusedInput(() => parseToolInput(tool, input)).catch(() => undefined);
     },
   });
 
@@ -2501,7 +2487,7 @@ function createToolCatalog(
     {
       title: "Switch thread account",
       description:
-        "Switch one thread or workspace/project threads on sourceProvider to accountId[/model]. dryRun checks source eligibility only.",
+        "Switch one thread or workspace/project threads on sourceProvider to accountId[/model]. dryRun checks source eligibility only. A feature that is on and that the target does not offer is turned off and listed in droppedFeatures; strictFeatures refuses instead.",
       inputSchema: {
         agentId: z.string().min(1).optional(),
         workspaceId: z.string().min(1).optional(),
@@ -2511,6 +2497,7 @@ function createToolCatalog(
         profileId: z.string().min(1).optional(),
         reason: z.string().trim().min(1),
         dryRun: z.boolean().optional().default(false),
+        strictFeatures: z.boolean().optional(),
       },
       outputSchema: { results: z.array(AgentProfileSwitchResultSchema) },
     },
@@ -2523,6 +2510,7 @@ function createToolCatalog(
       profileId,
       reason,
       dryRun,
+      strictFeatures,
     }) => {
       const caller = resolveCallerAgent();
       if (!caller)
@@ -2589,6 +2577,7 @@ function createToolCatalog(
                 profileId,
                 explanation: reason,
                 dryRun,
+                strictFeatures,
               },
               {
                 includeResult: true,
@@ -2697,9 +2686,50 @@ function createToolCatalog(
       },
     },
     loggingLaunchFailures("create_agent", async (args: unknown) => {
-      const { resolvedArgs, notifyOnFinish, launch } = await createAgentLaunchInput(args);
+      const resolvedArgs = await resolveCreateAgentToolArgs(args);
+      const { parsedArgs } = resolvedArgs;
+      // Agent-scoped calls always carry a value; top-level calls default to no notification.
+      const resolveNotifyOnFinish = (): boolean =>
+        resolvedArgs.kind === "agent-scoped"
+          ? resolvedArgs.parsedArgs.notifyOnFinish
+          : (resolvedArgs.parsedArgs.notifyOnFinish ?? false);
+      const notifyOnFinish = resolveNotifyOnFinish();
+      assertAgentCanSetFeatures(parsedArgs.settings?.features);
+      if (callerAgentId) assertNoReservedLabels(parsedArgs.labels);
+      const selectedProvider = createAgentAccount(parsedArgs.provider);
+      const inheritedConfig = selectedProvider
+        ? resolveInheritedProviderConfig(selectedProvider)
+        : undefined;
       const { snapshot, initialPromptStarted, accountChoiceReason, accountChoiceCode } =
-        await createAgentCommand(createAgentDependencies(), launch);
+        await createAgentCommand(createAgentDependencies(), {
+          kind: "mcp",
+          profileId: parsedArgs.profileId,
+          provider: parsedArgs.provider,
+          title: parsedArgs.title,
+          initialPrompt: parsedArgs.initialPrompt,
+          config: inheritedConfig,
+          cwd: resolvedArgs.cwd,
+          workspaceId: resolvedArgs.workspaceId,
+          worktree: resolvedArgs.worktree,
+          ...(resolvedArgs.kind === "top-level" && "background" in parsedArgs
+            ? { background: parsedArgs.background }
+            : {}),
+          thinking: parsedArgs.settings?.thinkingOptionId,
+          features: parsedArgs.settings?.features,
+          labels: {
+            ...parsedArgs.labels,
+            ...(callerAgentId && !resolvedArgs.detached && options.serverId
+              ? { "paseo.parent-server-id": options.serverId }
+              : {}),
+          },
+          folderId: parsedArgs.folderId,
+          mode: parsedArgs.settings?.modeId,
+          promptFailure: "throw",
+          notifyOnFinish,
+          detached: resolvedArgs.detached,
+          callerAgentId,
+          callerContext,
+        });
 
       // Return immediately for async creation.
       const currentSnapshot = agentManager.getAgent(snapshot.id) ?? snapshot;
@@ -2941,63 +2971,6 @@ function createToolCatalog(
         workspaceId: string | undefined;
         worktree?: CreateAgentFromMcpInput["worktree"];
       };
-
-  /**
-   * Everything the create_agent tool does before the create command: its arguments, placement
-   * and the launch it asks for. The launch check runs the same code, so the two cannot differ.
-   */
-  async function createAgentLaunchInput(args: unknown): Promise<{
-    resolvedArgs: ResolvedCreateAgentToolArgs;
-    notifyOnFinish: boolean;
-    launch: CreateAgentFromMcpInput;
-  }> {
-    const resolvedArgs = await resolveCreateAgentToolArgs(args);
-    const { parsedArgs } = resolvedArgs;
-    // Agent-scoped calls always carry a value; top-level calls default to no notification.
-    const notifyOnFinish =
-      resolvedArgs.kind === "agent-scoped"
-        ? resolvedArgs.parsedArgs.notifyOnFinish
-        : (resolvedArgs.parsedArgs.notifyOnFinish ?? false);
-    assertAgentCanSetFeatures(parsedArgs.settings?.features);
-    if (callerAgentId) assertNoReservedLabels(parsedArgs.labels);
-    const selectedProvider = createAgentAccount(parsedArgs.provider);
-    const inheritedConfig = selectedProvider
-      ? resolveInheritedProviderConfig(selectedProvider)
-      : undefined;
-    return {
-      resolvedArgs,
-      notifyOnFinish,
-      launch: {
-        kind: "mcp",
-        profileId: parsedArgs.profileId,
-        provider: parsedArgs.provider,
-        title: parsedArgs.title,
-        initialPrompt: parsedArgs.initialPrompt,
-        config: inheritedConfig,
-        cwd: resolvedArgs.cwd,
-        workspaceId: resolvedArgs.workspaceId,
-        worktree: resolvedArgs.worktree,
-        ...(resolvedArgs.kind === "top-level" && "background" in parsedArgs
-          ? { background: parsedArgs.background }
-          : {}),
-        thinking: parsedArgs.settings?.thinkingOptionId,
-        features: parsedArgs.settings?.features,
-        labels: {
-          ...parsedArgs.labels,
-          ...(callerAgentId && !resolvedArgs.detached && options.serverId
-            ? { "paseo.parent-server-id": options.serverId }
-            : {}),
-        },
-        folderId: parsedArgs.folderId,
-        mode: parsedArgs.settings?.modeId,
-        promptFailure: "throw",
-        notifyOnFinish,
-        detached: resolvedArgs.detached,
-        callerAgentId,
-        callerContext,
-      },
-    };
-  }
 
   async function resolveCreateAgentToolArgs(args: unknown): Promise<ResolvedCreateAgentToolArgs> {
     if (
@@ -3550,7 +3523,7 @@ function createToolCatalog(
     {
       title: "Get agent status",
       description:
-        "Return the latest snapshot for an agent, including lifecycle state, capabilities, and pending permissions.",
+        "Return an agent's latest snapshot: lifecycle state, capabilities and pending permissions.",
       inputSchema: {
         agentId: z.string(),
       },
@@ -3875,7 +3848,7 @@ function createToolCatalog(
     "rename_workspace",
     {
       title: "Rename workspace",
-      description: "Rename a workspace by setting its user-visible title.",
+      description: "Rename a workspace.",
       inputSchema: {
         workspaceId: z
           .string()
@@ -3956,8 +3929,7 @@ function createToolCatalog(
     "start_workspace_script",
     {
       title: "Start workspace script",
-      description:
-        "Start one configured workspace script through Vorteo's managed workspace-script launcher.",
+      description: "Start one configured workspace script.",
       inputSchema: {
         workspaceId: z.string().describe("Workspace ID of the script."),
         scriptName: z.string().min(1).describe("Script name in paseo.json."),
@@ -3983,7 +3955,7 @@ function createToolCatalog(
     "stop_workspace_script",
     {
       title: "Stop workspace script",
-      description: "Stop a running workspace script through its supervised terminal lifecycle.",
+      description: "Stop a running workspace script.",
       inputSchema: {
         workspaceId: z.string().describe("Workspace ID of the script."),
         scriptName: z.string().min(1).describe("Script name in paseo.json."),

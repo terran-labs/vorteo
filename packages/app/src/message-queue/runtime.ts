@@ -5,6 +5,7 @@ import type {
   QueueSnapshot,
 } from "@getpaseo/protocol/message-queue";
 import { queryClient } from "@/data/query-client";
+import { acceptQueuedAnswers } from "@/open-questions/send-answer";
 import { queueAttachmentStore } from "./attachment-store";
 import { createOutboxStorage } from "./outbox-storage";
 import { notifyOutboxChange, watchOutboxChanges } from "./outbox-notifications";
@@ -176,6 +177,7 @@ export function applyQueueSnapshot(serverId: string, snapshot: QueueSnapshot): v
   );
   if (current && current.revision > snapshot.revision) return;
   queryClient.setQueryData(messageQueueKey(serverId, snapshot.agentId), snapshot);
+  acceptQueuedAnswers(serverId, snapshot);
   void messageOutbox
     .reconcile(serverId, snapshot)
     .then(() => refreshMessageOutbox(serverId))

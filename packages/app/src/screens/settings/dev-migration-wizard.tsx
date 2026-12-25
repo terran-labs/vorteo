@@ -1232,6 +1232,7 @@ export function DevMigrationWizard({
 
   return (
     <AdaptiveModalSheet
+      compactFullScreen
       visible={visible}
       onClose={onClose}
       header={HEADER}

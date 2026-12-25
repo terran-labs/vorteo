@@ -40,6 +40,15 @@ import { setAgentGoalWithContext } from "../agent-goal.js";
 import type { FinishSubscriptions } from "../finish-subscriptions/index.js";
 import type { AgentPromptSource } from "../agent-messages/index.js";
 import type { CrossProviderRescueContext } from "../profile-switch/cross-provider.js";
+import {
+  featureRefusalMessage,
+  keepSupportedSettings,
+  modeRefusalMessage,
+  profileFeaturesNotKept,
+  type FittedFeatures,
+  type SettingNotKept,
+  type ThreadSwitchSettings,
+} from "../profile-switch/supported-settings.js";
 import type { Logger } from "pino";
 
 import type { TerminalManager } from "../../../terminal/terminal-manager.js";
@@ -59,6 +68,7 @@ import {
   type ManagedAgent,
 } from "../agent-manager.js";
 import type {
+  AgentFeature,
   AgentPromptInput,
   AgentRunOptions,
   AgentSessionConfig,
@@ -372,6 +382,14 @@ async function applyProfileSwitchPreservation(input: {
   const isSameFamily =
     preservation.sourceProvider === resolved.provider ||
     Boolean(sourceFamily && sourceFamily === targetFamily);
+  carryProviderOptions(resolved, preservation, isSameFamily);
+  refusePlanModeAcrossFamilies(preservation, isSameFamily);
+  if (preservation.keepOffered)
+    return keepOfferedSettings(dependencies, resolved, {
+      thread: preservation.keepOffered,
+      preservation,
+      isSameFamily,
+    });
   if (isSameFamily) {
     const namedProfile = Boolean(config.profileId && !preservation.frozenWorker);
     // The named profile's resolved model already includes the selected route.
@@ -383,30 +401,12 @@ async function applyProfileSwitchPreservation(input: {
         "incompatible-target",
       );
     }
-    if (namedProfile) {
-      Object.assign(resolved, namedProfileSwitchSettings(preservation.settings, resolved));
-      resolved.featureValues =
-        await dependencies.agentManager.resolveSameFamilyProfileSwitchFeatures(
-          resolved,
-          preservation.settings.featureValues,
-        );
-      return dependencies.agentManager.validateProfileSwitchSettings(
-        preservation.sourceProvider,
-        {
-          modeId: resolved.modeId,
-          thinkingOptionId: resolved.thinkingOptionId,
-          featureValues: resolved.featureValues,
-          fromNamedProfile: true,
-        },
-        resolved,
-        undefined,
-        rescueContext,
-      );
-    }
-    Object.assign(resolved, structuredClone(preservation.settings));
+    const kept = namedProfile
+      ? await applyNamedProfileSettings(dependencies, resolved, preservation)
+      : await applyAccountMoveSettings(dependencies, resolved, preservation);
     return dependencies.agentManager.validateProfileSwitchSettings(
       preservation.sourceProvider,
-      preservation.settings,
+      kept,
       resolved,
       undefined,
       rescueContext,
@@ -417,6 +417,123 @@ async function applyProfileSwitchPreservation(input: {
   if (routing?.allowFamilyChange) return false;
   await applyCrossProviderRescue({ dependencies, config, resolved, preservation, rescueContext });
   return false;
+}
+
+/**
+ * A thread's provider options hold its own sandbox and tool limits, so they follow it to any
+ * account of its provider family, which reads them the same way. A session that cannot start
+ * with them fails the switch; the mode is never kept without them.
+ */
+function carryProviderOptions(
+  resolved: AgentSessionConfig,
+  preservation: SwitchPreservation,
+  isSameFamily: boolean,
+): void {
+  if (!isSameFamily || !preservation.sourceProviderOptions) return;
+  resolved.providerOptions = structuredClone(preservation.sourceProviderOptions);
+}
+
+/**
+ * Plan mode keeps a thread from acting and no other provider family has it, so no route takes a
+ * thread with it on to another family: not the owner's own move, nor a routed profile.
+ */
+function refusePlanModeAcrossFamilies(
+  preservation: SwitchPreservation,
+  isSameFamily: boolean,
+): void {
+  if (isSameFamily || preservation.settings.featureValues?.plan_mode !== true) return;
+  throw new ProfileSwitchError(
+    featureRefusalMessage({ id: "plan_mode", label: "Plan mode", value: true, why: "restricts" }),
+    "incompatible-target",
+  );
+}
+
+/** Refuses the move over a feature that may not be dropped; otherwise reports what was not kept. */
+function settleUnkeptFeatures(
+  preservation: SwitchPreservation,
+  outcome: Pick<FittedFeatures, "notKept" | "refusal">,
+): void {
+  if (outcome.refusal)
+    throw new ProfileSwitchError(featureRefusalMessage(outcome.refusal), "incompatible-target");
+  preservation.report(outcome.notKept);
+}
+
+/**
+ * The owner's plain account move. It never keeps an unlisted model: it runs the model the request
+ * or the account names.
+ */
+async function keepOfferedSettings(
+  dependencies: CreateAgentCommandDependencies,
+  resolved: AgentSessionConfig,
+  move: { thread: ThreadSwitchSettings; preservation: SwitchPreservation; isSameFamily: boolean },
+): Promise<false> {
+  const { thread, preservation, isSameFamily } = move;
+  // Another provider family names its modes and features differently, so its defaults apply.
+  // Those can write, so a thread held to a read-only mode does not go there.
+  if (!isSameFamily && thread.modeMustStay && thread.modeId)
+    throw new ProfileSwitchError(
+      modeRefusalMessage(thread.modeLabel ?? thread.modeId),
+      "incompatible-target",
+    );
+  if (!isSameFamily) return false;
+  const offer = await dependencies.agentManager.readSwitchTargetOffer(resolved);
+  const kept = keepSupportedSettings(thread, resolved.thinkingOptionId, offer);
+  if (kept.refusedMode)
+    throw new ProfileSwitchError(modeRefusalMessage(kept.refusedMode), "incompatible-target");
+  settleUnkeptFeatures(preservation, kept);
+  Object.assign(resolved, kept.settings);
+  return false;
+}
+
+/** A named profile's settings, the thread's where the profile sets none; see the rule below. */
+async function applyNamedProfileSettings(
+  dependencies: CreateAgentCommandDependencies,
+  resolved: AgentSessionConfig,
+  preservation: SwitchPreservation,
+): Promise<SwitchPreservation["settings"] & { fromNamedProfile: true }> {
+  Object.assign(resolved, namedProfileSwitchSettings(preservation.settings, resolved));
+  const featureValues = await dependencies.agentManager.resolveSameFamilyProfileSwitchFeatures(
+    resolved,
+    preservation.settings.featureValues,
+  );
+  settleUnkeptFeatures(
+    preservation,
+    profileFeaturesNotKept({
+      thread: preservation.settings.featureValues,
+      sourceFeatures: preservation.sourceFeatures,
+      resolved: featureValues,
+      setByProfile: resolved.profileLaunch?.profile.featureValues ?? {},
+      strict: preservation.strictFeatures,
+    }),
+  );
+  resolved.featureValues = featureValues;
+  return {
+    modeId: resolved.modeId,
+    thinkingOptionId: resolved.thinkingOptionId,
+    featureValues,
+    fromNamedProfile: true,
+  };
+}
+
+/**
+ * An explained or automatic move keeps the thread's mode and thinking level exactly and fits its
+ * features to the target. The fitted values are written back onto the command's own settings
+ * object, because the later rechecks compare the target against it.
+ */
+async function applyAccountMoveSettings(
+  dependencies: CreateAgentCommandDependencies,
+  resolved: AgentSessionConfig,
+  preservation: SwitchPreservation,
+): Promise<SwitchPreservation["settings"]> {
+  const fitted = await dependencies.agentManager.reconcileAccountMoveFeatures(
+    { ...resolved, modeId: preservation.settings.modeId },
+    preservation.settings.featureValues,
+    { strict: preservation.strictFeatures, sourceFeatures: preservation.sourceFeatures },
+  );
+  preservation.settings.featureValues = fitted.featureValues;
+  preservation.report(fitted.notKept);
+  Object.assign(resolved, structuredClone(preservation.settings));
+  return preservation.settings;
 }
 
 async function applyCrossProviderRescue(input: {
@@ -531,12 +648,26 @@ interface SwitchRouting {
   allowFamilyChange: boolean;
 }
 
-interface SwitchPreservation {
+export interface SwitchPreservation {
   sourceProvider: AgentSessionConfig["provider"];
   sourceModel?: string | null;
   settings: Pick<AgentSessionConfig, "modeId" | "thinkingOptionId" | "featureValues">;
+  /** The source account's feature definitions: their names, and which choice is the default. */
+  sourceFeatures: readonly AgentFeature[];
+  /** The thread's own sandbox and tool limits; see carryProviderOptions. */
+  sourceProviderOptions?: AgentSessionConfig["providerOptions"];
+  /** Refuse, instead of dropping, a feature that is on and that the target does not offer. */
+  strictFeatures?: boolean;
   frozenWorker?: AgentSessionConfig["profileLaunch"];
   rescueContext?: CrossProviderRescueContext;
+  /** Receives the settings the target account could not keep, for the switch marker. */
+  report: (notKept: SettingNotKept[]) => void;
+  /**
+   * Set for the owner's plain account move, to the thread's own settings. Such a move is never
+   * refused over a permission mode or thinking level: the thread keeps each setting the target
+   * offers, and the rest are reported.
+   */
+  keepOffered?: ThreadSwitchSettings;
 }
 
 async function routeSwitchProfile(input: {
@@ -791,64 +922,6 @@ async function admitAndCreateAgent(
   dependencies: CreateAgentCommandDependencies,
   input: CreateAgentCommandInput,
 ) {
-  const admitted = await admitLaunch(dependencies, input);
-  const { resolved, nodeLaunch } = admitted;
-  dependencies = admitted.dependencies;
-  markLaunchStage(input, "register");
-  const snapshot = await dependencies.agentManager.createAgent(
-    resolved.config,
-    input.kind === "session" ? input.agentId : undefined,
-    // The caller bounded these Nodes; registration checks it again (detached and lead launches).
-    // A thread that starts with no Nodes has nothing to narrow.
-    nodeLaunch.caller && resolved.config.attachedNodeIds?.length
-      ? { ...resolved.createOptions, launchCallerAgentId: nodeLaunch.caller.id }
-      : resolved.createOptions,
-  );
-  return finishAdmittedCreate(dependencies, input, resolved, snapshot);
-}
-
-/**
- * What the launch check leaves out. Kept beside `admitLaunch`, which is everything it covers.
- */
-export const LAUNCH_CHECK_NEVER_COVERED: readonly string[] = [
-  "Creating a new workspace or worktree: the check uses the caller's own workspace.",
-  "A worker sent to another Host with serverId.",
-];
-export const LAUNCH_CHECK_NOT_COVERED: readonly string[] = [
-  "Registering the thread and starting the provider's process, including the second Node check made at registration.",
-  "The first prompt, so a quota or sign-in refusal on the first turn.",
-  ...LAUNCH_CHECK_NEVER_COVERED,
-];
-
-/**
- * Runs a thread's launch through every refusal short of registering it: the preset fence,
- * profile admission and resolution, shared validation, policy, quota reserve, sign-in, and Node
- * selection and pinning. Throws what the launch would throw, with its stage noted on the error.
- * Creates no thread, workspace or worktree, so it needs an existing workspace, like a lead
- * preview. Policy capture may open a provider's draft session to read its skills, as a launch does.
- */
-export async function checkAgentLaunch(
-  dependencies: CreateAgentCommandDependencies,
-  input: CreateAgentFromMcpInput,
-): Promise<void> {
-  try {
-    if (!input.workspaceId || input.worktree)
-      throw new Error("A launch check needs an existing workspace and no new worktree.");
-    await admitLaunch(dependencies, input);
-  } catch (error) {
-    noteLaunchFailureStage(error, launchStageOf(input));
-    throw error;
-  } finally {
-    // A check starts nothing, so it must not count against an account.
-    releaseWorkerSpread(input);
-  }
-}
-
-/** Every refusal before registration, shared by a real launch and the launch check. */
-async function admitLaunch(
-  dependencies: CreateAgentCommandDependencies,
-  input: CreateAgentCommandInput,
-) {
   if (input.kind === "mcp" && input.leadLaunch?.phase === "prepare")
     throw new Error("A lead launch preview never creates a thread.");
   markLaunchStage(input, "fence");
@@ -873,15 +946,16 @@ async function admitLaunch(
     registry: dependencies.executionNodes,
     logger: dependencies.logger,
   });
-  return { dependencies, resolved, nodeLaunch };
-}
-
-function finishAdmittedCreate(
-  dependencies: CreateAgentCommandDependencies,
-  input: CreateAgentCommandInput,
-  resolved: ResolvedCreateAgent,
-  snapshot: ManagedAgent,
-) {
+  markLaunchStage(input, "register");
+  const snapshot = await dependencies.agentManager.createAgent(
+    resolved.config,
+    input.kind === "session" ? input.agentId : undefined,
+    // The caller bounded these Nodes; registration checks it again (detached and lead launches).
+    // A thread that starts with no Nodes has nothing to narrow.
+    nodeLaunch.caller && resolved.config.attachedNodeIds?.length
+      ? { ...resolved.createOptions, launchCallerAgentId: nodeLaunch.caller.id }
+      : resolved.createOptions,
+  );
   // The owner pressed this account for the new thread in his own app: its later turns may go past
   // the plan on readable paid usage under every "When a plan runs out" setting
   // (account-quota-gate.ts). Only the owner app's new thread counts (routeProfile, set by

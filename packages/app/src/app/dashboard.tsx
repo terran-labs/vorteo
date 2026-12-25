@@ -49,6 +49,7 @@ import {
 } from "@/screens/dashboard/dashboard-metrics";
 import { DashboardAttention } from "@/screens/dashboard/attention";
 import { DashboardToolbar, useDashboardProjectNames } from "@/screens/dashboard/toolbar";
+import { pollingInterval } from "@/runtime/polling";
 
 /**
  * Content width needed to hold the title and the four filters (up to about 760 px) on one header
@@ -212,7 +213,7 @@ function ScopedEnvironmentDashboard({
     enabled: online && scope !== null,
     gcTime: 5 * 60_000,
     staleTimeMs: 60_000,
-    refetchInterval: 60_000,
+    refetchInterval: pollingInterval({ activeMs: 60_000, idleMs: 300_000 }),
     retry: false,
     queryFn: async () => {
       const current = getHostRuntimeStore().getSnapshot(serverId);

@@ -1,4 +1,5 @@
 import { nodeParent, isManagedWorker, sharedWorkerBinding } from "./node-sharing.js";
+import { AgentAttachRefusal } from "./agent-attach-refusal.js";
 import { AccountOrderHoldError, isAccountOrderHoldError } from "./account-order/hold-error.js";
 import { isSameModel, keepsRunningModel } from "./account-order/running-model.js";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -10,7 +11,11 @@ import {
   type WorkerFinishFacts,
 } from "@getpaseo/protocol/worker-finish";
 import { pendingCodexAsyncQuestions } from "./providers/codex/async-questions.js";
-import type { AgentProfileThreadUpdateItem, HeldRestart } from "@getpaseo/protocol/messages";
+import type {
+  AgentProfileThreadUpdateItem,
+  HeldRestart,
+  ProviderUsage,
+} from "@getpaseo/protocol/messages";
 import type { AdmittedProfileConfig } from "../execution-installation/profiles/admission.js";
 import type { InstallationSkillScope } from "../orchestration-skills/internal/policy.js";
 import {
@@ -53,6 +58,14 @@ import {
   resolveStoredProviderFamily as resolveStoredFamily,
   type CrossProviderRescueContext,
 } from "./profile-switch/cross-provider.js";
+import {
+  carriedFeaturesNotKept,
+  featureRefusalMessage,
+  fitFeatureValues,
+  offersFeatureValue,
+  type SettingNotKept,
+  type SwitchTargetOffer,
+} from "./profile-switch/supported-settings.js";
 import { snapshotRecord, type CeilingAgentRecord } from "./access-ceiling/admit.js";
 import { profileUpdateCeilingRefusal } from "./profile-updates/ceiling.js";
 import { FEATURE_TABLE } from "./access-ceiling/levels.js";
@@ -228,6 +241,7 @@ import {
   type ListImportableSessionsOptions,
   type ConversationSettings,
   type ConversationSettingsReading,
+  type ResetClears,
 } from "./agent-sdk-types.js";
 import type {
   AgentUsageLimitResumeAction,
@@ -237,8 +251,10 @@ import type {
 import {
   AccountQuotaGate,
   USAGE_LIMIT_UNKNOWN_RESET_MS,
+  resetSinceStop,
   type AccountQuotaCheck,
 } from "./usage-limit/account-quota-gate.js";
+import { stopEndedEarly } from "./usage-limit/early-reset.js";
 import { SIGN_IN_REQUIRED_CODE, type SignedOutAccounts } from "./sign-in/signed-out-accounts.js";
 import {
   isAccountHoldError,
@@ -383,7 +399,7 @@ import {
   withRuntimePaseoMcpServer,
 } from "./runtime-mcp-config.js";
 import { resolveCreateAgentTitles } from "./create-agent-title.js";
-import type { PaseoToolCatalog, PaseoToolCatalogFactory } from "./tools/types.js";
+import type { PaseoToolCatalogFactory } from "./tools/types.js";
 import { isPaseoToolPolicyEnabled } from "./paseo-tool-policy.js";
 import {
   ProviderSubagentStore,
@@ -515,6 +531,13 @@ interface ProfileSwitchSettings extends Pick<
   fromNamedProfile?: true;
 }
 
+/** The marker's field for settings a switch could not keep; absent when it kept them all. */
+function notKeptField(
+  settingsNotKept: ProfileSwitchTimelineItem["settingsNotKept"],
+): Pick<ProfileSwitchTimelineItem, "settingsNotKept"> {
+  return settingsNotKept?.length ? { settingsNotKept } : {};
+}
+
 export interface AgentProfileSwitchInput {
   /** Fully resolved launch configuration for the target account and profile. */
   config: AgentSessionConfig;
@@ -524,6 +547,16 @@ export interface AgentProfileSwitchInput {
   carriedContextChars: number;
   /** Effective settings the target must retain through session preparation. */
   preservedSettings?: ProfileSwitchSettings;
+  /** Settings the thread had that the target account does not offer; recorded on the marker. */
+  settingsNotKept?: SettingNotKept[];
+  /**
+   * The source account's feature definitions, and whether an unkept feature refuses the move.
+   * A provider that lists features only from a session has its carried values judged against
+   * the session the switch starts.
+   */
+  carriedFeatures?: { sourceFeatures: readonly AgentFeature[]; strict: boolean };
+  /** Throws when the settings a plain move read have changed; called under the lifecycle lock. */
+  assertSourceSettings?: () => void;
   /** Stored source metadata used to admit fail-closed cross-provider quota/unavailable rescues. */
   crossProviderRescue?: CrossProviderRescueContext;
   /** Live settings captured by the command before any asynchronous target resolution. */
@@ -580,7 +613,7 @@ function describeProfileEndpoint(
 /** How a question a graph run asked through its starting thread names its asker. */
 export const RUN_ASKED_BY_PREFIX = `${DAEMON_ASKED_BY_PREFIX}run:`;
 
-function isRunQuestion(question: { askedBy: string } | undefined): boolean {
+export function isRunQuestion(question: { askedBy: string } | undefined): boolean {
   return question?.askedBy.startsWith(RUN_ASKED_BY_PREFIX) === true;
 }
 
@@ -699,6 +732,79 @@ interface TimeoutOptions {
 
 function formatProviderList(providers: readonly string[]): string {
   return providers.length > 0 ? providers.join(", ") : "none";
+}
+
+/** Off, empty or missing: a feature value that asks nothing of the account it moves to. */
+function isInactiveFeatureValue(value: unknown): boolean {
+  return value === false || value === undefined || value === null;
+}
+
+/** The target cannot run a value that is on; the cross-provider and recheck paths refuse it. */
+function unsupportedFeatureError(id: string, value: unknown): ProfileSwitchError {
+  const refused = typeof value === "boolean" || typeof value === "string" ? value : true;
+  return new ProfileSwitchError(
+    featureRefusalMessage({ id, label: id, value: refused, why: "strict" }),
+    "incompatible-target",
+  );
+}
+
+/**
+ * The features an account offers for a configuration. Null when its provider can list them only
+ * from a running session, as Codex does: that is unknown, never "offers none".
+ */
+async function listOfferedFeatures(
+  client: AgentClient,
+  target: AgentSessionConfig,
+): Promise<AgentFeature[] | null> {
+  return client.listFeatures ? client.listFeatures(target) : null;
+}
+
+/**
+ * For a provider that lists features only from a session: judges the values the switch carried
+ * against the session it started. One the session does not run is named on the marker and leaves
+ * the stored settings; one that may not be dropped refuses the switch, and the thread stays on
+ * its account.
+ */
+function settleCarriedFeatures(
+  client: AgentClient,
+  session: AgentSession,
+  plan: ProfileSwitchPlan,
+  carried: AgentProfileSwitchInput["carriedFeatures"],
+): void {
+  if (client.listFeatures || !carried) return;
+  const outcome = carriedFeaturesNotKept({
+    carried: plan.storedConfig.featureValues,
+    sourceFeatures: carried.sourceFeatures,
+    session: session.features ?? [],
+    strict: carried.strict,
+  });
+  if (outcome.refusal)
+    throw new ProfileSwitchError(featureRefusalMessage(outcome.refusal), "incompatible-target");
+  if (outcome.notKept.length === 0) return;
+  const { marker } = plan.record;
+  marker.settingsNotKept = [...(marker.settingsNotKept ?? []), ...outcome.notKept];
+  const dropped = new Set(outcome.notKept.map((setting) => setting.id));
+  const kept = Object.entries(plan.storedConfig.featureValues ?? {}).filter(
+    ([id]) => !dropped.has(id),
+  );
+  plan.storedConfig.featureValues = Object.fromEntries(kept);
+}
+
+/** The value a running feature returns to when cleared; undefined when it is already there. */
+function restingFeatureValue(feature: AgentFeature | undefined): boolean | string | undefined {
+  if (feature?.type === "toggle") return feature.value === true ? false : undefined;
+  const standard = feature?.options.find((option) => option.isDefault === true)?.id;
+  return standard !== undefined && feature?.value !== standard ? standard : undefined;
+}
+
+function knownFeatureValues(
+  values: AgentSessionConfig["featureValues"],
+): Record<string, boolean | string> {
+  const known = Object.entries(values ?? {}).filter(
+    (entry): entry is [string, boolean | string] =>
+      typeof entry[1] === "boolean" || typeof entry[1] === "string",
+  );
+  return Object.fromEntries(known);
 }
 
 function buildStoredAgentConfig(record: StoredAgentRecord): AgentSessionConfig {
@@ -1084,6 +1190,9 @@ function pickPermissionContext(
   return context as NonNullable<AgentPermissionRequest["metadata"]>;
 }
 
+/** Waits before each retry of queueing a saved answer whose first queueing failed. */
+const ANSWER_DELIVERY_RETRY_DELAYS_MS: readonly number[] = [5_000, 30_000, 120_000];
+
 export interface AgentManagerOptions {
   /**
    * Providers nothing may read or use beyond the registry's own switch: on an installation, a
@@ -1134,6 +1243,8 @@ export interface AgentManagerOptions {
   /** What the running release was built as; a Lab tells its threads to use the quick checks. */
   installationType?: InstallationType;
   agentStreamCoalesceWindowMs?: number;
+  /** Waits (ms) before each retry of queueing a saved answer; overridable in tests. */
+  answerDeliveryRetryDelaysMs?: readonly number[];
   rescueTimeouts?: AgentManagerRescueTimeouts;
   beforeSteerUnavailableFallback?: (input: {
     agentId: string;
@@ -1554,6 +1665,21 @@ function limitAgentStreamEventContent(event: AgentStreamEvent): AgentStreamEvent
     : event;
 }
 
+/** The finish watches a parent holds on the threads it created (finish-subscriptions). */
+export interface ParentWatches {
+  /** Ends the parent-owned watches on a detached child. True when one was removed. */
+  remove(childAgentId: string): Promise<boolean>;
+  /** Registers the parent-owned watch again for a thread put back under its creator. */
+  restore(parentAgentId: string, childAgentId: string): Promise<void>;
+}
+
+export interface AgentAttachResult {
+  record: StoredAgentRecord;
+  live: boolean;
+  /** False when the thread was already under this parent, so nothing was written. */
+  attached: boolean;
+}
+
 interface WriteLabelsResult {
   record: StoredAgentRecord | null;
   live: boolean;
@@ -1777,6 +1903,8 @@ function shouldDetachFromArchivedParent(
   return isCrossWorkspace || hasOpenAgentTab(child.labels);
 }
 
+const ATTACH_CHANGED_MESSAGE = "This thread changed while the request ran. Nothing was changed.";
+
 function detachedAgentLabelPatch(labels: Record<string, string>): AgentLabelPatch {
   const patch: AgentLabelPatch = {
     [PARENT_AGENT_ID_LABEL]: null,
@@ -1861,6 +1989,7 @@ function turnOriginOf(options: AgentRunOptions | undefined): string {
 
 export class AgentManager {
   private creatorWatchProbe?: (creatorAgentId: string, childAgentId: string) => boolean;
+  private parentWatches?: ParentWatches;
   private readonly permissionOwnerEscalationMs: number;
   private readonly escalationTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly questionEscalationConfig: QuestionEscalationConfig;
@@ -2383,9 +2512,88 @@ export class AgentManager {
     }
   }
 
-  async recoverQuotaAfterReset(providerId: string, resetAt: string): Promise<void> {
-    const registry = this.requireRegistry();
-    for (const record of await registry.list()) {
+  /**
+   * Ends the stops from before a reset. A credit that names its limits ends only the stops whose
+   * limits the account now shows with room; the first accepted usage check ends the others
+   * (`recoverFromEarlyResets`). Any other reset ends them all.
+   */
+  async recoverQuotaAfterReset(
+    providerId: string,
+    resetAt: string,
+    clears: ResetClears | null = null,
+  ): Promise<{ waiting: number; continuing: number }> {
+    const partial = clears?.scope === "windows";
+    const usage = partial ? await this.accountQuotaGate?.cachedUsage() : null;
+    const reading = usage?.providers.find((entry) => entry.providerId === providerId);
+    const providerType = this.resolveProviderType(providerId);
+    const ended = (hold: UsageLimitHold) =>
+      !partial ||
+      (reading !== undefined && stopEndedEarly(reading, providerType, hold, Date.parse(resetAt)));
+    // Queues that waited on the account's usage continue by themselves once it has room.
+    const continuing = new Set(this.accountQuotaGate?.waitingAgentIds(providerId) ?? []);
+    const waiting = new Set([
+      ...continuing,
+      ...(await this.clearQuotaPausesBefore(providerId, resetAt)),
+    ]);
+    const autoResumes = this.autoResumeEnabledLookup?.(providerId) ?? true;
+    for (const record of await this.requireRegistry().list()) {
+      if (record.provider !== providerId || record.archivedAt) continue;
+      await this.updateUsageLimitHold(record.id, (hold) => {
+        if (!hold || hold.releasedAt || hold.stoppedAt > resetAt) return undefined;
+        waiting.add(record.id);
+        if (!ended(hold)) return undefined;
+        if (autoResumes && !hold.optOut && !hold.gaveUp) continuing.add(record.id);
+        return { ...hold, resetsAt: resetAt };
+      });
+    }
+    if (!partial) this.accountQuotaGate?.clearLiveStop(providerId);
+    else if (reading) this.accountQuotaGate?.clearStopsEndedEarly(reading);
+    void this.accountQuotaGate?.recheckWaitingAgents(providerId);
+    return { waiting: waiting.size, continuing: continuing.size };
+  }
+
+  /**
+   * An account can get its allowance back before the reset its refused turn announced, when the
+   * owner resets it with the provider. Vorteo hears of it only from the next usage reading. Such
+   * a reading ends the stops it contradicts, so waiting threads continue and other threads may
+   * move to the account again.
+   */
+  async recoverFromEarlyResets(readings: readonly ProviderUsage[]): Promise<void> {
+    const byProvider = new Map(readings.map((reading) => [reading.providerId, reading]));
+    const recovered = new Set<string>();
+    for (const record of await this.requireRegistry().list()) {
+      const reading = byProvider.get(record.provider);
+      if (!reading?.fetchedAt || record.archivedAt) continue;
+      const resetAt = reading.fetchedAt;
+      const providerType = this.resolveProviderType(record.provider);
+      const knownResetAt = this.accountQuotaGate?.knownResetAt(record.provider) ?? null;
+      const endedEarly = (hold: UsageLimitHold | undefined): hold is UsageLimitHold =>
+        hold !== undefined &&
+        !hold.releasedAt &&
+        // One early try per hold: a reading that stays wrong while the account keeps refusing
+        // must not use up the thread's attempts before its announced reset. A known reset since
+        // the stop is new evidence, and allows one more.
+        (hold.attempts === 0 || resetSinceStop(hold, knownResetAt)) &&
+        (hold.resetsAt === undefined || hold.resetsAt > resetAt) &&
+        stopEndedEarly(reading, providerType, hold, knownResetAt);
+      const live = this.agents.get(record.id);
+      if (!endedEarly(live ? live.config.usageLimitHold : record.config?.usageLimitHold)) continue;
+      await this.updateUsageLimitHold(record.id, (hold) =>
+        endedEarly(hold) ? { ...hold, resetsAt: resetAt } : undefined,
+      );
+      recovered.add(record.provider);
+    }
+    for (const reading of readings) {
+      const cleared = this.accountQuotaGate?.clearStopsEndedEarly(reading) === true;
+      if (!cleared && !recovered.has(reading.providerId)) continue;
+      this.logger.info({ provider: reading.providerId }, "Account usage was reset early");
+      await this.accountQuotaGate?.recheckWaitingAgents(reading.providerId);
+    }
+  }
+
+  private async clearQuotaPausesBefore(providerId: string, resetAt: string): Promise<string[]> {
+    const cleared: string[] = [];
+    for (const record of await this.requireRegistry().list()) {
       if (
         record.provider !== providerId ||
         record.archivedAt ||
@@ -2394,18 +2602,9 @@ export class AgentManager {
       )
         continue;
       await this.clearQuotaPause(record.id, resetAt);
+      cleared.push(record.id);
     }
-    // A spent reset credit ends the wait for every thread held on this account.
-    for (const record of await registry.list()) {
-      if (record.provider !== providerId || record.archivedAt) continue;
-      await this.updateUsageLimitHold(record.id, (hold) =>
-        hold && !hold.releasedAt && hold.stoppedAt <= resetAt
-          ? { ...hold, resetsAt: resetAt }
-          : undefined,
-      );
-    }
-    this.accountQuotaGate?.clearLiveStop(providerId);
-    void this.accountQuotaGate?.recheckWaitingAgents(providerId);
+    return cleared;
   }
 
   private async clearQuotaPause(agentId: string, resetAt: string): Promise<void> {
@@ -3188,6 +3387,7 @@ export class AgentManager {
   private readonly subscribers = new Set<SubscriptionRecord>();
   private readonly idFactory: () => string;
   private readonly registry?: AgentStorage;
+  private readonly answerDeliveryRetryDelaysMs?: readonly number[];
   private readonly durableTimelineStore?: AgentTimelineStore;
   private readonly savedTimelineReads = new ConcurrencyLimit(SAVED_TIMELINE_CONCURRENT_READS);
   private readonly previousStatuses = new Map<string, AgentLifecycleStatus>();
@@ -3373,6 +3573,7 @@ export class AgentManager {
     this.ownerTimeZone = options.ownerTimeZone ?? null;
     this.installationType = options.installationType;
     this.logger = options.logger.child({ module: "agent", component: "agent-manager" });
+    this.answerDeliveryRetryDelaysMs = options.answerDeliveryRetryDelaysMs;
     this.rescueTimeouts = this.resolveRescueTimeouts(options);
     this.beforeSteerUnavailableFallback = options.beforeSteerUnavailableFallback;
     this.holdProviderStart = options.holdProviderStart;
@@ -5091,20 +5292,6 @@ export class AgentManager {
 
   setPaseoToolCatalogFactory(factory: PaseoToolCatalogFactory | null): void {
     this.paseoToolCatalogFactory = factory;
-  }
-
-  /**
-   * The catalog a loaded thread's own Vorteo tools run through, built as its session's is, for
-   * the owner's launch check. Null when the thread is not loaded or no factory is set.
-   */
-  async paseoToolCatalogForThread(agentId: string): Promise<PaseoToolCatalog | null> {
-    const agent = this.getAgent(agentId);
-    if (!agent || !this.paseoToolCatalogFactory) return null;
-    return this.paseoToolCatalogFactory({
-      callerAgentId: agentId,
-      // The policy its open session was given, not one worked out from settings changed since.
-      paseoToolPolicy: this.getPaseoToolPolicy(agentId),
-    });
   }
 
   invalidatePluginSessions(): void {
@@ -7747,10 +7934,11 @@ export class AgentManager {
   private async recheckProfileSwitchSource(
     agentId: string,
     input: AgentProfileSwitchPreviewInput &
-      Partial<Pick<AgentProfileSwitchInput, "preservedSettings">>,
+      Partial<Pick<AgentProfileSwitchInput, "preservedSettings" | "assertSourceSettings">>,
     expectedSource: NonNullable<AgentProfileSwitchInput["expectedSource"]>,
     existing: ManagedAgent | undefined,
   ): Promise<void> {
+    input.assertSourceSettings?.();
     if (
       input.expectedSource === undefined &&
       input.validateScope === undefined &&
@@ -8106,21 +8294,52 @@ export class AgentManager {
     supportedFeatures: readonly AgentFeature[],
   ): void {
     for (const [id, value] of Object.entries(featureValues ?? {})) {
-      if (value === undefined || value === null) continue;
+      if (isInactiveFeatureValue(value)) continue;
       const feature = supportedFeatures.find((candidate) => candidate.id === id);
-      const supported =
-        feature?.type === "toggle"
-          ? typeof value === "boolean"
-          : feature?.type === "select" &&
-            typeof value === "string" &&
-            feature.options.some((option) => option.id === value);
-      if (!supported) {
-        throw new ProfileSwitchError(
-          `Incompatible target: preserved feature '${id}' is unsupported.`,
-          "incompatible-target",
-        );
-      }
+      if (!offersFeatureValue(feature, value)) throw unsupportedFeatureError(id, value);
     }
+  }
+
+  /**
+   * Fits a thread's feature values to the account it moves to, within one provider family, by
+   * the one rule in profile-switch/supported-settings.ts. Refuses when a feature may not be
+   * dropped.
+   */
+  async reconcileAccountMoveFeatures(
+    target: AgentSessionConfig,
+    sourceFeatureValues: AgentSessionConfig["featureValues"],
+    options: { strict?: boolean; sourceFeatures: readonly AgentFeature[] },
+  ): Promise<{ featureValues: Record<string, boolean | string>; notKept: SettingNotKept[] }> {
+    // The validation that follows every fit checks availability; do not probe the provider twice.
+    const client = this.requireClient(target.provider);
+    const fitted = fitFeatureValues({
+      values: sourceFeatureValues,
+      sourceFeatures: options.sourceFeatures,
+      offered: await listOfferedFeatures(client, target),
+      strict: options.strict,
+    });
+    if (fitted.refusal)
+      throw new ProfileSwitchError(featureRefusalMessage(fitted.refusal), "incompatible-target");
+    return { featureValues: fitted.featureValues, notKept: fitted.notKept };
+  }
+
+  /** The modes, thinking levels and features the target account offers for the model it will run. */
+  async readSwitchTargetOffer(target: AgentSessionConfig): Promise<SwitchTargetOffer> {
+    const client = await this.requireAvailableClient({ provider: target.provider });
+    const catalog = await client.fetchCatalog({
+      scope: "workspace",
+      cwd: target.cwd,
+      force: false,
+      providerOptions: target.providerOptions,
+    });
+    const model = target.model
+      ? findAgentModel(catalog.models, target.model)
+      : catalog.models.find((candidate) => candidate.isDefault);
+    return {
+      modes: catalog.modes,
+      thinkingOptions: model?.thinkingOptions ?? [],
+      features: await listOfferedFeatures(client, target),
+    };
   }
 
   /** Resolves to true when the thread keeps a model the target does not list. */
@@ -8197,11 +8416,7 @@ export class AgentManager {
         "incompatible-target",
       );
     }
-    await this.validateProfileSwitchFeatures(
-      target,
-      client,
-      kept ? { keptModel: true } : preserved,
-    );
+    await this.validateProfileSwitchFeatures(target, client, kept ? {} : preserved);
     return kept;
   }
 
@@ -8249,39 +8464,34 @@ export class AgentManager {
   private async validateProfileSwitchFeatures(
     target: AgentSessionConfig,
     client: AgentClient,
-    { fromNamedProfile, keptModel }: { fromNamedProfile?: true; keptModel?: true },
+    { fromNamedProfile }: { fromNamedProfile?: true },
   ): Promise<void> {
-    const entries = Object.entries(target.featureValues ?? {});
-    const features = (await client.listFeatures?.(target)) ?? [];
+    const features = await listOfferedFeatures(client, target);
+    // Unknown until a session runs: the switch judges the carried values against that session.
+    if (features === null) return;
+    // Computer Use is the daemon's and the thread's own; no account or profile decides it.
+    const entries = Object.entries(target.featureValues ?? {}).filter(
+      ([id, value]) => !(id === COMPUTER_USE_FEATURE_ID && typeof value === "boolean"),
+    );
     if (fromNamedProfile && features.length === 0) {
       const explicit = this.explicitProfileSwitchFeatures(target);
       if (entries.every(([id, value]) => Object.hasOwn(explicit, id) && explicit[id] === value))
         return;
     }
-    if (features.some((feature) => !Object.hasOwn(target.featureValues ?? {}, feature.id))) {
+    const unset = features.find(
+      (feature) => !Object.hasOwn(target.featureValues ?? {}, feature.id),
+    );
+    if (unset) {
       throw new ProfileSwitchError(
-        "Incompatible target: effective source feature values are unknown.",
+        `Incompatible target: the thread has no value for feature '${unset.id}', which the target account offers. Set it on the thread (update_agent settings.features), or switch to a saved profile that sets it, then switch again.`,
         "unknown-setting",
       );
     }
     for (const [id, value] of entries) {
-      // The daemon adds Computer Use to a thread with Nodes (withHostFeatures); no provider lists
-      // it, and it does not depend on the account, so the thread keeps its value.
-      if (id === COMPUTER_USE_FEATURE_ID && typeof value === "boolean") continue;
+      // A feature that is off or empty asks nothing of the target, so it cannot be unsupported.
+      if (isInactiveFeatureValue(value)) continue;
       const feature = features.find((candidate) => candidate.id === id);
-      // Without a catalog entry the provider cannot say what a kept model offers; off stays off.
-      if (keptModel && !feature && value === false) continue;
-      const supported =
-        feature?.type === "toggle"
-          ? typeof value === "boolean"
-          : feature?.type === "select" &&
-            typeof value === "string" &&
-            feature.options.some((option) => option.id === value);
-      if (!supported)
-        throw new ProfileSwitchError(
-          `Incompatible target: preserved feature '${id}' is unsupported.`,
-          "incompatible-target",
-        );
+      if (!offersFeatureValue(feature, value)) throw unsupportedFeatureError(id, value);
     }
   }
 
@@ -8309,9 +8519,21 @@ export class AgentManager {
     client?: AgentClient,
   ): Promise<Record<string, boolean | string>> {
     client ??= await this.requireAvailableClient({ provider: target.provider });
-    const supportedFeatures = (await client.listFeatures?.(target)) ?? [];
-    if (supportedFeatures.length === 0) return this.explicitProfileSwitchFeatures(target);
-    const resolved: Record<string, boolean | string> = {};
+    const supportedFeatures = await listOfferedFeatures(client, target);
+    // Computer Use belongs to the thread and the daemon, not to the profile or its provider.
+    const computerUse = preservedFeatures?.[COMPUTER_USE_FEATURE_ID];
+    const resolved: Record<string, boolean | string> =
+      typeof computerUse === "boolean" ? { [COMPUTER_USE_FEATURE_ID]: computerUse } : {};
+    // Unknown until a session runs: carry the thread's values under the profile's own, and the
+    // switch judges them against that session.
+    if (supportedFeatures === null)
+      return {
+        ...knownFeatureValues(preservedFeatures),
+        ...this.explicitProfileSwitchFeatures(target),
+        ...resolved,
+      };
+    if (supportedFeatures.length === 0)
+      return { ...this.explicitProfileSwitchFeatures(target), ...resolved };
     for (const feature of supportedFeatures) {
       const value = this.namedProfileFeatureValue(
         feature,
@@ -8491,6 +8713,7 @@ export class AgentManager {
             ...(nativeSession ? { nativeSession: true } : {}),
             ...(input.recordedContextOnly ? { carryAbandoned: true } : {}),
             ...(handoff ? { handoff: handoff.report } : {}),
+            ...notKeptField(input.settingsNotKept),
           },
           ...(nativeSession && unconfirmedCarry ? { unconfirmedCarry } : {}),
           ...(pendingContext ? { pendingContext } : {}),
@@ -8543,6 +8766,7 @@ export class AgentManager {
       includeStoredRows: Boolean(input.storedSource),
       earlierSwitches,
       sameService,
+      carriedFeatures: input.carriedFeatures,
     });
     await this.finalizeProfileSwitch(agentId, record, earlierSwitches);
     return this.requireAgent(agentId);
@@ -8785,6 +9009,7 @@ export class AgentManager {
     /** The source's switch records, with those from before lookups existed judged. */
     earlierSwitches: ProfileSwitchRecord[] | undefined;
     sameService: boolean;
+    carriedFeatures: AgentProfileSwitchInput["carriedFeatures"];
   }): Promise<ProfileSwitchPlan> {
     const {
       agentId,
@@ -8833,6 +9058,7 @@ export class AgentManager {
       }
       plan ??= await params.prepareFallback();
       session ??= await client.createSession(plan.providerLaunchConfig, launchContext);
+      settleCarriedFeatures(client, session, plan, params.carriedFeatures);
       await this.requireExternalMcpSupport(session, plan.providerLaunchConfig, launchContext);
       this.assertAcceptingAgentRegistrations();
 
@@ -10968,6 +11194,8 @@ export class AgentManager {
     value: unknown,
     options?: AgentConfigEditOptions,
   ): Promise<void> {
+    // Null clears the thread's value. It must never be stored as a value of its own.
+    if (value === null || value === undefined) return this.clearAgentFeature(agentId, featureId);
     if (featureId === COMPUTER_USE_FEATURE_ID) {
       await this.runLifecycleMutation(agentId, async () => {
         const agent = this.requireAgent(agentId);
@@ -10994,6 +11222,30 @@ export class AgentManager {
         this.emitState(agent);
       }),
     );
+  }
+
+  /**
+   * Removes a thread's stored value for a feature. A provider toggle that is on is switched off
+   * first, and a choice goes back to its default, so clearing never leaves the session running a
+   * value without a record. A thread with Nodes still shows the Computer Use toggle, off: that is
+   * the control, not a stored value.
+   */
+  private async clearAgentFeature(agentId: string, featureId: string): Promise<void> {
+    await this.runLifecycleMutation(agentId, async () => {
+      const agent = this.requireAgent(agentId);
+      const live = agent.features?.find((feature) => feature.id === featureId);
+      const resting = featureId === COMPUTER_USE_FEATURE_ID ? undefined : restingFeatureValue(live);
+      if (resting !== undefined && "session" in agent && agent.session?.setFeature) {
+        await agent.session.setFeature(featureId, resting);
+        await this.drainSessionEvents(agentId);
+      }
+      if (agent.config.featureValues && Object.hasOwn(agent.config.featureValues, featureId)) {
+        const { [featureId]: _cleared, ...rest } = agent.config.featureValues;
+        agent.config.featureValues = rest;
+      }
+      this.touchUpdatedAt(agent);
+      this.emitState(agent);
+    });
   }
 
   async setTitle(agentId: string, title: string): Promise<void> {
@@ -11130,6 +11382,68 @@ export class AgentManager {
       throw new Error(`Agent not found in storage after detach: ${agentId}`);
     }
     return { record: result.record, live: false, previousParentAgentId };
+  }
+
+  /**
+   * Writes the parent labels a create writes, for a thread the caller already checked may go
+   * back under this parent. State that moved since that check is refused as `changed`. It never
+   * writes `createdByAgentId`.
+   */
+  async attachAgent(
+    agentId: string,
+    parent: { agentId: string; serverId?: string },
+  ): Promise<AgentAttachResult> {
+    return this.runLifecycleMutation(agentId, async () => {
+      const liveAgent = this.agents.get(agentId);
+      const stored = liveAgent ? null : await this.requireRegistry().get(agentId);
+      const labels = liveAgent?.labels ?? stored?.labels;
+      if (!labels || stored?.archivedAt || liveAgent?.internal || stored?.internal)
+        throw new AgentAttachRefusal("changed", ATTACH_CHANGED_MESSAGE);
+      const currentParentAgentId = getParentAgentIdFromLabels(labels);
+      if (currentParentAgentId && currentParentAgentId !== parent.agentId)
+        throw new AgentAttachRefusal("changed", ATTACH_CHANGED_MESSAGE);
+      if (currentParentAgentId) {
+        if (liveAgent) await this.persistSnapshot(liveAgent);
+        const record = stored ?? (await this.requireRegistry().get(agentId));
+        if (!record) throw new Error(`Agent not found in storage after attach: ${agentId}`);
+        return { record, live: Boolean(liveAgent), attached: false };
+      }
+      const { record } = await this.writeLabels(agentId, {
+        [PARENT_AGENT_ID_LABEL]: parent.agentId,
+        ...(parent.serverId ? { [PARENT_SERVER_ID_LABEL]: parent.serverId } : {}),
+      });
+      if (!record) throw new Error(`Agent not found in storage after attach: ${agentId}`);
+      return { record, live: Boolean(liveAgent), attached: true };
+    });
+  }
+
+  setParentWatches(watches: ParentWatches): void {
+    this.parentWatches = watches;
+  }
+
+  /** The detach stands when this fails; the watch then ends at the child's next outcome. */
+  async removeParentWatch(childAgentId: string): Promise<boolean> {
+    try {
+      return (await this.parentWatches?.remove(childAgentId)) ?? false;
+    } catch (error) {
+      this.logger.warn({ err: error, childAgentId }, "A detached thread's parent watch stayed");
+      return false;
+    }
+  }
+
+  /** True when the watch was registered. The attach stands when this fails. */
+  async restoreParentWatch(parentAgentId: string, childAgentId: string): Promise<boolean> {
+    if (!this.parentWatches) return false;
+    try {
+      await this.parentWatches.restore(parentAgentId, childAgentId);
+      return true;
+    } catch (error) {
+      this.logger.warn(
+        { err: error, parentAgentId, childAgentId },
+        "An attached thread's parent watch was not restored",
+      );
+      return false;
+    }
   }
 
   notifyAgentState(agentId: string): void {
@@ -12194,7 +12508,6 @@ export class AgentManager {
     const gate = this.queueReviewGate(agentId);
     const item = await queue.pickup(agentId, {
       messageId: input.id,
-      revision: input.revision,
       reason: input.reason,
       gate,
     });
@@ -13367,11 +13680,20 @@ export class AgentManager {
       attachments?: import("@getpaseo/protocol/agent-questions").QuestionAnswerUpload[];
       uploadsHome?: string;
     },
+    hooks: {
+      /** Loads the thread. Called only for an answer that starts a lead, which needs it live. */
+      ensureLoaded?: () => Promise<unknown>;
+      /** Called once the answer is saved and broadcast, before it is queued for the thread. */
+      onSaved?: (questions: import("@getpaseo/protocol/agent-questions").AgentQuestion[]) => void;
+    } = {},
   ): Promise<import("@getpaseo/protocol/agent-questions").AgentQuestion[]> {
-    const agent = this.requireAgent(agentId);
+    const startedAt = performance.now();
     if (!this.messageQueueControl?.queueQuestionAnswer)
       throw new QuestionError("unavailable", "This daemon cannot deliver answers to the thread.");
     const launch = await this.requireRegistry().readLeadLaunch(agentId, input.questionId);
+    // An ordinary answer is saved without loading its thread: reloading an idle thread first
+    // made the owner wait for a provider start. The queue loads the thread when it delivers.
+    if (launch) await hooks.ensureLoaded?.();
     await this.validateAnswerLeadLaunch(agentId, launch, input);
     const existing = (await this.readQuestions(agentId)).find(
       (item) => item.id === input.questionId,
@@ -13397,20 +13719,72 @@ export class AgentManager {
         newlyFrozenIds,
       );
       this.clearQuestionEscalationTimer(agentId, input.questionId);
-      agent.questions = questions;
-      this.emitState(agent, { persist: false });
+      const loaded = this.agents.has(agentId);
+      await this.syncQuestionState(agentId, questions);
       this.onQuestionChanged?.(agentId, answered.id);
       // The owner sees only questions that are theirs; ones under supervisor review stay out.
       const cloneSnapshot = (list: import("@getpaseo/protocol/agent-questions").AgentQuestion[]) =>
         structuredClone(snapshotQuestions(list) ?? []);
+      // The answer is durable from here. The caller may reply now; queueing follows, and a
+      // failure after this point is recovered when the thread loads or the daemon starts.
+      const savedMs = Math.round(performance.now() - startedAt);
+      this.acknowledgeSavedAnswer(agentId, hooks.onSaved, cloneSnapshot(questions));
       if (answered.answerDeliveredAt) return cloneSnapshot(questions);
       if (launch && (await this.runConfirmedLeadLaunch(agentId, answered)) === "already-claimed")
         // Another answer request owns this launch and delivers its outcome.
         return cloneSnapshot(questions);
-      return cloneSnapshot(await this.deliverAnswer(agentId, answered));
+      return cloneSnapshot(
+        await this.queueSavedAnswer(agentId, answered, { loaded, savedMs, startedAt }),
+      );
     } finally {
       if (guarded) this.leadLaunchesInFlight.delete(guarded);
     }
+  }
+
+  private acknowledgeSavedAnswer(
+    agentId: string,
+    onSaved:
+      | ((questions: import("@getpaseo/protocol/agent-questions").AgentQuestion[]) => void)
+      | undefined,
+    questions: import("@getpaseo/protocol/agent-questions").AgentQuestion[],
+  ): void {
+    try {
+      onSaved?.(questions);
+    } catch (error) {
+      // A reply that could not be sent must not leave the saved answer unqueued.
+      this.logger.warn({ err: error, agentId }, "Open question answer acknowledgement failed");
+    }
+  }
+
+  /** Queue an answer that is already saved, and retry in the background when that fails. */
+  private async queueSavedAnswer(
+    agentId: string,
+    answered: import("@getpaseo/protocol/agent-questions").AgentQuestion,
+    timing: { loaded: boolean; savedMs: number; startedAt: number },
+  ): Promise<import("@getpaseo/protocol/agent-questions").AgentQuestion[]> {
+    let queued: import("@getpaseo/protocol/agent-questions").AgentQuestion[];
+    try {
+      queued = await this.deliverAnswer(agentId, answered);
+    } catch (error) {
+      // The owner was told the answer is saved, so queueing is tried again while the daemon
+      // stays up instead of waiting for the thread's next load.
+      this.retryAnswerDelivery(agentId, answered.id, 0);
+      throw error;
+    }
+    // A thread that finished loading meanwhile may have read its questions before the save.
+    if (!timing.loaded && this.agents.has(agentId))
+      await this.syncQuestionState(agentId, await this.readQuestions(agentId));
+    this.logger.info(
+      {
+        agentId,
+        questionId: answered.id,
+        loaded: timing.loaded,
+        savedMs: timing.savedMs,
+        queuedMs: Math.round(performance.now() - timing.startedAt),
+      },
+      "Open question answer saved and queued",
+    );
+    return queued;
   }
 
   private async commitAnswerWithRollback(
@@ -13520,6 +13894,11 @@ export class AgentManager {
       agent.questions = questions;
       this.emitState(agent, { persist: false });
     }
+    if (question?.answeredAt)
+      this.logger.info(
+        { agentId, questionId, waitedMs: Date.now() - Date.parse(question.answeredAt) },
+        "Open question answer delivered",
+      );
     if (!question) return structuredClone(questions);
     try {
       await registry.appendJournal(agentId, {
@@ -13542,14 +13921,77 @@ export class AgentManager {
     return structuredClone(questions);
   }
 
+  private storedQuestionsOr<Fallback>(agentId: string, fallback: Fallback) {
+    return this.registry?.getLoadedRecord(agentId)?.questions ?? fallback;
+  }
+
   /** Recover answers saved before a crash or failure prevented their delivery. */
-  private async deliverPendingAnswers(agentId: string): Promise<void> {
-    const pending = (this.agents.get(agentId)?.questions ?? []).filter(
+  private async deliverPendingAnswers(
+    agentId: string,
+    questions = this.agents.get(agentId)?.questions ?? [],
+  ): Promise<void> {
+    const pending = questions.filter(
       (question) => question.status === "answered" && !question.answerDeliveredAt,
     );
     for (const question of pending) {
       await this.settleInterruptedLeadLaunch(agentId, question.id);
       await this.deliverAnswer(agentId, question);
+    }
+  }
+
+  /** Queue a saved answer again after a failure, a bounded number of times. */
+  private retryAnswerDelivery(agentId: string, questionId: string, attempt: number): void {
+    const delay = (this.answerDeliveryRetryDelaysMs ?? ANSWER_DELIVERY_RETRY_DELAYS_MS)[attempt];
+    if (delay === undefined) {
+      this.logger.warn(
+        { agentId, questionId, attempts: attempt },
+        "Open question answer was not queued; it waits for the thread's next load or a daemon start",
+      );
+      return;
+    }
+    const timer = setTimeout(() => {
+      void (async () => {
+        try {
+          const question = (await this.readQuestions(agentId)).find(
+            (item) => item.id === questionId,
+          );
+          if (question?.status !== "answered" || question.answerDeliveredAt) return;
+          await this.deliverAnswer(agentId, question);
+        } catch (error) {
+          this.logger.warn(
+            { err: error, agentId, questionId, attempt: attempt + 1 },
+            "Open question answer delivery is pending",
+          );
+          this.retryAnswerDelivery(agentId, questionId, attempt + 1);
+        }
+      })();
+    }, delay);
+    timer.unref?.();
+  }
+
+  /**
+   * On startup, queue every saved answer that was never queued, for threads that are not loaded
+   * too. A lead launch request the daemon closed as expired is left for its thread's next load,
+   * so a start does not wake a dormant coordinator. An answer is saved before it is queued, so a stop between the two leaves it here. The
+   * answer's stable message ID makes a repeat harmless.
+   */
+  async deliverSavedAnswers(): Promise<void> {
+    if (!this.registry || !this.messageQueueControl?.queueQuestionAnswer) return;
+    for (const record of await this.registry.list()) {
+      if (record.archivedAt) continue;
+      try {
+        await this.deliverPendingAnswers(
+          record.id,
+          (record.questions ?? []).filter(
+            (question) => question.answeredBy !== LEAD_LAUNCH_EXPIRY_ACTOR,
+          ),
+        );
+      } catch (error) {
+        this.logger.warn(
+          { err: error, agentId: record.id },
+          "Open question answer delivery is pending",
+        );
+      }
     }
   }
 
@@ -16092,6 +16534,9 @@ export class AgentManager {
       // cascade sees the child.
       this.narrowChildNodesAgainstLiveAncestors(managed);
       if (launchCaller) this.narrowChildNodesAgainstLiveLaunchCaller(managed, launchCaller);
+      // An answer saved while this thread was loading is in its record, not in the copy read
+      // earlier. Nothing is awaited between this read and listing the thread.
+      managed.questions = this.storedQuestionsOr(resolvedAgentId, managed.questions);
       this.agents.set(resolvedAgentId, managed);
       registered = true;
       void this.deliverPendingAnswers(resolvedAgentId).catch((error: unknown) => {

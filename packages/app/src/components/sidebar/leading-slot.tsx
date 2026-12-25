@@ -162,9 +162,18 @@ const styles = StyleSheet.create((theme) => ({
   iconAtRest: {
     alignItems: "center",
     justifyContent: "center",
-    ...groupHoverStyle(SIDEBAR_LEADING_HOVER_GROUP, { display: "none" }),
+    // Invisible, but still laid out: a turning mark set to `display: none` drops its animation
+    // from the compositor, and the browser then styles every moving mark on the page each frame.
+    ...groupHoverStyle(SIDEBAR_LEADING_HOVER_GROUP, { opacity: 0 }),
   },
   chevronOnHover: {
+    position: "absolute",
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+    alignItems: "center",
+    justifyContent: "center",
     display: "none",
     ...groupHoverStyle(SIDEBAR_LEADING_HOVER_GROUP, { display: "flex" }),
   },

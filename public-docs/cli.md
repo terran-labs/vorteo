@@ -371,9 +371,10 @@ paseo agent mode <id> --list   # Show available modes
 paseo agent mode <id> bypass   # Set bypass mode
 paseo agent mode <id> plan     # Set plan mode
 paseo agent detach <id>        # Make a subagent top-level
+paseo agent reattach <id> --parent <id>   # Put it back under the agent that created it
 ```
 
-Detaching is an explicit lifecycle action, not a creation flag. The agent keeps running; only its relationship to its parent changes.
+Detaching is an explicit lifecycle action, not a creation flag. The agent keeps running; only its relationship to its parent changes. Reattaching accepts only the agent that created it as the parent; add `--subscribe` to notify that parent again when it finishes.
 
 ## Daemon management
 

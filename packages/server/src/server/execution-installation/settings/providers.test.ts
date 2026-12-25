@@ -6,6 +6,8 @@ import {
   readInstallationProviders,
   mergeInstallationProviders,
   projectInstallationProviders,
+  planInstallationProviders,
+  installationProvidersSettled,
   installationAccountBindingsComplete,
   validateProviderAccountSetup,
 } from "./providers.js";
@@ -150,14 +152,47 @@ test("exclusions only disable the chosen local binding and never create authenti
     true,
   );
   expect(projectInstallationProviders(definitions, "unbound", {})).toEqual({});
-  expect(() => projectInstallationProviders(definitions, "dev", {})).toThrow(
-    "local runtime binding",
-  );
+  // A definition that cannot bind is named and left alone; it stops nothing else.
+  const builtin = {
+    id: "environment/dev/pi",
+    providerType: "pi",
+    bindings: { dev: "pi" },
+    policy: { order: 3 },
+  };
+  expect(planInstallationProviders([...definitions, builtin], "dev", { pi: {} })).toEqual({
+    providers: { pi: { order: 3 } },
+    skipped: [
+      { id: definitions[0].id, localId: "dev-account", reason: "not_set_up", reported: true },
+    ],
+  });
   const changed = structuredClone(dev);
   changed["dev-account"].installationAccountId = "7902159c-15b4-49de-b746-0a7bc33424e9";
-  expect(() => projectInstallationProviders(definitions, "dev", changed)).toThrow(
-    "account binding changed",
-  );
+  const rebound = planInstallationProviders([...definitions, builtin], "dev", {
+    ...changed,
+    pi: {},
+  });
+  expect(rebound.providers).toEqual({ ...changed, pi: { order: 3 } });
+  expect(rebound.skipped).toMatchObject([{ reason: "account_changed", reported: true }]);
+  // Switched off in Settings but unable to match here: the local entry is switched off, never
+  // left on with nothing said.
+  const off = { ...definitions[0], policy: { ...definitions[0].policy, enabled: false } };
+  const switchedOff = planInstallationProviders([off], "dev", changed);
+  expect(switchedOff.providers["dev-account"]).toEqual({
+    ...changed["dev-account"],
+    enabled: false,
+  });
+  expect(switchedOff.skipped).toMatchObject([{ reason: "account_changed", reported: false }]);
+  // Two definitions claiming one local entry: neither is applied, whatever their order.
+  const twin = { ...definitions[0], id: "account/twin", policy: { label: "Twin", enabled: false } };
+  const contested = planInstallationProviders([twin, ...definitions, builtin], "dev", {
+    ...dev,
+    pi: {},
+  });
+  expect(contested.providers).toEqual({ ...dev, pi: { order: 3 } });
+  expect(contested.skipped.map((skip) => [skip.id, skip.reason, skip.reported])).toEqual([
+    ["account/twin", "shared_binding", false],
+    [definitions[0].id, "shared_binding", true],
+  ]);
 });
 test("observations cannot assign foreign bindings or conceal duplicate account bindings", () => {
   const entries = readInstallationProviders("host", host);
@@ -213,6 +248,17 @@ test("launch admission rejects excluded, removed, rebound and pending providers 
     settings: { ...readInstallationSettings(config), providerDefinitions: definitions },
   };
   expect(() => assertInstallationProviderLaunch(config, "host-account", admission)).not.toThrow();
+  // A rename or reorder that has not reached this daemon never refuses a launch, and a
+  // definition that cannot be applied here refuses only itself.
+  Object.assign(definitions[0].policy, { label: "Renamed", description: "Moved", order: 4.5 });
+  definitions.push({
+    id: "plugin/grok-provider/grok",
+    providerType: "grok",
+    bindings: { host: "grok" },
+    policy: { label: "Grok", order: 9.99 },
+  });
+  expect(() => assertInstallationProviderLaunch(config, "host-account", admission)).not.toThrow();
+  expect(() => assertInstallationProviderLaunch(config, "grok", admission)).toThrow("not set up");
   admission.settings.resourceExclusions.host = {
     terminalProfileIds: [],
     metadataProviderIds: [],
@@ -287,9 +333,10 @@ test("local removal requires its own environment exclusion and retains missing o
   expect(projectInstallationProviders(definitions, "host", removed, [definitions[0].id])).toEqual({
     "host-account": { ...removed["host-account"], enabled: false },
   });
-  expect(() => projectInstallationProviders(definitions, "host", removed)).toThrow(
-    "matching local runtime binding",
-  );
+  expect(planInstallationProviders(definitions, "host", removed)).toMatchObject({
+    providers: removed,
+    skipped: [{ reason: "not_set_up" }],
+  });
 });
 
 test("restoration retains account identity and stays excluded until portable policy catches up", async () => {
@@ -382,10 +429,29 @@ test("only authenticated built-ins enroll without a configured source or local o
       policy: { label: "Grok" },
     },
   ]);
-  discovered[0]!.policy.enabled = true;
-  expect(() => projectInstallationProviders(discovered, "host", {})).toThrow(
-    "local runtime binding",
-  );
+  // A reorder gives every provider a position, and the owner may switch one on, before this
+  // daemon has any entry for it. Such a provider is simply not present here.
+  const codex = {
+    id: "environment/host/codex",
+    providerType: "codex",
+    bindings: { host: "codex" },
+    policy: { enabled: true, order: 1 },
+  };
+  for (const policy of [
+    { label: "Grok", order: 8.99 },
+    { label: "Grok", order: 8.99, enabled: false },
+    { label: "Grok", order: 8.99, enabled: true, description: "Switched on elsewhere" },
+  ])
+    expect(
+      planInstallationProviders([codex, { ...discovered[0]!, policy }], "host", {
+        codex: { enabled: true, order: 0 },
+      }),
+    ).toEqual({
+      providers: { codex: { enabled: true, order: 1 } },
+      skipped: [
+        { id: "plugin/grok-provider/grok", localId: "grok", reason: "not_set_up", reported: false },
+      ],
+    });
   const directory = {
     ...plugin,
     builtin: undefined,
@@ -421,10 +487,9 @@ test("only authenticated built-ins enroll without a configured source or local o
   expect(
     enrollInstallationPluginProviders({ ...input, providers: { grok: { removed: true } } }),
   ).toEqual([]);
+  // A local account already uses the built-in's id: the registration is left out, not refused.
   for (const grok of [{ extends: "codex" }, { installationAccountId: accountId }]) {
-    expect(() => enrollInstallationPluginProviders({ ...input, providers: { grok } })).toThrow(
-      "conflicting local account",
-    );
+    expect(enrollInstallationPluginProviders({ ...input, providers: { grok } })).toEqual([]);
   }
   settings.resourceExclusions.host = {
     terminalProfileIds: [],
@@ -476,18 +541,22 @@ test("plugin enrollment requires an approved running source and rejects local ac
       plugins: [{ ...plugin, installation: undefined }],
     }),
   ).toEqual([]);
-  expect(() =>
-    enrollInstallationPluginProviders({
-      ...input,
-      providers: { "plugin-runtime": { extends: "codex", label: "Different account" } },
-    }),
-  ).toThrow("conflicting local account");
-  expect(() =>
-    enrollInstallationPluginProviders({
-      ...input,
-      providers: { "plugin-runtime": { installationAccountId: accountId } },
-    }),
-  ).toThrow("conflicting local account");
+  // A local account that already uses the plugin provider's id is left out and named. It
+  // once failed the whole environment, which then received no shared settings.
+  const conflicts: string[] = [];
+  for (const shadow of [
+    { extends: "codex", label: "Different account" },
+    { installationAccountId: accountId },
+  ]) {
+    expect(
+      enrollInstallationPluginProviders({
+        ...input,
+        providers: { "plugin-runtime": shadow },
+        onConflict: (id) => conflicts.push(id),
+      }),
+    ).toEqual([]);
+  }
+  expect(conflicts).toEqual(["plugin/approved/plugin-runtime", "plugin/approved/plugin-runtime"]);
   settings.resourceExclusions.host = {
     terminalProfileIds: [],
     metadataProviderIds: [],
@@ -552,4 +621,118 @@ test("generic managed accounts validate baseProviderId bindings and skip exclude
     env: { HOME: "/private/host/antigravity" },
   });
   expect(projectInstallationProviders([definition], "dev", {}, [definition.id])).toEqual({});
+});
+
+test("the 24 December reorder shape applies every provider except the plugin one this computer lacks", async () => {
+  const { assertInstallationProviderLaunch } = await import("./provider-admission.js");
+  const { MutableDaemonConfigSchema } = await import("@getpaseo/protocol/messages");
+  const { readInstallationSettings } = await import("./projection.js");
+  const { InstallationProviderSchema } = await import("@getpaseo/protocol/installation-provider");
+  // The redacted shape of an installation where a reorder gave all 25 definitions a position
+  // and one plugin provider had no local entry. Every id and label here is synthetic.
+  const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+  const builtins: Array<[type: string, order: number, enabled?: boolean]> = [
+    ["antigravity", 0, true],
+    ["claude", 1, false],
+    ["codex", 2.03, false],
+    ["copilot", 3, false],
+    ["muse", 4, false],
+    ["omp", 5.99],
+    ["opencode", 6, false],
+    ["pi", 7, false],
+  ];
+  const definitions = [
+    ...[1, 3, 5].map((n, index) => ({
+      id: `account/${uuid(n)}`,
+      providerType: "codex",
+      accountId: uuid(n),
+      bindings: { srv_HOST: `codex-account-${uuid(n + 1)}` },
+      policy: { enabled: true, label: `Codex ${index + 1}`, order: 2 + index / 100 },
+    })),
+    ...builtins.flatMap(([type, order, enabled]) =>
+      ["srv_HOST", "srv_DEV"].map((serverId) => ({
+        id: `environment/${serverId}/${type}`,
+        providerType: type,
+        // The second environment was retired, so its definitions kept no binding.
+        bindings: serverId === "srv_HOST" ? { srv_HOST: type } : {},
+        policy: { order, ...(enabled === undefined ? {} : { enabled }) },
+      })),
+    ),
+    ...[7, 8, 9, 10].map((n, index) => ({
+      id: n === 9 ? `environment/srv_HOST/claude-account-${uuid(n)}` : `managed/${uuid(n)}`,
+      providerType: "claude",
+      accountSetup: { provider: "claude" as const, creationId: uuid(n) },
+      bindings: { srv_HOST: `claude-account-${uuid(n)}` },
+      policy: { enabled: true, label: `Claude ${index + 1}`, order: 1.01 + index / 100 },
+    })),
+    {
+      id: "plugin/grok-provider/grok",
+      providerType: "grok",
+      bindings: { srv_HOST: "grok" },
+      policy: { label: "Grok", order: 8.99 },
+    },
+    {
+      id: "plugin/hoplite-provider/hoplite",
+      providerType: "hoplite",
+      bindings: { srv_HOST: "hoplite" },
+      policy: { label: "Hoplite", order: 9.99 },
+    },
+  ].map((definition) => InstallationProviderSchema.parse(definition));
+  expect(definitions).toHaveLength(25);
+  // Every bound provider has its local entry, without a position yet, except Hoplite.
+  const local: ProviderOverrides = {};
+  for (const definition of definitions) {
+    const id = definition.bindings.srv_HOST;
+    if (!id || id === "hoplite") continue;
+    local[id] = {
+      ...(id === definition.providerType ? {} : { extends: definition.providerType }),
+      ...(definition.accountId ? { installationAccountId: definition.accountId } : {}),
+      ...(definition.policy.label ? { label: definition.policy.label } : {}),
+      ...(definition.policy.enabled === undefined ? {} : { enabled: definition.policy.enabled }),
+    };
+  }
+  const excluded = ["copilot", "muse", "omp", "opencode", "pi"].map(
+    (type) => `environment/srv_DEV/${type}`,
+  );
+  const plan = planInstallationProviders(definitions, "srv_HOST", local, excluded);
+  expect(plan.skipped).toEqual([
+    {
+      id: "plugin/hoplite-provider/hoplite",
+      localId: "hoplite",
+      reason: "not_set_up",
+      reported: false,
+    },
+  ]);
+  expect(plan.providers.hoplite).toBeUndefined();
+  for (const definition of definitions) {
+    const id = definition.bindings.srv_HOST;
+    if (id && id !== "hoplite") expect(plan.providers[id]?.order).toBe(definition.policy.order);
+  }
+  expect(installationProvidersSettled(definitions, "srv_HOST", plan.providers, excluded)).toBe(
+    true,
+  );
+  // Before the positions reached the daemon, no other provider's launch was held back.
+  const config = MutableDaemonConfigSchema.parse({
+    mcp: { injectIntoAgents: false },
+    providers: local,
+  });
+  const admission = {
+    installationId: "4c07b582-7d41-4be4-9725-36f975708983",
+    serverId: "srv_HOST",
+    environment: "host" as const,
+    revision: 98,
+    installationInstructions: "",
+    settings: {
+      ...readInstallationSettings(config),
+      providerDefinitions: definitions,
+      resourceExclusions: {
+        srv_HOST: { terminalProfileIds: [], metadataProviderIds: [], providerIds: excluded },
+      },
+    },
+  };
+  for (const id of [`codex-account-${uuid(2)}`, `claude-account-${uuid(8)}`, "antigravity", "grok"])
+    expect(() => assertInstallationProviderLaunch(config, id, admission)).not.toThrow();
+  expect(() => assertInstallationProviderLaunch(config, "hoplite", admission)).toThrow(
+    "not set up",
+  );
 });
