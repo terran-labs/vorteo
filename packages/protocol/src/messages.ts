@@ -4422,6 +4422,8 @@ export const ClientHeartbeatMessageSchema = z.object({
   lastActivityAt: z.string(),
   appVisible: z.boolean(),
   appVisibilityChangedAt: z.string().optional(),
+  /** Whether the app has input focus, not only a visible window. Absent from older apps. */
+  windowFocused: z.boolean().optional(),
 });
 
 export const PingMessageSchema = z.object({
