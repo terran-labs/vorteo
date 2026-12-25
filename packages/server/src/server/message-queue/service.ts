@@ -7,7 +7,7 @@ import type { AgentStreamEvent } from "../agent/agent-sdk-types.js";
 import { answerMessageId, answeredQuestionId } from "../agent/questions/model.js";
 import { allSettledOrThrow } from "../../utils/cancellable-work.js";
 
-interface QuestionAnswerQueueOptions extends Pick<QueueMutationHooks, "afterCommit"> {
+interface QuestionAnswerQueueOptions extends QueueMutationHooks {
   attachments?: readonly CapturedAttachmentSource[];
 }
 
@@ -188,7 +188,7 @@ export class MessageQueueService {
           attachments: attachments.map((entry) => entry.attachment),
           text,
         },
-        undefined,
+        options?.beforeCommit,
         options,
       );
     });
@@ -202,7 +202,7 @@ export class MessageQueueService {
     agentId: string,
     messageId: string,
     text: string,
-    hooks?: Pick<QueueMutationHooks, "afterCommit">,
+    hooks?: QueueMutationHooks,
   ): Promise<void> {
     await this.mutate(
       agentId,

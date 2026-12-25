@@ -23598,14 +23598,26 @@ test("deleting a queued answer reopens its question and never sends the deleted 
     const queued = async () => (await queue.read(agent.id)).items.map((item) => item.text);
     // Delivery is not started, so the answer stays queued for the owner to delete.
     await answer("Ship tonight");
-    const [item] = (await queue.read(agent.id)).items;
-    await queue.mutate(agent.id, {
-      kind: "delete",
-      operationId: randomUUID(),
-      messageId: item!.id,
-      expectedRevision: item!.revision,
-    });
-    await expect.poll(async () => (await manager.readQuestions(agent.id))[0]?.status).toBe("open");
+    // The delete and the reopen both finish while a recovery pass is about to queue the answer.
+    const enqueue = queue.queueQuestionAnswer.bind(queue);
+    let passes = 0;
+    queue.queueQuestionAnswer = async (...args) => {
+      passes += 1;
+      const [item] = (await queue.read(agent.id)).items;
+      await queue.mutate(agent.id, {
+        kind: "delete",
+        operationId: randomUUID(),
+        messageId: item!.id,
+        expectedRevision: item!.revision,
+      });
+      await expect.poll(() => queue.removedAnswer(agent.id, questionId)).toBeNull();
+      await enqueue(...args);
+    };
+    await manager.deliverSavedAnswers();
+    queue.queueQuestionAnswer = enqueue;
+    expect(passes).toBe(1);
+    expect((await manager.readQuestions(agent.id))[0]?.status).toBe("open");
+    expect(await queued()).toEqual([]);
     const reopenedQuestion = (await manager.readQuestions(agent.id))[0];
     expect(reopenedQuestion?.answer).toBeUndefined();
     expect(reopenedQuestion?.answeredAt).toBeUndefined();
