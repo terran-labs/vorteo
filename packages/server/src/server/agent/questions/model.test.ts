@@ -10,8 +10,10 @@ import {
   answerJournalText,
   answerMessage,
   answerQuestion,
+  dueDefaultNotice,
   escalateQuestion,
   markAnswerDelivered,
+  markDefaultNotice,
   mutateQuestions,
   pendingQuestionBlockReason,
   QUESTION_GUIDANCE,
@@ -180,6 +182,20 @@ test("the default needs at least fifteen minutes and an update can clear it", ()
     context,
   );
   expect(cleared[0]).not.toHaveProperty("defaultAppliesAfter");
+  // Only a new default time earns the thread another message; new wording does not.
+  const due = dueDefaultNotice(questions[0]!, Date.parse(later))!;
+  const told = markDefaultNotice(questions, due, "defaultNoticeDeliveredAt", later);
+  const afterDefault = { ...context, now: later };
+  const update = (change: { why: string } | { defaultAppliesAfter: string }) =>
+    mutateQuestions(told, { operation: "update", id, ...change }, afterDefault)[0]!;
+  const muchLater = "2026-10-18T11:00:00.000Z";
+  expect(dueDefaultNotice(update({ why: "Clearer." }), Date.parse(muchLater))).toBeNull();
+  const moved = update({ defaultAppliesAfter: muchLater });
+  expect(dueDefaultNotice(moved, Date.parse(later))).toBeNull();
+  expect(dueDefaultNotice(moved, Date.parse(muchLater))).not.toBeNull();
+  // A question that reached the owner late still leaves the owner the shortest window.
+  const promotedLate = { ...questions[0]!, escalatedToOwnerAt: later };
+  expect(dueDefaultNotice(promotedLate, Date.parse(later))).toBeNull();
   expect(
     QuestionMutationSchema.safeParse({ operation: "update", id, defaultAppliesAfter: null })
       .success,
