@@ -100,7 +100,7 @@ export function createThreadHost({
     signal.throwIfAborted();
     const { disposition } = await startAgentRun(agentManager, agentId, prompt, logger, {
       deferWhenBusy: true,
-      runOptions: { origin: "agent", clientMessageId: messageId },
+      runOptions: { origin: "agent", clientMessageId: messageId, startSignal: signal },
     });
     if (disposition !== "turn_started") return "busy";
     await waitForAgentRunStartWithTimeout(agentManager, agentId, signal);

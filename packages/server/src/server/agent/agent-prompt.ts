@@ -234,6 +234,12 @@ async function startAgentRunInner(
   return { disposition: "turn_started" };
 }
 
+/** No turn was reserved, and whoever called it off knows, so there is no failure to report. */
+function wasCalledOff(error: unknown, options: StartAgentRunOptions | undefined): boolean {
+  const signal = options?.runOptions?.startSignal;
+  return signal?.aborted === true && error === signal.reason;
+}
+
 /** Drains a started turn in the background, reopening a stale session once. */
 function drainInBackground(
   agentManager: AgentRunController,
@@ -276,6 +282,7 @@ function drainInBackground(
         "agent.session.iterator.drained",
       );
     } catch (error) {
+      if (wasCalledOff(error, options)) return;
       // A deferred load or a stale retry reached the reservation after the reply said
       // "turn_started", and the account order held it there.
       if (isAccountOrderHoldError(error)) {

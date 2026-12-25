@@ -7,6 +7,7 @@ import { createTestLogger } from "../../../test-utils/test-logger.js";
 import { AgentManager } from "../../agent/agent-manager.js";
 import type { AgentSessionConfig } from "../../agent/agent-sdk-types.js";
 import { AgentStorage } from "../../agent/agent-storage.js";
+import { StaleProviderSessionError } from "../../agent/stale-provider-session-error.js";
 import { createTestAgentClient } from "../../test-utils/fake-agent-client.js";
 import { createProviderSnapshotManagerStub } from "../../test-utils/session-stubs.js";
 import { createThreadHost, type ThreadHostOptions } from "./thread-host.js";
@@ -16,14 +17,27 @@ const logger = createTestLogger();
 async function setup(options: {
   waitForResume?: ThreadHostOptions["waitForResume"];
   config?: Partial<AgentSessionConfig>;
+  beforeReopen?: () => Promise<void>;
+  /** The provider finds its session stale the first time it is given a turn. */
+  isStaleAtFirst?: boolean;
 }) {
   const root = await mkdtemp(join(tmpdir(), "thread-host-"));
   const agentStorage = new AgentStorage(join(root, "agents"), logger);
   await agentStorage.initialize();
   const prompts: unknown[] = [];
+  let isStale = options.isStaleAtFirst;
   const agentManager = new AgentManager({
     clients: {
-      codex: createTestAgentClient("codex", { onStartTurn: (prompt) => prompts.push(prompt) }),
+      codex: createTestAgentClient("codex", {
+        beforeResumeSession: options.beforeReopen,
+        onStartTurn(prompt) {
+          if (isStale) {
+            isStale = false;
+            throw new StaleProviderSessionError("session");
+          }
+          prompts.push(prompt);
+        },
+      }),
     },
     registry: agentStorage,
     logger,
@@ -48,7 +62,7 @@ async function setup(options: {
       providerSnapshotManager: createProviderSnapshotManagerStub().manager,
     },
     pendingAdoption: () => false,
-    waitForResume: options.waitForResume,
+    waitForResume: options.waitForResume ?? (() => Promise.resolve()),
   });
   const message = { agentId: agent.id, fromAgentId: "parent", messageId: "brief", text: "Do it." };
   return { agentManager, agentId: agent.id, host, message, prompts };
@@ -71,6 +85,41 @@ it("gives nothing to a thread that restart recovery is still resuming", async ()
   expect(await given).toBe("sent");
   expect(prompts).toHaveLength(1);
   // The fake turn saves its thread as it ends, which must not race the cleanup.
+  await vi.waitFor(() => expect(agentManager.hasInFlightRun(message.agentId)).toBe(false));
+});
+
+it.each([
+  { when: "because its plugin was reloaded", isStaleAtFirst: false, refusal: "paused" },
+  // Here the delivery already ended with the first start, and the daemon tries again on its own.
+  {
+    when: "because the provider found it stale",
+    isStaleAtFirst: true,
+    refusal: /stale|no pending/,
+  },
+])("starts no turn once called off while the session is reopened $when", async (row) => {
+  const reopening = Promise.withResolvers<void>();
+  const reopened = Promise.withResolvers<void>();
+  const { agentManager, host, message, prompts } = await setup({
+    isStaleAtFirst: row.isStaleAtFirst,
+    beforeReopen() {
+      reopening.resolve();
+      return reopened.promise;
+    },
+  });
+  if (!row.isStaleAtFirst) agentManager.invalidatePluginSessions();
+  const paused = new AbortController();
+  const cut = expect(host.deliver(message, paused.signal)).rejects.toThrow(row.refusal);
+  await Promise.race([reopening.promise, cut.then(() => reopening.promise)]);
+  paused.abort(new Error("paused"));
+  reopened.resolve();
+  await cut;
+  // A turn tried again on the reopened session would begin in the background.
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  expect(prompts).toEqual([]);
+
+  // Nothing says that it was given, so it can be given later.
+  expect(await host.deliver(message, new AbortController().signal)).toBe("sent");
+  expect(prompts).toHaveLength(1);
   await vi.waitFor(() => expect(agentManager.hasInFlightRun(message.agentId)).toBe(false));
 });
 

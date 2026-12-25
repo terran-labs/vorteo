@@ -617,6 +617,15 @@ export function isRunQuestion(question: { askedBy: string } | undefined): boolea
   return question?.askedBy.startsWith(RUN_ASKED_BY_PREFIX) === true;
 }
 
+/**
+ * Whoever asked for the turn may have called it off while its session was loaded or reopened. Every
+ * way through that comes back to the reservation, which asks here before it changes anything.
+ */
+function assertStartStillWanted(options: AgentRunOptions | undefined): void {
+  options?.startSignal?.throwIfAborted();
+  options?.automaticRecoveryPermit?.assertValidForDispatch();
+}
+
 function submittedPromptText(prompt: AgentPromptInput): string {
   if (typeof prompt === "string") {
     return prompt;
@@ -4280,7 +4289,8 @@ export class AgentManager {
   /**
    * Every prompt passes here on its way to a provider, whichever way its text arrived. An
    * owner command record goes through as written only when this hand-off is the daemon's own
-   * delivery of it, once. The delivery permit is spent here and never reaches the provider.
+   * delivery of it, once. The delivery permit is spent here and never reaches the provider, and
+   * neither does the signal that could call the turn off until it was reserved.
    */
   private handOff<Options extends AgentRunOptions>(
     agentId: string,
@@ -4288,7 +4298,11 @@ export class AgentManager {
     options: Options | undefined,
   ): OwnerCommandHandOff<Options> {
     this.assertHeldTurnAllowed(agentId, options);
-    const { ownerCommandDelivery: permit, ...rest } = options ?? ({} as Options);
+    const {
+      ownerCommandDelivery: permit,
+      startSignal: _startSignal,
+      ...rest
+    } = options ?? ({} as Options);
     const delivered = new Set<string>();
     const checked = quoteUnissuedOwnerCommandRecords(
       prompt,
@@ -14810,7 +14824,7 @@ export class AgentManager {
     this.assertNotAutomaticallyClosing(agentId);
     this.assertQuotaNotPaused(agentId);
     existingAgent.session.assertPromptFits?.(prompt, options);
-    options?.automaticRecoveryPermit?.assertValidForDispatch();
+    assertStartStillWanted(options);
     // The money check: synchronous, with nothing between it and the reservation below.
     this.assertAccountOrderAdmits(existingAgent, options);
     this.assertSignedInForAutomaticTurn(existingAgent, options);
