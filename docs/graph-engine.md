@@ -185,6 +185,7 @@ $PASEO_HOME/runs/<runId>/steps/<place>/<attempt>/   files a step leaves behind
 | Evidence        | `factory/lean/practice/evidence.ts`  | Tells from plans, commits, verdicts and merges which steps Factory did           |
 | Position        | `factory/lean/practice/position.ts`  | Says which steps the graph may be at while Factory has the issue at a stage      |
 | Following       | `runs/practice/follow.ts`            | Takes each step into a run's record, or says where the graph wanted another step |
+| Binding         | `factory/lean/practice/binding.ts`   | Reads which graph a project practices with, and refuses anything unclear         |
 | Rules           | `factory/lean/practice/rules.ts`     | Everything the recorder has to know about Factory, with a version of its own     |
 | Recorder        | `runs/practice/recorder.ts`          | Takes sightings one after another and follows each issue in a run of its own     |
 | Practice log    | `runs/practice/log.ts`               | What was seen and concluded, one line per entry                                  |
@@ -195,6 +196,27 @@ $PASEO_HOME/runs/<runId>/steps/<place>/<attempt>/   files a step leaves behind
 - **Factory's own stage is never evidence.** What was done is read from what it left behind. The stage is used once, for a second comparison: is the graph waiting for the same thing as Factory?
 - **What cannot be seen is marked.** Factory writes down no result for its complete set of checks, so a pass is inferred from the step that needs it. The review of changed tests exists only in the graph, which passes that step by itself.
 - **Factory has no limit on repairs that we found.** The graph asks you after 30 rounds, and that difference is intended.
+
+### Turning it on
+
+There is no screen for it yet. The daemon reads `$PASEO_HOME/factory/graph-bindings.json`, which is this Host's own and no part of Factory's policy in Git:
+
+```json
+{
+  "version": 1,
+  "projects": {
+    "<projectId>": {
+      "repository": "owner/name",
+      "graph": { "id": "factory-one-issue", "version": 1 },
+      "mode": "practice",
+      "setAt": "2026-12-24T00:00:00.000Z"
+    }
+  }
+}
+```
+
+- **`practice` is the only mode.** Any other mode, an unknown field, another repository, a version nobody saved or a graph that lacks a step or an outcome Factory has leaves practice mode off, with the reason.
+- **The graph may be changed and must keep Factory's step names and outcomes**, since they are how Factory's work is recognized in it.
 
 ### What it writes
 
