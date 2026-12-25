@@ -1,4 +1,5 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -48,11 +49,13 @@ describe.skipIf(process.platform === "win32")("shell start", () => {
     for (const home of homes.splice(0)) rmSync(home, { recursive: true, force: true });
   });
 
-  function measure(profile: string, limitMs?: number) {
+  function measure(profile: string, limitMs?: number, extraEnv?: NodeJS.ProcessEnv) {
     const homeDir = mkdtempSync(path.join(os.tmpdir(), "shell-start-"));
     homes.push(homeDir);
     writeFileSync(path.join(homeDir, ".bash_profile"), profile);
-    const env = { HOME: homeDir, PATH: "/usr/bin:/bin" };
+    // A login shell does not read this one itself, but the search for a cause looks at it.
+    execFileSync("mkfifo", [path.join(homeDir, ".bashrc")]);
+    const env = { HOME: homeDir, PATH: "/usr/bin:/bin", ...extraEnv };
     return measureShellStart({ shell: "/bin/bash", homeDir, env, limitMs });
   }
 
@@ -70,6 +73,13 @@ describe.skipIf(process.platform === "win32")("shell start", () => {
     expect(result?.causes).toEqual(["~/.bash_profile line 3 loads nvm"]);
     expect(result?.warning).toContain("~/.bash_profile line 3 loads nvm");
     expect(JSON.stringify(result)).not.toContain("hunter2");
+  });
+
+  it("keeps the daemon's secrets from start-up files", async () => {
+    await measure('env > "$HOME/seen"\n', undefined, { PASEO_PASSWORD: "hunter2", KEPT: "yes" });
+    const seen = readFileSync(path.join(homes[0], "seen"), "utf8");
+    expect(seen).toContain("KEPT=yes");
+    expect(seen).not.toContain("hunter2");
   });
 
   it("gives up on a shell that never opens", async () => {

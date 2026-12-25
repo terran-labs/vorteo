@@ -1,9 +1,11 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { readdir, readFile } from "node:fs/promises";
+import { readdir, readFile, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { ShellStart } from "@getpaseo/protocol/nodes";
+import { withoutDaemonSecrets } from "../../utils/repository-commands.js";
+import { createExternalProcessEnv } from "../paseo-env.js";
 
 /**
  * How long this Host's own shell takes to open. Agent programs open one for every command, about
@@ -64,11 +66,12 @@ interface TimedStart {
 /** Times one start. Null when the shell cannot run; a failing start-up file still counts. */
 async function timeStart(probe: ShellStartProbe, args: string[]): Promise<TimedStart | null> {
   const began = performance.now();
-  let timedOut = false;
+  let limitPassed = false;
   // Its own process group, so whatever a start-up file launched ends with a shell that hangs.
   const child = spawn(probe.shell, args, {
     cwd: probe.homeDir,
-    env: probe.env,
+    // Start-up files run whatever they like, so they get what an agent gets: no daemon secrets.
+    env: withoutDaemonSecrets(createExternalProcessEnv(probe.env)),
     stdio: "ignore",
     detached: true,
   });
@@ -78,7 +81,7 @@ async function timeStart(probe: ShellStartProbe, args: string[]): Promise<TimedS
     lastTick = performance.now();
   }, TICK_MS);
   const timer = setTimeout(() => {
-    timedOut = true;
+    limitPassed = true;
     if (child.pid === undefined) return;
     try {
       process.kill(-child.pid, "SIGKILL");
@@ -87,9 +90,11 @@ async function timeStart(probe: ShellStartProbe, args: string[]): Promise<TimedS
     }
   }, probe.limitMs ?? LIMIT_MS);
   try {
-    await once(child, "exit");
+    const [, signal] = (await once(child, "exit")) as [number | null, NodeJS.Signals | null];
     const now = performance.now();
     const late = now - lastTick > 4 * TICK_MS;
+    // A daemon that was busy past the limit may only now learn that the shell ended in time.
+    const timedOut = limitPassed && signal === "SIGKILL";
     return { ms: (late ? lastTick : now) - began, timedOut, late };
   } catch {
     return null;
@@ -147,6 +152,9 @@ async function startFiles(name: string, { homeDir, env }: ShellStartProbe): Prom
 async function likelyCauses(name: string, probe: ShellStartProbe): Promise<string[]> {
   const byRank: string[][] = OFFENDERS.map(() => []);
   for (const file of await startFiles(name, probe)) {
+    // Reading a named pipe would wait for a writer that may never come.
+    const info = await stat(file).catch(() => null);
+    if (!info?.isFile()) continue;
     const text = await readFile(file, "utf8").catch(() => null);
     if (text === null) continue;
     const relative = path.relative(probe.homeDir, file);

@@ -232,6 +232,10 @@ var shellStartOffenders = []struct {
 func shellStartCauses(name, home string, env []string) []string {
 	byRank := make([][]string, len(shellStartOffenders))
 	for _, path := range shellStartFiles(name, home, env) {
+		// Opening a named pipe would wait for a writer that may never come.
+		if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() {
+			continue
+		}
 		file, err := os.Open(path)
 		if err != nil {
 			continue

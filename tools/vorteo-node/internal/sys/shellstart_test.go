@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -36,6 +37,10 @@ func TestShellStartProbe(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			home := t.TempDir()
 			if err := os.WriteFile(filepath.Join(home, ".bash_profile"), []byte(tc.profile), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			// A login shell does not read this one itself, but the search for a cause looks at it.
+			if err := syscall.Mkfifo(filepath.Join(home, ".bashrc"), 0o600); err != nil {
 				t.Fatal(err)
 			}
 			began := time.Now()

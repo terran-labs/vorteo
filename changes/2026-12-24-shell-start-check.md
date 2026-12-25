@@ -11,3 +11,5 @@ Refs #1202. New `shellstart.go` in the node software and `shell-start.ts` in the
 Merged with main after beta 26.12.2402; only inventory review lines clashed, and both sides are kept.
 
 Merged with the beta after 26.12.2404; the Nodes page keeps the new update line and this warning, and both sides of the inventory are kept. The Host check now also reads `~/.config/fish/conf.d/*.fish`, as the node check does.
+
+After an independent review: the Host's check no longer passes the daemon's own secrets or runtime settings to start-up files, both checks skip start-up files that are not regular files, and a daemon that was busy past the limit no longer reports a shell that opened in time as one that did not.
