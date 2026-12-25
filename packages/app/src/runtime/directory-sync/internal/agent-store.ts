@@ -212,17 +212,20 @@ export class AgentStoreProjection {
 
   /**
    * A sub-agent that is open here can leave with its parent, before the server heard of the tab.
-   * Nobody here chose that, so what was typed is kept for when the thread is opened again.
+   * Nobody here chose that, so what was typed is kept for when the thread is opened again. The
+   * server may say more than once that a thread left. Only the first time decides about its draft.
    */
-  private leftWhileOpen(agentId: string): boolean {
+  private keepsDraftOnLeaving(agentId: string): boolean {
+    const agent = this.get(agentId);
+    if (!agent) return true;
     return (
-      Boolean(this.get(agentId)?.parentAgentId) &&
+      Boolean(agent.parentAgentId) &&
       !isAgentArchiving({ queryClient, serverId: this.serverId, agentId }) &&
       isAgentOpenInTab(this.serverId, agentId)
     );
   }
 
-  removeFromDirectory(agentId: string, keepsDraft = this.leftWhileOpen(agentId)): void {
+  removeFromDirectory(agentId: string, keepsDraft = this.keepsDraftOnLeaving(agentId)): void {
     const store = useSessionStore.getState();
     const removeKey = withoutAgent(agentId);
     clearArchiveAgentPending({ queryClient, serverId: this.serverId, agentId });

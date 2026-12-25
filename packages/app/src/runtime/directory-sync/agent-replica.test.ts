@@ -531,6 +531,12 @@ describe("AgentDirectoryReplica", () => {
       },
     });
     expect(draftAfter(archived)).toBe("Not sent yet");
+    // The server says it again once it rechecked its hidden helpers.
+    const archivedTwice = () => {
+      archived();
+      archived();
+    };
+    expect(draftAfter(archivedTwice)).toBe("Not sent yet");
     expect(draftAfter(() => replica.remove("agent"))).toBeUndefined();
     hydrated.mockRestore();
     store.clearSession(devId);
