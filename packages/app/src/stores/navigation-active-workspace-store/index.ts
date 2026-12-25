@@ -12,6 +12,7 @@ import {
 import {
   navigateToLastWorkspace as navigateToLastWorkspacePure,
   navigateToWorkspace as navigateToWorkspacePure,
+  openWorkspaceTabWithoutNavigating as openWorkspaceTabWithoutNavigatingPure,
   parseActiveWorkspaceSelection,
   type NavigateToWorkspaceDeps,
   type NavigateToWorkspaceInput,
@@ -70,6 +71,12 @@ export function getIsLastWorkspaceSelectionHydrated(): boolean {
 
 export function navigateToWorkspace(input: NavigateToWorkspaceInput): string {
   return navigateToWorkspacePure(input, navigateDeps());
+}
+
+export function openWorkspaceTabWithoutNavigating(
+  input: Parameters<typeof openWorkspaceTabWithoutNavigatingPure>[0],
+): void {
+  openWorkspaceTabWithoutNavigatingPure(input, navigateDeps());
 }
 
 export function navigateToLastWorkspace(): boolean {

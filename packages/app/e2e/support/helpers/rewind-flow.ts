@@ -4,6 +4,7 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { expect, type Page } from "@playwright/test";
 import { buildHostWorkspaceRoute } from "@/utils/host-routes";
 import { expectComposerEditable, submitMessage } from "./composer";
+import { confirmRewind } from "./rewind-confirmation";
 import { connectSeedClient, type SeedDaemonClient } from "./seed-client";
 import { getServerId } from "./server-id";
 
@@ -296,6 +297,10 @@ export async function rewindMessage(
   const modeItem = handle.page.getByTestId(`rewind-menu-${mode}`);
   await expect(modeItem).toBeVisible({ timeout: 10_000 });
   await modeItem.click();
+  // Going back to the newest prompt removes nothing later, so only that rewind starts at once.
+  if (mode !== "conversation" || userMessageIndex < userMessages.length - 1) {
+    await confirmRewind(handle.page);
+  }
   await expect(handle.page.getByTestId("rewind-menu-content")).toHaveCount(0, { timeout: 10_000 });
   if (mode !== "files") {
     await waitForNextTimelineEpoch(handle, beforeEpoch);

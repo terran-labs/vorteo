@@ -1,6 +1,6 @@
 import type { Locator } from "@playwright/test";
 import { test, expect, type Page } from "../support/fixtures";
-import { gotoAppShell } from "../support/helpers/app";
+import { gotoAppShell, openSettings } from "../support/helpers/app";
 import { daemonWsRoutePattern } from "../support/helpers/daemon-port";
 import { seedWorkspace, type SeededWorkspace } from "../support/helpers/seed-client";
 import { getServerId } from "../support/helpers/server-id";
@@ -33,7 +33,8 @@ async function collapseProjectSection(page: Page, project: SeededWorkspace): Pro
     .filter({ hasText: project.projectDisplayName });
   await expect(header).toHaveCount(1, { timeout: 30_000 });
   await header.click();
-  await expect(workspaceRow(page, project.workspaceId)).toHaveCount(0, { timeout: 10_000 });
+  // A folded project keeps its rows mounted but out of view.
+  await expect(workspaceRow(page, project.workspaceId)).not.toBeInViewport({ timeout: 10_000 });
 }
 
 // The shared helper clicks the sidebar's search button, which is inside the Workspaces section
@@ -108,7 +109,9 @@ async function rejectNextLabelAssignment(page: Page): Promise<void> {
 }
 
 test.describe("Command center workspace management", () => {
-  test("renames the active workspace while its sidebar row is unmounted", async ({ page }) => {
+  test("renames the active workspace while its project is folded in the sidebar", async ({
+    page,
+  }) => {
     const workspace = await seedWorkspace({ repoPrefix: "cc-rename-" });
 
     try {
@@ -168,7 +171,7 @@ test.describe("Command center workspace management", () => {
       await openWorkspace(page, workspace.workspaceId);
 
       await runCommand(page, "pin", "Pin to top");
-      await expect(page.getByTestId("sidebar-pinned-section")).toBeVisible({ timeout: 15_000 });
+      await expect(page.getByTestId("global-pinned-card")).toBeVisible({ timeout: 15_000 });
 
       const panel = await openCommandCenter(page);
       await panel.getByTestId("command-center-input").fill("pin");
@@ -199,7 +202,7 @@ test.describe("Command center workspace management", () => {
       await page.keyboard.press("Escape");
       await expect(page.getByTestId("command-center-panel")).toHaveCount(0);
 
-      await page.locator('[data-testid="sidebar-settings"]:visible').first().click();
+      await openSettings(page);
       await expect(page.getByTestId("settings-sidebar")).toBeVisible({ timeout: 30_000 });
 
       const panel = await openCommandCenter(page);

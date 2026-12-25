@@ -69,7 +69,10 @@ test("fullscreen mention keys edit the draft while inline keys still complete fi
     await resizeComposerViewport(page, "portrait");
     await openAgentRoute(page, agent);
     await expectComposerVisible(page);
-    const draft = "First line\nSecond line\n@README";
+    // A phone offers Fullscreen once the field is full.
+    const moreLines = "Second line\nThird line\nFourth line\nFifth line\nSixth line";
+    const draft = `First line\n${moreLines}\n@README`;
+    const lastLineStart = draft.lastIndexOf("\n") + 1;
     await fillComposerDraft(page, draft);
     await expect(fileSuggestions(page).getByText("README.md", { exact: true })).toBeVisible();
     await enterComposerFullscreen(page);
@@ -78,10 +81,10 @@ test("fullscreen mention keys edit the draft while inline keys still complete fi
     await composerLocator(page).press("ArrowUp");
     await expect
       .poll(() =>
-        composerLocator(page).evaluate((element) => {
+        composerLocator(page).evaluate((element, lineStart) => {
           const input = element as HTMLTextAreaElement;
-          return input.selectionStart === input.selectionEnd && input.selectionStart < 23;
-        }),
+          return input.selectionStart === input.selectionEnd && input.selectionStart < lineStart;
+        }, lastLineStart),
       )
       .toBe(true);
     await selectComposerDraftRange(page, draft.length, draft.length);
@@ -89,7 +92,7 @@ test("fullscreen mention keys edit the draft while inline keys still complete fi
     await expectComposerDraft(page, `${draft}\n`);
     await exitComposerFullscreen(page);
     await selectReadmeMention(page);
-    const commandDraft = "/cl\nSecond line\nThird line";
+    const commandDraft = `/cl\n${moreLines}`;
     await fillComposerDraft(page, commandDraft);
     await selectComposerDraftRange(page, 2, 2);
     await composerLocator(page).press("ArrowRight");
@@ -97,7 +100,7 @@ test("fullscreen mention keys edit the draft while inline keys still complete fi
     await enterComposerFullscreen(page);
     await expect(fileSuggestions(page)).not.toBeVisible();
     await composerLocator(page).press("Enter");
-    await expectComposerDraft(page, "/cl\n\nSecond line\nThird line");
+    await expectComposerDraft(page, `/cl\n\n${moreLines}`);
   } finally {
     await agent.cleanup();
   }

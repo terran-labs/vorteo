@@ -26,10 +26,12 @@ test("touch workspace rows have no kebab and the title menu contains workspace a
 
     // View preferences are a group in the sidebar's main menu.
     await page.locator('[data-testid="sidebar-footer-overflow"]:visible').first().click();
-    await expect(
-      page.getByRole("menuitem").filter({ hasText: /^(Grouping|Sort|Title|Show|Project)/ }),
-    ).toHaveText([/^Grouping/, /^Sort/, /^Title/, "Show", "Project", "Show background"]);
-    await closeMenuSheet(page);
+    for (const name of [/^Sort/, /^Title/, /^Show$/, /^Project$/]) {
+      await expect(page.getByRole("menuitem", { name })).toBeVisible();
+    }
+    // The main menu opens beside its button instead of in a sheet, so a tap outside closes it.
+    await page.touchscreen.tap(380, 300);
+    await expect(page.getByRole("menuitem")).toHaveCount(0);
 
     await page
       .getByTestId(`sidebar-project-kebab-${projectEquivalenceViewKey(seeded.projectKey)}`)

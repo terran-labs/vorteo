@@ -1,5 +1,70 @@
 # Vorteo changelog
 
+## 26.12.2503 - 2026-12-25
+
+### Fixes
+
+- With Claude, a sub-thread's result that arrives while its starter is writing the last reply of a turn no longer counts as told, and then handled, one turn too early. It counts when Claude takes the message, which is normally in the next turn. A result Claude never takes, because the turn was stopped or the session closed first, is never shown as told.
+- A terminal started from New thread keeps its tab when you switch to another workspace before it is ready. It used to keep running with nothing on screen to reach it.
+- On a phone, swiping from the left edge opens the thread list from the full-screen message editor again.
+- Pressing `/` in Settings goes to the Settings search again. Everywhere else it still opens Search.
+- Screen readers announce which thread is open in the sidebar.
+- The fading loading placeholder in the sidebar can no longer be reached with Tab or read by a screen reader.
+- **Recreate thread** on the "Profile permissions changed" warning works again. It opens the choice between switching this thread and starting a new one with the profile's updated permissions.
+- The published configuration schema lists the account floor, so editors no longer mark it as unknown.
+- After a Host restart or a crash, a thread is no longer reported to its sender as finished, with an earlier reply, while the sender's message still waits in that thread's queue. The sender hears once the message has been worked on. A task that ended during the restart is still reported when only another thread's message waits in the same queue.
+- Known limits for a message from another thread that waits in a queue at a floor. If the receiving thread's queue is paused, the message waits until you resume the queue, even after the floor lifts. If the Host restarts and the message is then removed unsent, its sender hears nothing until that thread's next turn ends. A sender on another Host can still be told the thread finished, with its earlier reply, after the thread's Host restarts. In rare cases a report comes late, with a later reply: when a task ended during the restart and a held scheduled run, a Factory prompt, or a message from the command line waits in the same queue.
+- Switching files in the Files tab no longer loses an edit that had not saved yet. The edit saves in the background, and one that cannot save because the file changed on disk is still there, with its notice, when you return to the file.
+- Diff and Terminal now draw code at the same size as the file editor and chat. With a built-in theme they were about a tenth smaller.
+- The samples in Appearance settings show text at the size it will have in the app.
+- Confirming "Reload from disk?" now always reloads. A file change noticed during the reload no longer brings the conflict notice back.
+- **Close inactive tabs** keeps a workspace's only thread closed. Before, the thread opened again at once.
+- "Add to chat" is back in a Diff or Files tab opened from the `+` menu over a chat, and attaches to that chat. Closing the tab returns to the chat.
+- Adding an account no longer shows "CancelledError" after the account was created.
+
+### Known limitations
+
+- A provider that cannot say when its model takes a message still counts the result as told when it accepts the message. This includes durable sessions, which are off by default.
+- If a turn is stopped just as Claude takes a result, the starter counts as not told, although it may have begun reading.
+- A result saved in the starter's queue because every account was at its limit is never counted as told, even after it goes out.
+
+### Maintenance
+
+- A prepared web build still refuses outputs made with an older build script, and an install script that runs another package's script counts every script as a dependency input.
+- A browser test checks again that the profile chooser's rows appear together when reduced motion is on.
+- Adding or changing an ordinary npm script no longer counts as a dependency change. The live page accepts such a change without a reinstall, and the shared install cache is reused.
+- Five server tests that failed in the 26.12.2502 release run pass again. Three of them had been hidden until server integration tests got their own CI step.
+- Browser tests that sign in to accounts or manage a Host run against a daemon that acts as the owner's Host.
+- Browser tests for the sidebar, Command Center and History check the current rows, menus and headings.
+- Browser tests for Settings, themes, providers, plugins and adding projects follow the current pages.
+- Browser tests for rewinding, copying a selection and closing menus follow the current confirmation and menu focus.
+- Browser tests check that a sidebar menu opens at the pointer whenever it fits there, and that only one Settings or schedule control matches.
+- Browser tests for New thread, the message box and profiles choose a profile the way the app does.
+- Browser tests for images in replies and startup loading find the current image frames and loading screens.
+- Browser tests open Files and Diff from the + menu on desktop and from the cards on phones.
+- Browser tests read context and account usage from the Context window card, and two upstream tests for removed behaviour no longer run.
+- Browser tests for archiving, restoring, helper threads and progress cards follow the Threads card and the current card texts.
+
+### Improvements
+
+- `npm run storage:report` is the short command for the storage report.
+
+### Live tweaks
+
+- The line saying when a question's default time passed now wraps in a thread's question card and on phones, instead of being cut off at the edge.
+- On phones and other touch screens, the archive icon beside a thread's finished threads sits in line with its row. It was drawn too high and too far left.
+- Multi-column sidebar links replace icons with rounded outlined count badges, Graphs and All Factories unify under Graphs, collapsed Pinned and Questions stack into the top grid with Questions opening the full view on row click (keeping larger arrow and Expand-all hit targets and removing Next on standard themes), sticky shortcut icons match the upper toolbar buttons with a bottom fade and drop Active/All thread icons, and All open questions places Postpone directly left of Open at matching size.
+- Submenus such as Scripts and Tag As no longer cover the row that opened them. Near the edge of the window they open on the other side, and they stay open when the pointer rests on their border.
+
+### Fixed
+
+- An account whose command-line tool hangs when asked for its version no longer stays "loading". It becomes ready and can be picked, and a notice about a newer version is added later if the tool does answer.
+- A command-line tool that does not answer a version check within a few seconds is stopped together with its child processes, so a launcher script no longer leaves the real tool running.
+
+### Tests
+
+- Two repaired browser tests follow the code size of Diff and the collapsed Questions card of this release.
+
 ## 26.12.2502 - 2026-12-25
 
 ### Maintenance

@@ -1595,6 +1595,11 @@
               "order": {
                 "type": "number"
               },
+              "moveOnAtPct": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 90
+              },
               "removed": {
                 "type": "boolean"
               },

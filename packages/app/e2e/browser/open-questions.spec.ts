@@ -11,7 +11,26 @@ import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-
 import { openMobileAgentSidebar } from "../support/helpers/sidebar";
 import { installProviderUsageFixture } from "../support/helpers/provider-usage";
 
-test.use({ e2eInjectPaseoTools: true });
+// Questions also lists an offer to update an old agent tool, which counts like any other item.
+// No update exists here, so the counts do not depend on the tools this computer has.
+const noToolUpdate = { env: { PASEO_HARNESS_LATEST_VERSION: "0.0.1" } };
+
+test.use({
+  e2eInjectPaseoTools: true,
+  e2eDaemonConfig: {
+    version: 1,
+    agents: {
+      providers: {
+        claude: noToolUpdate,
+        codex: noToolUpdate,
+        copilot: noToolUpdate,
+        omp: noToolUpdate,
+        opencode: noToolUpdate,
+        pi: noToolUpdate,
+      },
+    },
+  },
+});
 
 /** The daemon refuses one answer exactly as it would for a stale or withdrawn question. */
 async function rejectNextAnswer(page: Page): Promise<void> {
@@ -272,7 +291,12 @@ for (const [label, width, height] of [
       await page.reload();
       await expectComposerVisible(page, { timeout: 30_000 });
       if (width < 768) await openMobileAgentSidebar(page);
-      await expect(page.getByTestId("global-open-questions-card")).toBeVisible();
+      // Themes with floating cards show the collapsed card as a row in the sidebar's top grid.
+      await expect(
+        page
+          .getByTestId("global-open-questions-card")
+          .or(page.getByTestId("global-open-questions-card-grid-row")),
+      ).toBeVisible();
       await expect(
         page.getByTestId(`global-open-question-row-${asks[0]!.id}`),
       ).not.toBeInViewport();

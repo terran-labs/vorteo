@@ -2,7 +2,7 @@ import React from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { expect, it } from "vitest";
-import { dispatchTopOverlayKeyDown } from "@/keyboard";
+import { dispatchTopOverlayKeyDown, hasActiveOverlayOverPanels } from "@/keyboard";
 import { useComposerFullscreenExit } from "./fullscreen-exit";
 
 it("the native entry claims Escape until fullscreen closes", () => {
@@ -16,6 +16,8 @@ it("the native entry claims Escape until fullscreen closes", () => {
   const root = createRoot(container);
   try {
     flushSync(() => root.render(<Harness active />));
+    // A phone still swipes to the thread list from the full-screen editor.
+    expect(hasActiveOverlayOverPanels()).toBe(false);
     expect(dispatchTopOverlayKeyDown(new KeyboardEvent("keydown", { key: "Escape" }))).toBe(true);
     expect(exits).toBe(1);
     flushSync(() => root.render(<Harness active={false} />));

@@ -7,7 +7,11 @@ import { join } from "node:path";
 import { afterEach, expect, test } from "vitest";
 import type { WaitForFinishResult } from "@getpaseo/client/internal/daemon-client";
 import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
-import { createAgentMessageDelivery, type AgentMessageDelivery } from "../agent-messages/index.js";
+import {
+  createAgentMessageDelivery,
+  formatAgentMessage,
+  type AgentMessageDelivery,
+} from "../agent-messages/index.js";
 import { buildStoredAgentPayload } from "../agent-projections.js";
 import { createTestLogger } from "../../../test-utils/test-logger.js";
 import { AgentManager } from "../agent-manager.js";
@@ -56,10 +60,12 @@ class Observation implements FinishObservation {
 class Delivery implements AgentMessageDelivery {
   prompts: string[] = [];
   dispatches: Array<Parameters<AgentMessageDelivery["enqueue"]>[0]["onDispatch"]> = [];
+  steersTaken: Array<Parameters<AgentMessageDelivery["enqueue"]>[0]["onSteerTaken"]> = [];
   acknowledgments: Array<ReturnType<typeof deferred<"steered">>> = [];
   enqueue(message: Parameters<AgentMessageDelivery["enqueue"]>[0]) {
     this.prompts.push(String(message.prompt));
     this.dispatches.push(message.onDispatch);
+    this.steersTaken.push(message.onSteerTaken);
     const acknowledgment = deferred<"steered">();
     this.acknowledgments.push(acknowledgment);
     return {
@@ -178,10 +184,10 @@ test("retains intent until parent dispatch acknowledgment, then restart sends no
   expect(first.delivery.prompts[0]).toContain("was closed");
   expect(first.delivery.prompts[0]).toContain("Partial work saved");
   expect(await first.store.list()).toHaveLength(1);
-  // The starter counts as told only when the report was taken into one of its turns and its
-  // delivery was acknowledged: the dispatch is announced before the provider is asked, and a
-  // receipt also resolves for a report the recipient skipped.
-  first.delivery.dispatches[0]?.("steered");
+  // The starter counts as told only when the report started one of its turns and its delivery was
+  // acknowledged: the dispatch is announced before the provider is asked, and a receipt also
+  // resolves for a report the recipient skipped.
+  first.delivery.dispatches[0]?.("turn_started");
   expect(first.stopNoticesTaken).toEqual([]);
   first.delivery.acknowledgments[0]!.resolve("steered");
   await expect.poll(async () => (await first.store.list()).length).toBe(0);
@@ -406,6 +412,9 @@ test("a quota-latched parent keeps the finish notification until the latch clear
   restarted.delivery.dispatches[0]?.("steered");
   restarted.delivery.acknowledgments[0]!.resolve("steered");
   await expect.poll(async () => (await restarted.store.list()).length).toBe(0);
+  // One that joined a running turn ends the subscription at once, but counts when it is taken.
+  expect(restarted.stopNoticesTaken).toEqual([]);
+  restarted.delivery.steersTaken[0]?.();
   expect(restarted.stopNoticesTaken).toEqual([["child", "parent", "2026-01-01T00:00:00.000Z"]]);
 });
 
@@ -719,7 +728,7 @@ test("finish recovery protects callers before durable intent has loaded", async 
 async function restartedDaemon(
   shutdown: "close" | "archive",
   adopting: boolean,
-  options: { reopenFails?: boolean; startedByCaller?: boolean } = {},
+  options: { reopenFails?: boolean; startedByCaller?: boolean; sessionReady?: Promise<void> } = {},
 ) {
   const home = await mkdtemp(join(tmpdir(), "finish-restart-"));
   homes.push(home);
@@ -735,6 +744,20 @@ async function restartedDaemon(
         String(prompt).includes("HOLD") ? turnHeld.promise : Promise.resolve(),
     }),
   };
+  if (options.sessionReady) {
+    const { sessionReady } = options;
+    const resume = clients.codex.resumeSession.bind(clients.codex);
+    clients.codex.resumeSession = async (...args) => {
+      const session = await resume(...args);
+      const modes = session.getAvailableModes.bind(session);
+      // A child is loading until its session has answered this.
+      session.getAvailableModes = async () => {
+        await sessionReady;
+        return modes();
+      };
+      return session;
+    };
+  }
   const before = new AgentManager({ clients, registry: storage, logger });
   const child = await before.createAgent(
     { provider: "codex", cwd: home, modeId: "full-access" },
@@ -808,8 +831,28 @@ async function restartedDaemon(
     const record = await storage.get(child.id);
     return record ? buildStoredAgentPayload(record, ["codex"]).stopSeenByParentAt : undefined;
   };
+  // What the child's queue still holds, read the way the daemon reads it.
+  const queue: Array<{ id: string; text: string }> = [];
+  manager.setMessageQueueControl({
+    read: async () => ({
+      agentId: child.id,
+      revision: 1,
+      paused: false,
+      items: queue.map((item) => ({ ...item, delivery: { status: "queued" } })),
+    }),
+    wake: () => {},
+    pause: async () => {},
+    acceptedHistory: async () => [],
+    recordProviderMessageId: async () => {},
+    reconcileHistory: async () => {},
+    suppressHistoryRestoration: async () => {},
+    queueRestartContinuation: async () => {},
+  } as never);
   return {
     child,
+    storage,
+    logger,
+    queue,
     manager,
     store,
     delivery,
@@ -905,7 +948,7 @@ test("a restart-time close reports the child is not running once and keeps the s
   await until(() => daemon.delivery.prompts.length === 1);
   expect(daemon.delivery.prompts[0]).toContain("is not running");
   expect(daemon.delivery.prompts[0]).not.toContain("was closed");
-  daemon.delivery.dispatches[0]?.("steered");
+  daemon.delivery.steersTaken[0]?.();
   daemon.delivery.acknowledgments[0]!.resolve("steered");
   await expect.poll(async () => (await daemon.store.list())[0]?.notRunningNoticeSent).toBe(true);
   // The starter now counts as told, and clients hear of it. Re-sending the stored child's state
@@ -927,7 +970,7 @@ test("a restart-time close reports the child is not running once and keeps the s
   expect(daemon.delivery.prompts[1]).toContain("finished");
   // Running again took the child past the stop its starter had been told of.
   expect(await daemon.starterToldAt()).toBeUndefined();
-  daemon.delivery.dispatches[1]?.("steered");
+  daemon.delivery.steersTaken[1]?.();
   daemon.delivery.acknowledgments[1]!.resolve("steered");
   await expect.poll(async () => (await daemon.store.list()).length).toBe(0);
   await expect.poll(daemon.starterToldAt).toEqual(expect.any(String));
@@ -946,6 +989,61 @@ test("a turn the adoption load applies as history is still reported once", async
   const daemon = await restartedDaemon("close", true);
   await daemon.start();
   await daemon.settle();
+  await daemon.adoptFinished();
+  await until(() => daemon.delivery.prompts.length === 1);
+  expect(daemon.delivery.prompts[0]).toContain("finished");
+});
+
+const savedMessage = (agentId: string) => ({
+  id: "auto-task",
+  text: formatAgentMessage({ id: "task", source: { kind: "agent-message", agentId }, text: "Go" }),
+});
+
+// Its earlier reply is not the result of a message that has not gone out.
+test.each(["adopted at rest", "still loading", "stored idle by a crash"] as const)(
+  "a child %s is not reported while its watcher's message waits in its queue",
+  async (state) => {
+    const sessionReady = deferred<void>();
+    const daemon = await restartedDaemon("close", state === "adopted at rest", {
+      sessionReady: sessionReady.promise,
+    });
+    daemon.queue.push(savedMessage("parent"));
+    if (state === "adopted at rest") {
+      sessionReady.resolve();
+      await daemon.start();
+      await daemon.adoptFinished();
+    } else if (state === "still loading") {
+      const loading = ensureAgentLoaded(daemon.child.id, {
+        agentManager: daemon.manager,
+        agentStorage: daemon.storage,
+        logger: daemon.logger,
+      });
+      await until(() => daemon.manager.getAgent(daemon.child.id)?.lifecycle === "initializing");
+      await daemon.start();
+      await daemon.settle();
+      sessionReady.resolve();
+      await loading;
+    } else {
+      const stored = await daemon.storage.get(daemon.child.id);
+      await daemon.storage.upsert({ ...stored!, lastStatus: "idle" });
+      sessionReady.resolve();
+      await daemon.start();
+    }
+    await new Promise((resolve) => setTimeout(resolve, 2 * 250));
+    expect(daemon.delivery.prompts).toHaveLength(0);
+    daemon.queue.length = 0;
+    await daemon.finishChildTurn();
+    await until(() => daemon.delivery.prompts.length === 1);
+    expect(daemon.delivery.prompts[0]).toContain("finished");
+    daemon.delivery.acknowledgments[0]!.resolve("steered");
+    await expect.poll(async () => (await daemon.store.list()).length).toBe(0);
+  },
+);
+
+test("a task that ended during a restart is reported although another thread's message waits", async () => {
+  const daemon = await restartedDaemon("close", true);
+  daemon.queue.push(savedMessage("someone-else"));
+  await daemon.start();
   await daemon.adoptFinished();
   await until(() => daemon.delivery.prompts.length === 1);
   expect(daemon.delivery.prompts[0]).toContain("finished");

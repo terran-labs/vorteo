@@ -1,5 +1,6 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 import { shortenPath } from "@/utils/shorten-path";
+import { newWorkspaceStartPicker } from "./new-workspace";
 
 export type AddProjectFlowPage =
   | "host"
@@ -116,10 +117,7 @@ export async function expectNewWorkspaceForAddedProject(
   expect(url.searchParams.get("serverId")).toBe(input.serverId);
   expect(url.searchParams.get("projectId")).toBe(input.projectId);
   expect(url.searchParams.get("dir")).toBe(input.projectPath);
-  await expect(page.getByRole("button", { name: "Thread project" })).toContainText(
-    input.projectName,
-    { timeout: 30_000 },
-  );
+  await expect(newWorkspaceStartPicker(page)).toContainText(input.projectName, { timeout: 30_000 });
 }
 
 export async function navigateAddProjectResults(

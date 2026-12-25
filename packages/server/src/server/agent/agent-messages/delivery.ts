@@ -19,6 +19,8 @@ interface Message {
   beforeDispatch?: () => void;
   /** A turn took the message. One saved in the recipient's queue reports this when it goes out. */
   onDispatch?: (disposition: PromptDispatchDisposition) => void;
+  /** See `StartAgentRunOptions.onSteerTaken`. */
+  onSteerTaken?: () => void;
   /** The message was saved in the recipient's queue and removed there before it was sent. */
   onRemovedUnsent?: () => void;
   onOwnerCommandSettled?: (outcome: OwnerCommandDeliveryOutcome) => void;
@@ -99,6 +101,8 @@ interface DispatchRequest {
    */
   lastAttempt: boolean;
   onDispatch(disposition: PromptDispatchDisposition): void;
+  /** Absent when no message of the batch asks for it. */
+  onSteerTaken?: () => void;
   onOwnerCommandSettled(id: string, outcome: OwnerCommandDeliveryOutcome): void;
 }
 interface Dependencies {
@@ -159,6 +163,16 @@ function followSavedBatch(
   void turn.catch(() => undefined);
   for (const message of messages) message.saved(turn);
   return "delivered";
+}
+
+/** Tells each message that asks for it. Absent when none does. */
+function steerTakenBy(messages: readonly Message[]): Pick<DispatchRequest, "onSteerTaken"> {
+  if (!messages.some((message) => message.onSteerTaken)) return {};
+  return {
+    onSteerTaken: () => {
+      for (const message of messages) message.onSteerTaken?.();
+    },
+  };
 }
 
 /** Recipient-owned agent delivery. Human prompts never enter this module. */
@@ -397,6 +411,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
           }
         }
       },
+      ...steerTakenBy(messages),
     };
     try {
       for (const message of messages) message.beforeDispatch?.();

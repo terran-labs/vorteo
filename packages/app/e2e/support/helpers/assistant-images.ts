@@ -1,7 +1,7 @@
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { deflateSync } from "node:zlib";
-import { expect, type Page } from "@playwright/test";
+import { expect, type Locator, type Page } from "@playwright/test";
 import type { ArchiveTabAgent } from "./archive-tab";
 import { openWorkspaceWithAgents } from "./archive-tab";
 import { submitMessage } from "./composer";
@@ -119,11 +119,40 @@ export async function appendSettledTimelineTurns(
   }
 }
 
+/**
+ * A picture in a reply. Its button names the file rather than the caption, and the caption is the
+ * picture's own text once it can be shown, so a file used twice is told apart by its caption.
+ */
+export function assistantImage(
+  page: Page,
+  image: Pick<AssistantImageFixture, "alt" | "relativePath">,
+  fileName: string = path.basename(image.relativePath),
+): Locator {
+  return page
+    .getByRole("group", { name: "Image preview", exact: true })
+    .filter({ hasText: image.alt })
+    .getByRole("button", { name: `Expand ${fileName}`, exact: true });
+}
+
+/** A remote picture whose bytes have not arrived: its frame is up and nothing is drawn yet. */
+export async function expectAssistantImagePending(picture: Locator): Promise<void> {
+  await expect(picture).toBeVisible({ timeout: 30_000 });
+  await expect
+    .poll(() =>
+      picture.locator("img").evaluate((element: HTMLImageElement) => ({
+        drawnWidth: element.naturalWidth,
+        settled: element.complete,
+      })),
+    )
+    .toEqual({ drawnWidth: 0, settled: false });
+}
+
 export async function expectAssistantImageRendered(
   page: Page,
   image: AssistantImageFixture,
+  fileName?: string,
 ): Promise<void> {
-  const rendered = page.getByRole("button", { name: image.alt }).first();
+  const rendered = assistantImage(page, image, fileName).first();
   await expect(rendered).toBeVisible({ timeout: 30_000 });
   await expect
     .poll(async () =>
@@ -171,14 +200,14 @@ export async function expectAssistantImageNotMounted(
   page: Page,
   image: AssistantImageFixture,
 ): Promise<void> {
-  await expect(page.getByRole("button", { name: image.alt })).toHaveCount(0);
+  await expect(assistantImage(page, image)).toHaveCount(0);
 }
 
 export async function userPagesUntilAssistantImageRenders(
   page: Page,
   image: AssistantImageFixture,
 ): Promise<void> {
-  const rendered = page.getByRole("button", { name: image.alt });
+  const rendered = assistantImage(page, image);
   for (let attempt = 0; attempt < 10; attempt += 1) {
     if ((await rendered.count()) > 0) {
       await expectAssistantImageRendered(page, image);
@@ -217,7 +246,8 @@ export async function sendFollowUpAndExpectVisibleResponse(
 }
 
 async function selectSettledAgentTab(page: Page, agent: ArchiveTabAgent): Promise<void> {
-  const tab = page.getByRole("button", { name: agent.title, exact: true });
+  // The Threads card names the same agent, so pick its tab.
+  const tab = page.getByTestId(`workspace-tab-agent_${agent.id}`).filter({ visible: true });
   await tab.click();
   await expect(page).toHaveTitle(agent.title);
   await expect(tab).toHaveAttribute("aria-selected", "true");

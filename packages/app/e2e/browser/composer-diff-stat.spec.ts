@@ -10,6 +10,7 @@ import {
   attachFileFromMenu,
 } from "../support/helpers/composer";
 import {
+  compactChanges,
   ensureExplorerSidebar,
   openChangesTreePanel,
   openFilesPanel,
@@ -375,7 +376,7 @@ test.describe("send review feedback", () => {
       await test.step("The compact Changes surface observes the same pending operation", async () => {
         await revealCompactChanges(page);
         await expect(
-          compactReviewSurface(page).getByRole("button", {
+          compactChanges(page).getByRole("button", {
             name: "Sending feedback (1)",
             exact: true,
           }),
@@ -427,8 +428,8 @@ test.describe("send review feedback", () => {
     const workspace = await seedMultiFileReview();
     try {
       await test.step("Save compact feedback and retain both floating actions", async () => {
-        await openCompactReviewExplorer(page, workspace);
-        await addSavedReview(page, "Keep file navigation available", compactReviewSurface(page));
+        await openCompactReviewChanges(page, workspace);
+        await addSavedReview(page, "Keep file navigation available", compactChanges(page));
         await expectReviewNavigationReachable(page);
       });
       await test.step("Jump to another file without covering the feedback action", async () => {
@@ -788,13 +789,11 @@ async function jumpToReviewFile(page: Page, name: string) {
     .getByText(name, { exact: true })
     .click();
   await expect(sheet).toHaveCount(0);
-  await expect(reviewFileHeader(compactReviewSurface(page), name)).toBeInViewport();
+  await expect(reviewFileHeader(compactChanges(page), name)).toBeInViewport();
 }
 async function navigateWideReviewFile(page: Page, name: string) {
-  // The toolbar counter opens the diff without expanding the Changes card, so expand it here.
-  await openChangesTreePanel(page);
-  const explorer = await ensureExplorerSidebar(page);
-  await explorer.getByTestId("changes-tree-panel").getByText(name, { exact: true }).click();
+  const tree = page.getByTestId("changes-file-tree").filter({ visible: true });
+  await tree.getByText(name, { exact: true }).click();
   await expect(reviewFileHeader(page.getByTestId("working-diff-panel"), name)).toBeInViewport();
 }
 
@@ -815,10 +814,7 @@ async function expectUnmatchedFeedback(page: Page) {
   ).toBeVisible();
 }
 
-function compactReviewSurface(page: Page) {
-  return page.getByTestId("explorer-content-area").filter({ visible: true });
-}
-async function openCompactReviewExplorer(
+async function openCompactReviewChanges(
   page: Page,
   workspace: Awaited<ReturnType<typeof seedChangedAgent>>,
 ) {
@@ -826,9 +822,9 @@ async function openCompactReviewExplorer(
   await openAgentRoute(page, { workspaceId: workspace.workspaceId, agentId: workspace.agentId });
   await selectAgentTab(page, workspace.agentId);
   await showCompactLayout(page);
-  // Phones have no toolbar diff counter; Changes opens from the compact Explorer.
+  // Phones have no toolbar diff counter; Changes expands in the thread's own card.
   await openChangesTreePanel(page);
-  await expect(compactReviewSurface(page).getByTestId("diff-file-0-body")).toBeVisible();
+  await expect(compactChanges(page).getByTestId("diff-file-0-body")).toBeVisible();
 }
 
 function reviewFileHeader(surface: Locator, name: string) {
@@ -836,7 +832,7 @@ function reviewFileHeader(surface: Locator, name: string) {
 }
 
 async function scrollReviewToLastLine(page: Page) {
-  const surface = compactReviewSurface(page);
+  const surface = compactChanges(page);
   const bounds = await surface.boundingBox();
   if (!bounds) throw new Error("Compact review has no bounds");
   await page.mouse.move(bounds.x + 120, bounds.y + 200);
@@ -854,11 +850,8 @@ async function scrollReviewToLastLine(page: Page) {
 }
 
 async function revealCompactChanges(page: Page) {
-  await page.getByTestId("workspace-explorer-toggle").first().click();
-  const changes = page.getByTestId("explorer-tab-changes");
-  if ((await changes.getAttribute("aria-expanded")) !== "true") await changes.click();
-  await expect(changes).toHaveAttribute("aria-expanded", "true");
-  await expect(compactReviewSurface(page).getByTestId("diff-file-0-body")).toBeVisible();
+  await openChangesTreePanel(page);
+  await expect(compactChanges(page).getByTestId("diff-file-0-body")).toBeVisible();
 }
 async function expectReviewEditorBody(page: Page, body: string) {
   await expect(page.getByRole("textbox", { name: "Review comment", exact: true })).toHaveValue(

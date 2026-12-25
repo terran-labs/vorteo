@@ -17,6 +17,7 @@ export function useComposerFullscreenExit(
     active,
     layer,
     manageFocus: false,
+    withinPanel: true,
     onKeyDown: (event) => {
       if (event.key !== "Escape") return false;
       event.preventDefault();

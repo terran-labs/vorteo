@@ -7,7 +7,9 @@ import {
 } from "../support/helpers/composer";
 import {
   type AgentUsageScript,
+  closeContextWindowCard,
   closeContextWindowSheet,
+  contextWindowCard,
   contextWindowDetails,
   expectRefreshButtons,
   expiredLogin,
@@ -19,6 +21,7 @@ import {
   onPersonalLogin,
   onWorkLogin,
   openAgent,
+  openContextWindowCard,
   pressContextWindowMeter,
   qaScreenshot,
   refreshUsageCard,
@@ -341,6 +344,7 @@ for (const theme of ["light", "dark"] as const) {
     });
   });
 
+  // The title is upstream's. Vorteo shows these details in a card in the thread instead of a sheet.
   test(`the context window sheet shows the agent's usage and refreshes it (${theme})`, async ({
     page,
     agent,
@@ -354,7 +358,7 @@ for (const theme of ["light", "dark"] as const) {
     const shot: Shot = (state) => qaScreenshot(page, `sheet-compact-${theme}-${state}`);
 
     await test.step("reports stream in one card at a time, each with Refresh", async () => {
-      const sheet = await expectCardsToStreamIn(page, usage, pressContextWindowMeter, shot);
+      const sheet = await expectCardsToStreamIn(page, usage, openContextWindowCard, shot);
       await expectRefreshButtons(sheet, 2);
       // Without hover, each card prints its freshness instead of a Refresh tooltip.
       await expect(sheet.getByText("Updated just now", { exact: true })).toHaveCount(2);
@@ -364,23 +368,24 @@ for (const theme of ["light", "dark"] as const) {
 
     await test.step("Refresh replaces the card with the source's new report", async () => {
       usage.answerNext([expiredLogin(onWorkLogin(claude!))]);
-      const sheet = contextWindowDetails(page);
+      const sheet = contextWindowCard(page);
       await refreshUsageCard(sheet, "Claude");
       await expect(sheet.getByText(LOGIN_EXPIRED)).toBeVisible();
       expect(usage.refreshedAgents()).toEqual([agent.agentId]);
       await shot("problem");
     });
 
-    await test.step("Close dismisses the sheet", async () => {
-      await closeContextWindowSheet(page);
+    await test.step("pressing the heading folds the card", async () => {
+      await closeContextWindowCard(page);
+      await expect(contextWindowCard(page).getByText(LOGIN_EXPIRED)).toHaveCount(0);
     });
 
     await test.step("a failed request says so in a sentence", async () => {
-      await expectFailedRequestSentence(page, usage, pressContextWindowMeter, shot);
+      await expectFailedRequestSentence(page, usage, openContextWindowCard, shot);
     });
 
     await test.step("a host without usage reports shows only the context window", async () => {
-      await expectOnlyContextWindowWithoutUsage(page, usage, pressContextWindowMeter, shot);
+      await expectOnlyContextWindowWithoutUsage(page, usage, openContextWindowCard, shot);
       expect(usage.agentRequests()).toHaveLength(3);
     });
   });

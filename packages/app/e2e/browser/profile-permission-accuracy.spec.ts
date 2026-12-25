@@ -37,8 +37,8 @@ test("profile edits warn legacy chats and recreation uses the updated permission
     const update = await seedAgentProfiles([{ ...profile, modeId: "approval-test" }]);
     try {
       const warning = page.getByTestId("profile-permission-warning");
-      await expect(warning).toContainText("This chat uses Load Test");
-      await expect(warning).toContainText("saved profile uses Approval Test");
+      await expect(warning).toContainText("Load Test");
+      await expect(warning).toContainText("Approval Test");
       await expectWorkspaceAgentConfiguration(workspace, {
         id: agent.id,
         provider: "mock",

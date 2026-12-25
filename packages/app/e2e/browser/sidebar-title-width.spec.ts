@@ -12,7 +12,8 @@ import {
   selectSidebarStatusGrouping,
 } from "../support/helpers/sidebar";
 
-const TITLE = "Linux desktop sandbox launch support";
+// Longer than the row, so the title takes whatever width the row leaves it.
+const TITLE = "Linux desktop sandbox launch support for every packaged release channel";
 
 async function seedChangedWorkspace() {
   const workspace = await seedWorkspace({
@@ -50,7 +51,14 @@ async function titleWidth(row: Locator) {
 
 async function toggleTrailing(page: Page, label: "Diff stats" | "Last activity", touch = false) {
   await openSidebarDisplayPage(page, "sidebar-display-show");
-  await page.getByRole("menuitem", { name: label, exact: true }).click();
+  const item = page.getByRole("menuitem", { name: label, exact: true });
+  const next = (await item.getAttribute("aria-checked")) === "true" ? "false" : "true";
+  // The submenu can close and reopen while the pointer crosses the menu, so click until it takes.
+  await expect(async () => {
+    if (!(await item.isVisible())) await page.getByTestId("sidebar-display-show").click();
+    if ((await item.getAttribute("aria-checked")) !== next) await item.click({ timeout: 2_000 });
+    await expect(item).toHaveAttribute("aria-checked", next, { timeout: 1_000 });
+  }).toPass();
   if (touch) {
     await page
       .getByRole("button", { name: "Bottom sheet backdrop", exact: true })
@@ -96,7 +104,7 @@ async function openTouchWorkspaceList(page: Page, testInfo: TestInfo) {
 
 async function pinWorkspaceForLayout(page: Page) {
   await workspace.client.setWorkspacePinned(workspace.workspaceId, true);
-  await expect(page.getByTestId("sidebar-pinned-section")).toBeVisible();
+  await expect(page.getByTestId("global-pinned-card")).toBeVisible();
 }
 
 async function moveWorkspaceToStatusGrouping(page: Page) {
@@ -134,7 +142,7 @@ async function expectShortcutHintsKeepTitleWidth(page: Page, width: number, test
 
 async function expectDisablingStatsExpandsTitle(page: Page, width: number) {
   await toggleTrailing(page, "Diff stats");
-  expect(await titleWidth(workspaceRow(page))).toBeGreaterThan(width);
+  await expect.poll(() => titleWidth(workspaceRow(page))).toBeGreaterThan(width);
 }
 
 // Geometry drift, owner review (2026-10-25): at 390px the touch row title measured 258px with diff

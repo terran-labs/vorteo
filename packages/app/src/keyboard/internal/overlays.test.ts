@@ -93,6 +93,30 @@ describe("overlay registration lifecycle", () => {
   });
 });
 
+describe("surfaces inside a panel", () => {
+  it("lets the full-screen editor claim Escape without covering the panels, unlike a menu on it", () => {
+    const registry = createOverlayRegistry();
+    const editor = registry.register({
+      getLayer: () => 20,
+      getKeys: () => ["Escape"],
+      isWithinPanel: () => true,
+      onKeyDown: () => true,
+    });
+    expect(registry.dispatch(keyEvent("Escape"))).toBe(true);
+    expect(registry.hasActive()).toBe(true);
+    expect(registry.hasActiveOverPanels()).toBe(false);
+    const menu = registry.register({
+      getLayer: () => 30,
+      getKeys: () => ["Escape"],
+      onKeyDown: () => true,
+    });
+    expect(registry.hasActiveOverPanels()).toBe(true);
+    menu();
+    expect(registry.hasActiveOverPanels()).toBe(false);
+    editor();
+  });
+});
+
 describe("non-interactive overlay custody", () => {
   it("offers painted previews every key and preserves tooltip dismissal and dialog ownership", () => {
     const registry = createOverlayRegistry();

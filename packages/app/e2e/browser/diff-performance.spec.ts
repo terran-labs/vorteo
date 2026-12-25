@@ -7,7 +7,11 @@ import { test, expect } from "../support/fixtures";
 import { getServerId } from "../support/helpers/server-id";
 import { connectSeedClient } from "../support/helpers/seed-client";
 import { createTempGitRepo } from "../support/helpers/workspace";
-import { openChangesPanel, waitForWorkspaceTabsVisible } from "../support/helpers/workspace-tabs";
+import {
+  openChangesPanel,
+  openDiffOptions,
+  waitForWorkspaceTabsVisible,
+} from "../support/helpers/workspace-tabs";
 import { DIFF_POC_BASELINE } from "./diff-performance-baseline";
 
 const RUN_DIFF_PERF = process.env.PASEO_DIFF_PERF_E2E === "1";
@@ -433,6 +437,8 @@ async function readDiffDocumentRenders(
 async function measureWrapToggle(page: Page, name: string): Promise<WrapToggleMeasurement> {
   const scroll = page.getByTestId("git-diff-scroll");
   const scrollHeightBefore = await scroll.evaluate((element) => element.scrollHeight);
+  // Open the menu before measuring, so the timing starts at the press that toggles wrapping.
+  const wrapToggle = (await openDiffOptions(page)).getByTestId("changes-toggle-wrap-lines");
   await page.evaluate(() => {
     const scope = globalThis as typeof globalThis & DiffLatencyScope;
     scope.__PASEO_RESET_RENDER_PROFILE__?.();
@@ -446,7 +452,7 @@ async function measureWrapToggle(page: Page, name: string): Promise<WrapToggleMe
       { capture: true, once: true },
     );
   });
-  await page.getByTestId("changes-toggle-wrap-lines").click();
+  await wrapToggle.click();
   const measured = await scroll.evaluate(async (element, before) => {
     const scope = globalThis as typeof globalThis & DiffLatencyScope;
     const deadline = performance.now() + 240_000;

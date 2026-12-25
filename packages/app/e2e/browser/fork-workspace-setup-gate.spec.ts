@@ -79,7 +79,6 @@ test("fork workspace setup stays blocked until the user runs it", async ({ page 
     });
 
     await test.step("starting a script explains why it is blocked", async () => {
-      // The only script gets a play button that starts it without a menu (fa9a1859d).
       await startOnlyWorkspaceScript(page);
       await expect(page.getByText(/Scripts are blocked for PR #2/)).toBeVisible();
       await page.screenshot({

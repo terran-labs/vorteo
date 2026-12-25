@@ -2,8 +2,9 @@ import { expect, type Locator, type Page } from "@playwright/test";
 import { test } from "../support/fixtures";
 import { runWorkspaceActionFromCommandCenter } from "../support/helpers/command-center-workspace-actions";
 import { clickNewChat, gotoWorkspace } from "../support/helpers/launcher";
+import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
 import { seedWorkspace } from "../support/helpers/seed-client";
-import { waitForWorkspaceTabsVisible } from "../support/helpers/workspace-tabs";
+import { explorerSidebar, waitForWorkspaceTabsVisible } from "../support/helpers/workspace-tabs";
 
 function visibleNewTabPanel(page: Page): Locator {
   return page.getByTestId("workspace-new-tab-panel").filter({ visible: true });
@@ -13,29 +14,29 @@ async function expectLauncherSelection(launcher: Locator, name: string): Promise
   await expect(launcher.getByRole("button", { name, exact: true })).toBeFocused();
 }
 
-async function openExplorerWithKeyboard(page: Page): Promise<Locator> {
-  const modifier = process.platform === "darwin" ? "Meta" : "Control";
-  await page.keyboard.press(`${modifier}+E`);
-  // Files and Changes are supporting cards since 60f4899a6, 2e2921f79 and 73be0edc5.
-  const explorer = page.getByTestId("workspace-supporting-cards").filter({ visible: true });
-  await expect(explorer).toBeVisible({ timeout: 30_000 });
-  return explorer;
-}
-
 test.describe("New tab keyboard launcher", () => {
-  test("Cmd+E reveals the repository Changes card", async ({ page }) => {
-    const workspace = await seedWorkspace({ repoPrefix: "explorer-keyboard-" });
+  test("Cmd+E shows and hides the thread's cards", async ({ page }) => {
+    const agent = await seedMockAgentWorkspace({
+      repoPrefix: "explorer-keyboard-",
+      title: "Explorer keyboard",
+    });
 
     try {
-      await gotoWorkspace(page, workspace.workspaceId);
+      await openAgentRoute(page, agent);
       await waitForWorkspaceTabsVisible(page);
+      const explorer = explorerSidebar(page);
+      const toggle = page
+        .getByTestId("workspace-explorer-toggle")
+        .filter({ visible: true })
+        .first();
+      const open = (await toggle.getAttribute("aria-expanded")) === "true";
 
-      const explorer = await openExplorerWithKeyboard(page);
-      // Cmd+E reveals the cards with their saved collapse state; only explicit Changes commands
-      // expand the Changes card itself.
-      await expect(explorer.getByTestId("supporting-card-changes_tree")).toBeVisible();
+      await page.keyboard.press("ControlOrMeta+E");
+      await expect(explorer).toBeVisible({ visible: !open });
+      await page.keyboard.press("ControlOrMeta+E");
+      await expect(explorer).toBeVisible({ visible: open });
     } finally {
-      await workspace.cleanup();
+      await agent.cleanup();
     }
   });
 
@@ -54,6 +55,8 @@ test.describe("New tab keyboard launcher", () => {
 
       await page.keyboard.press("ArrowDown");
       await expectLauncherSelection(launcher, "Terminal");
+      await page.keyboard.press("ArrowDown");
+      await expectLauncherSelection(launcher, "Files");
       await page.keyboard.press("ArrowDown");
       await expectLauncherSelection(launcher, "Diff");
       await page.keyboard.press("Enter");

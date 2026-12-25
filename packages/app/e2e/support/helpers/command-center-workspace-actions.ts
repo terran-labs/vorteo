@@ -38,7 +38,8 @@ export async function expectDefaultWorkspaceActions(panel: Locator): Promise<voi
   await expect(panel.getByText("Thread actions", { exact: true })).toBeVisible({
     timeout: 30_000,
   });
-  await expect(action(panel, "New thread")).toBeVisible();
+  // The open thread's own New thread lists first; the general one follows with the other actions.
+  await expect(action(panel, "New thread").first()).toBeVisible();
   await expect(action(panel, "Commit")).toBeVisible();
   await expect(action(panel, "Push")).toHaveCount(0);
   await expect(action(panel, "New terminal")).toHaveCount(0);
@@ -71,5 +72,7 @@ export async function runWorkspaceActionFromCommandCenter(
 ): Promise<void> {
   const panel = await openCommandCenter(page);
   await panel.getByTestId("command-center-input").fill(title);
-  await action(panel, title).click();
+  // Since 201272344 "New thread" names both this workspace's new agent and a new workspace. The
+  // current workspace's actions list first, which is also what Enter runs.
+  await action(panel, title).first().click();
 }

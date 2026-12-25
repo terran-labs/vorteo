@@ -38,6 +38,7 @@ import { expectNewWorkspaceHost } from "../support/helpers/new-workspace";
 import { expectOpenedProject } from "../support/helpers/project-picker-ui";
 import { connectSeedClient } from "../support/helpers/seed-client";
 import { getServerId } from "../support/helpers/server-id";
+import { openMobileAgentSidebar } from "../support/helpers/sidebar";
 
 const SECONDARY_HOST_ID = "add-project-flow-secondary";
 const SECONDARY_HOST_LABEL = "Secondary Host";
@@ -304,7 +305,9 @@ test.describe("Add Project command-center flow", () => {
     await openAddProjectFlow(page);
 
     await chooseAddProjectMethod(page, "open-folder");
+    await expect(addProjectFlowInput(page)).toBeFocused();
     await page.keyboard.type(projectPickerFixture.fuzzyQuery);
+    await expect(addProjectFlowInput(page)).toHaveValue(projectPickerFixture.fuzzyQuery);
     await expect(addProjectFlow(page)).toContainText(projectPickerFixture.projectName, {
       timeout: 30_000,
     });
@@ -608,7 +611,7 @@ test.describe("Compact Add project context", () => {
   test.use({ viewport: { width: 390, height: 844 } });
   test("canceling Add project preserves the sidebar", async ({ page }) => {
     await gotoAppShell(page);
-    await page.getByRole("button", { name: "Open menu", exact: true }).click();
+    await openMobileAgentSidebar(page);
     await openAddProjectFlow(page);
     await page.keyboard.press("Escape");
     await expect(addProjectFlow(page)).not.toBeVisible();
@@ -620,7 +623,7 @@ test.describe("Compact Add project context", () => {
     projectPickerFixture,
   }) => {
     await gotoAppShell(page);
-    await page.getByRole("button", { name: "Open menu", exact: true }).click();
+    await openMobileAgentSidebar(page);
     await openAddProjectFlow(page);
     await chooseAddProjectMethod(page, "open-folder");
     await addProjectFlowInput(page).fill(projectPickerFixture.fuzzyQuery);
@@ -634,6 +637,6 @@ test.describe("Compact Add project context", () => {
       projectName: projectPickerFixture.projectName,
       projectPath: projectPickerFixture.projectPath,
     });
-    await expect(page.getByRole("button", { name: "Open menu", exact: true })).toBeVisible();
+    await expect(page.locator('[data-testid="menu-button"]:visible')).toBeVisible();
   });
 });
