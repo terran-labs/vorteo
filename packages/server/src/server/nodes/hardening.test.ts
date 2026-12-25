@@ -1,4 +1,4 @@
-import { pinnedUpdate } from "./host-release.js";
+import { describeHostUpdate, pinnedUpdate, planHostUpdate } from "./host-release.js";
 import { createHash, createPrivateKey, createSign, X509Certificate } from "node:crypto";
 import {
   chmod,
@@ -1578,6 +1578,47 @@ describe("Execution Node security hardening", () => {
     for (const other of [null, "latest", status.version, "26.12.14-beta.22", "26.12.16.42"]) {
       expect(pinnedUpdate(status, other)).toBeNull();
     }
+  });
+
+  it("a busy Node waits, is then asked to drain once, and an idle one is asked with growing gaps", () => {
+    const pin = "26.12.24-beta.27";
+    const minute = 60_000;
+    const idle = {
+      version: "26.12.24-beta.26",
+      channel: "beta",
+      os: "darwin",
+      followHostRelease: true,
+      draining: false,
+      telemetry: { activeJobs: 0, queuedJobs: 0 },
+    };
+    const busy = { ...idle, telemetry: { activeJobs: 1, queuedJobs: 2 } };
+
+    const first = planHostUpdate(busy, pin, undefined, 0);
+    expect(first.request).toBeNull();
+    expect(describeHostUpdate(busy, first.record)).toMatchObject({
+      version: pin,
+      state: "waiting_for_jobs",
+    });
+    // What was saved before a Host restart still counts towards the wait.
+    const saved = JSON.parse(JSON.stringify(first.record));
+    const drain = planHostUpdate(busy, pin, saved, 31 * minute);
+    expect(drain.request).toMatchObject({ followHostRelease: true, drainSeconds: 900 });
+    expect(planHostUpdate(busy, pin, drain.record, 60 * minute).request).toBeNull();
+
+    const attempt = planHostUpdate(idle, pin, drain.record, 61 * minute);
+    expect(attempt.request).not.toHaveProperty("drainSeconds");
+    expect(planHostUpdate(idle, pin, attempt.record, 62 * minute).request).toBeNull();
+    const second = planHostUpdate(idle, pin, attempt.record, 77 * minute);
+    expect(second.request).not.toBeNull();
+    expect(planHostUpdate(idle, pin, second.record, 93 * minute).request).toBeNull();
+
+    // Another Host may already have moved it further: never back.
+    const ahead = { ...idle, version: "26.12.24-beta.28" };
+    expect(planHostUpdate(ahead, pin, second.record, 999 * minute)).toEqual({
+      record: undefined,
+      request: null,
+    });
+    expect(describeHostUpdate(ahead, second.record)).toBeUndefined();
   });
 
   it("heartbeat tick skips empty home without creating identity and pings registered nodes cleanly", async () => {

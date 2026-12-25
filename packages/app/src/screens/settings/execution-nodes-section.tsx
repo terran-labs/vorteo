@@ -15,6 +15,7 @@ import { Button } from "@/components/ui/button";
 import { EditingTextInput } from "@/components/ui/text-input";
 import { useHostRuntimeClient } from "@/runtime/host-runtime";
 import { settingsStyles } from "@/styles/settings";
+import { describeNodeHostUpdate } from "./node-host-update";
 import { describeNodeUpdateProblem } from "./node-update-errors";
 import { pruneAttachedNodes, removeAttachedNode } from "@/task-environments/attached-nodes-store";
 import { confirmDialog } from "@/utils/confirm-dialog";
@@ -419,20 +420,32 @@ function NodeUpdateFailure({ raw, title }: { raw: string; title: string }) {
 
 function NodeUpdateFailures({
   requestFailure,
+  hostUpdate,
   lastError,
 }: {
   requestFailure: string | null;
+  hostUpdate: NodeSummary["hostUpdate"];
   lastError: string | undefined;
 }) {
+  // The owner's own press is newer than the last automatic attempt.
+  const refusal = requestFailure ?? hostUpdate?.error;
   return (
     <>
-      {requestFailure ? (
-        <NodeUpdateFailure raw={requestFailure} title="Could not update this node" />
-      ) : null}
-      {lastError && lastError !== requestFailure ? (
+      {refusal ? <NodeUpdateFailure raw={refusal} title="Could not update this node" /> : null}
+      {lastError && lastError !== refusal ? (
         <NodeUpdateFailure raw={lastError} title="The last update did not finish" />
       ) : null}
     </>
+  );
+}
+
+function NodeHostUpdateLine({ node }: { node: NodeSummary }) {
+  const text = describeNodeHostUpdate(node);
+  if (!text) return null;
+  return (
+    <Text style={settingsStyles.rowHint} testID={`settings-node-host-update-${node.nodeId}`}>
+      {text}
+    </Text>
   );
 }
 
@@ -497,8 +510,13 @@ function NodeListItem({
         <Text style={styles.subHint}>
           {node.endpoint} · Audit seq #{node.auditHeadSeq} · FP {node.fingerprint.slice(0, 12)}
         </Text>
+        <NodeHostUpdateLine node={node} />
         {updateNotice ? <Text style={styles.pairHint}>{updateNotice}</Text> : null}
-        <NodeUpdateFailures requestFailure={updateFailure} lastError={node.updateError} />
+        <NodeUpdateFailures
+          requestFailure={updateFailure}
+          hostUpdate={node.hostUpdate}
+          lastError={node.updateError}
+        />
         {node.tailscaleWarning ? (
           <Text style={styles.warnText}>{node.tailscaleWarning}</Text>
         ) : null}

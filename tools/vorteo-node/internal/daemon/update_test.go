@@ -1650,3 +1650,59 @@ func TestCompanionSyncGateAndPanicContainment(t *testing.T) {
 		t.Fatalf("expected the panic recorded as a handled failure, got %+v", rec)
 	}
 }
+
+func TestFollowedUpdateWaitsForAcceptedJobsAndNeverStopsOne(t *testing.T) {
+	d, client, baseURL, cleanup := startUpdateTestDaemon(
+		t, "", protocol.ProfileFullUser, nil,
+		[]protocol.Capability{protocol.CapExec, protocol.CapTelemetry, protocol.CapSelfUpdate},
+	)
+	defer cleanup()
+	start := func(command string) int {
+		t.Helper()
+		body, _ := json.Marshal(map[string]string{"command": command, "cwd": d.Store.Root})
+		resp, err := client.Post(baseURL+"/v1/exec/start", "application/json", bytes.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	if code := start("sleep 1.5"); code >= 300 {
+		t.Fatalf("exec/start status = %d", code)
+	}
+
+	// Out of time: the job keeps running and new work is accepted again.
+	if !d.Scheduler.CloseIntakeForUpdate() {
+		t.Fatal("a busy Node refused to hold new jobs back")
+	}
+	if code := start("true"); code < 400 {
+		t.Fatalf("a new job was accepted while the Node waited to update: %d", code)
+	}
+	if d.waitForAcceptedJobs(100*time.Millisecond, "26.12.25-beta.1", "host", "tenant") {
+		t.Fatal("the update went ahead with a job still running")
+	}
+	if d.Scheduler.ActiveCount() != 1 {
+		t.Fatal("the running job was stopped")
+	}
+	if code := start("true"); code >= 300 {
+		t.Fatalf("new jobs stayed refused after the wait ended: %d", code)
+	}
+
+	// In time: admission is closed for the update once every accepted job has finished.
+	if !d.Scheduler.CloseIntakeForUpdate() {
+		t.Fatal("a second wait was refused")
+	}
+	if !d.waitForAcceptedJobs(10*time.Second, "26.12.25-beta.1", "host", "tenant") {
+		t.Fatal("the update did not go ahead after the jobs finished")
+	}
+	if d.Scheduler.ActiveCount() != 0 || !d.Scheduler.IsUpdateDraining() {
+		t.Fatal("the update must begin idle and with admission closed")
+	}
+
+	// A paused queue never empties, so waiting on it would only refuse work.
+	d.Scheduler.SetUpdateDraining(false)
+	d.Scheduler.SetLocalPaused(true)
+	if d.Scheduler.CloseIntakeForUpdate() {
+		t.Fatal("a paused Node was asked to wait")
+	}
+}

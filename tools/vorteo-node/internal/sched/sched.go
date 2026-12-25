@@ -198,6 +198,7 @@ type Scheduler struct {
 	localPaused     bool
 	admitting       int
 	updateDraining  bool
+	intakeClosed    bool // refuses new jobs for a followed update; accepted jobs still run
 	batteryPaused   bool
 	powerStatus     sys.PowerStatus
 	powerProbedAt   time.Time
@@ -441,6 +442,27 @@ func (s *Scheduler) BeginIdleUpdate() bool {
 	return true
 }
 
+// CloseIntakeForUpdate refuses new jobs while running and queued ones finish, so a busy
+// Node reaches the idle moment BeginIdleUpdate needs. Unlike the other drains it keeps
+// dispatching the queue. It refuses where the queue cannot empty: the owner, a Host or
+// the battery has paused it.
+func (s *Scheduler) CloseIntakeForUpdate() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.draining || s.localPaused || s.batteryPaused || s.updateDraining || s.intakeClosed {
+		return false
+	}
+	s.intakeClosed = true
+	return true
+}
+
+// ReopenIntake accepts new jobs again after CloseIntakeForUpdate.
+func (s *Scheduler) ReopenIntake() {
+	s.mu.Lock()
+	s.intakeClosed = false
+	s.mu.Unlock()
+}
+
 // SetUpdateDraining temporarily pauses new job admission while a self-update drains
 // active jobs. Kept separate from SetDraining so releasing it never clears a Host drain.
 func (s *Scheduler) SetUpdateDraining(draining bool) {
@@ -601,7 +623,7 @@ func (s *Scheduler) PressureStatus() PressureState {
 		PausedJobs:           pausedJobs,
 		Draining:             s.draining,
 		LocalPaused:          s.localPaused,
-		UpdateDraining:       s.updateDraining,
+		UpdateDraining:       s.updateDraining || s.intakeClosed,
 		BatteryPaused:        s.batteryPaused,
 		PauseOnBattery:       cfg.PauseOnBattery,
 		KeepAwakeOnAC:        cfg.KeepAwakeOnAC,
@@ -766,7 +788,7 @@ func (s *Scheduler) Submit(access profile.AccessContext, req protocol.ExecStartR
 				continue
 			}
 		}
-		if s.draining || s.updateDraining {
+		if s.draining || s.updateDraining || s.intakeClosed {
 			s.mu.Unlock()
 			return protocol.JobSnapshot{}, errors.New("node is draining for maintenance or update")
 		}

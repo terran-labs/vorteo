@@ -237,6 +237,9 @@ type UpdateRequest struct {
 	Channel           string `json:"channel,omitempty"`     // "beta" | "stable" (defaults to Worker's configured channel)
 	ManifestURL       string `json:"manifestUrl,omitempty"` // optional explicit allowlisted manifest URL
 	DryRun            bool   `json:"dryRun,omitempty"`      // check + verify signature without installing
+	// DrainSeconds lets a followed Host release wait on a busy Node: new jobs are refused for up
+	// to this long while every accepted job, running or queued, finishes.
+	DrainSeconds int `json:"drainSeconds,omitempty"`
 }
 
 // UpdateResponse reports the outcome or asynchronous acceptance of a Worker update request.

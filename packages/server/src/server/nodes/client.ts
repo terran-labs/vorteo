@@ -416,6 +416,7 @@ export class NodeMtlsClient {
       channel?: "beta" | "stable";
       dryRun?: boolean;
       followHostRelease?: boolean;
+      drainSeconds?: number;
     },
   ): Promise<{
     accepted: boolean;

@@ -33,6 +33,8 @@ var DefaultUpdatePublicKey = ""
 const (
 	defaultReleaseRepo     = "terran-labs/vorteo"
 	officialReleaseBaseURL = "https://github.com/terran-labs/vorteo/releases/download/"
+	// maxFollowDrain bounds how long a Host can keep a Node from taking new jobs.
+	maxFollowDrain = 30 * time.Minute
 )
 
 var validNodeTagRE = regexp.MustCompile(`^node-[0-9A-Za-z][0-9A-Za-z._-]{0,95}$`)
@@ -529,11 +531,15 @@ func (d *NodeDaemon) executeUpdateRequest(w http.ResponseWriter, ctx context.Con
 	}
 
 	// The owner may have opted out, or a job arrived, during the fetch.
-	if req.FollowHostRelease && (!d.Store.Config().FollowsHostRelease() ||
-		d.activeTransfers.Load() != 0 || !d.Scheduler.BeginIdleUpdate()) {
-		d.setUpdateResult("idle", "")
-		writeJSONError(w, http.StatusConflict, "automatic update deferred until enabled and idle")
-		return
+	waitForJobs := false
+	if req.FollowHostRelease && !d.beginFollowedUpdate() {
+		waitForJobs = req.DrainSeconds > 0 && d.Store.Config().FollowsHostRelease() &&
+			d.Scheduler.CloseIntakeForUpdate()
+		if !waitForJobs {
+			d.setUpdateResult("idle", "")
+			writeJSONError(w, http.StatusConflict, "automatic update deferred until enabled and idle")
+			return
+		}
 	}
 	d.updater.mu.Lock()
 	d.updater.state = "draining"
@@ -554,7 +560,12 @@ func (d *NodeDaemon) executeUpdateRequest(w http.ResponseWriter, ctx context.Con
 		},
 	})
 
-	go d.applySignedUpdateAsync(sm, payload, pub, hostID, tenant)
+	go func() {
+		if waitForJobs && !d.waitForAcceptedJobs(time.Duration(req.DrainSeconds)*time.Second, payload.Version, hostID, tenant) {
+			return
+		}
+		d.applySignedUpdateAsync(sm, payload, pub, hostID, tenant)
+	}()
 
 	writeJSON(w, http.StatusAccepted, protocol.UpdateResponse{
 		Accepted:       true,
@@ -564,6 +575,37 @@ func (d *NodeDaemon) executeUpdateRequest(w http.ResponseWriter, ctx context.Con
 		Channel:        payload.Channel,
 		Message:        fmt.Sprintf("draining active jobs and applying verified update %s", payload.Version),
 	})
+}
+
+// beginFollowedUpdate closes admission for a followed Host release if the owner still allows
+// it and nothing is running, queued or being transferred.
+func (d *NodeDaemon) beginFollowedUpdate() bool {
+	return d.Store.Config().FollowsHostRelease() && d.activeTransfers.Load() == 0 &&
+		d.Scheduler.BeginIdleUpdate()
+}
+
+// waitForAcceptedJobs holds new jobs back until the accepted ones have finished, then closes
+// admission for the update. It never stops a job: out of time, or switched off by the owner,
+// the Node takes new jobs again and the Host asks another time.
+func (d *NodeDaemon) waitForAcceptedJobs(limit time.Duration, version, hostID, tenant string) bool {
+	defer d.Scheduler.ReopenIntake()
+	deadline := time.Now().Add(min(limit, maxFollowDrain))
+	for time.Now().Before(deadline) && d.Store.Config().FollowsHostRelease() {
+		if d.beginFollowedUpdate() {
+			return true
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+	d.setUpdateResult("idle", "")
+	_, _ = d.Audit.Append(audit.Event{
+		Action:   "update.deferred",
+		Decision: "denied",
+		Reason:   "accepted jobs did not finish in time",
+		HostID:   hostID,
+		Tenant:   tenant,
+		Metadata: map[string]string{"targetVersion": version},
+	})
+	return false
 }
 
 func (d *NodeDaemon) setUpdateResult(state, errMsg string) {
