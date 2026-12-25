@@ -1,5 +1,6 @@
 import type { DraftAgentControlsProps } from "@/composer/agent-controls";
 import type { AgentMode, ProviderSnapshotEntry } from "@getpaseo/protocol/agent-types";
+import { DELETE_CHECK_OFF_ENTRY, modeIdOfEntry } from "./delete-check-entry";
 
 export function resolveNextAgentModeId({
   modeOptions,
@@ -8,12 +9,15 @@ export function resolveNextAgentModeId({
   modeOptions: readonly AgentMode[];
   selectedMode: string | null | undefined;
 }): string | null {
-  if (modeOptions.length < 2) return null;
+  // The shortcut never offers Bypass without its delete check; from there it goes on as from Bypass.
+  const modes = modeOptions.filter((mode) => mode.id !== DELETE_CHECK_OFF_ENTRY);
+  if (modes.length < 2) return null;
 
-  const selectedIndex = modeOptions.findIndex((mode) => mode.id === selectedMode);
+  const current = modeIdOfEntry(selectedMode ?? "");
+  const selectedIndex = modes.findIndex((mode) => mode.id === current);
   const currentIndex = selectedIndex >= 0 ? selectedIndex : 0;
-  const nextIndex = (currentIndex + 1) % modeOptions.length;
-  return modeOptions[nextIndex]?.id ?? null;
+  const nextIndex = (currentIndex + 1) % modes.length;
+  return modes[nextIndex]?.id ?? null;
 }
 
 export function resolveAgentControlsMode(agentControls?: DraftAgentControlsProps) {

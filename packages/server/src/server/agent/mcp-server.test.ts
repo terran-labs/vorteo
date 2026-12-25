@@ -43,6 +43,9 @@ import { tmpdir } from "node:os";
 
 import { z } from "zod";
 
+import { QueueAttachmentStore } from "../message-queue/attachments.js";
+import { MessageQueueService } from "../message-queue/service.js";
+import { MessageQueueStore } from "../message-queue/store.js";
 import { PreviewsService } from "../previews/service.js";
 import { PreviewStore } from "../previews/store.js";
 
@@ -53,7 +56,6 @@ import {
   createAgentMcpServer,
   serveStatelessAgentMcpRequest,
 } from "./mcp-server.js";
-import { runLaunchCheck } from "./create-agent/launch-check.js";
 import { PaseoToolInputError } from "./tools/types.js";
 
 import { AgentManager, type ManagedAgent } from "./agent-manager.js";
@@ -192,6 +194,144 @@ it("lists Factory only for an eligible caller and forwards the bound agent ident
   toolAccess.mockResolvedValue("none");
   await expect(catalog.executeTool(tool, { method, input })).rejects.toThrow("unavailable");
   expect(invokeAgent).toHaveBeenCalledTimes(1);
+});
+
+it("a busy thread's own switch waits for its turn to end; another thread's only when asked", async () => {
+  const home = await mkdtemp(join(tmpdir(), "mcp-switch-queued-"));
+  const logger = createTestLogger();
+  const storage = new AgentStorage(join(home, "agents"), logger);
+  const clients = createTestAgentClients();
+  clients.codex.listFeatures = async () => [
+    { type: "toggle", id: "test_feature", label: "Test feature", value: false },
+  ];
+  const manager = new AgentManager({ clients, registry: storage, logger });
+  const queue = new MessageQueueService(
+    new MessageQueueStore(home),
+    new QueueAttachmentStore(home),
+  );
+  manager.setMessageQueueControl(queue);
+  try {
+    await queue.startDelivery({
+      prepare: async () => false,
+      load: async (item) => item.text,
+      start: () => null,
+      failed: (error) => {
+        throw error;
+      },
+    });
+    const start = (title: string) =>
+      manager.createAgent({ provider: "codex", cwd: home, modeId: "auto", title }, undefined, {
+        workspaceId: "selected",
+      });
+    const [self, other] = [await start("Self"), await start("Other")];
+    const providerStub = createProviderSnapshotManagerStub();
+    providerStub.resolveCreateConfig.mockImplementation(async (input) => ({
+      modeId: input.requestedMode,
+      featureValues: input.featureValues,
+    }));
+    const catalog = createPaseoToolCatalog({
+      agentManager: manager,
+      agentStorage: storage,
+      logger,
+      paseoHome: home,
+      callerAgentId: self.id,
+      providerSnapshotManager: providerStub.manager,
+      resolveCallerContext: () => ({ lockedCwd: home, allowCustomCwd: true }),
+    });
+    const ask = async (agentId: string, whenIdle?: boolean) => {
+      const { structuredContent } = await catalog.executeTool("switch_agent_profile", {
+        agentId,
+        provider: "codex/gpt-5.4-mini",
+        reason: "Keep working on an account with room",
+        ...(whenIdle === undefined ? {} : { whenIdle }),
+      });
+      return (structuredContent as { results: { outcome: string; refusalCode?: string }[] })
+        .results[0];
+    };
+    const beginTurn = async (agentId: string) => {
+      const turn = (async () => {
+        for await (const event of manager.streamAgent(agentId, "Run sleep 30")) void event;
+      })();
+      await vi.waitFor(() => expect(manager.getAgent(agentId)?.lifecycle).toBe("running"));
+      return async () => {
+        await manager.cancelAgentRun(agentId);
+        await turn;
+      };
+    };
+    const switches = (agentId: string) => manager.getAgent(agentId)?.profileSwitches?.length ?? 0;
+    const waiting = async (agentId: string) => (await queue.read(agentId)).pendingProfileSwitch;
+
+    const endSelf = await beginTurn(self.id);
+    expect(await ask(self.id)).toMatchObject({ outcome: "queued" });
+    expect(await waiting(self.id)).toMatchObject({ provider: "codex" });
+    // One switch waits at a time, so an agent never replaces the owner's.
+    expect(await ask(self.id)).toMatchObject({ outcome: "refused" });
+    expect(switches(self.id)).toBe(0);
+    await endSelf();
+    await vi.waitFor(async () => expect(await waiting(self.id)).toBeUndefined());
+    expect(switches(self.id)).toBe(1);
+
+    const endOther = await beginTurn(other.id);
+    expect(await ask(other.id)).toMatchObject({ outcome: "refused", refusalCode: "busy" });
+    expect(await ask(other.id, true)).toMatchObject({ outcome: "queued" });
+    // The target stopped qualifying while the switch waited: the thread stays, says why, and its
+    // queue keeps running, since nobody may be there to resume it.
+    providerStub.resolveCreateConfig.mockRejectedValueOnce(new Error("The account is signed out."));
+    await endOther();
+    await vi.waitFor(async () => expect(await waiting(other.id)).toBeUndefined());
+    expect(manager.getAgent(other.id)?.journal?.at(-1)?.text).toContain("signed out");
+    expect(switches(other.id)).toBe(0);
+    expect((await queue.read(other.id)).paused).toBe(false);
+
+    // Refused because another turn began meanwhile, it waits again, and Cancel still ends that wait.
+    let attempts = 0;
+    let endNext = async () => {};
+    const busyAttempt = (during = async () => {}) =>
+      manager.queueProfileSwitch(other.id, { provider: "codex" }, async () => {
+        endNext = await beginTurn(other.id);
+        await during();
+        attempts += 1;
+        return { outcome: "refused", refusalCode: "busy" };
+      });
+    const cancel = async () =>
+      queue.cancelScheduledSwitch(other.id, (await waiting(other.id))?.id ?? "none");
+    await busyAttempt();
+    await vi.waitFor(() => expect(attempts).toBe(1));
+    await cancel();
+    expect(await waiting(other.id)).toBeUndefined();
+    await endNext();
+    expect(attempts).toBe(1);
+
+    // Cancel while an attempt runs cannot stop that attempt, but there is no other one after it.
+    await busyAttempt(() => expect(cancel()).rejects.toThrow("already started"));
+    await vi.waitFor(async () => expect(await waiting(other.id)).toBeUndefined());
+    await endNext();
+    expect(attempts).toBe(2);
+    expect(await queue.read(other.id)).toMatchObject({ paused: false });
+
+    // Closing the thread ends the wait too, and a switch would open it again.
+    await beginTurn(other.id);
+    await manager.queueProfileSwitch(other.id, { provider: "codex" }, async () => {
+      attempts += 1;
+      return { outcome: "switched" };
+    });
+    await manager.closeAgent(other.id);
+    await vi.waitFor(async () => expect(await waiting(other.id)).toBeUndefined());
+    expect(attempts).toBe(2);
+    expect((await storage.get(other.id))?.journal?.at(-1)?.text).toContain("thread closed");
+    expect(await queue.read(other.id)).toMatchObject({ paused: false });
+
+    // A shutdown during the wait keeps the saved mark, so the next start can tell the thread.
+    const endLast = await beginTurn(self.id);
+    expect(await ask(self.id)).toMatchObject({ outcome: "queued" });
+    queue.close();
+    await endLast();
+    expect(await waiting(self.id)).toMatchObject({ provider: "codex" });
+  } finally {
+    queue.close();
+    await manager.flush();
+    await rm(home, { recursive: true, force: true });
+  }
 });
 
 it("switch tool enforces policy, caller scope and exact batch membership", async () => {
@@ -4082,77 +4222,75 @@ describe("create_agent MCP tool", () => {
     });
   });
 
-  it("the launch check reports a missing Node registry and delegation turned off by stage, and starts nothing", async () => {
+  it("logs a create_agent call the input check refuses by field name only, over MCP and direct", async () => {
     const { agentManager, agentStorage, spies } = createTestDeps();
-    const parent = {
+    spies.agentManager.getAgent.mockReturnValue({
       id: "parent-agent",
-      config: { attachedNodeIds: ["node_a"], attachedNodeFingerprints: { node_a: "fp_a" } },
+      config: {},
       cwd: existingCwd,
       workspaceId: "wks_parent",
       provider: "codex",
       currentModeId: "full-access",
       labels: {},
-    } as ManagedAgent;
-    spies.agentManager.getAgent.mockReturnValue(parent);
-    let registry: { listNodes: () => Promise<unknown[]> } | undefined;
-    // The catalog the thread's own tools use, so the check meets the rules its launches meet.
-    const catalog = createPaseoToolCatalog({
+    } as ManagedAgent);
+    const records: unknown[] = [];
+    const recording: ReturnType<typeof createTestLogger> = Object.assign(
+      Object.create(createTestLogger()),
+      {
+        warn: (fields: { event?: string }) => {
+          if (fields.event === "launch_refused") records.push(fields);
+        },
+        child: () => recording,
+      },
+    );
+    const options = {
       agentManager,
       agentStorage,
       providerSnapshotManager: createOpenCodeManager().manager,
-      daemonConfigStore: daemonConfigStoreStub([
-        {
-          id: "remote",
-          name: "Remote",
-          provider: "codex",
-          model: "gpt-5.4",
-          nodeAccess: { mode: "selected", nodeIds: ["node_a"] },
-        },
-      ]),
-      executionNodes: () => registry as never,
       callerAgentId: "parent-agent",
-      logger,
-    });
-    const neverStarts = async (): Promise<never> => {
-      throw new Error("A dry run must not start or archive a thread.");
+      logger: recording,
     };
-    const check = () =>
-      runLaunchCheck(
-        { catalogFor: async () => catalog, waitForFirstTurn: neverStarts, archive: neverStarts },
-        { callerAgentId: "parent-agent", profileId: "remote", provider: "codex" },
-      );
+    const refused = {
+      event: "launch_refused",
+      path: "create_agent",
+      callerAgentId: "parent-agent",
+      requestedProfileId: null,
+      requestedProvider: null,
+      stage: "request",
+      refusalCode: null,
+      errorName: "PaseoToolInputError",
+    };
+    const badTypes = { title: 7, initialPrompt: "secret-prompt", provider: "secret-provider" };
+    const unknownField = {
+      title: "secret-title",
+      initialPrompt: "secret-prompt",
+      provider: "codex/gpt-5.4",
+      background: false,
+      "secret text as a key": 1,
+    };
 
-    // Tonight's defect: the tool path had no Node registry.
-    expect(await check()).toMatchObject({
-      ok: false,
-      stage: "nodes",
-      message: "Execution node registry is unavailable on this daemon.",
-    });
-    registry = { listNodes: async () => [{ nodeId: "node_a", fingerprint: "fp_a" }] };
-    const passed = await check();
-    expect(passed).toMatchObject({ ok: true, stage: null, message: null });
-    // A dry run never claims the stages it cannot reach.
-    expect(passed.notCovered.length).toBeGreaterThan(0);
+    // The MCP SDK checks input before the tool runs, and its answer to the thread stays its own.
+    const client = await connectInMemoryMcpClient(await createAgentMcpServer(options));
+    const answer = await client.callTool({ name: "create_agent", arguments: badTypes });
+    expect(answer.isError).toBe(true);
+    expect(JSON.stringify(answer.content)).toContain("Input validation error");
+    await client.close();
+    expect(records).toEqual([
+      { ...refused, refusalMessage: expect.stringMatching(/^Input check refused: .*title/) },
+    ]);
 
-    spies.agentManager.getAgent.mockReturnValue({
-      ...parent,
-      config: {
-        ...parent.config,
-        profileLaunch: {
-          profile: { id: "lead", name: "Lead", provider: "codex", delegation: "off" },
-          workers: [],
-        },
-      },
-    } as ManagedAgent);
-    expect(await check()).toMatchObject({ ok: false, stage: "fence", code: "delegation-disabled" });
-
-    // The input check's own error text is a JSON list of issues; the owner reads sentences.
-    const badInput = await runLaunchCheck(
-      { catalogFor: async () => catalog, waitForFirstTurn: neverStarts, archive: neverStarts },
-      { callerAgentId: "parent-agent", provider: "codex" },
+    // Providers with their own tool bridge call the catalog, which checks the input itself.
+    records.length = 0;
+    const catalog = createPaseoToolCatalog(options);
+    await expect(catalog.executeTool("create_agent", badTypes)).rejects.toThrow();
+    await expect(catalog.executeTool("create_agent", unknownField)).rejects.toThrow(
+      /Unrecognized key/,
     );
-    expect(badInput).toMatchObject({ ok: false, stage: "request" });
-    expect(badInput.message).toMatch(/^provider must be provider\/model/);
+    expect(records).toEqual([
+      { ...refused, refusalMessage: expect.stringMatching(/^Input check refused: .*title/) },
+      { ...refused, refusalMessage: "Input check refused: background, (unnamed field)" },
+    ]);
+    expect(JSON.stringify(records)).not.toContain("secret");
     expect(spies.agentManager.createAgent).not.toHaveBeenCalled();
   });
 
@@ -8167,6 +8305,7 @@ describe("create_heartbeat MCP tool", () => {
           timezone: "America/New_York",
         },
         target: { type: "agent", agentId: "parent-agent" },
+        createdByAgentId: "parent-agent",
         name: "status heartbeat",
       }),
     );

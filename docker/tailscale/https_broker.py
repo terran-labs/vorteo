@@ -106,11 +106,21 @@ def safe_read(path, limit=65536):
         os.close(fd)
 
 
+def read_first(path, names):
+    """The first of these files that exists. The daemon uses vorteo.json whole, else paseo.json."""
+    for name in names[:-1]:
+        try:
+            return safe_read(path / name)
+        except FileNotFoundError:
+            pass
+    return safe_read(path / names[-1])
+
+
 def project_config(path):
-    """paseo.json with paseo.local.json script entries merged over it, as the daemon runs it."""
-    cfg = safe_read(path / 'paseo.json')
+    """The project file with the local file's script entries merged over it, as the daemon runs it."""
+    cfg = read_first(path, ('vorteo.json', 'paseo.json'))
     try:
-        local = safe_read(path / 'paseo.local.json')
+        local = read_first(path, ('vorteo.local.json', 'paseo.local.json'))
     except FileNotFoundError:
         return cfg
     overrides = local.get('scripts') if isinstance(local, dict) else None

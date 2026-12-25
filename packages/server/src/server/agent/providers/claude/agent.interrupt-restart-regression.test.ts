@@ -324,6 +324,8 @@ async function startSteeredTurn(sessionId: string): Promise<{
   session: AgentSession;
   query: () => ScriptedQuery | null;
   turn: AsyncGenerator<AgentStreamEvent>;
+  /** What the adapter reported about the steered message, as outcomes in order. */
+  settled: string[];
 }> {
   let query: ScriptedQuery | null = null;
   queryFactory.mockImplementation(({ prompt }: { prompt: AsyncIterable<unknown> }) => {
@@ -337,6 +339,11 @@ async function startSteeredTurn(sessionId: string): Promise<{
     resolveBinary: async () => "/test/claude/bin",
   }).createSession({ provider: "claude", cwd: process.cwd() });
 
+  const settled: string[] = [];
+  session.subscribe((event) => {
+    if (event.type === "steer_settled" && event.clientMessageId === "steer-client")
+      settled.push(event.outcome);
+  });
   const turn = streamSession(session, "original running prompt");
   const start = await turn.next();
   if (!start.value || start.value.type !== "turn_started" || !start.value.turnId) {
@@ -348,6 +355,7 @@ async function startSteeredTurn(sessionId: string): Promise<{
   const steered = await session.steerActiveTurn!("queued steer", {
     expectedTurnId: start.value.turnId,
     clientMessageId: "steer-client",
+    reportSettlement: true,
   });
   await waitFor(() => query?.prompts.length === 2);
   expect(steered).toEqual({
@@ -355,16 +363,20 @@ async function startSteeredTurn(sessionId: string): Promise<{
     providerMessageId: query?.prompts[1]?.uuid,
   });
 
-  return { session, query: () => query, turn };
+  return { session, query: () => query, turn, settled };
 }
 
 test("interrupt discards a queued steer so it cannot resume the stopped turn", async () => {
-  const { session, query, turn } = await startSteeredTurn("queued-steer-discard-session");
+  const { session, query, turn, settled } = await startSteeredTurn("queued-steer-discard-session");
+  // Accepted into the adapter's input is not yet read by the model: nothing is reported.
+  expect(settled).toEqual([]);
 
   await session.interrupt();
   await waitFor(() => query()?.interrupt.mock.calls.length === 1);
 
   expect(query()?.cancelAsyncMessage).toHaveBeenCalledWith(query()?.prompts[1]?.uuid);
+  // The sender is told its message was taken back unread, so it can keep it queued.
+  expect(settled).toEqual(["withdrawn"]);
   expect(await collectUntilTerminal(turn)).toContainEqual(
     expect.objectContaining({ type: "turn_canceled" }),
   );
@@ -378,14 +390,33 @@ test("interrupt discards a queued steer so it cannot resume the stopped turn", a
   await session.close();
 });
 
+test("closing the session takes back a steer Claude has not read", async () => {
+  const { session, query, settled } = await startSteeredTurn("queued-steer-close-session");
+  // Claude goes on writing during the close, and reports the cancel before it replies to it.
+  query()?.cancelAsyncMessage.mockImplementation(async () => {
+    query()?.emit({ type: "assistant", message: { content: "STILL_WRITING" } });
+    query()?.emit(buildCommandLifecycle(query()?.prompts[1]?.uuid, "cancelled"));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    // The reader must not have left: that ends the connection and rejects this request.
+    if (query()?.return.mock.calls.length) throw new Error("Query closed before response received");
+    return true;
+  });
+
+  await session.close();
+  expect(query()?.cancelAsyncMessage).toHaveBeenCalledWith(query()?.prompts[1]?.uuid);
+  expect(settled).toEqual(["withdrawn"]);
+});
+
 test("interrupt still stops the turn when Claude has already dequeued the steer", async () => {
-  const { session, query, turn } = await startSteeredTurn("queued-steer-declined-session");
+  const { session, query, turn, settled } = await startSteeredTurn("queued-steer-declined-session");
   query()?.cancelAsyncMessage.mockResolvedValue(false);
 
   await session.interrupt();
   await waitFor(() => query()?.interrupt.mock.calls.length === 1);
 
   expect(query()?.cancelAsyncMessage).toHaveBeenCalledWith(query()?.prompts[1]?.uuid);
+  // Claude would not give it back, so the adapter claims neither outcome.
+  expect(settled).toEqual([]);
   expect(await collectUntilTerminal(turn)).toContainEqual(
     expect.objectContaining({ type: "turn_canceled" }),
   );
@@ -394,13 +425,21 @@ test("interrupt still stops the turn when Claude has already dequeued the steer"
 });
 
 test("a steer Claude has already read is no longer discardable on interrupt", async () => {
-  const { session, query, turn } = await startSteeredTurn("queued-steer-completed-session");
+  const { session, query, turn, settled } = await startSteeredTurn(
+    "queued-steer-completed-session",
+  );
 
   query()?.emit(buildCommandLifecycle(query()?.prompts[0]?.uuid, "started"));
   query()?.emit(buildCommandLifecycle(query()?.prompts[1]?.uuid, "completed"));
   // Frames are translated in order, so the marker landing proves the lifecycle frame was read.
   query()?.emit({ type: "assistant", message: { content: "STEER_READ" } });
   await consumeUntil(turn, (event) => collectAssistantText([event]).includes("STEER_READ"));
+  expect(settled).toEqual(["started"]);
+  // A cancel after it was read changes nothing: a second report would send the message twice.
+  query()?.emit(buildCommandLifecycle(query()?.prompts[1]?.uuid, "cancelled"));
+  query()?.emit({ type: "assistant", message: { content: "LATE_CANCEL" } });
+  await consumeUntil(turn, (event) => collectAssistantText([event]).includes("LATE_CANCEL"));
+  expect(settled).toEqual(["started"]);
 
   await session.interrupt();
   await waitFor(() => query()?.interrupt.mock.calls.length === 1);
@@ -411,13 +450,16 @@ test("a steer Claude has already read is no longer discardable on interrupt", as
 });
 
 test("a steer Claude cancelled is no longer withdrawn on interrupt", async () => {
-  const { session, query, turn } = await startSteeredTurn("queued-steer-cancelled-session");
+  const { session, query, turn, settled } = await startSteeredTurn(
+    "queued-steer-cancelled-session",
+  );
 
   query()?.emit(buildCommandLifecycle(query()?.prompts[0]?.uuid, "started"));
   // "cancelled" is terminal: API errors, interrupts and "now" pre-emption all end a message.
   query()?.emit(buildCommandLifecycle(query()?.prompts[1]?.uuid, "cancelled"));
   query()?.emit({ type: "assistant", message: { content: "STEER_CANCELLED" } });
   await consumeUntil(turn, (event) => collectAssistantText([event]).includes("STEER_CANCELLED"));
+  expect(settled).toEqual(["withdrawn"]);
 
   await session.interrupt();
   await waitFor(() => query()?.interrupt.mock.calls.length === 1);

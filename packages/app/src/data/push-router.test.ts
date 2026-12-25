@@ -21,6 +21,7 @@ import {
   checkoutDiffPushRoute,
   invalidateServerDataQueriesAfterReconnect,
   mountServerDataPushRouter,
+  refetchAfterPush,
   workspaceTerminalsPushRoute,
 } from "@/data/push-router";
 
@@ -1225,6 +1226,28 @@ describe("server data push router", () => {
     } finally {
       unsubscribeMounted();
       unmount();
+      queryClient.clear();
+    }
+  });
+
+  it("asks again when something changed while the first answer was still on its way", async () => {
+    const queryClient = new QueryClient();
+    const answers: ((state: string) => void)[] = [];
+    const observer = new QueryObserver(queryClient, {
+      queryKey: ["graph-runs", "server-1", "list"],
+      queryFn: () => new Promise<string>((resolve) => answers.push(resolve)),
+    });
+    const unsubscribe = observer.subscribe(() => undefined);
+    try {
+      refetchAfterPush(queryClient, ["graph-runs", "server-1"]);
+      refetchAfterPush(queryClient, ["graph-runs", "server-1"]);
+      answers[0]!("working");
+      await expect.poll(() => answers.length).toBe(2);
+      answers[1]!("ended");
+      await expect.poll(() => observer.getCurrentResult().data).toBe("ended");
+      expect(answers).toHaveLength(2);
+    } finally {
+      unsubscribe();
       queryClient.clear();
     }
   });

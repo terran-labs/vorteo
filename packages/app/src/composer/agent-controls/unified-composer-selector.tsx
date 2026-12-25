@@ -68,6 +68,7 @@ import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import { useSessionStore } from "@/stores/session-store";
 import { getAgentFeatureIcon } from "@/agent-controls/icons";
+import type { AgentModeEntry } from "./delete-check-entry";
 import { formatAgentModeLabel } from "@/agent-controls/labels";
 import { groupHoverStyle, hoverGroup, hoverStyle } from "@/styles/hover";
 import type { ProviderSelectorProvider } from "@/provider-selection/provider-selection";
@@ -880,7 +881,7 @@ const ModeOptionRow = memo(function ModeOptionRow({
   selected,
   onSelect,
 }: {
-  mode: AgentMode;
+  mode: AgentModeEntry;
   selected: boolean;
   onSelect: (modeId: string) => void;
 }) {
@@ -905,9 +906,14 @@ const ModeOptionRow = memo(function ModeOptionRow({
     >
       <View style={styles.inlineOptionLeft}>
         {visual ? <ThemedModeGlyphIcon visual={visual} size={14} /> : null}
-        <Text style={[styles.inlineOptionText, selected && styles.inlineOptionTextSelected]}>
-          {formatAgentModeLabel(mode)}
-        </Text>
+        <View style={styles.inlineOptionTexts}>
+          <Text style={[styles.inlineOptionText, selected && styles.inlineOptionTextSelected]}>
+            {formatAgentModeLabel(mode)}
+          </Text>
+          {mode.showDescription ? (
+            <Text style={styles.inlineOptionDescription}>{mode.description}</Text>
+          ) : null}
+        </View>
       </View>
       {selected ? <SuccessCheck size={14} /> : null}
     </PressHighlight>
@@ -1615,6 +1621,9 @@ function usePopoverState(input: {
   const [fittedPlacement, setFittedPlacement] = useState<ComboboxDesktopPlacement>(
     desktopPlacement === "fit" ? "top-start" : desktopPlacement,
   );
+  // The picker waits until its side is known. Changing sides once it is on screen makes it jump,
+  // and in a short window its height flickers between the room on the two sides.
+  const [sideKnown, setSideKnown] = useState(false);
 
   const setOpen = useCallback(
     (next: boolean) => {
@@ -1631,7 +1640,7 @@ function usePopoverState(input: {
     [hasProfiles, isProfileMode, onDropdownClose, onOpenRequestHandled, openRequested],
   );
 
-  const wasOpenRef = useRef(open);
+  const wasOpenRef = useRef(false);
   useEffect(() => {
     if (open && !wasOpenRef.current) {
       setActiveTab(isProfileMode && hasProfiles ? "profiles" : "manual");
@@ -1639,11 +1648,17 @@ function usePopoverState(input: {
       setModelSearch("");
       if (desktopPlacement === "fit" && anchorRef.current) {
         anchorRef.current.measureInWindow((_x, y, _w, h) => {
+          if (!wasOpenRef.current) return;
           const fitted = computeFittedPopover(y, h, windowHeight);
           setFittedPlacement(fitted.placement);
           setFittedHeight(fitted.height);
+          setSideKnown(true);
         });
+      } else {
+        setSideKnown(true);
       }
+    } else if (!open) {
+      setSideKnown(false);
     }
     wasOpenRef.current = open;
   }, [anchorRef, desktopPlacement, hasProfiles, isProfileMode, open, windowHeight]);
@@ -1652,23 +1667,11 @@ function usePopoverState(input: {
     if (!panelActive && openedHere) setOpenedHere(false);
   }, [openedHere, panelActive]);
 
-  const handleOpenPress = useCallback(() => {
-    if (open) {
-      setOpen(false);
-      return;
-    }
-    setOpen(true);
-    if (desktopPlacement === "fit" && anchorRef.current) {
-      anchorRef.current.measureInWindow((_x, y, _w, h) => {
-        const fitted = computeFittedPopover(y, h, windowHeight);
-        setFittedPlacement(fitted.placement);
-        setFittedHeight(fitted.height);
-      });
-    }
-  }, [anchorRef, desktopPlacement, open, setOpen, windowHeight]);
+  const handleOpenPress = useCallback(() => setOpen(!open), [open, setOpen]);
 
   return {
     open,
+    shown: open && sideKnown,
     setOpen,
     activeTab,
     setActiveTab,
@@ -2102,7 +2105,7 @@ function UnifiedSelectorPopover(props: {
       options={EMPTY_OPTIONS}
       value={summary.canonicalId ?? ""}
       onSelect={NOOP_SELECT}
-      open={popover.open}
+      open={popover.shown}
       onOpenChange={popover.setOpen}
       anchorRef={anchorRef}
       title=""
@@ -2861,6 +2864,14 @@ const styles = StyleSheet.create((theme) => ({
     fontSize: theme.fontSize.sm,
     color: theme.colors.foreground,
     flexShrink: 1,
+  },
+  inlineOptionTexts: {
+    flexShrink: 1,
+    gap: 2,
+  },
+  inlineOptionDescription: {
+    fontSize: theme.fontSize.sm,
+    color: theme.colors.foregroundMuted,
   },
   inlineOptionTextSelected: {
     fontWeight: theme.fontWeight.semibold,

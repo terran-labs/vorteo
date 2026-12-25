@@ -3,7 +3,7 @@ import { QueryClientContext, type Query, type QueryClient } from "@tanstack/reac
 
 /**
  * Health rows that do not come from the installation state: provider accounts, the primary
- * connection and app updates. The System Health list computes them from the settings queries and
+ * connection, slow shells and app updates. The System Health list computes them from the settings queries and
  * publishes their ids here; the sidebar's "System needs attention" button adds them to the
  * installation rows it already reads. The button subscribes to no provider or settings query of
  * its own, so the main app sidebar adds no fetching or polling.
@@ -22,6 +22,7 @@ const SOURCE_ROOTS = new Set([
   "providerUsage",
   "daemon-config",
   "vorton-update",
+  "shell-start",
 ]);
 
 let extras: readonly string[] = [];

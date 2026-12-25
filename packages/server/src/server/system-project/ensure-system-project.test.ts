@@ -110,6 +110,7 @@ describe("startup seeding", () => {
       adopted: [],
       retitled: [],
       retired: [],
+      leftToFactory: [],
       absorbed: [],
       archivedProjects: [],
     });
@@ -747,5 +748,50 @@ describe("Vorteo :: Builds role", () => {
     expect(
       (await workspaces.list()).filter((w) => w.title === "Vorteo :: Builds" && !w.archivedAt),
     ).toHaveLength(1);
+  });
+
+  test("leaves a Builds workspace that Factory owns alone and finishes setup", async () => {
+    // A Host where Factory ran Builds in the System project before the standing role existed,
+    // beside an ordinary workspace that happens to carry the role's title.
+    const first = await ensure("host");
+    const { systemMembership: _dropped, ...preUpgrade } = await buildsWorkspace();
+    await workspaces.writeSystemWorkspace({ ...preUpgrade, title: "Vorteo System :: Builds" });
+    const installationId = `project-factory:${first.projectId}`;
+    const factoryBuilds = await workspaces.setProjectFactoryMember(
+      preUpgrade.workspaceId,
+      { installationId, projectId: first.projectId, serverId: "srv_test", role: "builds" },
+      installationId,
+    );
+    const lookalike = createPersistedWorkspaceRecord({
+      workspaceId: "wks_lookalike0000001",
+      projectId: first.projectId,
+      cwd: path.join(home, "lookalike"),
+      kind: "directory",
+      displayName: "lookalike",
+      title: "Vorteo :: Builds",
+      createdAt: T0,
+      updatedAt: T0,
+    });
+    await workspaces.upsert(lookalike);
+    const before = (await workspaces.list()).filter((w) => !w.archivedAt);
+
+    open();
+    const seeded: string[] = [];
+    await seedSystemProjectAtStartup({
+      paseoHome: home,
+      serverId: "srv_test",
+      projectRegistry: projects,
+      workspaceRegistry: workspaces,
+      logger,
+      now: () => T0,
+      enabled: undefined,
+      sharedProviderPreferences: { installation: { environment: "host" } },
+      onSeeded: (environment) => seeded.push(environment),
+    });
+    // Setup finished, so the system agents start; nothing was adopted, created or changed.
+    expect(seeded).toEqual(["host"]);
+    expect(await workspaces.get(preUpgrade.workspaceId)).toEqual(factoryBuilds);
+    expect((await workspaces.list()).filter((w) => !w.archivedAt)).toEqual(before);
+    expect(before).toHaveLength(3);
   });
 });

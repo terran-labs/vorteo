@@ -76,6 +76,21 @@ export function checkGraph(graph: SavedGraph, context: GraphCheckContext): Graph
   const problems: GraphProblem[] = [];
   const maxDepth = context.maxDepth ?? 3;
 
+  /** The ends of each called graph, by the graphs that lead to it. */
+  const endsOfCalled = new Map<string, Set<string>>();
+
+  /**
+   * A graph that many steps call is walked once for each way that leads to it, and its problems
+   * are told at the first of those steps. Walked again for every step, a graph that calls a
+   * second a thousand times, which calls a third as often, would hold up the daemon for minutes.
+   */
+  function inspectCalled(called: SavedGraph, chain: string[], root: string): Set<string> {
+    const way = [...chain, called.id].join("/");
+    const ends = endsOfCalled.get(way) ?? inspect(called, chain, root);
+    endsOfCalled.set(way, ends);
+    return new Set(ends);
+  }
+
   function inspect(current: SavedGraph, ancestors: string[], root: string): Set<string> {
     const chain = [...ancestors, current.id];
     const ends = new Set<string>();
@@ -163,7 +178,7 @@ export function checkGraph(graph: SavedGraph, context: GraphCheckContext): Graph
         report("C9", place, `Saved graph "${doer.graph}" was not found.`);
         return [];
       }
-      const childEnds = inspect(child, chain, `${place}.graph(${child.id})`);
+      const childEnds = inspectCalled(child, chain, `${place}.graph(${child.id})`);
       childEnds.delete(DONE_END);
       // Stopping an inner run does not require an explicit end in its outline.
       childEnds.add("Stopped");

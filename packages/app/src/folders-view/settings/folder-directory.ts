@@ -1,3 +1,4 @@
+import { folderPlacesOf } from "@/folders-view/model/folder-places";
 import type { TreeFolder, TreeState } from "@/folders-view/model/tree-wire";
 
 type FolderPlace = TreeState["folderPlaces"][string];
@@ -43,20 +44,18 @@ export function findProjectAtDirectory(
 }
 
 /**
- * The other folders whose directory is this folder's directory. They show and edit the same
+ * The other folders that have this directory of the folder's too. They show and edit the same
  * settings, so the settings page names them.
  */
 export function foldersSharingDirectory(
-  state: Pick<TreeState, "treeFolders" | "folderPlaces">,
+  state: Pick<TreeState, "treeFolders" | "folderPlaces" | "folderPlacesByServer">,
   folderId: string,
+  place: FolderPlace,
 ): TreeFolder[] {
-  const place = Object.hasOwn(state.folderPlaces, folderId) ? state.folderPlaces[folderId] : null;
-  if (!place) return [];
-  const sharing: TreeFolder[] = [];
-  for (const [otherId, otherPlace] of Object.entries(state.folderPlaces)) {
-    if (otherId === folderId || !isSameDirectory(place, otherPlace)) continue;
-    const folder = Object.hasOwn(state.treeFolders, otherId) ? state.treeFolders[otherId] : null;
-    if (folder) sharing.push(folder);
-  }
+  const sharing = Object.values(state.treeFolders).filter(
+    (folder) =>
+      folder.id !== folderId &&
+      folderPlacesOf(state, folder.id).some((other) => isSameDirectory(place, other)),
+  );
   return sharing.sort((left, right) => left.name.localeCompare(right.name));
 }

@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import { localInstallationProvider } from "@getpaseo/protocol/installation-settings";
 import type { MutableDaemonConfig, ProviderUsage } from "@getpaseo/protocol/messages";
 import type { ProviderOverride } from "@getpaseo/protocol/provider-config";
-import { isKeptReading } from "../../../services/quota-fetcher/last-good-readings.js";
+import { isKeptReading } from "../../../services/quota-fetcher/kept-reading.js";
 import type { ProviderUsageListResult } from "../../../services/quota-fetcher/service.js";
 import { safeProviderType } from "../../system-project/launch-selection.js";
 import { usageForLaunchModel } from "../account-pool/model-windows.js";

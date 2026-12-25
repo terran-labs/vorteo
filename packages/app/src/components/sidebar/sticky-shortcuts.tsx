@@ -10,6 +10,7 @@ import {
   MessageCircleQuestion,
   MessagesSquare,
   Pin,
+  Workflow,
   type LucideIcon,
 } from "lucide-react-native";
 import { useCallback, useMemo } from "react";
@@ -20,6 +21,7 @@ import { useBuildQueueLink } from "@/build-queue/sidebar-row";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { isWeb } from "@/constants/platform";
+import { useGraphsLink } from "@/graph-flows/sidebar-row";
 import { showThreadSection, type ThreadSection } from "@/stores/sidebar-view-store";
 import { builtinSidebarNavLabelKey } from "@/sidebar-nav/model";
 import { hoverStyle } from "@/styles/hover";
@@ -55,11 +57,13 @@ const THREAD_SECTION_ICONS: Record<ThreadSection, LucideIcon> = {
   all: MessagesSquare,
 };
 const THREAD_SECTIONS: readonly ThreadSection[] = ["active", "all"];
+const GRAPHS_ICON = Workflow;
 const BUILD_QUEUE_ICON = ChartGantt;
 const FACTORY_ICON = Factory;
 const THEMED_ICONS = new Map(
   [
     ...Object.values(PAGE_ICONS),
+    GRAPHS_ICON,
     BUILD_QUEUE_ICON,
     FACTORY_ICON,
     ...Object.values(SECTION_ICONS),
@@ -149,6 +153,21 @@ function PageShortcut({ page, toTop }: { page: SidebarPageId; toTop: () => void 
       selected={selected}
       onPress={open}
       testID={`sidebar-shortcut-${page}`}
+    />
+  );
+}
+
+/** The Graphs icon, here only while its row is. */
+function GraphsShortcut({ toTop }: { toTop: () => void }) {
+  const { shown, selected, title, open } = useGraphsLink({ onBeforeNavigate: toTop });
+  if (!shown) return null;
+  return (
+    <ShortcutButton
+      icon={GRAPHS_ICON}
+      label={title}
+      selected={selected}
+      onPress={open}
+      testID="sidebar-shortcut-graphs"
     />
   );
 }
@@ -248,6 +267,7 @@ export function useHasStickyShortcuts(): boolean {
  * sidebar.
  * It overlays the top of the list once the last of them has scrolled out of view, so nothing
  * shifts when it appears. Each icon returns the list to its top, then opens its page or section.
+ * Icons a narrow sidebar has no room for go on to another line.
  */
 export function SidebarStickyShortcuts() {
   const pastTopBlock = useSidebarScrollTop((state) => state.pastTopBlock);
@@ -260,6 +280,7 @@ export function SidebarStickyShortcuts() {
       {items.pages.map((page) => (
         <PageShortcut key={page} page={page} toTop={toTop} />
       ))}
+      <GraphsShortcut toTop={toTop} />
       <BuildQueueShortcut toTop={toTop} />
       <AllFactoriesShortcut toTop={toTop} />
       {items.sections.map((kind) => (
@@ -280,6 +301,7 @@ const styles = StyleSheet.create((theme) => ({
     right: 0,
     zIndex: 2,
     flexDirection: "row",
+    flexWrap: "wrap",
     alignItems: "center",
     gap: theme.spacing[1],
     paddingBottom: theme.spacing[1],

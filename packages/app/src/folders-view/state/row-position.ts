@@ -24,17 +24,27 @@ export function drawnRowTop(key: string): number | null {
   return box.height > 0 && box.top >= view.top && box.bottom <= view.bottom ? box.top : null;
 }
 
-/** The thread's row in the Pinned section shows, as when it was pressed there. Web only. */
+/**
+ * The thread's row in the Pinned section shows, as when it was pressed there: neither folded nor
+ * scrolled away, also not in Pinned's own box. Web only.
+ */
 function showsAmongPins(key: string, scroller: HTMLElement): boolean {
   const threadId = parseTreeThreadEntry(key)?.threadId;
   if (threadId === undefined) return false;
-  const box = scroller
-    .querySelector(
-      `[data-testid="global-pinned-list"] [data-testid="sidebar-workspace-thread-${CSS.escape(threadId)}"]`,
-    )
-    ?.getBoundingClientRect();
-  const view = scroller.getBoundingClientRect();
-  return !!box && box.height > 0 && box.top >= view.top && box.bottom <= view.bottom;
+  const pin = scroller.querySelector<HTMLElement>(
+    `[data-testid="global-pinned-list"] [data-testid="sidebar-workspace-thread-${CSS.escape(threadId)}"]`,
+  );
+  if (pin === null) return false;
+  const box = pin.getBoundingClientRect();
+  const middle = (box.top + box.bottom) / 2;
+  for (let around = pin.parentElement; around !== null; around = around.parentElement) {
+    if (around === scroller || getComputedStyle(around).overflowY !== "visible") {
+      const view = around.getBoundingClientRect();
+      if (middle <= view.top || middle >= view.bottom) return false;
+    }
+    if (around === scroller) return true;
+  }
+  return false;
 }
 
 /**
@@ -55,6 +65,17 @@ export function showDrawnRow({ key, top }: RowToShow, animated: boolean): (() =>
   return bringRowIntoView(row, scroller, animated);
 }
 
+/** What stays over the top of a scrolled list: the desktop sidebar's icons, the phone's heading. */
+const LIST_COVER =
+  '[data-testid="sidebar-sticky-shortcuts"], [data-testid="thread-section-sticky"]';
+
+/** Where a scroller's rows begin to show: its top, or below what covers that. */
+function firstClearEdge(view: DOMRect): number {
+  const cover = document.querySelector(LIST_COVER)?.getBoundingClientRect();
+  const covers = cover !== undefined && cover.left < view.right && cover.right > view.left;
+  return covers ? Math.max(view.top, cover.bottom) : view.top;
+}
+
 /**
  * Scrolls just far enough to show a row with one more row's height beside it; a row that already
  * shows leaves the list still. Returns the cancel of a running scroll. Web only.
@@ -67,9 +88,10 @@ export function bringRowIntoView(
   const view = scroller.getBoundingClientRect();
   const scale = view.height / scroller.offsetHeight || 1;
   const box = row.getBoundingClientRect();
-  const room = Math.min(box.height, view.height / 3);
+  const top = firstClearEdge(view);
+  const room = Math.min(box.height, (view.bottom - top) / 3);
   let distance = 0;
-  if (box.top < view.top) distance = box.top - view.top - room;
+  if (box.top < top) distance = box.top - top - room;
   else if (box.bottom > view.bottom) distance = box.bottom - view.bottom + room;
   if (distance === 0) return null;
   const furthest = scroller.scrollHeight - scroller.clientHeight;
@@ -98,6 +120,10 @@ export function showListedRowOnPage(key: string, list: HTMLElement): boolean | n
   const box = row?.getBoundingClientRect();
   if (row === undefined || box === undefined || box.height === 0) return false;
   const view = scroller.getBoundingClientRect();
-  if (box.top < view.top || box.bottom > view.bottom) row.scrollIntoView({ block: "center" });
+  const top = firstClearEdge(view);
+  if (box.top < top || box.bottom > view.bottom) {
+    const scale = view.height / scroller.offsetHeight || 1;
+    scroller.scrollTop += (box.top + box.bottom - top - view.bottom) / 2 / scale;
+  }
   return true;
 }

@@ -4,9 +4,9 @@ import { z } from "zod";
 import { ProviderUsageSchema } from "@getpaseo/protocol/messages";
 import { writeJsonFileAtomic } from "../../server/atomic-file.js";
 import type { ProviderUsage } from "../../server/messages.js";
+import { KEPT_READING_DETAIL } from "./kept-reading.js";
 
-/** Marks a reading handed out again because the check after it failed. */
-export const KEPT_READING_DETAIL = "usage-check-failed";
+export { isKeptReading, KEPT_READING_DETAIL } from "./kept-reading.js";
 
 /**
  * How old a last good reading may be and still stand in for a failed check. The same half hour
@@ -15,11 +15,6 @@ export const KEPT_READING_DETAIL = "usage-check-failed";
  * minutes would end before the second retry. Past it the failure is reported as before.
  */
 export const KEPT_READING_MAX_AGE_MS = 30 * 60_000;
-
-/** The reading says a check failed and an earlier reading stands in for it. */
-export function isKeptReading(reading: Pick<ProviderUsage, "details">): boolean {
-  return reading.details?.some(({ id }) => id === KEPT_READING_DETAIL) ?? false;
-}
 
 const StoredSchema = z.object({ version: z.literal(1), readings: z.array(ProviderUsageSchema) });
 

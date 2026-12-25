@@ -15,6 +15,27 @@ See [agent targets and deferred opens](expo-router.md#agent-targets) for route
 ownership and workspace recovery. Notification generation, presence, and push
 eligibility remain daemon concerns.
 
+## Who is told about a new question
+
+The Host pushes a new question to every subscribed browser unless the asking
+thread is on the owner's screen on any connected device
+(`isThreadOnOwnerScreen` in `websocket-server.ts`). On screen means that the app
+is visible and has input focus, that thread is the focused one, and the device
+was used within `PRESENCE_THRESHOLD_MS`. The app open on another thread does not
+count. Finished and permission notices follow a different rule,
+`computeNotificationPlan`.
+
+The Host times that window on its own clock, from the last heartbeat that showed
+new use: a last-used time that moved by more than a second, or another focused
+thread. A heartbeat that only repeats the last one is not use, and neither is the
+first one on a connection, so a reconnecting device that nobody touches holds
+nothing back. An app too old to send `windowFocused` counts as focused.
+
+Known limit: the app reads `document.hasFocus()`, which is false while the desktop
+app's built-in browser (a `<webview>`) has the focus. A question in the thread beside
+it then notifies, although the owner is in Vorteo. Closing that needs the desktop main
+process to report its window's focus.
+
 ## Native delivery
 
 Keep the router instance at module scope. Android's `singleTask` Activity can

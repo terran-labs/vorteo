@@ -537,6 +537,7 @@ function ConnectionsSection({
       </View>
       {showingAll ? (
         <AdaptiveModalSheet
+          compactFullScreen
           testID="provider-all-connections-sheet"
           visible
           onClose={closeAll}
@@ -990,6 +991,7 @@ function ConnectionSignInSheet({
   if (!login) return null;
   return (
     <AdaptiveModalSheet
+      compactFullScreen
       testID="provider-connection-sign-in-sheet"
       visible
       onClose={onClose}
@@ -1294,6 +1296,7 @@ function AddConnectionSheet({
   const header = useMemo(() => ({ title: "Add connection" }), []);
   return (
     <AdaptiveModalSheet
+      compactFullScreen
       testID="provider-add-connection-sheet"
       visible={visible}
       onClose={onClose}
@@ -1363,7 +1366,13 @@ function ApiKeysSheet({
     [environments],
   );
   return (
-    <AdaptiveModalSheet testID="provider-keys-sheet" visible onClose={onClose} header={header}>
+    <AdaptiveModalSheet
+      compactFullScreen
+      testID="provider-keys-sheet"
+      visible
+      onClose={onClose}
+      header={header}
+    >
       <Text style={settingsStyles.rowHint}>
         Save a key once. Vorteo stores it on Host. Saved values are never shown again.
       </Text>
@@ -1538,7 +1547,13 @@ function EnvironmentAccessSheet({
   const provider = primaryDefinition(account, environments);
   const header = useMemo(() => ({ title: `${account.name}: environment access` }), [account.name]);
   return (
-    <AdaptiveModalSheet testID="provider-manage-sheet" visible onClose={onClose} header={header}>
+    <AdaptiveModalSheet
+      compactFullScreen
+      testID="provider-manage-sheet"
+      visible
+      onClose={onClose}
+      header={header}
+    >
       <Text style={settingsStyles.rowHint}>
         Connections are shared by every environment. Turn one off here only when an environment must
         not use it.

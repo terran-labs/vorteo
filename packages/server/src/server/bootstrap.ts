@@ -16,8 +16,10 @@ import { loadPersistedConfig } from "./persisted-config.js";
 import { isRestartHoldError, RestartHoldError } from "./agent/restart-hold.js";
 import { createProseQuestionExtractor } from "./agent/questions/prose-extractor.js";
 import { readQuestionExtractionFile } from "./agent/questions/extraction-file.js";
-import { readBypassApprovalsFile } from "./agent/providers/claude/bypass-approvals.js";
+import { readBypassApprovalsFile } from "./agent/bypass-approvals.js";
+import { loadQuestionReminderSetting } from "./agent/questions/reminder.js";
 import { BlockedTaskReviewService } from "./agent/task-checklist/review-service.js";
+import { QuestionDefaultTimes } from "./agent/questions/default-time.js";
 import { ChecklistWakeService } from "./agent/task-checklist/wake-service.js";
 import { AccountQuotaGate } from "./agent/usage-limit/account-quota-gate.js";
 import { SignedOutAccounts, SignedOutAlerts } from "./agent/sign-in/signed-out-accounts.js";
@@ -928,10 +930,18 @@ export async function createPaseoDaemon(
     questionExtraction: await readQuestionExtractionFile(config.paseoHome, (message) =>
       logger.warn(message),
     ),
-    // Kept outside config.json; see providers/claude/bypass-approvals.ts.
+    // Kept outside config.json; see agent/bypass-approvals.ts.
     bypassApprovals: await readBypassApprovalsFile(config.paseoHome, (message) =>
       logger.warn(message),
     ),
+    // Kept outside config.json; see questions/reminder.ts.
+    questionReminder: {
+      enabled: (
+        await loadQuestionReminderSetting(config.paseoHome, Date.now(), (message) =>
+          logger.warn(message),
+        )
+      ).enabled,
+    },
   };
   const speechService = createSpeechService({
     logger,
@@ -2474,6 +2484,10 @@ export async function createPaseoDaemon(
   notifyScheduleQuotaRecovered = (provider) => scheduleService.notifyQuotaRecovered(provider);
   let checklistMonitoring = false;
   const checklistReady = () => checklistMonitoring && !agentManager.isRestartDraining();
+  const captureFactoryAuthority = async () => {
+    if (!projectFactoryService) throw new Error("Factory pause authority is unavailable");
+    return projectFactoryService.captureWakeAuthority();
+  };
   const checklistWakes = new ChecklistWakeService({
     agentManager,
     agentStorage,
@@ -2496,14 +2510,18 @@ export async function createPaseoDaemon(
         };
       },
     },
-    captureFactoryAuthority: async () => {
-      if (!projectFactoryService) throw new Error("Factory pause authority is unavailable");
-      return projectFactoryService.captureWakeAuthority();
-    },
+    captureFactoryAuthority,
   });
   agentManager.setChecklistWakeConditionsReadiness(checklistReady);
   const monitorAvailable = checklistWakes.isMonitoring.bind(checklistWakes);
   agentManager.setChecklistWakeMonitorAvailability(monitorAvailable);
+  const questionDefaultTimes = new QuestionDefaultTimes({
+    agentManager,
+    agentStorage,
+    logger,
+    serverId,
+    captureFactoryAuthority,
+  });
   const blockedTaskReviews = new BlockedTaskReviewService({
     monitorAvailable,
     agentManager,
@@ -3040,6 +3058,22 @@ export async function createPaseoDaemon(
   agentManager.setCreatorWatchProbe((creatorAgentId, childAgentId) =>
     finishSubscriptions.isWatchedBy(creatorAgentId, childAgentId),
   );
+  agentManager.setParentWatches({
+    remove: (childAgentId) => finishSubscriptions.removeParentOwned(childAgentId),
+    // The record a create registers for its child, so it ends again if the thread is detached.
+    restore: async (callerAgentId, childAgentId) => {
+      // A watch the parent asked for itself, or one holding an outcome for it, is left as it is.
+      if (finishSubscriptions.holdsWatch(callerAgentId, childAgentId)) return;
+      await finishSubscriptions.register({
+        callerAgentId,
+        childAgentId,
+        requireParentOwnership: true,
+        // No notice is marked as sent: a detach removed the watch that would have reported a
+        // thread that finished meanwhile, so the parent hears once that it is at rest. The cost
+        // is an occasional repeat for a thread it was already told about.
+      });
+    },
+  });
 
   const idleRuntimeCleanup = createIdleRuntimeCleanup({
     enabled: daemonConfigStore.get().idleRuntimeCleanup !== false,
@@ -3389,6 +3423,7 @@ export async function createPaseoDaemon(
                   readAccountOrderStatus(accountOrderTurns, model),
                 // The owner's app launches route through the session's own create path.
                 readProfileRouteFacts: createAgentCommandDependencies.readProfileRouteFacts,
+                graphRuns,
                 onAccountConnected: (providerId) =>
                   signedOutAccounts.confirmSignedIn(providerId, "sign-in"),
                 resetCredits,
@@ -3626,6 +3661,7 @@ export async function createPaseoDaemon(
       scriptHealthMonitor.start();
       if (!dashboardStopRequested) dashboard.start();
       blockedTaskReviews.start();
+      questionDefaultTimes.start();
       usageLimitResumes.start();
       // After listening, so the first system agents never delay startup.
       void systemSeeded.then(activateSystemAgents);
@@ -3635,6 +3671,7 @@ export async function createPaseoDaemon(
       checklistWakes.stop();
       await closeGraphRuns();
       blockedTaskReviews.stop();
+      questionDefaultTimes.stop();
       usageLimitResumes.stop();
       idleSessionRelease.stop();
       localCredential = null;
@@ -3698,6 +3735,7 @@ export async function createPaseoDaemon(
     checklistWakes.stop();
     await closeGraphRuns();
     blockedTaskReviews.stop();
+    questionDefaultTimes.stop();
     usageLimitResumes.stop();
     quotaPreflight.stop();
     // Close ingress before waiting for metadata processes or other teardown.

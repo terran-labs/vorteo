@@ -352,6 +352,7 @@ type ScheduleAgentManager = Pick<
       | "usageLimitedUntil"
       | "resolveProviderType"
       | "accountOrderWouldHold"
+      | "isManuallyStopped"
       | "queueOwnerMessage"
       | "noteHeldRefusal"
     >
@@ -607,6 +608,7 @@ export class ScheduleService {
       prompt: fields.prompt,
       cadence: input.cadence,
       target: fields.target,
+      ...(input.createdByAgentId ? { createdByAgentId: input.createdByAgentId } : {}),
       status: "active",
       createdAt: now.toISOString(),
       updatedAt: now.toISOString(),
@@ -653,19 +655,20 @@ export class ScheduleService {
         const cadence = mergeScheduleCadenceTimezone(current.cadence, input.cadence);
         const runOnCreate = input.runOnCreate ?? cadence.type === "every";
         const nextRunAt = runOnCreate ? now : computeNextRunAt(cadence, now);
-        return {
+        return clearAdmissionHold({
           ...current,
           name,
           prompt,
           cadence,
           target: inputTarget,
+          ...(input.createdByAgentId ? { createdByAgentId: input.createdByAgentId } : {}),
           status: "active",
           pausedAt: null,
           nextRunAt: nextRunAt.toISOString(),
           expiresAt: input.expiresAt ?? null,
           maxRuns: normalizeMaxRuns(input.maxRuns),
           updatedAt: now.toISOString(),
-        };
+        });
       },
     });
   }
@@ -693,7 +696,7 @@ export class ScheduleService {
         return schedule;
       }
       const now = this.now();
-      return clearAccountQuotaHold({
+      return clearAdmissionHold({
         ...schedule,
         status: "paused" as const,
         nextRunAt: null,
@@ -714,7 +717,7 @@ export class ScheduleService {
         return schedule;
       }
       const now = this.now();
-      return clearAccountQuotaHold({
+      return clearAdmissionHold({
         ...schedule,
         status: "active" as const,
         pausedAt: null,
@@ -761,7 +764,7 @@ export class ScheduleService {
         validateScheduleCadence(cadence);
         const nextRunAt =
           updated.status === "active" ? computeNextRunAt(cadence, now).toISOString() : null;
-        updated = clearAccountQuotaHold({ ...updated, cadence, nextRunAt });
+        updated = clearAdmissionHold({ ...updated, cadence, nextRunAt });
       }
 
       if (input.newAgentConfig !== undefined) {
@@ -780,7 +783,7 @@ export class ScheduleService {
             "Reconcile the protected execution before changing its account or configuration.",
           );
         }
-        updated = clearAccountQuotaHold({
+        updated = clearAdmissionHold({
           ...updated,
           target: patchedTarget,
         });
@@ -1179,7 +1182,11 @@ export class ScheduleService {
       await this.runPreparedSchedule(prepared);
       return;
     }
-    if (!manual && !(await this.admitQuotaAndQueueCatchUp(schedule, now))) {
+    if (
+      !manual &&
+      ((await this.holdForStoppedThread(schedule, now)) ||
+        !(await this.admitQuotaAndQueueCatchUp(schedule, now)))
+    ) {
       return;
     }
     await this.runPreparedSchedule({
@@ -1569,6 +1576,21 @@ export class ScheduleService {
     return quotaModelForThread(thread, this.agentManager.resolveProviderType?.(thread.provider));
   }
 
+  /**
+   * A Stop pauses what the thread set for itself, using up nothing, until the Stop ends.
+   * A schedule anyone else set on the thread still runs.
+   */
+  private async holdForStoppedThread(schedule: StoredSchedule, now: Date): Promise<boolean> {
+    const { target, createdByAgentId } = schedule;
+    if (target.type !== "agent" || createdByAgentId !== target.agentId) return false;
+    const record = await this.agentStorage.get(target.agentId);
+    // An archived or deleted target goes on to executeSchedule, which completes its schedules.
+    if (!record || record.archivedAt || !this.agentManager.isManuallyStopped?.(record))
+      return false;
+    await this.holdDueSchedule(schedule, now, THREAD_STOPPED_HOLD_REASON);
+    return true;
+  }
+
   private async admitQuotaAndQueueCatchUp(schedule: StoredSchedule, now: Date): Promise<boolean> {
     let provider: string | null = null;
     let model: string | null = null;
@@ -1594,14 +1616,14 @@ export class ScheduleService {
 
     const quota = await this.checkScheduleAccountQuota(provider, model);
     if (!quota.allowed) {
-      await this.holdForAccount(schedule, now, "account_quota_exhausted");
+      await this.holdDueSchedule(schedule, now, "account_quota_exhausted");
       return false;
     }
     // The owner's account order holds turns on the thread's account (it would bill paid usage):
     // the schedule is held like an exhausted account, uses up nothing, and runs once the order
     // admits it.
     if (targetAgentId && this.agentManager.accountOrderWouldHold?.(targetAgentId, targetRecord)) {
-      await this.holdForAccount(schedule, now, ACCOUNT_ORDER_HOLD_REASON);
+      await this.holdDueSchedule(schedule, now, ACCOUNT_ORDER_HOLD_REASON);
       return false;
     }
 
@@ -1678,7 +1700,11 @@ export class ScheduleService {
   }
 
   /** Holds a schedule before it opens a run, rechecked after the usual interval. */
-  private async holdForAccount(schedule: StoredSchedule, now: Date, reason: string): Promise<void> {
+  private async holdDueSchedule(
+    schedule: StoredSchedule,
+    now: Date,
+    reason: string,
+  ): Promise<void> {
     this.quotaHoldRecheckAt.set(schedule.id, this.now().getTime() + SCHEDULE_QUOTA_HOLD_RECHECK_MS);
     if (schedule.quotaState?.state === "held" && schedule.quotaState.reason === reason) return;
     await this.store.update(schedule.id, (current) => ({
@@ -1912,15 +1938,21 @@ function formatScheduleProviderModel(
 /** A schedule held because the owner's account order holds turns on its thread's account. */
 const ACCOUNT_ORDER_HOLD_REASON = "account_order_hold";
 
+/** A check-in held because the owner stopped the thread that set it for itself. */
+const THREAD_STOPPED_HOLD_REASON = "thread_stopped";
+
+/** Holds placed before a run opens. Pausing, resuming or rescheduling clears them. */
+const ADMISSION_HOLD_REASONS = new Set<string | undefined>([
+  "account_quota_exhausted",
+  ACCOUNT_ORDER_HOLD_REASON,
+  THREAD_STOPPED_HOLD_REASON,
+]);
+
 const ACCOUNT_ORDER_HELD_RUN_OUTPUT =
   "Held by the owner's account order: the thread's account would bill paid usage, so this run's prompt waits in the thread's queue and goes out once the order admits it.";
 
-function clearAccountQuotaHold(schedule: StoredSchedule): StoredSchedule {
-  const reason = schedule.quotaState?.reason;
-  if (
-    isProtectedSchedule(schedule) ||
-    (reason !== "account_quota_exhausted" && reason !== ACCOUNT_ORDER_HOLD_REASON)
-  ) {
+function clearAdmissionHold(schedule: StoredSchedule): StoredSchedule {
+  if (isProtectedSchedule(schedule) || !ADMISSION_HOLD_REASONS.has(schedule.quotaState?.reason)) {
     return schedule;
   }
   return { ...schedule, quotaState: undefined };

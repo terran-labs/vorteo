@@ -51,7 +51,7 @@ export function SkillLibraryButton() {
 
 function Library({ onClose }: { onClose: () => void }) {
   return (
-    <AdaptiveModalSheet visible onClose={onClose} header={libraryHeader}>
+    <AdaptiveModalSheet compactFullScreen visible onClose={onClose} header={libraryHeader}>
       <SkillLibraryContent />
     </AdaptiveModalSheet>
   );
@@ -418,7 +418,13 @@ function SkillDetail({
     [skill, change, linkClaude, linkCodex, remove, apply],
   );
   return (
-    <AdaptiveModalSheet visible header={header} onClose={onClose} footer={modalFooter1}>
+    <AdaptiveModalSheet
+      compactFullScreen
+      visible
+      header={header}
+      onClose={onClose}
+      footer={modalFooter1}
+    >
       <View style={styles.content}>
         {locations.length > 1 ? (
           <SettingsSection title="Discovery paths">
@@ -569,7 +575,13 @@ function InstallSkill({
     [change, draft, inspect, apply],
   );
   return (
-    <AdaptiveModalSheet visible header={installHeader} onClose={onClose} footer={modalFooter2}>
+    <AdaptiveModalSheet
+      compactFullScreen
+      visible
+      header={installHeader}
+      onClose={onClose}
+      footer={modalFooter2}
+    >
       <View style={styles.content}>
         <Text style={styles.muted}>
           Install a canonical personal package for this environment. After installation, use Details
@@ -642,7 +654,13 @@ function SkillHistory({
     [change, apply],
   );
   return (
-    <AdaptiveModalSheet visible header={historyHeader} onClose={onClose} footer={modalFooter3}>
+    <AdaptiveModalSheet
+      compactFullScreen
+      visible
+      header={historyHeader}
+      onClose={onClose}
+      footer={modalFooter3}
+    >
       <View style={styles.content}>
         {query.error ? <Text style={styles.error}>{toErrorMessage(query.error)}</Text> : null}
         {query.data?.kind === "audit"

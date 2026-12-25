@@ -9,6 +9,7 @@ export interface HeartbeatPayload {
   lastActivityAt: string;
   appVisible: boolean;
   appVisibilityChangedAt?: string;
+  windowFocused: boolean;
 }
 
 export interface HeartbeatClient {
@@ -22,6 +23,8 @@ export interface ClientActivityTrackerInput {
   initialFocusedAgentId: string | null;
   initialFocusedTerminalId: string | null;
   initialAppVisible: boolean;
+  /** Read for every heartbeat, because focus can move into an embedded page without leaving the app. */
+  isWindowFocused: () => boolean;
   now: () => number;
   onAppResumed?: (awayMs: number) => void;
 }
@@ -57,6 +60,7 @@ export function createClientActivityTracker(
       lastActivityAt: new Date(lastActivityAtMs).toISOString(),
       appVisible,
       appVisibilityChangedAt: new Date(appVisibilityChangedAtMs).toISOString(),
+      windowFocused: input.isWindowFocused(),
     });
   }
 

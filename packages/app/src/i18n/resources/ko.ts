@@ -1,9 +1,15 @@
+import { flowBoard } from "./flow-board/ko";
+import { flowChat } from "./flow-chat/ko";
+import { graphFlows } from "./graph-flows/ko";
 import { previewStatus } from "./preview-status";
 import { en, type TranslationResources } from "./en";
 import { pluginSettings } from "./plugin-settings";
 
 export const ko: TranslationResources = {
   previewStatus: previewStatus.ko,
+  flowBoard,
+  flowChat,
+  graphFlows,
   projectFactory: {
     ...en.projectFactory,
     lean: {
@@ -289,6 +295,21 @@ export const ko: TranslationResources = {
       title: "모드",
       searchPlaceholder: "모드 검색...",
       selectWithValue: "에이전트 모드 선택 ({{value}})",
+    },
+    deleteCheck: {
+      bypass: "묻지 않고 명령을 실행합니다. 위험해 보이는 삭제에서는 멈춥니다.",
+      label: "Bypass, 삭제 확인 없음",
+      description: "폴더 전체나 홈 폴더를 삭제하는 명령까지 모든 명령을 묻지 않고 실행합니다.",
+      disconnected: "이 호스트가 연결되어 있지 않습니다. 연결되면 다시 시도하세요.",
+      confirm: {
+        title: "삭제 확인을 끌까요?",
+        risk: "이 스레드는 모든 명령을 묻지 않고 실행합니다. 홈 폴더를 포함해 폴더 전체를 삭제하는 명령도 포함됩니다. 삭제한 내용은 되돌릴 수 없을 수 있습니다.",
+        questions: "질문, 계획 승인, 항상 묻도록 설정한 명령은 계속 사용자에게 전달됩니다.",
+        scope: "이 스레드만 바뀝니다. 이 스레드가 시작하는 에이전트는 일반 Bypass를 사용합니다.",
+        until:
+          "이 스레드의 모드, 프로필 또는 제공자를 바꿀 때까지 다시 시작한 후에도 확인은 꺼진 상태로 유지됩니다.",
+        action: "삭제 확인 끄기",
+      },
     },
     hints: {
       thinking: "사고 모드",
@@ -1486,6 +1507,13 @@ export const ko: TranslationResources = {
           title: '"{{workspaceName}}"를 보관하시겠습니까?',
           confirm: "보관",
           cancel: "취소",
+          archivedThread: "스레드 {{count}}개가 보관됩니다",
+          archivedThreads: "스레드 {{count}}개가 보관됩니다",
+          threadElsewhere: "그중 {{count}}개는 사이드바의 다른 위치에 있습니다",
+          threadsElsewhere: "그중 {{count}}개는 사이드바의 다른 위치에 있습니다",
+          runningThread: "그중 {{count}}개는 실행 중이며 중지됩니다",
+          runningThreads: "그중 {{count}}개는 실행 중이며 중지됩니다",
+          threadsLoading: "스레드를 아직 불러오는 중입니다. 모두 보관됩니다",
           uncommittedChanges: "커밋되지 않은 변경 사항",
           uncommittedChangesWithDiff: "커밋되지 않은 변경 사항 ({{diffStat}})",
           addedLine: "추가된 줄 {{count}}개",
@@ -1735,8 +1763,72 @@ export const ko: TranslationResources = {
       description: "연결을 확인한 후 다시 시도하세요.",
     },
   },
+  graphRuns: {
+    kind: "그래프 실행",
+    untitled: "그래프 실행",
+    unavailable: "이 호스트는 그래프 실행을 표시하지 않습니다.",
+    missing: "이 실행은 더 이상 이 호스트에 없습니다.",
+    loadFailed: "이 실행을 불러올 수 없습니다",
+    startedAt: "시작 {{time}}",
+    endedAt: "종료 {{time}}",
+    limit: "한도: 토큰 {{tokens}}개. 사용량은 아직 집계하지 않습니다.",
+    damagedTitle: "이 실행의 기록이 손상되었습니다",
+    damagedDescription:
+      "호스트가 이 실행을 이어갈 수 없습니다. 읽을 수 있는 내용은 아래에 있습니다.",
+    openQuestion: "열린 질문",
+    state: {
+      working: "작업 중",
+      needsInput: "입력 필요",
+      paused: "일시 중지됨",
+      stopping: "중지하는 중",
+      damaged: "손상됨",
+      stopped: "중지됨",
+      stoppedByYou: "내가 중지함",
+      stoppedByThread: "시작한 스레드가 중지함",
+      ended: "종료됨",
+      endedWith: "종료됨: {{end}}",
+      failed: "실패함",
+    },
+    step: {
+      notStarted: "시작 전",
+      waitingForRoom: "자리 기다리는 중",
+      done: "완료",
+      doneWith: "완료: {{outcome}}",
+      failedWith: "실패함: {{outcome}}",
+      skipped: "건너뜀",
+    },
+    doer: {
+      you: "나",
+      thread: "스레드: {{name}}",
+      command: "명령: {{name}}",
+      graph: "그래프: {{name}}",
+    },
+    group: {
+      choose: "경로 선택",
+      path: "{{outcome}}인 경우",
+      repeat: "반복",
+      repeatUpTo: "반복, 최대 {{limit}}번",
+      repeatTry: "반복, {{limit}}번 중 {{number}}번째",
+      together: "함께 진행",
+      forEach: "각각: {{name}}",
+      eachOne: "각 항목",
+      end: "끝: {{name}}",
+      taken: "선택된 경로",
+      notTaken: "선택되지 않음",
+    },
+    stop: {
+      action: "중지",
+      title: "{{name}}을(를) 중지할까요?",
+      message: "단계를 진행 중인 스레드도 중지됩니다. 중지한 실행은 다시 시작할 수 없습니다.",
+      confirm: "실행 중지",
+      keep: "계속",
+      failed: "이 실행을 중지할 수 없습니다: {{reason}}",
+      noReason: "호스트가 이유를 알려 주지 않았습니다.",
+    },
+  },
   sidebar: {
     factoryCard: en.sidebar.factoryCard,
+    questions: en.sidebar.questions,
     threadFamily: en.sidebar.threadFamily,
     statusGroupAccessibility: "{{label}} 그룹",
     statusBucket: {
@@ -1831,6 +1923,13 @@ export const ko: TranslationResources = {
     },
     pinned: {
       title: "고정됨",
+    },
+    listHeader: {
+      folders: "폴더",
+      showPinned: "고정됨 표시",
+      hidePinned: "고정됨 숨기기",
+      showStatus: "상태별로 표시",
+      showFolders: "폴더 표시",
     },
     host: {
       noHost: "호스트 없음",
@@ -3985,13 +4084,13 @@ export const ko: TranslationResources = {
           "이 프로젝트는 이 Vorteo 설치를 발전시키기 위한 곳입니다. 설치를 빌드한 체크아웃을 기반으로 하며, Vorteo :: Mechanic처럼 데몬이 관리하는 유지 관리 워크스페이스도 담고 있습니다. 데몬이 다시 만들고 의존하므로 제거하거나 이름을 바꿀 수 없습니다.",
       },
       readFailures: {
-        invalidTitle: "paseo.json을 파싱할 수 없습니다",
+        invalidTitle: "{{file}}을 파싱할 수 없습니다",
         invalidDescription: "디스크의 파일을 수정한 후 다시 로드하세요.",
         missingTitle: "이 호스트에는 이 프로젝트가 없습니다",
         missingSingleHost: "선택한 호스트에 이 프로젝트의 기록이 없습니다.",
-        transportTitle: "paseo.json을 불러올 수 없습니다",
+        transportTitle: "{{file}}을 불러올 수 없습니다",
         transportFallback: "호스트가 응답하지 않았습니다.",
-        failedTitle: "paseo.json을 불러올 수 없습니다",
+        failedTitle: "{{file}}을 불러올 수 없습니다",
         failedDescription: "다시 로드하여 재시도하세요.",
       },
       worktree: {
@@ -4001,7 +4100,7 @@ export const ko: TranslationResources = {
         docsTooltip: "자세한 내용과 이 명령에 사용할 수 있는 환경 변수는 문서를 참조하세요",
         setup: "설정",
         setupAccessibility: "워크트리 설정 명령",
-        uncommittedTitle: "paseo.json 변경 사항을 커밋하세요",
+        uncommittedTitle: "{{file}} 변경 사항을 커밋하세요",
         uncommittedDescription: "새 워크트리는 선택한 기본 브랜치의 설정 스크립트를 사용합니다.",
         teardown: "정리",
         teardownAccessibility: "워크트리 정리 명령",
@@ -4045,8 +4144,8 @@ export const ko: TranslationResources = {
       },
       writeFailures: {
         staleTitle: "디스크에서 구성이 변경되었습니다",
-        staleDescription: "저장하기 전에 다시 로드하여 최신 paseo.json을 가져오세요.",
-        failedTitle: "paseo.json을 저장할 수 없습니다",
+        staleDescription: "저장하기 전에 다시 로드하여 최신 {{file}}을 가져오세요.",
+        failedTitle: "{{file}}을 저장할 수 없습니다",
         failedDescription: "다시 시도하거나 디스크에서 최신 버전을 다시 로드하세요.",
       },
       actions: {

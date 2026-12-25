@@ -138,6 +138,7 @@ function DaemonLogsModal({ visible, onClose, daemonLogs }: DaemonLogsModalProps)
 
   return (
     <AdaptiveModalSheet
+      compactFullScreen
       visible={visible}
       onClose={onClose}
       header={header}
@@ -190,6 +191,7 @@ function DaemonCliStatusModal({
   );
   return (
     <AdaptiveModalSheet
+      compactFullScreen
       visible={visible}
       onClose={onClose}
       header={header}

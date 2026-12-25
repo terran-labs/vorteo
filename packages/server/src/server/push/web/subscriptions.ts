@@ -22,7 +22,7 @@ const subscription = z.object({
   endpoint: z.string(),
   p256dh: z.string(),
   auth: z.string(),
-  /** The app install that subscribed, so a device looking at the app can be skipped. */
+  /** The app install that subscribed. Sending ignores it; stored subscriptions carry it. */
   clientId: z.string(),
   createdAt: z.string(),
 });

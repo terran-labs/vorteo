@@ -1,9 +1,15 @@
+import { flowBoard } from "./flow-board/ru";
+import { flowChat } from "./flow-chat/ru";
+import { graphFlows } from "./graph-flows/ru";
 import { previewStatus } from "./preview-status";
 import { en, type TranslationResources } from "./en";
 import { pluginSettings } from "./plugin-settings";
 
 export const ru: TranslationResources = {
   previewStatus: previewStatus.ru,
+  flowBoard,
+  flowChat,
+  graphFlows,
   projectFactory: {
     ...en.projectFactory,
     lean: {
@@ -294,6 +300,25 @@ export const ru: TranslationResources = {
       title: "Режим",
       searchPlaceholder: "Поиск режимов...",
       selectWithValue: "Выбрать режим агента ({{value}})",
+    },
+    deleteCheck: {
+      bypass:
+        "Выполняет команды без вопросов. Но останавливается перед удалениями, которые выглядят опасными.",
+      label: "Bypass без проверки удаления",
+      description:
+        "Выполняет любую команду без вопросов, даже если она удаляет целые папки или вашу домашнюю папку.",
+      disconnected: "Этот хост не подключён. Повторите попытку, когда он подключится.",
+      confirm: {
+        title: "Отключить проверку удаления?",
+        risk: "Эта ветка будет выполнять любую команду без вопросов. В том числе команды, которые удаляют целые папки, включая домашнюю. Удалённое может пропасть навсегда.",
+        questions:
+          "Вопросы, одобрение планов и команды, о которых вы просили всегда спрашивать, по-прежнему приходят к вам.",
+        scope:
+          "Меняется только эта ветка. Агенты, которых она запускает, работают в обычном режиме Bypass.",
+        until:
+          "Проверка остаётся отключённой, в том числе после перезапуска, пока вы не смените режим, профиль или провайдера этой ветки.",
+        action: "Отключить проверку",
+      },
     },
     hints: {
       thinking: "Режим рассуждений",
@@ -1542,6 +1567,13 @@ export const ru: TranslationResources = {
           title: "Архивировать «{{workspaceName}}»?",
           confirm: "Архивировать",
           cancel: "Отмена",
+          archivedThread: "Будет архивировано потоков: {{count}}",
+          archivedThreads: "Будет архивировано потоков: {{count}}",
+          threadElsewhere: "Из них в других местах боковой панели: {{count}}",
+          threadsElsewhere: "Из них в других местах боковой панели: {{count}}",
+          runningThread: "Из них работают и будут остановлены: {{count}}",
+          runningThreads: "Из них работают и будут остановлены: {{count}}",
+          threadsLoading: "Потоки ещё загружаются. Все они будут архивированы",
           uncommittedChanges: "Незафиксированные изменения",
           uncommittedChangesWithDiff: "Незафиксированные изменения ({{diffStat}})",
           addedLine: "Добавлено строк: {{count}}",
@@ -1791,8 +1823,72 @@ export const ru: TranslationResources = {
       description: "Проверьте подключение и попробуйте снова.",
     },
   },
+  graphRuns: {
+    kind: "Запуск графа",
+    untitled: "Запуск графа",
+    unavailable: "Этот хост не показывает запуски графов.",
+    missing: "Этого запуска больше нет на этом хосте.",
+    loadFailed: "Не удалось загрузить этот запуск",
+    startedAt: "Начат {{time}}",
+    endedAt: "Завершён {{time}}",
+    limit: "Лимит: {{tokens}} токенов. Расход пока не считается.",
+    damagedTitle: "Запись этого запуска повреждена",
+    damagedDescription: "Хост не может продолжить этот запуск. Ниже то, что ещё можно прочитать.",
+    openQuestion: "Открытый вопрос",
+    state: {
+      working: "В работе",
+      needsInput: "Ожидает ввода",
+      paused: "На паузе",
+      stopping: "Останавливается",
+      damaged: "Повреждён",
+      stopped: "Остановлен",
+      stoppedByYou: "Остановлен вами",
+      stoppedByThread: "Остановлен потоком, который его начал",
+      ended: "Завершён",
+      endedWith: "Завершён: {{end}}",
+      failed: "Ошибка",
+    },
+    step: {
+      notStarted: "Не начат",
+      waitingForRoom: "Ждёт места",
+      done: "Готово",
+      doneWith: "Готово: {{outcome}}",
+      failedWith: "Ошибка: {{outcome}}",
+      skipped: "Пропущен",
+    },
+    doer: {
+      you: "Вы",
+      thread: "Поток: {{name}}",
+      command: "Команда: {{name}}",
+      graph: "Граф: {{name}}",
+    },
+    group: {
+      choose: "Выбор пути",
+      path: "Если {{outcome}}",
+      repeat: "Повтор",
+      repeatUpTo: "Повтор, попыток не больше {{limit}}",
+      repeatTry: "Повтор, попытка {{number}} из {{limit}}",
+      together: "Одновременно",
+      forEach: "Для каждого: {{name}}",
+      eachOne: "Каждый",
+      end: "Конец: {{name}}",
+      taken: "Выбранный путь",
+      notTaken: "Не выбран",
+    },
+    stop: {
+      action: "Остановить",
+      title: "Остановить {{name}}?",
+      message:
+        "Потоки, которые выполняют его шаги, тоже остановятся. Остановленный запуск нельзя продолжить.",
+      confirm: "Остановить запуск",
+      keep: "Продолжать",
+      failed: "Не удалось остановить этот запуск: {{reason}}",
+      noReason: "Хост не назвал причину.",
+    },
+  },
   sidebar: {
     factoryCard: en.sidebar.factoryCard,
+    questions: en.sidebar.questions,
     threadFamily: en.sidebar.threadFamily,
     statusGroupAccessibility: "Группа «{{label}}»",
     statusBucket: {
@@ -1888,6 +1984,13 @@ export const ru: TranslationResources = {
     },
     pinned: {
       title: "Закреплённые",
+    },
+    listHeader: {
+      folders: "Папки",
+      showPinned: "Показать закреплённые",
+      hidePinned: "Скрыть закреплённые",
+      showStatus: "Показать по статусу",
+      showFolders: "Показать папки",
     },
     host: {
       noHost: "Нет хоста",
@@ -4076,13 +4179,13 @@ export const ru: TranslationResources = {
           "Этот проект нужен для развития этой установки Vorteo. Он основан на копии исходного кода, из которой собрана установка, и также содержит служебные рабочие пространства, которыми управляет демон, например Vorteo :: Mechanic. Демон пересоздаёт его и полагается на него, поэтому проект нельзя удалить или переименовать.",
       },
       readFailures: {
-        invalidTitle: "Не удалось разобрать paseo.json",
+        invalidTitle: "Не удалось разобрать {{file}}",
         invalidDescription: "Исправьте файл на диске, затем загрузите его заново.",
         missingTitle: "У этого хоста нет этого проекта",
         missingSingleHost: "У выбранного хоста нет записей об этом проекте.",
-        transportTitle: "Не удалось загрузить paseo.json.",
+        transportTitle: "Не удалось загрузить {{file}}.",
         transportFallback: "Хост не ответил.",
-        failedTitle: "Не удалось загрузить paseo.json.",
+        failedTitle: "Не удалось загрузить {{file}}.",
         failedDescription: "Загрузите данные заново, чтобы повторить попытку.",
       },
       worktree: {
@@ -4093,7 +4196,7 @@ export const ru: TranslationResources = {
           "Дополнительную информацию и переменные среды, доступные для этих команд, см. в документации.",
         setup: "Настройка",
         setupAccessibility: "Команды настройки worktree",
-        uncommittedTitle: "Закоммитьте изменения в paseo.json",
+        uncommittedTitle: "Закоммитьте изменения в {{file}}",
         uncommittedDescription:
           "Новые worktree используют скрипт настройки из выбранной базовой ветки.",
         teardown: "Удаление",
@@ -4139,9 +4242,9 @@ export const ru: TranslationResources = {
       },
       writeFailures: {
         staleTitle: "Конфигурация изменена на диске",
-        staleDescription: "Перед сохранением загрузите с диска последнюю версию paseo.json.",
-        failedTitle: "Не удалось сохранить paseo.json.",
-        failedDescription: "Повторите попытку или загрузите с диска последнюю версию paseo.json.",
+        staleDescription: "Перед сохранением загрузите с диска последнюю версию {{file}}.",
+        failedTitle: "Не удалось сохранить {{file}}.",
+        failedDescription: "Повторите попытку или загрузите с диска последнюю версию файла.",
       },
       actions: {
         reload: "Загрузить заново",

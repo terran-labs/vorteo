@@ -88,6 +88,7 @@ export function buildConfigOverrides(record: StoredAgentRecord): Partial<AgentSe
       ? { importHold: config.importHold, modeId: config.importHold.modeId }
       : {}),
     ...(config.importHoldLifted ? { importHoldLifted: config.importHoldLifted } : {}),
+    ...(config.deleteCheckOff ? { deleteCheckOff: config.deleteCheckOff } : {}),
   });
 }
 
@@ -149,6 +150,7 @@ export function buildSessionConfig(
     ...storedNodeBinding(record),
     ...(overrides.importHold ? { importHold: overrides.importHold } : {}),
     ...(overrides.importHoldLifted ? { importHoldLifted: overrides.importHoldLifted } : {}),
+    ...(overrides.deleteCheckOff ? { deleteCheckOff: overrides.deleteCheckOff } : {}),
   });
 }
 

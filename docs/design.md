@@ -265,6 +265,8 @@ Five primitives. The pick is determined by option count, the need to search, and
 
 `<AdaptiveModalSheet>` owns the presentation. Its content inset — the gutter that puts sheet content on the same rails as the sheet header — and compact bottom safe-area padding are the sheet's, not the caller's. A caller declares layout intent through `contentStyle` and never branches on form factor to add its own margins. If a sheet's first snap point is shorter than its header, content, and safe-area clearance, raise that snap point rather than moving the sheet container.
 
+Pass `compactFullScreen` when a sheet's content wants the whole phone screen: a form, a long or searchable list, a log, a picture, several steps. It covers the screen with no handle, and closes from the X in its header, Escape or Android Back. Leave it off for a short confirm, a single field or a few choices, where the page behind is useful context. Desktop does not change. The Strata themes keep the drawer, and so does a narrow window whose own buttons sit in a top corner.
+
 `confirmDialog` is for destructive yes/no and imperative confirmation. Promise-based: `await confirmDialog({ destructive: true, ... })`. Anything where a wrong click loses work.
 
 Three themes is `DropdownMenu`. Thirty hosts is `Combobox`. A label and a value is `AdaptiveModalSheet`. "Are you sure?" is `confirmDialog`.

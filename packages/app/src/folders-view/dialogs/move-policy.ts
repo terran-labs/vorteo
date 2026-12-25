@@ -110,6 +110,19 @@ type PreparedMove =
   | { refusal: MoveRefusal }
   | { refusal: null; apply: () => Promise<boolean>; undo: (() => Promise<boolean>) | null };
 
+/**
+ * Whether something newer moved the entry, or took it away, after the move put it at `to`: Undo
+ * then does nothing. A device that has not yet heard of its own move still reads the place it
+ * started from, which counts as there too; a thread filed by rule reads no label both times.
+ */
+export function movedOnSince(place: {
+  now: string | null | undefined;
+  to: string | null;
+  before: string | null | undefined;
+}): boolean {
+  return place.now !== place.to && place.now !== place.before;
+}
+
 export function prepareMove(input: PrepareMoveInput): PreparedMove {
   const refusal = checkMove(input);
   if (refusal !== null) return { refusal };
@@ -144,15 +157,8 @@ export function prepareMove(input: PrepareMoveInput): PreparedMove {
     undo: input.from === input.to ? null : undoMove,
   };
 
-  /**
-   * Moves the entry back only while it is still where the move put it. A device that has not yet
-   * heard of its own move still reads the place it started from, which counts as there too.
-   * Anywhere else, or gone, means something newer moved it: Undo then does nothing.
-   */
   async function undoMove(): Promise<boolean> {
-    const now = input.place();
-    // A thread filed by rule reads no label before its own move is heard: undefined both times.
-    if (now !== input.to && now !== before) return false;
+    if (movedOnSince({ now: input.place(), to: input.to, before })) return false;
     const { spot, from } = input;
     const hadSpot = spot?.container === treeContainerKey(from);
     return applyTo(from, hadSpot ? spot : undefined);

@@ -54,6 +54,7 @@ import {
   type WorkspaceAgentActivity,
 } from "@/utils/workspace-agent-activity";
 import { applyHeldAnswers } from "@/open-questions/held-answers";
+import { applyPostponed } from "@/open-questions/postponed-store";
 import {
   resolveTurnPresentation,
   TURN_LIVENESS_IDLE,
@@ -90,6 +91,8 @@ export interface Agent {
   usageLimitHold?: import("@getpaseo/protocol/usage-limit").UsageLimitHold;
   /** Brought in from a folder outside Vorteo; held in Always Ask while `liftedAt` is absent. */
   importHold?: { since: string; liftedAt?: string; source?: string };
+  /** The owner let this thread's Bypass mode run deletes without asking. */
+  deleteCheckOff?: boolean;
   /** The carried switch whose session had a turn fail before any turn completed on it. */
   failedCarrySwitchId?: string;
   /** What the session started by the latest switch may look up: all, this-provider or off. */
@@ -1624,7 +1627,7 @@ export const useSessionStore = create<SessionStore>()(
           if (session.agents === updated) {
             return prev;
           }
-          const nextAgents = applyHeldAnswers(serverId, updated);
+          const nextAgents = applyPostponed(serverId, applyHeldAnswers(serverId, updated));
           return {
             ...prev,
             sessions: {
@@ -1652,7 +1655,7 @@ export const useSessionStore = create<SessionStore>()(
           if (session.agentDetails === updated) {
             return prev;
           }
-          const nextAgents = applyHeldAnswers(serverId, updated);
+          const nextAgents = applyPostponed(serverId, applyHeldAnswers(serverId, updated));
           return {
             ...prev,
             sessions: {

@@ -17,6 +17,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -82,6 +83,78 @@ func marshalCanonical(v any) []byte {
 	return bytes.TrimSuffix(buf.Bytes(), []byte("\n"))
 }
 
+// Older Nodes signed and stored text cut inside a multi-byte character as the escape \ufffd,
+// but reading it back gives the character itself. cutEscape is that escape, and cutCharacter
+// is what a re-encoded record holds in its place.
+const (
+	cutEscape    = `\ufffd`
+	cutCharacter = "\uFFFD"
+)
+
+// plainCutCharacters replaces each cutEscape in JSON text with the character it stands for,
+// leaving an escaped backslash that happens to precede the same letters alone.
+func plainCutCharacters(raw string) string {
+	if !strings.Contains(raw, cutEscape) {
+		return raw
+	}
+	var out strings.Builder
+	for i := 0; i < len(raw); {
+		switch {
+		case raw[i] != '\\' || i+1 == len(raw):
+			out.WriteByte(raw[i])
+			i++
+		case strings.HasPrefix(raw[i:], cutEscape):
+			out.WriteString(cutCharacter)
+			i += len(cutEscape)
+		default:
+			out.WriteString(raw[i : i+2])
+			i += 2
+		}
+	}
+	return out.String()
+}
+
+// parseReceipt reads one stored line, keeping the exact record bytes that were signed.
+func parseReceipt(line []byte) (Receipt, error) {
+	var rc Receipt
+	if err := json.Unmarshal(line, &rc); err != nil {
+		return Receipt{}, err
+	}
+	rc.RawRecord = string(marshalCanonical(rc.Record))
+	const start = `{"record":`
+	if end := bytes.LastIndex(line, []byte(`,"sig":"`)); bytes.HasPrefix(line, []byte(start)) && end >= len(start) {
+		rc.RawRecord = string(line[len(start):end])
+	}
+	return rc, nil
+}
+
+// signedRecord returns the exact bytes the signature and the chain cover.
+func (rc Receipt) signedRecord() []byte {
+	if rc.RawRecord != "" {
+		return []byte(rc.RawRecord)
+	}
+	return marshalCanonical(rc.Record)
+}
+
+// storedLine returns the receipt as it is stored and hash-chained.
+func (rc Receipt) storedLine() []byte {
+	var out bytes.Buffer
+	out.WriteString(`{"record":`)
+	out.Write(rc.signedRecord())
+	out.WriteString(`,"sig":`)
+	out.Write(marshalCanonical(rc.Signature))
+	out.WriteByte('}')
+	return out.Bytes()
+}
+
+// sameReceipt compares contents, for a checkpoint file that does not keep the signed bytes.
+func sameReceipt(a, b Receipt) bool {
+	return bytes.Equal(
+		marshalCanonical(canonicalReceipt{Record: a.Record, Signature: a.Signature}),
+		marshalCanonical(canonicalReceipt{Record: b.Record, Signature: b.Signature}),
+	)
+}
+
 func digestOfRaw(rawRecord []byte) []byte {
 	h := sha256.New()
 	h.Write([]byte("vorteo-node-audit-v1\x00"))
@@ -99,24 +172,17 @@ func (rc Receipt) Valid(pub *ecdsa.PublicKey) bool {
 	if rc.Record.Sequence == 0 {
 		return false
 	}
-	canonical := marshalCanonical(rc.Record)
-	if rc.RawRecord != "" && !bytes.Equal([]byte(rc.RawRecord), canonical) {
+	signed := rc.signedRecord()
+	if plainCutCharacters(string(signed)) != string(marshalCanonical(rc.Record)) {
 		return false
 	}
-	return ecdsa.VerifyASN1(pub, digestOfRaw(canonical), rc.Signature)
+	return ecdsa.VerifyASN1(pub, digestOfRaw(signed), rc.Signature)
 }
 
 // ID returns the canonical SHA-256 digest of the serialized receipt.
 func (rc Receipt) ID() string {
-	b := marshalCanonical(canonicalReceipt{Record: rc.Record, Signature: rc.Signature})
-	sum := sha256.Sum256(b)
+	sum := sha256.Sum256(rc.storedLine())
 	return hex.EncodeToString(sum[:])
-}
-
-// WithRawRecord returns a copy of rc with RawRecord populated from its canonical Record JSON.
-func (rc Receipt) WithRawRecord() Receipt {
-	rc.RawRecord = string(marshalCanonical(rc.Record))
-	return rc
 }
 
 // WitnessFunc receives signed receipts in real time (e.g. streaming to a connected Host).
@@ -155,7 +221,7 @@ func Open(dir, nodeID, nodeFP string, key *ecdsa.PrivateKey, mode protocol.Audit
 		f.Close()
 		return nil, err
 	}
-	last, err := VerifyStream(f, &key.PublicKey)
+	last, beforeLast, err := verifyStream(f, &key.PublicKey)
 	if err != nil {
 		f.Close()
 		return nil, fmt.Errorf("audit chain integrity failure: %w", err)
@@ -170,11 +236,9 @@ func Open(dir, nodeID, nodeFP string, key *ecdsa.PrivateKey, mode protocol.Audit
 		var saved Receipt
 		loadErr := identity.LoadJSON(headPath, &saved)
 		switch {
-		case loadErr == nil && saved.ID() == last.ID():
+		case loadErr == nil && sameReceipt(saved, last):
 			// Exact checkpoint match.
-		case loadErr == nil && saved.Valid(&key.PublicKey) &&
-			last.Record.Sequence == saved.Record.Sequence+1 &&
-			last.Record.Previous == saved.ID():
+		case loadErr == nil && last.Record.Sequence > 1 && sameReceipt(saved, beforeLast):
 			// Strict 1-step forward crash recovery: events.jsonl fsynced before head.json updated.
 			if err := identity.SaveJSON(headPath, canonicalReceipt{Record: last.Record, Signature: last.Signature}); err != nil {
 				f.Close()
@@ -290,6 +354,17 @@ func (l *Logger) Append(ev Event) (Receipt, error) {
 		Event:       ev,
 	}
 	rawRec := marshalCanonical(rec)
+	if bytes.Contains(rawRec, []byte(cutEscape)) {
+		// Sign what a reader gets back, or this record could not be verified after a restart.
+		var readBack Record
+		if err := json.Unmarshal(rawRec, &readBack); err != nil {
+			l.fault = err
+			l.mu.Unlock()
+			return Receipt{}, err
+		}
+		rec = readBack
+		rawRec = marshalCanonical(rec)
+	}
 	sig, err := ecdsa.SignASN1(rand.Reader, l.key, digestOfRaw(rawRec))
 	if err != nil {
 		l.fault = err
@@ -376,12 +451,12 @@ func (l *Logger) ReadRange(afterSeq uint64, limit int) ([]Receipt, error) {
 		if len(line) == 0 {
 			continue
 		}
-		var rc Receipt
-		if err := json.Unmarshal(line, &rc); err != nil {
+		rc, err := parseReceipt(line)
+		if err != nil {
 			return nil, err
 		}
 		if rc.Record.Sequence > afterSeq {
-			out = append(out, rc.WithRawRecord())
+			out = append(out, rc)
 			if len(out) >= limit {
 				break
 			}
@@ -425,12 +500,12 @@ func (l *Logger) ReadRangeForTenant(afterSeq uint64, limit int, tenant string) (
 		if len(line) == 0 {
 			continue
 		}
-		var rc Receipt
-		if err := json.Unmarshal(line, &rc); err != nil {
+		rc, err := parseReceipt(line)
+		if err != nil {
 			return nil, err
 		}
 		if rc.Record.Sequence > afterSeq && rc.Record.Event.Tenant == tenant {
-			out = append(out, rc.WithRawRecord())
+			out = append(out, rc)
 			if len(out) >= limit {
 				break
 			}
@@ -441,33 +516,37 @@ func (l *Logger) ReadRangeForTenant(afterSeq uint64, limit int, tenant string) (
 
 // VerifyStream verifies every signature, sequence number, prev hash, and canonical JSON encoding.
 func VerifyStream(r io.Reader, pub *ecdsa.PublicKey) (Receipt, error) {
-	var last Receipt
+	last, _, err := verifyStream(r, pub)
+	return last, err
+}
+
+// verifyStream also returns the verified record before the last one.
+func verifyStream(r io.Reader, pub *ecdsa.PublicKey) (last, beforeLast Receipt, err error) {
 	br := bufio.NewReaderSize(r, 64*1024)
 	for {
 		line, err := br.ReadBytes('\n')
 		if errors.Is(err, io.EOF) && len(line) == 0 {
-			return last, nil
+			return last, beforeLast, nil
 		}
 		if err != nil {
-			return last, errors.New("incomplete or unreadable audit record")
+			return last, beforeLast, errors.New("incomplete or unreadable audit record")
 		}
 		trimmed := line[:len(line)-1]
-		var rc Receipt
-		if err := json.Unmarshal(trimmed, &rc); err != nil {
-			return last, errors.New("corrupt audit JSON record")
+		rc, err := parseReceipt(trimmed)
+		if err != nil {
+			return last, beforeLast, errors.New("corrupt audit JSON record")
 		}
 		expectedPrev := ""
 		if last.Record.Sequence > 0 {
 			expectedPrev = last.ID()
 		}
 		if !rc.Valid(pub) || rc.Record.Sequence != last.Record.Sequence+1 || rc.Record.Previous != expectedPrev {
-			return last, fmt.Errorf("broken audit chain at sequence %d", rc.Record.Sequence)
+			return last, beforeLast, fmt.Errorf("broken audit chain at sequence %d", rc.Record.Sequence)
 		}
-		canonical := marshalCanonical(canonicalReceipt{Record: rc.Record, Signature: rc.Signature})
-		if !bytes.Equal(canonical, trimmed) {
-			return last, fmt.Errorf("non-canonical audit record at sequence %d", rc.Record.Sequence)
+		if !bytes.Equal(rc.storedLine(), trimmed) {
+			return last, beforeLast, fmt.Errorf("non-canonical audit record at sequence %d", rc.Record.Sequence)
 		}
-		last = rc.WithRawRecord()
+		beforeLast, last = last, rc
 	}
 }
 
@@ -500,10 +579,13 @@ func VerifyFiles(certPath, logPath, checkpointPath string) (Receipt, error) {
 	}
 	if checkpointPath != "" {
 		var expected Receipt
-		if err := identity.LoadJSON(checkpointPath, &expected); err != nil || !expected.Valid(pub) {
+		if err := identity.LoadJSON(checkpointPath, &expected); err != nil {
 			return Receipt{}, errors.New("invalid audit checkpoint")
 		}
-		if last.ID() != expected.ID() {
+		if !sameReceipt(last, expected) {
+			if !expected.Valid(pub) {
+				return Receipt{}, errors.New("invalid audit checkpoint")
+			}
 			return Receipt{}, errors.New("audit log does not match trusted checkpoint (possible tail truncation)")
 		}
 	}

@@ -124,6 +124,15 @@ describe("describePreview", () => {
       "running",
     ],
     [
+      "a failed delete never reads as a failed start that Retry would start again",
+      {
+        state: "stopped",
+        stoppedAt: at(-1),
+        restart: { status: "failed", error: "No", at: at(-1), mode: "retire" },
+      },
+      { line: "previewStatus.line.stopped.today", action: "start" },
+    ],
+    [
       "a check after a failed stop shows the broker's state",
       {
         state: "ready",

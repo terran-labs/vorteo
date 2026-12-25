@@ -178,6 +178,7 @@ export function ProviderReconnectControl({
       )}
       {opened !== null && (!controlled || openProp) ? (
         <AdaptiveModalSheet
+          compactFullScreen
           visible
           header={header}
           onClose={close}

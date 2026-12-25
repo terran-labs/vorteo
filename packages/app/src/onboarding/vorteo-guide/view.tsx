@@ -67,6 +67,7 @@ export function VorteoGuideView({
 
   return (
     <AdaptiveModalSheet
+      compactFullScreen
       accessibilityLabel={t("vorteoSetup.title")}
       visible
       onClose={skip}

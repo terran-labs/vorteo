@@ -1,7 +1,7 @@
 import { useCallback, useSyncExternalStore } from "react";
 import type { AgentQuestion } from "@getpaseo/protocol/agent-questions";
 import { subscribeToRelativeTimeTick } from "@/utils/relative-time-ticker";
-import { isOwnerOpenQuestion } from "./model";
+import { isWaitingQuestion } from "./model";
 
 /** A question that has waited this long for the owner is drawn stronger than a new one. */
 const LONG_WAIT_MS = 30 * 60_000;
@@ -14,10 +14,8 @@ export function ownerWaitingSince(
 }
 
 /** `ownerWaitingSince` for a question that still waits for the owner; null for any other. */
-export function openOwnerWaitSince(
-  question: Pick<AgentQuestion, "askedAt" | "escalatedToOwnerAt" | "status" | "audience">,
-): string | null {
-  return isOwnerOpenQuestion(question) ? ownerWaitingSince(question) : null;
+export function openOwnerWaitSince(question: AgentQuestion): string | null {
+  return isWaitingQuestion(question) ? ownerWaitingSince(question) : null;
 }
 
 /** Since when the oldest of these questions has waited for the owner; null when none does. */

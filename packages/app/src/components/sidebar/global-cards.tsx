@@ -1,4 +1,4 @@
-import { useCallback, useContext, useLayoutEffect, useMemo, useState } from "react";
+import { useCallback, useContext, useId, useLayoutEffect, useMemo, useState } from "react";
 import { View, useWindowDimensions } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { useShallow } from "zustand/shallow";
@@ -16,7 +16,7 @@ import {
   SidebarHeightContext,
   globalCardLayout,
   isSectionExpanded,
-  useGlobalCardsPresence,
+  reportGlobalCardsPresence,
   type GlobalCardKind,
 } from "./global-card-shell";
 import { SidebarSectionRule } from "./sidebar-separator";
@@ -160,10 +160,11 @@ export function SidebarGlobalCards({ onBeforeNavigate }: { onBeforeNavigate?: ()
   );
 
   const exclusive = baseLayout.exclusive;
+  const reporter = useId();
   useLayoutEffect(() => {
-    useGlobalCardsPresence.setState({ shown, exclusive });
-  }, [exclusive, shown]);
-  useLayoutEffect(() => () => useGlobalCardsPresence.setState({ shown: new Set() }), []);
+    reportGlobalCardsPresence(reporter, { shown, exclusive });
+  }, [exclusive, reporter, shown]);
+  useLayoutEffect(() => () => reportGlobalCardsPresence(reporter, null), [reporter]);
   const docked = useIsDockedChrome();
   const last = GLOBAL_CARD_KINDS.findLast((kind) => shown.has(kind));
   const endRuleShown = last ? scrolling.has(last) : false;
@@ -185,7 +186,7 @@ export function SidebarGlobalCards({ onBeforeNavigate }: { onBeforeNavigate?: ()
           onBeforeNavigate={onBeforeNavigate}
           onShownChange={setBuildQueueShown}
         />
-        {/* A docked frame keeps pins in the list. */}
+        {/* A docked frame keeps pins with the list. */}
         {docked ? null : <GlobalPinnedCard onBeforeNavigate={onBeforeNavigate} />}
         <GlobalLivePreviewsCard onBeforeNavigate={onBeforeNavigate} />
         <GlobalOpenQuestionsCard onBeforeNavigate={onBeforeNavigate} />

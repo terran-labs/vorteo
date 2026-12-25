@@ -19,13 +19,14 @@ import { useProviderUsage } from "@/provider-usage/use-provider-usage";
 import { useFactoryServerIds } from "@/screens/factory/overview-sources";
 import { providersNeedingAttention } from "../shared-providers-model";
 import { useProviderDetection } from "../use-provider-detection";
+import { useSlowShells } from "./use-slow-shells";
 import type { HealthCard, HealthCardHost } from "@/execution-installation/health-cards";
 import type { SystemHealthItem } from "./health-model";
 
 /**
  * The System Health rows. Installation items come in from the caller, which already holds the
- * installation state; this module adds the provider, primary connection and update rows. The
- * Health list publishes those extra rows to `health-extras` for the sidebar button.
+ * installation state; this module adds the provider, primary connection, slow shell and update
+ * rows. The Health list publishes those extra rows to `health-extras` for the sidebar button.
  */
 
 /** One row of the health list: the problem, where it stands now, and where its fix lives. */
@@ -239,6 +240,7 @@ export function useSystemHealthRows({
   const update = useVortonUpdate();
   const providerItems = useProviderAttentionItems(locked);
   const primaryItem = usePrimaryConnectionItem();
+  const slowShells = useSlowShells();
   const items: AttentionItem[] = primaryItem ? [primaryItem] : [];
   items.push(...installationHealthRows(installationItems));
   const installation = readExecutionInstallation("constraints");
@@ -253,6 +255,14 @@ export function useSystemHealthRows({
       pane: "environments.environments",
     });
   }
+  items.push(
+    ...slowShells.map((shell) => ({
+      id: `slow-shell:${shell.id}`,
+      label: `Slow shell on ${shell.label}`,
+      hint: shell.warning,
+      pane: "environments.environments",
+    })),
+  );
   const status = update.data?.status;
   if (status === "available" || status === "diverged") {
     items.push({

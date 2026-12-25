@@ -86,7 +86,7 @@ paseo workspace create \
 
 ## paseo.json {#paseojson}
 
-在仓库根目录放一个 `paseo.json`。Paseo 从你所选基础分支的已提交版本中读取它，因此其他分支中未提交的改动不会生效。
+在仓库根目录放一个 `vorteo.json` 或 `paseo.json`：存在 `vorteo.json` 时只读取它，否则读取 `paseo.json`，两者不会合并。Paseo 从你所选基础分支的已提交版本中读取它，因此其他分支中未提交的改动不会生效。
 
 ```json
 {

@@ -84,6 +84,7 @@ export interface NodeWireStatus {
     expiringInSeconds?: number;
     warning?: string;
   };
+  shellStart?: unknown;
   desktop?: NodeDesktopInfo;
   observedAt: number;
 }
@@ -378,11 +379,11 @@ export class NodeMtlsClient {
       parsed = { error: text };
     }
     if (res.status < 200 || res.status >= 300) {
-      const msg =
-        typeof parsed === "object" && parsed && "error" in parsed
-          ? String((parsed as { error: unknown }).error)
-          : `Node returned HTTP ${res.status}`;
-      throw new Error(msg);
+      // A refused update explains itself in `message`; every other refusal uses `error`.
+      const refusal = (parsed ?? {}) as { error?: unknown; message?: unknown };
+      throw new Error(
+        String(refusal.error ?? refusal.message ?? `Node returned HTTP ${res.status}`),
+      );
     }
     return parsed as T;
   }
@@ -416,6 +417,7 @@ export class NodeMtlsClient {
       channel?: "beta" | "stable";
       dryRun?: boolean;
       followHostRelease?: boolean;
+      drainSeconds?: number;
     },
   ): Promise<{
     accepted: boolean;

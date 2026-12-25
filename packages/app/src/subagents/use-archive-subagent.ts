@@ -2,6 +2,10 @@ import type { AgentAddress } from "@getpaseo/protocol/addresses";
 import { useCallback } from "react";
 import { useToast } from "@/contexts/toast-context";
 import { useArchiveAgent } from "@/hooks/use-archive-agent";
+import {
+  waitingQuestionsUnder,
+  withWaitingQuestionsWarning,
+} from "@/open-questions/archive-questions";
 import { useSessionStore } from "@/stores/session-store";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import { toErrorMessage } from "@/utils/error-messages";
@@ -25,7 +29,11 @@ export function useArchiveSubagent(): (address: AgentAddress) => void {
         {
           getSubagent: (id): ResolveArchiveSubagentDialogInput | undefined =>
             useSessionStore.getState().sessions[serverId]?.agents?.get(id),
-          confirm: confirmDialog,
+          // One dialog: its own message, plus what waits on the thread and beneath it.
+          confirm: (dialog) =>
+            confirmDialog(
+              withWaitingQuestionsWarning(dialog, waitingQuestionsUnder(serverId, [subagentId])),
+            ),
           archiveAgent,
           reportError: (error) => {
             toast.error(toErrorMessage(error));

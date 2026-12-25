@@ -184,6 +184,7 @@ function SubThreadQuestion({
   return (
     <OpenQuestion
       serverId={serverId}
+      agentId={thread.agentId}
       question={question}
       tasks={thread.tasks}
       first={first}

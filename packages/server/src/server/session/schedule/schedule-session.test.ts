@@ -95,6 +95,7 @@ describe("ScheduleSession", () => {
     });
 
     expect(received?.target).toEqual({ type: "agent", agentId: "agent-9" });
+    expect(received?.createdByAgentId).toBe("agent-9");
     expect(findByType(emitted, "schedule/create/response")?.payload.error).toBeNull();
   });
 });

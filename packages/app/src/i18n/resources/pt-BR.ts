@@ -1,9 +1,15 @@
+import { flowBoard } from "./flow-board/pt-BR";
+import { flowChat } from "./flow-chat/pt-BR";
+import { graphFlows } from "./graph-flows/pt-BR";
 import { previewStatus } from "./preview-status";
 import { en, type TranslationResources } from "./en";
 import { pluginSettings } from "./plugin-settings";
 
 export const ptBR: TranslationResources = {
   previewStatus: previewStatus["pt-BR"],
+  flowBoard,
+  flowChat,
+  graphFlows,
   projectFactory: {
     ...en.projectFactory,
     lean: {
@@ -321,6 +327,23 @@ export const ptBR: TranslationResources = {
       title: "Modo",
       searchPlaceholder: "Buscar modos...",
       selectWithValue: "Selecionar modo do agente ({{value}})",
+    },
+    deleteCheck: {
+      bypass: "Executa comandos sem perguntar. Ainda para em exclusões que parecem arriscadas.",
+      label: "Bypass, sem verificação de exclusão",
+      description:
+        "Executa todos os comandos sem perguntar, até os que apagam pastas inteiras ou sua pasta pessoal.",
+      disconnected: "Este host não está conectado. Tente novamente quando estiver.",
+      confirm: {
+        title: "Desativar a verificação de exclusão?",
+        risk: "Esta conversa vai executar todos os comandos sem perguntar. Isso inclui comandos que apagam pastas inteiras, até sua pasta pessoal. O que eles apagarem pode se perder para sempre.",
+        questions:
+          "Perguntas, aprovações de planos e comandos que você definiu para sempre perguntar ainda chegam até você.",
+        scope: "Só esta conversa muda. Os agentes que ela inicia usam o Bypass normal.",
+        until:
+          "A verificação continua desativada, mesmo após uma reinicialização, até você mudar o modo, o perfil ou o provedor desta conversa.",
+        action: "Desativar verificação",
+      },
     },
     hints: {
       thinking: "Modo de raciocínio",
@@ -1554,6 +1577,13 @@ export const ptBR: TranslationResources = {
           title: 'Arquivar "{{workspaceName}}"?',
           confirm: "Arquivar",
           cancel: "Cancelar",
+          archivedThread: "{{count}} conversa será arquivada",
+          archivedThreads: "{{count}} conversas serão arquivadas",
+          threadElsewhere: "{{count}} está em outro lugar da barra lateral",
+          threadsElsewhere: "{{count}} estão em outros lugares da barra lateral",
+          runningThread: "{{count}} está em execução e será interrompida",
+          runningThreads: "{{count}} estão em execução e serão interrompidas",
+          threadsLoading: "As conversas ainda estão carregando. Todas serão arquivadas",
           uncommittedChanges: "Alterações sem commit",
           uncommittedChangesWithDiff: "Alterações sem commit ({{diffStat}})",
           addedLine: "{{count}} linha adicionada",
@@ -1803,8 +1833,73 @@ export const ptBR: TranslationResources = {
       description: "Verifique sua conexão e tente novamente.",
     },
   },
+  graphRuns: {
+    kind: "Execução de grafo",
+    untitled: "Execução de grafo",
+    unavailable: "Este host não mostra execuções de grafos.",
+    missing: "Esta execução não está mais neste host.",
+    loadFailed: "Não foi possível carregar esta execução",
+    startedAt: "Começou {{time}}",
+    endedAt: "Terminou {{time}}",
+    limit: "Limite: {{tokens}} tokens. O uso ainda não é contado.",
+    damagedTitle: "O registro desta execução está danificado",
+    damagedDescription:
+      "O host não pode continuar esta execução. O que ainda pode ser lido está abaixo.",
+    openQuestion: "Pergunta aberta",
+    state: {
+      working: "Trabalhando",
+      needsInput: "Precisa de resposta",
+      paused: "Em pausa",
+      stopping: "Parando",
+      damaged: "Danificada",
+      stopped: "Parado",
+      stoppedByYou: "Parada por você",
+      stoppedByThread: "Parada pela conversa que a iniciou",
+      ended: "Terminada",
+      endedWith: "Terminada: {{end}}",
+      failed: "Falhou",
+    },
+    step: {
+      notStarted: "Não começou",
+      waitingForRoom: "Esperando vaga",
+      done: "Feito",
+      doneWith: "Feito: {{outcome}}",
+      failedWith: "Falhou: {{outcome}}",
+      skipped: "Pulado",
+    },
+    doer: {
+      you: "Você",
+      thread: "Conversa: {{name}}",
+      command: "Comando: {{name}}",
+      graph: "Grafo: {{name}}",
+    },
+    group: {
+      choose: "Escolher um caminho",
+      path: "Se {{outcome}}",
+      repeat: "Repetir",
+      repeatUpTo: "Repetir, até {{limit}} tentativas",
+      repeatTry: "Repetir, tentativa {{number}} de {{limit}}",
+      together: "Ao mesmo tempo",
+      forEach: "Para cada: {{name}}",
+      eachOne: "Cada um",
+      end: "Fim: {{name}}",
+      taken: "Caminho seguido",
+      notTaken: "Não seguido",
+    },
+    stop: {
+      action: "Parar",
+      title: "Parar {{name}}?",
+      message:
+        "As conversas que trabalham nas etapas também param. Uma execução parada não pode ser retomada.",
+      confirm: "Parar execução",
+      keep: "Continuar",
+      failed: "Não foi possível parar esta execução: {{reason}}",
+      noReason: "O host não informou o motivo.",
+    },
+  },
   sidebar: {
     factoryCard: en.sidebar.factoryCard,
+    questions: en.sidebar.questions,
     threadFamily: en.sidebar.threadFamily,
     statusGroupAccessibility: "Grupo {{label}}",
     statusBucket: {
@@ -1898,6 +1993,13 @@ export const ptBR: TranslationResources = {
     },
     pinned: {
       title: "Fixados",
+    },
+    listHeader: {
+      folders: "Pastas",
+      showPinned: "Mostrar fixados",
+      hidePinned: "Ocultar fixados",
+      showStatus: "Mostrar por status",
+      showFolders: "Mostrar pastas",
     },
     host: {
       noHost: "Nenhum host",
@@ -4063,13 +4165,13 @@ export const ptBR: TranslationResources = {
           "Este projeto serve para evoluir esta instalação do Vorteo. Ele usa o checkout a partir do qual a instalação foi construída e também guarda espaços de trabalho de manutenção gerenciados pelo daemon, como o Vorteo :: Mechanic. O daemon o recria e depende dele, então ele não pode ser removido nem renomeado.",
       },
       readFailures: {
-        invalidTitle: "Não foi possível analisar paseo.json",
+        invalidTitle: "Não foi possível analisar {{file}}",
         invalidDescription: "Corrija o arquivo no disco e recarregue.",
         missingTitle: "Este host não tem este projeto",
         missingSingleHost: "O host selecionado não tem registro deste projeto.",
-        transportTitle: "Não foi possível carregar paseo.json",
+        transportTitle: "Não foi possível carregar {{file}}",
         transportFallback: "O host não respondeu.",
-        failedTitle: "Não foi possível carregar paseo.json",
+        failedTitle: "Não foi possível carregar {{file}}",
         failedDescription: "Recarregue para tentar novamente.",
       },
       worktree: {
@@ -4080,7 +4182,7 @@ export const ptBR: TranslationResources = {
           "Veja a documentação para mais detalhes e as variáveis de ambiente disponíveis para estes comandos",
         setup: "Configuração",
         setupAccessibility: "Comandos de configuração do worktree",
-        uncommittedTitle: "Faça commit das alterações no paseo.json",
+        uncommittedTitle: "Faça commit das alterações no {{file}}",
         uncommittedDescription:
           "Novos worktrees usam o script de configuração do branch base selecionado.",
         teardown: "Desmontagem",
@@ -4124,8 +4226,8 @@ export const ptBR: TranslationResources = {
       },
       writeFailures: {
         staleTitle: "Configuração alterada no disco",
-        staleDescription: "Recarregue para buscar o paseo.json mais recente antes de salvar.",
-        failedTitle: "Não foi possível salvar paseo.json",
+        staleDescription: "Recarregue para buscar o {{file}} mais recente antes de salvar.",
+        failedTitle: "Não foi possível salvar {{file}}",
         failedDescription: "Tente novamente ou recarregue a versão mais recente do disco.",
       },
       actions: {

@@ -1,10 +1,14 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import pino from "pino";
 import { expect, it, vi } from "vitest";
+import type { AgentManager } from "../agent/agent-manager.js";
+import type { AgentStorage } from "../agent/agent-storage.js";
 import type { QueueSnapshot } from "@getpaseo/protocol/message-queue";
 import { QueueAttachmentStore } from "./attachments.js";
 import { MessageQueueStore } from "./store.js";
+import { createAgentQueueDelivery } from "./agent-delivery.js";
 import { MessageQueueService } from "./service.js";
 import {
   pauseGoalForQueue,
@@ -714,6 +718,17 @@ it("holds a backlog across stop and switch, preserving order and a pause after f
       paused: true,
       deliveryError: expect.any(String),
     });
+    // An agent's own switch is dropped instead: nobody may be there to resume its queue.
+    const asked = { id: "asked", provider: "new" };
+    await store.setProfileSwitch("unattended", asked, { askedByAgent: true });
+    const restarted = new MessageQueueStore(root);
+    const dropped: string[] = [];
+    restarted.onSwitchDropped = (agentId) => dropped.push(agentId);
+    await restarted.recover("interrupted");
+    const recovered = await restarted.recover("unattended");
+    expect(dropped).toEqual(["unattended"]);
+    expect(recovered.paused).toBe(false);
+    expect(recovered.pendingProfileSwitch).toBeUndefined();
     let settle!: () => void;
     const waiting = new Promise<void>((resolve) => {
       settle = resolve;
@@ -818,3 +833,90 @@ it("follows a saved message until a turn takes it or it is removed unsent", asyn
     await rm(root, { recursive: true, force: true });
   }
 });
+
+it.each(["switch first", "floor first"])(
+  "a message held by a waiting switch and a floor goes out once, in order, after both (%s)",
+  async (order) => {
+    const root = await mkdtemp(join(tmpdir(), "paseo-queue-switch-floor-"));
+    const service = new MessageQueueService(
+      new MessageQueueStore(root),
+      new QueueAttachmentStore(root),
+    );
+    let atFloor = true;
+    let provider = "old";
+    const delivered: string[] = [];
+    try {
+      const agent = { lifecycle: "idle", pendingPermissions: new Map(), session: {} };
+      await service.startDelivery(
+        createAgentQueueDelivery({
+          attachments: { prompt: async (item: { text: string }) => item.text } as never,
+          agentManager: {
+            isRestartDraining: () => false,
+            getAgent: () => agent,
+            needsTimelineHydration: () => false,
+            canJoinQueuedAnswer: () => false,
+            hasInFlightRun: () => false,
+            prepareAccountOrderTurn: async () => (atFloor ? "floor-wait" : "ready"),
+            holdForAccountOrder: () => {},
+            prepareQuotaReserveAdmission: async () => {},
+            admitQueuedMessageQuota: async () => true,
+            startQueuedMessage: (_id: string, prompt: string) =>
+              (async function* () {
+                delivered.push(`${provider} ${prompt}`);
+                yield { type: "turn_started", provider: "codex", turnId: prompt };
+              })(),
+          } as unknown as AgentManager,
+          agentStorage: {
+            get: async () => ({ id: "agent" }),
+            list: async () => [],
+          } as unknown as AgentStorage,
+          logger: pino({ level: "silent" }),
+        }),
+      );
+      let endTurn!: () => void;
+      const turnEnds = new Promise<void>((resolve) => {
+        endTurn = resolve;
+      });
+      await service.scheduleProfileSwitch(
+        "agent",
+        { provider: "new", askedByAgent: true },
+        turnEnds,
+        async () => {
+          provider = "new";
+        },
+        (error) => {
+          throw error;
+        },
+      );
+      const first = await service.queueFollowedMessage("agent", "auto-first", "first");
+      const second = await service.queueFollowedMessage("agent", "auto-second", "second");
+      const switchEnds = async () => {
+        endTurn();
+        await expect
+          .poll(async () => (await service.read("agent")).pendingProfileSwitch)
+          .toBeUndefined();
+      };
+      // The order wakes the thread's queue when its account has room again.
+      const floorLifts = () => {
+        atFloor = false;
+        service.wake("agent");
+      };
+      if (order === "switch first") await switchEnds();
+      else floorLifts();
+      // One hold is gone and the other still stands: nothing goes out.
+      service.wake("agent");
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(delivered).toEqual([]);
+      expect((await service.read("agent")).items).toHaveLength(2);
+      if (order === "switch first") floorLifts();
+      else await switchEnds();
+      expect(await Promise.all([first.savedInQueue, second.savedInQueue])).toEqual([true, true]);
+      service.wake("agent");
+      await expect.poll(async () => (await service.read("agent")).items).toEqual([]);
+      expect(delivered).toEqual(["new first", "new second"]);
+    } finally {
+      service.close();
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+);
