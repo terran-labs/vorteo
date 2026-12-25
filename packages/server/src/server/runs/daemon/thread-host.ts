@@ -70,7 +70,6 @@ function hasLabels(record: StoredAgentRecord, labels: Record<string, string>): b
 
 function holdOf(config: ManagedAgent["config"] | StoredAgentRecord["config"]): string | null {
   if (config?.usageLimitHold && !config.usageLimitHold.releasedAt) return "usage limit";
-  // The only manual stop the daemon writes down, and only for a thread under a quota reserve.
   if (config?.quotaReserve?.state.kind === "stopped") return "stopped";
   return config?.quotaPausedAt ? "quota pause" : null;
 }
@@ -141,6 +140,8 @@ export function createThreadHost({
     if (live?.lifecycle === "running" || live?.lifecycle === "initializing") {
       return { kind: "busy" };
     }
+    // Somebody stopped it. The daemon keeps that until the thread gets its next message.
+    if (agentManager.isManuallyStopped(record)) return { kind: "held", why: "stopped" };
     const hold = holdOf(live?.config ?? record.config);
     if (hold) return { kind: "held", why: hold };
     if (live?.pendingPermissions.size) return { kind: "held", why: "permission" };
@@ -155,6 +156,8 @@ export function createThreadHost({
   function turnEndOf(event: AgentManagerEvent): TurnEnd | null {
     if (event.type === "agent_removed") return "ended";
     if (event.type === "agent_state") {
+      // A thread that is not loaded reads as closed each time something else about it changes.
+      if (event.factsOnly) return null;
       const isClosed = event.agent.lifecycle === "closed";
       return isClosed && !agentManager.isReleasingRuntime(event.agent.id) ? "ended" : null;
     }

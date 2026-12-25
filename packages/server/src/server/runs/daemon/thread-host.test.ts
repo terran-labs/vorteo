@@ -6,7 +6,6 @@ import { expect, it, onTestFinished, vi } from "vitest";
 import { createTestLogger } from "../../../test-utils/test-logger.js";
 import type { ProviderPaseoToolsPolicy } from "@getpaseo/protocol/provider-config";
 import { AgentManager } from "../../agent/agent-manager.js";
-import type { AgentSessionConfig } from "../../agent/agent-sdk-types.js";
 import { AgentStorage } from "../../agent/agent-storage.js";
 import { StaleProviderSessionError } from "../../agent/stale-provider-session-error.js";
 import { createTestAgentClient } from "../../test-utils/fake-agent-client.js";
@@ -26,7 +25,6 @@ const logger = createTestLogger();
 
 async function setup(options: {
   waitForResume?: ThreadHostOptions["waitForResume"];
-  config?: Partial<AgentSessionConfig>;
   beforeReopen?: () => Promise<void>;
   /** The provider finds its session stale at this start of a turn, counted from one. */
   staleStart?: number;
@@ -58,11 +56,9 @@ async function setup(options: {
     await agentStorage.flush();
     await rm(root, { recursive: true, force: true });
   });
-  const agent = await agentManager.createAgent(
-    { provider: "codex", cwd: root, ...options.config },
-    undefined,
-    { workspaceId: undefined },
-  );
+  const agent = await agentManager.createAgent({ provider: "codex", cwd: root }, undefined, {
+    workspaceId: undefined,
+  });
   const host = createThreadHost({
     create: {
       agentManager,
@@ -282,18 +278,20 @@ it.each([
   expect(step.troubles).toEqual([]);
 });
 
-it("still sees a manual stop the daemon wrote down once the thread is unloaded", async () => {
-  const { agentManager, agentId, host } = await setup({
-    config: {
-      quotaReserve: {
-        policy: { kind: "off" },
-        state: { kind: "ready", revision: 0, changedAt: "2026-12-24T00:00:00.000Z" },
-      },
-    },
-  });
+it("leaves a stopped thread at rest once it is unloaded, until its next message", async () => {
+  const { agentManager, agentId, host, message } = await setup({});
   await agentManager.cancelAgentRun(agentId, { reason: "manual" });
   await agentManager.closeAgent(agentId);
+  const turnEnds: string[] = [];
+  onTestFinished(host.watch(agentId, (end) => turnEnds.push(end)));
+  // An app hears of the thread again, as closed, though no turn of it ended.
+  await agentManager.markAgentUnread(agentId);
+  expect(turnEnds).toEqual([]);
   expect(await host.look(agentId)).toEqual({ kind: "held", why: "stopped" });
+
+  expect(await host.deliver(message, new AbortController().signal)).toBe("sent");
+  await vi.waitFor(async () => expect(await host.look(agentId)).toEqual({ kind: "idle" }));
+  expect(turnEnds).toEqual(["ended"]);
 });
 
 async function setupLending(options: Parameters<typeof setup>[0] = {}) {

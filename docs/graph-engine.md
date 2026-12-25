@@ -195,7 +195,7 @@ $PASEO_HOME/runs/<runId>/steps/<place>/<attempt>/   files a step leaves behind
 - **Waiting for room ends** after the step's time limit, or 60 minutes when it has none. A brief still on its way then is not given, a turn it began just then is stopped, and nothing more is tried. The step fails with the last refusal, and you are asked.
 - **A step told to use a different account from another step fails when that cannot be made certain.**
 - **A check's output is cut off at about 100 MB** and the check fails. Nothing watches the size while the daemon is down.
-- **A thread somebody stopped is reminded again after a daemon restart**, unless it runs under a quota reserve. The daemon keeps no record of a manual stop for other threads.
+- **A thread somebody stopped rests until it gets another message**, also after a daemon restart. Nothing reminds it meanwhile, so a step without a time limit stays open until then.
 - **A step's time limit starts again from zero after a daemon restart**, or at Resume when the run was paused then.
 - **A stop reaches the step's thread, not one turn of it.** A step's thread is made for the step, so this is the step's own work unless somebody gave the thread other work meanwhile. For the drills, leave step threads alone.
 - **The command check reads the account's settings as they are now**, not as they were when the starting thread's session began. A thread whose tools were taken away, then given back in settings without the thread being started again, counts as free to run commands while its session may still be narrowed. For the drills, start from a fresh thread.
@@ -210,7 +210,7 @@ The step names a thread by its id. The run borrows that thread and never owns it
 - **The thread says which step it finishes.** The brief holds a step id that names the run and the ticket, and `finish_step` takes it as `step`. A call without it is refused. A late or repeated call finishes the step it names or nothing, never the next one.
 - **The time limit starts when the thread takes the brief.** `get_graph_run` says while a brief still waits. At the limit the step ends as "timed out", and the thread is told, not stopped.
 - **Stop takes back a brief that still waits.** A thread that has it is told to bring the work to a safe point, within its turn when the provider takes messages then, and after it when not. A brief on its way at that moment can still come back to the queue, so the stop is not made until the thread has it or it is out of the queue. When Vorteo cannot tell whether it arrived, the thread is told and the brief is taken out.
-- **A thread that somebody stopped is not reminded** until it has ended another turn.
+- **A thread that somebody stopped is not reminded** until it has had another message and ended that turn, also after a daemon restart.
 - **The step fails, with the reason,** when the thread is archived, is not on this Host, is held after being brought in from outside Vorteo, or was itself made for a step. It also fails when the brief or a reminder could not be delivered, when somebody removes the brief from the queue, or when the thread ends its turn without finishing after two reminders.
 - **A run may borrow a thread only when the thread that started the run could send it a message.** The rules are those of `send_agent_prompt` without a mode change, and a starter whose tools leave that one out may borrow none. This is checked when the run starts, and again when the step begins, also after a wait or a restart.
 
