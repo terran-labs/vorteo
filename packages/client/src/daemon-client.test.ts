@@ -1346,6 +1346,7 @@ test("advertises client capabilities in hello", async () => {
       plugin_binary_payloads: true,
       workspace_setup_blocked: true,
       workspace_setup_observation: true,
+      waiting_question_answers: true,
       hello_rejection: true,
       browser_host: {
         supportedCommands: ["list_tabs"],
