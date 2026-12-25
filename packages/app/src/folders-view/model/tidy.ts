@@ -138,6 +138,8 @@ export interface TidyUndoFolder {
   pinned: boolean;
   collapsed: boolean;
   place: SidebarFolderPlace | null;
+  /** Its directories on other machines; absent in an undo an earlier app kept. */
+  placesByServer?: TreeState["folderPlacesByServer"][string];
   /**
    * The entry that followed the folder in its parent (null: it was last), or undefined for a
    * pinned folder that the parent's saved order did not hold.
@@ -243,6 +245,7 @@ export function planTidy<T extends FolderViewThread>(
       pinned: state.treePinned[folder.id] === true,
       collapsed: state.treeCollapsed[folder.id] === true,
       place: state.folderPlaces[folder.id] ?? null,
+      placesByServer: state.folderPlacesByServer[folder.id],
       before: place < 0 ? undefined : (siblings[place + 1] ?? null),
       title: title === null ? null : { previous: now.threadTitle, tidied: title },
     });
@@ -398,6 +401,7 @@ export function planTidyUndo(input: {
   const treePinned: NonNullable<TreePatch["treePinned"]> = {};
   const treeCollapsed: NonNullable<TreePatch["treeCollapsed"]> = {};
   const folderPlaces: NonNullable<TreePatch["folderPlaces"]> = {};
+  const folderPlacesByServer: NonNullable<TreePatch["folderPlacesByServer"]> = {};
   const returning = new Map(undo.folders.map((entry) => [treeFolderEntry(entry.folder.id), entry]));
   const arrangements: TreePatch[] = [];
   /** Each folder that comes back, with its thread. */
@@ -421,6 +425,7 @@ export function planTidyUndo(input: {
     if (entry.pinned) treePinned[folder.id] = true;
     if (entry.collapsed) treeCollapsed[folder.id] = true;
     if (entry.place) folderPlaces[folder.id] = entry.place;
+    if (entry.placesByServer) folderPlacesByServer[folder.id] = entry.placesByServer;
     // The restore brings the folder back empty; this puts its thread's saved position inside it.
     const container = treeFolderEntry(folder.id);
     arrangements.push({ treeOrder: { [container]: [threadEntry] } });
@@ -439,6 +444,8 @@ export function planTidyUndo(input: {
   if (Object.keys(treePinned).length > 0) patch.treePinned = treePinned;
   if (Object.keys(treeCollapsed).length > 0) patch.treeCollapsed = treeCollapsed;
   if (Object.keys(folderPlaces).length > 0) patch.folderPlaces = folderPlaces;
+  if (Object.keys(folderPlacesByServer).length > 0)
+    patch.folderPlacesByServer = folderPlacesByServer;
   const spots = undoneSpots({ state, treeOrder, refiled, takesPlace: input.takesPlace });
   return { patches: [patch, ...arrangements, ...spots], titles };
 }

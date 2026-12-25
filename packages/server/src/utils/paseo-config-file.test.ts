@@ -1,4 +1,12 @@
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
@@ -88,6 +96,8 @@ describe("paseo config file substrate", () => {
       ok: false,
       error: { code: "invalid_project_config" },
     });
+    // The failure names the file in use, not the preferred name that is absent.
+    expect(await readPaseoConfig(tempDir)).toMatchObject({ ok: false, configPath });
   });
 
   it.skipIf(isPlatform("win32"))("rejects a FIFO without waiting for a writer", async () => {
@@ -390,7 +400,7 @@ describe("paseo config file substrate", () => {
     });
   });
 
-  it("creates paseo.json when the file is still missing and expected revision is null", async () => {
+  it("creates vorteo.json when the file is still missing and expected revision is null", async () => {
     mkdirSync(join(tempDir, "nested"));
 
     const result = await writePaseoConfigForEdit({
@@ -404,6 +414,62 @@ describe("paseo config file substrate", () => {
       config: { scripts: { dev: { command: "npm run dev" } } },
       revision: await statPaseoConfigPath(join(tempDir, "nested")),
     });
+    expect(existsSync(join(tempDir, "nested", "vorteo.json"))).toBe(true);
+    expect(existsSync(join(tempDir, "nested", "paseo.json"))).toBe(false);
+  });
+
+  it.each([
+    { present: ["paseo.json"], used: "paseo.json" },
+    { present: ["vorteo.json", "paseo.json"], used: "vorteo.json" },
+  ])("reads and saves $used when the directory has $present", async ({ present, used }) => {
+    for (const name of present) {
+      writeFileSync(join(tempDir, name), JSON.stringify({ worktree: { setup: name } }));
+    }
+    const untouched = present.filter((name) => name !== used);
+
+    const read = await readPaseoConfigForEdit(tempDir);
+    expect(read).toMatchObject({ ok: true, config: { worktree: { setup: used } } });
+    expect(await readPaseoConfig(tempDir)).toMatchObject({
+      ok: true,
+      config: { worktree: { setup: [used] } },
+    });
+
+    const saved = await writePaseoConfigForEdit({
+      repoRoot: tempDir,
+      config: { worktree: { setup: "saved" } },
+      expectedRevision: read.ok ? read.revision : null,
+    });
+    expect(saved).toMatchObject({ ok: true });
+    expect(JSON.parse(readFileSync(join(tempDir, used), "utf8"))).toEqual({
+      worktree: { setup: "saved" },
+    });
+    for (const name of untouched) {
+      expect(JSON.parse(readFileSync(join(tempDir, name), "utf8"))).toEqual({
+        worktree: { setup: name },
+      });
+    }
+    expect(existsSync(join(tempDir, "vorteo.json"))).toBe(present.includes("vorteo.json"));
+  });
+
+  it("notices a vorteo.json appearing beside a cached paseo.json", async () => {
+    writeFileSync(join(tempDir, "paseo.json"), JSON.stringify({ worktree: { setup: "paseo" } }));
+    const before = await readPaseoConfigForEdit(tempDir);
+    expect(before).toMatchObject({ ok: true, config: { worktree: { setup: "paseo" } } });
+
+    writeFileSync(join(tempDir, "vorteo.json"), JSON.stringify({ worktree: { setup: "vorteo" } }));
+
+    expect(await readPaseoConfigForEdit(tempDir)).toMatchObject({
+      ok: true,
+      config: { worktree: { setup: "vorteo" } },
+    });
+    // A save based on the paseo.json read must not land on the file that replaced it.
+    expect(
+      await writePaseoConfigForEdit({
+        repoRoot: tempDir,
+        config: { worktree: { setup: "late" } },
+        expectedRevision: before.ok ? before.revision : null,
+      }),
+    ).toMatchObject({ ok: false, error: { code: "stale_project_config" } });
   });
 
   it("merges paseo.local.json script entries for runtime but not for editing", async () => {
@@ -429,5 +495,27 @@ describe("paseo config file substrate", () => {
       },
     });
     expect(await readPaseoConfigForEdit(tempDir)).toMatchObject({ ok: true, config: committed });
+  });
+
+  it("uses vorteo.local.json whole in place of paseo.local.json", async () => {
+    writeFileSync(
+      join(tempDir, "paseo.json"),
+      JSON.stringify({ scripts: { web: { type: "service", command: "npm run dev" } } }),
+    );
+    writeFileSync(
+      join(tempDir, "paseo.local.json"),
+      JSON.stringify({ scripts: { web: { port: 40001 }, old: { command: "old" } } }),
+    );
+    writeFileSync(
+      join(tempDir, "vorteo.local.json"),
+      JSON.stringify({ scripts: { web: { port: 40002 } } }),
+    );
+
+    const result = await readPaseoConfig(tempDir);
+    expect(result).toMatchObject({
+      ok: true,
+      config: { scripts: { web: { command: "npm run dev", port: 40002 } } },
+    });
+    expect(result.ok && result.config?.scripts).not.toHaveProperty("old");
   });
 });

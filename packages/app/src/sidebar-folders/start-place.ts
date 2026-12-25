@@ -1,4 +1,9 @@
-import type { SidebarFolderPlace, SidebarStartingPlace } from "@getpaseo/protocol/sidebar-state";
+import type {
+  SidebarFolderPlace,
+  SidebarStartingPlace,
+  SidebarState,
+} from "@getpaseo/protocol/sidebar-state";
+import { resolveFolderPlacePath } from "@getpaseo/protocol/sidebar-tree";
 import { resolveForwardedFolder } from "@getpaseo/protocol/sidebar-folders";
 
 export type StartPlaceSource = "picked" | "folder" | "folder-above" | "starting-place" | "none";
@@ -16,6 +21,8 @@ export interface StartPlaceInput {
   /** Folders of either sidebar; only each folder's parent is read. */
   folders: Readonly<Record<string, StartPlaceFolder>>;
   folderPlaces: Readonly<Record<string, SidebarFolderPlace>> | undefined;
+  /** Its directory on each other machine, from a Host that stores one for each. */
+  folderPlacesByServer?: SidebarState["folderPlacesByServer"];
   folderForward: Readonly<Record<string, string | null>> | undefined;
   startingPlaces: Readonly<Record<string, SidebarStartingPlace>> | undefined;
   /** The daemon the sheet targets. */
@@ -26,7 +33,7 @@ interface StartPlaceFolder {
   parentId: string | null;
 }
 
-/** A folder whose preferred place is on another daemon than the sheet targets. */
+/** A folder whose only places are on other daemons than the sheet targets. */
 export interface SkippedStartPlace {
   folderId: string;
   serverId: string;
@@ -37,7 +44,7 @@ export interface StartPlaceResult {
   source: StartPlaceSource;
   /** The folder whose place was used. */
   folderId: string | null;
-  /** Folders passed over because their place is on another daemon, nearest first. */
+  /** Folders passed over because they have no place on this daemon, nearest first. */
   skipped: SkippedStartPlace[];
 }
 
@@ -55,10 +62,20 @@ export function isUsableStartPath(path: string): boolean {
   return path.trim().length > 0 && !path.includes("\0");
 }
 
+/** A daemon on which the folder does have a usable place, or null when it has none anywhere. */
+function placeElsewhere(input: StartPlaceInput, folderId: string): string | null {
+  const single = own(input.folderPlaces, folderId);
+  if (single && isUsableStartPath(single.path)) return single.serverId;
+  const servers = own(input.folderPlacesByServer, folderId) ?? {};
+  for (const [serverId, place] of Object.entries(servers))
+    if (isUsableStartPath(place.path)) return serverId;
+  return null;
+}
+
 /**
  * Where a new thread starts, and why: what was picked, else the folder's preferred place, else
  * the nearest folder above that has one, else the starting place of the daemon the sheet
- * targets. A place on another daemon is passed over and reported, never used.
+ * targets. A folder with places on other daemons only is passed over and reported.
  */
 export function resolveStartPlace(input: StartPlaceInput): StartPlaceResult {
   const { serverId } = input;
@@ -78,13 +95,13 @@ export function resolveStartPlace(input: StartPlaceInput): StartPlaceResult {
     seen.add(current);
     const folder = own(input.folders, current);
     if (!folder) break;
-    const stored = own(input.folderPlaces, current);
-    const place = stored && isUsableStartPath(stored.path) ? stored : undefined;
-    if (place?.serverId === serverId) {
+    const path = resolveFolderPlacePath(input, current, serverId);
+    if (path !== null && isUsableStartPath(path)) {
       const source = current === input.folderId ? "folder" : "folder-above";
-      return { place: { serverId, path: place.path }, source, folderId: current, skipped };
+      return { place: { serverId, path }, source, folderId: current, skipped };
     }
-    if (place) skipped.push({ folderId: current, serverId: place.serverId });
+    const elsewhere = path === null ? placeElsewhere(input, current) : null;
+    if (elsewhere !== null) skipped.push({ folderId: current, serverId: elsewhere });
     current = folder.parentId;
   }
   const starting = own(input.startingPlaces, serverId);

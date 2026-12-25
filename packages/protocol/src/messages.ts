@@ -5744,6 +5744,8 @@ export const ServerInfoStatusPayloadSchema = z
         threadFolders: z.boolean().optional(),
         // COMPAT(threadSpots): added 2026-12-22; gate the spots of dragged threads until the daemon floor includes them.
         threadSpots: z.boolean().optional(),
+        // COMPAT(folderPlacesPerMachine): added 2026-12-23; gate `folderPlacesByServer` writes until the daemon floor includes them; drop after 2027-06-23.
+        folderPlacesPerMachine: z.boolean().optional(),
         // COMPAT(archiveLossCheck): added 2026-12-22; gate the archive inspection until the daemon floor includes it.
         archiveLossCheck: z.boolean().optional(),
         // COMPAT(scheduleEvents): added 2026-11-30; remove 15s polling fallback after 2027-05-30 once daemon floor includes schedule push events.
@@ -5952,7 +5954,8 @@ export const ServerInfoStatusPayloadSchema = z
         // The daemon accepts agent.native_session.continue_in_copy.request.
         agentNativeSessionCopy: z.boolean().optional(),
         // COMPAT(localProjectConfig): added in Vorteo 2026-10, remove gate after 2027-04-22.
-        // The daemon merges untracked paseo.local.json script entries over paseo.json.
+        // The daemon merges untracked vorteo.local.json or paseo.local.json script entries over
+        // the project's vorteo.json or paseo.json.
         localProjectConfig: z.boolean().optional(),
         // COMPAT(previewStatus): added in Vorteo 2026-11, remove gate after 2027-05-23.
         // Workspace script payloads may carry the managed HTTPS preview's `preview` state.
@@ -8010,6 +8013,9 @@ export const ReadProjectConfigResponseMessageSchema = z.object({
       config: PaseoConfigRawSchema.nullable(),
       revision: PaseoConfigRevisionSchema.nullable(),
       hasUncommittedWorktreeSetupChanges: z.boolean().optional(),
+      // The file in use, `vorteo.json` or `paseo.json`, or the one a first save creates.
+      // Informational; absent from older daemons.
+      configFileName: z.string().optional(),
     }),
     z.object({
       requestId: z.string(),

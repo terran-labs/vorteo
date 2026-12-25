@@ -142,7 +142,7 @@ function describeLiveDaemon(info: ServerInfoStatusPayload | null) {
   return {
     serverId: info?.serverId,
     daemonVersion: info?.version,
-    // Lets tools such as the preview helper detect paseo.local.json support.
+    // Lets tools such as the preview helper detect vorteo.local.json and paseo.local.json support.
     localProjectConfig: info?.features?.localProjectConfig === true,
   };
 }
