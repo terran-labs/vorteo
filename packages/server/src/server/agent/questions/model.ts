@@ -79,7 +79,7 @@ export function pendingQuestionBlockReason(
 }
 
 export const QUESTION_GUIDANCE =
-  "Resolve questions from the request, code, or sensible defaults whenever possible. Use update_questions for every question you ask the user or owner, including confirmations, clarifications, preferences and choices. Ask in conversation only when question tools are unavailable. Ask from the thread that owns the work; never proxy, copy, or re-ask a child or domain thread's owner question from a parent or coordinator thread, and leave any thread with an open question unarchived until answered or withdrawn. Pass audience \"owner\" on ask for product, UX, visual, priority, or authorization decisions that must go straight to the owner. Keep the question to one plain line, explain why it matters in why with Markdown (paragraphs, nested bullets, numbered steps, bold and inline code), list any checklist task IDs it blocks, and always give recommendedDefault. Use confirm for yes or no, choice for one named alternative, multi for multiple selections and text for open-ended answers. Include recommendedOptionIds for each non-text input. Mark a choice needsNote when it requires the owner's words, such as Change. Keep option descriptions and recommendedDefault short and plain. When the owner compares images, audio tracks or video cuts, attach the matching files directly to each choice or multi option with media: [{ path, caption? }]. Use absolute paths on the question’s host. Images open in the gallery and audio or video clips play in the card. In conversation, use ordinary Markdown file links for inline clip playback. Continue independent work while waiting. The owner's answer arrives as a message in this thread. Set defaultAppliesAfter only when, after weighing what waiting costs and how easily the default could be undone, you judge the owner would be fine coming back to find it applied; otherwise let the question wait. If defaultAppliesAfter passes without an answer, you may proceed with the recommended default; record that in the journal and leave the question open so the owner can still override it. Withdraw a question as soon as it no longer needs the owner. Never answer your own question.";
+  "Resolve questions from the request, code, or sensible defaults whenever possible. Use update_questions for every question you ask the user or owner, including confirmations, clarifications, preferences and choices. Ask in conversation only when question tools are unavailable. Ask from the thread that owns the work; never proxy, copy, or re-ask a child or domain thread's owner question from a parent or coordinator thread, and leave any thread with an open question unarchived until answered or withdrawn. Pass audience \"owner\" on ask for product, UX, visual, priority, or authorization decisions that must go straight to the owner. Keep the question to one plain line, explain why it matters in why with Markdown (paragraphs, nested bullets, numbered steps, bold and inline code), list any checklist task IDs it blocks, and always give recommendedDefault. Use confirm for yes or no, choice for one named alternative, multi for multiple selections and text for open-ended answers. Include recommendedOptionIds for each non-text input. Mark a choice needsNote when it requires the owner's words, such as Change. Keep option descriptions and recommendedDefault short and plain. When the owner compares images, audio tracks or video cuts, attach the matching files directly to each choice or multi option with media: [{ path, caption? }]. Use absolute paths on the question’s host. Images open in the gallery and audio or video clips play in the card. In conversation, use ordinary Markdown file links for inline clip playback. Continue independent work while waiting. The owner's answer arrives as a message in this thread. Set defaultAppliesAfter only when, after weighing what waiting costs and how easily the default could be undone, you judge the owner would be fine coming back to find it applied; otherwise let the question wait. The Host messages this thread once when defaultAppliesAfter passes without an answer; you may then proceed with the recommended default. Record that in the journal and leave the question open so the owner can still override it. Withdraw a question as soon as it no longer needs the owner. Never answer your own question.";
 
 export interface InitialQuestionRouting {
   audience: QuestionAudience;
@@ -533,7 +533,16 @@ function updateQuestion(
     ...(input ? { input } : {}),
     ...(recommendedOptionIds?.length ? { recommendedOptionIds } : {}),
   };
-  return replaceQuestion(questions, updated);
+  return replaceQuestion(
+    questions,
+    defaultAppliesAfter === question.defaultAppliesAfter ? updated : withoutDefaultMarks(updated),
+  );
+}
+
+/** A new default time has not passed yet and earns its own message. */
+function withoutDefaultMarks(question: AgentQuestion): AgentQuestion {
+  const { defaultPassedAt: _passed, defaultNoticeDeliveredAt: _delivered, ...rest } = question;
+  return rest;
 }
 
 export type AnswerAttachmentIdentity = Pick<
@@ -801,6 +810,62 @@ export function markOwnerReminded(
   const question = questions.find((entry) => entry.id === questionId);
   if (!question || !ownerReminderDue(question, now, since)) return questions;
   return replaceQuestion(questions, { ...question, ownerRemindedAt: new Date(now).toISOString() });
+}
+
+/** One default time of one question. A question given a new time gets a new notice. */
+export interface DefaultNotice {
+  questionId: string;
+  appliesAfterMs: number;
+}
+
+function isNoticeFor(question: AgentQuestion, notice: DefaultNotice): boolean {
+  return (
+    question.id === notice.questionId &&
+    question.defaultAppliesAfter !== undefined &&
+    Date.parse(question.defaultAppliesAfter) === notice.appliesAfterMs
+  );
+}
+
+/** Whether the question a notice speaks of is still open under the same default time. */
+export function awaitsDefaultNotice(
+  questions: readonly AgentQuestion[] | undefined,
+  notice: DefaultNotice,
+): boolean {
+  return questions?.some((item) => item.status === "open" && isNoticeFor(item, notice)) ?? false;
+}
+
+/**
+ * The notice a question's thread should get now, if any. A question under supervisor review has
+ * not reached the owner. One that reached the owner late, because the daemon was off, still leaves
+ * the owner the shortest window an agent may set.
+ */
+export function dueDefaultNotice(question: AgentQuestion, nowMs: number): DefaultNotice | null {
+  if (question.status !== "open" || question.audience === "supervisor") return null;
+  if (!question.defaultAppliesAfter || question.defaultNoticeDeliveredAt) return null;
+  const appliesAfterMs = Date.parse(question.defaultAppliesAfter);
+  const ownerWindowEnds = question.escalatedToOwnerAt
+    ? Date.parse(question.escalatedToOwnerAt) + MIN_DEFAULT_WINDOW_MS
+    : appliesAfterMs;
+  if (nowMs < Math.max(appliesAfterMs, ownerWindowEnds)) return null;
+  return { questionId: question.id, appliesAfterMs };
+}
+
+export type DefaultNoticeMark = "defaultPassedAt" | "defaultNoticeDeliveredAt";
+
+/**
+ * Stamps an open question once, or takes the stamp back when `at` is null. Neither mark answers
+ * the question or says that its default was applied.
+ */
+export function markDefaultNotice(
+  questions: AgentQuestion[],
+  notice: DefaultNotice,
+  mark: DefaultNoticeMark,
+  at: string | null,
+): AgentQuestion[] {
+  const question = questions.find((item) => isNoticeFor(item, notice));
+  if (!question || Boolean(question[mark]) === (at !== null)) return questions;
+  if (at !== null && question.status !== "open") return questions;
+  return replaceQuestion(questions, { ...question, [mark]: at ?? undefined });
 }
 
 const ANSWER_MESSAGE_PREFIX = "question-answer-";

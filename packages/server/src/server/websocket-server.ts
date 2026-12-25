@@ -3281,6 +3281,8 @@ export class VoiceAssistantWebSocketServer {
         agentQuestionDismiss: true,
         // COMPAT(agentQuestionEscalation): added December 2026; retain until the client floor includes it.
         agentQuestionEscalation: true,
+        // COMPAT(agentQuestionDefaultWake): added 2026-12-24; retain until the client floor includes it, after 2027-06-24.
+        agentQuestionDefaultWake: true,
         // COMPAT(agentCreatedBy): added November 2026; retain until the client floor includes it.
         agentCreatedBy: true,
         // COMPAT(previews): added November 2026; retain until the client floor includes it.

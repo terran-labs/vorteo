@@ -35,6 +35,7 @@ import {
   answerMessageId,
   answeredQuestionId,
   AUTO_EXTRACT_ASKED_BY,
+  awaitsDefaultNotice,
   DAEMON_ASKED_BY_PREFIX,
   OpenQuestionArchiveBlockedError,
   pendingQuestionBlockReason,
@@ -42,6 +43,8 @@ import {
   questionHasOptionMedia,
   sameAnswerAttachments,
   snapshotQuestions,
+  type DefaultNotice,
+  type DefaultNoticeMark,
   type InitialQuestionRouting,
 } from "./questions/model.js";
 import { freezeUploadedAnswerMedia } from "./questions/answer-media.js";
@@ -3954,6 +3957,111 @@ export class AgentManager {
       return false;
     }
     return true;
+  }
+
+  /**
+   * Whether the daemon may start a turn here on its own account: the thread is idle, and no Stop,
+   * error, hold, pause, spent budget, usage stop, account order or signed-out account stands in
+   * the way. A closed thread is judged by its record, which does not show its goal.
+   */
+  private daemonNoticeAllowed(agentId: string): boolean {
+    const record = this.registry?.getLoadedRecord(agentId);
+    if (!record || !this.blockedWorkRecordEligible(record)) return false;
+    if (record.manuallyStoppedAt || this.stoppedRestartContinuations.has(agentId)) return false;
+    if (!this.acceptingAgentRegistrations || this.isRestartDraining()) return false;
+    if (this.isAccountSignedOut(record.provider)) return false;
+    if (this.accountOrderWouldHold(agentId, record)) return false;
+    const agent = this.agents.get(agentId);
+    if (!agent) return record.lastStatus === "idle" || record.lastStatus === "closed";
+    return (
+      agent.session !== null &&
+      this.blockedWorkRuntimeEligible(agent) &&
+      this.goalAllowsDaemonNotice(agent)
+    );
+  }
+
+  /** An active goal continues by itself. An owner's pause and a spent budget stop daemon turns. */
+  private goalAllowsDaemonNotice(agent: ActiveManagedAgent): boolean {
+    const state = agent.session.goals?.state;
+    if (!state) return true;
+    if (state.status === "ready" && (state.queueContinuationHeld || state.restartContinuationHeld))
+      return false;
+    const { goal } = state;
+    if (!goal) return true;
+    if (goal.status !== "blocked" && goal.status !== "complete") return false;
+    return goal.tokenBudget === null || goal.tokensUsed < goal.tokenBudget;
+  }
+
+  /** Asked before a closed thread is opened, which loads its provider, only to be refused. */
+  async canOpenForDaemonNotice(agentId: string): Promise<boolean> {
+    if (!this.daemonNoticeAllowed(agentId)) return false;
+    // Null while the queue is paused, holds work or could not deliver.
+    if (!(await this.messageQueueControl?.withIdleQueue?.(agentId, async () => true))) return false;
+    const record = this.registry?.getLoadedRecord(agentId);
+    if (!record) return false;
+    return (await this.isThreadQuotaAllowed(agentId, record.provider, this.usageLimitModel(record)))
+      .allowed;
+  }
+
+  /**
+   * Starts the one turn that tells a loaded, idle thread its question's default time passed. It is
+   * admitted like a checklist wake and never waits in the queue, so a Stop, a pause or an answer
+   * that comes first wins. Null when the thread may not start now; the notice is then still due.
+   */
+  async startQuestionDefaultNotice(
+    agentId: string,
+    notice: DefaultNotice,
+    text: string,
+    canContinue: () => boolean,
+  ): Promise<AsyncGenerator<AgentStreamEvent> | null> {
+    const queue = this.messageQueueControl;
+    if (!queue?.withIdleQueue || !this.daemonNoticeAllowed(agentId)) return null;
+    return this.runForegroundMutation(agentId, (foregroundAllowsStart) =>
+      this.withQueueGoalMutation(agentId, (goalAllowsStart) =>
+        queue.withIdleQueue!(agentId, async (queueAllowsStart) => {
+          const mayStart = () =>
+            foregroundAllowsStart() &&
+            goalAllowsStart() &&
+            queueAllowsStart() &&
+            canContinue() &&
+            this.daemonNoticeAllowed(agentId) &&
+            awaitsDefaultNotice(this.registry?.getLoadedRecord(agentId)?.questions, notice);
+          if (!mayStart() || !(await this.refreshDaemonNoticeAuthority(agentId)) || !mayStart())
+            return null;
+          // Recorded before the start: a crash in between loses the message instead of repeating it.
+          const now = new Date(this.now()).toISOString();
+          if (!(await this.recordQuestionDefault(agentId, notice, "defaultNoticeDeliveredAt", now)))
+            return null;
+          // A recorded line without a started or taken-back line after it is a lost message.
+          this.logger.info({ agentId, ...notice }, "Question default time notice recorded");
+          let stream: AsyncGenerator<AgentStreamEvent> | null = null;
+          try {
+            // Saving yielded, so ask again. Nothing may wait between the last check and the start.
+            if ((await this.refreshDaemonNoticeAuthority(agentId)) && mayStart())
+              stream = this.streamUnlessHeld(agentId, text, { origin: "agent" });
+            return stream;
+          } finally {
+            if (!stream) await this.takeBackQuestionDefaultNotice(agentId, notice);
+          }
+        }),
+      ),
+    );
+  }
+
+  /** The turn never started, so the notice is due again. */
+  async takeBackQuestionDefaultNotice(agentId: string, notice: DefaultNotice): Promise<void> {
+    await this.recordQuestionDefault(agentId, notice, "defaultNoticeDeliveredAt", null);
+    this.logger.info({ agentId, ...notice }, "Question default time notice taken back");
+  }
+
+  /** Rereads the goal and the usage limits, which can change without the daemon being told. */
+  private async refreshDaemonNoticeAuthority(agentId: string): Promise<boolean> {
+    const agent = this.agents.get(agentId);
+    if (!agent) return false;
+    if (agent.session?.goals && (await this.readAgentGoal(agentId)).status !== "ready")
+      return false;
+    return (await this.isThreadQuotaAllowed(agentId, agent.provider, this.usageLimitModel(agent)))
+      .allowed;
   }
 
   private async startBlockedWork(
@@ -12426,6 +12534,21 @@ export class AgentManager {
     if (stored) this.dispatchStoredAgentState(stored);
   }
 
+  /**
+   * Records that a default time passed or that its thread was told, or takes that back when `at`
+   * is null, and shows it to open apps. False when there was nothing to change.
+   */
+  async recordQuestionDefault(
+    agentId: string,
+    notice: DefaultNotice,
+    mark: DefaultNoticeMark,
+    at: string | null,
+  ): Promise<boolean> {
+    const questions = await this.requireRegistry().markDefaultNotice(agentId, notice, mark, at);
+    if (questions) await this.syncQuestionState(agentId, questions);
+    return questions !== null;
+  }
+
   private questionTimerKey(agentId: string, questionId: string): string {
     return `${agentId}:${questionId}`;
   }
@@ -14709,7 +14832,7 @@ export class AgentManager {
     hold?.bind(pendingRun);
     const agent = existingAgent;
     agent.lastError = undefined;
-    if (!options?.automaticRecoveryPermit) this.stoppedRestartContinuations.delete(agentId);
+    if (!options?.automaticRecoveryPermit) this.recordManualStop(agentId, false);
 
     const streamForwarder = async function* streamForwarder(this: AgentManager) {
       let turnId: string;
@@ -15280,7 +15403,7 @@ export class AgentManager {
         this.releaseHold(controlled, hold);
         this.settleLifecycle(controlled);
       }
-      this.stoppedRestartContinuations.add(agentId);
+      this.recordManualStop(agentId, true);
       try {
         await this.messageQueueControl?.abandonRestartContinuation?.(agentId);
         // Revoke automatic goal resumption without changing queue delivery.
@@ -15309,6 +15432,22 @@ export class AgentManager {
         this.pendingCancellations.delete(agentId);
       }
     }
+  }
+
+  /** The stored mark outlives a restart. Saving it never delays the Stop or the next turn. */
+  private recordManualStop(agentId: string, stopped: boolean): void {
+    const registry = this.registry;
+    if (stopped) this.stoppedRestartContinuations.add(agentId);
+    else if (
+      !this.stoppedRestartContinuations.delete(agentId) &&
+      !registry?.getLoadedRecord(agentId)?.manuallyStoppedAt
+    )
+      return;
+    void registry
+      ?.setManuallyStopped(agentId, stopped ? new Date(this.now()).toISOString() : null)
+      .catch((error: unknown) => {
+        this.logger.warn({ err: error, agentId, stopped }, "A manual stop was not recorded");
+      });
   }
 
   private async pauseGoalForManualStop(agentId: string): Promise<void> {
