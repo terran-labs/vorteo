@@ -23562,6 +23562,61 @@ test("an answer saved before a failed delivery is delivered once when its thread
   }
 });
 
+test("a postponed question reaches clients without loading its thread and survives a restart", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "question-postpone-"));
+  const storagePath = join(workdir, "agents");
+  const manager = new AgentManager({
+    clients: { codex: new TestAgentClient() },
+    registry: new AgentStorage(storagePath, logger),
+    logger,
+  });
+  const announced = vi.fn();
+  try {
+    const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    const questionId = randomUUID();
+    await manager.mutateQuestions(agent.id, {
+      operation: "ask",
+      id: questionId,
+      question: "Which signing key should releases use?",
+      why: "The release waits for a key.",
+      recommendedDefault: "The current one",
+    });
+    await manager.closeAgent(agent.id);
+    await manager.flush();
+    manager.setQuestionAskedCallback(announced);
+    const seen: (string | undefined)[] = [];
+    manager.subscribe(
+      (event) => {
+        if (event.type === "agent_state") seen.push(event.agent.questions?.[0]?.postponedAt);
+      },
+      { agentId: agent.id, replayState: false },
+    );
+    const { postponedAt } = await manager.setQuestionPostponed(agent.id, {
+      questionId,
+      postponed: true,
+    });
+    expect(postponedAt).toEqual(expect.any(String));
+    expect(seen).toEqual([postponedAt]);
+    expect(manager.getAgent(agent.id)).toBeNull();
+    expect(announced).not.toHaveBeenCalled();
+
+    const reopened = new AgentStorage(storagePath, logger);
+    const record = await reopened.get(agent.id);
+    expect(record?.questions?.[0]).toMatchObject({ status: "open", postponedAt });
+    // An ordinary save made from a copy read before the postponement does not undo it.
+    await reopened.upsert({
+      ...record!,
+      questions: [{ ...record!.questions![0]!, postponedAt: undefined }],
+    });
+    expect((await reopened.get(agent.id))?.questions?.[0]?.postponedAt).toBe(postponedAt);
+  } finally {
+    await manager.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
 test("a daemon start does not wake a thread for a lead launch request that expired", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "question-expiry-"));
   const storage = new AgentStorage(join(workdir, "agents"), logger);

@@ -5824,6 +5824,28 @@ export class DaemonClient {
     return result.questions;
   }
 
+  /** Puts an open question off, or brings it back. The daemon tells every client of the thread. */
+  async setAgentQuestionPostponed(
+    agentId: string,
+    questionId: string,
+    postponed: boolean,
+  ): Promise<import("@getpaseo/protocol/agent-questions").QuestionSetPostponedResult> {
+    // COMPAT(agentQuestionPostpone): added 2026-12-24; older daemons do not know this RPC.
+    if (this.lastServerInfoMessage?.features?.agentQuestionPostpone !== true)
+      throw new Error("Update the daemon before postponing open questions.");
+    const result =
+      await this.sendNamespacedCorrelatedSessionRequest<"agent.questions.set_postponed.response">({
+        message: {
+          type: "agent.questions.set_postponed.request",
+          agentId,
+          questionId,
+          postponed,
+        },
+      });
+    if (!result.success) throw new Error(result.error ?? "Postpone unconfirmed");
+    return result;
+  }
+
   private assertChecklistSupport(): void {
     if (this.lastServerInfoMessage?.features?.agentChecklistMutations !== true) {
       throw new Error("Update the daemon before editing thread checklists.");

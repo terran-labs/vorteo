@@ -36,7 +36,11 @@ function threadKey(agent: AgentSnapshotPayload): string {
     agent.attentionReason ?? null,
     agent.attentionTimestamp ?? null,
     agent.pendingPermissions.map((permission) => permission.id),
-    (agent.questions ?? []).map((question) => [question.id, question.status]),
+    (agent.questions ?? []).map((question) => [
+      question.id,
+      question.status,
+      question.postponedAt ?? null,
+    ]),
     (agent.tasks ?? []).map((task) => [task.id ?? task.text, task.status ?? task.completed]),
     agent.journal?.length ?? 0,
     agent.journal?.at(-1)?.id ?? null,
