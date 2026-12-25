@@ -782,8 +782,13 @@ export function ownerReminderDue(question: AgentQuestion, now: number, since: st
   if (question.status !== "open" || question.audience === "supervisor") return false;
   if (question.ownerRemindedAt) return false;
   if (question.defaultAppliesAfter && Date.parse(question.defaultAppliesAfter) <= now) return false;
-  const reachedOwnerAt = Date.parse(question.escalatedToOwnerAt ?? question.askedAt);
-  return reachedOwnerAt >= Date.parse(since) && now - reachedOwnerAt >= QUESTION_REMINDER_AFTER_MS;
+  const reachedAt = reachedOwnerAt(question);
+  return reachedAt >= Date.parse(since) && now - reachedAt >= QUESTION_REMINDER_AFTER_MS;
+}
+
+/** When a question reached the owner: when a supervisor passed it up, otherwise when asked. */
+export function reachedOwnerAt(question: AgentQuestion): number {
+  return Date.parse(question.escalatedToOwnerAt ?? question.askedAt);
 }
 
 /** Marks a due question as reminded; the same list when it is not due. */

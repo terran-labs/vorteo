@@ -63,7 +63,11 @@ import type {
 import { isQuotaAdmissionRefusal } from "./agent/agent-manager.js";
 import { HELD_MESSAGE_REFUSAL, ImportHoldError } from "./agent/import-hold.js";
 import { assertQuestionReviewDelivered } from "./agent/questions/escalation.js";
-import { loadQuestionReminderSetting, remindWaitingQuestions } from "./agent/questions/reminder.js";
+import {
+  loadQuestionReminderSetting,
+  reminderThreadsLine,
+  remindWaitingQuestions,
+} from "./agent/questions/reminder.js";
 import { TranscriptTextIndex } from "./agent/transcript-search/transcript-text-index.js";
 import { createTranscriptFileResolver } from "./agent/transcript-search/transcript-file-resolver.js";
 import { isRestartHoldError } from "./agent/restart-hold.js";
@@ -4225,6 +4229,26 @@ export class VoiceAssistantWebSocketServer {
           },
           // The first notice's topic: a device that never received it gets the reminder only.
           { topic: question.id.replaceAll("-", "") },
+        );
+      },
+      sendTogether: async (reminders) => {
+        const longestWaiting = reminders[0]!;
+        await this.webPush?.send(
+          {
+            title: `${reminders.length} questions are waiting`,
+            body: clipNotificationText(reminderThreadsLine(reminders), 300),
+            // One tag, so a later notice of this kind replaces an earlier one. It starts with
+            // "question:" like the others, which the app clears once it is on screen.
+            tag: "question:reminders",
+            // Nothing a notification can carry opens the list of questions, so a tap opens the
+            // one that has waited longest.
+            data: {
+              serverId: this.serverId,
+              agentId: longestWaiting.agentId,
+              questionId: longestWaiting.question.id,
+            },
+          },
+          { topic: pushTopicFor("question-reminders") },
         );
       },
       now: () => Date.now(),

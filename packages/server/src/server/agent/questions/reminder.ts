@@ -5,7 +5,7 @@ import type { MutableDaemonConfig } from "@getpaseo/protocol/messages";
 import { z } from "zod";
 import { writePrivateFileAtomicSync } from "../../private-files.js";
 import type { StoredAgentRecord } from "../agent-storage.js";
-import { ownerReminderDue } from "./model.js";
+import { ownerReminderDue, reachedOwnerAt } from "./model.js";
 
 /**
  * COMPAT(questionReminder): the choice lives beside config.json, never inside it: a daemon from
@@ -79,6 +79,19 @@ export function writeQuestionReminderFile(
   );
 }
 
+/**
+ * More reminders than this in one pass go out as one notice. A Host that was off or asleep finds
+ * every question that passed its 30 minutes meanwhile due at once.
+ */
+export const QUESTION_REMINDER_TOGETHER_ABOVE = 3;
+
+/** One question the owner is reminded of. */
+export interface QuestionReminder {
+  agentId: string;
+  threadTitle: string | null;
+  question: AgentQuestion;
+}
+
 export interface QuestionReminderDependencies {
   setting(): Promise<QuestionReminderSetting>;
   records(): Promise<StoredAgentRecord[]>;
@@ -91,11 +104,9 @@ export interface QuestionReminderDependencies {
     now: number,
     since: string,
   ): Promise<AgentQuestion | null>;
-  send(reminder: {
-    agentId: string;
-    threadTitle: string | null;
-    question: AgentQuestion;
-  }): Promise<void>;
+  send(reminder: QuestionReminder): Promise<void>;
+  /** One notice for several reminders, the longest-waiting first. */
+  sendTogether(reminders: QuestionReminder[]): Promise<void>;
   now(): number;
   warn(error: unknown, agentId: string): void;
   /** The daemon is stopping: the pass ends before its next question. */
@@ -109,27 +120,89 @@ export interface QuestionReminderDependencies {
  * is subscribed, so a question is never reminded twice. The cost of that order is a reminder that
  * is used up without arriving: when the Host stops between the mark and the send, or cannot
  * reach the push service at that moment, the question is not reminded again.
+ *
+ * More than `QUESTION_REMINDER_TOGETHER_ABOVE` due in one pass are all marked first and then
+ * announced by one notice, so a Host that was off for a while does not send one notice each.
  */
 export async function remindWaitingQuestions(deps: QuestionReminderDependencies): Promise<void> {
   const { enabled, since } = await deps.setting();
   if (!enabled || !since) return;
   const now = deps.now();
+  const due = await dueReminders(deps, now, since);
+  const together = due.length > QUESTION_REMINDER_TOGETHER_ABOVE;
+  const marked: QuestionReminder[] = [];
+  for (const candidate of due) {
+    if (deps.stopped?.()) break;
+    const reminder = await claimReminder(deps, candidate, now, since);
+    if (!reminder) continue;
+    if (together) marked.push(reminder);
+    else await sendReminder(deps, reminder);
+  }
+  // A claim is refused for a question answered meanwhile, so what was marked decides.
+  if (marked.length > QUESTION_REMINDER_TOGETHER_ABOVE) {
+    try {
+      await deps.sendTogether(marked);
+    } catch (error) {
+      deps.warn(error, marked[0]!.agentId);
+    }
+    return;
+  }
+  for (const reminder of marked) await sendReminder(deps, reminder);
+}
+
+/** Every question due a reminder whose thread nobody has on screen, the longest-waiting first. */
+async function dueReminders(
+  deps: QuestionReminderDependencies,
+  now: number,
+  since: string,
+): Promise<QuestionReminder[]> {
+  const due: QuestionReminder[] = [];
   for (const record of await deps.records()) {
-    if (record.archivedAt || record.internal) continue;
+    if (record.archivedAt || record.internal || deps.threadOnScreen(record.id)) continue;
     for (const question of record.questions ?? []) {
-      if (!ownerReminderDue(question, now, since) || deps.threadOnScreen(record.id)) continue;
-      if (deps.stopped?.()) return;
-      try {
-        const claimed = await deps.claim(record.id, question.id, now, since);
-        if (!claimed) continue;
-        await deps.send({
-          agentId: record.id,
-          threadTitle: record.title?.trim() || null,
-          question: claimed,
-        });
-      } catch (error) {
-        deps.warn(error, record.id);
-      }
+      if (!ownerReminderDue(question, now, since)) continue;
+      due.push({ agentId: record.id, threadTitle: record.title?.trim() || null, question });
     }
   }
+  return due.sort((a, b) => reachedOwnerAt(a.question) - reachedOwnerAt(b.question));
+}
+
+/** Marks the question reminded; null when it is no longer due or the mark could not be saved. */
+async function claimReminder(
+  deps: QuestionReminderDependencies,
+  candidate: QuestionReminder,
+  now: number,
+  since: string,
+): Promise<QuestionReminder | null> {
+  try {
+    const question = await deps.claim(candidate.agentId, candidate.question.id, now, since);
+    return question ? { ...candidate, question } : null;
+  } catch (error) {
+    deps.warn(error, candidate.agentId);
+    return null;
+  }
+}
+
+async function sendReminder(
+  deps: QuestionReminderDependencies,
+  reminder: QuestionReminder,
+): Promise<void> {
+  try {
+    await deps.send(reminder);
+  } catch (error) {
+    deps.warn(error, reminder.agentId);
+  }
+}
+
+/** The first two asking threads by name and how many more there are, for one shared notice. */
+export function reminderThreadsLine(reminders: QuestionReminder[]): string {
+  const threads = new Map<string, string | null>();
+  for (const reminder of reminders) {
+    if (!threads.has(reminder.agentId)) threads.set(reminder.agentId, reminder.threadTitle);
+  }
+  const named = [...threads.values()].filter((title): title is string => Boolean(title));
+  const shown = named.slice(0, 2);
+  const more = threads.size - shown.length;
+  if (shown.length === 0) return "";
+  return more > 0 ? `${shown.join(", ")} and ${more} more` : shown.join(", ");
 }

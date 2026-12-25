@@ -786,6 +786,9 @@ test("a reminder pass waits while the thread is on screen, then reminds once eve
         sent.push(agentId);
         throw new Error("push service unreachable");
       },
+      sendTogether: async () => {
+        throw new Error("One reminder is not sent as a group");
+      },
       now: () => now,
       warn: (error) => failures.push(error),
     });
@@ -799,4 +802,38 @@ test("a reminder pass waits while the thread is on screen, then reminds once eve
   await pass();
   expect(sent).toEqual(["asks"]);
   expect(failures).toHaveLength(1);
+});
+
+test("more than three reminders due in one pass are all marked and sent as one notice", async () => {
+  const asksAt = (minute: number) => Date.parse(context.now) + minute * 60_000;
+  // Five threads asked a minute apart, and the Host was off when their reminders came due.
+  const threads = [4, 0, 3, 1, 2].map((minute) => ({
+    id: `thread-${minute}`,
+    title: `Thread ${minute}`,
+    questions: [{ ...asked()[0]!, askedAt: new Date(asksAt(minute)).toISOString() }],
+  }));
+  const marked: string[] = [];
+  const alone: string[] = [];
+  const together: string[][] = [];
+  await remindWaitingQuestions({
+    setting: async () => ({ enabled: true, since: "2026-10-18T09:00:00.000Z" }),
+    records: async () => threads as unknown as StoredAgentRecord[],
+    threadOnScreen: () => false,
+    claim: async (agentId) => {
+      marked.push(agentId);
+      return threads.find((thread) => thread.id === agentId)!.questions[0]!;
+    },
+    send: async ({ agentId }) => {
+      alone.push(agentId);
+    },
+    sendTogether: async (reminders) => {
+      together.push(reminders.map((reminder) => reminder.agentId));
+    },
+    now: () => asksAt(45),
+    warn: () => {},
+  });
+  expect(marked).toHaveLength(5);
+  expect(alone).toEqual([]);
+  // One notice, the longest-waiting first: a tap opens that one.
+  expect(together).toEqual([["thread-0", "thread-1", "thread-2", "thread-3", "thread-4"]]);
 });
