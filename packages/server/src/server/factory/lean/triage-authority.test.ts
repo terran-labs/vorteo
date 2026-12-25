@@ -422,9 +422,8 @@ it("keeps intake epoch stable in review-rehearsal while triage stays disabled", 
   }
 });
 
-it("starts Factory with nobody looking on when the graph bindings are never read", async () => {
+it("starts Factory without waiting for graph bindings that are never read", async () => {
   vi.resetAllMocks();
-  harness.capturedRuntimeOptions.length = 0;
   harness.stuckFile = "graph-bindings.json";
   const commit = "a".repeat(40);
   const snapshot: ConfigSnapshot = { commit, primary: installation, triageEnabled: false };
@@ -444,17 +443,22 @@ it("starts Factory with nobody looking on when the graph bindings are never read
       { [commit]: snapshot },
       { graphRuns: { graphs: { load } } },
     );
+    const reason = "The graph binding was not read in time.";
+    const wasUpWhenGivenUp: boolean[] = [];
+    warn.mockImplementation((about: { reason?: string }) => {
+      if (about.reason === reason) wasUpWhenGivenUp.push(bootstrap.runtime(projectId) !== null);
+    });
     try {
       bootstrap.activate();
       await bootstrap.mode.start(projectId);
-      // Well within the time that Factory allows for its own start.
       await vi.waitFor(() => expect(harness.facts).toHaveBeenCalled(), { timeout: 4000 });
       expect(bootstrap.runtime(projectId)).not.toBeNull();
-      const take = vi.fn();
-      for (const options of harness.capturedRuntimeOptions) options.practice?.look(take);
-      expect(take).not.toHaveBeenCalled();
-      const reason = "The graph binding was not read in time.";
-      expect(warn).toHaveBeenCalledWith({ projectId, reason }, "Practice mode stays off");
+      await vi.waitFor(
+        () => expect(warn).toHaveBeenCalledWith({ projectId, reason }, "Practice mode stays off"),
+        { timeout: 4000 },
+      );
+      // The project's Factory was up before the reading was given up, so it did not wait for it.
+      expect(wasUpWhenGivenUp[0]).toBe(true);
     } finally {
       await bootstrap.shutdown();
     }

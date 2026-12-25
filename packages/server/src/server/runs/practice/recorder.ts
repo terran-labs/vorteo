@@ -84,12 +84,17 @@ export interface PracticeRecorderOptions<Sighting> {
   onWritten?(): void;
 }
 
+/** A report and the choice it is about, so that neither is shown with another. */
+export interface ChosenReport extends PracticeReport {
+  choice: PracticeChoice | null;
+}
+
 export interface PracticeRecorder<Sighting> {
   /** Returns at once and never throws. The sighting must not change afterwards. */
   see(seen: Sighting): void;
   /** Nobody looks on from now, so no issue under way can be compared. Returns at once as well. */
   lookAway(): void;
-  report(): Promise<PracticeReport>;
+  report(): Promise<ChosenReport>;
   /** Resolves when everything seen so far is written. */
   settled(): Promise<void>;
 }
@@ -143,14 +148,17 @@ export function createPracticeRecorder<Sighting>(
 
   async function known(): Promise<PracticeHistory> {
     if (history) return history;
-    const { told } = await readLog();
-    // A project may move to another repository, whose issues are others with the same numbers.
-    const isOurs = ({ began }: PracticeRun) => began.repository === repository;
-    history = {
-      runs: new Map([...told.runs].filter(([, run]) => isOurs(run))),
-      concluded: told.concluded.filter(isOurs),
-    };
+    history = oursOf((await readLog()).told);
     return history;
+  }
+
+  /** A project may move to another repository, whose issues are others with the same numbers. */
+  function oursOf({ runs, concluded }: PracticeHistory): PracticeHistory {
+    const isOurs = ({ began }: PracticeRun) => began.repository === repository;
+    return {
+      runs: new Map([...runs].filter(([, run]) => isOurs(run))),
+      concluded: concluded.filter(isOurs),
+    };
   }
 
   /** Checked, then written, and only then believed. */
@@ -238,18 +246,21 @@ export function createPracticeRecorder<Sighting>(
   }
 
   async function makeRoom(): Promise<void> {
-    const all = await known();
+    if ((await known()).runs.size <= MAX_RUNS) return;
+    // What goes, what stays and what is known from here all come from one new reading. The log may
+    // have changed since the last one, or be damaged by now.
+    forget();
+    const { entries, told } = await readLog();
+    const all = oursOf(told);
     const gone = runsToForget(all, MAX_RUNS);
-    if (!gone.size) return;
-    // Read once more, so that nothing is deleted on the word of a log that is damaged by now.
-    const { entries } = await readLog();
-    await log.replace(entries.filter((entry) => !gone.has(entry.runId)));
+    if (gone.size) await log.replace(entries.filter((entry) => !gone.has(entry.runId)));
     all.concluded = all.concluded.filter(({ began }) => !gone.has(began.runId));
     for (const runId of gone) {
       all.runs.delete(runId);
       await log.refuseLinks();
       await records.remove(runId);
     }
+    history = all;
   }
 
   async function begin(
@@ -363,10 +374,15 @@ export function createPracticeRecorder<Sighting>(
     const subject = rules.subjectOf(seen);
     const { issue, at, isOver } = subject;
     const choice = await chosenNow(at);
-    const run = (await currentRun(subject)) ?? (choice && (await begin(subject, choice)));
+    // Seen without a graph it was not followed, so it is new again once a graph is chosen.
+    if (!choice) lastSeen.delete(issue);
+    const before = await currentRun(subject);
+    const run = before ?? (choice && (await begin(subject, choice)));
     if (!run) return;
     if (!run.result) {
-      if (missed.has(issue)) await giveUp(run, at, "Practice mode missed some of the work.");
+      // What was missed before a run began is no part of it.
+      if (before && missed.has(issue))
+        await giveUp(run, at, "Practice mode missed some of the work.");
       else await goOn(run, seen, at);
     }
     missed.delete(issue);
@@ -401,6 +417,7 @@ export function createPracticeRecorder<Sighting>(
   function failed(issue: number, error: unknown): void {
     forget();
     missed.add(issue);
+    lastSeen.delete(issue);
     onProblem(error);
   }
 
@@ -426,10 +443,9 @@ export function createPracticeRecorder<Sighting>(
   function checkChoice(): void {
     if (isCheckWaiting) return;
     isCheckWaiting = true;
-    inTurn(() => {
-      isCheckWaiting = false;
-      return chosenNow(now().toISOString());
-    }).catch(onProblem);
+    // Its turn has come, whatever becomes of it: the next look may ask again.
+    void tail.then(() => (isCheckWaiting = false));
+    inTurn(() => chosenNow(now().toISOString())).catch(onProblem);
   }
 
   return {
@@ -472,7 +488,7 @@ export function createPracticeRecorder<Sighting>(
         const subject = choice && { graph: choice.graph, rules: rules.version };
         if (subject) await prove(subject);
         if (!(await log.isAsLeft())) throw new Error("The practice log changed meanwhile.");
-        return reportOf(await known(), { subject, paths: rules.paths, proven });
+        return { ...reportOf(await known(), { subject, paths: rules.paths, proven }), choice };
       }),
     settled: () => tail,
   };

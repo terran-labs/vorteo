@@ -225,13 +225,14 @@ There is no screen for it yet. Your own app can already ask for it with `graph.p
 - **It needs the graph engine** (`daemon.graphRuns`), which holds the saved graphs, and is looked up when a project's Factory starts. Turned on or off through the app, it takes effect at Factory's next pass, with no restart. A binding written into the file by hand takes effect at the next start of that Factory, or once your app asks for the report. One taken away by hand takes effect at once.
 - **Switching the graph engine off and on again is not noticed.** An issue that was under way the whole time may be compared although nobody looked on in between. Turn practice mode off first.
 - **Turning it on again with the same version changes nothing.** Another version or another graph is a new choice, and the issues under way are not compared.
-- **A file that is damaged is never written over.** What is chosen for other projects stays as it is, even in words this Vorteo does not know.
+- **A file that is damaged is never written over.** What is chosen for other projects stays as it is, even in words this Vorteo does not know. A change that would make the file larger than 1 MB is refused, since the file could not be read afterwards.
 - **`setAt` tells one choice from the next.** An issue that began under another choice is not compared, even when the same graph was chosen again, or while the daemon was down. Whoever edits the file by hand must write a new time.
-- **Factory's start waits at most one second for it.** A binding or a graph that is not read by then leaves practice mode off until the next start, and issues under way are not compared. The file is read only when it is a plain file of at most 1 MB.
+- **Factory's start never waits for it.** The binding and the graph are read beside the start, for at most one second. When they are not read by then, practice mode stays off until the next start, a new choice or a report that finds them, and issues under way are not compared. A choice made meanwhile counts, whatever the older reading says. The file is read only when it is a plain file of at most 1 MB.
+- **A report is always about the choice shown with it.** When another version is chosen while a report is made, both are read again.
 
 ### Where Factory calls it
 
-- **After each pass has decided what to do** (`service.ts`), and after a merge is written down (`runtime.ts`). Neither call is waited for, and both go on the same when it throws. While practice mode is off for the project, nothing is copied.
+- **After each pass has decided what to do** (`service.ts`), and after a merge is written down (`runtime.ts`). Neither call is waited for, and both go on the same when it throws. Once practice mode is known to be off for the project, nothing is copied.
 - **It gets a copy, made in Factory's own code.** The actions a pass is about to do share their plans with what the pass read, so the observer is never handed those objects.
 - **It is given nothing it could act with:** no GitHub client, no way to start or prompt a thread and no way to write Factory's record.
 - **A daemon that stops right after a merge was written down never tells of it.** That issue stays "under way" and is not counted.

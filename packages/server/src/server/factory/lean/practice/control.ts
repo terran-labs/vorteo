@@ -1,8 +1,4 @@
-import type {
-  GraphPracticeIssue,
-  GraphPracticeProject,
-  GraphPracticeReport,
-} from "@getpaseo/protocol/graph-practice";
+import type { GraphPracticeIssue, GraphPracticeProject } from "@getpaseo/protocol/graph-practice";
 import { withTimeout } from "../../../../utils/promise-timeout.js";
 import type { PracticeResult } from "../../../runs/practice/log.js";
 import type { PracticeIssue } from "../../../runs/practice/report.js";
@@ -75,31 +71,44 @@ export function createPracticeControl({
 
   async function reportOn(
     project: BoundProject,
-    graphId: string,
-  ): Promise<Pick<GraphPracticeProject, "report" | "reportError">> {
+    { graph, setAt }: GraphBinding,
+  ): Promise<Pick<GraphPracticeProject, "report" | "reportError"> | "chosen anew"> {
     try {
-      const { matchedInARow, matchesNeeded, paths, issues } = await withTimeout(
+      const { matchedInARow, matchesNeeded, paths, issues, choice } = await withTimeout(
         practice.report(project),
         REPORT_LIMIT_MS,
         "The practice report was not ready in time.",
       );
-      const followed = issues.filter(({ graph }) => graph.id === graphId).map(issueOf);
-      const report: GraphPracticeReport = { matchedInARow, matchesNeeded, paths, issues: followed };
-      return { report };
+      const isSame =
+        choice?.setAt === setAt &&
+        choice.graph.id === graph.id &&
+        choice.graph.version === graph.version;
+      if (!isSame) return "chosen anew";
+      const followed = issues.filter((each) => each.graph.id === graph.id).map(issueOf);
+      return { report: { matchedInARow, matchesNeeded, paths, issues: followed } };
     } catch (error) {
       return { reportError: error instanceof Error ? error.message : String(error) };
     }
   }
 
-  async function describe(project: BoundProject, graphId: string): Promise<GraphPracticeProject> {
+  /**
+   * The choice is read before the report. One that changed in between is read again, or a version
+   * would be shown with the matches of another.
+   */
+  async function describe(
+    project: BoundProject,
+    graphId: string,
+    triesLeft = 2,
+  ): Promise<GraphPracticeProject> {
     const verdict = await practice.binding(project);
     if (verdict.kind === "none") return { ...project, state: "off" };
-    const { kind: state, binding } = verdict;
-    const about = { ...project, state, ...chosen(binding) };
+    const about = { ...project, state: verdict.kind, ...chosen(verdict.binding) };
     if (verdict.kind === "refused") return { ...about, reason: verdict.reason };
-    return binding?.graph.id === graphId
-      ? { ...about, ...(await reportOn(project, graphId)) }
-      : about;
+    if (verdict.binding.graph.id !== graphId) return about;
+    const found = await reportOn(project, verdict.binding);
+    if (found !== "chosen anew") return { ...about, ...found };
+    if (triesLeft > 0) return describe(project, graphId, triesLeft - 1);
+    return { ...about, reportError: "The graph was chosen anew while the report was made." };
   }
 
   /** Why nothing was changed, or null once it was. */

@@ -33,12 +33,13 @@ afterEach(async () => {
   await rm(home, { recursive: true, force: true });
 });
 
-function open() {
+function open(loading: (version: number) => Promise<void> = async () => {}) {
   let clock = Date.parse(at);
   const practice = createFactoryPractice({
     home,
     graphs: {
       async load(id, version) {
+        await loading(version);
         if (id !== graphId || version > 2) throw new Error("No such version.");
         return { ...ONE_ISSUE_GRAPH, version };
       },
@@ -58,7 +59,7 @@ it("begins to look on while Factory is at work, and stops, without a new start",
   const { practice, control } = open();
   const told = vi.fn();
   control.onChange(told);
-  const observer = await practice.observerFor(project);
+  const observer = practice.observerFor(project);
   /** Factory works on an issue up to the given number of events. */
   function work(made: ReturnType<typeof claimed>, events: Event[]): void {
     for (const event of events) {
@@ -106,7 +107,7 @@ it("begins to look on while Factory is at work, and stops, without a new start",
 
 it("looks on whenever it says so, also after the graph was chosen by hand", async () => {
   const { practice, control } = open();
-  const observer = await practice.observerFor(project);
+  const observer = practice.observerFor(project);
   const graph = { id: graphId, version: 1 };
   const entry = { repository: project.repository, graph, mode: "practice", setAt: at };
   await writeFile(file, JSON.stringify({ version: 1, projects: { [projectId]: entry } }));
@@ -116,6 +117,47 @@ it("looks on whenever it says so, also after the graph was chosen by hand", asyn
   );
   expect(await control.show(graphId)).toMatchObject([
     { report: { issues: [{ issue: 7, result: "under-way" }] } },
+  ]);
+});
+
+it("follows an issue that looks as it did before the graph was chosen", async () => {
+  const { practice, control } = open();
+  const observer = practice.observerFor(project);
+  const look = () =>
+    observer.look((seenAt) =>
+      takePassSighting({ ...passOf(claimed()), sensitivePaths: [], at: seenAt }),
+    );
+  look();
+  await control.set(ON);
+  look();
+  expect(await control.show(graphId)).toMatchObject([
+    { report: { issues: [{ issue: 7, result: "under-way" }] } },
+  ]);
+});
+
+it("never shows one version with the report of another", async () => {
+  let arrive = (): void => {};
+  let gate: Promise<void> | null = null;
+  let held = 0;
+  const { practice, control } = open(async (version) => {
+    if (version !== 1 || !gate || held === 2) return;
+    held += 1;
+    await gate;
+  });
+  await control.set(ON);
+  gate = new Promise((resolve) => (arrive = resolve));
+  const observer = practice.observerFor(project);
+  const asked = control.show(graphId);
+  // Both Factory's start and the page have read that version 1 is chosen.
+  await vi.waitFor(() => expect(held).toBe(2));
+  await control.set({ ...ON, version: 2 });
+  observer.look((seenAt) =>
+    takePassSighting({ ...passOf(claimed()), sensitivePaths: [], at: seenAt }),
+  );
+  await practice.report(project);
+  arrive();
+  expect(await asked).toMatchObject([
+    { state: "practice", graph: { version: 2 }, report: { issues: [{ graphVersion: 2 }] } },
   ]);
 });
 
@@ -149,8 +191,18 @@ it("keeps what other projects chose, makes changes in turn, and never replaces a
   expect(saved.projects.other).toEqual(other);
   expect(saved.projects[projectId]).toMatchObject({ graph: { version: 2 }, mode: "practice" });
 
-  await writeFile(file, "{ not json");
-  await expect(control.set(ON)).rejects.toThrow("cannot be read");
+  // Valid as it is, and too large to be read again with a line for each value.
+  const many = Array.from({ length: 6500 }, (_, index) => [`prj_${index}`, other]);
+  const large = JSON.stringify({ version: 1, projects: Object.fromEntries(many) });
+  for (const { text, says } of [
+    { text: "{ not json", says: "cannot be read" },
+    { text: "null", says: "cannot be read" },
+    { text: large, says: "too large" },
+  ]) {
+    await writeFile(file, text);
+    await expect(control.set(ON)).rejects.toThrow(says);
+    expect(await readFile(file, "utf8")).toBe(text);
+  }
+  await writeFile(file, "null");
   expect(await control.set(OFF)).toMatchObject({ kind: "refused" });
-  expect(await readFile(file, "utf8")).toBe("{ not json");
 });

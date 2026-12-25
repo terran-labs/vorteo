@@ -34,7 +34,7 @@ export type GraphBinding = Pick<z.infer<typeof bindingSchema>, "graph" | "setAt"
 
 /** One entry for each project of a Host, so far more than there will ever be. */
 const MAX_FILE_BYTES = 1024 * 1024;
-/** Factory waits for this once when it starts, and has only a few seconds for all of its start. */
+/** Everything seen of an issue waits behind this, and so does the owner's app. */
 const TIME_LIMIT_MS = 1000;
 
 export interface BoundProject {
@@ -80,6 +80,9 @@ export function createGraphBindings({
 }) {
   const file = path.join(home, "factory", "graph-bindings.json");
 
+  const inTime = <Value>(reading: Promise<Value>): Promise<Value> =>
+    withTimeout(reading, TIME_LIMIT_MS, "The graph binding was not read in time.");
+
   function isMissing(): Promise<boolean> {
     return lstat(file).then(
       () => false,
@@ -87,14 +90,14 @@ export function createGraphBindings({
     );
   }
 
-  /** Null when nobody has chosen a graph on this Host. Undefined when the file cannot be read. */
-  async function readAll(): Promise<unknown> {
+  /** "missing" only while there is no file. Whatever one holds that is no such file is unreadable. */
+  async function readAll(): Promise<z.infer<typeof fileSchema> | "missing" | "unreadable"> {
     const read = await readBoundedRegularFile(file, MAX_FILE_BYTES);
-    if (!read) return (await isMissing()) ? null : undefined;
+    if (!read) return (await isMissing()) ? "missing" : "unreadable";
     try {
-      return JSON.parse(read.text);
+      return fileSchema.parse(JSON.parse(read.text));
     } catch {
-      return undefined;
+      return "unreadable";
     }
   }
 
@@ -116,11 +119,10 @@ export function createGraphBindings({
 
   async function verdictOn({ projectId, repository }: BoundProject): Promise<BindingVerdict> {
     const saved = await readAll();
-    if (saved === null) return { kind: "none" };
-    const all = fileSchema.safeParse(saved);
-    if (!all.success) return { kind: "refused", reason: UNREADABLE_FILE };
-    if (!Object.hasOwn(all.data.projects, projectId)) return { kind: "none" };
-    const entry = bindingSchema.safeParse(all.data.projects[projectId]);
+    if (saved === "missing") return { kind: "none" };
+    if (saved === "unreadable") return { kind: "refused", reason: UNREADABLE_FILE };
+    if (!Object.hasOwn(saved.projects, projectId)) return { kind: "none" };
+    const entry = bindingSchema.safeParse(saved.projects[projectId]);
     if (!entry.success)
       return { kind: "refused", reason: "The project's graph binding cannot be read." };
     const { graph, setAt } = entry.data;
@@ -130,23 +132,25 @@ export function createGraphBindings({
   }
 
   /**
-   * Puts one project's entry in, or takes it out. A file that cannot be read is left as it is. The
-   * caller waits for one change before it makes the next, or the first would be lost.
+   * Puts one project's entry in, or takes it out. A file that cannot be read is left as it is, and
+   * so is one that could not be read afterwards. The caller waits for one change before it makes
+   * the next, or the first would be lost.
    */
   async function change(
     projectId: string,
     entry: z.infer<typeof bindingSchema> | null,
   ): Promise<void> {
-    const saved = await readAll();
-    const all = fileSchema.safeParse(saved === null ? { version: 1, projects: {} } : saved);
-    if (!all.success) throw new Error(UNREADABLE_FILE);
-    const others = Object.entries(all.data.projects).filter(([id]) => id !== projectId);
+    const saved = await inTime(readAll());
+    if (saved === "unreadable") throw new Error(UNREADABLE_FILE);
+    const others = Object.entries(saved === "missing" ? {} : saved.projects).filter(
+      ([id]) => id !== projectId,
+    );
     const projects = Object.fromEntries(entry ? [...others, [projectId, entry]] : others);
-    await writeFileAtomic(file, `${JSON.stringify({ version: 1, projects }, null, 2)}\n`);
+    const text = `${JSON.stringify({ version: 1, projects }, null, 2)}\n`;
+    if (Buffer.byteLength(text) > MAX_FILE_BYTES)
+      throw new Error("The file of graph bindings would become too large to be read.");
+    await writeFileAtomic(file, text);
   }
-
-  const inTime = <Value>(reading: Promise<Value>): Promise<Value> =>
-    withTimeout(reading, TIME_LIMIT_MS, "The graph binding was not read in time.");
 
   return {
     /** Rejects when no answer comes in time. What is read after that is never looked at. */

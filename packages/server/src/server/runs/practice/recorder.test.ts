@@ -1,3 +1,4 @@
+import { appendFileSync } from "node:fs";
 import {
   appendFile,
   mkdir,
@@ -11,7 +12,7 @@ import {
 } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { graphSchema, type GraphItem } from "../graph/schema.js";
 import { createRunRecordStore } from "../record/store.js";
 import type { Deed } from "./follow.js";
@@ -96,6 +97,7 @@ function open({
   repository = "example/synthetic",
   version = 1,
   rules = 1,
+  onWritten = () => {},
 } = {}) {
   const problems: unknown[] = [];
   let choice: PracticeChoice | null = { graph: { id: "small", version }, setAt: CHOSEN_AT };
@@ -108,6 +110,7 @@ function open({
     loadGraph: async (_id, wanted) => graphOf(wanted),
     now: () => new Date(clock),
     onProblem: (error) => problems.push(error),
+    onWritten,
   });
   const see = (issue: number, done: Seen["done"], over?: boolean) => {
     clock += 60_000;
@@ -463,4 +466,38 @@ it("writes no entry that it could not read again", async () => {
   takeEntry(history, { ...closed, entry: "began", ...about, graph, chosenAt: CHOSEN_AT });
   expect(() => checkEntries(history, [closed, closed])).toThrow("damaged");
   expect(history.runs.get("run-1")?.closed).toBe(false);
+});
+
+it("counts what something else wrote to the log just before old runs are forgotten", async () => {
+  await writeLog(issuesUpTo(200).flatMap((issue) => matched(issue)));
+  const difference = textOf([began(300), ...ended("run-300", AGAINST)]);
+  // The first thing written is that issue 201 began, and room is made for it right after.
+  const onWritten = vi.fn().mockImplementationOnce(() => appendFileSync(logFile(), difference));
+  const practice = open({ onWritten });
+  practice.see(201, PASSED, true);
+  const report = await practice.report();
+  expect(practice.problems).toEqual([]);
+  expect(report.matchedInARow).toBe(1);
+  expect(report.issues).toHaveLength(200);
+  expect((await open().report()).matchedInARow).toBe(1);
+});
+
+it("goes on checking an issue that looks the same after a check has failed", async () => {
+  const practice = open();
+  practice.see(1, BUILT);
+  await practice.settled();
+  const runs = path.join(home, "project", "runs");
+  await rename(runs, path.join(home, "moved"));
+  await symlink(path.join(home, "moved"), runs);
+  practice.see(1, BUILT);
+  await practice.settled();
+  expect(practice.problems).toHaveLength(1);
+
+  await rm(runs);
+  await rename(path.join(home, "moved"), runs);
+  practice.choose(AGAIN);
+  practice.see(1, BUILT);
+  await practice.settled();
+  expect(practice.problems).toHaveLength(1);
+  expect(await readFile(logFile(), "utf8")).toContain('"kind":"not-compared"');
 });

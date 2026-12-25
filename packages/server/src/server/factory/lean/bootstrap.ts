@@ -1726,7 +1726,7 @@ export function createLeanBootstrap(deps: LeanBootstrapDependencies) {
       executionMode,
       canClaim: usesCoordination ? canClaim : undefined,
       privatePlanPeer: projectPrivatePlanPeer(),
-      practice: await practice?.observerFor({ projectId, repository }),
+      practice: practice?.observerFor({ projectId, repository }),
       observeShadow: shadow.writer(
         projectId,
         repository,
