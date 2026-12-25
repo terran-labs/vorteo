@@ -56,10 +56,12 @@ class Observation implements FinishObservation {
 class Delivery implements AgentMessageDelivery {
   prompts: string[] = [];
   dispatches: Array<Parameters<AgentMessageDelivery["enqueue"]>[0]["onDispatch"]> = [];
+  steersTaken: Array<Parameters<AgentMessageDelivery["enqueue"]>[0]["onSteerTaken"]> = [];
   acknowledgments: Array<ReturnType<typeof deferred<"steered">>> = [];
   enqueue(message: Parameters<AgentMessageDelivery["enqueue"]>[0]) {
     this.prompts.push(String(message.prompt));
     this.dispatches.push(message.onDispatch);
+    this.steersTaken.push(message.onSteerTaken);
     const acknowledgment = deferred<"steered">();
     this.acknowledgments.push(acknowledgment);
     return {
@@ -178,10 +180,10 @@ test("retains intent until parent dispatch acknowledgment, then restart sends no
   expect(first.delivery.prompts[0]).toContain("was closed");
   expect(first.delivery.prompts[0]).toContain("Partial work saved");
   expect(await first.store.list()).toHaveLength(1);
-  // The starter counts as told only when the report was taken into one of its turns and its
-  // delivery was acknowledged: the dispatch is announced before the provider is asked, and a
-  // receipt also resolves for a report the recipient skipped.
-  first.delivery.dispatches[0]?.("steered");
+  // The starter counts as told only when the report started one of its turns and its delivery was
+  // acknowledged: the dispatch is announced before the provider is asked, and a receipt also
+  // resolves for a report the recipient skipped.
+  first.delivery.dispatches[0]?.("turn_started");
   expect(first.stopNoticesTaken).toEqual([]);
   first.delivery.acknowledgments[0]!.resolve("steered");
   await expect.poll(async () => (await first.store.list()).length).toBe(0);
@@ -406,6 +408,9 @@ test("a quota-latched parent keeps the finish notification until the latch clear
   restarted.delivery.dispatches[0]?.("steered");
   restarted.delivery.acknowledgments[0]!.resolve("steered");
   await expect.poll(async () => (await restarted.store.list()).length).toBe(0);
+  // One that joined a running turn ends the subscription at once, but counts when it is taken.
+  expect(restarted.stopNoticesTaken).toEqual([]);
+  restarted.delivery.steersTaken[0]?.();
   expect(restarted.stopNoticesTaken).toEqual([["child", "parent", "2026-01-01T00:00:00.000Z"]]);
 });
 
@@ -905,7 +910,7 @@ test("a restart-time close reports the child is not running once and keeps the s
   await until(() => daemon.delivery.prompts.length === 1);
   expect(daemon.delivery.prompts[0]).toContain("is not running");
   expect(daemon.delivery.prompts[0]).not.toContain("was closed");
-  daemon.delivery.dispatches[0]?.("steered");
+  daemon.delivery.steersTaken[0]?.();
   daemon.delivery.acknowledgments[0]!.resolve("steered");
   await expect.poll(async () => (await daemon.store.list())[0]?.notRunningNoticeSent).toBe(true);
   // The starter now counts as told, and clients hear of it. Re-sending the stored child's state
@@ -927,7 +932,7 @@ test("a restart-time close reports the child is not running once and keeps the s
   expect(daemon.delivery.prompts[1]).toContain("finished");
   // Running again took the child past the stop its starter had been told of.
   expect(await daemon.starterToldAt()).toBeUndefined();
-  daemon.delivery.dispatches[1]?.("steered");
+  daemon.delivery.steersTaken[1]?.();
   daemon.delivery.acknowledgments[1]!.resolve("steered");
   await expect.poll(async () => (await daemon.store.list()).length).toBe(0);
   await expect.poll(daemon.starterToldAt).toEqual(expect.any(String));

@@ -1528,6 +1528,13 @@ interface ManagedAgentBase {
   turnsCanceled?: number;
   /** Runtime only: `stopsLeft` in the turn last asked to stop. See `settleStopsToldTo`. */
   turnAskedToStop?: number;
+  /** Runtime only: the last time given by `nextStopFactTime`, in milliseconds. */
+  lastStopFactAt?: number;
+  /**
+   * Runtime only: messages a running turn accepted and the model has not taken yet, by client
+   * message ID, with what to call when it does. See `watchSteer`.
+   */
+  steersNotTaken?: Map<string, () => void>;
   capabilities: AgentCapabilityFlags;
   config: AgentSessionConfig;
   /** Explicit launch overrides, before per-opening hooks and daemon-owned variables. */
@@ -13297,7 +13304,7 @@ export class AgentManager {
     const child = this.agents.get(childAgentId);
     if (child && (child.activeTurnId || child.lifecycle === "running")) return;
     const canceled = this.agents.get(starterAgentId)?.turnsCanceled;
-    const at = new Date(this.now()).toISOString();
+    const at = this.nextStopFactTime(starterAgentId);
     const saved = await registry.updateStopFacts(childAgentId, (record) =>
       getParentAgentIdFromLabels(record.labels) !== starterAgentId ||
       (record.stopSeenByParentAt && record.stopSeenByParentId === starterAgentId) ||
@@ -13324,8 +13331,23 @@ export class AgentManager {
     else this.trackStopFactsWrite(starter.id, this.markStopsHandledBy(starter.id));
   }
 
+  /**
+   * The present time, but later than the last one given for this starter. What a turn's end settles
+   * is told by comparing times, and its end and the next turn's first report can be handled within
+   * one millisecond.
+   */
+  private nextStopFactTime(starterAgentId: string): string {
+    const starter = this.agents.get(starterAgentId);
+    const at = Math.max(this.now(), (starter?.lastStopFactAt ?? 0) + 1);
+    if (starter) starter.lastStopFactAt = at;
+    return new Date(at).toISOString();
+  }
+
   private noteTurnCanceled(starter: ManagedAgent): void {
     starter.turnsCanceled = (starter.turnsCanceled ?? 0) + 1;
+    // A message the model had not taken goes with the turn. If one was already on its way to the
+    // model, not told is the safer mistake.
+    delete starter.steersNotTaken;
     this.trackStopFactsWrite(starter.id, this.forgetUnhandledStopNotices(starter.id));
   }
 
@@ -13334,9 +13356,7 @@ export class AgentManager {
    * says the starter got through a turn after being told, not that it read or acted on the result.
    */
   private async markStopsHandledBy(starterAgentId: string): Promise<void> {
-    await this.changeStopsToldTo(starterAgentId, {
-      stopHandledByParentAt: new Date(this.now()).toISOString(),
-    });
+    await this.changeStopsToldTo(starterAgentId, (endedAt) => ({ stopHandledByParentAt: endedAt }));
   }
 
   /**
@@ -13346,10 +13366,10 @@ export class AgentManager {
    * again.
    */
   private async forgetUnhandledStopNotices(starterAgentId: string): Promise<void> {
-    await this.changeStopsToldTo(starterAgentId, {
+    await this.changeStopsToldTo(starterAgentId, () => ({
       stopSeenByParentId: null,
       stopSeenByParentAt: null,
-    });
+    }));
   }
 
   /**
@@ -13357,10 +13377,14 @@ export class AgentManager {
    * its turn ends, and only what it was told by then counts: the writes below take time, and its
    * next turn can be told of another stop meanwhile.
    */
-  private async changeStopsToldTo(starterAgentId: string, patch: StopFactsPatch): Promise<void> {
+  private async changeStopsToldTo(
+    starterAgentId: string,
+    change: (endedAt: string) => StopFactsPatch,
+  ): Promise<void> {
     const registry = this.registry;
     if (!registry) return;
-    const endedAt = new Date(this.now()).toISOString();
+    const endedAt = this.nextStopFactTime(starterAgentId);
+    const patch = change(endedAt);
     const startedHere = (record: StoredAgentRecord): boolean =>
       getParentAgentIdFromLabels(record.labels) === starterAgentId;
     const waiting = (record: StoredAgentRecord): boolean =>
@@ -15866,7 +15890,7 @@ export class AgentManager {
         if (isAcceptedTurnStart || stagedEvent === stagedSubmittedPromptEcho) {
           continue;
         }
-        this.enqueueSessionEvent(agent.id, stagedEvent);
+        this.orderSessionEvent(agent.id, stagedEvent);
       }
       this.emitState(agent);
       this.logger.trace(
@@ -16075,16 +16099,48 @@ export class AgentManager {
   }
 
   /**
+   * Calls `onTaken` once the model takes a message about to join a running turn: when the session
+   * reports that, or for a session that cannot report it, when it accepts the message.
+   */
+  private watchSteer(
+    agent: ActiveManagedAgent,
+    options: AgentSteerOptions | undefined,
+    onTaken: (() => void) | undefined,
+  ): { begin(): { reportSettlement?: true }; answered(accepted: boolean): void } {
+    const clientMessageId = options?.clientMessageId;
+    if (!onTaken || !clientMessageId || agent.session.reportsSteerSettlement !== true)
+      return {
+        begin: () => ({}),
+        answered: (accepted) => {
+          if (accepted) onTaken?.();
+        },
+      };
+    return {
+      // Before the session is asked, because its report can come before its answer.
+      begin: () => {
+        (agent.steersNotTaken ??= new Map()).set(clientMessageId, onTaken);
+        return { reportSettlement: true };
+      },
+      answered: (accepted) => {
+        if (!accepted) agent.steersNotTaken?.delete(clientMessageId);
+      },
+    };
+  }
+
+  /**
    * fallback "defer" never cancels the running turn: a refused steer reports busy so the caller
    * can deliver at the next turn boundary. Agent messages use it, because providers such as
    * ACP Antigravity only accept a steer while the turn waits on background tools, and replacing
    * a coordinator's turn for every child notification discards the work it was doing.
+   *
+   * `onTaken` is called once the model takes a message that joined the turn. See `watchSteer`.
    */
   async steerOrReplaceActiveTurn(
     agentId: string,
     prompt: AgentPromptInput,
     options?: AgentSteerOptions,
     fallback: "replace" | "defer" = "replace",
+    onTaken?: () => void,
   ): Promise<ActiveTurnSteerDispatchResult> {
     const seenStop = this.manualStopMarks.get(agentId);
     // During a restart hold a message may still join a turn that is already running: that adds
@@ -16109,6 +16165,7 @@ export class AgentManager {
       agent.activeForegroundTurnId === null && !(seenStop && !seenStop.finished);
     // A refused steer would otherwise fall back to replacing the running turn.
     agent.session.assertPromptFits?.(prompt);
+    const watch = this.watchSteer(agent, options, onTaken);
 
     const result = agent.session.steerActiveTurn
       ? await this.runSteerAdmission(agent, expectedTurnId, async () => {
@@ -16116,6 +16173,7 @@ export class AgentManager {
           const admission = await agent.session.steerActiveTurn!(handOff.prompt, {
             ...handOff.options,
             expectedTurnId,
+            ...watch.begin(),
           });
           if (admission.status === "accepted") {
             handOff.accepted();
@@ -16132,6 +16190,7 @@ export class AgentManager {
           } else {
             handOff.declined();
           }
+          watch.answered(admission.status === "accepted");
           return admission;
         })
       : { status: "unavailable" as const };
@@ -16271,7 +16330,7 @@ export class AgentManager {
           this.steerEventBarriers.delete(agent.id);
         }
         for (const event of barrier.events) {
-          this.enqueueSessionEvent(agent.id, event);
+          this.orderSessionEvent(agent.id, event);
         }
         await this.drainSessionEvents(agent.id);
       }
@@ -18111,8 +18170,15 @@ export class AgentManager {
     // the turn it belongs to has already been finalized, as after Stop.
     if (event.type === "steer_settled") {
       this.notifySteerSettled(agentId, event);
-      return;
+      // `onTaken` keeps its place among the turn's events instead. A message taken into the next
+      // turn must not overtake the end of the turn before it, which would then count it as its own.
+      if (!this.agents.get(agentId)?.steersNotTaken?.has(event.clientMessageId)) return;
     }
+    this.orderSessionEvent(agentId, event);
+  }
+
+  /** Handles an event after every earlier one of its session, also when some are being held. */
+  private orderSessionEvent(agentId: string, event: AgentStreamEvent): void {
     const privateAcceptance = this.isPrivateFactoryAcceptance(agentId);
     this.logger.trace(
       {
@@ -18143,6 +18209,12 @@ export class AgentManager {
           return;
         }
         if (current.session == null) {
+          return;
+        }
+        if (event.type === "steer_settled") {
+          const onTaken = current.steersNotTaken?.get(event.clientMessageId);
+          current.steersNotTaken?.delete(event.clientMessageId);
+          if (event.outcome === "started") onTaken?.();
           return;
         }
         if (privateAcceptance) {
