@@ -3929,7 +3929,7 @@ function createToolCatalog(
         "Start one configured workspace script through Vorteo's managed workspace-script launcher.",
       inputSchema: {
         workspaceId: z.string().describe("Workspace ID of the script."),
-        scriptName: z.string().min(1).describe("Script name in paseo.json."),
+        scriptName: z.string().min(1).describe("Script name in vorteo.json."),
       },
       outputSchema: {
         script: WorkspaceScriptPayloadSchema,
@@ -3955,7 +3955,7 @@ function createToolCatalog(
       description: "Stop a running workspace script through its supervised terminal lifecycle.",
       inputSchema: {
         workspaceId: z.string().describe("Workspace ID of the script."),
-        scriptName: z.string().min(1).describe("Script name in paseo.json."),
+        scriptName: z.string().min(1).describe("Script name in vorteo.json."),
       },
       outputSchema: {
         script: WorkspaceScriptPayloadSchema,

@@ -32,9 +32,9 @@ test("two connected clients share sidebar order and expansion across reconnect",
       type: "patch",
       patch: { collapsedProjects: { second: false, first: true } },
     });
+    // The Host stores only what is collapsed.
     expect((await writer.readSidebarState()).snapshot.state?.collapsedProjects).toEqual({
       first: true,
-      second: false,
     });
     await reader.close();
     reader = new DaemonClient({ url, appVersion: "0.7.2" });

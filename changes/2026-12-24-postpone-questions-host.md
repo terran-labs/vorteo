@@ -1,9 +1,0 @@
-### Features
-
-- The Host can now postpone an open question, such as one about a signing key or an account credential, and bring it back. A postponed question stays open on every device and can still be answered, but no longer counts as needing you, and its thread is not told to go ahead with the recommended default. Only your own app can postpone one; agents cannot.
-
-## Maintenance review
-
-`AgentQuestion` gains an optional `postponedAt`, set and cleared by the new `agent.questions.set_postponed` request behind `features.agentQuestionPostpone`. The question keeps `status: "open"`, so older apps show it as before and an older Host drops the field on read. It is saved in the thread's record, reaches clients through the thread's state without loading the thread, and sends no push. Answering, withdrawing or an expired launch request clears it. `countOpenQuestions` leaves postponed questions out and `hasRecordedWait` counts them, so a stopped worker with only a postponed question reads as waiting instead of needing the owner, and is not cleared as finished. Archiving stays blocked. Questions never set a thread's attention mark on `main`, so that needed no change. This is the Host half; the app's Postponed section is separate work.
-
-The branch contains the default-time wake. `dueDefaultNotice` and `awaitsDefaultNotice` skip a postponed question, and bringing one back moves a default time that passed meanwhile to 15 minutes later. The question reminder is not merged here: when combined, its `ownerReminderDue` must also skip `Boolean(question.postponedAt)`. One new test each in the question model, the shared worker rule and the manager, and cases added to the existing summary and owner-only session tests. The inventory's Open questions entry covers the behavior. README unaffected until the app half ships.

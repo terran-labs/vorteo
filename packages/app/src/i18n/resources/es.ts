@@ -411,6 +411,24 @@ export const es: TranslationResources = {
       searchPlaceholder: "Modos de búsqueda...",
       selectWithValue: "Seleccione el modo de agente ({{value}})",
     },
+    deleteCheck: {
+      bypass:
+        "Ejecuta comandos sin preguntar. Aun así, se detiene ante borrados que parecen peligrosos.",
+      label: "Bypass, sin control de borrado",
+      description:
+        "Ejecuta todos los comandos sin preguntar, incluso los que borran carpetas enteras o tu carpeta personal.",
+      disconnected: "Este host no está conectado. Inténtalo de nuevo cuando lo esté.",
+      confirm: {
+        title: "¿Desactivar el control de borrado?",
+        risk: "Este hilo ejecutará todos los comandos sin preguntar. Eso incluye comandos que borran carpetas enteras, también tu carpeta personal. Lo que borren puede perderse para siempre.",
+        questions:
+          "Las preguntas, las aprobaciones de planes y los comandos que configuraste para preguntar siempre te seguirán llegando.",
+        scope: "Solo cambia este hilo. Los agentes que inicie usan el Bypass normal.",
+        until:
+          "El control sigue desactivado, también después de un reinicio, hasta que cambies el modo, el perfil o el proveedor de este hilo.",
+        action: "Desactivar control de borrado",
+      },
+    },
     hints: {
       thinking: "Modo de pensamiento",
       model: "Cambiar modelo",
@@ -4248,13 +4266,13 @@ export const es: TranslationResources = {
           "Este proyecto sirve para hacer evolucionar esta instalación de Vorteo. Se basa en el checkout con el que se construyó la instalación y también contiene espacios de trabajo de mantenimiento que gestiona el daemon, como el Vorteo :: Mechanic. El daemon lo vuelve a crear y depende de él, así que no se puede quitar ni renombrar.",
       },
       readFailures: {
-        invalidTitle: "paseo.json no se pudo analizar",
+        invalidTitle: "{{file}} no se pudo analizar",
         invalidDescription: "Fije el archivo en el disco y luego vuelva a cargarlo.",
         missingTitle: "Este anfitrión no tiene este proyecto",
         missingSingleHost: "El anfitrión seleccionado no tiene registro de este proyecto.",
-        transportTitle: "No se pudo cargar paseo.json",
+        transportTitle: "No se pudo cargar {{file}}",
         transportFallback: "El anfitrión no respondió.",
-        failedTitle: "No se pudo cargar paseo.json",
+        failedTitle: "No se pudo cargar {{file}}",
         failedDescription: "Vuelva a cargar para intentarlo de nuevo.",
       },
       worktree: {
@@ -4265,7 +4283,7 @@ export const es: TranslationResources = {
           "Consulte los documentos para obtener más detalles y las variables de entorno disponibles para estos comandos.",
         setup: "Configuración",
         setupAccessibility: "Comandos de configuración del árbol de trabajo",
-        uncommittedTitle: "Confirma los cambios de paseo.json",
+        uncommittedTitle: "Confirma los cambios de {{file}}",
         uncommittedDescription:
           "Los árboles de trabajo nuevos usan el script de configuración de la rama base que selecciones.",
         teardown: "Demoler",
@@ -4310,8 +4328,8 @@ export const es: TranslationResources = {
       },
       writeFailures: {
         staleTitle: "Configuración cambiada en el disco",
-        staleDescription: "Vuelva a cargar para obtener el último paseo.json antes de guardar.",
-        failedTitle: "No se pudo guardar paseo.json",
+        staleDescription: "Vuelva a cargar para obtener el último {{file}} antes de guardar.",
+        failedTitle: "No se pudo guardar {{file}}",
         failedDescription: "Inténtelo de nuevo o vuelva a cargar la última versión desde el disco.",
       },
       actions: {

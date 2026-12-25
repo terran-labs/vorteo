@@ -1,5 +1,144 @@
 # Vorteo changelog
 
+## 26.12.2500 - 2026-12-25
+
+### Maintenance
+
+- Two tests now expect current behavior: the app says that it understands waiting answers, and only collapsed projects are stored.
+- The script tools for agents now describe scripts as coming from `vorteo.json`.
+- The live branch now contains beta 26.12.2403.
+- Brought the per-machine folder directories branch up to date with main. The new Host capabilities for folder directories and for the archive check now sit side by side.
+
+### Live tweaks
+
+- Agent tool updates and new models are listed in Questions even when the sidebar is not shown, and finishing a review opened there clears the prompt everywhere.
+- Graphs: an unsaved change is no longer dropped, and an old one no longer comes back, when a newer version is still loading, the browser's storage is full, or the answer to a Save was lost.
+- Graphs: an Undo made while a flow is still being saved is kept, also when you leave the page right away.
+- Graphs: flows saved in the browser can no longer be lost to one bad entry or a second tab, renaming a step keeps its links, and the chat reopens only the thread it started.
+- Graphs: a change typed while a flow is being saved is kept, a discarded draft stays discarded when the browser's storage is full, and a flow at the size limit is refused before it is saved.
+- The composer's profile and model picker opens in place, without flickering or jumping.
+- Graphs: a refused save no longer loses the last change, one damaged flow no longer hides the others, and pressing Send while the page finds a flow's chat again no longer starts a second thread. Pages opened over plain http have no locks between tabs, so there two tabs can still collide.
+- Postpone any question in the global list: it leaves the main counts and moves to a closed Postponed section at the bottom, with its own count, until you bring it back.
+- Tidy folders, agent tool updates and new models are now items in the Questions list, after thread questions, and can be postponed; faults show their warning mark in the thumbnail bar. Tidy folders is listed only where the folder sidebar is shown.
+- A graph run's page draws the run on its flow, with how each step stands, and the sidebar says when each run started.
+- Graphs: draw a flow of steps, keep versions of it, see its tasks on a board and refine it in a chat. Hidden until a Host runs graphs; flows are saved in the browser for now.
+- Graphs: flows are saved and checked on the Host. A version saved by an agent or on another device appears by itself, and your unsaved changes stay. Flows saved only in this browser show as drafts until you save them. A flow's board and statistics show its real runs.
+- A graph run's drawing opens on the step that waits for you, gives way to the outline when its flow cannot be read, and the sidebar's start times stay right after midnight.
+
+### Fixes
+
+- A slow outside file host or a busy test machine no longer fails the website check that release upgrades wait for.
+- In the profile and model pickers, the usage reset badge is a button of its own on the row's last line. Tapping it no longer chooses the profile, and it no longer squeezes the row's text.
+- A picker that normally opens upward opens downward when its button has little room above it and more below.
+- A picker no longer flashes at the wrong height for a moment before it settles.
+- A Node no longer switches to a version that cannot open the Node's own signed history. It stays on the version it is running and says why. Before, such an update left the Node offline, because the earlier version could refuse the same history.
+- A Node installed as a system service that runs as an ordinary user, the documented headless install, can now update itself. Before, it refused every update with "registered service executable path could not be read", and the only way forward was a command typed on that machine.
+- A Node starts again when its signed history holds a job command that was shortened in the middle of a character, such as an accented letter or an emoji. Before, the Node refused its own valid history at the next restart and stayed offline.
+- Changing a folder's directory from an older app no longer loses the directory another machine had, and the older app's change takes effect.
+- Bringing back a removed folder works whatever its id is.
+- Deleting a queued answer from a thread's queue now reopens its question, with the answer cleared, so it can be answered again. Before, the question stayed answered but its thread never received anything, and no new answer could be queued. The deleted answer is never sent by itself.
+- Only the owner's app can delete a queued answer. A tool or agent bridge that shares the Host's access is refused, because the delete clears the owner's saved answer.
+- A question that a supervising thread had answered returns to the owner when its queued answer is deleted, since no reviewer is left to ask.
+- Questions already stuck this way reopen when their thread next loads or the Host starts, if the queue's saved records prove the answer was plainly deleted. Archived threads are left as they are.
+- A reopened question whose default time has passed, or is about to, gets at least 15 more minutes before its thread may use the default, the same as a postponed question that comes back.
+- Discarding an answer whose delivery failed or could not be confirmed, or choosing Retry on it and then deleting it, never reopens the question: the thread may already have received it.
+- A Codex thread fails at once, with a reason, when its Codex process stops listening but keeps running. Its requests used to wait for their time limit, and the stuck process stayed behind.
+- The check that confirms an unconfirmed message now reads the saved transcript for threads that are still open. Before, an open Claude thread could report an empty history, and a message that had arrived was shown as not delivered.
+- A thread whose only queued item was already handed to its running turn now gets its continuation message after an installation restart.
+
+### Features
+
+- Project settings messages name the settings file a project really uses, `vorteo.json` or `paseo.json`.
+- A Host with browser push sends one reminder when a question has waited 30 minutes for the owner. The wait starts when the question reached the owner, so a question a supervisor reviewed first is counted from when it was passed up.
+- The reminder alerts again on a device still showing the first notice, and replaces a first notice that was never delivered.
+- `questionReminder.enabled` in the daemon configuration switches reminders off. They are on by default.
+- When more than three reminders are due at once, such as after the Host was off or asleep, they arrive as one notice that says how many questions are waiting and names the first two threads. A tap opens All open questions on the one that has waited longest.
+- A busy Node now gets its software update too. After 30 minutes behind its Host's version, it holds new jobs back for up to 15 minutes, lets every accepted job finish and its result be read, and then updates. No job is stopped.
+- Each Node's row in Settings shows its version, the available version and why it has not updated yet, such as waiting for two jobs. An automatic update that a Node refuses now shows the reason there instead of being retried silently. The command it gives for updating by hand can be copied, and now works on a Node that has no release address saved.
+- A folder can have its own directory on each of your machines. Set preferred place shows a field for every machine, and a thread started in the folder uses the directory on the machine it runs on.
+- A folder can now keep a separate directory for each machine in the synced sidebar state. This is the Host and protocol half; the interface that sets and shows these directories follows separately.
+
+### Improvements
+
+- Three server tests now expect the name of the project settings file in a settings answer. Nothing changes in use.
+- A Node can hold new jobs back for a limited time, let every accepted job finish and its result be read, and then update itself. Hosts start asking for this in the next beta.
+- The Host offers Node release 26.12.25-beta.29. With it, a Node on a Mac without a desktop login can update itself, a busy Node finishes its jobs and then updates, and a Node refuses an update that cannot read its own signed history.
+- The server's general start-up code no longer names a provider: the Bypass switch is read from a shared place. Nothing changes in use.
+- The app now tells the Host whether its window has focus, so a new question notifies you when its thread is only visible beside another app you are working in.
+- An answer to a question now reaches a Claude thread that is in the middle of a turn straight away, without stopping or replacing the turn. The answer counts as delivered only once Claude reports that the model has started reading it. If the turn is stopped or the Host shuts down first, and Claude gives the answer back unread, the answer returns to the queue and goes out at the next turn. If Claude or the Host crashes while the answer is still unread, the answer stays in the queue as unconfirmed, holds the messages behind it for up to 15 minutes, and then may need Retry or Discard.
+- This applies to Claude threads that do not run as hosted sessions. With every other provider, and with hosted sessions, an answer waits for the turn to end as before.
+- An answer never overtakes a message queued before it: with anything queued ahead, the answer waits its turn as before.
+- While an answer is waiting for Claude's report, Send now on another queued message is refused. Stop releases the answer back to the queue. Pausing the queue does not take back an answer Claude already holds.
+- A message whose delivery could not be confirmed is now checked again 15 minutes after it was sent, even when nothing else happens in the thread, so the Retry or Discard choice appears without waiting for other activity.
+- The Host now tells the app where a saved answer is waiting while it is in its thread's queue: for the thread's next turn, or held because the queue is paused, a message at the front failed or is unconfirmed, a usage limit applies, or the last turn failed. An app that supports it also gets this for threads it has not opened. The app does not show the reason yet. An answered question stays in place, and stops saying "Queued for the thread" once the Host no longer lists its answer as waiting.
+- A project's settings file is now `vorteo.json`. An existing `paseo.json` keeps working and is never renamed: Vorteo reads `vorteo.json` when a directory has one and `paseo.json` otherwise, and saves to the file it read. The same goes for `vorteo.local.json` and `paseo.local.json`.
+
+### Known limitations
+
+- Questions already waiting when this is installed, or when reminders are switched back on, are not reminded.
+- A question is not reminded once its thread was told that the default time passed: the thread may go on without the owner. A thread that is not told, such as a stopped or paused one, still gets its reminder.
+- A reminder is lost, and not sent later, if the Host restarts or cannot reach the push service at the moment it is due. The mark is saved before the notice is sent so that a question is never reminded twice.
+- A postponed question is not reminded. One you bring back that was never reminded and first reached you more than 30 minutes ago can be reminded within about a minute.
+- A question that reopens because you deleted its unread answer waits another 30 minutes before its reminder. One you were already reminded of is not reminded again.
+- Paused threads and paused Factory projects are reminded like any other, as they are for the first notice.
+- A provider's own question prompts are not stored and are not reminded.
+- There is no switch in Settings yet; the configuration key is ready for one.
+- **A hook that asks can be missed in Bypass mode.** If you have a Claude Code hook that asks for a person, and Claude Code's removal check stops the same command, only the removal check's reason reaches Vorteo. In ordinary Bypass Vorteo then approves the command when nothing in it deletes; without the delete check it approves it either way. "Always ask" rules are not affected in Claude Code 2.1.356; version 2.1.246 can hide a rule on one command when the target is also a critical folder.
+
+### Internal
+
+- Joined the folder directories and `vorteo.json` settings file branches, so both reach main together.
+- Brought the folder directories branch up to date with main, including the new sidebar folder rows.
+- Brought the folder directories branch up to date with main.
+
+### New features
+
+- **Bypass, no delete check.** A Claude thread's mode picker offers a second Bypass entry that runs every command without asking, including the deletes ordinary Bypass still stops at. You turn it on for one existing thread, after one confirmation. Questions, plan approvals and commands you set to always ask still come to you, and the thread notes each command that ordinary Bypass would have stopped. Workers, schedules and new threads never get it.
+
+## 26.12.2404 - 2026-12-24
+
+### Fixes
+
+- Claude accounts are checked at different minutes again after the computer sleeps or every check fails at once. They used to fall into step and stay there.
+- Updates approved in Vorteo now run the installer of the release you are on. Before, they could run a copy that was weeks old, which skipped newer steps such as refreshing the preview service.
+- A thread you stop now stays stopped. Checklist wake conditions and automatic blocked-work reviews could start it again on their own; now both leave it alone until its next turn or until you resume its goal, also after a restart. A wake condition met in the meantime is kept and can wake the thread afterwards.
+- Deleting a live preview works again on a busy Host. A preview broker that had not reported for a minute was treated as one that cannot delete, and the button answered "does not support retiring reservations". That message now appears only for a broker that really lacks the feature. If the broker has been silent for ten minutes, the message says so and asks you to try again. A broker that takes longer than 90 seconds to reach the request still ends in "not confirmed".
+- When the broker is too busy to confirm a delete, or the Host does not answer it, the message says so in plain words instead of "TimeoutExpired" or "DaemonUnavailable". Deleting a preview that is already gone says that too.
+- A failed delete no longer shows as "Couldn't start" with a Retry that starts the preview.
+- Setting the Host computer's clock back no longer keeps question notifications quiet for longer.
+- The Host keeps running when a helper program it started stops listening partway through. Before, this could stop the whole Host and every running thread with it, for example during a file transfer to or from a Node.
+- `paseo daemon status` allows 5 seconds to connect when it sends a password or the local credential, was 1.5. The daemon checks the credential before it answers, and its password check is slow on purpose; on a busy machine that is the likely cause of a running, password-protected daemon being reported unreachable, as one nightly CLI test run showed. This is not proven: the failure appeared in one of four full runs checked and could not be reproduced locally. Connections that send no credential keep 1.5 seconds, and so does fetching status details.
+
+### Maintenance
+
+- While graph runs are switched on for a Host, your own app can list its saved graphs, read any version, check a draft and save it as the next version. A draft is refused when somebody saved a newer version after it was started. Each problem names the item it is about.
+- The app can also ask how the runs of a graph have gone, and hears when a graph gets a new version. Nothing in the app uses this yet.
+- While graph runs are switched on for a Host, a save of a graph that is cut short, for example by a full disk, leaves nothing behind and can be made again.
+- A saved graph that cannot be read is listed as damaged, and the other graphs stay in the list.
+- A graph can hold at most 200,000 characters and 64 levels of nesting. A larger one is refused with a reason.
+- While graph runs are switched on for a Host, only your own app hears that a saved graph got a new version. Another program on the computer that asked for the event is no longer told.
+- The test that a usage reading fetched before a reset cannot replace the one fetched after it now accepts the reading time the usage service stamps on every available reading. It failed in every full CI run after that stamp was added.
+- The app is ready for a Host that opens a question again after its queued answer is deleted. No released Host does that yet.
+- While graph runs are switched on for a Host, a run whose start time cannot be read counts as damaged in the statistics of its graph.
+- Five tests that failed in every full CI run now match how Claude models are found since the built-in model list was retired: thinking options, context window sizes and the `provider models claude` list come from what the installed Claude Code advertises and what the daemon has observed. The tests now supply that information and start each case with nothing remembered. The model list test also checks the advertised order.
+- Known limitation, unchanged here: since the built-in list was retired, a Claude model without a `[1m]` suffix that this daemon has never run shows no context limit during its first turn. The limit appears when that turn completes and is remembered afterwards. The context window tests now check that it is remembered.
+- The Claude session usage tests no longer depend on a window observed by an earlier test in the same file.
+- The connected-hosts test now expects a prompt from another host to an archived thread to be refused and to leave the thread archived. Archived threads have refused prompts on purpose since 20 December; the test still expected the prompt to revive the thread and failed in every full CI run. The refusal of a prompt arriving from another host had no test before; the existing refusal test covers only prompts sent on the same host.
+
+### Improvements
+
+- The Host now times the three quiet minutes for question notifications itself, so a device with a wrong clock cannot hold a notification back. Once the app reports whether its window has focus, a thread left visible while you work in another app no longer keeps notifications quiet; until then it does in the desktop app.
+
+### Features
+
+- The Host can now postpone an open question, such as one about a signing key or an account credential, and bring it back. A postponed question stays open on every device and can still be answered, but no longer counts as needing you, and its thread is not told to go ahead with the recommended default. Only your own app can postpone one; agents cannot.
+- When a question's default time passes without your answer, the Host now tells the thread that asked, once, that it may go ahead with its recommended default. The question stays open so you can still override it. A thread you stopped, one that is paused, in error or out of usage, and threads of a paused Factory project are not started. A Stop holds until the thread's next turn, also across a restart.
+
+### Live tweaks
+
+- Postpone any question in the global list: it leaves the main counts and moves to a closed Postponed section at the bottom, with its own count, until you bring it back.
+- Long menus in the phone apps show a scroll indicator again, and pickers stay with their button when Safari moves the page for the keyboard.
+
 ## 26.12.2403 - 2026-12-24
 
 ### Fixes

@@ -1,7 +1,0 @@
-### Fixes
-
-- A thread you stop now stays stopped. Checklist wake conditions and automatic blocked-work reviews could start it again on their own; now both leave it alone until its next turn or until you resume its goal, also after a restart. A wake condition met in the meantime is kept and can wake the thread afterwards.
-
-## Maintenance review
-
-Scope: the shared admission check for daemon-started turns (`agent-manager.ts`) and the review scan's own rule (`task-checklist/blocked-review.ts`) now read the manual Stop that the default-time wake stores, so this must merge after it. The scan skips a stopped thread without opening it or spending a review slot. Every manual stop counts, including one another agent makes with `cancel_agent`. Resuming a goal ends the stored Stop, because the provider then starts the turns itself; restart recovery still refuses such a thread, as before. Schedules and heartbeats are unchanged and still start a stopped thread. Two follow-ups to the default-time wake: a closed thread that fails to open is retried after six hours instead of ten minutes, and the inventory no longer says its message is sent at most once. No new stored data and no wire change. Tests: two cases in the existing admission table, one for each route, and the stored Stop in the existing goal and restart recovery test. Reverting this commit brings back the old wakes on both routes; the default-time wake then has its own Stop check again. The inventory entries and the lifecycle guide are updated; the README overview is unaffected.

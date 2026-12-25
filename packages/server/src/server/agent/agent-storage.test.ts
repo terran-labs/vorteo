@@ -195,6 +195,47 @@ describe("AgentStorage", () => {
     expect(await reopened.claimBlockedReview(agent.id, now + 7_200_000)).toBe(false);
   });
 
+  test("a waiting question is reminded once, also after a restart, and never on an archived thread", async () => {
+    const agent = createManagedAgent({ id: "asks" });
+    agent.labels = {};
+    await storage.applySnapshot(agent);
+    const waiting = "11111111-1111-4111-8111-111111111111";
+    const [question] = await storage.mutateQuestions(agent.id, {
+      operation: "ask",
+      id: waiting,
+      question: "Ship the beta tonight?",
+      why: "Release notes wait for this decision.",
+      recommendedDefault: "Ship tomorrow morning",
+    });
+    const askedAt = Date.parse(question!.askedAt);
+    const since = new Date(askedAt).toISOString();
+    const due = askedAt + 30 * 60_000;
+    expect(await storage.claimQuestionReminder(agent.id, waiting, due - 1, since)).toBeNull();
+    expect(await storage.claimQuestionReminder(agent.id, waiting, due, since)).toMatchObject({
+      id: waiting,
+      ownerRemindedAt: new Date(due).toISOString(),
+    });
+    // A snapshot taken before the mark does not erase it, and a restart does not remind again.
+    await storage.applySnapshot(agent);
+    const reopened = new AgentStorage(storagePath, logger);
+    expect(await reopened.claimQuestionReminder(agent.id, waiting, due + 60_000, since)).toBeNull();
+
+    const later = "22222222-2222-4222-8222-222222222222";
+    const asked = await reopened.mutateQuestions(agent.id, {
+      operation: "ask",
+      id: later,
+      question: "Tag the release?",
+      why: "The tag starts the upload.",
+      recommendedDefault: "Tag it",
+    });
+    const laterDue = Date.parse(asked.find((entry) => entry.id === later)!.askedAt) + 30 * 60_000;
+    await reopened.upsert({
+      ...(await reopened.get(agent.id))!,
+      archivedAt: "2026-12-24T00:00:00Z",
+    });
+    expect(await reopened.claimQuestionReminder(agent.id, later, laterDue, since)).toBeNull();
+  });
+
   test("blocked goal discovery survives reload and stale snapshots without resetting activity", async () => {
     const agent = createManagedAgent({
       id: "blocked-goal-review",

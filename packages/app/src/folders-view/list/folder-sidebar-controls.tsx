@@ -26,6 +26,7 @@ import {
   type FolderSidebarActions,
 } from "@/folders-view/model/actions";
 import { threadsWithHelpers, type FolderTree } from "@/folders-view/model/rows";
+import { folderPlacesOf } from "@/folders-view/model/folder-places";
 import { canStopRun } from "@/graph-runs/model";
 import { findTidyCandidates, type TidyPlan } from "@/folders-view/model/tidy";
 import {
@@ -573,14 +574,13 @@ export function useFolderRowControls({
     () => spacesByFolderId(allWorkspaceEntriesByKey.values()),
     [allWorkspaceEntriesByKey],
   );
-  const { folderPlaces } = treeState;
   const folderMenuFacts = useCallback(
     (folderId: string): FolderMenuFacts => ({
-      hasPlace: folderPlaces[folderId] !== undefined,
+      hasPlace: folderPlacesOf(treeState, folderId).length > 0,
       project: projectOfFolder.get(folderId),
       space: spaceFolders.get(folderId),
     }),
-    [folderPlaces, projectOfFolder, spaceFolders],
+    [projectOfFolder, spaceFolders, treeState],
   );
   const renderFolderMenu = useCallback(
     (

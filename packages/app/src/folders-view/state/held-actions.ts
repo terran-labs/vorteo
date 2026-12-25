@@ -20,6 +20,7 @@ export function heldActions(): FolderSidebarActions {
     setFolderPinned: refuseEdit,
     setFolderCollapsed: refuseEdit,
     setFolderPlace: refuseEdit,
+    setFolderPlaces: refuseEdit,
   };
 }
 
@@ -42,5 +43,6 @@ export function holdFolderSidebarActions(
     setFolderPinned: (input) => current().setFolderPinned(input),
     setFolderCollapsed: (input) => current().setFolderCollapsed(input),
     setFolderPlace: (folderId, place) => current().setFolderPlace(folderId, place),
+    setFolderPlaces: (folderId, changes) => current().setFolderPlaces(folderId, changes),
   };
 }

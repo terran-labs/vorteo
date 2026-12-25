@@ -1,7 +1,7 @@
 import type { ViewStyle } from "react-native";
 import { describe, expect, it } from "vitest";
 
-import { buildDesktopFrameStyle } from "./combobox-frame-style";
+import { buildDesktopFrameStyle, upwardPickerSide } from "./combobox-frame-style";
 
 function buildWidthStyle(input: {
   desktopMinWidth?: number;
@@ -23,6 +23,16 @@ function buildWidthStyle(input: {
     maxWidth: frameStyle.maxWidth,
   };
 }
+
+describe("upwardPickerSide", () => {
+  it("leaves the side above only for more room below", () => {
+    const side = (roomAbove: number, roomBelow: number) =>
+      upwardPickerSide({ roomAbove, roomBelow, fixedHeight: undefined });
+    expect(side(80, 260)).toBe("bottom-start");
+    expect(side(300, 60)).toBe("top-start");
+    expect(side(500, 900)).toBe("top-start");
+  });
+});
 
 describe("buildDesktopFrameStyle", () => {
   it("lets a narrow trigger grow to the default desktop ceiling", () => {

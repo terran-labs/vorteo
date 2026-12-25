@@ -5,6 +5,7 @@ import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import type { SkillSnapshot } from "@getpaseo/protocol/skill-library";
 import { HostedCallUnsupportedError } from "./agent-session-port.js";
 import type {
+  DeleteCheckOff,
   AgentCapabilityFlags,
   AgentFeature,
   AgentGoals,
@@ -300,6 +301,8 @@ export class HostedAgentSession implements AgentSession {
   private heldOverflowed = false;
   /** Wakes a reattach backoff early, for close(). */
   private wakeRecovery: (() => void) | null = null;
+  /** The owner's delete check mark as last given to the host, which drops it at every attach. */
+  private deleteCheckOff: DeleteCheckOff | null = null;
   /** An interrupt asked for while reattaching, sent once the session is attached again. */
   private interruptPending = false;
   private persistenceSource: AgentPersistenceHandle | null = null;
@@ -659,6 +662,30 @@ export class HostedAgentSession implements AgentSession {
     };
   }
 
+  /** Absent for a host that predates the call, or a provider without a delete check. */
+  get setDeleteCheckOff(): ((mark: DeleteCheckOff | null) => Promise<void>) | undefined {
+    // COMPAT(hostedDeleteCheck): added 2026-12-24; retain through 2027-06-24, once the session host floor supports it.
+    // Never send an unknown method to an old host.
+    if (this.snapshot.capabilities?.deleteCheck !== true) return undefined;
+    return async (mark) => {
+      // A caller may hold this across a reattach to a host that no longer offers the call.
+      if (this.snapshot.capabilities?.deleteCheck !== true)
+        throw new HostedCallUnsupportedError("setDeleteCheckOff");
+      this.deleteCheckOff = mark;
+      // A call can wait out a reconnect while a later one goes ahead, so each sends what holds when
+      // it leaves: an ended mark must not arrive after the message that ended it.
+      await this.invoke(() => ({ method: "setDeleteCheckOff", mark: this.deleteCheckOff }));
+    };
+  }
+
+  /** The host dropped the mark when this worker attached again; a failure leaves the check on. */
+  private restoreDeleteCheckOff(): void {
+    if (!this.deleteCheckOff) return;
+    this.setDeleteCheckOff?.(this.deleteCheckOff).catch((error: unknown) =>
+      this.options.logger.warn({ err: error }, "Could not turn the delete check off again"),
+    );
+  }
+
   async closeIfIdle(): Promise<void> {
     // COMPAT(conditionalIdleClose): added in v0.11.0-beta.3.vorteo.882; remove once the host floor supports it.
     // Never send an unknown method to an old host or fall back to unconditional close.
@@ -814,8 +841,9 @@ export class HostedAgentSession implements AgentSession {
     };
   }
 
+  /** A function builds the call only once any reconnect is over. */
   private async invoke<M extends SessionHostMethod>(
-    call: CallOf<M>,
+    request: CallOf<M> | (() => CallOf<M>),
   ): Promise<SessionCallResult<M>> {
     if (this.recovery) await this.waitForRecovery();
     const status = this.status;
@@ -823,6 +851,7 @@ export class HostedAgentSession implements AgentSession {
     if (status === "lost") throw new StaleProviderSessionError(this.snapshot.id ?? "hosted");
     if (status === "reattaching") throw new HostedSessionReconnectingError();
     if (status !== "attached") throw new HostedSessionUnavailableError(status);
+    const call = typeof request === "function" ? request() : request;
     let value: JsonValue;
     try {
       value = await this.channel.call(call);
@@ -1165,6 +1194,7 @@ export class HostedAgentSession implements AgentSession {
       // The host kept the session, so its snapshot reports any turn the cut call started.
       this.turnCallCut = false;
       this.bind(next.channel);
+      this.restoreDeleteCheckOff();
       if (next.lossy) this.emit(this.lossyNotice(), null);
       if (this.interruptPending) {
         this.interruptPending = false;

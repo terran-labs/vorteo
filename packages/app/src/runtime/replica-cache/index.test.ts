@@ -1428,6 +1428,7 @@ it("restores a saved thread's profile, holds and Nodes without losing the thread
     quotaPausedAt: "2026-07-18T08:05:00.000Z",
     usageLimitHold: { stoppedAt: "2026-07-18T08:05:00.000Z", attempts: 0 },
     importHold: { since: "2026-07-18T08:05:00.000Z", source: "folder" },
+    deleteCheckOff: true,
     historyLookup: { switchId: "switch-1", scope: "all" },
     createdByAgentId: "agent-0",
     permissionWatchedByCreator: true,

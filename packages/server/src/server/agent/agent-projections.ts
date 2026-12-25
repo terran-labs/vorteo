@@ -1,3 +1,4 @@
+import { activeDeleteCheckOff } from "./delete-check.js";
 import { resolveHistoryLookupAccess } from "./history/access.js";
 import { pendingCodexAsyncQuestions } from "./providers/codex/async-questions.js";
 import { projectQueueGoalState } from "../message-queue/goal-hold.js";
@@ -260,6 +261,7 @@ export function toAgentPayload(
     model: agent.config.model ?? null,
     ...defaultModelField(agent.config),
     ...importHoldField(agent.config),
+    ...deleteCheckField(agent.config, { id: agent.id, modeId: agent.currentModeId }),
     thinkingOptionId,
     effectiveThinkingOptionId,
     ...(runtimeInfo ? { runtimeInfo } : {}),
@@ -348,6 +350,13 @@ function projectStoredAttention(record: StoredAgentRecord) {
   };
 }
 
+function storedDeleteCheckField(record: StoredAgentRecord) {
+  return deleteCheckField(record.config, {
+    id: record.id,
+    modeId: record.lastModeId ?? record.config?.modeId,
+  });
+}
+
 export function buildStoredAgentPayload(
   record: StoredAgentRecord,
   validProviders: Iterable<AgentProvider>,
@@ -388,6 +397,7 @@ export function buildStoredAgentPayload(
     model: record.config?.model ?? null,
     ...defaultModelField(record.config),
     ...importHoldField(record.config),
+    ...storedDeleteCheckField(record),
     thinkingOptionId: record.config?.thinkingOptionId ?? null,
     effectiveThinkingOptionId: resolveEffectiveThinkingOptionId({
       runtimeInfo,
@@ -457,14 +467,22 @@ function compactSummaryPersistence(
  * Omits thread journals, closed question history, heavy task prose/metadata,
  * and large prompt strings stored in persistence metadata.
  */
-export function projectAgentSnapshotSummary(snapshot: AgentSnapshotPayload): AgentSnapshotPayload {
+export function projectAgentSnapshotSummary(
+  snapshot: AgentSnapshotPayload,
+  /** `waitingAnswers`: also list answers still queued, for a client that drops them afterwards. */
+  options?: { waitingAnswers?: boolean },
+): AgentSnapshotPayload {
   const { journal: _journal, ...withoutJournal } = snapshot;
   const projected: AgentSnapshotPayload = {
     ...withoutJournal,
     persistence: compactSummaryPersistence(snapshot.persistence),
   };
   if (snapshot.questions !== undefined) {
-    projected.questions = snapshot.questions.filter((question) => question.status === "open");
+    projected.questions = snapshot.questions.filter(
+      (question) =>
+        question.status === "open" ||
+        (options?.waitingAnswers === true && question.answerDelivery !== undefined),
+    );
   }
   if (snapshot.tasks !== undefined) {
     projected.tasks = snapshot.tasks.map(compactSummaryTask);
@@ -605,6 +623,7 @@ function buildSerializableConfig(config: AgentSessionConfig): SerializableAgentC
   copyLaunchState(config, serializable);
   if (config.importHold) serializable.importHold = { ...config.importHold };
   if (config.importHoldLifted) serializable.importHoldLifted = { ...config.importHoldLifted };
+  if (config.deleteCheckOff) serializable.deleteCheckOff = { ...config.deleteCheckOff };
   if (config.mcpServers) {
     serializable.mcpServers = config.mcpServers;
   }
@@ -651,6 +670,14 @@ function importHoldField(
   return lifted
     ? { importHold: { since: lifted.since, liftedAt: lifted.at, ...source(lifted.origin) } }
     : {};
+}
+
+/** Sent only while the thread runs without the delete check. */
+function deleteCheckField(
+  config: Pick<AgentSessionConfig, "deleteCheckOff"> | null | undefined,
+  thread: { id: string; modeId: string | null | undefined },
+) {
+  return activeDeleteCheckOff(config, thread) ? { deleteCheckOff: true } : {};
 }
 
 /** Launch and quota state set by the daemon rather than by the agent's provider settings. */

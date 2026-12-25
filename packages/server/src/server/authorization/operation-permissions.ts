@@ -39,6 +39,8 @@ const INBOUND_PERMISSION = {
   "agent.import.cancel_conversations.request": "workspace.write",
   // Only the owner lifts the trust hold on a thread brought in from a folder.
   "agent.import.lift_hold.request": "daemon.manage",
+  // Only the owner turns off a thread's delete check; the handler checks for the owner's app first.
+  "agent.delete_check.set.request": "daemon.manage",
   // Only the owner names a folder outside Vorteo's accounts, or brings it in; the handler checks
   // that the connection is his own app before anything else.
   "agent.import.host_source.find_conversations.request": "daemon.manage",
@@ -421,6 +423,7 @@ const OUTBOUND_PERMISSION = {
   "agent.profile.apply_updates.response": ["workspace.write", "hub.execute"],
   "agent.fork_context.response": "workspace.read",
   "agent.import.lift_hold.response": "daemon.manage",
+  "agent.delete_check.set.response": "daemon.manage",
   "agent.import.host_source.find_conversations.response": "daemon.manage",
   "agent.import.host_source.import_conversations.update": "daemon.manage",
   "agent.import.host_source.import_conversations.response": "daemon.manage",

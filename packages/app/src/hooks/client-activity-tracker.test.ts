@@ -67,6 +67,7 @@ function buildTracker(
     initialFocusedAgentId: overrides.initialFocusedAgentId ?? "agent-1",
     initialFocusedTerminalId: overrides.initialFocusedTerminalId ?? null,
     initialAppVisible: overrides.initialAppVisible ?? true,
+    isWindowFocused: overrides.isWindowFocused ?? (() => true),
     now: clock.now,
     onAppResumed: overrides.onAppResumed,
   });
@@ -87,6 +88,17 @@ describe("client activity tracker", () => {
       appVisible: true,
       lastActivityAt: new Date(START_MS + 5_250).toISOString(),
     });
+  });
+
+  it("reports a visible window that lost focus as unfocused", () => {
+    let focused = true;
+    const { tracker, client } = buildTracker({ isWindowFocused: () => focused });
+    tracker.sendHeartbeat();
+    expect(client.latest()).toMatchObject({ appVisible: true, windowFocused: true });
+
+    focused = false;
+    tracker.sendHeartbeat();
+    expect(client.latest()).toMatchObject({ appVisible: true, windowFocused: false });
   });
 
   it("throttles repeated immediate heartbeats within the throttle window", () => {
