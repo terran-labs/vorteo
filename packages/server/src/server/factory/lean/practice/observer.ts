@@ -1,8 +1,11 @@
 import path from "node:path";
 import type { Logger } from "pino";
 import type { GraphStore } from "../../../runs/graph/store.js";
-import type { PracticeReport } from "../../../runs/practice/report.js";
-import { createPracticeRecorder, type PracticeRecorder } from "../../../runs/practice/recorder.js";
+import {
+  createPracticeRecorder,
+  type ChosenReport,
+  type PracticeRecorder,
+} from "../../../runs/practice/recorder.js";
 import {
   createGraphBindings,
   type BindingVerdict,
@@ -33,9 +36,20 @@ export function createFactoryPractice({ home, graphs, now, logger }: FactoryPrac
   const bindings = createGraphBindings({ home, loadGraph });
   /** Kept as long as the daemon runs, since only one may write a project's log. */
   const recorders = new Map<string, PracticeRecorder<Sighting>>();
-  /** Projects somebody looks on at. Only spares the copies: the recorder asks the file each time. */
-  const on = new Set<string>();
+  /**
+   * Projects known not to practice. It only spares the copies: the recorder asks the file about
+   * every sighting, so one that is not known yet is looked at and nothing is missed.
+   */
+  const off = new Set<string>();
+  /** Goes up with every start of Factory and every choice, so an answer from before is known. */
+  const turns = new Map<string, number>();
   const listeners = new Set<(projectId: string) => void>();
+
+  function nextTurn(projectId: string): number {
+    const turn = (turns.get(projectId) ?? 0) + 1;
+    turns.set(projectId, turn);
+    return turn;
+  }
 
   function changed(projectId: string): void {
     for (const listener of listeners) {
@@ -74,7 +88,7 @@ export function createFactoryPractice({ home, graphs, now, logger }: FactoryPrac
     const { projectId } = project;
     return {
       look(take) {
-        if (!on.has(projectId)) return;
+        if (off.has(projectId)) return;
         try {
           recorderFor(project).see(take(now().toISOString()));
         } catch (err) {
@@ -89,59 +103,76 @@ export function createFactoryPractice({ home, graphs, now, logger }: FactoryPrac
    * that finds a graph also turns looking on, so whoever is told of practice mode has it.
    */
   async function verdictOn(project: BoundProject): Promise<BindingVerdict> {
+    const { projectId } = project;
+    const turn = turns.get(projectId);
     try {
       const verdict = await bindings.read(project);
-      if (verdict.kind === "practice") on.add(project.projectId);
+      if (verdict.kind === "practice" && turns.get(projectId) === turn) off.delete(projectId);
       return verdict;
     } catch (error) {
       return { kind: "refused", reason: error instanceof Error ? error.message : String(error) };
     }
   }
 
+  /** Asks once whether the project practices at all. Nobody waits for it, and it never rejects. */
+  async function lookUp(project: BoundProject, turn: number): Promise<void> {
+    const { projectId } = project;
+    try {
+      const recorder = recorderFor(project);
+      const verdict = await verdictOn(project);
+      // Whoever chose a graph meanwhile, or started Factory again, knows better than this answer.
+      if (verdict.kind === "practice" || turns.get(projectId) !== turn) return;
+      off.add(projectId);
+      // Factory goes on with nobody looking, so what an open issue does next is not known.
+      recorder.lookAway();
+      if (verdict.kind === "refused")
+        logger.warn({ projectId, reason: verdict.reason }, "Practice mode stays off");
+    } catch (err) {
+      off.add(projectId);
+      logger.warn({ err, projectId }, "Practice mode stays off");
+    }
+  }
+
   return {
     /**
-     * Looks on from the moment practice mode is on, which may be while Factory is at work. Until
-     * then it takes no copy of anything.
+     * Returns at once, since Factory has only a few seconds for its whole start and practice mode
+     * may take none of them. Looks on from then, until it is known that the project does not
+     * practice, and again from the moment that it does.
      */
-    async observerFor(project: BoundProject): Promise<PracticeObserver> {
-      const { projectId } = project;
-      try {
-        const recorder = recorderFor(project);
-        const verdict = await verdictOn(project);
-        if (verdict.kind !== "practice") {
-          // Factory goes on with nobody looking, so what an open issue does next is not known.
-          on.delete(projectId);
-          recorder.lookAway();
-        }
-        if (verdict.kind === "refused")
-          logger.warn({ projectId, reason: verdict.reason }, "Practice mode stays off");
-      } catch (err) {
-        logger.warn({ err, projectId }, "Practice mode stays off");
-      }
+    observerFor(project: BoundProject): PracticeObserver {
+      const turn = nextTurn(project.projectId);
+      off.delete(project.projectId);
+      void lookUp(project, turn);
       return observe(project);
     },
     binding: verdictOn,
     whyNotUsable: bindings.whyNotUsable,
     /** Whoever turns it on or off waits for one change before making the next. */
     async turnOn(project: BoundProject, graph: GraphBinding["graph"]): Promise<void> {
+      const { projectId } = project;
       recorderFor(project);
-      const before = await bindings.read(project);
+      nextTurn(projectId);
+      const before = await verdictOn(project);
       const isSame =
         before.kind === "practice" &&
         before.binding.graph.id === graph.id &&
         before.binding.graph.version === graph.version;
       // The same graph chosen again would be another choice, and end what is under way.
       if (!isSame) await bindings.practice(project, { graph, setAt: now().toISOString() });
-      on.add(project.projectId);
-      changed(project.projectId);
+      nextTurn(projectId);
+      off.delete(projectId);
+      changed(projectId);
     },
     async turnOff(project: BoundProject): Promise<void> {
-      await bindings.remove(project.projectId);
-      on.delete(project.projectId);
+      const { projectId } = project;
+      nextTurn(projectId);
+      await bindings.remove(projectId);
+      nextTurn(projectId);
+      off.add(projectId);
       recorderFor(project).lookAway();
-      changed(project.projectId);
+      changed(projectId);
     },
-    report: async (project: BoundProject): Promise<PracticeReport> => recorderFor(project).report(),
+    report: async (project: BoundProject): Promise<ChosenReport> => recorderFor(project).report(),
     onChange(listener: (projectId: string) => void): () => void {
       listeners.add(listener);
       return () => listeners.delete(listener);

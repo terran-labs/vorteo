@@ -8851,13 +8851,16 @@ export class DaemonClient {
 
   /**
    * Turns practice mode on with a version of the graph, or off. Only looking on is possible: the
-   * host refuses any other mode, and any app but the owner's own.
+   * host refuses any other mode, and any app but the owner's own. Say in `expected` what the page
+   * showed as chosen, null for nothing: when that is no longer so, the host changes nothing and
+   * answers with the code "changed" and the project as it is.
    */
   async setGraphPractice(
     projectId: string,
-    choice:
+    choice: (
       | { mode: "practice"; graphId: string; version: number }
-      | { mode: "off"; graphId: string },
+      | { mode: "off"; graphId: string }
+    ) & { expected?: { graphId: string; version: number } | null },
   ) {
     this.requireGraphPractice();
     return this.sendNamespacedCorrelatedSessionRequest<"graph.practice.set.response">({

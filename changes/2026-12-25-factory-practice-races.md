@@ -1,0 +1,7 @@
+### Maintenance
+
+- Practice mode never takes any of the time Lean Factory has for its start, and a report is never shown with another version than the one it is about.
+
+## Maintenance review
+
+Six small faults from the independent review of practice mode, all about two things happening at once or about unusual files. Factory's start gets its observer at once, and the binding and graph are read beside it. A reading that began before a newer choice can no longer turn that choice off. A report names the choice it is about, and one that does not fit the choice shown is made again. Old runs are forgotten from one new reading of the log, so an entry that something else added just before is counted. A check that is refused no longer keeps later checks from happening, and an issue seen before a graph was chosen is followed once one is. A bindings file that holds only `null` is refused as damaged, and one that would grow past the size that can be read is not written. Each has a regression test, and each fix was taken out once to see its test fail. The older test of Factory's start also claimed that nobody looks on, over a list that was always empty; that part is gone, since the observer's own tests cover it. The graph engine guide is updated. The inventory was reviewed and no entry changes, since practice mode does what its entry says. No wire message or setting changes. README is unchanged because no screen shows practice mode.
