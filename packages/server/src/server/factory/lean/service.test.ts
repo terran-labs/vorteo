@@ -17,7 +17,9 @@ import type { ClaimState } from "../project/state.js";
 import { boundPrivatePlan, makePrivatePlan, type PlanLedger } from "./private-plan.js";
 import { createLeanStateStore } from "./state.js";
 import type { LaunchLedger } from "./runners.js";
-import { createLeanReconciler, type LeanReconcilePorts } from "./service.js";
+import type { PracticeObserver } from "./practice/observer.js";
+import type { Sighting } from "./practice/sighting.js";
+import { createLeanReconciler } from "./service.js";
 import {
   createLeanOperationGroup,
   createLeanRuntime,
@@ -2517,7 +2519,7 @@ it.each([
   },
 );
 
-async function claimToMerge(observe?: LeanReconcilePorts["observe"]) {
+async function claimToMerge(observer?: PracticeObserver) {
   const home = await mkdtemp(path.join(os.tmpdir(), "lean-service-"));
   try {
     const state = createLeanStateStore(home);
@@ -2678,7 +2680,7 @@ async function claimToMerge(observe?: LeanReconcilePorts["observe"]) {
       async recordMerge() {
         facts.issues = [];
       },
-      observe,
+      practice: observer && { issue: 1, observer },
     });
     for (let cycle = 0; cycle < 5; cycle++) await service.reconcile();
     expect(actions).toEqual(["claim", "lead", "send-go", "reviewer"]);
@@ -2693,7 +2695,20 @@ async function claimToMerge(observe?: LeanReconcilePorts["observe"]) {
   }
 }
 
-/** Two ways in which practice mode can go wrong while it looks on. */
+/** Writes over everything it can reach, at any depth. */
+function scribble(value: unknown): void {
+  if (typeof value !== "object" || value === null) return;
+  for (const [key, inner] of Object.entries(value)) {
+    scribble(inner);
+    Reflect.set(value, key, "scribbled");
+  }
+  if (Array.isArray(value)) value.push("scribbled");
+}
+
+/** Three ways in which practice mode can go wrong while it looks on. */
+function scribblingPractice(take: (at: string) => Sighting): void {
+  scribble(take(new Date(0).toISOString()));
+}
 function brokenPractice(): never {
   throw new Error("Practice mode is broken.");
 }
@@ -2703,9 +2718,9 @@ function stuckPractice(): Promise<never> {
 
 it("claims a labeled issue and requests a pinned merge after local review and acceptance", async () => {
   const alone = await claimToMerge();
-  for (const observe of [vi.fn(brokenPractice), vi.fn(stuckPractice)]) {
-    expect(await claimToMerge(observe)).toEqual(alone);
-    expect(observe.mock.calls.length).toBeGreaterThan(alone.actions.length);
+  for (const look of [vi.fn(brokenPractice), vi.fn(stuckPractice), vi.fn(scribblingPractice)]) {
+    expect(await claimToMerge({ look })).toEqual(alone);
+    expect(look.mock.calls.length).toBeGreaterThan(alone.actions.length);
   }
 });
 
@@ -2783,10 +2798,13 @@ it("records a merge found on GitHub whether practice mode works, fails or is stu
 
   const alone = await recordMerge();
   expect(alone).toMatchObject({ runtimeMerges: { [issue]: { head, mergeSha, settled: true } } });
-  for (const sawMerge of [vi.fn(), vi.fn(brokenPractice), vi.fn(stuckPractice)]) {
-    expect(await recordMerge({ sawPass() {}, sawMerge })).toEqual(alone);
-    expect(sawMerge.mock.calls).toEqual([[{ issue, head, intents: {} }]]);
+  const seen: Sighting[] = [];
+  const watchingPractice = (take: (at: string) => Sighting) => void seen.push(take(at));
+  for (const look of [watchingPractice, brokenPractice, stuckPractice, scribblingPractice]) {
+    expect(await recordMerge({ look })).toEqual(alone);
   }
+  const merges = seen.filter(({ kind }) => kind === "merge");
+  expect(merges).toEqual([{ kind: "merge", at, issue, head, carriedOver: false }]);
 });
 
 it("only recovers the private plan for its assigned Builder, claim attempt and head", async () => {

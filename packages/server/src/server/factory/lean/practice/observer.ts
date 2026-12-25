@@ -3,23 +3,17 @@ import type { Logger } from "pino";
 import type { GraphStore } from "../../../runs/graph/store.js";
 import type { PracticeReport } from "../../../runs/practice/report.js";
 import { createPracticeRecorder, type PracticeRecorder } from "../../../runs/practice/recorder.js";
-import type { MergeIntent } from "../merge-gate.js";
-import type { LeanPass } from "../service.js";
-import { createGraphBindings } from "./binding.js";
+import { createGraphBindings, type BindingVerdict } from "./binding.js";
 import { FACTORY_RULES } from "./rules.js";
-import { takeMergeSighting, takePassSighting, type Sighting } from "./sighting.js";
+import type { Sighting } from "./sighting.js";
 
 /**
- * Looks on while Factory works. Both calls copy what they need, return at once and have no answer,
- * so nothing here can change or hold up what Factory does next.
+ * Looks on while Factory works. It is given a way to take a copy of what Factory has in front of
+ * it, never the things themselves. It returns at once and has no answer, so nothing here can
+ * change or hold up what Factory does next.
  */
 export interface PracticeObserver {
-  sawPass(pass: LeanPass & { issue: number }): void;
-  sawMerge(merge: {
-    issue: number;
-    head: string;
-    intents: Readonly<Record<string, MergeIntent>>;
-  }): void;
+  look(take: (at: string) => Sighting): void;
 }
 
 export interface FactoryPracticeOptions {
@@ -45,9 +39,9 @@ export function createFactoryPractice({ home, graphs, now, logger }: FactoryPrac
       directory: path.join(home, "graph-practice", projectId),
       repository,
       rules: FACTORY_RULES,
-      async graph() {
+      async chosen() {
         const verdict = await bindings.read({ projectId, repository });
-        return verdict.kind === "practice" ? verdict.binding.graph : null;
+        return verdict.kind === "practice" ? verdict.binding : null;
       },
       loadGraph,
       now,
@@ -57,22 +51,13 @@ export function createFactoryPractice({ home, graphs, now, logger }: FactoryPrac
     return recorder;
   }
 
-  function observe(projectId: string, repository: string): PracticeObserver {
-    const recorder = recorderFor(projectId, repository);
-    function look(take: (at: string) => Sighting): void {
-      try {
-        recorder.see(take(now().toISOString()));
-      } catch (err) {
-        logger.warn({ err, projectId }, "Practice mode could not look at an issue");
-      }
+  /** A reading that fails, or takes too long, leaves practice mode off and Factory as it is. */
+  async function verdictOn(projectId: string, repository: string): Promise<BindingVerdict> {
+    try {
+      return await bindings.read({ projectId, repository });
+    } catch (error) {
+      return { kind: "refused", reason: error instanceof Error ? error.message : String(error) };
     }
-    return {
-      sawPass({ issue, facts, ledger, stages, context: { here, config } }) {
-        const sensitivePaths = config?.sensitivePaths ?? [];
-        look((at) => takePassSighting({ issue, here, facts, ledger, stages, sensitivePaths, at }));
-      },
-      sawMerge: (merge) => look((at) => takeMergeSighting({ ...merge, at })),
-    };
   }
 
   return {
@@ -82,8 +67,20 @@ export function createFactoryPractice({ home, graphs, now, logger }: FactoryPrac
       repository: string,
     ): Promise<PracticeObserver | undefined> {
       try {
-        const verdict = await bindings.read({ projectId, repository });
-        if (verdict.kind === "practice") return observe(projectId, repository);
+        const recorder = recorderFor(projectId, repository);
+        const verdict = await verdictOn(projectId, repository);
+        if (verdict.kind === "practice")
+          return {
+            look(take) {
+              try {
+                recorder.see(take(now().toISOString()));
+              } catch (err) {
+                logger.warn({ err, projectId }, "Practice mode could not look at an issue");
+              }
+            },
+          };
+        // Factory goes on with nobody looking, so what an open issue does next is not known.
+        recorder.lookAway();
         if (verdict.kind === "refused")
           logger.warn({ projectId, reason: verdict.reason }, "Practice mode stays off");
       } catch (err) {

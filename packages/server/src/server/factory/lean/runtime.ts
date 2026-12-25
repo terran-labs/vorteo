@@ -115,6 +115,7 @@ import {
   type RunnerRecord,
 } from "./runners.js";
 import type { PracticeObserver } from "./practice/observer.js";
+import { takeMergeSighting } from "./practice/sighting.js";
 import { createLeanReconciler } from "./service.js";
 import {
   dryRunDiscoveries,
@@ -954,7 +955,7 @@ export function createLeanRuntime(options: LeanRuntimeOptions, shared?: LeanOper
     });
     if (settled) {
       try {
-        options.practice?.sawMerge({ issue, head, intents });
+        options.practice?.look((at) => takeMergeSighting({ issue, head, intents, at }));
       } catch {
         // As in a pass: the merge is recorded, whatever becomes of who looks on.
       }
@@ -3501,7 +3502,7 @@ export function createLeanRuntime(options: LeanRuntimeOptions, shared?: LeanOper
     context,
     execute,
     now,
-    observe: (pass) => options.practice?.sawPass({ ...pass, issue }),
+    practice: options.practice && { issue, observer: options.practice },
     mergeGate: {
       evaluate: gate.evaluate,
       async merge(...args) {

@@ -1,11 +1,11 @@
-import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { graphSchema, type GraphItem } from "../graph/schema.js";
 import { createRunRecordStore } from "../record/store.js";
 import type { Deed } from "./follow.js";
-import { createPracticeRecorder, type PracticeRules } from "./recorder.js";
+import { createPracticeRecorder, type PracticeChoice, type PracticeRules } from "./recorder.js";
 
 /** What a made-up worker shows: everything it has done so far, and whether it is finished. */
 interface Seen {
@@ -77,6 +77,8 @@ afterEach(async () => {
   await rm(home, { recursive: true, force: true });
 });
 
+const CHOSEN_AT = "2026-12-23T00:00:00.000Z";
+
 function open({
   directory = path.join(home, "project"),
   repository = "example/synthetic",
@@ -84,11 +86,13 @@ function open({
   rules = 1,
 } = {}) {
   const problems: unknown[] = [];
+  let choice: PracticeChoice | null = { graph: { id: "small", version }, setAt: CHOSEN_AT };
+  const choose = (next: PracticeChoice | null) => (choice = next);
   const recorder = createPracticeRecorder<Seen>({
     directory,
     repository,
     rules: { ...RULES, version: rules },
-    graph: async () => ({ id: "small", version }),
+    chosen: async () => choice,
     loadGraph: async (_id, wanted) => graphOf(wanted),
     now: () => new Date(clock),
     onProblem: (error) => problems.push(error),
@@ -97,7 +101,7 @@ function open({
     clock += 60_000;
     recorder.see({ issue, at: new Date(clock).toISOString(), done, over });
   };
-  return { ...recorder, see, problems };
+  return { ...recorder, see, choose, problems };
 }
 
 const BUILT: Seen["done"] = [["Build", "done"]];
@@ -176,4 +180,185 @@ it("tells whoever watches it nothing when it cannot write", async () => {
   practice.see(1, BUILT);
   await practice.settled();
   expect(practice.problems).toHaveLength(1);
+});
+
+/** The log as a file, for what practice mode would never write, or takes long to come to. */
+type Line = Record<string, unknown>;
+function began(issue: number, runId = `run-${issue}`): Line {
+  const about = { repository: "example/synthetic", issue, claim: null, rules: 1 };
+  const graph = { id: "small", version: 1 };
+  return { entry: "began", at: CHOSEN_AT, runId, ...about, graph, chosenAt: CHOSEN_AT };
+}
+function did(runId: string, done: Seen["done"]): Line[] {
+  return RULES.read([], { issue: 1, at: CHOSEN_AT, done }).deeds.map((deed) => ({
+    entry: "did",
+    at: CHOSEN_AT,
+    runId,
+    deed,
+  }));
+}
+function ended(runId: string, result: Line, at = CHOSEN_AT): Line[] {
+  return [
+    { entry: "result", at, runId, result },
+    { entry: "closed", at, runId },
+  ];
+}
+const MATCHED = { kind: "matched" };
+const DIFFERENT = { by: "order", did: "Check", wanted: "Build", on: null, intended: false };
+const AGAINST = { kind: "different", ...DIFFERENT };
+function matched(issue: number, runId = `run-${issue}`): Line[] {
+  return [began(issue, runId), ...did(runId, PASSED), ...ended(runId, MATCHED)];
+}
+function issuesUpTo(last: number): number[] {
+  return Array.from({ length: last }, (_, index) => index + 1);
+}
+
+async function writeLog(lines: Line[]): Promise<void> {
+  await mkdir(path.join(home, "project"), { recursive: true });
+  const text = lines.map((line) => `${JSON.stringify(line)}\n`).join("");
+  await writeFile(path.join(home, "project", "comparisons.jsonl"), text);
+}
+
+// The first issue took the longest, and by then the clock had been set back.
+const SLOW = ended("run-1", AGAINST, "2026-01-01T00:00:00.000Z");
+const OTHERS = issuesUpTo(200)
+  .slice(1)
+  .flatMap((issue) => matched(issue));
+it.each([
+  { where: "after all others", lines: [began(1), ...OTHERS, ...SLOW], before: 0, after: 2 },
+  { where: "before all others", lines: [began(1), ...SLOW, ...OTHERS], before: 199, after: 199 },
+])("keeps the last difference $where when it forgets", async ({ lines, before, after }) => {
+  await writeLog(lines);
+  const practice = open();
+  expect((await practice.report()).matchedInARow).toBe(before);
+  practice.see(201, PASSED, true);
+  practice.see(202, PASSED, true);
+
+  const report = await practice.report();
+  expect(practice.problems).toEqual([]);
+  expect(report.matchedInARow).toBe(after);
+  expect(report.issues).toHaveLength(200);
+  expect(report.issues.at(-1)).toMatchObject({ issue: 1, result: { kind: "different" } });
+  expect((await open().report()).matchedInARow).toBe(after);
+});
+
+it("counts an issue once, however often it was followed and matched", async () => {
+  await writeLog(issuesUpTo(20).flatMap((time) => matched(7, `run-${time}`)));
+  const report = await open().report();
+  expect(report.matchedInARow).toBe(1);
+  expect(report.issues).toHaveLength(20);
+});
+
+it("counts no match whose steps are not on record", async () => {
+  await writeLog([
+    ...matched(1),
+    began(2),
+    ...ended("run-2", MATCHED),
+    began(3),
+    ...did("run-3", BUILT),
+    ...ended("run-3", MATCHED),
+  ]);
+  const report = await open().report();
+  expect(report.matchedInARow).toBe(1);
+  expect(report.issues.map(({ result }) => result?.kind)).toEqual([
+    "not-compared",
+    "not-compared",
+    "matched",
+  ]);
+});
+
+it.each([
+  { why: "names a directory elsewhere", lines: matched(1, "../../outside") },
+  {
+    why: "has a second result",
+    lines: [...ended("run-1", AGAINST).slice(0, 1), ...ended("run-1", MATCHED)],
+  },
+  { why: "goes on after its end", lines: [...ended("run-1", MATCHED), ...did("run-1", BUILT)] },
+  { why: "begins a run twice", lines: [began(1)] },
+])("believes and deletes nothing when the log $why", async ({ lines }) => {
+  const kept = path.join(home, "outside");
+  await mkdir(kept);
+  await writeLog([
+    began(1),
+    ...lines,
+    ...issuesUpTo(220)
+      .slice(1)
+      .flatMap((each) => matched(each)),
+  ]);
+  const runs = path.join(home, "project", "runs");
+  await mkdir(path.join(runs, "run-2"), { recursive: true });
+
+  const practice = open();
+  practice.see(221, PASSED, true);
+  await expect(practice.report()).rejects.toThrow("damaged");
+  expect(practice.problems).toHaveLength(1);
+  expect(await readdir(home)).toContain("outside");
+  expect(await readdir(runs)).toEqual(["run-2"]);
+});
+
+it.each(["graph-practice", "graph-practice/project", "graph-practice/project/runs"])(
+  "writes and deletes nothing through a link at %s",
+  async (place) => {
+    const outside = path.join(home, "outside");
+    await mkdir(path.join(outside, "project"), { recursive: true });
+    await mkdir(path.join(home, path.dirname(place)), { recursive: true });
+    await symlink(outside, path.join(home, place));
+    const practice = open({ directory: path.join(home, "graph-practice", "project") });
+    practice.see(1, PASSED, true);
+    await practice.settled();
+    expect(practice.problems).toHaveLength(1);
+    expect(await readdir(outside)).toEqual(["project"]);
+    expect(await readdir(path.join(outside, "project"))).toEqual([]);
+  },
+);
+
+it("reads no log through a link", async () => {
+  await writeLog(matched(1));
+  const directory = path.join(home, "other");
+  await mkdir(directory);
+  const log = "comparisons.jsonl";
+  await symlink(path.join(home, "project", log), path.join(directory, log));
+  await expect(open({ directory }).report()).rejects.toThrow("ELOOP");
+});
+
+const AGAIN = { graph: { id: "small", version: 1 }, setAt: "2026-12-24T12:00:00.000Z" };
+it.each([
+  {
+    how: "taken away and given back as it was, while the issue looked the same",
+    async between(practice: ReturnType<typeof open>) {
+      practice.choose(null);
+      practice.see(1, BUILT);
+      await practice.settled();
+      practice.choose({ ...AGAIN, setAt: CHOSEN_AT });
+      return practice;
+    },
+  },
+  {
+    how: "chosen again before the next look",
+    async between(practice: ReturnType<typeof open>) {
+      practice.choose(AGAIN);
+      return practice;
+    },
+  },
+  {
+    how: "chosen again while the daemon was down",
+    async between() {
+      const restarted = open();
+      restarted.choose(AGAIN);
+      return restarted;
+    },
+  },
+])("compares no issue under way when its graph was $how", async ({ between }) => {
+  const before = open();
+  before.see(1, BUILT);
+  await before.settled();
+  const practice = await between(before);
+  practice.see(1, PASSED, true);
+  practice.see(2, PASSED, true);
+  const { matchedInARow, issues } = await practice.report();
+  expect(matchedInARow).toBe(1);
+  expect(issues.map(({ issue, result }) => [issue, result?.kind])).toEqual([
+    [2, "matched"],
+    [1, "not-compared"],
+  ]);
 });

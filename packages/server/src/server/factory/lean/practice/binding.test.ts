@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { SavedGraph } from "@getpaseo/protocol/saved-graph";
@@ -41,7 +41,8 @@ it("practices only with a graph chosen for this project", async () => {
   await write({ version: 1, projects: { other: GOOD } });
   expect(await read()).toEqual({ kind: "none" });
   await write({ version: 1, projects: { project: GOOD } });
-  expect(await read()).toEqual({ kind: "practice", binding: { graph: GOOD.graph } });
+  const { graph, setAt } = GOOD;
+  expect(await read()).toEqual({ kind: "practice", binding: { graph, setAt } });
 });
 
 const withoutMerge = { ...ONE_ISSUE_GRAPH, items: ONE_ISSUE_GRAPH.items.slice(0, 1) };
@@ -65,7 +66,12 @@ it.each([
   expect(await read(graph)).toEqual({ kind: "refused", reason: expect.stringContaining(names) });
 });
 
-it("stays off when the file is damaged", async () => {
+it("stays off when the file is damaged, or is only a link to one", async () => {
   await write("{ not json");
+  expect(await read()).toMatchObject({ kind: "refused" });
+  const elsewhere = path.join(home, "elsewhere.json");
+  await writeFile(elsewhere, JSON.stringify({ version: 1, projects: { project: GOOD } }));
+  await rm(path.join(home, "factory", "graph-bindings.json"));
+  await symlink(elsewhere, path.join(home, "factory", "graph-bindings.json"));
   expect(await read()).toMatchObject({ kind: "refused" });
 });

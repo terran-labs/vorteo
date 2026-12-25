@@ -266,7 +266,8 @@ const requiredRule = z.object({
 const file = z.object({
   filename: z.string(),
   previous_filename: z.string().optional(),
-  status: z.string().optional(),
+  // Only practice mode reads it, so no word GitHub leaves out may stop the pull request's files.
+  status: z.string().nullish(),
 });
 const leasePattern =
   /^<!-- factory-lease v1 installation=(\S+) protocol=(\d+) expires=(\S+?)(?: released=(\S+))? -->$/m;

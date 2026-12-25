@@ -1,4 +1,13 @@
-import { appendFile, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import {
+  appendFile,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -181,6 +190,28 @@ describe("run record store", () => {
     await symlink(outside, movesFile("run-b"));
     await expect(store.append("run-b", paused)).rejects.toMatchObject({ problem: "linked-file" });
     await expect(readFile(outside)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("removes a run and nothing outside it", async () => {
+    const outside = path.join(home, "outside");
+    await mkdir(outside);
+    await store.create(runStart("run-a"));
+    await store.create(runStart("run-b"));
+    await symlink(outside, path.join(home, "runs", "run-a", "attached"));
+    await symlink(outside, path.join(home, "runs", "run-c"));
+
+    await store.remove("run-a");
+    await store.remove("run-a");
+    await expect(store.remove("../outside")).rejects.toThrow(RunNotFoundError);
+    await expect(store.remove("run-c")).rejects.toMatchObject({ problem: "linked-file" });
+    expect((await readdir(path.join(home, "runs"))).toSorted()).toEqual(["run-b", "run-c"]);
+
+    const other = createRunRecordStore({ home: path.join(home, "other"), now: () => new Date(AT) });
+    await mkdir(path.join(home, "other"));
+    await symlink(path.join(home, "runs"), path.join(home, "other", "runs"));
+    await expect(other.remove("run-b")).rejects.toMatchObject({ problem: "linked-file" });
+    expect(await readdir(home)).toContain("outside");
+    expect((await store.read("run-b")).moves).toEqual([]);
   });
 
   it("keeps every step directory inside its run and apart from the others", () => {

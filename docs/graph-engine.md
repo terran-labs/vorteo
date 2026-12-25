@@ -221,11 +221,14 @@ There is no screen for it yet. The daemon reads `$PASEO_HOME/factory/graph-bindi
 - **`practice` is the only mode.** Any other mode, an unknown field, another repository, a version nobody saved or a graph that lacks a step or an outcome Factory has leaves practice mode off, with the reason.
 - **The graph may be changed and must keep Factory's step names and outcomes**, since they are how Factory's work is recognized in it.
 
-- **It needs the graph engine** (`daemon.graphRuns`), which holds the saved graphs, and is looked up when a project's Factory starts. A binding written later takes effect at the next start of that Factory. A binding taken away takes effect at once, and issues under way are then not compared.
+- **It needs the graph engine** (`daemon.graphRuns`), which holds the saved graphs, and is looked up when a project's Factory starts. A binding written later takes effect at the next start of that Factory. A binding taken away takes effect at once.
+- **`setAt` tells one choice from the next.** An issue that began under another choice is not compared, even when the same graph was chosen again, or while the daemon was down. Whoever edits the file by hand must write a new time.
+- **Factory's start waits at most one second for it.** A binding or a graph that is not read by then leaves practice mode off until the next start, and issues under way are not compared. The file is read only when it is a plain file of at most 1 MB.
 
 ### Where Factory calls it
 
 - **After each pass has decided what to do** (`service.ts`), and after a merge is written down (`runtime.ts`). Neither call is waited for, and both go on the same when it throws. Without a binding there is nothing to call.
+- **It gets a copy, made in Factory's own code.** The actions a pass is about to do share their plans with what the pass read, so the observer is never handed those objects.
 - **It is given nothing it could act with:** no GitHub client, no way to start or prompt a thread and no way to write Factory's record.
 - **A daemon that stops right after a merge was written down never tells of it.** That issue stays "under way" and is not counted.
 - **The report has no reader yet.** No message, tool or screen shows it.
@@ -238,11 +241,12 @@ $PASEO_HOME/graph-practice/<projectId>/runs/<runId>/       one run for each issu
 ```
 
 - **The log is written first** and the run's record is filled up from it, so a restart between the two repeats nothing and loses nothing. These runs lie apart from `$PASEO_HOME/runs/`, so the engine never picks one up and they stay out of a graph's statistics.
+- **A damaged log is not believed in part.** A run that has a second result, goes on after its end or has an identifier that is no run's makes the report fail, and nothing is written or deleted. The same goes for a link in place of any of these directories or of the log.
 - **An issue has one of four results:** matched, different, not compared with the reason, or left early. An issue is followed up to its first difference.
-- **The count is of matches in a row.** A difference starts it again, and so does another graph version or another version of the rules. An issue that was not compared or left early neither counts nor starts it again. Neither does a difference that is intended, which is a list in `rules.ts`.
+- **The count is of different issues that matched in a row.** An issue that was followed and matched twice counts once. A match counts only while its steps are on record and lead to the end of the graph once more. A difference starts it again, and so does another graph version or another version of the rules. An issue that was not compared or left early neither counts nor starts it again. Neither does a difference that is intended, which is a list in `rules.ts`.
 - **An issue Factory was already building when practice mode began is not compared**, since its earlier steps were not seen.
 - **What tells the recorder something never waits for it.** Sightings are taken one after another behind the caller. At most 50 may wait. An issue with a sighting dropped beyond that, or one that could not be written, is not compared.
-- **200 issues are kept for each project.** The oldest with a result make room.
+- **200 issues are kept for each project.** Those with the oldest results make room. The last difference that speaks against a graph always stays, or the matches before it would count again.
 
 ## Drills still to run
 

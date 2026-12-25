@@ -1,5 +1,5 @@
 import { constants } from "node:fs";
-import { lstat, mkdir, open, readdir, type FileHandle } from "node:fs/promises";
+import { lstat, mkdir, open, readdir, rm, type FileHandle } from "node:fs/promises";
 import path from "node:path";
 import { writeJsonFileAtomic } from "../../atomic-file.js";
 import {
@@ -47,6 +47,8 @@ export interface RunRecordStore {
   /** As `list`, with what each run was started with. */
   listStarts(): Promise<RunStartList>;
   stepDirectory(runId: string, ticket: Ticket): string;
+  /** Deletes the directory of the run and nothing outside it. A run that is not there is fine. */
+  remove(runId: string): Promise<void>;
 }
 
 export interface RunList {
@@ -418,6 +420,20 @@ export function createRunRecordStore({ home, now }: RunRecordStoreOptions): RunR
     return { start, moves, tornTail };
   }
 
+  async function removeRun(runId: string): Promise<void> {
+    const directory = runDirectory(runId);
+    try {
+      if ((await lstat(root)).isSymbolicLink()) throw linked(runId, "the directory of all runs");
+      if ((await lstat(directory)).isSymbolicLink())
+        throw linked(runId, "the directory of the run");
+    } catch (error) {
+      if (hasCode(error, "ENOENT")) return;
+      throw error;
+    }
+    tails.delete(runId);
+    await rm(directory, { recursive: true, force: true });
+  }
+
   /** What a run was started with, or why it cannot be opened. */
   async function openStart(name: string): Promise<RunStart | RunRecordProblem | "not-a-run"> {
     if (!runStartSchema.shape.runId.safeParse(name).success) return "not-a-run";
@@ -469,5 +485,6 @@ export function createRunRecordStore({ home, now }: RunRecordStoreOptions): RunR
       const { place, attempt } = ticketSchema.parse(ticket);
       return path.join(runDirectory(runId), "steps", encodePlace(place), String(attempt));
     },
+    remove: (runId) => serialized(runId, () => removeRun(runId)),
   };
 }

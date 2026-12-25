@@ -15,6 +15,17 @@ export interface PracticeRun {
   closed: boolean;
 }
 
+/** Every run on record. */
+export interface PracticeHistory {
+  /** By their identifiers, in the order in which they began. */
+  runs: Map<string, PracticeRun>;
+  /**
+   * Those with a result, in the order in which they got it. It is the order of the log and not of
+   * the times in it, since a clock that was set back would put a difference before older matches.
+   */
+  concluded: PracticeRun[];
+}
+
 /** What the count is about. Any change to it means that earlier matches prove nothing about it. */
 export interface PracticeSubject {
   graph: { id: string; version: number };
@@ -34,6 +45,7 @@ export interface PracticeIssue {
 
 export interface PracticeReport {
   subject: PracticeSubject | null;
+  /** Different issues. One that was followed and matched twice proves no more than once. */
   matchedInARow: number;
   matchesNeeded: number;
   /** For each way an issue can go: how many of the matched issues went it. */
@@ -42,15 +54,27 @@ export interface PracticeReport {
   issues: PracticeIssue[];
 }
 
-/** Adds what one entry tells to the runs known so far. */
-export function takeEntry(runs: Map<string, PracticeRun>, entry: PracticeEntry): void {
+const NOT_PROVEN = "The steps on record do not lead to the end of the graph.";
+
+export function emptyHistory(): PracticeHistory {
+  return { runs: new Map(), concluded: [] };
+}
+
+/**
+ * Adds what one entry tells. A run has one result and nothing comes after its end, so an entry out
+ * of its place means that the log was not written by practice mode, and none of it is believed.
+ */
+export function takeEntry({ runs, concluded }: PracticeHistory, entry: PracticeEntry): void {
   const { runId, at } = entry;
+  const run = runs.get(runId);
   if (entry.entry === "began") {
+    if (run) throw new Error(`The practice log is damaged: run ${runId} began twice.`);
     runs.set(runId, { began: entry, deeds: [], met: [], result: null, closed: false });
     return;
   }
-  const run = runs.get(runId);
-  if (!run) throw new Error(`Practice run ${runId} never began.`);
+  if (!run) throw new Error(`The practice log is damaged: run ${runId} never began.`);
+  if (run.closed || (run.result && entry.entry !== "closed"))
+    throw new Error(`The practice log is damaged: run ${runId} goes on after its end.`);
   switch (entry.entry) {
     case "did":
       run.deeds.push({ deed: entry.deed, at });
@@ -60,6 +84,7 @@ export function takeEntry(runs: Map<string, PracticeRun>, entry: PracticeEntry):
       break;
     case "result":
       run.result = { result: entry.result, at };
+      concluded.push(run);
       break;
     case "closed":
       run.closed = true;
@@ -67,9 +92,14 @@ export function takeEntry(runs: Map<string, PracticeRun>, entry: PracticeEntry):
   }
 }
 
-function isAbout({ began }: PracticeRun, { graph, rules }: PracticeSubject): boolean {
+export function isAbout({ began }: PracticeRun, { graph, rules }: PracticeSubject): boolean {
   const sameGraph = began.graph.id === graph.id && began.graph.version === graph.version;
   return sameGraph && began.rules === rules;
+}
+
+/** A difference that speaks against the graph, and so starts the count again. */
+function isAgainst({ result }: PracticeRun): boolean {
+  return result?.result.kind === "different" && !result.result.intended;
 }
 
 /**
@@ -77,39 +107,77 @@ function isAbout({ began }: PracticeRun, { graph, rules }: PracticeSubject): boo
  * compared, left early or differed on purpose neither counts nor starts the count again. An issue
  * followed on another version says nothing about this one, so a new version starts at none.
  */
-function matchesInARow(runs: PracticeRun[], subject: PracticeSubject): PracticeRun[] {
-  const ended = runs.filter((run) => run.result !== null && isAbout(run, subject));
-  ended.sort((one, other) => (one.result?.at ?? "").localeCompare(other.result?.at ?? ""));
-  const matched: PracticeRun[] = [];
-  for (const run of ended.toReversed()) {
-    const result = run.result?.result;
-    if (result?.kind === "different" && !result.intended) break;
-    if (result?.kind === "matched") matched.push(run);
+function matchesInARow(
+  concluded: readonly PracticeRun[],
+  subject: PracticeSubject,
+  proven: ReadonlySet<string>,
+): PracticeRun[] {
+  const about = concluded.filter((run) => isAbout(run, subject));
+  return about
+    .slice(about.findLastIndex(isAgainst) + 1)
+    .filter(({ began, result }) => result?.result.kind === "matched" && proven.has(began.runId));
+}
+
+function countIssues(runs: readonly PracticeRun[]): number {
+  return new Set(runs.map(({ began }) => began.issue)).size;
+}
+
+/**
+ * The runs to forget so that no more than `limit` are kept: those with the oldest results, and
+ * those whose issue is over before those whose issue is not. The last difference that speaks
+ * against each graph stays however old it is, or the matches before it would count again.
+ */
+export function runsToForget({ runs, concluded }: PracticeHistory, limit: number): Set<string> {
+  const spare = runs.size - limit;
+  if (spare <= 0) return new Set();
+  const lastAgainst = new Map<string, PracticeRun>();
+  for (const run of concluded.filter(isAgainst)) {
+    const { graph, rules } = run.began;
+    lastAgainst.set(JSON.stringify([graph.id, graph.version, rules]), run);
   }
-  return matched;
+  const kept = new Set(lastAgainst.values());
+  const forgettable = concluded
+    .filter((run) => !kept.has(run))
+    .toSorted((one, other) => Number(other.closed) - Number(one.closed));
+  return new Set(forgettable.slice(0, spare).map(({ began }) => began.runId));
+}
+
+export interface ReportOptions {
+  subject: PracticeSubject | null;
+  paths: readonly string[];
+  /** Matched runs about the subject whose steps were followed again and led to the end. */
+  proven: ReadonlySet<string>;
 }
 
 export function reportOf(
-  runs: Iterable<PracticeRun>,
-  { subject, paths }: { subject: PracticeSubject | null; paths: readonly string[] },
+  { runs, concluded }: PracticeHistory,
+  { subject, paths, proven }: ReportOptions,
 ): PracticeReport {
-  const all = [...runs];
-  const matched = subject ? matchesInARow(all, subject) : [];
+  const matched = subject ? matchesInARow(concluded, subject, proven) : [];
+
+  function resultOf(run: PracticeRun): PracticeResult | null {
+    const result = run.result?.result ?? null;
+    const isProven = !subject || !isAbout(run, subject) || proven.has(run.began.runId);
+    return result?.kind === "matched" && !isProven
+      ? { kind: "not-compared", why: NOT_PROVEN }
+      : result;
+  }
+
   return {
     subject,
-    matchedInARow: matched.length,
+    matchedInARow: countIssues(matched),
     matchesNeeded: MATCHES_NEEDED,
     paths: paths.map((path) => ({
       path,
-      issues: matched.filter((run) => run.met.includes(path)).length,
+      issues: countIssues(matched.filter((run) => run.met.includes(path))),
     })),
-    issues: all.toReversed().map(({ began, deeds, result }) => ({
-      runId: began.runId,
-      issue: began.issue,
-      beganAt: began.at,
-      endedAt: result?.at ?? null,
-      result: result?.result ?? null,
-      notSeen: deeds.filter(({ deed }) => deed.basis !== "seen").length,
+    issues: [...runs.values()].toReversed().map((run) => ({
+      runId: run.began.runId,
+      issue: run.began.issue,
+      beganAt: run.began.at,
+      endedAt: run.result?.at ?? null,
+      result: resultOf(run),
+      notSeen: run.deeds.filter(({ deed }) => deed.basis !== "seen").length,
     })),
   };
 }

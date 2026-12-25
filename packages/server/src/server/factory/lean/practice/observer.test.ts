@@ -2,9 +2,9 @@ import { access, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { LeanPass } from "../service.js";
 import { createFactoryPractice } from "./observer.js";
 import { ONE_ISSUE_GRAPH } from "./one-issue.js";
+import { takeMergeSighting, takePassSighting } from "./sighting.js";
 import {
   accepted,
   at,
@@ -35,40 +35,19 @@ async function bind(id = projectId): Promise<void> {
   await writeFile(file, JSON.stringify({ version: 1, projects: { [id]: project } }));
 }
 
-function open() {
+function open(load = async () => ONE_ISSUE_GRAPH) {
   const warn = vi.fn();
   let clock = Date.parse(at);
   const practice = createFactoryPractice({
     home,
-    graphs: { load: async () => ONE_ISSUE_GRAPH },
+    graphs: { load },
     now: () => new Date((clock += 1000)),
     logger: { warn },
   });
   return { ...practice, warn };
 }
 
-/** Anything that changes what a pass had in front of it fails at once. */
-function frozen<Value>(value: Value): Value {
-  if (typeof value === "object" && value !== null && !Object.isFrozen(value)) {
-    Object.freeze(value);
-    Object.values(value).forEach(frozen);
-  }
-  return value;
-}
-
-const context: LeanPass["context"] = {
-  here: "host/project",
-  now: new Date(at),
-  lanesHeld: new Set(),
-  config: null,
-  capacity: {
-    runners: { open: 0, max: 1 },
-    heavy: { running: false, waiting: 0, queueLimit: 0 },
-    memory: { ok: true, reason: null },
-  },
-};
-
-it("follows an issue from its claim to its merge, and changes nothing it is shown", async () => {
+it("follows an issue from its claim to its merge", async () => {
   await bind();
   const practice = open();
   const observer = await practice.observerFor(projectId, repository);
@@ -77,8 +56,11 @@ it("follows an issue from its claim to its merge, and changes nothing it is show
   for (const event of [...events, ...accepted]) {
     event(made);
     const { merged } = made;
-    if (merged) observer?.sawMerge(frozen({ issue: 7, head: merged.head, intents: {} }));
-    else observer?.sawPass(frozen(structuredClone({ ...passOf(made), context })));
+    observer?.look((seenAt) =>
+      merged
+        ? takeMergeSighting({ issue: 7, head: merged.head, intents: {}, at: seenAt })
+        : takePassSighting({ ...passOf(made), sensitivePaths: [], at: seenAt }),
+    );
   }
 
   expect(await practice.report(projectId, repository)).toMatchObject({
@@ -93,14 +75,10 @@ it("tells of what it cannot read, and throws nothing at Factory", async () => {
   await bind();
   const practice = open();
   const observer = await practice.observerFor(projectId, repository);
-  const pass = passOf(claimed());
-  const facts = {
-    ...pass.facts,
-    get issues(): never {
-      throw new Error("These facts cannot be read.");
-    },
+  const unreadable = () => {
+    throw new Error("These facts cannot be read.");
   };
-  expect(observer?.sawPass({ ...pass, facts, context })).toBeUndefined();
+  expect(observer?.look(unreadable)).toBeUndefined();
   expect(practice.warn).toHaveBeenCalledOnce();
 });
 
@@ -112,4 +90,26 @@ it("does not exist for a project that is bound to no graph, and leaves no trace"
   await bind("..");
   expect(await practice.observerFor("..", repository)).toBeUndefined();
   expect(practice.warn).toHaveBeenCalledOnce();
+});
+
+it("gives up on a graph that is not read in time, and does not look on once it is", async () => {
+  await bind();
+  const first = open();
+  const observer = await first.observerFor(projectId, repository);
+  observer?.look((seenAt) =>
+    takePassSighting({ ...passOf(claimed()), sensitivePaths: [], at: seenAt }),
+  );
+  expect((await first.report(projectId, repository)).issues).toMatchObject([{ result: null }]);
+
+  let arrive = (_graph: typeof ONE_ISSUE_GRAPH): void => {};
+  const load = vi.fn(async () => ONE_ISSUE_GRAPH);
+  load.mockReturnValueOnce(new Promise((resolve) => (arrive = resolve)));
+  const practice = open(load);
+  expect(await practice.observerFor(projectId, repository)).toBeUndefined();
+  arrive(ONE_ISSUE_GRAPH);
+  expect(practice.warn).toHaveBeenCalledOnce();
+  // Factory went on without being watched, so the issue under way proves nothing any more.
+  expect((await practice.report(projectId, repository)).issues).toMatchObject([
+    { result: { kind: "not-compared" } },
+  ]);
 });

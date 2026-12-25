@@ -1,11 +1,26 @@
-import { rm } from "node:fs/promises";
-import path from "node:path";
 import type { SavedGraph } from "../graph/schema.js";
 import type { Move } from "../record/moves.js";
 import { createRunRecordStore, RunNotFoundError } from "../record/store.js";
-import { advance, follow, type CutShortOutcomes, type Deed, type Standing } from "./follow.js";
+import {
+  advance,
+  follow,
+  type CutShortOutcomes,
+  type Deed,
+  type Followed,
+  type Standing,
+} from "./follow.js";
 import { createPracticeLog, type PracticeEntry, type PracticeResult } from "./log.js";
-import { reportOf, takeEntry, type PracticeReport, type PracticeRun } from "./report.js";
+import {
+  emptyHistory,
+  isAbout,
+  reportOf,
+  runsToForget,
+  takeEntry,
+  type PracticeHistory,
+  type PracticeReport,
+  type PracticeRun,
+  type PracticeSubject,
+} from "./report.js";
 
 /**
  * Follows a project's issues through a graph while something else works on them. It is given
@@ -47,13 +62,19 @@ export interface PracticeRules<Sighting> {
   read(before: readonly Deed[], seen: Sighting): SightingReading;
 }
 
+/** The graph chosen for a project. The time tells one choice from the next, even of one graph. */
+export interface PracticeChoice {
+  graph: { id: string; version: number };
+  setAt: string;
+}
+
 export interface PracticeRecorderOptions<Sighting> {
   /** The project's own directory. Nothing outside it is read or written. */
   directory: string;
   repository: string;
   rules: PracticeRules<Sighting>;
-  /** The graph new issues are followed through. Null when practice is off for the project. */
-  graph(): Promise<{ id: string; version: number } | null>;
+  /** What issues are followed through now. Null when practice is off for the project. */
+  chosen(): Promise<PracticeChoice | null>;
   loadGraph(id: string, version: number): Promise<SavedGraph>;
   now(): Date;
   onProblem(error: unknown): void;
@@ -62,6 +83,8 @@ export interface PracticeRecorderOptions<Sighting> {
 export interface PracticeRecorder<Sighting> {
   /** Returns at once and never throws. The sighting must not change afterwards. */
   see(seen: Sighting): void;
+  /** Nobody looks on from now, so no issue under way can be compared. Returns at once as well. */
+  lookAway(): void;
   report(): Promise<PracticeReport>;
   /** Resolves when everything seen so far is written. */
   settled(): Promise<void>;
@@ -73,6 +96,7 @@ const MAX_WAITING = 50;
 const MAX_RUNS = 200;
 /** A run needs a thread that started it, and no thread starts these. */
 const STARTED_BY = "factory-practice";
+const NOT_WATCHED = "Practice mode was off, or given another graph, while it was under way.";
 
 interface Following {
   run: PracticeRun;
@@ -92,23 +116,36 @@ export function createPracticeRecorder<Sighting>(
   const { directory, repository, rules, now, onProblem } = options;
   const log = createPracticeLog(directory);
   const records = createRunRecordStore({ home: directory, now });
-  let runs: Map<string, PracticeRun> | null = null;
+  let history: PracticeHistory | null = null;
+  /** Matched runs whose steps were followed again from the log and led to the end once more. */
+  const proven = new Set<string>();
   const following = new Map<string, Following>();
   /** Issues with a sighting that was dropped. What follows of them can no longer be compared. */
   const missed = new Set<number>();
   /** The last sighting of each issue without its time. Most passes see what the one before saw. */
   const lastSeen = new Map<number, string>();
   let waiting = 0;
+  let isCheckWaiting = false;
   let tail = Promise.resolve();
 
-  async function known(): Promise<Map<string, PracticeRun>> {
-    if (runs) return runs;
-    const told = new Map<string, PracticeRun>();
-    for (const entry of await log.load()) takeEntry(told, entry);
+  /** Reads all of the log, and throws when any of it is damaged or out of its place. */
+  async function readLog(): Promise<{ entries: PracticeEntry[]; told: PracticeHistory }> {
+    const entries = await log.load();
+    const told = emptyHistory();
+    for (const entry of entries) takeEntry(told, entry);
+    return { entries, told };
+  }
+
+  async function known(): Promise<PracticeHistory> {
+    if (history) return history;
+    const { told } = await readLog();
     // A project may move to another repository, whose issues are others with the same numbers.
-    const ours = [...told].filter(([, run]) => run.began.repository === repository);
-    runs = new Map(ours);
-    return runs;
+    const isOurs = ({ began }: PracticeRun) => began.repository === repository;
+    history = {
+      runs: new Map([...told.runs].filter(([, run]) => isOurs(run))),
+      concluded: told.concluded.filter(isOurs),
+    };
+    return history;
   }
 
   /** Written first and only then believed. */
@@ -137,6 +174,17 @@ export function createPracticeRecorder<Sighting>(
     await conclude(run, at, { kind: "not-compared", why });
   }
 
+  /** Follows the run's steps once more. Null when the graph goes another way than they did. */
+  function replay(graph: SavedGraph, { began, deeds }: PracticeRun): Followed | null {
+    let at = advance(graph, [], began.at);
+    for (const done of deeds) {
+      const next = follow(graph, at, { ...done, cutShort: rules.cutShort });
+      if (next.kind === "different") return null;
+      at = next;
+    }
+    return at;
+  }
+
   /** Where a run stands, worked out again from the log after a restart. Null when it cannot be. */
   async function follower(run: PracticeRun): Promise<Following | null> {
     const { runId, graph: named } = run.began;
@@ -144,12 +192,8 @@ export function createPracticeRecorder<Sighting>(
     if (open) return open;
     if (run.began.rules !== rules.version) return null;
     const graph = await options.loadGraph(named.id, named.version);
-    let at = advance(graph, [], run.began.at);
-    for (const done of run.deeds) {
-      const next = follow(graph, at, { ...done, cutShort: rules.cutShort });
-      if (next.kind === "different") return null;
-      at = next;
-    }
+    const at = replay(graph, run);
+    if (!at) return null;
     const found = { run, graph, ...at };
     following.set(runId, found);
     return found;
@@ -182,30 +226,30 @@ export function createPracticeRecorder<Sighting>(
       await records.append(runId, body);
   }
 
-  async function makeRoom(all: Map<string, PracticeRun>): Promise<void> {
-    const spare = all.size - MAX_RUNS;
-    if (spare <= 0) return;
-    const oldest = [...all.values()].filter((run) => run.result !== null).slice(0, spare);
-    if (!oldest.length) return;
-    const gone = new Set(oldest.map((run) => run.began.runId));
-    await log.replace((await log.load()).filter((entry) => !gone.has(entry.runId)));
+  async function makeRoom(): Promise<void> {
+    const all = await known();
+    const gone = runsToForget(all, MAX_RUNS);
+    if (!gone.size) return;
+    // Read once more, so that nothing is deleted on the word of a log that is damaged by now.
+    const { entries } = await readLog();
+    await log.replace(entries.filter((entry) => !gone.has(entry.runId)));
+    all.concluded = all.concluded.filter(({ began }) => !gone.has(began.runId));
     for (const runId of gone) {
-      all.delete(runId);
-      await rm(path.join(directory, "runs", runId), { recursive: true, force: true });
+      all.runs.delete(runId);
+      await records.remove(runId);
     }
   }
 
   async function begin(
     { issue, claim, at, begins }: SightingSubject,
-    graph: { id: string; version: number },
+    { graph, setAt: chosenAt }: PracticeChoice,
   ): Promise<PracticeRun | null> {
     if (begins === "not-yet") return null;
-    const all = await known();
     const runId = `issue-${issue}-${Date.parse(at).toString(36)}`;
     const about = { at, runId, repository, issue, claim };
-    await write([{ entry: "began", ...about, graph, rules: rules.version }]);
-    await makeRoom(all);
-    const run = all.get(runId) ?? null;
+    await write([{ entry: "began", ...about, graph, chosenAt, rules: rules.version }]);
+    await makeRoom();
+    const run = (await known()).runs.get(runId) ?? null;
     if (run && begins !== "yes") await giveUp(run, at, begins.tooLate);
     return run;
   }
@@ -275,7 +319,8 @@ export function createPracticeRecorder<Sighting>(
 
   /** The run that follows the issue now. A closed one, or one of another hold, is over. */
   async function currentRun(subject: SightingSubject): Promise<PracticeRun | null> {
-    const last = [...(await known()).values()].findLast((run) => run.began.issue === subject.issue);
+    const { runs } = await known();
+    const last = [...runs.values()].findLast((run) => run.began.issue === subject.issue);
     if (!last || last.closed) return null;
     const { claim } = last.began;
     const isAnother = claim !== null && subject.claim !== null && claim !== subject.claim;
@@ -286,39 +331,99 @@ export function createPracticeRecorder<Sighting>(
     return null;
   }
 
+  /** What is chosen now. An issue that began under another choice was not watched all the way. */
+  async function chosenNow(at: string): Promise<PracticeChoice | null> {
+    const choice = await options.chosen();
+    const { runs } = await known();
+    for (const run of [...runs.values()].filter(({ result }) => !result)) {
+      const { graph, chosenAt } = run.began;
+      const isSame =
+        choice?.setAt === chosenAt &&
+        choice.graph.id === graph.id &&
+        choice.graph.version === graph.version;
+      if (!isSame) await giveUp(run, at, NOT_WATCHED);
+    }
+    return choice;
+  }
+
   async function take(seen: Sighting): Promise<void> {
     const subject = rules.subjectOf(seen);
     const { issue, at, isOver } = subject;
-    const graph = await options.graph();
-    const run = (await currentRun(subject)) ?? (graph && (await begin(subject, graph)));
+    const choice = await chosenNow(at);
+    const run = (await currentRun(subject)) ?? (choice && (await begin(subject, choice)));
     if (!run) return;
     if (!run.result) {
-      if (!graph) await giveUp(run, at, "Practice mode was turned off while it was under way.");
-      else if (missed.has(issue)) await giveUp(run, at, "Practice mode missed some of the work.");
+      if (missed.has(issue)) await giveUp(run, at, "Practice mode missed some of the work.");
       else await goOn(run, seen, at);
     }
     missed.delete(issue);
     if (isOver && !run.closed) await write([{ entry: "closed", at, runId: run.began.runId }]);
   }
 
+  /**
+   * A match counts only while the log still holds the steps that made it one: they are followed
+   * again, and at least one of them was seen being done.
+   */
+  async function prove(subject: PracticeSubject): Promise<void> {
+    const matched = (await known()).concluded.filter(
+      (run) => run.result?.result.kind === "matched" && isAbout(run, subject),
+    );
+    const open = matched.filter(({ began }) => !proven.has(began.runId));
+    if (!open.length) return;
+    const graph = await options.loadGraph(subject.graph.id, subject.graph.version);
+    for (const run of open) {
+      const isEnded = replay(graph, run)?.standing.kind === "ended";
+      const isSeen = run.deeds.some(({ deed }) => deed.basis === "seen");
+      if (isEnded && isSeen) proven.add(run.began.runId);
+    }
+  }
+
   /** After a failure nothing in memory is sure, so it is all read again from the log. */
-  function failed(issue: number, error: unknown): void {
-    runs = null;
+  function forget(): void {
+    history = null;
     following.clear();
+    proven.clear();
+  }
+
+  function failed(issue: number, error: unknown): void {
+    forget();
     missed.add(issue);
     onProblem(error);
+  }
+
+  /** Does something after everything seen so far, for whoever waits for its answer. */
+  function inTurn<Result>(work: () => Promise<Result>): Promise<Result> {
+    const done = tail.then(work);
+    tail = done.then(() => undefined, forget);
+    return done;
+  }
+
+  /**
+   * An issue that looks as before still may have been without anybody looking on in between. One
+   * check does for every issue, so no more than one waits.
+   */
+  function checkChoice(): void {
+    if (isCheckWaiting) return;
+    isCheckWaiting = true;
+    inTurn(() => {
+      isCheckWaiting = false;
+      return chosenNow(now().toISOString());
+    }).catch(onProblem);
   }
 
   return {
     see(seen) {
       try {
         const { issue } = rules.subjectOf(seen);
+        const looks = JSON.stringify({ ...seen, at: null });
+        if (lastSeen.get(issue) === looks) {
+          checkChoice();
+          return;
+        }
         if (waiting >= MAX_WAITING) {
           missed.add(issue);
           return;
         }
-        const looks = JSON.stringify({ ...seen, at: null });
-        if (lastSeen.get(issue) === looks) return;
         lastSeen.set(issue, looks);
         waiting += 1;
         tail = tail
@@ -331,18 +436,21 @@ export function createPracticeRecorder<Sighting>(
         onProblem(error);
       }
     },
-    report() {
-      const report = tail.then(async () => {
-        const graph = await options.graph();
-        const subject = graph ? { graph, rules: rules.version } : null;
-        return reportOf((await known()).values(), { subject, paths: rules.paths });
-      });
-      tail = report.then(
-        () => undefined,
-        () => undefined,
-      );
-      return report;
+    lookAway() {
+      inTurn(async () => {
+        const { runs } = await known();
+        const at = now().toISOString();
+        for (const run of [...runs.values()].filter(({ result }) => !result))
+          await giveUp(run, at, NOT_WATCHED);
+      }).catch(onProblem);
     },
+    report: () =>
+      inTurn(async () => {
+        const choice = await chosenNow(now().toISOString());
+        const subject = choice && { graph: choice.graph, rules: rules.version };
+        if (subject) await prove(subject);
+        return reportOf(await known(), { subject, paths: rules.paths, proven });
+      }),
     settled: () => tail,
   };
 }

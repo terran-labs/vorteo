@@ -1,8 +1,9 @@
 import { constants } from "node:fs";
-import { mkdir, open, readFile } from "node:fs/promises";
+import { lstat, mkdir, open } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
 import { writeFileAtomic } from "../../atomic-file.js";
+import { runStartSchema } from "../record/moves.js";
 
 /**
  * What practice mode has seen and concluded for one project, one entry per line. It is written
@@ -36,7 +37,8 @@ const resultSchema = z.discriminatedUnion("kind", [
 ]);
 export type PracticeResult = z.infer<typeof resultSchema>;
 
-const about = { at: z.string(), runId: z.string() };
+/** A run's identifier names a directory that is deleted later, so it is read as strictly. */
+const about = { at: z.string(), runId: runStartSchema.shape.runId };
 const entrySchema = z.discriminatedUnion("entry", [
   z.strictObject({
     entry: z.literal("began"),
@@ -45,6 +47,8 @@ const entrySchema = z.discriminatedUnion("entry", [
     issue: z.number().int().positive(),
     claim: z.string().nullable(),
     graph: z.strictObject({ id: z.string(), version: z.number().int().positive() }),
+    /** When that graph was chosen for the project. Chosen again, it is another choice. */
+    chosenAt: z.string(),
     /** The version of the rules that read what was done. */
     rules: z.number().int().positive(),
   }),
@@ -68,7 +72,27 @@ export class PracticeLogDamagedError extends Error {
 }
 
 const NO_FOLLOW = constants.O_NOFOLLOW ?? 0;
+/** Without waiting, so a pipe in place of the file is refused and not waited on for ever. */
+const READ_FLAGS = constants.O_RDONLY | NO_FOLLOW | (constants.O_NONBLOCK ?? 0);
 const APPEND_FLAGS = constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | NO_FOLLOW;
+
+function isMissing(error: unknown): boolean {
+  return error instanceof Error && "code" in error && error.code === "ENOENT";
+}
+
+/** Whatever is written or deleted here must be here, and a link would lead somewhere else. */
+async function refuseLinks(places: string[]): Promise<void> {
+  for (const place of places) {
+    const isDirectory = await lstat(place).then(
+      (seen) => seen.isDirectory(),
+      (error: unknown) => {
+        if (isMissing(error)) return true;
+        throw error;
+      },
+    );
+    if (!isDirectory) throw new Error(`Practice mode needs a directory of its own at ${place}.`);
+  }
+}
 
 function lineOf(entry: PracticeEntry): string {
   return `${JSON.stringify(entry)}\n`;
@@ -76,12 +100,19 @@ function lineOf(entry: PracticeEntry): string {
 
 export function createPracticeLog(directory: string) {
   const file = path.join(directory, "comparisons.jsonl");
+  const places = [path.dirname(directory), directory, path.join(directory, "runs")];
 
   async function read(): Promise<string> {
     try {
-      return await readFile(file, "utf8");
+      const handle = await open(file, READ_FLAGS);
+      try {
+        if (!(await handle.stat()).isFile()) throw new Error("The practice log is not a file.");
+        return await handle.readFile("utf8");
+      } finally {
+        await handle.close();
+      }
     } catch (error) {
-      if (error instanceof Error && "code" in error && error.code === "ENOENT") return "";
+      if (isMissing(error)) return "";
       throw error;
     }
   }
@@ -89,6 +120,7 @@ export function createPracticeLog(directory: string) {
   return {
     /** Every entry. The end of a line that a crash cut short is removed first. */
     async load(): Promise<PracticeEntry[]> {
+      await refuseLinks(places);
       const text = await read();
       const whole = text.slice(0, text.lastIndexOf("\n") + 1);
       if (whole.length < text.length) await writeFileAtomic(file, whole);
@@ -104,6 +136,7 @@ export function createPracticeLog(directory: string) {
     /** Resolves once the entries are on disk. */
     async append(entries: readonly PracticeEntry[]): Promise<void> {
       if (!entries.length) return;
+      await refuseLinks(places);
       await mkdir(directory, { recursive: true, mode: 0o700 });
       const handle = await open(file, APPEND_FLAGS, 0o600);
       try {
@@ -114,6 +147,7 @@ export function createPracticeLog(directory: string) {
       }
     },
     async replace(entries: readonly PracticeEntry[]): Promise<void> {
+      await refuseLinks(places);
       await writeFileAtomic(file, entries.map(lineOf).join(""));
     },
   };
