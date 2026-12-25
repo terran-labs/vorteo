@@ -21,6 +21,7 @@ import {
   checkoutDiffPushRoute,
   invalidateServerDataQueriesAfterReconnect,
   mountServerDataPushRouter,
+  refetchAfterPush,
   workspaceTerminalsPushRoute,
 } from "@/data/push-router";
 
@@ -36,6 +37,7 @@ type SubscribeCheckoutDiffResponseMessage = Extract<
 type StatusMessage = Extract<SessionOutboundMessage, { type: "status" }>;
 type TerminalsChangedMessage = Extract<SessionOutboundMessage, { type: "terminals_changed" }>;
 type RouterMessage =
+  | Extract<SessionOutboundMessage, { type: "provider.usage.changed" }>
   | ProvidersSnapshotUpdateMessage
   | CheckoutDiffUpdateMessage
   | SubscribeCheckoutDiffResponseMessage
@@ -56,7 +58,9 @@ const daemonConfig: MutableDaemonConfig = {
   appendSystemPrompt: "",
 };
 
-function createFakeClient(config: { rejectCheckoutDiffSubscribe?: boolean } = {}): {
+function createFakeClient(
+  config: { rejectCheckoutDiffSubscribe?: boolean; usageEvents?: boolean } = {},
+): {
   client: RouterClient;
   emit: <K extends RouterMessageType>(message: Extract<RouterMessage, { type: K }>) => void;
   subscribeCheckoutDiffCalls: Array<{
@@ -69,6 +73,7 @@ function createFakeClient(config: { rejectCheckoutDiffSubscribe?: boolean } = {}
   unsubscribeTerminalCalls: Array<{ cwd: string; workspaceId?: string }>;
 } {
   const handlers: Record<RouterMessageType, RouterHandler[]> = {
+    "provider.usage.changed": [],
     providers_snapshot_update: [],
     checkout_diff_update: [],
     subscribe_checkout_diff_response: [],
@@ -148,12 +153,20 @@ function createFakeClient(config: { rejectCheckoutDiffSubscribe?: boolean } = {}
       async getProvidersSnapshot() {
         throw new Error("Unexpected snapshot pull");
       },
-      observeEvents: () =>
-        observe(
+      getLastServerInfoMessage: () =>
+        ({ features: { providerUsageChangedEvents: config.usageEvents } }) as unknown as ReturnType<
+          NonNullable<RouterClient["getLastServerInfoMessage"]>
+        >,
+      observeEvents: (events) => {
+        const usage = events.includes("provider.usage.changed");
+        // A host without the event refuses the whole subscription.
+        if (usage && !config.usageEvents) throw new Error("Unsupported event");
+        return observe(
           { subscriptionId: "events", requestId: "events", events: [] },
-          ["status", "providers_snapshot_update"],
+          usage ? ["provider.usage.changed"] : ["status", "providers_snapshot_update"],
           () => {},
-        ),
+        );
+      },
       observeCheckoutDiff(cwd, compare) {
         const subscriptionId = `server-diff-${subscribeCheckoutDiffCalls.length + 1}`;
         subscribeCheckoutDiffCalls.push({ cwd, compare, subscriptionId });
@@ -209,6 +222,32 @@ function providerUpdate(generatedAt: string): ProvidersSnapshotUpdateMessage {
 }
 
 describe("server data push router", () => {
+  it.each([true, false])(
+    "refreshes usage and reset credits when the host reports a change (supported: %s)",
+    (usageEvents) => {
+      const queryClient = new QueryClient();
+      const fake = createFakeClient({ usageEvents });
+      const keys = [
+        ["providerUsage", "server-1"],
+        ["providerReset", "server-1", "claude", 1],
+      ];
+      for (const key of keys) queryClient.setQueryData(key, {});
+      const unmount = mountServerDataPushRouter({
+        queryClient,
+        client: fake.client,
+        serverId: "server-1",
+      });
+      try {
+        fake.emit({ type: "provider.usage.changed", payload: {} });
+        for (const key of keys)
+          expect(queryClient.getQueryState(key)?.isInvalidated).toBe(usageEvents);
+      } finally {
+        unmount();
+        queryClient.clear();
+      }
+    },
+  );
+
   it("keeps a visible diff subscribed when a hidden panel switches to the same comparison", () => {
     const queryClient = new QueryClient();
     const fake = createFakeClient();
@@ -1187,6 +1226,28 @@ describe("server data push router", () => {
     } finally {
       unsubscribeMounted();
       unmount();
+      queryClient.clear();
+    }
+  });
+
+  it("asks again when something changed while the first answer was still on its way", async () => {
+    const queryClient = new QueryClient();
+    const answers: ((state: string) => void)[] = [];
+    const observer = new QueryObserver(queryClient, {
+      queryKey: ["graph-runs", "server-1", "list"],
+      queryFn: () => new Promise<string>((resolve) => answers.push(resolve)),
+    });
+    const unsubscribe = observer.subscribe(() => undefined);
+    try {
+      refetchAfterPush(queryClient, ["graph-runs", "server-1"]);
+      refetchAfterPush(queryClient, ["graph-runs", "server-1"]);
+      answers[0]!("working");
+      await expect.poll(() => answers.length).toBe(2);
+      answers[1]!("ended");
+      await expect.poll(() => observer.getCurrentResult().data).toBe("ended");
+      expect(answers).toHaveLength(2);
+    } finally {
+      unsubscribe();
       queryClient.clear();
     }
   });

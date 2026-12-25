@@ -117,6 +117,8 @@ export function hasReviewableBlockedWork(
   const usageLimited = record.config?.usageLimitHold && !record.config.usageLimitHold.releasedAt;
   const held =
     record.archivedAt ||
+    // Here too, so the scan never opens a stopped thread or spends a review slot on it.
+    record.manuallyStoppedAt ||
     record.internal ||
     record.queueGoalHold ||
     record.config?.quotaPausedAt ||

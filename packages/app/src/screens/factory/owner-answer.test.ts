@@ -1,4 +1,6 @@
 import { expect, test, vi } from "vitest";
+import { useHeldAnswerStore } from "@/open-questions/held-answers";
+import { giveFactoryAnswer } from "./give-owner-answer";
 import {
   loadFactoryOwnerStatus,
   StaleFactoryOwnerAnswer,
@@ -110,4 +112,30 @@ test("keeps a content-bound answer across activity writes and supports an older 
     ),
   ).rejects.toBeInstanceOf(StaleFactoryOwnerAnswer);
   expect(request).not.toHaveBeenCalled();
+});
+
+// The Factory lists only unanswered questions, so a lost reply looks the same as a saved answer.
+test.each([
+  ["left the list", [], 0],
+  ["is still listed", status.escalations, 1],
+])("an answer whose reply was lost is checked, and the question %s", async (_case, left, kept) => {
+  useHeldAnswerStore.setState({ held: new Map(), unsaved: new Map() });
+  const failures: Error[] = [];
+  await giveFactoryAnswer(
+    {
+      serverId: "host",
+      projectId: status.projectId,
+      current: () => status,
+      reload: async () => ({ ...status, escalations: left }),
+      // Whatever went wrong after the answer left, nothing says the Factory refused it.
+      request: () => Promise.reject(new SyntaxError("Unexpected end of JSON input")),
+      onFailed: (error) => failures.push(error as Error),
+    },
+    answer,
+  );
+  const { held, unsaved } = useHeldAnswerStore.getState();
+  expect([...unsaved.values()]).toEqual(kept ? [expect.objectContaining({ certain: false })] : []);
+  // Open again only while the Factory still asks it.
+  expect(held.size).toBe(kept ? 0 : 1);
+  expect(failures).toHaveLength(1);
 });

@@ -359,6 +359,61 @@ describe("agent detach RPC", () => {
     expect(parsed.features?.agentDetach).toBe(true);
   });
 
+  test("parses attach messages, and detach responses and server info from before attach", () => {
+    const request = SessionInboundMessageSchema.parse({
+      type: "agent.attach.request",
+      agentId: "child-agent",
+      parentAgentId: "parent-agent",
+      subscribe: true,
+      requestId: "req-attach",
+    });
+    const refused = SessionOutboundMessageSchema.parse({
+      type: "agent.attach.response",
+      payload: {
+        requestId: "req-attach",
+        agentId: "child-agent",
+        accepted: false,
+        error: "Only the thread that started this one can take it back.",
+        refusal: "a-reason-added-later",
+      },
+    });
+    const detached = SessionOutboundMessageSchema.parse({
+      type: "agent.detach.response",
+      payload: {
+        requestId: "req-detach",
+        agentId: "child-agent",
+        accepted: true,
+        error: null,
+        previousParentAgentId: "parent-agent",
+        removedParentSubscription: true,
+      },
+    });
+    // An older daemon sends neither the detach fields nor the capability.
+    const olderDetached = SessionOutboundMessageSchema.parse({
+      type: "agent.detach.response",
+      payload: { requestId: "req-detach", agentId: "child-agent", accepted: true, error: null },
+    });
+    const olderInfo = parseServerInfoStatusPayload({
+      status: "server_info",
+      serverId: "srv-test",
+      features: { agentDetach: true },
+    });
+    const info = parseServerInfoStatusPayload({
+      status: "server_info",
+      serverId: "srv-test",
+      features: { agentAttach: true },
+    });
+
+    expect(request).toMatchObject({ parentAgentId: "parent-agent", subscribe: true });
+    expect(refused).toMatchObject({ payload: { refusal: "a-reason-added-later" } });
+    expect(detached).toMatchObject({
+      payload: { previousParentAgentId: "parent-agent", removedParentSubscription: true },
+    });
+    expect(olderDetached.type).toBe("agent.detach.response");
+    expect(olderInfo?.features?.agentAttach).toBeUndefined();
+    expect(info?.features?.agentAttach).toBe(true);
+  });
+
   test("parses the move request, a refused response and the agentMove feature gate", () => {
     const request = SessionInboundMessageSchema.parse({
       type: "agent.move.request",

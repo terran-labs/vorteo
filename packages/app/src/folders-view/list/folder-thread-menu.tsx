@@ -497,7 +497,7 @@ function FallbackThreadMenuItems({
   );
 }
 
-function ThreadMenuShell({
+export function ThreadMenuShell({
   threadId,
   open,
   onOpenChange,
@@ -545,7 +545,7 @@ function ThreadMenuShell({
   );
 }
 
-function ThreadMenuContent({
+export function ThreadMenuContent({
   threadId,
   pages,
   width,

@@ -138,6 +138,20 @@ describe("workerHold", () => {
     ).toBeNull();
   });
 
+  it("keeps a worker with a postponed question without asking for the owner", () => {
+    const facts = {
+      status: "idle" as const,
+      turnOpen: false,
+      pendingPermissionCount: 0,
+      questions: [{ status: "open" as const, postponedAt: "2026-12-24T10:00:00.000Z" }],
+    };
+    // Not finished either: clearing it would drop a question the owner means to answer.
+    expect(workerHold(facts)).toBe("waiting");
+    expect(workerHold({ ...facts, questions: [...facts.questions, { status: "open" }] })).toBe(
+      "needs_you",
+    );
+  });
+
   it("keeps needs_you and active turns ahead of usage-limit holds", () => {
     expect(
       workerHoldOf({

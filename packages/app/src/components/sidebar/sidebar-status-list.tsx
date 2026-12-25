@@ -1,6 +1,7 @@
 import { useIsDockedChrome } from "@/appearance/shape";
 import { ActiveRowContent, useActiveRowFrame } from "./active-row-content";
 import { sidebarIndentStyle } from "./indent";
+import { useWorkspaceRowDepthLimit } from "./workspace-row-budget";
 import { useSidebarRowDensity } from "./use-sidebar-row-density";
 import { useSidebarDragPickup } from "@/components/sidebar/use-sidebar-drag-pickup";
 import { SidebarDisclosureBody } from "./disclosure-body";
@@ -374,6 +375,8 @@ function StatusGroupRows({
 }) {
   const activeWorkspaceSelection = useActiveWorkspaceSelection();
   const docked = useIsDockedChrome();
+  // The rows give up their step in a sidebar too narrow for it; Show more follows them.
+  const rowLevel = Math.min(1, useWorkspaceRowDepthLimit());
   const expandedStyle = docked ? styles.statusGroupBlockExpanded : styles.activeGroupExpanded;
   // Only Idle hides its rows past the limit; every other group asks to be seen whole.
   const { bucket } = group.leading;
@@ -427,7 +430,7 @@ function StatusGroupRows({
               expanded={workspacesExpanded}
               onPress={toggleWorkspacesExpanded}
               indented={docked}
-              level={0}
+              level={rowLevel}
               testID={`sidebar-status-group-show-more-${group.key}`}
             />
           ) : null}
@@ -895,7 +898,8 @@ function StatusWorkspaceRowInnerContent({
       loading={isArchiving}
       isDragging={isDragging}
       showPinMarker={showPinMarker}
-      indentLevel={activeRowFrame ? 0 : 1}
+      // One step in under its group's heading; a pinned copy has no heading and stays at the edge.
+      indentLevel={activeRowFrame && !inStatusGroup ? 0 : 1}
     >
       {({ contextMenuOpen, onContextMenuOpenChange, indentLevel, rowInset }) => {
         const showShortcut = showShortcutBadge && shortcutNumber !== null;
@@ -1156,7 +1160,7 @@ const styles = StyleSheet.create((theme) => ({
     paddingBottom: theme.spacing[3],
   },
   statusWorkspaceListContainer: {},
-  // The standard themes' groups: headings and rows share one height and one mark column.
+  // The standard themes' groups: headings and rows share one height, with the rows one step in.
   activeGroupExpanded: { paddingBottom: theme.spacing[2] },
   activeGroupRow: {
     borderRadius: theme.borderRadius.lg,

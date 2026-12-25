@@ -341,6 +341,9 @@ func IsServiceRegistered() bool {
 	return systemdUnitPath() != ""
 }
 
+// ServiceRestartPrecheck has nothing to refuse on Linux: remote self-update is not offered there.
+func ServiceRestartPrecheck() error { return nil }
+
 // LaunchDetachedConfirm is intentionally disabled on Linux until verified on a real systemd host (N6).
 func LaunchDetachedConfirm(_, _, _ string) error {
 	return errors.New("host-initiated remote self-updates are not yet supported on linux; run 'vorteo-worker update' locally")

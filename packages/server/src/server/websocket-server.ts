@@ -83,6 +83,10 @@ import type {
 import { treeFolderIdForSpace } from "@getpaseo/protocol/sidebar-tree";
 import type { ProjectUpdate } from "./workspace-reconciliation-service.js";
 import type { ScheduleService } from "./schedule/service.js";
+import type { GraphRunSummary } from "@getpaseo/protocol/graph-runs";
+import type { GraphSummary } from "@getpaseo/protocol/graphs";
+import type { RunService } from "./runs/service.js";
+import { openRunFeed } from "./runs/view/run-feed.js";
 import type { ScheduleChangeEvent } from "./schedule/store.js";
 import type { CheckoutDiffManager, CheckoutDiffMetrics } from "./checkout-diff-manager.js";
 import type { DaemonConfigStore, MutableDaemonConfig } from "./daemon-config-store.js";
@@ -264,6 +268,13 @@ interface WebSocketConnectionIdentity {
   appVersion?: string;
 }
 
+/** The daemon's own store when it has one, so its quota checks and this service agree. */
+function resetCreditsFor(wsConfig: WebSocketServerConfig, paseoHome: string): ResetCreditStore {
+  return (
+    wsConfig.resetCredits ?? new ResetCreditStore(join(paseoHome, "provider-reset-operations"))
+  );
+}
+
 function ownerCommandLedgerFor(config: WebSocketServerConfig, paseoHome: string) {
   return config.ownerCommandLedger ?? new OwnerCommandLedger(paseoHome);
 }
@@ -285,8 +296,12 @@ interface WebSocketServerConfig {
   startPaused?: boolean;
   readAccountOrderStatus?: (model?: string) => Promise<AccountOrderStatus>;
   readProfileRouteFacts?: SessionOptions["readProfileRouteFacts"];
+  /** Runs of saved graphs. Null while the Host's `daemon.graphRuns` line leaves them off. */
+  graphRuns?: RunService | null;
   /** A sign-in started from this daemon finished on the account. */
   onAccountConnected?: (providerId: string) => void;
+  /** Loaded by the daemon, whose quota checks read the same resets. */
+  resetCredits?: ResetCreditStore;
 }
 
 type WebSocketRuntimeMetrics = SessionRuntimeMetrics & CheckoutDiffMetrics;
@@ -822,6 +837,8 @@ export class VoiceAssistantWebSocketServer {
   private readonly providerResetService: ProviderResetService;
   private unsubscribeTerminalActivity: (() => void) | null = null;
   private unsubscribeScheduleChanges: (() => void) | null = null;
+  private readonly graphRuns: RunService | null | undefined;
+  private readonly closeRunFeed: (() => void) | undefined;
   private readonly browserToolsBroker: BrowserToolsBroker | null;
   private readonly hubRelationships: HubRelationshipManagement | null;
   private connectionLifecycle: "starting" | "accepting" | "stopping" = "accepting";
@@ -911,6 +928,8 @@ export class VoiceAssistantWebSocketServer {
     this.threadFoldersConfigured = wsConfig.threadFolders !== false;
     this.readAccountOrderStatus = wsConfig.readAccountOrderStatus;
     this.readProfileRouteFacts = wsConfig.readProfileRouteFacts;
+    this.graphRuns = wsConfig.graphRuns;
+    this.closeRunFeed = this.followGraphRuns();
     this.advertiseDaemonStatusRpc = wsConfig.daemonStatusRpc !== false;
     this.advertiseRelayConfig = wsConfig.relayConfig !== false;
     this.connectionLifecycle = wsConfig.startPaused === true ? "starting" : "accepting";
@@ -1252,18 +1271,16 @@ export class VoiceAssistantWebSocketServer {
     });
     this.providerResetService = new ProviderResetService({
       logger: this.logger,
-      store: new ResetCreditStore(join(paseoHome, "provider-reset-operations")),
+      store: resetCreditsFor(wsConfig, paseoHome),
       getClient: (providerId) => {
         const state = this.providerSnapshotManager.getAgentManagerProviderState();
         if (state.providerDefinitions[providerId]?.enabled !== true) return null;
         return state.clients[providerId] ?? null;
       },
-      onResetApplied: (providerId, resetAt) =>
-        this.agentManager.recoverQuotaAfterReset(providerId, resetAt),
-      refreshUsage: async () => {
-        this.providerUsageService.invalidate();
-        await this.providerUsageService.listUsage();
-      },
+      onResetApplied: (providerId, resetAt, clears) =>
+        this.agentManager.recoverQuotaAfterReset(providerId, resetAt, clears),
+      refreshUsage: (providerId, clears) =>
+        this.providerUsageService.refreshAfterReset(providerId, clears),
     });
 
     this.wss = this.createWebSocketServer(server, wsConfig, auth);
@@ -1564,6 +1581,39 @@ export class VoiceAssistantWebSocketServer {
     }
   }
 
+  /** Tells every session about each change to a run or a saved graph. Returns what ends that. */
+  private followGraphRuns(): (() => void) | undefined {
+    if (!this.graphRuns) return undefined;
+    const stopGraphs = this.graphRuns.onGraphSaved((graph) => this.publishGraphChanged(graph));
+    const stopRuns = openRunFeed({
+      runs: this.graphRuns,
+      publish: (run) => this.publishGraphRunChanged(run),
+      onProblem: (runId, error) =>
+        this.logger.warn({ err: error, runId }, "A change to a graph run could not be told"),
+    });
+    return () => {
+      stopGraphs();
+      stopRuns();
+    };
+  }
+
+  /** Only while the Host's configuration has graph runs on, to a connection that may use them. */
+  private offersGraphRuns(session: Session, socket: WebSocketLike): boolean {
+    return Boolean(this.graphRuns) && session.canUseGraphRuns(socket);
+  }
+
+  private publishGraphRunChanged(run: GraphRunSummary): void {
+    for (const session of this.listSessions()) {
+      session.emitServerMessage({ type: "graph.run.changed", payload: { run } });
+    }
+  }
+
+  private publishGraphChanged(graph: GraphSummary): void {
+    for (const session of this.listSessions()) {
+      session.emitServerMessage({ type: "graph.changed", payload: { graph } });
+    }
+  }
+
   public publishSpeechReadiness(readiness: SpeechReadinessSnapshot | null): void {
     this.updateServerCapabilities(buildServerCapabilities({ readiness }));
   }
@@ -1778,6 +1828,7 @@ export class VoiceAssistantWebSocketServer {
     this.unsubscribeTerminalActivity = null;
     this.unsubscribeScheduleChanges?.();
     this.unsubscribeScheduleChanges = null;
+    this.closeRunFeed?.();
     if (this.runtimeMetricsInterval) {
       clearInterval(this.runtimeMetricsInterval);
       this.runtimeMetricsInterval = null;
@@ -2498,6 +2549,8 @@ export class VoiceAssistantWebSocketServer {
       providerLoginService: this.providerLoginService,
       readAccountOrderStatus: this.readAccountOrderStatus,
       readProfileRouteFacts: this.readProfileRouteFacts,
+      graphRuns: this.graphRuns,
+      savedGraphs: this.graphRuns,
       hubExecutionAgents: options.hubExecutionAgents,
       hubRelationships: options.hubRelationships,
       servicePrincipals: options.servicePrincipals,
@@ -2950,8 +3003,6 @@ export class VoiceAssistantWebSocketServer {
         workspaceTitleSuggestions: true,
         // COMPAT(agentTitleSuggestions): added 2026-12-19, remove gate after 2027-06-19.
         agentTitleSuggestions: true,
-        // COMPAT(launchCheck): added in Vorteo 2026-12, remove gate after 2027-06-24.
-        launchCheck: true,
         ...(leanAvailable ? { factoryLean: true } : {}),
         ...(this.pluginRuntime?.supportsLeanFactorySetup?.() ? { factoryLeanSetup: true } : {}),
         // COMPAT(workspaceMatchSuggestions): added in v26.11, remove gate after 2027-06-30.
@@ -3203,11 +3254,17 @@ export class VoiceAssistantWebSocketServer {
         bulkWorkerArchive: true,
         // COMPAT(agentMove): added 2026-12-08; gate moving a thread to another workspace.
         agentMove: true,
+        // COMPAT(agentAttach): added 2026-12-23, remove the gate after 2027-06-23.
+        agentAttach: true,
         agentGoals: true,
         agentContextBreakdown: true,
         heavyJobStatus: session.getPermissions().includes("daemon.read"),
+        // COMPAT(graphRuns): added 2026-12-24; retain gate through 2027-06-24.
+        graphRuns: this.offersGraphRuns(session, socket),
         usageLimitResume: true,
         signedOutAccountHold: true,
+        // COMPAT(savedGraphs): added 2026-12-24; retain gate through 2027-06-24.
+        savedGraphs: this.offersGraphRuns(session, socket),
         // COMPAT(providerUsageForecast): added 2026-12-06, remove gate after 2027-06-06.
         providerUsageForecast: true,
         // COMPAT(providerUsageRecentHistory): added 2026-12-23, remove gate after 2027-06-23.
@@ -3279,6 +3336,8 @@ export class VoiceAssistantWebSocketServer {
         agentQuestionAnswerMedia: this.agentManager.previews !== null,
         // COMPAT(agentQuestionDismiss): added December 2026; retain until the client floor includes it.
         agentQuestionDismiss: true,
+        // COMPAT(agentQuestionPostpone): added 2026-12-24; retain until the client floor includes it, after 2027-06-24.
+        agentQuestionPostpone: true,
         // COMPAT(agentQuestionEscalation): added December 2026; retain until the client floor includes it.
         agentQuestionEscalation: true,
         // COMPAT(agentQuestionDefaultWake): added 2026-12-24; retain until the client floor includes it, after 2027-06-24.
@@ -3291,6 +3350,8 @@ export class VoiceAssistantWebSocketServer {
         artifactsV2: this.agentManager.previews !== null,
         // COMPAT(previewsChangedEvents): added December 2026; retain until the client floor includes it.
         previewsChangedEvents: this.agentManager.previews !== null,
+        // COMPAT(providerUsageChangedEvents): added 2026-12-24; retain until the client floor includes it.
+        providerUsageChangedEvents: true,
         // COMPAT(previewsGlobalDelete): added December 2026; requires password-authenticated owner authority.
         previewsGlobalDelete: this.agentManager.previews !== null && Boolean(this.passwordHash),
         // COMPAT(projectedSubagentTimeline): added after v0.8.0, remove gates after 2027-03-14; retain advertisement.
@@ -4146,8 +4207,9 @@ export class VoiceAssistantWebSocketServer {
   }
 
   /**
-   * Whether the owner has this thread on screen on any connected device: the app is visible, the
-   * thread is the focused one, and the device was used within the presence window.
+   * Whether the owner has this thread on screen on any connected device: the app is visible and
+   * has focus, the thread is the focused one, and the device was used within the presence window.
+   * The Host times that window itself, so a wrong device clock cannot move or stretch it.
    */
   private isThreadOnOwnerScreen(agentId: string): boolean {
     const nowMs = Date.now();
@@ -4155,12 +4217,14 @@ export class VoiceAssistantWebSocketServer {
       // Presence is the client's own claim, so only a socket that could subscribe to question
       // notifications may silence them.
       if (!connection.session.canManageWebPush(ws)) continue;
-      const state = this.getClientActivityState(connection.session, ws);
+      const activity = connection.session.getClientActivity(ws);
       if (
-        state.appVisible &&
-        state.focusedAgentId === agentId &&
-        state.lastActivityAtMs !== null &&
-        nowMs - state.lastActivityAtMs <= PRESENCE_THRESHOLD_MS
+        activity?.appVisible &&
+        activity.windowFocused &&
+        activity.focusedAgentId === agentId &&
+        activity.usedAtMs !== null &&
+        // Absolute, so setting the Host's clock back cannot stretch the window either.
+        Math.abs(nowMs - activity.usedAtMs) <= PRESENCE_THRESHOLD_MS
       )
         return true;
     }

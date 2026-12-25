@@ -197,6 +197,7 @@ function AccountSheet({ onClose, onOutcome, ...props }: AddAccountProps & SheetC
   const renderSheet = useCallback(
     (body: ReactNode, footer: ReactNode, extras: SheetExtras = {}) => (
       <AdaptiveModalSheet
+        compactFullScreen
         visible
         header={header}
         onClose={onClose}
@@ -644,6 +645,7 @@ function GenericAccountSheet({
   const renderSheet = useCallback(
     (body: ReactNode, footer: ReactNode, extras: SheetExtras = {}) => (
       <AdaptiveModalSheet
+        compactFullScreen
         visible
         header={header}
         onClose={onClose}

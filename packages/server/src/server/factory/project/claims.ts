@@ -56,7 +56,11 @@ export function createFactoryGitHub(run: FactorySubprocess = execFile): FactoryG
             reject(new FactoryAssignmentReadError(subprocessDiagnostic(error)));
           },
         );
-        if (body !== undefined) child.stdin?.end(JSON.stringify(body));
+        if (body !== undefined) {
+          // The callback above reports the command's failure; an unheard stream error would end the Host.
+          child.stdin?.on("error", () => undefined);
+          child.stdin?.end(JSON.stringify(body));
+        }
       });
     },
   };

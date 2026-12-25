@@ -1616,12 +1616,19 @@ test("a new question is pushed once to every subscribed browser unless its threa
   };
   expect(await subscribe(phone, "phone")).toBeNull();
   expect(await subscribe(laptop, "laptop")).toBeNull();
-  const showOnLaptop = async (focusedAgentId: string) => {
+  // The laptop's clock runs an hour ahead; the quiet follows the Host's clock.
+  let usedAtMs = Date.now() + 60 * 60_000;
+  const showOnLaptop = async (
+    focusedAgentId: string,
+    windowFocused?: boolean,
+    appVisible = true,
+  ) => {
     laptop.sendHeartbeat({
       deviceType: "web",
       focusedAgentId,
-      lastActivityAt: new Date().toISOString(),
-      appVisible: true,
+      lastActivityAt: new Date(usedAtMs).toISOString(),
+      appVisible,
+      windowFocused,
     });
     await laptop.ping();
   };
@@ -1661,12 +1668,33 @@ test("a new question is pushed once to every subscribed browser unless its threa
   await daemon.daemon.agentManager
     .mutateQuestions(internal.id, { ...ask, id: randomUUID() })
     .catch(() => undefined);
-  // The owner is reading the asking thread on the laptop, so the phone stays quiet too.
+  // The owner is reading the asking thread on the laptop, so the phone stays quiet too. This app
+  // is too old to report window focus.
   await showOnLaptop(agent.id);
   await daemon.daemon.agentManager.mutateQuestions(agent.id, { ...ask, id: randomUUID() });
+  // Visible beside another app is not reading it.
+  usedAtMs += 5_000;
+  await showOnLaptop(agent.id, false);
+  await daemon.daemon.agentManager.mutateQuestions(agent.id, { ...ask, id: randomUUID() });
+  await expect.poll(() => posted.length).toBe(4);
+  // Neither is a hidden tab.
+  await showOnLaptop(agent.id, true, false);
+  await daemon.daemon.agentManager.mutateQuestions(agent.id, { ...ask, id: randomUUID() });
+  await expect.poll(() => posted.length).toBe(6);
+  await showOnLaptop(agent.id, true);
+  await daemon.daemon.agentManager.mutateQuestions(agent.id, { ...ask, id: randomUUID() });
+  await laptop.ping();
+  // Four minutes later the laptop still reports, without new use, so the quiet has ended.
+  const hostNow = Date.now.bind(Date);
+  const clock = vi.spyOn(Date, "now").mockImplementation(() => hostNow() + 4 * 60_000);
+  onTestFinished(() => clock.mockRestore());
+  await showOnLaptop(agent.id, true);
+  await daemon.daemon.agentManager.mutateQuestions(agent.id, { ...ask, id: randomUUID() });
+  await expect.poll(() => posted.length).toBe(8);
+  // Nothing else arrives late, so the questions asked on screen really announced nothing.
   await phone.ping();
   await new Promise((resolve) => setTimeout(resolve, 100));
-  expect(posted).toHaveLength(2);
+  expect(posted).toHaveLength(8);
 }, 30000);
 
 test("a damaged browser push key file turns the feature off without stopping the daemon", async () => {

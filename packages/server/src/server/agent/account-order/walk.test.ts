@@ -288,3 +288,28 @@ test("an account left for billing takes the thread again once it qualifies and t
     }),
   ).toMatchObject({ kind: "move", toProviderId: "studio", why: "below" });
 });
+
+test("a thread that went back and was refused leaves again and needs new proof to return", () => {
+  const move = (from: string, to: string, minutes: number, returnAfter: number) => ({
+    switchedAt: at(minutes),
+    accountOrderReturnAfter: at(returnAfter),
+    marker: { reason: "auto", from: { provider: from }, to: { provider: to } },
+  });
+  const history = [move("home", "studio", -20, 120), move("studio", "home", -10, 90)];
+  const thread = (profileSwitches: unknown[]) => ({ profileSwitches }) as unknown as ThreadView;
+  // Back on Home with nothing proved about any account: the move back itself ends Home's
+  // departure, so the order governs the thread there, and only Studio is still left behind.
+  expect([...accountCooldowns(thread(history), NOW).keys()]).toEqual(["studio"]);
+  // Home refused it and it left again: proof is asked about that departure, not the first.
+  const leftAgain = [...history, move("home", "studio", -0.5, 120)];
+  const asked: number[] = [];
+  const recovered = (since: number) => (provider: string, leftAtMs: number) => {
+    if (provider === "home") asked.push(leftAtMs);
+    return provider === "home" && leftAtMs <= since;
+  };
+  const afterFirst = accountCooldowns(thread(leftAgain), NOW, recovered(Date.parse(at(-20))));
+  expect(afterFirst.has("home")).toBe(true);
+  expect(asked).toContain(Date.parse(at(-0.5)));
+  const afterLast = accountCooldowns(thread(leftAgain), NOW, recovered(Date.parse(at(-0.5))));
+  expect(afterLast.has("home")).toBe(false);
+});

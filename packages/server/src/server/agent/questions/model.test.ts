@@ -22,6 +22,7 @@ import {
   QuestionError,
   questionHasOptionMedia,
   resolveQuestionBySupervisor,
+  setQuestionPostponed,
   snapshotQuestions,
   snapshotTriageQuestions,
 } from "./model.js";
@@ -160,6 +161,48 @@ test("owner answers once; the same answer is idempotent and a different one conf
   expect(() => mutateQuestions(first.questions, { operation: "withdraw", id }, context)).toThrow(
     "already answered",
   );
+});
+
+test("the owner postpones an open question, and closing it ends the postponement", () => {
+  const at = "2026-10-18T11:00:00.000Z";
+  const postpone = { questionId: id, postponed: true, now: at };
+  const postponed = setQuestionPostponed(asked(), postpone).questions;
+  expect(postponed[0]).toMatchObject({ status: "open", postponedAt: at });
+  expect(snapshotQuestions(postponed)).toHaveLength(1);
+  // It still waits for the owner, so its thread stays unarchived.
+  expect(pendingQuestionBlockReason(postponed)).toBe("open_question");
+  // A retry keeps the first time, and an agent's own changes keep the owner's choice.
+  expect(setQuestionPostponed(postponed, { ...postpone, now: "later" }).questions).toBe(postponed);
+  const revised = mutateQuestions(postponed, { operation: "update", id, why: "New" }, context);
+  expect(revised[0]).toMatchObject({ why: "New", postponedAt: at });
+  expect(mutateQuestions(postponed, { ...ask, audience: "owner" }, context)).toBe(postponed);
+  const returned = setQuestionPostponed(postponed, { ...postpone, postponed: false }).question;
+  expect(returned).toEqual(asked()[0]);
+
+  // Its default never goes ahead while it is put off, nor the moment it comes back.
+  const timed = [{ ...postponed[0]!, defaultAppliesAfter: "2026-10-18T10:30:00.000Z" }];
+  expect(dueDefaultNotice(timed[0]!, Date.parse(at))).toBeNull();
+  const back = setQuestionPostponed(timed, { ...postpone, postponed: false }).question;
+  expect(dueDefaultNotice(back, Date.parse(at) + 14 * 60_000)).toBeNull();
+  expect(dueDefaultNotice(back, Date.parse(at) + 15 * 60_000)).not.toBeNull();
+
+  const answer = { questionId: id, answer: "Yes", answeredBy: "owner", now: at };
+  const answered = answerQuestion(postponed, answer).questions;
+  const withdrawn = mutateQuestions(postponed, { operation: "withdraw", id }, context);
+  const reviewed: AgentQuestion[] = [
+    { ...postponed[0]!, audience: "supervisor", reviewerAgentId: "lead" },
+  ];
+  const resolved = resolveQuestionBySupervisor(reviewed, {
+    questionId: id,
+    supervisorAgentId: "lead",
+    answer: "Yes",
+    now: at,
+  }).questions;
+  for (const closed of [answered, withdrawn, resolved]) {
+    expect(closed[0]).not.toHaveProperty("postponedAt");
+    expect(() => setQuestionPostponed(closed, postpone)).toThrow("Only open questions");
+  }
+  expect(() => setQuestionPostponed(reviewed, postpone)).toThrow("still reviewing");
 });
 
 test("answer journal entry IDs are stable valid UUIDs", () => {

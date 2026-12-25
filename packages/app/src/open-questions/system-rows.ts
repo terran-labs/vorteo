@@ -1,5 +1,11 @@
 import { isSystemHealthFault, type SystemHealthItem } from "@/screens/settings/system/health-model";
 
+/** The catalog entry of the skill selector, where a pending skill removal is reviewed. */
+export const SKILL_SELECTOR_SETTING = {
+  pane: "agents.skills",
+  settingId: "agents.tools.orchestrationSkills",
+};
+
 /** At most this many items are named while owner controls are locked; more become one row. */
 export const MAX_LOCKED_SYSTEM_ROWS = 3;
 
@@ -26,6 +32,26 @@ export interface SystemRow {
   item?: SystemHealthItem;
   /** Pressing it asks for owner access first. */
   needsUnlock: boolean;
+  /** A settings row the row opens when it has no health item, such as the skill selector. */
+  setting?: { pane: string; settingId: string };
+}
+
+/**
+ * The computers whose skill selection waits for the owner's review: every other shared setting is
+ * applied there and only the skill change holds. Known only with owner access, since it is read
+ * from the owner's settings snapshot.
+ */
+export function skillReviewComputers(
+  sources: Readonly<Record<string, { error?: string | null } | undefined>> | null | undefined,
+  environments: readonly { serverId: string; kind: string }[] | null | undefined,
+): { serverId: string; label: string }[] {
+  const computers: { serverId: string; label: string }[] = [];
+  for (const [serverId, source] of Object.entries(sources ?? {})) {
+    if (source?.error !== "skill_removal_review_required") continue;
+    const kind = environments?.find((environment) => environment.serverId === serverId)?.kind;
+    computers.push({ serverId, label: kind === "host" ? "Host" : "Legacy container" });
+  }
+  return computers;
 }
 
 /**
@@ -42,6 +68,8 @@ export function collectSystemRows(input: {
   extras: number;
   locked: boolean;
   updateListed: boolean;
+  /** From `skillReviewComputers`; each is always its own named row. */
+  skillReviews?: readonly { serverId: string; label: string }[];
 }): SystemRow[] {
   const items = input.items.filter((item) => !(input.updateListed && item.id === "upgrades"));
   const rows: SystemRow[] = [];
@@ -67,6 +95,17 @@ export function collectSystemRows(input: {
         needsUnlock: input.locked && item.needsUnlock === true,
       });
     }
+  }
+  for (const computer of input.skillReviews ?? []) {
+    rows.push({
+      key: `system:skills:${computer.serverId}`,
+      kind: "decision",
+      label: `Skills need review on ${computer.label}`,
+      status: "",
+      count: 1,
+      needsUnlock: false,
+      setting: SKILL_SELECTOR_SETTING,
+    });
   }
   if (input.extras > 0) {
     rows.push({

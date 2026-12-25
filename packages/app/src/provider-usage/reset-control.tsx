@@ -22,7 +22,7 @@ import {
 import { providerResetQueryOptions } from "./reset-query";
 import { initialResetFlow, resetFlowReducer } from "./reset-flow";
 import { ResetDialogContent, ResetDialogActions } from "./reset-dialog";
-import { prepareResetForView, reconcileResetResult, resetResultNotice } from "./reset-result";
+import { prepareResetForView, resetResultNotice } from "./reset-result";
 
 function useResetControl({
   serverId,
@@ -134,19 +134,9 @@ function useResetControl({
         );
         dispatch({ type: "result", result, notice: resetResultNotice(result) });
         if (result.view && cache.getQueryData(key) === viewed) cache.setQueryData(key, result.view);
-        const notice = await reconcileResetResult(result, [
-          () =>
-            cache.invalidateQueries(
-              { queryKey: ["providerReset", serverId] },
-              { throwOnError: true },
-            ),
-          () =>
-            cache.invalidateQueries(
-              { queryKey: providerUsageQueryKey(serverId) },
-              { throwOnError: true },
-            ),
-        ]);
-        dispatch({ type: "result", result, notice });
+        // The result is known. These only bring the numbers around it up to date.
+        void cache.invalidateQueries({ queryKey: ["providerReset", serverId] });
+        void cache.invalidateQueries({ queryKey: providerUsageQueryKey(serverId) });
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : "The request failed.";

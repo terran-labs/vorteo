@@ -3,7 +3,7 @@ import {
   getWorkspaceArchiveBlockReason,
   refreshWorkspaceArchiveBlockReason,
 } from "./lifecycle/archive";
-import { workspaceEnvironmentMembers } from "@/task-environments/workspaces";
+import { workspacesArchivedWith } from "@/task-environments/workspaces";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import {
   clearWorkspaceArchivePending,
@@ -117,16 +117,8 @@ export async function archiveWorkspaceOptimistically(input: {
   onArchiveStarted?: () => void;
 }): Promise<void> {
   assertArchiveTargetsCurrent([input.workspace]);
-  const members = workspaceEnvironmentMembers(useSessionStore.getState().sessions, input.workspace);
-  const isOwner =
-    members[0]?.serverId === input.workspace.serverId &&
-    members[0]?.workspaceId === input.workspace.workspaceId;
-  const companions = (isOwner ? members : []).filter(
-    (member) =>
-      member.serverId !== input.workspace.serverId ||
-      member.workspaceId !== input.workspace.workspaceId,
-  );
-  const targets = [input.workspace, ...companions];
+  const targets = workspacesArchivedWith(useSessionStore.getState().sessions, input.workspace);
+  const companions = targets.slice(1);
   assertArchiveTargetsCurrent(targets);
   const getCompanionClient =
     input.getCompanionClient ?? ((serverId: string) => getHostRuntimeStore().getClient(serverId));
