@@ -207,6 +207,7 @@ export function createAgentQueueDelivery(
       if (await isObsoleteGraphReminder(agentManager, agentStorage, agentId, item)) {
         return null;
       }
+      if (!canStart()) return null;
       return agentManager.startQueuedMessage(agentId, prompt, item, clientMessageId);
     },
     canJoin: (agentId) => agentManager.canJoinQueuedAnswer(agentId),

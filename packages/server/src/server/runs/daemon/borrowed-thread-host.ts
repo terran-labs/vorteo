@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { QueueItem } from "@getpaseo/protocol/message-queue";
 import type { Logger } from "pino";
 
-import { ensureAgentLoadedForTimeline } from "../../agent/agent-loading.js";
+import { AgentNotFoundError, ensureAgentLoadedForTimeline } from "../../agent/agent-loading.js";
 import type { AgentManager } from "../../agent/agent-manager.js";
 import { prepareAgentMessage, projectAgentMessages } from "../../agent/agent-messages/index.js";
 import type { AgentTimelineItem } from "../../agent/agent-sdk-types.js";
@@ -92,13 +92,11 @@ export function createBorrowedThreadHost({
     if (agentManager.getAgent(agentId) && !agentManager.needsTimelineHydration(agentId)) {
       return matches(await agentManager.getTimelineRows(agentId));
     }
-    try {
+    if (agentManager.hasCompleteRetainedTimeline(agentId)) {
       const saved = await agentManager.readSavedTimelineRows(agentId, undefined, {
         useRetainedTimeline: true,
       });
       return matches(saved.rows);
-    } catch {
-      // No saved or retained timeline is available; hydrate from persisted provider history below.
     }
     const loaded = await ensureAgentLoadedForTimeline(agentId, {
       agentManager,
@@ -186,14 +184,12 @@ export function createBorrowedThreadHost({
       const record = await agentStorage.get(message.agentId);
       if (!record || record.archivedAt) return;
       if ((await placeOf(message.agentId, message.messageId)) !== "absent") return;
-      const alreadyTold = await isInTimeline(message).catch((error: unknown) => {
-        logger.warn(
-          { err: error, agentId: message.agentId },
-          "A graph run could not read the thread's timeline before telling it to stop",
-        );
-        return false;
-      });
-      if (alreadyTold) return;
+      try {
+        if (await isInTimeline(message)) return;
+      } catch (error) {
+        if (error instanceof AgentNotFoundError) return;
+        throw error;
+      }
       const latestRecord = await agentStorage.get(message.agentId);
       if (!latestRecord || latestRecord.archivedAt) return;
       const isTold = await joinTurn(message).catch((error: unknown) => {

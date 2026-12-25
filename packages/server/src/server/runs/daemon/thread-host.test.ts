@@ -5,6 +5,7 @@ import { expect, it, onTestFinished, vi } from "vitest";
 
 import { createTestLogger } from "../../../test-utils/test-logger.js";
 import type { ProviderPaseoToolsPolicy } from "@getpaseo/protocol/provider-config";
+import { ensureAgentLoadedForTimeline } from "../../agent/agent-loading.js";
 import { AgentManager } from "../../agent/agent-manager.js";
 import type { AgentClient, AgentStreamEvent } from "../../agent/agent-sdk-types.js";
 import { AgentStorage } from "../../agent/agent-storage.js";
@@ -1062,4 +1063,278 @@ it("does not re-queue or start a new turn for a Stop notice already steered befo
 
   expect((await second.queue.read(agentId)).items).toEqual([]);
   expect(turnsAfterSteer).toEqual([]);
+});
+
+async function createSteeredStopBeforeRestart(root: string) {
+  const persistedHistory: AgentStreamEvent[] = [];
+  const activeTurnRunning = Promise.withResolvers<void>();
+  const finishActiveTurn = Promise.withResolvers<void>();
+  const agentStorage = new AgentStorage(join(root, "agents"), logger);
+  await agentStorage.initialize();
+  const agentManager = new AgentManager({
+    clients: {
+      codex: createTestAgentClient("codex", {
+        beforeTurnComplete: async (prompt) => {
+          if (String(prompt) === "working") {
+            activeTurnRunning.resolve();
+            await finishActiveTurn.promise;
+          }
+        },
+        steerActiveTurn: async (prompt, options) => {
+          persistedHistory.push({
+            type: "timeline",
+            provider: "codex",
+            item: {
+              type: "user_message",
+              text: String(prompt),
+              ...(options.clientMessageId ? { clientMessageId: options.clientMessageId } : {}),
+            },
+          });
+          return { status: "accepted" };
+        },
+      }),
+    },
+    registry: agentStorage,
+    logger,
+  });
+  const attachments = new QueueAttachmentStore(root);
+  const store = new MessageQueueStore(join(root, "queues"));
+  const queue = new MessageQueueService(store, attachments);
+  agentManager.setMessageQueueControl(queue);
+  const threads = createThreadHost({
+    create: {
+      agentManager,
+      agentStorage,
+      logger,
+      serverId: "server",
+      providerSnapshotManager: createProviderSnapshotManagerStub().manager,
+    },
+    pendingAdoption: () => false,
+    waitForResume: () => Promise.resolve(),
+  });
+  const borrowed = createBorrowedThreadHost({
+    threads,
+    agentManager,
+    agentStorage,
+    logger,
+    serverId: "server",
+  });
+  const clock = createRunClock({ schedule: () => () => {} });
+  const port = createBorrowedThreadPort({
+    host: borrowed,
+    report: { async briefReceived() {}, async trouble() {} },
+    isOpen: async () => true,
+    waitForTurn: async () => {},
+    onError(_runId, error) {
+      throw error;
+    },
+    schedule: clock.schedule,
+    whileGoing: clock.whileGoing,
+  });
+
+  try {
+    const agent = await agentManager.createAgent({ provider: "codex", cwd: root }, undefined, {
+      workspaceId: undefined,
+    });
+    const agentId = agent.id;
+    const { signal } = new AbortController();
+    const briefId = "graph-run:run-1/0/1/1:brief";
+    await borrowed.queue(
+      { agentId, fromAgentId: agentId, messageId: briefId, text: "Install the build." },
+      signal,
+    );
+    const claimed = await store.claim(agentId);
+    if (claimed?.delivery.status === "dispatching") {
+      await store.settle({
+        agentId,
+        messageId: briefId,
+        attemptId: claimed.delivery.attemptId,
+        outcome: { status: "accepted", turnId: "turn-1" },
+      });
+    }
+    const firstTurn = agentManager.streamAgent(agentId, "working");
+    const firstDone = (async () => {
+      for await (const _ of firstTurn) {
+        // Drain active turn.
+      }
+    })();
+    await activeTurnRunning.promise;
+    const step = stepFor(agentId, agentId, "run-1");
+    await port.stop({ ...step, link: { kind: "queue", agentId }, why: "stop" });
+    finishActiveTurn.resolve();
+    await firstDone;
+    return { agentId, step, persistedHistory };
+  } finally {
+    finishActiveTurn.resolve();
+    port.close();
+    queue.close();
+    for (const { id } of agentManager.listAgents()) await agentManager.closeAgent(id);
+    await agentManager.flushForShutdown();
+    await agentStorage.flush();
+  }
+}
+
+async function bootRestartedBorrowedDaemon(
+  root: string,
+  options: {
+    onStartTurn: (prompt: unknown) => void;
+    streamHistory: () => AsyncGenerator<AgentStreamEvent>;
+  },
+) {
+  const agentStorage = new AgentStorage(join(root, "agents"), logger);
+  await agentStorage.initialize();
+  const baseClient = createTestAgentClient("codex", { onStartTurn: options.onStartTurn });
+  const client: AgentClient = {
+    provider: baseClient.provider,
+    capabilities: baseClient.capabilities,
+    isAvailable: () => baseClient.isAvailable(),
+    fetchCatalog: (fetchOptions) => baseClient.fetchCatalog(fetchOptions),
+    createSession: (config, launchContext) => baseClient.createSession(config, launchContext),
+    async resumeSession(handle, overrides, launchContext) {
+      const session = await baseClient.resumeSession(handle, overrides, launchContext);
+      session.streamHistory = options.streamHistory;
+      return session;
+    },
+  };
+  const agentManager = new AgentManager({
+    clients: { codex: client },
+    registry: agentStorage,
+    logger,
+  });
+  const attachments = new QueueAttachmentStore(root);
+  const store = new MessageQueueStore(join(root, "queues"));
+  const queue = new MessageQueueService(store, attachments);
+  agentManager.setMessageQueueControl(queue);
+  await queue.startDelivery(
+    createAgentQueueDelivery({ attachments, agentManager, agentStorage, logger }),
+  );
+  const threads = createThreadHost({
+    create: {
+      agentManager,
+      agentStorage,
+      logger,
+      serverId: "server",
+      providerSnapshotManager: createProviderSnapshotManagerStub().manager,
+    },
+    pendingAdoption: () => false,
+    waitForResume: () => Promise.resolve(),
+  });
+  const borrowed = createBorrowedThreadHost({
+    threads,
+    agentManager,
+    agentStorage,
+    logger,
+    serverId: "server",
+  });
+  const clock = createRunClock({ schedule: () => () => {} });
+  const port = createBorrowedThreadPort({
+    host: borrowed,
+    report: { async briefReceived() {}, async trouble() {} },
+    isOpen: async () => true,
+    waitForTurn: async () => {},
+    onError(_runId, error) {
+      throw error;
+    },
+    schedule: clock.schedule,
+    whileGoing: clock.whileGoing,
+  });
+  let closed = false;
+  const close = async () => {
+    if (closed) return;
+    closed = true;
+    port.close();
+    queue.close();
+    for (const { id } of agentManager.listAgents()) await agentManager.closeAgent(id);
+    await agentManager.flushForShutdown();
+    await agentStorage.flush();
+  };
+  return { agentStorage, agentManager, queue, port, close };
+}
+
+it("hydrates persisted provider history when retained timeline rows are incomplete", async () => {
+  const root = await mkdtemp(join(tmpdir(), "thread-host-incomplete-retained-"));
+  const closers: Array<() => Promise<void>> = [];
+  onTestFinished(async () => {
+    for (const close of closers.toReversed()) await close();
+    await rm(root, { recursive: true, force: true });
+  });
+
+  const { agentId, step, persistedHistory } = await createSteeredStopBeforeRestart(root);
+  let failOnce = true;
+  let historyReads = 0;
+  const startedTurns: unknown[] = [];
+  const restarted = await bootRestartedBorrowedDaemon(root, {
+    onStartTurn: (prompt) => startedTurns.push(prompt),
+    streamHistory: async function* () {
+      historyReads += 1;
+      if (failOnce) {
+        failOnce = false;
+        throw new Error("initial hydration failed");
+      }
+      yield* persistedHistory;
+    },
+  });
+  closers.push(restarted.close);
+
+  // Leave the thread registered with incomplete timeline rows (not complete retained history).
+  await expect(
+    ensureAgentLoadedForTimeline(agentId, {
+      agentManager: restarted.agentManager,
+      agentStorage: restarted.agentStorage,
+      logger,
+    }),
+  ).rejects.toThrow("initial hydration failed");
+  expect(restarted.agentManager.needsTimelineHydration(agentId)).toBe(true);
+  expect(restarted.agentManager.hasCompleteRetainedTimeline(agentId)).toBe(false);
+  expect(
+    (
+      await restarted.agentManager.readSavedTimelineRows(agentId, undefined, {
+        useRetainedTimeline: true,
+      })
+    ).rows,
+  ).toEqual([]);
+
+  // Replaying Stop must hydrate persisted provider history rather than trusting partial rows.
+  await restarted.port.stop({ ...step, link: { kind: "queue", agentId }, why: "stop" });
+  await new Promise((resolve) => setTimeout(resolve, 25));
+
+  expect(historyReads).toBe(2);
+  expect(restarted.agentManager.needsTimelineHydration(agentId)).toBe(false);
+  expect((await restarted.queue.read(agentId)).items).toEqual([]);
+  expect(startedTurns).toEqual([]);
+});
+
+it("propagates transient provider history read errors instead of enqueueing a duplicate Stop notice", async () => {
+  const root = await mkdtemp(join(tmpdir(), "thread-host-history-error-"));
+  const closers: Array<() => Promise<void>> = [];
+  onTestFinished(async () => {
+    for (const close of closers.toReversed()) await close();
+    await rm(root, { recursive: true, force: true });
+  });
+
+  const { agentId, step, persistedHistory } = await createSteeredStopBeforeRestart(root);
+  let failHistory = true;
+  const startedTurns: unknown[] = [];
+  const restarted = await bootRestartedBorrowedDaemon(root, {
+    onStartTurn: (prompt) => startedTurns.push(prompt),
+    streamHistory: async function* () {
+      if (failHistory) throw new Error("provider history temporarily unavailable");
+      yield* persistedHistory;
+    },
+  });
+  closers.push(restarted.close);
+
+  await expect(
+    restarted.port.stop({ ...step, link: { kind: "queue", agentId }, why: "stop" }),
+  ).rejects.toThrow("provider history temporarily unavailable");
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  expect((await restarted.queue.read(agentId)).items).toEqual([]);
+  expect(startedTurns).toEqual([]);
+
+  // Once provider history recovers, retrying Stop finds the notice without queueing a duplicate.
+  failHistory = false;
+  await restarted.port.stop({ ...step, link: { kind: "queue", agentId }, why: "stop" });
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  expect((await restarted.queue.read(agentId)).items).toEqual([]);
+  expect(startedTurns).toEqual([]);
 });

@@ -1121,3 +1121,70 @@ it("keeps an answer handed to the running turn claimed until the provider report
     await rm(root, { recursive: true, force: true });
   }
 });
+
+it("does not start a queued graph reminder if admission is revoked during the stop-mark lookup", async () => {
+  const root = await mkdtemp(join(tmpdir(), "paseo-delivery-reminder-revoke-"));
+  try {
+    const store = new MessageQueueStore(root);
+    const reminderId = "graph-run:run-1/0/1/1:reminder-1";
+    await store.mutate("agent", {
+      kind: "enqueue",
+      operationId: reminderId,
+      messageId: reminderId,
+      text: "Please finish the step.",
+      attachments: [],
+    });
+    const agent = { lifecycle: "idle", pendingPermissions: new Map(), session: {} };
+    const started: string[] = [];
+    let accountOrderCalls = 0;
+    const inStartStopCheck = Promise.withResolvers<void>();
+    const releaseStopCheck = Promise.withResolvers<void>();
+    const port = createAgentQueueDelivery({
+      attachments: { prompt: async (item: { text: string }) => item.text } as never,
+      agentManager: {
+        isRestartDraining: () => false,
+        getAgent: () => agent,
+        needsTimelineHydration: () => false,
+        prepareAccountOrderTurn: async () => {
+          accountOrderCalls += 1;
+          return "proceed";
+        },
+        holdForAccountOrder: () => {},
+        prepareQuotaReserveAdmission: async () => {},
+        admitQueuedMessageQuota: async () => true,
+        startQueuedMessage: (_id: string, prompt: string) => {
+          started.push(prompt);
+          return (async function* () {})();
+        },
+      } as unknown as AgentManager,
+      agentStorage: {
+        get: async () => {
+          if (accountOrderCalls >= 2) {
+            inStartStopCheck.resolve();
+            await releaseStopCheck.promise;
+          }
+          return { id: "agent" };
+        },
+      } as unknown as AgentStorage,
+      logger: pino({ level: "silent" }),
+    });
+    const worker = new QueueDeliveryWorker(store, { ...port, changed: () => {} });
+    const wake = worker.wake("agent");
+    await inStartStopCheck.promise;
+    const resume = worker.suspend("agent");
+    await store.pause("agent");
+    resume();
+    releaseStopCheck.resolve();
+    await wake;
+    worker.close();
+
+    expect(started).toEqual([]);
+    const snapshot = await store.read("agent");
+    expect(snapshot.paused).toBe(true);
+    expect(snapshot.items.map((item) => [item.id, item.delivery.status])).toEqual([
+      [reminderId, "queued"],
+    ]);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
