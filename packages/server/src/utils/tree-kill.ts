@@ -3,7 +3,8 @@ import { promisify } from "node:util";
 import treeKill from "tree-kill";
 
 const execFileAsync = promisify(execFile);
-const PROCESS_LIST_TIMEOUT_MS = 2_000;
+// Generous, because an overloaded machine lists slowly and giving up leaves the children running.
+const PROCESS_LIST_TIMEOUT_MS = 15_000;
 const PROCESS_LIST_MAX_BUFFER = 16 * 1024 * 1024;
 
 export interface TreeKillTarget {
@@ -77,7 +78,8 @@ export function signalProcessTree(child: TreeKillTarget, signal: NodeJS.Signals)
  * Signals a process and everything started below it, also when that runs in a process group of
  * its own. When the processes cannot be listed, only the process itself is signalled. A process
  * that is already gone is not an error; one that cannot be signalled rejects. The caller is never
- * signalled: a forced daemon stop can run in a terminal of that daemon and has to finish the job.
+ * signalled, so that it can signal the rest: a forced daemon stop can run in a terminal of that
+ * daemon. It may still end right after, when its terminal closes.
  */
 export async function killProcessTree(pid: number, signal: NodeJS.Signals): Promise<void> {
   if (process.platform === "win32") {
