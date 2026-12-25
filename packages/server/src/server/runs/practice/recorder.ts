@@ -129,14 +129,13 @@ export function createPracticeRecorder<Sighting>(
   /** Matched runs whose steps were followed again from the log and led to the end once more. */
   const proven = new Set<string>();
   const following = new Map<string, Following>();
-  /** Numbers whatever is new, dropped or not, so it is known which of two was seen first. */
-  let seenSoFar = 0;
   /**
-   * The number of the last sighting of each issue that was dropped or failed. It spoils the run it
-   * belongs to. Only a later one, seen while no run is open, takes it away, so what is dropped
-   * while something is being written is never forgotten.
+   * Issues of which a sighting was dropped or failed, until that is written down. It is added in
+   * its turn, when all that was seen before it is taken and nothing that was seen after it.
    */
-  const missedAt = new Map<number, number>();
+  const missed = new Set<number>();
+  /** The last drops, and the turn in which they are written down. */
+  let dropped: { issues: Set<number>; turn: Promise<void> } | null = null;
   /** The last sighting of each issue without its time. Most passes see what the one before saw. */
   const lastSeen = new Map<number, string>();
   let waiting = 0;
@@ -376,22 +375,15 @@ export function createPracticeRecorder<Sighting>(
     return choice;
   }
 
-  async function take(seen: Sighting, number: number): Promise<void> {
+  async function take(seen: Sighting): Promise<void> {
     const subject = rules.subjectOf(seen);
     const { issue, at, isOver } = subject;
     const choice = await chosenNow(at);
     // Seen without a graph it was not followed, so it is new again once a graph is chosen.
     if (!choice) lastSeen.delete(issue);
-    const before = await currentRun(subject);
-    const run = before ?? (choice && (await begin(subject, choice)));
-    // What was missed before a run began is no part of it. What was dropped after this sighting is,
-    // although this one had to wait and is only taken now.
-    if (!before && (missedAt.get(issue) ?? number) < number) missedAt.delete(issue);
+    const run = (await currentRun(subject)) ?? (choice && (await begin(subject, choice)));
     if (!run) return;
-    if (!run.result) {
-      if (missedAt.has(issue)) await giveUp(run, at, "Practice mode missed some of the work.");
-      else await goOn(run, seen, at);
-    }
+    if (!run.result) await goOn(run, seen, at);
     if (isOver && !run.closed) await write([{ entry: "closed", at, runId: run.began.runId }]);
   }
 
@@ -420,20 +412,61 @@ export function createPracticeRecorder<Sighting>(
     proven.clear();
   }
 
-  function failed(issue: number, number: number, error: unknown): void {
-    forget();
-    // One that came later may have been dropped already.
-    missedAt.set(issue, Math.max(number, missedAt.get(issue) ?? number));
-    lastSeen.delete(issue);
-    onProblem(error);
+  /**
+   * A run that is open while something of its issue was missed cannot be compared any more. That is
+   * written at once and needs nothing but the log, so a restart does not hide it. Without an open
+   * run it was missed before one began, and is no part of any.
+   */
+  async function writeMissed(): Promise<void> {
+    const { runs } = await known();
+    const spoiled = [...runs.values()].filter(
+      ({ began, result }) => !result && missed.has(began.issue),
+    );
+    for (const run of spoiled)
+      await giveUp(run, now().toISOString(), "Practice mode missed some of the work.");
+    missed.clear();
   }
 
   /**
    * Every turn begins with this. What is in memory counts only while the log is still the file it
-   * came from; otherwise all of it is read and checked again.
+   * came from; otherwise all of it is read and checked again. What was missed and could not be
+   * written down is tried once more, and nothing else is done before it is.
    */
   async function recall(): Promise<void> {
     if (!(await log.isAsLeft())) forget();
+    if (missed.size) await writeMissed();
+  }
+
+  async function failed(issue: number, error: unknown): Promise<void> {
+    forget();
+    missed.add(issue);
+    lastSeen.delete(issue);
+    onProblem(error);
+    // Often only one reading failed. When the log cannot be written either, the next turn tries.
+    await recall().catch(forget);
+  }
+
+  /**
+   * Takes its place behind what already waits, since a run of the issue may only begin there. All
+   * that is dropped before anything else gets a place shares this one, so drops cannot pile up. Its
+   * turn has not come yet, since nothing is dropped unless sightings before it still wait.
+   */
+  function drop(issue: number): void {
+    if (dropped?.turn === tail) {
+      dropped.issues.add(issue);
+      return;
+    }
+    const issues = new Set([issue]);
+    tail = tail
+      .then(() => {
+        for (const each of issues) missed.add(each);
+        return recall();
+      })
+      .catch((error: unknown) => {
+        forget();
+        onProblem(error);
+      });
+    dropped = { issues, turn: tail };
   }
 
   /** Does something after everything seen so far, for whoever waits for its answer. */
@@ -464,18 +497,16 @@ export function createPracticeRecorder<Sighting>(
           checkChoice();
           return;
         }
-        seenSoFar += 1;
-        const number = seenSoFar;
         if (waiting >= MAX_WAITING) {
-          missedAt.set(issue, number);
+          drop(issue);
           return;
         }
         lastSeen.set(issue, looks);
         waiting += 1;
         tail = tail
           .then(recall)
-          .then(() => take(seen, number))
-          .catch((error: unknown) => failed(issue, number, error))
+          .then(() => take(seen))
+          .catch((error: unknown) => failed(issue, error))
           .finally(() => {
             waiting -= 1;
           });

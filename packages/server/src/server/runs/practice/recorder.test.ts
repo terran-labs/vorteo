@@ -533,6 +533,15 @@ it.each([
     result: DROPPED,
   },
   {
+    when: "after the claim, which came after another drop",
+    onSecondTurn: [BUILT, FAILED],
+    act(see: See, seeOthers: SeeOthers) {
+      seeOthers(50);
+      see([]);
+    },
+    result: DROPPED,
+  },
+  {
     when: "because it failed after the claim",
     failing: 2,
     act(see: See) {
@@ -564,6 +573,8 @@ it.each([
   const onAsked = () => {
     asked += 1;
     if (asked === each.failing) throw new Error("The choice was not read.");
+    // By now one place is free again.
+    if (asked === 2) each.onSecondTurn?.forEach(see);
   };
   const onWritten = vi.fn();
   const practice = open({ onAsked, onWritten });
@@ -585,6 +596,61 @@ it.each([
   expect(practice.problems).toHaveLength(each.failing ? 1 : 0);
   expect(report.issues[0]).toMatchObject({ issue: 20, result: each.result });
   expect(report.matchedInARow).toBe(each.result === MATCHED ? 20 : 19);
+});
+
+it.each([
+  { what: "a step that was dropped", others: 50, result: DROPPED },
+  { what: "a step that failed", failing: 3, others: 0, result: DROPPED },
+  { what: "nothing", others: 0, result: MATCHED },
+])("still knows after a restart that it missed $what", async ({ failing, others, result }) => {
+  await writeLog(issuesUpTo(19).flatMap((issue) => matched(issue)));
+  let asked = 0;
+  const first = open({
+    onAsked() {
+      asked += 1;
+      if (asked === failing) throw new Error("The choice was not read.");
+    },
+  });
+  first.see(21, BUILT);
+  first.see(20, BUILT);
+  await first.settled();
+  for (let issue = 100; issue < 100 + others; issue += 1) first.see(issue, []);
+  first.see(20, FAILED);
+  await first.settled();
+  expect((await readFile(logFile(), "utf8")).includes(DROPPED.why)).toBe(result === DROPPED);
+
+  const second = open();
+  second.see(20, [...FAILED, ...BUILT]);
+  second.see(20, [...FAILED, ...PASSED], true);
+  // The other issue was under way all the time, and nothing of it was missed.
+  expect((await second.report()).issues).toContainEqual(
+    expect.objectContaining({ issue: 21, result: null }),
+  );
+  second.see(21, PASSED, true);
+  const report = await second.report();
+  expect(report.issues.slice(0, 2)).toMatchObject([
+    { issue: 20, result },
+    { issue: 21, result: MATCHED },
+  ]);
+  expect(report.matchedInARow).toBe(result === MATCHED ? 21 : 20);
+});
+
+it("writes down what it missed as soon as it can write again", async () => {
+  const practice = open();
+  practice.see(1, BUILT);
+  await practice.settled();
+  const project = path.join(home, "project");
+  await rename(project, path.join(home, "moved"));
+  await symlink(path.join(home, "moved"), project);
+  for (let issue = 100; issue < 150; issue += 1) practice.see(issue, []);
+  practice.see(1, FAILED);
+  await practice.settled();
+  // One for each sighting and one for the drop, and no more tries than that.
+  expect(practice.problems).toHaveLength(51);
+
+  await rm(project);
+  await rename(path.join(home, "moved"), project);
+  expect((await practice.report()).issues).toMatchObject([{ issue: 1, result: DROPPED }]);
 });
 
 it("looks again at an issue that could not be written, although it looks the same", async () => {
