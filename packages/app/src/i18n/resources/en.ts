@@ -1792,7 +1792,7 @@ export const en = {
       actions: {
         exitFocusMode: "Exit focus mode",
         newTab: "New tab",
-        newAgent: "New thread",
+        newAgent: "New thread in a tab",
         newTerminal: "New terminal",
         preparingTerminal: "Preparing terminal tab",
         preparingTerminalTooltip: "Preparing terminal...",

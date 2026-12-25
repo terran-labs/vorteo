@@ -1304,7 +1304,7 @@ export const ptBR: TranslationResources = {
       actions: {
         exitFocusMode: "Sair do modo de foco",
         newTab: "Nova aba",
-        newAgent: "Nova conversa",
+        newAgent: "Nova conversa em uma aba",
         newTerminal: "Novo terminal",
         preparingTerminal: "Preparando aba de terminal",
         preparingTerminalTooltip: "Preparando terminal...",

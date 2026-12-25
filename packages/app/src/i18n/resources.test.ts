@@ -1,6 +1,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { describe, expect, it } from "vitest";
+import { buildKeyboardShortcutHelpSections, DEFAULT_BINDINGS } from "@/keyboard/keyboard-shortcuts";
 import { ar } from "./resources/ar";
 import { en } from "./resources/en";
 import { es } from "./resources/es";
@@ -280,6 +281,41 @@ describe("translation resources", () => {
     expect(zhCN.settings.providers.models.many).toBe("{{count}} 个 Model");
   });
 
+  // "Workspace" and "agent" both became "thread" in English, which left two actions with one name.
+  it("never gives two keyboard shortcut actions the same name", () => {
+    const actions = new Map(DEFAULT_BINDINGS.map((binding) => [binding.help?.id, binding.action]));
+    const rows = buildKeyboardShortcutHelpSections({
+      isMac: true,
+      usesDesktopBindings: true,
+    }).flatMap((section) => section.rows);
+    const repeated: string[] = [];
+    for (const [language, resources] of Object.entries({
+      en,
+      ar,
+      es,
+      fr,
+      ja,
+      ko,
+      ptBR,
+      ru,
+      zhCN,
+    })) {
+      const actionByName = new Map<unknown, string | undefined>();
+      for (const { id, labelKey } of rows) {
+        const name = labelKey
+          .split(".")
+          .reduce<unknown>((node, key) => (node as Record<string, unknown>)?.[key], resources);
+        const action = actions.get(id);
+        if ((actionByName.get(name) ?? action) !== action) {
+          repeated.push(`${language}: ${String(name)}`);
+        }
+        actionByName.set(name, action);
+      }
+    }
+
+    expect(repeated).toEqual([]);
+  });
+
   it("gives each agent state its own word in every language", () => {
     for (const resources of [en, ar, es, fr, ja, ko, ptBR, ru, zhCN]) {
       const words = Object.values(resources.sidebar.statusBucket);
@@ -453,7 +489,7 @@ describe("translation resources", () => {
   });
 
   it("includes workspace Git and review keys for the Batch 4B migration", () => {
-    expect(en.workspace.tabs.actions.newAgent).toBe("New thread");
+    expect(en.workspace.tabs.actions.newAgent).toBe("New thread in a tab");
     expect(en.workspace.header.actions.copyPath).toBe("Copy thread path");
     expect(en.workspace.scripts.actions.run).toBe("Run");
     expect(en.workspace.git.actions.commit.label).toBe("Commit");

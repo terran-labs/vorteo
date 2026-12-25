@@ -1315,7 +1315,7 @@ export const zhCN: TranslationResources = {
       actions: {
         exitFocusMode: "退出专注模式",
         newTab: "新建标签页",
-        newAgent: "新建对话",
+        newAgent: "在标签页中新建对话",
         newTerminal: "新建 Terminal",
         preparingTerminal: "正在准备 Terminal 标签",
         preparingTerminalTooltip: "正在准备 Terminal...",

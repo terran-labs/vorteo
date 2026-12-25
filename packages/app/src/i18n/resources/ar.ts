@@ -1278,7 +1278,7 @@ export const ar: TranslationResources = {
       actions: {
         exitFocusMode: "إنهاء وضع التركيز",
         newTab: "علامة تبويب جديدة",
-        newAgent: "محادثة جديدة",
+        newAgent: "محادثة جديدة في علامة تبويب",
         newTerminal: "محطة جديدة",
         preparingTerminal: "إعداد علامة التبويب المحطة الطرفية",
         preparingTerminalTooltip: "جارٍ تحضير المحطة...",

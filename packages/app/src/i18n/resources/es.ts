@@ -1386,7 +1386,7 @@ export const es: TranslationResources = {
       actions: {
         exitFocusMode: "Salir del modo de concentración",
         newTab: "Nueva pestaña",
-        newAgent: "Nuevo hilo",
+        newAgent: "Nuevo hilo en una pestaña",
         newTerminal: "Nueva terminal",
         preparingTerminal: "Preparando la pestaña del terminal",
         preparingTerminalTooltip: "Preparando terminal...",
