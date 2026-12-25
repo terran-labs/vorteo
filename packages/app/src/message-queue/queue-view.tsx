@@ -344,6 +344,9 @@ function QueueHeaderMenu({ control }: { control: MessageQueueControl }) {
           disabled={!control.canMutate}
           onSelect={toggle}
           testID="message-queue-agent-review-toggle"
+          description={
+            enabled ? undefined : "It can read waiting messages and take one into its current turn."
+          }
         >
           {enabled ? "Stop the agent reading ahead" : "Let the agent read ahead"}
         </DropdownMenuItem>
@@ -608,6 +611,9 @@ function openToAgentReview(item: QueueItem): boolean {
 }
 
 function describeAgentReview(snapshot: QueueSnapshot): string {
+  // The Host shows the agent nothing in either state, so the card must not say it can look.
+  if (snapshot.pendingProfileSwitch) return "Agent can't read ahead while a switch waits";
+  if (snapshot.paused) return "Agent can't read ahead while the queue is paused";
   const total = snapshot.items.length;
   if (total === 0) return "Agent can read ahead";
   const open = snapshot.items.filter(openToAgentReview).length;

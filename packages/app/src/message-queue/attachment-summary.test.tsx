@@ -464,6 +464,10 @@ it("says nothing about agent review while it is off, and one line plus what the 
   // The owner sees which message the agent took and the reason it gave.
   expect(container.textContent).toContain("Use the staging key");
   expect(container.textContent).toContain("It corrects the deploy in hand.");
+  // The Host refuses a paused queue to the agent, so the card must not say it can look.
+  state.paused = true;
+  await render();
+  expect(container.textContent).not.toContain("Agent can read ahead");
 });
 
 it("hides an empty paused queue after Stop while preserving locally pending messages", async () => {
