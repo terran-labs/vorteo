@@ -182,7 +182,7 @@ export function createAgentQueueDelivery(
     switchDropped: (agentId) =>
       void agentManager.noteWaitingSwitch(
         agentId,
-        "The Host restarted while this thread's account switch was waiting, so the switch was dropped. The thread is still on its old account. Ask for the switch again if it is still needed.",
+        "The Host restarted while this thread's account switch was waiting, so the switch was dropped. Check which account this thread is on, and ask again if the switch is still needed.",
       ),
     failed(error, agentId) {
       logger.error({ err: error, agentId }, "Queued message delivery stopped");

@@ -2186,7 +2186,12 @@ export class AgentManager {
     // Closing the thread ends the wait too. Switching would open it again on the new account.
     const isOpen = async () => {
       await this.waitForAgentClose(agentId);
-      return this.agents.has(agentId);
+      if (this.agents.has(agentId)) return true;
+      await this.noteWaitingSwitch(
+        agentId,
+        "The account switch was dropped because this thread closed while it waited.",
+      );
+      return false;
     };
     if (!(await isOpen())) return;
     // A turn that ran out of usage continues after the switch. Its continuation is queued first,
@@ -2217,10 +2222,8 @@ export class AgentManager {
 
   /** Tells a thread what became of the switch it was told is waiting. A lost note stops nothing. */
   async noteWaitingSwitch(agentId: string, text: string): Promise<void> {
-    const entry = { entryId: randomUUID(), text };
     try {
-      if (this.agents.has(agentId)) await this.appendJournal(agentId, entry);
-      else await this.requireRegistry().appendJournal(agentId, entry);
+      await this.appendDaemonJournal(agentId, text);
     } catch (err) {
       this.logger.warn({ err, agentId }, "Could not note a waiting account switch in the journal");
     }

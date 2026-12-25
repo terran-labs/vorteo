@@ -318,6 +318,7 @@ it("a busy thread's own switch waits for its turn to end; another thread's only 
     await manager.closeAgent(other.id);
     await vi.waitFor(async () => expect(await waiting(other.id)).toBeUndefined());
     expect(attempts).toBe(2);
+    expect((await storage.get(other.id))?.journal?.at(-1)?.text).toContain("thread closed");
     expect(await queue.read(other.id)).toMatchObject({ paused: false });
 
     // A shutdown during the wait keeps the saved mark, so the next start can tell the thread.
@@ -326,8 +327,6 @@ it("a busy thread's own switch waits for its turn to end; another thread's only 
     queue.close();
     await endLast();
     expect(await waiting(self.id)).toMatchObject({ provider: "codex" });
-    await manager.noteWaitingSwitch(other.id, "Dropped by a restart.");
-    expect((await storage.get(other.id))?.journal?.at(-1)?.text).toBe("Dropped by a restart.");
   } finally {
     queue.close();
     await manager.flush();
