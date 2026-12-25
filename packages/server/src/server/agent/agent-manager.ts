@@ -2297,6 +2297,11 @@ export class AgentManager {
     return Boolean(stored && this.accountOrderStoredReservationCheck?.(stored));
   }
 
+  /** Whether a manual Stop of this thread still holds. */
+  isManuallyStopped(record: StoredAgentRecord): boolean {
+    return Boolean(this.manualStopMarks.get(record.id) ?? record.manuallyStoppedAt);
+  }
+
   /**
    * An automatic start the account order or a dead sign-in holds takes its caller's existing
    * "not now" exit and comes back on that caller's next pass.

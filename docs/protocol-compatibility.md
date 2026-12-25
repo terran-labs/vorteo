@@ -378,6 +378,10 @@ Configuration revisions change when the name, prompt, cadence, target configurat
 
 The schedule update CLI inspects the record before editing and supplies its revision on capable hosts, including explicit `null` for a legacy record. It reports conflicts without retrying. Older hosts retain ordinary partial updates when no revision is present; a known revision is never discarded to force a write.
 
+## Schedule creators
+
+A stored schedule may carry an optional `createdByAgentId`: the thread that set it for itself. The daemon fills it in for `create_heartbeat` and for a `schedule/create` request with a `self` target; no request field sets it directly. A manual Stop holds a schedule only when this names its own target thread. A daemon that predates the field drops it, and a record without it runs as before. Clients need no capability check, because none of them sends or requires it.
+
 ## Schedule quota policies
 
 A client must require `server_info.features.scheduleQuotaPolicy === true` before creating a schedule with `target.config.quotaPolicy` or updating `newAgentConfig.quotaPolicy`, including explicit removal with `null`. An older daemon may discard an unknown policy field and launch ordinary work. The client rejects these writes before transmission rather than retrying without the policy. Schedule writes that omit the policy retain their existing compatibility behavior.
