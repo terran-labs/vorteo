@@ -1615,6 +1615,9 @@ function usePopoverState(input: {
   const [fittedPlacement, setFittedPlacement] = useState<ComboboxDesktopPlacement>(
     desktopPlacement === "fit" ? "top-start" : desktopPlacement,
   );
+  // The picker waits until its side is known. Changing sides once it is on screen makes it jump,
+  // and in a short window its height flickers between the room on the two sides.
+  const [sideKnown, setSideKnown] = useState(false);
 
   const setOpen = useCallback(
     (next: boolean) => {
@@ -1631,7 +1634,7 @@ function usePopoverState(input: {
     [hasProfiles, isProfileMode, onDropdownClose, onOpenRequestHandled, openRequested],
   );
 
-  const wasOpenRef = useRef(open);
+  const wasOpenRef = useRef(false);
   useEffect(() => {
     if (open && !wasOpenRef.current) {
       setActiveTab(isProfileMode && hasProfiles ? "profiles" : "manual");
@@ -1639,11 +1642,17 @@ function usePopoverState(input: {
       setModelSearch("");
       if (desktopPlacement === "fit" && anchorRef.current) {
         anchorRef.current.measureInWindow((_x, y, _w, h) => {
+          if (!wasOpenRef.current) return;
           const fitted = computeFittedPopover(y, h, windowHeight);
           setFittedPlacement(fitted.placement);
           setFittedHeight(fitted.height);
+          setSideKnown(true);
         });
+      } else {
+        setSideKnown(true);
       }
+    } else if (!open) {
+      setSideKnown(false);
     }
     wasOpenRef.current = open;
   }, [anchorRef, desktopPlacement, hasProfiles, isProfileMode, open, windowHeight]);
@@ -1652,23 +1661,11 @@ function usePopoverState(input: {
     if (!panelActive && openedHere) setOpenedHere(false);
   }, [openedHere, panelActive]);
 
-  const handleOpenPress = useCallback(() => {
-    if (open) {
-      setOpen(false);
-      return;
-    }
-    setOpen(true);
-    if (desktopPlacement === "fit" && anchorRef.current) {
-      anchorRef.current.measureInWindow((_x, y, _w, h) => {
-        const fitted = computeFittedPopover(y, h, windowHeight);
-        setFittedPlacement(fitted.placement);
-        setFittedHeight(fitted.height);
-      });
-    }
-  }, [anchorRef, desktopPlacement, open, setOpen, windowHeight]);
+  const handleOpenPress = useCallback(() => setOpen(!open), [open, setOpen]);
 
   return {
     open,
+    shown: open && sideKnown,
     setOpen,
     activeTab,
     setActiveTab,
@@ -2102,7 +2099,7 @@ function UnifiedSelectorPopover(props: {
       options={EMPTY_OPTIONS}
       value={summary.canonicalId ?? ""}
       onSelect={NOOP_SELECT}
-      open={popover.open}
+      open={popover.shown}
       onOpenChange={popover.setOpen}
       anchorRef={anchorRef}
       title=""
