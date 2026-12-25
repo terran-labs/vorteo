@@ -29,7 +29,7 @@ export const GraphRunSummarySchema = z.object({
   stoppedBy: z.string().optional(),
   /** What is wrong with the record of a damaged run. */
   damage: z.string().optional(),
-  /** Every thread that did, or does, a step of the run. */
+  /** Every thread made for a step of the run. One the run borrowed is named by its step alone. */
   threadIds: z.array(z.string()).optional(),
 });
 export type GraphRunSummary = z.infer<typeof GraphRunSummarySchema>;

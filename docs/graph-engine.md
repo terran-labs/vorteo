@@ -2,7 +2,7 @@
 
 The graph engine runs a saved graph of steps: agents, commands, questions for you and other graphs, arranged with Choose, Repeat, Together and For each. It is the planned base for the third Factory and for Vorteo's own delivery.
 
-**Status: built, off, and not yet run for real.** The daemon opens the engine only when the Host's configuration sets `daemon.graphRuns` to `true`. It is off unless set, and with it off nothing here runs and no tool is offered. Every part is tested with stand-ins for threads and questions. No run has yet used a real thread on an installed daemon; that is what the [drills](#drills-still-to-run) are for. Planned work is listed under [Build order](#build-order).
+**Status: built, and off unless a Host turns it on.** The daemon opens the engine only when the Host's configuration sets `daemon.graphRuns` to `true`. With it off nothing here runs and no tool is offered. On 24 December 2026 all five [drills](#drills) passed on an installed daemon on the Lab Host, with real threads and a real check command. Planned work is listed under [Build order](#build-order).
 
 Ideas set aside for later live in [graph engine ideas](graph-engine-ideas.md). Add to that list whenever you defer something while building.
 
@@ -10,28 +10,30 @@ Ideas set aside for later live in [graph engine ideas](graph-engine-ideas.md). A
 
 All of it is under `packages/server/src/server/runs/`.
 
-| Part                     | File                                               | What it does                                                                                 |
-| ------------------------ | -------------------------------------------------- | -------------------------------------------------------------------------------------------- |
-| Saved-graph format       | `graph/schema.ts`                                  | The versioned format of a saved graph: steps, ends and the four shapes                       |
-| Save checks              | `graph/checks.ts`                                  | Refuses a graph that breaks a rule, before it can be saved or run                            |
-| Saved-graph store        | `graph/store.ts`                                   | `$PASEO_HOME/graphs/<graphId>/v<N>.json`. Checks a graph, then saves it as the next version  |
-| Record format            | `record/moves.ts`                                  | The start of a run and every kind of move a run can make                                     |
-| Record store             | `record/store.ts`                                  | One directory per run under `$PASEO_HOME/runs/`, with an append-only list of moves           |
-| Engine core              | `engine/decide.ts`                                 | Reads a graph and a record, and returns what to do next. No input or output of its own       |
-| Run driver               | `engine/driver.ts`                                 | Writes each move, then makes it through ports for threads, commands and questions.           |
-| Port router              | `ports/router.ts`                                  | Sends each step to the port for its doer, and names the steps of a graph nothing can do yet  |
-| Thread labels            | `daemon/labels.ts`                                 | The two labels that tie a thread to one start of one step                                    |
-| Run service              | `service.ts`                                       | Puts the stores, the driver and the ports together for the daemon and the agent tools        |
-| Command checks           | `ports/command-check.ts`                           | Runs a check command, keeps its output, and runs it again after a daemon restart             |
-| Agent steps              | `ports/agent-step.ts`                              | Starts a thread for a step through delegation, sends its brief, reminds it, and times it out |
-| Your steps and questions | `ports/owner-questions.ts`                         | Asks you through the thread that started the run, and turns your answer into a move          |
-| Daemon adapters          | `daemon/thread-host.ts`, `daemon/question-host.ts` | The two ports' view of the daemon's threads and questions                                    |
-| Pausable timers          | `ports/run-clock.ts`                               | Timers for a step that stand still while its run is paused                                   |
-| Agent tools              | `daemon/tools.ts`                                  | `save_graph`, `start_graph_run`, `get_graph_run`, `control_graph_run` and `finish_step`      |
-| Locks                    | `locks/`                                           | The claim on a work item, shared with Lean Factory. No run uses it yet: see [Locks](#locks)  |
-| Run view                 | `view/run-view.ts`                                 | Works out what an app shows of a run from its graph and record                               |
-| Run changes              | `view/run-feed.ts`                                 | Tells apps that a run changed, once for the moves of one moment                              |
-| Opening                  | `daemon/open.ts`                                   | Builds all of the above for the daemon, or nothing when the setting is off                   |
+| Part                       | File                                                         | What it does                                                                                         |
+| -------------------------- | ------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------- |
+| Saved-graph format         | `graph/schema.ts`                                            | The versioned format of a saved graph: steps, ends and the four shapes                               |
+| Save checks                | `graph/checks.ts`                                            | Refuses a graph that breaks a rule, before it can be saved or run                                    |
+| Saved-graph store          | `graph/store.ts`                                             | `$PASEO_HOME/graphs/<graphId>/v<N>.json`. Checks a graph, then saves it as the next version          |
+| Record format              | `record/moves.ts`                                            | The start of a run and every kind of move a run can make                                             |
+| Record store               | `record/store.ts`                                            | One directory per run under `$PASEO_HOME/runs/`, with an append-only list of moves                   |
+| Engine core                | `engine/decide.ts`                                           | Reads a graph and a record, and returns what to do next. No input or output of its own               |
+| Run driver                 | `engine/driver.ts`                                           | Writes each move, then makes it through ports for threads, commands and questions.                   |
+| Port router                | `ports/router.ts`                                            | Sends each step to the port for its doer, and names the steps of a graph nothing can do yet          |
+| Thread labels              | `daemon/labels.ts`                                           | The two labels that tie a thread to one start of one step                                            |
+| Run service                | `service.ts`                                                 | Puts the stores, the driver and the ports together for the daemon and the agent tools                |
+| Command checks             | `ports/command-check.ts`                                     | Runs a check command, keeps its output, and runs it again after a daemon restart                     |
+| Waits                      | `ports/signal-wait.ts`, `daemon/signal-host.ts`              | Waits for a time or something on GitHub, across a daemon restart                                     |
+| Agent steps                | `ports/agent-step.ts`                                        | Starts a thread for a step through delegation, sends its brief, reminds it, and times it out         |
+| Steps by a thread you have | `ports/borrowed-thread.ts`, `daemon/borrowed-thread-host.ts` | Puts a step's brief in the queue of an existing thread, reminds it, and takes the brief back on Stop |
+| Your steps and questions   | `ports/owner-questions.ts`                                   | Asks you through the thread that started the run, and turns your answer into a move                  |
+| Daemon adapters            | `daemon/thread-host.ts`, `daemon/question-host.ts`           | The two ports' view of the daemon's threads and questions                                            |
+| Pausable timers            | `ports/run-clock.ts`                                         | Timers for a step that stand still while its run is paused                                           |
+| Agent tools                | `daemon/tools.ts`                                            | `save_graph`, `start_graph_run`, `get_graph_run`, `control_graph_run` and `finish_step`              |
+| Locks                      | `locks/`                                                     | The claim on a work item, shared with Lean Factory. No run uses it yet: see [Locks](#locks)          |
+| Run view                   | `view/run-view.ts`                                           | Works out what an app shows of a run from its graph and record                                       |
+| Run changes                | `view/run-feed.ts`                                           | Tells apps that a run changed, once for the moves of one moment                                      |
+| Opening                    | `daemon/open.ts`                                             | Builds all of the above for the daemon, or nothing when the setting is off                           |
 
 ## How a run works
 
@@ -68,11 +70,11 @@ A run never stores where it stands. `decide(graph, moves)` walks the graph again
 `createRunService` is the one thing the daemon and the agent tools talk to. It opens both stores, builds the driver, and hands the ports a way to report back.
 
 - **The same thread and key always name the same run.** A start call that is repeated starts nothing new.
-- **A graph with a step nothing can do yet is refused at the start**, not at that step. Today that is a step done by an existing thread or by another graph, and every command except a check.
+- **A graph with a step nothing can do yet is refused at the start**, not at that step. Today that is a step done by another graph, a built-in action, and a [change command](#change-commands).
 - **A run gets no more than the thread that starts it already has.** A graph with a command step starts only for a thread whose current mode already runs any command without asking, with no tools taken away on the thread, its account, or the provider that account is made from. The run's directory must be inside that thread's own, after links are followed, and the run keeps the path the disk gave. The path is not looked at again before each step. The fuller answer, where you approve a graph's commands yourself, waits for the graph editor.
 - **A run names the graph version it runs.** Saved graphs are shared by every thread on the Host, so "the latest" could be one another thread saved a moment ago.
 - **These checks trust the thread id a tool call declares**, as every Vorteo agent tool does today. An agent that lied about its id could act as another thread here as elsewhere.
-- **A thread finishes only its own step.** The run and ticket come from the thread's labels, which only the daemon sets, and the record must agree once it knows the thread.
+- **A thread finishes only its own step.** The run and ticket come from the thread's labels, which only the daemon sets, and the record must agree once it knows the thread. An existing thread has no such labels, so it gives [the step id from its brief](#a-step-done-by-an-existing-thread), and the record must say that this thread was asked to do that step.
 - **Among threads, only the one that started a run can pause, resume or stop it.** That thread, and the threads doing its steps, can look at it. You can stop any run from the app. The record keeps who pressed Stop, Pause or Resume.
 - **What could not be made is made again**, after five seconds, then at longer waits, five times in a row. Once it is made, the next failure starts from five seconds again. A stop that failed after a step ran out of time is made again the same way. A question that could not be asked would otherwise leave a run waiting for an answer nobody was asked for.
 - **After a daemon start, `recover` carries on every run that has not ended.** A run that ended within the last day is closed again, in case the daemon stopped before it finished closing. Damaged runs are reported, not passed over.
@@ -90,6 +92,9 @@ A paused run stays where it is until Resume. `control_graph_run` pauses, resumes
 - **An agent step's time stands still.** While paused its time limit does not run, the wait for room does not run out, no try for room is made and no reminder is sent. Each carries on at Resume with the time it had left. A thread that ends its turn without finishing therefore rests until Resume. A reminder on its way when Pause comes is held back and given after Resume, unless the daemon has already handed it to the thread.
 - **A check keeps its own time limit**, because a pause does not hold back a command that is running. A check cut off by a daemon restart runs again at once, also while the run is paused: it is a step at work.
 - **A step whose thread was just being made when Pause came still gets its brief.**
+- **A step by an existing thread goes on when its brief is in that thread's queue.** The brief stays there, and the thread may take it. Its time limit and reminders stand still, as for an agent step. A brief or a reminder not yet in the queue is held back until Resume, up to the moment the queue writes it down.
+- **A wait goes on looking**, because it only watches. Time spent paused does not count toward its time limit, also across a daemon restart. A wait for a number of minutes, or until a moment, goes by real time and passes when that comes.
+- **A paused run is passed over for a turn.** A step that waits to be the only one with a profile or a thread lets others go before it, and has its place back at Resume. A step that already has the turn keeps it.
 - **The record says who did it.** The moves are `paused` and `resumed`, each with `by`: `{ "kind": "thread", "agentId": "…" }` for the thread that started the run, or `{ "kind": "owner" }` for the owner in the app. The last of the two moves says whether the run is paused. No screen offers the buttons yet; `pauseRun` and `resumeRun` on the run service take either.
 - **Pausing a paused run, or resuming one that is not paused, changes nothing** and the reply says so. A run that has ended or is being stopped refuses both.
 
@@ -176,19 +181,69 @@ $PASEO_HOME/runs/<runId>/steps/<place>/<attempt>/   files a step leaves behind
 
 - **An agent step is a worker of the thread that started the run.** It starts through the same call as `create_agent`, so worker limits, account choice and restart holds apply unchanged. The thread carries two labels only the daemon may set, naming the run and the ticket. A restart finds the thread by those labels.
 - **Waiting for room is not failing.** A worker limit, a full account or a restart hold makes the start wait and try again. Anything else fails the step. A start that waits is not shown anywhere yet and has no time limit.
+- **A step marked "one at a time" waits for its turn.** Only one open step on this Host uses that profile with that mark, whichever run it belongs to. The others wait in the order they were started, and `get_graph_run` says how many are ahead.
+- **The queue is read from the records each time.** Nothing about it is stored, so a restart finds the same order, and a stopped run is no longer in it. A daemon that stopped just after it gave a turn may not have written down which thread the step got. The next one looks for that thread, or for the brief in the existing thread's queue, before it gives anybody the turn. A step whose thread is still to be stopped keeps the turn until that stop is made.
+- **Waiting for a turn has no limit.** The step's time limit, and the 60 minutes a step may wait for room, start once it has the turn.
+- **A step that waits for another run with the same mark waits for ever.** Its own turn is what the other run needs. Nothing detects that.
 - **The brief is sent with an id made from the ticket**, carried in the message text, so a brief sent twice is dropped.
 - **A thread that ends its turn without finishing is reminded twice, then the step fails.** It is not reminded while it is held for a usage limit, waits on a permission or a question, has work in the background, or was stopped by somebody.
-- **A thread finishes its step with `finish_step`.** The tool is offered to every thread when the setting is on, and refuses a thread that does no step.
+- **A thread finishes its step with `finish_step`.** The tool is offered to every thread when the setting is on, and refuses a thread that does no step. A step finished again with another outcome is told that the first one stands and the new one was not recorded.
 - **A check command runs in the run's directory** with a small fixed environment plus the named values. Its whole output is kept as `output.log` in the step's directory. After a daemon restart a leftover process is ended only when its process id and start time both match what was written down, and the check runs again under the same ticket.
+- **A command step can start again by itself.** `retries` gives the number of extra starts after "failed" before that outcome counts. Each start has its own ticket and its own directory. "timed out" is never retried.
+- **A wait looks once a minute until its signal arrives.** It writes down when it began, and the repository and commit it is about, so a daemon restart carries on the same wait. Its time limit is real time, and time the daemon was down counts, but [time the run was paused](#pause-and-resume) does not. Without a limit it can wait for good.
 - **Your questions arrive on the thread that started the run**, asked by the daemon. Every question also offers "Stop the run". A question you or the thread withdraws is asked again, up to five times. An answer given while the daemon was down is read at the next start.
 - **Waiting for room ends** after the step's time limit, or 60 minutes when it has none. A brief still on its way then is not given, a turn it began just then is stopped, and nothing more is tried. The step fails with the last refusal, and you are asked.
 - **A step told to use a different account from another step fails when that cannot be made certain.**
 - **A check's output is cut off at about 100 MB** and the check fails. Nothing watches the size while the daemon is down.
-- **A thread somebody stopped is reminded again after a daemon restart**, unless it runs under a quota reserve. The daemon keeps no record of a manual stop for other threads.
+- **A thread somebody stopped rests until it gets another message**, also after a daemon restart. Nothing reminds it meanwhile, so a step without a time limit stays open until then.
 - **A step's time limit starts again from zero after a daemon restart**, or at Resume when the run was paused then.
 - **A stop reaches the step's thread, not one turn of it.** A step's thread is made for the step, so this is the step's own work unless somebody gave the thread other work meanwhile. For the drills, leave step threads alone.
 - **The command check reads the account's settings as they are now**, not as they were when the starting thread's session began. A thread whose tools were taken away, then given back in settings without the thread being started again, counts as free to run commands while its session may still be narrowed. For the drills, start from a fresh thread.
 - **A shutdown in the middle of a stop leaves that stop to the next daemon.** The start it waits for never answers once the ports are closed, so the stop is made again from the record after the restart.
+
+### A step done by an existing thread
+
+The step names a thread by its id. The run borrows that thread and never owns it: nothing archives, interrupts or re-labels it.
+
+- **The brief waits in the thread's own message queue**, behind its present turn and everything already there. That queue is on disk, so a restart neither loses the brief nor sends it twice. It arrives as a message from the thread that started the run, never as your words, and counts as automatic for an account's usage floor.
+- **A thread does one step at a time.** The steps of other runs wait in the order they were started, as for "one at a time".
+- **The thread says which step it finishes.** The brief holds a step id that names the run and the ticket, and `finish_step` takes it as `step`. A call without it is refused. A late or repeated call finishes the step it names or nothing, never the next one.
+- **The time limit starts when the thread takes the brief.** `get_graph_run` says while a brief still waits. At the limit the step ends as "timed out", and the thread is told, not stopped.
+- **Stop takes back a brief that still waits.** A thread that has it is told to bring the work to a safe point, steering into its running turn only when that turn takes it, and otherwise waiting once in the thread's queue. Before sending or queueing a stop notice, the daemon checks the thread's complete timeline even when the thread is idle or unloaded (hydrating partial retained history when needed, and leaving Stop unrecorded to retry if history cannot be read), so a notice already steered into a turn is not sent again after a restart. A brief on its way at that moment can still come back to the queue, so the stop is not made until the thread has it or it is out of the queue. When Vorteo cannot tell whether it arrived, the thread is told and the brief is taken out.
+- **A thread that somebody stopped is not reminded** until it has had another message and ended that turn, also after a daemon restart; any reminder already waiting in its queue is taken back (and queue delivery itself drops one before starting a turn, even before recovery runs) while ordinary queued messages stay.
+- **The step fails, with the reason,** when the thread is archived, is not on this Host, is held after being brought in from outside Vorteo, or was itself made for a step. It also fails when the brief or a reminder could not be delivered, when somebody removes the brief from the queue, or when the thread ends its turn without finishing after two reminders.
+- **A run may borrow a thread only when the thread that started the run could send it a message.** The rules are those of `send_agent_prompt` without a mode change, and a starter whose tools leave that one out may borrow none. This is checked when the run starts, and again when the step begins, also after a wait or a restart.
+
+Limits: a thread whose queue is paused never gets the brief, and the step waits with it. A thread that starts a run and borrows itself must end its turn first. The step's commit is not asked for, because the thread works in its own directory.
+
+### What a wait can wait for
+
+The target of a wait is fixed text in the graph. The save checks refuse one that cannot be looked up.
+
+| Signal                | Target                                                                                       | Passes when               | Fails when                        |
+| --------------------- | -------------------------------------------------------------------------------------------- | ------------------------- | --------------------------------- |
+| `time`                | Minutes from the start of the step, such as `30`, or a moment such as `2026-12-25T09:00:00Z` | The time comes            | Never                             |
+| `pull-request-merged` | `12`, `#12`, `owner/name#12` or the address on github.com                                    | It is merged              | It is closed without a merge      |
+| `pull-request-closed` | As above                                                                                     | It is closed or merged    | Never                             |
+| `workflow-run`        | A workflow's file name, such as `ci.yml`                                                     | The newest run succeeds   | The newest run ends any other way |
+| `named-checks`        | Names of checks, one on each line                                                            | Every one passes or skips | One finishes without passing      |
+
+- **A workflow and named checks are read for one commit**: the one the run's directory stands at when the wait starts. A commit that GitHub does not have yet is waited for.
+- **A pull request without a repository is one of the run's own.** That is the repository `origin` named when the wait started, on github.com only. A later change of `origin` does not move the wait.
+- **A time and a limit that have both passed go by which came first**, also when nobody looked in between, as after a daemon restart. A signal on GitHub that arrived while nobody looked counts, even when the limit has ended as well.
+- **Something that is not on GitHub fails the step.** GitHub not answering does not, until it has lasted an hour.
+- **A wait reads GitHub with the Host's own sign-in.** It is a command step, so the thread that starts the run must run commands freely, as for a check.
+
+### Change commands
+
+A change command changes something outside the run's directory, such as a deploy. **None can run yet.** A graph that holds one can be saved, and no run of it starts.
+
+What is missing is who may allow one. A thread that runs any command freely may start a run with checks. That is not enough here, and no stricter rule exists: the rule needs you to approve the graph itself, and nothing asks for that yet.
+
+Two more things to settle when it is built, because such a command must never be started twice for one ticket:
+
+- **The start must be on disk before the command begins.** The driver writes "about to start", asks the port, and only then writes what the step is tied to. After a crash between the last two it starts the step again under the same ticket. That is right for every other step. For this one the port must first write its own mark in the step's directory, and give "failed" when it finds the mark.
+- **A command at work at a restart is "failed", never run again.** You then decide whether to redo it. The save checks already refuse `retries` and a "failed" marked "again" on such a step.
 
 ## Practice mode for Factory
 
@@ -271,9 +326,9 @@ $PASEO_HOME/graph-practice/<projectId>/runs/<runId>/       one run for each issu
 - **What tells the recorder something never waits for it.** Sightings are taken one after another behind the caller. At most 50 may wait. An issue with a sighting dropped beyond that, or one that could not be written, is not compared. That is written into the log as soon as everything seen before it is, so a restart does not hide it. What was missed before the issue was claimed does not matter. When the log cannot be written, it is tried again the next time anything is seen or a report is asked for. Two things are not known after a restart: what was still waiting when the daemon stopped, and what could not be written until then.
 - **200 issues are kept for each project.** Those with the oldest results make room. The last difference that speaks against a graph always stays, or the matches before it would count again.
 
-## Drills still to run
+## Drills
 
-None of these has run on an installed daemon. Each needs `daemon.graphRuns` on and a restart.
+All five passed on 24 December 2026, on an installed daemon on the Lab Host.
 
 1. Interrupt a step's thread in the middle of its work.
 2. Restart the daemon in the middle of a step.
@@ -281,7 +336,12 @@ None of these has run on an installed daemon. Each needs `daemon.graphRuns` on a
 4. Finish the same step twice.
 5. Press Stop, then restart the daemon.
 
-Also unverified: creating, briefing, stopping and watching a real thread; whether every provider keeps the brief's id through a restart; `otherAccountThan` against real accounts; an archived starting thread; Windows.
+What the restart drill did not show:
+
+- **An agent's turn cut off hard by a restart.** The step's thread ended its turn when the install asked it to, and carried on afterwards. The check command was cut off hard, and ran again under the same ticket.
+- **The engine's own reminder after a restart.** The general message the daemon sends after a restart woke the thread first.
+
+Still unverified: `otherAccountThan` against real accounts; an archived starting thread; Windows; a rollback to an older daemon with the setting present.
 
 ## The setting
 
@@ -453,6 +513,8 @@ The specification this work started from is a reference, not a contract. These a
 - The record lives in its own store. The specification suggested generalizing Factory's release record.
 - Runs do not cross machines, and no step is placed on another machine.
 - For each, `stopOthers`, named values and command retries are additions.
+- GitHub not answering fails a wait only after an hour. The specification fails it at once.
+- A borrowed thread that runs out of time, or goes quiet, ends its step as "timed out" or "failed". The specification asks you first, with "Wait longer" and "Release anyway".
 - A place is a path of positions. The specification names steps.
 - Merge reuses Lean's merge gate.
 - After a restart, a start that was never made is started again under the same ticket. The specification uses the next attempt, which leaves the first ticket open with nothing to close it.

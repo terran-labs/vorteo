@@ -1319,6 +1319,11 @@ export interface AgentManagerOptions {
   logger: Logger;
 }
 
+export type ThreadQueue = Pick<
+  MessageQueueService,
+  "read" | "mutate" | "messageState" | "subscribe"
+>;
+
 export type ActiveTurnSteerDispatchResult =
   | { status: "inactive" | "steered" }
   // Only with fallback "defer": the turn is running and could not take the message.
@@ -3707,11 +3712,15 @@ export class AgentManager {
             | "read"
             | "hasPendingItems"
             | "steerSettled"
+            | "mutate"
+            | "messageState"
+            | "subscribe"
           >
         >)
     | null = null;
   private messageQueueAcceptedSubscription: (() => void) | null = null;
   private messageQueueRemovedSubscription: (() => void) | null = null;
+  private readonly manualStopListeners = new Set<(agentId: string) => void>();
   /**
    * The Previews gallery service. It lives here only so agent tools and client sessions,
    * which already hold the manager, reach it without another constructor parameter.
@@ -4172,6 +4181,9 @@ export class AgentManager {
           | "read"
           | "hasPendingItems"
           | "steerSettled"
+          | "mutate"
+          | "messageState"
+          | "subscribe"
         >
       >,
   ): void {
@@ -6079,6 +6091,18 @@ export class AgentManager {
 
   getPaseoToolPolicy(agentId: string): ProviderPaseoToolsPolicy | undefined {
     return this.paseoToolPolicies.get(agentId);
+  }
+
+  /** The same for a thread that may not be loaded: then the policy it would be loaded with. */
+  async toolPolicyOf(agentId: string): Promise<ProviderPaseoToolsPolicy | undefined> {
+    if (this.agents.has(agentId) && this.paseoToolPolicies.has(agentId)) {
+      return this.paseoToolPolicies.get(agentId);
+    }
+    const record = await this.registry?.get(agentId);
+    if (!record || !this.paseoToolsEnabled || record.config?.toolAccess === "none") {
+      return { enabled: false };
+    }
+    return this.resolvePaseoToolPolicy(record.provider);
   }
 
   /**
@@ -13003,6 +13027,20 @@ export class AgentManager {
     );
   }
 
+  /** The messages that wait for a thread's turn to end, on disk. Throws before it is opened. */
+  threadQueue(): ThreadQueue {
+    const queue = this.messageQueueControl;
+    if (!queue?.read || !queue.mutate || !queue.messageState || !queue.subscribe)
+      throw new Error("This daemon cannot queue messages for a thread.");
+    return queue as ThreadQueue;
+  }
+
+  /** Notifies listeners whenever a thread is manually stopped, running or idle. */
+  onManualStop(listener: (agentId: string) => void): () => void {
+    this.manualStopListeners.add(listener);
+    return () => this.manualStopListeners.delete(listener);
+  }
+
   /** Queue an owner message for a thread; it is delivered now or when the active turn ends. */
   async queueOwnerMessage(agentId: string, messageId: string, text: string): Promise<void> {
     this.requireAgent(agentId);
@@ -16603,6 +16641,9 @@ export class AgentManager {
     if (stopped) this.stoppedRestartContinuations.add(agentId);
     else this.stoppedRestartContinuations.delete(agentId);
     this.saveManualStop(agentId, stopped);
+    if (stopped) {
+      for (const listener of this.manualStopListeners) listener(agentId);
+    }
   }
 
   /** Lets a caller that waits for other work tell whether a newer Stop arrived meanwhile. */

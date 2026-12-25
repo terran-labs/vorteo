@@ -37,6 +37,11 @@ const stepLink = z.discriminatedUnion("kind", [
 ]);
 export type StepLink = z.infer<typeof stepLink>;
 
+/** The thread that does or did the step. Null when no thread does. */
+export function threadOfLink(link: StepLink | null): string | null {
+  return link?.kind === "thread" || link?.kind === "queue" ? link.agentId : null;
+}
+
 /** What You chose when a run waited on trouble nothing in the graph took care of. */
 const troubleAnswer = z.discriminatedUnion("choice", [
   z.strictObject({ choice: z.literal("redo") }),
@@ -123,6 +128,28 @@ export type Move = z.infer<typeof moveSchema>;
 /** Whether the last word on it was Pause. A run that ended or is being stopped may say so too. */
 export function isPaused(moves: readonly Move[]): boolean {
   return moves.findLast(({ move }) => move === "paused" || move === "resumed")?.move === "paused";
+}
+
+/**
+ * The moment at which the run has gone on for that long since then, leaving out its pauses. With
+ * time left in a pause that has not ended, that moment is not known, and this is `Infinity`.
+ */
+export function whenGoneOnFor(moves: readonly Move[], since: number, goingMs: number): number {
+  let from = since;
+  let leftMs = goingMs;
+  let isGoing = true;
+  for (const { move, at } of moves) {
+    if (move !== "paused" && move !== "resumed") continue;
+    // A pause that ended before then takes no time away.
+    const moment = Math.max(Date.parse(at), from);
+    if (move === "paused" && isGoing) {
+      if (moment - from >= leftMs) break;
+      leftMs -= moment - from;
+    }
+    from = moment;
+    isGoing = move === "resumed";
+  }
+  return isGoing ? from + leftMs : Infinity;
 }
 
 /** What a run holds a lock on: an issue, or a job only one Host may do at a time. */

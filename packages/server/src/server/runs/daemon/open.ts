@@ -1,9 +1,14 @@
 import type { CreateAgentCommandDependencies } from "../../agent/create-agent/create.js";
 import { createAgentStepPort } from "../ports/agent-step.js";
+import { createBorrowedThreadPort } from "../ports/borrowed-thread.js";
 import { createCheckRunner } from "../ports/command-check.js";
 import { createOwnerQuestions } from "../ports/owner-questions.js";
+import { createSignalWaits } from "../ports/signal-wait.js";
 import { createRunService, type RunService } from "../service.js";
+import { createBorrowedThreadHost } from "./borrowed-thread-host.js";
+import { stepLabels, stepMessageId } from "./labels.js";
 import { createQuestionHost } from "./question-host.js";
+import { createSignalHost } from "./signal-host.js";
 import { createThreadHost } from "./thread-host.js";
 
 export interface GraphRunsOptions {
@@ -62,14 +67,16 @@ export function openGraphRuns({
       const onProblem = (runId: string, error: unknown) =>
         logger.warn({ err: error, runId }, "A graph run step had a problem");
 
+      const threads = createThreadHost({
+        create: { ...create, serverId },
+        pendingAdoption: (agentId) => adoptions.has(agentId),
+        waitForResume,
+      });
       const agent = createAgentStepPort({
-        host: createThreadHost({
-          create: { ...create, serverId },
-          pendingAdoption: (agentId) => adoptions.has(agentId),
-          waitForResume,
-        }),
+        host: threads,
         report,
         isOpen: facts.isOpen,
+        waitForTurn: facts.waitForTurn,
         async accountOfStep(runId, stepName) {
           const agentId = await facts.threadOfStep(runId, stepName);
           if (!agentId) return null;
@@ -84,7 +91,30 @@ export function openGraphRuns({
         schedule: facts.schedule,
         whileGoing: facts.whileGoing,
       });
+      const lent = createBorrowedThreadHost({
+        threads,
+        agentManager,
+        agentStorage,
+        logger,
+        serverId,
+      });
+      const borrowed = createBorrowedThreadPort({
+        host: lent,
+        report,
+        isOpen: facts.isOpen,
+        waitForTurn: facts.waitForTurn,
+        onError: onProblem,
+        schedule: facts.schedule,
+        whileGoing: facts.whileGoing,
+      });
       const checks = createCheckRunner({ stepDirectory, report, onProblem });
+      const waits = createSignalWaits({
+        stepDirectory,
+        report,
+        host: createSignalHost(),
+        limitEnd: facts.limitEnd,
+        onProblem,
+      });
       const questions = createOwnerQuestions({
         host: createQuestionHost({
           agentManager,
@@ -101,11 +131,13 @@ export function openGraphRuns({
       return {
         doers: {
           agent,
+          borrowed,
           check: {
             start: checks.start,
             check: checks.check,
             stop: ({ run, ticket }) => checks.stop(ticket, run.runId),
           },
+          wait: waits,
           you: questions,
         },
         questions,
@@ -114,8 +146,18 @@ export function openGraphRuns({
           openStepQuestion: questions.openStepQuestion,
           openTroubleQuestion: questions.openTroubleQuestion,
         },
+        async hasBegun(runId, ticket, { doer }) {
+          if (doer.by === "existing-thread") {
+            const briefId = stepMessageId(runId, ticket, "brief");
+            return (await lent.placeOf(doer.thread, briefId)) !== "absent";
+          }
+          return (await threads.findThread(stepLabels(runId, ticket))) !== null;
+        },
+        noticeBriefs: borrowed.noticeBriefs,
         async close() {
           agent.close();
+          borrowed.close();
+          waits.close();
           await Promise.all([questions.close(), checks.close()]);
         },
       };
