@@ -10114,7 +10114,7 @@ export class Session {
   }
 
   /**
-   * The owner turns a thread's delete check off or on. Only his own app may, either way: the check
+   * The owner turns a thread's delete check off or on. Only the owner's own app may, either way: the check
    * runs before anything else, so an agent's tools, the command line, a linked host or a session
    * without the password learns nothing about the thread and changes nothing.
    */
