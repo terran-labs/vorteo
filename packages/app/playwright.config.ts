@@ -36,7 +36,7 @@ const retiredUpstreamTests = [
   // The Context window card has since replaced the meter, so no hover opens these details.
   /context-window-meter\.spec\.ts.* pointer hovering context details preserves composer focus/,
   // Opening the details reads the shared usage cache on purpose: each forced read polled every
-  // Claude login's usage endpoint and ran into its rate limit (changed 2026-11-03).
+  // Claude login's usage endpoint and ran into its rate limit (aff14aba4).
   /provider-usage-tooltip\.spec\.ts.* refreshes usage again each time the tooltip is shown/,
   // Its setup waits for "Select agent mode", but the composer shows the profile picker since
   // 471d7f22a. The file's other tests on that helper are already fixme'd for the same commit.

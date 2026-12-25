@@ -33,8 +33,14 @@ async function expectContextMenuAtPointer(
   const bounds = await page.getByTestId(menuTestID).boundingBox();
   if (!bounds) throw new Error(`Could not measure ${menuTestID}`);
   expect(Math.abs(bounds.x - anchor.x)).toBeLessThanOrEqual(2);
-  // A long menu moves up to stay on screen, so it need only reach the pointer.
-  expect(bounds.y).toBeLessThanOrEqual(anchor.y + 6);
+  const top = anchor.y + 4;
+  const viewportHeight = await page.evaluate(() => window.innerHeight);
+  if (top + bounds.height <= viewportHeight - 16) {
+    expect(Math.abs(bounds.y - top)).toBeLessThanOrEqual(2);
+    return;
+  }
+  // A menu too long to open below the pointer moves up to stay on screen, but still reaches it.
+  expect(bounds.y).toBeLessThanOrEqual(top + 2);
   expect(bounds.y + bounds.height).toBeGreaterThanOrEqual(anchor.y);
 }
 

@@ -90,8 +90,7 @@ export default function contribute(plugin) {
 
 async function openHostUiPlugin(page: Page): Promise<void> {
   await gotoAppShell(page);
-  // While the loaded sidebar fades in, its outgoing placeholder briefly repeats this button.
-  await page.getByRole("button", { name: "Host UI", exact: true }).first().click();
+  await page.getByRole("button", { name: "Host UI", exact: true }).click();
 }
 
 async function useNonCompactLayout(page: Page): Promise<void> {

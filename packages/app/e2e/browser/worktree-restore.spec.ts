@@ -87,7 +87,7 @@ test.describe("Worktree restore", () => {
       .toBe(false);
 
     // Archiving a workspace archives its threads, and since 9f67e444a they stay archived until
-    // the workspace itself is restored.
+    // each one's own Unarchive.
     for (const archivedAgent of agents) {
       await expect
         .poll(() => fetchAgentArchivedAt(client, archivedAgent.id), { timeout: 30_000 })
