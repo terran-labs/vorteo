@@ -3520,7 +3520,9 @@ export function useSystemAttention(model: InstallationPanelModel | null) {
   const extras = useHealthExtrasCount();
   const items = systemHealthItems(state, upgradesStillOpen(upgrades.data), upgrades.data);
   const { count, fault, title, label } = systemAttentionSummary(items, extras);
-  return { items, count, fault, title, label, locked: !state?.unlocked };
+  // Access unlocks before the first refresh fills the lists; until then a missing item says nothing.
+  const loaded = Boolean(state?.unlocked && state.lastUpdatedAt);
+  return { items, count, fault, title, label, locked: !state?.unlocked, loaded };
 }
 
 /** Opens the System health list: an open settings page jumps there, else it is navigated to. */

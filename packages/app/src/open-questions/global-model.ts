@@ -3,7 +3,13 @@ import type { AgentPermissionRequest } from "@getpaseo/protocol/agent-types";
 import type { Agent, WorkspaceDescriptor } from "@/stores/session-store";
 import type { TodoEntry } from "@/types/stream";
 import { resolveQuestionForgeContext, type QuestionForgeContext } from "./forge-references";
-import { compareOpenQuestionsFifo, isOwnerOpenQuestion } from "./model";
+import {
+  compareOpenQuestionsFifo,
+  comparePostponedLast,
+  isOwnerOpenQuestion,
+  isPostponed,
+  isWaitingQuestion,
+} from "./model";
 
 /** One host's threads, as the global card reads them from the session store. */
 export interface QuestionHostInput {
@@ -234,6 +240,8 @@ export interface StandaloneQuestionItem {
   fault: boolean;
   /** False for something listed without waiting, such as an install in progress. */
   counts: boolean;
+  /** The owner put it off. */
+  postponed?: boolean;
 }
 
 /** One member of the global Questions list, whatever it came from. */
@@ -247,8 +255,8 @@ export type GlobalListItem =
  * all of them; nothing may be listed beside this list instead of in it.
  *
  * Order: faults first, then the installation's update and System decisions as given, then tool
- * approvals, since each is a thread stopped mid-work, then thread questions oldest first. Next
- * takes the first member.
+ * approvals, since each is a thread stopped mid-work, then thread questions oldest first. What the
+ * owner put off comes after all of that, in the same order.
  */
 export function buildGlobalQuestionList(input: {
   questions: readonly GlobalOpenQuestion[];
@@ -261,7 +269,7 @@ export function buildGlobalQuestionList(input: {
   });
   const approvals = input.standalone.filter((item) => item.kind === "approval");
   const others = input.standalone.filter((item) => item.kind !== "approval");
-  return [
+  const list = [
     ...others.filter((item) => item.fault).map(member),
     ...others.filter((item) => !item.fault).map(member),
     ...approvals.map(member),
@@ -269,23 +277,49 @@ export function buildGlobalQuestionList(input: {
       (entry): GlobalListItem => ({ key: entry.key, source: "question", entry }),
     ),
   ];
+  return [
+    ...list.filter((item) => !isPostponedMember(item)),
+    ...list.filter((item) => isPostponedMember(item)),
+  ];
 }
 
-/** What the list's members add up to: the number beside Questions everywhere. */
+export function isPostponedMember(member: GlobalListItem): boolean {
+  return member.source === "question"
+    ? isPostponed(member.entry.question)
+    : member.item.postponed === true;
+}
+
+/** What Next opens: the first member that waits. An install in progress waits for nothing. */
+export function nextGlobalMember(list: readonly GlobalListItem[]): GlobalListItem | null {
+  return (
+    list.find(
+      (member) =>
+        !isPostponedMember(member) && (member.source === "question" || member.item.counts),
+    ) ?? null
+  );
+}
+
+/**
+ * What the list's members add up to: the number beside Questions everywhere, and beside it how
+ * many the owner put off, which are in no other count.
+ */
 export function globalListSummary(list: readonly GlobalListItem[]): {
   count: number;
   fault: boolean;
+  postponed: number;
 } {
   let count = 0;
   let fault = false;
+  let postponed = 0;
   for (const member of list) {
-    if (member.source === "question") count += 1;
+    if (isPostponedMember(member)) postponed += 1;
+    else if (member.source === "question") count += 1;
     else {
       if (member.item.counts) count += 1;
       if (member.item.fault) fault = true;
     }
   }
-  return { count, fault };
+  return { count, fault, postponed };
 }
 
 /** Thread questions and outstanding tool approvals in the resizable questions section. */
@@ -626,7 +660,7 @@ export function collectSubThreadQuestions(input: {
     pending.push(...(children.get(agent.id) ?? []));
     const source = agent.questions ?? [];
     if (source.length === 0 || agent.archivedAt || input.pendingArchive?.has(agent.id)) continue;
-    const open = source.filter(isOwnerOpenQuestion).sort(compareOpenQuestionsFifo);
+    const open = source.filter(isOwnerOpenQuestion).sort(comparePostponedLast);
     const answered = source
       .filter((question) => question.status === "answered")
       .sort((left, right) => (right.answeredAt ?? "").localeCompare(left.answeredAt ?? ""));
@@ -653,8 +687,9 @@ export function collectSubThreadQuestions(input: {
     });
   }
   return threads.sort((left, right) => {
-    const leftOldest = left.open[0];
-    const rightOldest = right.open[0];
+    // Postponed questions come last in `open`, so the first one says whether the thread waits.
+    const leftOldest = left.open.find(isWaitingQuestion);
+    const rightOldest = right.open.find(isWaitingQuestion);
     if (leftOldest && rightOldest) {
       const byOldest = compareOpenQuestionsFifo(leftOldest, rightOldest);
       if (byOldest !== 0) return byOldest;

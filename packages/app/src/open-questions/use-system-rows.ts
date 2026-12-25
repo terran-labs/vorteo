@@ -34,9 +34,11 @@ export function useSystemRows(update: InstallationUpdateState | null): {
   rows: SystemRow[];
   count: number;
   fault: boolean;
+  /** Every source has loaded, so an item that is not listed has gone. */
+  settled: boolean;
 } {
   const model = useInstallationSystemModel();
-  const { items, locked } = useSystemAttention(model);
+  const { items, locked, loaded } = useSystemAttention(model);
   const extras = useHealthExtrasCount();
   const upgrades = useInstallationUpgradeStatus(useInstallationOwnerClient());
   const listedUpgradeId = update?.entry.upgrade.id ?? null;
@@ -48,11 +50,12 @@ export function useSystemRows(update: InstallationUpdateState | null): {
     );
   }, [listedUpgradeId, upgrades.data]);
   const sources = useInstallationSettings().data?.sources;
+  const settled = loaded && upgrades.data !== undefined && sources !== undefined;
   return useMemo(() => {
     const skillReviews = skillReviewComputers(sources, readExecutionInstallation()?.environments);
     const rows = collectSystemRows({ items, extras, locked, updateListed, skillReviews });
-    return { rows, ...systemRowsSummary(rows) };
-  }, [extras, items, locked, sources, updateListed]);
+    return { rows, ...systemRowsSummary(rows), settled };
+  }, [extras, items, locked, settled, sources, updateListed]);
 }
 
 /**

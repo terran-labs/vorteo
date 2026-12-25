@@ -33,6 +33,8 @@ import type { AnswerInput } from "./held-answers";
 import { QuestionForgeSummaryBadge } from "./forge-links";
 import { extractQuestionForgeLinks, type QuestionForgeContext } from "./forge-references";
 import { openOwnerWaitSince } from "./long-wait";
+import { isPostponed } from "./model";
+import { PostponeButton, PostponedSection, postponedCountLabel } from "./postponed-ui";
 import {
   QuestionAskedTime,
   questionInputKind,
@@ -88,12 +90,25 @@ export interface ExpandedQuestionEntry {
    * for its title; `body` is its card and `tag` what its thumbnail says instead of an answer kind.
    * `counts` is false while it waits for nothing, such as an install in progress.
    */
-  standalone?: { body: ReactNode; tag: string; counts: boolean };
+  standalone?: {
+    body: ReactNode;
+    tag: string;
+    counts: boolean;
+    /** The owner put it off. A thread's question says so itself. */
+    postponed?: boolean;
+    /** Puts it off, or brings it back; absent for something that waits for nothing. */
+    onTogglePostponed?: () => void;
+  };
+}
+
+function isPostponedEntry(entry: ExpandedQuestionEntry): boolean {
+  return entry.standalone ? entry.standalone.postponed === true : isPostponed(entry.question);
 }
 
 /** How many entries wait for the owner. */
 function waitingCount(entries: readonly ExpandedQuestionEntry[]): number {
-  return entries.filter((entry) => entry.standalone?.counts !== false).length;
+  return entries.filter((entry) => entry.standalone?.counts !== false && !isPostponedEntry(entry))
+    .length;
 }
 
 type FilterBucket = "all" | "media" | "choice" | "multi" | "confirm" | "text" | "timed";
@@ -134,7 +149,7 @@ function matchesBucket(entry: ExpandedQuestionEntry, bucket: FilterBucket): bool
 
 function computeBucketCounts(entries: readonly ExpandedQuestionEntry[]) {
   const counts: Record<FilterBucket, number> = {
-    all: entries.length,
+    all: 0,
     media: 0,
     choice: 0,
     multi: 0,
@@ -143,6 +158,8 @@ function computeBucketCounts(entries: readonly ExpandedQuestionEntry[]) {
     timed: 0,
   };
   for (const entry of entries) {
+    if (isPostponedEntry(entry)) continue;
+    counts.all += 1;
     if (entry.standalone) continue;
     const q = entry.question;
     counts[questionInputKind(q.input)] += 1;
@@ -279,7 +296,8 @@ function RailItem({
   onJump,
 }: {
   entry: ExpandedQuestionEntry;
-  index: number;
+  /** Null for a postponed one, which has no place in the queue. */
+  index: number | null;
   active: boolean;
   onJump: (key: string) => void;
 }) {
@@ -299,20 +317,26 @@ function RailItem({
       style={[styles.railItem, active && styles.railItemActive]}
       accessibilityRole="button"
       accessibilityState={accessibilityState}
-      accessibilityLabel={`Jump to question ${index + 1}: ${entry.question.question}`}
+      accessibilityLabel={
+        index === null
+          ? entry.question.question
+          : `Jump to question ${index + 1}: ${entry.question.question}`
+      }
       testID={`open-questions-modal-rail-${entry.question.id}`}
     >
       <View style={styles.railItemTop}>
-        <View style={[styles.indexBadge, active && styles.indexBadgeActive]}>
-          <Text style={[styles.indexBadgeText, active && styles.indexBadgeTextActive]}>
-            {String(index + 1)}
-          </Text>
-        </View>
+        {index === null ? null : (
+          <View style={[styles.indexBadge, active && styles.indexBadgeActive]}>
+            <Text style={[styles.indexBadgeText, active && styles.indexBadgeTextActive]}>
+              {String(index + 1)}
+            </Text>
+          </View>
+        )}
         <Text style={[styles.railTitle, active && styles.railTitleActive]} numberOfLines={2}>
           {entry.question.question}
         </Text>
       </View>
-      <View style={styles.railMeta}>
+      <View style={[styles.railMeta, index === null && styles.railFlush]}>
         <View style={styles.kindTag}>
           <Text style={styles.kindTagText}>
             {entry.standalone ? entry.standalone.tag : questionKindLabel(kind)}
@@ -346,7 +370,9 @@ function RailItem({
         )}
       </View>
       {entry.railSubtitle ? (
-        <FadeText style={styles.railSubtitle}>{entry.railSubtitle}</FadeText>
+        <FadeText style={[styles.railSubtitle, index === null && styles.railFlush]}>
+          {entry.railSubtitle}
+        </FadeText>
       ) : null}
     </PressHighlight>
   );
@@ -361,7 +387,8 @@ function ModalQuestionCard({
   onCardNode,
 }: {
   entry: ExpandedQuestionEntry;
-  index: number;
+  /** Its place in the queue; null for a postponed one. */
+  index: number | null;
   total: number;
   active: boolean;
   onLayoutCard: (key: string, y: number, height: number) => void;
@@ -376,7 +403,10 @@ function ModalQuestionCard({
     : localDismiss.supported;
   const canDismiss = entry.dismissState ? entry.dismissState.canDismiss : localDismiss.canDismiss;
   const onDismiss = entry.dismissState ? entry.dismissState.onDismiss : localDismiss.dismiss;
-  const position = useMemo(() => ({ index, total, active }), [active, index, total]);
+  const position = useMemo(
+    () => (index === null ? undefined : { index, total, active }),
+    [active, index, total],
+  );
   const handleLayout = useCallback(
     (event: LayoutChangeEvent) => {
       const { y, height } = event.nativeEvent.layout;
@@ -397,6 +427,14 @@ function ModalQuestionCard({
     >
       {entry.standalone ? (
         <SidebarSurfaceContext.Provider value={false}>
+          {entry.standalone.onTogglePostponed ? (
+            <View style={styles.standaloneActions}>
+              <PostponeButton
+                postponed={entry.standalone.postponed === true}
+                onPress={entry.standalone.onTogglePostponed}
+              />
+            </View>
+          ) : null}
           {entry.standalone.body}
         </SidebarSurfaceContext.Provider>
       ) : (
@@ -404,6 +442,7 @@ function ModalQuestionCard({
           <ArtifactLinkProvider serverId={entry.serverId} agentId={entry.agentId} lazy>
             <OpenQuestion
               serverId={entry.serverId}
+              agentId={entry.readOnly ? undefined : entry.agentId}
               question={entry.question}
               tasks={entry.tasks}
               first
@@ -542,13 +581,23 @@ export function computeExpandedQuestionsSubtitle({
   answeredCount?: number;
 }): string {
   const bucketCounts = computeBucketCounts(entries);
-  const parts: string[] = [];
-  const totalWaiting = waitingCount(entries) + leadingCount;
-  parts.push(`${totalWaiting} waiting`);
+  const parts = [computeCompactSubtitle(entries, leadingCount)];
   if (bucketCounts.media > 0) parts.push(`${bucketCounts.media} with previews`);
   if (bucketCounts.timed > 0) parts.push(`${bucketCounts.timed} timed`);
   if (answeredCount > 0) parts.push(`${answeredCount} answered`);
   return parts.join(" · ");
+}
+
+/** The phone's one line: what waits, and beside it what was put off. */
+function computeCompactSubtitle(
+  entries: readonly ExpandedQuestionEntry[],
+  leadingCount: number,
+): string {
+  const waiting = waitingCount(entries) + leadingCount;
+  const postponed = entries.filter(isPostponedEntry).length;
+  if (postponed === 0) return `${waiting} waiting`;
+  const label = postponedCountLabel(postponed);
+  return waiting > 0 ? `${waiting} waiting · ${label}` : label;
 }
 
 function EmptyQuestionsState({
@@ -713,7 +762,8 @@ function useQuestionJumps({
   const jumpToEntry = useCallback(
     (key: string) => {
       setActiveKey(key);
-      scrollToCard(key, true);
+      // A postponed card is drawn only once it is asked for; its first layout finishes the jump.
+      pendingScrollKeyRef.current = scrollToCard(key, true) ? null : key;
     },
     [scrollToCard],
   );
@@ -784,6 +834,107 @@ function useQuestionJumps({
   };
 }
 
+/** What the owner put off, and the one of them opened as a card, beside the queue. */
+function usePostponedCards({
+  active,
+  initialFocusedKey,
+  entries,
+  filtered,
+  needle,
+}: {
+  active: boolean;
+  initialFocusedKey?: string | null;
+  entries: readonly ExpandedQuestionEntry[];
+  filtered: readonly ExpandedQuestionEntry[];
+  needle: string;
+}) {
+  // What the owner put off stands apart, below the queue. Search still finds it; the filters,
+  // which sort the queue, leave it alone. One at a time opens as a card under the queue.
+  const postponed = useMemo(
+    () => entries.filter((entry) => isPostponedEntry(entry) && matchesSearch(entry, needle)),
+    [entries, needle],
+  );
+  const [openedKey, setOpenedKey] = useState<string | null>(initialFocusedKey ?? null);
+  useEffect(
+    () => setOpenedKey(active ? (initialFocusedKey ?? null) : null),
+    [active, initialFocusedKey],
+  );
+  const opened = useMemo(
+    () => postponed.filter((entry) => entry.key === openedKey),
+    [openedKey, postponed],
+  );
+  // Once active, by being brought back or because it always was, it is the queue's to show;
+  // postponing it later must not open it again.
+  const openedIsActive = entries.some(
+    (entry) => entry.key === openedKey && !isPostponedEntry(entry),
+  );
+  useEffect(() => {
+    if (openedIsActive) setOpenedKey(null);
+  }, [openedIsActive]);
+  const cards = useMemo(() => [...filtered, ...opened], [filtered, opened]);
+  return { postponed, opened, cards, setOpenedKey };
+}
+
+/** The Postponed accordion with a thumbnail for each member; pressing one opens its card. */
+function PostponedList({
+  entries,
+  hidden = false,
+  open,
+  activeKey,
+  onOpen,
+}: {
+  entries: readonly ExpandedQuestionEntry[];
+  /** Drawn in the thumbnail bar instead. */
+  hidden?: boolean;
+  open: boolean;
+  activeKey: string | null;
+  onOpen: (key: string) => void;
+}) {
+  if (hidden) return null;
+  return (
+    <PostponedSection count={entries.length} open={open}>
+      {entries.map((entry) => (
+        <RailItem
+          key={entry.key}
+          entry={entry}
+          index={null}
+          active={entry.key === activeKey}
+          onJump={onOpen}
+        />
+      ))}
+    </PostponedSection>
+  );
+}
+
+function showsRail(compact: boolean, queued: number, postponed: number): boolean {
+  return !compact && (queued > 1 || postponed > 0);
+}
+
+/** The postponed member the owner opened, as a card under the queue. */
+function OpenedCards({
+  entries,
+  activeKey,
+  onLayoutCard,
+  onCardNode,
+}: {
+  entries: readonly ExpandedQuestionEntry[];
+  activeKey: string | null;
+  onLayoutCard: (key: string, y: number, height: number) => void;
+  onCardNode: (key: string, node: View | null) => void;
+}) {
+  return entries.map((entry) => (
+    <ModalQuestionCard
+      key={entry.key}
+      entry={entry}
+      index={null}
+      total={entries.length}
+      active={entry.key === activeKey}
+      onLayoutCard={onLayoutCard}
+      onCardNode={onCardNode}
+    />
+  ));
+}
+
 /**
  * Shared full-width Open Questions workspace body (filter pills, desktop outline rail, wide
  * decision cards, approvals, and calm empty state) rendered inside both `ExpandedOpenQuestionsModal`
@@ -840,9 +991,20 @@ export function ExpandedOpenQuestionsWorkspace({
   const chipsInList = compact || !filterProp;
   const needle = filterText.trim().toLowerCase();
   const filtered = useMemo(
-    () => entries.filter((entry) => matchesBucket(entry, bucket) && matchesSearch(entry, needle)),
+    () =>
+      entries.filter(
+        (entry) =>
+          !isPostponedEntry(entry) && matchesBucket(entry, bucket) && matchesSearch(entry, needle),
+      ),
     [bucket, entries, needle],
   );
+  const { postponed, opened, cards, setOpenedKey } = usePostponedCards({
+    active,
+    initialFocusedKey,
+    entries,
+    filtered,
+    needle,
+  });
 
   const resetBucket = filter.reset;
   const resetFilters = useCallback(() => {
@@ -861,8 +1023,15 @@ export function ExpandedOpenQuestionsWorkspace({
     resolvedActiveKey,
     activeIndex,
     stepQuestion,
-  } = useQuestionJumps({ active, initialFocusedKey, entries, filtered });
-  const showRail = !compact && filtered.length > 1;
+  } = useQuestionJumps({ active, initialFocusedKey, entries, filtered: cards });
+  const openPostponed = useCallback(
+    (key: string) => {
+      setOpenedKey(key);
+      jumpToEntry(key);
+    },
+    [jumpToEntry, setOpenedKey],
+  );
+  const showRail = showsRail(compact, filtered.length, postponed.length);
   const showPager = compact && filtered.length > 1;
   return (
     <View style={styles.root}>
@@ -883,6 +1052,12 @@ export function ExpandedOpenQuestionsWorkspace({
                   onJump={jumpToEntry}
                 />
               ))}
+              <PostponedList
+                entries={postponed}
+                open={needle !== ""}
+                activeKey={resolvedActiveKey}
+                onOpen={openPostponed}
+              />
             </ScrollView>
           </View>
         ) : null}
@@ -914,15 +1089,30 @@ export function ExpandedOpenQuestionsWorkspace({
               />
             ))}
 
-            {filtered.length === 0 && leadingCount === 0 ? (
+            {cards.length === 0 && leadingCount === 0 ? (
               <EmptyQuestionsState
-                hasEntries={entries.length > 0}
+                hasEntries={entries.some((entry) => !isPostponedEntry(entry))}
                 answersLead={answeredOpen === true}
                 answeredCount={answered.length}
                 onResetFilters={resetFilters}
                 emptyAction={emptyAction}
               />
             ) : null}
+
+            {/* Without the thumbnail bar, the section stands under the queue it was taken from. */}
+            <PostponedList
+              entries={postponed}
+              hidden={showRail}
+              open={needle !== ""}
+              activeKey={resolvedActiveKey}
+              onOpen={openPostponed}
+            />
+            <OpenedCards
+              entries={opened}
+              activeKey={showRail ? resolvedActiveKey : null}
+              onLayoutCard={handleCardLayout}
+              onCardNode={registerCardNode}
+            />
 
             <AnswersOnTheirWay scope={sendingScope} />
             <AnsweredSection
@@ -937,7 +1127,7 @@ export function ExpandedOpenQuestionsWorkspace({
         </ScrollView>
         {showPager ? (
           <QuestionPager
-            index={activeIndex}
+            index={Math.min(activeIndex, filtered.length - 1)}
             total={filtered.length}
             onStep={stepQuestion}
             testID={`${testID}-pager`}
@@ -1010,7 +1200,7 @@ export function ExpandedOpenQuestionsModal({
   // One row: the counts sit beside the title, the chips fill the middle on a wide window, and
   // search is an icon until it is wanted. With one question there is nothing to search or filter.
   const searchable = entries.length > 1;
-  const waiting = waitingCount(entries) + leadingCount;
+  const compactSubtitle = computeCompactSubtitle(entries, leadingCount);
   const inlineChips = !compact && filter.hasFilters ? filter.strip() : null;
   const header = useMemo(
     () => ({
@@ -1018,7 +1208,7 @@ export function ExpandedOpenQuestionsModal({
       leading: MODAL_ICON,
       // A phone's row has room for the name and one count; the cards carry the rest.
       title: compact ? "Questions" : title,
-      subtitle: compact ? `${waiting} waiting` : subtitleText,
+      subtitle: compact ? compactSubtitle : subtitleText,
       ...(inlineChips ? { inline: inlineChips } : {}),
       ...(headerActions ? { actions: headerActions } : {}),
       ...(searchable
@@ -1034,6 +1224,7 @@ export function ExpandedOpenQuestionsModal({
     }),
     [
       compact,
+      compactSubtitle,
       filterResetKey,
       headerActions,
       inlineChips,
@@ -1041,7 +1232,6 @@ export function ExpandedOpenQuestionsModal({
       subtitleText,
       testID,
       title,
-      waiting,
     ],
   );
 
@@ -1206,6 +1396,12 @@ const styles = StyleSheet.create((theme) => ({
     paddingLeft: 28,
     color: theme.colors.foregroundExtraMuted,
     fontSize: theme.fontSize.sm,
+  },
+  railFlush: { paddingLeft: 0 },
+  standaloneActions: {
+    flexDirection: "row",
+    justifyContent: "flex-end",
+    paddingHorizontal: theme.spacing[2],
   },
   indexBadge: {
     minWidth: 22,
