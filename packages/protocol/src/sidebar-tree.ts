@@ -814,8 +814,10 @@ function applyRestores(
       if (live === null) delete work.placesByServer[id];
       else if (live !== "over-limit") work.placesByServer[id] = live;
     }
-    const machines = new Map(Object.entries(work.placesByServer[id] ?? {}));
-    const single = settleOnePlace(work.places[id], machines);
+    const machines = new Map(
+      Object.entries(has(work.placesByServer, id) ? work.placesByServer[id]! : {}),
+    );
+    const single = settleOnePlace(has(work.places, id) ? work.places[id] : undefined, machines);
     if (single) work.places[id] = single;
     if (machines.size > 0) work.placesByServer[id] = Object.fromEntries(machines);
     else delete work.placesByServer[id];
