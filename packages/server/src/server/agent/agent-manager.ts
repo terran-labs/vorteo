@@ -4155,7 +4155,7 @@ export class AgentManager {
     );
   }
 
-  /** The turn never started, so the notice is due again. */
+  /** The thread did nothing with the notice, so it is due again. */
   async takeBackQuestionDefaultNotice(agentId: string, notice: DefaultNotice): Promise<void> {
     await this.recordQuestionDefault(agentId, notice, "defaultNoticeDeliveredAt", null);
     this.logger.info({ agentId, ...notice }, "Question default time notice taken back");

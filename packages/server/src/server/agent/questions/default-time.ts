@@ -3,7 +3,7 @@ import type { Logger } from "pino";
 import { ensureUnarchivedAgentLoaded } from "../agent-loading.js";
 import type { AgentManager } from "../agent-manager.js";
 import { formatSystemNotificationPrompt } from "../agent-messages/index.js";
-import type { AgentStreamEvent } from "../agent-sdk-types.js";
+import type { AgentStreamEvent, AgentTimelineItem } from "../agent-sdk-types.js";
 import type { StoredAgentRecord } from "../agent-storage.js";
 import {
   readFactoryAdmission,
@@ -14,14 +14,21 @@ import { dueDefaultNotice, type DefaultNotice } from "./model.js";
 const SCAN_INTERVAL_MS = 30_000;
 /** Threads that came due while the daemon was off are woken a few at a time. */
 const THREADS_PER_SCAN = 3;
-/** After a failure, a thread is not tried again before this long. */
+/**
+ * After a failure, a thread is not tried again before this long. Each further failure in a row
+ * doubles the wait, so an outage does not fill the thread with notices.
+ */
 const RETRY_INTERVAL_MS = 10 * 60_000;
+const MAX_RETRY_INTERVAL_MS = 2 * 60 * 60_000;
 /**
  * A closed thread that failed to open, or was opened and then refused for a paused goal its record
  * does not show, is not opened again before this long. Once something else opens it, the next scan
  * tells it.
  */
 const REOPEN_INTERVAL_MS = 6 * 60 * 60_000;
+
+/** What a thread does in a turn, as opposed to what it is sent or thinks. */
+const ACTIONS: ReadonlySet<AgentTimelineItem["type"]> = new Set(["assistant_message", "tool_call"]);
 
 interface DueThread {
   record: StoredAgentRecord;
@@ -54,7 +61,7 @@ export class QuestionDefaultTimes {
   private timer: ReturnType<typeof setInterval> | null = null;
   private stopped = false;
   private scanning = false;
-  private readonly retryAfter = new Map<string, number>();
+  private readonly retryAfter = new Map<string, { at: number; failures: number }>();
   private readonly reopenAfter = new Map<string, number>();
   private readonly now: () => number;
 
@@ -141,7 +148,7 @@ export class QuestionDefaultTimes {
     const { agentManager, logger } = this.options;
     const agentId = record.id;
     const { notice } = due[0]!;
-    if ((this.retryAfter.get(agentId) ?? 0) > this.now()) return false;
+    if ((this.retryAfter.get(agentId)?.at ?? 0) > this.now()) return false;
     let allows: (() => boolean) | null = null;
     const canContinue = () => allows?.() === true && this.canContinue();
     let opened = false;
@@ -168,14 +175,26 @@ export class QuestionDefaultTimes {
       else if (opened) this.reopenAfter.set(agentId, this.now() + REOPEN_INTERVAL_MS);
       return opened || stream !== null;
     } catch (error) {
-      this.retryAfter.set(agentId, this.now() + RETRY_INTERVAL_MS);
+      this.waitAfterFailure(agentId);
       if (opened) this.reopenAfter.set(agentId, this.now() + REOPEN_INTERVAL_MS);
       logger.warn({ err: error, agentId }, "A question's default time notice was not started");
       return opened;
     }
   }
 
-  /** Reads the turn to its end. A turn the provider never started leaves the notice due. */
+  private waitAfterFailure(agentId: string): void {
+    const failures = this.retryAfter.get(agentId)?.failures ?? 0;
+    const wait = Math.min(RETRY_INTERVAL_MS * 2 ** failures, MAX_RETRY_INTERVAL_MS);
+    this.retryAfter.set(agentId, { at: this.now() + wait, failures: failures + 1 });
+  }
+
+  /**
+   * Reads the turn to its end. The notice stays due when the provider never started the turn, or
+   * was briefly unavailable before the thread replied or used a tool: the thread is then idle and
+   * nothing else starts it. Once it did something, a second notice could apply the default twice.
+   * Every other failure leaves the notice in the conversation for whatever continues the thread:
+   * the Host after a usage limit, or whoever looks at the error.
+   */
   private async follow(
     agentId: string,
     notice: DefaultNotice,
@@ -183,19 +202,27 @@ export class QuestionDefaultTimes {
   ): Promise<void> {
     const { agentManager, logger } = this.options;
     let started = false;
+    let acted = false;
+    let unavailable = false;
     try {
       for await (const event of stream) {
-        if (started || event.type !== "turn_started") continue;
-        started = true;
-        logger.info({ agentId, ...notice }, "Question default time notice turn started");
+        if (event.type === "turn_started" && !started) {
+          started = true;
+          logger.info({ agentId, ...notice }, "Question default time notice turn started");
+        }
+        acted ||= event.type === "timeline" && ACTIONS.has(event.item.type);
+        unavailable ||= event.type === "turn_failed" && event.code === "provider_unavailable";
       }
     } catch (error) {
       logger.warn({ err: error, agentId }, "A question's default time turn failed");
     }
-    if (started) return;
-    this.retryAfter.set(agentId, this.now() + RETRY_INTERVAL_MS);
+    if (started && (acted || !unavailable)) {
+      this.retryAfter.delete(agentId);
+      return;
+    }
+    this.waitAfterFailure(agentId);
     await agentManager.takeBackQuestionDefaultNotice(agentId, notice).catch((error: unknown) => {
-      logger.warn({ err: error, agentId }, "An unstarted default time notice was not taken back");
+      logger.warn({ err: error, agentId }, "A failed default time notice was not taken back");
     });
   }
 }
