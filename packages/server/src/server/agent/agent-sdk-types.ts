@@ -314,6 +314,11 @@ export type SteerResult =
 
 export interface SteerActiveTurnOptions extends AgentSteerOptions {
   expectedTurnId: string;
+  /**
+   * Ask for a `steer_settled` event for this message. Set only for a session that declares
+   * `reportsSteerSettlement`, and only together with `clientMessageId`, which names the message.
+   */
+  reportSettlement?: boolean;
 }
 
 export interface AgentUsage {
@@ -581,6 +586,21 @@ export type AgentStreamEvent =
       usageLimit?: UsageLimitReport;
     }
   | { type: "turn_canceled"; provider: AgentProvider; reason: string; turnId?: string }
+  /**
+   * What became of an accepted steer whose caller asked with `reportSettlement`. `started`: the
+   * provider took the message into a turn, though that request can still fail; it is sent before
+   * the `turn_completed` of the turn that read it. `withdrawn`: the message was taken back or
+   * cancelled unread, and the model will never see it. A message still unread when its turn ends
+   * is neither: it stays with the provider and settles later, normally as `started` when it opens
+   * the next turn. Closing a session withdraws what it can; one that dies sends nothing. Internal
+   * to the Host; never sent to clients.
+   */
+  | {
+      type: "steer_settled";
+      provider: AgentProvider;
+      clientMessageId: string;
+      outcome: "started" | "withdrawn";
+    }
   | {
       type: "timeline";
       item: AgentTimelineItem;
@@ -750,6 +770,15 @@ export interface ImportHoldRefusal {
   count: number;
 }
 
+/** The owner's mark on one thread: Bypass mode there runs deletes without asking. */
+export interface DeleteCheckOff {
+  /** The thread it was given to; it has no effect in any other. */
+  threadId: string;
+  at: string;
+  /** Over since a change made while the thread was not loaded, and not yet said in it. */
+  ended?: boolean;
+}
+
 /** What stays on the thread for good once the owner lifts its hold. */
 export interface ImportHoldLifted {
   /** When the thread was brought in, which its marker shows. */
@@ -874,6 +903,8 @@ export interface AgentSessionConfig {
   importHold?: ImportHold;
   /** Recorded before the hold is cleared, and kept: files are never rewound in such a thread. */
   importHoldLifted?: ImportHoldLifted;
+  /** The owner turned the delete check off for this thread; see delete-check.ts. */
+  deleteCheckOff?: DeleteCheckOff;
   /**
    * Internal agents are hidden from listings and don't trigger notifications.
    * They are used for ephemeral system tasks like commit/PR generation.
@@ -1024,6 +1055,12 @@ export interface AgentSession {
    * acknowledgement cannot prove delivery. Owner answers then wait for the turn to end.
    */
   readonly ambiguousSteerAcknowledgement?: boolean;
+  /**
+   * Set when the session can say what became of an accepted steer: see `steer_settled`. Without
+   * it an accepted steer proves only that the provider's adapter took the message, not that the
+   * model read it.
+   */
+  readonly reportsSteerSettlement?: boolean;
   usageSession?(): AgentUsageSession | null;
   readonly provider: AgentProvider;
   readonly id: string | null;
@@ -1114,6 +1151,12 @@ export interface AgentSession {
    * itself. The thread stays one brought in from a folder, so files are still never rewound.
    */
   liftImportHold?(lifted: ImportHoldLifted): void;
+  /**
+   * Turns the check for deletes in Bypass mode off (the owner's mark) or on (null). The session
+   * holds it only in memory and only from this call, never from its configuration. Absent for a
+   * provider without that check.
+   */
+  setDeleteCheckOff?(mark: DeleteCheckOff | null): Promise<void>;
   revertConversation?(input: { messageId: string }): Promise<void>;
   revertFiles?(input: { messageId: string }): Promise<void>;
   revertBoth?(input: { messageId: string }): Promise<void>;

@@ -143,6 +143,26 @@ describe("Codex app-server transport", () => {
     }
   });
 
+  test("a child that closed its input but keeps running fails its requests and is stopped", async () => {
+    const child = spawn(process.execPath, [
+      "-e",
+      `require("node:fs").closeSync(0); console.log("closed"); setInterval(() => {}, 1000);`,
+    ]);
+    try {
+      const client = new CodexAppServerClient(child, createTestLogger());
+      const ended = new Promise<Error>((resolve) =>
+        client.setUnexpectedTerminationHandler(resolve),
+      );
+      const exited = once(child, "exit");
+      await once(child.stdout, "data");
+      await expect(client.request("model/list", {})).rejects.toThrow("stopped reading requests");
+      expect((await ended).message).toContain("stopped reading requests");
+      await exited;
+    } finally {
+      child.kill("SIGKILL");
+    }
+  });
+
   test("dispose rejects until the child has actually exited", async () => {
     vi.useFakeTimers();
     const child = createCodexAppServerChildProcess();

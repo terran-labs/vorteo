@@ -8,6 +8,7 @@ import type {
   NodeExecutionProfile,
   NodePairingOffer,
   NodeSummary,
+  ShellStart,
 } from "@getpaseo/protocol/nodes";
 import { AdaptiveRenameModal } from "@/components/rename-modal";
 import { SettingsCard, SettingsGroup } from "@/components/settings";
@@ -15,6 +16,7 @@ import { Button } from "@/components/ui/button";
 import { EditingTextInput } from "@/components/ui/text-input";
 import { useHostRuntimeClient } from "@/runtime/host-runtime";
 import { settingsStyles } from "@/styles/settings";
+import { describeNodeHostUpdate } from "./node-host-update";
 import { describeNodeUpdateProblem } from "./node-update-errors";
 import { pruneAttachedNodes, removeAttachedNode } from "@/task-environments/attached-nodes-store";
 import { confirmDialog } from "@/utils/confirm-dialog";
@@ -79,8 +81,38 @@ function formatTelemetry(node: NodeSummary): string {
       parts.push(`${node.telemetry.activeJobs} active / ${node.telemetry.queuedJobs} queued`);
     }
   }
+  if (node.shellStart && !node.shellStart.timedOut) parts.push(formatShellStart(node.shellStart));
   if (node.draining) parts.push("DRAINING");
   return parts.join(" · ");
+}
+
+function formatShellStart({ shell, startMs }: ShellStart): string {
+  return `${shell} opens in ${(startMs / 1000).toFixed(2)} s`;
+}
+
+/** What the node says about its own computer that the owner should fix there. */
+function NodeWarnings({ node }: { node: NodeSummary }) {
+  return [node.tailscaleWarning, node.shellStart?.warning].map((warning) =>
+    warning ? (
+      <Text key={warning} style={styles.warnText}>
+        {warning}
+      </Text>
+    ) : null,
+  );
+}
+
+/** The Host's own shell, which every agent command on the Host opens. */
+function HostShellStart({ shellStart }: { shellStart: ShellStart | null }) {
+  if (!shellStart) return null;
+  return (
+    <View style={styles.hostShell} testID="settings-nodes-host-shell">
+      {shellStart.warning ? (
+        <Text style={styles.warnText}>On this Host: {shellStart.warning}</Text>
+      ) : (
+        <Text style={settingsStyles.rowHint}>On this Host, {formatShellStart(shellStart)}</Text>
+      )}
+    </View>
+  );
 }
 
 function parseLinkPayload(raw: string): {
@@ -393,8 +425,16 @@ function RegisterNodePanel({
   );
 }
 
-function NodeUpdateFailure({ raw, title }: { raw: string; title: string }) {
-  const problem = describeNodeUpdateProblem(raw);
+function NodeUpdateFailure({
+  raw,
+  title,
+  version,
+}: {
+  raw: string;
+  title: string;
+  version: string | undefined;
+}) {
+  const problem = describeNodeUpdateProblem(raw, version);
   if (!problem) {
     return (
       <Text style={styles.warnText} selectable>
@@ -419,20 +459,63 @@ function NodeUpdateFailure({ raw, title }: { raw: string; title: string }) {
 
 function NodeUpdateFailures({
   requestFailure,
+  hostUpdate,
   lastError,
 }: {
   requestFailure: string | null;
+  hostUpdate: NodeSummary["hostUpdate"];
   lastError: string | undefined;
 }) {
+  // The owner's own press is newer than the last automatic attempt.
+  const refusal = requestFailure ?? hostUpdate?.error;
   return (
     <>
-      {requestFailure ? (
-        <NodeUpdateFailure raw={requestFailure} title="Could not update this node" />
+      {refusal ? (
+        <NodeUpdateFailure
+          raw={refusal}
+          title="Could not update this node"
+          version={hostUpdate?.version}
+        />
       ) : null}
-      {lastError && lastError !== requestFailure ? (
-        <NodeUpdateFailure raw={lastError} title="The last update did not finish" />
+      {lastError && lastError !== refusal ? (
+        <NodeUpdateFailure
+          raw={lastError}
+          title="The last update did not finish"
+          version={hostUpdate?.version}
+        />
       ) : null}
     </>
+  );
+}
+
+/** An update drains the node by itself and ends that by itself, so there is nothing to resume. */
+function NodeDrainButton({
+  draining,
+  updating,
+  onPress,
+}: {
+  draining: boolean;
+  updating: boolean;
+  onPress: () => void;
+}) {
+  return (
+    <Button size="sm" variant="ghost" onPress={onPress} disabled={updating}>
+      {draining && !updating ? "Resume" : "Drain"}
+    </Button>
+  );
+}
+
+function NodeHostUpdateLine({ node }: { node: NodeSummary }) {
+  const text = describeNodeHostUpdate(node);
+  if (!text) return null;
+  return (
+    <Text
+      style={settingsStyles.rowHint}
+      selectable
+      testID={`settings-node-host-update-${node.nodeId}`}
+    >
+      {text}
+    </Text>
   );
 }
 
@@ -497,11 +580,14 @@ function NodeListItem({
         <Text style={styles.subHint}>
           {node.endpoint} · Audit seq #{node.auditHeadSeq} · FP {node.fingerprint.slice(0, 12)}
         </Text>
+        <NodeHostUpdateLine node={node} />
         {updateNotice ? <Text style={styles.pairHint}>{updateNotice}</Text> : null}
-        <NodeUpdateFailures requestFailure={updateFailure} lastError={node.updateError} />
-        {node.tailscaleWarning ? (
-          <Text style={styles.warnText}>{node.tailscaleWarning}</Text>
-        ) : null}
+        <NodeUpdateFailures
+          requestFailure={updateFailure}
+          hostUpdate={node.hostUpdate}
+          lastError={node.updateError}
+        />
+        <NodeWarnings node={node} />
         {node.error ? <Text style={styles.errorText}>{node.error}</Text> : null}
       </View>
       <View style={styles.rowActions}>
@@ -520,9 +606,7 @@ function NodeListItem({
         <Button size="sm" variant="ghost" onPress={handleAudit}>
           {auditOpen ? "Hide audit" : "Audit"}
         </Button>
-        <Button size="sm" variant="ghost" onPress={handleDrain}>
-          {node.draining ? "Resume" : "Drain"}
-        </Button>
+        <NodeDrainButton draining={node.draining} updating={isUpdating} onPress={handleDrain} />
         <Button
           size="sm"
           variant="ghost"
@@ -586,6 +670,7 @@ export function ExecutionNodesSection({
 }) {
   const client = useHostRuntimeClient(serverId ?? "");
   const [nodes, setNodes] = useState<NodeSummary[]>([]);
+  const [hostShellStart, setHostShellStart] = useState<ShellStart | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [supported, setSupported] = useState(true);
@@ -624,6 +709,7 @@ export function ExecutionNodesSection({
     auditRequestIdRef.current += 1;
 
     setNodes([]);
+    setHostShellStart(null);
     setLoading(false);
     setError(null);
     setSupported(true);
@@ -653,10 +739,12 @@ export function ExecutionNodesSection({
       setLoading(true);
       setError(null);
       try {
-        const list = refresh ? await client.refreshNodes() : await client.listNodes();
+        if (refresh) await client.refreshNodes();
+        const { nodes: list, hostTelemetry } = await client.listNodesSnapshot();
         if (serverEpochRef.current !== epoch || loadRequestIdRef.current !== requestId) return;
         setSupported(true);
         setNodes(list);
+        setHostShellStart(hostTelemetry?.shellStart ?? null);
         pruneAttachedNodes(
           serverId,
           list.map((n) => n.nodeId),
@@ -927,6 +1015,8 @@ export function ExecutionNodesSection({
         </Text>
       ) : null}
 
+      <HostShellStart shellStart={hostShellStart} />
+
       {pairingOffer && showRegister ? (
         <RegisterNodePanel
           pairingOffer={pairingOffer}
@@ -998,6 +1088,9 @@ const styles = StyleSheet.create((theme) => ({
   },
   nodeMeta: {
     gap: 2,
+  },
+  hostShell: {
+    padding: theme.spacing[3],
   },
   nodeTitle: {
     fontSize: theme.fontSize.sm,

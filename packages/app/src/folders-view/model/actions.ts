@@ -15,6 +15,7 @@ import {
   type TreePatch,
   type TreeState,
 } from "./tree-wire";
+import { folderPlaceChanges, folderPlacesOf } from "./folder-places";
 import {
   entryAtSpot,
   firstSortedThread,
@@ -125,6 +126,11 @@ export interface FolderSidebarActions {
    * accepts (a blank daemon id, or a path that is blank, too long or holds a NUL).
    */
   setFolderPlace: (folderId: string, place: SidebarFolderPlace | null) => boolean;
+  /**
+   * Sets or clears a folder's directory on each machine named, in one edit. Only for a Host that
+   * stores one for each machine.
+   */
+  setFolderPlaces: (folderId: string, changes: Record<string, string | null>) => boolean;
 }
 
 /** What the actions need from the app. The hooks that supply it live with the stores. */
@@ -575,13 +581,29 @@ export function setFolderPlacePatch(
   place: SidebarFolderPlace | null,
 ): TreePatch | null {
   if (!tree.treeFolders[folderId]) return null;
-  if (place === null)
-    return tree.folderPlaces[folderId] ? { folderPlaces: { [folderId]: null } } : null;
-  const parsed = SidebarFolderPlaceSchema.safeParse(place);
-  if (!parsed.success) return null;
-  const { serverId, path } = parsed.data;
-  if (serverId.trim() === "" || path.trim() === "" || path.includes("\0")) return null;
-  return { folderPlaces: { [folderId]: parsed.data } };
+  if (place === null) {
+    const all = folderPlacesOf(tree, folderId).map(({ serverId }) => [serverId, null] as const);
+    return folderPlaceChanges(tree, folderId, Object.fromEntries(all));
+  }
+  return isStorablePlace(place) ? { folderPlaces: { [folderId]: place } } : null;
+}
+
+function isStorablePlace(place: SidebarFolderPlace): boolean {
+  if (!SidebarFolderPlaceSchema.safeParse(place).success) return false;
+  const { serverId, path } = place;
+  return serverId.trim() !== "" && path.trim() !== "" && !path.includes("\0");
+}
+
+/** `setFolderPlacePatch` for several machines at once; one bad place refuses the whole edit. */
+export function setFolderPlacesPatch(
+  tree: TreeState,
+  folderId: string,
+  changes: Readonly<Record<string, string | null>>,
+): TreePatch | null {
+  if (!tree.treeFolders[folderId]) return null;
+  for (const [serverId, path] of Object.entries(changes))
+    if (path !== null && !isStorablePlace({ serverId, path })) return null;
+  return folderPlaceChanges(tree, folderId, changes);
 }
 
 /** Saved lists by container; a patch may empty one with null. */
@@ -766,5 +788,7 @@ export function createFolderSidebarActions(ports: FolderSidebarPorts): FolderSid
     setFolderPinned: (input) => commit(setFolderPinnedPatch(ports.tree(), input)),
     setFolderCollapsed: (input) => commit(setFolderCollapsedPatch(ports.tree(), input)),
     setFolderPlace: (folderId, place) => commit(setFolderPlacePatch(ports.tree(), folderId, place)),
+    setFolderPlaces: (folderId, changes) =>
+      commit(setFolderPlacesPatch(ports.tree(), folderId, changes)),
   };
 }

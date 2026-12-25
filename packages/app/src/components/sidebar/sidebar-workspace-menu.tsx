@@ -92,6 +92,7 @@ import {
   WORKSPACE_LABEL_PAGE_ID,
   type WorkspaceLabelTarget,
 } from "@/workspace-labels/picker";
+import { useWorkspaceNamedState } from "@/workspace-status/use-workspace-status-state";
 
 const foregroundMutedColorMapping = (theme: Theme) => ({
   color: theme.colors.foregroundMuted,
@@ -833,8 +834,9 @@ export function SidebarWorkspaceContextMenu({
       })
     : null;
   const accessibleService = serviceSummary ?? selectWorkspaceServiceSummary(workspace.scripts);
+  const namedState = useWorkspaceNamedState(workspace);
   const rowAccessibilityLabel = resolveSidebarWorkspaceAccessibilityLabel({
-    workspace,
+    workspace: { ...workspace, statusBucket: namedState },
     workspaceTitleSource,
     leadingProjectName,
     hostBadgeLabel: hostBadgeLabel ?? (hiddenHost ? t("sidebar.display.show.host") : null),

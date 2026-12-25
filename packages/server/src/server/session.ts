@@ -53,6 +53,7 @@ import {
   signOutGenericAccount,
 } from "../services/provider-login/removal.js";
 import { QueueStoreError } from "./message-queue/store.js";
+import { answeredQuestionId } from "./agent/questions/model.js";
 import type { MessageQueueService } from "./message-queue/service.js";
 import type { QueueOperation } from "@getpaseo/protocol/message-queue";
 import { setAgentGoalWithContext } from "./agent/agent-goal.js";
@@ -183,6 +184,7 @@ import {
   ensureUnarchivedAgentLoaded,
   loadTimelineHistory,
 } from "./agent/agent-loading.js";
+import { withAnswerDelivery } from "./agent/questions/model.js";
 import {
   sendPromptToAgent,
   waitForAgentRunStartWithTimeout,
@@ -324,7 +326,11 @@ import {
 import { moveAgentCommand } from "./agent/move/command.js";
 import { AgentMoveRefusal } from "./agent/move/refusal.js";
 import { AgentAttachRefusal } from "./agent/agent-attach-refusal.js";
-import { projectAgentSnapshotSummary, toAgentPayload } from "./agent/agent-projections.js";
+import {
+  projectAgentSnapshotSummary,
+  storedStopFacts,
+  toAgentPayload,
+} from "./agent/agent-projections.js";
 import { assertPluginTimelineDataSize } from "./agent/agent-timeline-content.js";
 import { parsePluginClientId } from "./plugins/plugin-session-identity.js";
 import { buildAgentForkContextAttachment } from "./agent/activity-curator.js";
@@ -2881,6 +2887,16 @@ export class Session {
     if (this.messageQueue && typeof this.messageQueue.queuedCountSync === "function") {
       payload.queuedMessageCount = this.messageQueue.queuedCountSync(payload.id);
     }
+    if (payload.questions)
+      payload.questions = withAnswerDelivery(payload.questions, {
+        status: payload.status,
+        archived: Boolean(payload.archivedAt),
+        // A thread paused with its team is held by quotaPausedAt alone.
+        usageLimited: Boolean(
+          payload.quotaPausedAt || (payload.usageLimitHold && !payload.usageLimitHold.releasedAt),
+        ),
+        queue: this.messageQueue?.queuedAnswersSync?.(payload.id) ?? null,
+      });
     if (typeof this.agentManager.countActiveProviderSubagents === "function") {
       const activeCount = this.agentManager.countActiveProviderSubagents(payload.id);
       payload.activeProviderSubagentCount = activeCount;
@@ -2898,6 +2914,10 @@ export class Session {
     const storedRecord = await this.agentStorage.get(payload.id);
     payload.title = storedRecord?.title ?? null;
     payload.archivedAt = storedRecord?.archivedAt ?? null;
+    Object.assign(
+      payload,
+      storedStopFacts(storedRecord, Boolean(payload.activeTurn) || payload.status === "running"),
+    );
     const mismatched = this.computeMismatchedNodeIds(
       payload.attachedNodeIds,
       liveFingerprints ?? storedRecord?.config?.attachedNodeFingerprints,
@@ -4261,6 +4281,8 @@ export class Session {
         return this.handleAgentForkContextRequest(msg);
       case "agent.import.lift_hold.request":
         return this.handleImportLiftHoldRequest(msg);
+      case "agent.delete_check.set.request":
+        return this.handleDeleteCheckSetRequest(msg);
       case "agent.import.host_source.find_conversations.request":
         return this.handleHostSourceFindRequest(msg);
       case "agent.import.host_source.import_conversations.request":
@@ -9067,6 +9089,7 @@ export class Session {
         await this.updateQueueSubscription(msg.agentId, msg.subscribed);
       }
       const fromOwnerApp = this.isOwnerApp(this.delivery.currentSource);
+      this.assertMayDeleteQueuedAnswer(msg);
       const snapshot =
         msg.type === "agent.queue.mutate.request"
           ? await this.messageQueue.mutate(msg.agentId, msg.operation, {
@@ -9107,6 +9130,21 @@ export class Session {
         },
       });
     }
+  }
+
+  /**
+   * Deleting a queued answer reopens its question and clears the owner's saved answer, so it
+   * needs what answering needs: agent bridges, tools and hubs share the daemon credential but
+   * never speak for the owner.
+   */
+  private assertMayDeleteQueuedAnswer(msg: { type: string; operation?: QueueOperation }): void {
+    const operation = msg.type === "agent.queue.mutate.request" ? msg.operation : undefined;
+    if (operation?.kind !== "delete" || !answeredQuestionId(operation.messageId)) return;
+    if (isOwnerAppClient(this.currentClientType())) return;
+    throw new QueueStoreError(
+      "delivery_conflict",
+      "Only the owner's app can delete a queued answer to a question.",
+    );
   }
 
   private async readControlChecklist(agentId: string) {
@@ -10093,6 +10131,43 @@ export class Session {
     }
     try {
       await this.agentManager.liftImportHold(msg.agentId, { acknowledged: true });
+      reply(true, null, null);
+    } catch (error) {
+      reply(false, "failed", getErrorMessage(error));
+    }
+  }
+
+  /**
+   * The owner turns a thread's delete check off or on. Only the owner's own app may, either way: the check
+   * runs before anything else, so an agent's tools, the command line, a linked host or a session
+   * without the password learns nothing about the thread and changes nothing.
+   */
+  private async handleDeleteCheckSetRequest(
+    msg: Extract<SessionInboundMessage, { type: "agent.delete_check.set.request" }>,
+  ): Promise<void> {
+    const { agentId, requestId, off } = msg;
+    const reply = (accepted: boolean, code: string | null, error: string | null): void => {
+      this.delivery.reply({
+        type: "agent.delete_check.set.response",
+        payload: { requestId, agentId, accepted, code, error },
+      });
+    };
+    if (!this.isOwnerApp(this.delivery.currentSource)) {
+      this.sessionLogger.warn({ agentId, off }, "Refused a change of a thread's delete check");
+      reply(false, "owner_only", "Only your own app, signed in directly, can change this.");
+      return;
+    }
+    if (off && msg.acknowledged !== true) {
+      reply(false, "needs_acknowledgement", "Confirm this in the app first.");
+      return;
+    }
+    try {
+      await ensureUnarchivedAgentLoaded(agentId, {
+        agentManager: this.agentManager,
+        agentStorage: this.agentStorage,
+        logger: this.sessionLogger,
+      });
+      await this.agentManager.setDeleteCheck(agentId, { off });
       reply(true, null, null);
     } catch (error) {
       reply(false, "failed", getErrorMessage(error));
@@ -11351,6 +11426,8 @@ export class Session {
           },
           syncEnabled: Boolean(request.sync),
           projection: request.projection ?? "full",
+          waitingAnswers: () =>
+            this.supportsForSource(CLIENT_CAPS.waitingQuestionAnswers, owner.source),
           emit: (message) => {
             if (message.type === "agent_update") owner.emit(message);
           },
@@ -11378,7 +11455,9 @@ export class Session {
               ...rawPayload,
               entries: rawPayload.entries.map((entry) => ({
                 ...entry,
-                agent: projectAgentSnapshotSummary(entry.agent),
+                agent: projectAgentSnapshotSummary(entry.agent, {
+                  waitingAnswers: this.supports(CLIENT_CAPS.waitingQuestionAnswers),
+                }),
               })),
             }
           : rawPayload;

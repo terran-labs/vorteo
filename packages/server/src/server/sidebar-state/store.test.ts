@@ -645,6 +645,7 @@ const SIDEBAR_KEYS_BEFORE_FOLDER_TREE = new Set([
 ]);
 const FOLDER_TREE_KEYS = [
   "folderPlaces",
+  "folderPlacesByServer",
   "startingPlaces",
   "folderForward",
   "treeFolders",
@@ -677,6 +678,7 @@ test("the startup clean-up keeps every folder-tree key as stored", async () => {
       "p:app": { serverId, path: "/projects/app" },
       fld_gone: { serverId, path: "/projects/gone" },
     },
+    folderPlacesByServer: { "p:app": { srv_other: { path: "/work/app" } } },
     startingPlaces: { [serverId]: { path: "/projects" }, srv_other: { path: "/work" } },
     folderForward: { fld_old: "p:app", fld_older: null },
     treeFolders: {

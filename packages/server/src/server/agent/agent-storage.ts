@@ -20,6 +20,8 @@ import {
   answerQuestion,
   escalateQuestion,
   markAnswerDelivered,
+  reopenUndeliveredAnswer,
+  markOwnerReminded,
   markDefaultNotice,
   mutateQuestions,
   QuestionError,
@@ -144,6 +146,9 @@ const SERIALIZABLE_CONFIG_SCHEMA = z
       .optional(),
     importHoldLifted: z
       .object({ since: z.string(), at: z.string(), origin: IMPORT_ORIGIN_SCHEMA.optional() })
+      .optional(),
+    deleteCheckOff: z
+      .object({ threadId: z.string(), at: z.string(), ended: z.boolean().optional() })
       .optional(),
     factoryReviewHead: z
       .string()
@@ -271,7 +276,30 @@ const STORED_AGENT_SCHEMA = z.object({
   // The creating agent, set by the daemon at creation. Absent for a thread nobody created and
   // for threads created before it existed; their approvals go to the owner.
   createdByAgentId: z.string().nullable().optional(),
+  // What the thread list says about this thread's latest stop. Only updateStopFacts writes
+  // them; every other write keeps the stored values.
+  // `stopSeenByParentId` names the starter the two times are about; they count only while it is
+  // still the thread's parent, so a detached or re-parented thread needs no clean-up.
+  stopSeenByParentId: z.string().optional(),
+  stopSeenByParentAt: z.string().optional(),
+  stopHandledByParentAt: z.string().optional(),
+  resultSummary: z.string().optional(),
+  // The thread's `updatedAt` when it last left a stop: a turn began, a start failed, or its
+  // conversation was rewound. A report describing an older state is about an earlier stop.
+  // Never sent to clients.
+  stopFactsResetAt: z.string().optional(),
 });
+
+const STOP_FACT_KEYS = [
+  "stopSeenByParentId",
+  "stopSeenByParentAt",
+  "stopHandledByParentAt",
+  "resultSummary",
+  "stopFactsResetAt",
+] as const;
+
+/** A thread's stop facts; a null value clears the stored one. */
+export type StopFactsPatch = Partial<Record<(typeof STOP_FACT_KEYS)[number], string | null>>;
 
 export type SerializableAgentConfig = Pick<
   AgentSessionConfig,
@@ -302,6 +330,7 @@ export type SerializableAgentConfig = Pick<
   | "hostExcluded"
   | "importHold"
   | "importHoldLifted"
+  | "deleteCheckOff"
 >;
 
 export type StoredAgentRecord = z.infer<typeof STORED_AGENT_SCHEMA>;
@@ -692,6 +721,40 @@ export class AgentStorage {
 
   private queueRecordWrite(record: StoredAgentRecord): Promise<void> {
     return this.queueRecordMutation(record.id, () => record);
+  }
+
+  /**
+   * Changes what the thread list says about a thread's latest stop, in the thread's write queue so
+   * a snapshot save cannot undo it. `change` sees the stored record and returns the fields to set
+   * or clear, or null to leave it alone. Resolves to the saved record, or null when nothing changed.
+   */
+  async updateStopFacts(
+    agentId: string,
+    change: (record: StoredAgentRecord) => StopFactsPatch | null,
+  ): Promise<StoredAgentRecord | null> {
+    await this.load();
+    let saved: StoredAgentRecord | null = null;
+    await this.queueRecordMutation(
+      agentId,
+      (record) => {
+        const patch = record && change(record);
+        if (!record || !patch) return null;
+        const next = { ...record };
+        let changed = false;
+        for (const key of STOP_FACT_KEYS) {
+          const value = patch[key];
+          if (value === undefined || (value ?? undefined) === record[key]) continue;
+          if (value === null) delete next[key];
+          else next[key] = value;
+          changed = true;
+        }
+        if (!changed) return null;
+        saved = next;
+        return next;
+      },
+      { stopFactsWrite: true },
+    );
+    return saved;
   }
 
   async setProviderLimitReviewAt(agentId: string, at: string | undefined): Promise<void> {
@@ -1228,6 +1291,59 @@ export class AgentStorage {
     );
     if (committed === null) throw new LeadLaunchError("not_found", "Launch record not found.");
     return structuredClone(committed);
+  }
+
+  /** Null when the question is not waiting on the removed answer; see the model function. */
+  async reopenUndeliveredAnswer(
+    agentId: string,
+    questionId: string,
+    removedAt: string,
+  ): Promise<AgentQuestion[] | null> {
+    await this.load();
+    let committed: AgentQuestion[] | null = null;
+    await this.queueRecordMutation(
+      agentId,
+      (record) => {
+        if (!record) return null;
+        committed = reopenUndeliveredAnswer(
+          record.questions ?? [],
+          questionId,
+          removedAt,
+          new Date().toISOString(),
+        );
+        return committed ? { ...record, questions: committed } : null;
+      },
+      { questionsWrite: true },
+    );
+    return committed === null ? null : structuredClone(committed);
+  }
+
+  /**
+   * Marks a question as reminded if the owner is due its one reminder, and returns it; null when
+   * the thread is archived or the question is not due. The mark is saved before anything is sent,
+   * so a restart can lose a reminder but never repeat one.
+   */
+  async claimQuestionReminder(
+    agentId: string,
+    questionId: string,
+    now: number,
+    since: string,
+  ): Promise<AgentQuestion | null> {
+    await this.load();
+    let claimed: AgentQuestion | null = null;
+    await this.queueRecordMutation(
+      agentId,
+      (record) => {
+        if (!record || record.archivedAt) return null;
+        const questions = record.questions ?? [];
+        const marked = markOwnerReminded(questions, questionId, now, since);
+        if (marked === questions) return null;
+        claimed = marked.find((question) => question.id === questionId) ?? null;
+        return { ...record, questions: marked };
+      },
+      { questionsWrite: true },
+    );
+    return claimed ? structuredClone(claimed) : null;
   }
 
   async markAnswerDelivered(agentId: string, questionId: string): Promise<AgentQuestion[]> {
@@ -2000,6 +2116,7 @@ interface RecordMutationOptions {
   journalWrite?: boolean;
   questionsWrite?: boolean;
   blockedReviewWrite?: boolean;
+  stopFactsWrite?: boolean;
   manualStopWrite?: boolean;
   forwardedGovernanceWrite?: boolean;
   factoryRunnerWrite?: boolean;
@@ -2049,6 +2166,9 @@ function preserveOwnedRecordFields({ record, existing, options }: OwnedRecordFie
     record.providerLimitReviewAt = existing.providerLimitReviewAt;
     record.lastBlockedReviewAt = existing.lastBlockedReviewAt;
     record.blockedReviewCount = existing.blockedReviewCount;
+  }
+  if (!options.stopFactsWrite) {
+    for (const key of STOP_FACT_KEYS) record[key] = existing[key];
   }
 }
 

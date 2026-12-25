@@ -1,9 +1,15 @@
+import { flowBoard } from "./flow-board/ar";
+import { flowChat } from "./flow-chat/ar";
+import { graphFlows } from "./graph-flows/ar";
 import { previewStatus } from "./preview-status";
 import { en, type TranslationResources } from "./en";
 import { pluginSettings } from "./plugin-settings";
 
 export const ar: TranslationResources = {
   previewStatus: previewStatus.ar,
+  flowBoard,
+  flowChat,
+  graphFlows,
   projectFactory: {
     ...en.projectFactory,
     lean: {
@@ -314,6 +320,22 @@ export const ar: TranslationResources = {
       title: "وضع",
       searchPlaceholder: "أوضاع البحث...",
       selectWithValue: "حدد وضع الوكيل ({{value}})",
+    },
+    deleteCheck: {
+      bypass: "يشغّل الأوامر دون سؤال. لكنه يتوقف عند عمليات الحذف التي تبدو خطرة.",
+      label: "Bypass، دون فحص الحذف",
+      description:
+        "يشغّل كل أمر دون سؤال، حتى الأوامر التي تحذف مجلدات كاملة، بما فيها مجلدك الرئيسي.",
+      disconnected: "هذا المضيف غير متصل. أعد المحاولة عند اتصاله.",
+      confirm: {
+        title: "هل تريد إيقاف فحص الحذف؟",
+        risk: "ستشغّل هذه المحادثة كل أمر دون سؤال. يشمل ذلك الأوامر التي تحذف مجلدات كاملة، بما فيها مجلدك الرئيسي. قد لا يمكن استعادة ما يُحذف.",
+        questions: "الأسئلة والموافقات على الخطط والأوامر التي ضبطتها على السؤال دائمًا تظل تصل إليك.",
+        scope: "يسري التغيير على هذه المحادثة فقط. الوكلاء الذين تبدؤهم يستخدمون وضع Bypass العادي.",
+        until:
+          "يبقى الفحص متوقفًا، حتى بعد إعادة التشغيل، إلى أن تغيّر وضع هذه المحادثة أو ملفها الشخصي أو مزوّدها.",
+        action: "إيقاف فحص الحذف",
+      },
     },
     hints: {
       thinking: "وضع التفكير",
@@ -1832,6 +1854,8 @@ export const ar: TranslationResources = {
     statusGroupAccessibility: "مجموعة {{label}}",
     statusBucket: {
       unfinished: "غير مكتمل",
+      stalled: "متوقف بلا نشاط",
+      failedSeen: "فشل، تم الإبلاغ عنه",
       needsInput: "تحتاج إدخالاً",
       failed: "فشل",
       readyToReview: "جاهزة للمراجعة",
@@ -4102,13 +4126,13 @@ export const ar: TranslationResources = {
           "هذا المشروع مخصص لتطوير تثبيت Vorteo هذا. يعتمد على النسخة المصدرية التي بُني منها التثبيت، ويحتوي أيضًا على مساحات عمل الصيانة التي يديرها البرنامج الخفي، مثل Vorteo :: Mechanic. يعيد البرنامج الخفي إنشاءه ويعتمد عليه، لذا لا يمكن إزالته أو إعادة تسميته.",
       },
       readFailures: {
-        invalidTitle: "تعذر تحليل paseo.json",
+        invalidTitle: "تعذر تحليل {{file}}",
         invalidDescription: "قم بإصلاح الملف على القرص، ثم أعد تحميله.",
         missingTitle: "هذا المضيف ليس لديه هذا المشروع",
         missingSingleHost: "المضيف المحدد ليس لديه سجل لهذا المشروع.",
-        transportTitle: "تعذر تحميل paseo.json",
+        transportTitle: "تعذر تحميل {{file}}",
         transportFallback: "المضيف لم يستجب.",
-        failedTitle: "تعذر تحميل paseo.json",
+        failedTitle: "تعذر تحميل {{file}}",
         failedDescription: "أعد التحميل للمحاولة مرة أخرى.",
       },
       worktree: {
@@ -4118,7 +4142,7 @@ export const ar: TranslationResources = {
         docsTooltip: "راجع المستندات لمزيد من التفاصيل ومتغيرات البيئة المتاحة لهذه الأوامر",
         setup: "يثبت",
         setupAccessibility: "أوامر إعداد شجرة العمل",
-        uncommittedTitle: "ثبّت تغييرات paseo.json",
+        uncommittedTitle: "ثبّت تغييرات {{file}}",
         uncommittedDescription:
           "تستخدم أشجار العمل الجديدة نص الإعداد البرمجي من الفرع الأساسي الذي تحدده.",
         teardown: "هدم",
@@ -4162,8 +4186,8 @@ export const ar: TranslationResources = {
       },
       writeFailures: {
         staleTitle: "تم تغيير التكوين على القرص",
-        staleDescription: "أعد التحميل لجلب أحدث ملف paseo.json قبل الحفظ.",
-        failedTitle: "تعذر حفظ paseo.json",
+        staleDescription: "أعد التحميل لجلب أحدث ملف {{file}} قبل الحفظ.",
+        failedTitle: "تعذر حفظ {{file}}",
         failedDescription: "حاول مرة أخرى، أو أعد تحميل الإصدار الأحدث من القرص.",
       },
       actions: {

@@ -1,5 +1,6 @@
 import AsyncStorage from "@/storage/app-storage";
 import {
+  useCallback,
   createContext,
   type ReactNode,
   useContext,
@@ -16,7 +17,7 @@ import {
   DismissedCalloutKeysSchema,
   dismissSidebarCallout,
   loadDismissedCalloutKeys,
-  selectActiveSidebarCallout,
+  selectVisibleSidebarCallouts,
   serializeDismissedCalloutKeys,
   showSidebarCallout,
   type SidebarCalloutEntry,
@@ -24,6 +25,8 @@ import {
   type SidebarCalloutState,
   unregisterSidebarCallout,
 } from "./sidebar-callout-state";
+import { i18n } from "@/i18n/i18next";
+import { usePublishPromptRow, type PromptRow } from "@/open-questions/prompt-rows";
 import { readValidatedJson } from "@/storage/validated-storage";
 
 export type { SidebarCalloutOptions } from "./sidebar-callout-state";
@@ -37,7 +40,7 @@ export interface SidebarCalloutsApi {
 const DISMISSED_CALLOUTS_STORAGE_KEY = "@paseo:sidebar-callout-dismissals";
 
 const SidebarCalloutApiContext = createContext<SidebarCalloutsApi | null>(null);
-const SidebarCalloutStateContext = createContext<SidebarCalloutEntry | null>(null);
+const SidebarCalloutStateContext = createContext<readonly SidebarCalloutEntry[]>([]);
 
 function persistDismissedCalloutKeys(keys: ReadonlySet<string>): void {
   void AsyncStorage.setItem(
@@ -113,11 +116,11 @@ export function SidebarCalloutProvider({ children }: { children: ReactNode }) {
   });
 
   const api = useMemo<SidebarCalloutsApi>(() => ({ show, dismiss, clear }), [clear, dismiss, show]);
-  const activeCallout = useMemo(() => selectActiveSidebarCallout(state), [state]);
+  const visibleCallouts = useMemo(() => selectVisibleSidebarCallouts(state), [state]);
 
   return (
     <SidebarCalloutApiContext.Provider value={api}>
-      <SidebarCalloutStateContext.Provider value={activeCallout}>
+      <SidebarCalloutStateContext.Provider value={visibleCallouts}>
         {children}
       </SidebarCalloutStateContext.Provider>
     </SidebarCalloutApiContext.Provider>
@@ -133,7 +136,72 @@ export function useSidebarCallouts(): SidebarCalloutsApi {
 }
 
 export function useActiveSidebarCallout(): SidebarCalloutEntry | null {
-  return useContext(SidebarCalloutStateContext);
+  return useContext(SidebarCalloutStateContext)[0] ?? null;
+}
+
+/** Lists every callout in Questions, where each can be opened, dismissed or postponed. */
+export function SidebarCalloutPrompts() {
+  const callouts = useContext(SidebarCalloutStateContext);
+  return callouts.map((callout) => <SidebarCalloutPrompt key={callout.id} callout={callout} />);
+}
+
+/**
+ * Its card in the full view, which closes before a button acts. A phone's sheet draws outside
+ * this provider, so what the card needs is passed in rather than read from context.
+ */
+function SidebarCalloutCard({
+  callout,
+  dismiss,
+  onLeave,
+}: {
+  callout: SidebarCalloutEntry;
+  dismiss: SidebarCalloutsApi["dismiss"];
+  onLeave: () => void;
+}) {
+  const onDismiss = useCallback(() => dismiss(callout.id), [callout.id, dismiss]);
+  const actions = useMemo(
+    () =>
+      callout.actions?.map((action) => ({
+        ...action,
+        onPress: () => {
+          onLeave();
+          action.onPress();
+        },
+      })),
+    [callout.actions, onLeave],
+  );
+  return (
+    <SidebarCallout
+      title={callout.title}
+      description={callout.description}
+      icon={callout.icon}
+      variant={callout.variant}
+      showTopBorder={false}
+      actions={actions}
+      onDismiss={callout.dismissible === false ? undefined : onDismiss}
+      testID={callout.testID}
+    />
+  );
+}
+
+function SidebarCalloutPrompt({ callout }: { callout: SidebarCalloutEntry }) {
+  const { dismiss } = useSidebarCallouts();
+  const row = useMemo<PromptRow>(() => {
+    const fault = callout.variant === "error";
+    return {
+      key: `prompt:${callout.id}`,
+      stamp: callout.dismissalKey ?? callout.id,
+      tag: i18n.t(
+        fault ? "sidebar.questions.prompts.faultTag" : "sidebar.questions.prompts.appTag",
+      ),
+      line: callout.line ?? callout.title,
+      fault,
+      counts: callout.counts,
+      card: (leave) => <SidebarCalloutCard callout={callout} dismiss={dismiss} onLeave={leave} />,
+    };
+  }, [callout, dismiss]);
+  usePublishPromptRow(row);
+  return null;
 }
 
 export function SidebarCalloutViewport() {

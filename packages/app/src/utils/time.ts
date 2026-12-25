@@ -131,6 +131,30 @@ export function formatTimeOfDay(date: Date): string {
 }
 
 /**
+ * When something started, for a narrow column of things that may share a name: the clock tells two
+ * of the same hour apart, which "2h" does not.
+ * - Same day: "3:00 PM"
+ * - The previous 6 calendar days: "Wed 3:00 PM"
+ * - Older: "14 May"
+ */
+export function describeStartTime(date: Date, now: Date = new Date()): RelativeTimeLabel {
+  const daysAgo = localCalendarDaysBetween(date, now);
+  if (daysAgo <= 0) return { label: formatTimeOfDay(date), resolution: "day" };
+  if (daysAgo < 7) {
+    const weekday = date.toLocaleDateString(undefined, { weekday: "short" });
+    return { label: `${weekday} ${formatTimeOfDay(date)}`, resolution: "day" };
+  }
+  const label = date.toLocaleDateString(undefined, { day: "numeric", month: "short" });
+  return { label, resolution: "static" };
+}
+
+/** The same start time in full, for a tooltip. See `formatMessageTimestamp`. */
+export function describeFullStartTime(date: Date, now: Date = new Date()): RelativeTimeLabel {
+  const { resolution } = describeStartTime(date, now);
+  return { label: formatMessageTimestamp(date, now), resolution };
+}
+
+/**
  * Format a chat-message timestamp for hover-revealed UI.
  * - Same day: "10:11 PM" or "22:11" depending on user preference
  * - The previous 6 calendar days: "Wednesday 10:11 PM"

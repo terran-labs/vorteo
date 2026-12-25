@@ -495,6 +495,7 @@ function renderContent({
       baseConfig={loadedConfig}
       revision={loadedRevision}
       hasUncommittedWorktreeSetupChanges={hasUncommittedWorktreeSetupChanges}
+      configFileName={configFileNameOf(readQuery.data)}
       repoRoot={selectedHost.repoRoot}
       queryKey={queryKey}
       client={client}
@@ -512,6 +513,15 @@ interface ReadFailureCalloutProps {
   kind: "transport" | ProjectConfigRpcError["code"];
   error: unknown;
   onReload: () => void;
+}
+
+/** A failed read does not say which of the two files it was. */
+const EITHER_CONFIG_FILE = "vorteo.json / paseo.json";
+/** The only file a daemon that does not name it knows. */
+const UNNAMED_CONFIG_FILE = "paseo.json";
+
+function configFileNameOf(data: ReadProjectConfigData | undefined): string {
+  return (data?.ok ? data.configFileName : undefined) ?? UNNAMED_CONFIG_FILE;
 }
 
 function ReadFailureCallout({ kind, error, onReload }: ReadFailureCalloutProps) {
@@ -540,7 +550,7 @@ function resolveReadFailureCopy(input: {
   if (input.kind === "invalid_project_config") {
     return {
       testID: "invalid-callout",
-      title: input.t("settings.project.readFailures.invalidTitle"),
+      title: input.t("settings.project.readFailures.invalidTitle", { file: EITHER_CONFIG_FILE }),
       description: input.t("settings.project.readFailures.invalidDescription"),
     };
   }
@@ -555,13 +565,13 @@ function resolveReadFailureCopy(input: {
     const detail = errorToDetail(input.error);
     return {
       testID: "read-transport-callout",
-      title: input.t("settings.project.readFailures.transportTitle"),
+      title: input.t("settings.project.readFailures.transportTitle", { file: EITHER_CONFIG_FILE }),
       description: detail ?? input.t("settings.project.readFailures.transportFallback"),
     };
   }
   return {
     testID: "read-failed-callout",
-    title: input.t("settings.project.readFailures.failedTitle"),
+    title: input.t("settings.project.readFailures.failedTitle", { file: EITHER_CONFIG_FILE }),
     description: input.t("settings.project.readFailures.failedDescription"),
   };
 }
@@ -576,6 +586,8 @@ interface ProjectConfigFormProps {
   baseConfig: PaseoConfigRaw;
   revision: PaseoConfigRevision | null;
   hasUncommittedWorktreeSetupChanges: boolean;
+  /** The settings file in use, named in the messages. */
+  configFileName: string;
   repoRoot: string;
   queryKey: readonly [string, string, string];
   client: DaemonClient;
@@ -587,6 +599,7 @@ function ProjectConfigForm({
   baseConfig,
   revision,
   hasUncommittedWorktreeSetupChanges,
+  configFileName,
   repoRoot,
   queryKey,
   client,
@@ -620,6 +633,7 @@ function ProjectConfigForm({
           revision: result.revision,
           requestId: "local-cache",
           repoRoot,
+          configFileName,
           ...(result.hasUncommittedWorktreeSetupChanges === undefined
             ? {}
             : {
@@ -808,7 +822,7 @@ function ProjectConfigForm({
             <Alert
               size="sm"
               variant="warning"
-              title={t("settings.project.worktree.uncommittedTitle")}
+              title={t("settings.project.worktree.uncommittedTitle", { file: configFileName })}
               description={t("settings.project.worktree.uncommittedDescription")}
             />
           ) : null}
@@ -885,7 +899,9 @@ function ProjectConfigForm({
             testID="stale-callout"
             variant="error"
             title={t("settings.project.writeFailures.staleTitle")}
-            description={t("settings.project.writeFailures.staleDescription")}
+            description={t("settings.project.writeFailures.staleDescription", {
+              file: configFileName,
+            })}
           >
             <Button testID="stale-callout-action-0" onPress={handleReload} variant="outline">
               {t("settings.project.actions.reload")}
@@ -900,7 +916,7 @@ function ProjectConfigForm({
             size="sm"
             testID="write-failed-callout"
             variant="error"
-            title={t("settings.project.writeFailures.failedTitle")}
+            title={t("settings.project.writeFailures.failedTitle", { file: configFileName })}
             description={t("settings.project.writeFailures.failedDescription")}
           >
             <Button testID="write-failed-callout-action-0" onPress={handleSave} variant="outline">

@@ -150,6 +150,7 @@ import { buildOpenProjectRoute, parseServerIdFromPathname } from "@/utils/host-r
 import { PluginCatalogSync } from "@/plugins";
 import { NotificationOpenRouter } from "@/notification-open/react";
 import { RequestedQuestionModal } from "@/open-questions/global-card";
+import { ModelReleaseNotices } from "@/agent-profiles/model-release-notices";
 import { ensureOsNotificationPermission } from "@/utils/os-notifications";
 
 polyfillCrypto();
@@ -936,6 +937,8 @@ function AppShell() {
         <OpenProjectListener />
         <AgentNavigationListener />
         <RequestedQuestionModal />
+        {/* Lists its prompts in Questions, which screens without the sidebar show too. */}
+        <ModelReleaseNotices />
         <AppWithSidebar>
           <WorkspaceRouteNavigationBridge />
           <OpenAtStartNote />

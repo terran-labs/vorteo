@@ -66,6 +66,11 @@ export interface HostedSessionPort {
    * an idle close; missing keeps the baseline checks. Explicit close and shutdown ignore it.
    */
   canStopRuntime?(): Promise<boolean>;
+  /**
+   * Optional: a worker is attaching, perhaps another one or an older one. Drops what only a worker
+   * may grant, before the worker can drive the session; it grants it again itself.
+   */
+  attaching?(): void;
   close(): Promise<void>;
 }
 
@@ -514,6 +519,7 @@ export async function startSessionHost(options: SessionHostOptions): Promise<Ses
         "Events this worker missed are no longer retained. Fall back to restart continuation.",
       );
     }
+    state.port.attaching?.();
     return {
       result: { provider: state.provider, lastSeq, snapshot: state.port.snapshot() },
       afterSeq,

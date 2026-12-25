@@ -20,7 +20,10 @@ import {
   useWorkspaceChecklistProgress,
 } from "@/task-checklist/workspace-progress";
 import { ReviewWaitIndicator } from "@/task-checklist/review-wait-indicator";
-import { useWorkspaceStatusState } from "@/workspace-status/use-workspace-status-state";
+import {
+  useWorkspaceNamedState,
+  useWorkspaceStatusState,
+} from "@/workspace-status/use-workspace-status-state";
 import type { SidebarStatusKeyState } from "@/utils/sidebar-agent-state";
 import { WorkspaceQueueCount } from "@/message-queue/workspace-queue-count";
 import { WorkspaceOpenQuestionCount } from "@/open-questions/workspace-count";
@@ -89,7 +92,12 @@ export {
 } from "./workspace-menu-reveal";
 
 /** Rows stay at full strength only when they want the owner's eye. */
-const ATTENTION_BUCKETS = new Set<SidebarStatusKeyState>(["needs_input", "attention", "failed"]);
+const ATTENTION_BUCKETS = new Set<SidebarStatusKeyState>([
+  "needs_input",
+  "attention",
+  "failed",
+  "stalled",
+]);
 
 /**
  * The sidebar's calm look: a row that is not open, not hovered and not asking for anything
@@ -295,7 +303,8 @@ export const SidebarWorkspaceRowContent = memo(function SidebarWorkspaceRowConte
   const installedEnvironment = useHasExecutionEnvironment(workspace.serverId);
   const width = useSidebarWidth();
   // Bright text and icons mean something to review, so hover never brightens a row.
-  const calm = isSidebarRowCalm({ selected, hovered: false, bucket: workspace.statusBucket });
+  const namedState = useWorkspaceNamedState(workspace);
+  const calm = isSidebarRowCalm({ selected, hovered: false, bucket: namedState });
   const layout = useSidebarWorkspaceBudget()?.layout;
   const titleWidth = layout?.titleWidth ?? 48;
   const titleGap = layout && inlineUnistylesStyle({ gap: layout.titleGap });

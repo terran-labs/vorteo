@@ -1,9 +1,15 @@
+import { flowBoard } from "./flow-board/ja";
+import { flowChat } from "./flow-chat/ja";
+import { graphFlows } from "./graph-flows/ja";
 import { previewStatus } from "./preview-status";
 import { en, type TranslationResources } from "./en";
 import { pluginSettings } from "./plugin-settings";
 
 export const ja: TranslationResources = {
   previewStatus: previewStatus.ja,
+  flowBoard,
+  flowChat,
+  graphFlows,
   projectFactory: {
     ...en.projectFactory,
     lean: {
@@ -293,6 +299,24 @@ export const ja: TranslationResources = {
       title: "モード",
       searchPlaceholder: "モードを検索...",
       selectWithValue: "エージェントモードを選択（{{value}}）",
+    },
+    deleteCheck: {
+      bypass: "確認せずにコマンドを実行します。危険に見える削除では止まります。",
+      label: "Bypass（削除チェックなし）",
+      description:
+        "すべてのコマンドを確認せずに実行します。フォルダ全体やホームフォルダを削除するコマンドも含みます。",
+      disconnected: "このホストは接続されていません。接続後にもう一度お試しください。",
+      confirm: {
+        title: "削除チェックをオフにしますか？",
+        risk: "このスレッドは、すべてのコマンドを確認せずに実行します。ホームフォルダを含め、フォルダ全体を削除するコマンドも含みます。削除したものは元に戻せないことがあります。",
+        questions:
+          "質問、計画の承認、常に確認するよう設定したコマンドは、引き続きあなたに届きます。",
+        scope:
+          "変わるのはこのスレッドだけです。このスレッドが起動するエージェントは通常の Bypass を使います。",
+        until:
+          "このスレッドのモード、プロファイル、プロバイダーのいずれかを変えるまで、再起動後もチェックはオフのままです。",
+        action: "削除チェックをオフにする",
+      },
     },
     hints: {
       thinking: "思考モード",
@@ -1826,6 +1850,8 @@ export const ja: TranslationResources = {
     statusGroupAccessibility: "{{label}} グループ",
     statusBucket: {
       unfinished: "未完了",
+      stalled: "停滞中",
+      failedSeen: "失敗（報告済み）",
       needsInput: "入力待ち",
       failed: "失敗",
       readyToReview: "レビュー待ち",
@@ -4083,13 +4109,13 @@ export const ja: TranslationResources = {
           "このプロジェクトは、この Vorteo インストールを改良するためのものです。インストールのビルド元となったチェックアウトを基にしており、Vorteo :: Mechanic など、デーモンが管理する保守用ワークスペースも含みます。デーモンが再作成し、依存しているため、削除や名前の変更はできません。",
       },
       readFailures: {
-        invalidTitle: "paseo.jsonを解析できませんでした",
+        invalidTitle: "{{file}}を解析できませんでした",
         invalidDescription: "ディスク上のファイルを修正してから再読み込みしてください。",
         missingTitle: "このホストにはこのプロジェクトがありません",
         missingSingleHost: "選択したホストにはこのプロジェクトの記録がありません。",
-        transportTitle: "paseo.jsonを読み込めませんでした",
+        transportTitle: "{{file}}を読み込めませんでした",
         transportFallback: "ホストが応答しませんでした。",
-        failedTitle: "paseo.jsonを読み込めませんでした",
+        failedTitle: "{{file}}を読み込めませんでした",
         failedDescription: "再読み込みして再試行してください。",
       },
       worktree: {
@@ -4100,7 +4126,7 @@ export const ja: TranslationResources = {
           "これらのコマンドで使用可能な詳細と環境変数についてはドキュメントを参照してください",
         setup: "セットアップ",
         setupAccessibility: "ワークツリーセットアップコマンド",
-        uncommittedTitle: "paseo.json の変更をコミットしてください",
+        uncommittedTitle: "{{file}} の変更をコミットしてください",
         uncommittedDescription:
           "新しいワークツリーでは、選択したベースブランチのセットアップスクリプトが使われます。",
         teardown: "削除時",
@@ -4144,8 +4170,8 @@ export const ja: TranslationResources = {
       },
       writeFailures: {
         staleTitle: "設定がディスク上で変更されました",
-        staleDescription: "保存する前に最新のpaseo.jsonを取得するために再読み込みしてください。",
-        failedTitle: "paseo.jsonを保存できませんでした",
+        staleDescription: "保存する前に最新の{{file}}を取得するために再読み込みしてください。",
+        failedTitle: "{{file}}を保存できませんでした",
         failedDescription: "再試行するか、ディスクから最新バージョンを再読み込みしてください。",
       },
       actions: {

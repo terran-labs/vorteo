@@ -1,9 +1,15 @@
+import { flowBoard } from "./flow-board/fr";
+import { flowChat } from "./flow-chat/fr";
+import { graphFlows } from "./graph-flows/fr";
 import { previewStatus } from "./preview-status";
 import { en, type TranslationResources } from "./en";
 import { pluginSettings } from "./plugin-settings";
 
 export const fr: TranslationResources = {
   previewStatus: previewStatus.fr,
+  flowBoard,
+  flowChat,
+  graphFlows,
   projectFactory: {
     ...en.projectFactory,
     lean: {
@@ -294,6 +300,24 @@ export const fr: TranslationResources = {
       title: "Mode",
       searchPlaceholder: "Rechercher un mode…",
       selectWithValue: "Choisir le mode de l’agent ({{value}})",
+    },
+    deleteCheck: {
+      bypass:
+        "Exécute les commandes sans demander. S’arrête encore devant les suppressions qui semblent risquées.",
+      label: "Bypass, sans contrôle des suppressions",
+      description:
+        "Exécute toutes les commandes sans demander, même celles qui suppriment des dossiers entiers ou votre dossier personnel.",
+      disconnected: "Cet hôte n’est pas connecté. Réessayez quand il le sera.",
+      confirm: {
+        title: "Désactiver le contrôle des suppressions ?",
+        risk: "Ce fil exécutera toutes les commandes sans demander. Cela comprend celles qui suppriment des dossiers entiers, y compris votre dossier personnel. Ce qu’elles suppriment peut être perdu pour toujours.",
+        questions:
+          "Les questions, les approbations de plans et les commandes que vous avez réglées pour toujours demander vous parviennent encore.",
+        scope: "Seul ce fil change. Les agents qu’il lance utilisent le mode Bypass ordinaire.",
+        until:
+          "Le contrôle reste désactivé, même après un redémarrage, jusqu’à ce que vous changiez le mode, le profil ou le fournisseur de ce fil.",
+        action: "Désactiver le contrôle",
+      },
     },
     hints: {
       thinking: "Mode de réflexion",
@@ -1860,6 +1884,8 @@ export const fr: TranslationResources = {
     statusGroupAccessibility: "Groupe {{label}}",
     statusBucket: {
       unfinished: "Inachevé",
+      stalled: "Sans activité",
+      failedSeen: "Échec, signalé",
       needsInput: "Attend une réponse",
       failed: "Échec",
       readyToReview: "À relire",
@@ -4149,13 +4175,13 @@ export const fr: TranslationResources = {
           "Ce projet sert à faire évoluer cette installation de Vorteo. Il s'appuie sur le checkout à partir duquel l'installation a été construite et contient aussi les espaces de maintenance gérés par le daemon, comme l'Vorteo :: Mechanic. Le daemon le recrée et en dépend, il ne peut donc être ni retiré ni renommé.",
       },
       readFailures: {
-        invalidTitle: "Impossible d’analyser paseo.json",
+        invalidTitle: "Impossible d’analyser {{file}}",
         invalidDescription: "Corrigez le fichier sur le disque, puis rechargez.",
         missingTitle: "Ce projet n’existe pas sur cet hôte",
         missingSingleHost: "L’hôte sélectionné n’a aucune trace de ce projet.",
-        transportTitle: "Impossible de charger paseo.json",
+        transportTitle: "Impossible de charger {{file}}",
         transportFallback: "L’hôte n’a pas répondu.",
-        failedTitle: "Impossible de charger paseo.json",
+        failedTitle: "Impossible de charger {{file}}",
         failedDescription: "Rechargez pour réessayer.",
       },
       worktree: {
@@ -4166,7 +4192,7 @@ export const fr: TranslationResources = {
           "Consultez la documentation pour plus de détails et la liste des variables d’environnement disponibles pour ces commandes",
         setup: "Configuration",
         setupAccessibility: "Commandes de configuration du worktree",
-        uncommittedTitle: "Commitez les modifications de paseo.json",
+        uncommittedTitle: "Commitez les modifications de {{file}}",
         uncommittedDescription:
           "Les nouveaux worktrees utilisent le script de configuration de la branche de base sélectionnée.",
         teardown: "Démontage",
@@ -4213,8 +4239,8 @@ export const fr: TranslationResources = {
       writeFailures: {
         staleTitle: "Configuration modifiée sur le disque",
         staleDescription:
-          "Rechargez pour récupérer la dernière version de paseo.json avant d’enregistrer.",
-        failedTitle: "Impossible d’enregistrer paseo.json",
+          "Rechargez pour récupérer la dernière version de {{file}} avant d’enregistrer.",
+        failedTitle: "Impossible d’enregistrer {{file}}",
         failedDescription: "Réessayez ou rechargez la dernière version depuis le disque.",
       },
       actions: {

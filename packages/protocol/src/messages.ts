@@ -533,6 +533,10 @@ export const MutableDaemonConfigSchema = z
     // Whether Vorteo answers Claude Code's removal prompt in Bypass mode when nothing in the
     // command deletes. Stored beside config.json, never in it.
     bypassApprovals: z.object({ enabled: z.boolean() }).optional(),
+    // COMPAT(questionReminder): added 2026-12-24; one browser notification for a question that has
+    // waited 30 minutes for the owner. Daemons that can remind always report the key, on unless
+    // switched off; absent means the daemon cannot remind. Stored beside config.json, never in it.
+    questionReminder: z.object({ enabled: z.boolean() }).optional(),
     browserTools: MutableBrowserToolsConfigSchema.default({ enabled: false }),
     providers: z.record(z.string(), MutableDaemonProviderConfigSchema).default({}),
     metadataGeneration: MutableMetadataGenerationConfigSchema.default({ providers: [] }),
@@ -610,6 +614,7 @@ export const MutableDaemonConfigPatchSchema = z
     usage: z.object({ enabled: z.boolean() }).optional(),
     questionExtraction: z.object({ enabled: z.boolean() }).optional(),
     bypassApprovals: z.object({ enabled: z.boolean() }).optional(),
+    questionReminder: z.object({ enabled: z.boolean() }).optional(),
     browserTools: MutableBrowserToolsConfigSchema.partial().optional(),
     providers: z
       .record(z.string(), MutableDaemonProviderConfigSchema.partial().passthrough())
@@ -1425,6 +1430,25 @@ const agentSnapshotPayloadShape = {
   // server_info.features.agentSnapshotBadgeCounts; remove legacy RPC fallbacks after 2027-06-15.
   queuedMessageCount: z.number().int().nonnegative().optional(),
   activeProviderSubagentCount: z.number().int().nonnegative().optional(),
+  // COMPAT(agentStopSeen): added 2026-12-24, advertised by server_info.features.agentStopSeen;
+  // remove the gate after 2027-06-24. `stopSeenByParentAt`: when the thread that started this one
+  // took the notice of its latest stop into a turn. `stopHandledByParentAt`: when that starter
+  // next finished a turn normally. Both are absent while unknown and are cleared when this thread
+  // starts another turn, fails to start one, is rewound, or its starter changes. The first is also
+  // taken back when the starter's turn is stopped before it handled the notice. Absent from older
+  // daemons; older clients ignore them.
+  stopSeenByParentAt: z.string().optional(),
+  stopHandledByParentAt: z.string().optional(),
+  // COMPAT(agentResultSummary): added 2026-12-24, advertised by
+  // server_info.features.agentResultSummary; remove the gate after 2027-06-24. The opening
+  // sentence of this thread's last reply when its latest turn ended, as plain text of at most 200
+  // characters. Absent while a turn is open, when there is no reply, and from older daemons.
+  resultSummary: z.string().optional(),
+  // COMPAT(agentQuietSince): added 2026-12-24, advertised by server_info.features.agentQuietSince;
+  // remove the gate after 2027-06-24. Present only while a turn is open and the provider has sent
+  // nothing for 15 minutes with nothing recorded that explains the silence; the value is when the
+  // provider last sent anything. Absent otherwise and from older daemons.
+  quietSince: z.string().optional(),
   id: z.string(),
   profile: z.object({ id: z.string(), name: z.string() }).optional(),
   quotaPausedAt: z.string().optional(),
@@ -1456,6 +1480,11 @@ const agentSnapshotPayloadShape = {
   // Vorteo's accounts. Until `liftedAt` is set it is held: it keeps asking before it acts and
   // only the owner can lift that.
   importHold: AgentImportHoldSnapshotSchema.optional(),
+  // COMPAT(agentDeleteCheck): added 2026-12-24, advertised by server_info.features.agentDeleteCheck;
+  // remove the gate after 2027-06-24. True while the owner has the delete check of Claude's Bypass
+  // mode off for this thread. An older client shows ordinary Bypass, and an older daemon omits it
+  // and drops the stored mark, so the check is on.
+  deleteCheckOff: z.boolean().optional(),
   provider: AgentProviderSchema,
   cwd: z.string(),
   workspaceId: z.string().optional(),
@@ -3209,6 +3238,17 @@ export const AgentImportLiftHoldRequestMessageSchema = z.object({
   agentId: z.string(),
   /** The owner saw and accepted that earlier messages in the thread were not written in Vorteo. */
   acknowledged: z.boolean(),
+});
+
+// COMPAT(agentDeleteCheck): added 2026-12-24; sent only to daemons advertising agentDeleteCheck.
+export const AgentDeleteCheckSetRequestMessageSchema = z.object({
+  type: z.literal("agent.delete_check.set.request"),
+  requestId: z.string(),
+  agentId: z.string(),
+  /** True turns the check off, and puts the thread in Bypass mode; false turns it on again. */
+  off: z.boolean(),
+  /** The owner saw and accepted what a thread without the check may delete. Needed for `off`. */
+  acknowledged: z.boolean().optional(),
 });
 
 export const SetAgentModeRequestMessageSchema = z.object({
@@ -5021,6 +5061,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   SetAgentTimelineSubscriptionRequestMessageSchema,
   AgentForkContextRequestMessageSchema,
   AgentImportLiftHoldRequestMessageSchema,
+  AgentDeleteCheckSetRequestMessageSchema,
   SetAgentModeRequestMessageSchema,
   SetAgentModelRequestMessageSchema,
   SetAgentThinkingRequestMessageSchema,
@@ -5755,6 +5796,8 @@ export const ServerInfoStatusPayloadSchema = z
         threadFolders: z.boolean().optional(),
         // COMPAT(threadSpots): added 2026-12-22; gate the spots of dragged threads until the daemon floor includes them.
         threadSpots: z.boolean().optional(),
+        // COMPAT(folderPlacesPerMachine): added 2026-12-23; gate `folderPlacesByServer` writes until the daemon floor includes them; drop after 2027-06-23.
+        folderPlacesPerMachine: z.boolean().optional(),
         // COMPAT(archiveLossCheck): added 2026-12-22; gate the archive inspection until the daemon floor includes it.
         archiveLossCheck: z.boolean().optional(),
         // COMPAT(scheduleEvents): added 2026-11-30; remove 15s polling fallback after 2027-05-30 once daemon floor includes schedule push events.
@@ -5770,6 +5813,8 @@ export const ServerInfoStatusPayloadSchema = z
         agentDefaultModel: z.boolean().optional(),
         // COMPAT(agentImportHold): added 2026-12-19; remove the gate after 2027-06-19.
         agentImportHold: z.boolean().optional(),
+        // COMPAT(agentDeleteCheck): added 2026-12-24; remove the gate after 2027-06-24.
+        agentDeleteCheck: z.boolean().optional(),
         // COMPAT(hostConversationSources): added 2026-12-19; remove the gate after 2027-06-19.
         hostConversationSources: z.boolean().optional(),
         // COMPAT(heldRefusalNotice): added 2026-12-19; remove the gate after 2027-06-19.
@@ -5780,6 +5825,9 @@ export const ServerInfoStatusPayloadSchema = z
         agentQuestionInputs: z.boolean().optional(),
         // COMPAT(agentQuestionMedia): added December 2026; option media thumbnails and gallery routes.
         agentQuestionMedia: z.boolean().optional(),
+        // COMPAT(agentQuestionReopen): added December 2026; the Host reopens a question whose queued
+        // answer was deleted and marks it with reopenedAt.
+        agentQuestionReopen: z.boolean().optional(),
         // COMPAT(agentQuestionAnswerMedia): added December 2026; gate photo/image attachments in Open Question answers.
         agentQuestionAnswerMedia: z.boolean().optional(),
         // COMPAT(agentQuestionDismiss): added December 2026; gate owner delete-without-answering RPC.
@@ -5790,6 +5838,10 @@ export const ServerInfoStatusPayloadSchema = z
         agentQuestionEscalation: z.boolean().optional(),
         // COMPAT(agentQuestionDefaultWake): added 2026-12-24; the daemon wakes a thread once when its question's default time passes.
         agentQuestionDefaultWake: z.boolean().optional(),
+        // COMPAT(agentQuestionDelivery): added December 2026; answered questions whose answer is
+        // still queued carry answerDelivery. Listing summaries include them for clients that
+        // declare waiting_question_answers.
+        agentQuestionDelivery: z.boolean().optional(),
         // COMPAT(agentCreatedBy): added November 2026; agent snapshots carry createdByAgentId.
         agentCreatedBy: z.boolean().optional(),
         // COMPAT(agentBackgroundWork): added December 2026; agent snapshots carry backgroundWork.
@@ -5797,6 +5849,18 @@ export const ServerInfoStatusPayloadSchema = z
         // COMPAT(agentSnapshotBadgeCounts): added 2026-12-15; agent snapshots carry
         // queuedMessageCount and activeProviderSubagentCount; remove fallbacks after 2027-06-15.
         agentSnapshotBadgeCounts: z.boolean().optional(),
+        // COMPAT(agentStopSeen): added 2026-12-24; agent snapshots carry stopSeenByParentAt and
+        // stopHandledByParentAt. Remove the gate after 2027-06-24.
+        agentStopSeen: z.boolean().optional(),
+        // COMPAT(agentResultSummary): added 2026-12-24; agent snapshots carry resultSummary.
+        // Remove the gate after 2027-06-24.
+        agentResultSummary: z.boolean().optional(),
+        // COMPAT(agentQuietSince): added 2026-12-24; agent snapshots carry quietSince. Remove the
+        // gate after 2027-06-24.
+        agentQuietSince: z.boolean().optional(),
+        // COMPAT(workspaceTerminalFinished): added 2026-12-24; workspace descriptors carry
+        // terminalFinished. Remove the gate after 2027-06-24.
+        workspaceTerminalFinished: z.boolean().optional(),
         // COMPAT(previews): added November 2026; gate the Artifacts gallery until the daemon floor includes it.
         previews: z.boolean().optional(),
         // COMPAT(artifactsV2): added December 2026; gates removeLineage, bulk clear, and globalLiveUrls requests.
@@ -5965,7 +6029,8 @@ export const ServerInfoStatusPayloadSchema = z
         // The daemon accepts agent.native_session.continue_in_copy.request.
         agentNativeSessionCopy: z.boolean().optional(),
         // COMPAT(localProjectConfig): added in Vorteo 2026-10, remove gate after 2027-04-22.
-        // The daemon merges untracked paseo.local.json script entries over paseo.json.
+        // The daemon merges untracked vorteo.local.json or paseo.local.json script entries over
+        // the project's vorteo.json or paseo.json.
         localProjectConfig: z.boolean().optional(),
         // COMPAT(previewStatus): added in Vorteo 2026-11, remove gate after 2027-05-23.
         // Workspace script payloads may carry the managed HTTPS preview's `preview` state.
@@ -6394,6 +6459,11 @@ export const WorkspaceDescriptorPayloadSchema = z
     // Present when a workspace's highest non-idle activity is an active usage-limit hold so the
     // app can render the amber clock before agent snapshots hydrate without changing `status`.
     quotaHold: WorkspaceQuotaHoldSchema.nullable().optional(),
+    // COMPAT(workspaceTerminalFinished): added 2026-12-24, advertised by
+    // server_info.features.workspaceTerminalFinished; remove the gate after 2027-06-24. True while
+    // a terminal in the workspace has finished and not been looked at, whatever decides `status`.
+    // Absent otherwise and from older daemons.
+    terminalFinished: z.boolean().optional(),
     activityAt: z.string().nullable(),
     createdAt: z.string().optional(),
     lastUserMessageAt: z.string().nullable().optional(),
@@ -7623,6 +7693,18 @@ export const AgentImportLiftHoldResponseMessageSchema = z.object({
   }),
 });
 
+export const AgentDeleteCheckSetResponseMessageSchema = z.object({
+  type: z.literal("agent.delete_check.set.response"),
+  payload: z.object({
+    requestId: z.string(),
+    agentId: z.string(),
+    accepted: z.boolean(),
+    /** A fixed refusal code, such as "owner_only" or "needs_acknowledgement". */
+    code: z.string().nullable(),
+    error: z.string().nullable(),
+  }),
+});
+
 export const CancelAgentResponseMessageSchema = z.object({
   type: z.literal("cancel_agent_response"),
   payload: z.object({
@@ -8023,6 +8105,9 @@ export const ReadProjectConfigResponseMessageSchema = z.object({
       config: PaseoConfigRawSchema.nullable(),
       revision: PaseoConfigRevisionSchema.nullable(),
       hasUncommittedWorktreeSetupChanges: z.boolean().optional(),
+      // The file in use, `vorteo.json` or `paseo.json`, or the one a first save creates.
+      // Informational; absent from older daemons.
+      configFileName: z.string().optional(),
     }),
     z.object({
       requestId: z.string(),
@@ -10001,6 +10086,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   AgentAttentionRequiredMessageSchema,
   AgentForkContextResponseMessageSchema,
   AgentImportLiftHoldResponseMessageSchema,
+  AgentDeleteCheckSetResponseMessageSchema,
   CancelAgentResponseMessageSchema,
   ClearAgentAttentionResponseMessageSchema,
   WorkspaceCreateResponseSchema,
