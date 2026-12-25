@@ -529,7 +529,7 @@ Every exec submission/completion/cancel, filesystem op, transfer init/commit, pe
   - `buffered` (default): Appends signed entries locally and reconciles asynchronously with linked Host witnesses.
   - `strict`: **Log-before-mutate**, blocks command execution, filesystem writes/deletes, and transfer commits if durable audit logging or witness acknowledgement fails.
 - **Fingerprint-Scoped Host Witness (`packages/server/src/server/nodes/witness.ts`):** The Host verifies every signature, monotonic sequence increment, and hash link and stores checkpoints under `<paseoHome>/node-audit/<nodeId>_<fp16>.{jsonl,head.json}`. Re-linking a freshly initialized Node under a reused `nodeId` starts a clean verified chain under the new fingerprint while preserving the historical signed log untouched on disk.
-- **Offline Verification:** `vorteo-node audit verify --cert <node.crt> --log <events.jsonl> [--checkpoint <head.json>]`.
+- **Offline Verification:** `vorteo-node audit verify --cert <node.crt> --log <events.jsonl> [--checkpoint <head.json>]`. Keep this command, these flags and its exit status in every future version: a Node runs them on a downloaded version before installing it, and stays where it is if they fail.
 
 ---
 

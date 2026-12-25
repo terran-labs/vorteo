@@ -345,10 +345,11 @@ func checkOwnAuditLog(ctx context.Context, newBin, stateDir string) error {
 	cert := filepath.Join(stateDir, "node.crt")
 	log := filepath.Join(stateDir, "audit", "events.jsonl")
 	head := filepath.Join(stateDir, "audit", "head.json")
-	for _, path := range []string{cert, log, head} {
-		if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
-			return nil // Nothing has been recorded yet.
-		}
+	recorded, logErr := os.Stat(log)
+	_, headErr := os.Stat(head)
+	if errors.Is(headErr, os.ErrNotExist) &&
+		(errors.Is(logErr, os.ErrNotExist) || (logErr == nil && recorded.Size() == 0)) {
+		return nil // Nothing has been recorded yet.
 	}
 	var out []byte
 	var err error
