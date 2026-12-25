@@ -9,6 +9,7 @@ import { prepareAgentMessage, type AgentPromptSource } from "./agent-messages/in
 import type { Logger } from "pino";
 import { randomUUID } from "node:crypto";
 import { isAccountOrderHoldError } from "./account-order/hold-error.js";
+import { automaticQueueItemId } from "../message-queue/automatic-items.js";
 
 import type { AgentPromptInput, AgentRunOptions } from "./agent-sdk-types.js";
 import type { AgentManager, ManagedAgent } from "./agent-manager.js";
@@ -182,6 +183,9 @@ export async function startAgentRun(
     options?.onDispatch?.("out_of_band");
     return { disposition: "out_of_band" };
   }
+  // The owner's own send: the reservation knows it by this mark, so no floor holds it.
+  if (options?.applyAccountOrder)
+    options = { ...options, runOptions: { ...options.runOptions, ownerTurn: true } };
   try {
     await agentManager.reloadStalePluginSession(agentId);
     return await startAgentRunInner(agentManager, agentId, prompt, logger, options);
@@ -698,11 +702,12 @@ export function setupFinishNotification(params: SetupFinishNotificationParams): 
         });
         return;
       } catch (error) {
-        // The caller's account would bill: the notification waits in its queue instead.
+        // The caller's account would bill, or is at its owner's floor: the notification waits
+        // in its queue instead, as an item Vorteo wrote by itself.
         if (!isAccountOrderHoldError(error)) throw error;
       }
     }
-    await agentManager.queueOwnerMessage(callerAgentId, randomUUID(), prompt);
+    await agentManager.queueOwnerMessage(callerAgentId, automaticQueueItemId(), prompt);
   }
 
   function notifySafely(reason: FinishNotificationReason, options: NotifySafelyOptions = {}): void {

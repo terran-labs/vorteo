@@ -2240,7 +2240,7 @@ export async function createPaseoDaemon(
   // A queue held on its own account also wakes when the order has a move for its thread.
   accountQuotaGate.setAccountOrderMoveCheck((agentId) => agentManager.hasAccountOrderMove(agentId));
   agentManager.setAccountOrderReservationCheck(
-    (agent) => accountOrderReservationHold(accountOrderTurns, liveView(agent)),
+    (agent, starter) => accountOrderReservationHold(accountOrderTurns, liveView(agent), starter),
     (record) => accountOrderReservationHold(accountOrderTurns, storedView(record)),
   );
   accountQuotaGate.setAccountOrderAdmissionCheck((agentId) =>

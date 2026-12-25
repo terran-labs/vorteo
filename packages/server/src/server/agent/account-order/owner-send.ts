@@ -22,13 +22,19 @@ import { normalizeClaudeManifestModelId } from "../providers/claude/model-manife
 import { USAGE_LIMIT_UNKNOWN_RESET_MS } from "../usage-limit/account-quota-gate.js";
 import { modelRecoveredSince } from "../usage-limit/early-reset.js";
 import { hasManagedWorkers } from "../worker-limit.js";
-import type { AccountOrderReading, AccountOrderSource } from "./shared-order.js";
+import { FloorMemory } from "./floor-memory.js";
+import {
+  readSharedAccountOrder,
+  type AccountOrderReading,
+  type AccountOrderSource,
+} from "./shared-order.js";
 import { isGatewayAccount } from "./paid-usage.js";
 import { isDirectClaudeBinding, keepsRunningModel } from "./running-model.js";
 import {
   capacityOf,
   decideMove,
   FLOOR_RETURN_MARGIN_PCT,
+  NATURAL_RESET_WAIT_MS,
   type MoveDecision,
   type RowFacts,
 } from "./walk.js";
@@ -287,7 +293,10 @@ export function accountCooldowns(
  */
 function aboveFloorMargin(row: RowFacts): RowFacts {
   if (row.floorPct === undefined) return row;
-  return Object.assign({}, row, { floorPct: row.floorPct + FLOOR_RETURN_MARGIN_PCT });
+  // Never above 99, so the highest floor still lets a full connection take its thread back.
+  return Object.assign({}, row, {
+    floorPct: Math.min(row.floorPct + FLOOR_RETURN_MARGIN_PCT, 99),
+  });
 }
 
 /**
@@ -325,7 +334,7 @@ async function prepareAccountOrderTurn(
       return "hold";
     }
     if (decision.kind === "wait" && decision.floorPct !== undefined) {
-      await noteEndOfOrder(options, judged, decision);
+      if (!judged.unconfirmed) await noteEndOfOrder(options, judged, decision);
       return "floor-wait";
     }
     if (decision.kind !== "move") return "ready";
@@ -382,6 +391,8 @@ interface Judgement {
   /** Accounts the thread left automatically and may not return to yet. */
   leftUntil: ReadonlyMap<string, number>;
   decision: MoveDecision;
+  /** The wait rests on no reading at all (just after a start), so no line is written for it. */
+  unconfirmed?: true;
 }
 
 /** The last sample that established an account's billing. */
@@ -535,26 +546,60 @@ function orderGoverns(
 }
 
 /**
- * The money check of every turn's reservation: synchronous, on the newest state, so nothing can
+ * Who starts the turn a reservation is for. "owner": the owner's own words (a message they send,
+ * queue or answer with), which no floor holds. "judged": a queued turn the asynchronous admission
+ * judged a moment ago, moving the thread or holding the item. "automatic": anything else Vorteo
+ * or another agent starts, which meets the floor here because nothing judged it before.
+ */
+export type AccountOrderTurnStarter = "owner" | "judged" | "automatic";
+
+export interface AccountOrderHold {
+  account: string;
+  /** "floor": the connection is at its owner's floor. The others: it would bill per use. */
+  cause: "plan" | "extra-usage" | "unknown" | "floor";
+}
+
+/**
+ * The check of every turn's reservation: synchronous, on the newest state, so nothing can
  * change between it and the reservation. A turn on an account the order chose is held while
  * that account's newest sample, or failing one, its last known reading, shows it would bill.
+ * A turn nobody judged, on a connection at its owner's floor, is held too, whoever started it
+ * except the owner: that is the one place every automatic start meets the floor.
  * Returns the hold's reason, or null when the turn may go out. Asynchronous admission can move
  * the thread or hold the turn earlier, but never authorizes it: only this check does.
  */
 export function accountOrderReservationHold(
   options: AccountOrderTurnOptions,
   view: ThreadView,
-): { account: string; cause: "plan" | "extra-usage" | "unknown" } | null {
+  starter: AccountOrderTurnStarter = "automatic",
+): AccountOrderHold | null {
   const reading = options.store.readNow?.();
   if (!reading) return null;
   const settings = options.getSettings();
   const governed = orderGoverns(view, settings, reading);
-  if (!governed || !chosenByOrder(view)) return null;
+  if (!governed) return null;
+  const account = () => accountLabel(settings, view.provider);
+  if (chosenByOrder(view)) {
+    const billing = billingHold(options, view, governed.rules);
+    if (billing) return { account: account(), cause: billing };
+  }
+  if (starter !== "automatic") return null;
+  return ownFloorHold(options, view, settings, governed)
+    ? { account: account(), cause: "floor" }
+    : null;
+}
+
+/** The reservation's money check: what the newest sample, or the last known one, would bill. */
+function billingHold(
+  options: AccountOrderTurnOptions,
+  view: ThreadView,
+  rules: FamilyRules,
+): "plan" | "extra-usage" | "unknown" | null {
   const usage = options.readUsage();
   const memory = billingMemory(options);
   if (usage) {
     const own = usage.providers.find(({ providerId }) => providerId === view.provider);
-    const measured = governed.rules.billing(own);
+    const measured = rules.billing(own);
     const known = memory.get(view.provider);
     const readAt = own?.fetchedAt ?? usage.fetchedAt;
     if (
@@ -569,8 +614,84 @@ export function accountOrderReservationHold(
       });
   }
   const known = memory.get(view.provider);
-  if (known?.route !== "manual") return null;
-  return { account: accountLabel(settings, view.provider), cause: known.routeCause ?? "unknown" };
+  return known?.route === "manual" ? (known.routeCause ?? "unknown") : null;
+}
+
+const knownFloors = new WeakMap<AccountOrderTurnOptions, FloorMemory>();
+
+function floorMemory(options: AccountOrderTurnOptions): FloorMemory {
+  let memory = knownFloors.get(options);
+  if (!memory) {
+    memory = new FloorMemory();
+    knownFloors.set(options, memory);
+  }
+  return memory;
+}
+
+/** Whether the connection is a row of the owner's account order as it stands now. */
+function inOwnerOrder(
+  options: AccountOrderTurnOptions,
+  settings: MutableDaemonConfig,
+  providerId: string,
+): boolean {
+  const reading = options.store.readNow?.();
+  const overrides = settings.providers ?? {};
+  return (
+    reading?.kind === "stored" &&
+    reading.order.rows.some(
+      ({ account }) => localInstallationProvider(account, overrides) === providerId,
+    )
+  );
+}
+
+/**
+ * Whether the thread's own connection is at its owner's floor now, read without waiting: on the
+ * newest sample, or failing one, on the last reading that showed it there. The same exceptions
+ * as the move rule apply: a connection not in the order, a thread the owner put back by hand on
+ * a connection it left, and a window about to reset hold nothing. `unconfirmed` marks the wait
+ * right after a start, when no reading has arrived yet.
+ */
+function ownFloorHold(
+  options: AccountOrderTurnOptions,
+  view: ThreadView,
+  settings: MutableDaemonConfig,
+  governed: { model: string; providerType: string },
+): { floorPct: number; resetAtMs: number | null; unconfirmed?: true } | null {
+  const { floorPct, floorYields } = floorFor(settings, view.provider);
+  if (floorPct === undefined || !inOwnerOrder(options, settings, view.provider)) return null;
+  const nowMs = (options.now ?? Date.now)();
+  // The order judged this thread at a floor that yields and found nothing better than staying.
+  const memory = floorMemory(options);
+  if (floorYields && memory.maySpend(view.id, nowMs)) return null;
+  const stop = sourceStop(view, nowMs);
+  if (accountCooldowns(view, nowMs).has(view.provider) && !stop) return null;
+  const usage = options.readUsage();
+  if (usage) memory.noteSample();
+  const measured = usage?.providers.find(({ providerId }) => providerId === view.provider);
+  const { model, providerType } = governed;
+  const row = memory.read(
+    {
+      ref: view.provider,
+      providerId: view.provider,
+      providerType,
+      ready: true,
+      exactModel: model,
+      route: "unknown",
+      usage: modelUsage(measured, providerType, model),
+      stop,
+      floorPct,
+      ...(floorYields ? { floorYields } : {}),
+    },
+    model,
+    nowMs,
+  );
+  const capacity = capacityOf(row, nowMs);
+  if (capacity.kind === "limited" && capacity.atFloor) {
+    const soon = capacity.resetAtMs !== null && capacity.resetAtMs - nowMs <= NATURAL_RESET_WAIT_MS;
+    return soon ? null : { floorPct, resetAtMs: capacity.resetAtMs };
+  }
+  if (usage || !memory.waitsForFirstReading(nowMs)) return null;
+  return { floorPct, resetAtMs: null, unconfirmed: true };
 }
 
 async function judgeMove(
@@ -594,15 +715,30 @@ async function judgeMove(
   if (!usage) {
     // No sample: an account the order chose whose last known reading would bill still holds.
     const known = billingMemory(options).get(view.provider);
-    if (!chosenByOrder(view) || known?.route !== "manual") return null;
-    const decision: MoveDecision = {
-      kind: "wait",
-      earliestResetAt: null,
-      billing: true,
-      ...(known.routeCause ? { cause: known.routeCause } : {}),
-    };
     const base = { view, order: reading, settings, source, model, sampleAt: null };
-    return { ...base, providers: [], rows: [], leftUntil: new Map(), decision };
+    const nothing = { providers: [], rows: [], leftUntil: new Map<string, number>() };
+    if (chosenByOrder(view) && known?.route === "manual") {
+      const decision: MoveDecision = {
+        kind: "wait",
+        earliestResetAt: null,
+        billing: true,
+        ...(known.routeCause ? { cause: known.routeCause } : {}),
+      };
+      return { ...base, ...nothing, decision };
+    }
+    // No sample: a connection last read at its floor still holds, and nothing can take the
+    // thread, because no other account has a reading either.
+    const floor = ownFloorHold(options, view, settings, governed);
+    if (!floor) return null;
+    const earliestResetAt =
+      floor.resetAtMs === null ? null : new Date(floor.resetAtMs).toISOString();
+    const decision: MoveDecision = { kind: "wait", earliestResetAt, floorPct: floor.floorPct };
+    return {
+      ...base,
+      ...nothing,
+      decision,
+      ...(floor.unconfirmed ? { unconfirmed: true as const } : {}),
+    };
   }
   const nowMs = (options.now ?? Date.now)();
   const providers = await options.readProviders(view.cwd);
@@ -620,7 +756,12 @@ async function judgeMove(
   });
   const sampled = ordered.filter((row): row is RowFacts => !("excluded" in row));
   const inOrder = new Set(ordered.flatMap(({ providerId }) => (providerId ? [providerId] : [])));
-  const rows = withKnownBilling(options, settings, sampled, usage.fetchedAt, inOrder);
+  // A reading that cannot be judged now never releases a floor: the row is read as it last was.
+  const floors = floorMemory(options);
+  floors.noteSample();
+  const rows = withKnownBilling(options, settings, sampled, usage.fetchedAt, inOrder).map((row) =>
+    floors.read(row, model, nowMs),
+  );
   // An account the thread left takes it back ahead of its recorded reset only on the one rule
   // for what a reading proves (early-reset.ts), and only while the reading is also one the
   // order would move on: fresh enough, and with room by the test every destination passes,
@@ -646,6 +787,11 @@ async function judgeMove(
     movesBeforeRefusal: rules.movesBeforeRefusal,
   };
   const decision = decideMove({ order: reading.order, rows, thread, nowMs });
+  // Staying to use up what a floor that yields held back: turns nobody judges go out too.
+  const ownRow = rows.find(({ providerId }) => providerId === view.provider);
+  const ownCapacity = ownRow ? capacityOf(ownRow, nowMs) : null;
+  if (decision.kind === "stay" && ownCapacity?.kind === "limited" && ownCapacity.spendable)
+    floors.allowSpend(view.id, nowMs);
   const sampleAt = usage.fetchedAt;
   const base = { view, order: reading, settings, source, model, sampleAt };
   return { ...base, providers, rows, leftUntil, decision };
@@ -920,19 +1066,43 @@ export async function readOrderRows(
         usage: modelUsage(measurement, providerType, model),
         stop,
       };
-      return Object.assign(facts, floorOf(overrides[providerId]));
+      return Object.assign(facts, floorFor(settings, providerId));
     }),
   );
 }
 
 /**
  * The owner's floor for a connection, as the move rule reads it. The value arrives through the
- * shared settings and is checked again here; anything but a whole percent from 0 to 90 is no
+ * shared settings and is checked again here; anything but a whole percent from 1 to 90 is no
  * floor.
  */
+/**
+ * A connection's floor as the move rule and placement read it. Only the last connection of its
+ * provider family in the owner's order keeps its floor back; on every earlier one the floor is
+ * where threads move on, and what is under it is used once no connection has room (the owner's
+ * choice of 24 December 2026: "Use Codex 3 up").
+ */
+export function floorFor(
+  settings: MutableDaemonConfig,
+  providerId: string,
+): { floorPct?: number; floorYields?: true } {
+  const overrides = settings.providers ?? {};
+  const floor = floorOf(overrides[providerId]);
+  if (floor.floorPct === undefined) return floor;
+  const reading = readSharedAccountOrder(settings);
+  if (reading.kind !== "stored") return floor;
+  const family = safeProviderType(providerId, settings);
+  const sameFamily = reading.order.rows
+    .map(({ account }) => localInstallationProvider(account, overrides))
+    .filter((id): id is string => id !== null && safeProviderType(id, settings) === family);
+  const later = sameFamily.indexOf(providerId) >= 0 && sameFamily.at(-1) !== providerId;
+  return later ? { ...floor, floorYields: true } : floor;
+}
+
 export function floorOf(override: ProviderOverride | undefined): { floorPct?: number } {
   const floor = override?.moveOnAtPct;
-  const valid = typeof floor === "number" && Number.isInteger(floor) && floor >= 0 && floor <= 90;
+  // 0 keeps nothing back, so it is no floor: the connection is used until it runs out.
+  const valid = typeof floor === "number" && Number.isInteger(floor) && floor >= 1 && floor <= 90;
   return valid ? { floorPct: floor } : {};
 }
 

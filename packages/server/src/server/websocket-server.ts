@@ -81,6 +81,7 @@ import type { ScheduleService } from "./schedule/service.js";
 import type { ScheduleChangeEvent } from "./schedule/store.js";
 import type { CheckoutDiffManager, CheckoutDiffMetrics } from "./checkout-diff-manager.js";
 import type { DaemonConfigStore, MutableDaemonConfig } from "./daemon-config-store.js";
+import { isAccountOrderHoldError } from "./agent/account-order/hold-error.js";
 import { accountLabel } from "./agent/account-order/owner-send.js";
 import {
   type ServerInfoStatusPayload,
@@ -683,6 +684,19 @@ function closeForShutdown(ws: WebSocketLike): Promise<void> {
   return Promise.race([closed, expired]).finally(() => clearTimeout(timer));
 }
 
+/**
+ * A message whose recipient's connection is at its owner's floor reached no provider: its batch
+ * waits and is tried again, and the order moves the thread on meanwhile when another account can
+ * take it. Any other failure, and every one once the daemon is stopping, stays a failure.
+ */
+function deferredAtFloor(lastAttempt: boolean) {
+  return (error: unknown): { disposition: "deferred"; skipped?: true } => {
+    const floor = isAccountOrderHoldError(error) && error.billingCause === "floor";
+    if (!floor || lastAttempt) throw error;
+    return { disposition: "deferred" };
+  };
+}
+
 export class MissingDaemonVersionError extends Error {
   constructor() {
     super("VoiceAssistantWebSocketServer requires a non-empty daemonVersion.");
@@ -989,7 +1003,7 @@ export class VoiceAssistantWebSocketServer {
           },
           onDispatch: batch.onDispatch,
           logger: this.logger,
-        });
+        }).catch(deferredAtFloor(batch.lastAttempt));
         // Only owner sends follow the account order, so only they are ever held into the queue.
         if (disposition === "queued") throw new Error("An agent message was held unexpectedly.");
         if (skipped && batch.hasAgentMessages) {

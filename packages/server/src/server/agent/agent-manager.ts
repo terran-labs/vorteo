@@ -1,5 +1,6 @@
 import { nodeParent, isManagedWorker, sharedWorkerBinding } from "./node-sharing.js";
 import { AccountOrderHoldError, isAccountOrderHoldError } from "./account-order/hold-error.js";
+import type { AccountOrderHold, AccountOrderTurnStarter } from "./account-order/owner-send.js";
 import { isSameModel, keepsRunningModel } from "./account-order/running-model.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { isRestartHoldError, RestartHoldError } from "./restart-hold.js";
@@ -2119,11 +2120,12 @@ export class AgentManager {
 
   private accountOrderReservationCheck?: (
     agent: ManagedAgent,
-  ) => { account: string; cause: "plan" | "extra-usage" | "unknown" } | null;
+    starter?: AccountOrderTurnStarter,
+  ) => AccountOrderHold | null;
 
   private accountOrderStoredReservationCheck?: (
     record: StoredAgentRecord,
-  ) => { account: string; cause: "plan" | "extra-usage" | "unknown" } | null;
+  ) => AccountOrderHold | null;
 
   /**
    * The one check that authorizes a turn on an account the owner's order chose. It runs inside
@@ -2131,12 +2133,8 @@ export class AgentManager {
    * The optional stored-record check lets callers such as schedules hold unloaded threads too.
    */
   setAccountOrderReservationCheck(
-    check: (
-      agent: ManagedAgent,
-    ) => { account: string; cause: "plan" | "extra-usage" | "unknown" } | null,
-    checkStored?: (
-      record: StoredAgentRecord,
-    ) => { account: string; cause: "plan" | "extra-usage" | "unknown" } | null,
+    check: (agent: ManagedAgent, starter?: AccountOrderTurnStarter) => AccountOrderHold | null,
+    checkStored?: (record: StoredAgentRecord) => AccountOrderHold | null,
   ): void {
     this.accountOrderReservationCheck = check;
     this.accountOrderStoredReservationCheck = checkStored;
@@ -2145,9 +2143,30 @@ export class AgentManager {
   /** Whether the account order would hold a new turn on this thread now (loaded or stored). */
   accountOrderWouldHold(agentId: string, record?: StoredAgentRecord | null): boolean {
     const agent = this.agents.get(agentId);
-    if (agent) return Boolean(this.accountOrderReservationCheck?.(agent));
-    const stored = record ?? this.registry?.getLoadedRecord(agentId);
-    return Boolean(stored && this.accountOrderStoredReservationCheck?.(stored));
+    const stored = agent ? null : (record ?? this.registry?.getLoadedRecord(agentId));
+    const hold = agent
+      ? this.accountOrderReservationCheck?.(agent)
+      : stored && this.accountOrderStoredReservationCheck?.(stored);
+    if (hold?.cause === "floor") this.moveOnFromFloor(agentId);
+    return Boolean(hold);
+  }
+
+  /**
+   * A turn Vorteo started was held at a connection's floor. The order moves the thread on when
+   * another account can take it, so the caller's next try finds it there; with nowhere to go,
+   * the thread's line says why it waits. A closed thread is loaded for this only when its saved
+   * record shows a real move, and at most once an hour.
+   */
+  private moveOnFromFloor(agentId: string): void {
+    const hour = new Date(this.now()).toISOString().slice(0, 13);
+    void this.loadForAccountOrder(agentId, `floor-${hour}`)
+      .then((loaded) => (loaded ? this.prepareAccountOrderTurn(agentId) : undefined))
+      .catch((error: unknown) => {
+        this.logger.warn(
+          { agentId, errorName: error instanceof Error ? error.name : "unknown" },
+          "Could not move a thread on from its account's floor",
+        );
+      });
   }
 
   /**
@@ -2169,8 +2188,20 @@ export class AgentManager {
 
   private assertAccountOrderAdmits(agent: ManagedAgent, options?: AgentRunOptions): void {
     if (options?.accountOrderOverride) return;
-    const hold = this.accountOrderReservationCheck?.(agent);
-    if (hold) throw new AccountOrderHoldError(hold.account, hold.cause);
+    // The owner's own words are never held at a floor. A queued turn was judged by the order's
+    // admission a moment ago. Every other start meets the floor here, whoever makes it.
+    const queued = options?.queuedMessage && !options.queuedMessage.sendNow;
+    const owner = options?.ownerTurn || options?.ownerCommandDelivery;
+    // A new thread's first turn runs on the account its launch chose: a launch that followed a
+    // profile's order was kept off a connection at its floor there, and an account named for
+    // the thread is its creator's pick.
+    const first = agent.lastUserMessageAt === null;
+    let starter: AccountOrderTurnStarter = queued ? "judged" : "automatic";
+    if (owner || first) starter = "owner";
+    const hold = this.accountOrderReservationCheck?.(agent, starter);
+    if (!hold) return;
+    if (hold.cause === "floor") this.moveOnFromFloor(agent.id);
+    throw new AccountOrderHoldError(hold.account, hold.cause);
   }
 
   /** Holds a thread's queue until the account order would let its next turn go out. */

@@ -103,7 +103,7 @@ export class EndOfOrderWaits implements EndOfOrderListener {
     const others = accounts ? ` (${accounts}.)` : "";
     // Not a usage limit: the connection has usage left, which the owner keeps back.
     if (input.floor)
-      return `Waiting at ${input.floor.account}'s floor: the last ${input.floor.pct}% is kept back from automatic work, and no other account in your order has room. Your own messages still go out. ${until}${others}`;
+      return `Waiting at ${input.floor.account}'s floor: the last ${input.floor.pct}% is kept back from automatic work, and no other account in your order has room. A message you send or queue here still goes out, with anything waiting ahead of it. ${until}${others}`;
     const why = input.modelOnlyElsewhere
       ? `no other account in your order offers ${input.modelLabel}`
       : "every account in your order is out";

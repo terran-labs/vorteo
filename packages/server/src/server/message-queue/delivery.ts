@@ -2,6 +2,7 @@ import type { QueueItem, QueueSnapshot } from "@getpaseo/protocol/message-queue"
 import type { AgentStreamEvent, AgentPromptInput } from "../agent/agent-sdk-types.js";
 import { MessageQueueStore, activeEditHold, type QueueSettlementOutcome } from "./store.js";
 import { UNCONFIRMED_DELIVERY_BOUND_MS } from "./evidence.js";
+import { isAutomaticQueueItem } from "./automatic-items.js";
 import { isSessionHostFrameTooLargeError } from "../session-host/client.js";
 
 export { UNCONFIRMED_DELIVERY_BOUND_MS };
@@ -19,7 +20,7 @@ export interface QueueDeliveryPort {
     item: QueueItem,
     canStart: () => boolean,
     canHoldGoal?: () => boolean,
-    options?: { strictTurnMatch?: boolean },
+    options?: QueueTurnOptions,
   ): Promise<boolean>;
   complete?(
     agentId: string,
@@ -37,10 +38,24 @@ export interface QueueDeliveryPort {
     prompt: AgentPromptInput,
     canStart: () => boolean,
     clientMessageId?: string,
-    options?: { strictTurnMatch?: boolean },
+    options?: QueueTurnOptions,
   ): AsyncGenerator<AgentStreamEvent> | null | Promise<AsyncGenerator<AgentStreamEvent> | null>;
   changed(snapshot: QueueSnapshot): void;
   failed(error: unknown, agentId: string): void;
+}
+
+export interface QueueTurnOptions {
+  strictTurnMatch?: boolean;
+  /**
+   * The queue holds something the owner wrote. Queue order holds, so the owner's words take
+   * everything ahead of them along: a connection's floor then holds none of the queue.
+   */
+  ownerWordsQueued?: boolean;
+}
+
+/** Whether anything waiting in the queue is the owner's own words. */
+function ownerWordsQueued(snapshot: QueueSnapshot): boolean {
+  return snapshot.items.some((item) => !isAutomaticQueueItem(item));
 }
 
 // Do not clear a failed switch warning when an idle provider wakes a paused queue.
@@ -163,7 +178,7 @@ export class QueueDeliveryWorker {
       const item = await this.store.claim(agentId);
       if (!item) return;
       this.port.changed(await this.store.read(agentId));
-      await this.deliver(agentId, item, canStart, snapshot.paused);
+      await this.deliver(agentId, item, canStart, { paused: snapshot.paused });
     })()
       .catch((error: unknown) => this.reportFailure(error, agentId))
       .finally(() => {
@@ -254,7 +269,9 @@ export class QueueDeliveryWorker {
       const canStart = this.admissionGuard(agentId);
       if (
         !head.sendNow &&
-        !(await this.port.prepare(agentId, head, canStart, this.goalGuard(agentId)))
+        !(await this.port.prepare(agentId, head, canStart, this.goalGuard(agentId), {
+          ownerWordsQueued: ownerWordsQueued(snapshot),
+        }))
       )
         return;
       await this.clearFailure(agentId);
@@ -265,7 +282,8 @@ export class QueueDeliveryWorker {
         this.port.changed(await this.store.release(agentId, item));
         return;
       }
-      if (!(await this.deliver(agentId, item, canStart, snapshot.paused))) return;
+      const turn = { paused: snapshot.paused, ownerWordsQueued: ownerWordsQueued(snapshot) };
+      if (!(await this.deliver(agentId, item, canStart, turn))) return;
     }
   }
 
@@ -273,12 +291,12 @@ export class QueueDeliveryWorker {
     agentId: string,
     item: QueueItem,
     canStart: () => boolean,
-    paused = false,
+    turn: { paused: boolean; ownerWordsQueued?: boolean } = { paused: false },
   ): Promise<boolean> {
     if (item.delivery.status !== "dispatching")
       throw new Error("Delivery requires a persisted claim");
     const attemptId = item.delivery.attemptId;
-    const stream = await this.admitAndStartTurn(agentId, item, attemptId, canStart, paused);
+    const stream = await this.admitAndStartTurn(agentId, item, attemptId, canStart, turn);
     if (!stream) return false;
     return this.consumeDeliveryStream(agentId, item, attemptId, stream);
   }
@@ -288,7 +306,7 @@ export class QueueDeliveryWorker {
     item: QueueItem,
     attemptId: string,
     canStart: () => boolean,
-    paused = false,
+    turn: { paused: boolean; ownerWordsQueued?: boolean } = { paused: false },
   ): Promise<AsyncGenerator<AgentStreamEvent> | null> {
     let stream: AsyncGenerator<AgentStreamEvent> | null;
     try {
@@ -296,7 +314,10 @@ export class QueueDeliveryWorker {
         this.port.changed(await this.store.release(agentId, item));
         return null;
       }
-      const sendNowOptions = { strictTurnMatch: paused };
+      const sendNowOptions: QueueTurnOptions = {
+        strictTurnMatch: turn.paused,
+        ...(turn.ownerWordsQueued ? { ownerWordsQueued: true } : {}),
+      };
       if (
         item.sendNow &&
         !(await this.port.prepare(agentId, item, canStart, this.goalGuard(agentId), sendNowOptions))

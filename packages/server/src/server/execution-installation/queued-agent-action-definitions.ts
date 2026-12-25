@@ -264,9 +264,19 @@ export function installationChangeDefinitions(
       }),
       disruption: (request) => {
         const { connection, percent } = AccountFloorRequestSchema.parse(request);
-        return percent === null
-          ? `Clears the floor of ${connection}: threads use it until it runs out. Nothing restarts.`
-          : `Sets the floor of ${connection} to ${percent}% left: threads that move automatically leave it there. Nothing restarts.`;
+        // The owner sees what the request replaces: lowering or clearing a floor lets automatic
+        // work use what the owner kept back.
+        let before = "";
+        try {
+          const floor = floorTarget(ports.settings.snapshot().settings, connection).target.policy
+            .moveOnAtPct;
+          before = floor === undefined ? " It has no floor now." : ` Its floor is ${floor}% now.`;
+        } catch {
+          // The connection is checked when the request is made and again when it runs.
+        }
+        return percent === null || percent === 0
+          ? `Clears the floor of ${connection}: threads use it until it runs out.${before} Nothing restarts.`
+          : `Sets the floor of ${connection} to ${percent}% left: threads that move automatically leave it there.${before} Nothing restarts.`;
       },
       async preflight(request) {
         const { connection } = AccountFloorRequestSchema.parse(request);
@@ -300,7 +310,11 @@ export function installationChangeDefinitions(
         return {
           applied: floor === percent,
           revision: String(snapshot.revision),
-          detail: floor === null ? "the connection has no floor" : `the floor is ${floor}% left`,
+          // Stored is all this reports: each daemon follows the floor once it has the setting.
+          detail:
+            floor === null
+              ? "the connection has no stored floor"
+              : `the stored floor is ${floor}% left`,
         };
       },
     },

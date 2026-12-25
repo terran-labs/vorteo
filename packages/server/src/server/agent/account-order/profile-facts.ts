@@ -10,7 +10,7 @@ import { usageForLaunchModel } from "../account-pool/model-windows.js";
 import type { ProviderSnapshotEntry } from "../agent-sdk-types.js";
 import {
   destinationStop,
-  floorOf,
+  floorFor,
   takesModel,
   type AccountOrderTurnOptions,
 } from "./owner-send.js";
@@ -491,7 +491,7 @@ async function accountFacts(input: {
     payer: payer.payer,
     models,
     pinnedByProfile: payer.pinnedByProfile,
-    ...floorOf(settings.providers?.[providerId]),
+    ...floorFor(settings, providerId),
     // "When a plan runs out" (Settings › Accounts). A gateway never takes part.
     pastPlanReadable: !gateway && paidModeReadable(reading, providerType),
     pastPlanByItself: paidUsageAllowedByDefault({

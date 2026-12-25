@@ -591,6 +591,7 @@ const PICK_TO_PAY: Record<string, (name: string) => string> = {
   "extra-usage": (name) => `Pick ${name} yourself to use its extra usage.`,
   credits: (name) => `Pick ${name} yourself to use its credits.`,
   "pay-per-use": (name) => `Pick ${name} yourself to pay for it per use.`,
+  floor: (name) => `Pick ${name} yourself to use what its floor keeps back.`,
 };
 
 export interface HoldLabels {

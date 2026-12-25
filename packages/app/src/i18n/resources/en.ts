@@ -4919,12 +4919,11 @@ export const en = {
     label: "Move threads on at",
     unit: "% left",
     fieldLabel: "Percent left at which threads move on",
-    unset:
-      "When it runs out. Enter a percent to keep that much back from work Vorteo starts by itself.",
-    set: "Threads that move by themselves leave at {{percent}}% left. Your own messages still go out here.",
+    unset: "When it runs out. Enter a percent to move threads on while that much is left.",
+    set: "Threads that move by themselves leave at {{percent}}% left. On the last connection in your order that much is kept back: work Vorteo starts by itself waits, and a message you send still goes out. On earlier connections it is used once no connection has room.",
     newSession:
       "A thread moved to another account of this provider starts a new session there with a summary of the conversation.",
-    refused: "Enter a whole number from 0 to 90, or leave it empty.",
+    refused: "Enter a whole number from 1 to 90, or leave it empty.",
   },
   vorteoSetup: {
     title: "Set up Vorteo",

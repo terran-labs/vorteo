@@ -55,11 +55,29 @@ async function readSavedHistory(
   return events;
 }
 
+/**
+ * Whether the account order holds the queued turn about to start. A connection's floor
+ * ("floor-wait") holds only a queue Vorteo filled by itself: once the owner's own words wait in
+ * it, the queue goes out in order, because the floor keeps usage back from automatic work, not
+ * from the owner.
+ */
+async function accountOrderHoldsQueuedTurn(
+  agentManager: AgentManager,
+  agentId: string,
+  ownerWordsQueued: boolean,
+): Promise<boolean> {
+  const disposition = await agentManager.prepareAccountOrderTurn(agentId);
+  return disposition === "hold" || (disposition === "floor-wait" && !ownerWordsQueued);
+}
+
 /** An ordinary queued turn follows the owner's account order before quota admission holds it. */
-async function admitOrdinaryQueuedTurn(agentManager: AgentManager, agentId: string) {
+async function admitOrdinaryQueuedTurn(
+  agentManager: AgentManager,
+  agentId: string,
+  ownerWordsQueued: boolean,
+) {
   // A turn the order holds stays queued; the gate wakes it when the order admits it.
-  // "floor-wait" holds it too: a queued turn is one Vorteo starts by itself.
-  if ((await agentManager.prepareAccountOrderTurn(agentId)) !== "ready") {
+  if (await accountOrderHoldsQueuedTurn(agentManager, agentId, ownerWordsQueued)) {
     agentManager.holdForAccountOrder(agentId);
     return false;
   }
@@ -131,7 +149,11 @@ export function createAgentQueueDelivery(
         await agentManager.prepareQuotaReserveAdmission(agentId);
         return true;
       }
-      return admitOrdinaryQueuedTurn(agentManager, agentId);
+      return admitOrdinaryQueuedTurn(
+        agentManager,
+        agentId,
+        prepareOptions?.ownerWordsQueued === true,
+      );
     },
     load: (item) => options.attachments.prompt(item),
     async start(agentId, item, prompt, canStart, clientMessageId, startOptions) {
@@ -152,7 +174,8 @@ export function createAgentQueueDelivery(
       // by a second quota check on the new account; accepted because the move rule only picks an
       // account with room and the normal limit handling stops and moves the turn if it runs out;
       // to close: admit quota again after a move, before the reservation.
-      if ((await agentManager.prepareAccountOrderTurn(agentId)) !== "ready") {
+      const ownerWordsQueued = startOptions?.ownerWordsQueued === true;
+      if (await accountOrderHoldsQueuedTurn(agentManager, agentId, ownerWordsQueued)) {
         agentManager.holdForAccountOrder(agentId);
         return null;
       }

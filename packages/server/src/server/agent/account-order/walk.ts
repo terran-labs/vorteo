@@ -64,6 +64,12 @@ export interface RowFacts {
    * stops using it. Absent: the connection is used until it is about to run out (1% left).
    */
   readonly floorPct?: number;
+  /**
+   * The floor is where threads move on, not a reserve: once no connection in the order has
+   * room, what is left under it is used up. Only the last connection of its provider family in
+   * the owner's order keeps its floor back, so this is absent there.
+   */
+  readonly floorYields?: true;
 }
 
 export interface ThreadAtBoundary {
@@ -103,6 +109,8 @@ export type Capacity =
        * refused it: what is left is kept back from automatic work.
        */
       readonly atFloor?: true;
+      /** At a floor that yields (RowFacts.floorYields): usable once nothing has room. */
+      readonly spendable?: true;
       readonly binding: Binding | null;
       readonly resetAtMs: number | null;
     };
@@ -195,7 +203,58 @@ export function decideMove({ order, rows, thread, nowMs }: MoveInput): MoveDecis
       from: current,
       nowMs,
     });
-  return withoutDestination(here, current, next.earliestReset);
+  return (
+    spendYieldingFloor({ ordered, thread, here, fromRow, current, nowMs }) ??
+    withoutDestination(here, current, next.earliestReset)
+  );
+}
+
+/**
+ * Nothing has room. What a floor that yields held back is used now, in the owner's order: the
+ * thread stays on its own connection when that is the first such one, or moves to it. Null when
+ * no connection is under such a floor.
+ */
+function spendYieldingFloor(input: {
+  ordered: readonly (RowFacts | undefined)[];
+  thread: ThreadAtBoundary;
+  here: RowFacts;
+  fromRow: number;
+  current: Extract<Capacity, { kind: "limited" }>;
+  nowMs: number;
+}): MoveDecision | null {
+  const { ordered, thread, here, fromRow, current, nowMs } = input;
+  const spend = firstSpendable(ordered, thread, nowMs);
+  if (!spend || thread.model === null) return null;
+  if (spend.row === here) return { kind: "stay", reason: "no-room" };
+  return moveTo(spend, {
+    fromRow,
+    model: thread.model,
+    why: current.exhausted ? "out" : "below",
+    from: current,
+    nowMs,
+  });
+}
+
+/**
+ * The first connection in the order, the thread's own included, that is under a floor that
+ * yields and not out. A thread that left such a connection at its floor may come back to use it
+ * up: the wait recorded when it left guards against a connection that ran out, and this reading
+ * shows it has not.
+ */
+function firstSpendable(
+  ordered: readonly (RowFacts | undefined)[],
+  thread: ThreadAtBoundary,
+  nowMs: number,
+): { readonly row: RowFacts; readonly toRow: number } | null {
+  for (const [toRow, row] of ordered.entries()) {
+    if (!row) continue;
+    const own = row.providerId === thread.providerId;
+    if (!own && (thread.model === null || !eligibleDestination(row, thread, thread.model)))
+      continue;
+    const capacity = capacityOf(row, nowMs);
+    if (capacity.kind === "limited" && capacity.spendable) return { row, toRow };
+  }
+  return null;
 }
 
 /**
@@ -286,13 +345,31 @@ export function eligibleDestination(
 }
 
 /**
+ * Windows a floor never applies to: Codex's code review allowance is not a limit on the thread's
+ * own turns, so only the 1% every window has can make it the limiting one.
+ */
+const WINDOWS_WITHOUT_FLOOR: ReadonlySet<string> = new Set(["code_review"]);
+
+/**
  * The percent left at or below which this window stops automatic work on the connection: the
  * owner's floor where one is set, otherwise the 1% every connection has. The floor is compared
  * with every window that limits the model, the five-hour one as well as the weekly one; to judge
  * the weekly window alone, return LOW_REMAINING_PCT here for every other window.
  */
-function lowMark(row: RowFacts, _window: Binding): number {
-  return row.floorPct ?? LOW_REMAINING_PCT;
+function lowMark(row: RowFacts, window: Binding): number {
+  if (row.floorPct === undefined || WINDOWS_WITHOUT_FLOOR.has(window.windowId))
+    return LOW_REMAINING_PCT;
+  return Math.max(row.floorPct, LOW_REMAINING_PCT);
+}
+
+/**
+ * The connection is at the owner's floor: a window the floor applies to limits it with something
+ * still left, and its provider has not refused it. From the floor down to the last percent what
+ * is left is kept back; at 0, or after a refusal, the connection is out as without a floor.
+ */
+function heldAtFloor(row: RowFacts, binding: Binding | null): boolean {
+  if (row.floorPct === undefined || row.stop !== null || binding === null) return false;
+  return binding.remainingPct > 0 && !WINDOWS_WITHOUT_FLOOR.has(binding.windowId);
 }
 
 export function capacityOf(row: RowFacts, nowMs: number): Capacity {
@@ -309,13 +386,8 @@ export function capacityOf(row: RowFacts, nowMs: number): Capacity {
     return {
       kind: "limited",
       exhausted: row.stop !== null || binding?.remainingPct === 0,
-      // At 1% or less the connection is out as it always was; the floor explains only the rest.
-      ...(row.floorPct !== undefined &&
-      row.stop === null &&
-      binding !== null &&
-      binding.remainingPct > LOW_REMAINING_PCT
-        ? { atFloor: true as const }
-        : {}),
+      ...(heldAtFloor(row, binding) ? { atFloor: true as const } : {}),
+      ...(heldAtFloor(row, binding) && row.floorYields ? { spendable: true as const } : {}),
       binding,
       resetAtMs: latestKnownReset(resets, nowMs),
     };

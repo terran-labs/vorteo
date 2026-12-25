@@ -338,4 +338,35 @@ test("a connection with a floor is left at the floor, never picked at it, and wa
     kind: "wait",
     floorPct: 25,
   });
+  // The wait lasts down to the last percent: 1% left is still kept back, not spent.
+  expect(select([floored("home", 1, 25), floored("next", 10, 15)])).toMatchObject({
+    kind: "wait",
+    floorPct: 25,
+  });
+  // A floor is kept back only on the last connection in the order. On an earlier one it is
+  // where threads move on, and what is under it is used up once nothing has room.
+  const yields = (ref: string, left: number, floorPct: number) =>
+    account(ref, left, { floorPct, floorYields: true });
+  const usedUp = [yields("home", 20, 25), floored("next", 10, 15)];
+  expect(select(usedUp)).toEqual({ kind: "stay", reason: "no-room" });
+  expect(select(usedUp, { providerId: "next" })).toMatchObject({
+    kind: "move",
+    toProviderId: "home",
+  });
+  // With room on the last connection the thread still leaves the earlier one at its floor.
+  expect(select([yields("home", 20, 25), floored("next", 60, 15)])).toMatchObject({
+    kind: "move",
+    toProviderId: "next",
+  });
+  // The earlier connection is out: the last one's floor is kept, and the thread waits.
+  expect(
+    select([yields("home", 0, 25), floored("next", 10, 15)], { providerId: "next" }),
+  ).toMatchObject({ kind: "wait", floorPct: 15 });
+  // Codex's code review allowance is not a limit on the thread's turns: no floor applies to it.
+  const review = { id: "code_review", label: "Code review", remainingPct: 20, resetsAt: at(120) };
+  const usage = { fetchedAt: at(-1), windows: [window(80), review] };
+  expect(select([account("home", 80, { floorPct: 25, usage }), account("next", 80)])).toEqual({
+    kind: "stay",
+    reason: "room",
+  });
 });

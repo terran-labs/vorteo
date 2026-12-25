@@ -11,6 +11,14 @@ import {
   withoutAccountOrderMoves,
 } from "./account-order-moves-file.js";
 import {
+  ACCOUNT_ORDER_FLOORS_SETTINGS_FILE,
+  holdsAccountFloors,
+  mergeAccountFloors,
+  parseHeldAccountFloors,
+  splitAccountFloors,
+  withoutAccountFloors,
+} from "./account-order-floors-file.js";
+import {
   PAID_USAGE_SETTINGS_FILE,
   type HeldPaidUsage,
   NO_HELD_PAID_USAGE,
@@ -172,6 +180,11 @@ export function createSettingsJournal(
   syncFileAndDirectory(directory);
   const file = path.join(directory, "state.json");
   const movesFile = path.join(directory, ACCOUNT_ORDER_MOVES_SETTINGS_FILE);
+  const floorsFile = path.join(directory, ACCOUNT_ORDER_FLOORS_SETTINGS_FILE);
+  // Each connection's floor for "Move threads in this order" lives beside state.json, never in
+  // it (account-order-floors-file.ts). An unreadable file reads as no floors.
+  const readFloors = () =>
+    parseHeldAccountFloors(existsSync(floorsFile) ? readFileSync(floorsFile, "utf8") : null);
   const paidUsageFile = path.join(directory, PAID_USAGE_SETTINGS_FILE);
   // An unreadable paid-usage.json latches Wait for this coordinator's life: it is never read as
   // the default (which lets OpenAI accounts spend credits), and never rewritten until the owner
@@ -353,7 +366,10 @@ export function createSettingsJournal(
       const paid = readPaid(text);
       return mergePaidUsage(
         mergeGatewayDefinitions(
-          mergeAccountOrderMoves(stored, readCommittedMoves(text)),
+          mergeAccountOrderMoves(
+            mergeAccountFloors(stored, readFloors()),
+            readCommittedMoves(text),
+          ),
           gateways.entryFor(text, stored.revision, visibleStateOnDiskOrRefuse(file, sync)),
         ),
         paid,
@@ -380,7 +396,8 @@ export function createSettingsJournal(
         const existingPaid = latchIfPaidUsageUnreadable();
         committedPaid = existingPaid === "latched" ? LATCHED_PAID_USAGE : NO_HELD_PAID_USAGE;
       }
-      const { state: withoutPaid, held: paid } = splitPaidUsage(validated, committedPaid);
+      const { state: withoutFloors, held: floors } = splitAccountFloors(validated);
+      const { state: withoutPaid, held: paid } = splitPaidUsage(withoutFloors, committedPaid);
       const { state: withoutGateways, entry } = splitGatewayDefinitions(withoutPaid);
       const { state, held } = splitAccountOrderMoves(withoutGateways, committed);
       const text = JSON.stringify(state, null, 2);
@@ -421,6 +438,12 @@ export function createSettingsJournal(
         writeFile(paidUsageFile, JSON.stringify(pendingPaid, null, 2));
         sync(paidUsageFile);
       }
+      // Floors go beside state.json, written first. Installations that never set one get no
+      // file; clearing the last floor writes the file as empty.
+      if (holdsAccountFloors(floors) || existsSync(floorsFile)) {
+        writeFile(floorsFile, JSON.stringify(floors, null, 2));
+        sync(floorsFile);
+      }
       commitState(text);
       if (keep) markCommitted(pending);
       if (keepPaid) {
@@ -437,7 +460,7 @@ export function createSettingsJournal(
       // KNOWN-LIMITATION(paid-usage-backups): the same for "When a plan runs out"; accepted for
       // the same reason; to close: keep a copy beside each backup.
       const validated = SettingsBackupSchema.parse(
-        withoutPaidUsage(withoutAccountOrderMoves(backup)),
+        withoutAccountFloors(withoutPaidUsage(withoutAccountOrderMoves(backup))),
       );
       const backups = path.join(directory, "backups");
       ensurePrivateDirectory(backups);

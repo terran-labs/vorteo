@@ -21,6 +21,8 @@ export function readFloorText(text: string): number | null | "invalid" {
   if (trimmed === "") return null;
   if (!/^\d{1,2}$/.test(trimmed)) return "invalid";
   const percent = Number(trimmed);
+  // 0 keeps nothing back, which is no floor.
+  if (percent === 0) return null;
   return percent <= HIGHEST_FLOOR_PCT ? percent : "invalid";
 }
 
@@ -46,6 +48,14 @@ export function AccountOrderFloorRow({
   const storedText = stored === undefined ? "" : String(stored);
   const [text, setText] = useState(storedText);
   const [refused, setRefused] = useState(false);
+  // A floor saved elsewhere, by an agent or another window, replaces what was typed here, so
+  // leaving the field never saves the earlier text over it.
+  const [shown, setShown] = useState(storedText);
+  if (shown !== storedText) {
+    setShown(storedText);
+    setText(storedText);
+    setRefused(false);
+  }
   const commit = useCallback(() => {
     const floor = readFloorText(text);
     setRefused(floor === "invalid");
@@ -87,8 +97,8 @@ export function AccountOrderFloorRow({
           key={storedText}
           initialValue={storedText}
           onChangeText={setText}
+          // Saved once, on leaving the field: Enter on the web leaves it too.
           onBlur={commit}
-          onSubmitEditing={commit}
           editable={!busy}
           keyboardType="number-pad"
           inputMode="numeric"

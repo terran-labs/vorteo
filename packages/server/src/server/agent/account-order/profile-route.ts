@@ -57,6 +57,8 @@ export interface ProfileAccountFacts {
   readonly pastPlanByItself?: boolean;
   /** The owner's floor for this connection (see RowFacts.floorPct); absent when none is set. */
   readonly floorPct?: number;
+  /** The floor is no reserve (see RowFacts.floorYields). */
+  readonly floorYields?: true;
 }
 
 /**
@@ -417,6 +419,9 @@ function limitedVerdict(
 ): AccountVerdict {
   // At the owner's floor the connection takes no thread placed automatically, whatever is left
   // or could be paid for: it is a hold with a reason, never a last resort.
+  // A floor that yields is used once no account can run any of the profile's models.
+  if (capacity.spendable)
+    return { kind: "last-resort", reason: "low", resetAtMs: capacity.resetAtMs };
   if (capacity.atFloor) return skipFor("floor", capacity.resetAtMs);
   const pastPlan = input.pastPlanReadable === true && input.stopped !== true;
   // KNOWN-LIMITATION(paid-usage-free-room-first): an account the setting lets past its plan is a
@@ -591,6 +596,7 @@ function rowFacts(
     stop: offer.stop,
     // The floor keeps usage back from automatic placement only: the owner's own pick ignores it.
     ...(account.floorPct !== undefined && !pickedByOwner ? { floorPct: account.floorPct } : {}),
+    ...(account.floorYields && !pickedByOwner ? { floorYields: true as const } : {}),
   };
 }
 

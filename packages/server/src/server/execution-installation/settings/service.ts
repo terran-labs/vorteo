@@ -137,6 +137,22 @@ export const SettingsBackupSchema = z.strictObject({
 });
 export type SettingsBackup = z.infer<typeof SettingsBackupSchema>;
 
+/**
+ * The definitions as a daemon is sent them, without the policy keys it does not read yet.
+ * Compared with the stored ones instead, an older daemon beside a floor or an Automatic choice
+ * never matched and was patched again on every pass.
+ */
+function definitionsAsSent(
+  patch: { installationProviderPolicy?: { definitions: InstallationProvider[] } },
+  stored: InstallationProvider[],
+  kind: ExecutionEnvironmentKind | undefined,
+): InstallationProvider[] {
+  if (patch.installationProviderPolicy) return patch.installationProviderPolicy.definitions;
+  return kind === "container"
+    ? stored.filter((definition) => !isHostOnlyProviderDefinition(definition))
+    : stored;
+}
+
 export interface SettingsJournal {
   validateSkillCatalog(definitions: readonly InstallationSkill[]): void;
   read(): InstallationSettingsSnapshot | null;
@@ -1189,11 +1205,7 @@ export class InstallationSettingsService {
       pluginsSettled &&
       (!state.settings.providerDefinitions ||
         installationProvidersSettled(
-          environment.kind === "container"
-            ? state.settings.providerDefinitions.filter(
-                (definition) => !isHostOnlyProviderDefinition(definition),
-              )
-            : state.settings.providerDefinitions,
+          definitionsAsSent(patch, state.settings.providerDefinitions, environment.kind),
           environment.serverId,
           localConfig.providers,
           state.settings.resourceExclusions[environment.serverId]?.providerIds,

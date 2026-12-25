@@ -2,7 +2,13 @@ import { describe, expect, it } from "vitest";
 import type { MutableDaemonConfig } from "@getpaseo/protocol/messages";
 import type { ProviderOverride } from "@getpaseo/protocol/provider-config";
 import type { StoredAgentRecord } from "../agent-storage.js";
-import { hasAccountOrderCandidate, type AccountOrderTurnOptions } from "./owner-send.js";
+import {
+  accountOrderReservationHold,
+  accountOrderTurnAdmits,
+  hasAccountOrderCandidate,
+  storedView,
+  type AccountOrderTurnOptions,
+} from "./owner-send.js";
 import { readSharedAccountOrder } from "./shared-order.js";
 import { KEPT_READING_DETAIL } from "../../../services/quota-fetcher/last-good-readings.js";
 
@@ -146,6 +152,46 @@ describe("where a thread may move when its account is out", () => {
     ["a plan other than Pro or Max", { binding: plain, planLabel: "Team" }],
   ])("never moves to %s", async (_name, destination) => {
     expect(await hasAccountOrderCandidate(options(destination), onHome)).toBe(false);
+  });
+});
+
+// The floor is met in the one check every turn's reservation makes: a turn Vorteo or another
+// agent starts is held there, the owner's own is not, and losing the reading releases nothing.
+describe("a turn on a connection at its owner's floor", () => {
+  it("holds what Vorteo starts, with or without a reading, and never the owner's own words", async () => {
+    const order = options({ binding: plain });
+    const config = order.getSettings();
+    // Home is the last connection in the order, so its floor is kept back.
+    Object.assign(config.providers!["claude-home"] as ProviderOverride, {
+      moveOnAtPct: 25,
+      order: 5,
+    });
+    order.store.readNow = () => readSharedAccountOrder(config);
+    const usage = order.readUsage()!;
+    // Home has 20% left, under its floor of 25; Next is out, so nothing can take the thread.
+    for (const [index, left] of [20, 0].entries())
+      for (const window of usage.providers[index]!.windows ?? []) window.remainingPct = left;
+    order.readUsage = () => usage;
+    const view = storedView(onHome);
+    expect(accountOrderReservationHold(order, view)).toMatchObject({ cause: "floor" });
+    expect(accountOrderReservationHold(order, view, "owner")).toBeNull();
+    expect(await accountOrderTurnAdmits(order, onHome)).toBe(false);
+    // The usage list is emptied for a recheck: the connection is read as it last was.
+    order.readUsage = () => null;
+    expect(accountOrderReservationHold(order, view)).toMatchObject({ cause: "floor" });
+    expect(await accountOrderTurnAdmits(order, onHome)).toBe(false);
+    // On an earlier connection the floor is where threads move on, not a reserve: with nothing
+    // else to move to, the order lets the thread use it up, and unjudged turns then pass too.
+    (config.providers!["claude-home"] as ProviderOverride).order = 0;
+    order.readUsage = () => usage;
+    expect(await accountOrderTurnAdmits(order, onHome)).toBe(true);
+    expect(accountOrderReservationHold(order, view)).toBeNull();
+    (config.providers!["claude-home"] as ProviderOverride).order = 5;
+    // A reading with room ends it.
+    for (const window of usage.providers[0]!.windows ?? []) window.remainingPct = 60;
+    order.readUsage = () => usage;
+    expect(accountOrderReservationHold(order, view)).toBeNull();
+    expect(await accountOrderTurnAdmits(order, onHome)).toBe(true);
   });
 });
 
