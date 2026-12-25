@@ -2784,6 +2784,7 @@ describe("project config RPC authorization", () => {
           requestId: "read-trailing-slash-1",
           repoRoot,
           ok: true,
+          configFileName: "paseo.json",
           config: { worktree: { setup: "npm ci" } },
           revision: expect.objectContaining({
             mtimeMs: expect.any(Number),
@@ -2824,6 +2825,7 @@ describe("project config RPC authorization", () => {
             requestId: "read-symlink-1",
             repoRoot,
             ok: true,
+            configFileName: "paseo.json",
             config: { worktree: { setup: "npm ci" } },
             revision: expect.objectContaining({
               mtimeMs: expect.any(Number),
@@ -2906,6 +2908,7 @@ describe("project config RPC authorization", () => {
           requestId: "read-1",
           repoRoot,
           ok: true,
+          configFileName: "paseo.json",
           config: { worktree: { setup: "npm install", teardown: ["npm run clean"] } },
           revision: expect.objectContaining({
             mtimeMs: expect.any(Number),
