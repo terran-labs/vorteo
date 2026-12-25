@@ -6,7 +6,9 @@ import {
   startIsolatedHostDaemon,
 } from "../support/helpers/isolated-host-daemon";
 import {
+  expectNewWorkspaceDraft,
   expectNewWorkspaceProjectSelected,
+  fillNewWorkspaceDraft,
   openGlobalNewWorkspaceComposer,
   selectNewWorkspaceHost,
 } from "../support/helpers/new-workspace";
@@ -155,7 +157,9 @@ test.describe("New workspace host project preservation", () => {
     await openGlobalNewWorkspaceComposer(page);
     await expectNewWorkspaceProjectSelected(page, crossHostProject.primaryDirectoryName);
 
+    await fillNewWorkspaceDraft(page, "Keep this draft on the other host.");
     await selectNewWorkspaceHost(page, SECONDARY_HOST_LABEL);
     await expectNewWorkspaceProjectSelected(page, crossHostProject.secondaryDirectoryName);
+    await expectNewWorkspaceDraft(page, "Keep this draft on the other host.");
   });
 });
