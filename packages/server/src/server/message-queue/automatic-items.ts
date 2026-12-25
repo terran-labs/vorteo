@@ -20,6 +20,11 @@ export function automaticQueueItemId(): string {
   return `auto-${randomUUID()}`;
 }
 
+/** Whether the item is a scheduled run: work of its own that no other thread asked for. */
+export function isScheduledQueueItem(item: { readonly id: string }): boolean {
+  return item.id.startsWith("schedule-");
+}
+
 /** Whether Vorteo wrote the item by itself, so a connection's floor may hold it. */
 export function isAutomaticQueueItem(item: { readonly id: string }): boolean {
   return AUTOMATIC_ID_PREFIXES.some((prefix) => item.id.startsWith(prefix));

@@ -138,8 +138,9 @@ for (const viewport of [
   test(`keeps the metadata picker inside the ${viewport.width}x${viewport.height} viewport`, async ({
     page,
   }, testInfo) => {
-    await page.setViewportSize(viewport);
+    // Profiles needs room for its list and editor, so a narrow window opens without the sections.
     await openMetadataGenerationSettings(page);
+    await page.setViewportSize(viewport);
     await modeChoice(page, "Manual").click();
     const trigger = page.getByRole("button", { name: /Select model/ });
     // Exercise the same lower-edge anchor as Settings after scrolling to this field.

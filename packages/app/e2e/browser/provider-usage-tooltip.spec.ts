@@ -2,7 +2,12 @@ import { expect, test, type Page } from "../support/fixtures";
 import { expectComposerVisible } from "../support/helpers/composer";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
 import { installProviderUsageFixture } from "../support/helpers/provider-usage";
-import { closeContextWindowSheet, contextWindowSheet } from "../support/helpers/context-window";
+import {
+  closeContextWindowSheet,
+  contextWindowCard,
+  contextWindowSheet,
+  openContextWindowCard,
+} from "../support/helpers/context-window";
 
 const MOBILE_VIEWPORT = { width: 390, height: 844 };
 
@@ -15,7 +20,7 @@ async function openMockAgent(page: Page) {
   });
   await openAgentRoute(page, session);
   await expectComposerVisible(page);
-  await expect(page.getByTestId("context-window-meter")).toBeVisible({ timeout: 30_000 });
+  await expect(contextWindowCard(page)).toBeVisible({ timeout: 30_000 });
   return session;
 }
 
@@ -50,14 +55,12 @@ test.describe("provider usage tooltip", () => {
     ]);
     const session = await openMockAgent(page);
     try {
-      // Vorteo loads account usage for the profile control before opening the meter.
-      expect(usageFixture.requestCount()).toBe(1);
+      // Vorteo loads account usage for the profile control before the details open, and the
+      // details read that shared answer.
+      await usageFixture.waitForRequestCount(1);
 
-      await page.getByTestId("context-window-meter").click();
-      await usageFixture.waitForRequestCount(2);
-
-      // The sidebar's Quota card (b7e249fef) also names the account, so read the meter's sheet.
-      const sheet = contextWindowSheet(page);
+      // The sidebar's Quota card (b7e249fef) also names the account, so read the thread's card.
+      const sheet = await openContextWindowCard(page, "%");
       await expect(sheet.getByText("Mock provider", { exact: true })).toBeVisible({
         timeout: 10_000,
       });

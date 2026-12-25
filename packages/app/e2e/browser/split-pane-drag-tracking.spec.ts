@@ -101,6 +101,8 @@ for (const hasTouch of [false, true]) {
     test("dividers track the pointer after app creation, Explorer changes and reload", async ({
       page,
     }) => {
+      // Creating a thread, twelve drags and a reload come close to the usual minute.
+      test.slow();
       await page.setViewportSize({ width: 1600, height: 900 });
       const creation = await createCreationScenario(page);
       try {
@@ -109,20 +111,22 @@ for (const hasTouch of [false, true]) {
         await creation.expectAssistantReply();
         await waitForWorkspaceTabsVisible(page);
         await splitIntoFourPanes(page);
+        // The new thread's cards start on screen in the right-hand column.
+        await expect(page.getByTestId("workspace-supporting-cards")).toBeVisible();
         await expectDividersTrackPointer(page);
         await page
           .getByTestId("workspace-explorer-toggle")
           .filter({ visible: true })
           .first()
           .click();
-        await expect(page.getByTestId("workspace-supporting-cards")).toBeVisible();
+        await expect(page.getByTestId("workspace-supporting-cards")).not.toBeVisible();
         await expectDividersTrackPointer(page, -DRAG_DISTANCE);
         await page
           .getByTestId("workspace-explorer-toggle")
           .filter({ visible: true })
           .first()
           .click();
-        await expect(page.getByTestId("workspace-supporting-cards")).not.toBeVisible();
+        await expect(page.getByTestId("workspace-supporting-cards")).toBeVisible();
         await page.reload();
         await expect(splitDividers(page)).toHaveCount(3);
         await expectDividersTrackPointer(page);

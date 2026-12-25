@@ -10,7 +10,7 @@ import {
   type MockAgentWorkspace,
 } from "../support/helpers/mock-agent";
 import { expectWorkspaceTabVisible, openSessions } from "../support/helpers/archive-tab";
-import { DESKTOP_SETTINGS_URL } from "../support/helpers/app";
+import { DESKTOP_SETTINGS_URL, openSettings } from "../support/helpers/app";
 import { daemonWsRoutePattern } from "../support/helpers/daemon-port";
 import { getServerId } from "../support/helpers/server-id";
 import { switchWorkspaceViaSidebar } from "../support/helpers/workspace-ui";
@@ -159,7 +159,7 @@ async function openAppWideNewWorkspace(page: Page): Promise<void> {
 }
 
 async function openSettingsThenBackToWorkspace(page: Page): Promise<void> {
-  await page.getByTestId("sidebar-settings").filter({ visible: true }).first().click();
+  await openSettings(page);
   await expect(page).toHaveURL(DESKTOP_SETTINGS_URL, { timeout: 30_000 });
   await page.getByTestId("settings-back-to-workspace").click();
   await page.waitForURL((url) => url.pathname.includes("/workspace/"), { timeout: 30_000 });
@@ -429,7 +429,7 @@ test.describe("Composer autocomplete", () => {
     const commandRequestsByAgentId = recordCommandRequestsByAgentId(page);
 
     await page.goto("/new");
-    await expectNewWorkspaceProjectSelected(page, "No project");
+    await expectNewWorkspaceProjectSelected(page, "Home directory");
     await composerLocator(page).fill("/");
 
     const popover = page
@@ -591,10 +591,12 @@ test.describe("Composer autocomplete", () => {
       await expect(popover.getByText("/tdd", { exact: true }).first()).toBeVisible({
         timeout: 30_000,
       });
+      // The list animates to its new height.
+      await expect
+        .poll(async () => (await visiblePopoverBox(page)).height)
+        .toBeLessThan(allCommands.height - 40);
       const oneCommand = await visiblePopoverBox(page);
-
       expect(Math.abs(oneCommand.bottom - allCommands.bottom)).toBeLessThanOrEqual(4);
-      expect(oneCommand.height).toBeLessThan(allCommands.height - 40);
     } finally {
       await agent.cleanup();
     }

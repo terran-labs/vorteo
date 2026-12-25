@@ -9,11 +9,12 @@ import { connectNewWorkspaceDaemonClient, openGlobalNewWorkspaceComposer } from 
 import { copyPluginExample } from "./plugin-fixture";
 import { seedWorkspace, type SeededWorkspace } from "./seed-client";
 import { getServerId } from "./server-id";
-import { openProfilePicker } from "./model-profile";
+import { chooseProfile } from "./model-profile";
 import { openSettingsHostSection } from "./settings";
 
-// The composer's model picker went with the Paseo mode in 471d7f22a, so the provider icon now
-// shows on the profile picker's Account card. An account lists only with a profile to run.
+// The composer's model picker went with the Paseo mode in 471d7f22a, so the provider icon shows on
+// the composer's profile button once the provider's account runs. An account lists only with a
+// profile to run.
 const PROVIDER = "direct-example";
 const PROFILE = { id: "agent_profile_plugin_icon", name: "Plugin icon", provider: PROVIDER };
 const WIDE = { width: 1400, height: 950 };
@@ -46,8 +47,9 @@ async function expectProviderIcon(surface: Locator, paths: string[]): Promise<vo
     .toContainEqual(paths);
 }
 
-function accountCard(page: Page): Locator {
-  return page.getByTestId(`preset-account-${PROVIDER}`).filter({ visible: true }).first();
+/** The composer's profile button, which shows the icon of the account that will run the work. */
+function profileButton(page: Page): Locator {
+  return page.getByTestId("agent-preset-selector").filter({ visible: true }).first();
 }
 
 async function capture(page: Page, testInfo: TestInfo, name: string): Promise<void> {
@@ -124,7 +126,12 @@ export async function verifyNewWorkspaceModelIcon({
 }: ProviderIconJourney): Promise<void> {
   await test.step("new workspace shows the icon on the provider's account", async () => {
     await openGlobalNewWorkspaceComposer(page);
-    await expectProviderIcon(accountCard(page), iconPaths);
+    await chooseProfile(page, {
+      provider: PROVIDER,
+      profileId: PROFILE.id,
+      account: PROVIDER,
+    });
+    await expectProviderIcon(profileButton(page), iconPaths);
     await capture(page, testInfo, "new-workspace-account");
   });
 }
@@ -136,9 +143,7 @@ export async function verifyCompactModelIcon({
 }: ProviderIconJourney): Promise<void> {
   await test.step("compact New workspace preserves the same provider icon", async () => {
     await page.setViewportSize(COMPACT);
-    // Compact layouts collapse each step to a summary row; expand Account to list its cards.
-    await page.getByRole("button", { name: /^2\. Account/ }).click();
-    await expectProviderIcon(accountCard(page), iconPaths);
+    await expectProviderIcon(profileButton(page), iconPaths);
     await capture(page, testInfo, "compact-account");
   });
 }
@@ -159,8 +164,7 @@ export async function verifyExistingAgentModelIcon({
     });
     await page.setViewportSize(WIDE);
     await openAgentRoute(page, { workspaceId: workspace.workspaceId, agentId: agent.id });
-    await openProfilePicker(page);
-    await expectProviderIcon(accountCard(page), iconPaths);
+    await expectProviderIcon(profileButton(page), iconPaths);
     await capture(page, testInfo, "agent-profile-picker-account");
   });
 }

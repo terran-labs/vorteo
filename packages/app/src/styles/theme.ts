@@ -557,6 +557,11 @@ export const FONT_SIZE = {
 /** Classic themes (Starship, Dark Star, Ember) scale typography by 1.1× so 100% zoom matches 110%. */
 export const CLASSIC_THEME_FONT_SCALE = 1.1;
 
+/** How much a theme enlarges the text sizes chosen in Settings. */
+export function themeFontScale(theme: Pick<Theme, "appearance">): number {
+  return theme.appearance ? CLASSIC_THEME_FONT_SCALE : 1;
+}
+
 /**
  * Scale the canonical `FONT_SIZE` ramp from the requested UI, content, and code sizes.
  * Classic themes apply `CLASSIC_THEME_FONT_SCALE` while plugin themes (e.g. Strata) stay at 1×.

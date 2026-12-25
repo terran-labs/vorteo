@@ -1,5 +1,6 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 import { openWorkspaceActionsMenu } from "./workspace-ui";
+import { expectMenuHasFocus } from "./menus";
 
 export async function getWorkspaceTabTestIds(page: Page): Promise<string[]> {
   const tabs = page.locator('[data-testid^="workspace-tab-"]');
@@ -41,8 +42,8 @@ export async function expectFailedSetupTabSeededInMainPane(
   await expect(page.getByTestId(tabId).filter({ visible: true }).first()).toBeVisible({
     timeout: 30_000,
   });
-  const explorer = await ensureExplorerSidebar(page);
-  await expect(explorer.getByTestId(tabId)).toHaveCount(0);
+  await expect(page.getByTestId("workspace-pane-main").getByTestId(tabId)).toHaveCount(1);
+  await expect(page.getByTestId(tabId)).toHaveCount(1);
 }
 
 export async function closeSetupTab(page: Page, workspaceId: string): Promise<void> {
@@ -56,12 +57,9 @@ function visibleTestId(page: Page, testId: string) {
   return page.getByTestId(testId).filter({ visible: true });
 }
 
+/** The right-hand column with the cards of the thread on screen. Phones show those cards inline. */
 export function explorerSidebar(page: Page) {
-  const compact = (page.viewportSize()?.width ?? 1280) < 500;
-  return visibleTestId(
-    page,
-    compact ? "explorer-content-area" : "workspace-supporting-cards",
-  ).first();
+  return visibleTestId(page, "workspace-supporting-cards").first();
 }
 
 async function selectWorkspaceTab(tab: Locator): Promise<void> {
@@ -73,7 +71,7 @@ async function selectWorkspaceTab(tab: Locator): Promise<void> {
   await expect(tab).toHaveAttribute("aria-selected", "true");
 }
 
-/** Reveal the Explorer sidebar without changing its selected view. */
+/** Reveal the right-hand card column. It needs an open thread, whose cards it shows. */
 export async function ensureExplorerSidebar(page: Page): Promise<Locator> {
   const toggle = page.getByTestId("workspace-explorer-toggle").filter({ visible: true }).first();
   await expect(toggle).toBeVisible({ timeout: 30_000 });
@@ -85,41 +83,114 @@ export async function ensureExplorerSidebar(page: Page): Promise<Locator> {
   return explorer;
 }
 
-/** Reveal and expand one of the workspace's supporting cards. */
-async function openExplorerView(
-  page: Page,
-  view: { cardTestId: string; contentTestId: string; timeout?: number },
-): Promise<void> {
-  const explorer = await ensureExplorerSidebar(page);
+interface WorkspaceView {
+  /** The `+` menu item, and the singleton tab it opens, on wide layouts. */
+  menuItem: "files" | "diff";
+  tabId: "files" | "working_diff";
+  /** The thread's inline card on phones. */
+  cardId: "files" | "changes_tree";
+  /** The command that opens the view in a sheet on phones when no thread is open. */
+  shortcutKey: "E" | "G";
+  desktopContent: string;
+  compactContent: (page: Page) => Locator;
+  timeout?: number;
+}
+
+/** Open Files or Diff the way the current layout offers it, or return to it when already open. */
+async function openWorkspaceView(page: Page, view: WorkspaceView): Promise<void> {
+  const timeout = view.timeout ?? 30_000;
   const compact = (page.viewportSize()?.width ?? 1280) < 500;
-  const disclosure = explorer.getByTestId(
-    compact
-      ? `explorer-tab-${view.cardTestId === "supporting-card-files" ? "files" : "changes"}`
-      : `${view.cardTestId}-toggle`,
-  );
-  await expect(disclosure).toBeVisible({ timeout: view.timeout ?? 30_000 });
-  if ((await disclosure.getAttribute("aria-expanded")) !== "true") {
-    await disclosure.click();
+  const content = compact
+    ? view.compactContent(page)
+    : visibleTestId(page, view.desktopContent).first();
+  if (compact) {
+    await openCompactWorkspaceView(page, view, content);
+  } else {
+    await openDesktopWorkspaceView(page, view);
   }
-  await expect(disclosure).toHaveAttribute("aria-expanded", "true");
-  const contentTestId =
-    compact && view.cardTestId === "supporting-card-changes_tree"
-      ? "changes-header"
-      : view.contentTestId;
-  await expect(visibleTestId(page, contentTestId).first()).toBeVisible({
-    timeout: view.timeout ?? 30_000,
+  await expect(content).toBeVisible({ timeout });
+}
+
+async function openDesktopWorkspaceView(page: Page, view: WorkspaceView): Promise<void> {
+  const timeout = view.timeout ?? 30_000;
+  const tab = visibleTestId(page, `workspace-tab-${view.tabId}`).first();
+  const trigger = visibleTestId(page, "workspace-new-tab-button").first();
+  await expect(trigger).toBeVisible({ timeout });
+  if (!(await tab.isVisible())) {
+    await trigger.click();
+    // The menu leaves out views that already have a tab, which a reload may restore only now.
+    const menuItem = visibleTestId(page, `workspace-new-tab-menu-${view.menuItem}`).first();
+    await expect(menuItem.or(tab).first()).toBeVisible({ timeout });
+    if (await menuItem.isVisible()) {
+      await menuItem.click();
+      await expect(tab).toBeVisible({ timeout });
+      return;
+    }
+    await page.keyboard.press("Escape");
+    await expect(visibleTestId(page, "workspace-new-tab-menu")).toHaveCount(0);
+  }
+  await selectWorkspaceTab(tab);
+}
+
+async function openCompactWorkspaceView(
+  page: Page,
+  view: WorkspaceView,
+  content: Locator,
+): Promise<void> {
+  const timeout = view.timeout ?? 30_000;
+  const card = visibleTestId(page, `supporting-card-${view.cardId}-toggle`).first();
+  const newTabPage = visibleTestId(page, "workspace-new-tab-panel").first();
+  await expect(content.or(card).or(newTabPage).first()).toBeVisible({ timeout });
+  if (await content.isVisible()) return;
+  if (await card.isVisible()) {
+    await card.click();
+    return;
+  }
+  // Without a thread there is no card. The command stays inert until the checkout has loaded, and
+  // nothing on the New tab page shows when that happens, so repeat it until the sheet opens.
+  await expect(async () => {
+    if (!(await content.isVisible())) {
+      await page.keyboard.press(`ControlOrMeta+Shift+${view.shortcutKey}`);
+    }
+    await expect(content).toBeVisible({ timeout: 2_000 });
+  }).toPass({ timeout });
+}
+
+/** The phone's Changes view: the thread's inline card, a sheet, or a Diff tab left open. */
+export function compactChanges(page: Page): Locator {
+  return visibleTestId(page, "changes-tree-panel")
+    .or(visibleTestId(page, "working-diff-panel"))
+    .first();
+}
+
+/** Open the combined diff: changed-file tree, comparison controls, Commits and the diff itself. */
+export async function openChangesTreePanel(page: Page, timeout = 30_000): Promise<void> {
+  await openWorkspaceView(page, {
+    menuItem: "diff",
+    tabId: "working_diff",
+    cardId: "changes_tree",
+    shortcutKey: "G",
+    desktopContent: "working-diff-panel",
+    compactContent: compactChanges,
+    timeout,
   });
 }
 
-export async function openChangesTreePanel(page: Page): Promise<void> {
-  await openExplorerView(page, {
-    cardTestId: "supporting-card-changes_tree",
-    contentTestId: "changes-tree-panel",
-  });
+/** Open the Diff tab's options menu, which holds its collapse, layout, whitespace and wrap toggles. */
+export async function openDiffOptions(page: Page): Promise<Locator> {
+  await visibleTestId(page, "working-diff-panel")
+    .first()
+    .getByRole("button", { name: "Diff options" })
+    .click();
+  const menu = page.getByTestId("changes-options-menu-content");
+  await expect(menu).toBeVisible();
+  await expectMenuHasFocus(menu);
+  return menu;
 }
 
+/** Open the combined diff and select its first changed file. */
 export async function openChangesPanel(page: Page, timeout = 30_000): Promise<void> {
-  await openChangesTreePanel(page);
+  await openChangesTreePanel(page, timeout);
   const changedFile = page
     .locator('[data-testid^="diff-tree-file-"][data-testid$="-toggle"]')
     .filter({ visible: true })
@@ -132,9 +203,13 @@ export async function openChangesPanel(page: Page, timeout = 30_000): Promise<vo
 }
 
 export async function openFilesPanel(page: Page): Promise<void> {
-  await openExplorerView(page, {
-    cardTestId: "supporting-card-files",
-    contentTestId: "file-explorer-tree-scroll",
+  await openWorkspaceView(page, {
+    menuItem: "files",
+    tabId: "files",
+    cardId: "files",
+    shortcutKey: "E",
+    desktopContent: "file-explorer-tree-scroll",
+    compactContent: (current) => visibleTestId(current, "file-explorer-tree-scroll").first(),
   });
 }
 

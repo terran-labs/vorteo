@@ -40,6 +40,8 @@ const testTheme = {
     // Stock badge colours: surface3 and border, as the real theme derives them.
     statusBadgeBackground: "#e4e4e7",
     statusBadgeBorder: "#e4e4e7",
+    // What the file editor reads for its cursor and selection.
+    terminal: { cursor: "#111111", selectionBackground: "rgba(0, 0, 0, 0.15)" },
     palette: {
       amber: { 500: "#f59e0b" },
       blue: { 300: "#93c5fd" },

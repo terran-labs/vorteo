@@ -1,6 +1,8 @@
 import type { Page } from "@playwright/test";
 import { test, expect } from "../support/fixtures";
 import { runWorkspaceActionFromCommandCenter } from "../support/helpers/command-center-workspace-actions";
+import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
+import { ensureExplorerSidebar } from "../support/helpers/workspace-tabs";
 
 interface DragMeasurement {
   observer: MutationObserver;
@@ -120,31 +122,37 @@ async function expectExplorerWidthSurvivesReload(page: Page, width: number): Pro
 
 test("Explorer drag previews without rerendering panes or rewriting the shared stylesheet", async ({
   page,
-  withWorkspace,
 }) => {
   await page.setViewportSize({ width: 1600, height: 1000 });
   await page.addInitScript(() => {
     globalThis.__PASEO_RENDER_PROFILE_ENABLED__ = true;
   });
-  const workspace = await withWorkspace();
-  await workspace.navigateTo();
-  await runWorkspaceActionFromCommandCenter(page, "Split pane right");
-  await runWorkspaceActionFromCommandCenter(page, "Split pane right");
-  await page.getByTestId("workspace-explorer-toggle").first().click();
-  await expect(page.getByTestId("workspace-supporting-cards")).toBeVisible();
-  // Verify that direct pane renders are being counted before resetting them.
-  expect(
-    await page.evaluate(() =>
-      Object.keys(globalThis.__PASEO_RENDER_PROFILE_REASONS__ ?? {}).some((id) =>
-        id.startsWith("SplitPaneView:"),
+  // The column holds the open thread's cards, so the workspace needs one.
+  const workspace = await seedMockAgentWorkspace({
+    repoPrefix: "explorer-resize-",
+    title: "Explorer resize",
+  });
+  try {
+    await openAgentRoute(page, workspace);
+    await runWorkspaceActionFromCommandCenter(page, "Split pane right");
+    await runWorkspaceActionFromCommandCenter(page, "Split pane right");
+    await ensureExplorerSidebar(page);
+    // Verify that direct pane renders are being counted before resetting them.
+    expect(
+      await page.evaluate(() =>
+        Object.keys(globalThis.__PASEO_RENDER_PROFILE_REASONS__ ?? {}).some((id) =>
+          id.startsWith("SplitPaneView:"),
+        ),
       ),
-    ),
-  ).toBe(true);
-  const grown = await previewExplorerResize(page, -100);
-  const shrunk = await previewExplorerResize(page, 50);
-  expect(grown.stylesheetMutations).toBe(0);
-  expect(grown.paneRenders).toBe(0);
-  expect(shrunk.stylesheetMutations).toBe(0);
-  expect(shrunk.paneRenders).toBe(0);
-  await expectExplorerWidthSurvivesReload(page, shrunk.width);
+    ).toBe(true);
+    const grown = await previewExplorerResize(page, -100);
+    const shrunk = await previewExplorerResize(page, 50);
+    expect(grown.stylesheetMutations).toBe(0);
+    expect(grown.paneRenders).toBe(0);
+    expect(shrunk.stylesheetMutations).toBe(0);
+    expect(shrunk.paneRenders).toBe(0);
+    await expectExplorerWidthSurvivesReload(page, shrunk.width);
+  } finally {
+    await workspace.cleanup();
+  }
 });

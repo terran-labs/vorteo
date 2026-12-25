@@ -210,7 +210,7 @@ test.describe("Workspace navigation regression", () => {
       label: "Notification Host",
     });
     await expect(
-      page.getByTestId("sidebar-settings").filter({ visible: true }).first(),
+      page.getByTestId("sidebar-footer-overflow").filter({ visible: true }).first(),
     ).toBeVisible({
       timeout: 30_000,
     });
@@ -415,9 +415,9 @@ test.describe("Workspace navigation regression", () => {
 
     await expectWorkspaceHostUnreachable(page);
     // Since 60f4899a6 the open desktop sidebar carries its own toggle and navigation, so the
-    // gated header shows no menu button; the sidebar's Settings control stays reachable.
+    // gated header shows no menu button; Settings stays reachable from the sidebar's More menu.
     await expect(
-      page.getByTestId("sidebar-settings").filter({ visible: true }).first(),
+      page.getByTestId("sidebar-footer-overflow").filter({ visible: true }).first(),
     ).toBeVisible();
     await expectWorkspaceHeaderAbsent(page);
     await expectWorkspaceTabsAbsent(page);

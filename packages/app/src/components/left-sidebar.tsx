@@ -2108,7 +2108,6 @@ function DesktopSidebar({
   const stickyShortcuts = !placement.fixedPanel && !placement.footerGlobals;
   useEffect(() => {
     if (!stickyShortcuts || compact) reportSidebarTopBlockEnd(0);
-    return () => reportSidebarTopBlockEnd(0);
   }, [compact, stickyShortcuts]);
   const listTop = useSidebarListTop({
     place: pinsPlace,

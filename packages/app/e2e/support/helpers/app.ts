@@ -48,7 +48,7 @@ export const openSettings = async (page: Page) => {
   // Navigate through the real app control so route changes stay aligned with UI behavior.
   // Settings sits in the toolbar when there is room, otherwise in its overflow menu.
   const settingsButton = page.locator('[data-testid="sidebar-settings"]:visible').first();
-  const overflow = page.getByTestId("sidebar-footer-overflow");
+  const overflow = page.locator('[data-testid="sidebar-footer-overflow"]:visible').first();
   // The toolbar can render after the footer, so give the button a moment before falling back.
   const inToolbar = await settingsButton
     .waitFor({ state: "visible", timeout: 5_000 })
@@ -56,7 +56,8 @@ export const openSettings = async (page: Page) => {
     .catch(() => false);
   if (!inToolbar && (await overflow.isVisible())) {
     await overflow.click();
-    const menuSettings = page.getByRole("menuitem", { name: "Settings", exact: true });
+    // By test id: the app may be in another language.
+    const menuSettings = page.getByRole("menuitem").and(page.getByTestId("sidebar-settings"));
     // Toolbar measurement can move Settings out of More while the menu is opening.
     await expect(menuSettings.or(settingsButton).first()).toBeVisible();
     if (await menuSettings.isVisible()) await menuSettings.click();

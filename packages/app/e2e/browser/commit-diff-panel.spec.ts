@@ -121,15 +121,18 @@ async function createFeatureCommit(
 }
 
 async function expectCommitDiffHeaderGeometry(panel: Locator): Promise<void> {
-  const [header, canvas] = await Promise.all([
-    panel.getByTestId("diff-file-0").boundingBox(),
-    panel.getByTestId("git-diff-sticky-header-0").boundingBox(),
-  ]);
-  expect(header).not.toBeNull();
-  expect(canvas).not.toBeNull();
-  expect(header!.height).toBeCloseTo(30, 0);
-  expect(header!.x).toBeCloseTo(canvas!.x, 0);
-  expect(header!.width).toBeCloseTo(canvas!.width, 0);
-  expect(header!.y).toBeCloseTo(canvas!.y, 0);
+  // The canvas has no width until its first paint.
+  await expect(async () => {
+    const [header, canvas] = await Promise.all([
+      panel.getByTestId("diff-file-0").boundingBox(),
+      panel.getByTestId("git-diff-sticky-header-0").boundingBox(),
+    ]);
+    expect(header).not.toBeNull();
+    expect(canvas).not.toBeNull();
+    expect(header!.height).toBeCloseTo(30, 0);
+    expect(header!.x).toBeCloseTo(canvas!.x, 0);
+    expect(header!.width).toBeCloseTo(canvas!.width, 0);
+    expect(header!.y).toBeCloseTo(canvas!.y, 0);
+  }).toPass({ timeout: 10_000 });
   await expect(panel.getByTestId("diff-file-0")).toHaveAccessibleName("feature.txt, +2, -0");
 }

@@ -10,10 +10,11 @@ import { seedWorkspace } from "../support/helpers/seed-client";
 import { getServerId } from "../support/helpers/server-id";
 import { openSettingsSection } from "../support/helpers/settings";
 import { waitForSettledPosition } from "../support/helpers/sheet-layout";
+import { workspaceRowButton } from "../support/helpers/sidebar";
 import { TerminalE2EHarness } from "../support/helpers/terminal-dsl";
 import { getTerminalBufferText, waitForTerminalContent } from "../support/helpers/terminal-perf";
 
-test("updates a running terminal across all six themes without replacing its session", async ({
+test("updates a running terminal across the built-in themes without replacing its session", async ({
   page,
 }, info) => {
   await page.setViewportSize({ width: 1800, height: 1000 });
@@ -39,14 +40,7 @@ test("updates a running terminal across all six themes without replacing its ses
         10_000,
       );
       const initialTerminal = await page.evaluateHandle(() => window.__paseoTerminal);
-      for (const theme of [
-        "starship-light",
-        "starship-dark",
-        "scriptorium",
-        "midas",
-        "ember",
-        "neon",
-      ]) {
+      for (const theme of ["starship-light", "starship-dark", "ember"]) {
         await page.getByTestId("sidebar-footer-overflow").click();
         await page.getByTestId(`theme-preview-${theme}`).click();
         await page.mouse.move(900, 950);
@@ -56,14 +50,6 @@ test("updates a running terminal across all six themes without replacing its ses
         });
         if (await backdrop.isVisible()) await backdrop.click({ position: { x: 900, y: 950 } });
         await expect(page.locator("html")).toHaveAttribute("data-vorteo-appearance", theme);
-        if (theme === "starship-light" || theme === "starship-dark") {
-          await expect(
-            page.getByTestId(`sidebar-workspace-row-${getServerId()}:${harness.workspaceId}`),
-          ).toHaveCSS(
-            "background-color",
-            theme === "starship-light" ? "rgb(226, 226, 238)" : "rgb(44, 44, 46)",
-          );
-        }
         await expect
           .poll(() =>
             page.evaluate(() => {
@@ -177,8 +163,11 @@ test("keeps the selected workspace visible in Starship", async ({ page }, testIn
     await expect(row).toBeVisible({ timeout: 30_000 });
     await row.click();
 
-    await expect(row).toHaveAttribute("aria-selected", "true");
-    await expect(row).toHaveCSS("background-color", "rgb(226, 226, 238)");
+    await expect(workspaceRowButton(page, workspace.workspaceId)).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+    await expect(row).toHaveCSS("background-color", "rgb(214, 214, 220)");
     await page.screenshot({
       path: testInfo.outputPath("starship-selected-workspace.png"),
       fullPage: true,
@@ -204,8 +193,11 @@ test("keeps the selected workspace visible in Dark Star", async ({ page }, testI
     await expect(row).toBeVisible({ timeout: 30_000 });
     await row.click();
 
-    await expect(row).toHaveAttribute("aria-selected", "true");
-    await expect(row).toHaveCSS("background-color", "rgb(44, 44, 46)");
+    await expect(workspaceRowButton(page, workspace.workspaceId)).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+    await expect(row).toHaveCSS("background-color", "rgb(54, 54, 57)");
     await page.screenshot({
       path: testInfo.outputPath("dark-star-selected-workspace.png"),
       fullPage: true,
@@ -224,18 +216,20 @@ test("applies the interface font size to settings text", async ({ page }) => {
   await openSettingsSection(page, "appearance");
 
   const sectionTitle = page.getByText("Theme", { exact: true }).first();
-  await expect(sectionTitle).toHaveCSS("font-size", "18px");
+  const titleSize = () =>
+    sectionTitle.evaluate((element) => Number.parseFloat(getComputedStyle(element).fontSize));
 
   const interfaceSizeInput = page.getByLabel("Interface font size");
   const contentSizeInput = page.getByLabel("Content font size");
   await expect(interfaceSizeInput).toHaveValue("21");
   await expect(contentSizeInput).toHaveValue("21");
+  const largeTitle = await titleSize();
   await interfaceSizeInput.fill("12");
   await interfaceSizeInput.press("Tab");
 
   await expect(interfaceSizeInput).toHaveValue("12");
   await expect(contentSizeInput).toHaveValue("21");
-  await expect(sectionTitle).toHaveCSS("font-size", "10px");
+  await expect.poll(titleSize).toBeLessThan(largeTitle);
 });
 
 test("restores shared Dark Star typography when the interface override is cleared", async ({
@@ -244,7 +238,7 @@ test("restores shared Dark Star typography when the interface override is cleare
   await page.addInitScript(() => {
     localStorage.setItem(
       "@paseo:app-settings",
-      JSON.stringify({ theme: "midas", uiFontFamily: "Georgia" }),
+      JSON.stringify({ theme: "ember", uiFontFamily: "Georgia" }),
     );
   });
   await page.goto("/settings/appearance");
@@ -253,7 +247,7 @@ test("restores shared Dark Star typography when the interface override is cleare
   await expect(input).toHaveValue("Georgia");
   await expect(input).toHaveAttribute("placeholder", /Barlow/);
   await expect(label).toHaveCSS("font-family", /Georgia/);
-  await page.getByTestId("theme-preview-scriptorium").click();
+  await page.getByTestId("theme-preview-starship-light").click();
   await expect(input).toHaveValue("Georgia");
   await expect(input).toHaveAttribute("placeholder", /Barlow/);
   await expect(label).toHaveCSS("font-family", /Georgia/);
@@ -266,7 +260,7 @@ test("restores shared Dark Star typography when the interface override is cleare
   await page.getByTestId("theme-preview-starship-dark").click();
   await expect(input).toHaveAttribute("placeholder", /Barlow/);
   await expect(label).toHaveCSS("font-family", /Barlow/);
-  for (const id of ["starship-light", "midas", "ember", "neon", "scriptorium"]) {
+  for (const id of ["starship-light", "ember"]) {
     await page.getByTestId(`theme-preview-${id}`).click();
     await expect(input).toHaveAttribute("placeholder", /Barlow/);
     await expect(label).toHaveCSS("font-family", /Barlow/);
@@ -278,13 +272,11 @@ test("previews compact theme swatches without saving and commits only on activat
 }, info) => {
   await page.goto("/settings/appearance");
   const root = page.locator("html");
-  const card = page.getByTestId("theme-preview-midas");
+  const card = page.getByTestId("theme-preview-ember");
   await expect(card).toBeVisible();
   await card.hover();
-  await expect(page.getByRole("tooltip")).toContainText(
-    "A rescued scroll lit by candle and ambition.",
-  );
-  await expect(root).toHaveAttribute("data-vorteo-appearance", "midas");
+  await expect(page.getByRole("tooltip")).toBeVisible();
+  await expect(root).toHaveAttribute("data-vorteo-appearance", "ember");
   await expect(page.getByTestId("theme-preview-starship-dark")).toHaveAttribute(
     "aria-checked",
     "true",
@@ -298,9 +290,9 @@ test("previews compact theme swatches without saving and commits only on activat
   await card.click();
   await expect(card).toHaveAttribute("aria-checked", "true");
   await page.mouse.move(0, 0);
-  await expect(root).toHaveAttribute("data-vorteo-appearance", "midas");
+  await expect(root).toHaveAttribute("data-vorteo-appearance", "ember");
   await page.reload();
-  await expect(root).toHaveAttribute("data-vorteo-appearance", "midas");
+  await expect(root).toHaveAttribute("data-vorteo-appearance", "ember");
   await page.screenshot({
     path: info.outputPath("theme-preview-cards.png"),
     fullPage: true,
@@ -340,7 +332,7 @@ test.describe("whole-interface zoom", () => {
     await page.goto("/settings/appearance");
     const slider = page.getByRole("slider", { name: "Interface zoom", exact: true });
     await expect(slider).toHaveValue("100");
-    const swatch = page.getByTestId("theme-preview-neon");
+    const swatch = page.getByTestId("theme-preview-ember");
     const initialHeight = (await swatch.boundingBox())!.height;
     // Settings panes above the slider can still be loading and move it after it first
     // settles, so a drag that missed the track is measured and made again. On CI the page

@@ -32,4 +32,35 @@ describe("panel instance attributes", () => {
     expect(notifications).toBe(2);
     unsubscribe();
   });
+
+  test("one tab with several unsaved files stays modified and holds every save", () => {
+    const identity = { serverId: "server", workspaceId: "workspace", tabId: "files" };
+    const first = {};
+    const second = {};
+    const held = new Set<string>();
+    const hold = (file: string) => () => {
+      held.add(file);
+      return () => held.delete(file);
+    };
+    setPanelInstanceAttributes(
+      identity,
+      { modified: true, suspendPendingSave: hold("one") },
+      first,
+    );
+    setPanelInstanceAttributes(
+      identity,
+      { modified: true, suspendPendingSave: hold("two") },
+      second,
+    );
+
+    const resume = getPanelInstanceAttributes(identity).suspendPendingSave?.();
+    expect(held).toEqual(new Set(["one", "two"]));
+    resume?.();
+    expect(held).toEqual(new Set());
+
+    setPanelInstanceAttributes(identity, { modified: false }, first);
+    expect(getPanelInstanceAttributes(identity).modified).toBe(true);
+    setPanelInstanceAttributes(identity, { modified: false }, second);
+    expect(getPanelInstanceAttributes(identity).modified).toBe(false);
+  });
 });

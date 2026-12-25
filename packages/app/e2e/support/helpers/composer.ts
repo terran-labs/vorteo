@@ -1,4 +1,4 @@
-import { expect, type Page } from "@playwright/test";
+import { expect, type Locator, type Page } from "@playwright/test";
 import { buildHostWorkspaceRoute } from "@/utils/host-routes";
 import { createTempGitRepo } from "./workspace";
 import { connectSeedClient, type SeedDaemonClient } from "./seed-client";
@@ -121,13 +121,22 @@ export async function pressInterruptShortcut(page: Page): Promise<void> {
   await page.keyboard.press("Escape");
 }
 
-export async function openAttachmentMenu(page: Page): Promise<void> {
+/** Opens a desktop menu, or a bottom sheet on a phone. */
+export async function openAttachmentMenu(page: Page): Promise<Locator> {
   await page.getByTestId("message-input-attach-button").filter({ visible: true }).first().click();
-  await expect(
-    page
-      .getByTestId("message-input-attachment-menu")
-      .or(page.getByTestId("message-input-attachment-menu-content")),
-  ).toBeVisible({ timeout: 5_000 });
+  const menu = page
+    .getByTestId("message-input-attachment-menu")
+    .or(page.getByTestId("message-input-attachment-menu-content"));
+  await expect(menu).toBeVisible({ timeout: 5_000 });
+  return menu;
+}
+
+/** The End key moves the caret on Linux and Windows but only scrolls on a Mac. */
+export async function placeCaretAtEnd(input: Locator): Promise<void> {
+  await input.focus();
+  await input.evaluate((element: HTMLTextAreaElement) =>
+    element.setSelectionRange(element.value.length, element.value.length),
+  );
 }
 
 export async function expectAttachmentSheetRowsOnTitleRail(page: Page): Promise<void> {
@@ -415,15 +424,18 @@ export async function expectComposerDraftSelection(
     )
     .toEqual([start, end]);
 }
-export async function expectComposerFullscreenControls(page: Page): Promise<void> {
+export async function expectComposerFullscreenControls(
+  page: Page,
+  options: { queue: boolean } = { queue: true },
+): Promise<void> {
   await expect(page.getByRole("button", { name: "Exit fullscreen", exact: true })).toBeVisible();
-  // Fullscreen keeps Exit, Queue and Send beside optional dictation.
+  // Fullscreen keeps Exit, Queue and Send beside optional dictation. A new thread has no queue yet.
   await expect(
     page
       .getByTestId("composer-fullscreen")
       .getByRole("button")
       .and(page.locator(':not([aria-label$="dictation"])')),
-  ).toHaveCount(3);
+  ).toHaveCount(options.queue ? 3 : 2);
   await expect(composerInput(page)).toHaveCount(1);
 }
 /** The fullscreen frame and its submit button sit inside the browser's visible viewport. */
@@ -488,14 +500,18 @@ export async function activateRetainedComposerTab(page: Page, title: string): Pr
   await page
     .getByTestId("workspace-tab-switcher-trigger")
     .evaluate((element) => (element as HTMLElement).click());
-  const option = page.getByText(title, { exact: true }).filter({ visible: true }).last();
+  // The conversation's Threads card names the same threads, so look in the tab sheet only.
+  const option = page
+    .getByRole("slider", { name: "Bottom Sheet", exact: true })
+    .getByText(title, { exact: true });
   await expect(option).toBeVisible();
   await option.evaluate((element) => (element as HTMLElement).click());
+  await expect(option).toHaveCount(0);
 }
 
 export async function recordVisibleComposerGeometry(page: Page): Promise<void> {
   await page.evaluate(() => {
-    const frames: { input: number; root: number }[] = [];
+    const frames: { input: number; line: number; root: number }[] = [];
     Reflect.set(window, "__composerGeometryFrames", frames);
     let running = true;
     const tick = () => {
@@ -506,6 +522,7 @@ export async function recordVisibleComposerGeometry(page: Page): Promise<void> {
         if (input)
           frames.push({
             input: input.getBoundingClientRect().height,
+            line: Number.parseFloat(getComputedStyle(input).lineHeight),
             root: root.getBoundingClientRect().height,
           });
       }
@@ -520,11 +537,17 @@ export async function recordVisibleComposerGeometry(page: Page): Promise<void> {
 export async function expectNoCollapsedVisibleComposer(page: Page): Promise<void> {
   const frames = await page.evaluate(() => {
     Reflect.get(window, "__stopComposerGeometry")?.();
-    return Reflect.get(window, "__composerGeometryFrames") as { input: number; root: number }[];
+    return Reflect.get(window, "__composerGeometryFrames") as {
+      input: number;
+      line: number;
+      root: number;
+    }[];
   });
   expect(frames.length).toBeGreaterThan(0);
-  // Compact single-line mobile composers intentionally start their textarea at 28px inside a >=42px card.
-  expect(frames.filter((frame) => frame.root < 42 || frame.input < 28)).toEqual([]);
+  // A compact composer starts as one line of text inside a card of at least 42px.
+  expect(
+    frames.filter((frame) => frame.root < 42 || !(frame.input >= Math.floor(frame.line))),
+  ).toEqual([]);
 }
 
 /** Exercise the quick-return race before a hidden pane gets a rendering frame. */
@@ -532,7 +555,10 @@ export async function roundTripComposerTabBeforePaint(
   page: Page,
   activeChatTitle: string,
 ): Promise<void> {
-  const activeTab = page.getByRole("button", { name: activeChatTitle, exact: true });
+  // The thread's sidebar row carries the same name, so look among the workspace tabs.
+  const activeTab = page
+    .locator('[data-testid^="workspace-tab-agent_"]')
+    .and(page.getByRole("button", { name: activeChatTitle, exact: true }));
   await expect(activeTab).toHaveAttribute("aria-selected", "true");
   const result = await activeTab.evaluate((tab) => {
     const editor = document.activeElement;

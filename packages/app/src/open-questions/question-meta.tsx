@@ -130,7 +130,9 @@ export function QuestionMetaStrip({
       </View>
       {mediaCount > 0 ? (
         <View style={styles.metaChip}>
-          <ThemedImageIcon size={12} uniProps={accentIcon} />
+          <View style={styles.metaChipIcon}>
+            <ThemedImageIcon size={12} uniProps={accentIcon} />
+          </View>
           <Text style={styles.metaChipText}>
             {mediaCount === 1 ? "1 image" : `${mediaCount} images`}
           </Text>
@@ -143,7 +145,9 @@ export function QuestionMetaStrip({
       />
       {defaultText ? (
         <View style={styles.metaChip} testID={`${testIDPrefix}-default-after-${question.id}`}>
-          <ThemedClockIcon size={12} uniProps={mutedIcon} />
+          <View style={styles.metaChipIcon}>
+            <ThemedClockIcon size={12} uniProps={mutedIcon} />
+          </View>
           <Text style={styles.metaChipText}>{defaultText}</Text>
         </View>
       ) : null}
@@ -193,6 +197,8 @@ const styles = StyleSheet.create((theme) => ({
     fontWeight: theme.fontWeight.medium,
   },
   metaChip: {
+    // In a narrow card a long line wraps instead of running past the edge.
+    flexShrink: 1,
     flexDirection: "row",
     alignItems: "center",
     gap: 4,
@@ -201,7 +207,10 @@ const styles = StyleSheet.create((theme) => ({
     borderRadius: theme.borderRadius.sm,
     backgroundColor: theme.colors.surface2,
   },
+  // An svg in a row shrinks with the text unless its box may not.
+  metaChipIcon: { flexShrink: 0 },
   metaChipText: {
+    flexShrink: 1,
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.sm,
     fontWeight: theme.fontWeight.medium,

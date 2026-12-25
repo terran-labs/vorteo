@@ -10,6 +10,7 @@ export function useOverlayRegistration(input: OverlayRegistration) {
     if (!input.active) return;
     return overlays.register({
       getLayer: () => current.current.layer,
+      isWithinPanel: () => current.current.withinPanel ?? false,
       getKeys: () => current.current.keys,
       onKeyDown: (event) => current.current.onKeyDown(event),
     });

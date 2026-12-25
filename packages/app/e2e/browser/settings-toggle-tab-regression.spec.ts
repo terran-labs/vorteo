@@ -5,6 +5,7 @@ import { buildHostAgentDetailRoute, buildHostWorkspaceRoute } from "@/utils/host
 import { expect, test } from "../support/fixtures";
 import { createMockIdleAgent, openWorkspaceWithAgents } from "../support/helpers/archive-tab";
 import { waitForTabBar, expectAgentTabActive } from "../support/helpers/launcher";
+import { expectAgentIdle } from "../support/helpers/agent-stream";
 import { seedWorkspace } from "../support/helpers/seed-client";
 import { getServerId } from "../support/helpers/server-id";
 
@@ -308,6 +309,8 @@ async function sendDraftWithShortcut(
   await composer.press(shortcut);
   await expect(composer).toHaveValue("");
   await expect(page.getByText(draft, { exact: true })).toBeVisible();
+  // The next shortcut has to reach an idle thread, not one still accepting this message.
+  await expectAgentIdle(page);
 }
 
 test("send shortcut selection persists and controls the composer", async ({ page }, testInfo) => {

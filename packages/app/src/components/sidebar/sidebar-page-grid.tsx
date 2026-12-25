@@ -8,7 +8,9 @@ import {
   SIDEBAR_PAGE_GUTTER,
   sidebarPageColumns,
   sidebarPageCountsFit,
+  sidebarQuestionsFitsCell,
 } from "./sidebar-page-columns";
+import { useVortonTouch } from "@/vorton-touch";
 import { useSidebarWidth } from "./sidebar-width";
 import { SidebarWorkspaceMetricsContext } from "./workspace-row-budget";
 
@@ -16,6 +18,7 @@ export const DASHBOARD_TITLE = "Dashboard";
 
 const SidebarPageColumnsContext = createContext<1 | 2 | 3 | null>(null);
 const SidebarPageCountsFitContext = createContext(true);
+const SidebarQuestionsFitsCellContext = createContext(true);
 
 /** The columns of the grid around a page link; null outside one. */
 export function useSidebarPageColumns() {
@@ -27,6 +30,11 @@ export function useSidebarPageCountsFit() {
   return useContext(SidebarPageCountsFitContext);
 }
 
+/** Whether collapsed Questions fits its title and two inline buttons inside a single grid cell. */
+export function useSidebarQuestionsFitsCell() {
+  return useContext(SidebarQuestionsFitsCellContext);
+}
+
 /**
  * The page links in one to three columns by the sidebar's width, read row by row. A link that has
  * nothing to show leaves no hole, and a last row that is not full ends early.
@@ -36,22 +44,30 @@ export function SidebarPageGrid({ children }: { children: ReactNode }) {
   const width = useSidebarWidth();
   const { fontSize } = useContext(SidebarWorkspaceMetricsContext);
   const room = { width, inset: panelSpacingForWidth(width), fontSize };
-  const counted = [t("buildQueue.title"), t("sidebar.factoryCard.allTitle")];
+  const counted = [t("buildQueue.title"), t("graphFlows.title")];
   const columns = sidebarPageColumns({
     ...room,
     titles: [
       DASHBOARD_TITLE,
       t(builtinSidebarNavLabelKey("history")),
       t(builtinSidebarNavLabelKey("schedules")),
-      t("graphFlows.title"),
       ...counted,
     ],
   });
+  const touch = useVortonTouch();
   const countsFit = sidebarPageCountsFit({ ...room, titles: counted });
+  const questionsFitsCell = sidebarQuestionsFitsCell({
+    ...room,
+    columns,
+    touch,
+    title: "Questions",
+  });
   return (
     <SidebarPageColumnsContext.Provider value={columns}>
       <SidebarPageCountsFitContext.Provider value={countsFit}>
-        <View style={styles.grid}>{children}</View>
+        <SidebarQuestionsFitsCellContext.Provider value={questionsFitsCell}>
+          <View style={styles.grid}>{children}</View>
+        </SidebarQuestionsFitsCellContext.Provider>
       </SidebarPageCountsFitContext.Provider>
     </SidebarPageColumnsContext.Provider>
   );

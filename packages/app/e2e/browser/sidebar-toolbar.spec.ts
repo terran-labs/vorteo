@@ -1,6 +1,10 @@
-import { expect, test } from "../support/fixtures";
+import { expect, test, type Page } from "../support/fixtures";
 import { seedWorkspace } from "../support/helpers/seed-client";
-import { DESKTOP_SETTINGS_URL, gotoAppShell } from "../support/helpers/app";
+import { DESKTOP_SETTINGS_URL, gotoAppShell, openSettings } from "../support/helpers/app";
+
+function visible(page: Page, testID: string) {
+  return page.getByTestId(testID).filter({ visible: true }).first();
+}
 
 test("Vorton toolbar keeps navigation and sidebar actions above the projects", async ({ page }) => {
   const seeded = await seedWorkspace({ repoPrefix: "toolbar-layout-" });
@@ -10,27 +14,18 @@ test("Vorton toolbar keeps navigation and sidebar actions above the projects", a
     const toolbar = page.getByTestId("sidebar-toolbar");
     const more = toolbar.getByTestId("sidebar-footer-overflow");
     await expect(more).toBeVisible();
-    const navigationButtons = toolbar.getByTestId(
-      /^sidebar-(search|sessions|schedules|settings|footer-overflow)$/,
-    );
-    await expect(navigationButtons).toHaveCount(5);
-    await expect(navigationButtons).toHaveText(["", "", "", "", ""]);
-    const names = await navigationButtons.evaluateAll((buttons) =>
-      buttons.map((button) => button.getAttribute("aria-label")),
-    );
-    // Full width: navigation first, then search and settings after the gap (ToolbarOrder, bcd8dda7a).
-    expect(names).toEqual(["History", "Schedules", "Search", "Settings", "More sidebar actions"]);
     await toolbar.getByTestId("sidebar-search").click();
     await expect(page.getByTestId("command-center-panel")).toBeVisible();
     await page.keyboard.press("Escape");
-    await toolbar.getByTestId("sidebar-settings").click();
+    await openSettings(page);
     await expect(page).toHaveURL(DESKTOP_SETTINGS_URL);
     await page.getByTestId("settings-back-to-workspace").click();
 
-    await expect(page.getByText("Threads", { exact: true })).toHaveCount(0);
-    await toolbar.getByTestId("sidebar-sessions").click();
+    await expect(page.getByText("Threads", { exact: true })).toHaveCount(1);
+    // History and Schedules are rows of the sidebar, below its toolbar.
+    await visible(page, "sidebar-sessions").click();
     await expect(page).toHaveURL(/\/sessions$/);
-    await toolbar.getByTestId("sidebar-schedules").click();
+    await visible(page, "sidebar-schedules").click();
     await expect(page).toHaveURL(/\/schedules$/);
 
     await more.click();
@@ -48,14 +43,13 @@ test("Vorton toolbar keeps navigation and sidebar actions above the projects", a
     await page.getByTestId("sidebar-global-new-workspace").click();
     await expect(page).toHaveURL(/\/new(?:\?|$)/);
     await expect(page.getByTestId("sidebar-footer-overflow")).toBeVisible();
-    await expect(page.getByText("Threads", { exact: true })).toHaveCount(0);
-    await expect(page.getByTestId("sidebar-settings")).toBeVisible();
+    await expect(page.getByText("Threads", { exact: true })).toHaveCount(1);
   } finally {
     await seeded.cleanup();
   }
 });
 
-test("compact toolbar keeps every navigation icon and the menu reachable", async ({ page }) => {
+test("compact sidebar keeps every navigation page and the menu reachable", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.addInitScript(() => {
     const key = "@paseo:create-agent-preferences";
@@ -67,16 +61,16 @@ test("compact toolbar keeps every navigation icon and the menu reachable", async
   await gotoAppShell(page);
   await page.getByRole("button", { name: "Open menu", exact: true }).click();
   const toolbar = page.getByTestId("sidebar-toolbar");
-  await expect(toolbar.getByTestId("sidebar-sessions")).toBeInViewport();
-  await expect(toolbar.getByTestId("sidebar-schedules")).toBeInViewport();
+  await expect(visible(page, "sidebar-sessions")).toBeInViewport();
+  await expect(visible(page, "sidebar-schedules")).toBeInViewport();
   await expect(toolbar.getByTestId("sidebar-search")).toBeInViewport();
-  await expect(toolbar.getByTestId("sidebar-settings")).toBeInViewport();
   await toolbar.getByTestId("sidebar-footer-overflow").click();
+  await expect(page.getByTestId("sidebar-settings")).toBeVisible();
   await expect(page.getByTestId("sidebar-display-title-source")).toBeVisible();
   await page.getByTestId("sidebar-display-title-source").click();
   await page.getByTestId("sidebar-workspace-title-source-title").click();
   await page.keyboard.press("Escape");
-  await toolbar.getByTestId("sidebar-sessions").click();
+  await visible(page, "sidebar-sessions").click();
   await expect(page).toHaveURL(/\/sessions$/);
   await expect(toolbar).not.toBeVisible();
 });

@@ -2,13 +2,7 @@ import type { Route } from "@playwright/test";
 import { expect, type Page } from "../fixtures";
 import { buildCreateAgentPreferences, buildSeededHost } from "./daemon-registry";
 import { wsRoutePatternForPort } from "./daemon-port";
-import {
-  closeSettingsDialog,
-  goBackInSettings,
-  openSettingsEnvironment,
-  openSettingsHost,
-  settingsEnvironmentDetails,
-} from "./settings";
+import { goBackInSettings, openSettingsHost } from "./settings";
 
 const DISABLE_DEFAULT_SEED_ONCE_KEY = "@paseo:e2e-disable-default-seed-once";
 const SEED_NONCE_KEY = "@paseo:e2e-seed-nonce";
@@ -175,16 +169,23 @@ class StartupAssertions {
   async expectsSavedHostShell(input: { serverId: string; label: string }): Promise<this> {
     await this.page.getByRole("button", { name: "Open menu", exact: true }).click();
     const startupUrl = this.page.url();
-    await expect(this.page.getByRole("button", { name: "Add project", exact: true })).toBeVisible();
-    await expect(this.page.getByTestId("sidebar-settings")).toBeVisible();
+    // Add project and Settings are items of the sidebar's More menu.
+    await this.page.locator('[data-testid="sidebar-footer-overflow"]:visible').first().click();
+    const menuItems = this.page.getByRole("menuitem");
+    await expect(menuItems.and(this.page.getByTestId("sidebar-add-project"))).toBeVisible();
+    const settings = menuItems.and(this.page.getByTestId("sidebar-settings"));
+    await expect(settings).toBeVisible();
     await expect(this.page.getByTestId("welcome-screen")).toHaveCount(0);
-    await this.page.getByTestId("sidebar-settings").click();
+    await settings.click();
     await expect(this.page.getByTestId("settings-sidebar")).toBeVisible();
     await openSettingsHost(this.page, input.serverId);
-    // Connections sit on the System page; the environment's Edit dialog shows its label.
-    await openSettingsEnvironment(this.page, input.serverId);
-    await expect(settingsEnvironmentDetails(this.page, input.serverId)).toContainText(input.label);
-    await closeSettingsDialog(this.page);
+    // The Host Connection page lists each saved host by name under its connections.
+    await expect(
+      this.page
+        .getByTestId("settings-scroll-page")
+        .filter({ visible: true })
+        .getByText(input.label, { exact: true }),
+    ).toBeVisible();
     await goBackInSettings(this.page);
     await goBackInSettings(this.page);
     await expect(this.page).toHaveURL(startupUrl);
@@ -213,7 +214,9 @@ class StartupAssertions {
   }
 
   async expectsSidebarHidden(): Promise<this> {
-    await expect(this.page.locator('[data-testid="sidebar-settings"]:visible')).toHaveCount(0);
+    await expect(this.page.locator('[data-testid="sidebar-footer-overflow"]:visible')).toHaveCount(
+      0,
+    );
     await expect(this.page.locator('[data-testid="sidebar-project-list"]:visible')).toHaveCount(0);
     return this;
   }

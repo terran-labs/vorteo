@@ -88,7 +88,7 @@ test("truncated card values reveal non-interactive details without changing row 
     await expect(tooltip).toContainText(childTitle);
     await mobileChild.click();
     // Phones have no tab strip: the child thread replaces the parent and the tooltip closes.
-    await expect(mobileChild).toBeHidden();
+    await expect(page.getByTestId(`subagents-track-row-${child.id}`)).toContainText("Current");
     await expect(tooltip).toBeHidden();
     await openAgentRoute(page, agent);
     const mobileTask = page.getByTestId("checklist-row-long");

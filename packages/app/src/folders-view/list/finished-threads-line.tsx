@@ -171,6 +171,9 @@ const styles = StyleSheet.create((theme) => ({
   archive: {
     padding: theme.spacing[1],
     borderRadius: theme.borderRadius.md,
+    // Touch layouts grow the button to 44px; its icon stays in the middle, in line with the row.
+    alignItems: "center",
+    justifyContent: "center",
   },
   pressed: { backgroundColor: theme.colors.surfaceSidebarHover },
   label: {

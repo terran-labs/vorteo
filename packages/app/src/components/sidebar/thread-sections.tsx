@@ -147,7 +147,7 @@ export function ThreadSectionHeading() {
 
 /**
  * The same heading over the top of the list once its own has scrolled out of view. The phone
- * drawer uses it; the desktop sidebar's pinned icon row holds an icon for each list instead.
+ * drawer uses it; on desktop, scrolled lists already show the chosen thread section.
  */
 export function StickyThreadSectionHeading() {
   const pastTopBlock = useSidebarScrollTop((state) => state.pastTopBlock);

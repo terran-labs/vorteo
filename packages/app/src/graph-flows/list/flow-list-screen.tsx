@@ -8,6 +8,7 @@ import { PageLayout } from "@/components/page-layout";
 import { SettingsCard, SettingsRow } from "@/components/settings";
 import { Button } from "@/components/ui/button";
 import { StatusBadge } from "@/components/ui/status-badge";
+import { AllFactoriesSection } from "@/screens/factory/overview";
 import { flowBoardRoute } from "../board/routes";
 import type { FlowSummary } from "../model/flow-store";
 import { flowRoute } from "../routes";
@@ -37,20 +38,23 @@ export function FlowListScreen({ serverId }: { serverId: string }) {
     [open, t],
   );
   return (
-    <PageLayout title={t("graphFlows.title")} actions={actions} testID="flow-list">
-      <View style={styles.notes}>
-        <Text style={styles.text}>{t("graphFlows.intro")}</Text>
-        <Text style={styles.text}>{t(onHost ? "graphFlows.host" : "graphFlows.device")}</Text>
+    <PageLayout title={t("graphFlows.title")} actions={actions} testID="flow-list" wide fullWidth>
+      <View style={styles.graphsSection}>
+        <View style={styles.notes}>
+          <Text style={styles.text}>{t("graphFlows.intro")}</Text>
+          <Text style={styles.text}>{t(onHost ? "graphFlows.host" : "graphFlows.device")}</Text>
+        </View>
+        <UnreadableNotice serverId={serverId} />
+        <ListState error={error} outOfReach={outOfReach} loading={!data} />
+        {flows.length ? (
+          <SettingsCard testID="flow-list-rows">
+            {flows.map((flow) => (
+              <FlowRow key={flow.id} serverId={serverId} flow={flow} onHost={onHost} />
+            ))}
+          </SettingsCard>
+        ) : null}
       </View>
-      <UnreadableNotice serverId={serverId} />
-      <ListState error={error} outOfReach={outOfReach} loading={!data} />
-      {flows.length ? (
-        <SettingsCard testID="flow-list-rows">
-          {flows.map((flow) => (
-            <FlowRow key={flow.id} serverId={serverId} flow={flow} onHost={onHost} />
-          ))}
-        </SettingsCard>
-      ) : null}
+      <AllFactoriesSection serverId={serverId} />
       <NewFlowSheet serverId={serverId} flows={flows} visible={adding} onClose={close} />
     </PageLayout>
   );
@@ -132,6 +136,7 @@ function FlowRow({
 }
 
 const styles = StyleSheet.create((theme) => ({
+  graphsSection: { maxWidth: 820 },
   notes: { gap: theme.spacing[1], marginBottom: theme.spacing[4] },
   text: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.base },
   trouble: {

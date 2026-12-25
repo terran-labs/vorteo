@@ -9,6 +9,7 @@ export type { DiffDocumentProps, WorkingDiffMode } from "./types";
 
 type ThemedDiffDocumentProps = DiffDocumentProps & {
   palette: DiffPalette;
+  codeFontSize: number;
   headerTypography: DiffHeaderTypography;
 };
 
@@ -46,6 +47,7 @@ function ThemedDiffDocument(props: ThemedDiffDocumentProps) {
 
 const StyledDiffDocument = withUnistyles(ThemedDiffDocument, (theme) => ({
   palette: createDiffPalette(theme),
+  codeFontSize: theme.fontSize.code,
   headerTypography: {
     family: theme.fontFamily.ui,
     size: theme.fontSize.base,

@@ -1,4 +1,5 @@
 import { expect, test } from "../support/fixtures";
+import { newWorkspaceStartPicker } from "../support/helpers/new-workspace";
 import { seedWorkspace } from "../support/helpers/seed-client";
 import { getServerId } from "../support/helpers/server-id";
 
@@ -21,7 +22,7 @@ for (const [width, height] of [[390, 844]]) {
       });
       await page.goto(`/new?${query}`);
       const title = page.getByTestId("new-workspace-header-title");
-      const project = page.getByTestId("new-workspace-project-picker-trigger");
+      const project = newWorkspaceStartPicker(page);
       await expect(title).toBeVisible();
       await expect(project).toContainText(workspace.projectDisplayName);
       const menu = page.getByTestId("menu-button").filter({ visible: true }).first();
@@ -42,7 +43,7 @@ for (const [width, height] of [[390, 844]]) {
       expect(Math.abs(height - composerBox.y - composerBox.height)).toBeLessThanOrEqual(1);
       await page.screenshot({ path: info.outputPath(`mobile-new-workspace-${width}.png`) });
       await project.click();
-      await expect(page.getByPlaceholder("Search projects")).toBeVisible();
+      await expect(page.getByPlaceholder("Search directories")).toBeVisible();
     } finally {
       await workspace.cleanup();
     }

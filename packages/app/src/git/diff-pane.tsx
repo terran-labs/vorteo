@@ -1537,7 +1537,6 @@ export function ChangesSurface({
     const layout = preferences.layout === "unified" ? "split" : "unified";
     void updatePreferences({ layout });
   }, [preferences.layout, updatePreferences]);
-  const codeFontSize = appSettings.codeFontSize;
 
   const toast = useToast();
   const isLocalDaemon = useIsLocalDaemon(serverId);
@@ -1658,10 +1657,9 @@ export function ChangesSurface({
     () => ({
       layout: effectiveLayout,
       wrapLines,
-      codeFontSize,
       monoFontFamily: appSettings.monoFontFamily,
     }),
-    [appSettings.monoFontFamily, codeFontSize, effectiveLayout, wrapLines],
+    [appSettings.monoFontFamily, effectiveLayout, wrapLines],
   );
   const downloadFile = useFileDownload({ serverId, workspaceId, workspaceRoot: cwd });
   const handleCopyPath = useCallback(

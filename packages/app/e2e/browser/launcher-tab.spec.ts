@@ -125,12 +125,16 @@ test.describe("Tab creation", () => {
   }) => {
     await gotoWorkspace(page, workspace.workspaceId);
     await assertNewTabMenuTriggerVisible(page);
-    await pressNewTabShortcut(page);
     const newTabs = page
       .locator('[data-testid^="workspace-tab-tab_"]')
       .filter({ hasText: "New tab" });
-    await expect(newTabs.first()).toBeVisible();
-    const countBefore = await newTabs.count();
+    // An empty workspace opens on its own New tab. Count once a first tab is up.
+    await expect(
+      page.locator('[data-testid^="workspace-tab-"][aria-selected="true"]').first(),
+    ).toBeVisible();
+    const countBefore = (await newTabs.count()) + 1;
+    await pressNewTabShortcut(page);
+    await expect(newTabs).toHaveCount(countBefore);
     const draftCount = await countTabsOfKind(page, "draft");
 
     await test.step("opening the plus menu leaves the current tabs intact", async () => {
@@ -179,15 +183,18 @@ test.describe("Tab creation", () => {
     await expect(agent).toBeFocused();
 
     await pressDirectNewTabShortcut(page, "e");
-    // Files is a supporting card since 60f4899a6, 2e2921f79 and 73be0edc5.
-    await expect(
-      page.getByTestId("workspace-supporting-cards").filter({ visible: true }),
-    ).toBeVisible();
+    // Files is an ordinary tab since 311058fb3.
+    await expect(page.getByTestId("workspace-tab-files").filter({ visible: true })).toBeVisible();
     await expect(
       page.getByTestId("file-explorer-tree-scroll").filter({ visible: true }),
     ).toBeVisible();
 
     await page.locator("body").click({ position: { x: 1, y: 1 } });
+    await page
+      .locator('[data-testid^="workspace-tab-tab_"]')
+      .filter({ hasText: "New tab" })
+      .last()
+      .click();
     await panel.click({ position: { x: 20, y: 20 } });
     await expect(agent).toBeFocused();
   });

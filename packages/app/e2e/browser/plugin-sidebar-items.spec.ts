@@ -2,6 +2,7 @@ import path from "node:path";
 import type { Locator, Page } from "@playwright/test";
 import { expect, test } from "../support/fixtures";
 import { gotoWorkspace } from "../support/helpers/launcher";
+import { closeMenuWithEscape } from "../support/helpers/menus";
 import {
   BOTS_PLUGIN_ID,
   COMPACT,
@@ -39,7 +40,8 @@ async function qaScreenshot(page: Page, name: string, area?: Locator) {
 
 /**
  * Footer rows sit in the sidebar footer block, directly above the installation name and within
- * its span. The footer's icon line moved to the toolbar above the projects (471d7f22a), and the
+ * the footer's span. The name itself is inset on phones to clear the screen's round corners.
+ * The footer's icon line moved to the toolbar above the projects (471d7f22a), and the
  * block's top rule shows only when the list reaches it (469492c4e), so the name is the anchor.
  */
 async function expectFooterRow(page: Page, row: Locator) {
@@ -47,10 +49,11 @@ async function expectFooterRow(page: Page, row: Locator) {
   await expect
     .poll(async () => {
       const identity = (await visibleTestId(page, "sidebar-identity-footer").boundingBox())!;
+      const footer = (await visibleTestId(page, "sidebar-bottom-footer").boundingBox())!;
       const box = (await row.boundingBox())!;
       return {
         aboveIdentity: box.y + box.height <= identity.y + 1,
-        withinSpan: box.x >= identity.x - 1 && box.x + box.width <= identity.x + identity.width + 1,
+        withinSpan: box.x >= footer.x - 1 && box.x + box.width <= footer.x + footer.width + 1,
       };
     })
     .toEqual({ aboveIdentity: true, withinSpan: true });
@@ -220,7 +223,9 @@ test.describe("Plugin sidebar items", () => {
       );
       await expect(footerItem(page, SHOWCASE_PLUGIN_ID, "broken")).toHaveCount(0);
       await expect(page.getByText("Plugin failed", { exact: false })).toHaveCount(0);
-      await expect(visibleTestId(page, "sidebar-settings")).toBeVisible();
+      await visibleTestId(page, "sidebar-footer-overflow").click();
+      await expect(page.getByRole("menuitem", { name: "Settings", exact: true })).toBeVisible();
+      await closeMenuWithEscape(page);
     });
 
     await test.step("the header row highlights while its screen is open", async () => {

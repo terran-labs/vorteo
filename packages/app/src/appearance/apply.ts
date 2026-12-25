@@ -1,13 +1,13 @@
 import { UnistylesRuntime } from "react-native-unistyles";
 import { resolveSyntaxColors, type SyntaxThemeId } from "@getpaseo/highlight/colors";
 import {
-  CLASSIC_THEME_FONT_SCALE,
   DEFAULT_UI_FONT_STACK,
   DEFAULT_MONO_FONT_STACK,
   PLUGIN_THEME_NAMES,
   REGISTERED_THEMES,
   resolveThemeShape,
   scaleThemeFontSize,
+  themeFontScale,
   type Theme,
 } from "@/styles/theme";
 import { applyRootUiFont } from "./apply-root-font";
@@ -56,12 +56,11 @@ function appearanceValues(
   const mono = input.dataSaver
     ? "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace"
     : input.monoFontFamily.trim() || DEFAULT_MONO_FONT_STACK;
-  const themeScale = authored.appearance ? CLASSIC_THEME_FONT_SCALE : 1;
   const fontSize = scaleThemeFontSize(
     input.uiBaseFontSize,
     input.contentFontSize,
     input.codeFontSize,
-    themeScale,
+    themeFontScale(authored),
   );
   return {
     fontFamily: {

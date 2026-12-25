@@ -423,6 +423,8 @@ test("keeps terminal Find owned by retained tabs and the focused split pane", as
     command: "bash",
     args: ["-c", "printf 'second needle\\nsecond needle\\n'; cat"],
   });
+  // A workspace opens no tab for a terminal started elsewhere, so open each one.
+  await harness.openTerminal(page, { terminalId: second.id });
   await harness.openTerminal(page, { terminalId: first.id });
   await openFind(page, "needle");
   await expect(status(page)).toHaveText("1 of 1");

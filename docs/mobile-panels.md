@@ -39,6 +39,9 @@ pointer listeners capture a paragraph on both press and movement, even when manu
 activation eventually fails. Use the touch reservation on the outer 32 pixels for
 a deliberate horizontal swipe. A long press or an existing selection keeps the
 touch. Native handles block panel opening while a selection is active.
+Menus, sheets and dialogs block the left-edge swipe. The full-screen message editor does not: it
+fills its panel and hides the header's menu button, so the swipe is how a phone reaches the thread
+list. It registers with `withinPanel` (`useOverlayRegistration`).
 Native worklets own overlay opacity and pointer events while
 React owns settled panel activity and accessibility. Keep hidden native overlays laid out: collapsing
 their scroll ranges makes Android spring retained offsets back to zero during touch cancellation or

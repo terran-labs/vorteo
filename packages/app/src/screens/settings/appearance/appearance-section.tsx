@@ -35,7 +35,12 @@ import {
   type AppSettings,
   type WorkspaceStatusLineMode,
 } from "@/hooks/use-settings";
-import { DEFAULT_MONO_FONT_STACK, DEFAULT_UI_FONT_STACK, type Theme } from "@/styles/theme";
+import {
+  DEFAULT_MONO_FONT_STACK,
+  DEFAULT_UI_FONT_STACK,
+  themeFontScale,
+  type Theme,
+} from "@/styles/theme";
 import { isNative, isWeb } from "@/constants/platform";
 import { settingsStyles } from "@/styles/settings";
 import { Button } from "@/components/ui/button";
@@ -163,6 +168,11 @@ function FontFamilyRow({
     </View>
   );
 }
+
+// The samples draw the size being typed, so they need the theme's text scale as a number.
+const ThemedMessageSample = withUnistyles(MessageSample);
+const ThemedAppearancePreview = withUnistyles(AppearancePreview);
+const sampleFontScale = (theme: Theme) => ({ fontScale: themeFontScale(theme) });
 
 const ThemedInterfaceFontRow = withUnistyles(FontFamilyRow);
 function interfaceFontDefaults(theme: Theme) {
@@ -536,7 +546,11 @@ export function AppearanceSection() {
   );
 
   const sample = (
-    <MessageSample contentFontSize={previewOverrides.contentFontSize} withQuestion={beside} />
+    <ThemedMessageSample
+      uniProps={sampleFontScale}
+      contentFontSize={previewOverrides.contentFontSize}
+      withQuestion={beside}
+    />
   );
   // One tree for both layouts, so a resize or a search keeps what is typed in a field.
   return (
@@ -646,7 +660,7 @@ export function AppearanceSection() {
             <SyntaxRow value={settings.syntaxTheme} onChange={handleSyntaxThemeChange} />
           </View>
           <View style={styles.preview}>
-            <AppearancePreview overrides={previewOverrides} />
+            <ThemedAppearancePreview uniProps={sampleFontScale} overrides={previewOverrides} />
           </View>
         </SettingsSection>
       </View>

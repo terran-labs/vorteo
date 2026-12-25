@@ -109,15 +109,18 @@ export interface AgentProfilePicker {
   requestAccountSwitch?: (provider: string, model?: string, thinkingOptionId?: string) => void;
 }
 
-/** Overrides for one apply; `chosenByOwner` marks the owner's own account press. */
+/**
+ * Overrides for one apply; `chosenByOwner` marks the owner's own account press. `recreate` starts
+ * the thread again even on the profile it already runs, so changed permissions take effect.
+ */
 export type ProfileApplyChoices = Partial<
   Pick<AgentProfile, "provider" | "model" | "thinkingOptionId">
-> & { chosenByOwner?: boolean };
+> & { chosenByOwner?: boolean; recreate?: boolean };
 
-/** Separates the owner's-press mark from the profile overrides it travels with. */
-function splitOwnerChoice(choices: ProfileApplyChoices | undefined) {
-  const { chosenByOwner, ...overrides } = choices ?? {};
-  return { chosenByOwner: chosenByOwner === true, overrides };
+/** Separates the marks about the press from the profile overrides they travel with. */
+function splitApplyChoices(choices: ProfileApplyChoices | undefined) {
+  const { chosenByOwner, recreate, ...overrides } = choices ?? {};
+  return { chosenByOwner: chosenByOwner === true, recreate: recreate === true, overrides };
 }
 
 function withOwnerChoice(
@@ -155,10 +158,10 @@ function pickerProfileChoice(
   const preferred = config?.sharedProviderPreferences?.defaultProvider;
   const defaultAccount =
     compatibleAccounts.find((candidate) => candidate === preferred) ?? compatibleAccounts[0];
-  const { chosenByOwner, overrides } = splitOwnerChoice(choices);
+  const { chosenByOwner, recreate, overrides } = splitApplyChoices(choices);
   const provider = overrides.provider ?? defaultAccount;
   if (!provider || !compatibleAccounts.includes(provider)) return null;
-  return { profile: { ...saved, ...overrides, provider }, chosenByOwner };
+  return { profile: { ...saved, ...overrides, provider }, chosenByOwner, recreate };
 }
 
 function sameAccountFamily(
@@ -577,9 +580,9 @@ export function useAgentProfilePicker(
     [updatePreferences],
   );
 
-  const applyCurrentModel = useCallback(
+  const alreadyRuns = useCallback(
     (profile: AgentProfile) => {
-      if (target.kind !== "agent") return false;
+      if (target.kind !== "agent" || !client) return false;
       const thread = useSessionStore
         .getState()
         .sessions[serverId ?? ""]?.agents.get(target.agentId);
@@ -589,27 +592,29 @@ export function useAgentProfilePicker(
         reference && preferences
           ? canonicalProfileId(reference, preferences, daemonConfig.providers)
           : reference;
-      if (client && thread?.provider === profile.provider && activeId === profile.id) {
-        // Refresh only the two choices shown in the chooser. Keep the native session and grants.
-        if (applyingRef.current) return true;
-        applyingRef.current = true;
-        setIsApplying(true);
-        void client
-          .applyAgentConfig(target.agentId, {
-            modelId: profile.model || null,
-            thinkingOptionId: profile.thinkingOptionId || null,
-          })
-          .then((notice) => showProviderNoticeToast(toast, notice))
-          .catch((error) => toast.error(toErrorMessage(error)))
-          .finally(() => {
-            applyingRef.current = false;
-            setIsApplying(false);
-          });
-        return true;
-      }
-      return false;
+      return thread?.provider === profile.provider && activeId === profile.id;
     },
-    [target, client, daemonConfig, serverId, toast],
+    [target, client, daemonConfig, serverId],
+  );
+  const applyCurrentModel = useCallback(
+    (profile: AgentProfile) => {
+      if (target.kind !== "agent" || !client || applyingRef.current) return;
+      // Refresh only the two choices shown in the chooser. Keep the native session and grants.
+      applyingRef.current = true;
+      setIsApplying(true);
+      void client
+        .applyAgentConfig(target.agentId, {
+          modelId: profile.model || null,
+          thinkingOptionId: profile.thinkingOptionId || null,
+        })
+        .then((notice) => showProviderNoticeToast(toast, notice))
+        .catch((error) => toast.error(toErrorMessage(error)))
+        .finally(() => {
+          applyingRef.current = false;
+          setIsApplying(false);
+        });
+    },
+    [target, client, toast],
   );
 
   const findProfile = useCallback(
@@ -642,7 +647,7 @@ export function useAgentProfilePicker(
         toast.error("The selected account is unavailable. Choose another account.");
         return;
       }
-      const { profile, chosenByOwner } = selected;
+      const { profile, chosenByOwner, recreate } = selected;
       if (target.kind === "draft") {
         let resolved: MaterializedAgentProfile;
         try {
@@ -655,12 +660,17 @@ export function useAgentProfilePicker(
         return;
       }
 
-      if (!useRoutedSwitch && applyCurrentModel(profile)) return;
       const action = agentProfileApplyAction({
         target: target.kind,
         supportsLaunch,
         supportsSwitch,
+        alreadyRunning: !useRoutedSwitch && alreadyRuns(profile),
+        recreate,
       });
+      if (action === "model") {
+        applyCurrentModel(profile);
+        return;
+      }
       if (action === "switch") {
         setPendingSwitch({
           profile,
@@ -695,6 +705,7 @@ export function useAgentProfilePicker(
     },
     [
       findProfile,
+      alreadyRuns,
       applyCurrentModel,
       daemonConfig,
       availableProviders,

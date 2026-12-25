@@ -154,6 +154,16 @@ export async function createCreationScenario(page: Page) {
       await selectWorkspaceIsolation(page, isolation);
     },
     async openAgentDraft() {
+      // A first prompt is refused while the project's model list still loads.
+      await expect
+        .poll(
+          async () =>
+            (await project.client.getProvidersSnapshot({ cwd: project.repoPath })).entries.find(
+              (entry) => entry.provider === "mock",
+            )?.status,
+          { timeout: 30_000 },
+        )
+        .toBe("ready");
       await gotoWorkspace(page, project.workspaceId);
       await createAgentTabFromMenu(page);
     },

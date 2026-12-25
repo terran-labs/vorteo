@@ -4,7 +4,10 @@ import { getE2EDaemonPort } from "../support/helpers/daemon-port";
 import {
   expectNewWorkspaceHost,
   expectNewWorkspaceProjectSelected,
+  newWorkspaceProjectPicker,
+  newWorkspaceStartPicker,
   openGlobalNewWorkspaceComposer,
+  showProjectScreens,
 } from "../support/helpers/new-workspace";
 import { seedWorkspace, type SeededWorkspace } from "../support/helpers/seed-client";
 import { getServerId } from "../support/helpers/server-id";
@@ -38,15 +41,14 @@ async function expectProjectPreselectedWithin(
   projectDisplayName: string,
   timeout: number,
 ): Promise<void> {
-  const projectPicker = page.getByRole("button", { name: "Thread project" });
-  await expect(projectPicker).toContainText(projectDisplayName, { timeout });
+  await expect(newWorkspaceStartPicker(page)).toContainText(projectDisplayName, { timeout });
 }
 
 async function expectAnyProjectPreselectedWithin(
   page: import("@playwright/test").Page,
   timeout: number,
 ): Promise<void> {
-  const projectPicker = page.getByRole("button", { name: "Thread project" });
+  const projectPicker = newWorkspaceProjectPicker(page);
   await expect(projectPicker).toBeVisible({ timeout });
   await expect
     .poll(
@@ -124,7 +126,7 @@ async function openNewWorkspaceWithStaleOfflineSelection(
   );
 
   await page.goto(buildNewWorkspaceRoute());
-  await expect(page.getByTestId("new-workspace-profile-selector")).toBeVisible({ timeout: 60_000 });
+  await expect(newWorkspaceProjectPicker(page)).toBeVisible({ timeout: 60_000 });
 }
 
 async function seedOfflineHostsWithStaleSelection(
@@ -242,6 +244,8 @@ test.describe("New workspace preselects the open workspace's project", () => {
   test.fixme("plain /new ignores stale remembered offline hosts when only one saved host is connected", async ({
     page,
   }) => {
+    // Only the project picker preselects a project for a route that names none.
+    await showProjectScreens(page);
     await openNewWorkspaceWithStaleOfflineSelection(page);
 
     await expectNewWorkspaceHost(page, "Connected host", { timeout: 8_000 });
