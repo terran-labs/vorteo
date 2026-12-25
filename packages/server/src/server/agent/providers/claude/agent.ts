@@ -3133,6 +3133,8 @@ class ClaudeAgentSession implements AgentSession {
    * caller's own message ID, the only name that leaves the adapter.
    */
   private readonly settlementClientIds = new Map<string, string>();
+  /** Set while a close asks Claude to give back the messages it has not read. */
+  private takingBackUnread = false;
   /** Human steers whose text has not reached Claude yet and therefore supersede blocking cards. */
   private readonly permissionClearingSteerUuids = new Set<string>();
   private claudeSessionId: string | null;
@@ -4022,6 +4024,7 @@ class ClaudeAgentSession implements AgentSession {
     // Close admission and capture exact ownership before the query pump or SDK
     // callbacks can detach these handles during asynchronous cleanup.
     this.closed = true;
+    this.takingBackUnread = runtime.query !== null && this.unstartedMessageUuids.size > 0;
     this.closePromise = Promise.resolve().then(() => this.closeSession(runtime));
     return this.closePromise;
   }
@@ -4051,6 +4054,7 @@ class ClaudeAgentSession implements AgentSession {
         "close withdraw unread messages",
         1_000,
       );
+    this.takingBackUnread = false;
     // Observe native failure immediately, even when history never settles. History
     // still gates replay-state cleanup, so close can remain pending after child exit.
     await Promise.all([
@@ -5756,19 +5760,25 @@ class ClaudeAgentSession implements AgentSession {
       );
     };
     // Leaving the pump makes the SDK end the CLI, so a closed or retired query waits here too.
-    const leavePump = async (): Promise<true> => {
+    const leavePump = async (message: SDKMessage): Promise<boolean> => {
+      // A close still waiting for Claude's answer about unread messages needs the connection, and
+      // Claude's own report of what became of them may arrive first.
+      if (this.takingBackUnread && this.query === activeQuery) {
+        this.forgetStartedMessage(message);
+        return false;
+      }
       await this.waitForRenewalBeforeStop();
       return true;
     };
     const handlePumpedMessage = async (message: SDKMessage): Promise<boolean> => {
-      if (!this.ownsQuery(activeQuery)) return leavePump();
+      if (!this.ownsQuery(activeQuery)) return leavePump(message);
       this.processingSdkMessages++;
       try {
         this.runtimeSafety.observe(message);
         logRawMessage(message);
         consecutiveInterruptAbortRecoveries = 0;
         if (await this.handleMissingResumedConversation(message, activeQuery)) return true;
-        if (!this.ownsQuery(activeQuery)) return leavePump();
+        if (!this.ownsQuery(activeQuery)) return leavePump(message);
         await this.routeSdkMessageFromPump(message);
         return false;
       } finally {

@@ -172,6 +172,16 @@ function editHeldSince(item: QueueItem, holderId: string, now: number): number {
   return Number.isFinite(since) && since <= now ? since : now;
 }
 
+/** Gives a message's next delivery attempt a client ID that no earlier attempt used. */
+function useNextDispatchId(record: QueueRecord, messageId: string): void {
+  const entries = (record.dispatchClientMessageIds ??= []);
+  const existing = entries.find((entry) => entry.messageId === messageId);
+  const retryCount = (existing?.retryCount ?? 0) + 1;
+  const clientMessageId = `${messageId}:retry:${retryCount}`;
+  if (existing) Object.assign(existing, { retryCount, clientMessageId });
+  else entries.push({ messageId, clientMessageId, retryCount });
+}
+
 export class MessageQueueStore {
   private readonly tails = new Map<string, Promise<void>>();
   /**
@@ -530,6 +540,9 @@ export class MessageQueueStore {
       const { delivery } = item;
       if (delivery.status !== "dispatching" && delivery.status !== "uncertain") return null;
       if (delivery.attemptId !== input.attemptId) return null;
+      // The withdrawn attempt keeps its timeline row, so the next one, which may carry an edited
+      // or newly given answer, needs a row of its own.
+      useNextDispatchId(record, input.messageId);
       item.delivery = { status: "queued" };
       item.revision += 1;
       record.snapshot.revision += 1;
@@ -725,20 +738,7 @@ export class MessageQueueStore {
       record.providerMessageIds = record.providerMessageIds.filter(
         (entry) => entry.messageId !== input.messageId,
       );
-      const entries = (record.dispatchClientMessageIds ??= []);
-      const existingDispatch = entries.find((entry) => entry.messageId === input.messageId);
-      const nextRetryCount = (existingDispatch?.retryCount ?? 0) + 1;
-      const nextClientMessageId = `${input.messageId}:retry:${nextRetryCount}`;
-      if (existingDispatch) {
-        existingDispatch.retryCount = nextRetryCount;
-        existingDispatch.clientMessageId = nextClientMessageId;
-      } else {
-        entries.push({
-          messageId: input.messageId,
-          clientMessageId: nextClientMessageId,
-          retryCount: nextRetryCount,
-        });
-      }
+      useNextDispatchId(record, input.messageId);
       const restored: QueueItem = { ...submission.item };
       delete restored.sendNow;
       restored.delivery = { status: "queued" };

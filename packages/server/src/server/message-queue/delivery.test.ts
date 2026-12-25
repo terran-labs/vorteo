@@ -1020,7 +1020,10 @@ it("keeps an answer handed to the running turn claimed until the provider report
     expect(await worker.joinRunningTurn("agent", "answer")).toBe(true);
     await worker.steerSettled("agent", "someone-else", "started");
     expect(await queue()).toEqual([["answer", "dispatching"]]);
+    // The second hand-over has an ID of its own, so its timeline row can show edited text.
     await worker.steerSettled("agent", "answer", "started");
+    expect(await queue()).toEqual([["answer", "dispatching"]]);
+    await worker.steerSettled("agent", "answer:retry:1", "started");
     expect(await queue()).toEqual([]);
     expect((await store.acceptedHistory("agent")).map((entry) => entry.item.id)).toEqual([
       "answer",

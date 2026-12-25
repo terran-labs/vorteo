@@ -392,6 +392,15 @@ test("interrupt discards a queued steer so it cannot resume the stopped turn", a
 
 test("closing the session takes back a steer Claude has not read", async () => {
   const { session, query, settled } = await startSteeredTurn("queued-steer-close-session");
+  // Claude goes on writing during the close, and reports the cancel before it replies to it.
+  query()?.cancelAsyncMessage.mockImplementation(async () => {
+    query()?.emit({ type: "assistant", message: { content: "STILL_WRITING" } });
+    query()?.emit(buildCommandLifecycle(query()?.prompts[1]?.uuid, "cancelled"));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    // The reader must not have left: that ends the connection and rejects this request.
+    if (query()?.return.mock.calls.length) throw new Error("Query closed before response received");
+    return true;
+  });
 
   await session.close();
   expect(query()?.cancelAsyncMessage).toHaveBeenCalledWith(query()?.prompts[1]?.uuid);
