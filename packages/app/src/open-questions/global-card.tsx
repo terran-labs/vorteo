@@ -499,12 +499,23 @@ function useGlobalQuestionList(
       const postponed = counts && isKeptPostponed(marks, key, stamp);
       map.set(key, {
         toggle: () => toggleItemPostponed(key, stamp, postponed),
-        item: { key, kind: "prompt", title: prompt.line, fault, counts, postponed },
+        item: {
+          key,
+          kind: "prompt",
+          title: prompt.line,
+          fault,
+          urgent: prompt.urgent,
+          counts,
+          postponed,
+        },
         body: <PromptCard prompt={prompt} onBeforeOpen={beforeNavigate} />,
         tag: prompt.tag,
         icon: fault ? FAULT_ICON : undefined,
         row: (action) => <PromptRowItem prompt={prompt} onOpenCard={openAt} action={action} />,
-        open: prompt.card ? () => openAt?.(key) : prompt.onOpen,
+        searchContext: prompt.detail,
+        // Next runs this without the owner picking the row, so an urgent prompt, whose button may
+        // reload the tab mid-draft, only opens its card.
+        open: prompt.card || prompt.urgent ? () => openAt?.(key) : prompt.onOpen,
       });
     }
     // The first one still listed as a card; what is above it draws its own line.
@@ -912,6 +923,7 @@ function ActiveMemberRow({
       title={memberTitle(member)}
       row={row}
       onPostpone={canPostpone ? postpone : undefined}
+      yieldsSpace={member.source === "standalone" && member.item.kind === "prompt"}
     />
   );
 }
@@ -1015,6 +1027,7 @@ function PromptCard({ prompt, onBeforeOpen }: { prompt: PromptRow; onBeforeOpen:
   return (
     <View style={styles.promptCard} testID="global-prompt-card">
       <Text style={styles.promptCardText}>{prompt.line}</Text>
+      {prompt.detail ? <Text style={styles.promptCardDetail}>{prompt.detail}</Text> : null}
       <View style={styles.promptCardActions}>
         <Button size={buttonSize} variant="outline" onPress={open}>
           {prompt.openLabel}
@@ -1029,7 +1042,7 @@ function PromptCard({ prompt, onBeforeOpen }: { prompt: PromptRow; onBeforeOpen:
 
 /**
  * A prompt as an ordinary row. Its line does what the prompt's main button did, with Dismiss
- * beside it; one that has more to read opens its card instead, which has its buttons.
+ * beside it; an urgent one shows that button too, so Dismiss is not the only one in sight. One that has more to read opens its card instead, which has its buttons.
  */
 function PromptRowItem({
   prompt,
@@ -1066,6 +1079,11 @@ function PromptRowItem({
         </Text>
       </PressHighlight>
       {action}
+      {prompt.urgent ? (
+        <Button size={touch ? "md" : "sm"} variant="outline" onPress={prompt.onOpen}>
+          {prompt.openLabel}
+        </Button>
+      ) : null}
       {prompt.card ? null : (
         <Button size={touch ? "md" : "sm"} variant="ghost" onPress={prompt.onDismiss}>
           {prompt.dismissLabel}
@@ -1361,6 +1379,7 @@ const styles = StyleSheet.create((theme) => ({
   questionRowText: { color: theme.colors.foreground, fontSize: theme.fontSize.sm },
   promptCard: { gap: theme.spacing[3], padding: theme.spacing[4] },
   promptCardText: { color: theme.colors.foreground, fontSize: theme.fontSize.base },
+  promptCardDetail: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },
   promptCardActions: { flexDirection: "row", alignItems: "center", gap: theme.spacing[2] },
   // Matches `projectIconActionButton` in sidebar-workspace-list.tsx (24x24 desktop, 44x44 touch).
   discreteActionGroup: hoverGroup(QUESTIONS_DISCRETE_HOVER_GROUP),

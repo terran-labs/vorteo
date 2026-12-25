@@ -3036,7 +3036,9 @@ export const ptBR: TranslationResources = {
     dismiss: "Dispensar",
   },
   staleInterface: {
-    title: "Esta aba está desatualizada",
+    title: "Aba desatualizada",
+    description:
+      "O Vorteo mudou desde que esta aba foi carregada, então alguns botões podem não funcionar. Recarregue quando quiser.",
     reload: "Recarregar",
   },
   buildQueue: {

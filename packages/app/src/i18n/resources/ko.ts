@@ -2961,7 +2961,9 @@ export const ko: TranslationResources = {
     dismiss: "닫기",
   },
   staleInterface: {
-    title: "이 탭은 최신 상태가 아닙니다",
+    title: "오래된 탭",
+    description:
+      "이 탭을 불러온 뒤 Vorteo가 변경되어 일부 버튼이 작동하지 않을 수 있습니다. 준비되면 새로고침하세요.",
     reload: "새로고침",
   },
   buildQueue: {

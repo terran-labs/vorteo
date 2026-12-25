@@ -132,6 +132,8 @@ export function StaleInterfaceNotice() {
             stamp: changed,
             tag: t("sidebar.questions.prompts.appTag"),
             line: t("staleInterface.title"),
+            detail: t("staleInterface.description"),
+            urgent: true,
             openLabel: t("staleInterface.reload"),
             onOpen: reloadTab,
             dismissLabel: t("sidebar.questions.prompts.dismiss"),

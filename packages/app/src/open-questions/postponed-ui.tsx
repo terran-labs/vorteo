@@ -98,16 +98,19 @@ export function PostponableRow({
   title,
   row,
   onPostpone,
+  yieldsSpace = false,
 }: {
   title: string;
   row: (action: ReactNode) => ReactNode;
   onPostpone?: () => void;
+  /** The row's own buttons leave its title little room, so a hidden Postpone takes none of it. */
+  yieldsSpace?: boolean;
 }) {
   const touch = useVortonTouch();
   // Touch has no pointer to rest on a row; there the question's card has the button.
   const action =
     onPostpone && !touch ? (
-      <View style={styles.reveal}>
+      <View style={yieldsSpace ? styles.revealYielding : styles.reveal}>
         <PostponeIconButton postponed={false} title={title} onPress={onPostpone} />
       </View>
     ) : null;
@@ -211,6 +214,7 @@ export function PostponedRow({
 const styles = StyleSheet.create((theme) => ({
   hoverRow: hoverGroup(QUESTION_ROW_HOVER_GROUP),
   reveal: revealOnGroupHover(QUESTION_ROW_HOVER_GROUP),
+  revealYielding: revealOnGroupHover(QUESTION_ROW_HOVER_GROUP, { gap: theme.spacing[2] }),
   iconButton: {
     borderRadius: theme.borderRadius.md,
     alignItems: "center",

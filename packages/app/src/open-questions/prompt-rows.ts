@@ -12,7 +12,7 @@ interface PromptBase {
   stamp: string;
   /** What its thumbnail says where a question names its kind of answer. */
   tag: string;
-  /** The prompt in one line. */
+  /** The prompt in one line. A sidebar row fits about 28 characters, so what matters goes first. */
   line: string;
   /** Something is broken: it leads the list with the warning mark. */
   fault?: boolean;
@@ -22,6 +22,13 @@ interface PromptBase {
 
 /** A prompt whose one line says it all: pressing the row does what its main button did. */
 interface ActionPrompt extends PromptBase {
+  /** What the line leaves out, shown under it in the full view. */
+  detail?: string;
+  /**
+   * The interface may not work until this is dealt with: it stands right after what is broken,
+   * and its row shows the main button too.
+   */
+  urgent?: boolean;
   openLabel: string;
   onOpen: () => void;
   /** The button that puts it away; its source remembers that as it always did. */
@@ -35,6 +42,8 @@ interface ActionPrompt extends PromptBase {
  * Pressing its row only opens its card, which has its buttons; `leave` closes the full view first.
  */
 interface CardPrompt extends PromptBase {
+  detail?: undefined;
+  urgent?: undefined;
   card: (leave: () => void) => ReactNode;
 }
 

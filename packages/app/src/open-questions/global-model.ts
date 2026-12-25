@@ -238,6 +238,8 @@ export interface StandaloneQuestionItem {
   title: string;
   /** Something is broken: it leads the list and gives the count its warning tone. */
   fault: boolean;
+  /** Not broken, but the interface may not work until it is dealt with: it follows the faults. */
+  urgent?: boolean;
   /** False for something listed without waiting, such as an install in progress. */
   counts: boolean;
   /** The owner put it off. */
@@ -254,9 +256,9 @@ export type GlobalListItem =
  * cards and pager, its search and filters, every count, and Next. A kind of item added here is in
  * all of them; nothing may be listed beside this list instead of in it.
  *
- * Order: faults first, then the installation's update and System decisions as given, then tool
+ * Order: faults first, then an urgent prompt, then the installation's update and System decisions as given, then tool
  * approvals, since each is a thread stopped mid-work, then thread questions oldest first, then
- * prompts, which hold nothing up. What the owner put off comes after all of that, in the same order.
+ * the other prompts, which hold nothing up. What the owner put off comes after all of that, in the same order.
  */
 export function buildGlobalQuestionList(input: {
   questions: readonly GlobalOpenQuestion[];
@@ -268,12 +270,14 @@ export function buildGlobalQuestionList(input: {
     item,
   });
   const approvals = input.standalone.filter((item) => item.kind === "approval");
-  const isPrompt = (item: StandaloneQuestionItem) => item.kind === "prompt" && !item.fault;
+  const isPrompt = (item: StandaloneQuestionItem) =>
+    item.kind === "prompt" && !item.fault && !item.urgent;
   const prompts = input.standalone.filter(isPrompt);
   const others = input.standalone.filter((item) => item.kind !== "approval" && !isPrompt(item));
   const list = [
     ...others.filter((item) => item.fault).map(member),
-    ...others.filter((item) => !item.fault).map(member),
+    ...others.filter((item) => !item.fault && item.urgent).map(member),
+    ...others.filter((item) => !item.fault && !item.urgent).map(member),
     ...approvals.map(member),
     ...input.questions.map(
       (entry): GlobalListItem => ({ key: entry.key, source: "question", entry }),
