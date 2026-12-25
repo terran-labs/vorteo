@@ -284,23 +284,31 @@ describe("replaceFetchedAgentDirectory", () => {
     expect(session?.agentDetails.has("opened-early")).toBe(false);
     expect(session?.agents.get("opened-early")?.questions).toEqual([answered]);
 
-    // A Host that lists waiting answers and omits this one has delivered it, so the copy goes.
+    // A Host that lists waiting answers and omits this one no longer has it queued: the answered
+    // question stays, without the claim that it is waiting.
     store.updateSessionServerInfo(serverId, {
       serverId,
       hostname: "host",
       version: "1.0.0",
       features: { agentQuestionDelivery: true },
     });
-    new AgentStoreProjection(serverId).applyDelta(
-      {
-        kind: "upsert",
-        agent: { ...opened, updatedAt: "2026-04-20T00:03:00.000Z", questions: [] },
-        project: createEntry(opened).project,
-      },
-      { summary: true },
-    );
-    const updated = useSessionStore.getState().sessions[serverId]?.agents.get("opened-early");
-    expect(updated?.questions ?? []).toEqual([]);
+    const waiting = {
+      ...answered,
+      answerDelivery: { state: "next_turn", since: "2026-04-20T00:02:30.000Z" },
+    };
+    const list = (updatedAt: string, questions: AgentSnapshotPayload["questions"]) => {
+      new AgentStoreProjection(serverId).applyDelta(
+        {
+          kind: "upsert",
+          agent: { ...opened, updatedAt, questions },
+          project: createEntry(opened).project,
+        },
+        { summary: true },
+      );
+      return useSessionStore.getState().sessions[serverId]?.agents.get("opened-early")?.questions;
+    };
+    expect(list("2026-04-20T00:03:00.000Z", [waiting])).toEqual([waiting]);
+    expect(list("2026-04-20T00:04:00.000Z", [])).toEqual([answered]);
     store.clearSession(serverId);
   });
 
