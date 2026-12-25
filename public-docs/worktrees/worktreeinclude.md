@@ -58,4 +58,4 @@ Use `.worktreeinclude` for files that already exist locally. Use a [setup hook](
 }
 ```
 
-Put this configuration in `paseo.json` on the base branch used for the new worktree. Copied files are available when setup runs.
+Put this configuration in `vorteo.json` on the base branch used for the new worktree. Copied files are available when setup runs.

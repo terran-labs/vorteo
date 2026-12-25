@@ -121,6 +121,7 @@ import {
 import { useSidebarDisplayPreferenceSection } from "@/components/sidebar/display-preferences/menu";
 import { SidebarInsetContext, SidebarSeparator } from "@/components/sidebar/sidebar-separator";
 import { DesktopSidebarSections } from "@/components/sidebar/desktop-sidebar-sections";
+import { useSidebarListTop, useSidebarPinsPlace } from "@/components/sidebar/list-top";
 import { reportSidebarTopBlockEnd, useSidebarScrollTop } from "@/components/sidebar/list-reach";
 import {
   SidebarStickyShortcuts,
@@ -129,8 +130,8 @@ import {
 import { SidebarNavRows } from "@/components/sidebar/sidebar-nav-rows";
 import { SidebarGlobalCards } from "@/components/sidebar/global-cards";
 import {
-  StickyActiveThreadsHeading,
-  ThreadSectionHeadings,
+  StickyThreadSectionHeading,
+  ThreadSectionHeading,
   useHasThreadSections,
   useOpenThreadSection,
 } from "@/components/sidebar/thread-sections";
@@ -762,8 +763,8 @@ function useHomeBarLayout(input: {
 /**
  * Where the lists that span every project sit. A floating frame scrolls them, pins included, with
  * the list. A docked frame holds them in a fixed panel of its upper box, or in the footer while
- * Home links are rows, and keeps pins in the list; its phone sheet has one box, so there the panel
- * scrolls too.
+ * Home links are rows, and keeps pins with the list (see useSidebarPinsPlace); its phone sheet has
+ * one box, so there the panel scrolls too.
  */
 function useSidebarGlobalsPlacement() {
   const docked = useIsDockedChrome();
@@ -771,7 +772,6 @@ function useSidebarGlobalsPlacement() {
   return {
     fixedPanel: docked && homePanel,
     footerGlobals: docked && !homePanel,
-    pinnedInList: docked,
   };
 }
 
@@ -1072,7 +1072,7 @@ function SidebarToolbar({
   );
   const folderCollapseAll = useFolderCollapseAllState();
   const { projects: sidebarProjects, workspaceGroups } = useSidebarModel();
-  // The menu folds the rows of the open list, and never the two headings themselves.
+  // The menu folds the rows of the chosen list.
   const openThreads = useOpenThreadSection();
   const activeThreadsOpen = useHasThreadSections() && openThreads === "active";
   const collapsedGroupKeys = useSidebarCollapsedSectionsStore(
@@ -1586,6 +1586,7 @@ function MobileSidebar({
 
   const placement = useSidebarGlobalsPlacement();
   const threadSections = useHasThreadSections();
+  const pinsPlace = useSidebarPinsPlace(sidebarStructure, groupMode);
   const navigation = useMemo(
     () =>
       placement.footerGlobals ? (
@@ -1598,12 +1599,18 @@ function MobileSidebar({
         >
           <SidebarNavRows onBeforeNavigate={closeSidebar} />
           <SidebarGlobalCards onBeforeNavigate={closeSidebar} />
-          {threadSections ? <ThreadSectionHeadings /> : null}
+          {threadSections ? <ThreadSectionHeading /> : null}
         </View>
       ),
     [closeSidebar, placement.footerGlobals, threadSections],
   );
   useEffect(() => () => reportSidebarTopBlockEnd(0), []);
+  const listTop = useSidebarListTop({
+    place: pinsPlace,
+    groupMode,
+    navigation,
+    onBeforeNavigate: closeSidebar,
+  });
   const [mobileSidebarHeight, setMobileSidebarHeight] = useState<number | null>(null);
   const { width: mobileWindowWidth } = useWindowDimensions();
   const [mobileSidebarWidth, setMobileSidebarWidth] = useState(() =>
@@ -1637,13 +1644,13 @@ function MobileSidebar({
       <SidebarAgentListSkeleton />
     </>
   );
-  const mobileWorkspaceList = (listTop: ReactElement | undefined) => (
+  const mobileWorkspaceList = (top: ReactElement | undefined) => (
     <FolderSidebarSwitch
       structure={sidebarStructure}
       groupMode={groupMode}
       workspaceEntries={workspaceEntriesByKey}
       projects={projects}
-      listTopComponent={listTop}
+      listTopComponent={top}
       onBeforeNavigate={closeSidebar}
     >
       <SidebarWorkspaceList
@@ -1665,8 +1672,8 @@ function MobileSidebar({
         onImportSession={handleImportSession}
         parentGestureRef={closeGestureRef}
         dragGestureHostActive={active}
-        showPinnedSection={placement.pinnedInList}
-        listTopComponent={listTop}
+        showPinnedSection={pinsPlace.inTodaysList}
+        listTopComponent={top}
         listHeaderComponent={undefined}
       />
     </FolderSidebarSwitch>
@@ -1704,9 +1711,11 @@ function MobileSidebar({
               })}
               skeleton={mobileSkeleton}
             >
-              <ThreadSectionsFrame top={navigation}>{mobileWorkspaceList}</ThreadSectionsFrame>
+              <ThreadSectionsFrame top={listTop.scrolling}>
+                {mobileWorkspaceList}
+              </ThreadSectionsFrame>
             </SidebarSkeletonReveal>
-            {threadSections ? <StickyActiveThreadsHeading /> : null}
+            {threadSections ? <StickyThreadSectionHeading /> : null}
           </View>
 
           <SidebarBottomFooter
@@ -1911,6 +1920,7 @@ function DesktopSidebar({
   });
   // The footer moves into the docked lower box; the parts and their order stay the same.
   const placement = useSidebarGlobalsPlacement();
+  const pinsPlace = useSidebarPinsPlace(sidebarStructure, groupMode);
   const twoPanel = resolveDesktopSidebarPanels({ docked, compact, homePanel: true }).length === 2;
 
   const startWidthRef = useRef(visibleSidebarWidth);
@@ -2090,7 +2100,7 @@ function DesktopSidebar({
       >
         <SidebarNavRows />
         <SidebarGlobalCards />
-        <ThreadSectionHeadings />
+        <ThreadSectionHeading />
       </View>
     );
   }, [placement.fixedPanel, placement.footerGlobals]);
@@ -2100,6 +2110,11 @@ function DesktopSidebar({
     if (!stickyShortcuts || compact) reportSidebarTopBlockEnd(0);
     return () => reportSidebarTopBlockEnd(0);
   }, [compact, stickyShortcuts]);
+  const listTop = useSidebarListTop({
+    place: pinsPlace,
+    groupMode,
+    navigation: desktopNavigation,
+  });
   const sidebarTop = (
     <View style={styles.sidebarDragArea}>
       <DesktopSidebarTopRow toolbar={toolbar} controlHeight={theme.shape.sidebarControlHeight}>
@@ -2127,13 +2142,13 @@ function DesktopSidebar({
       <SidebarAgentListSkeleton />
     </>
   );
-  const desktopWorkspaceList = (listTop: ReactElement | undefined) => (
+  const desktopWorkspaceList = (top: ReactElement | undefined) => (
     <FolderSidebarSwitch
       structure={sidebarStructure}
       groupMode={groupMode}
       workspaceEntries={workspaceEntriesByKey}
       projects={projects}
-      listTopComponent={listTop}
+      listTopComponent={top}
     >
       <SidebarWorkspaceList
         collapsedProjectKeys={collapsedProjectKeys}
@@ -2151,8 +2166,8 @@ function DesktopSidebar({
         onRefresh={handleRefresh}
         onAddProject={handleOpenProject}
         onImportSession={handleImportSession}
-        showPinnedSection={placement.pinnedInList}
-        listTopComponent={listTop}
+        showPinnedSection={pinsPlace.inTodaysList}
+        listTopComponent={top}
         listHeaderComponent={undefined}
       />
     </FolderSidebarSwitch>
@@ -2160,6 +2175,7 @@ function DesktopSidebar({
   const desktopWorkspaceSection = (
     <View style={styles.workspaceSection}>
       {stickyShortcuts ? <SidebarStickyShortcuts /> : null}
+      {listTop.still}
       <SidebarSkeletonReveal
         loading={isSidebarSkeletonLoading({
           isInitialLoad,
@@ -2169,7 +2185,7 @@ function DesktopSidebar({
         })}
         skeleton={desktopSkeleton}
       >
-        <ThreadSectionsFrame top={desktopNavigation}>{desktopWorkspaceList}</ThreadSectionsFrame>
+        <ThreadSectionsFrame top={listTop.scrolling}>{desktopWorkspaceList}</ThreadSectionsFrame>
       </SidebarSkeletonReveal>
     </View>
   );

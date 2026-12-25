@@ -1,6 +1,11 @@
 import type { QueueItem, QueueSnapshot } from "@getpaseo/protocol/message-queue";
 import type { AgentStreamEvent, AgentPromptInput } from "../agent/agent-sdk-types.js";
-import { MessageQueueStore, activeEditHold, type QueueSettlementOutcome } from "./store.js";
+import {
+  MessageQueueStore,
+  QueueStoreError,
+  activeEditHold,
+  type QueueSettlementOutcome,
+} from "./store.js";
 import { UNCONFIRMED_DELIVERY_BOUND_MS } from "./evidence.js";
 import { isSessionHostFrameTooLargeError } from "../session-host/client.js";
 
@@ -39,6 +44,26 @@ export interface QueueDeliveryPort {
     clientMessageId?: string,
     options?: { strictTurnMatch?: boolean },
   ): AsyncGenerator<AgentStreamEvent> | null | Promise<AsyncGenerator<AgentStreamEvent> | null>;
+  /**
+   * Cheap check, before any claim: a turn is running, and its provider both takes input mid-turn
+   * and reports whether the model started each message.
+   */
+  canJoin?(agentId: string): boolean;
+  /**
+   * Hand the item to the turn that is already running, never ending or replacing that turn.
+   * Null means the provider was not given the message; a throw means it may have been. A result
+   * is a hand-over only: `steerSettled` on the worker says what became of the message.
+   * `canStart` is checked again right before the provider is asked.
+   */
+  join?(
+    agentId: string,
+    item: QueueItem,
+    prompt: AgentPromptInput,
+    clientMessageId: string,
+    canStart: () => boolean,
+  ): Promise<{ turnId: string } | null>;
+  /** Whether a turn is running or starting on this thread. */
+  turnRunning?(agentId: string): boolean;
   changed(snapshot: QueueSnapshot): void;
   failed(error: unknown, agentId: string): void;
 }
@@ -58,11 +83,38 @@ function unacceptedOutcome(error: unknown): QueueSettlementOutcome {
   return { status: "uncertain", reason };
 }
 
+/**
+ * How long a thread may sit with no turn running before a handed-over message with no report
+ * is treated as unconfirmed. Claude opens its next turn with a message it had not read when the
+ * previous one ended, and reports it then; this covers the gap between the two.
+ */
+export const JOIN_REPORT_GRACE_MS = 5_000;
+
+/** The least time between two history reads for one unconfirmed attempt while a turn runs. */
+export const HISTORY_CHECK_INTERVAL_MS = 30_000;
+
+/** A queued message handed to a running turn and not yet reported on by the provider. */
+interface JoinClaim {
+  messageId: string;
+  attemptId: string;
+  clientMessageId: string;
+  turnId: string | null;
+  /** The hand-over call has returned, or failed after the provider was asked. */
+  handed?: boolean;
+  /** A report that arrived before the hand-over call returned. */
+  early?: "started" | "withdrawn";
+  idleSince?: number;
+  /** Marked uncertain; kept only so a late report can still settle the attempt. */
+  lapsed?: boolean;
+}
+
 export class QueueDeliveryWorker {
   private readonly running = new Map<string, Promise<void>>();
   private readonly requested = new Set<string>();
   private readonly halted = new Set<string>();
   private readonly immediate = new Map<string, Promise<void>>();
+  private readonly joined = new Map<string, JoinClaim>();
+  private readonly historyChecks = new Map<string, { attemptId: string; at: number }>();
   private closed = false;
   private readonly suspensions = new Map<string, number>();
   private readonly admissionVersions = new Map<string, number>();
@@ -174,6 +226,188 @@ export class QueueDeliveryWorker {
     return run;
   }
 
+  /**
+   * Hand the item at the front of the queue to the turn that is already running. A refusal
+   * leaves it queued, so it is delivered at the next turn as before. Resolves true once the
+   * provider holds it: the item then stays claimed, and counts as delivered only when the
+   * provider reports the model started it (`steerSettled`).
+   */
+  joinRunningTurn(agentId: string, messageId: string): Promise<boolean> {
+    const { join } = this.port;
+    const canStart = this.admissionGuard(agentId);
+    if (!join || !canStart() || !this.port.canJoin?.(agentId)) return Promise.resolve(false);
+    if (this.immediate.has(agentId)) return Promise.resolve(false);
+    // One hand-over at a time.
+    if (this.joined.has(agentId)) return this.retireLapsedJoin(agentId).then(() => false);
+    const claim: JoinClaim = { messageId, attemptId: "", clientMessageId: messageId, turnId: null };
+    this.joined.set(agentId, claim);
+    return this.handToRunningTurn(agentId, claim, canStart)
+      .catch(async (error: unknown) => {
+        this.forgetJoin(agentId, claim);
+        await this.reportFailure(error, agentId);
+        return false;
+      })
+      .finally(() => {
+        void this.wake(agentId);
+      });
+  }
+
+  /** Drops a lapsed claim once its attempt was settled some other way, so later answers can join. */
+  private async retireLapsedJoin(agentId: string): Promise<void> {
+    const claim = this.joined.get(agentId);
+    if (!claim?.lapsed) return;
+    const { items } = await this.store.read(agentId);
+    const open = items.some(
+      (item) =>
+        item.id === claim.messageId &&
+        item.delivery.status === "uncertain" &&
+        item.delivery.attemptId === claim.attemptId,
+    );
+    if (!open) this.forgetJoin(agentId, claim);
+  }
+
+  private forgetJoin(agentId: string, claim: JoinClaim): void {
+    if (this.joined.get(agentId) === claim) this.joined.delete(agentId);
+  }
+
+  private async handToRunningTurn(
+    agentId: string,
+    claim: JoinClaim,
+    canStart: () => boolean,
+  ): Promise<boolean> {
+    const item = await this.store.claimForRunningTurn(agentId, claim.messageId);
+    if (!item || item.delivery.status !== "dispatching") {
+      this.forgetJoin(agentId, claim);
+      return false;
+    }
+    claim.attemptId = item.delivery.attemptId;
+    this.port.changed(await this.store.read(agentId));
+    const release = async () => {
+      this.forgetJoin(agentId, claim);
+      this.port.changed(await this.store.release(agentId, item));
+      return false;
+    };
+    let joined: { turnId: string } | null;
+    let called = false;
+    try {
+      const prompt = await this.port.load(item);
+      claim.clientMessageId = await this.store.dispatchClientMessageId(agentId, item.id);
+      // A pause, restart hold, edit or Stop that began after the claim takes it back.
+      if (!canStart() || !(await this.store.canStillDeliver(agentId))) return await release();
+      called = true;
+      joined = await this.port.join!(agentId, item, prompt, claim.clientMessageId, canStart);
+    } catch (error) {
+      if (!called) {
+        await release();
+        throw error;
+      }
+      if (this.joined.get(agentId) !== claim) return false;
+      claim.handed = true;
+      // A report that arrived before the failure already says what became of the message.
+      // Without one the provider may hold it, and the history check at the front settles which.
+      if (claim.early) await this.applySettlement(agentId, claim, claim.early);
+      else await this.lapseJoin(agentId, claim, error);
+      return false;
+    }
+    if (!joined) return release();
+    claim.turnId = joined.turnId;
+    claim.handed = true;
+    // The provider can report before the hand-over call returns.
+    if (claim.early) await this.applySettlement(agentId, claim, claim.early);
+    return true;
+  }
+
+  /**
+   * The provider's report on a message handed to a running turn. `started` is delivery;
+   * `withdrawn` puts the message back where it was, still queued. Anything else is ignored: a
+   * report for a claim this Host no longer holds changes nothing.
+   */
+  steerSettled(
+    agentId: string,
+    clientMessageId: string,
+    outcome: "started" | "withdrawn",
+  ): Promise<void> {
+    const claim = this.joined.get(agentId);
+    if (!claim || claim.clientMessageId !== clientMessageId) return Promise.resolve();
+    if (!claim.handed) {
+      claim.early = outcome;
+      return Promise.resolve();
+    }
+    return this.applySettlement(agentId, claim, outcome).catch((error: unknown) =>
+      this.reportFailure(error, agentId),
+    );
+  }
+
+  private async applySettlement(
+    agentId: string,
+    claim: JoinClaim,
+    outcome: "started" | "withdrawn",
+  ): Promise<void> {
+    this.forgetJoin(agentId, claim);
+    const attempt = { agentId, messageId: claim.messageId, attemptId: claim.attemptId };
+    if (outcome === "withdrawn") {
+      const snapshot = await this.store.requeueWithdrawn(attempt);
+      if (snapshot) this.port.changed(snapshot);
+      void this.wake(agentId);
+      return;
+    }
+    try {
+      this.port.changed(
+        await this.store.settle({
+          ...attempt,
+          outcome: { status: "accepted", turnId: claim.turnId },
+        }),
+      );
+    } catch (error) {
+      // The history check or the owner settled this attempt first.
+      if (!(error instanceof QueueStoreError && error.code === "delivery_conflict")) throw error;
+    }
+  }
+
+  /** A hand-over with no report left to wait for: the existing uncertain check takes over. */
+  private async lapseJoin(agentId: string, claim: JoinClaim, cause?: unknown): Promise<void> {
+    // A late report still settles the attempt, so the claim is kept until it is replaced.
+    claim.lapsed = true;
+    claim.handed = true;
+    const reason =
+      cause instanceof Error
+        ? cause.message
+        : "The turn ended before the provider confirmed it read this message.";
+    try {
+      this.port.changed(
+        await this.store.settle({
+          agentId,
+          messageId: claim.messageId,
+          attemptId: claim.attemptId,
+          outcome: cause === undefined ? { status: "uncertain", reason } : unacceptedOutcome(cause),
+        }),
+      );
+    } catch (error) {
+      if (!(error instanceof QueueStoreError && error.code === "delivery_conflict")) throw error;
+    }
+  }
+
+  /**
+   * A claimed hand-over waits for the provider's report for as long as its turn runs. Once no
+   * turn is running and none has started for a short while, no report is coming (the session
+   * ended, or the provider never sent one), and the attempt becomes uncertain.
+   */
+  private async watchJoin(agentId: string, claim: JoinClaim): Promise<void> {
+    if (!claim.handed || claim.lapsed) return;
+    if (this.port.turnRunning?.(agentId) !== false) {
+      delete claim.idleSince;
+      return;
+    }
+    claim.idleSince ??= this.now();
+    const remaining = claim.idleSince + JOIN_REPORT_GRACE_MS - this.now();
+    if (remaining > 0) {
+      this.wakeLater(agentId, remaining);
+      return;
+    }
+    await this.lapseJoin(agentId, claim);
+    void this.wake(agentId);
+  }
+
   resume(agentId: string): void {
     this.halted.delete(agentId);
   }
@@ -187,8 +421,12 @@ export class QueueDeliveryWorker {
 
   /** Re-check the queue when the head's edit hold expires; a renewal reschedules it. */
   private wakeAfterHold(agentId: string, expiresAt: string): void {
+    this.wakeLater(agentId, Date.parse(expiresAt) - this.now());
+  }
+
+  private wakeLater(agentId: string, afterMs: number): void {
     clearTimeout(this.holdWakes.get(agentId));
-    const delay = Math.max(0, Date.parse(expiresAt) - this.now()) + 10;
+    const delay = Math.max(0, afterMs) + 10;
     const timer = setTimeout(() => {
       this.holdWakes.delete(agentId);
       void this.wake(agentId);
@@ -204,21 +442,59 @@ export class QueueDeliveryWorker {
     } while (!this.unavailable(agentId) && this.requested.has(agentId));
   }
 
+  /** Whether the head is a message handed to a running turn that still awaits its report. */
+  private async waitsOnJoin(agentId: string, head: QueueItem | undefined): Promise<boolean> {
+    const joined = this.joined.get(agentId);
+    if (!joined || head?.id !== joined.messageId || head.delivery.status !== "dispatching")
+      return false;
+    await this.watchJoin(agentId, joined);
+    return true;
+  }
+
+  /** Checks an unconfirmed head against the thread's history. True when that settled it. */
+  private async reconcileUncertainHead(
+    agentId: string,
+    attempt: { attemptId: string; startedAt: string },
+  ): Promise<boolean> {
+    // Reading a long transcript is costly, and a busy thread wakes this queue often. Nothing can
+    // be delivered while its turn runs, so only then is a recent read good enough.
+    const checked = this.historyChecks.get(agentId);
+    const wait =
+      checked?.attemptId === attempt.attemptId && this.port.turnRunning?.(agentId) === true
+        ? checked.at + HISTORY_CHECK_INTERVAL_MS - this.now()
+        : 0;
+    if (wait > 0) {
+      this.wakeLater(agentId, wait);
+      return false;
+    }
+    this.historyChecks.set(agentId, { attemptId: attempt.attemptId, at: this.now() });
+    const history = await this.port.history?.(agentId);
+    const reconciled =
+      history &&
+      (await this.store.reconcileHistory(agentId, history, {
+        unconfirmedBefore: this.now() - UNCONFIRMED_DELIVERY_BOUND_MS,
+      }));
+    if (!reconciled || !reconciled.changed) {
+      // Nothing else wakes an idle thread: come back when the owner must decide.
+      const decideAt = Date.parse(attempt.startedAt) + UNCONFIRMED_DELIVERY_BOUND_MS;
+      if (decideAt > this.now()) this.wakeLater(agentId, decideAt - this.now() + 1_000);
+      return false;
+    }
+    this.historyChecks.delete(agentId);
+    this.port.changed(reconciled.snapshot);
+    return true;
+  }
+
   private async drain(agentId: string): Promise<void> {
     while (!this.unavailable(agentId)) {
       const snapshot = await this.store.read(agentId);
       if (deliveryHeld(snapshot)) return;
       const head = snapshot.items[0];
       if (head?.delivery.status === "uncertain" && this.port.history) {
-        const history = await this.port.history(agentId);
-        if (!history) return;
-        const reconciled = await this.store.reconcileHistory(agentId, history, {
-          unconfirmedBefore: this.now() - UNCONFIRMED_DELIVERY_BOUND_MS,
-        });
-        if (!reconciled.changed) return;
-        this.port.changed(reconciled.snapshot);
-        continue;
+        if (await this.reconcileUncertainHead(agentId, head.delivery)) continue;
+        return;
       }
+      if (await this.waitsOnJoin(agentId, head)) return;
       if (!head || (snapshot.paused && !head.sendNow)) {
         const canContinueGoal = this.goalGuard(agentId);
         await this.port.complete?.(

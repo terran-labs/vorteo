@@ -152,6 +152,7 @@ export function planFolderDrop<T extends FolderViewThread>(input: {
   const position = { before: placement.beforeKey };
   if (dragged.kind === "thread") {
     const { node, under } = dragged;
+    if (node.thread.isRun) return null;
     if (under !== null) return { kind: "refused", words: MOVE_HELPER_STAYS };
     const refusal = checkMove({ parents, moving: { kind: "thread" }, from: node.folderId, to });
     if (refusal === "target-gone") return { kind: "refused", words: REFUSAL_WORDS[refusal] };

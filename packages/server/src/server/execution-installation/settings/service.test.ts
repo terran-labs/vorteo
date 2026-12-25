@@ -200,6 +200,41 @@ test("metadata policy follows the verified account binding across different loca
   expect(named).toHaveLength(1);
 });
 
+test("a metadata account chosen while it was unusable is picked up when it returns", async () => {
+  const { service, host, container } = fixture();
+  const accountId = "71fca551-79a4-4af9-b9e6-9ec7222f9e1d";
+  host.config.providers = {
+    "host-account": { extends: "codex", label: "Account", installationAccountId: accountId },
+  };
+  container.config.providers = {
+    "dev-account": { extends: "codex", label: "Account", installationAccountId: accountId },
+  };
+  const initial = await service.reconcile();
+  expect(initial.conflicts).toBeUndefined();
+  // Host loses the account, and only then is it chosen for metadata: Host has no saved
+  // metadata options for it, so nothing but the provider id differs when it returns.
+  const account = host.config.providers["host-account"];
+  delete host.config.providers["host-account"];
+  await service.update({
+    expectedRevision: initial.revision,
+    settings: {
+      metadataGeneration: {
+        providers: [{ provider: `installation-account/${accountId}`, model: "chosen-model" }],
+      },
+    },
+  });
+  await service.reconcile();
+  expect(host.config.metadataGeneration.providers).toEqual([
+    { provider: `installation-account/${accountId}`, model: "chosen-model" },
+  ]);
+  host.config.providers["host-account"] = account;
+  const returned = await service.reconcile();
+  expect(host.config.metadataGeneration.providers).toEqual([
+    { provider: "host-account", model: "chosen-model" },
+  ]);
+  expect(returned.sources.host).toMatchObject({ pendingRevision: null, error: null });
+});
+
 test("provider exclusions suspend metadata locally and restore private bindings when enabled", async () => {
   const { service, host, container, journal } = fixture();
   const accountId = "71fca551-79a4-4af9-b9e6-9ec7222f9e1d";
@@ -1315,6 +1350,71 @@ test("background polls back off failed account setup per environment and resume 
   expect(service.snapshot().sources.container.error).toBeNull();
 });
 
+test("one managed account that cannot be prepared does not stop the others, and is never written to", async () => {
+  const warnings: string[] = [];
+  const { service, host, container } = fixture((message) => warnings.push(message));
+  await service.reconcile();
+  const first = "4b0c7d1e-2a3f-4c5d-8e6f-7a8b9c0d1e2f";
+  const second = "5c1d8e2f-3b4a-4d6e-9f7a-8b9c0d1e2f3a";
+  const account = (creationId: string, label: string) => ({
+    id: `managed/${creationId}`,
+    providerType: "codex",
+    accountSetup: { provider: "codex" as const, creationId },
+    bindings: { host: `codex-account-${creationId}`, container: `codex-account-${creationId}` },
+    policy: { label, enabled: true },
+  });
+  container.rejectAccountSetupFor = [`managed/${first}`];
+  await service.update({
+    expectedRevision: service.snapshot().revision,
+    settings: {
+      appendSystemPrompt: "Applied beside a failed account",
+      providerDefinitions: [account(first, "First"), account(second, "Second")],
+    },
+  });
+  const partial = await service.reconcile();
+  // Dev could not prepare the first account. The second is created and the revision applies.
+  expect(container.accountCreations).toEqual([`codex-account-${second}`]);
+  expect(container.config.providers[`codex-account-${second}`]).toMatchObject({ label: "Second" });
+  expect(container.config.providers[`codex-account-${first}`]).toBeUndefined();
+  expect(container.config.appendSystemPrompt).toBe("Applied beside a failed account");
+  expect(partial.sources.host).toMatchObject({ pendingRevision: null, error: null });
+  expect(partial.sources.container).toMatchObject({
+    pendingRevision: partial.revision,
+    error: "account_binding_unavailable",
+  });
+  expect(
+    warnings.filter((text) => text.includes(`managed/${first}`) && text.includes("container")),
+  ).toHaveLength(1);
+  container.rejectAccountSetupFor = [];
+  const ready = await service.reconcile();
+  expect(ready.sources.container).toMatchObject({ pendingRevision: null, error: null });
+  expect(container.config.providers[`codex-account-${first}`]).toMatchObject({ label: "First" });
+  // The first account now has a matching local entry, and its preparation fails again.
+  // Shared policy is never written to an entry that preparation refused, so nothing is
+  // written to Dev until it prepares; Host is unaffected.
+  container.rejectAccountSetupFor = [`managed/${first}`];
+  await service.update({
+    expectedRevision: ready.revision,
+    settings: { appendSystemPrompt: "Held on Dev" },
+  });
+  const held = await service.reconcile();
+  expect(host.config.appendSystemPrompt).toBe("Held on Dev");
+  expect(container.config.appendSystemPrompt).toBe("Applied beside a failed account");
+  expect(held.sources.container.error).toBe("account_binding_unavailable");
+  // Switching the failing account off needs no preparation. Its own switch-off reaches Dev,
+  // and so does everything that waited behind it.
+  const definitions = structuredClone(held.settings!.providerDefinitions!);
+  definitions.find((entry) => entry.id === `managed/${first}`)!.policy.enabled = false;
+  await service.update({
+    expectedRevision: held.revision,
+    settings: { providerDefinitions: definitions },
+  });
+  const released = await service.reconcile();
+  expect(container.config.providers[`codex-account-${first}`]).toMatchObject({ enabled: false });
+  expect(container.config.appendSystemPrompt).toBe("Held on Dev");
+  expect(released.sources.container).toMatchObject({ pendingRevision: null, error: null });
+});
+
 test("excluded account bindings are not recreated after local removal or coordinator recovery", async () => {
   const { service, host, container, journal } = fixture();
   await service.reconcile();
@@ -1468,6 +1568,34 @@ test("new plugin providers enroll once with only locally observed bindings and r
   });
   expect(JSON.stringify(journal.state)).not.toContain("secret");
   expect((await service.reconcile()).revision).toBe(both.revision);
+  // A registration whose id a local account on Dev already holds is left out there. Dev's
+  // other settings still apply, and Dev is not reported as synchronized while it is left out.
+  container.plugins[0].providers = [
+    { id: "plugin-agent", label: "Dev label" },
+    { id: "taken", label: "Taken" },
+  ];
+  container.config.providers.taken = { extends: "codex", label: "Local account" };
+  await service.update({
+    expectedRevision: both.revision,
+    settings: { appendSystemPrompt: "Beside a taken id" },
+  });
+  const taken = await service.reconcile();
+  expect(taken.settings!.providerDefinitions!.map((entry) => entry.id)).not.toContain(
+    "plugin/agents/taken",
+  );
+  expect(container.config.appendSystemPrompt).toBe("Beside a taken id");
+  expect(taken.sources.host).toMatchObject({ pendingRevision: null, error: null });
+  expect(taken.sources.container).toMatchObject({
+    pendingRevision: taken.revision,
+    error: "account_binding_unavailable",
+  });
+  // Once the id is free, nothing is left out and Dev is synchronized again.
+  delete container.config.providers.taken;
+  container.plugins[0].providers = [{ id: "plugin-agent", label: "Dev label" }];
+  expect((await service.reconcile()).sources.container).toMatchObject({
+    pendingRevision: null,
+    error: null,
+  });
 });
 
 test("older browser policy migration waits for both environments and preserves canonical values", async () => {

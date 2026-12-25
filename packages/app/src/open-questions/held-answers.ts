@@ -2,6 +2,7 @@ import { questionFingerprint, type AgentQuestion } from "@getpaseo/protocol/agen
 import { create } from "zustand";
 import type { Agent } from "@/stores/session-store";
 import type { ComposedAnswer } from "./model";
+import { withoutDeviceMarks } from "./postponed-store";
 
 /**
  * Answers the owner has given that the Host has not confirmed yet. The session store passes every
@@ -26,19 +27,25 @@ export interface HeldAnswer {
   shown: AgentQuestion | null;
   /** The Host's latest open version, put back if the answer is not saved. */
   open: AgentQuestion;
-  /** When the Host confirmed it closed; null while the answer is on its way. */
-  confirmedAt: number | null;
+  /** Checking: no usable reply came, so the thread is being read again to find out. */
+  state: "sending" | "checking" | "saved";
 }
 
-/** An answer or deletion that did not reach the Host, kept so the owner can send it again. */
+/** An answer or deletion the Host did not take, kept so the owner can send it again. */
 export interface UnsavedAnswer {
   /** Null when the owner was deleting the question. */
   input: AnswerInput | null;
   /** The question version it was given to; a rewritten question cannot take it. */
   fingerprint: string;
-  /** False when no reply came, so the Host may still have it. */
-  refused: boolean;
+  /** False when no reply came, so the Host may still save it. */
+  certain: boolean;
   reason: string;
+}
+
+/** Says "not saved" only when that is known; a lost reply proves nothing either way. */
+export function unsavedMessage(what: string, { input, certain, reason }: UnsavedAnswer): string {
+  if (!certain) return `${what} was not confirmed. ${reason}`;
+  return `${what} ${input ? "was not saved" : "did not work"}. ${reason}`;
 }
 
 interface HeldAnswerState {
@@ -51,13 +58,7 @@ export const useHeldAnswerStore = create<HeldAnswerState>(() => ({
   unsaved: new Map(),
 }));
 
-/**
- * The Host never reopens a closed question, so an open one in a snapshot was read before the
- * answer was saved. Only a snapshot dated this long after the answer is believed over it.
- */
-const STALE_SNAPSHOT_MS = 2 * 60_000;
-
-type QuestionLists = Pick<Agent, "questions" | "triageQuestions">;
+export type QuestionLists = Pick<Agent, "questions" | "triageQuestions">;
 
 export function heldAnswerKey(serverId: string, agentId: string, questionId: string): string {
   return `${serverId}|${agentId}|${questionId}`;
@@ -121,31 +122,43 @@ export function withQuestion<T extends QuestionLists>(
   };
 }
 
-function isNewerThanAnswer(agent: Agent, entry: HeldAnswer, confirmedAt: number): boolean {
-  // The answer's own time is the Host's clock, like the snapshot's.
-  const answeredAt = Date.parse(entry.shown?.answeredAt ?? "") || confirmedAt;
-  return agent.updatedAt.getTime() - answeredAt > STALE_SNAPSHOT_MS;
+/**
+ * The Host reopens a question only when its queued answer was deleted before delivery, and
+ * stamps it with a later `reopenedAt` each time. An open copy with the same stamp as the version
+ * the owner answered was read before the answer was saved.
+ */
+function reopenedSince(current: AgentQuestion, answered: AgentQuestion): boolean {
+  // The field is newer than some installed protocol copies, so it is read as optional data.
+  const stamp = (question: AgentQuestion) =>
+    Date.parse((question as { reopenedAt?: string }).reopenedAt ?? "");
+  const now = stamp(current);
+  const then = stamp(answered);
+  return Number.isFinite(now) && (!Number.isFinite(then) || now > then);
 }
 
+/**
+ * An open copy of a question the owner answered was read before the answer was saved, whatever
+ * its date, unless the Host marks it reopened. Otherwise only a different question under the
+ * same id shows as open.
+ */
 function holdOnThread(agent: Agent, key: string, entry: HeldAnswer): Agent {
-  const { questionId, shown, confirmedAt } = entry;
+  const { questionId, shown, state } = entry;
   const current = findQuestion(agent, questionId);
   if (current && current === shown) return agent;
   if (!current) {
     // The Host stopped listing it. Its reply says what became of the answer.
-    return shown && confirmedAt === null ? withQuestion(agent, questionId, shown) : agent;
+    return shown && state !== "saved" ? withQuestion(agent, questionId, shown) : agent;
   }
   if (current.status !== "open") {
     // Closed by the Host, perhaps from another device. Its version is the one to keep.
-    setHeldAnswer(key, { ...entry, shown: current, confirmedAt: confirmedAt ?? Date.now() });
+    setHeldAnswer(key, { ...entry, shown: current, state: "saved" });
     return agent;
   }
-  if (confirmedAt === null) {
-    if (current !== entry.open) setHeldAnswer(key, { ...entry, open: current });
-  } else if (isNewerThanAnswer(agent, entry, confirmedAt)) {
+  if (current.askedAt !== entry.open.askedAt || reopenedSince(current, entry.open)) {
     setHeldAnswer(key, null);
     return agent;
   }
+  if (state !== "saved" && current !== entry.open) setHeldAnswer(key, { ...entry, open: current });
   return withQuestion(agent, questionId, shown);
 }
 
@@ -175,11 +188,11 @@ export function hostQuestionLists(
 ): QuestionLists {
   let lists: QuestionLists = { questions, triageQuestions };
   for (const entry of useHeldAnswerStore.getState().held.values()) {
-    if (entry.confirmedAt !== null || entry.serverId !== serverId || entry.agentId !== agentId)
+    if (entry.state === "saved" || entry.serverId !== serverId || entry.agentId !== agentId)
       continue;
     lists = withQuestion(lists, entry.questionId, entry.open);
   }
-  return lists;
+  return withoutDeviceMarks(serverId, agentId, lists);
 }
 
 /** Whether an unsaved answer can be sent again as it was: only to the version it was given to. */

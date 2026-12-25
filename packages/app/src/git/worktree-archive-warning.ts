@@ -1,12 +1,16 @@
+import { withWaitingQuestionsWarning } from "@/open-questions/archive-questions";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import { i18n } from "@/i18n/i18next";
 import { formatLostFiles, type WorkspaceArchiveLoss } from "@/workspace/archive-loss";
+import type { SpaceArchiveThreads } from "@/workspace/archive-threads";
 
 export interface WorktreeArchiveRisk {
   isDirty?: boolean | null;
   aheadOfOrigin?: number | null;
   diffStat?: { additions: number; deletions: number } | null;
   loss?: WorkspaceArchiveLoss | null;
+  /** The threads that go with the Space, for every kind of Space. */
+  threads?: SpaceArchiveThreads | "unknown";
 }
 
 export interface WorktreeArchiveRiskInput {
@@ -17,12 +21,18 @@ export interface WorktreeArchiveRiskInput {
 
 export interface WorktreeArchiveConfirmationInput extends WorktreeArchiveRisk {
   workspaceName: string;
+  /** Questions and approvals that would leave the owner's list unanswered. */
+  waitingQuestions?: number;
 }
 
 export interface WorktreeArchiveWarningLabels {
   title: (workspaceName: string) => string;
   confirm: string;
   cancel: string;
+  archivedThread: (count: number) => string;
+  threadElsewhere: (count: number) => string;
+  runningThread: (count: number) => string;
+  threadsLoading: string;
   uncommittedChanges: string;
   uncommittedChangesWithDiff: (diffStat: string) => string;
   addedLine: (count: number) => string;
@@ -43,6 +53,11 @@ export function getWorktreeArchiveWarningLabels(
     title: (workspaceName) => label("title", { workspaceName }),
     confirm: label("confirm"),
     cancel: label("cancel"),
+    archivedThread: (count) => label(count === 1 ? "archivedThread" : "archivedThreads", { count }),
+    threadElsewhere: (count) =>
+      label(count === 1 ? "threadElsewhere" : "threadsElsewhere", { count }),
+    runningThread: (count) => label(count === 1 ? "runningThread" : "runningThreads", { count }),
+    threadsLoading: label("threadsLoading"),
     uncommittedChanges: label("uncommittedChanges"),
     uncommittedChangesWithDiff: (diffStat) => label("uncommittedChangesWithDiff", { diffStat }),
     addedLine: (count) => label(count === 1 ? "addedLine" : "addedLines", { count }),
@@ -106,11 +121,24 @@ function describeUncommittedChanges(
     : changes;
 }
 
+function describeThreads(
+  threads: WorktreeArchiveRisk["threads"],
+  labels: WorktreeArchiveWarningLabels,
+): string[] {
+  if (!threads) return [];
+  if (threads === "unknown") return [labels.threadsLoading];
+  if (threads.count === 0) return [];
+  const lines = [labels.archivedThread(threads.count)];
+  if (threads.elsewhere > 0) lines.push(labels.threadElsewhere(threads.elsewhere));
+  if (threads.running > 0) lines.push(labels.runningThread(threads.running));
+  return lines;
+}
+
 export function buildWorktreeArchiveRiskReasons(
   input: WorktreeArchiveRisk,
   labels: WorktreeArchiveWarningLabels = DEFAULT_WORKTREE_ARCHIVE_WARNING_LABELS,
 ): string[] {
-  const reasons: string[] = [];
+  const reasons = describeThreads(input.threads, labels);
   const { loss } = input;
   const uncommitted = describeUncommittedChanges(input, labels);
   if (uncommitted) {
@@ -147,20 +175,24 @@ export function buildWorktreeArchiveConfirmationMessage(
   return reasons.join("\n");
 }
 
+/**
+ * The one question before any Space is archived: its threads, what its worktree would lose, and the
+ * questions that would go unanswered.
+ * Nothing to name means nothing to ask.
+ */
 export async function confirmRiskyWorktreeArchive(
   input: WorktreeArchiveConfirmationInput,
   labels: WorktreeArchiveWarningLabels = DEFAULT_WORKTREE_ARCHIVE_WARNING_LABELS,
 ): Promise<boolean> {
-  const message = buildWorktreeArchiveConfirmationMessage(input, labels);
-  if (!message) {
-    return true;
-  }
-
-  return await confirmDialog({
-    title: labels.title(input.workspaceName),
-    message,
-    confirmLabel: labels.confirm,
-    cancelLabel: labels.cancel,
-    destructive: true,
-  });
+  const dialog = withWaitingQuestionsWarning(
+    {
+      title: labels.title(input.workspaceName),
+      message: buildWorktreeArchiveConfirmationMessage(input, labels) ?? "",
+      confirmLabel: labels.confirm,
+      cancelLabel: labels.cancel,
+      destructive: true,
+    },
+    input.waitingQuestions ?? 0,
+  );
+  return dialog.message ? await confirmDialog(dialog) : true;
 }

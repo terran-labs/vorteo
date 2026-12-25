@@ -1,5 +1,5 @@
-import { Activity, ChevronDown, ChevronUp, ExternalLink } from "lucide-react-native";
-import { useCallback, useMemo, useState } from "react";
+import { Activity } from "lucide-react-native";
+import { useCallback, useMemo } from "react";
 import { useRouter } from "expo-router";
 import { Button } from "@/components/ui/button";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
@@ -19,15 +19,10 @@ import {
 import {
   installationUpdateEntry,
   releaseVersionLabel,
-  upgradeDurationEstimate,
-  upgradeFactsLine,
   upgradeFailureDetail,
-  upgradeNotes,
   upgradeStepRows,
   type InstallationUpdateEntry,
 } from "@/execution-installation/installation-upgrades-model";
-import { StatusBadge } from "@/components/ui/status-badge";
-import { openExternalUrl } from "@/utils/open-external-url";
 import { useInstallationOwnerClient } from "@/execution-installation/panel";
 import { useInstallationUpgradeStatus } from "@/execution-installation/use-installation-upgrades";
 
@@ -38,32 +33,59 @@ export interface InstallationUpdateState {
 }
 
 /**
- * The installation update to show beside open questions. Null while owner controls are
+ * The installation update to list with the open questions. Null while owner controls are
  * locked, since Settings explains that case.
  */
 export function useInstallationUpdate(): InstallationUpdateState | null {
   const client = useInstallationOwnerClient();
   const status = useInstallationUpgradeStatus(client);
-  const entry = installationUpdateEntry(status.data);
-  if (!client || !status.data || !entry) return null;
-  return { client, status: status.data, entry };
+  const data = status.data;
+  // Kept while nothing changed, so the Questions list is not rebuilt on every render.
+  return useMemo(() => {
+    const entry = installationUpdateEntry(data);
+    return client && data && entry ? { client, status: data, entry } : null;
+  }, [client, data]);
 }
 
 const ThemedSpinner = withUnistyles(LoadingSpinner);
 const spinnerColor = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 const PROGRESS_SPINNER_SIZE = 28;
 
-/** An update question, a finished automatic update, or a compact progress line. */
+/**
+ * Whether the update waits for the owner: a decision to make or a finished update to dismiss.
+ * An install in progress is shown without being counted.
+ */
+export function installationUpdateWaits(entry: InstallationUpdateEntry): boolean {
+  return entry.kind !== "progress";
+}
+
+/** The update in one line, as its row in the Questions list says it. */
+export function installationUpdateLine(entry: InstallationUpdateEntry): string {
+  const { upgrade } = entry;
+  const version = releaseVersionLabel(upgrade.release);
+  if (entry.kind === "question") return `Install Vorteo ${version}?`;
+  if (entry.kind === "progress") return progressText(entry, version);
+  return noticeText(upgrade, version);
+}
+
+function noticeText(upgrade: InstallationUpdateEntry["upgrade"], version: string): string {
+  if (upgrade.status === "succeeded") return `Vorteo updated to ${version} automatically`;
+  if (upgrade.safeWait && upgrade.status === "failed")
+    return `Update to ${version} timed out. Completed steps were kept.`;
+  return `Automatic update to ${version} failed: ${upgradeFailureDetail(upgrade)}`;
+}
+
+/**
+ * The update in full, in the Questions view: the question with its release notes and decisions,
+ * a finished automatic update to dismiss, or the install in progress.
+ */
 export function InstallationUpdateItem({
   client,
   status,
   entry,
   onBeforeNavigate,
-  compact = false,
 }: InstallationUpdateState & {
   onBeforeNavigate?: () => void;
-  /** The sidebar's System section: title, summary, one facts line, the full text in Details. */
-  compact?: boolean;
 }) {
   const { upgrade } = entry;
   const controlSize = useVortonTouch() ? "md" : "sm";
@@ -89,27 +111,12 @@ export function InstallationUpdateItem({
     [controlSize, showStatus],
   );
   const version = releaseVersionLabel(upgrade.release);
-  let notice = `Automatic update to ${version} failed: ${upgradeFailureDetail(upgrade)}`;
-  if (upgrade.status === "succeeded") notice = `Vorteo updated to ${version} automatically`;
-  if (upgrade.safeWait && upgrade.status === "failed")
-    notice = `Update to ${version} timed out. Completed steps were kept.`;
   return (
     <View
       style={[styles.item, taskCardStyles.proseInset]}
       testID={`global-installation-update-${entry.kind}`}
     >
-      {entry.kind === "question" && compact ? (
-        <>
-          <CompactUpdateQuestion
-            upgrade={upgrade}
-            status={status}
-            version={version}
-            showStatus={showStatus}
-          />
-          <UpgradeDecisionButtons client={client} upgrade={upgrade} status={status} row bordered />
-        </>
-      ) : null}
-      {entry.kind === "question" && !compact ? (
+      {entry.kind === "question" ? (
         <>
           <Text style={styles.title}>{`Install Vorteo ${version}?`}</Text>
           <Text style={styles.meta}>{upgrade.release}</Text>
@@ -124,7 +131,7 @@ export function InstallationUpdateItem({
       ) : null}
       {entry.kind === "notice" ? (
         <>
-          <Text style={styles.title}>{notice}</Text>
+          <Text style={styles.title}>{noticeText(upgrade, version)}</Text>
           <UpgradeAcknowledgeButton statusButton={statusButton} client={client} upgrade={upgrade} />
         </>
       ) : null}
@@ -150,75 +157,6 @@ export function InstallationUpdateItem({
         </>
       ) : null}
     </View>
-  );
-}
-
-const EXPANDED = { expanded: true };
-const FOLDED = { expanded: false };
-
-/**
- * The update question in a few lines: the title, one summary line, one muted line of facts, a
- * row of links (Release notes, Status, Details), and the release card's full text behind
- * Details. Nothing the full card shows is out of reach.
- */
-function CompactUpdateQuestion({
-  upgrade,
-  status,
-  version,
-  showStatus,
-}: {
-  upgrade: InstallationUpdateState["entry"]["upgrade"];
-  status: UpgradeStatus;
-  version: string;
-  showStatus: () => void;
-}) {
-  const touch = useVortonTouch();
-  const [details, setDetails] = useState(false);
-  const toggleDetails = useCallback(() => setDetails((open) => !open), []);
-  const notes = upgradeNotes(status, upgrade);
-  const openNotes = useCallback(() => {
-    if (notes) void openExternalUrl(notes.url);
-  }, [notes]);
-  return (
-    <>
-      <View style={styles.titleRow}>
-        <Text style={styles.title}>{`Install Vorteo ${version}?`}</Text>
-        {notes?.security ? <StatusBadge label="Security fix" variant="error" /> : null}
-      </View>
-      <Text style={styles.summary} testID="global-installation-update-summary">
-        {notes?.summary ?? upgrade.release}
-      </Text>
-      <Text style={styles.meta} testID="global-installation-update-facts">
-        {upgradeFactsLine(upgradeDurationEstimate(status.upgrades), Boolean(status.container))}
-      </Text>
-      <View style={styles.linkRow}>
-        {notes && !details ? (
-          <Button variant="ghost" size="sm" leftIcon={ExternalLink} onPress={openNotes}>
-            Release notes
-          </Button>
-        ) : null}
-        <Button
-          variant="ghost"
-          size="sm"
-          onPress={showStatus}
-          accessibilityLabel="View status"
-          testID="global-installation-update-status"
-        >
-          Status
-        </Button>
-        <Button
-          variant="outline"
-          size={touch ? "md" : "sm"}
-          leftIcon={details ? ChevronUp : ChevronDown}
-          onPress={toggleDetails}
-          accessibilityState={details ? EXPANDED : FOLDED}
-          testID="global-installation-update-details"
-        >
-          Details
-        </Button>
-      </View>
-      {details ? <UpgradeReleaseNotes upgrade={upgrade} status={status} /> : null}
-    </>
   );
 }
 
@@ -252,13 +190,5 @@ const styles = StyleSheet.create((theme) => ({
     fontWeight: theme.fontWeight.medium,
   },
   muted: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },
-  titleRow: { flexDirection: "row", alignItems: "center", gap: theme.spacing[2], flexWrap: "wrap" },
-  summary: { color: theme.colors.foreground, fontSize: theme.fontSize.sm },
-  linkRow: {
-    flexDirection: "row",
-    flexWrap: "wrap",
-    gap: theme.spacing[1],
-    marginLeft: -theme.spacing[2],
-  },
   meta: { color: theme.colors.foregroundExtraMuted, fontSize: theme.fontSize.sm },
 }));

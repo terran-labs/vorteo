@@ -94,26 +94,33 @@ describe("get_account_usage quota aggregation", () => {
       stale: true,
       weeklyHeadroomPct: 99,
     });
-    // So does the last good reading that stands in while Claude throttles usage checks.
-    const throttled = report({
-      ...reading("claude", [
-        weekly(75),
-        { ...weekly(100), id: "weekly_model_fable", claudeModelFamily: "fable" },
-      ]),
-      fetchedAt: new Date(nowMs - 120_000).toISOString(),
-      details: [{ id: "claude-rate-limited", label: "Updates", value: "fixture" }],
-    });
-    for (const row of [throttled.accounts[0], throttled.pools[0]])
+    // A refused usage check does not age the reading before it, until that is too old itself.
+    const throttled = (ageMs: number) =>
+      report({
+        ...reading("claude", [
+          weekly(75),
+          { ...weekly(100), id: "weekly_model_fable", claudeModelFamily: "fable" },
+        ]),
+        fetchedAt: new Date(nowMs - ageMs).toISOString(),
+        details: [{ id: "claude-rate-limited", label: "Updates", value: "fixture" }],
+      });
+    const recent = throttled(120_000);
+    for (const row of [recent.accounts[0], recent.pools[0]])
       expect(row).toMatchObject({
-        status: "unknown",
-        reason: "rate_limited",
-        stale: true,
+        status: "ok",
+        stale: false,
         ageMs: 120_000,
         weeklyHeadroomPct: 25,
       });
-    expect(throttled.accounts[0]?.modelCaps).toMatchObject([
+    expect(recent.accounts[0]?.modelCaps).toMatchObject([
       { modelFamily: "fable", utilizationPct: 100 },
     ]);
+    expect(throttled(900_000).accounts[0]).toMatchObject({
+      status: "unknown",
+      reason: "rate_limited",
+      stale: true,
+      weeklyHeadroomPct: 25,
+    });
     const observed = report({
       ...reading("claude", [weekly(100)]),
       details: [{ id: "claude-limit-observation", label: "Source", value: "fixture" }],

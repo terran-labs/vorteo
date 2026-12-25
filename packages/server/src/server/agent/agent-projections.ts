@@ -467,14 +467,22 @@ function compactSummaryPersistence(
  * Omits thread journals, closed question history, heavy task prose/metadata,
  * and large prompt strings stored in persistence metadata.
  */
-export function projectAgentSnapshotSummary(snapshot: AgentSnapshotPayload): AgentSnapshotPayload {
+export function projectAgentSnapshotSummary(
+  snapshot: AgentSnapshotPayload,
+  /** `waitingAnswers`: also list answers still queued, for a client that drops them afterwards. */
+  options?: { waitingAnswers?: boolean },
+): AgentSnapshotPayload {
   const { journal: _journal, ...withoutJournal } = snapshot;
   const projected: AgentSnapshotPayload = {
     ...withoutJournal,
     persistence: compactSummaryPersistence(snapshot.persistence),
   };
   if (snapshot.questions !== undefined) {
-    projected.questions = snapshot.questions.filter((question) => question.status === "open");
+    projected.questions = snapshot.questions.filter(
+      (question) =>
+        question.status === "open" ||
+        (options?.waitingAnswers === true && question.answerDelivery !== undefined),
+    );
   }
   if (snapshot.tasks !== undefined) {
     projected.tasks = snapshot.tasks.map(compactSummaryTask);

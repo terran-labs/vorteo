@@ -26,6 +26,10 @@ when you have actually looked at it on a phone.
 `ContextMenu` is the exception: it defaults to `compactMode="sheet"` and enables native long press.
 Disable mobile triggering explicitly on draggable rows, where long press belongs to drag instead.
 
+When a row's ⋮ menu and its right-click menu are the same, draw it once: pass the point from
+`takeContextMenuEvent` to the content's `anchorRect` instead of mounting a second menu
+(`packages/app/src/folders-view/list/folder-row.tsx`).
+
 ## When the items differ per form factor
 
 A menu whose contents depend on what else is on screen gets one component per surface, not one

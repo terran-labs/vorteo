@@ -7,9 +7,10 @@ import {
   type ReactElement,
   type ReactNode,
 } from "react";
+import { useIsDockedChrome } from "@/appearance/shape";
+import { usePathname } from "expo-router";
 import type { DraggableListTreeDrop } from "@/components/draggable-list.types";
 import type { SidebarDropPlacement } from "@/sidebar-drop/resolve";
-import { useIsDockedChrome } from "@/appearance/shape";
 import { SidebarAgentListSkeleton } from "@/components/sidebar-agent-list-skeleton";
 import {
   useSidebarListReachReporter,
@@ -17,11 +18,13 @@ import {
 } from "@/components/sidebar/list-reach";
 import { useSidebarModel } from "@/components/sidebar/sidebar-model";
 import { useOpenThread } from "@/components/sidebar/thread-outline";
+import { NO_OPEN_THREAD } from "@/components/sidebar/thread-outline-model";
 import { useThreadOrder } from "@/components/sidebar/thread-order";
 import { SidebarDraggableList } from "@/components/sidebar/sidebar-draggable-list";
 import { FlatList } from "@/components/ui/scroll-view";
 import { isWeb } from "@/constants/platform";
 import { useToast } from "@/contexts/toast-context";
+import type { FolderMenuState } from "@/folders-view/dialogs/folder-menu";
 import { spacesByFolderId } from "@/folders-view/dialogs/folder-menu-model";
 import type { FolderCollapseInput } from "@/folders-view/model/actions";
 import { buildDemoFolderTree } from "@/folders-view/model/demo";
@@ -33,6 +36,7 @@ import {
   type FolderListRow as SidebarListRow,
 } from "@/folders-view/model/rows";
 import type { SetupProject, SetupSpace } from "@/folders-view/model/setup";
+import { parseGraphRunPath } from "@/graph-runs/routes";
 import type {
   SidebarProjectEntry,
   SidebarWorkspaceEntry,
@@ -61,6 +65,8 @@ import {
   type FolderMenuRow,
   type OpenThreadInList,
 } from "./drawn-rows";
+import { showMoveUndo } from "./folder-dialog-host";
+import { useFoldersOpenedByDrag } from "./drag-open";
 import { FolderRow } from "./folder-row";
 import { FolderPreviewProvider, FolderRowHoverCard } from "./folder-rail-preview";
 import { useFolderRequestControls } from "./folder-sidebar-controls";
@@ -89,6 +95,11 @@ function isWorking(thread: FolderSidebarThread): boolean {
   return thread.row.state === "running";
 }
 
+/** A run of a graph that is going, or that went wrong and was not looked at, is never kept back. */
+function isAlwaysShown({ isRun, row }: FolderSidebarThread): boolean {
+  return isRun === true && row.state !== "done";
+}
+
 /**
  * The rows as drawn: each starter's finished threads behind their one line and, on the standard
  * themes, each group under an open starter cut to its newest few and narrowed to the owner's choice.
@@ -108,6 +119,7 @@ function useListRows(
       groupOf: threadNeedGroup,
       needsYou,
       isWorking,
+      isAlwaysShown,
       limit: STARTED_GROUP_LIMIT,
       filterMinimum: STARTED_FILTER_MINIMUM,
       filterOf: (starterKey) => filters[starterKey] ?? "all",
@@ -120,10 +132,7 @@ interface FolderSidebarRenderers {
   folderMenuFacts?: (folderId: string) => FolderMenuFacts;
   isPlacedByHand?: (thread: FolderSidebarThread) => boolean;
   starterTitleOf?: (threadKey: string) => string | null;
-  renderFolderMenu?: (
-    row: FolderMenuRow,
-    state?: { open: boolean; onOpenChange: (open: boolean) => void },
-  ) => ReactNode;
+  renderFolderMenu?: (row: FolderMenuRow, state?: FolderMenuState) => ReactNode;
   renderNewButton?: (parentId: string | null) => ReactNode;
   renderThreadMenu?: (
     row: DrawnThreadRow,
@@ -134,7 +143,7 @@ interface FolderSidebarRenderers {
     row: DrawnThreadRow,
     title: string,
   ) => { content: ReactNode; width?: number };
-  /** Drawn under the top New button: the tidy notice and the paused-edits line. */
+  /** Drawn at the top of the list: the tidy notice and the paused-edits line. */
   headerNotices?: ReactNode;
 }
 
@@ -178,14 +187,23 @@ const noMenuFacts = () => NO_MENU_FACTS;
 const notPlacedByHand = () => false;
 const noStarterTitle = () => null;
 
-/** The thread on screen, read once for the list, so opening one redraws only the rows it changes. */
+/** The thread or run on screen, read once for the list, so opening one redraws only the rows it changes. */
 export function useOpenThreadInList(): OpenThreadInList {
   const selection = useActiveWorkspaceSelection();
   const thread = useOpenThread({
     serverId: selection?.serverId ?? "",
     workspaceId: selection?.workspaceId ?? "",
   });
-  return useMemo(() => ({ selection, thread }), [selection, thread]);
+  const pathname = usePathname();
+  const run = useMemo(() => {
+    const shown = parseGraphRunPath(pathname);
+    if (!shown) return null;
+    return {
+      serverId: shown.serverId,
+      open: { agentId: shown.runId, ancestorIds: NO_OPEN_THREAD.ancestorIds },
+    };
+  }, [pathname]);
+  return useMemo(() => ({ selection, thread, run }), [run, selection, thread]);
 }
 
 type FolderListRowProps = Omit<
@@ -212,6 +230,7 @@ const FolderListRow = memo(function FolderListRow({
   renderThreadMenu,
   renderThreadContextMenu,
 }: FolderListRowProps) {
+  const [folderMenuOpen, setFolderMenuOpen] = useState(false);
   if (row.kind === "folder") {
     const { space } = row;
     const { id } = row.folder;
@@ -231,10 +250,16 @@ const FolderListRow = memo(function FolderListRow({
       onOpen: space && openSpace ? () => openSpace(space) : undefined,
       newButton: renderNewButton?.(id) ?? null,
       renderMenu: renderFolderMenu ? (state) => renderFolderMenu(row, state) : undefined,
+      onMenuOpenChange: setFolderMenuOpen,
     });
     return createElement(
       FolderRowHoverCard,
-      { folderId: id, name: row.folder.name, hasContents: row.hasChildren },
+      {
+        folderId: id,
+        name: row.folder.name,
+        hasContents: row.hasChildren,
+        disabled: folderMenuOpen,
+      },
       folderRow,
     );
   }
@@ -242,6 +267,7 @@ const FolderListRow = memo(function FolderListRow({
     return createElement(FinishedThreadsLine, {
       starterKey: row.starterKey,
       threads: row.threads,
+      ofRun: row.ofRun,
       open: row.open,
       indentLevel: row.level,
     });
@@ -270,7 +296,12 @@ const FolderListRow = memo(function FolderListRow({
     row:
       row.state === own.state && openQuestions === own.openQuestions
         ? own
-        : { ...own, state: row.state, openQuestions },
+        : {
+            ...own,
+            state: row.state,
+            openQuestions,
+            questionsSince: row.fold === "folded" ? row.thread.ownerWaitSince : own.questionsSince,
+          },
     pinned: row.pinned,
     isDragging,
     open: row.open,
@@ -299,11 +330,6 @@ const FolderListRow = memo(function FolderListRow({
       : undefined,
   });
 });
-
-/** The New button above the list in a docked frame; floating frames offer New in the toolbar. */
-function useListNewButton(renderNewButton: FolderSidebarRowsProps["renderNewButton"]) {
-  return useIsDockedChrome() ? (renderNewButton?.(null) ?? null) : null;
-}
 
 function FolderSidebarRows({
   presentation: { marks, rollups },
@@ -418,7 +444,6 @@ function FolderSidebarRows({
   const plainRows = isWeb && treeDrop !== undefined;
   const { setScrollRef, onScroll } = useSidebarScrollTopController(undefined, !plainRows);
   const showOpenThread = useShowOpenThread({ rows: drawnRows, plainRows, setScrollRef });
-  const newButton = useListNewButton(renderNewButton);
   // The focused folder's own row gives way to the breadcrumb, so its controls trail the crumbs.
   const breadcrumb =
     trail === null ? null : (
@@ -441,13 +466,11 @@ function FolderSidebarRows({
   const loadingSkeleton = showLoadingBars ? <SidebarAgentListSkeleton /> : null;
   const header =
     listTopComponent == null &&
-    newButton === null &&
     headerNotices == null &&
     breadcrumb === null &&
     loadingSkeleton === null ? null : (
       <>
         {listTopComponent}
-        {newButton}
         {headerNotices}
         {breadcrumb}
         {loadingSkeleton}
@@ -509,7 +532,9 @@ export function FolderSidebarList({
     projectFolders: focus.projectFolders,
     leaveFocus: () => focus.controller.focusOn(null),
   });
-  const rows = useListRows(focus, sidebar.finished);
+  const dragOpen = useFoldersOpenedByDrag(focus.rows);
+  const shownFocus = useMemo(() => ({ ...focus, rows: dragOpen.rows }), [dragOpen.rows, focus]);
+  const rows = useListRows(shownFocus, sidebar.finished);
   const openSpace = useSpaceTap({
     tree: sidebar.tree,
     spaces: allWorkspaceEntriesByKey,
@@ -523,6 +548,9 @@ export function FolderSidebarList({
     actions: sidebar.actions,
     baseLevel: focus.levelOffset,
     onRefused: (words) => archiveAwareToasts(toast).error(words),
+    onHoldOver: dragOpen.holdOver,
+    onDragEnd: dragOpen.closeAgain,
+    onMoved: (result) => showMoveUndo(toast, result),
   });
   const controls = useFolderRequestControls({
     treeState: sidebar.treeState,
@@ -544,7 +572,7 @@ export function FolderSidebarList({
         <FolderSidebarRows
           presentation={sidebar}
           summaries={sidebar.summaries}
-          focus={focus}
+          focus={shownFocus}
           rows={rows}
           // A focused thread's rows are its own threads, which have no place to be dropped into.
           treeDrop={focus.thread ? undefined : treeDrop}

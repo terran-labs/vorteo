@@ -145,7 +145,10 @@ function FactoryDialog({ request }: { request: Request }) {
   const lean = request.action === "enable" && request.mode === "lean";
   const labels = dialogLabels(request.action, adopting, lean);
   const confirmLabel = t(labels.confirm);
-  const header = useMemo(() => ({ title: t(labels.title) }), [t, labels.title]);
+  const header = useMemo(
+    () => ({ title: t(labels.title), closeBusy: pending }),
+    [t, labels.title, pending],
+  );
   const footer = useMemo(
     () => (
       <ActionFooter>
@@ -169,7 +172,14 @@ function FactoryDialog({ request }: { request: Request }) {
     [close, pending, policyBlocked, t, onSubmit, request.action, repository, confirmLabel],
   );
   return (
-    <AdaptiveModalSheet visible onClose={close} header={header} footer={footer}>
+    <AdaptiveModalSheet
+      // Setting up a project is a form with a policy to read; the other actions are short confirms.
+      compactFullScreen={request.action === "enable"}
+      visible
+      onClose={close}
+      header={header}
+      footer={footer}
+    >
       {adopting ? (
         <Text style={textStyles.text}>{t("projectFactory.makeForemanMessage")}</Text>
       ) : null}

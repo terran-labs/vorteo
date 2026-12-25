@@ -524,7 +524,7 @@ Every exec submission/completion/cancel, filesystem op, transfer init/commit, pe
 }
 ```
 
-- **Signature Verification:** `ECDSA-P256-SHA256` over domain-separated digest `SHA-256("vorteo-node-audit-v1\x00" || rawRecord)`. Transmitting canonical UTF-8 `rawRecord` avoids IEEE-754 float64 precision loss on 64-bit nanosecond timestamps in Node.js witnesses.
+- **Signature Verification:** `ECDSA-P256-SHA256` over domain-separated digest `SHA-256("vorteo-node-audit-v1\x00" || rawRecord)`. Transmitting canonical UTF-8 `rawRecord` avoids IEEE-754 float64 precision loss on 64-bit nanosecond timestamps in Node.js witnesses. Verification uses the stored bytes of each record, because Nodes up to `26.12.25-beta.27` could sign text cut inside a character as the escape `\ufffd`, which reads back as different bytes.
 - **Audit Modes (`--audit-mode`):**
   - `buffered` (default): Appends signed entries locally and reconciles asynchronously with linked Host witnesses.
   - `strict`: **Log-before-mutate**, blocks command execution, filesystem writes/deletes, and transfer commits if durable audit logging or witness acknowledgement fails.
@@ -635,8 +635,8 @@ bash install-node.sh --tag "${TAG}" --yes
 ### Shared Multi-User Machines (Zero-Root + Steward)
 
 1. Provision one dedicated unprivileged OS user account per person (for example via Steward or standard OS user administration), each with its own home directory and optional APFS/filesystem storage quota.
-2. As each user (never as root), run `install-node.sh --yes --governor steward` (choosing a unique port per user if multiple users bind inbound on the same host interface, for example `9443`, `9444`, `9445`).
-3. For headless boot without an active macOS GUI session, generate a user-scoped LaunchDaemon plist with `vorteo-node service --system --user <user> --group staff --home <home> --tmpdir <home>/.tmp --state <home>/.vorteo-node --binary <home>/.vorteo-node/current`.
+2. As each user (never as root), run `install-node.sh --yes --governor steward`, adding `--no-service` if step 3 will start the Node without a desktop session (choosing a unique port per user if multiple users bind inbound on the same host interface, for example `9443`, `9444`, `9445`).
+3. For headless boot without an active macOS GUI session, generate a user-scoped LaunchDaemon plist with `vorteo-node service --system --user <user> --group staff --home <home> --tmpdir <home>/.tmp --state <home>/.vorteo-node --binary <home>/.vorteo-node/current`. A Node installed this way updates itself like any other: it reads its unit from `/Library/LaunchDaemons`, restarts by exiting so launchd's `KeepAlive` starts the new version, and runs its rollback helper in the user's own background launchd domain, because only root may restart or change a system service. launchd must have loaded the unit with `KeepAlive`, or the update is refused before anything is swapped; after editing the unit, reload the service. If an earlier install left `~/Library/LaunchAgents/com.terranlabs.vorteo.node.plist` behind, remove it so the Node is not started twice after a desktop login.
 4. Each user pairs their own `vorteo-node` with their own Vorteo Home Host via `vorteo-node link <token>`. Because each Node runs in its own OS user account, OS permissions isolate files and processes natively, while Steward coordinates cross-user RAM and disk headroom.
 
 ### Building and Testing from Source
@@ -682,7 +682,11 @@ History lists the latest 20 completed jobs. Runtime starts when the scheduler di
 
 ### Follow the Host release
 
-The Host can pin a verified Node release. A linked Mac Node on the same channel installs it when idle if it is newer. A Host with no pin does nothing. The Node verifies the signed version and rejects mismatches. It waits for running and queued work to finish and respects a paused queue. The Host retries deferred checks at most once every 15 minutes.
+The Host can pin a verified Node release. A linked Mac Node on the same channel installs it if it is newer. A Host with no pin does nothing. The Node verifies the signed version and rejects mismatches. A Node linked to two Hosts takes the newest of their releases and never goes back.
+
+The update never stops a job. An idle Node updates at once when no result is waiting to be read. A busy one is left alone for 30 minutes. After that the Host asks it to refuse new jobs for up to 15 minutes while its running and queued jobs finish, and then it updates. If they do not finish in time, or its owner pauses the queue meanwhile, the Node takes new jobs again. It refuses another such pause for 90 minutes, whichever linked Host asks, and each Host asks at most every two hours. Job records live in memory, so the Node also waits until each finished job's result has been read, or ten minutes have passed since it finished. A paused Node stays as it is until it resumes. An attempt that does not take is repeated after 15 minutes, then after longer gaps of up to four hours. The Host saves this record, so restarting it does not start the wait over. A Node too old to know the pause request updates only when it is idle.
+
+The Node's row in Settings shows its version, the available version and why it has not updated yet.
 
 This defaults on when the Node permits Host updates and uses the official release source. Turn off **Follow Host release** in the Mac menu to keep manual updates. The Linux tray offers **Check for the Host’s Node release** and shows the verified version to install locally. Linux does not support the detached rollback helper needed for automatic installation.
 

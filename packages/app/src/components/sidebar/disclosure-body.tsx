@@ -15,9 +15,12 @@ const bodyStyle = { flexShrink: 0 } as const;
 /** Retain body measurements so every sidebar disclosure closes as quickly as it opens. */
 export function SidebarDisclosureBody({
   expanded,
+  immediate = false,
   children,
 }: {
   expanded: boolean;
+  /** Follows the body's own height without easing, as while a grip under it is dragged. */
+  immediate?: boolean;
   children: ReactNode;
 }) {
   const [height, setHeight] = useState<number | null>(null);
@@ -30,7 +33,7 @@ export function SidebarDisclosureBody({
         height === null && expanded
           ? undefined
           : withTiming(expanded ? (height ?? 0) : 0, {
-              duration: SIDEBAR_DISCLOSURE_DURATION,
+              duration: immediate ? 0 : SIDEBAR_DISCLOSURE_DURATION,
               easing: Easing.out(Easing.cubic),
               reduceMotion: ReduceMotion.System,
             }),
@@ -38,7 +41,7 @@ export function SidebarDisclosureBody({
       flexShrink: 1,
       minHeight: 0,
     }),
-    [expanded, height],
+    [expanded, height, immediate],
   );
   return (
     <Animated.View

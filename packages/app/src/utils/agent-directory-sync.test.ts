@@ -242,6 +242,76 @@ describe("replaceFetchedAgentDirectory", () => {
     },
   );
 
+  it("replaces the separate copy of a thread that was opened before it was listed", () => {
+    const serverId = "server-opened-early";
+    const store = useSessionStore.getState();
+    store.initializeSession(serverId, null as unknown as DaemonClient);
+    const question = {
+      id: "11111111-1111-4111-8111-111111111111",
+      question: "Which layout?",
+      why: "Both work.",
+      recommendedDefault: "Left",
+      askedAt: "2026-04-20T00:00:00.000Z",
+      askedBy: "opened-early",
+      status: "open" as const,
+    };
+    const answered = {
+      ...question,
+      id: "22222222-2222-4222-8222-222222222222",
+      status: "answered" as const,
+      answer: "Right",
+    };
+    const opened = {
+      ...createAgentPayload({ id: "opened-early" }),
+      questions: [question, answered],
+    };
+    store.setAgentDetails(
+      serverId,
+      new Map([["opened-early", normalizeAgentSnapshot(opened, serverId)]]),
+    );
+
+    // Another device answered the open question; summaries list open questions only.
+    new AgentStoreProjection(serverId).applyDelta(
+      {
+        kind: "upsert",
+        agent: { ...opened, updatedAt: "2026-04-20T00:02:00.000Z", questions: [] },
+        project: createEntry(opened).project,
+      },
+      { summary: true },
+    );
+
+    const session = useSessionStore.getState().sessions[serverId];
+    expect(session?.agentDetails.has("opened-early")).toBe(false);
+    expect(session?.agents.get("opened-early")?.questions).toEqual([answered]);
+
+    // A Host that lists waiting answers and omits this one no longer has it queued: the answered
+    // question stays, without the claim that it is waiting.
+    store.updateSessionServerInfo(serverId, {
+      serverId,
+      hostname: "host",
+      version: "1.0.0",
+      features: { agentQuestionDelivery: true },
+    });
+    const waiting = {
+      ...answered,
+      answerDelivery: { state: "next_turn", since: "2026-04-20T00:02:30.000Z" },
+    };
+    const list = (updatedAt: string, questions: AgentSnapshotPayload["questions"]) => {
+      new AgentStoreProjection(serverId).applyDelta(
+        {
+          kind: "upsert",
+          agent: { ...opened, updatedAt, questions },
+          project: createEntry(opened).project,
+        },
+        { summary: true },
+      );
+      return useSessionStore.getState().sessions[serverId]?.agents.get("opened-early")?.questions;
+    };
+    expect(list("2026-04-20T00:03:00.000Z", [waiting])).toEqual([waiting]);
+    expect(list("2026-04-20T00:04:00.000Z", [])).toEqual([answered]);
+    store.clearSession(serverId);
+  });
+
   it("keeps newer metadata while accepting usage-only updates and legacy workspace ownership", () => {
     const serverId = "server-usage";
     const agentId = "usage-agent";

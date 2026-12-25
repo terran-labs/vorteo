@@ -9,6 +9,7 @@ import type { Agent } from "@/stores/session-store";
 import type { TodoEntry } from "@/types/stream";
 import { onOneLine } from "@/utils/one-line";
 import { formatTimeAgo } from "@/utils/time";
+import type { PostponableQuestion } from "./postponed-store";
 
 export interface QuestionGroups {
   open: AgentQuestion[];
@@ -30,6 +31,16 @@ export interface EscalationReviewNote {
 /** True when a question is open and waiting for the owner (not under quiet supervisor review). */
 export function isOwnerOpenQuestion(question: Pick<AgentQuestion, "status" | "audience">): boolean {
   return question.status === "open" && question.audience !== "supervisor";
+}
+
+/** Put off by the owner: open and answerable, but listed under Postponed and counted nowhere. */
+export function isPostponed(question: AgentQuestion): boolean {
+  return Boolean((question as PostponableQuestion).postponedAt);
+}
+
+/** Open, the owner's, and not put off: what every count of waiting questions counts. */
+export function isWaitingQuestion(question: AgentQuestion): boolean {
+  return isOwnerOpenQuestion(question) && !isPostponed(question);
 }
 
 /** Parse an ISO timestamp into a valid Date, or null when missing/unparseable. */
@@ -68,9 +79,16 @@ export function compareOpenQuestionsFifo(
   return left.id.localeCompare(right.id);
 }
 
-/** Open questions keep strict FIFO ask order (oldest first); answered ones show latest first. Withdrawn and supervisor-stage open ones are excluded. */
+/** Ask order, with the ones the owner put off after everything that waits. */
+export function comparePostponedLast(left: AgentQuestion, right: AgentQuestion): number {
+  return (
+    Number(isPostponed(left)) - Number(isPostponed(right)) || compareOpenQuestionsFifo(left, right)
+  );
+}
+
+/** Open questions keep strict FIFO ask order (oldest first), postponed ones last; answered ones show latest first. Withdrawn and supervisor-stage open ones are excluded. */
 export function groupQuestions(questions: readonly AgentQuestion[]): QuestionGroups {
-  const open = questions.filter(isOwnerOpenQuestion).sort(compareOpenQuestionsFifo);
+  const open = questions.filter(isOwnerOpenQuestion).sort(comparePostponedLast);
   const answered = questions
     .filter((question) => question.status === "answered")
     .sort((left, right) => (right.answeredAt ?? "").localeCompare(left.answeredAt ?? ""));
@@ -101,7 +119,7 @@ export function answeredFrom(answeredBy: string | undefined): string | null {
 }
 
 export function openQuestionCount(questions: readonly AgentQuestion[] | undefined): number {
-  return questions?.filter(isOwnerOpenQuestion).length ?? 0;
+  return questions?.filter(isWaitingQuestion).length ?? 0;
 }
 
 /**
@@ -190,9 +208,11 @@ export function supervisorAnswerLabel(
 export function answeredMetaText(
   question: Pick<
     AgentQuestion,
-    "answeredBy" | "answeredByRole" | "answeredByTitle" | "answerDeliveredAt"
+    "answeredBy" | "answeredByRole" | "answeredByTitle" | "answerDeliveredAt" | "answerDelivery"
   >,
   relativeTime: string,
+  /** The Host advertises agentQuestionDelivery, so it marks every answer still queued. */
+  marksWaitingAnswers: boolean,
 ): string {
   const when = `Answered ${relativeTime}`;
   const supervisor = supervisorAnswerLabel(question);
@@ -204,7 +224,10 @@ export function answeredMetaText(
     answered = source ? `${when} from ${source}` : when;
   }
   // Delivery is recorded when the thread receives the answer, not when it is saved.
-  return question.answerDeliveredAt ? answered : `${answered}. Queued for the thread`;
+  // COMPAT(agentQuestionDelivery): added December 2026; older Hosts mark only a delivered answer.
+  const waiting =
+    !question.answerDeliveredAt && (!marksWaitingAnswers || question.answerDelivery !== undefined);
+  return waiting ? `${answered}. Queued for the thread` : answered;
 }
 
 /** Single-line summary used by collapsed inline answered-question rows. */

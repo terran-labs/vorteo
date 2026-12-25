@@ -106,10 +106,10 @@ function ThreadFamilyCount({
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [label, needYou, working, fold?.label],
   );
-  // What is moving says more than how many there are; the total is in the hover and the Done line.
+  // The badge is the count alone; how many are working is in the hover.
   const badge = (
     <SidebarCountBadge
-      label={working > 0 ? t("sidebar.threadFamily.working", { count: working }) : String(count)}
+      label={String(count)}
       accessibilityLabel={label}
       hint={hint}
       testID={`folder-thread-count-${agentId}`}
@@ -204,10 +204,12 @@ function useThreadContextMenu({
 
 /** A thread in the folder sidebar, drawn for the active theme's frame. */
 export function FolderThreadLine(props: FolderThreadLineProps) {
+  // The card describes a conversation in its Space, and a run has none; its line has a tooltip.
+  const workspace = props.row.run === undefined ? props.workspace : undefined;
   return useIsDockedChrome() ? (
-    <DockedFolderThreadLine {...props} />
+    <DockedFolderThreadLine {...props} workspace={workspace} />
   ) : (
-    <FloatingFolderThreadLine {...props} />
+    <FloatingFolderThreadLine {...props} workspace={workspace} />
   );
 }
 
@@ -232,6 +234,7 @@ function ThreadHoverCard({
       title,
       state: row.state,
       openQuestions: row.openQuestions,
+      questionsSince: row.questionsSince,
       quotaResetsAt: row.quotaResetsAt,
       quotaProvider: row.quotaProvider,
       migratedFromDev: row.migratedFromDev,
@@ -242,6 +245,7 @@ function ThreadHoverCard({
       row.agentId,
       row.migratedFromDev,
       row.openQuestions,
+      row.questionsSince,
       row.quotaProvider,
       row.quotaResetsAt,
       row.state,
@@ -464,6 +468,7 @@ function FloatingFolderThreadLine({
     serverId,
     agentId: row.agentId,
     title: resolveAgentLabel(row.title) ?? "",
+    enabled: row.run === undefined,
   });
   const overlayMenu = useMemo(() => {
     if (inlineMenu || !menuNode) return null;

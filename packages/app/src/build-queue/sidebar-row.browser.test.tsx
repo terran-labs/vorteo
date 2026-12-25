@@ -15,14 +15,12 @@ vi.mock("expo-router", () => ({
   router: { navigate: state.navigate },
   usePathname: () => state.pathname,
 }));
-// The queue's reads need connected hosts, and the folding sections read threads, pins and previews;
-// this file is about the row above them and the page it opens.
+// The queue's reads need connected hosts; this file is about the row and the page it opens.
 vi.mock("./use-build-queue", () => ({ useBuildQueue: () => state.view }));
-vi.mock("@/components/sidebar/global-pinned-card", () => ({ GlobalPinnedCard: () => null }));
-vi.mock("@/open-questions/global-card", () => ({ GlobalOpenQuestionsCard: () => null }));
-vi.mock("@/previews/global-live-previews-card", () => ({ GlobalLivePreviewsCard: () => null }));
 
-import { SidebarGlobalCards } from "@/components/sidebar/global-cards";
+import { SidebarPageGrid } from "@/components/sidebar/sidebar-page-grid";
+import { SidebarWidthContext } from "@/components/sidebar/sidebar-width";
+import { SidebarBuildQueuePageRow } from "./sidebar-row";
 
 let root: Root;
 let container: HTMLDivElement;
@@ -66,7 +64,7 @@ afterEach(() => {
 });
 
 function mount(onBeforeNavigate?: () => void) {
-  act(() => root.render(<SidebarGlobalCards onBeforeNavigate={onBeforeNavigate} />));
+  act(() => root.render(<SidebarBuildQueuePageRow onBeforeNavigate={onBeforeNavigate} />));
 }
 
 describe("Build queue row in the sidebar", () => {
@@ -76,6 +74,20 @@ describe("Build queue row in the sidebar", () => {
     await page.getByRole("button", { name: "Build queue (1 running · 2 waiting)" }).click();
     expect(state.navigate).toHaveBeenCalledExactlyOnceWith("/build-queue");
     expect(closeSidebar).toHaveBeenCalledBefore(state.navigate);
+  });
+
+  it("counts every job in one number beside other links, and still names the split", () => {
+    act(() =>
+      root.render(
+        <SidebarWidthContext.Provider value={600}>
+          <SidebarPageGrid>
+            <SidebarBuildQueuePageRow />
+          </SidebarPageGrid>
+        </SidebarWidthContext.Provider>,
+      ),
+    );
+    const cell = page.getByRole("button", { name: "Build queue (1 running · 2 waiting)" });
+    expect(cell.getByText("3", { exact: true }).elements()).toHaveLength(1);
   });
 
   it("hides while nothing is queued, except as the current row of its own page", () => {

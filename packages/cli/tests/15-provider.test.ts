@@ -46,105 +46,45 @@ interface ProviderDiagnostic {
   diagnostic: string;
 }
 
-const EXPECTED_CLAUDE_MODELS = [
+// The daemon lists exactly the models the installed Claude Code advertises, in its order.
+const ADVERTISED_CLAUDE_MODELS = [
   {
-    id: "claude-opus-5-5",
-    model: "Opus 5.5",
-    descriptionFragment: "Latest release",
+    value: "opus",
+    resolvedModel: "claude-opus-5-5",
+    displayName: "Opus 5.5",
+    description: "Latest release",
   },
   {
-    id: "claude-opus-5",
-    model: "Opus 5",
-    descriptionFragment: "Previous release",
+    value: "fable-5-1",
+    resolvedModel: "claude-fable-5-1",
+    displayName: "Fable 5.1",
+    description: "Previous release",
   },
   {
-    id: "claude-fable-5-1",
-    model: "Fable 5.1",
-    descriptionFragment: "Previous release",
+    value: "fable",
+    resolvedModel: "claude-fable-5",
+    displayName: "Fable 5",
+    description: "Previous release",
   },
   {
-    id: "claude-fable-5",
-    model: "Fable 5",
-    descriptionFragment: "Previous release",
+    value: "sonnet",
+    resolvedModel: "claude-sonnet-5",
+    displayName: "Sonnet 5",
+    description: "Best for everyday tasks",
   },
   {
-    id: "claude-opus-4-8[1m]",
-    model: "Opus 4.8 1M",
-    descriptionFragment: "1M context window",
+    value: "haiku",
+    resolvedModel: "claude-haiku-5-5",
+    displayName: "Haiku 5.5",
+    description: "Fastest",
   },
-  {
-    id: "claude-opus-4-8",
-    model: "Opus 4.8",
-    descriptionFragment: "Previous release",
-  },
-  {
-    id: "claude-sonnet-5-5",
-    model: "Sonnet 5.5",
-    descriptionFragment: "Best for everyday tasks",
-  },
-  {
-    id: "claude-sonnet-5",
-    model: "Sonnet 5",
-    descriptionFragment: "Previous release",
-  },
-  {
-    id: "claude-opus-4-7[1m]",
-    model: "Opus 4.7 1M",
-    descriptionFragment: "1M context window",
-  },
-  {
-    id: "claude-opus-4-7",
-    model: "Opus 4.7",
-    descriptionFragment: "Previous release",
-  },
-  {
-    id: "claude-opus-4-6[1m]",
-    model: "Opus 4.6 1M",
-    descriptionFragment: "1M context window",
-  },
-  {
-    id: "claude-sonnet-4-6[1m]",
-    model: "Sonnet 4.6 1M",
-    descriptionFragment: "1M context window",
-  },
-  {
-    id: "claude-sonnet-4-6",
-    model: "Sonnet 4.6",
-    descriptionFragment: "Best for everyday tasks",
-  },
-  {
-    id: "claude-opus-4-6",
-    model: "Opus 4.6",
-    descriptionFragment: "Most capable",
-  },
-  {
-    id: "claude-haiku-5-5",
-    model: "Haiku 5.5",
-    descriptionFragment: "Fastest",
-  },
-  {
-    id: "claude-haiku-4-5",
-    model: "Haiku 4.5",
-    descriptionFragment: "Previous release",
-  },
-] as const;
-
-const EXPECTED_CLAUDE_CONTEXT_MODELS = [
-  {
-    id: "claude-sonnet-5[1m]",
-    model: "Sonnet 5 1M",
-    descriptionFragment: "1M context window",
-  },
-] as const;
-
-const EXPECTED_CLAUDE_CATALOG_MODELS = [
-  ...new Map(
-    [...EXPECTED_CLAUDE_MODELS, ...EXPECTED_CLAUDE_CONTEXT_MODELS].map((model) => [
-      model.id,
-      model,
-    ]),
-  ).values(),
 ];
+
+const EXPECTED_CLAUDE_CATALOG_MODELS = ADVERTISED_CLAUDE_MODELS.map((model) => ({
+  id: model.resolvedModel,
+  model: model.displayName,
+  descriptionFragment: model.description,
+}));
 
 let claudeModelIdsFromJson: string[] = [];
 let claudeModelsFromJson: ProviderModel[] = [];
@@ -173,11 +113,15 @@ await writeFile(
               commands: [],
               output_style: "default",
               available_output_styles: ["default"],
-              models: [
-                { value: "default", resolvedModel: "claude-opus-5-5", displayName: "Default", description: "Opus 5.5", supportsEffort: true, supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"], supportsFastMode: true, supportsThinkingOff: false },
-                { value: "opus", resolvedModel: "claude-opus-5-5", displayName: "Opus 5.5", description: "Latest release", supportsEffort: true, supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"], supportsFastMode: true, supportsThinkingOff: false },
-                { value: "sonnet", resolvedModel: "claude-sonnet-5", displayName: "Sonnet 5", description: "Everyday tasks", supportsEffort: true, supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"], supportsThinkingOff: true }
-              ],
+              models: ${JSON.stringify([
+                {
+                  ...ADVERTISED_CLAUDE_MODELS[0],
+                  value: "default",
+                  displayName: "Default",
+                  description: "Opus 5.5",
+                },
+                ...ADVERTISED_CLAUDE_MODELS,
+              ])},
               account: {},
               agents: []
             }
@@ -226,10 +170,18 @@ function assertClaudeModels(data: ProviderModel[]): void {
   const byId = new Map(data.map((model) => [model.id, model]));
 
   assert.strictEqual(byId.size, data.length, "claude model IDs should be unique");
+  assert.deepStrictEqual(
+    data.map((model) => model.id),
+    EXPECTED_CLAUDE_CATALOG_MODELS.map((model) => model.id),
+    "claude output should list the advertised models in the advertised order",
+  );
 
   for (const expectedModel of EXPECTED_CLAUDE_CATALOG_MODELS) {
     const actualModel = byId.get(expectedModel.id);
-    assert(actualModel, `claude output should include ${expectedModel.id}`);
+    assert(
+      actualModel,
+      `claude output should include ${expectedModel.id}, got ${[...byId.keys()].join(", ")}`,
+    );
     assert.strictEqual(
       actualModel.model,
       expectedModel.model,

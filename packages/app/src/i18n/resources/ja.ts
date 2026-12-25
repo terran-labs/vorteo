@@ -1,9 +1,15 @@
+import { flowBoard } from "./flow-board/ja";
+import { flowChat } from "./flow-chat/ja";
+import { graphFlows } from "./graph-flows/ja";
 import { previewStatus } from "./preview-status";
 import { en, type TranslationResources } from "./en";
 import { pluginSettings } from "./plugin-settings";
 
 export const ja: TranslationResources = {
   previewStatus: previewStatus.ja,
+  flowBoard,
+  flowChat,
+  graphFlows,
   projectFactory: {
     ...en.projectFactory,
     lean: {
@@ -1519,6 +1525,13 @@ export const ja: TranslationResources = {
           title: '"{{workspaceName}}"をアーカイブしますか？',
           confirm: "アーカイブ",
           cancel: "キャンセル",
+          archivedThread: "{{count}}件のスレッドがアーカイブされます",
+          archivedThreads: "{{count}}件のスレッドがアーカイブされます",
+          threadElsewhere: "うち{{count}}件はサイドバーの別の場所にあります",
+          threadsElsewhere: "うち{{count}}件はサイドバーの別の場所にあります",
+          runningThread: "うち{{count}}件は実行中で、停止されます",
+          runningThreads: "うち{{count}}件は実行中で、停止されます",
+          threadsLoading: "スレッドを読み込み中です。すべてアーカイブされます",
           uncommittedChanges: "未コミットの変更",
           uncommittedChangesWithDiff: "未コミットの変更（{{diffStat}}）",
           addedLine: "{{count}}行追加",
@@ -1768,8 +1781,71 @@ export const ja: TranslationResources = {
       description: "接続を確認してもう一度お試しください。",
     },
   },
+  graphRuns: {
+    kind: "グラフの実行",
+    untitled: "グラフの実行",
+    unavailable: "このホストはグラフの実行を表示しません。",
+    missing: "この実行はもうこのホストにありません。",
+    loadFailed: "この実行を読み込めません",
+    startedAt: "開始 {{time}}",
+    endedAt: "終了 {{time}}",
+    limit: "上限: {{tokens}} トークン。使用量はまだ集計していません。",
+    damagedTitle: "この実行の記録は壊れています",
+    damagedDescription: "ホストはこの実行を続けられません。読み取れる部分を下に表示します。",
+    openQuestion: "未回答の質問",
+    state: {
+      working: "作業中",
+      needsInput: "入力待ち",
+      paused: "一時停止中",
+      stopping: "停止しています",
+      damaged: "破損",
+      stopped: "停止済み",
+      stoppedByYou: "あなたが停止",
+      stoppedByThread: "開始したスレッドが停止",
+      ended: "終了",
+      endedWith: "終了: {{end}}",
+      failed: "失敗",
+    },
+    step: {
+      notStarted: "未開始",
+      waitingForRoom: "空き待ち",
+      done: "完了",
+      doneWith: "完了: {{outcome}}",
+      failedWith: "失敗: {{outcome}}",
+      skipped: "スキップ",
+    },
+    doer: {
+      you: "あなた",
+      thread: "スレッド: {{name}}",
+      command: "コマンド: {{name}}",
+      graph: "グラフ: {{name}}",
+    },
+    group: {
+      choose: "道を選ぶ",
+      path: "{{outcome}} の場合",
+      repeat: "繰り返し",
+      repeatUpTo: "繰り返し、最大 {{limit}} 回",
+      repeatTry: "繰り返し、{{limit}} 回中 {{number}} 回目",
+      together: "同時に進める",
+      forEach: "それぞれに: {{name}}",
+      eachOne: "それぞれ",
+      end: "終わり: {{name}}",
+      taken: "選ばれた道",
+      notTaken: "選ばれなかった道",
+    },
+    stop: {
+      action: "停止",
+      title: "{{name}} を停止しますか?",
+      message: "ステップを進めているスレッドも停止します。停止した実行は再開できません。",
+      confirm: "実行を停止",
+      keep: "続ける",
+      failed: "この実行を停止できません: {{reason}}",
+      noReason: "ホストは理由を返しませんでした。",
+    },
+  },
   sidebar: {
     factoryCard: en.sidebar.factoryCard,
+    questions: en.sidebar.questions,
     threadFamily: en.sidebar.threadFamily,
     statusGroupAccessibility: "{{label}} グループ",
     statusBucket: {
@@ -1863,6 +1939,13 @@ export const ja: TranslationResources = {
     },
     pinned: {
       title: "固定済み",
+    },
+    listHeader: {
+      folders: "フォルダー",
+      showPinned: "固定済みを表示",
+      hidePinned: "固定済みを隠す",
+      showStatus: "ステータス別に表示",
+      showFolders: "フォルダーを表示",
     },
     host: {
       noHost: "ホストなし",
@@ -4024,13 +4107,13 @@ export const ja: TranslationResources = {
           "このプロジェクトは、この Vorteo インストールを改良するためのものです。インストールのビルド元となったチェックアウトを基にしており、Vorteo :: Mechanic など、デーモンが管理する保守用ワークスペースも含みます。デーモンが再作成し、依存しているため、削除や名前の変更はできません。",
       },
       readFailures: {
-        invalidTitle: "paseo.jsonを解析できませんでした",
+        invalidTitle: "{{file}}を解析できませんでした",
         invalidDescription: "ディスク上のファイルを修正してから再読み込みしてください。",
         missingTitle: "このホストにはこのプロジェクトがありません",
         missingSingleHost: "選択したホストにはこのプロジェクトの記録がありません。",
-        transportTitle: "paseo.jsonを読み込めませんでした",
+        transportTitle: "{{file}}を読み込めませんでした",
         transportFallback: "ホストが応答しませんでした。",
-        failedTitle: "paseo.jsonを読み込めませんでした",
+        failedTitle: "{{file}}を読み込めませんでした",
         failedDescription: "再読み込みして再試行してください。",
       },
       worktree: {
@@ -4041,7 +4124,7 @@ export const ja: TranslationResources = {
           "これらのコマンドで使用可能な詳細と環境変数についてはドキュメントを参照してください",
         setup: "セットアップ",
         setupAccessibility: "ワークツリーセットアップコマンド",
-        uncommittedTitle: "paseo.json の変更をコミットしてください",
+        uncommittedTitle: "{{file}} の変更をコミットしてください",
         uncommittedDescription:
           "新しいワークツリーでは、選択したベースブランチのセットアップスクリプトが使われます。",
         teardown: "削除時",
@@ -4085,8 +4168,8 @@ export const ja: TranslationResources = {
       },
       writeFailures: {
         staleTitle: "設定がディスク上で変更されました",
-        staleDescription: "保存する前に最新のpaseo.jsonを取得するために再読み込みしてください。",
-        failedTitle: "paseo.jsonを保存できませんでした",
+        staleDescription: "保存する前に最新の{{file}}を取得するために再読み込みしてください。",
+        failedTitle: "{{file}}を保存できませんでした",
         failedDescription: "再試行するか、ディスクから最新バージョンを再読み込みしてください。",
       },
       actions: {

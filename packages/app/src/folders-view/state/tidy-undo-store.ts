@@ -1,5 +1,6 @@
 import {
   SidebarFolderPlaceSchema,
+  SidebarFolderServerPlaceSchema,
   SidebarTreeFolderSchema,
 } from "@getpaseo/protocol/sidebar-state";
 import { z } from "zod";
@@ -18,6 +19,7 @@ const StoredTidyUndoSchema = z.object({
       pinned: z.boolean(),
       collapsed: z.boolean(),
       place: SidebarFolderPlaceSchema.nullable(),
+      placesByServer: z.record(z.string(), SidebarFolderServerPlaceSchema).optional(),
       before: z.string().nullable().optional(),
       title: z.object({ previous: z.string().nullable(), tidied: z.string() }).nullable(),
     }),
@@ -48,6 +50,7 @@ function toUndoFolder(stored: StoredTidyUndo["folders"][number]): TidyUndoFolder
     pinned: stored.pinned,
     collapsed: stored.collapsed,
     place: stored.place,
+    placesByServer: stored.placesByServer,
     before: stored.before,
     title: stored.title,
   };

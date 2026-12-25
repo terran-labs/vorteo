@@ -87,6 +87,24 @@ switch, and describe an empty list as free choice, only when the flag is present
 with an empty list before the change choose freely on an updated daemon without re-applying their
 profile. Remove the gate after 2027-06-23 once the supported daemon floor advertises the flag.
 
+### Where a saved answer is waiting
+
+`COMPAT(agentQuestionDelivery)`, added 2026-12-24: the optional
+`server_info.features.agentQuestionDelivery` flag means that, in thread payloads, an answered
+question whose answer is still in its thread's queue carries the optional `answerDelivery` field
+(`state`, `since` and an optional `reason`). `state` and `reason` are open strings: clients show an
+unknown value as plain waiting. `since` is when the answer was given. An answer that is no longer
+queued, or whose thread is archived, carries no field, because it will not be delivered as things
+stand. The field is computed when a payload is sent and is never stored; the reply to an answer
+request does not carry it.
+
+Listing summaries include such questions beside the open ones only for clients that declare
+`waiting_question_answers`. That declaration promises the client stops showing an answered
+question it kept as waiting once a summary from a Host with the flag omits it: the answer was
+delivered, or is not waiting any more. It may keep showing the question itself. Other clients get
+only open questions in summaries, as from older daemons. Remove the gates after 2027-06-24 once
+the supported floors advertise both.
+
 ### Lean Factory discovery and owner actions
 
 The optional `server_info.features.factoryLean` flag means the daemon has native Lean read handlers
@@ -311,6 +329,27 @@ retain their legacy event delivery. A new app makes no setup event demand on old
 requires a host update to view details. Subscription-capable older hosts honor that absence of
 demand; broadcast-era hosts require an update before wire silence is guaranteed.
 
+## The Nova bridge's repeated listing
+
+`COMPAT(novaBridgeListing)`, added 2026-12-24: installed Nova bridges read the whole thread
+directory, archived threads included, again five seconds after each read ends. Once a socket has
+received the full list, the daemon answers that repeat with only the threads that changed, in a
+normal response whose `pageInfo.hasMore` is false. The wire shape is unchanged.
+
+This is the one listing whose content depends on the client's name. Installed bridges advertise no
+capability, and other callers, such as the installation's restart check, send the identical request
+and must see every thread. The short answer therefore needs an `mcp` client whose ID starts with
+`nova-bridge-` and exactly that request; any other request field the daemon knows disqualifies it. A
+field it does not know is dropped by parsing first and changes nothing, so a future bridge that needs
+the full list from these daemons must use another client name. The record of what was sent belongs to
+one session and one socket. A reconnect, an unfinished list,
+another page size, overlapping reads, more changes than one page holds, or five minutes since the
+last full list began all bring the full list back.
+
+Do not copy this for new clients: gate them on a capability. A bridge that asks for changes
+explicitly, in an optional request field or through an advertised capability, retires the name
+check. Remove it after 2027-06-24, once every supported bridge does.
+
 ## Every shim is tagged and dated
 
 A shim that exists for old-app or old-daemon support carries a comment naming it, the version it arrived in, and when it can go:
@@ -482,6 +521,14 @@ Enable readiness and the capability only when all accepted condition kinds have 
 
 Daemons advertise optional `features.agentMove` when they accept `agent.move.request`, which moves a thread to another workspace on the same daemon, and answer with `agent.move.response`. Both are new namespaced messages; a client sends the request only after it saw the capability, so older daemons never receive it. The request may carry an optional `callerAgentId` naming the thread on whose behalf a client asks, which applies that thread's project limit; a client that omits it asks as the owner. The response reuses the common action payload and adds an optional `refusal` string, kept open so newer daemons can add reasons; clients show `error` and treat an unknown `refusal` as a plain failure. No snapshot field changes: a moved thread's existing `workspaceId` and labels carry the result, and older clients regroup it from the ordinary thread and workspace updates.
 
+## Attaching a thread
+
+Daemons advertise optional `features.agentAttach` when they accept `agent.attach.request`, which puts a detached thread back under the thread that created it on the same daemon, and answer with `agent.attach.response`. Both are new namespaced messages; a client sends the request only after it saw the capability, so older daemons never receive it. The request carries `agentId`, `parentAgentId` and an optional `subscribe` that restores the parent's finish watch. A refused response carries an optional `refusal` string. It is open, so clients show the `error` text and treat an unknown reason as a plain refusal. Current reasons are `not-found`, `archived`, `self`, `loop`, `remote-parent`, `already-attached`, `not-creator` and `changed`.
+
+`agent.detach.response` gains optional `previousParentAgentId` and `removedParentSubscription`. Older daemons send neither, and a client then offers no undo.
+
+`COMPAT(agentAttach)`, added 2026-12-23; drop the gate after 2027-06-23.
+
 ## Thread journals
 
 Daemons advertise `features.agentJournal`. The interface gates the journal card on that capability. Journal entries travel as an optional `journal` array in existing agent snapshots; older clients ignore the field, and newer clients still accept snapshots that omit it. No new WebSocket message type is sent to older clients. The caller-bound MCP tools assign append sequence and timestamp on the server, commit before broadcasting, and deduplicate retries by entry ID. Ordinary agent snapshot writes preserve the durable journal.
@@ -514,9 +561,21 @@ Daemons that validate typed questions also advertise `features.agentQuestionInpu
 
 Daemons that route subagents' questions quietly up the parent chain advertise `features.agentQuestionEscalation`. Questions gain optional `audience`, `reviewerAgentId`, `reviewerAssignedAt`, `escalationTrail`, `escalatedToOwnerAt`, `answeredByRole` and `answeredByTitle` fields, `ask` mutations accept an optional `audience` routing hint (`"auto" | "owner"`), and agent snapshots gain an optional `triageQuestions` array carrying open questions currently under supervisor review (`audience: "supervisor"`). To keep older clients from surfacing supervisor-stage questions prematurely in the owner's Global Open Questions inbox, `AgentSnapshotPayload.questions`, `agent.questions.answer.response` and `agent.questions.withdraw.response` omit open questions with `audience: "supervisor"`, and `countOpenQuestions` counts only owner-stage open questions while `workerHold` still holds supervisor-stage open questions as `"waiting"`. Older clients ignore `triageQuestions` and the new optional fields, and receive the card normally in `questions` once promoted to `audience: "owner"`; newer clients accept snapshots that omit them. `COMPAT(agentQuestionEscalation)`: added 2026-12-19; remove the gate after 2027-06-19, once the supported daemon floor includes it.
 
+`COMPAT(agentQuestionDefaultWake)` (added 2026-12-24; remove the gate after 2027-06-24, once the supported daemon floor includes it): daemons that wake a thread when its question's default time passes advertise `features.agentQuestionDefaultWake`. `AgentQuestion` gains two optional timestamps. `defaultPassedAt` is when the daemon saw `defaultAppliesAfter` pass on an open question, and `defaultNoticeDeliveredAt` is when it started the turn that tells the thread. Neither says that the thread applied the default, so clients word it as "Default time passed" and keep the question answerable. Setting or clearing `defaultAppliesAfter` removes both. Older clients ignore the fields. An older daemon drops them when it next saves the thread, so after a downgrade and a new upgrade a question that is still open can be announced to its thread once more.
+
 ### Answers bound to the question the owner saw
 
 `COMPAT(agentQuestionAnswerFingerprint)` (added 2026-12-19): `agent.questions.answer.request` gains an optional `shownFingerprint`, computed by `questionFingerprint()` in `agent-questions.ts` from the question's wording, reason, recommendation, options and recommended option ids. A daemon that receives it refuses the answer with a conflict when the question has changed since (an update by the asking thread or a rewrite during parent review), so a delayed reply can never answer a different question. Older daemons ignore the field and accept the answer as before; older clients omit it and are not checked. No capability is needed because both directions keep today's behaviour.
+
+### Postponed questions
+
+`COMPAT(agentQuestionPostpone)` (added 2026-12-24; revisit after 2027-06-24 once the supported daemon floor includes it): daemons advertise `features.agentQuestionPostpone` when the owner can put an open question off. `AgentQuestion` gains an optional `postponedAt` time. The question's `status` stays `open`, so an older client ignores the field, keeps showing and counting an ordinary open question, and can still answer or delete it. Snapshots and summaries keep postponed questions in `questions`; there is no separate count on the wire, because clients count the entries that carry `postponedAt`.
+
+Clients send `agent.questions.set_postponed.request` (`agentId`, `questionId`, `postponed`) only when the feature is advertised. The response carries `success`, `error`, `postponedAt` and the saved `question`. The daemon accepts the request only from a browser or mobile app connected as the owner, however it signed in; a command-line tool, a bridge and a service principal are refused. As with answering, the client type is self-declared, so this is not authentication. The agent question tools have no such operation, and an agent's own update keeps the owner's choice. Repeating a request changes nothing and keeps the first time. Answering, withdrawing or an expired launch request clears the field. The change reaches every client through the thread's state, without loading the thread and without a push.
+
+A postponed question gets no default-time notice (`COMPAT(agentQuestionDefaultWake)`). When it is brought back with a default time that has passed, or that is less than 15 minutes away, and its thread was not told yet, the daemon moves `defaultAppliesAfter` to 15 minutes from then, so the owner has the shortest window an agent may set.
+
+`countOpenQuestions` in `worker-finish.ts` leaves postponed questions out, and `hasRecordedWait` counts them, so a stopped worker whose only question is postponed reads as waiting: it does not ask for the owner and is not cleared as finished. A postponed question still blocks archiving its thread. A daemon from before the field drops `postponedAt` when it reads a thread record, so after a rollback the question is an ordinary open one again; no other data is affected.
 
 ### Open question answer media
 
@@ -660,6 +719,45 @@ create request has no folder field and the label is reserved on the receiving da
 shows where the filing rule puts it, in its workspace's folder
 (`KNOWN-LIMITATION(folder-across-daemons)`).
 
+### A folder's directory on each machine
+
+`server_info.features.folderPlacesPerMachine` advertises that the sidebar authority stores a
+folder's directory for each machine (`COMPAT(folderPlacesPerMachine)`, added 2026-12-23). It is
+on only when `threadFolders` is. The state gains one optional record:
+
+- `folderPlacesByServer`: folder id to daemon server id to `{ path }`.
+
+It stands beside `folderPlaces` and is never a field in it, because an older app rewrites a
+folder's place whole and would strip the field. The Host keeps each machine in one of the
+two records only. A reader uses `folderPlaces[folderId]` when its `serverId` is that machine, else
+`folderPlacesByServer[folderId][serverId]`, else the folder has no directory there. When
+`folderPlaces[folderId]` moves to another machine, which is all an older app can write, the machine
+it named before keeps its directory in `folderPlacesByServer` unless the same patch removes it by
+name. When the single place's machine is removed by name and others are left, the first of them by id
+takes the single place, so an older app and an earlier Host still find a directory. A `null` single
+place clears only the machines the patch names; with none named, as an older app sends it, it
+clears that one place and no other machine takes it. A repeated patch therefore changes nothing.
+`resolveFolderPlacePath(state, folderId, serverId)` in
+[sidebar-tree.ts](../packages/protocol/src/sidebar-tree.ts) is the one lookup for the app and
+the Host.
+
+In patches the record merges by folder and then by machine. A `null` machine removes that
+machine's directory and a `null` folder removes all of them. A folder left with no machine is
+dropped, and so are the directories of a folder that is gone, as with `folderPlaces`. A folder
+holds at most 64 machines: an edit that would pass that leaves the folder's stored directories as
+they were, and the rest of the patch applies. A restore may carry the record for the folders it
+restores. A set-up carries only `folderPlaces`, because it comes from one daemon. Two patches
+merged in a queue keep both machines. A `null` folder followed by a new machine for it merges
+into the new machine alone, so a client that replaces a folder's directories sends a `null` for
+each machine that must go, not a `null` folder.
+
+Only the owner's app, as the owner, may write the record; from anyone else it is dropped and the
+rest of the change applies. A client sends it only when the capability is advertised. An older
+Host strips it and keeps `folderPlaces`, and an older app drops it on read, never sends it and
+keeps using the single place, so nothing changes for either. Remove the gate and the
+`folderPlaces` fallback after 2027-06-23, once the supported app and Host floors include the
+record.
+
 ### The folder sidebar's tree
 
 The folder sidebar keeps its own tree in the same sidebar state, beside the scoped folders
@@ -707,8 +805,8 @@ label that is present but empty and a folder forwarded to the top level are answ
 nobody knows is not, and the next rule decides. Derived ids longer than 200 characters use a
 stable hash of the key.
 
-On the Host, `treeArchived`, `treeSetup` and `createIfAbsent` join `folderPlaces` and
-`startingPlaces` as keys only the owner's app, as the owner, may write; from anyone else they
+On the Host, `treeArchived`, `treeSetup` and `createIfAbsent` join `folderPlaces`,
+`folderPlacesByServer` and `startingPlaces` as keys only the owner's app, as the owner, may write; from anyone else they
 are dropped and the rest of the change applies. Before the first set-up is written to a sidebar
 file that has none, the Host copies the file to `sidebar-state.json.before-folders-<time>`.
 
@@ -1031,7 +1129,7 @@ A provider definition accepts optional `memoryPool`, a name of 1 to 64 letters, 
 
 What the password check proves, in plain words: the caller knew the daemon password. That keeps out tools and agents that sign in with the local credential file, service and plugin sessions, and in Dev the container's agents. It is not proof that the caller is the owner. On the Host the daemon's password file is readable by the daemon's OS user, so Host agents can learn it, and every session the Host routes to Dev arrives as password-admitted because the Host connects to Dev with Dev's password. The check is enough for this request only because it grants nothing an agent cannot already do through the preview helper. Do not reuse it for a more powerful request before caller identity is bound to authenticated authority (#525).
 
-`server_info.features.launchCheck` gates `agent.launch.check.request`, the owner's launch self-test. The daemon advertises it to every connection and admits the request by the owner-command rule: the socket that sent it was admitted with the daemon password, holds workspace write permission and reaches the daemon directly. Every other caller, and every caller on a daemon without a password, gets `refusalCode` `owner_app_only` or `direct_connection_only` with no verdict, so no agent can learn what a thread may launch or start one through it. A dry run creates no thread and sends no prompt; reading a provider's skills may open a short draft session, as a launch does. `start: true` creates, prompts and archives one real thread through the caller's own `create_agent` tool. All request fields but `callerAgentId` are optional; a client reads unknown `stage` values as text. An app must not send the request to a daemon that does not advertise the feature.
+`COMPAT(launchCheck)`, retired 2026-12-24: betas 26.12.2401 and 26.12.2402 advertised `server_info.features.launchCheck` for the owner's launch self-test and accepted `agent.launch.check.request`. The daemon no longer advertises the flag or accepts the request, which those betas' apps send only while the flag is present. The optional field stays readable; remove it after 2027-06-24 once the supported daemon and app floors omit it.
 
 Owner commands (`server_info.features.ownerCommand`, `agent.owner_command.run.request`) are the one accepted exception. They run a shell command as the daemon's OS account, which is more than the preview helper grants. For them the check proves the same thing: the caller knew the password. It is accepted for now because the daemon takes the request only from a connection admitted with the password and holding workspace write permission that reaches it directly or through the relay, and refuses sessions routed through a connected host, so the Host's saved copy of Dev's password cannot run a command in Dev. The residual risk: a process that can read the password can run a command and leave a record that says the owner ran it. Aubrey accepted that risk on 2026-12-12. Revisit this exception when #525 lands.
 
@@ -1055,7 +1153,7 @@ Provider snapshot entries may carry an optional `errorCode` beside `error`, a st
 
 ## Preview retirement and global owner artifact deletion
 
-- `server_info.features.previewRetire` (`COMPAT(previewRetire)`): advertised only when the running broker consumer positively publishes `capabilities.retire: true` in a fresh `preview-status.json` (and the daemon has password auth). Adds `mode: "retire"` to `workspace.script.restart_preview.request` (admitted only for authenticated owner app sessions with `principalId === "owner"` and password socket credential, and only when the consumer positively advertises `capabilities.retire: true`) and optional `outcome: "retired" | "failed" | "unconfirmed"` on `workspace.script.restart_preview.response`. The daemon awaits the specific retire request's terminal receipt before returning `accepted: true, outcome: "retired"`, and clients and workspace archive preserve rows, actionable status, and artifact metadata on failed/unconfirmed outcomes or older consumers while keeping standalone URL artifact deletion usable. `previews.list.response` (`scope: "globalLiveUrls"`) also gains optional `brokerSupportsRetire`, `brokerCapacity` (`active`, `activeLimit`, `stopped`, `stoppedLimit`, `total`), and `orphanedReservations` arrays so older clients ignore them and newer clients gate retirement on positive consumer support and surface real slot counts and archived-workspace reservations.
+- `server_info.features.previewRetire` (`COMPAT(previewRetire)`): advertised only when the running broker consumer positively publishes `capabilities.retire: true` in a `preview-status.json` at most ten minutes old (and the daemon has password auth). Adds `mode: "retire"` to `workspace.script.restart_preview.request` (admitted only for authenticated owner app sessions with `principalId === "owner"` and password socket credential, and only when the consumer positively advertises `capabilities.retire: true`) and optional `outcome: "retired" | "failed" | "unconfirmed"` on `workspace.script.restart_preview.response`. The daemon awaits the specific retire request's terminal receipt before returning `accepted: true, outcome: "retired"`, and clients and workspace archive preserve rows, actionable status, and artifact metadata on failed/unconfirmed outcomes or older consumers while keeping standalone URL artifact deletion usable. `previews.list.response` (`scope: "globalLiveUrls"`) also gains optional `brokerSupportsRetire`, `brokerCapacity` (`active`, `activeLimit`, `stopped`, `stoppedLimit`, `total`), and `orphanedReservations` arrays so older clients ignore them and newer clients gate retirement on positive consumer support and surface real slot counts and archived-workspace reservations. `brokerSupportsRetire` is `false` only when the broker's own status lacks the capability; it is absent when that status is missing, unreadable or older than ten minutes, and the daemon then refuses a retire with `broker_unavailable` and that reason.
 - `server_info.features.previewsGlobalDelete` (`COMPAT(previewsGlobalDelete)`): advertised when previews are enabled and password auth is configured; adds optional `scope: "workspace" | "global"` on `previews.action.request` and optional `versionId` on `removeLineage`. Global deletes and any unloaded-author cross-scope fallback require per-request authenticated owner authority (`mobile`/`browser` clientType, `principalId === "owner"`, and password socket credential) and require `versionId` and `lineage` to agree before deleting a lineage; non-owner callers and mismatches are refused without modifying data. Agent MCP tools and per-thread cards remain strictly workspace-scoped.
 
 ## Browser push for open questions
@@ -1064,7 +1162,7 @@ Provider snapshot entries may carry an optional `errorCode` beside `error`, a st
 
 The password check proves what it proves for preview restart: the caller knew the daemon password. A subscriber receives the text of every new question, so this is a fence, not a wall, until caller identity is bound to authenticated authority (#525): a process running as the daemon's OS user can read the password file. Service principals are refused earlier by their operation restrictions.
 
-The daemon posts only to `https` endpoints, on the default port and without credentials, whose host is `fcm.googleapis.com` or a subdomain of `push.services.mozilla.com`, `push.apple.com` or `notify.windows.com`. It keeps at most 16 subscriptions, never follows a redirect, and forgets a subscription when its push service answers 404 or 410. Only a socket that passes the same gate can mark a device as on screen and so hold back its push; presence claimed by any other socket is ignored. The subscriptions file is owner-only, but a process running as the daemon's user can append to it, the same accepted limit as the password file. Pushes are encrypted for the browser (RFC 8291) and signed with the installation key (RFC 8292). The existing `register_push_token` path for the native app is unchanged.
+The daemon posts only to `https` endpoints, on the default port and without credentials, whose host is `fcm.googleapis.com` or a subdomain of `push.services.mozilla.com`, `push.apple.com` or `notify.windows.com`. It keeps at most 16 subscriptions, never follows a redirect, and forgets a subscription when its push service answers 404 or 410. Only a socket that passes the same gate can report a thread as on screen and so hold back the pushes for that thread's questions; presence claimed by any other socket is ignored. `client_heartbeat` carries an optional `windowFocused` (`COMPAT(heartbeatWindowFocus)`, added 2026-12-24): an app that knows the field sends it with every heartbeat and when it loses focus, and a thread then counts as on screen only while the app has focus. The Host treats an absent field as focused, the rule from before the field. It needs no feature flag, because an older Host strips the field and keeps its own rule. The subscriptions file is owner-only, but a process running as the daemon's user can append to it, the same accepted limit as the password file. Pushes are encrypted for the browser (RFC 8291) and signed with the installation key (RFC 8292). The existing `register_push_token` path for the native app is unchanged.
 
 ## Dev migration container control
 
@@ -1102,6 +1200,15 @@ Daemons advertise `features.previewsChangedEvents` when `previews.changed` is a 
 - Old app, new daemon: clients without owned subscriptions receive the notice implicitly, because `legacyWantsEvent` returns `true` by default for unlisted categories. Their schema accepts the payload because `subscriptionId` is optional.
 - New app, old daemon: a broadcast-era daemon broadcasts the notice and the app's existing listener reads it. An owned-subscription daemon without `previewsChangedEvents` receives no subscription request; cards update on mount and after their own actions.
 
+## Account usage change notices
+
+Daemons advertise `features.providerUsageChangedEvents` when `provider.usage.changed` is a session event category. The notice carries no readings: it says that usage changed outside polling, when a reset credit is accepted and when its new balances arrive, and the app reads usage and reset credits again. `observeEvents(["provider.usage.changed"])` refuses before transmission when the capability is absent. `COMPAT(providerUsageChangedEvents)`, added 2026-12-24, marks the schema entry, the capability, the client guard and the app's subscription. Remove the gate after 2027-06-24.
+
+Optional fields arrive with it: `updating` on a usage window, `resetAppliedAt` on a usage reading, and `balancesPending` and `threads` on a reset result.
+
+- Old app, new daemon: `legacyWantsEvent` returns `false` for the notice, so an app without owned subscriptions never receives it. The app ignores the optional fields and shows a cleared window as unused and an unconfirmed one as having no reported level.
+- New app, old daemon: the app sends no subscription request and relies on its own polls. Without `threads` the result says nothing about threads.
+
 ## Prose question extraction
 
 `COMPAT(questionExtraction)`, added December 2026: `MutableDaemonConfig` accepts optional `questionExtraction: { enabled: boolean }`. Absence means disabled (opt-in); `enabled: true` in the live config enables the post-turn model pass that extracts unfiled owner decisions into Open questions cards (strictly tool-less, lean-isolated, and skipped for `importHold` threads). A daemon that can store the choice always reports the key, off until switched on, and `set_daemon_config_request` carries it as a patch. The daemon keeps it in `question-extraction.json` beside config.json. Never write it into `config.json`, which is parsed strictly: a daemon with `questionExtraction` in it does not start. A missing or unreadable file means off; an unreadable one is also logged. An older daemon never reads the file. Released ones never run the check, because it was opt-in and nothing could store that choice. Clients hide the switch (Settings, System, **Find questions typed in a reply**) when the key is absent. Older clients ignore the optional key. Remove the compatibility note after 2027-06-19.
@@ -1117,3 +1224,15 @@ Daemons advertise `features.previewsChangedEvents` when `previews.changed` is a 
 ## Files an archive would lose
 
 `COMPAT(archiveLossCheck)`, added 2026-12-22: daemons advertise `features.archiveLossCheck` when they check a worktree for files that exist nowhere else before deleting it. It gates `workspace.archive.inspect.request`, a read-only question that answers with file names and counts, never contents, and the optional `worktreeFiles` on `archive_workspace_request` and `paseo_worktree_archive_request`: `keep` leaves the directory, `require_safe` refuses the archive when something would be lost, and `discard` deletes it anyway. Without the field, a daemon archives the record and leaves the directory on disk when something would be lost, so older clients cannot delete such files. Older daemons ignore the field and delete the directory as before; newer clients then warn only about uncommitted changes and unpushed commits. Remove the compatibility note after 2027-06-22.
+
+## Reopened questions
+
+A Host that advertises `agentQuestionReopen` reopens a question when its queued answer is deleted before delivery, and sets the optional `reopenedAt` on it. The field stays on the question after it is answered again. A client that holds the deleted answer as saved compares `reopenedAt` with the open version it answered: a later value means the Host reopened the question, and anything else is an open copy read before the answer. Older clients ignore the field and show the question as answered until they reload. Older Hosts never send it. Tagged `COMPAT(agentQuestionReopen)`.
+
+## Runs of saved graphs
+
+`COMPAT(graphRuns)`, added 2026-12-24: daemons advertise `features.graphRuns` while `daemon.graphRuns` is on in the Host's configuration. It gates `graph.run.list.request`, `graph.run.get.request`, `graph.run.stop.request` and the `graph.run.changed` event. The client refuses all four before sending when the capability is absent: an older daemon would reject the unknown event name together with the rest of the subscription. States, kinds and ends are plain strings, and everything but ids, a state, and an item's kind and parent is optional, so an app shows a word it does not know as nothing special. Only a connection that is the owner's own app, signed in with the daemon password and not passed on by another daemon, is told the capability is there. Any other is refused in the response's `error`, a stop with `accepted: false` and the code `owner_only` as well, and receives no event. Remove the compatibility note after 2027-06-24.
+
+## Saved graphs
+
+`COMPAT(savedGraphs)`, added 2026-12-24: daemons advertise `features.savedGraphs` beside `features.graphRuns`, on the same setting. It is a capability of its own because a daemon may have the runs and not these. It gates `graph.list.request`, `graph.get.request`, `graph.check.request`, `graph.save.request`, `graph.get_statistics.request` and the `graph.changed` event, and the client refuses all of them before sending when it is absent. Graphs and drafts are plain JSON on the wire, so an app must read them with `graphSchema` and say so when it does not know the format. Codes, rules and ends are plain strings. Remove the compatibility note after 2027-06-24.

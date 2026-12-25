@@ -18,6 +18,7 @@ const tree = {
     house: { id: "house", name: "Oak St", parentId: null, createdAt: "" },
     kitchen: { id: "kitchen", name: "Oak St Kitchen", parentId: "house", createdAt: "" },
   },
+  folderPlacesByServer: {},
   folderPlaces: { house: { serverId: "demo", path: "/redwood/oak" } },
   folderForward: { cabinets: "kitchen", attic: null },
   startingPlaces: {},

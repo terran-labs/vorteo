@@ -12,7 +12,7 @@ import { writeAccountOrderMovesFile } from "./agent/account-order/moves-file.js"
 import { writePaidUsageFile } from "./agent/account-order/paid-usage-file.js";
 import { writeUsageRolloverFile } from "./agent/account-order/usage-rollover-file.js";
 import { writeQuestionExtractionFile } from "./agent/questions/extraction-file.js";
-import { writeBypassApprovalsFile } from "./agent/providers/claude/bypass-approvals.js";
+import { writeBypassApprovalsFile } from "./agent/bypass-approvals.js";
 import {
   UNSET_ACCOUNT_ORDER_MOVES,
   UNSET_PAID_USAGE,
@@ -110,7 +110,7 @@ interface SupportedMutableConfigPatch {
   usage?: { enabled: boolean };
   /** Kept in memory and in its own file (questions/extraction-file.ts); never in config.json. */
   questionExtraction?: MutableDaemonConfig["questionExtraction"];
-  /** Kept in memory and in its own file (providers/claude/bypass-approvals.ts). */
+  /** Kept in memory and in its own file (agent/bypass-approvals.ts). */
   bypassApprovals?: MutableDaemonConfig["bypassApprovals"];
   browserTools?: { enabled?: boolean };
   providers?: MutableDaemonConfig["providers"];

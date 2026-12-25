@@ -227,8 +227,8 @@ export async function pinWorkspaceFromSidebar(page: Page, workspaceId: string): 
 }
 
 export async function archiveWorkspaceFromSidebar(page: Page, workspaceId: string): Promise<void> {
-  // A clean workspace archives with no prompt. Managed worktree backing may raise
-  // a browser confirm for unsynced work, so accept it when present.
+  // An empty, clean workspace archives with no prompt. One with threads, or a worktree with
+  // unsynced work, raises a browser confirm, so accept it when present.
   page.once("dialog", (dialog) => void dialog.accept());
   await clickArchiveWorkspaceMenuItem(page, workspaceId);
 }
@@ -282,11 +282,11 @@ export async function closeSidebarDisplayPreferences(page: Page): Promise<void> 
   await expect(page.locator('[data-testid="sidebar-display-title-source"]:visible')).toHaveCount(0);
 }
 
-/** Opens one of the sidebar's two thread lists by its heading; the other folds by itself. */
+/** Chooses one of the sidebar's two thread lists in the heading above them. */
 async function openThreadSection(page: Page, section: "active" | "all"): Promise<void> {
-  const heading = page.locator(`[data-testid="thread-section-${section}-toggle"]:visible`).first();
-  if ((await heading.getAttribute("aria-expanded")) !== "true") await heading.click();
-  await expect(heading).toHaveAttribute("aria-expanded", "true");
+  const option = page.locator(`[data-testid="thread-section-${section}"]:visible`).first();
+  await option.click();
+  await expect(option).toHaveAttribute("aria-checked", "true");
 }
 
 export async function selectSidebarStatusGrouping(page: Page): Promise<void> {

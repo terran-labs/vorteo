@@ -15,6 +15,7 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
+import { useHostFeature } from "@/runtime/host-features";
 import { Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useShallow } from "zustand/shallow";
@@ -29,7 +30,7 @@ import type { Theme } from "@/styles/theme";
 import type { TodoEntry } from "@/types/stream";
 import { formatTimeAgo } from "@/utils/time";
 import { AnsweredMediaStrip } from "./answer-media-strip";
-import { UnsavedAnswerNotice, useIsAnswerOnItsWay } from "./answer-status";
+import { UnsavedAnswerNotice, useAnswerProgress } from "./answer-status";
 import { TriageQuestionItem, useQuestionAnswer, useQuestionDismiss } from "./card";
 import {
   openConversationTarget,
@@ -382,11 +383,12 @@ function InlineAnsweredQuestion({
   expanded: boolean;
   onToggle: () => void;
 }) {
-  const sending = useIsAnswerOnItsWay(question);
+  const progress = useAnswerProgress(question);
+  const marksWaiting = useHostFeature(serverId, "agentQuestionDelivery");
   const answeredAgo = question.answeredAt
     ? formatTimeAgo(new Date(question.answeredAt))
     : undefined;
-  const relativeTime = sending ? "Sending…" : answeredAgo;
+  const relativeTime = progress ?? answeredAgo;
   if (!expanded) {
     return (
       <PressHighlight
@@ -428,10 +430,10 @@ function InlineAnsweredQuestion({
         serverId={serverId}
         testIDPrefix={`inline-answered-media-${question.id}`}
       />
-      {sending ? <Text style={styles.answeredMeta}>Sending…</Text> : null}
+      {progress ? <Text style={styles.answeredMeta}>{progress}</Text> : null}
       {supervisor && relativeTime ? (
         <Text selectable={isNative || undefined} style={styles.answeredMeta}>
-          {answeredMetaText(question, relativeTime)}
+          {answeredMetaText(question, relativeTime, marksWaiting)}
         </Text>
       ) : null}
       <UnsavedAnswerNotice serverId={serverId} question={question} />

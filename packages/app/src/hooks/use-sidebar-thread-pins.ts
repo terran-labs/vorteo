@@ -13,6 +13,7 @@ import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { useSessionStore, type Agent } from "@/stores/session-store";
 import { isWorkspaceRootAgent } from "@/subagents/policies";
 import type { SidebarStatusKeyState } from "@/utils/sidebar-agent-state";
+import { oldestOwnerWait } from "@/open-questions/long-wait";
 import { openQuestionCount } from "@/open-questions/model";
 import { buildWorkspaceThreadRows, threadStatusState } from "@/utils/workspace-agent-activity";
 
@@ -41,6 +42,7 @@ export interface PinnedSidebarThread {
   title: string | null;
   state: SidebarStatusKeyState;
   openQuestions: number;
+  questionsSince?: string | null;
   pinnedAt: string;
 }
 
@@ -248,6 +250,7 @@ export function collectPinnedSidebarThreads(input: {
         title: agent.title ?? null,
         state: threadStatusState(agents, agent),
         openQuestions: openQuestionCount(agent.questions),
+        questionsSince: oldestOwnerWait(agent.questions),
       };
 
       pinned.push({
@@ -262,6 +265,7 @@ export function collectPinnedSidebarThreads(input: {
         title: threadRow.title,
         state: threadRow.state,
         openQuestions: threadRow.openQuestions,
+        questionsSince: threadRow.questionsSince,
         pinnedAt,
       });
     }
@@ -281,26 +285,34 @@ function pinnedTime(pinnedAt: string): number {
   return Number.isNaN(time) ? Number.NEGATIVE_INFINITY : time;
 }
 
-function arePinnedSidebarThreadsEqual(
-  left: readonly PinnedSidebarThread[],
-  right: readonly PinnedSidebarThread[],
-): boolean {
-  if (left === right) return true;
-  if (left.length !== right.length) return false;
-  return left.every((item, index) => {
-    const other = right[index];
-    return (
-      item.key === other.key &&
-      item.workspaceKey === other.workspaceKey &&
-      item.projectViewKey === other.projectViewKey &&
-      item.projectName === other.projectName &&
-      item.workspaceEntry === other.workspaceEntry &&
-      item.title === other.title &&
-      item.state === other.state &&
-      item.openQuestions === other.openQuestions &&
-      item.pinnedAt === other.pinnedAt
-    );
+function samePinnedSidebarThread(item: PinnedSidebarThread, other: PinnedSidebarThread): boolean {
+  return (
+    item.key === other.key &&
+    item.workspaceKey === other.workspaceKey &&
+    item.projectViewKey === other.projectViewKey &&
+    item.projectName === other.projectName &&
+    // The rest of the entry follows every thread of the workspace, and no pinned row shows it.
+    item.workspaceEntry.title === other.workspaceEntry.title &&
+    item.workspaceEntry.workspaceDirectoryLabel === other.workspaceEntry.workspaceDirectoryLabel &&
+    item.title === other.title &&
+    item.state === other.state &&
+    item.openQuestions === other.openQuestions &&
+    item.questionsSince === other.questionsSince &&
+    item.pinnedAt === other.pinnedAt
+  );
+}
+
+/** Keeps the previous list, and every thread in it that shows the same, so only changed rows redraw. */
+export function keepUnchangedThreads(
+  previous: readonly PinnedSidebarThread[],
+  next: readonly PinnedSidebarThread[],
+): readonly PinnedSidebarThread[] {
+  const previousByKey = new Map(previous.map((thread) => [thread.key, thread]));
+  const kept = next.map((thread) => {
+    const before = previousByKey.get(thread.key);
+    return before && samePinnedSidebarThread(before, thread) ? before : thread;
   });
+  return shallow(previous, kept) ? previous : kept;
 }
 
 const NOOP_SUBSCRIBE = () => () => {};
@@ -363,11 +375,8 @@ export function usePinnedSidebarThreads(
       pendingArchiveState,
       optimisticOverrides,
     });
-    if (arePinnedSidebarThreadsEqual(previousRef.current, next)) {
-      return previousRef.current;
-    }
-    previousRef.current = next;
-    return next;
+    previousRef.current = keepUnchangedThreads(previousRef.current, next);
+    return previousRef.current;
   }, [agentMaps, optimisticOverrides, pendingArchiveState, serverIds, workspaceEntriesByKey]);
 }
 

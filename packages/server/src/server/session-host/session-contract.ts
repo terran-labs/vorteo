@@ -284,6 +284,13 @@ const TurnIdSchema = z.string().max(500).optional();
  */
 export const HostedStreamEventSchema = z.discriminatedUnion("type", [
   z.looseObject({ type: z.literal("goal_changed"), provider: ProviderSchema, state: JsonSchema }),
+  // Accepted so a later release may ask a hosted session for it; no hosted session sends it yet.
+  z.looseObject({
+    type: z.literal("steer_settled"),
+    provider: ProviderSchema,
+    clientMessageId: z.string().max(500),
+    outcome: z.enum(["started", "withdrawn"]),
+  }),
   z.looseObject({
     type: z.literal("background_work"),
     provider: ProviderSchema,

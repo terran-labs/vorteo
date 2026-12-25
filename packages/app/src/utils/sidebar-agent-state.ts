@@ -4,6 +4,8 @@ import {
   type AgentAttentionReason,
   type AgentStateBucketInput,
 } from "@getpaseo/protocol/agent-state-bucket";
+import type { GraphRunSummary } from "@getpaseo/protocol/graph-runs";
+import { runStateWords } from "@/graph-runs/words";
 
 export type SidebarStateBucket = "needs_input" | "failed" | "running" | "attention" | "done";
 export type SidebarAttentionReason = AgentAttentionReason;
@@ -89,12 +91,14 @@ export function agentStateWord(state: SidebarStatusKeyState, t: TFunction): stri
 /**
  * The one exception to a word per state. A thread another thread started finished a task for its
  * starter, so its row says Done, as the line that gathers such threads does; a thread of the
- * owner's own that is doing nothing finished nothing for anyone and stays Idle.
+ * owner's own that is doing nothing finished nothing for anyone and stays Idle. The row of a
+ * graph's run says how the run stands or ended.
  */
 export function threadRowStateWord(
-  row: { state: SidebarStatusKeyState; finishedForStarter?: boolean },
+  row: { state: SidebarStatusKeyState; finishedForStarter?: boolean; run?: GraphRunSummary },
   t: TFunction,
 ): string {
+  if (row.run) return runStateWords(row.run, t);
   if (row.state === "done" && row.finishedForStarter) return t("sidebar.threadFamily.done");
   return agentStateWord(row.state, t);
 }

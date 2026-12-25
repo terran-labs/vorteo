@@ -7,14 +7,21 @@ import type {
 import type {
   AgentClient,
   ProviderResetCreditSession,
+  ResetClears,
 } from "../../server/agent/agent-sdk-types.js";
-import { ResetCreditStore } from "./reset-store.js";
+import { resetTimeMs, type ResetCreditStore } from "./reset-store.js";
 
 interface ResetServiceOptions {
   store: ResetCreditStore;
   getClient(providerId: string): Pick<AgentClient, "openResetCreditSession"> | null;
-  refreshUsage(): Promise<void>;
-  onResetApplied?(providerId: string, resetAt: string): Promise<void>;
+  /** Shows the reset and reads the account's new balances. A failed read is not reported. */
+  refreshUsage(providerId: string, clears: ResetClears | null): Promise<void>;
+  /** Releases the threads the reset lets continue, and says how many the account held. */
+  onResetApplied?(
+    providerId: string,
+    resetAt: string,
+    clears: ResetClears | null,
+  ): Promise<ProviderResetResult["threads"] | void>;
   logger: Logger;
 }
 
@@ -26,6 +33,30 @@ export class ProviderResetServiceError extends Error {
     super(message);
     this.name = "ProviderResetServiceError";
   }
+}
+
+type AvailableSnapshot = Extract<ProviderResetSnapshot, { status: "available" }>;
+
+function canBeSpent(
+  credit: NonNullable<AvailableSnapshot["credits"]>[number] | undefined,
+): boolean {
+  if (credit?.status !== "available") return false;
+  return credit.expiresAt === null || credit.expiresAt > Date.now() / 1000;
+}
+
+/** The account as last read, less the credit the reset used. */
+function withoutSpentCredit(
+  snapshot: AvailableSnapshot,
+  creditId: string | undefined,
+): AvailableSnapshot {
+  return {
+    ...snapshot,
+    availableCount: Math.max(0, snapshot.availableCount - 1),
+    credits:
+      snapshot.credits?.map((credit) =>
+        credit.id === creditId ? { ...credit, status: "unavailable" } : credit,
+      ) ?? null,
+  };
 }
 
 /** Human-facing account operations only. This service never resumes agent work. */
@@ -72,12 +103,7 @@ export class ProviderResetService {
         const credit = creditId
           ? snapshot.credits?.find((entry) => entry.id === creditId)
           : undefined;
-        if (
-          creditId &&
-          (!credit ||
-            credit.status !== "available" ||
-            (credit.expiresAt !== null && credit.expiresAt <= Date.now() / 1000))
-        ) {
+        if (creditId && !canBeSpent(credit)) {
           throw new ProviderResetServiceError(
             "no_credit",
             "The selected credit is no longer available. Go back and review the current credits.",
@@ -99,47 +125,65 @@ export class ProviderResetService {
       const operation = await this.options.store.read(accountId);
       if (operation?.state === "prepared" && operation.creditId) {
         const credit = snapshot.credits?.find((entry) => entry.id === operation.creditId);
-        if (
-          !session.canSelectCredit ||
-          !credit ||
-          credit.status !== "available" ||
-          (credit.expiresAt !== null && credit.expiresAt <= Date.now() / 1000)
-        ) {
+        if (!session.canSelectCredit || !canBeSpent(credit)) {
           throw new ProviderResetServiceError(
             "no_credit",
             "The selected credit is no longer available. Go back and review the current credits.",
           );
         }
       }
-      const outcome = await this.options.store.confirm({ accountId, operationId }, (attempt) =>
-        session.consume(attempt),
+      let claimed = false;
+      const outcome = await this.options.store.confirm({ accountId, operationId }, (attempt) => {
+        claimed = true;
+        return session.consume(attempt);
+      });
+      const applied = outcome === "reset" || outcome === "alreadyRedeemed";
+      // Only a reset made just now says what the balances are. A repeated confirmation, or one the
+      // provider had already honored, may be long past.
+      const credited = session.clears?.(operation?.credit ?? null) ?? null;
+      const clears = claimed && outcome === "reset" ? credited : null;
+      // The outcome is settled. Failing to read the account afterwards is not a failed reset, so
+      // the account as read before it stands in. This comes before unlocking threads, which
+      // consults the usage it updates. A claim that reset nothing leaves the usage as it was read.
+      if (claimed && applied) {
+        await this.options.refreshUsage(providerId, clears).catch(() => {
+          this.options.logger.warn("usage could not be read after a provider reset");
+        });
+      }
+      const view = await this.view(providerId, session).catch(() =>
+        this.view(
+          providerId,
+          session,
+          claimed && applied ? withoutSpentCredit(snapshot, operation?.creditId) : snapshot,
+        ).catch(() => null),
       );
-      // A failed refresh must not disguise a known mutation result as a lost response.
-      let view: ProviderResetView | null = null;
-      let refreshError: string | null = null;
-      try {
-        view = await this.view(providerId, session);
-      } catch {
-        refreshError =
-          "The reset result is saved, but account availability could not be refreshed.";
-      }
-      try {
-        await this.options.refreshUsage();
-      } catch {
-        refreshError = "The reset result is saved, but usage could not be refreshed.";
-      }
-      if (outcome === "reset" || outcome === "alreadyRedeemed") {
-        try {
-          if (operation) {
-            await this.options.onResetApplied?.(providerId, operation.createdAt);
-          }
-        } catch {
-          refreshError =
-            "The reset succeeded, but threads could not be unlocked. Retry this same reset operation; no additional credit will be spent.";
-        }
-      }
-      return { outcome, view, refreshError };
+      const unlocked = applied
+        ? await this.unlockThreads(providerId, accountId, credited)
+        : { refreshError: null };
+      return { outcome, view, ...unlocked, ...(clears ? { balancesPending: true } : {}) };
     });
+  }
+
+  private async unlockThreads(
+    providerId: string,
+    accountId: string,
+    credited: ResetClears | null,
+  ): Promise<Pick<ProviderResetResult, "refreshError" | "threads">> {
+    try {
+      // Only stops from before the reset end, so a repeated confirmation may pass what the
+      // credit clears however long ago that was.
+      const completed = await this.options.store.read(accountId);
+      const resetAtMs = completed && resetTimeMs(completed);
+      if (resetAtMs === null) return { refreshError: null };
+      const resetAt = new Date(resetAtMs).toISOString();
+      const threads = await this.options.onResetApplied?.(providerId, resetAt, credited);
+      return { refreshError: null, ...(threads ? { threads } : {}) };
+    } catch {
+      return {
+        refreshError:
+          "The reset succeeded, but threads could not be unlocked. Retry this same reset operation; no additional credit will be spent.",
+      };
+    }
   }
 
   private async requireAccount(session: ProviderResetCreditSession, accountId: string) {

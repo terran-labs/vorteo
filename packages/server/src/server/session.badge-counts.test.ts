@@ -7,6 +7,7 @@ import {
   ServerInfoStatusPayloadSchema,
   type SessionOutboundMessage,
 } from "@getpaseo/protocol/messages";
+import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
 import { createTestLogger } from "../test-utils/test-logger.js";
 import { Session } from "./session.js";
 import { OWNER_PERMISSIONS } from "./authorization/index.js";
@@ -69,6 +70,8 @@ class DelayingWorkspaceRegistry extends FileBackedWorkspaceRegistry {
     return super.get(workspaceId);
   }
 }
+
+const WAITING_QUESTION_ID = "3f0c1c52-8a55-4a55-9b7e-6a0c0c6f2d11";
 
 const tempDirs: string[] = [];
 
@@ -208,6 +211,19 @@ describe("agent snapshot badge counts", () => {
       lastStatus: "idle",
       title: "Stored thread",
       labels: {},
+      questions: [
+        {
+          id: WAITING_QUESTION_ID,
+          question: "Ship tonight?",
+          why: "The release notes wait for this.",
+          recommendedDefault: "Ship tomorrow",
+          askedAt: "2026-12-15T09:10:00.000Z",
+          askedBy: "agent-stored",
+          status: "answered",
+          answer: "Ship tomorrow",
+          answeredAt: "2026-12-15T09:20:00.000Z",
+        },
+      ],
     };
 
     const queue = new MessageQueueService(
@@ -312,6 +328,7 @@ describe("agent snapshot badge counts", () => {
       messageReceipts: createMessageReceiptsStub(),
       permissions: OWNER_PERMISSIONS,
       messageQueue: queue,
+      clientCapabilities: { [CLIENT_CAPS.waitingQuestionAnswers]: true },
     });
 
     await session.handleMessage({
@@ -412,6 +429,23 @@ describe("agent snapshot badge counts", () => {
     });
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(filterByType(emitted, "agent_update")).toEqual([]);
+
+    // A saved answer says where it is waiting once it is queued, and again when the owner pauses
+    // the queue, which changes no count.
+    const latestDelivery = () =>
+      filterByType(emitted, "agent_update")
+        .flatMap(({ payload }) =>
+          payload.kind === "upsert" && payload.agent.id === storedRecord.id ? [payload.agent] : [],
+        )
+        .at(-1)
+        ?.questions?.map((question) => question.answerDelivery);
+    const since = "2026-12-15T09:20:00.000Z";
+    await queue.queueQuestionAnswer(storedRecord.id, WAITING_QUESTION_ID, "Answer: Ship tomorrow");
+    await vi.waitFor(() => expect(latestDelivery()).toEqual([{ state: "next_turn", since }]));
+    await queue.pause(storedRecord.id);
+    await vi.waitFor(() =>
+      expect(latestDelivery()).toEqual([{ state: "not_running", since, reason: "queue_paused" }]),
+    );
 
     session.cleanup();
     queue.close();

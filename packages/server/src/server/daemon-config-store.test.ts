@@ -1934,7 +1934,7 @@ describe("DaemonConfigStore", () => {
     const home = mkdtempSync(path.join(tmpdir(), "bypass-approvals-"));
     tempDirs.push(home);
     const { readBypassApprovalsFile, bypassApprovalSetting, BYPASS_APPROVALS_FILE } =
-      await import("./agent/providers/claude/bypass-approvals.js");
+      await import("./agent/bypass-approvals.js");
     const { readAutoAnswerSetting } = await import("./agent/providers/claude/auto-answer.js");
     const warnings: string[] = [];
     const prompted = () => readAutoAnswerSetting(bypassApprovalSetting(home));

@@ -9,6 +9,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { useHostFeature } from "@/runtime/host-features";
 import { useConversationHighlight, useConversationTargetStore } from "./conversation-target";
 import { Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
@@ -30,6 +31,7 @@ import { ActionFooter, ActionFooterLeading } from "@/components/ui/action-footer
 import { Button } from "@/components/ui/button";
 import { LinkedText } from "@/components/ui/linked-text";
 import { StatusBadge } from "@/components/ui/status-badge";
+import { useIsCompactFormFactor } from "@/constants/layout";
 import { isNative, isWeb } from "@/constants/platform";
 import { useReportActionError } from "@/hooks/use-action-error";
 import {
@@ -41,6 +43,7 @@ import type { SupportingCardUpdate } from "@/stores/panel-store/state";
 import { useSessionStore } from "@/stores/session-store";
 import { SidebarSurfaceContext } from "@/styles/surface-backdrop";
 import type { Theme } from "@/styles/theme";
+import { useIsStrataTheme } from "@/styles/use-is-strata-theme";
 import type { TodoEntry } from "@/types/stream";
 import { storeFetchedAgentDetail } from "@/utils/fetched-agent-detail";
 import { formatTimeAgo } from "@/utils/time";
@@ -50,8 +53,8 @@ import { AnsweredMediaStrip } from "./answer-media-strip";
 import {
   AnswersOnTheirWay,
   UnsavedAnswerNotice,
+  useAnswerProgress,
   useAnswersOnTheirWay,
-  useIsAnswerOnItsWay,
   type AnswerScope,
 } from "./answer-status";
 import { questionDraftKey } from "./drafts";
@@ -77,6 +80,8 @@ import {
   answeredMetaText,
   blockedTasks,
   groupQuestions,
+  isPostponed,
+  isWaitingQuestion,
   nextQuestionDisclosureTransition,
   questionDisclosureThreadKey,
   supervisorAnswerLabel,
@@ -84,6 +89,8 @@ import {
   type ComposedAnswer,
   type QuestionDisclosureTracker,
 } from "./model";
+import { useToggleQuestionPostponed } from "./postpone";
+import { PostponeButton } from "./postponed-ui";
 import { QuestionDescription } from "./question-description";
 import { QuestionMetaStrip, type QuestionPositionBadge } from "./question-meta";
 import { deleteQuestion, sendQuestionAnswer, type AnswerTarget } from "./send-answer";
@@ -178,10 +185,13 @@ export function OpenQuestionsCard({ serverId, agentId }: { serverId: string; age
   // Threads beneath this one lend their questions, so one waiting there opens this card too.
   const subThreads = useSubThreadQuestions(serverId, agentId);
   const subOpenCount = useMemo(
-    () => subThreads.reduce((count, thread) => count + thread.open.length, 0),
+    () =>
+      subThreads.reduce((count, thread) => count + thread.open.filter(isWaitingQuestion).length, 0),
     [subThreads],
   );
-  const activeOpenCount = groups.open.length + triageQuestions.length + subOpenCount;
+  // A question the owner put off neither opens the card nor keeps it open.
+  const activeOpenCount =
+    groups.open.filter(isWaitingQuestion).length + triageQuestions.length + subOpenCount;
   // Auto-minimize when arriving on a thread with 0 open questions OR when the last open question
   // finishes (`> 0 -> 0`), and auto-expand when open questions are waiting (`0 -> > 0` or arrival
   // with open questions).
@@ -347,8 +357,12 @@ function OpenQuestionsContent({
         : answered,
     [answered, lent.answered],
   );
-  const ownerCount = open.length + subOpenCount;
-  const unansweredCount = ownerCount + triageQuestions.length;
+  const ownerCount = open.filter(isWaitingQuestion).length + subOpenCount;
+  // Postponed questions stay listed here, after the rest and out of the count.
+  const unansweredCount =
+    open.length +
+    triageQuestions.length +
+    subThreads.reduce((count, thread) => count + thread.open.length, 0);
   const summary = useMemo<CardHeaderSummary>(() => {
     // Amber means it waits for the owner; a question another thread reviews does not, yet.
     if (ownerCount > 0) {
@@ -419,6 +433,7 @@ function OpenQuestionsContent({
                 <OpenQuestion
                   key={question.id}
                   serverId={serverId}
+                  agentId={readOnly ? undefined : agentId}
                   question={question}
                   tasks={tasks}
                   first={index === 0}
@@ -499,19 +514,15 @@ function useAnswerTarget(
       agentId,
       client,
       onFailed: reportError,
-      refresh: () => {
-        void client
-          .fetchAgent({ agentId })
-          .then((result) => {
-            if (!result) return undefined;
-            return storeFetchedAgentDetail({
-              serverId,
-              result,
-              acceptAgent: (agent) => getHostRuntimeStore().acceptAgentSnapshot(serverId, agent),
-            });
-          })
-          // The next thread update brings the same state.
-          .catch(() => undefined);
+      refresh: async () => {
+        const result = await client.fetchAgent({ agentId });
+        // A thread that is gone has no questions left.
+        if (!result) return {};
+        return storeFetchedAgentDetail({
+          serverId,
+          result,
+          acceptAgent: (agent) => getHostRuntimeStore().acceptAgentSnapshot(serverId, agent),
+        });
       },
     };
   }, [agentId, client, connected, readOnly, reportError, serverId]);
@@ -632,6 +643,7 @@ function DeleteQuestionModal({
 
 export function OpenQuestion({
   serverId,
+  agentId,
   question,
   tasks,
   first,
@@ -647,6 +659,8 @@ export function OpenQuestion({
   testIDPrefix = "open-question",
 }: {
   serverId?: string;
+  /** The thread that asked. With it the owner can put the question off, or bring it back. */
+  agentId?: string;
   question: AgentQuestion;
   tasks: readonly TodoEntry[];
   first: boolean;
@@ -673,6 +687,7 @@ export function OpenQuestion({
     [question, forgeContext],
   );
   const shorthand = useMemo(() => createQuestionForgeShorthand(forgeContext), [forgeContext]);
+  const togglePostponed = useToggleQuestionPostponed(serverId, agentId, question);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const openDeleteConfirm = useCallback(() => setConfirmDeleteOpen(true), []);
   const closeDeleteConfirm = useCallback(() => setConfirmDeleteOpen(false), []);
@@ -702,6 +717,15 @@ export function OpenQuestion({
       accessibilityState={highlighted ? HIGHLIGHTED_STATE : undefined}
     >
       {context}
+      {serverId && agentId ? (
+        <View style={styles.postpone}>
+          <PostponeButton
+            postponed={isPostponed(question)}
+            onPress={togglePostponed}
+            testID={`${testIDPrefix}-postpone-${question.id}`}
+          />
+        </View>
+      ) : null}
       {/* The words keep a readable line in a wide view; everything else uses the full width. */}
       <View style={styles.prose}>
         <QuestionMetaStrip question={question} position={position} testIDPrefix={testIDPrefix} />
@@ -763,6 +787,10 @@ function BlockedTasks({
   const [, setTasksExpanded] = useCardDisclosure("tasks");
   const expandTasks = useCallback(() => setTasksExpanded(true), [setTasksExpanded]);
   const showTasks = onShowTasks ?? expandTasks;
+  // On a phone a long task name wraps inside the card instead of running off its edge. The Strata
+  // themes keep their own chip.
+  const strata = useIsStrataTheme();
+  const wraps = useIsCompactFormFactor() && !strata;
   return (
     <View style={styles.blocks}>
       <Text style={styles.blocksLabel}>Blocks</Text>
@@ -772,6 +800,8 @@ function BlockedTasks({
           variant="outline"
           size="md"
           leftIcon={ListTodo}
+          style={wraps ? styles.wrappingTask : undefined}
+          textStyle={wraps ? styles.wrappingTaskText : undefined}
           onPress={showTasks}
           accessibilityHint={onShowTasks ? "Opens the thread" : "Opens the Tasks card"}
           testID={`${testIDPrefix}-task-${task.id}`}
@@ -978,12 +1008,13 @@ function AnsweredQuestionRow({
   /** The asking thread's title, for an answer lent by a thread beneath. */
   origin?: string;
 }) {
-  const sending = useIsAnswerOnItsWay(question);
+  const progress = useAnswerProgress(question);
+  const marksWaiting = useHostFeature(serverId, "agentQuestionDelivery");
   const supervisor = supervisorAnswerLabel(question);
   const answeredText = question.answeredAt
-    ? answeredMetaText(question, formatTimeAgo(new Date(question.answeredAt)))
+    ? answeredMetaText(question, formatTimeAgo(new Date(question.answeredAt)), marksWaiting)
     : null;
-  const meta = sending ? "Sending…" : answeredText;
+  const meta = progress ?? answeredText;
   return (
     <View
       style={[styles.question, taskCardStyles.proseInset]}
@@ -1019,6 +1050,7 @@ function AnsweredQuestionRow({
 const HIGHLIGHTED_STATE = { selected: true };
 
 const styles = StyleSheet.create((theme) => ({
+  postpone: { flexDirection: "row", justifyContent: "flex-end" },
   question: { gap: theme.spacing[1.5], paddingVertical: theme.spacing[2] },
   prose: { gap: theme.spacing[1.5], width: "100%", maxWidth: 760 },
   highlighted: { backgroundColor: theme.colors.accentSubtle },
@@ -1052,6 +1084,8 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     gap: theme.spacing[1],
   },
+  wrappingTask: { flexShrink: 1, maxWidth: "100%" },
+  wrappingTaskText: { flexShrink: 1 },
   answered: { paddingTop: theme.spacing[1], alignItems: "flex-start" },
   answeredToggle: { marginLeft: theme.spacing[1] },
   triageRow: { gap: theme.spacing[1], paddingVertical: theme.spacing[2] },

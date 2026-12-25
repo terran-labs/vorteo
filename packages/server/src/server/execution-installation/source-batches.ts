@@ -100,6 +100,8 @@ export async function prepareSourceBatch(
   // Runs git with stdin. Per-file loops spawned hundreds of git processes per batch.
   const gitInput = async (args: string[], stdin: string | Buffer) => {
     const run = execute("git", gitArgs(args), { ...gitOptions, encoding: "buffer" });
+    // Git's own failure rejects below; an unheard stream error would end the Host.
+    run.child.stdin?.on("error", () => undefined);
     run.child.stdin?.end(stdin);
     return (await run).stdout;
   };

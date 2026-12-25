@@ -99,7 +99,7 @@ export function AgentProfileSkillsRow({
       <Button variant="ghost" onPress={show}>
         {label}
       </Button>
-      <AdaptiveModalSheet visible={open} header={header} onClose={close}>
+      <AdaptiveModalSheet compactFullScreen visible={open} header={header} onClose={close}>
         <SelectField
           label="Skills policy"
           value={value?.mode ?? "inherit"}

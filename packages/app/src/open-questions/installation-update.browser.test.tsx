@@ -1,4 +1,4 @@
-import { act } from "react";
+import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { beforeEach, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
@@ -28,11 +28,26 @@ vi.mock("./card", () => ({
   useQuestionAnswer: vi.fn(),
   useQuestionDismiss: vi.fn(),
 }));
-vi.mock("./expanded-modal", () => ({ ExpandedOpenQuestionsModal: () => null }));
+// The full view, reduced to what this file is about: once open it shows the update's own card
+// among its members, as the real one does.
+vi.mock("./expanded-modal", () => ({
+  ExpandedOpenQuestionsModal: (props: {
+    visible: boolean;
+    entries: { key: string; standalone?: { body: ReactNode } }[];
+  }) =>
+    props.visible ? (
+      <>
+        {props.entries.map((entry) => (
+          <div key={entry.key}>{entry.standalone?.body}</div>
+        ))}
+      </>
+    ) : null,
+}));
 vi.mock("@/build-queue/sidebar-row", () => ({ SidebarBuildQueueRow: () => null }));
 vi.mock("@/previews/global-live-previews-card", () => ({ GlobalLivePreviewsCard: () => null }));
 vi.mock("@/components/sidebar/global-pinned-card", () => ({ GlobalPinnedCard: () => null }));
 vi.mock("@/agent-profiles/model-release-notices", () => ({ ModelReleaseNotices: () => null }));
+vi.mock("@/hooks/use-action-error", () => ({ useReportActionError: () => () => undefined }));
 vi.mock("./approval-item", () => ({ ApprovalItem: () => null }));
 vi.mock("expo-router", () => ({
   router: { push: mocks.push },
@@ -79,6 +94,12 @@ vi.mock("@/execution-installation/panel", () => ({
   }),
   useOpenSystemHealth: () => () => {},
 }));
+// The installation's own rows have their own table test; here the list holds only the update.
+vi.mock("./use-system-rows", () => ({
+  useSystemRows: () => ({ rows: [], count: 0, fault: false }),
+  useOpenSystemRow: () => ({ open: () => {}, unlockVisible: false, closeUnlock: () => {} }),
+}));
+vi.mock("@/components/settings/owner-lock", () => ({ OwnerUnlockDialog: () => null }));
 vi.mock("@/execution-installation/maintenance-status", () => ({
   MaintenanceSidebarRow: () => null,
 }));
@@ -97,6 +118,11 @@ vi.mock("@/execution-installation/use-installation-upgrades", () => ({
   }),
   useInstallationUpgradeActions: () => ({ decide: { mutate: mocks.decide } }),
 }));
+
+/** The sidebar shows the update as one row; its controls are in the full view the row opens. */
+async function openUpdate(kind: "question" | "progress" | "notice") {
+  await page.getByTestId(`global-installation-update-row-${kind}`).click();
+}
 
 beforeEach(() => {
   mocks.push.mockClear();
@@ -117,7 +143,7 @@ beforeEach(() => {
   };
 });
 
-it("keeps a running install accessible with no questions, shows a spinner without static rules, and opens status independently of approval", async () => {
+it("lists a running install as one row with no questions, and opens status and decisions from the full view", async () => {
   await page.viewport(1280, 800);
   const node = document.createElement("div");
   document.body.append(node);
@@ -126,7 +152,10 @@ it("keeps a running install accessible with no questions, shows a spinner withou
   const unregister = registerSettingsJump(jump);
   try {
     act(() => root.render(<SidebarStatusRows />));
-    await expect.element(page.getByRole("button", { name: "Questions" })).not.toBeInTheDocument();
+    // Installing restarts the Host, so nothing in the sidebar row itself decides anything.
+    await expect.element(page.getByRole("button", { name: "View status" })).not.toBeInTheDocument();
+    await expect.element(page.getByRole("button", { name: "Install now" })).not.toBeInTheDocument();
+    await openUpdate("progress");
     expect(node.querySelector('[data-testid="global-installation-update-rule"]')).toBeNull();
     expect(
       node.querySelector('[data-testid="global-installation-update-progress"]'),
@@ -143,9 +172,12 @@ it("keeps a running install accessible with no questions, shows a spinner withou
       focus: true,
     });
     unregister();
+    // Going to Settings closes the full view, so each further press opens it from the row again.
+    await openUpdate("progress");
     await status.click();
     expect(mocks.push).toHaveBeenCalledWith("/settings/system?setting=maintenance.updates.status");
     expect(mocks.confirm).not.toHaveBeenCalled();
+    await openUpdate("progress");
     await page.getByRole("button", { name: "Install now" }).click();
     expect(mocks.confirm).toHaveBeenCalledOnce();
     expect(mocks.decide).not.toHaveBeenCalled();
@@ -176,6 +208,7 @@ it("keeps View status and Dismiss usable without a spinner on failed automatic u
   const unregister = registerSettingsJump(jump);
   try {
     act(() => root.render(<SidebarStatusRows />));
+    await openUpdate("notice");
     expect(node.querySelector('[data-testid="global-installation-update-notice"]')).not.toBeNull();
     expect(node.querySelector('[data-testid="global-installation-update-rule"]')).toBeNull();
     expect(node.querySelector('[data-testid="global-installation-update-spinner"]')).toBeNull();
@@ -192,6 +225,8 @@ it("keeps View status and Dismiss usable without a spinner on failed automatic u
       focus: true,
     });
 
+    // Going to Settings closed the full view; the notice is still listed, so open it again.
+    await openUpdate("notice");
     await dismiss.click();
     expect(mocks.decide).toHaveBeenCalledWith({
       upgrade: mocks.upgrade,
@@ -223,6 +258,7 @@ it("keeps View status and all pending upgrade decisions accessible in a narrow s
   const root = createRoot(node);
   try {
     act(() => root.render(<SidebarStatusRows />));
+    await openUpdate("question");
     const card = node.querySelector<HTMLElement>(
       '[data-testid="global-installation-update-question"]',
     );
@@ -256,6 +292,7 @@ it("confirms cancellation and legacy container deferral separately in a narrow s
   const root = createRoot(node);
   try {
     act(() => root.render(<SidebarStatusRows />));
+    await openUpdate("progress");
     const cancel = page.getByRole("button", { name: "Cancel remaining steps" });
     const defer = page.getByRole("button", { name: "Defer legacy container update" });
     await cancel.click();
@@ -288,6 +325,7 @@ it("offers Cancel install on a running install only when the coordinator support
   const cancel = page.getByRole("button", { name: "Cancel install" });
   try {
     act(() => root.render(<SidebarStatusRows />));
+    await openUpdate("progress");
     await expect.element(page.getByRole("button", { name: "View status" })).toBeVisible();
     await expect.element(cancel).not.toBeInTheDocument();
     await expect

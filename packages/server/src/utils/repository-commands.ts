@@ -27,7 +27,7 @@ export class RepositoryCommandsDisabledError extends Error {
 
   constructor(what: string) {
     super(
-      `${what} comes from the repository's paseo.json, and this installation does not run repository commands (${REPOSITORY_COMMANDS_ENV}=off).`,
+      `${what} comes from the repository's vorteo.json or paseo.json, and this installation does not run repository commands (${REPOSITORY_COMMANDS_ENV}=off).`,
     );
     this.name = "RepositoryCommandsDisabledError";
     this.what = what;

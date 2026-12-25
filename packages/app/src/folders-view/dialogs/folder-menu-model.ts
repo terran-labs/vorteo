@@ -21,8 +21,8 @@ export type FolderMenuItemId =
   | "clear-place"
   | "remove";
 
-/** A menu entry: one of the folder's own items, or the block of its Space's own actions. */
-export type FolderMenuEntry = FolderMenuItemId | "space";
+/** A menu entry: one of the folder's items, or the block of its Space's or Project's own actions. */
+export type FolderMenuEntry = FolderMenuItemId | "own-actions";
 
 interface FolderMenuInput {
   pinned: boolean;
@@ -35,8 +35,8 @@ interface FolderMenuInput {
   collapsed?: boolean;
   /** The folder is a Project's own folder whose settings can open, as today's project row offers. */
   projectSettings?: boolean;
-  /** The folder is a Space's folder and the sidebar still lists that Space. */
-  space?: boolean;
+  /** The folder stands for a Space or a Project that the sidebar still lists. */
+  ownActions?: boolean;
 }
 
 export function folderMenuItems(input: FolderMenuInput): FolderMenuEntry[] {
@@ -48,7 +48,7 @@ export function folderMenuItems(input: FolderMenuInput): FolderMenuEntry[] {
   if (input.hasPlace) items.push("folder-settings");
   items.push("rename", "move", input.pinned ? "unpin" : "pin", "set-place");
   if (input.hasPlace) items.push("clear-place");
-  if (input.space) items.push("space");
+  if (input.ownActions) items.push("own-actions");
   items.push("remove");
   return items;
 }
@@ -125,4 +125,56 @@ export function placeOptions(
   const options = directories.map(placeOption);
   if (current === null || options.some((option) => option.id === placeKey(current))) return options;
   return [placeOption({ ...current, label: current.path }), ...options];
+}
+
+/** One choice in the preferred place dialog. */
+export interface PlaceField {
+  id: string;
+  /** The machine it is for; null when one place stands for every machine. */
+  serverId: string | null;
+  label: string;
+  stored: FolderPlace | null;
+}
+
+/**
+ * The dialog's fields: one for each machine the app knows, and for each other machine the folder
+ * has a directory on, so that one can be cleared. A Host that keeps a single place gets one field.
+ */
+export function placeFields(input: {
+  hosts: readonly { serverId: string; label: string }[];
+  places: readonly FolderPlace[];
+  perMachine: boolean;
+}): PlaceField[] {
+  const { hosts, places, perMachine } = input;
+  if (!perMachine) return [{ id: "any", serverId: null, label: "", stored: places[0] ?? null }];
+  const known = new Set(hosts.map((host) => host.serverId));
+  const machines = [
+    ...hosts.map(({ serverId, label }) => ({ serverId, label })),
+    ...places
+      .filter((place) => !known.has(place.serverId))
+      .map(({ serverId }) => ({ serverId, label: serverId })),
+  ];
+  return machines.map(({ serverId, label }) => ({
+    id: serverId,
+    serverId,
+    label,
+    stored: places.find((place) => place.serverId === serverId) ?? null,
+  }));
+}
+
+/** What the choices change, by machine: a path to store there, or null to clear it. */
+export function changedPlaces(
+  fields: readonly PlaceField[],
+  chosen: Readonly<Record<string, FolderPlace | null>>,
+): Record<string, string | null> {
+  const changes: Record<string, string | null> = {};
+  for (const field of fields) {
+    const place = Object.hasOwn(chosen, field.id) ? chosen[field.id]! : field.stored;
+    if (place === null) {
+      if (field.stored) changes[field.stored.serverId] = null;
+    } else if (field.stored === null || placeKey(place) !== placeKey(field.stored)) {
+      changes[place.serverId] = place.path;
+    }
+  }
+  return changes;
 }

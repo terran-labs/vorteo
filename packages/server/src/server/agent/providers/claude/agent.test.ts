@@ -7,7 +7,7 @@ import nodeOs from "node:os";
 import * as path from "node:path";
 import { promisify } from "node:util";
 import pino from "pino";
-import { afterEach, describe, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { PermissionResult, SDKMessage, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 
 import { createTestLogger } from "../../../../test-utils/test-logger.js";
@@ -32,7 +32,11 @@ import {
   AUTO_ANSWER_WINDOW_LIMIT,
   type AutoAnswerSetting,
 } from "./auto-answer.js";
-import { indexDiscoveredClaudeModels, resetClaudeDiscoveryCache } from "./discovery-cache.js";
+import {
+  indexDiscoveredClaudeModels,
+  recordObservedClaudeContextWindow,
+  resetClaudeDiscoveryCache,
+} from "./discovery-cache.js";
 import { createImportDescriptorScheduler } from "./import-descriptor-scheduler.js";
 import { claudeMemoryPoolDirectory } from "./memory-pool.js";
 import { projectTimelineRows } from "../../timeline-projection.js";
@@ -3384,6 +3388,11 @@ describe("ClaudeAgentClient.listImportableSessions", () => {
 });
 
 describe("ClaudeAgentSession context window usage", () => {
+  // Live usage shows a limit only for a window this daemon has already observed.
+  beforeEach(() => {
+    recordObservedClaudeContextWindow("claude-sonnet-4-6", 200_000);
+  });
+
   const logger = createTestLogger();
 
   interface QueryFactoryForTurnsOptions {
