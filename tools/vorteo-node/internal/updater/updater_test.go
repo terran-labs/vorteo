@@ -215,4 +215,12 @@ func TestUpdateIsNotInstalledWhenItRefusesTheNodesOwnLog(t *testing.T) {
 	if _, err := mgr.StageFromManifest(context.Background(), manifest, "test/test"); err != nil {
 		t.Fatalf("a version that accepts the log was refused: %v", err)
 	}
+
+	write("audit/events.jsonl", "refused")
+	if err := os.Remove(filepath.Join(state, "audit", "head.json")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.StageFromManifest(context.Background(), manifest, "test/test"); err == nil {
+		t.Fatal("a log without its checkpoint was not checked")
+	}
 }
