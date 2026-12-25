@@ -18,6 +18,8 @@ import {
   SheetHeaderView,
   type SheetHeader,
 } from "@/components/adaptive-modal-sheet";
+import { useIsInsideFullScreenSheet } from "@/components/ui/bottom-sheet-scope";
+import { useFullScreenSheetFrame } from "@/components/ui/isolated-bottom-sheet-modal";
 import type { PanelIconProps } from "@/panels/panel-registry";
 import { getPanelRegistration } from "@/panels/panel-registry";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
@@ -61,8 +63,9 @@ interface SheetPaneExit {
 const SheetPaneExitContext = createContext<SheetPaneExit | null>(null);
 
 /**
- * A tab shown in a sheet: its header (icon, title, Back, Open as tab, Close), which drags the
- * sheet, over its pane. Every sheet container renders this; only the container differs.
+ * A tab shown in a sheet: its header (icon, title, Back, Open as tab, Close), which drags a sheet
+ * that is not full screen, over its pane. Every sheet container renders this; only the container
+ * differs.
  */
 export function SheetPane({ sheet, onClose, onBack, opener = null, isTop }: SheetPaneProps) {
   const { t } = useTranslation();
@@ -119,6 +122,8 @@ export function SheetPane({ sheet, onClose, onBack, opener = null, isTop }: Shee
     [buildContent, onClose, tabDescriptor],
   );
   const exit = useMemo<SheetPaneExit>(() => ({ close: onClose, opener }), [onClose, opener]);
+  // On this view, not a wrapper: a theme change must not remount the pane and drop its edits.
+  const frame = useFullScreenSheetFrame({ enabled: useIsInsideFullScreenSheet() });
   const isPaneFocused = isTop && host.isWorkspaceFocused;
   useViewedSheetAgent({
     sourceId: `${workspaceKey}:sheet:${tab.tabId}`,
@@ -128,7 +133,7 @@ export function SheetPane({ sheet, onClose, onBack, opener = null, isTop }: Shee
 
   return (
     <SheetPaneExitContext.Provider value={exit}>
-      <View style={styles.pane}>
+      <View ref={frame.ref} style={[styles.pane, frame.style]}>
         {/* The body scrolls on its own, so the header is where the sheet drags from. */}
         <SheetDragArea>
           <SheetHeaderView header={header} onClose={onClose} testID="sheet-tab-header" />

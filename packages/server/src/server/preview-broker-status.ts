@@ -27,6 +27,28 @@ export function previewBrokerIsStale(
   if (nowSeconds - status.publishedAt > STALE_AFTER_SECONDS) return true;
   return status.services.size > 0 && nowSeconds - status.lastVisitAt > STALE_AFTER_SECONDS;
 }
+
+/**
+ * How old the last published status may be and still say what the installed broker can do.
+ * This is not health: STALE_AFTER_SECONDS stays the rule for what the owner sees.
+ *
+ * What a broker supports changes only when its files are replaced, not when a run is late.
+ * One run may spend 40 seconds on requests and 20 on rechecks, overrun both by the check in
+ * progress, then wait 10 more, so a loaded Host passes 60 seconds while the broker works.
+ * Ten minutes is many such runs, and the same allowance the broker gives a loaded Host
+ * before it withdraws a route (PROBE_ONLY_SECONDS in https_broker.py).
+ *
+ * The gate exists so a retire is not queued for a broker that would reject it. A replaced
+ * broker that publishes overwrites this file on its first run, so the window matters only
+ * for one that publishes nothing and leaves its predecessor's file behind, or one that has
+ * stopped. Being wrong there is safe: a broker refuses an operation it does not know, and
+ * any request older than 120 seconds, with a failed receipt and no other effect, and
+ * without a receipt the daemon reports the retirement as unconfirmed.
+ */
+const STATUS_USABLE_SECONDS = 600;
+/** Reads of a file the broker may replace mid-read; each replacement is a whole run apart. */
+const STATUS_READ_ATTEMPTS = 3;
+
 const STOP_REASONS = new Set([
   "stopped",
   "exited",
@@ -87,20 +109,21 @@ export interface PreviewBrokerStatus {
   services: Map<string, PreviewBrokerService>;
 }
 
-export function previewBrokerSupportsRetire(
+/** "unknown" when no usable status says either way, which is not the same as "unsupported". */
+export type PreviewRetireSupport = "supported" | "unsupported" | "unknown";
+
+/** Whether the installed broker accepts `retire`, by its last status up to STATUS_USABLE_SECONDS old. */
+export function previewBrokerRetireSupport(
   status: PreviewBrokerStatus | null | undefined,
   nowSeconds = Date.now() / 1000,
-): boolean {
-  if (!status || !status.supportsRetire) return false;
-  return !previewBrokerIsStale(status, nowSeconds);
+): PreviewRetireSupport {
+  if (!status || nowSeconds - status.publishedAt > STATUS_USABLE_SECONDS) return "unknown";
+  return status.supportsRetire ? "supported" : "unsupported";
 }
 
-/**
- * Whether the most recently observed broker status positively advertises `retire` support
- * and is not stale. False whenever no status has been read yet or an older broker is running.
- */
+/** Whether the most recently read broker status positively advertises `retire` support. */
 export function cachedPreviewBrokerSupportsRetire(nowSeconds = Date.now() / 1000): boolean {
-  return previewBrokerSupportsRetire(cached?.status, nowSeconds);
+  return previewBrokerRetireSupport(cached?.status, nowSeconds) === "supported";
 }
 
 export function previewServiceKey(workspaceId: string, service: string): string {
@@ -116,6 +139,11 @@ const inFlight = new Map<string, Promise<PreviewBrokerStatus | null>>();
  * callers share one read, and the file is read with readBoundedRegularFile, so a FIFO,
  * a link or an endless file planted in an agent-writable channel cannot block the
  * daemon's file system thread pool or grow its memory.
+ *
+ * The broker replaces the file on every run, and that read refuses a file replaced between
+ * its check and its open, which a stalled event loop makes likely. So a refused read is
+ * repeated, each time with every check, and if none succeeds the last status read from this
+ * file still stands until it is STATUS_USABLE_SECONDS old. It ages as usual meanwhile.
  */
 export function readPreviewBrokerStatus(
   file = join(PREVIEW_CHANNEL_DIRECTORY, "preview-status.json"),
@@ -123,8 +151,11 @@ export function readPreviewBrokerStatus(
   const pending = inFlight.get(file);
   if (pending) return pending;
   const read = (async () => {
-    const result = await readBoundedRegularFile(file, MAX_STATUS_BYTES);
-    if (!result) return null;
+    let result = await readBoundedRegularFile(file, MAX_STATUS_BYTES);
+    for (let attempt = 1; !result && attempt < STATUS_READ_ATTEMPTS; attempt += 1) {
+      result = await readBoundedRegularFile(file, MAX_STATUS_BYTES);
+    }
+    if (!result) return lastUsableStatus(file);
     if (cached?.file === file && cached.stamp === result.stamp) return cached.status;
     let status: PreviewBrokerStatus | null;
     try {
@@ -137,6 +168,12 @@ export function readPreviewBrokerStatus(
   })().finally(() => inFlight.delete(file));
   inFlight.set(file, read);
   return read;
+}
+
+function lastUsableStatus(file: string): PreviewBrokerStatus | null {
+  const status = cached?.file === file ? cached.status : null;
+  if (!status || Date.now() / 1000 - status.publishedAt > STATUS_USABLE_SECONDS) return null;
+  return status;
 }
 
 function parsePreviewBrokerStatus(json: unknown): PreviewBrokerStatus | null {

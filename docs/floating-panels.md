@@ -402,6 +402,14 @@ Below its tallest height a sheet holds its list: a finger drags the sheet, not t
 finger lifts, Gorhom's web scroll handler used to send the held list to its top, so a tap landed on
 another row. The patch keeps the list where the touch found it, as Gorhom does on native.
 
+`fullScreen` on `IsolatedBottomSheetModal` covers the whole phone screen: one height, no handle, no
+drag. Pass it `useFullScreenSheet()`, never a literal `true`: it is false on the Strata themes and
+in a narrow window whose own buttons sit in a top corner. `AdaptiveModalSheet` does all of this from
+`compactFullScreen`. A sheet built straight on `IsolatedBottomSheetModal` also shows its own Close
+button, keeps its content clear of the notch with `SheetVisibleFrame` or `useFullScreenSheetFrame`,
+and closes on Escape with `useFullScreenSheetEscape`. The backdrop is still mounted behind it but
+cannot be tapped.
+
 A sheet whose owner may veto the close (unsaved work) passes `enableDismissOnClose={false}`. Every
 close path then parks the sheet at index -1 with its content mounted; the owner hears
 `onChange(-1)`, runs its guard, and either snaps back to 0 or drops its state, which unmounts the

@@ -86,7 +86,10 @@ export function ProfileHandoffModal({
     !destinationServerId ||
     Boolean(connected && destinationProject && directory.trim() && canCreate);
   const canSubmit = !state.pending && contextReady && destinationReady;
-  const header = useMemo(() => ({ title: title ?? `Continue with ${name}` }), [title, name]);
+  const header = useMemo(
+    () => ({ title: title ?? `Continue with ${name}`, closeBusy: state.pending }),
+    [title, name, state.pending],
+  );
   const edit = useCallback((context: string) => dispatch({ type: "edit", context }), []);
   const close = useCallback(() => {
     if (!state.pending) onClose();
@@ -146,6 +149,7 @@ export function ProfileHandoffModal({
   );
   return (
     <AdaptiveModalSheet
+      compactFullScreen
       visible
       header={header}
       onClose={close}

@@ -12,6 +12,10 @@ import {
   type ContextBridge,
   useIsolatedBottomSheetVisibility,
 } from "@/components/ui/isolated-bottom-sheet-modal";
+import { useIsInsideFullScreenSheet } from "@/components/ui/bottom-sheet-scope";
+import { useFullScreenSheetEscape } from "@/components/ui/isolated-bottom-sheet-modal/use-full-screen-escape";
+import { useFullScreenSheet } from "@/components/ui/isolated-bottom-sheet-modal/use-full-screen-sheet";
+import { OverlayLayerProvider } from "@/lib/overlay-root";
 import type { ToolCallIconComponent } from "@/utils/tool-call-icon";
 import { ToolCallDetailsContent } from "./tool-call-details";
 
@@ -30,7 +34,12 @@ export interface ToolCallSheetData {
 interface ToolCallSheetContextValue {
   openToolCall: (data: ToolCallSheetData) => void;
   closeToolCall: () => void;
+  /** Whether tool-call sheets fill the phone screen. Read once here for every group in a thread. */
+  fullScreen: boolean;
 }
+
+/** Full screen, these sheets show their own surface up to the notch and clear the home indicator. */
+export const TOOL_CALL_SHEET_FRAME = { surface: "surface2", padBottom: true } as const;
 
 // ----- Context -----
 
@@ -81,6 +90,29 @@ export const ToolCallSheetModal = withUnistyles(IsolatedBottomSheetModal, (theme
   },
 }));
 
+/** The one close control of a tool-call sheet, finger-sized where the sheet fills the screen. */
+export function ToolCallSheetCloseButton({
+  onClose,
+  testID,
+}: {
+  onClose: () => void;
+  testID: string;
+}) {
+  const { t } = useTranslation();
+  const fullScreen = useIsInsideFullScreenSheet();
+  return (
+    <Pressable
+      onPress={onClose}
+      style={fullScreen ? styles.fullScreenCloseButton : styles.closeButton}
+      accessibilityRole="button"
+      accessibilityLabel={t("common.actions.close")}
+      testID={testID}
+    >
+      <ThemedCloseIcon size={20} />
+    </Pressable>
+  );
+}
+
 // ----- Provider Component -----
 
 interface ToolCallSheetProviderProps {
@@ -90,6 +122,7 @@ interface ToolCallSheetProviderProps {
 export function ToolCallSheetProvider({ children }: ToolCallSheetProviderProps) {
   const [sheetData, setSheetData] = React.useState<ToolCallSheetData | null>(null);
   const [isSheetOpen, setIsSheetOpen] = React.useState(false);
+  const fullScreen = useFullScreenSheet();
 
   const snapPoints = useMemo(() => ["60%", "95%"], []);
 
@@ -117,9 +150,10 @@ export function ToolCallSheetProvider({ children }: ToolCallSheetProviderProps) 
   }, [handleSheetDismiss]);
 
   const contextValue = useMemo(
-    () => ({ openToolCall, closeToolCall }),
-    [openToolCall, closeToolCall],
+    () => ({ openToolCall, closeToolCall, fullScreen }),
+    [openToolCall, closeToolCall, fullScreen],
   );
+  const layer = useFullScreenSheetEscape(fullScreen && isSheetOpen, closeToolCall);
 
   return (
     <ToolCallSheetContext.Provider value={contextValue}>
@@ -127,6 +161,7 @@ export function ToolCallSheetProvider({ children }: ToolCallSheetProviderProps) 
       <ToolCallSheetModal
         ref={bottomSheetRef}
         contextBridge={null}
+        fullScreen={fullScreen}
         snapPoints={snapPoints}
         index={0}
         enableDynamicSizing={false}
@@ -136,9 +171,11 @@ export function ToolCallSheetProvider({ children }: ToolCallSheetProviderProps) 
         enablePanDownToClose
       >
         {sheetData && (
-          <SheetVisibleFrame>
-            <ToolCallSheetContent data={sheetData} onClose={closeToolCall} />
-          </SheetVisibleFrame>
+          <OverlayLayerProvider layer={fullScreen ? layer : 0}>
+            <SheetVisibleFrame fullScreenFrame={TOOL_CALL_SHEET_FRAME}>
+              <ToolCallSheetContent data={sheetData} onClose={closeToolCall} />
+            </SheetVisibleFrame>
+          </OverlayLayerProvider>
         )}
       </ToolCallSheetModal>
     </ToolCallSheetContext.Provider>
@@ -153,7 +190,6 @@ interface ToolCallSheetContentProps {
 }
 
 function ToolCallSheetContent({ data, onClose }: ToolCallSheetContentProps) {
-  const { t } = useTranslation();
   const {
     toolName,
     displayName,
@@ -173,15 +209,7 @@ function ToolCallSheetContent({ data, onClose }: ToolCallSheetContentProps) {
             {displayName}
           </Text>
         </View>
-        <Pressable
-          onPress={onClose}
-          style={styles.closeButton}
-          accessibilityRole="button"
-          accessibilityLabel={t("common.actions.close")}
-          testID="tool-call-sheet-close"
-        >
-          <ThemedCloseIcon size={20} />
-        </Pressable>
+        <ToolCallSheetCloseButton onClose={onClose} testID="tool-call-sheet-close" />
       </View>
 
       {/* Content */}
@@ -228,6 +256,14 @@ const styles = StyleSheet.create((theme) => ({
   },
   closeButton: {
     padding: theme.spacing[2],
+  },
+  fullScreenCloseButton: {
+    width: 44,
+    height: 44,
+    alignItems: "center",
+    justifyContent: "center",
+    // Keeps the glyph where the smaller button had it.
+    marginRight: -theme.spacing[1],
   },
   content: {
     flex: 1,

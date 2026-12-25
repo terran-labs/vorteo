@@ -116,7 +116,10 @@ export function SkillSelectionSheet({
     onClose();
   }, [isSaving, onClose]);
 
-  const header = useMemo<SheetHeader>(() => ({ title: t("settings.host.skills.choose") }), [t]);
+  const header = useMemo<SheetHeader>(
+    () => ({ title: t("settings.host.skills.choose"), closeBusy: isSaving }),
+    [isSaving, t],
+  );
 
   const footer = useMemo(
     () => (
@@ -149,6 +152,7 @@ export function SkillSelectionSheet({
 
   return (
     <AdaptiveModalSheet
+      compactFullScreen
       header={header}
       visible={visible}
       onClose={handleDismiss}

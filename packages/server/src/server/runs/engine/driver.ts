@@ -1,5 +1,13 @@
 import type { GraphStep, SavedGraph } from "../graph/schema.js";
-import type { Move, MoveBody, RunStart, StepLink, Ticket, TroubleAnswer } from "../record/moves.js";
+import type {
+  Move,
+  MoveBody,
+  RunStart,
+  StepLink,
+  StoppedBy,
+  Ticket,
+  TroubleAnswer,
+} from "../record/moves.js";
 import type { RunRecord, RunRecordStore } from "../record/store.js";
 import {
   decide,
@@ -106,7 +114,8 @@ export interface RunDriver {
   answer(runId: string, place: string, answer: TroubleAnswer): Promise<AnswerVerdict>;
   pause(runId: string): Promise<void>;
   resume(runId: string): Promise<void>;
-  stop(runId: string): Promise<void>;
+  /** `by` is left out when no one pressed Stop and Vorteo itself gives the run up. */
+  stop(runId: string, by?: StoppedBy): Promise<void>;
   /** The run no longer holds its lock: its steps are stopped and it ends. */
   loseClaim(runId: string): Promise<void>;
   /** After a restart: makes again every effect whose move is in the record, then carries on. */
@@ -203,7 +212,7 @@ function messageOf(error: unknown): string {
 }
 
 /** The questions still open: asked, with no answer written after them at that place. */
-function openQuestions(moves: Move[]): Extract<Move, { move: "asked-you" }>[] {
+export function openQuestions(moves: Move[]): Extract<Move, { move: "asked-you" }>[] {
   const open = new Map<string, Extract<Move, { move: "asked-you" }>>();
   for (const move of moves) {
     if (move.move === "asked-you") open.set(move.place, move);
@@ -650,11 +659,11 @@ export function createRunDriver({
       );
       if (resumed) follow(runId);
     },
-    async stop(runId) {
+    async stop(runId, by) {
       await inTurn(runId, () =>
         appendWhen(
           runId,
-          { move: "stop-pressed" },
+          by ? { move: "stop-pressed", by } : { move: "stop-pressed" },
           (record, decision) =>
             decision.ended === null && !record.moves.some((move) => move.move === "stop-pressed"),
         ),

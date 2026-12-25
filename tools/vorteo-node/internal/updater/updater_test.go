@@ -4,12 +4,15 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -156,5 +159,68 @@ func TestUpdaterChannelDowngradeURLAndSizeGuards(t *testing.T) {
 		Version: "../escape",
 	}, priv); err == nil {
 		t.Fatal("expected invalid version string to be rejected")
+	}
+}
+
+// Neither version could open the log, so a rollback did not bring the Node back.
+func TestUpdateIsNotInstalledWhenItRefusesTheNodesOwnLog(t *testing.T) {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	program := []byte("#!/bin/sh\n[ \"$1 $2\" = 'audit verify' ] || exit 9\n! grep -q refused \"$6\"\n")
+	sum := sha256.Sum256(program)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(program) }))
+	defer srv.Close()
+	manifest, err := updater.SignManifest(updater.ManifestPayload{
+		Channel: "beta", Version: "26.12.15-beta.2", WireVersion: 1, PublishedAt: 1,
+		Artifacts: map[string]updater.Artifact{"test/test": {URL: srv.URL, SHA256: hex.EncodeToString(sum[:]), Size: int64(len(program))}},
+	}, priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	state := t.TempDir()
+	write := func(name, text string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(state, name), []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Mkdir(filepath.Join(state, "audit"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	write("node.crt", "")
+	write("audit/head.json", "")
+	write("audit/events.jsonl", "refused")
+	current := filepath.Join(state, "current")
+	if err := os.Symlink("old", current); err != nil {
+		t.Fatal(err)
+	}
+	restarts := 0
+	mgr := &updater.Manager{
+		ReleasesDir: filepath.Join(state, "releases"), CurrentLink: current, PrevLink: filepath.Join(state, "previous"),
+		PubKey: pub, HTTPClient: srv.Client(), RestartFn: func() error { restarts++; return nil },
+	}
+
+	_, err = mgr.ApplyFromManifest(context.Background(), manifest, "test/test")
+	if err == nil || !strings.Contains(err.Error(), "does not accept this node's audit log") {
+		t.Fatalf("err = %v", err)
+	}
+	if target, _ := os.Readlink(current); target != "old" || restarts != 0 {
+		t.Fatalf("current = %q after %d restarts, want the running version untouched", target, restarts)
+	}
+
+	write("audit/events.jsonl", "accepted")
+	if _, err := mgr.StageFromManifest(context.Background(), manifest, "test/test"); err != nil {
+		t.Fatalf("a version that accepts the log was refused: %v", err)
+	}
+
+	write("audit/events.jsonl", "refused")
+	if err := os.Remove(filepath.Join(state, "audit", "head.json")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.StageFromManifest(context.Background(), manifest, "test/test"); err == nil {
+		t.Fatal("a log without its checkpoint was not checked")
 	}
 }

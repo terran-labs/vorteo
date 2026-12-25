@@ -3,6 +3,7 @@ import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { shallow } from "zustand/shallow";
 import { useStoreWithEqualityFn } from "zustand/traditional";
+import { TaskCardIcon } from "@/agent-stream/task-card-icon";
 import { useIsDockedChrome } from "@/appearance/shape";
 import { SegmentedControl, type SegmentedControlOption } from "@/components/ui/segmented-control";
 import { selectPendingArchiveAgentIds, usePendingArchiveState } from "@/hooks/use-archive-agent";
@@ -21,6 +22,7 @@ import { useSidebarModel } from "./sidebar-model";
 import { SIDEBAR_COUNTS_WIDTH, useSidebarWidth } from "./sidebar-width";
 
 export const THREAD_SECTION_HEADING_ID = "thread-section-heading";
+const HEADING_ICON = <TaskCardIcon kind="messages" size={14} calm />;
 
 /** The lists' full names, for where the choice stands without its heading. */
 export const THREAD_SECTION_TITLES: Record<ThreadSection, string> = {
@@ -109,8 +111,8 @@ function useThreadSectionOptions(): SegmentedControlOption<ThreadSection>[] {
 
 /**
  * The one heading above the threads: a choice between the active ones and all of them, whose list
- * follows. The word in front gives way first where the sidebar, or a large text size, leaves no
- * room for both: it wraps to a second line that the row's height cuts off.
+ * follows. The icon and word in front give way first where the sidebar, or a large text size,
+ * leaves no room for both: they wrap to a second line that the row's height cuts off.
  */
 export function ThreadSectionHeading() {
   const open = useOpenThreadSection();
@@ -133,7 +135,8 @@ export function ThreadSectionHeading() {
         />
       </View>
       {/* The choice already carries this name. */}
-      <View style={cell} aria-hidden>
+      <View style={[cell, styles.name]} aria-hidden>
+        {HEADING_ICON}
         <Text style={styles.title}>Threads</Text>
       </View>
     </View>
@@ -155,7 +158,7 @@ export function StickyThreadSectionHeading() {
 }
 
 const styles = StyleSheet.create((theme) => ({
-  // Reversed, so the choice is laid out first and the word is what wraps away.
+  // Reversed, so the choice is laid out first and the name is what wraps away.
   heading: {
     flexDirection: "row-reverse",
     flexWrap: "wrap",
@@ -169,7 +172,8 @@ const styles = StyleSheet.create((theme) => ({
   headingTouch: { height: 44 },
   cell: { height: 36, justifyContent: "center" },
   cellTouch: { height: 44, justifyContent: "center" },
-  // As the headings of the sections above it.
+  // As the headings of the sections above it: the same icon column, gap and calm title.
+  name: { flexDirection: "row", alignItems: "center", gap: theme.spacing[2] },
   title: {
     color: theme.colors.foregroundExtraMuted,
     fontSize: theme.fontSize.base,

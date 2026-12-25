@@ -123,7 +123,9 @@ app.json
 # Heap snapshots dumped by --heapsnapshot-near-heap-limit; keep them for debugging.
 *.heapsnapshot
 
-# Machine-local script overrides merged over paseo.json; preview launch wrappers live here.
+# Machine-local script overrides merged over vorteo.json or paseo.json; preview launch wrappers
+# live here.
+vorteo.local.json
 paseo.local.json
 # Task preview artifacts and Vitest browser failure captures.
 /.runtime/

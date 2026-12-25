@@ -412,6 +412,7 @@ function DiagnosticSubSheet({
 
   return (
     <AdaptiveModalSheet
+      compactFullScreen
       header={header}
       visible={visible}
       onClose={onClose}
@@ -717,6 +718,7 @@ export function ProviderDiagnosticSheet({
   return (
     <>
       <AdaptiveModalSheet
+        compactFullScreen
         header={sheetHeader}
         visible={visible}
         onClose={onClose}

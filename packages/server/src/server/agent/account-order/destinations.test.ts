@@ -4,6 +4,7 @@ import type { ProviderOverride } from "@getpaseo/protocol/provider-config";
 import type { StoredAgentRecord } from "../agent-storage.js";
 import { hasAccountOrderCandidate, type AccountOrderTurnOptions } from "./owner-send.js";
 import { readSharedAccountOrder } from "./shared-order.js";
+import { KEPT_READING_DETAIL } from "../../../services/quota-fetcher/kept-reading.js";
 
 // The money boundary: with the thread's own account out, the mover picks the next account in the
 // order only when it is a Claude web sign-in on Anthropic's address with a measured Pro or Max
@@ -51,7 +52,11 @@ function options(destination: Destination): AccountOrderTurnOptions {
     status: "available" as const,
     planLabel: plan.planLabel ?? "Max 20x",
     fetchedAt: at(-1),
-    windows: [{ id: "weekly", label: "Weekly", remainingPct, resetsAt: at(20 * 60) }],
+    // Session and weekly both: a return needs every window a refusal could name in the reading.
+    windows: [
+      { id: "five_hour", label: "Session", remainingPct, resetsAt: at(20 * 60) },
+      { id: "weekly", label: "Weekly", remainingPct, resetsAt: at(20 * 60) },
+    ],
     details:
       plan.extraUsage === null
         ? []
@@ -92,6 +97,26 @@ describe("where a thread may move when its account is out", () => {
     expect(await hasAccountOrderCandidate(options({ binding: plain }), onHome)).toBe(true);
   });
 
+  // While checks fail, the usage reader hands out the last good reading with the time it was
+  // taken. The order moves on one up to half an hour old, and on an unmarked one only to five.
+  it.each([
+    ["a reading kept through a failed check, 20 minutes old", true, 20, true],
+    ["an ordinary reading that old", false, 20, false],
+    ["a kept reading past half an hour", true, 31, false],
+  ])("judges %s as room: %s", async (_name, kept, minutes, moves) => {
+    const order = options({ binding: plain });
+    const usage = order.readUsage()!;
+    const next = usage.providers.find(({ providerId }) => providerId === "claude-next")!;
+    next.fetchedAt = at(-minutes);
+    if (kept)
+      next.details = [
+        ...(next.details ?? []),
+        { id: KEPT_READING_DETAIL, label: "Updates", value: "kept" },
+      ];
+    order.readUsage = () => usage;
+    expect(await hasAccountOrderCandidate(order, onHome)).toBe(moves);
+  });
+
   it("moves to a Pro or Max account whose reading does not say whether extra usage is on", async () => {
     expect(
       await hasAccountOrderCandidate(options({ binding: plain, extraUsage: null }), onHome),
@@ -121,6 +146,56 @@ describe("where a thread may move when its account is out", () => {
     ["a plan other than Pro or Max", { binding: plain, planLabel: "Team" }],
   ])("never moves to %s", async (_name, destination) => {
     expect(await hasAccountOrderCandidate(options(destination), onHome)).toBe(false);
+  });
+});
+
+// A thread that left an account at its limit goes back before the recorded reset only on a
+// reading that proves the account recovered since (usage-limit/early-reset.ts): an owner's usage
+// reset, or a limit lifted early.
+describe("returning to an account the thread left earlier", () => {
+  /** On Home, refused at its limit; it left Next at `switchedAt`, whose recorded reset is ahead. */
+  const leftNext = (switchedAt: string) =>
+    ({
+      ...onHome,
+      config: {
+        model: MODEL,
+        usageLimitHold: { stoppedAt: at(-2), resetsAt: at(20 * 60), attempts: 0 },
+      },
+      profileSwitches: [
+        {
+          switchedAt,
+          accountOrderReturnAfter: at(120),
+          marker: {
+            reason: "auto",
+            from: { provider: "claude-next" },
+            to: { provider: "claude-home" },
+          },
+        },
+      ],
+    }) as unknown as StoredAgentRecord;
+
+  it.each([
+    ["goes back on a reading with room taken well after it left", at(-30), true, []],
+    [
+      "stays away while the reading is under ten minutes newer than its departure",
+      at(-5),
+      false,
+      [[{ account: "Next", reason: "left-earlier" }]],
+    ],
+    [
+      "stays away until the recorded reset when no reading is newer than its departure",
+      at(-0.5),
+      false,
+      [[{ account: "Next", reason: "left-earlier" }]],
+    ],
+  ])("%s", async (_name, switchedAt, moves, waits) => {
+    const order = options({ binding: plain });
+    const passedOver: unknown[] = [];
+    Object.assign(order.switchDependencies, {
+      logger: { info: (fields: { passedOver: unknown }) => passedOver.push(fields.passedOver) },
+    });
+    expect(await hasAccountOrderCandidate(order, leftNext(switchedAt))).toBe(moves);
+    expect(passedOver).toEqual(waits);
   });
 });
 

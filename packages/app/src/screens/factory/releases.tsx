@@ -544,7 +544,7 @@ function RecipeGrantConfirmation({
   const title = replacing
     ? t("projectFactory.releases.recipeGrant.rebaselineTitle")
     : t("projectFactory.releases.recipeGrant.enrollTitle");
-  const header = useMemo(() => ({ title }), [title]);
+  const header = useMemo(() => ({ title, closeBusy: approving }), [approving, title]);
   const footer = useMemo(
     () => (
       <ActionFooter>
@@ -564,6 +564,7 @@ function RecipeGrantConfirmation({
   );
   return (
     <AdaptiveModalSheet
+      compactFullScreen
       visible={preview !== null}
       onClose={onClose}
       header={header}

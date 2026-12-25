@@ -718,6 +718,9 @@ func cmdService(args []string) error {
 	return err
 }
 
+// cmdAudit is a fixed contract. Nodes already in use run `audit verify --cert --log --checkpoint` on
+// a downloaded version and install it only if it exits 0, so renaming the command or a flag, or
+// failing on a log that a Node can open, stops every one of them from updating.
 func cmdAudit(args []string) error {
 	if len(args) < 1 || args[0] != "verify" {
 		return errors.New("usage: vorteo-node audit verify --cert <node.crt> --log <events.jsonl> [--checkpoint <head.json>]")

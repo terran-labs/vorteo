@@ -7,11 +7,22 @@ import {
   DaemonInstanceError,
 } from "@getpaseo/server/daemon-control";
 import { readPersistedConfig, resolveConfigFromPersisted } from "@getpaseo/server/configuration";
-import { connectToDaemon, buildDaemonConnectionCommandError } from "../../utils/client.js";
+import {
+  connectToDaemon,
+  buildDaemonConnectionCommandError,
+  resolveClientPaseoHome,
+  resolveDaemonCredential,
+} from "../../utils/client.js";
 import { withOutput, toCommandError, type CommandOptions } from "../../output/index.js";
 import { addJsonAndDaemonHostOptions } from "../../utils/command-options.js";
 import { describeDaemonTarget, type DaemonTarget } from "../../utils/daemon-target.js";
 import type { ServerInfoStatusPayload } from "@getpaseo/protocol/messages";
+
+const STATUS_CONNECT_TIMEOUT_MS = 1_500;
+// A connection that sends a credential waits for the daemon to check it, and the password check
+// is a deliberately slow hash. That is the likely, not proven, cause of a running daemon being
+// reported unreachable on a busy machine, so these connections get longer.
+const STATUS_CREDENTIAL_CONNECT_TIMEOUT_MS = 5_000;
 
 export function daemonStatusCommand(): Command {
   return addJsonAndDaemonHostOptions(
@@ -59,7 +70,11 @@ async function probeDaemonStatus(
   let live: Record<string, unknown> = {};
   let client: Awaited<ReturnType<typeof connectToDaemon>> | undefined;
   try {
-    client = await connectToDaemon({ target, instance: instance ?? undefined, timeout: 1_500 });
+    client = await connectToDaemon({
+      target,
+      instance: instance ?? undefined,
+      timeout: statusConnectTimeout(target, instance),
+    });
   } catch (error) {
     const failure = buildDaemonConnectionCommandError({ target, error });
     if (target.kind === "endpoint") throw failure;
@@ -113,11 +128,21 @@ async function probeDaemonStatus(
   return { ...live, connectedDaemon, note };
 }
 
+function statusConnectTimeout(
+  target: DaemonTarget,
+  instance: Awaited<ReturnType<typeof readDaemonInstance>>,
+): number {
+  const host = target.kind === "endpoint" ? target.host : instance?.listen;
+  return host && resolveDaemonCredential(host, resolveClientPaseoHome(target))
+    ? STATUS_CREDENTIAL_CONNECT_TIMEOUT_MS
+    : STATUS_CONNECT_TIMEOUT_MS;
+}
+
 function describeLiveDaemon(info: ServerInfoStatusPayload | null) {
   return {
     serverId: info?.serverId,
     daemonVersion: info?.version,
-    // Lets tools such as the preview helper detect paseo.local.json support.
+    // Lets tools such as the preview helper detect vorteo.local.json and paseo.local.json support.
     localProjectConfig: info?.features?.localProjectConfig === true,
   };
 }

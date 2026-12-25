@@ -555,15 +555,26 @@ export function createInstallationSettings(
         const assertCurrent = () =>
           assertReady(environment.kind === "host" ? "host" : "container-daemon");
         assertCurrent();
+        const failed: string[] = [];
         for (const definition of definitions) {
-          await prepareProviderAccountDefinition(
-            client,
-            environment.serverId,
-            environment.kind,
-            definition,
-            assertCurrent,
-          );
+          try {
+            await prepareProviderAccountDefinition(
+              client,
+              environment.serverId,
+              environment.kind,
+              definition,
+              assertCurrent,
+            );
+          } catch (error) {
+            // A lost connection or an environment that is no longer ready stops the pass, so
+            // a dead daemon costs one timeout, not one per account. Otherwise one account
+            // that cannot be prepared is named and never stops the others.
+            if (client.isConnected === false) throw error;
+            assertCurrent();
+            failed.push(definition.id);
+          }
         }
+        return failed.length ? failed : undefined;
       } finally {
         await client.close();
       }

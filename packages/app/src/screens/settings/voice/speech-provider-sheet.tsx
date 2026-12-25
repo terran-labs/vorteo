@@ -132,6 +132,7 @@ export function SpeechProviderSheet({
 
   return (
     <AdaptiveModalSheet
+      compactFullScreen
       header={header}
       visible={visible}
       onClose={onClose}

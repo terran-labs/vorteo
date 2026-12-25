@@ -8,7 +8,11 @@ import type { WorkItem } from "./work-item.js";
  * means the claim is lost, and never means it is held.
  */
 export interface WorkClaims {
-  /** Called again with the same generation, it returns the claim it already took. */
+  /**
+   * Called again with the same generation, it returns the claim it already took. Like `renew`, it
+   * answers "taken" or "held" only for a claim that was written during the call, to last for
+   * `CLAIM_TTL_MS`. The holder counts that time from the call and not from the claim's date.
+   */
   take(item: WorkItem, generation: string): Promise<TakeVerdict>;
   renew(item: WorkItem, generation: string): Promise<HoldVerdict>;
   /** Reads the claim now, from where every Host sees it. */

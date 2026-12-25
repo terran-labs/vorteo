@@ -28,6 +28,8 @@ All of it is under `packages/server/src/server/runs/`.
 | Daemon adapters          | `daemon/thread-host.ts`, `daemon/question-host.ts` | The two ports' view of the daemon's threads and questions                                    |
 | Agent tools              | `daemon/tools.ts`                                  | `save_graph`, `start_graph_run`, `get_graph_run`, `stop_graph_run` and `finish_step`         |
 | Locks                    | `locks/`                                           | The claim on a work item, shared with Lean Factory. No run uses it yet: see [Locks](#locks)  |
+| Run view                 | `view/run-view.ts`                                 | Works out what an app shows of a run from its graph and record                               |
+| Run changes              | `view/run-feed.ts`                                 | Tells apps that a run changed, once for the moves of one moment                              |
 | Opening                  | `daemon/open.ts`                                   | Builds all of the above for the daemon, or nothing when the setting is off                   |
 
 ## How a run works
@@ -70,10 +72,72 @@ A run never stores where it stands. `decide(graph, moves)` walks the graph again
 - **A run names the graph version it runs.** Saved graphs are shared by every thread on the Host, so "the latest" could be one another thread saved a moment ago.
 - **These checks trust the thread id a tool call declares**, as every Vorteo agent tool does today. An agent that lied about its id could act as another thread here as elsewhere.
 - **A thread finishes only its own step.** The run and ticket come from the thread's labels, which only the daemon sets, and the record must agree once it knows the thread.
-- **Only the thread that started a run can stop it.** That thread, and the threads doing its steps, can look at it.
+- **Among threads, only the one that started a run can stop it.** That thread, and the threads doing its steps, can look at it. You can stop any run from the app. The record keeps who pressed Stop.
 - **What could not be made is made again**, after five seconds, then at longer waits, five times in a row. Once it is made, the next failure starts from five seconds again. A stop that failed after a step ran out of time is made again the same way. A question that could not be asked would otherwise leave a run waiting for an answer nobody was asked for.
 - **After a daemon start, `recover` carries on every run that has not ended.** A run that ended within the last day is closed again, in case the daemon stopped before it finished closing. Damaged runs are reported, not passed over.
 - **Before a shutdown, `close` stops the ports watching.** A thread that closes because the daemon is stopping is not a failed step.
+
+## What an app can see
+
+A run is shown from its graph and its record, worked out each time with the walk `decide` uses. Nothing is stored for it, and nothing is decided from it.
+
+- **Only your own app may ask.** That is a browser or mobile app signed in with the Host's password, on any network and through the relay. Everything else is refused, and is not told that the Host has graph runs: the command-line tool, a connection on the Host's local credential (which the desktop app uses for a daemon it manages), a service, a plugin, a connection passed on by another Host, and every connection to a daemon without a password. Threads use their own `get_graph_run`.
+- **Settling a run's question takes the same connection as Stop**, because an answer can stop the run and the record says you decided. This covers answering and deleting it. Other questions are answered as before.
+- **`graph.run.list.request`** returns the newest runs first, 100 unless asked for another number and never more than 200. Runs cannot be archived yet, so every run counts. A damaged run is listed as damaged, with what is wrong.
+- **`graph.run.get.request`** returns one run with its items in the order they are drawn. Each item names the group that holds it, so the shapes come through as a tree: the path a Choose took, which try a Repeat is on, the sides of a Together and the entries of a For each.
+- **`graph.run.changed`** carries the new summary of a run to apps that asked for the event. An app with a run open asks for that run again.
+- **`graph.run.stop.request`** is your act. A connection that is not your own app is refused with `owner_only` before anything about the run is said. It calls the same service as the thread's Stop.
+- **Waiting for room and the open question's id come from the ports**, because the record holds neither. After a restart a step says "at work" until its port has looked again.
+- **What a step said is cut to its last 4,000 characters.**
+- **Only the spending limit is known.** Nothing adds up what a run used, so no use is shown.
+
+### Saved graphs
+
+An app lists, checks and saves graphs with requests of their own. They need `features.savedGraphs`, which the daemon advertises whenever it advertises `features.graphRuns`. Every one of them is answered only for a connection that may see graph runs: your own app, signed in with the Host's password. Any other gets the code `owner_only`, is not told of the capability and does not hear the event.
+
+- **`graph.list.request`** returns the newest version of every graph, with its name and when it was saved. "When saved" is the time of its file. A graph that cannot be read is listed as damaged and does not spoil the list. Its version is 0 when not even its versions can be read, for example because a link stands in place of its directory.
+- **`graph.get.request`** returns one version, or the newest, and the numbers of all versions.
+- **`graph.check.request`** checks a draft as a save would and saves nothing.
+- **`graph.save.request`** saves a draft as the next version when every check passes. It names the version the draft was started from, and is refused with `newer_version` when a later one exists, so nobody's change is lost. A version this Host never had is refused with `refused`. The agent tool `save_graph` has no such guard.
+- **`graph.get_statistics.request`** counts how the runs of a graph have gone, in every version, from their records each time.
+- **`graph.changed`** tells apps that asked for the event about every new version, whoever saved it.
+
+A graph and a draft travel as plain JSON. The format is `graphSchema` in `packages/protocol/src/saved-graph.ts`, and the app and the daemon both read graphs with it. A typed draft would be refused by the app's own validator before the daemon could say what is wrong.
+
+**A graph has a largest size**: 200,000 characters of JSON and 64 levels of nesting, where a Repeat is two levels and a Choose four. The format, the save checks and a run all follow the items down, and a deeper graph would overflow them. A larger draft is refused with one `format` problem about the graph itself, and a larger file counts as damaged. `whyGraphTooLarge` beside the format decides it, and an app can ask it before it sends a draft.
+
+**A save is all or nothing.** Saves run one at a time across all graphs, because the checks read the graphs a draft calls. A version is written in full under another name and then given its own, so a full disk or a crash leaves no version behind and the save can be made again.
+
+**A graph called from many steps is checked once** for each chain of graphs that leads to it. Its problems are told at the first of those steps.
+
+**Problems have one shape**: the `rule` that failed, a `reason`, and the `place`. The place is written as in a run's record, `1.p:0.2` for item 2 of path 0 of item 1, and is null for the graph itself. A draft has no entries, so an item in a For each is `3.0` and not `3.e:0.0`. A problem with the format has the rule `format` and names the `field`. Those come alone, because the save checks need a graph that can be read. A problem inside a graph that a step calls is placed at that step, with the other graph named in `inGraph`.
+
+**What the statistics cannot say**, because the record does not hold it:
+
+- How long a step really worked. Its time runs from when it began until it finished, by the clock, so a pause and a daemon that was down both count. The wait for room before it began does not.
+- Which questions a step's thread asked by itself. Only your own steps and questions about trouble are counted.
+- What a run spent.
+- Which of two steps with the same name is which. They are counted together.
+- To which graph a run belongs when its `run.json` is damaged. It is left out of every count.
+- Anything about a run with a time that cannot be read. It is counted as damaged.
+
+### In the app
+
+A run is a row in the sidebar's one tree, under the thread that started it, and the threads doing its steps are rows under the run. `packages/app/src/folders-view/state/folder-view-runs.ts` places them; nesting, folds, counts and the most urgent state are the tree's own. The row's menu holds Stop and nothing else.
+
+- **Opening the row shows the run on a page of its own**, `/h/[serverId]/run/[runId]`, and not in a workspace tab. A run belongs to no single workspace, and an older app refuses a saved tab layout that holds a kind of tab it does not know.
+- **The page draws the steps from top to bottom**, with the four shapes as nested groups. A thread's step opens that thread, your step opens its question, and a check command shows the output it kept.
+- **A run that failed or is damaged shows "Failed" in the sidebar until you open it** on that device. Runs cannot be archived, so it would otherwise mark its folder for good.
+- **A run whose starting thread is not in the sidebar stands on its own** while it is going or damaged, and leaves the sidebar once it has ended.
+- **A run that is going, or that went wrong and was not looked at, is never folded away.** It does not go behind the "Done" line or the line that shows more of a group, and it does not count towards that group's limit. The choices above a long list still narrow it, as they do for threads. A run that ended well or was stopped folds behind "Done" like a thread.
+- **A run and the thread doing its step count as one** in the numbers on the starting thread. A question a step's thread asks counts there too.
+- **Archive on the "Done" line leaves runs and the threads under them alone.** The "Done" line under a run has no Archive. Archiving the starting thread still covers those threads.
+
+The app's part is `packages/app/src/graph-runs/`.
+
+### Where it lives
+
+The session part is `packages/server/src/server/session/graph-runs/graph-run-session.ts`, and the messages are in `packages/protocol/src/graph-runs.ts`. Everything is gated on `features.graphRuns`, which the daemon advertises only while the setting is on.
 
 ## The record on disk
 
@@ -124,7 +188,7 @@ Also unverified: creating, briefing, stopping and watching a real thread; whethe
 
 ## The setting
 
-`daemon.graphRuns` in the Host's configuration file. Absent or `false` means off. It is read at startup, has no switch in the app and is not advertised to clients.
+`daemon.graphRuns` in the Host's configuration file. Absent or `false` means off. It is read at startup and has no switch in the app. While it is on, the daemon advertises `features.graphRuns`; an app that does not see it shows nothing about runs.
 
 - **Remove the key before installing an older daemon.** The daemon's configuration refuses keys it does not know, so a daemon from before this setting may not start with it present. Not tested; check it before the first rollback plan that depends on it.
 
@@ -136,6 +200,7 @@ Also unverified: creating, briefing, stopping and watching a real thread; whethe
 
 - **Expected files.** A run can carry the files it plans to change, given when it starts. A step done by a graph cannot, and a step cannot yet supply that list to a later one, so the save check for it is still missing. Nothing writes the list where another Host could read it.
 - **An older daemon cannot read a run that names a work item, or one that lost its claim.** A run that names none is stored exactly as before. The record's format refuses fields and moves it does not know, so such a run is reported as damaged after a rollback. No run can name a work item until a Host supplies claims.
+- **An older daemon reports a run you or a thread stopped as damaged.** Stop now records who pressed it, and the older format refuses the field. Nothing in it is started again. If the daemon was replaced after Stop was recorded and before the run's threads were stopped, the older daemon does not stop them either, so let every Stop finish before a rollback. A run stopped before this change reads as before.
 - **A step done by a graph names the graph without a version.** Which version an inner run uses is not decided. Settle it before graphs inside graphs are built.
 - **A For each entry is bound by name only.** No structured field reads it yet, so the save checks have nothing to verify.
 
@@ -172,10 +237,12 @@ All of it is under `packages/server/src/server/runs/locks/`, except the issue cl
 | -------------------------------------------- | ---------------------------------------------------------------------------------------------- |
 | `work-item.ts`                               | A work item is an issue or a named job. Gives each its ref                                     |
 | `claim-lock.ts`                              | Take, renew, release, take over, and push with the claim. Knows nothing about issues or jobs   |
-| `claim-signature.ts`                         | Signs a claim and checks a signature                                                           |
+| `claim-signature.ts`                         | Signs a claim, checks a signature, and reads the list of keys once for each claim              |
 | `git-refs.ts`                                | Claims as Git refs, and the one push that moves a claim and a branch together                  |
 | `job-claims.ts`                              | Claims on jobs such as merge, release and intake, under `refs/vorteo/jobs/<name>`              |
+| `lean-guard.ts`                              | Says when Lean Factory and a run would share an issue on one Host. Nothing calls it yet        |
 | `work-claims.ts`                             | What a run needs from any kind of claim                                                        |
+| `elapsed-clock.ts`                           | The clock that nobody can set and that counts sleep. Which one that is depends on the system   |
 | `run-locks.ts`                               | Holds the claims of this daemon's runs, renews them on a timer, and says when one is lost      |
 | `overlap.ts`                                 | The question "does other work touch these files?". Its only answer today is that none is known |
 | `factory/lean/machines/claims.ts`            | The issue claim: its bytes, its trust checks and its work branch. Uses `claim-lock.ts`         |
@@ -193,33 +260,56 @@ All of it is under `packages/server/src/server/runs/locks/`, except the issue cl
 
 ### How a run holds a claim
 
-- **A takeover needs two things:** the claim has expired, and the new holder has seen it unchanged for two hours by its own clock. The second protects a live holder from a Host whose clock runs fast. A daemon restart starts that wait again.
+- **A job claim is taken over by waiting, not by its date.** Another Host may take it once it has seen the claim unchanged for as long as the claim says it lasts, which is two hours today. It counts with a clock that nobody can set. So a wrong clock can neither keep a job from everyone nor take a live claim, also when it is set right halfway. A daemon restart starts the wait again.
+- **A holder stops believing first.** A hold starts with a claim that this daemon wrote itself, and ends two hours after that write began, counted with the same kind of clock. A run that was at work before a restart therefore writes its claim anew before it carries on, which costs one write to GitHub.
+- **That clock counts sleep.** On Linux it is the system's uptime, since Node's `performance.now` stands still there during sleep. On macOS and Windows it is `performance.now`. On macOS the uptime would be wrong, since it follows the time of day.
+- **No step begins on a hold that has run out**, also in the first moments after a sleep, before any timer has fired.
+- **After a gap the claim is written anew before the next step begins.** This daemon looks at both clocks every minute. A gap is more than two minutes between two looks, by either clock, or the two clocks moving apart by more than two minutes. It covers a paused virtual machine, whose clocks may both stop and be put right later, forward or back. The run goes on by itself once the claim is renewed.
+- **A slow connection is no gap.** The looks go on while GitHub is asked, so an answer that takes minutes stops no run and causes no extra writes.
+- **Renewals after a gap come quickly at first:** at once, then after 15, 30, 60 and 120 seconds, then every five minutes. A network that comes back a little after the computer woke does not hold a run up for long.
+- **A hold also ends when the claim's own date passes**, as a second guard for a paused machine. So a Host whose time is set forward past that date loses its claims within a minute. That normally takes more than an hour, since a claim is renewed with an hour left. Setting the time back loses nothing.
+- **Two cases are not covered:** a machine that is paused while neither clock ever shows it, and pauses that come to less than two minutes. The Host then believes in its claim for that much too long. A push still cannot land, and any other effect reads the claim first.
+- **An issue claim still goes by dates and the computer's time**, as Lean Factory has always done. It may be taken over once it has expired and been seen unchanged for two hours by the reader's own time. One dated years ahead keeps its issue from every other Host until its own Host gives it back or a person deletes it. A Host whose time is set forward by hours can take a live one too early; the run that held it learns so at its next renewal, push or other effect.
 - **A holding is one run's, not the whole Host's.** Each claim carries an id worked out from the run, the item and the step. Two runs on one Host exclude each other, and a run knows its own claim after a crash. Lean's own calls do not name a holding, so for them any claim of this Host counts, as before.
 - **A claim that ran out is lost, even when nobody took it.** `resume` then says so and the run must end. A Host that sleeps for more than two hours loses the claims of all its runs.
-- **"Could not find out" is neither held nor lost.** Renewal starts an hour before the end and tries again every five minutes. Only when the claim runs out is it reported lost. `resume` throws when the claim cannot be read; ask again.
+- **"Could not find out" is neither held nor lost.** Renewal starts an hour before the end and tries again every five minutes. Only when the claim runs out is it reported lost. `resume` throws when the claim cannot be renewed; ask again.
 - **A run that loses its claim closes its open steps and ends** with "Lost the claim". It never carries on without the claim. The record gets a `claim-lost` move, which stops the run exactly as Stop does.
 - **A run starts only once it holds its claim.** "Could not find out" is a refusal here: nothing starts on a claim that may be somebody else's. A repeated start call for a run that already exists takes nothing.
-- **After a restart a run finds out about its claim before it carries on.** Until this daemon knows the run holds its claim, the run begins no step and looks at none, since looking at a command step runs it again. Threads already at work are left alone. Held: it is renewed from then on. Lost: the run ends. Not known: the question is asked again every five minutes, and after two hours of not knowing the run ends, since nothing can have renewed the claim in that time. The two hours start again if the daemon restarts.
+- **After a restart a run finds out about its claim before it carries on.** Until this daemon knows the run holds its claim, the run begins no step and looks at none, since looking at a command step runs it again. Threads already at work are left alone. Held: it is renewed at once, and from then on. Lost: the run ends. Not known: the question is asked again every five minutes, and after two hours of not knowing the run ends, since nothing can have renewed the claim in that time. The two hours start again if the daemon restarts.
 - **The same start call made twice at once is one start**, so only one of them takes the claim. An ended run always gives its claim back, also when closing its questions failed.
 - **A crash between taking a claim and writing the run down leaves a claim with no run.** The same start call made again takes it up. Otherwise it runs out after two hours.
 - **A daemon shutdown gives nothing back**, so the next daemon finds its claims still held. It waits five seconds at most for a lock call that is under way.
 - **A run hears that its claim is lost at the latest when the claim runs out**, even if a renewal or a push is still waiting for an answer.
 - **A push has three outcomes:** it landed; the claim was lost and nothing was sent or landed; or it could not be confirmed. In the last case, look at the branch before trying again.
-- **An effect outside Git starts only with at least ten minutes left on the claim.** The claim is renewed first if needed.
-- **A job claim states how long it lasts**, and every Host goes by that. A Host may take it over only after it has run out and been seen unchanged for that long.
+- **An effect outside Git starts only with at least ten minutes left on the claim.** The claim is renewed first if needed. Once the run was told that its claim is lost, no such effect starts, even if the claim still looks live on GitHub.
+- **A job claim states how long it lasts**, and every Host waits that long before it takes the claim over.
 - **New facts go into a job claim's `extensions`**, which older Hosts ignore. The version is raised only for a change an older Host must not ignore; it then leaves the claim alone.
-- **Renaming a repository makes its job claims unreadable.** The repair function clears them.
-- **A job claim this Host cannot read is never taken over.** A person can remove it with the repair function, after making sure its holder has stopped. A claim from a newer Vorteo can look the same. Nothing calls the repair function yet.
+- **Renaming a repository makes its job claims invalid.** The repair function clears them.
+- **A job claim this Host cannot read is never taken over.** A person can remove it with the repair function, after making sure its holder has stopped. Nothing calls the repair function yet.
+- **The repair only reports, until three things hold.** This Host understands the claim and refuses it. This daemon has seen it unchanged for as long as it says it lasts, which no live holder allows, since it renews every hour. And a person confirmed that very claim. Until then it says in words what it found and what is missing. The wait protects a live holder whose key is not yet on this Host's list, or who writes unsigned claims.
+- **The repair leaves alone what it could not check:** when Git or the list of keys fails, when this Host has no keys and the claim is signed, and when this Vorteo does not understand the claim. Only an updated Vorteo or a person with Git can clear a claim nobody understands.
+- **All checks on one claim use one reading of the keys.** A reading that does not have this Host's own key is refused first, so an empty list never judges a claim.
+- **A run may name at most 200 planned files, and 16 KB of them together.** More is refused when the run starts, before it takes a claim. Git output is read up to 64 KB, and Windows takes a command of up to 32 KB, so a claim that carries them stays well inside both. The limit applies only with a work item, since planned files are kept only then.
 
 ### Before a Host supplies claims
 
 No Host supplies claims today, so none of this can go wrong yet. Each must be settled first.
 
-- **Lean and a run must not share an issue on one Host.** Lean treats any claim of its own Host as its own, so it would push on, renew and release a run's claim. `claimsFor` must refuse issue items while Lean is on for that repository on this Host, and turning Lean on must be refused while a run holds an issue there.
-- **Planned files need a size limit** before anything writes them onto a claim. Git output is read up to 64 KB.
-- **The repair must tell "invalid" from "could not check".** If the key list fails to load, a live claim counts as unreadable and the repair would delete it.
-- **A claim dated far ahead must be refused.** A Host whose clock was set years ahead writes a claim nobody can take over, and the repair calls it readable.
-- **Not tried:** real GitHub, including whether it accepts refs under `refs/vorteo/jobs/`, and two real Hosts.
+- **Lean and a run must not share an issue on one Host.** Lean treats any claim of its own Host as its own, so it would push on, renew and release a run's claim. `lean-guard.ts` holds the two decisions: whether a run may be given a claim on an item, and whether Lean may be turned on for a repository. Jobs are not affected. **Neither is wired.** Still to do:
+  - `claimsFor` must refuse with the first one's reason when a claim is taken. It must still answer for claims a run already holds, or the run could not give them back.
+  - The first must also be asked at daemon start, when the configuration changes and when a run is resumed. Lean may have come on in between.
+  - Turning Lean on for a repository must ask the second and be refused with its reason.
+  - Lean is off only once the last claims it gives back are given back. Paused, rehearsing and dry-run modes count as on.
+  - Each question and what follows from it must happen in one turn, or a run and Lean could start at the same moment.
+  - Something must list the issues runs hold on this Host. A claim counts from before it is asked for until it is known to be given back or has run out, also when its run has ended.
+  - A crash can leave a claim that no run lists. Only GitHub shows it, so the list must be checked against the claims there.
+  - A renamed repository does not match its old name, so the names on both sides must be brought up to date first.
+  - Lean on another Host also reads the claims that runs hold here, as another installation's. Whether it does the right thing with every one of them is not checked.
+- **What threads at work do while the claim is unknown is not decided.** After a restart with GitHub down, threads already at work carry on for up to two hours, and every further restart begins those two hours again. Another Host may hold the job by then. Their pushes are refused if they go through the claim, and nothing else they do is. Decide before job claims are supplied: let them carry on, pause them, or stop them, and whether the two hours should survive a restart.
+- **Keep one claims object for each repository, and one repair object, for as long as the daemon runs.** Each remembers how long it has seen a claim unchanged. A new one starts that wait again, so `claimsFor` must not make one on each call. A daemon restart starts it again too: a waiting Host that restarts every 110 minutes never gets a dead job ([idea 29](graph-engine-ideas.md)).
+- **Whoever supplies the keys must give one reading of the list, and throw when it cannot be loaded.** An empty list is refused in any case. A list that is out of date but has this Host's own key is not noticed: it makes this Host refuse the claims of a Host that joined later.
+- **Issue claims keep Lean's date rule.** One dated years ahead blocks its issue until it is given back or deleted, and a Host whose time jumps forward can take a live one early. Changing that changes live Factory behaviour ([idea 32](graph-engine-ideas.md)).
+- **Not tried:** real GitHub, including whether it accepts refs under `refs/vorteo/jobs/`; two real Hosts; a real sleep while a run holds a claim; a paused virtual machine; and any of this on Linux or Windows.
 - **A run can name the files it plans to change.** They are kept in the run's record only when it also names a work item, and `OverlapCheck` is asked about them before the claim is taken. The only check today answers that nothing is known to overlap.
 - **A job's push never drops commits.** It is refused unless the new commit contains the branch's current one. An issue's push leaves that check to its caller, as before.
 - **Without machine keys, claims are unsigned.** Anyone who can push to the repository could then write one. A Host with keys refuses unsigned job claims.

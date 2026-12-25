@@ -111,6 +111,8 @@ export function folderLabelForNewThread(input: {
  */
 const OWNER_ONLY_SIDEBAR_KEYS = [
   "folderPlaces",
+  // COMPAT(folderPlacesPerMachine): added 2026-12-23. A place on any machine is a place.
+  "folderPlacesByServer",
   "startingPlaces",
   "treeArchived",
   "treeSetup",

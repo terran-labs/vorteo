@@ -1,4 +1,4 @@
-import { bypassApprovalSetting } from "./providers/claude/bypass-approvals.js";
+import { bypassApprovalSetting } from "./bypass-approvals.js";
 import path from "node:path";
 import { getProviderProbeCwd } from "../../utils/provider-probe-cwd.js";
 import type { Logger } from "pino";
@@ -650,6 +650,9 @@ export function wrapSessionProvider(provider: AgentProvider, inner: AgentSession
     },
     get ambiguousSteerAcknowledgement() {
       return inner.ambiguousSteerAcknowledgement;
+    },
+    get reportsSteerSettlement() {
+      return inner.reportsSteerSettlement;
     },
     closeIfIdle: inner.closeIfIdle?.bind(inner),
     isDurablyHosted: inner.isDurablyHosted?.bind(inner),

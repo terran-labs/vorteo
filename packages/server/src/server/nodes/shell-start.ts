@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { readFile } from "node:fs/promises";
+import { readdir, readFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { ShellStart } from "@getpaseo/protocol/nodes";
@@ -121,7 +121,7 @@ async function fastestStart(probe: ShellStartProbe, args: string[]): Promise<Tim
 }
 
 /** What a login, non-interactive shell reads. Bash profiles commonly load ~/.bashrc themselves. */
-function startFiles(name: string, { homeDir, env }: ShellStartProbe): string[] {
+async function startFiles(name: string, { homeDir, env }: ShellStartProbe): Promise<string[]> {
   const inHome = (...files: string[]) => files.map((file) => path.join(homeDir, file));
   if (name === "zsh") {
     const inDir = (file: string) => path.join(env.ZDOTDIR || homeDir, file);
@@ -129,7 +129,14 @@ function startFiles(name: string, { homeDir, env }: ShellStartProbe): string[] {
   }
   if (name === "bash")
     return [...inHome(".bash_profile", ".bash_login", ".profile", ".bashrc"), "/etc/profile"];
-  if (name === "fish") return inHome(".config/fish/config.fish");
+  if (name === "fish") {
+    const extra = await readdir(path.join(homeDir, ".config/fish/conf.d")).catch(() => []);
+    const snippets = extra.filter((file) => file.endsWith(".fish")).sort();
+    return inHome(
+      ".config/fish/config.fish",
+      ...snippets.map((file) => `.config/fish/conf.d/${file}`),
+    );
+  }
   return [...inHome(".profile"), "/etc/profile"];
 }
 
@@ -139,7 +146,7 @@ function startFiles(name: string, { homeDir, env }: ShellStartProbe): string[] {
  */
 async function likelyCauses(name: string, probe: ShellStartProbe): Promise<string[]> {
   const byRank: string[][] = OFFENDERS.map(() => []);
-  for (const file of startFiles(name, probe)) {
+  for (const file of await startFiles(name, probe)) {
     const text = await readFile(file, "utf8").catch(() => null);
     if (text === null) continue;
     const relative = path.relative(probe.homeDir, file);

@@ -32,7 +32,7 @@ async function setup() {
     failRefresh: false,
     failDispose: false,
     disposals: 0,
-    refreshes: 0,
+    refreshes: [] as unknown[],
   };
   const attempts: ProviderResetAttempt[] = [];
   let consume: (attempt: ProviderResetAttempt) => Promise<ProviderResetOutcome> = async () =>
@@ -41,8 +41,8 @@ async function setup() {
   const service = new ProviderResetService({
     store,
     logger: pino({ level: "silent" }),
-    refreshUsage: async () => {
-      state.refreshes += 1;
+    refreshUsage: async (_providerId, clears) => {
+      state.refreshes.push(clears);
       if (state.failRefresh) throw new Error("offline");
     },
     getClient: () =>
@@ -65,6 +65,7 @@ async function setup() {
                 attempts.push(attempt);
                 return consume(attempt);
               },
+              clears: () => ({ scope: "account" }),
               dispose: async () => {
                 state.disposals += 1;
                 if (state.failDispose) throw new Error("cleanup failed");
@@ -114,7 +115,11 @@ test("reading and preparing never consume; duplicate confirmations share one out
   ]);
   expect(results.map((result) => result.outcome)).toEqual(["reset", "reset"]);
   expect(attempts).toHaveLength(1);
-  expect(state.disposals).toBe(4);
+  // Confirming a finished reset again neither spends nor presents the account as just reset.
+  expect((await service.confirm("primary", "first", id)).outcome).toBe("reset");
+  expect(attempts).toHaveLength(1);
+  expect(state.refreshes).toEqual([{ scope: "account" }]);
+  expect(state.disposals).toBe(5);
 });
 
 test("changed accounts and disabled providers cannot redeem a prepared operation", async () => {
@@ -148,7 +153,7 @@ test("unknown mutation results stay pending and explicitly retry the same key ev
   expect(attempts.map((attempt) => attempt.idempotencyKey)).toEqual([id, id]);
 });
 
-test("refresh and cleanup failures cannot erase a known result", async () => {
+test("a reset whose account cannot be read again is still a finished reset", async () => {
   const { service, state, store, setConsume } = await setup();
   const prepared = await service.prepare("primary", "first");
   setConsume(async () => {
@@ -158,8 +163,13 @@ test("refresh and cleanup failures cannot erase a known result", async () => {
     return "reset";
   });
   const result = await service.confirm("primary", "first", prepared.operation!.operationId);
-  expect(result).toMatchObject({ outcome: "reset", view: null });
-  expect(result.refreshError).toBeTruthy();
+  // The credit shows as spent, and there is nothing left for the owner to repair.
+  expect(result).toMatchObject({
+    outcome: "reset",
+    refreshError: null,
+    balancesPending: true,
+    view: { snapshot: { status: "available", availableCount: 1 } },
+  });
   expect(await store.read("first")).toMatchObject({ state: "completed", outcome: "reset" });
 });
 
@@ -180,10 +190,13 @@ test.each(["reset", "alreadyRedeemed", "noCredit", "nothingToReset"] as const)(
     const directory = await mkdtemp(join(tmpdir(), "paseo-reset-unlock-"));
     directories.push(directory);
     const unlocked: string[] = [];
+    const refreshed: string[] = [];
     const service = new ProviderResetService({
       store: new ResetCreditStore(directory),
       logger: pino({ level: "silent" }),
-      refreshUsage: async () => {},
+      refreshUsage: async (providerId) => {
+        refreshed.push(providerId);
+      },
       onResetApplied: async (providerId) => {
         unlocked.push(providerId);
       },
@@ -207,6 +220,8 @@ test.each(["reset", "alreadyRedeemed", "noCredit", "nothingToReset"] as const)(
     if (!prepared.operation) throw new Error("Missing operation");
     await service.confirm("codex", "account", prepared.operation.operationId);
     expect(unlocked).toEqual(outcome === "reset" || outcome === "alreadyRedeemed" ? ["codex"] : []);
+    // A claim that reset nothing keeps the account's reading.
+    expect(refreshed).toEqual(unlocked);
   },
 );
 

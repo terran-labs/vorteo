@@ -131,6 +131,7 @@ export function CardHeightHandle({
         styles.hoverGroup,
         webCursor,
       ]}
+      {...webPressTarget}
       onPointerDown={isWeb ? onPointerDown : undefined}
     >
       {finePointer ? (
@@ -156,6 +157,12 @@ export function CardHeightHandle({
 }
 
 const webCursor = isWeb ? ({ cursor: "row-resize", touchAction: "none" } as object) : null;
+
+/**
+ * Chrome hands a finger's press to the nearest element that answers a click. Without a click
+ * handler the grip is not one, so a row beside it would take the press and scroll instead.
+ */
+const webPressTarget = isWeb ? ({ onClick: () => {} } as object) : null;
 
 const styles = StyleSheet.create((theme) => ({
   target: {
