@@ -38,6 +38,7 @@ import {
   writePaseoWorktreeMetadata,
   writePaseoWorktreeRuntimeMetadata,
 } from "./worktree-metadata.js";
+import { readServerId } from "../server/server-id.js";
 import { runGitCommand } from "./run-git-command.js";
 import { getCurrentBranch, resolveRepositoryDefaultBranch } from "./checkout-git.js";
 import { spawnProcess } from "./spawn.js";
@@ -1362,7 +1363,7 @@ function linkedWorktree(adminDir: string, link: string): string {
   return dirname(resolve(adminDir, link.trim()));
 }
 
-function samePaths(left: string, right: string): boolean {
+export function samePaths(left: string, right: string): boolean {
   return logicalProjectsPath(resolve(left)) === logicalProjectsPath(resolve(right));
 }
 
@@ -1437,7 +1438,7 @@ export async function rollbackCreatedPaseoWorktree(
   throw cause;
 }
 
-async function pathExists(path: string): Promise<boolean> {
+export async function pathExists(path: string): Promise<boolean> {
   try {
     await stat(path);
     return true;
@@ -1618,6 +1619,7 @@ export const createWorktree = async ({
       ...(sourcePlan.changeRequestLookupTarget
         ? { changeRequestLookupTarget: sourcePlan.changeRequestLookupTarget }
         : {}),
+      madeBy: await readServerId(paseoHome),
     });
 
     await seedPaseoConfigFile({ sourceCwd: cwd, targetCwd: worktreePath });

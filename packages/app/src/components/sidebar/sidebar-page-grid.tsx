@@ -4,17 +4,27 @@ import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { builtinSidebarNavLabelKey } from "@/sidebar-nav/model";
 import { panelSpacingForWidth } from "@/styles/use-panel-spacing";
-import { SIDEBAR_PAGE_GUTTER, sidebarPageColumns } from "./sidebar-page-columns";
+import {
+  SIDEBAR_PAGE_GUTTER,
+  sidebarPageColumns,
+  sidebarPageCountsFit,
+} from "./sidebar-page-columns";
 import { useSidebarWidth } from "./sidebar-width";
 import { SidebarWorkspaceMetricsContext } from "./workspace-row-budget";
 
 export const DASHBOARD_TITLE = "Dashboard";
 
 const SidebarPageColumnsContext = createContext<1 | 2 | 3 | null>(null);
+const SidebarPageCountsFitContext = createContext(true);
 
 /** The columns of the grid around a page link; null outside one. */
 export function useSidebarPageColumns() {
   return useContext(SidebarPageColumnsContext);
+}
+
+/** Whether the grid's full rows have room for their counts; one that has none drops them all. */
+export function useSidebarPageCountsFit() {
+  return useContext(SidebarPageCountsFitContext);
 }
 
 /**
@@ -25,22 +35,24 @@ export function SidebarPageGrid({ children }: { children: ReactNode }) {
   const { t } = useTranslation();
   const width = useSidebarWidth();
   const { fontSize } = useContext(SidebarWorkspaceMetricsContext);
+  const room = { width, inset: panelSpacingForWidth(width), fontSize };
+  const counted = [t("buildQueue.title"), t("sidebar.factoryCard.allTitle")];
   const columns = sidebarPageColumns({
-    width,
-    inset: panelSpacingForWidth(width),
-    fontSize,
+    ...room,
     titles: [
       DASHBOARD_TITLE,
       t(builtinSidebarNavLabelKey("history")),
       t(builtinSidebarNavLabelKey("schedules")),
       t("graphFlows.title"),
-      t("buildQueue.title"),
-      t("sidebar.factoryCard.allTitle"),
+      ...counted,
     ],
   });
+  const countsFit = sidebarPageCountsFit({ ...room, titles: counted });
   return (
     <SidebarPageColumnsContext.Provider value={columns}>
-      <View style={styles.grid}>{children}</View>
+      <SidebarPageCountsFitContext.Provider value={countsFit}>
+        <View style={styles.grid}>{children}</View>
+      </SidebarPageCountsFitContext.Provider>
     </SidebarPageColumnsContext.Provider>
   );
 }

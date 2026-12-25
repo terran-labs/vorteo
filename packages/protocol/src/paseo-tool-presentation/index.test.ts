@@ -40,6 +40,12 @@ describe("Paseo tool display", () => {
       "Upload files",
       "/a.png +1",
     ],
+    [
+      "queue_review",
+      { id: "q1", reason: "Answers my question" },
+      "Review queue",
+      "Take a message now: Answers my question",
+    ],
     ["browser_resize", { width: 800, height: 600 }, "Resize browser", "800×600"],
   ])("presents %s with a fixed label and its context", (tool, input, label, summary) => {
     expect(display(`mcp__paseo__${tool}`, input)).toEqual({ displayName: label, summary });

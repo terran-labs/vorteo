@@ -217,6 +217,29 @@ test("our own version bumps keep the same install", (t) => {
   assert.notEqual(release("2.0.0", { "left-pad": "1.0.0" }), base);
 });
 
+test("only scripts an install runs select another install", (t) => {
+  const root = checkout(temporary(t), "one");
+  const key = (scripts, inPackage, extra = {}) => {
+    const write = (relative, value) =>
+      fs.writeFileSync(path.join(root, relative), JSON.stringify(value));
+    write("package.json", { workspaces: ["packages/a"], scripts });
+    write("packages/a/package.json", { name: "@getpaseo/a", scripts: inPackage });
+    return dependencyKey(root, "worktree", { npmVersion: "11.0.0", ...extra });
+  };
+  const base = key();
+  assert.equal(key({ report: "x" }, { build: "x" }), base);
+  assert.notEqual(key({ build: "x" }, {}, { allScripts: true }), base);
+  for (const name of ["postinstall", "prepare", "postdependencies"]) {
+    assert.notEqual(key({ [name]: "node one.mjs" }), base);
+    assert.notEqual(key({ [name]: "node one.mjs" }), key({ [name]: "node two.mjs" }));
+  }
+  // An install script that runs another script may reach into another package.
+  for (const postinstall of ["npm run patch --workspace=a", "node --run patch"]) {
+    assert.notEqual(key({ postinstall }, { patch: "one" }), key({ postinstall }, { patch: "two" }));
+    assert.notEqual(key({ patch: "one" }, { postinstall }), key({ patch: "two" }, { postinstall }));
+  }
+});
+
 test("a failed clone falls back to a clean install", (t) => {
   const parent = temporary(t);
   const cache = path.join(parent, "cache");

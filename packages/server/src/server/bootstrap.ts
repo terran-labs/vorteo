@@ -57,6 +57,8 @@ import {
 import { assertWorkspaceUnprotected } from "./workspace-lifecycle/policy.js";
 import { createWorkspaceLifecycleLock } from "./workspace-lifecycle/lock.js";
 import { createRestartRecovery } from "./agent/restart-recovery/index.js";
+import { openFinishedHelpers, tellFinishedHelpers } from "./finished-helpers/open.js";
+import { NO_FINISHED_HELPERS, type FinishedHelpers } from "./finished-helpers/service.js";
 import { createIdleRuntimeCleanup } from "./agent/idle-runtime-cleanup/index.js";
 import {
   createFinishSubscriptions,
@@ -322,6 +324,7 @@ import {
   type ActiveWorkspaceRef,
 } from "./workspace-archive-service.js";
 import { setupAutoArchiveOnMerge } from "./auto-archive-on-merge/index.js";
+import { openMergedWorktrees } from "./worktree-storage/remove-merged.js";
 import { registerThreadArchivedListener } from "./thread-worktree-release/listener.js";
 import { releaseWorktreeIfUnused } from "./thread-worktree-release/release.js";
 import { wrapSessionMessage, type SessionOutboundMessage } from "./messages.js";
@@ -596,10 +599,14 @@ export interface PaseoDaemonConfig {
     maxProcessConcurrency: number;
   };
   autoArchiveAfterMerge?: boolean;
+  /** Idle days before a merged worktree is removed. Absent or null removes none. */
+  mergedWorktreeIdleDays?: number | null;
   /** `false` stops the Host advertising `threadFolders`. Absent means on. */
   threadFolders?: boolean;
   /** `true` lets the Host run saved graphs. Absent means off. */
   graphRuns?: boolean;
+  /** Quiet hours before a finished helper leaves the live list. Absent or null hides none. */
+  finishedHelperQuietHours?: number | null;
   enableTerminalAgentHooks?: boolean;
   appendSystemPrompt?: string;
   terminalProfiles?: TerminalProfile[];
@@ -1120,6 +1127,7 @@ export async function createPaseoDaemon(
     appBaseUrl = typeof value === "string" ? value : "https://app.paseo.sh";
   });
   let wsServer: VoiceAssistantWebSocketServer | null = null;
+  let finishedHelpers: FinishedHelpers = NO_FINISHED_HELPERS;
   let serviceProxyListenTarget: ListenTarget | null = null;
   const emitScriptStatus = createScriptStatusEmitter({
     sessions: () =>
@@ -1237,11 +1245,13 @@ export async function createPaseoDaemon(
     },
     // Saved workspace membership is available while the thread is unloaded.
     describeStoredAgent: (agentId) => agentStorage.getLoadedRecord(agentId),
-    onChanged: (revision) =>
+    onChanged: (revision) => {
+      finishedHelpers.changed("previewing");
       wsServer?.broadcast({
         type: "session",
         message: { type: "previews.changed", payload: { revision } },
-      }),
+      });
+    },
     renderThumbnail,
     loopbackBaseUrl: () =>
       boundListenTarget?.type === "tcp" ? `http://127.0.0.1:${boundListenTarget.port}` : null,
@@ -2030,6 +2040,22 @@ export async function createPaseoDaemon(
     workspaceLock,
     threadFoldersEnabled,
   });
+  const mergedWorktrees = openMergedWorktrees({
+    idleDays: config.mergedWorktreeIdleDays,
+    paseoHome: config.paseoHome,
+    hostId: serverId,
+    projects: projectRegistry,
+    workspaces: archiveWorkspaceRegistry,
+    workspaceLock,
+    agentStorage,
+    agentManager,
+    terminals: terminalManager,
+    onRemoved: (removedPath) => {
+      workspaceGitService.invalidateWorktrees();
+      github.invalidate({ cwd: removedPath });
+    },
+    logger: logger.child({ module: "merged-worktrees" }),
+  });
   registerThreadArchivedListener(agentStorage, (record) => {
     if (!record.workspaceId) return;
     void releaseWorktreeIfUnused({
@@ -2250,7 +2276,7 @@ export async function createPaseoDaemon(
   // A queue held on its own account also wakes when the order has a move for its thread.
   accountQuotaGate.setAccountOrderMoveCheck((agentId) => agentManager.hasAccountOrderMove(agentId));
   agentManager.setAccountOrderReservationCheck(
-    (agent) => accountOrderReservationHold(accountOrderTurns, liveView(agent)),
+    (agent, starter) => accountOrderReservationHold(accountOrderTurns, liveView(agent), starter),
     (record) => accountOrderReservationHold(accountOrderTurns, storedView(record)),
   );
   accountQuotaGate.setAccountOrderAdmissionCheck((agentId) =>
@@ -3099,9 +3125,26 @@ export async function createPaseoDaemon(
     idleRuntimeCleanup,
   );
 
+  finishedHelpers = openFinishedHelpers({
+    quietHours: config.finishedHelperQuietHours,
+    paseoHome: config.paseoHome,
+    serverId,
+    agentManager,
+    agentStorage,
+    schedules: archiveScheduleStore,
+    workspaces: archiveWorkspaceRegistry,
+    previews,
+    finishSubscriptions,
+    server: () => wsServer,
+    announce: (agentIds) => wsServer?.resendThreads(agentIds),
+    logger: logger.child({ module: "finished-helpers" }),
+  });
+  tellFinishedHelpers(finishedHelpers, { schedules: scheduleService, runs: graphRuns });
+
   const createAgentToolHostDependencies = (
     runtime: PaseoToolRuntimeContext,
   ): PaseoToolHostDependencies => ({
+    onRemoteChild: (parentId) => finishedHelpers.noteRemoteChild(parentId),
     finishSubscriptions: () => finishSubscriptions,
     agentMessages: () => {
       if (!wsServer) throw new Error("Daemon is not accepting agent messages");
@@ -3422,6 +3465,7 @@ export async function createPaseoDaemon(
                 workspaceLock,
                 maintenanceRestart: config.maintenanceRestart,
                 threadFolders: config.threadFolders,
+                finishedHelpers,
                 getAllowedOrigins: () => allowedOrigins,
                 getHostnames: () => configuredHostnames,
                 daemonStatusRpc: dependencies.serverFeatureOverrides?.daemonStatusRpc,
@@ -3506,6 +3550,25 @@ export async function createPaseoDaemon(
             await finishSubscriptions.start();
             agentManager.setQuestionEscalationNotifier((notification) => {
               if (!wsServer) return;
+              // The supervisor will not see it, so the question goes to the owner.
+              const promoteToOwner = () => {
+                void agentManager
+                  .handleSupervisorNotificationFailure(
+                    notification.sourceAgentId,
+                    notification.questionId,
+                    notification.recipientId,
+                  )
+                  .catch((escalationError) => {
+                    logger.warn(
+                      {
+                        err: escalationError,
+                        recipientId: notification.recipientId,
+                        questionId: notification.questionId,
+                      },
+                      "Auto-promotion after supervisor notification failure failed",
+                    );
+                  });
+              };
               const receipt = wsServer.agentMessages.enqueue({
                 recipientId: notification.recipientId,
                 messageId: notification.messageId,
@@ -3521,6 +3584,7 @@ export async function createPaseoDaemon(
                 activeTurnBehavior: "steer",
                 unarchive: false,
                 replayedAfterRestart: true,
+                onRemovedUnsent: promoteToOwner,
                 onDispatch: () => {
                   agentManager.markSupervisorQuestionDispatched(
                     notification.sourceAgentId,
@@ -3539,22 +3603,7 @@ export async function createPaseoDaemon(
                   "Supervisor question notification dispatch failed",
                 );
                 if (!isRestartHoldError(error)) {
-                  void agentManager
-                    .handleSupervisorNotificationFailure(
-                      notification.sourceAgentId,
-                      notification.questionId,
-                      notification.recipientId,
-                    )
-                    .catch((escalationError) => {
-                      logger.warn(
-                        {
-                          err: escalationError,
-                          recipientId: notification.recipientId,
-                          questionId: notification.questionId,
-                        },
-                        "Auto-promotion after supervisor notification failure failed",
-                      );
-                    });
+                  promoteToOwner();
                 }
               });
             });
@@ -3568,6 +3617,7 @@ export async function createPaseoDaemon(
             leanFactory?.activate();
             // Not awaited: a slow provider must not delay startup. It reports its own problems.
             recoverGraphRuns();
+            void finishedHelpers.start();
             checklistMonitoring = true;
             checklistWakes.start();
             await wsServer.reconcileSidebarState().catch((error: unknown) => {
@@ -3666,16 +3716,19 @@ export async function createPaseoDaemon(
       blockedTaskReviews.start();
       questionDefaultTimes.start();
       usageLimitResumes.start();
+      mergedWorktrees.start();
       // After listening, so the first system agents never delay startup.
       void systemSeeded.then(activateSystemAgents);
     } catch (error) {
       await dashboard.stop();
       checklistMonitoring = false;
       checklistWakes.stop();
+      await finishedHelpers.stop();
       await closeGraphRuns();
       blockedTaskReviews.stop();
       questionDefaultTimes.stop();
       usageLimitResumes.stop();
+      await mergedWorktrees.stop();
       idleSessionRelease.stop();
       localCredential = null;
       await deleteLocalCredential(config.paseoHome);
@@ -3740,6 +3793,7 @@ export async function createPaseoDaemon(
     blockedTaskReviews.stop();
     questionDefaultTimes.stop();
     usageLimitResumes.stop();
+    await mergedWorktrees.stop();
     quotaPreflight.stop();
     // Close ingress before waiting for metadata processes or other teardown.
     wsServer?.prepareForShutdown();
@@ -3843,6 +3897,8 @@ export async function createPaseoDaemon(
       );
       await agentStorage.flush().catch(() => undefined);
     }
+    // After the records are saved: what was seen of a thread belongs to its record as it is now.
+    await finishedHelpers.stop();
     // Closing the connection never waits on the host and leaves its sessions running.
     sessionHostConnector.close();
     step("plugins");

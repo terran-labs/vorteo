@@ -268,6 +268,41 @@ Still unverified: `otherAccountThan` against real accounts; an archived starting
 
 - **Remove the key before installing an older daemon.** The daemon's configuration refuses keys it does not know, so a daemon from before this setting may not start with it present. Not tested; check it before the first rollback plan that depends on it.
 
+## Finished helpers leave the live list
+
+Status: built and tested in source, not installed. It is on by default and does not need `daemon.graphRuns`.
+
+A helper is a thread that another thread started. Once it is finished, read and quiet for 24 hours, the sidebar no longer lists it. It stays in History, marked as a finished helper, and opens from there as before. **Nothing about the thread changes.** Hiding does not archive it and writes no record, session, queue, schedule, label or tab. The daemon works the answer out again from current facts, so there is nothing to undo. The code is in `packages/server/src/server/finished-helpers/`, and `rule.ts` decides.
+
+A helper stays listed when any of these is true, or when the daemon cannot tell:
+
+1. No thread on this machine started it, or only a label says so. The creator the daemon recorded must be the parent.
+2. You took part in it: you wrote to it, changed its queue, answered a question or an approval, or set a goal. An approval counts when any client gave it, the command line included, and not when an agent's tool did. Questions you dismissed, checklist edits, setting changes, new names and approvals from before this was stored are not known as yours, so the rule cannot see them.
+3. Its last turn did not run to its end, or a question or permission is open.
+4. Nobody has read its result, or its record does not say. Opening it or marking its workspace as read counts as reading.
+5. An item on its checklist or its provider's own checklist is open, or its goal is not complete.
+6. Something may wake it: a schedule, a queued message, a finish notice, a resume after a restart, a usage limit, an account reserve, a live preview it published, a question it reviews for another thread, or a graph run that has not ended.
+7. It is pinned, or was open in a tab before it could be hidden.
+8. It has a lasting role, its workspace is protected or runs in the background, or a graph names it. History leaves out background workspaces, so a thread hidden there would be nowhere.
+9. A thread it started is not ready to leave too, or it started one on another machine. The daemon writes that down in `finished-helpers-remote/` before the other thread is created, also while hiding is off. When it cannot, the other thread is not created and the agent is told why.
+10. It is the last listed thread in its workspace.
+
+- **Only the sidebar's rows leave it out.** The daemon adds one optional field, `finishedHelperSince`, to the thread it sends. The thread stays in every directory, count, tab and agent tool, and keeps its draft. No daemon decision reads the field.
+- **It comes back by itself.** A message, a turn, a new child, a pin, a schedule, a question, a permission or a graph run it starts ends the rule, and the thread is listed again within seconds. Its 24 hours then start again. They also start again for a thread that is still listed, even when the pin, message or schedule was gone before the next look. A graph saved with its name brings it back at the next look, up to 15 minutes later.
+- **Opening it does not bring it back.** The app marks its tab like any helper's, on the server that runs the thread, so archiving its parent leaves the thread alone with a daemon of any version. A second label says that this tab does not list the thread, and the app takes it off once something else does. If the parent is archived before the server heard of the tab, the thread goes along to History and the app keeps what you had typed.
+- **One place says when the 24 hours start.** `resultHandled` in `facts.ts` names what dealt with the result. Today that is somebody reading it. The owner decided on 2026-12-24 that the hours should start when the thread that started the helper has handled its result, and that a helper without such a record keeps the reading rule. The record is not built yet; once it is, only this function changes.
+- **Only time this daemon watched counts.** It looks every 15 minutes and adds what a timer that nobody can set says went by. The sum is kept in `finished-helpers.json`, the daemon's own notes. The time around a restart does not count, so the wait can be longer than 24 hours and never shorter. After a crash every thread's wait starts again, because nobody can say what happened last. A thread whose record does not say whether its result was read stays unread when its session loads.
+- **Threads from before the install stay.** How their last turn ended was never stored, and nobody can say whether they started a thread elsewhere. Clear finished handles those.
+- **When anything cannot be read, nothing is hidden.** This covers schedules, saved graphs, runs, previews, receipts of your messages and every thread's record. The log says so at each look.
+
+The setting is `daemon.hideFinishedHelpers` in the Host's configuration file, read at startup, with no switch in the app:
+
+```json
+{ "daemon": { "hideFinishedHelpers": { "enabled": true, "quietHours": 24 } } }
+```
+
+`quietHours` is 1 or more. As with `graphRuns`, remove the key before rolling back to a daemon from before this setting.
+
 ## Known gaps in the formats
 
 - **A run's spending limit is stored and not enforced.** The daemon has no token total per thread that can be trusted. It keeps each thread's last usage reading, and what that means differs by provider: for Codex it is a running total for the session, for Claude it is the last turn alone, without helpers inside the thread or cache writes. What must exist first is in [graph engine ideas](graph-engine-ideas.md#from-building-pause-and-resume).
@@ -289,7 +324,7 @@ Owner-confirmed on 2026-12-23 unless marked otherwise.
 - **The engine starts threads only through delegation.** It does not place work on accounts or machines itself. Worker limits and account spread stay where they are.
 - **Beyond the three shapes**, the format includes named values a step gives to later steps, For each, retrying one command step, best of several, and stopping the other sides early. Steps placed on other machines and runs started by outside events are not included.
 - **A change to an existing test** in Factory work goes to an independent reviewer on another account. You are asked only when that review cannot run.
-- **Cleanup is on from the start at 24 hours.** This replaces the rule in [Factory follow-on updates](factory-future-updates.md). Change that document in the same commit as the behavior.
+- **Cleanup is on from the start at 24 hours.** On 2026-12-24 its form changed: a finished helper is hidden from the live list and never archived. See [Finished helpers leave the live list](#finished-helpers-leave-the-live-list).
 - **Before run rows exist, a thread must start every run**, and the run's questions reach you through that thread.
 - **Vorteo's own delivery becomes a graph with Builds as its judge**, in stages: unchanged at first, then the waits, then the merge through Lean's merge gate, and the install request last. Each stage must match Builds' evidence on real deliveries before the old path is retired.
 - **Release jobs split as follows**: preparing a release is a step, the check that `main` did not move is a guard, writing release records and publishing tags are built-in action steps, and adding to the release list stays Factory bookkeeping.

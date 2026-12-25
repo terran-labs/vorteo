@@ -39,7 +39,7 @@ import {
 import type { SidebarSurfaceBackdrop } from "@/styles/surface-backdrop";
 import type { WorkspaceThreadRow } from "@/utils/workspace-agent-activity";
 import { useIsClassicTheme } from "@/styles/use-is-classic-theme";
-import { useVortonTouch } from "@/vorton-touch";
+import { useVortonTouch, VORTON_INLINE_PILL } from "@/vorton-touch";
 import { FolderPlaceIcon } from "./folder-row";
 import { useFolderThreadContextPages } from "./folder-thread-menu";
 import { ThreadChecklistMark } from "./thread-checklist-mark";
@@ -121,6 +121,8 @@ function ThreadFamilyCount({
       accessibilityRole="button"
       accessibilityLabel={`${label}. ${fold.label}`}
       hitSlop={COUNT_HIT_SLOP}
+      // Keeps the count its own size on touch layouts, centered on the row.
+      dataSet={VORTON_INLINE_PILL}
       onPress={fold.onToggle}
       style={styles.countPress}
       highlightStyle={styles.countPressed}

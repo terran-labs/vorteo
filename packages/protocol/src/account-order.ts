@@ -43,6 +43,8 @@ export interface AccountOrder {
  * an unknown later reason as "not eligible" rather than refusing the reply.
  * - room: measured subscription headroom for the model; a moved thread can arrive.
  * - low / out: the window that limits the model has 1% or less left, or is used up.
+ * - floor: the window that limits the model is at or below the floor the owner set for this
+ *   connection, so automatic work leaves it and nothing is placed on it; usage is still left.
  * - resets-soon: limited, but its own reset is within 15 minutes, so threads on it wait there.
  * - unmeasured: no fresh, complete reading for the model, or the reading shows no plan.
  * - model: the account does not offer this exact model.
@@ -56,6 +58,7 @@ export const ACCOUNT_ORDER_ROW_REASONS = [
   "room",
   "low",
   "out",
+  "floor",
   "resets-soon",
   "unmeasured",
   "model",
@@ -81,6 +84,11 @@ export const AccountOrderRowStatusSchema = z.object({
    * Absent from older daemons; clients then name no cause.
    */
   routeCause: z.string().optional(),
+  /**
+   * COMPAT(accountOrderFloor): added 2026-12-24, optional. The owner's floor for this connection,
+   * in percent left, when one is set. Absent from older daemons and for a connection without one.
+   */
+  floorPct: z.number().int().min(0).max(100).optional(),
   /** The limiting window's remaining percent, when measured. */
   remainingPct: z.number().nullable(),
   /** When the limiting window or recorded stop resets, when known. */

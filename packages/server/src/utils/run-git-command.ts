@@ -55,6 +55,8 @@ export interface GitCommandOptions {
   timeout?: number;
   maxOutputBytes?: number;
   acceptExitCodes?: number[];
+  /** Ends the command early, the way a timeout does. */
+  stop?: AbortSignal;
 }
 
 export interface GitCommandResult<Output = string> {
@@ -283,6 +285,7 @@ function executeGitCommand<Output>(
   decode: (output: Buffer) => Output,
   provenance?: string,
 ): Promise<GitCommandResult<Output>> {
+  if (options.stop?.aborted) return Promise.reject(gitCommandStopped(args));
   // Inside the Projects folder, trust this repository for this invocation only.
   const envOverlay = withProjectsFolderSafeDirectory(
     options.cwd,
@@ -292,6 +295,10 @@ function executeGitCommand<Output>(
   return gitProcessEnv({ cwd: options.cwd, env: { ...process.env, ...envOverlay } }).then((env) =>
     executeGitCommandWithEnv(args, options, decode, { env, envOverlay }, provenance),
   );
+}
+
+function gitCommandStopped(args: string[]): Error {
+  return new Error(`Git command was stopped: ${formatGitCommand(args)}`);
 }
 
 function executeGitCommandWithEnv<Output>(
@@ -353,11 +360,13 @@ function executeGitCommandWithEnv<Output>(
       const stdoutChunks: Buffer[] = [];
       const stderrChunks: Buffer[] = [];
       let timer: NodeJS.Timeout | undefined;
+      let onStop = () => {};
 
       const settle = (callback: () => void) => {
         if (settled) return;
         settled = true;
         if (timer) clearTimeout(timer);
+        options.stop?.removeEventListener("abort", onStop);
         callback();
       };
 
@@ -439,8 +448,8 @@ function executeGitCommandWithEnv<Output>(
         return;
       }
 
-      timer = setTimeout(() => {
-        timeoutError = new Error(`Git command timed out after ${timeout}ms: ${command}`);
+      const endEarly = (error: Error) => {
+        timeoutError = error;
         // Kill the whole tree: a network command's git-remote-http helper outlives a killed git
         // and, on Windows, keeps the repository directory open until its remote gives up.
         void signalProcessTree(child, "SIGKILL");
@@ -448,7 +457,15 @@ function executeGitCommandWithEnv<Output>(
         if (processExit) {
           settleTimeoutTrace(processExit.exitCode, processExit.signal);
         }
-      }, timeout);
+      };
+      timer = setTimeout(
+        () => endEarly(new Error(`Git command timed out after ${timeout}ms: ${command}`)),
+        timeout,
+      );
+      onStop = () => endEarly(gitCommandStopped(args));
+      options.stop?.addEventListener("abort", onStop, { once: true });
+      // It may have been stopped while it waited for its turn.
+      if (options.stop?.aborted) onStop();
 
       stdout.on("data", (chunk: Buffer | string) => {
         if (settled || truncated) return;

@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { lstat, open, readdir, realpath } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { UNFINISHED_GIT_FILES } from "../../../../utils/worktree-listing.js";
 import { createEvidenceGit } from "../gate-bootstrap.js";
 
 export class PausedBuilderRefusal extends Error {}
@@ -45,17 +46,7 @@ export async function inspectPausedWorktree(
   }
   if (options?.requireUntouched) {
     const gitDir = (await git(["rev-parse", "--absolute-git-dir"])).trim();
-    const unfinished = new Set([
-      "MERGE_HEAD",
-      "CHERRY_PICK_HEAD",
-      "REVERT_HEAD",
-      "rebase-merge",
-      "rebase-apply",
-      "sequencer",
-      "BISECT_START",
-      "index.lock",
-    ]);
-    if ((await readdir(gitDir)).some((name) => unfinished.has(name)))
+    if ((await readdir(gitDir)).some((name) => UNFINISHED_GIT_FILES.has(name)))
       throw new PausedBuilderRefusal("The Builder checkout has an unfinished Git operation.");
   }
   const [dirty, tracked, head] = await Promise.all([

@@ -2,6 +2,7 @@ import path from "node:path";
 import { existsSync, readFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 
+import { readBoundedRegularFile } from "./bounded-file-read.js";
 import { ensurePrivateFile, writePrivateFileAtomicSync } from "./private-files.js";
 
 interface LoggerLike {
@@ -11,6 +12,7 @@ interface LoggerLike {
 }
 
 const SERVER_ID_FILENAME = "server-id";
+const MAX_SERVER_ID_BYTES = 1024;
 
 function getLogger(logger: LoggerLike | undefined): LoggerLike | undefined {
   return logger?.child({ module: "server-id" });
@@ -24,6 +26,21 @@ function generateServerId(): string {
   // 9 bytes -> 12 base64url chars; keep it short + URL-safe.
   const rand = randomBytes(9).toString("base64url");
   return `srv_${rand}`;
+}
+
+/**
+ * The identifier this home has already, or null. Unlike `getOrCreateServerId` it writes nothing,
+ * and it never waits for a file that is no regular one.
+ */
+export async function readServerId(
+  paseoHome: string | undefined,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<string | null> {
+  const override = env.PASEO_SERVER_ID?.trim();
+  if (override) return override;
+  if (!paseoHome) return null;
+  const file = await readBoundedRegularFile(getServerIdPath(paseoHome), MAX_SERVER_ID_BYTES);
+  return file?.text.trim() || null;
 }
 
 /**

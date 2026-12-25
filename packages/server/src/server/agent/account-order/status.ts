@@ -108,7 +108,8 @@ function describeRow(
   }
   const judged = judge(row, model, nowMs);
   const cause = judged.reason === "route" && row.routeCause ? { routeCause: row.routeCause } : {};
-  return { ...base, movable: true, ...judged, ...cause };
+  const floor = row.floorPct === undefined ? {} : { floorPct: row.floorPct };
+  return { ...base, movable: true, ...judged, ...cause, ...floor };
 }
 
 function judge(
@@ -151,7 +152,8 @@ function rowReason(
   if (capacity.kind === "room") return "room";
   if (capacity.resetAtMs !== null && capacity.resetAtMs - nowMs <= NATURAL_RESET_WAIT_MS)
     return "resets-soon";
-  return capacity.exhausted ? "out" : "low";
+  if (capacity.exhausted) return "out";
+  return capacity.atFloor ? "floor" : "low";
 }
 
 function resetIso(resetAtMs: number | null): string | null {

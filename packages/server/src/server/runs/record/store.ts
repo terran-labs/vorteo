@@ -233,7 +233,7 @@ function parseMoves(runId: string, bytes: Buffer): ParsedMoves {
  * One path segment per place. Two places never share a segment, even where the file system
  * ignores case, and no segment is "." or "..".
  */
-function encodePlace(place: string): string {
+export function encodePlace(place: string): string {
   return place.replace(/^\.|\.$|[^a-z0-9._-]/gu, (character) =>
     Array.from(Buffer.from(character), (byte) => `%${byte.toString(16).padStart(2, "0")}`).join(""),
   );

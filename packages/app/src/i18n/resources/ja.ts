@@ -43,6 +43,7 @@ export const ja: TranslationResources = {
   vorteoSetup: en.vorteoSetup,
   // Draft English until the wording is approved, then translated.
   automaticPrimary: en.automaticPrimary,
+  accountOrderFloor: en.accountOrderFloor,
   paneFind: {
     connectionFailure:
       "このチャットを検索できませんでした。ホストへの接続を確認して再試行してください。",
@@ -416,6 +417,7 @@ export const ja: TranslationResources = {
     },
     badges: {
       archived: "アーカイブ済み",
+      finishedHelper: "完了したヘルパー",
       pending: "{{count}}件保留中",
       attention: "注意",
       hosted: "再起動後も継続",
@@ -2982,8 +2984,6 @@ export const ja: TranslationResources = {
   },
   staleInterface: {
     title: "このタブは最新ではありません",
-    description:
-      "このタブを読み込んだ後に Vorteo が更新されたため、一部のボタンが動作しない場合があります。準備ができたら再読み込みしてください。",
     reload: "再読み込み",
   },
   buildQueue: {

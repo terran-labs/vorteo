@@ -1,5 +1,9 @@
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
-import type { QueueEditHoldOperation, QueueSnapshot } from "@getpaseo/protocol/message-queue";
+import type {
+  QueueEditHoldOperation,
+  QueueReviewOperation,
+  QueueSnapshot,
+} from "@getpaseo/protocol/message-queue";
 import { queryClient } from "@/data/query-client";
 import { acceptQueuedAnswers } from "@/open-questions/send-answer";
 import { queueAttachmentStore } from "./attachment-store";
@@ -144,6 +148,27 @@ export async function sendQueueEditHold(
 ): Promise<void> {
   const result = await requireQueueClient(serverId).mutateMessageQueue(agentId, operation);
   applyQueueSnapshot(serverId, editHoldSnapshot(result));
+}
+
+// COMPAT(messageQueueReview): added 2026-12-23, remove after 2027-06-23 once the daemon floor
+// includes queue review. Older daemons reject the review operations.
+export function queueReviewSupported(serverId: string): boolean {
+  return clients.get(serverId)?.getLastServerInfoMessage()?.features?.messageQueueReview === true;
+}
+
+/**
+ * Review settings are sent straight to the host and never replayed from the outbox: a choice
+ * about what an agent may read early must not take effect later than the owner made it.
+ */
+export async function sendQueueReview(
+  serverId: string,
+  agentId: string,
+  operation: QueueReviewOperation,
+): Promise<void> {
+  const result = await requireQueueClient(serverId).mutateMessageQueue(agentId, operation);
+  if (result.error) throw new Error(result.error.message);
+  if (!result.snapshot) throw new Error("Queue state is unavailable.");
+  applyQueueSnapshot(serverId, result.snapshot);
 }
 
 export function applyQueueSnapshot(serverId: string, snapshot: QueueSnapshot): void {

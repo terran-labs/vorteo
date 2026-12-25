@@ -28,6 +28,7 @@ const ACTION_TITLE: Record<string, string> = {
   "installation-type": "Change the installation type",
   "installation-settings": "Change installation settings",
   "custom-domain": "Change the custom domain",
+  "account-order-floor": "Set where threads move on from a connection",
 };
 
 /** The exact values the change asks for, such as terminal profile commands, for review. */

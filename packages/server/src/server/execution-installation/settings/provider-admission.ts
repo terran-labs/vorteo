@@ -140,7 +140,9 @@ function assertProviderEdits(
 // changes the position of every provider at once; comparing it here turned one projection that
 // could not finish into a refusal on every provider. Everything a launch depends on is still
 // compared: on or off, models, tool limits, the automatic choice and the account binding.
-const PRESENTATION_KEYS = ["label", "description", "order"] as const;
+// The floor for "Move threads in this order" is read at each turn, never at a launch's
+// admission, so a floor the daemon has not received yet refuses no launch either.
+const PRESENTATION_KEYS = ["label", "description", "order", "moveOnAtPct"] as const;
 
 function launchPolicy(serverId: string, providers: MutableDaemonConfig["providers"]) {
   const entries = structuredClone(readInstallationProviders(serverId, providers));

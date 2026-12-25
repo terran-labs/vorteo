@@ -15,7 +15,6 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import { useHostFeature } from "@/runtime/host-features";
 import { Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useShallow } from "zustand/shallow";
@@ -30,7 +29,12 @@ import type { Theme } from "@/styles/theme";
 import type { TodoEntry } from "@/types/stream";
 import { formatTimeAgo } from "@/utils/time";
 import { AnsweredMediaStrip } from "./answer-media-strip";
-import { UnsavedAnswerNotice, useAnswerProgress } from "./answer-status";
+import {
+  AnswerWhereaboutsNote,
+  UnsavedAnswerNotice,
+  useAnswerProgress,
+  useAnswerWhereabouts,
+} from "./answer-status";
 import { TriageQuestionItem, useQuestionAnswer, useQuestionDismiss } from "./card";
 import {
   openConversationTarget,
@@ -384,18 +388,19 @@ function InlineAnsweredQuestion({
   onToggle: () => void;
 }) {
   const progress = useAnswerProgress(question);
-  const marksWaiting = useHostFeature(serverId, "agentQuestionDelivery");
+  const whereabouts = useAnswerWhereabouts(serverId, question);
   const answeredAgo = question.answeredAt
     ? formatTimeAgo(new Date(question.answeredAt))
     : undefined;
   const relativeTime = progress ?? answeredAgo;
+  const heldNote = whereabouts.stuck && !progress ? `${whereabouts.text}. ` : "";
   if (!expanded) {
     return (
       <PressHighlight
         onPress={onToggle}
         style={styles.answeredRow}
         accessibilityRole="button"
-        accessibilityLabel={`Answered question: ${question.question}. Tap to expand.`}
+        accessibilityLabel={`Answered question: ${question.question}. ${heldNote}Tap to expand.`}
       >
         <ThemedChevronRight size={16} uniProps={mutedIcon} />
         <View style={styles.answeredBody}>
@@ -405,6 +410,11 @@ function InlineAnsweredQuestion({
           <Text style={styles.answeredAnswer} numberOfLines={1}>
             {formatInlineAnsweredSummary(question, relativeTime)}
           </Text>
+          {heldNote ? (
+            <Text style={styles.answeredAnswer}>
+              <AnswerWhereaboutsNote {...whereabouts} separator="" />
+            </Text>
+          ) : null}
         </View>
       </PressHighlight>
     );
@@ -431,9 +441,10 @@ function InlineAnsweredQuestion({
         testIDPrefix={`inline-answered-media-${question.id}`}
       />
       {progress ? <Text style={styles.answeredMeta}>{progress}</Text> : null}
-      {supervisor && relativeTime ? (
+      {!progress && answeredAgo && (supervisor || (whereabouts.reported && whereabouts.text)) ? (
         <Text selectable={isNative || undefined} style={styles.answeredMeta}>
-          {answeredMetaText(question, relativeTime, marksWaiting)}
+          {answeredMetaText(question, answeredAgo)}
+          <AnswerWhereaboutsNote {...whereabouts} />
         </Text>
       ) : null}
       <UnsavedAnswerNotice serverId={serverId} question={question} />

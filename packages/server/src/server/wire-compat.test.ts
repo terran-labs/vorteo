@@ -10,8 +10,10 @@ import { describe, expect, test } from "vitest";
 
 import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
 import {
+  AgentSnapshotPayloadSchema,
   AgentTimelineItemPayloadSchema,
   FetchAgentTimelineResponseMessageSchema,
+  ServerInfoStatusPayloadSchema,
   SessionInboundMessageSchema,
   SessionOutboundMessageSchema,
   type SessionOutboundMessage,
@@ -476,6 +478,48 @@ describe("wire compatibility", () => {
     expect(LegacyFetchAgentTimelineResponseMessageSchema.parse(response).payload.entries).toEqual(
       expect.arrayContaining([expect.not.objectContaining({ turnId: expect.anything() })]),
     );
+  });
+
+  test("old apps ignore a finished helper's mark, and old daemons never send one", () => {
+    const old = {
+      id: "helper",
+      provider: "codex",
+      cwd: "/repo",
+      model: null,
+      createdAt: "2026-12-24T00:00:00.000Z",
+      updatedAt: "2026-12-24T00:00:00.000Z",
+      lastUserMessageAt: null,
+      status: "idle",
+      capabilities: {
+        supportsStreaming: true,
+        supportsSessionPersistence: true,
+        supportsDynamicModes: true,
+        supportsMcpServers: true,
+        supportsReasoningStream: true,
+        supportsToolInvocations: true,
+      },
+      currentModeId: null,
+      availableModes: [],
+      pendingPermissions: [],
+      persistence: null,
+      title: "Helper",
+      labels: {},
+    };
+    const marked = { ...old, finishedHelperSince: "2026-12-24T00:00:00.000Z" };
+    const known = AgentSnapshotPayloadSchema.parse(old);
+    expect(known.finishedHelperSince).toBeUndefined();
+    expect(AgentSnapshotPayloadSchema.parse(marked)).toEqual({
+      ...known,
+      finishedHelperSince: marked.finishedHelperSince,
+    });
+    const LegacySnapshotSchema = AgentSnapshotPayloadSchema.omit({ finishedHelperSince: true });
+    expect(LegacySnapshotSchema.parse(marked)).toEqual(known);
+
+    const info = { status: "server_info", serverId: "daemon" };
+    const featuresOf = (features: Record<string, boolean>) =>
+      ServerInfoStatusPayloadSchema.parse({ ...info, features }).features;
+    expect(featuresOf({ finishedHelpers: true })?.finishedHelpers).toBe(true);
+    expect(featuresOf({})?.finishedHelpers).toBeUndefined();
   });
 
   test("legacy worktree request shape normalizes to the same internal input as the new shape", async () => {
