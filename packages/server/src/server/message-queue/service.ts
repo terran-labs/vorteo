@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import type { QueueItem, QueueOperation, QueueSnapshot } from "@getpaseo/protocol/message-queue";
 import { QueueAttachmentStore, type CapturedAttachmentSource } from "./attachments.js";
 import {
@@ -10,10 +11,14 @@ import {
 } from "./store.js";
 import { QueueDeliveryWorker, type QueueDeliveryPort } from "./delivery.js";
 import type { AgentStreamEvent } from "../agent/agent-sdk-types.js";
-import { answerMessageId } from "../agent/questions/model.js";
+import {
+  answerMessageId,
+  answeredQuestionId,
+  type QueuedAnswers,
+} from "../agent/questions/model.js";
 import { allSettledOrThrow } from "../../utils/cancellable-work.js";
 
-interface QuestionAnswerQueueOptions extends Pick<QueueMutationHooks, "afterCommit"> {
+interface QuestionAnswerQueueOptions extends QueueMutationHooks {
   attachments?: readonly CapturedAttachmentSource[];
 }
 
@@ -24,6 +29,36 @@ interface QueueMutationHooks extends Pick<
   "afterCommit" | "composed" | "reviewScope"
 > {
   beforeCommit?: () => Promise<void>;
+}
+
+/** Null when the queue holds no answer, which is nearly always. */
+function summarizeQueuedAnswers({ items, paused }: QueueSnapshot): QueuedAnswers | null {
+  const answers = new Map<string, { sending: boolean }>();
+  for (const item of items) {
+    const questionId = answeredQuestionId(item.id);
+    if (questionId)
+      answers.set(questionId, {
+        sending: item.sendNow !== undefined || item.delivery.status === "dispatching",
+      });
+  }
+  if (answers.size === 0) return null;
+  const head = items[0]?.delivery.status;
+  let blocked: QueuedAnswers["blocked"];
+  if (head === "failed") blocked = "delivery_failed";
+  else if (head === "uncertain") blocked = "delivery_unconfirmed";
+  return { paused, ...(blocked ? { blocked } : {}), answers };
+}
+
+/** A queued answer's delete is recorded, and its ID may be used again for a later answer. */
+function answerQueueOptions(
+  operation: QueueOperation,
+  options: QueueMutationOptions | undefined,
+): QueueMutationOptions | undefined {
+  if (operation.kind !== "delete" && operation.kind !== "enqueue") return options;
+  if (!answeredQuestionId(operation.messageId)) return options;
+  return operation.kind === "delete"
+    ? { ...options, recordRemoval: true }
+    : { ...options, revisionFromQueue: true };
 }
 
 /** One instance belongs to the daemon. Subscriptions never own stored messages. */
@@ -38,6 +73,7 @@ export class MessageQueueService {
   private readonly listeners = new Map<string, Set<QueueListener>>();
   private readonly queuedAgents = new Set<string>();
   private readonly queuedCounts = new Map<string, number>();
+  private readonly queuedAnswers = new Map<string, QueuedAnswers>();
   private readonly countListeners = new Set<(agentId: string, count: number) => void>();
   private closed = false;
   private readonly automaticAdmissionEpoch = new Map<string, number>();
@@ -47,6 +83,9 @@ export class MessageQueueService {
   private deliveryPort: Omit<QueueDeliveryPort, "changed"> | null = null;
   private readonly stopGenerations = new Map<string, number>();
   private readonly acceptedListeners = new Set<(agentId: string, item: QueueItem) => void>();
+  private readonly removedListeners = new Set<(agentId: string, questionId: string) => void>();
+  /** Threads whose own waiting switch a restart ended, until delivery starts and can tell them. */
+  private readonly droppedSwitches: string[] = [];
   constructor(
     private readonly store: MessageQueueStore,
     private readonly attachments: QueueAttachmentStore,
@@ -54,6 +93,24 @@ export class MessageQueueService {
     store.onAccepted = (agentId, item) => {
       for (const listener of this.acceptedListeners) listener(agentId, item);
     };
+    store.onSwitchDropped = (agentId) => this.droppedSwitches.push(agentId);
+  }
+
+  /** Observe a queued answer that was deleted before it was delivered. */
+  onAnswerRemoved(listener: (agentId: string, questionId: string) => void): () => void {
+    this.removedListeners.add(listener);
+    return () => this.removedListeners.delete(listener);
+  }
+
+  /** When the answer to a question was deleted from the queue before delivery, if it was. */
+  async removedAnswer(agentId: string, questionId: string): Promise<{ removedAt: string } | null> {
+    await this.initialize();
+    return this.store.removedMessage(agentId, answerMessageId(questionId));
+  }
+
+  /** The question has been dealt with; a new answer may use the same message ID. */
+  async clearRemovedAnswer(agentId: string, questionId: string): Promise<void> {
+    await this.store.clearRemovedMessage(agentId, answerMessageId(questionId));
   }
 
   /** Observe every committed acceptance, including steered items and repaired restarts. */
@@ -78,6 +135,7 @@ export class MessageQueueService {
       },
       changed: (snapshot) => this.publish(snapshot),
     });
+    for (const agentId of this.droppedSwitches.splice(0)) port.switchDropped?.(agentId);
     const stored = await this.store.listAgentIds();
     const held = (await port.recoveryAgentIds?.()) ?? [];
     for (const agentId of new Set([...stored, ...held])) void this.delivery.wake(agentId);
@@ -152,6 +210,7 @@ export class MessageQueueService {
     const messageId = answerMessageId(questionId);
     if (!attachments?.length) {
       await this.queueOwnerMessage(agentId, messageId, text, options);
+      this.joinRunningTurn(agentId, messageId);
       return;
     }
     // Photos are copied from their frozen answer files, so a restart never depends on the
@@ -167,10 +226,28 @@ export class MessageQueueService {
           attachments: attachments.map((entry) => entry.attachment),
           text,
         },
-        undefined,
+        options?.beforeCommit,
         options,
       );
     });
+    this.joinRunningTurn(agentId, messageId);
+  }
+
+  /**
+   * An answer the owner just gave goes into the turn that is already running when its provider
+   * takes input mid-turn. Otherwise it stays queued and is delivered at the next turn.
+   */
+  private joinRunningTurn(agentId: string, messageId: string): void {
+    void this.delivery?.joinRunningTurn(agentId, messageId);
+  }
+
+  /** The provider's report on a message that was handed to a running turn. */
+  async steerSettled(
+    agentId: string,
+    clientMessageId: string,
+    outcome: "started" | "withdrawn",
+  ): Promise<void> {
+    await this.delivery?.steerSettled(agentId, clientMessageId, outcome);
   }
 
   /**
@@ -181,7 +258,7 @@ export class MessageQueueService {
     agentId: string,
     messageId: string,
     text: string,
-    hooks?: Pick<QueueMutationHooks, "afterCommit">,
+    hooks?: QueueMutationHooks,
   ): Promise<void> {
     await this.mutate(
       agentId,
@@ -210,8 +287,9 @@ export class MessageQueueService {
       return;
 
     const snapshot = await this.read(agentId);
-    // Existing queued work already supplies continuation. User-paused queues stay paused.
-    if (snapshot.paused || snapshot.items.length) return;
+    // Existing queued work already supplies continuation. User-paused queues stay paused. A
+    // message already handed to the running turn is not waiting work and resumes nothing.
+    if (snapshot.paused || snapshot.items.some((item) => item.delivery.status === "queued")) return;
     const id = `restart-${requestId}-${agentId}`;
     await this.mutate(agentId, {
       kind: "enqueue",
@@ -275,7 +353,7 @@ export class MessageQueueService {
     interrupted: "turn" | "background" = "turn",
   ): Promise<void> {
     const snapshot = await this.read(agentId);
-    if (snapshot.paused || snapshot.items.length) return;
+    if (snapshot.paused || snapshot.items.some((item) => item.delivery.status === "queued")) return;
     const id = `session-host-${cause}-${agentId}`;
     await this.mutate(agentId, {
       kind: "enqueue",
@@ -316,25 +394,33 @@ export class MessageQueueService {
   }
 
   private readonly switching = new Set<string>();
+  /** Every scheduled switch until it ends; `waiting` is false while an attempt runs. */
   private readonly scheduled = new Map<
     string,
-    { id: string; cancel: () => void; done: Promise<void> }
+    { id: string; waiting: boolean; cancel: () => void; done: Promise<void> }
   >();
 
   async cancelScheduledSwitch(agentId: string, id: string): Promise<void> {
     const current = this.scheduled.get(agentId);
     if (current?.id !== id) throw new Error("This switch is no longer waiting.");
     current.cancel();
+    // An attempt that has begun runs to its end, so do not promise that the thread stays.
+    if (!current.waiting)
+      throw new Error(
+        "This switch has already started. If it cannot finish now, it will not be tried again.",
+      );
     await current.done;
   }
 
   /** Acknowledge only after the queue barrier is durable. The owner may close
-   * the app while the current turn runs. Never cancel a permission or turn. */
+   * the app while the current turn runs. Never cancel a permission or turn.
+   * A switch that has to wait again waits through `waitAgain`, so Cancel and
+   * shutdown end that wait too; false means the switch must not go on. */
   async scheduleProfileSwitch(
     agentId: string,
-    target: { provider: string; profileId?: string },
+    target: { provider: string; profileId?: string; askedByAgent?: boolean },
     settled: Promise<void>,
-    applySwitch: () => Promise<void>,
+    applySwitch: (waitAgain: (settled: Promise<void>) => Promise<boolean>) => Promise<void>,
     report: (error: unknown) => void,
   ): Promise<void> {
     if (this.switching.has(agentId)) throw new Error("This thread is already switching profiles.");
@@ -350,11 +436,11 @@ export class MessageQueueService {
     };
     let snapshot: QueueSnapshot;
     try {
-      snapshot = await this.store.setProfileSwitch(agentId, {
-        id,
-        provider: target.provider,
-        profileId: target.profileId,
-      });
+      snapshot = await this.store.setProfileSwitch(
+        agentId,
+        { id, provider: target.provider, profileId: target.profileId },
+        { askedByAgent: target.askedByAgent },
+      );
     } catch (error) {
       finish();
       throw error;
@@ -363,26 +449,41 @@ export class MessageQueueService {
     const cancelled = new Promise<void>((resolve) =>
       controller.signal.addEventListener("abort", () => resolve(), { once: true }),
     );
-    const done = Promise.race([settled, cancelled])
-      .then(async () => {
-        this.scheduled.delete(agentId);
-        if (this.closed) return;
-        if (!controller.signal.aborted) await applySwitch();
+    const entry = {
+      id,
+      waiting: true,
+      cancel: () => controller.abort(),
+      done: Promise.resolve(),
+    };
+    this.scheduled.set(agentId, entry);
+    let closedWhileWaiting = false;
+    // Cancel during an attempt cannot stop it, but no later wait goes on after it.
+    const wait = async (until: Promise<void>): Promise<boolean> => {
+      if (!this.closed) {
+        entry.waiting = true;
+        await Promise.race([until, cancelled]);
+        entry.waiting = false;
+      }
+      closedWhileWaiting = this.closed;
+      return !this.closed && !controller.signal.aborted;
+    };
+    entry.done = wait(settled)
+      .then(async (proceed) => {
+        if (proceed) await applySwitch(wait);
+        // The saved mark stays, so the next start knows that a switch was interrupted.
+        if (closedWhileWaiting) return undefined;
         return this.publish(await this.store.setProfileSwitch(agentId, undefined));
       })
       .catch(async (error: unknown) => {
         report(error);
         this.publish(
-          await this.store.setProfileSwitch(
-            agentId,
-            undefined,
-            "The profile switch failed. Check the account before resuming the queue.",
-          ),
+          await this.store.setProfileSwitch(agentId, undefined, {
+            failure: "The profile switch failed. Check the account before resuming the queue.",
+          }),
         );
       })
       .finally(finish);
-    this.scheduled.set(agentId, { id, cancel: () => controller.abort(), done });
-    void done.catch(report);
+    void entry.done.catch(report);
     this.publish(snapshot);
   }
 
@@ -466,6 +567,11 @@ export class MessageQueueService {
     return snapshot;
   }
 
+  /** The answers in the agent's queue when it last changed; null when it holds none. */
+  queuedAnswersSync(agentId: string): QueuedAnswers | null {
+    return this.queuedAnswers.get(agentId) ?? null;
+  }
+
   /** Synchronously returns the cached count of durable queued items for an agent. */
   queuedCountSync(agentId: string): number {
     return this.queuedCounts.get(agentId) ?? 0;
@@ -502,7 +608,10 @@ export class MessageQueueService {
   ): Promise<QueueItem> {
     return this.trackQueueMutation(agentId, async () => {
       await this.initialize();
-      const { item, snapshot } = await this.store.pickup(agentId, input);
+      const { item, snapshot } = await this.store.pickup(agentId, {
+        ...input,
+        heldBack: () => this.delivery?.isHeldBack(agentId) ?? false,
+      });
       this.publish(snapshot);
       this.wake(agentId);
       return item;
@@ -596,11 +705,19 @@ export class MessageQueueService {
     const generation = this.stopGenerations.get(agentId) ?? 0;
     const pauseRequested = operation.kind === "pause" && operation.paused;
     const releaseSuspension = pauseRequested ? this.delivery?.suspend(agentId) : undefined;
+    // Deleting a queued answer leaves its question without one, so the asker's side must hear.
+    const removedQuestionId =
+      operation.kind === "delete" ? answeredQuestionId(operation.messageId) : null;
     let snapshot: QueueSnapshot;
     try {
       if (operation.kind === "enqueue" || operation.kind === "edit")
         await this.attachments.capture(operation.attachments);
-      snapshot = await this.store.mutate(agentId, operation, beforeCommit, options);
+      snapshot = await this.store.mutate(
+        agentId,
+        operation,
+        beforeCommit,
+        answerQueueOptions(operation, options),
+      );
     } catch (error) {
       releaseSuspension?.();
       this.wake(agentId);
@@ -608,6 +725,8 @@ export class MessageQueueService {
     }
     releaseSuspension?.();
     this.publish(snapshot);
+    if (removedQuestionId)
+      for (const listener of this.removedListeners) listener(agentId, removedQuestionId);
     this.resumeAfterMutation(agentId, operation, snapshot, generation);
     this.wake(agentId);
     return snapshot;
@@ -649,7 +768,16 @@ export class MessageQueueService {
 
   private publish(snapshot: QueueSnapshot): void {
     const count = snapshot.items.length;
+    const previousAnswers = this.queuedAnswersSync(snapshot.agentId);
+    const answers = summarizeQueuedAnswers(snapshot);
+    if (answers) this.queuedAnswers.set(snapshot.agentId, answers);
+    else this.queuedAnswers.delete(snapshot.agentId);
+    const previousCount = this.queuedCountSync(snapshot.agentId);
     this.setQueuedCount(snapshot.agentId, count);
+    // A pause, or a failure at the front, changes where an answer is waiting without changing
+    // the count, so listeners hear of that too.
+    if (count === previousCount && !isDeepStrictEqual(previousAnswers, answers))
+      for (const listener of this.countListeners) listener(snapshot.agentId, count);
     if (count > 0 || snapshot.deliveryError) this.queuedAgents.add(snapshot.agentId);
     else this.queuedAgents.delete(snapshot.agentId);
     const listeners = this.listeners.get(snapshot.agentId);

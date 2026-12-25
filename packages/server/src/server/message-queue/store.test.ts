@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
@@ -811,4 +811,77 @@ it("queue review withholds private, edited, uncomposed and attached messages and
     "m4",
     "feedback",
   ]);
+});
+
+it("reads only a proven plain delete as removed, and a late delete misses the replacement", async () => {
+  const root = await mkdtemp(join(tmpdir(), "paseo-queue-removed-"));
+  roots.push(root);
+  const store = new MessageQueueStore(root);
+  const add = (messageId: string, operationId = messageId, fromQueue = false) =>
+    store.mutate(
+      "agent",
+      { kind: "enqueue", operationId, messageId, text: messageId, attachments: [] },
+      undefined,
+      fromQueue ? { revisionFromQueue: true } : undefined,
+    );
+  const revisionOf = async (messageId: string) =>
+    (await store.read("agent")).items.find((item) => item.id === messageId)!.revision;
+
+  // Discarded after an unconfirmed attempt: it may have arrived, so it is never "removed".
+  await add("discarded");
+  await store.claim("agent");
+  await store.recover("agent");
+  await store.mutate("agent", {
+    kind: "resolve",
+    operationId: "discard",
+    messageId: "discarded",
+    expectedRevision: await revisionOf("discarded"),
+    action: "discard",
+  });
+  expect(await store.removedMessage("agent", "discarded")).toBeNull();
+  // The same in a file from before discards were recorded, where only the receipt can tell.
+  const file = (await readdir(root)).find((name) => name.endsWith(".json"));
+  const { resolved, ...older } = JSON.parse(await readFile(join(root, file!), "utf8"));
+  expect(resolved).toEqual(["discarded"]);
+  await writeFile(join(root, file!), JSON.stringify(older));
+  expect(await new MessageQueueStore(root).removedMessage("agent", "discarded")).toBeNull();
+
+  // Deleted while plainly queued, in a file from before removals were recorded: the receipt
+  // proves it, and the time is saved so a second read reports the same removal.
+  await add("legacy");
+  await store.mutate("agent", {
+    kind: "delete",
+    operationId: "drop-legacy",
+    messageId: "legacy",
+    expectedRevision: 0,
+  });
+  const legacy = await store.removedMessage("agent", "legacy");
+  expect(legacy).not.toBeNull();
+  expect(await new MessageQueueStore(root).removedMessage("agent", "legacy")).toEqual(legacy);
+
+  // A recorded delete keeps the ID used until the sender clears it, so nothing can queue the
+  // deleted message again in between.
+  await add("answer", "answer", true);
+  const lateDelete = {
+    kind: "delete" as const,
+    operationId: "phone-delete",
+    messageId: "answer",
+    expectedRevision: await revisionOf("answer"),
+  };
+  await store.mutate("agent", { ...lateDelete, operationId: "desktop-delete" }, undefined, {
+    recordRemoval: true,
+  });
+  await expect(add("answer", "answer-again", true)).rejects.toMatchObject({
+    code: "message_conflict",
+  });
+  await store.clearRemovedMessage("agent", "answer");
+
+  // The replacement uses the same ID. A delete saved on a second device for the old message
+  // names a revision the replacement never had, so it cannot remove the new answer.
+  await add("answer", "answer", true);
+  await expect(
+    store.mutate("agent", lateDelete, undefined, { recordRemoval: true }),
+  ).rejects.toMatchObject({ code: "revision_conflict" });
+  expect((await store.read("agent")).items.map((item) => item.id)).toEqual(["answer"]);
+  expect(await store.removedMessage("agent", "answer")).toBeNull();
 });

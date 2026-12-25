@@ -159,7 +159,7 @@ async function addStatusLoss(
     }
     return;
   }
-  // Vorteo itself copies an uncommitted paseo.json into a new worktree.
+  // Vorteo itself copies an uncommitted project config into a new worktree.
   if (state !== "??" || path.endsWith("/") || (await losesFile(path, comparison))) {
     loss.changedFiles.push(path);
   }

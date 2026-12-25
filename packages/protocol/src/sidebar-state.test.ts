@@ -9,6 +9,8 @@ import {
 import {
   SIDEBAR_STRUCTURAL_PATCH_REFUSED,
   SidebarStructuralPatchError,
+  SIDEBAR_FOLDER_PLACE_SERVERS_LIMIT,
+  resolveFolderPlacePath,
   resolveThreadTreeFolder,
   sidebarPatchRunsTreeSetup,
   treeFolderIdForProject,
@@ -66,8 +68,122 @@ describe("sidebar folder state", () => {
     const state = stateWith([folder("f", null)], {
       projectOrder: ["a", "b"],
       itemFolder: { a: "f" },
+      folderPlacesByServer: { f: { host: { path: "/work" } } },
     });
     expect(legacy.parse(state)).toEqual({ projectOrder: ["a", "b"], workspaceOrderByProject: {} });
+    // An app from before per-machine places rewrites a folder's single place whole. The record
+    // beside it stays the Host's: the place an older app wrote last wins on its machine, and the
+    // machine it replaced keeps its directory.
+    const before = SidebarStatePatchSchema.omit({ folderPlacesByServer: true });
+    const rewritten = before.parse({
+      folderPlaces: { f: { serverId: "host", path: "/moved" } },
+      folderPlacesByServer: { f: { host: { path: "/ignored" } } },
+    });
+    expect(rewritten).not.toHaveProperty("folderPlacesByServer");
+    const next = applySidebarStatePatch(state, rewritten);
+    expect(next.folderPlaces).toEqual({ f: { serverId: "host", path: "/moved" } });
+    expect(next.folderPlacesByServer).toEqual({});
+    const moved = applySidebarStatePatch(next, {
+      folderPlaces: { f: { serverId: "laptop", path: "/laptop" } },
+    });
+    expect(resolveFolderPlacePath(moved, "f", "laptop")).toBe("/laptop");
+    expect(resolveFolderPlacePath(moved, "f", "host")).toBe("/moved");
+    // A machine removed by name in the same edit goes, and the last one left is the single place.
+    const cleared = applySidebarStatePatch(moved, {
+      folderPlaces: { f: null },
+      folderPlacesByServer: { f: { laptop: null } },
+    });
+    expect(cleared.folderPlaces).toEqual({ f: { serverId: "host", path: "/moved" } });
+    expect(cleared.folderPlacesByServer).toEqual({});
+    // The same clear again, from a lost reply or a second device, reaches no other machine.
+    expect(
+      applySidebarStatePatch(cleared, {
+        folderPlaces: { f: null },
+        folderPlacesByServer: { f: { laptop: null } },
+      }),
+    ).toEqual(cleared);
+    // A machine that became the single place meanwhile is still removed by its name alone.
+    const promotedGone = applySidebarStatePatch(cleared, {
+      folderPlacesByServer: { f: { host: null } },
+    });
+    expect(resolveFolderPlacePath(promotedGone, "f", "host")).toBeNull();
+    // An older app's clear takes the one place it knows, however often it arrives.
+    const older = applySidebarStatePatch(moved, { folderPlaces: { f: null } });
+    expect(older.folderPlacesByServer).toEqual({ f: { host: { path: "/moved" } } });
+    expect(applySidebarStatePatch(older, { folderPlaces: { f: null } })).toEqual(older);
+    const swapped = applySidebarStatePatch(cleared, {
+      folderPlaces: { f: { serverId: "laptop", path: "/new" } },
+      folderPlacesByServer: { f: { host: null } },
+    });
+    expect(resolveFolderPlacePath(swapped, "f", "host")).toBeNull();
+  });
+
+  test("a folder's single place wins on its machine; another machine has its own", () => {
+    const state = {
+      folderPlaces: {
+        f: { serverId: "host", path: "/single" },
+        g: { serverId: "host", path: "/earlier" },
+      },
+      folderPlacesByServer: { f: { laptop: { path: "/laptop" } }, g: { host: { path: "/own" } } },
+    };
+    expect(resolveFolderPlacePath(state, "f", "laptop")).toBe("/laptop");
+    expect(resolveFolderPlacePath(state, "f", "host")).toBe("/single");
+    expect(resolveFolderPlacePath(state, "g", "host")).toBe("/earlier");
+    expect(resolveFolderPlacePath(state, "f", "other")).toBeNull();
+    expect(resolveFolderPlacePath(state, "constructor", "host")).toBeNull();
+    expect(resolveFolderPlacePath(null, "f", "host")).toBeNull();
+  });
+
+  test("per-machine places merge by machine and go when their folder is removed", () => {
+    const state = stateWith([folder("kept", null), folder("gone", null)], {
+      folderPlaces: { kept: { serverId: "first", path: "/first" } },
+      folderPlacesByServer: {
+        kept: { host: { path: "/a" }, laptop: { path: "/b" } },
+        gone: { host: { path: "/c" } },
+      },
+    });
+    const edited = applySidebarStatePatch(state, {
+      folderPlacesByServer: { kept: { laptop: null, desk: { path: "/d" } } },
+    });
+    expect(edited.folderPlacesByServer?.kept).toEqual({
+      host: { path: "/a" },
+      desk: { path: "/d" },
+    });
+    const removed = applySidebarStatePatch(edited, { sidebarFolders: { gone: null } });
+    expect(removed.folderPlacesByServer).toEqual({ kept: edited.folderPlacesByServer?.kept });
+    const cleared = applySidebarStatePatch(removed, { folderPlacesByServer: { kept: null } });
+    expect(cleared.folderPlacesByServer).toEqual({});
+  });
+
+  test("per-machine places stay within the limit and follow a tree folder's removal and restore", () => {
+    const machines = (count: number) =>
+      Object.fromEntries(
+        Array.from({ length: count }, (_, index) => [`m${index}`, { path: `/${index}` }]),
+      );
+    const full = { f: machines(SIDEBAR_FOLDER_PLACE_SERVERS_LIMIT) };
+    const state = applySidebarStatePatch(treeOf(treeNode("f")), {
+      folderPlaces: { f: { serverId: "first", path: "/first" } },
+      folderPlacesByServer: full,
+    });
+    expect(state.folderPlacesByServer).toEqual(full);
+    const past = applySidebarStatePatch(state, {
+      projectOrder: ["a"],
+      folderPlacesByServer: { f: { extra: { path: "/extra" } } },
+    });
+    expect(past.folderPlacesByServer).toEqual(full);
+    expect(past.projectOrder).toEqual(["a"]);
+    const removed = applySidebarStatePatch(past, edit({ treeFolders: { f: null } }));
+    expect(removed.folderPlacesByServer).toEqual({});
+    const restored = applySidebarStatePatch(
+      removed,
+      edit({
+        treeFolders: { f: treeNode("f") },
+        restoreFolders: ["f"],
+        folderPlacesByServer: { f: { host: { path: "/work" }, laptop: null } },
+      }),
+    );
+    expect(restored.folderPlaces).toEqual({ f: { serverId: "host", path: "/work" } });
+    expect(restored.folderPlacesByServer).toEqual({});
   });
 
   test("merging patches keeps removals so they reach the stored state", () => {

@@ -8,12 +8,16 @@ import type { GraphRunDetail } from "@getpaseo/protocol/graph-runs";
 import { PageLayout } from "@/components/page-layout";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { SegmentedControl } from "@/components/ui/segmented-control";
 import { SkeletonRows } from "@/components/ui/skeleton-rows";
 import { formatTimeAgo } from "@/utils/time";
 import { canStopRun, runWentWrong, seenRunKey } from "./model";
+import { GraphRunDiagram } from "./run-diagram";
 import { GraphRunDrawing } from "./run-drawing";
+import { useRunViewStore, type RunView } from "./run-view";
 import { useSeenRunsStore } from "./seen-runs";
 import { useGraphRun, type GraphRunState } from "./use-graph-runs";
+import { useRunDiagram } from "./use-run-diagram";
 import { useStopGraphRun } from "./use-stop-graph-run";
 import { runStateWords } from "./words";
 
@@ -45,7 +49,7 @@ function GraphRunPage({ serverId, runId }: { serverId: string; runId: string }) 
     [canStop, stop, t],
   );
   return (
-    <PageLayout title={name} actions={stopButton} testID="graph-run-page">
+    <PageLayout title={name} actions={stopButton} wide testID="graph-run-page">
       <GraphRunContent serverId={serverId} shown={shown} />
     </PageLayout>
   );
@@ -121,8 +125,40 @@ function GraphRunBody({ serverId, run }: { serverId: string; run: GraphRunDetail
           testID="graph-run-damaged"
         />
       ) : null}
-      <GraphRunDrawing serverId={serverId} run={run} />
+      <GraphRunSteps serverId={serverId} run={run} />
     </View>
+  );
+}
+
+/** The steps on the drawing of their flow, or as an outline, which every run has. */
+function GraphRunSteps({ serverId, run }: { serverId: string; run: GraphRunDetail }) {
+  const { t } = useTranslation();
+  const diagram = useRunDiagram(serverId, run);
+  const { view, show } = useRunViewStore();
+  const options = useMemo(
+    () =>
+      [
+        { value: "flow", label: t("graphFlows.flow"), testID: "graph-run-view-flow" },
+        { value: "outline", label: t("graphFlows.outline"), testID: "graph-run-view-outline" },
+      ] satisfies { value: RunView; label: string; testID: string }[],
+    [t],
+  );
+  if (!diagram) return <GraphRunDrawing serverId={serverId} run={run} />;
+  return (
+    <>
+      <SegmentedControl
+        options={options}
+        value={view}
+        onValueChange={show}
+        size="sm"
+        style={styles.switch}
+      />
+      {view === "flow" ? (
+        <GraphRunDiagram serverId={serverId} run={run} diagram={diagram} />
+      ) : (
+        <GraphRunDrawing serverId={serverId} run={run} />
+      )}
+    </>
   );
 }
 
@@ -131,6 +167,7 @@ const STEP_LINES: readonly number[] = [17, 15];
 
 const styles = StyleSheet.create((theme) => ({
   body: { gap: theme.spacing[4] },
+  switch: { alignSelf: "flex-start" },
   summary: { gap: theme.spacing[2], paddingHorizontal: theme.spacing[2] },
   facts: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.base },
   request: { color: theme.colors.foreground, fontSize: theme.fontSize.base },

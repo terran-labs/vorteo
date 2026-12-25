@@ -39,8 +39,8 @@ export function createQueueReviewTools(
   return [
     {
       name: "queue_review",
-      title: "Review your queue or take a message into this turn",
-      description: "Owner-enabled. Lists queued messages, or takes one now by id with a reason.",
+      title: "Review queue",
+      description: "List queued messages, or take one now: id and reason.",
       inputSchema: QueueReviewSchema,
       handler: async (input) => {
         const agentId = requireCaller(callerAgentId);

@@ -15,6 +15,7 @@ import { useKeyboardActionHandler } from "@/hooks/use-keyboard-action-handler";
 import type { KeyboardActionDefinition } from "@/keyboard/keyboard-action-dispatcher";
 
 import { resolveLiveAgentModes, resolveNextAgentModeId } from "@/composer/agent-controls/mode";
+import { modeIdOfEntry, type AgentModeEntry } from "@/composer/agent-controls/delete-check-entry";
 import { useComposerKeyboardScope } from "@/composer/keyboard-scope";
 import { useComposerControlLayout } from "@/composer/agent-controls/layout-context";
 import { AgentControlTrigger } from "@/composer/agent-controls/control";
@@ -47,7 +48,11 @@ function ModeComboboxOption({
   providerDefinitions,
   iconColor,
 }: ModeComboboxOptionProps) {
-  const IconComponent = getAgentModeOptionIcon(provider, option.id, providerDefinitions);
+  const IconComponent = getAgentModeOptionIcon(
+    provider,
+    modeIdOfEntry(option.id),
+    providerDefinitions,
+  );
   const leadingSlot = useMemo(
     () => (IconComponent ? <IconComponent size={16} color={iconColor} /> : null),
     [IconComponent, iconColor],
@@ -55,6 +60,8 @@ function ModeComboboxOption({
   return (
     <ComboboxItem
       label={option.label}
+      description={option.description}
+      descriptionPlacement="below"
       selected={selected}
       active={active}
       onPress={onPress}
@@ -66,7 +73,7 @@ function ModeComboboxOption({
 export interface AgentModeControlValue {
   provider: string;
   providerDefinitions: AgentProviderDefinition[];
-  modeOptions: AgentMode[];
+  modeOptions: AgentModeEntry[];
   selectedModeId: string | null | undefined;
   onSelectMode: (modeId: string) => void;
   disabled?: boolean;
@@ -102,12 +109,21 @@ export function AgentModeControl({
     return modeOptions.find((m) => m.id === selectedModeId) ?? modeOptions[0];
   }, [modeOptions, selectedModeId]);
 
-  const Icon = getAgentModeIcon(provider, selectedMode?.id ?? "", providerDefinitions);
+  const Icon = getAgentModeIcon(
+    provider,
+    modeIdOfEntry(selectedMode?.id ?? ""),
+    providerDefinitions,
+  );
   const iconColor = theme.colors.foregroundMuted;
   const selectedModeLabel = selectedMode ? formatAgentModeLabel(selectedMode) : "";
 
   const allOptions = useMemo<ComboboxOption[]>(
-    () => modeOptions.map((m) => ({ id: m.id, label: formatAgentModeLabel(m) })),
+    () =>
+      modeOptions.map((m) => ({
+        id: m.id,
+        label: formatAgentModeLabel(m),
+        ...(m.showDescription ? { description: m.description } : {}),
+      })),
     [modeOptions],
   );
   const options = useMemo<ComboboxOption[]>(() => {

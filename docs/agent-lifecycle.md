@@ -256,7 +256,11 @@ left in progress.
 Each review uses the same retained thread and does not create a worker. Manual goal pauses,
 usage limits, account quota holds, queue and restart holds prevent these reviews. So does a
 manual Stop: it is stored on the thread as `manuallyStoppedAt` and holds until the thread's next
-turn or until its goal is resumed, also across a restart. The scan skips a stopped thread without
+message or until its goal is resumed, also across a restart. A turn the provider starts by itself
+does not end it; a message that joins such a turn does. Messages include notices from other
+threads, schedules and heartbeats, but not the Host's own restart notice. A message that only
+joins the turn being stopped does not end the Stop, and neither does `/goal resume` typed in
+Codex, which the Host does not see as a goal change. The scan skips a stopped thread without
 opening it or spending a review slot. A stop another agent makes with `cancel_agent` counts too. Blocked-work
 reviews check the account quota gate per account and model before claiming or starting a turn,
 returning the cap slot and skipping unchanged-review ladder spend when a started turn stops with
@@ -294,7 +298,7 @@ subscriptions when waiting for another agent and Review for owner decisions. A c
 that is already satisfied can wake the thread on its first observation. Replacing or
 explicitly attaching a condition rearms it; leaving blocked status or deleting the item
 cancels it. Refused admission leaves the condition unspent. A manual Stop refuses admission
-until the thread's next turn or until its goal is resumed; a condition that is satisfied by then
+until the thread's next message or until its goal is resumed; a condition that is satisfied by then
 can wake the thread afterwards.
 
 Required checks must all be present and terminal on the pinned current PR head; failure

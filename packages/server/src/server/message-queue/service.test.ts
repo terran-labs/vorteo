@@ -714,6 +714,17 @@ it("holds a backlog across stop and switch, preserving order and a pause after f
       paused: true,
       deliveryError: expect.any(String),
     });
+    // An agent's own switch is dropped instead: nobody may be there to resume its queue.
+    const asked = { id: "asked", provider: "new" };
+    await store.setProfileSwitch("unattended", asked, { askedByAgent: true });
+    const restarted = new MessageQueueStore(root);
+    const dropped: string[] = [];
+    restarted.onSwitchDropped = (agentId) => dropped.push(agentId);
+    await restarted.recover("interrupted");
+    const recovered = await restarted.recover("unattended");
+    expect(dropped).toEqual(["unattended"]);
+    expect(recovered.paused).toBe(false);
+    expect(recovered.pendingProfileSwitch).toBeUndefined();
     let settle!: () => void;
     const waiting = new Promise<void>((resolve) => {
       settle = resolve;
@@ -787,3 +798,83 @@ it("holds a backlog across stop and switch, preserving order and a pause after f
     await rm(root, { recursive: true, force: true });
   }
 }, 30_000);
+
+it("lets the agent take a message beside an answer joining its turn, and none once Stop is pressed", async () => {
+  const root = await mkdtemp(join(tmpdir(), "paseo-pickup-join-"));
+  const service = new MessageQueueService(
+    new MessageQueueStore(root),
+    new QueueAttachmentStore(root),
+  );
+  let saveStop!: () => void;
+  const stopSaving = new Promise<void>((resolve) => {
+    saveStop = resolve;
+  });
+  const received: string[] = [];
+  service.onMessageAccepted((_agentId, item) => received.push(item.text));
+  const gate = { provider: "codex", turnId: "turn" };
+  const take = (messageId: string) =>
+    service.pickup("agent", { messageId, reason: "It bears on this turn.", gate });
+  try {
+    await service.startDelivery({
+      prepare: async () => false,
+      load: async (item) => item.text,
+      start: () => null,
+      canJoin: () => true,
+      turnRunning: () => true,
+      join: async () => ({ turnId: "turn" }),
+      abandonGoal: () => stopSaving,
+      failed: (error) => {
+        throw error;
+      },
+    });
+    const questionId = "3f0c1c52-8a55-4a55-9b7e-6a0c0c6f2d11";
+    await service.queueQuestionAnswer("agent", questionId, "The answer");
+    await vi.waitFor(async () =>
+      expect((await service.read("agent")).items[0]?.delivery.status).toBe("dispatching"),
+    );
+    const answerId = (await service.read("agent")).items[0]!.id;
+    for (const id of ["first", "second", "third"])
+      await service.mutate(
+        "agent",
+        { kind: "enqueue", operationId: id, messageId: id, text: id, attachments: [] },
+        { composed: true },
+      );
+    await service.mutate(
+      "agent",
+      {
+        kind: "set_review",
+        operationId: "review",
+        enabled: true,
+        expectedRevision: (await service.read("agent")).revision,
+      },
+      { reviewScope: { provider: "codex" } },
+    );
+
+    // The answer is on its way to the agent already, so it is neither shown nor taken twice.
+    const shown = await service.reviewQueue("agent", gate);
+    expect(shown.available && shown.messages.map((message) => message.id)).toEqual([
+      "first",
+      "second",
+      "third",
+    ]);
+    await expect(take(answerId)).rejects.toMatchObject({ code: "delivery_conflict" });
+    await take("second");
+    await service.steerSettled("agent", answerId, "started");
+    expect(received).toEqual(["second", "The answer"]);
+    expect((await service.read("agent")).items.map((item) => item.id)).toEqual(["first", "third"]);
+
+    // The turn is ending although the queue is not saved as paused yet.
+    const stopping = service.pause("agent");
+    expect((await service.read("agent")).paused).toBe(false);
+    await expect(take("first")).rejects.toMatchObject({ code: "delivery_conflict" });
+    saveStop();
+    await stopping;
+    expect(await service.read("agent")).toMatchObject({
+      paused: true,
+      items: [{ id: "first" }, { id: "third" }],
+    });
+  } finally {
+    service.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});

@@ -1,6 +1,4 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Text, View } from "react-native";
-import { StyleSheet } from "react-native-unistyles";
 import { resolveProviderType } from "@getpaseo/protocol/provider-preferences";
 import type { AgentModelDefinition, ProviderSnapshotEntry } from "@getpaseo/protocol/agent-types";
 import type { ProviderCliUpdate } from "@getpaseo/protocol/messages";
@@ -9,9 +7,9 @@ import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import { useMaintenanceTask } from "@/execution-installation/use-maintenance-task";
 import { buildCliUpgradePrompt } from "@/provider-selection/cli-upgrade-prompt";
+import { i18n } from "@/i18n/i18next";
+import { usePublishPromptRow, type PromptRow } from "@/open-questions/prompt-rows";
 import storage from "@/storage/app-storage";
-import { settingsStyles } from "@/styles/settings";
-import { Button } from "@/components/ui/button";
 import {
   acknowledgedReleaseModelIds,
   formatReleaseNoticeTitle,
@@ -187,35 +185,36 @@ function HarnessUpdateNotice({
     void storage.setItem(key, targetVersion).catch(() => setDismissedVersion(dismissedVersion));
   }, [dismissedVersion, key, targetVersion]);
 
-  if (!loaded || dismissedVersion === targetVersion) return null;
-
-  const title = update.latestVersion
-    ? `${update.cli} ${update.latestVersion}`
-    : `Update ${update.cli}`;
-  const hint = update.latestVersion
-    ? `${update.installedVersion} → ${update.latestVersion} on ${label}`
-    : `Update available on ${label}`;
-
-  return (
-    <View style={styles.notice} testID={`harness-update-notice-${provider}`}>
-      <View>
-        <Text style={settingsStyles.rowTitle} numberOfLines={2}>
-          {title}
-        </Text>
-        <Text style={settingsStyles.rowHint} numberOfLines={1}>
-          {hint}
-        </Text>
-      </View>
-      <View style={styles.actions}>
-        <Button size="sm" variant="outline" onPress={upgrade}>
-          Upgrade
-        </Button>
-        <Button size="sm" variant="ghost" onPress={dismiss}>
-          Dismiss
-        </Button>
-      </View>
-    </View>
+  const shown = loaded && dismissedVersion !== targetVersion;
+  const latest = update.latestVersion;
+  const row = useMemo<PromptRow | null>(
+    () =>
+      shown
+        ? {
+            key: "prompt:agent-tool/" + serverId + "/" + provider,
+            stamp: targetVersion,
+            tag: i18n.t("sidebar.questions.prompts.agentToolTag"),
+            line: latest
+              ? i18n.t("sidebar.questions.prompts.agentToolVersion", {
+                  tool: update.cli,
+                  from: update.installedVersion,
+                  to: latest,
+                  computer: label,
+                })
+              : i18n.t("sidebar.questions.prompts.agentTool", {
+                  tool: update.cli,
+                  computer: label,
+                }),
+            openLabel: i18n.t("sidebar.questions.prompts.upgrade"),
+            onOpen: upgrade,
+            dismissLabel: i18n.t("sidebar.questions.prompts.dismiss"),
+            onDismiss: dismiss,
+          }
+        : null,
+    [dismiss, label, latest, provider, serverId, shown, targetVersion, update, upgrade],
   );
+  usePublishPromptRow(row);
+  return null;
 }
 
 function ReleaseNotice({
@@ -261,7 +260,10 @@ function ReleaseNotice({
       active = false;
     };
   }, [key, catalog, saved]);
-  const additions = models.filter((model) => known && !known.includes(model.id));
+  const additions = useMemo(
+    () => models.filter((model) => known && !known.includes(model.id)),
+    [known, models],
+  );
   const openReview = useCallback(() => setReview(true), []);
   const closeReview = useCallback(() => setReview(false), []);
   const dismiss = useCallback(() => {
@@ -280,50 +282,38 @@ function ReleaseNotice({
   );
   const additionIds = useMemo(() => additions.map((model) => model.id), [additions]);
   const noticeTitle = useMemo(() => formatReleaseNoticeTitle(additions), [additions]);
-  if (!additions.length && !review) return null;
+  const hasAdditions = additions.length > 0;
+  const row = useMemo<PromptRow | null>(
+    () =>
+      hasAdditions
+        ? {
+            key: "prompt:new-models/" + serverId + "/" + provider,
+            stamp: [...additionIds].sort().join("|"),
+            tag: i18n.t("sidebar.questions.prompts.modelsTag"),
+            line: i18n.t("sidebar.questions.prompts.models", {
+              models: noticeTitle,
+              computer: label,
+            }),
+            openLabel: i18n.t("sidebar.questions.prompts.review"),
+            onOpen: openReview,
+            dismissLabel: i18n.t("sidebar.questions.prompts.dismiss"),
+            onDismiss: dismiss,
+          }
+        : null,
+    [additionIds, dismiss, hasAdditions, label, noticeTitle, openReview, provider, serverId],
+  );
+  usePublishPromptRow(row);
+  if (!review) return null;
   return (
-    <View style={styles.notice}>
-      {additions.length ? (
-        <>
-          <View>
-            <Text style={settingsStyles.rowTitle} numberOfLines={2}>
-              {noticeTitle}
-            </Text>
-            <Text style={settingsStyles.rowHint} numberOfLines={1}>
-              Available on {label}
-            </Text>
-          </View>
-          <View style={styles.actions}>
-            <Button size="sm" variant="outline" onPress={openReview}>
-              Review
-            </Button>
-            <Button size="sm" variant="ghost" onPress={dismiss}>
-              Dismiss
-            </Button>
-          </View>
-        </>
-      ) : null}
-      {review ? (
-        <ModelUpgradeReview
-          serverId={serverId}
-          provider={provider}
-          initialModel={additions[0]?.id}
-          newModelIds={additionIds}
-          onApplied={acknowledgeModel}
-          onDismissModel={acknowledgeModel}
-          remainingNoticeCount={additions.length}
-          onClose={closeReview}
-        />
-      ) : null}
-    </View>
+    <ModelUpgradeReview
+      serverId={serverId}
+      provider={provider}
+      initialModel={additions[0]?.id}
+      newModelIds={additionIds}
+      onApplied={acknowledgeModel}
+      onDismissModel={acknowledgeModel}
+      remainingNoticeCount={additions.length}
+      onClose={closeReview}
+    />
   );
 }
-
-const styles = StyleSheet.create((theme) => ({
-  notice: {
-    gap: theme.spacing[1],
-    paddingHorizontal: theme.spacing[3],
-    paddingVertical: theme.spacing[2],
-  },
-  actions: { flexDirection: "row", alignItems: "center", gap: theme.spacing[2] },
-}));

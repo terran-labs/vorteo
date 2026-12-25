@@ -2784,6 +2784,7 @@ describe("project config RPC authorization", () => {
           requestId: "read-trailing-slash-1",
           repoRoot,
           ok: true,
+          configFileName: "paseo.json",
           config: { worktree: { setup: "npm ci" } },
           revision: expect.objectContaining({
             mtimeMs: expect.any(Number),
@@ -2824,6 +2825,7 @@ describe("project config RPC authorization", () => {
             requestId: "read-symlink-1",
             repoRoot,
             ok: true,
+            configFileName: "paseo.json",
             config: { worktree: { setup: "npm ci" } },
             revision: expect.objectContaining({
               mtimeMs: expect.any(Number),
@@ -2906,6 +2908,7 @@ describe("project config RPC authorization", () => {
           requestId: "read-1",
           repoRoot,
           ok: true,
+          configFileName: "paseo.json",
           config: { worktree: { setup: "npm install", teardown: ["npm run clean"] } },
           revision: expect.objectContaining({
             mtimeMs: expect.any(Number),
@@ -7705,6 +7708,7 @@ const SIDEBAR_SETUP = {
 const SITE_FOLDER = { id: "f1", name: "Site", parentId: null, createdAt: SIDEBAR_AT };
 const ORDINARY_OWNER_ONLY_WRITES = [
   ["folderPlaces", { folderPlaces: { f1: { serverId: "srv", path: "/work/site" } } }],
+  ["folderPlacesByServer", { folderPlacesByServer: { f1: { srv: { path: "/work/site" } } } }],
   ["startingPlaces", { startingPlaces: { srv: { path: "/work" } } }],
   ["treeArchived", { treeArchived: { f1: { at: SIDEBAR_AT, threads: [] } } }],
   ["treeSetup", { treeSetup: { srv: { at: SIDEBAR_AT } } }],
@@ -9446,6 +9450,76 @@ test("only the owner's own app may open, check and save saved graphs, or hear of
   expect(targetedMessages[0].source).toBe(ownerApp);
 });
 
+test("only the owner's own app may turn a thread's delete check off", async () => {
+  const request = {
+    type: "agent.delete_check.set.request",
+    requestId: "delete-check",
+    agentId: "agent-1",
+    off: true,
+    acknowledged: true,
+  } as const;
+  const send = async (
+    connection: {
+      clientType?: "browser" | "mobile" | "cli";
+      principalId?: string;
+      credential?: "password" | "local";
+      routed?: boolean;
+    },
+    msg: SessionInboundMessage = request,
+  ) => {
+    const messages: SessionOutboundMessage[] = [];
+    const setDeleteCheck = vi.fn(async () => {});
+    const session = createSessionForTest({
+      messages,
+      principalId: connection.principalId ?? "owner",
+      clientType: connection.clientType ?? "browser",
+      agentManager: {
+        setDeleteCheck,
+        getAgent: () => ({ id: "agent-1" }),
+        needsTimelineHydration: () => false,
+        waitForAgentClose: async () => {},
+      },
+      agentStorage: { get: async () => null },
+    });
+    const source = {};
+    session.updateClientCapabilities(null, source);
+    if (connection.credential) session.setSourceCredential(source, connection.credential);
+    if (connection.routed) session.setSourceRouted(source, true);
+    await session.handleMessage(msg, source);
+    const reply = messages.find(({ type }) => type === "agent.delete_check.set.response");
+    return {
+      code: reply && "payload" in reply ? (reply.payload as { code?: unknown }).code : undefined,
+      set: setDeleteCheck.mock.calls,
+    };
+  };
+
+  // Every way an agent, a script or another computer reaches the daemon.
+  for (const connection of [
+    { credential: "local" },
+    { clientType: "cli", credential: "local" },
+    { clientType: "cli", credential: "password" },
+    { credential: "password", routed: true },
+    { credential: "password", principalId: "service:worker" },
+    {},
+  ] as const) {
+    for (const off of [true, false]) {
+      const refused = await send(connection, { ...request, off });
+      expect(refused.set, JSON.stringify(connection)).toEqual([]);
+      expect(refused.code, JSON.stringify(connection)).not.toBeNull();
+    }
+  }
+
+  const { acknowledged: _, ...unconfirmed } = request;
+  expect(await send({ credential: "password" }, unconfirmed)).toEqual({
+    code: "needs_acknowledgement",
+    set: [],
+  });
+  expect(await send({ credential: "password" })).toEqual({
+    code: null,
+    set: [["agent-1", { off: true }]],
+  });
+});
+
 test("folder import refuses an installation it cannot read, or one with a Dev container", async () => {
   const rows = [
     {
@@ -9922,6 +9996,54 @@ test("only the owner's app can open the queue to agent review, and only its mess
     messageQueue.close();
     await session.cleanup();
     await manager.flush();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+// Deleting a queued answer clears the owner's saved answer, so it needs what answering needs.
+test("only the owner's app can delete a queued answer", async () => {
+  const home = mkdtempSync(join(tmpdir(), "queued-answer-delete-"));
+  const messageQueue = new MessageQueueService(
+    new MessageQueueStore(join(home, "queue")),
+    new QueueAttachmentStore(home),
+  );
+  const questionId = "3f0c1c52-8a55-4a55-9b7e-6a0c0c6f2d11";
+  try {
+    await messageQueue.queueQuestionAnswer("asker", questionId, "Answer: Ship tomorrow");
+    const [answer] = (await messageQueue.read("asker")).items;
+    const attempt = async (clientType: "browser" | "cli") => {
+      const messages: SessionOutboundMessage[] = [];
+      const session = createSessionForTest({
+        paseoHome: home,
+        messages,
+        principalId: "owner",
+        clientType,
+        agentManager: { forgetOwnerQueuedMessage: () => {} },
+        agentStorage: { get: async () => ({ id: "asker" }) as never },
+        messageQueue,
+      });
+      await session.handleMessage({
+        type: "agent.queue.mutate.request",
+        requestId: "delete",
+        agentId: "asker",
+        operation: {
+          kind: "delete",
+          operationId: `delete-${clientType}`,
+          messageId: answer!.id,
+          expectedRevision: answer!.revision,
+        },
+      });
+      await session.cleanup();
+      const response = findByType(messages, "agent.queue.mutate.response");
+      return {
+        refused: response?.payload.error?.code ?? null,
+        left: (await messageQueue.read("asker")).items.length,
+      };
+    };
+    expect(await attempt("cli")).toEqual({ refused: "delivery_conflict", left: 1 });
+    expect(await attempt("browser")).toEqual({ refused: null, left: 0 });
+  } finally {
+    messageQueue.close();
     rmSync(home, { recursive: true, force: true });
   }
 });

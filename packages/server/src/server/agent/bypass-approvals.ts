@@ -2,8 +2,8 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import type { MutableDaemonConfig } from "@getpaseo/protocol/messages";
 import { z } from "zod";
-import { writePrivateFileAtomicSync } from "../../../private-files.js";
-import type { AutoAnswerSetting } from "./auto-answer.js";
+import { writePrivateFileAtomicSync } from "../private-files.js";
+import type { AutoAnswerSetting } from "./providers/claude/auto-answer.js";
 
 /**
  * COMPAT(bypassApprovals): the owner's switch lives beside config.json, never inside it: a daemon

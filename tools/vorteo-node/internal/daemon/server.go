@@ -47,6 +47,7 @@ type NodeDaemon struct {
 
 	mux        *http.ServeMux
 	toolchains map[string]string
+	shellStart atomic.Pointer[protocol.ShellStartInfo]
 	updater    *updateCoordinator
 	// companionApplyFn replaces the companion app swap in tests.
 	companionApplyFn func(goos, stateDir, homeDir, version, attemptID string) updater.CompanionSyncRecord
@@ -56,6 +57,12 @@ type NodeDaemon struct {
 	peerSeenMu       sync.RWMutex
 	peerLastSeen     map[string]time.Time
 }
+
+const (
+	shellStartInterval = 6 * time.Hour
+	// A slow shell is timed again sooner, so its warning goes away soon after the owner fixes it.
+	slowShellStartInterval = 5 * time.Minute
+)
 
 // New initializes all subsystems from an opened identity.Store.
 func New(store *identity.Store) (*NodeDaemon, error) {
@@ -170,6 +177,7 @@ func (d *NodeDaemon) handleHealth(w http.ResponseWriter, _ *http.Request) {
 func (d *NodeDaemon) Serve(ctx context.Context) error {
 	cfg := d.Store.Config()
 	d.Scheduler.Start(ctx)
+	go d.watchShellStart(ctx)
 	if err := d.StartLocalControl(ctx, LocalControlSocketPath(d.Store.Root)); err != nil {
 		log.Printf("warning: local control socket unavailable: %v", err)
 	}
@@ -192,6 +200,33 @@ func (d *NodeDaemon) Serve(ctx context.Context) error {
 		return nil
 	}
 	return d.ServeOnAddr(ctx, cfg.ListenAddr)
+}
+
+// watchShellStart times the account's shell when the daemon starts, which covers installs and
+// updates, and then a few times a day, because any tool installer can add a slow start-up line.
+func (d *NodeDaemon) watchShellStart(ctx context.Context) {
+	if d.Store.Config().Profile != protocol.ProfileFullUser {
+		return // This node runs no commands.
+	}
+	warned := ""
+	for {
+		wait := shellStartInterval
+		if info := (sys.ShellStartProbe{}).Run(ctx); info != nil && ctx.Err() == nil {
+			d.shellStart.Store(info)
+			if info.Warning != "" {
+				wait = slowShellStartInterval
+				if warned == "" {
+					log.Printf("warning: %s", info.Warning)
+				}
+			}
+			warned = info.Warning
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(wait):
+		}
+	}
 }
 
 // ServeOnAddr starts the inbound TLS 1.3 mTLS HTTP/2 server on addr.
@@ -384,6 +419,7 @@ func (d *NodeDaemon) handleStatus(w http.ResponseWriter, r *http.Request) {
 		UpdateState:       updState,
 		UpdateError:       updErr,
 		TailscaleKey:      sys.ProbeTailscaleKey(),
+		ShellStart:        d.shellStart.Load(),
 		ObservedAt:        time.Now().Unix(),
 	}
 	writeJSON(w, http.StatusOK, info)

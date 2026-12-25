@@ -39,6 +39,12 @@ function mergeSnapshotTurn(previous: Agent | undefined, incoming: Agent): Agent 
 export class AgentStoreProjection {
   constructor(private readonly serverId: string) {}
 
+  // COMPAT(agentQuestionDelivery): added December 2026; older Hosts omit every answered question.
+  private listsWaitingAnswers(): boolean {
+    const session = useSessionStore.getState().sessions[this.serverId];
+    return session?.serverInfo?.features?.agentQuestionDelivery === true;
+  }
+
   snapshot(): Map<string, Agent> {
     return useSessionStore.getState().sessions[this.serverId]?.agents ?? new Map();
   }
@@ -68,7 +74,11 @@ export class AgentStoreProjection {
     store.setAgents(this.serverId, (current) => {
       const previous = current.get(agent.id);
       const known = previous ?? detail;
-      const merged = mergeSummaryAgentDetail(known, mergeSnapshotTurn(known, agent));
+      const merged = mergeSummaryAgentDetail(
+        known,
+        mergeSnapshotTurn(known, agent),
+        this.listsWaitingAnswers(),
+      );
       accepted = acceptAgentDirectoryUpdate(previous, merged);
       if (accepted === previous) return current;
       const next = new Map(current);
@@ -138,6 +148,7 @@ export class AgentStoreProjection {
     const store = useSessionStore.getState();
     const current = store.sessions[this.serverId]?.agents ?? new Map<string, Agent>();
     const agents = new Map<string, Agent>();
+    const listsWaitingAnswers = this.listsWaitingAnswers();
     for (const [agentId, fetchedAgent] of fetched) {
       const existing = current.get(agentId);
       const carriedForwardUntouched =
@@ -153,7 +164,11 @@ export class AgentStoreProjection {
               ? { summaryRevision: existing.summaryRevision }
               : {}),
           }
-        : mergeSummaryAgentDetail(existing, mergeSnapshotTurn(existing, fetchedAgent));
+        : mergeSummaryAgentDetail(
+            existing,
+            mergeSnapshotTurn(existing, fetchedAgent),
+            listsWaitingAnswers,
+          );
       agents.set(agentId, existing && equal(existing, merged) ? existing : merged);
       if (fetchedAgent.archivedAt) {
         clearArchiveAgentPending({ queryClient, serverId: this.serverId, agentId });

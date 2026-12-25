@@ -11,10 +11,13 @@ import {
   answerMessage,
   answerQuestion,
   dueDefaultNotice,
+  reopenUndeliveredAnswer,
   escalateQuestion,
   markAnswerDelivered,
+  markOwnerReminded,
   markDefaultNotice,
   mutateQuestions,
+  ownerReminderDue,
   pendingQuestionBlockReason,
   QUESTION_GUIDANCE,
   QuestionError,
@@ -34,6 +37,8 @@ import {
   questionReviewMessageId,
 } from "./escalation.js";
 import { AGENT_LAUNCH_GUIDANCE } from "../system-prompt.js";
+import type { StoredAgentRecord } from "../agent-storage.js";
+import { remindWaitingQuestions } from "./reminder.js";
 import { createQuestionTools } from "./tools.js";
 
 test("every owner question uses the card when question tools are available", () => {
@@ -239,6 +244,12 @@ test("the default needs at least fifteen minutes and an update can clear it", ()
   // A question that reached the owner late still leaves the owner the shortest window.
   const promotedLate = { ...questions[0]!, escalatedToOwnerAt: later };
   expect(dueDefaultNotice(promotedLate, Date.parse(later))).toBeNull();
+  // So does one that reopens, after its default passed, because its queued answer was deleted.
+  const answered = { ...questions[0]!, status: "answered" as const, answeredAt: soon };
+  const [reopened] = reopenUndeliveredAnswer([answered], id, soon, later)!;
+  expect(reopened).toMatchObject({ status: "open", reopenedAt: soon });
+  expect(dueDefaultNotice(reopened!, Date.parse(later))).toBeNull();
+  expect(dueDefaultNotice(reopened!, Date.parse(later) + 15 * 60_000)).not.toBeNull();
   expect(
     QuestionMutationSchema.safeParse({ operation: "update", id, defaultAppliesAfter: null })
       .success,
@@ -771,4 +782,136 @@ test("escalation cannot reverse the recommendation of a question with options", 
   expect(escalateQuestion(routed, { ...escalate, why: "Clearer reason." }).escalated.why).toBe(
     "Clearer reason.",
   );
+});
+
+test("the owner's reminder is due once, thirty minutes after the question reached them", () => {
+  const at = (minutes: number) => Date.parse(context.now) + minutes * 60_000;
+  const since = "2026-10-18T09:00:00.000Z";
+  const [open] = asked();
+  expect(ownerReminderDue(open!, at(29), since)).toBe(false);
+  expect(ownerReminderDue(open!, at(30), since)).toBe(true);
+  // Asked before reminders were switched on: left alone.
+  expect(ownerReminderDue(open!, at(30), "2026-10-18T10:00:01.000Z")).toBe(false);
+
+  const reminded = markOwnerReminded(asked(), id, at(30), since);
+  expect(reminded[0]).toMatchObject({ ownerRemindedAt: new Date(at(30)).toISOString() });
+  expect(markOwnerReminded(reminded, id, at(90), since)).toBe(reminded);
+
+  const withdrawn = mutateQuestions(asked(), { operation: "withdraw", id }, context);
+  expect(ownerReminderDue(withdrawn[0]!, at(30), since)).toBe(false);
+
+  // A passed default time ends the wait only once the thread was told: a stopped or paused thread
+  // is not told, and without a reminder nobody would come back to its question.
+  const passed = { ...open!, defaultAppliesAfter: new Date(at(15)).toISOString() };
+  expect(ownerReminderDue(passed, at(30), since)).toBe(true);
+  const notice = dueDefaultNotice(passed, at(15))!;
+  const told = markDefaultNotice([passed], notice, "defaultNoticeDeliveredAt", context.now);
+  expect(ownerReminderDue(told[0]!, at(30), since)).toBe(false);
+
+  // Not while the owner has postponed it. Brought back, its wait counts from when it reached them.
+  const setPostponed = (questions: AgentQuestion[], postponed: boolean) =>
+    setQuestionPostponed(questions, { questionId: id, postponed, now: context.now }).questions;
+  const postponed = setPostponed(asked(), true);
+  expect(ownerReminderDue(postponed[0]!, at(60), since)).toBe(false);
+  expect(ownerReminderDue(setPostponed(postponed, false)[0]!, at(60), since)).toBe(true);
+
+  // A question that reopened because its unread answer was deleted waits another thirty minutes.
+  const reopened = { ...open!, reopenedAt: new Date(at(40)).toISOString() };
+  expect(ownerReminderDue(reopened, at(69), since)).toBe(false);
+  expect(ownerReminderDue(reopened, at(70), since)).toBe(true);
+
+  // A question a supervisor is reviewing has not reached the owner; the wait starts when it does.
+  const routed = mutateQuestions([], ask, {
+    ...context,
+    routing: { audience: "supervisor" as const, reviewerAgentId: "supervisor" },
+  });
+  expect(ownerReminderDue(routed[0]!, at(60), since)).toBe(false);
+  const passedUp = escalateQuestion(routed, {
+    questionId: id,
+    reviewerAgentId: "supervisor",
+    nextReviewerAgentId: null,
+    now: new Date(at(20)).toISOString(),
+  }).questions;
+  expect(ownerReminderDue(passedUp[0]!, at(49), since)).toBe(false);
+  expect(ownerReminderDue(passedUp[0]!, at(50), since)).toBe(true);
+});
+
+test("a reminder pass waits while the thread is on screen, then reminds once even when sending fails", async () => {
+  const since = "2026-10-18T09:00:00.000Z";
+  let now = Date.parse(context.now) + 30 * 60_000;
+  let onScreen = true;
+  let questions = asked();
+  const sent: string[] = [];
+  const failures: unknown[] = [];
+  const pass = () =>
+    remindWaitingQuestions({
+      setting: async () => ({ enabled: true, since }),
+      records: async () =>
+        [
+          { id: "asks", questions },
+          { id: "archived", archivedAt: context.now, questions: asked() },
+          { id: "internal", internal: true, questions: asked() },
+        ] as unknown as StoredAgentRecord[],
+      threadOnScreen: () => onScreen,
+      // Stands in for storage: the mark is saved before anything is sent.
+      claim: async (agentId, questionId, at, from) => {
+        const marked = markOwnerReminded(questions, questionId, at, from);
+        if (agentId !== "asks" || marked === questions) return null;
+        questions = marked;
+        return marked[0]!;
+      },
+      send: async ({ agentId }) => {
+        sent.push(agentId);
+        throw new Error("push service unreachable");
+      },
+      sendTogether: async () => {
+        throw new Error("One reminder is not sent as a group");
+      },
+      now: () => now,
+      warn: (error) => failures.push(error),
+    });
+  await pass();
+  expect(sent).toEqual([]);
+  expect(questions[0]).not.toHaveProperty("ownerRemindedAt");
+
+  onScreen = false;
+  await pass();
+  now += 60_000;
+  await pass();
+  expect(sent).toEqual(["asks"]);
+  expect(failures).toHaveLength(1);
+});
+
+test("more than three reminders due in one pass are all marked and sent as one notice", async () => {
+  const asksAt = (minute: number) => Date.parse(context.now) + minute * 60_000;
+  // Five threads asked a minute apart, and the Host was off when their reminders came due.
+  const threads = [4, 0, 3, 1, 2].map((minute) => ({
+    id: `thread-${minute}`,
+    title: `Thread ${minute}`,
+    questions: [{ ...asked()[0]!, askedAt: new Date(asksAt(minute)).toISOString() }],
+  }));
+  const marked: string[] = [];
+  const alone: string[] = [];
+  const together: string[][] = [];
+  await remindWaitingQuestions({
+    setting: async () => ({ enabled: true, since: "2026-10-18T09:00:00.000Z" }),
+    records: async () => threads as unknown as StoredAgentRecord[],
+    threadOnScreen: () => false,
+    claim: async (agentId) => {
+      marked.push(agentId);
+      return threads.find((thread) => thread.id === agentId)!.questions[0]!;
+    },
+    send: async ({ agentId }) => {
+      alone.push(agentId);
+    },
+    sendTogether: async (reminders) => {
+      together.push(reminders.map((reminder) => reminder.agentId));
+    },
+    now: () => asksAt(45),
+    warn: () => {},
+  });
+  expect(marked).toHaveLength(5);
+  expect(alone).toEqual([]);
+  // One notice, the longest-waiting first: a tap opens that one.
+  expect(together).toEqual([["thread-0", "thread-1", "thread-2", "thread-3", "thread-4"]]);
 });
