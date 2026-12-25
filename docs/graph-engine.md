@@ -2,7 +2,7 @@
 
 The graph engine runs a saved graph of steps: agents, commands, questions for you and other graphs, arranged with Choose, Repeat, Together and For each. It is the planned base for the third Factory and for Vorteo's own delivery.
 
-**Status: built, off, and not yet run for real.** The daemon opens the engine only when the Host's configuration sets `daemon.graphRuns` to `true`. It is off unless set, and with it off nothing here runs and no tool is offered. Every part is tested with stand-ins for threads and questions. No run has yet used a real thread on an installed daemon; that is what the [drills](#drills-still-to-run) are for. Planned work is listed under [Build order](#build-order).
+**Status: built, and off unless a Host turns it on.** The daemon opens the engine only when the Host's configuration sets `daemon.graphRuns` to `true`. With it off nothing here runs and no tool is offered. On 24 December 2026 all five [drills](#drills) passed on an installed daemon on the Lab Host, with real threads and a real check command. Planned work is listed under [Build order](#build-order).
 
 Ideas set aside for later live in [graph engine ideas](graph-engine-ideas.md). Add to that list whenever you defer something while building.
 
@@ -190,9 +190,9 @@ $PASEO_HOME/runs/<runId>/steps/<place>/<attempt>/   files a step leaves behind
 - **The command check reads the account's settings as they are now**, not as they were when the starting thread's session began. A thread whose tools were taken away, then given back in settings without the thread being started again, counts as free to run commands while its session may still be narrowed. For the drills, start from a fresh thread.
 - **A shutdown in the middle of a stop leaves that stop to the next daemon.** The start it waits for never answers once the ports are closed, so the stop is made again from the record after the restart.
 
-## Drills still to run
+## Drills
 
-None of these has run on an installed daemon. Each needs `daemon.graphRuns` on and a restart.
+All five passed on 24 December 2026, on an installed daemon on the Lab Host.
 
 1. Interrupt a step's thread in the middle of its work.
 2. Restart the daemon in the middle of a step.
@@ -200,7 +200,12 @@ None of these has run on an installed daemon. Each needs `daemon.graphRuns` on a
 4. Finish the same step twice.
 5. Press Stop, then restart the daemon.
 
-Also unverified: creating, briefing, stopping and watching a real thread; whether every provider keeps the brief's id through a restart; `otherAccountThan` against real accounts; an archived starting thread; Windows.
+What the restart drill did not show:
+
+- **An agent's turn cut off hard by a restart.** The step's thread ended its turn when the install asked it to, and carried on afterwards. The check command was cut off hard, and ran again under the same ticket.
+- **The engine's own reminder after a restart.** The general message the daemon sends after a restart woke the thread first.
+
+Still unverified: `otherAccountThan` against real accounts; an archived starting thread; Windows; a rollback to an older daemon with the setting present.
 
 ## The setting
 
