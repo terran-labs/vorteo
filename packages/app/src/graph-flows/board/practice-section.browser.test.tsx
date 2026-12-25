@@ -111,8 +111,8 @@ const tell = (type: string, payload: unknown) =>
   act(() => followers.get(type)?.forEach((update) => update({ type, payload })));
 const practiceChanged = () => tell("graph.practice.changed", { projectId: "p1" });
 
-const section = (flow = FLOW, newest: number | null = flow.version) => (
-  <FlowPracticeSection serverId="host" flow={flow} newest={newest} active />
+const section = (flow = FLOW, newest: number | null = flow.version, active = true) => (
+  <FlowPracticeSection serverId="host" flow={flow} newest={newest} active={active} />
 );
 
 /** Opens a page, and gives what draws it anew with something else on it. */
@@ -249,6 +249,30 @@ describe("practice mode on a flow's page", () => {
     await act(async () => answer(true));
     await untilRead();
     expect(host.setGraphPractice).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["left", [false]],
+    ["left and opened again", [false, true]],
+  ])("does nothing on a yes when meanwhile the page was %s", async (_, visits) => {
+    hostHas({ ...ON, graph: { graphId: "mine", version: 1 } });
+    const show = open();
+    await untilRead();
+    let answer = (_yes: boolean) => undefined as void;
+    confirmDialog.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    await press(find("flow-practice-newer-p1"));
+    expect(confirmDialog).toHaveBeenCalledTimes(1);
+    for (const active of visits) show(section(FLOW, 2, active));
+    await act(async () => answer(true));
+    await untilRead();
+    expect(host.setGraphPractice).not.toHaveBeenCalled();
+
+    // Asked again on the open page, a yes counts.
+    show(section());
+    confirmDialog.mockResolvedValueOnce(true);
+    host.setGraphPractice.mockResolvedValueOnce({ project: ON, code: null, error: null });
+    await press(find("flow-practice-newer-p1"));
+    await until(() => expect(host.setGraphPractice).toHaveBeenCalledTimes(1));
   });
 
   it("shows how the project stands when the Host found another choice than the page", async () => {

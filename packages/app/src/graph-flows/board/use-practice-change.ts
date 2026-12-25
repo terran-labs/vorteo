@@ -1,5 +1,5 @@
 import type { GraphPracticeProject } from "@getpaseo/protocol/graph-practice";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { confirmDialog, type ConfirmDialogInput } from "@/utils/confirm-dialog";
 import {
@@ -23,7 +23,8 @@ export interface PracticeChange {
 
 /**
  * Turns practice mode on or off for one project, one change at a time. It asks first when turning
- * it on ends what the project practices with now, and does only what was shown when it asked.
+ * it on ends what the project practices with now, and does only what was shown when it asked. Who
+ * leaves the page has answered no, whatever is said to the question afterwards.
  */
 export function usePracticeChange({
   serverId,
@@ -31,12 +32,15 @@ export function usePracticeChange({
   newest,
   project,
   nameOf,
+  active,
 }: {
   serverId: string;
   flowId: string;
   newest: number | null;
   project: GraphPracticeProject;
   nameOf: (graphId: string) => string;
+  /** Whether the page is the one in front. A page that was left stays mounted. */
+  active: boolean;
 }): PracticeChange {
   const { t } = useTranslation();
   const { projectId } = project;
@@ -54,6 +58,14 @@ export function usePracticeChange({
       present.current = null;
     };
   }, [graph, newest]);
+  /** This visit to the page: another one each time it is opened, and null while it is left. */
+  const visit = useRef<object | null>(null);
+  useLayoutEffect(() => {
+    visit.current = active ? {} : null;
+    return () => {
+      visit.current = null;
+    };
+  }, [active]);
 
   const change = useCallback(
     (choice: PracticeChoice, question: ConfirmDialogInput | null) => {
@@ -61,8 +73,10 @@ export function usePracticeChange({
       taken.current = true;
       setBusy(true);
       setTooLate(false);
+      const asked = visit.current;
       const make = async () => {
         if (question && !(await confirmDialog(question))) return;
+        if (asked === null || visit.current !== asked) return;
         if (sameView(present.current, { graph, newest })) await mutateAsync(choice);
         else setTooLate(true);
       };

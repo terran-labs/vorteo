@@ -46,6 +46,7 @@ function Practice({ serverId, flow, newest, active }: PracticeSectionProps) {
           newest={newest}
           projects={projects}
           connected={connected}
+          active={active}
         />
       </>
     );
@@ -86,12 +87,14 @@ function Projects({
   newest,
   projects,
   connected,
+  active,
 }: {
   serverId: string;
   flowId: string;
   newest: number | null;
   projects: readonly GraphPracticeProject[];
   connected: boolean;
+  active: boolean;
 }) {
   const otherChosen = projects.some(({ graph }) => graph && graph.graphId !== flowId);
   // Only another flow's name has to be looked up.
@@ -115,6 +118,7 @@ function Projects({
             project={project}
             connected={connected}
             nameOf={nameOf}
+            active={active}
           />
         ))}
       </SettingsCard>
@@ -132,10 +136,19 @@ interface ProjectRowProps {
   project: GraphPracticeProject;
   connected: boolean;
   nameOf: (graphId: string) => string;
+  active: boolean;
 }
 
 /** One project: how it stands, its switch, and the way to a newer version of the flow. */
-function ProjectRow({ serverId, flowId, newest, project, connected, nameOf }: ProjectRowProps) {
+function ProjectRow({
+  serverId,
+  flowId,
+  newest,
+  project,
+  connected,
+  nameOf,
+  active,
+}: ProjectRowProps) {
   const { t } = useTranslation();
   const { projectId, repository } = project;
   const standing = practiceStanding(project, { id: flowId, newest });
@@ -145,6 +158,7 @@ function ProjectRow({ serverId, flowId, newest, project, connected, nameOf }: Pr
     newest,
     project,
     nameOf,
+    active,
   });
   const change = useCallback((on: boolean) => (on ? turnOn() : turnOff()), [turnOff, turnOn]);
   const chosen = standing.kind === "here";
