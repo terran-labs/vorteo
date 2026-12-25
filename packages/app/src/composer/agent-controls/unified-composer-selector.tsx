@@ -558,6 +558,7 @@ const ProfileRowItem = memo(function ProfileRowItem({
         styles.profileRow,
         row.active && styles.profileRowActive,
         !row.active && !disabled && !row.unavailable && styles.profileRowHoverable,
+        row.unavailable && styles.profileRowUnavailable,
       ]}
       onPress={handlePress}
       disabled={disabled || row.unavailable}
@@ -2686,6 +2687,7 @@ const styles = StyleSheet.create((theme) => ({
   profileRowActive: {
     backgroundColor: theme.colors.surface2,
   },
+  profileRowUnavailable: { opacity: 0.5 },
   profileRowLeft: {
     flex: 1,
     minWidth: 0,

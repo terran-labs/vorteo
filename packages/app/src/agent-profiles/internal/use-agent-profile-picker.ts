@@ -51,6 +51,7 @@ import { toErrorMessage } from "@/utils/error-messages";
 import { showProviderNoticeToast } from "@/utils/provider-notice-toast";
 import {
   materializeAgentProfile,
+  profileCanRun,
   profilePickerAccounts,
   reconcileMaterializedProfileMode,
   toAgentConfigApply,
@@ -513,13 +514,13 @@ export function useAgentProfilePicker(
     () =>
       applicableProfiles.map((profile) => ({
         id: profile.id,
-        unavailable:
-          profilePickerAccounts({
-            profile,
-            available: availableProviders,
-            providers: daemonConfig?.providers ?? {},
-            useAccountOrder: canRouteExistingProfile,
-          }).length === 0,
+        unavailable: !profileCanRun({
+          profile,
+          available: availableProviders,
+          providers: daemonConfig?.providers ?? {},
+          entries,
+          useAccountOrder: canRouteExistingProfile,
+        }),
         provider: profile.provider,
         modelId: profile.model?.trim() ?? "",
         icon: profile.icon ?? "",
