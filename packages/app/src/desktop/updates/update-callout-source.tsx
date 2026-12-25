@@ -13,6 +13,7 @@ import {
   type UpdateCalloutBody,
 } from "@/desktop/updates/resolve-update-callout";
 import { useDesktopAppUpdater } from "@/desktop/updates/use-desktop-app-updater";
+import { i18n } from "@/i18n/i18next";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { openChangelog } from "@/changelog";
 
@@ -22,6 +23,15 @@ function renderBody(body: UpdateCalloutBody, t: ReturnType<typeof useTranslation
   if (body.kind === "installing") return t("desktop.updates.callout.installingDescription");
   if (body.kind === "error") return body.message;
   return <UpdateAvailableDescription versionLabel={body.versionLabel ?? undefined} t={t} />;
+}
+
+/** One line that tells it apart from an update of the installation itself. */
+function updateLine(body: UpdateCalloutBody): string {
+  if (body.kind === "installing") return i18n.t("sidebar.questions.prompts.desktopInstalling");
+  if (body.kind === "error") return i18n.t("sidebar.questions.prompts.desktopFailed");
+  return body.versionLabel
+    ? i18n.t("sidebar.questions.prompts.desktopVersion", { version: body.versionLabel })
+    : i18n.t("sidebar.questions.prompts.desktop");
 }
 
 function materializeActions(
@@ -88,6 +98,8 @@ export function UpdateCalloutSource() {
       dismissalKey: descriptor.dismissalKey,
       priority: descriptor.priority,
       title: descriptor.title,
+      line: updateLine(descriptor.body),
+      counts: descriptor.body.kind !== "installing",
       description: renderBody(descriptor.body, t),
       icon: descriptor.showGiftIcon ? (
         <Gift size={theme.iconSize.sm} color={theme.colors.foregroundMuted} />

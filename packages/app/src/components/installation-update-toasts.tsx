@@ -12,7 +12,7 @@ import {
   useLiveDevButton,
 } from "@/execution-installation/live-dev-button";
 import { StaleInterfaceNotice } from "@/execution-installation/stale-interface-notice";
-import { SidebarCalloutViewport } from "@/contexts/sidebar-callout-context";
+import { SidebarCalloutPrompts } from "@/contexts/sidebar-callout-context";
 import { usePathname } from "expo-router";
 import { FloatingCalloutPresentation } from "./sidebar-callout";
 import { useFloatingNoticeBottomClearance } from "@/contexts/floating-notice-layout";
@@ -21,7 +21,14 @@ import { useSettledKeyboardShift } from "@/keyboard/shift";
 /** Operational notices belong inside the application, not on its welcome screen. */
 export function InstallationUpdateToasts() {
   const pathname = usePathname();
-  return pathname === "/welcome" ? null : <OperationalNotices />;
+  if (pathname === "/welcome") return null;
+  return (
+    <>
+      <StaleInterfaceNotice />
+      <SidebarCalloutPrompts />
+      <OperationalNotices />
+    </>
+  );
 }
 
 function OperationalNotices() {
@@ -61,8 +68,6 @@ function OperationalNotices() {
         <View>
           <FloatingCalloutPresentation>
             <InstallationRestartBanner placement="floating" />
-            <StaleInterfaceNotice />
-            <SidebarCalloutViewport />
             {__DEV__ && isWeb && typeof document !== "undefined" ? (
               <DevelopmentConsoleErrorNotice />
             ) : null}

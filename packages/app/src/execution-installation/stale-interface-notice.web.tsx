@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { SidebarCallout } from "@/components/sidebar-callout";
+import { useSidebarCallouts } from "@/contexts/sidebar-callout-context";
 import { resolveLiveRevision } from "@/utils/live-revision";
 import {
   interfaceIdentityKey,
@@ -121,18 +121,19 @@ function reloadTab() {
  */
 export function StaleInterfaceNotice() {
   const { t } = useTranslation();
+  const callouts = useSidebarCallouts();
   const changed = useChangedInterface();
-  // Dismissal lasts until the served interface changes again.
-  const [dismissed, setDismissed] = useState<string | null>(null);
-  const dismiss = useCallback(() => setDismissed(changed), [changed]);
-  if (!changed || changed === dismissed) return null;
-  return (
-    <SidebarCallout
-      title={t("staleInterface.title")}
-      description={t("staleInterface.description")}
-      onDismiss={dismiss}
-      actions={[{ label: t("staleInterface.reload"), onPress: reloadTab }]}
-      testID="stale-interface-notice"
-    />
-  );
+  useEffect(() => {
+    if (!changed) return undefined;
+    // Without a dismissal key a dismissal is not stored: it lasts until the served interface
+    // changes again.
+    return callouts.show({
+      id: `stale-interface:${changed}`,
+      title: t("staleInterface.title"),
+      description: t("staleInterface.description"),
+      actions: [{ label: t("staleInterface.reload"), onPress: reloadTab }],
+      testID: "stale-interface-notice",
+    });
+  }, [callouts, changed, t]);
+  return null;
 }

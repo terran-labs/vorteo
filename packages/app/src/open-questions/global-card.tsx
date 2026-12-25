@@ -468,14 +468,16 @@ function useGlobalQuestionList(
     }
     for (const prompt of prompts) {
       const { key, stamp } = prompt;
-      const postponed = isKeptPostponed(marks, key, stamp);
+      const { fault = false, counts = true } = prompt;
+      const postponed = counts && isKeptPostponed(marks, key, stamp);
       map.set(key, {
         toggle: () => toggleItemPostponed(key, stamp, postponed),
-        item: { key, kind: "prompt", title: prompt.line, fault: false, counts: true, postponed },
-        body: <PromptRowItem prompt={prompt} onBeforeOpen={beforeNavigate} card />,
+        item: { key, kind: "prompt", title: prompt.line, fault, counts, postponed },
+        body: <PromptCard prompt={prompt} onBeforeOpen={beforeNavigate} />,
         tag: prompt.tag,
-        row: (action) => <PromptRowItem prompt={prompt} action={action} />,
-        open: prompt.onOpen,
+        icon: fault ? FAULT_ICON : undefined,
+        row: (action) => <PromptRowItem prompt={prompt} onOpenCard={openAt} action={action} />,
+        open: prompt.card ? () => openAt?.(key) : prompt.onOpen,
       });
     }
     // The first one still listed as a card; what is above it draws its own line.
@@ -517,7 +519,17 @@ function useGlobalQuestionList(
       });
     }
     return map;
-  }, [approvals, beforeNavigate, marks, openSystemRow, openUpdate, prompts, system.rows, update]);
+  }, [
+    approvals,
+    beforeNavigate,
+    marks,
+    openAt,
+    openSystemRow,
+    openUpdate,
+    prompts,
+    system.rows,
+    update,
+  ]);
   const list = useMemo(
     () =>
       buildGlobalQuestionList({
@@ -736,6 +748,11 @@ export function GlobalOpenQuestionsCard({ onBeforeNavigate }: { onBeforeNavigate
     ),
     [hasMembers, next, openNext, openModal, postponed],
   );
+  // The last item leaving takes the full view with it; without this it would open again by itself
+  // when something else is asked.
+  useEffect(() => {
+    if (!hasMembers) setModal(null);
+  }, [hasMembers]);
   if (!hasMembers) return null;
   return (
     <>
@@ -939,29 +956,48 @@ function SystemRowItem({
   );
 }
 
+/** A prompt in the full view. It closes first, so what the prompt opens is not left behind it. */
+function PromptCard({ prompt, onBeforeOpen }: { prompt: PromptRow; onBeforeOpen: () => void }) {
+  const buttonSize = useVortonTouch() ? "md" : "sm";
+  const onOpen = prompt.card ? undefined : prompt.onOpen;
+  const open = useCallback(() => {
+    onBeforeOpen();
+    onOpen?.();
+  }, [onBeforeOpen, onOpen]);
+  if (prompt.card) return prompt.card(onBeforeOpen);
+  return (
+    <View style={styles.promptCard} testID="global-prompt-card">
+      <Text style={styles.promptCardText}>{prompt.line}</Text>
+      <View style={styles.promptCardActions}>
+        <Button size={buttonSize} variant="outline" onPress={open}>
+          {prompt.openLabel}
+        </Button>
+        <Button size={buttonSize} variant="ghost" onPress={prompt.onDismiss}>
+          {prompt.dismissLabel}
+        </Button>
+      </View>
+    </View>
+  );
+}
+
 /**
- * A prompt as an ordinary row: pressing the line does what its main button did, and the button
- * beside it puts it away. In the full view (`card`) both are named buttons under the line, and
- * the view closes first so what the prompt opens is not left behind it.
+ * A prompt as an ordinary row. Its line does what the prompt's main button did, with Dismiss
+ * beside it; one that has more to read opens its card instead, which has its buttons.
  */
 function PromptRowItem({
   prompt,
-  onBeforeOpen,
+  onOpenCard,
   action,
-  card = false,
 }: {
   prompt: PromptRow;
-  onBeforeOpen?: () => void;
+  onOpenCard?: (key: string) => void;
   action?: ReactNode;
-  card?: boolean;
 }) {
   const touch = useVortonTouch();
-  const buttonSize = touch ? "md" : "sm";
-  const { onOpen } = prompt;
   const open = useCallback(() => {
-    onBeforeOpen?.();
-    onOpen();
-  }, [onBeforeOpen, onOpen]);
+    if (prompt.card) onOpenCard?.(prompt.key);
+    else prompt.onOpen();
+  }, [onOpenCard, prompt]);
   const rowStyle = useMemo(
     () => [
       styles.questionRow,
@@ -970,37 +1006,34 @@ function PromptRowItem({
     ],
     [touch],
   );
-  if (card) {
-    return (
-      <View style={styles.promptCard} testID="global-prompt-card">
-        <Text style={styles.promptCardText}>{prompt.line}</Text>
-        <View style={styles.promptCardActions}>
-          <Button size={buttonSize} variant="outline" onPress={open}>
-            {prompt.openLabel}
-          </Button>
-          <Button size={buttonSize} variant="ghost" onPress={prompt.onDismiss}>
-            {prompt.dismissLabel}
-          </Button>
-        </View>
-      </View>
-    );
-  }
   return (
     <View style={rowStyle} testID="global-prompt-row">
       <PressHighlight
         onPress={open}
         style={styles.questionRowMain}
         accessibilityRole="button"
-        accessibilityLabel={`${prompt.line} ${prompt.openLabel}`}
+        accessibilityLabel={prompt.card ? prompt.line : `${prompt.line} ${prompt.openLabel}`}
       >
         <Text style={styles.questionRowText} numberOfLines={1}>
           {prompt.line}
         </Text>
       </PressHighlight>
       {action}
-      <Button size={buttonSize} variant="ghost" onPress={prompt.onDismiss}>
-        {prompt.dismissLabel}
-      </Button>
+      {prompt.card ? null : (
+        <Button size={touch ? "md" : "sm"} variant="ghost" onPress={prompt.onDismiss}>
+          {prompt.dismissLabel}
+        </Button>
+      )}
+      {prompt.counts === false ? (
+        <View aria-hidden importantForAccessibility="no-hide-descendants">
+          <ThemedSpinner size={14} uniProps={mutedIcon} />
+        </View>
+      ) : null}
+      {prompt.fault ? (
+        <View aria-hidden importantForAccessibility="no-hide-descendants">
+          {FAULT_ICON}
+        </View>
+      ) : null}
     </View>
   );
 }
