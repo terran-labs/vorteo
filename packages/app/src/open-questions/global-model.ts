@@ -220,6 +220,74 @@ export function countOtherWaitingGlobalItems(
   return count;
 }
 
+/**
+ * Something waiting for the owner that no thread asked as a question: the installation's update,
+ * a System item, a tool approval. It stands in the same list as thread questions.
+ */
+export interface StandaloneQuestionItem {
+  /** Unique across the whole list and stable while the item lasts. */
+  key: string;
+  kind: "update" | "system" | "approval";
+  /** The item in one line, as its row and its thumbnail show it. */
+  title: string;
+  /** Something is broken: it leads the list and gives the count its warning tone. */
+  fault: boolean;
+  /** False for something listed without waiting, such as an install in progress. */
+  counts: boolean;
+}
+
+/** One member of the global Questions list, whatever it came from. */
+export type GlobalListItem =
+  | { key: string; source: "question"; entry: GlobalOpenQuestion }
+  | { key: string; source: "standalone"; item: StandaloneQuestionItem };
+
+/**
+ * The one list every Questions surface reads: the sidebar section, the full view's thumbnails,
+ * cards and pager, its search and filters, every count, and Next. A kind of item added here is in
+ * all of them; nothing may be listed beside this list instead of in it.
+ *
+ * Order: faults first, then the installation's update and System decisions as given, then tool
+ * approvals, since each is a thread stopped mid-work, then thread questions oldest first. Next
+ * takes the first member.
+ */
+export function buildGlobalQuestionList(input: {
+  questions: readonly GlobalOpenQuestion[];
+  standalone: readonly StandaloneQuestionItem[];
+}): GlobalListItem[] {
+  const member = (item: StandaloneQuestionItem): GlobalListItem => ({
+    key: item.key,
+    source: "standalone",
+    item,
+  });
+  const approvals = input.standalone.filter((item) => item.kind === "approval");
+  const others = input.standalone.filter((item) => item.kind !== "approval");
+  return [
+    ...others.filter((item) => item.fault).map(member),
+    ...others.filter((item) => !item.fault).map(member),
+    ...approvals.map(member),
+    ...input.questions.map(
+      (entry): GlobalListItem => ({ key: entry.key, source: "question", entry }),
+    ),
+  ];
+}
+
+/** What the list's members add up to: the number beside Questions everywhere. */
+export function globalListSummary(list: readonly GlobalListItem[]): {
+  count: number;
+  fault: boolean;
+} {
+  let count = 0;
+  let fault = false;
+  for (const member of list) {
+    if (member.source === "question") count += 1;
+    else {
+      if (member.item.counts) count += 1;
+      if (member.item.fault) fault = true;
+    }
+  }
+  return { count, fault };
+}
+
 /** Thread questions and outstanding tool approvals in the resizable questions section. */
 export function globalOpenQuestionCount(
   threads: readonly ThreadQuestions[],

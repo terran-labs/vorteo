@@ -6,6 +6,8 @@ import { blockersLine } from "@/execution-installation/maintenance-progress";
 import { sessionHostUpgradeHolderLines } from "@/execution-installation/session-host-review";
 import {
   MAX_ACCEPT_LINES,
+  buildGlobalQuestionList,
+  globalListSummary,
   SHORT_COMMAND_MAX_CHARS,
   SHORT_COMMAND_MAX_LINES,
   classifyApprovalCommand,
@@ -973,4 +975,36 @@ test("a parent row counts what waits for the owner beneath it, exactly as the gl
       0,
     ),
   );
+
+  // Everything else that waits stands in the one list every Questions surface reads: a fault
+  // first, where Next lands, then the installation's own decisions, approvals, questions.
+  const standalone = (key: string, kind: "update" | "system" | "approval", extra = {}) => ({
+    key,
+    kind,
+    title: key,
+    fault: false,
+    counts: true,
+    ...extra,
+  });
+  const questions = collectGlobalOpenQuestions(collectThreadQuestions(hosts));
+  const list = buildGlobalQuestionList({
+    questions,
+    standalone: [
+      standalone("install", "update"),
+      standalone("installing", "update", { counts: false }),
+      standalone("broken", "system", { fault: true }),
+      ...approvals.map((item) => standalone(item.key, "approval")),
+    ],
+  });
+  expect(list.map((member) => member.key)).toEqual([
+    "broken",
+    "install",
+    "installing",
+    ...approvals.map((item) => item.key),
+    ...questions.map((entry) => entry.key),
+  ]);
+  expect(globalListSummary(list)).toEqual({
+    count: globalOpenQuestionCount(collectThreadQuestions(hosts), approvals) + 2,
+    fault: true,
+  });
 });
