@@ -252,6 +252,10 @@ export const AgentQuestionSchema = z.object({
   // COMPAT(agentQuestionPostpone): added 2026-12-24; when the owner put this open question off.
   // Its status stays "open", so older clients ignore this and show an ordinary open question.
   postponedAt: z.string().datetime().optional(),
+  // COMPAT(agentQuestionBroughtBack): added 2026-12-25; when the owner last brought this question
+  // back from being postponed. The Host counts the wait for its reminder from here; clients ignore
+  // it. Not `reopenedAt`, which tells a client that a saved answer was deleted.
+  broughtBackAt: z.string().datetime().optional(),
 });
 export type AgentQuestion = z.infer<typeof AgentQuestionSchema>;
 
