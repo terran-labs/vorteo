@@ -148,6 +148,12 @@ export function describeStartTime(date: Date, now: Date = new Date()): RelativeT
   return { label, resolution: "static" };
 }
 
+/** The same start time in full, for a tooltip. See `formatMessageTimestamp`. */
+export function describeFullStartTime(date: Date, now: Date = new Date()): RelativeTimeLabel {
+  const { resolution } = describeStartTime(date, now);
+  return { label: formatMessageTimestamp(date, now), resolution };
+}
+
 /**
  * Format a chat-message timestamp for hover-revealed UI.
  * - Same day: "10:11 PM" or "22:11" depending on user preference

@@ -67,7 +67,7 @@ export function DiagramCanvas({
   drawBox: (box: DiagramBox) => ReactNode;
   /** Whether the lines of this path, side or entry step back. */
   isFaint?: (branch: string) => boolean;
-  /** The place to have in view at first, when the drawing is wider than its page. */
+  /** The place to have in view at first: its middle, or its start when it is wider than the page. */
   openAt?: string;
   testID: string;
 }) {
@@ -82,7 +82,8 @@ export function DiagramCanvas({
       const box = diagram.boxes.find(({ place }) => place === openAt);
       if (opened.current || !box) return;
       opened.current = true;
-      const x = PADDING + box.x + (box.width - nativeEvent.layout.width) / 2;
+      const beside = Math.max(PADDING, (nativeEvent.layout.width - box.width) / 2);
+      const x = PADDING + box.x - beside;
       if (x > 0) scroll.current?.scrollTo({ x, animated: false });
     },
     [diagram, openAt],

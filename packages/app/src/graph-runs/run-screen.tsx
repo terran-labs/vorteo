@@ -12,11 +12,12 @@ import { SegmentedControl } from "@/components/ui/segmented-control";
 import { SkeletonRows } from "@/components/ui/skeleton-rows";
 import { formatTimeAgo } from "@/utils/time";
 import { canStopRun, runWentWrong, seenRunKey } from "./model";
-import { GraphRunDiagram, useRunDiagram } from "./run-diagram";
+import { GraphRunDiagram } from "./run-diagram";
 import { GraphRunDrawing } from "./run-drawing";
 import { useRunViewStore, type RunView } from "./run-view";
 import { useSeenRunsStore } from "./seen-runs";
 import { useGraphRun, type GraphRunState } from "./use-graph-runs";
+import { useRunDiagram } from "./use-run-diagram";
 import { useStopGraphRun } from "./use-stop-graph-run";
 import { runStateWords } from "./words";
 
