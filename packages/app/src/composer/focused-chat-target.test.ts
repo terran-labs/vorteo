@@ -1,5 +1,9 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { useWorkspaceLayoutStore, type WorkspaceLayout } from "@/stores/workspace-layout-store";
+import {
+  findPaneById,
+  useWorkspaceLayoutStore,
+  type WorkspaceLayout,
+} from "@/stores/workspace-layout-store";
 import { resolveFocusedChatTarget } from "./focused-chat-target";
 
 function layoutWithTarget(
@@ -170,6 +174,45 @@ describe("chat target of a view opened over a chat", () => {
     expect(target()?.draftKey).toBe("agent:server-1:agent-1");
   });
 
+  it("does not tie other tabs launched from a New tab page to the chat", () => {
+    openChat("agent-1");
+    const [first, second] = ["terminal-1", "terminal-2"].map((terminalId) => {
+      const tabId = store().openTab({
+        workspaceKey: WORKSPACE,
+        target: { kind: "new_tab" },
+        intent: "new",
+      })!;
+      return store().replaceTab(WORKSPACE, tabId, { kind: "terminal", terminalId })!;
+    });
+
+    store().closeTab(WORKSPACE, second);
+
+    const { root } = store().layoutByWorkspace[WORKSPACE];
+    expect(findPaneById(root, "main")?.focusedTabId).toBe(first);
+  });
+
+  it("is the chat in use when the revealed view sits over another chat", () => {
+    const leftChat = openChat("agent-1");
+    store().openTab({ workspaceKey: WORKSPACE, target: { kind: "files" }, intent: "reveal" });
+    const rightPaneId = store().splitPane(WORKSPACE, {
+      tabId: "files",
+      targetPaneId: "main",
+      position: "right",
+    })!;
+    store().openTab({
+      workspaceKey: WORKSPACE,
+      target: { kind: "agent", agentId: "agent-2" },
+      intent: "reveal",
+      placement: { mode: "pane", paneId: rightPaneId },
+    });
+    store().focusTab(WORKSPACE, leftChat);
+
+    store().openTab({ workspaceKey: WORKSPACE, target: { kind: "files" }, intent: "reveal" });
+
+    expect(store().layoutByWorkspace[WORKSPACE].focusedPaneId).toBe(rightPaneId);
+    expect(target()?.draftKey).toBe("agent:server-1:agent-1");
+  });
+
   it("follows an unsent chat once it is sent", () => {
     const draftTabId = store().openTab({
       workspaceKey: WORKSPACE,
@@ -178,7 +221,7 @@ describe("chat target of a view opened over a chat", () => {
     })!;
     openFromMenu("working_diff");
     expect(target()?.tabId).toBe(draftTabId);
-    store().convertDraftToAgent(WORKSPACE, draftTabId, "agent-1");
+    store().replaceTab(WORKSPACE, draftTabId, { kind: "agent", agentId: "agent-1" });
     expect(target()?.draftKey).toBe("agent:server-1:agent-1");
   });
 

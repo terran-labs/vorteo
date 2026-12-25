@@ -739,7 +739,13 @@ function linkOpenedTab(input: {
   const { before, layout, tabId, target } = input;
   let parentTabId = input.parentTabId;
   if (!parentTabId && input.intent !== "background") {
-    parentTabId = findOriginChatTabId({ before, after: layout, tabId, target });
+    parentTabId = findOriginChatTabId({
+      before,
+      after: layout,
+      tabId,
+      target,
+      revealed: input.intent === "reveal",
+    });
   }
   return parentTabId ? attachParentTab({ layout, childTabId: tabId, parentTabId }) : layout;
 }

@@ -2049,6 +2049,9 @@ export function replaceTabTargetInLayout(
     parentTabIdByTabId: input.layout.parentTabIdByTabId,
     replacedTabId: input.tabId,
     replacementTabId: tabId,
+    // Only a view keeps the chat its New tab page covered; closing anything else goes to its
+    // neighbour.
+    dropParent: currentTab?.target.kind === "new_tab" && !CHAT_VIEW_KINDS.has(input.target.kind),
   });
   let state: JsonValue | undefined;
   if (input.state !== undefined) {
@@ -2075,6 +2078,7 @@ function transferReplacedTabParent(input: {
   parentTabIdByTabId?: Record<string, string>;
   replacedTabId: string;
   replacementTabId: string;
+  dropParent: boolean;
 }): Record<string, string> | undefined {
   if (!input.parentTabIdByTabId) {
     return undefined;
@@ -2088,7 +2092,7 @@ function transferReplacedTabParent(input: {
     renamed[childTabId] =
       currentParentTabId === input.replacedTabId ? input.replacementTabId : currentParentTabId;
   }
-  if (parentTabId) {
+  if (parentTabId && !input.dropParent) {
     renamed[input.replacementTabId] =
       parentTabId === input.replacedTabId ? input.replacementTabId : parentTabId;
   }
@@ -2116,24 +2120,24 @@ export function setTabStateInLayout(input: {
 }
 
 const CHAT_TAB_KINDS: ReadonlySet<WorkspaceTabTarget["kind"]> = new Set(["agent", "draft"]);
-/** Views that act on a chat, and the New tab page that can become one of them. */
-const CHAT_VIEW_KINDS: ReadonlySet<WorkspaceTabTarget["kind"]> = new Set([
-  "working_diff",
-  "files",
-  "new_tab",
-]);
+/** Views that act on a chat. */
+const CHAT_VIEW_KINDS: ReadonlySet<WorkspaceTabTarget["kind"]> = new Set(["working_diff", "files"]);
 
 /**
- * The chat a view was opened from: the one it covers in its pane, else the one with focus. A view
- * opened from another such view keeps that view's chat. `before` is the layout it opened into.
+ * The chat a view was opened from. A new tab belongs to the chat it covers in its pane; a revealed
+ * one can sit in another pane, over a chat the user is not in, so the focused pane answers first.
+ * A view opened from another such view keeps that view's chat. A New tab page is linked too,
+ * because it can become a view. `before` is the layout the tab opened into.
  */
 export function findOriginChatTabId(input: {
   before: WorkspaceLayout;
   after: WorkspaceLayout;
   tabId: string;
   target: WorkspaceTabTarget;
+  revealed: boolean;
 }): string | null {
-  if (!CHAT_VIEW_KINDS.has(input.target.kind)) return null;
+  const { kind } = input.target;
+  if (kind !== "new_tab" && !CHAT_VIEW_KINDS.has(kind)) return null;
   const { root, focusedPaneId, parentTabIdByTabId } = input.before;
   const tabsById = new Map(collectAllTabs(root).map((tab) => [tab.tabId, tab]));
   const isChat = (tabId: string | null | undefined) => {
@@ -2141,7 +2145,10 @@ export function findOriginChatTabId(input: {
     return tab !== undefined && CHAT_TAB_KINDS.has(tab.target.kind);
   };
   const destinationPaneId = findPaneContainingTab(input.after.root, input.tabId)?.id;
-  for (const paneId of [destinationPaneId, focusedPaneId]) {
+  const paneIds = input.revealed
+    ? [focusedPaneId, destinationPaneId]
+    : [destinationPaneId, focusedPaneId];
+  for (const paneId of paneIds) {
     const coveredTabId = findPaneById(root, paneId)?.focusedTabId;
     if (!coveredTabId || coveredTabId === input.tabId) continue;
     if (isChat(coveredTabId)) return coveredTabId;
@@ -2167,13 +2174,6 @@ export function convertDraftToAgentInLayout(
   const canonicalTabId = buildDeterministicWorkspaceTabId(target);
   const existingCanonicalTab =
     collectAllTabs(layout.root).find((tab) => tab.tabId === canonicalTabId) ?? null;
-
-  // Views opened from the draft stay with its chat.
-  const parentTabIdByTabId = transferReplacedTabParent({
-    parentTabIdByTabId: input.layout.parentTabIdByTabId,
-    replacedTabId: input.tabId,
-    replacementTabId: canonicalTabId,
-  });
 
   if (existingCanonicalTab && existingCanonicalTab.tabId !== input.tabId) {
     const nextLayout =
@@ -2201,7 +2201,7 @@ export function convertDraftToAgentInLayout(
         target,
       }),
       focusedPaneId: layout.focusedPaneId,
-      parentTabIdByTabId,
+      parentTabIdByTabId: input.layout.parentTabIdByTabId,
     }),
   };
 }
