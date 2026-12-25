@@ -9839,11 +9839,11 @@ test("only the owner's app can delete a queued answer", async () => {
       await session.cleanup();
       const response = findByType(messages, "agent.queue.mutate.response");
       return {
-        refused: response?.payload.error?.message ?? null,
+        refused: response?.payload.error?.code ?? null,
         left: (await messageQueue.read("asker")).items.length,
       };
     };
-    expect(await attempt("cli")).toEqual({ refused: expect.stringContaining("owner"), left: 1 });
+    expect(await attempt("cli")).toEqual({ refused: "delivery_conflict", left: 1 });
     expect(await attempt("browser")).toEqual({ refused: null, left: 0 });
   } finally {
     messageQueue.close();

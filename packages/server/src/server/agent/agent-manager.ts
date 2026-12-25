@@ -14007,13 +14007,43 @@ export class AgentManager {
     const hooks = fromOwnerApp
       ? { afterCommit: () => this.noteOwnerQueuedMessage(agentId, messageId) }
       : undefined;
-    await this.ownerAppTurn.exit(() =>
-      enqueueAnswer(agentId, question.id, message, { ...hooks, attachments: queueAttachments }),
+    await this.enqueueUnlessWithdrawn(agentId, question, (beforeCommit) =>
+      this.ownerAppTurn.exit(() =>
+        enqueueAnswer(agentId, question.id, message, {
+          ...hooks,
+          beforeCommit,
+          attachments: queueAttachments,
+        }),
+      ),
     );
     // A closed thread is not loaded; its saved record holds the answer just queued.
     const live = this.agents.get(agentId);
     if (live) return structuredClone(live.questions ?? []);
     return structuredClone((await this.requireRegistry().get(agentId))?.questions ?? []);
+  }
+
+  /**
+   * The owner may delete an answer, and its question reopen, while the answer is still being
+   * prepared for the queue. The check runs inside the queue's lane, so it only reads what is
+   * already saved and never waits for a question change in progress.
+   */
+  private async enqueueUnlessWithdrawn(
+    agentId: string,
+    answered: import("@getpaseo/protocol/agent-questions").AgentQuestion,
+    enqueue: (beforeCommit: () => Promise<void>) => Promise<void>,
+  ): Promise<void> {
+    let withdrawn = false;
+    try {
+      await enqueue(async () => {
+        const record = await this.registry?.get(agentId);
+        const saved = record?.questions?.find((item) => item.id === answered.id);
+        if (!saved) return;
+        withdrawn = saved.status !== "answered" || saved.answeredAt !== answered.answeredAt;
+        if (withdrawn) throw new QuestionError("conflict", "This answer was withdrawn.");
+      });
+    } catch (error) {
+      if (!withdrawn) throw error;
+    }
   }
 
   /** Mark the answer delivered and journal it once the agent has actually received it. */
@@ -14037,7 +14067,8 @@ export class AgentManager {
         { agentId, questionId, waitedMs: Date.now() - Date.parse(question.answeredAt) },
         "Open question answer delivered",
       );
-    if (!question) return structuredClone(questions);
+    // An open question has no answer to record; its entry ID belongs to the answer still to come.
+    if (!question || question.status === "open") return structuredClone(questions);
     try {
       await registry.appendJournal(agentId, {
         entryId: answerJournalEntryId(question.id),
