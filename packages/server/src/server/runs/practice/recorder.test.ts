@@ -33,12 +33,13 @@ const RULES: PracticeRules<Seen> = {
   cutShort: {},
   paths: ["check failed"],
   asksOnPurpose: new Set(["out of tries"]),
-  subjectOf: ({ issue, at, over = false }) => ({
+  subjectOf: ({ issue, at, done, over = false }) => ({
     issue,
     at,
     claim: null,
     isOver: over,
-    begins: "yes",
+    // As long as nothing is done, nobody has claimed it.
+    begins: done.length ? "yes" : "not-yet",
   }),
   read(before, { done, over = false }) {
     const deeds = done.slice(before.length).map(
@@ -98,6 +99,7 @@ function open({
   version = 1,
   rules = 1,
   onWritten = () => {},
+  onAsked = () => {},
 } = {}) {
   const problems: unknown[] = [];
   let choice: PracticeChoice | null = { graph: { id: "small", version }, setAt: CHOSEN_AT };
@@ -106,7 +108,10 @@ function open({
     directory,
     repository,
     rules: { ...RULES, version: rules },
-    chosen: async () => choice,
+    async chosen() {
+      onAsked();
+      return choice;
+    },
     loadGraph: async (_id, wanted) => graphOf(wanted),
     now: () => new Date(clock),
     onProblem: (error) => problems.push(error),
@@ -500,4 +505,98 @@ it("goes on checking an issue that looks the same after a check has failed", asy
   await practice.settled();
   expect(practice.problems).toHaveLength(1);
   expect(await readFile(logFile(), "utf8")).toContain('"kind":"not-compared"');
+});
+
+const DROPPED = { kind: "not-compared", why: "Practice mode missed some of the work." };
+type See = (done: Seen["done"]) => void;
+/** 50 sightings may wait, those of other issues included. Whatever is seen next is dropped. */
+type SeeOthers = (count: number) => void;
+it.each([
+  {
+    when: "while the claim before it still waited",
+    act(see: See, seeOthers: SeeOthers) {
+      seeOthers(49);
+      see(BUILT);
+      see(FAILED);
+    },
+    result: DROPPED,
+  },
+  {
+    when: "while the claim waited and the look before it was about to fail",
+    failing: 1,
+    act(see: See, seeOthers: SeeOthers) {
+      see([]);
+      see(BUILT);
+      seeOthers(48);
+      see(FAILED);
+    },
+    result: DROPPED,
+  },
+  {
+    when: "because it failed after the claim",
+    failing: 2,
+    act(see: See) {
+      see(BUILT);
+      see(FAILED);
+    },
+    result: DROPPED,
+  },
+  {
+    when: "while the step before it was being written",
+    whileWriting: FAILED,
+    act(see: See, seeOthers: SeeOthers) {
+      see(BUILT);
+      seeOthers(49);
+    },
+    result: DROPPED,
+  },
+  {
+    when: "before the issue was claimed",
+    act(see: See, seeOthers: SeeOthers) {
+      seeOthers(50);
+      see([]);
+    },
+    result: MATCHED,
+  },
+])("knows whether what was missed $when is part of the run", async (each) => {
+  await writeLog(issuesUpTo(19).flatMap((issue) => matched(issue)));
+  let asked = 0;
+  const onAsked = () => {
+    asked += 1;
+    if (asked === each.failing) throw new Error("The choice was not read.");
+  };
+  const onWritten = vi.fn();
+  const practice = open({ onAsked, onWritten });
+  const see: See = (done) => practice.see(20, done);
+  // The second thing written of the issue is its first step.
+  onWritten
+    .mockImplementationOnce(() => {})
+    .mockImplementationOnce(() => {
+      if (each.whileWriting) see(each.whileWriting);
+    });
+  each.act(see, (count) => {
+    for (let issue = 100; issue < 100 + count; issue += 1) practice.see(issue, []);
+  });
+  await practice.settled();
+
+  see([...FAILED, ...BUILT]);
+  practice.see(20, [...FAILED, ...PASSED], true);
+  const report = await practice.report();
+  expect(practice.problems).toHaveLength(each.failing ? 1 : 0);
+  expect(report.issues[0]).toMatchObject({ issue: 20, result: each.result });
+  expect(report.matchedInARow).toBe(each.result === MATCHED ? 20 : 19);
+});
+
+it("looks again at an issue that could not be written, although it looks the same", async () => {
+  const project = path.join(home, "project");
+  await symlink(home, project);
+  const practice = open();
+  practice.see(1, BUILT);
+  await practice.settled();
+  expect(practice.problems).toHaveLength(1);
+  await rm(project);
+  practice.see(1, BUILT);
+  expect((await practice.report()).issues).toMatchObject([{ issue: 1, result: null }]);
+  practice.see(1, PASSED, true);
+  expect((await practice.report()).matchedInARow).toBe(1);
 });

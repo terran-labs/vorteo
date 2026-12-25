@@ -129,8 +129,14 @@ export function createPracticeRecorder<Sighting>(
   /** Matched runs whose steps were followed again from the log and led to the end once more. */
   const proven = new Set<string>();
   const following = new Map<string, Following>();
-  /** Issues with a sighting that was dropped. What follows of them can no longer be compared. */
-  const missed = new Set<number>();
+  /** Numbers whatever is new, dropped or not, so it is known which of two was seen first. */
+  let seenSoFar = 0;
+  /**
+   * The number of the last sighting of each issue that was dropped or failed. It spoils the run it
+   * belongs to. Only a later one, seen while no run is open, takes it away, so what is dropped
+   * while something is being written is never forgotten.
+   */
+  const missedAt = new Map<number, number>();
   /** The last sighting of each issue without its time. Most passes see what the one before saw. */
   const lastSeen = new Map<number, string>();
   let waiting = 0;
@@ -370,7 +376,7 @@ export function createPracticeRecorder<Sighting>(
     return choice;
   }
 
-  async function take(seen: Sighting): Promise<void> {
+  async function take(seen: Sighting, number: number): Promise<void> {
     const subject = rules.subjectOf(seen);
     const { issue, at, isOver } = subject;
     const choice = await chosenNow(at);
@@ -378,14 +384,14 @@ export function createPracticeRecorder<Sighting>(
     if (!choice) lastSeen.delete(issue);
     const before = await currentRun(subject);
     const run = before ?? (choice && (await begin(subject, choice)));
+    // What was missed before a run began is no part of it. What was dropped after this sighting is,
+    // although this one had to wait and is only taken now.
+    if (!before && (missedAt.get(issue) ?? number) < number) missedAt.delete(issue);
     if (!run) return;
     if (!run.result) {
-      // What was missed before a run began is no part of it.
-      if (before && missed.has(issue))
-        await giveUp(run, at, "Practice mode missed some of the work.");
+      if (missedAt.has(issue)) await giveUp(run, at, "Practice mode missed some of the work.");
       else await goOn(run, seen, at);
     }
-    missed.delete(issue);
     if (isOver && !run.closed) await write([{ entry: "closed", at, runId: run.began.runId }]);
   }
 
@@ -414,9 +420,10 @@ export function createPracticeRecorder<Sighting>(
     proven.clear();
   }
 
-  function failed(issue: number, error: unknown): void {
+  function failed(issue: number, number: number, error: unknown): void {
     forget();
-    missed.add(issue);
+    // One that came later may have been dropped already.
+    missedAt.set(issue, Math.max(number, missedAt.get(issue) ?? number));
     lastSeen.delete(issue);
     onProblem(error);
   }
@@ -457,16 +464,18 @@ export function createPracticeRecorder<Sighting>(
           checkChoice();
           return;
         }
+        seenSoFar += 1;
+        const number = seenSoFar;
         if (waiting >= MAX_WAITING) {
-          missed.add(issue);
+          missedAt.set(issue, number);
           return;
         }
         lastSeen.set(issue, looks);
         waiting += 1;
         tail = tail
           .then(recall)
-          .then(() => take(seen))
-          .catch((error: unknown) => failed(issue, error))
+          .then(() => take(seen, number))
+          .catch((error: unknown) => failed(issue, number, error))
           .finally(() => {
             waiting -= 1;
           });

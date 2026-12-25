@@ -252,7 +252,7 @@ $PASEO_HOME/graph-practice/<projectId>/runs/<runId>/       one run for each issu
 - **An issue has one of four results:** matched, different, not compared with the reason, or left early. An issue is followed up to its first difference.
 - **The count is of different issues that matched in a row.** An issue that was followed and matched twice counts once. A match counts only while its steps are on record and lead to the end of the graph once more. A difference starts it again, and so does another graph version or another version of the rules. An issue that was not compared or left early neither counts nor starts it again. Neither does a difference that is intended, which is a list in `rules.ts`.
 - **An issue Factory was already building when practice mode began is not compared**, since its earlier steps were not seen.
-- **What tells the recorder something never waits for it.** Sightings are taken one after another behind the caller. At most 50 may wait. An issue with a sighting dropped beyond that, or one that could not be written, is not compared.
+- **What tells the recorder something never waits for it.** Sightings are taken one after another behind the caller. At most 50 may wait. An issue with a sighting dropped beyond that, or one that could not be written, is not compared. What was dropped before the issue was claimed does not matter, and everything seen is numbered, so it is known which came first however long it waited.
 - **200 issues are kept for each project.** Those with the oldest results make room. The last difference that speaks against a graph always stays, or the matches before it would count again.
 
 ## Drills still to run
