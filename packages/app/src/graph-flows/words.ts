@@ -3,31 +3,44 @@ import type { AgentProfile } from "@/agent-profiles";
 import { normalOutcomes, type GraphItem, type GraphStep } from "./model/engine";
 import type { FlowProblem } from "./model/problems";
 
-const FIELD_WORDS: Record<string, string> = {
-  name: "name",
-  profile: "profile",
-  otherAccountThan: "name",
-  text: "command",
-  target: "target",
-  action: "action",
-  thread: "thread",
-  graph: "flow",
-  outcome: "outcome",
-  outcomes: "outcome",
-  again: "outcome",
-  over: "valueName",
-  as: "valueName",
-  gives: "valueName",
-  tryLimit: "number",
-  retries: "number",
-  timeLimitMinutes: "number",
-  spendingLimitTokens: "number",
-  paths: "paths",
-};
+const FIELD_WORDS = new Map(
+  Object.entries({
+    name: "name",
+    profile: "profile",
+    otherAccountThan: "name",
+    text: "command",
+    target: "target",
+    action: "action",
+    thread: "thread",
+    graph: "flow",
+    outcome: "outcome",
+    outcomes: "outcome",
+    again: "outcome",
+    over: "valueName",
+    as: "valueName",
+    gives: "valueName",
+    tryLimit: "number",
+    retries: "number",
+    timeLimitMinutes: "number",
+    spendingLimitTokens: "number",
+    paths: "paths",
+  }),
+);
 
 export function problemWords(problem: FlowProblem, t: TFunction): string {
   if (problem.reason) return problem.reason;
-  return t(`graphFlows.problems.${FIELD_WORDS[problem.field ?? ""] ?? "format"}`);
+  return t(`graphFlows.problems.${FIELD_WORDS.get(problem.field ?? "") ?? "format"}`);
+}
+
+/** Why something could not be stored on this device. */
+export function notStoredWords(error: unknown, t: TFunction): string {
+  const name = error instanceof Error ? error.name : "";
+  const reason = error instanceof Error ? error.message : String(error);
+  // Browsers name it QuotaExceededError; a phone's database says it is full.
+  if (/quota/iu.test(name) || /quota|disk is full|SQLITE_FULL/iu.test(reason)) {
+    return t("graphFlows.notes.storageFull");
+  }
+  return t("graphFlows.notes.notKept", { reason });
 }
 
 export type DoerKind =

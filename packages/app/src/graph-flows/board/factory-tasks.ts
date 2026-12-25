@@ -25,6 +25,16 @@ export interface FactoryReads {
 
 const FINISHED_LIMIT = 20;
 
+/**
+ * Whether the queue says what waits. Before its first read, and after a read that failed, a host
+ * answers an empty list that only looks like an empty queue. Once the queue was `readBefore`, an
+ * empty list that comes while the host reads again is the last one it read.
+ */
+export function queueIsKnown(queue: FactoryQueue | null | undefined, readBefore: boolean): boolean {
+  if (!queue) return false;
+  return queue.issues.length > 0 || (!queue.error && (!queue.refreshing || readBefore));
+}
+
 /** Every open issue Factory knows, with the stage, threads and pull request it reports. */
 export function factoryIssues(reads: FactoryReads): QueueIssue[] {
   const { status, view, repository, serverId } = reads;

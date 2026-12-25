@@ -1,0 +1,40 @@
+import type { FlowBoardStrings } from "./en";
+
+export const flowBoard: FlowBoardStrings = {
+  title: "ボード",
+  work: "作業",
+  openFlow: "フローを開く",
+  tasksFrom: "タスクの取得元",
+  columns: {
+    needsInput: "あなたの対応待ち",
+    waiting: "待機中",
+    elsewhere: "このフローにないもの",
+    finished: "完了",
+  },
+  fixedOrder:
+    "Factory は今もこれらを独自の固定順で実行します。このフローはその順序を図にしたもので、変更しても Factory はまだ変わりません。",
+  sampleNotice: "サンプルデータです。ここの Issue とスレッドは架空のため、何も開きません。",
+  noTasks: "まだタスクはありません。このフローの実行は、次回のインストール後にここに表示されます。",
+  noReason: "理由は示されていません。Issue を開いて確認してください。",
+  reviewReason: "あなたのレビューを待っています。",
+  factoryOff: "このプロジェクトでは Factory がオフです。",
+  notRead: "Factory の Issue を読み取れませんでした。",
+  notKnown: "キューを読み込むまで不明です",
+  notFound: "このフローはこのデバイスに保存されていません。",
+  statistics: {
+    title: "統計",
+    notYet: "このフローの統計は次回のインストールで追加されます。",
+    finished: "完了(7日間)",
+    finishedDetail: "ベータ版に含まれた時点で集計",
+    waiting: "待機中",
+    waitingDetail: "あなたの対応待ち: {{number}}",
+    inProgress: "進行中",
+    inProgressDetail: "このフローのいずれかのステップ",
+    perIssue: "Issue あたりの時間",
+    notRecorded: "Factory はまだこれを記録していません",
+    repairing: "修正中",
+    repairingDetail: "頻度はまだ記録されていません",
+    perDay: "1日あたりの完了数",
+    perDayLabel: "{{days}} 日間に完了した Issue: {{total}}",
+  },
+};

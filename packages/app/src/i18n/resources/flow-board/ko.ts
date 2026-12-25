@@ -1,0 +1,40 @@
+import type { FlowBoardStrings } from "./en";
+
+export const flowBoard: FlowBoardStrings = {
+  title: "보드",
+  work: "작업",
+  openFlow: "플로 열기",
+  tasksFrom: "작업 출처",
+  columns: {
+    needsInput: "답변 필요",
+    waiting: "대기 중",
+    elsewhere: "이 플로에 없음",
+    finished: "완료됨",
+  },
+  fixedOrder:
+    "Factory는 아직 고유한 고정 순서로 이 작업을 실행합니다. 이 플로는 그 순서를 그린 것이며, 바꿔도 아직 Factory는 바뀌지 않습니다.",
+  sampleNotice: "샘플 데이터입니다. 이 이슈와 스레드는 가상이므로 아무것도 열리지 않습니다.",
+  noTasks: "아직 작업이 없습니다. 다음 설치 후 이 플로의 실행이 여기에 표시됩니다.",
+  noReason: "이유가 제시되지 않았습니다. 이슈를 열어 확인하세요.",
+  reviewReason: "검토를 기다리고 있습니다.",
+  factoryOff: "이 프로젝트에서는 Factory가 꺼져 있습니다.",
+  notRead: "Factory의 이슈를 읽지 못했습니다.",
+  notKnown: "대기열을 읽기 전까지 알 수 없음",
+  notFound: "이 플로는 이 기기에 저장되어 있지 않습니다.",
+  statistics: {
+    title: "통계",
+    notYet: "이 플로의 통계는 다음 설치와 함께 제공됩니다.",
+    finished: "완료됨, 7일",
+    finishedDetail: "베타에 포함될 때 집계됩니다",
+    waiting: "대기 중",
+    waitingDetail: "답변 필요: {{number}}",
+    inProgress: "진행 중",
+    inProgressDetail: "이 플로의 단계에 있음",
+    perIssue: "이슈당 시간",
+    notRecorded: "Factory가 아직 기록하지 않습니다",
+    repairing: "수정 중",
+    repairingDetail: "빈도는 아직 기록되지 않습니다",
+    perDay: "일별 완료",
+    perDayLabel: "{{days}}일 동안 완료된 이슈: {{total}}",
+  },
+};

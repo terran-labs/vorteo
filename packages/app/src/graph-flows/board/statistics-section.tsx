@@ -67,6 +67,7 @@ function SampleStatistics({ serverId }: { serverId: string }) {
     return {
       figures: flowStatistics({
         tasks: sampleTaskList(serverId, now).tasks,
+        waitingKnown: true,
         repairing: issues.filter((issue) => issue.stage === "repair").length,
         finishedPerDay: SAMPLE_HISTORY.mergedPerDay,
         hoursPerTask: SAMPLE_HISTORY.cycleHours,
@@ -96,11 +97,12 @@ function ProjectStatistics({
       reads &&
       flowStatistics({
         tasks: list.tasks,
+        waitingKnown: list.waitingKnown,
         repairing: issuesInRepair(reads),
         finishedPerDay: countFinishedPerDay(reads.view?.betas, now),
         hoursPerTask: null,
       }),
-    [list.tasks, now, reads],
+    [list.tasks, list.waitingKnown, now, reads],
   );
   // The work section above says why there is nothing to show.
   return figures ? <Statistics figures={figures} usage={usage} now={now} /> : null;
@@ -115,7 +117,8 @@ function useOpenThreadUsage(
   const agentsByHost = useFactoryAgentsByHost();
   return useMemo(() => {
     const lookup: FactoryAgentLookup = (agentId, host) => {
-      const agent = agentsByHost[host]?.get(agentId);
+      const agents = Object.hasOwn(agentsByHost, host) ? agentsByHost[host] : undefined;
+      const agent = agents?.get(agentId);
       if (!agent) return undefined;
       return { provider: agent.provider, usage: agent.lastUsage, createdAt: agent.createdAt };
     };
@@ -138,7 +141,7 @@ function Statistics({
   sample?: boolean;
 }) {
   const { t } = useTranslation();
-  const { checks, finishedPerDay: perDay, hoursPerTask } = figures;
+  const { checks, finishedPerDay: perDay, hoursPerTask, waiting } = figures;
   const notRecorded = t("flowBoard.statistics.notRecorded");
   return (
     <SettingsSection
@@ -156,8 +159,12 @@ function Statistics({
           />
           <StatTile
             label={t("flowBoard.statistics.waiting")}
-            value={String(figures.waiting)}
-            detail={t("flowBoard.statistics.waitingDetail", { number: figures.needsInput })}
+            value={waiting === null ? "—" : String(waiting)}
+            detail={
+              waiting === null
+                ? t("flowBoard.notKnown")
+                : t("flowBoard.statistics.waitingDetail", { number: figures.needsInput })
+            }
           />
           <StatTile
             label={t("flowBoard.statistics.inProgress")}

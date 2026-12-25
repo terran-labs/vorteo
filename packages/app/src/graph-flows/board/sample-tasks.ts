@@ -43,14 +43,16 @@ export function sampleTaskList(serverId: string, now: number): FlowTaskList {
     view: null,
     repository: null,
     serverId,
-  }).map((task): FlowTask => {
+  });
+  const tasks = [...issues, ...SAMPLE_EXTRAS].map((task): FlowTask => {
     const pull = task.pull && Object.assign({}, task.pull, { url: "" });
     const threads = task.threads.map((thread) => Object.assign({}, thread, { serverId: null }));
     return Object.assign({}, task, SAMPLE_DETAILS[task.key], { pull, threads, url: null });
   });
   return {
     status: "ready",
-    tasks: [...issues, ...SAMPLE_EXTRAS],
+    tasks,
+    waitingKnown: true,
     message: null,
     updatedAt: null,
     retry: () => undefined,

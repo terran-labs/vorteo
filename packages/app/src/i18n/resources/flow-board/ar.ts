@@ -1,0 +1,40 @@
+import type { FlowBoardStrings } from "./en";
+
+export const flowBoard: FlowBoardStrings = {
+  title: "اللوحة",
+  work: "العمل",
+  openFlow: "فتح التدفق",
+  tasksFrom: "المهام من",
+  columns: {
+    needsInput: "بحاجة إلى ردك",
+    waiting: "في الانتظار",
+    elsewhere: "ليست في هذا التدفق",
+    finished: "منتهية",
+  },
+  fixedOrder:
+    "لا يزال Factory ينفذ هذه المهام بترتيبه الثابت. هذا التدفق رسم لذلك الترتيب، وتغييره لا يغيّر Factory بعد.",
+  sampleNotice: "بيانات نموذجية. هذه المشكلات والمحادثات مختلقة، لذلك لا يُفتح شيء هنا.",
+  noTasks: "لا توجد مهام بعد. تظهر عمليات تشغيل هذا التدفق هنا بعد التثبيت التالي.",
+  noReason: "لم يُذكر سبب. افتح المشكلة لمعرفته.",
+  reviewReason: "في انتظار مراجعتك.",
+  factoryOff: "Factory متوقف لهذا المشروع.",
+  notRead: "تعذرت قراءة مشكلات Factory.",
+  notKnown: "غير معروف حتى تُقرأ قائمة الانتظار",
+  notFound: "هذا التدفق غير محفوظ على هذا الجهاز.",
+  statistics: {
+    title: "الإحصاءات",
+    notYet: "تصل إحصاءات هذا التدفق مع التثبيت التالي.",
+    finished: "المنتهية خلال 7 أيام",
+    finishedDetail: "تُحتسب عند صدورها في نسخة تجريبية",
+    waiting: "في الانتظار",
+    waitingDetail: "بحاجة إلى ردك: {{number}}",
+    inProgress: "قيد التنفيذ",
+    inProgressDetail: "عند إحدى خطوات هذا التدفق",
+    perIssue: "الوقت لكل مشكلة",
+    notRecorded: "لا يسجل Factory هذا بعد",
+    repairing: "قيد الإصلاح",
+    repairingDetail: "لا يُسجَّل عدد المرات بعد",
+    perDay: "المنتهية يوميًا",
+    perDayLabel: "المشكلات المنتهية خلال {{days}} يومًا: {{total}}",
+  },
+};

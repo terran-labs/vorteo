@@ -14,6 +14,8 @@ export interface BoardColumn {
   /** Set for steps only; the other columns have fixed words. */
   name: string | null;
   tasks: FlowTask[];
+  /** False when there may be tasks nobody has read, so their number is unknown. */
+  known: boolean;
 }
 
 const PLAN = { step: "Plan" };
@@ -23,28 +25,28 @@ const BUILD = { step: "Build" };
  * Factory's stages against the steps of the "Factory: one issue" flow. The Lean stages and the
  * shorter list the GitHub queue uses agree on every word they share, so one table serves both.
  */
-const FACTORY_STAGE_PLACES: Readonly<Record<string, TaskPlace>> = {
-  queued: "waiting",
-  deferred: "waiting",
-  claimed: PLAN,
-  planning: PLAN,
-  "plan-ready": PLAN,
-  building: BUILD,
-  repair: BUILD,
-  "sent-back": BUILD,
-  checks: { step: "Checks" },
-  review: { step: "Review" },
-  accepting: { step: "Accept" },
-  approved: { step: "Merge" },
-  merging: { step: "Merge" },
-  merged: "finished",
-  parked: "needs-input",
-  blocked: "needs-input",
-};
+const FACTORY_STAGE_PLACES = new Map<string, TaskPlace>([
+  ["queued", "waiting"],
+  ["deferred", "waiting"],
+  ["claimed", PLAN],
+  ["planning", PLAN],
+  ["plan-ready", PLAN],
+  ["building", BUILD],
+  ["repair", BUILD],
+  ["sent-back", BUILD],
+  ["checks", { step: "Checks" }],
+  ["review", { step: "Review" }],
+  ["accepting", { step: "Accept" }],
+  ["approved", { step: "Merge" }],
+  ["merging", { step: "Merge" }],
+  ["merged", "finished"],
+  ["parked", "needs-input"],
+  ["blocked", "needs-input"],
+]);
 
 /** Null for a stage this app does not know, or one that says only who holds the issue. */
 export function placeFactoryStage(stage: string): TaskPlace | null {
-  return FACTORY_STAGE_PLACES[stage] ?? null;
+  return FACTORY_STAGE_PLACES.get(stage) ?? null;
 }
 
 /**
@@ -54,20 +56,34 @@ export function placeFactoryStage(stage: string): TaskPlace | null {
 export function boardColumns(
   steps: readonly FlowStep[],
   tasks: readonly FlowTask[],
+  waitingKnown: boolean,
 ): BoardColumn[] {
   const fixed = (kind: "needs-input" | "waiting" | "finished"): BoardColumn => ({
     id: kind,
     kind,
     name: null,
     tasks: tasks.filter((task) => task.at === kind),
+    known: kind !== "waiting" || waitingKnown,
   });
   const byStep = new Map<string, BoardColumn>();
   const stepColumns = steps.map(({ id, name }): BoardColumn => {
-    const column: BoardColumn = { id: `step:${id}`, kind: "step", name, tasks: [] };
+    const column: BoardColumn = {
+      id: `step:${id}`,
+      kind: "step",
+      name,
+      tasks: [],
+      known: true,
+    };
     if (!byStep.has(name)) byStep.set(name, column);
     return column;
   });
-  const elsewhere: BoardColumn = { id: "elsewhere", kind: "elsewhere", name: null, tasks: [] };
+  const elsewhere: BoardColumn = {
+    id: "elsewhere",
+    kind: "elsewhere",
+    name: null,
+    tasks: [],
+    known: true,
+  };
   for (const task of tasks) {
     if (typeof task.at === "string") continue;
     (byStep.get(task.at.step) ?? elsewhere).tasks.push(task);

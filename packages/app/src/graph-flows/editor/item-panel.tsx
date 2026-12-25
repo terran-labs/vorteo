@@ -1,4 +1,4 @@
-import { useCallback, useMemo } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { Text, View } from "react-native";
 import {
   ArrowDown,
@@ -24,6 +24,7 @@ import {
   moveItem,
   placeOf,
   removeItem,
+  nameTaken,
   renameItem,
   unwrapItem,
   updateItem,
@@ -88,10 +89,6 @@ export function ItemPanel(props: PanelProps) {
     (next: GraphItem) => edit({ graph: updateItem(graph, path, () => next), path }),
     [edit, graph, path],
   );
-  const rename = useCallback(
-    (name: string) => change(renameItem(graph, path, name), `${place}:name`),
-    [change, graph, path, place],
-  );
   if (!item) return null;
   // A path or a side is worded on the shape it belongs to.
   const own = problems.filter(
@@ -116,14 +113,13 @@ export function ItemPanel(props: PanelProps) {
         </Text>
       ))}
       {item.kind === "step" || item.kind === "end" ? (
-        <TextField
+        <NameField
           key={`${at}:name`}
-          label={t("graphFlows.fields.name")}
-          value={item.name}
-          onChange={rename}
-          maxLength={120}
+          editor={editor}
+          graph={graph}
+          path={path}
+          name={item.name}
           readOnly={readOnly}
-          testID="flow-item-name"
         />
       ) : (
         <Text style={styles.text}>{t(`graphFlows.kindHints.${item.kind}`)}</Text>
@@ -138,6 +134,55 @@ export function ItemPanel(props: PanelProps) {
       {item.kind === "together" ? <TogetherFields {...fields} value={item} /> : null}
       {item.kind === "for-each" ? <ForEachFields {...fields} value={item} /> : null}
     </View>
+  );
+}
+
+/**
+ * The name, applied as it is typed. While it is another step's name this item keeps the name it
+ * had, so typing "Plan B" past an existing "Plan" never mixes up which step others point at.
+ */
+function NameField({
+  editor,
+  graph,
+  path,
+  name,
+  readOnly,
+}: Pick<PanelProps, "editor" | "graph" | "path" | "readOnly"> & { name: string }) {
+  const { t } = useTranslation();
+  const { change } = editor;
+  const [before] = useState(name);
+  const [taken, setTaken] = useState<string | null>(null);
+  const [round, setRound] = useState(0);
+  const rename = useCallback(
+    (text: string) => {
+      const refused = nameTaken(graph, path, text);
+      setTaken(refused ? text.trim() : null);
+      change(renameItem(graph, path, refused ? before : text), `${placeOf(path)}:name`);
+    },
+    [before, change, graph, path],
+  );
+  // A refused name leaves the field with it, so the field shows the name the item really has.
+  const leave = useCallback(() => {
+    if (taken !== null) setRound((count) => count + 1);
+  }, [taken]);
+  return (
+    <>
+      <TextField
+        key={round}
+        label={t("graphFlows.fields.name")}
+        value={name}
+        onChange={rename}
+        onBlur={leave}
+        maxLength={120}
+        readOnly={readOnly}
+        testID="flow-item-name"
+      />
+      {taken === null ? null : (
+        <Text style={styles.problem} accessibilityRole="alert" testID="flow-name-taken">
+          {t("graphFlows.fields.nameTaken", { taken, name: before })}
+        </Text>
+      )}
+    </>
   );
 }
 

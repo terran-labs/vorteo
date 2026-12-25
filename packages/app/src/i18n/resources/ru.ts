@@ -1,15 +1,15 @@
-import { flowBoard } from "./flow-board";
-import { flowChat } from "./flow-chat";
-import { graphFlows } from "./graph-flows";
+import { flowBoard } from "./flow-board/ru";
+import { flowChat } from "./flow-chat/ru";
+import { graphFlows } from "./graph-flows/ru";
 import { previewStatus } from "./preview-status";
 import { en, type TranslationResources } from "./en";
 import { pluginSettings } from "./plugin-settings";
 
 export const ru: TranslationResources = {
   previewStatus: previewStatus.ru,
-  flowBoard: flowBoard.ru,
-  flowChat: flowChat.ru,
-  graphFlows: graphFlows.ru,
+  flowBoard,
+  flowChat,
+  graphFlows,
   projectFactory: {
     ...en.projectFactory,
     lean: {

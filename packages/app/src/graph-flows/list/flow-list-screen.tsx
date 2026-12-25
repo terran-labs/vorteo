@@ -11,6 +11,7 @@ import { StatusBadge } from "@/components/ui/status-badge";
 import { flowBoardRoute } from "../board/routes";
 import type { FlowSummary } from "../model/flow-store";
 import { flowRoute } from "../routes";
+import { UnreadableNotice } from "../unreadable-notice";
 import { useFlows } from "../use-flows";
 import { NewFlowSheet } from "./new-flow";
 
@@ -38,6 +39,7 @@ export function FlowListScreen({ serverId }: { serverId: string }) {
         <Text style={styles.text}>{t("graphFlows.intro")}</Text>
         <Text style={styles.text}>{t("graphFlows.device")}</Text>
       </View>
+      <UnreadableNotice serverId={serverId} />
       {error ? (
         <Text style={styles.text} accessibilityRole="alert">
           {error.message}

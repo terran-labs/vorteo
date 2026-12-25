@@ -9,8 +9,8 @@ import { Button } from "@/components/ui/button";
 import { useFetchQuery } from "@/data/query";
 import { useDirectoryDemand } from "@/hooks/use-directory-demand";
 import { GraphFlowsGate } from "../gate";
-import { flowStoreFor } from "../model/flow-store";
 import { flowRoute } from "../routes";
+import { useFlowStore } from "../use-flows";
 import { FlowStatisticsSection } from "./statistics-section";
 import { FlowWorkSection } from "./work-section";
 
@@ -27,13 +27,14 @@ function BoardPage({ serverId, flowId }: { serverId: string; flowId: string }) {
   const { t } = useTranslation();
   const focused = useIsFocused();
   useDirectoryDemand(focused ? serverId : null);
+  const store = useFlowStore(serverId);
   const flow = useFetchQuery({
     dataShape: "value",
     queryKey: ["graphFlow", "board", serverId, flowId],
     // The editor saves to the same store, so every visit reads the newest version.
     staleTimeMs: 0,
     enabled: focused,
-    queryFn: () => flowStoreFor(serverId).get(flowId),
+    queryFn: () => store.get(flowId),
   });
   const openFlow = useCallback(
     () => router.navigate(flowRoute(serverId, flowId)),
