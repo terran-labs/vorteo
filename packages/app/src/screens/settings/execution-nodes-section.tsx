@@ -394,8 +394,16 @@ function RegisterNodePanel({
   );
 }
 
-function NodeUpdateFailure({ raw, title }: { raw: string; title: string }) {
-  const problem = describeNodeUpdateProblem(raw);
+function NodeUpdateFailure({
+  raw,
+  title,
+  version,
+}: {
+  raw: string;
+  title: string;
+  version: string | undefined;
+}) {
+  const problem = describeNodeUpdateProblem(raw, version);
   if (!problem) {
     return (
       <Text style={styles.warnText} selectable>
@@ -431,11 +439,38 @@ function NodeUpdateFailures({
   const refusal = requestFailure ?? hostUpdate?.error;
   return (
     <>
-      {refusal ? <NodeUpdateFailure raw={refusal} title="Could not update this node" /> : null}
+      {refusal ? (
+        <NodeUpdateFailure
+          raw={refusal}
+          title="Could not update this node"
+          version={hostUpdate?.version}
+        />
+      ) : null}
       {lastError && lastError !== refusal ? (
-        <NodeUpdateFailure raw={lastError} title="The last update did not finish" />
+        <NodeUpdateFailure
+          raw={lastError}
+          title="The last update did not finish"
+          version={hostUpdate?.version}
+        />
       ) : null}
     </>
+  );
+}
+
+/** An update drains the node by itself and ends that by itself, so there is nothing to resume. */
+function NodeDrainButton({
+  draining,
+  updating,
+  onPress,
+}: {
+  draining: boolean;
+  updating: boolean;
+  onPress: () => void;
+}) {
+  return (
+    <Button size="sm" variant="ghost" onPress={onPress} disabled={updating}>
+      {draining && !updating ? "Resume" : "Drain"}
+    </Button>
   );
 }
 
@@ -538,9 +573,7 @@ function NodeListItem({
         <Button size="sm" variant="ghost" onPress={handleAudit}>
           {auditOpen ? "Hide audit" : "Audit"}
         </Button>
-        <Button size="sm" variant="ghost" onPress={handleDrain}>
-          {node.draining ? "Resume" : "Drain"}
-        </Button>
+        <NodeDrainButton draining={node.draining} updating={isUpdating} onPress={handleDrain} />
         <Button
           size="sm"
           variant="ghost"

@@ -599,8 +599,11 @@ export class ExecutionNodeRegistry {
       delete record.error;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      if (isDeferredUpdate(message)) delete record.error;
-      else record.error = message;
+      if (isDeferredUpdate(message)) {
+        delete record.error;
+        // Asking a Node that turned out to be busy is not a failed attempt.
+        if (!request.dryRun && !request.drainSeconds) record.attempts -= 1;
+      } else record.error = message;
       this.logger?.warn({ nodeId: rec.nodeId, tag: request.tag, error }, "Node update deferred");
     } finally {
       this.updateRequests.delete(rec.nodeId);

@@ -1,7 +1,7 @@
 ### Features
 
-- A busy Node now gets its software update too. After 30 minutes behind its Host's version, it holds new jobs back for up to 15 minutes, lets every accepted job finish, and then updates. No job is stopped.
-- Each Node's row in Settings shows its version, the available version and why it has not updated yet, such as waiting for two jobs. An automatic update that a Node refuses now shows the reason there instead of being retried silently.
+- A busy Node now gets its software update too. After 30 minutes behind its Host's version, it holds new jobs back for up to 15 minutes, lets every accepted job finish and its result be read, and then updates. No job is stopped.
+- Each Node's row in Settings shows its version, the available version and why it has not updated yet, such as waiting for two jobs. An automatic update that a Node refuses now shows the reason there instead of being retried silently. The command it gives for updating by hand now works on a Node that has no release address saved.
 
 ## Maintenance review
 

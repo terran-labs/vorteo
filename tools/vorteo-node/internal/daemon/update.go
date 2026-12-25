@@ -35,6 +35,8 @@ const (
 	officialReleaseBaseURL = "https://github.com/terran-labs/vorteo/releases/download/"
 	// maxFollowDrain bounds how long a Host can keep a Node from taking new jobs.
 	maxFollowDrain = 30 * time.Minute
+	// followDrainGap keeps several linked Hosts from holding new jobs back one after another.
+	followDrainGap = 2 * time.Hour
 )
 
 var validNodeTagRE = regexp.MustCompile(`^node-[0-9A-Za-z][0-9A-Za-z._-]{0,95}$`)
@@ -54,6 +56,7 @@ type updateCoordinator struct {
 	serviceRegFn    func() bool
 	serviceExeFn    func() string
 	drainTimeout    time.Duration
+	lastFollowDrain time.Time // when this Node last stopped holding new jobs back
 	rollbackTTL     time.Duration
 	watchdogGrace   time.Duration
 	watchdogLockCap time.Duration
@@ -534,7 +537,7 @@ func (d *NodeDaemon) executeUpdateRequest(w http.ResponseWriter, ctx context.Con
 	waitForJobs := false
 	if req.FollowHostRelease && !d.beginFollowedUpdate() {
 		waitForJobs = req.DrainSeconds > 0 && d.Store.Config().FollowsHostRelease() &&
-			d.Scheduler.CloseIntakeForUpdate()
+			d.holdNewJobs()
 		if !waitForJobs {
 			d.setUpdateResult("idle", "")
 			writeJSONError(w, http.StatusConflict, "automatic update deferred until enabled and idle")
@@ -584,15 +587,43 @@ func (d *NodeDaemon) beginFollowedUpdate() bool {
 		d.Scheduler.BeginIdleUpdate()
 }
 
-// waitForAcceptedJobs holds new jobs back until the accepted ones have finished, then closes
-// admission for the update. It never stops a job: out of time, or switched off by the owner,
-// the Node takes new jobs again and the Host asks another time.
+// holdNewJobs starts refusing new jobs, unless this Node did so recently for any Host.
+func (d *NodeDaemon) holdNewJobs() bool {
+	d.updater.mu.Lock()
+	last := d.updater.lastFollowDrain
+	d.updater.mu.Unlock()
+	if !last.IsZero() && time.Since(last) < followDrainGap {
+		return false
+	}
+	return d.Scheduler.CloseIntakeForUpdate()
+}
+
+func (d *NodeDaemon) releaseNewJobs() {
+	d.updater.mu.Lock()
+	d.updater.lastFollowDrain = time.Now()
+	d.updater.mu.Unlock()
+	d.Scheduler.ReopenIntake()
+}
+
+// waitForAcceptedJobs holds new jobs back until the accepted ones have finished and their
+// results were read, then closes admission for the update. It never stops a job: out of time,
+// paused or switched off by the owner, the Node takes new jobs again and the Host asks another
+// time.
 func (d *NodeDaemon) waitForAcceptedJobs(limit time.Duration, version, hostID, tenant string) bool {
-	defer d.Scheduler.ReopenIntake()
+	defer d.releaseNewJobs()
 	deadline := time.Now().Add(min(limit, maxFollowDrain))
-	for time.Now().Before(deadline) && d.Store.Config().FollowsHostRelease() {
+	reason := "accepted jobs did not finish, or their results were not read, in time"
+	for time.Now().Before(deadline) {
 		if d.beginFollowedUpdate() {
 			return true
+		}
+		if !d.Store.Config().FollowsHostRelease() {
+			reason = "automatic updates were switched off during the wait"
+			break
+		}
+		if d.Scheduler.QueueHeld() {
+			reason = "the job queue was paused during the wait"
+			break
 		}
 		time.Sleep(250 * time.Millisecond)
 	}
@@ -600,7 +631,7 @@ func (d *NodeDaemon) waitForAcceptedJobs(limit time.Duration, version, hostID, t
 	_, _ = d.Audit.Append(audit.Event{
 		Action:   "update.deferred",
 		Decision: "denied",
-		Reason:   "accepted jobs did not finish in time",
+		Reason:   reason,
 		HostID:   hostID,
 		Tenant:   tenant,
 		Metadata: map[string]string{"targetVersion": version},

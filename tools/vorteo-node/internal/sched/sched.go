@@ -54,6 +54,7 @@ type jobEntry struct {
 	doneOnce       sync.Once
 	doneCh         chan struct{}
 	updateCh       chan struct{}
+	resultRead     bool // a caller has received the final state and all of the log
 }
 
 func (j *jobEntry) closeDone() {
@@ -428,14 +429,35 @@ func (s *Scheduler) SetLocalPaused(paused bool) {
 	}
 }
 
+// resultGrace is how long an automatic update leaves a finished job's result to be read.
+const resultGrace = 10 * time.Minute
+
+// resultsOutstandingLocked reports whether a restart would lose a result somebody may still
+// ask for. Job records live in memory only, so a caller that has not read one could never
+// learn that its job finished, and would run it again.
+func (s *Scheduler) resultsOutstandingLocked() bool {
+	oldest := s.now().Add(-resultGrace).Unix()
+	for _, entry := range s.jobs {
+		entry.mu.Lock()
+		finishedAt, read := entry.snap.FinishedAt, entry.resultRead
+		entry.mu.Unlock()
+		// Zero is a job that has left the running list but has not recorded its end yet.
+		if finishedAt == 0 || (!read && finishedAt > oldest) {
+			return true
+		}
+	}
+	return false
+}
+
 // BeginIdleUpdate closes admission atomically with the idle check.
-// An automatic restart must never strand a queued job or an admission
-// between its initial checks and its signed submission.
+// An automatic restart must never strand a queued job, an admission
+// between its initial checks and its signed submission, or an unread result.
 func (s *Scheduler) BeginIdleUpdate() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.draining || s.localPaused || s.batteryPaused || s.updateDraining ||
-		len(s.queue) != 0 || len(s.running) != 0 || s.admitting != 0 {
+		len(s.queue) != 0 || len(s.running) != 0 || s.admitting != 0 ||
+		s.resultsOutstandingLocked() {
 		return false
 	}
 	s.updateDraining = true
@@ -454,6 +476,13 @@ func (s *Scheduler) CloseIntakeForUpdate() bool {
 	}
 	s.intakeClosed = true
 	return true
+}
+
+// QueueHeld reports whether the owner, a Host or the battery has paused the queue.
+func (s *Scheduler) QueueHeld() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.draining || s.localPaused || s.batteryPaused
 }
 
 // ReopenIntake accepts new jobs again after CloseIntakeForUpdate.
@@ -1062,6 +1091,11 @@ func (s *Scheduler) Wait(ctx context.Context, tenant string, req protocol.ExecWa
 		chunk, nextOff, truncated := readLogSlice(logPath, req.LogOffset, maxBytes)
 		snap.LogBytes = max(snap.LogBytes, nextOff)
 		terminal := snap.State == protocol.JobSucceeded || snap.State == protocol.JobFailed || snap.State == protocol.JobCancelled
+		if terminal && snap.FinishedAt != 0 && !truncated && ctx.Err() == nil {
+			entry.mu.Lock()
+			entry.resultRead = true
+			entry.mu.Unlock()
+		}
 		return protocol.ExecWaitResponse{
 			Job:           snap,
 			LogChunk:      chunk,

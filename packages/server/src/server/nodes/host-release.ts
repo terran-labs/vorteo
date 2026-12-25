@@ -105,7 +105,7 @@ export function planHostUpdate(
       : { version: newer.version, since: now, attempts: 0, nextAttemptAt: 0, nextDrainAt: 0 };
   const busy = isBusy(status);
   const due = busy
-    ? now >= Math.max(record.since + WAIT_BEFORE_DRAIN_MS, record.nextDrainAt)
+    ? now >= Math.max(record.since + WAIT_BEFORE_DRAIN_MS, record.nextDrainAt, record.nextAttemptAt)
     : now >= record.nextAttemptAt;
   const request = due ? pinnedUpdate(status, pin, busy) : null;
   if (!request) return { record, request: null };
