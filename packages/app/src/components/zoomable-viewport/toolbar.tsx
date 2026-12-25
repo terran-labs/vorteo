@@ -135,12 +135,14 @@ const styles = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.surface2,
     opacity: 1,
     pointerEvents: "auto",
+    _web: { userSelect: "none" },
   },
   // `visible` is false only on web without touch: shown while the viewport hover group is
   // hovered or focused (see index.web.tsx), and always shown on devices without hover.
   // The toolbar overlay is click-through, so shown buttons must opt back into pointer events.
   buttonReveal: {
     backgroundColor: theme.colors.surface2,
+    _web: { userSelect: "none" },
     ...(CAN_HOVER ? revealOnGroupHover("zoom-viewport") : { opacity: 1, pointerEvents: "auto" }),
   },
   iconTint: hoverStyle({ color: theme.colors.foreground }, { color: theme.colors.foregroundMuted }),
