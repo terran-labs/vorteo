@@ -1,6 +1,7 @@
 import type { Locator } from "@playwright/test";
 import { expect, test, type Page } from "../support/fixtures";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
+import { confirmRewind } from "../support/helpers/rewind-confirmation";
 import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-gate";
 import { scrollChatAwayFromBottom } from "../support/helpers/agent-bottom-anchor";
 import {
@@ -31,6 +32,7 @@ async function selectRewindOption(page: Page, name: string): Promise<void> {
   // Menus mount offscreen while their anchor and content are measured.
   await expect(option).toBeInViewport({ ratio: 1 });
   await option.click();
+  await confirmRewind(page);
 }
 
 async function rewriteCachedMessageAsLegacyRow(

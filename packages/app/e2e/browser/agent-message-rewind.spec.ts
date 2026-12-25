@@ -81,7 +81,15 @@ test.describe("Agent message rewind", () => {
 
       const rewind = rewindConversation(page, userMessage, rewoundPrompt);
       await rewindCompletion.waitForDelayedResponse();
-      await expect(page.getByTestId("rewind-menu-conversation")).toBeDisabled();
+      // While it runs, the thread says so and the messages going away offer no second rewind.
+      await expect(page.getByText("Rewinding conversation", { exact: true })).toBeVisible();
+      await expect(
+        userMessage.getByRole("button", {
+          name: "Rewind to this message",
+          exact: true,
+          disabled: false,
+        }),
+      ).toHaveCount(0);
       expect(rewindCompletion.timelineStreamCount()).toBe(0);
       rewindCompletion.release();
       await rewind;
