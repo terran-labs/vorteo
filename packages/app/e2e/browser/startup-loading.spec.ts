@@ -128,5 +128,5 @@ test("optional font failure still reveals a styled interface", async ({ page }) 
   await expect(page.locator("#root")).not.toBeEmpty();
   await expect(page.locator("#boot-overlay")).toHaveCount(0);
   expect(failedRequests).toBe(1);
-  await expect(page.getByRole("button", { name: "Settings", exact: true })).toBeVisible();
+  await expect(page.getByTestId("sidebar-footer-overflow").filter({ visible: true })).toBeVisible();
 });

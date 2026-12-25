@@ -10,11 +10,13 @@ import {
 import { expect, test as base } from "../support/fixtures";
 import {
   appendSettledTimelineTurns,
+  assistantImage,
   createNearTenMegabyteAssistantPng,
   createSettledMockAgent,
   createSmallAssistantPng,
   emitSettledAssistantImage,
   expectAssistantImageNotMounted,
+  expectAssistantImagePending,
   expectAssistantImageRendered,
   openAssistantImageTimeline,
   openExistingImageAgentTabs,
@@ -155,8 +157,11 @@ test("opens a timeline image in a zoomable lightbox", async ({
 
   await zoomIn.focus();
   await expect(zoomIn).toBeFocused();
-  await page.keyboard.press("Tab");
-  await expect(page.getByTestId("attachment-lightbox-close")).toBeFocused();
+  // Zoom out and Reset are off at the starting size, so Tab goes on to the picture's own actions.
+  for (const action of ["download", "browser", "close"]) {
+    await page.keyboard.press("Tab");
+    await expect(page.getByTestId(`attachment-lightbox-${action}`)).toBeFocused();
+  }
 
   await workspace.client.sendAgentMessage(
     imageAgent.id,
@@ -177,6 +182,8 @@ test("reloading a timeline reserves image height without a load-time scroll jump
   const image = await createSmallAssistantPng(workspace, {
     alt: "Reload geometry image",
     fileName: "reload-geometry-image.png",
+    width: 480,
+    height: 320,
   });
   const imageAgent = await createSettledMockAgent(workspace, "Reload image geometry");
   const delivery = await serveDelayedImage(path.join(workspace.repoPath, image.relativePath));
@@ -185,24 +192,23 @@ test("reloading a timeline reserves image height without a load-time scroll jump
     await emitSettledAssistantImage(workspace.client, imageAgent, image, delivery.url);
     await appendSettledTimelineTurns(workspace.client, imageAgent, 3);
     await openAssistantImageTimeline(page, imageAgent);
-    await expectAssistantImageRendered(page, image);
+    await expectAssistantImageRendered(page, image, "image.png");
 
     delivery.holdNextRequest();
     await page.reload();
     await delivery.waitUntilRequested();
-    const rendered = page.getByRole("button", { name: image.alt }).first();
-    await expect(rendered).toHaveAttribute("src", /^data:image\/png/);
+    const rendered = assistantImage(page, image, "image.png").first();
+    await expectAssistantImagePending(rendered);
     await scrollTimelinePromptIntoView(
       page,
       "image-history-turn-2: emit 1 coalesced agent stream updates",
     );
     const beforeLoad = await rememberTimelineViewport(page);
-    const reservedHeight = (await rendered.boundingBox())?.height;
-    expect(reservedHeight).toBe(320);
+    const reservedHeight = (await rendered.boundingBox())!.height;
 
     delivery.release();
-    await expectAssistantImageRendered(page, image);
-    expect((await rendered.boundingBox())?.height).toBe(reservedHeight);
+    await expectAssistantImageRendered(page, image, "image.png");
+    expect((await rendered.boundingBox())!.height).toBe(reservedHeight);
     await expect.poll(() => rememberTimelineViewport(page)).toEqual(beforeLoad);
   } finally {
     await delivery.close();
@@ -278,8 +284,8 @@ test("pending assistant images reserve their decoded height", async ({
   const image = await createSmallAssistantPng(workspace, {
     alt: "Delayed remote image",
     fileName: "delayed.png",
-    width: 32,
-    height: 24,
+    width: 480,
+    height: 320,
   });
   const agent = await createSettledMockAgent(workspace, "Pending image geometry");
   const delivery = await serveDelayedImage(path.join(workspace.repoPath, image.relativePath));
@@ -287,17 +293,17 @@ test("pending assistant images reserve their decoded height", async ({
   try {
     await emitSettledAssistantImage(workspace.client, agent, image, url);
     await openAssistantImageTimeline(page, agent);
-    const rendered = page.getByRole("button", { name: image.alt }).first();
-    await expect(rendered).toHaveAttribute("src", /^data:image\/png/);
+    const rendered = assistantImage(page, image, "image.png").first();
     await delivery.waitUntilRequested();
-    const pendingBox = await rendered.boundingBox();
-    expect(pendingBox?.height).toBe(320);
+    await expectAssistantImagePending(rendered);
+    const pendingHeight = (await rendered.boundingBox())!.height;
     await rendered.click();
     await expect(page.getByTestId("attachment-lightbox-image")).toHaveCount(0);
     await page.screenshot({ path: testInfo.outputPath("pending-image.png") });
     delivery.release();
-    await expect(rendered).toHaveAttribute("src", url);
-    expect((await rendered.boundingBox())?.height).toBe(pendingBox?.height);
+    await expect(rendered.locator("img")).toHaveAttribute("src", url);
+    await expectAssistantImageRendered(page, image, "image.png");
+    expect((await rendered.boundingBox())!.height).toBe(pendingHeight);
   } finally {
     await delivery.close();
   }
