@@ -7,7 +7,11 @@ import { join } from "node:path";
 import { afterEach, expect, test } from "vitest";
 import type { WaitForFinishResult } from "@getpaseo/client/internal/daemon-client";
 import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
-import { createAgentMessageDelivery, type AgentMessageDelivery } from "../agent-messages/index.js";
+import {
+  createAgentMessageDelivery,
+  formatAgentMessage,
+  type AgentMessageDelivery,
+} from "../agent-messages/index.js";
 import { buildStoredAgentPayload } from "../agent-projections.js";
 import { createTestLogger } from "../../../test-utils/test-logger.js";
 import { AgentManager } from "../agent-manager.js";
@@ -724,7 +728,7 @@ test("finish recovery protects callers before durable intent has loaded", async 
 async function restartedDaemon(
   shutdown: "close" | "archive",
   adopting: boolean,
-  options: { reopenFails?: boolean; startedByCaller?: boolean } = {},
+  options: { reopenFails?: boolean; startedByCaller?: boolean; sessionReady?: Promise<void> } = {},
 ) {
   const home = await mkdtemp(join(tmpdir(), "finish-restart-"));
   homes.push(home);
@@ -740,6 +744,20 @@ async function restartedDaemon(
         String(prompt).includes("HOLD") ? turnHeld.promise : Promise.resolve(),
     }),
   };
+  if (options.sessionReady) {
+    const { sessionReady } = options;
+    const resume = clients.codex.resumeSession.bind(clients.codex);
+    clients.codex.resumeSession = async (...args) => {
+      const session = await resume(...args);
+      const modes = session.getAvailableModes.bind(session);
+      // A child is loading until its session has answered this.
+      session.getAvailableModes = async () => {
+        await sessionReady;
+        return modes();
+      };
+      return session;
+    };
+  }
   const before = new AgentManager({ clients, registry: storage, logger });
   const child = await before.createAgent(
     { provider: "codex", cwd: home, modeId: "full-access" },
@@ -813,8 +831,28 @@ async function restartedDaemon(
     const record = await storage.get(child.id);
     return record ? buildStoredAgentPayload(record, ["codex"]).stopSeenByParentAt : undefined;
   };
+  // What the child's queue still holds, read the way the daemon reads it.
+  const queue: Array<{ id: string; text: string }> = [];
+  manager.setMessageQueueControl({
+    read: async () => ({
+      agentId: child.id,
+      revision: 1,
+      paused: false,
+      items: queue.map((item) => ({ ...item, delivery: { status: "queued" } })),
+    }),
+    wake: () => {},
+    pause: async () => {},
+    acceptedHistory: async () => [],
+    recordProviderMessageId: async () => {},
+    reconcileHistory: async () => {},
+    suppressHistoryRestoration: async () => {},
+    queueRestartContinuation: async () => {},
+  } as never);
   return {
     child,
+    storage,
+    logger,
+    queue,
     manager,
     store,
     delivery,
@@ -951,6 +989,61 @@ test("a turn the adoption load applies as history is still reported once", async
   const daemon = await restartedDaemon("close", true);
   await daemon.start();
   await daemon.settle();
+  await daemon.adoptFinished();
+  await until(() => daemon.delivery.prompts.length === 1);
+  expect(daemon.delivery.prompts[0]).toContain("finished");
+});
+
+const savedMessage = (agentId: string) => ({
+  id: "auto-task",
+  text: formatAgentMessage({ id: "task", source: { kind: "agent-message", agentId }, text: "Go" }),
+});
+
+// Its earlier reply is not the result of a message that has not gone out.
+test.each(["adopted at rest", "still loading", "stored idle by a crash"] as const)(
+  "a child %s is not reported while its watcher's message waits in its queue",
+  async (state) => {
+    const sessionReady = deferred<void>();
+    const daemon = await restartedDaemon("close", state === "adopted at rest", {
+      sessionReady: sessionReady.promise,
+    });
+    daemon.queue.push(savedMessage("parent"));
+    if (state === "adopted at rest") {
+      sessionReady.resolve();
+      await daemon.start();
+      await daemon.adoptFinished();
+    } else if (state === "still loading") {
+      const loading = ensureAgentLoaded(daemon.child.id, {
+        agentManager: daemon.manager,
+        agentStorage: daemon.storage,
+        logger: daemon.logger,
+      });
+      await until(() => daemon.manager.getAgent(daemon.child.id)?.lifecycle === "initializing");
+      await daemon.start();
+      await daemon.settle();
+      sessionReady.resolve();
+      await loading;
+    } else {
+      const stored = await daemon.storage.get(daemon.child.id);
+      await daemon.storage.upsert({ ...stored!, lastStatus: "idle" });
+      sessionReady.resolve();
+      await daemon.start();
+    }
+    await new Promise((resolve) => setTimeout(resolve, 2 * 250));
+    expect(daemon.delivery.prompts).toHaveLength(0);
+    daemon.queue.length = 0;
+    await daemon.finishChildTurn();
+    await until(() => daemon.delivery.prompts.length === 1);
+    expect(daemon.delivery.prompts[0]).toContain("finished");
+    daemon.delivery.acknowledgments[0]!.resolve("steered");
+    await expect.poll(async () => (await daemon.store.list()).length).toBe(0);
+  },
+);
+
+test("a task that ended during a restart is reported although another thread's message waits", async () => {
+  const daemon = await restartedDaemon("close", true);
+  daemon.queue.push(savedMessage("someone-else"));
+  await daemon.start();
   await daemon.adoptFinished();
   await until(() => daemon.delivery.prompts.length === 1);
   expect(daemon.delivery.prompts[0]).toContain("finished");

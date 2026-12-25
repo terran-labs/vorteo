@@ -136,6 +136,7 @@ import {
   type QueueGoalHold,
   type QueueGoalPort,
 } from "../message-queue/goal-hold.js";
+import { isAutomaticQueueItem } from "../message-queue/automatic-items.js";
 import type { MessageQueueService } from "../message-queue/service.js";
 import type { QueueItem } from "@getpaseo/protocol/message-queue";
 import { mergeGoalHistory } from "./goal-history.js";
@@ -12987,6 +12988,19 @@ export class AgentManager {
     await this.persistSnapshot(agent);
     if (item.type === "todo") this.emitState(agent, { persist: false });
     return { seq: row.seq, epoch: this.timelineStore.getEpoch(agentId) };
+  }
+
+  /**
+   * What Vorteo wrote into the thread's queue and has not sent, such as another thread's message
+   * saved at an account floor. A paused queue counts: its messages have not gone out either.
+   */
+  async unsentAutomaticMessages(agentId: string): Promise<QueueItem[]> {
+    const snapshot = await this.messageQueueControl?.read?.(agentId);
+    return (snapshot?.items ?? []).filter(
+      (item) =>
+        isAutomaticQueueItem(item) &&
+        (item.delivery.status === "queued" || item.delivery.status === "dispatching"),
+    );
   }
 
   /** Queue an owner message for a thread; it is delivered now or when the active turn ends. */
