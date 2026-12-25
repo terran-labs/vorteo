@@ -219,7 +219,7 @@ $PASEO_HOME/runs/<runId>/steps/<place>/<attempt>/   files a step leaves behind
 
 ### Turning it on
 
-There is no screen for it yet. Your own app can already ask for it with `graph.practice.set.request`, for any project that Lean Factory works on here, paused or not. The daemon keeps the choice in `$PASEO_HOME/factory/graph-bindings.json`, which is this Host's own and no part of Factory's policy in Git:
+Open the flow under **Graphs**, or its task board, and find **Practice mode**. It lists every project that Lean Factory works on here, paused or not, with a switch for each. Your app sends `graph.practice.set.request`, and only your own app is answered. The daemon keeps the choice in `$PASEO_HOME/factory/graph-bindings.json`, which is this Host's own and no part of Factory's policy in Git:
 
 ```json
 {
@@ -253,7 +253,7 @@ There is no screen for it yet. Your own app can already ask for it with `graph.p
 - **It gets a copy, made in Factory's own code.** The actions a pass is about to do share their plans with what the pass read, so the observer is never handed those objects.
 - **It is given nothing it could act with:** no GitHub client, no way to start or prompt a thread and no way to write Factory's record.
 - **A daemon that stops right after a merge was written down never tells of it.** That issue stays "under way" and is not counted.
-- **The report has no screen yet.** `graph.practice.get.request` gives it to your own app for every project of Lean Factory here. `graph.practice.changed` says that it changed, and the app asks again.
+- **The report stands below the switches.** For each project that practices with the flow it shows the matches in a row, which ways an issue can go were proven, and each issue with its difference. `graph.practice.get.request` gives it to your own app for every project of Lean Factory here. `graph.practice.changed` says that it changed, and the app asks again.
 
 ### What it writes
 

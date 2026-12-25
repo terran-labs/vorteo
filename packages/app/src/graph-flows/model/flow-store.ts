@@ -32,6 +32,8 @@ export interface OpenFlow {
   newest: SavedGraph | null;
   /** Its stamp is null when it is not stored yet, as with a starter that was never saved. */
   draft: (FlowDraft & { stamp: string | null }) | null;
+  /** The number of the newest version, when there is one and only the draft can be read. */
+  unread?: number;
 }
 
 export type SaveResult =

@@ -22,6 +22,7 @@ import { mutedIconColorMapping } from "@/components/ui/icon-button-chrome";
 import { ScrollView } from "@/components/ui/scroll-view";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useToast } from "@/contexts/toast-api-context";
+import { FlowPracticeSection } from "../board/practice-section";
 import { FlowStatisticsSection } from "../board/statistics-section";
 import { FlowWorkSection } from "../board/work-section";
 import { itemAt } from "../model/draft";
@@ -188,7 +189,7 @@ function FlowPage({
       testID="flow-editor"
     >
       <FlowStatus {...shared} saved={saved} viewing={viewing} onView={view} />
-      <FlowSections {...shared} marks={marks} compact={compact} />
+      <FlowSections {...shared} newest={saved.newest} marks={marks} compact={compact} />
     </PageLayout>
   );
   if (compact) {
@@ -212,10 +213,11 @@ function FlowPage({
 
 /** The flow itself: its diagram, then the outline that changes it. */
 function FlowSections({
+  newest,
   marks,
   compact,
   ...shared
-}: Shared & { marks: FlowProposalMarks; compact: boolean }) {
+}: Shared & { newest: number | null; marks: FlowProposalMarks; compact: boolean }) {
   const { t } = useTranslation();
   const { editor, graph, problems, readOnly, serverId } = shared;
   const { profiles } = useAgentProfiles(serverId);
@@ -266,6 +268,7 @@ function FlowSections({
         </SettingsSection>
       ) : null}
       <FlowWorkSection serverId={serverId} flow={graph} active={active} />
+      <FlowPracticeSection serverId={serverId} flow={graph} newest={newest} active={active} />
       <FlowStatisticsSection serverId={serverId} flow={graph} active={active} />
     </>
   );
