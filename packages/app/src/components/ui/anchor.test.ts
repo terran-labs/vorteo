@@ -67,6 +67,19 @@ describe("computePosition", () => {
     ).toBe("right");
   });
 
+  it("opens a submenu below its row, or above it, when neither side has room", () => {
+    const row: Rect = { x: 250, y: 100, width: 200, height: 30 };
+    const submenu = { placement: "right", flipHorizontal: true, keepTriggerClear: true } as const;
+    const narrow = {
+      ...submenu,
+      offset: -5,
+      displayArea: { ...DISPLAY, width: 500 },
+      contentSize: { width: 300, height: 100 },
+    };
+    expect(position({ ...narrow, triggerRect: row }).y).toBe(130);
+    expect(position({ ...narrow, triggerRect: { ...row, y: 750 } }).y).toBe(650);
+  });
+
   it("keeps the surface inside a display area that does not start at the origin", () => {
     // Regression: the horizontal clamp used to ignore displayArea.x while the vertical one
     // honoured displayArea.y, so an offset display area pushed the surface off its left edge.

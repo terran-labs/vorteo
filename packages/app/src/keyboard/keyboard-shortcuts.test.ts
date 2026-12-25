@@ -454,6 +454,11 @@ describe("keyboard-shortcuts", () => {
       context: { isMac: false },
     },
     {
+      name: "leaves a bare slash to the search in Settings",
+      event: { key: "/", code: "Slash" },
+      context: { focusScope: "other", settingsOpen: true },
+    },
+    {
       name: "does not open search with a slash typed into the message input",
       event: { key: "/", code: "Slash" },
       context: { focusScope: "message-input" },

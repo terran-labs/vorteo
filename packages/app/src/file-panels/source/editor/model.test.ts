@@ -181,6 +181,36 @@ describe("FileEditorModel", () => {
     });
   });
 
+  test("a confirmed reload survives changes on disk while it reads", async () => {
+    const { session, handle, model } = await openEditor();
+    model.edit("local\n");
+    session.put("source.ts", "external\n");
+    await settle();
+    expect(model.getSnapshot()).toMatchObject({ status: "conflict", conflict: "changed" });
+    const statuses: string[] = [];
+    model.subscribe(() => statuses.push(model.getSnapshot().status));
+
+    // The reload has the older version in hand when the watcher reports a newer one.
+    let finishRead = () => {};
+    vi.spyOn(handle.file, "readText").mockImplementationOnce(
+      () => new Promise((resolve) => (finishRead = () => resolve("external\n"))),
+    );
+    const reload = model.reload();
+    session.put("source.ts", "newer\n");
+    await settle();
+    finishRead();
+    await reload;
+    await settle();
+
+    expect(statuses).not.toContain("conflict");
+    expect(model.getSnapshot()).toMatchObject({
+      status: "clean",
+      content: "newer\n",
+      modified: false,
+      conflict: null,
+    });
+  });
+
   test("a save over an unobserved change conflicts instead of writing", async () => {
     const { session, handle, model, disk } = await openEditor();
 

@@ -119,6 +119,39 @@ export async function fetchProvidersSnapshot(input: {
   return snapshot;
 }
 
+/** Newer reads can replace this one in a row, but never without end. */
+const MAX_REPLACED_READS = 5;
+
+/**
+ * Reads the list until one read finishes. The host announces each change it makes, and a refresh
+ * makes some: applying an announcement cancels the read under way and starts a newer one. That is
+ * not a failure, so wait for the newer read, which asking for the same query joins. A cancelled
+ * read rejects, or resolves with the older list when there is one, so its signal decides.
+ */
+async function readRefreshedSnapshot(
+  queryClient: QueryClient,
+  queryKey: ReturnType<typeof providersSnapshotQueryKey>,
+  read: (signal: AbortSignal) => Promise<Snapshot>,
+): Promise<void> {
+  for (let replaced = 0; replaced < MAX_REPLACED_READS; replaced += 1) {
+    const own: { signal?: AbortSignal } = {};
+    try {
+      await queryClient.fetchQuery({
+        queryKey,
+        staleTime: 0,
+        structuralSharing: false,
+        queryFn: ({ signal }) => {
+          own.signal = signal;
+          return read(signal);
+        },
+      });
+      if (!own.signal?.aborted) return;
+    } catch (error) {
+      if (!(error instanceof CancelledError)) throw error;
+    }
+  }
+}
+
 export async function refreshAndApplyProvidersSnapshot(input: {
   client: SnapshotClient & Pick<DaemonClient, "refreshProvidersSnapshot">;
   queryClient: QueryClient;
@@ -132,12 +165,9 @@ export async function refreshAndApplyProvidersSnapshot(input: {
   );
   const queryKey = providersSnapshotQueryKey(input.serverId, input.cwd);
   await input.queryClient.cancelQueries({ queryKey, exact: true });
-  await input.queryClient.fetchQuery({
-    queryKey,
-    staleTime: 0,
-    structuralSharing: false,
-    queryFn: ({ signal }) => fetchProvidersSnapshot({ ...input, signal }),
-  });
+  await readRefreshedSnapshot(input.queryClient, queryKey, (signal) =>
+    fetchProvidersSnapshot({ ...input, signal }),
+  );
   void input.queryClient.invalidateQueries({
     queryKey: agentCommandsQueryRoot(input.serverId),
     exact: false,

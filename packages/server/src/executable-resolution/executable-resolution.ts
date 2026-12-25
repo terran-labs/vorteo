@@ -6,7 +6,7 @@ import { access, lstat, readlink } from "node:fs/promises";
 import { homedir } from "node:os";
 import { delimiter, isAbsolute, join, resolve } from "node:path";
 import { createExternalProcessEnv, type ProcessEnvRecord } from "../server/paseo-env.js";
-import { execCommand } from "../utils/spawn.js";
+import { execCommand, execCommandTree } from "../utils/spawn.js";
 import which from "which";
 import { windowsExecutableResolution } from "./windows.js";
 import { createProbeCache, directoriesIdentity, fileIdentity } from "./probe-cache.js";
@@ -19,6 +19,7 @@ const PROBE_TTL_MS = 5 * 60_000;
 // A version-manager shim (volta, mise, asdf) keeps its file while the version it selects changes
 // through configuration the daemon cannot know about, so reported versions recheck sooner.
 const VERSION_OUTPUT_TTL_MS = 60_000;
+const VERSION_OUTPUT_TIMEOUT_MS = 5_000;
 const MAX_SYMLINK_DEPTH = 40;
 
 /** Common per-user and package-manager bin folders searched on POSIX when a daemon PATH omits them. */
@@ -317,11 +318,10 @@ async function runProbe(
   env: ProcessEnvRecord | undefined,
 ): Promise<boolean> {
   try {
-    await execCommand(executablePath, ["--version"], {
+    await execCommandTree(executablePath, ["--version"], {
       cwd: await getProviderProbeCwd(),
       baseEnv: env,
       timeout: timeoutMs,
-      killSignal: "SIGKILL",
       maxBuffer: 64 * 1024,
     });
     return true;
@@ -351,7 +351,7 @@ function classifyProbeError(error: unknown): boolean {
   return false;
 }
 
-type ExecCommandOptions = NonNullable<Parameters<typeof execCommand>[2]>;
+type VersionCommandOptions = Partial<Parameters<typeof execCommandTree>[2]>;
 
 export interface VersionOutput {
   stdout: string;
@@ -363,18 +363,21 @@ export interface VersionOutput {
  * and every argument that is an absolute path are unchanged. A changed command or such argument,
  * such as the script of `node /path/cli.js`, is seen on the next check; a version a shim selects
  * through files it reads itself is seen once the minute ends. Failures are not cached. A command
- * that is not an absolute path runs every time.
+ * that is not an absolute path runs every time. One still running after `timeout`, five seconds
+ * unless given, is killed together with its children.
  */
 export async function readVersionOutput(
   command: string,
   args: string[],
-  options: ExecCommandOptions,
+  options: VersionCommandOptions,
 ): Promise<VersionOutput> {
-  if (!isAbsolute(command)) return execCommand(command, args, options);
+  const timeout = options.timeout ?? VERSION_OUTPUT_TIMEOUT_MS;
+  if (!isAbsolute(command)) return execCommandTree(command, args, { ...options, timeout });
   const { signal, baseEnv, env, envOverlay, ...rest } = options;
   const invocationArgs = [...args];
   const execOptions = {
     ...rest,
+    timeout,
     env: { ...(env ?? baseEnv ?? process.env) },
     envOverlay: envOverlay && { ...envOverlay },
   };
@@ -382,7 +385,7 @@ export async function readVersionOutput(
     key: versionOutputKey(command, invocationArgs, execOptions),
     identity: () => versionIdentity(command, invocationArgs),
     probe: (probeSignal) =>
-      execCommand(command, invocationArgs, { ...execOptions, signal: probeSignal }),
+      execCommandTree(command, invocationArgs, { ...execOptions, signal: probeSignal }),
     signal,
     fresh: freshExecutableProbes.getStore(),
   });
@@ -398,20 +401,9 @@ export async function readVersionOutput(
 function versionOutputKey(
   command: string,
   args: string[],
-  options: Omit<ExecCommandOptions, "signal">,
+  options: Omit<VersionCommandOptions, "signal">,
 ): string {
-  const {
-    baseEnv,
-    env,
-    envOverlay,
-    envMode,
-    cwd,
-    shell,
-    encoding,
-    timeout,
-    maxBuffer,
-    killSignal,
-  } = options;
+  const { baseEnv, env, envOverlay, envMode, cwd, shell, encoding, timeout, maxBuffer } = options;
   const resolvedBaseEnv = env ?? baseEnv ?? process.env;
   // Undefined values are not passed to the child; JSON leaves them out too.
   const childEnv =
@@ -419,19 +411,7 @@ function versionOutputKey(
       ? { ...resolvedBaseEnv, ...envOverlay }
       : createExternalProcessEnv(resolvedBaseEnv, ...(envOverlay ? [envOverlay] : []));
   return createHash("sha256")
-    .update(
-      JSON.stringify([
-        command,
-        args,
-        cwd,
-        shell,
-        encoding,
-        timeout,
-        maxBuffer,
-        killSignal,
-        childEnv,
-      ]),
-    )
+    .update(JSON.stringify([command, args, cwd, shell, encoding, timeout, maxBuffer, childEnv]))
     .digest("hex");
 }
 

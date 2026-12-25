@@ -186,6 +186,11 @@ export async function ensureUnarchivedAgentLoaded(
   return agent;
 }
 
+/** Resolves once a load already under way ends, however it ends. Starts nothing itself. */
+export async function settleAgentLoad(agentId: string): Promise<void> {
+  await pendingAgentInitializations.get(agentId)?.promise.catch(() => undefined);
+}
+
 export async function ensureAgentLoaded(
   agentId: string,
   deps: EnsureAgentLoadedDeps,

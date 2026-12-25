@@ -121,6 +121,7 @@ export function useAnchoredPosition({
   align,
   offset,
   maxHeight,
+  keepAnchorClear = false,
 }: {
   open: boolean;
   anchorRect: Rect | null;
@@ -129,6 +130,7 @@ export function useAnchoredPosition({
   align: Alignment;
   offset: number;
   maxHeight?: number;
+  keepAnchorClear?: boolean;
   revision?: string | number;
 }) {
   const area = useVisibleArea();
@@ -191,11 +193,13 @@ export function useAnchoredPosition({
       placement: side,
       alignment: align,
       offset,
+      flipHorizontal: keepAnchorClear,
+      keepTriggerClear: keepAnchorClear,
     });
 
     setPosition({ x: result.x, y: result.y });
     setActualPlacement(result.actualPlacement);
-  }, [triggerRect, visibleContentSize, side, align, offset, area]);
+  }, [triggerRect, visibleContentSize, side, align, offset, area, keepAnchorClear]);
 
   const onContentLayout = useCallback(
     (event: { nativeEvent: { layout: { width: number; height: number } } }) => {
@@ -229,6 +233,13 @@ export interface AnchoredSurfaceProps {
   side?: Placement;
   align?: Alignment;
   offset?: number;
+  /**
+   * For a submenu: open on the side of the row that has room, and never over the row while there
+   * is room anywhere else.
+   */
+  keepAnchorClear?: boolean;
+  /** The side the surface took once placed. */
+  onPlaced?: (placement: Placement) => void;
   width?: number;
   minWidth?: number;
   maxWidth?: number;
@@ -238,8 +249,10 @@ export interface AnchoredSurfaceProps {
   /** A submenu sits inside its parent's overlay and must not paint a second backdrop. */
   backdrop?: boolean;
   /**
-   * Hover tracking for the surface box, per docs/hover.md: plain View, pointer events, never
-   * a Pressable. Web-only by nature, which is all a flyout needs.
+   * Hover tracking for the whole surface, border included, per docs/hover.md: pointer events,
+   * never a Pressable. A pointer resting on a border that did not count would close the submenu,
+   * uncover the row, and open it again, over and over. Web-only by nature, which is all a flyout
+   * needs.
    */
   onPointerEnter?: (event: PointerEvent) => void;
   onPointerLeave?: (event: PointerEvent) => void;
@@ -261,6 +274,8 @@ export function AnchoredSurface({
   side = "bottom",
   align = "start",
   offset = 4,
+  keepAnchorClear,
+  onPlaced,
   width,
   minWidth = 180,
   maxWidth,
@@ -286,6 +301,7 @@ export function AnchoredSurface({
       align,
       offset,
       maxHeight,
+      keepAnchorClear,
     });
 
   useReleaseFixedMenuHeight({
@@ -302,6 +318,10 @@ export function AnchoredSurface({
   const placed = position !== null;
 
   useWebContentEntering({ placed, surfaceNativeID });
+
+  useEffect(() => {
+    if (placed) onPlaced?.(actualPlacement);
+  }, [placed, actualPlacement, onPlaced]);
 
   useEffect(() => {
     if (!isWeb || !open || !placed || typeof document === "undefined") return undefined;
@@ -367,12 +387,7 @@ export function AnchoredSurface({
   if (!open) return null;
 
   const measured = (
-    <View
-      collapsable={false}
-      onLayout={onContentLayout}
-      onPointerEnter={onPointerEnter}
-      onPointerLeave={onPointerLeave}
-    >
+    <View collapsable={false} onLayout={onContentLayout}>
       {children}
     </View>
   );
@@ -396,6 +411,8 @@ export function AnchoredSurface({
         nativeID={surfaceNativeID}
         testID={testID}
         dataSet={surfaceDataSet}
+        onPointerEnter={onPointerEnter}
+        onPointerLeave={onPointerLeave}
         style={styles.content}
         frameStyle={frameStyle}
         entering={placed ? nativeContentEntering : undefined}

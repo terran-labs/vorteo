@@ -97,6 +97,7 @@ import { useHostFeature, useHostFeatureMap } from "@/runtime/host-features";
 import type { HostProfile } from "@/types/host-connection";
 import {
   navigateToWorkspace,
+  openWorkspaceTabWithoutNavigating,
   useLastWorkspaceSelection,
 } from "@/stores/navigation-active-workspace-store";
 import { normalizeWorkspaceDescriptor, type WorkspaceDescriptor } from "@/stores/session-store";
@@ -2572,11 +2573,11 @@ export function NewWorkspaceScreen({
           withConnectedClient().sendTerminalInput(terminalId, { type: "input", data });
         },
         serverId: selectedServerId,
-        // The terminal is spawned and fed its command before this runs, so skipping the
-        // navigation costs nothing: it is standalone, and `reconcileTabs` auto-opens standalone
-        // terminals when the workspace is next visited.
+        // The terminal is spawned and fed its command before this runs. A workspace never opens a
+        // terminal on its own, so the tab is opened here even when the user has moved on.
         navigate: (targetServerId, workspaceId, target) => {
           if (!isStillOnCreateScreen()) {
+            openWorkspaceTabWithoutNavigating({ serverId: targetServerId, workspaceId, target });
             return;
           }
           outcome = "navigated";

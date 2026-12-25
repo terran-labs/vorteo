@@ -18,6 +18,22 @@ export function unlessStopped<T>(work: Promise<T>, stop: AbortSignal | undefined
   });
 }
 
+/** The result when the work ends in time; null when it has not, and then it goes on. */
+export async function settledWithin<T>(
+  work: Promise<T>,
+  timeoutMs: number,
+): Promise<{ value: T } | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expired = new Promise<null>((resolve) => {
+    timer = setTimeout(() => resolve(null), timeoutMs);
+  });
+  try {
+    return await Promise.race([work.then((value) => ({ value })), expired]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export function withTimeout<T>(promise: Promise<T>, timeoutMs: number, message: string): Promise<T>;
 export function withTimeout<T>(options: TimeoutOptions<T>): Promise<T>;
 export function withTimeout<T>(

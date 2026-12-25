@@ -187,6 +187,7 @@ export function useKeyboardShortcuts({
     isMac,
     usesDesktopBindings: usesDesktopBindings,
     commandCenterOpen: useKeyboardShortcutsStore.getState().commandCenterOpen,
+    settingsOpen: pathname.startsWith("/settings"),
   }));
   const getBindings = useStableEvent(() => bindings);
   const isCapturing = useStableEvent(() => useKeyboardShortcutsStore.getState().capturingShortcut);

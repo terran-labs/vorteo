@@ -308,6 +308,74 @@ describe("refreshAndApplyProvidersSnapshot", () => {
     );
   });
 
+  it.each([
+    { list: "no list yet", previous: undefined },
+    { list: "an older list", previous: providersSnapshot([]) },
+  ])("waits for the newer read an announcement starts, with $list", async ({ previous }) => {
+    const key = providersSnapshotQueryKey(serverId);
+    if (previous) queryClient.setQueryData(key, previous);
+    const announced = [codexEntry("ready", [readyCodexModel])];
+    const client = createClient({ snapshots: [providersSnapshot(announced)] });
+    const answer = client.getProvidersSnapshot;
+    const reading = new Promise<void>((started) => {
+      client.getProvidersSnapshot = () => {
+        client.getProvidersSnapshot = answer;
+        started();
+        // The announcement below replaces this read before the host answers it.
+        return new Promise(() => {});
+      };
+    });
+    let release = () => {};
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const cache = createCache();
+    const slowCache: ProviderSnapshotCache = {
+      ...cache,
+      async materialize(id, snapshot) {
+        await released;
+        return cache.materialize(id, snapshot);
+      },
+    };
+
+    const listAfterRefresh = refreshAndApplyProvidersSnapshot({
+      client,
+      queryClient,
+      serverId,
+      cwd: null,
+      cache,
+    }).then(() => queryClient.getQueryData<GetProvidersSnapshotResult>(key)?.entries);
+    await reading;
+    const applied = applyProvidersSnapshotUpdate({
+      client,
+      queryClient,
+      serverId,
+      cache: slowCache,
+      message: {
+        type: "providers_snapshot_update",
+        payload: { entries: announced, generatedAt: "2026-01-01T00:00:01.000Z" },
+      },
+    });
+    // Let the replaced read settle before the newer one can finish.
+    await Promise.race([listAfterRefresh, new Promise((resolve) => setTimeout(resolve, 0))]);
+    release();
+
+    expect(await listAfterRefresh).toEqual(announced);
+    await applied;
+  });
+
+  it("reports a read the host fails", async () => {
+    await expect(
+      refreshAndApplyProvidersSnapshot({
+        client: createClient(),
+        queryClient,
+        serverId,
+        cwd: null,
+        cache: createCache(),
+      }),
+    ).rejects.toThrow("No snapshot configured");
+  });
+
   it("invalidates every scope under the server when refreshing the home snapshot", async () => {
     const client = createClient({ snapshots: [providersSnapshot([])] });
     queryClient.setQueryData(providersSnapshotQueryKey(serverId, "/repo-a"), providersSnapshot([]));

@@ -52,11 +52,13 @@ export async function expectSidebarWorkspaceSelected(input: {
 }): Promise<void> {
   const row = workspaceRowLocator(input.page, input.serverId, input.workspaceId);
   await expect(row).toBeVisible({ timeout: 30_000 });
-  await expect(sidebarRowButton(row)).toHaveAttribute(
-    "aria-selected",
-    input.selected === false ? "false" : "true",
-    { timeout: 30_000 },
-  );
+  const button = sidebarRowButton(row);
+  const selected = input.selected !== false;
+  // Screen readers announce `aria-current`; they ignore a selected state on a button.
+  const current = expect(button);
+  await (selected ? current : current.not).toHaveAttribute("aria-current", "page", {
+    timeout: 30_000,
+  });
 }
 
 export async function switchWorkspaceViaSidebar(input: {
@@ -227,7 +229,7 @@ export function workspaceTitleLocator(page: Page): Locator {
       page
         .locator('[data-testid^="sidebar-workspace-row-"]')
         .filter({
-          has: page.locator('[data-testid="sidebar-workspace-navigation"][aria-selected="true"]'),
+          has: page.locator('[data-testid="sidebar-workspace-navigation"][aria-current="page"]'),
         })
         .filter({ visible: true }),
     )

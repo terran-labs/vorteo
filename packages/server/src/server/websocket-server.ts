@@ -1059,6 +1059,7 @@ export class VoiceAssistantWebSocketServer {
               : {}),
           },
           onDispatch: batch.onDispatch,
+          onSteerTaken: batch.onSteerTaken,
           logger: this.logger,
         }).catch(keptAtFloor(this.messageQueue, batch, this.logger));
         if ("savedInQueue" in sent) return sent;

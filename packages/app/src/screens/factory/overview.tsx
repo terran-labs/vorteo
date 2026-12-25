@@ -98,6 +98,26 @@ function FactoryPlaceholder({ availability }: { availability: FactoryAvailabilit
   );
 }
 
+/** Embedded All Factories section, rendered below Graphs on the unified Graphs page. */
+export function AllFactoriesSection({ serverId }: { serverId: string }) {
+  const focused = useIsFocused();
+  useDirectoryDemand(focused ? serverId : null);
+  const { availability } = useFactoryPlugin(serverId);
+  const hosts = useFactoryHosts();
+  if (hosts.length === 0 && (availability === "unavailable" || availability === "offline")) {
+    return null;
+  }
+  return (
+    <View style={styles.embeddedSection} testID="graphs-factories-section">
+      <View style={styles.embeddedHeader}>
+        <FactoryScopeSelector serverId={serverId} scope={ALL_SCOPE} />
+      </View>
+      {hosts.length === 0 ? <FactoryPlaceholder availability={availability} /> : null}
+      {focused ? <AllContent serverId={serverId} active={focused} /> : null}
+    </View>
+  );
+}
+
 function AllOverview({ serverId }: { serverId: string }) {
   const { t } = useTranslation();
   const focused = useIsFocused();
@@ -591,6 +611,17 @@ function withSampleRoles(summary: FactoryUsageSummary): FactoryUsageSummary {
 }
 
 const styles = StyleSheet.create((theme) => ({
+  embeddedSection: {
+    marginTop: theme.spacing[6],
+    paddingTop: theme.spacing[6],
+    borderTopWidth: theme.borderWidth[1],
+    borderTopColor: theme.colors.divider,
+    gap: theme.spacing[3],
+  },
+  embeddedHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+  },
   text: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.base },
   notice: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },
   content: { gap: theme.spacing[3] },

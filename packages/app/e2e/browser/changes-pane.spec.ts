@@ -1118,7 +1118,8 @@ test("changes diff applies code typography changes from Settings", async ({ page
   await expectStoredCodeFontSize(page, 18);
   await scrollToLowerUnwrappedDiffRows(page);
 
-  await expectDiffCodeFontSize(page, 18);
+  // Built-in themes draw text at 1.1x the chosen size, in the diff as in the file editor and chat.
+  await expectDiffCodeFontSize(page, 20);
   await expectDiffCodeFontFamily(page, "Courier");
   await expectVisibleDiffRowsShareTypography(page);
   const after = await readDiffTypographyGeometry(page);

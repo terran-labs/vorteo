@@ -25,4 +25,18 @@ describe("agentProfileApplyAction", () => {
       agentProfileApplyAction({ target: "agent", supportsLaunch: true, supportsSwitch: true }),
     ).toBe("switch");
   });
+
+  it("refreshes the model of a profile already in use, but recreates the thread when asked", () => {
+    const running = {
+      target: "agent",
+      supportsLaunch: true,
+      supportsSwitch: true,
+      alreadyRunning: true,
+    } as const;
+    expect(agentProfileApplyAction(running)).toBe("model");
+    expect(agentProfileApplyAction({ ...running, recreate: true })).toBe("switch");
+    expect(agentProfileApplyAction({ ...running, supportsSwitch: false, recreate: true })).toBe(
+      "successor",
+    );
+  });
 });

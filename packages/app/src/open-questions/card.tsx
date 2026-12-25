@@ -655,6 +655,7 @@ export function OpenQuestion({
   onDismiss,
   onShowTasks,
   context,
+  hidePostpone = false,
   forgeContext,
   position,
   highlighted = false,
@@ -674,6 +675,8 @@ export function OpenQuestion({
   onShowTasks?: () => void;
   /** Shown above the question when it is listed outside its own thread. */
   context?: ReactNode;
+  /** Suppresses the standalone Postpone row when `context` already renders Postpone beside Open. */
+  hidePostpone?: boolean;
   /** Optional GitHub/forge repo and active pull request context for the asking thread. */
   forgeContext?: QuestionForgeContext | null;
   /** Optional queue position indicator (`1 / N`) shown in the Expanded focus modal. */
@@ -719,7 +722,7 @@ export function OpenQuestion({
       accessibilityState={highlighted ? HIGHLIGHTED_STATE : undefined}
     >
       {context}
-      {serverId && agentId ? (
+      {serverId && agentId && !hidePostpone ? (
         <View style={styles.postpone}>
           <PostponeButton
             postponed={isPostponed(question)}

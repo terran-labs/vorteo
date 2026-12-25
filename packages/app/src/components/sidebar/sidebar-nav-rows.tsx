@@ -4,18 +4,35 @@ import { useOpenNewWorkspace } from "@/hooks/use-open-new-workspace";
 import { useLayoutSetting } from "@/layout-settings/use-layout-setting";
 import { resolveHomeLinksParts } from "@/components/sidebar/home-links";
 import { router, usePathname } from "expo-router";
-import { CalendarClock, History, Plus, Search } from "lucide-react-native";
+import { CalendarClock, ChevronRight, History, Maximize2, Plus, Search } from "lucide-react-native";
 import { memo, useCallback, useMemo, useRef, type ComponentType } from "react";
 import { useTranslation } from "react-i18next";
-import { View, type StyleProp, type ViewStyle } from "react-native";
-import { withUnistyles } from "react-native-unistyles";
-import { SidebarAllFactoriesPageRow } from "@/components/sidebar/factory-page-row";
+import { View, type GestureResponderEvent, type StyleProp, type ViewStyle } from "react-native";
+import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import { PressHighlight } from "@/components/ui/press-highlight";
+import { Tooltip, TooltipContent, TooltipText, TooltipTrigger } from "@/components/ui/tooltip";
+import {
+  COLLAPSED_GRID_CARD_ORDER,
+  QUESTIONS_DISCRETE_HOVER_GROUP,
+  QUESTIONS_ROW_HOVER_GROUP,
+  questionsDefaultExpandHoverStyle,
+  useCollapsedGridCards,
+  type CollapsedGridCardEntry,
+} from "@/components/sidebar/global-card-shell";
 import { SidebarHeaderRow } from "@/components/sidebar/sidebar-header-row";
 import { SidebarDashboardIcon } from "@/components/sidebar/leading-slot";
-import { DASHBOARD_TITLE, SidebarPageGrid } from "@/components/sidebar/sidebar-page-grid";
+import {
+  DASHBOARD_TITLE,
+  SidebarPageGrid,
+  useSidebarQuestionsFitsCell,
+} from "@/components/sidebar/sidebar-page-grid";
 import { SidebarPageRow } from "@/components/sidebar/sidebar-page-row";
 import { useIsDockedChrome } from "@/appearance/shape";
+import { isWeb } from "@/constants/platform";
+import { CAN_HOVER, hoverGroup } from "@/styles/hover";
+import { LIST_ROW_HEIGHT, LIST_ROW_TOUCH_HEIGHT } from "@/styles/list-row-metrics";
 import type { Theme } from "@/styles/theme";
+import { useVortonTouch } from "@/vorton-touch";
 import { useShortcutKeys } from "@/hooks/use-shortcut-keys";
 import { PluginSidebarItem } from "@/plugins/sidebar-items";
 import {
@@ -68,11 +85,8 @@ const PAGE_ROWS: Record<SidebarPageId, ComponentType<SidebarNavRowProps>> = {
 };
 
 /**
- * Any configured plugin header items as rows, then the global dashboard, history, schedules, build
- * queue and Factory links as a grid. The build queue and the Factories are labelled links with Home
- * links as icons too: they come and go with their work and carry its counts, which an icon in the
- * Home bar has no room for. A docked frame lists them with the global sections and the threads
- * instead, and Dashboard as a row.
+ * Any configured plugin header items as rows, then the global dashboard, history, schedules,
+ * unified Graphs + Factories, build queue, and collapsed Pinned/Questions links as a grid.
  */
 export function SidebarNavRows({ style, onBeforeNavigate }: SidebarNavRowsProps) {
   const { items } = useSidebarNavItems("header");
@@ -110,7 +124,7 @@ export function SidebarNavRows({ style, onBeforeNavigate }: SidebarNavRowsProps)
       {pageLinks}
       <SidebarGraphsPageRow onBeforeNavigate={onBeforeNavigate} />
       <SidebarBuildQueuePageRow onBeforeNavigate={onBeforeNavigate} />
-      <SidebarAllFactoriesPageRow onBeforeNavigate={onBeforeNavigate} />
+      <CollapsedGridCards />
     </SidebarPageGrid>
   );
   // The build queue and the Factories alone need no group: an empty one would leave a gap while
@@ -177,6 +191,275 @@ function SchedulesPageRow({ onBeforeNavigate }: SidebarNavRowProps) {
     />
   );
 }
+
+const ThemedChevronRight = withUnistyles(ChevronRight);
+const ThemedMaximize = withUnistyles(Maximize2);
+const mutedIconColor = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
+const COLLAPSED_A11Y_STATE = { expanded: false } as const;
+
+function CollapsedGridCards() {
+  const entries = useCollapsedGridCards((state) => state.entries);
+  return (
+    <>
+      {COLLAPSED_GRID_CARD_ORDER.map((kind) => {
+        const entry = entries[kind];
+        return entry ? <CollapsedGridCardRow key={kind} entry={entry} /> : null;
+      })}
+    </>
+  );
+}
+
+function CollapsedGridCardRow({ entry }: { entry: CollapsedGridCardEntry }) {
+  const touch = useVortonTouch();
+  const questionsFitsCell = useSidebarQuestionsFitsCell();
+  const handleExpandInline = useCallback(
+    (event: GestureResponderEvent) => {
+      event.stopPropagation?.();
+      entry.onExpandInline?.();
+    },
+    [entry],
+  );
+  const handleOpenAll = useCallback(
+    (event: GestureResponderEvent) => {
+      event.stopPropagation?.();
+      entry.onPress();
+    },
+    [entry],
+  );
+  const isQuestions = Boolean(entry.onExpandInline);
+  const cellChevronStyle = useMemo(
+    () => [
+      gridCardStyles.cellIconButton,
+      touch && gridCardStyles.iconButtonTouch,
+      gridCardStyles.discreteChevronHoverable,
+    ],
+    [touch],
+  );
+  const fullChevronStyle = useMemo(
+    () => [
+      gridCardStyles.fullIconButton,
+      touch && gridCardStyles.iconButtonTouch,
+      gridCardStyles.discreteChevronHoverable,
+    ],
+    [touch],
+  );
+  const cellExpandStyle = useMemo(
+    () => [
+      gridCardStyles.cellIconButton,
+      touch && gridCardStyles.iconButtonTouch,
+      gridCardStyles.expandAllHoverable,
+    ],
+    [touch],
+  );
+  const fullExpandStyle = useMemo(
+    () => [
+      gridCardStyles.fullIconButton,
+      touch && gridCardStyles.iconButtonTouch,
+      gridCardStyles.expandAllHoverable,
+    ],
+    [touch],
+  );
+  const cellChevron = useMemo(
+    () =>
+      isQuestions ? (
+        <Tooltip enabledOnDesktop enabledOnMobile={false}>
+          <TooltipTrigger asChild>
+            <PressHighlight
+              onPress={handleExpandInline}
+              style={cellChevronStyle}
+              accessibilityRole="button"
+              accessibilityLabel={`Expand ${entry.title}`}
+              aria-expanded={false}
+              accessibilityState={COLLAPSED_A11Y_STATE}
+              testID={`${entry.testID}-toggle`}
+            >
+              {isWeb ? (
+                <ChevronRight size={13} color="currentColor" />
+              ) : (
+                <ThemedChevronRight size={13} uniProps={calmIconColor} />
+              )}
+            </PressHighlight>
+          </TooltipTrigger>
+          <TooltipContent side="top" offset={6}>
+            <TooltipText label={`Expand ${entry.title}`} />
+          </TooltipContent>
+        </Tooltip>
+      ) : null,
+    [cellChevronStyle, entry.testID, entry.title, handleExpandInline, isQuestions],
+  );
+  const fullChevron = useMemo(
+    () =>
+      isQuestions ? (
+        <Tooltip enabledOnDesktop enabledOnMobile={false}>
+          <TooltipTrigger asChild>
+            <PressHighlight
+              onPress={handleExpandInline}
+              style={fullChevronStyle}
+              accessibilityRole="button"
+              accessibilityLabel={`Expand ${entry.title}`}
+              aria-expanded={false}
+              accessibilityState={COLLAPSED_A11Y_STATE}
+              testID={`${entry.testID}-toggle`}
+            >
+              {isWeb ? (
+                <ChevronRight size={15} color="currentColor" />
+              ) : (
+                <ThemedChevronRight size={15} uniProps={calmIconColor} />
+              )}
+            </PressHighlight>
+          </TooltipTrigger>
+          <TooltipContent side="top" offset={6}>
+            <TooltipText label={`Expand ${entry.title}`} />
+          </TooltipContent>
+        </Tooltip>
+      ) : null,
+    [entry.testID, entry.title, fullChevronStyle, handleExpandInline, isQuestions],
+  );
+  const cellExpandAll = useMemo(
+    () =>
+      isQuestions ? (
+        <Tooltip enabledOnDesktop enabledOnMobile={false}>
+          <TooltipTrigger asChild>
+            <PressHighlight
+              onPress={handleOpenAll}
+              style={cellExpandStyle}
+              accessibilityRole="button"
+              accessibilityLabel="Expand all open questions"
+              testID={`${entry.testID}-expand-grid`}
+            >
+              {isWeb ? (
+                <Maximize2 size={12} color="currentColor" />
+              ) : (
+                <ThemedMaximize size={12} uniProps={mutedIconColor} />
+              )}
+            </PressHighlight>
+          </TooltipTrigger>
+          <TooltipContent side="top" offset={6}>
+            <TooltipText
+              label="Expand all open questions"
+              description="Open in full-screen focus view"
+            />
+          </TooltipContent>
+        </Tooltip>
+      ) : null,
+    [cellExpandStyle, entry.testID, handleOpenAll, isQuestions],
+  );
+  const fullExpandAll = useMemo(
+    () =>
+      isQuestions ? (
+        <Tooltip enabledOnDesktop enabledOnMobile={false}>
+          <TooltipTrigger asChild>
+            <PressHighlight
+              onPress={handleOpenAll}
+              style={fullExpandStyle}
+              accessibilityRole="button"
+              accessibilityLabel="Expand all open questions"
+              testID={`${entry.testID}-expand-grid`}
+            >
+              {isWeb ? (
+                <Maximize2 size={14} color="currentColor" />
+              ) : (
+                <ThemedMaximize size={14} uniProps={mutedIconColor} />
+              )}
+            </PressHighlight>
+          </TooltipTrigger>
+          <TooltipContent side="top" offset={6}>
+            <TooltipText
+              label="Expand all open questions"
+              description="Open in full-screen focus view"
+            />
+          </TooltipContent>
+        </Tooltip>
+      ) : null,
+    [entry.testID, fullExpandStyle, handleOpenAll, isQuestions],
+  );
+  const gridActions = useMemo(
+    () =>
+      isQuestions ? (
+        <View style={gridCardStyles.cellActions}>
+          {cellChevron}
+          {cellExpandAll}
+        </View>
+      ) : null,
+    [cellChevron, cellExpandAll, isQuestions],
+  );
+  // Counts drop when a 1-column row is too narrow; discrete chevron (after title) + Expand-all stay.
+  const fullRowCounts = useMemo(
+    () => (
+      <View style={gridCardStyles.fullRowTrailing}>
+        {entry.badge}
+        {entry.fullRowActions}
+      </View>
+    ),
+    [entry.badge, entry.fullRowActions],
+  );
+  return (
+    <SidebarPageRow
+      label={entry.title}
+      accessibilityLabel={entry.countLabel}
+      accessibilityState={isQuestions ? undefined : COLLAPSED_A11Y_STATE}
+      selected={false}
+      onPress={entry.onPress}
+      testID={`${entry.testID}-grid-row`}
+      icon={entry.icon}
+      afterTitle={fullChevron}
+      trailing={fullRowCounts}
+      persistentTrailing={fullExpandAll}
+      gridActions={gridActions}
+      hoverGroupName={isQuestions ? QUESTIONS_ROW_HOVER_GROUP : undefined}
+      fullWidth={isQuestions && !questionsFitsCell}
+      total={entry.count}
+      state={entry.state ?? null}
+    />
+  );
+}
+
+const gridCardStyles = StyleSheet.create((theme) => ({
+  cellActions: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 0,
+    flexShrink: 0,
+  },
+  fullRowTrailing: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[1.5],
+    flexShrink: 0,
+  },
+  cellIconButton: {
+    width: 20,
+    height: LIST_ROW_HEIGHT,
+    borderRadius: theme.borderRadius.md,
+    alignItems: "center",
+    justifyContent: "center",
+    flexShrink: 0,
+  },
+  fullIconButton: {
+    width: 32,
+    height: LIST_ROW_HEIGHT,
+    borderRadius: theme.borderRadius.md,
+    alignItems: "center",
+    justifyContent: "center",
+    flexShrink: 0,
+  },
+  iconButtonTouch: {
+    width: 44,
+    height: LIST_ROW_TOUCH_HEIGHT,
+  },
+  discreteChevronHoverable: hoverGroup(QUESTIONS_DISCRETE_HOVER_GROUP, {
+    color: theme.colors.foregroundExtraMuted,
+    ...(CAN_HOVER
+      ? {
+          _hover: {
+            backgroundColor: theme.colors.surfaceSidebarSelected,
+            color: theme.colors.foreground,
+          },
+        }
+      : null),
+  }),
+  expandAllHoverable: questionsDefaultExpandHoverStyle(theme),
+}));
 
 const dashboardIcon = <SidebarDashboardIcon calm cssHover />;
 const historyCalmIcon = <ThemedHistory size={14} uniProps={calmIconColor} />;

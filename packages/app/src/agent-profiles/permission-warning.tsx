@@ -107,7 +107,7 @@ function PermissionWarningAction({
   );
   const picker = useAgentProfilePicker({ serverId, availableProviders: providers, target });
   const recreate = useCallback(
-    () => picker?.applyProfile(profileId, { provider }),
+    () => picker?.applyProfile(profileId, { provider, recreate: true }),
     [picker, profileId, provider],
   );
   let runningHint = "";

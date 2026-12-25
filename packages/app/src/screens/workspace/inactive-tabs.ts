@@ -3,7 +3,11 @@ import { useDraftStore } from "@/stores/draft-store";
 import { buildDraftStoreKey } from "@/stores/draft-keys";
 import { useSessionStore } from "@/stores/session-store";
 import { hasFinishedTurn } from "@/subagents/archive-finished";
-import { closeTabInLayout, collectAllTabs } from "@/stores/workspace-layout-actions";
+import {
+  closeTabInLayout,
+  collectAllTabs,
+  type WorkspaceLayout,
+} from "@/stores/workspace-layout-actions";
 import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import type { WorkspaceTab } from "@/workspace-tabs/model";
 import { providerSubagentKey, useProviderSubagentStore } from "@/subagents/provider-store";
@@ -56,30 +60,63 @@ export function inactiveTabs(workspace: WorkspaceReference) {
   return layout ? collectAllTabs(layout.root).filter((tab) => canClose(workspace, tab)) : [];
 }
 
+interface OpenTabs {
+  layout: WorkspaceLayout;
+  hidden: ReadonlySet<string>;
+  pinned: ReadonlySet<string>;
+}
+
+function setOpenTabs(workspaceKey: string, { layout, hidden, pinned }: OpenTabs): void {
+  useWorkspaceLayoutStore.setState((state) => ({
+    layoutByWorkspace: { ...state.layoutByWorkspace, [workspaceKey]: layout },
+    hiddenAgentIdsByWorkspace: {
+      ...state.hiddenAgentIdsByWorkspace,
+      [workspaceKey]: new Set(hidden),
+    },
+    pinnedAgentIdsByWorkspace: {
+      ...state.pinnedAgentIdsByWorkspace,
+      [workspaceKey]: new Set(pinned),
+    },
+  }));
+}
+
+/**
+ * Closes the tabs and leaves what they show running. As when one tab is closed, a closed thread
+ * is also unpinned and hidden in the workspace; otherwise a workspace left empty opens it again.
+ */
 export function closeInactiveTabs(workspace: WorkspaceReference, candidates: WorkspaceTab[]) {
   const { workspaceKey } = workspace;
   const state = useWorkspaceLayoutStore.getState();
-  const before = state.layoutByWorkspace[workspaceKey];
-  if (!before) return;
+  const layout = state.layoutByWorkspace[workspaceKey];
+  if (!layout) return;
+  const before: OpenTabs = {
+    layout,
+    hidden: new Set(state.hiddenAgentIdsByWorkspace[workspaceKey]),
+    pinned: new Set(state.pinnedAgentIdsByWorkspace[workspaceKey]),
+  };
+  const hidden = new Set(before.hidden);
+  const pinned = new Set(before.pinned);
   const requested = new Map(candidates.map((tab) => [tab.tabId, tab.createdAt]));
-  let after = before;
+  let after = layout;
   for (const tab of inactiveTabs(workspace)) {
     if (requested.get(tab.tabId) !== tab.createdAt) continue;
-    after =
-      closeTabInLayout({
-        layout: after,
-        tabId: tab.tabId,
-        explorerSidebarPaneId: state.explorerSidebarPaneIdByWorkspace[workspaceKey] ?? null,
-      }) ?? after;
+    const closed = closeTabInLayout({
+      layout: after,
+      tabId: tab.tabId,
+      explorerSidebarPaneId: state.explorerSidebarPaneIdByWorkspace[workspaceKey] ?? null,
+    });
+    if (!closed) continue;
+    after = closed;
+    if (tab.target.kind !== "agent") continue;
+    hidden.add(tab.target.agentId);
+    pinned.delete(tab.target.agentId);
   }
-  if (after === before) return;
-  useWorkspaceLayoutStore.setState({
-    layoutByWorkspace: { ...state.layoutByWorkspace, [workspaceKey]: after },
-  });
+  if (after === layout) return;
+  setOpenTabs(workspaceKey, { layout: after, hidden, pinned });
   return () => {
-    const current = useWorkspaceLayoutStore.getState().layoutByWorkspace;
-    if (!equal(current[workspaceKey], after)) return false;
-    useWorkspaceLayoutStore.setState({ layoutByWorkspace: { ...current, [workspaceKey]: before } });
+    const current = useWorkspaceLayoutStore.getState().layoutByWorkspace[workspaceKey];
+    if (!equal(current, after)) return false;
+    setOpenTabs(workspaceKey, before);
     return true;
   };
 }

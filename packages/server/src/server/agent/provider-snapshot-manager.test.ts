@@ -1,11 +1,11 @@
 import pino from "pino";
 import { ClaudeAuthenticationError } from "./providers/claude/authentication.js";
 import { mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createHostKeyStore, HostKeyStoreError } from "../host-keys/host-key-store.js";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { describe, expect, test, vi } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { BUILTIN_PROVIDER_IDS } from "@getpaseo/protocol/provider-manifest";
 import type {
   ProviderEvent,
@@ -149,6 +149,130 @@ async function runTestCatalogActivities(
     context.runActivity("app.agents", waitForAgents),
     context.runActivity("provider.list", waitForProviders),
   ]);
+}
+
+interface SilentCli {
+  manager: ProviderSnapshotManager;
+  /** Processes the CLI has started so far, one per --version call. */
+  pids: () => number[];
+  setModel: (id: string) => void;
+  answer: () => Promise<void>;
+  dispose: () => Promise<void>;
+}
+
+/** A Codex account whose CLI hangs on --version, ignoring SIGTERM, until `answer` is called. */
+async function createSilentCli(): Promise<SilentCli> {
+  const dir = await mkdtemp(join(tmpdir(), "paseo-silent-cli-"));
+  const cli = join(dir, "codex");
+  const started = join(dir, "pids");
+  const go = join(dir, "go");
+  await writeFile(
+    cli,
+    `#!/bin/sh\ntrap '' TERM\necho $$ >> "${started}"\nwhile [ ! -f "${go}" ]; do sleep 0.05; done\necho 1.0.0\n`,
+    { mode: 0o755 },
+  );
+  let model = "first";
+  const manager = new ProviderSnapshotManager({
+    logger: createTestLogger(),
+    providerOverrides: {
+      codex: { command: [cli], env: { PASEO_HARNESS_LATEST_VERSION: "2.0.0" } },
+    },
+    extraClients: {
+      codex: createExtraClient("codex", {
+        isAvailable: async () => true,
+        fetchCatalog: async () => ({
+          models: [{ provider: "codex", id: model, label: model }],
+          modes: [],
+        }),
+      }),
+    },
+  });
+  const pids = () =>
+    existsSync(started) ? readFileSync(started, "utf8").trim().split("\n").map(Number) : [];
+  return {
+    manager,
+    pids,
+    setModel: (id) => {
+      model = id;
+    },
+    answer: () => writeFile(go, ""),
+    dispose: async () => {
+      manager.destroy();
+      for (const pid of pids().filter(isProcessRunning)) process.kill(pid, "SIGKILL");
+      await rm(dir, { recursive: true, force: true });
+    },
+  };
+}
+
+function isProcessRunning(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+describe.skipIf(process.platform === "win32")("a CLI that hangs on --version", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  test("leaves its account ready and is stopped at the time limit", async () => {
+    const cli = await createSilentCli();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const ready = cli.manager.getProvider({ provider: "codex", wait: true });
+      await vi.waitUntil(() => cli.pids().length === 1);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(await ready).toMatchObject({ status: "ready", models: [{ id: "first" }] });
+      expect(cli.pids().every(isProcessRunning)).toBe(true);
+
+      await vi.advanceTimersByTimeAsync(5_000);
+      await vi.waitUntil(() => !cli.pids().some(isProcessRunning));
+      const later = await cli.manager.getProvider({ provider: "codex" });
+      expect(later).toMatchObject({ status: "ready", cliUpdate: undefined });
+    } finally {
+      await cli.dispose();
+    }
+  });
+
+  test("adds a late answer to the newest result only", async () => {
+    const cli = await createSilentCli();
+    const cwd = tmpdir();
+    const shown: unknown[] = [];
+    cli.manager.on("change", ({ current }) => {
+      const entry = current.records.find(isReadyCodex)?.entry;
+      if (entry) shown.push([entry.models?.[0]?.id, entry.cliUpdate?.latestVersion]);
+    });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const first = cli.manager.getProvider({ cwd, provider: "codex", wait: true });
+      await vi.waitUntil(() => cli.pids().length === 1);
+      await vi.advanceTimersByTimeAsync(1_000);
+      await first;
+      cli.setModel("second");
+      const second = cli.manager.refreshSnapshotForCwd({ cwd, providers: ["codex"] });
+      await vi.advanceTimersByTimeAsync(1_000);
+      await second;
+
+      await cli.answer();
+      await vi.waitUntil(() => shown.length >= 3);
+      // Give the older refresh's answer time to arrive too; it must change nothing.
+      await new Promise((done) => setImmediate(done));
+      expect(shown).toEqual([
+        ["first", undefined],
+        ["second", undefined],
+        ["second", "2.0.0"],
+      ]);
+    } finally {
+      await cli.dispose();
+    }
+  });
+});
+
+function isReadyCodex({ entry }: { entry: { provider: string; status: string } }): boolean {
+  return entry.provider === "codex" && entry.status === "ready";
 }
 
 describe("ProviderSnapshotManager public surface", () => {
