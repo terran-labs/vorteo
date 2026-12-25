@@ -155,6 +155,16 @@ export interface AnsweredQuestions {
   answered: AgentQuestion;
 }
 
+export interface PostponeQuestionInput {
+  questionId: string;
+  postponed: boolean;
+}
+
+export interface PostponedQuestions {
+  questions: AgentQuestion[];
+  question: AgentQuestion;
+}
+
 function requireTasks(blocks: string[] | undefined, taskIds: ReadonlySet<string>): void {
   const missing = blocks?.find((id) => !taskIds.has(id));
   if (missing !== undefined)
@@ -478,7 +488,12 @@ export function mutateQuestions(
           ? "A supervisor already answered this question."
           : "The owner already answered this question.",
       );
-    const { reviewerAgentId: _reviewer, reviewerAssignedAt: _assignedAt, ...rest } = question;
+    const {
+      reviewerAgentId: _reviewer,
+      reviewerAssignedAt: _assignedAt,
+      postponedAt: _postponed,
+      ...rest
+    } = question;
     return retainQuestions(replaceQuestion(questions, { ...rest, status: "withdrawn" }));
   }
   return updateQuestion(questions, question, mutation, context);
@@ -598,7 +613,12 @@ export function answerQuestion(questions: AgentQuestion[], input: OwnerAnswer): 
     );
   requireAnswerFits(question, input);
   const note = input.note?.trim();
-  const { reviewerAgentId: _reviewer, reviewerAssignedAt: _assignedAt, ...base } = question;
+  const {
+    reviewerAgentId: _reviewer,
+    reviewerAssignedAt: _assignedAt,
+    postponedAt: _postponed,
+    ...base
+  } = question;
   const answered: AgentQuestion = {
     ...base,
     ...(base.audience === "supervisor" ? { audience: "owner" as const } : {}),
@@ -613,6 +633,47 @@ export function answerQuestion(questions: AgentQuestion[], input: OwnerAnswer): 
     ...(input.answerMedia?.length ? { answerMedia: input.answerMedia } : {}),
   };
   return { questions: replaceQuestion(questions, answered), answered };
+}
+
+/**
+ * The owner puts an open question off or brings it back. It stays open: it can still be answered,
+ * still keeps its thread from being archived, and only stops asking for attention. Repeating a
+ * request changes nothing, so a retry keeps the first time. No agent operation reaches this, and
+ * an agent's own update keeps the owner's choice.
+ */
+export function setQuestionPostponed(
+  questions: AgentQuestion[],
+  input: PostponeQuestionInput & { now: string },
+): PostponedQuestions {
+  const question = requireQuestion(questions, input.questionId);
+  if (question.status !== "open")
+    throw new QuestionError(
+      "conflict",
+      `Only open questions can be postponed; this one is ${question.status}.`,
+    );
+  if (question.audience === "supervisor")
+    throw new QuestionError(
+      "conflict",
+      "Another thread is still reviewing this question, so it is not on your list yet.",
+    );
+  if (Boolean(question.postponedAt) === input.postponed) return { questions, question };
+  const next = input.postponed
+    ? { ...question, postponedAt: input.now }
+    : broughtBack(question, input.now);
+  return { questions: replaceQuestion(questions, next), question: next };
+}
+
+/**
+ * A default time that passed or nearly passed while the question was put off moves out to the
+ * shortest window an agent may set, so its thread is not told to go ahead the moment the owner
+ * looks at the question again. One whose thread was already told keeps its time.
+ */
+function broughtBack(question: AgentQuestion, now: string): AgentQuestion {
+  const { postponedAt: _postponed, ...base } = question;
+  if (!base.defaultAppliesAfter || base.defaultNoticeDeliveredAt) return base;
+  const earliest = Date.parse(now) + MIN_DEFAULT_WINDOW_MS;
+  if (Date.parse(base.defaultAppliesAfter) >= earliest) return base;
+  return withoutDefaultMarks({ ...base, defaultAppliesAfter: new Date(earliest).toISOString() });
 }
 
 /** A supervisor answers a subagent's open question directly, keeping the owner's inbox quiet. */
@@ -661,7 +722,12 @@ export function resolveQuestionBySupervisor(
   });
   const note = trimBounded(input.note, MAX_WHY_LENGTH);
   const supervisorTitle = trimBounded(input.supervisorTitle, MAX_TITLE_LENGTH);
-  const { reviewerAgentId: _reviewer, reviewerAssignedAt: _assignedAt, ...base } = question;
+  const {
+    reviewerAgentId: _reviewer,
+    reviewerAssignedAt: _assignedAt,
+    postponedAt: _postponed,
+    ...base
+  } = question;
   const answered: AgentQuestion = {
     ...base,
     status: "answered",
@@ -791,21 +857,28 @@ function isNoticeFor(question: AgentQuestion, notice: DefaultNotice): boolean {
   );
 }
 
-/** Whether the question a notice speaks of is still open under the same default time. */
+/** Whether the question a notice speaks of is still open, not postponed, under the same time. */
 export function awaitsDefaultNotice(
   questions: readonly AgentQuestion[] | undefined,
   notice: DefaultNotice,
 ): boolean {
-  return questions?.some((item) => item.status === "open" && isNoticeFor(item, notice)) ?? false;
+  return (
+    questions?.some(
+      (item) => item.status === "open" && !item.postponedAt && isNoticeFor(item, notice),
+    ) ?? false
+  );
 }
 
 /**
  * The notice a question's thread should get now, if any. A question under supervisor review has
  * not reached the owner. One that reached the owner late, because the daemon was off, still leaves
- * the owner the shortest window an agent may set.
+ * the owner the shortest window an agent may set. A postponed question gets none until the owner
+ * brings it back.
  */
 export function dueDefaultNotice(question: AgentQuestion, nowMs: number): DefaultNotice | null {
   if (question.status !== "open" || question.audience === "supervisor") return null;
+  // The owner means to answer it later, so its default does not go ahead meanwhile.
+  if (question.postponedAt) return null;
   if (!question.defaultAppliesAfter || question.defaultNoticeDeliveredAt) return null;
   const appliesAfterMs = Date.parse(question.defaultAppliesAfter);
   const ownerWindowEnds = question.escalatedToOwnerAt

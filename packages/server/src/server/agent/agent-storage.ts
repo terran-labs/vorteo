@@ -24,12 +24,15 @@ import {
   mutateQuestions,
   QuestionError,
   resolveQuestionBySupervisor,
+  setQuestionPostponed,
   type AnsweredQuestions,
   type DefaultNotice,
   type DefaultNoticeMark,
   type EscalateQuestionInput,
   type EscalatedQuestions,
   type InitialQuestionRouting,
+  type PostponeQuestionInput,
+  type PostponedQuestions,
   type OwnerAnswerInput,
   type SupervisorAnswerInput,
 } from "./questions/model.js";
@@ -943,6 +946,30 @@ export class AgentStorage {
     return structuredClone(committed);
   }
 
+  async setQuestionPostponed(
+    agentId: string,
+    input: PostponeQuestionInput,
+  ): Promise<PostponedQuestions> {
+    await this.load();
+    let committed: PostponedQuestions | null = null;
+    await this.queueRecordMutation(
+      agentId,
+      (record) => {
+        if (!record || record.archivedAt)
+          throw new QuestionError("not_found", "Only an active thread's questions can change.");
+        const questions = record.questions ?? [];
+        committed = setQuestionPostponed(questions, { ...input, now: new Date().toISOString() });
+        return committed.questions === questions
+          ? null
+          : { ...record, questions: committed.questions };
+      },
+      { questionsWrite: true },
+    );
+    if (committed === null)
+      throw new QuestionError("not_found", "The thread was deleted before the change was saved.");
+    return structuredClone(committed);
+  }
+
   /**
    * Records the governance a Host forwarded with this thread's creation (#360 C2). Write-once:
    * returns false, changing nothing, when the thread is gone or already has a value.
@@ -1108,8 +1135,9 @@ export class AgentStorage {
           failureCode: "expired",
           decidedAt: at,
         };
+        const { postponedAt: _postponed, ...asked } = question;
         closed = {
-          ...question,
+          ...asked,
           status: "answered",
           answer: LEAD_LAUNCH_EXPIRED_ANSWER,
           answeredAt: at,

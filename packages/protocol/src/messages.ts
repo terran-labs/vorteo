@@ -184,6 +184,8 @@ import {
   AgentQuestionSchema,
   QuestionAnswerRequestSchema,
   QuestionAnswerResponseSchema,
+  QuestionSetPostponedRequestSchema,
+  QuestionSetPostponedResponseSchema,
   QuestionWithdrawRequestSchema,
   QuestionWithdrawResponseSchema,
 } from "./agent-questions.js";
@@ -5004,6 +5006,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   ChecklistMutateRequestSchema,
   QuestionAnswerRequestSchema,
   QuestionWithdrawRequestSchema,
+  QuestionSetPostponedRequestSchema,
   PreviewsListRequestSchema,
   PreviewsActionRequestSchema,
   AgentGoalGetRequestSchema,
@@ -5748,6 +5751,8 @@ export const ServerInfoStatusPayloadSchema = z
         agentQuestionAnswerMedia: z.boolean().optional(),
         // COMPAT(agentQuestionDismiss): added December 2026; gate owner delete-without-answering RPC.
         agentQuestionDismiss: z.boolean().optional(),
+        // COMPAT(agentQuestionPostpone): added 2026-12-24; gate the owner's postpone RPC. Remove the gate after 2027-06-24.
+        agentQuestionPostpone: z.boolean().optional(),
         // COMPAT(agentQuestionEscalation): added December 2026; daemon routes child questions through supervisor chain before owner inbox.
         agentQuestionEscalation: z.boolean().optional(),
         // COMPAT(agentQuestionDefaultWake): added 2026-12-24; the daemon wakes a thread once when its question's default time passes.
@@ -10005,6 +10010,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   ChecklistMutateResponseSchema,
   QuestionAnswerResponseSchema,
   QuestionWithdrawResponseSchema,
+  QuestionSetPostponedResponseSchema,
   PreviewsListResponseSchema,
   PreviewsActionResponseSchema,
   PreviewsChangedSchema,

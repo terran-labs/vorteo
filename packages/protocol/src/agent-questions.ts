@@ -222,6 +222,9 @@ export const AgentQuestionSchema = z.object({
   // pass, and when it started the turn that tells the thread. Neither says the default was applied.
   defaultPassedAt: z.string().datetime().optional(),
   defaultNoticeDeliveredAt: z.string().datetime().optional(),
+  // COMPAT(agentQuestionPostpone): added 2026-12-24; when the owner put this open question off.
+  // Its status stays "open", so older clients ignore this and show an ordinary open question.
+  postponedAt: z.string().datetime().optional(),
 });
 export type AgentQuestion = z.infer<typeof AgentQuestionSchema>;
 
@@ -393,3 +396,29 @@ export const QuestionWithdrawResponseSchema = z.object({
     error: z.string().nullable(),
   }),
 });
+
+// COMPAT(agentQuestionPostpone): added 2026-12-24; sent only when daemon advertises agentQuestionPostpone.
+export const QuestionSetPostponedRequestSchema = z.object({
+  type: z.literal("agent.questions.set_postponed.request"),
+  agentId: z.string(),
+  questionId: z.string().uuid(),
+  postponed: z.boolean(),
+  requestId: z.string(),
+});
+export const QuestionSetPostponedResponseSchema = z.object({
+  type: z.literal("agent.questions.set_postponed.response"),
+  payload: z.object({
+    agentId: z.string(),
+    questionId: z.string(),
+    /** The state asked for. It is the saved state only when `success` is true. */
+    postponed: z.boolean(),
+    postponedAt: z.string().nullable(),
+    question: AgentQuestionSchema.optional(),
+    success: z.boolean(),
+    error: z.string().nullable(),
+    requestId: z.string(),
+  }),
+});
+export type QuestionSetPostponedResult = z.infer<
+  typeof QuestionSetPostponedResponseSchema
+>["payload"];

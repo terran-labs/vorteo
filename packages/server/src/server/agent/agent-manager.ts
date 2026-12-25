@@ -13539,6 +13539,22 @@ export class AgentManager {
     return structuredClone(snapshotQuestions(questions) ?? []);
   }
 
+  /**
+   * The owner puts an open question off or brings it back. The thread is neither loaded nor told,
+   * and nobody is notified; clients see the change in the thread's state.
+   */
+  async setQuestionPostponed(
+    agentId: string,
+    input: import("./questions/model.js").PostponeQuestionInput,
+  ): Promise<import("@getpaseo/protocol/agent-questions").AgentQuestion> {
+    const { questions, question } = await this.requireRegistry().setQuestionPostponed(
+      agentId,
+      input,
+    );
+    await this.syncQuestionState(agentId, questions);
+    return question;
+  }
+
   private async reuseIfByteIdentical(
     saved: { id: string; mimeType: string; sha256: string },
     caption: string | undefined,

@@ -8526,12 +8526,13 @@ test("owner-only requests on a resumed socket follow that socket's own client ty
         throw new Error("The queue is full.");
       },
     );
+    const setQuestionPostponed = vi.fn(async () => ({ id: questionId, status: "open" }));
     const messages: SessionOutboundMessage[] = [];
     const session = createSessionForTest({
       principalId: "owner",
       clientType: order.opened,
       messages,
-      agentManager: { answerQuestion },
+      agentManager: { answerQuestion, setQuestionPostponed },
       agentStorage: { get: read },
       sidebarState: { change },
     });
@@ -8584,6 +8585,35 @@ test("owner-only requests on a resumed socket follow that socket's own client ty
       appSocket,
     );
     expect(read, JSON.stringify(order)).toHaveBeenCalled();
+    // Postponing also needs the app to be signed in with the password, not just to say it is one.
+    const postpone = {
+      type: "agent.questions.set_postponed.request" as const,
+      agentId: "agent-1",
+      questionId,
+      postponed: true,
+    };
+    await session.handleMessage({ ...postpone, requestId: "postpone-cli" }, cliSocket);
+    session.setSourceCredential(appSocket, "local");
+    await session.handleMessage({ ...postpone, requestId: "postpone-local" }, appSocket);
+    expect(setQuestionPostponed, JSON.stringify(order)).not.toHaveBeenCalled();
+    session.setSourceCredential(appSocket, "password");
+    await session.handleMessage({ ...postpone, requestId: "postpone-app" }, appSocket);
+    expect(setQuestionPostponed, JSON.stringify(order)).toHaveBeenCalledExactlyOnceWith("agent-1", {
+      questionId,
+      postponed: true,
+    });
+    expect(
+      messages.flatMap((message) =>
+        message.type === "agent.questions.set_postponed.response"
+          ? [[message.payload.requestId, message.payload.success]]
+          : [],
+      ),
+      JSON.stringify(order),
+    ).toEqual([
+      ["postpone-cli", false],
+      ["postpone-local", false],
+      ["postpone-app", true],
+    ]);
     // A folder write (row F12): where new threads start is the owner's app's alone.
     const place = { startingPlaces: { srv: { path: "/work" } } };
     for (const [socket, patch] of [
