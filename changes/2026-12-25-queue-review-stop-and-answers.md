@@ -3,6 +3,7 @@
 - With queue review on, an agent can no longer take a waiting message in the moment after Stop is pressed. Before, that message could leave the queue with the turn that was being stopped. The same holds while Send now, a usage limit or a restart interrupts the turn.
 - A queued message that another client edits is no longer shown to the agent, or handed over, as the owner's words.
 - An agent cannot take a queued command such as `/compact`, which only works when it is sent, or a message above 8,000 bytes. It can read the start of a long message and is told why it cannot take it. Both stay queued and are sent as usual.
+- The timeline names the queue tool "Review queue", and shows the agent's reason when it asks to take a message.
 
 ## Maintenance review
 
