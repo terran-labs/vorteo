@@ -111,7 +111,10 @@ function JournalContent({
   });
   const hiddenCount = entries.length - count;
   const badge = useMemo(
-    () => <JournalCount count={count} unread={unreadCount} ready={seenState.ready} />,
+    () =>
+      count > 0 ? (
+        <JournalCount count={count} unread={unreadCount} ready={seenState.ready} />
+      ) : null,
     [count, seenState.ready, unreadCount],
   );
   const notice = useMemo(

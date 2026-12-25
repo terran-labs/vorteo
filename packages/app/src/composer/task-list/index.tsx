@@ -67,16 +67,17 @@ function TaskProgressCard({ tasks }: { tasks: TodoEntry[] }) {
   const { t } = useTranslation();
   const { completed, active, blocked, credit, total } = checklistProgress(tasks);
   const [expanded, setExpanded] = useState(true);
-  const countBadge = useMemo(
-    () => (
+  const countBadge = useMemo(() => {
+    const remaining = Math.max(0, total - completed);
+    return (
       <CountBadge
         count={total}
         label={`${completed} / ${total}`}
+        narrowLabel={String(remaining > 0 ? remaining : completed)}
         accessibilityLabel={t("message.todo.tasksProgress", { completed, total })}
       />
-    ),
-    [completed, total, t],
-  );
+    );
+  }, [completed, total, t]);
   const headingIcon = useMemo(
     () => (
       <ChecklistProgressFlower

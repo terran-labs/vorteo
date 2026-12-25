@@ -385,7 +385,10 @@ function OpenQuestionsContent({
     }
     return { pills: [], accessibilityLabel: "0 open questions" };
   }, [ownerCount]);
-  const triage = useMemo(() => <CardTriageStrip summary={summary} />, [summary]);
+  const triage = useMemo(
+    () => (summary.pills.length > 0 ? <CardTriageStrip summary={summary} /> : null),
+    [summary],
+  );
   // With nothing waiting there is nothing to unfold: the heading stays, without arrow. Answered
   // questions stay reachable through a quiet heading button that opens the full view on them.
   const hasUnanswered = unansweredCount > 0;
