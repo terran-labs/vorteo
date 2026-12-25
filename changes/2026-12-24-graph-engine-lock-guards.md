@@ -1,8 +1,0 @@
-### Maintenance
-
-- A Host whose clock was years ahead can no longer keep a one-at-a-time job from everyone. Another Host can take the job lock over after seeing it unchanged for as long as it was made to last. Factory's issue locks are unchanged.
-- The repair for a job lock that cannot be read now deletes it only when it is known to be invalid, never when it could not be checked, and answers in words. A run that names a work item may name at most 200 planned files and 16 KB of them. No Host supplies locks to runs yet, so none of this can run today.
-
-## Maintenance review
-
-Four safeguards that reviews asked for before a Host may supply locks to graph runs. Three are complete: the clock limit on job locks, the repair that tells "invalid" from "could not check", and the size limit on planned files. The fourth, which keeps Lean Factory and a run off the same issue on one Host, is a tested decision that nothing calls yet; the guide lists what is still to connect. Factory's claim code before and after was compared over random sequences with two Hosts and clocks wrong by up to 1,000 days, and every result, error and stored claim was the same. Each new test was seen failing with its safeguard taken out. One existing lock test moved a Host's own clock back two hours, which now costs that Host its claim, so each Host in it has a clock of its own. The "Graph engine, first step" inventory entry names the new limits. No wire message, setting or app change, and nothing was tried on real GitHub. This commit has not had its own review. README is unchanged because nothing a user can see changed.
