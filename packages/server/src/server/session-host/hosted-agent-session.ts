@@ -5,6 +5,7 @@ import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import type { SkillSnapshot } from "@getpaseo/protocol/skill-library";
 import { HostedCallUnsupportedError } from "./agent-session-port.js";
 import type {
+  DeleteCheckOff,
   AgentCapabilityFlags,
   AgentFeature,
   AgentGoals,
@@ -656,6 +657,19 @@ export class HostedAgentSession implements AgentSession {
       if (this.snapshot.capabilities?.skillRefresh !== true)
         throw new HostedCallUnsupportedError("refreshSkills");
       await this.invoke({ method: "refreshSkills", selection });
+    };
+  }
+
+  /** Absent for a host that predates the call, or a provider without a delete check. */
+  get setDeleteCheckOff(): ((mark: DeleteCheckOff | null) => Promise<void>) | undefined {
+    // COMPAT(hostedDeleteCheck): added 2026-12-24; retain through 2027-06-24, once the session host floor supports it.
+    // Never send an unknown method to an old host.
+    if (this.snapshot.capabilities?.deleteCheck !== true) return undefined;
+    return async (mark) => {
+      // A caller may hold this across a reattach to a host that no longer offers the call.
+      if (this.snapshot.capabilities?.deleteCheck !== true)
+        throw new HostedCallUnsupportedError("setDeleteCheckOff");
+      await this.invoke({ method: "setDeleteCheckOff", mark });
     };
   }
 

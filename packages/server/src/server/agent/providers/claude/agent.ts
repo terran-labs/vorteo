@@ -6,7 +6,9 @@ import {
   readAutoAnswerSetting,
   type AutoAnswerSetting,
   type AutoAnswerVerdict,
+  type ClaudePermissionPromptOptions,
 } from "./auto-answer.js";
+import { activeDeleteCheckOff, DELETE_CHECK_MODE } from "../../delete-check.js";
 import { getProviderProbeCwd } from "../../../../utils/provider-probe-cwd.js";
 import {
   isPrivateAcceptanceNativeSession,
@@ -224,6 +226,7 @@ import {
   type ImportableProviderSession,
   type ImportProviderSessionContext,
   type ImportProviderSessionInput,
+  type DeleteCheckOff,
   type ImportHoldLifted,
   type ListImportableSessionsOptions,
   type NativeSessionLocation,
@@ -1468,6 +1471,15 @@ function recordPromptReason(
   if (options.decisionReason) metadata.decisionReason = options.decisionReason;
   if (options.blockedPath) metadata.blockedPath = options.blockedPath;
   if (options.matchedAskRule) metadata.matchedAskRule = { ...options.matchedAskRule };
+}
+
+/** One of the owner's "always ask" rules raised the prompt, by the SDK's field or its wording. */
+function matchedOwnerAskRule(options: ClaudePermissionPromptOptions): boolean {
+  return (
+    Boolean(options.matchedAskRule) ||
+    options.decisionReasonType === "rule" ||
+    /\b(?:ask|permission) rule\b/i.test(options.decisionReason ?? "")
+  );
 }
 
 export function describeClaudePermissionReason(options: {
@@ -3313,6 +3325,16 @@ class ClaudeAgentSession implements AgentSession {
     this.config.importHoldLifted = lifted;
   }
 
+  async setDeleteCheckOff(mark: DeleteCheckOff | null): Promise<void> {
+    if (mark) this.config.deleteCheckOff = mark;
+    else delete this.config.deleteCheckOff;
+  }
+
+  /** Any other mode ends the owner's mark; a later return to Bypass is the ordinary one. */
+  private endDeleteCheckOffOutsideBypass(): void {
+    if (this.currentMode !== DELETE_CHECK_MODE) delete this.config.deleteCheckOff;
+  }
+
   get id(): string | null {
     return this.claudeSessionId;
   }
@@ -3645,6 +3667,7 @@ class ClaudeAgentSession implements AgentSession {
       this.planResumeMode = normalized;
     }
     this.currentMode = normalized;
+    this.endDeleteCheckOffOutsideBypass();
   }
 
   async setModel(modelId: string | null): Promise<void> {
@@ -6789,6 +6812,7 @@ class ClaudeAgentSession implements AgentSession {
     }
     const changed = this.currentMode !== mode;
     this.currentMode = mode;
+    this.endDeleteCheckOffOutsideBypass();
     if (mode !== "plan") {
       this.planResumeMode = mode;
     }
@@ -6863,10 +6887,10 @@ class ClaudeAgentSession implements AgentSession {
     );
     const reason = kind === "tool" ? describeClaudePermissionReason(options) : undefined;
     // Await only when an automatic answer may apply, so an ordinary request is raised at once.
-    const verdict =
-      kind === "tool" ? this.scanForAutoAnswer(toolName, input, options, metadata) : null;
-    if (verdict?.answer) {
-      const automatic = await this.answerOrNoteBound(verdict, input, options, metadata);
+    const pending =
+      kind === "tool" ? this.answerToolPrompt(toolName, input, options, metadata) : null;
+    if (pending) {
+      const automatic = await pending;
       if (automatic) return automatic;
     }
     const toolDetail =
@@ -6953,6 +6977,64 @@ class ClaudeAgentSession implements AgentSession {
       });
     });
   };
+
+  /** An automatic answer to a tool prompt, or null at once when none can apply. */
+  private answerToolPrompt(
+    toolName: string,
+    input: Record<string, unknown>,
+    options: Parameters<CanUseTool>[2],
+    metadata: AgentMetadata,
+  ): PermissionResult | Promise<PermissionResult | null> | null {
+    const unchecked = this.answerWithoutDeleteCheck(toolName, input, options);
+    if (unchecked) return unchecked;
+    const verdict = this.scanForAutoAnswer(toolName, input, options, metadata);
+    return verdict?.answer ? this.answerOrNoteBound(verdict, input, options, metadata) : null;
+  }
+
+  /**
+   * Answers a tool prompt in a thread whose delete check the owner turned off, whatever it deletes.
+   * Null to go on as usual: questions and plans never come here, and an ask rule of the owner's, a
+   * cancelled call or a newer owner message still decide as they do without the mark. Each answer
+   * leaves a log line and a note in the conversation.
+   */
+  private answerWithoutDeleteCheck(
+    toolName: string,
+    input: Record<string, unknown>,
+    options: Parameters<CanUseTool>[2],
+  ): PermissionResult | null {
+    const mark = activeDeleteCheckOff(this.config, { id: this.agentId, modeId: this.currentMode });
+    if (!mark || options.signal?.aborted || matchedOwnerAskRule(options)) return null;
+    if (this.permissionClearingSteerUuids.size > 0) return null;
+    const command = typeof input.command === "string" ? input.command : JSON.stringify(input);
+    const reason = options.decisionReason?.trim() || "none given";
+    const answeredAt = new Date().toISOString();
+    // The command may hold secrets, so the log keeps only its digest and length.
+    this.logger.info(
+      {
+        toolUseId: options.toolUseID,
+        toolName,
+        reason,
+        commandSha256: createHash("sha256").update(command).digest("hex"),
+        commandLength: command.length,
+        deleteCheckOffSince: mark.at,
+        answeredAt,
+      },
+      "Approved without a delete check: the owner turned it off for this thread",
+    );
+    this.enqueueTimeline({
+      type: "notification",
+      level: "info",
+      message: "Approved without a delete check: you turned it off for this thread.",
+      details: [
+        `Tool: ${toolName}`,
+        `Reason from Claude Code: ${reason}`,
+        `Time: ${answeredAt}`,
+        "Command:",
+        command,
+      ].join("\n"),
+    });
+    return { behavior: "allow", updatedInput: input };
+  }
 
   /** Scans a tool request for the automatic answer, recording a delete it finds for the card. */
   private scanForAutoAnswer(

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AgentMode, ProviderSnapshotEntry } from "@getpaseo/protocol/agent-types";
+import { withDeleteCheckEntry } from "./delete-check-entry";
 import { resolveAgentControlsMode, resolveLiveAgentModes, resolveNextAgentModeId } from "./mode";
 
 const PLAN_MODE = { id: "plan", label: "Plan" } satisfies AgentMode;
@@ -64,6 +65,17 @@ describe("resolveNextAgentModeId", () => {
 
   it("returns null when there are fewer than two modes", () => {
     expect(resolveNextAgentModeId({ modeOptions: [], selectedMode: "" })).toBeNull();
+    // The shortcut passes over Bypass without its delete check, and goes on from it.
+    const modes = withDeleteCheckEntry([PLAN_MODE, { id: "bypassPermissions", label: "Bypass" }], {
+      bypass: "",
+      label: "Bypass, no delete check",
+      description: "",
+    });
+    expect(modes).toHaveLength(3);
+    expect(resolveNextAgentModeId({ modeOptions: modes, selectedMode: "bypassPermissions" })).toBe(
+      "plan",
+    );
+    expect(resolveNextAgentModeId({ modeOptions: modes, selectedMode: modes[2]!.id })).toBe("plan");
     expect(resolveNextAgentModeId({ modeOptions: [PLAN_MODE], selectedMode: "plan" })).toBeNull();
   });
 });

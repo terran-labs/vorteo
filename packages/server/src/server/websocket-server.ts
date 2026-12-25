@@ -3250,6 +3250,8 @@ export class VoiceAssistantWebSocketServer {
         agentDefaultModel: true,
         // COMPAT(agentImportHold): added 2026-12-19; retain until the client floor includes it, after 2027-06-19.
         agentImportHold: true,
+        // COMPAT(agentDeleteCheck): added 2026-12-24; retain until the client floor includes it, after 2027-06-24.
+        agentDeleteCheck: true,
         // COMPAT(hostConversationSources): added 2026-12-19; retain until the client floor includes it, after 2027-06-19.
         hostConversationSources: true,
         // COMPAT(heldRefusalNotice): added 2026-12-19; retain until the client floor includes it, after 2027-06-19.

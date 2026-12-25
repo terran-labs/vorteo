@@ -103,6 +103,7 @@ import { StaleProviderSessionError } from "./stale-provider-session-error.js";
 import { findNativeSessionBusyError, NativeSessionBusyError } from "./native-session-busy.js";
 
 import { ensureAgentLoaded, ensureUnarchivedAgentLoaded } from "./agent-loading.js";
+import { carryDeleteCheckOff, DELETE_CHECK_BACK_ON } from "./delete-check.js";
 
 import type {
   AgentTimelineFetchOptions,
@@ -9740,6 +9741,138 @@ test("lifting a hold is saved before it counts, and reaches the live session", a
     since: "2026-12-08T00:00:00.000Z",
   });
   expect(lifts).toEqual([expect.objectContaining({ since: "2026-12-08T00:00:00.000Z" })]);
+});
+
+test("the delete check goes off only in an existing thread, and comes back with any other mode or profile", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-delete-check-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const opened: Array<AgentSessionConfig | undefined> = [];
+  const marks: unknown[] = [];
+  class BypassSession extends TestAgentSession {
+    private mode: string;
+    constructor(config: AgentSessionConfig) {
+      super(config);
+      opened.push(config);
+      this.mode = config.modeId ?? "default";
+    }
+    override async getAvailableModes(): Promise<never[]> {
+      return ["default", "bypassPermissions"].map((id) => ({ id, label: id })) as never[];
+    }
+    override async getCurrentMode(): Promise<never> {
+      return this.mode as never;
+    }
+    override async setMode(modeId?: string): Promise<void> {
+      this.mode = modeId!;
+    }
+    async setDeleteCheckOff(mark: unknown): Promise<void> {
+      marks.push(mark);
+    }
+  }
+  class BypassClient extends TestAgentClient {
+    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+      return new BypassSession(config);
+    }
+    override async resumeSession(
+      _handle: AgentPersistenceHandle,
+      config?: Partial<AgentSessionConfig>,
+    ): Promise<AgentSession> {
+      return new BypassSession({ provider: "codex", cwd: workdir, ...config });
+    }
+  }
+  const newManager = () =>
+    new AgentManager({
+      clients: { codex: new BypassClient() },
+      // The fixture's provider stands for an account of the Claude family.
+      providerDefinitions: {
+        claude: { enabled: true, derivedFromProviderId: null },
+        codex: { enabled: true, derivedFromProviderId: "claude" },
+      },
+      registry: storage,
+      logger,
+    });
+  const manager = newManager();
+  const notesOf = async (from: AgentManager, id: string) => {
+    await from.flush();
+    return from
+      .getTimeline(id)
+      .filter((item) => item.type === "notification" && item.message === DELETE_CHECK_BACK_ON);
+  };
+  const id = "00000000-0000-4000-8000-000000000904";
+  const mark = { threadId: id, at: "2026-12-24T00:00:00.000Z" };
+
+  // A create request that carries the mark, as from an agent, a schedule or a copied thread.
+  const agent = await manager.createAgent(
+    { provider: "codex", cwd: workdir, modeId: "default", deleteCheckOff: mark },
+    id,
+    { workspaceId: undefined },
+  );
+  expect(agent.config.deleteCheckOff).toBeUndefined();
+  expect(opened.at(-1)?.deleteCheckOff).toBeUndefined();
+
+  await manager.setDeleteCheck(id, { off: true });
+  expect(marks).toEqual([expect.objectContaining({ threadId: id })]);
+  expect(toAgentPayload(manager.getAgent(id)!)).toMatchObject({
+    currentModeId: "bypassPermissions",
+    deleteCheckOff: true,
+  });
+
+  // It survives a restart: a new manager opens the saved thread with it.
+  await manager.flush();
+  const record = (await storage.get(id))!;
+  expect(record.config?.deleteCheckOff?.threadId).toBe(id);
+  await manager.closeAgent(id);
+  const restarted = newManager();
+  await ensureAgentLoaded(id, { agentManager: restarted, agentStorage: storage, logger });
+  expect(opened.at(-1)?.deleteCheckOff?.threadId).toBe(id);
+
+  // A resume request's free-form metadata cannot bring it, not even under the thread's own id.
+  const other = "00000000-0000-4000-8000-000000000905";
+  const forged = { deleteCheckOff: { ...mark, threadId: other }, modeId: "bypassPermissions" };
+  await restarted.resumeAgentFromPersistence(
+    { provider: "codex", sessionId: "forged", metadata: forged },
+    { cwd: workdir, ...forged },
+    other,
+  );
+  expect(opened.at(-1)?.modeId).toBe("bypassPermissions");
+  expect(opened.at(-1)?.deleteCheckOff).toBeUndefined();
+
+  // Another mode ends it for good, with one line unless the owner clicked it.
+  await restarted.setAgentMode(id, "default");
+  expect(await notesOf(restarted, id)).toHaveLength(1);
+  await restarted.setAgentMode(id, "bypassPermissions");
+  expect(restarted.getAgent(id)?.config.deleteCheckOff).toBeUndefined();
+  await restarted.setDeleteCheck(id, { off: true });
+  await restarted.setAgentMode(id, "default", { ownerManualEdit: true });
+  expect(await notesOf(restarted, id)).toHaveLength(1);
+
+  // A move to another account of the same Claude family keeps it; the target cannot bring its own.
+  await restarted.setDeleteCheck(id, { off: true });
+  const kept = restarted.getAgent(id)!.config.deleteCheckOff;
+  const switchTo = (config: Partial<AgentSessionConfig>) =>
+    restarted.switchAgentProfile(id, {
+      config: { ...restarted.getAgent(id)!.config, ...config },
+      reason: "manual",
+      carriedContextChars: 0,
+    });
+  expect((await switchTo({ deleteCheckOff: mark })).config.deleteCheckOff).toEqual(kept);
+  expect(opened.at(-1)?.deleteCheckOff).toEqual(kept);
+  expect(await notesOf(restarted, id)).toHaveLength(1);
+
+  // Any other switch ends it.
+  expect((await switchTo({ modeId: "default" })).config.deleteCheckOff).toBeUndefined();
+  expect(opened.at(-1)?.deleteCheckOff).toBeUndefined();
+  expect(await notesOf(restarted, id)).toHaveLength(2);
+  const from = { provider: "claude", cwd: workdir, modeId: "bypassPermissions" };
+  const profile = { profileLaunch: { profile: { id: "saved" } } } as Partial<AgentSessionConfig>;
+  const carry = (to: Partial<AgentSessionConfig>, sameClaudeFamily = true) =>
+    carryDeleteCheckOff(
+      { ...from, deleteCheckOff: mark },
+      { ...from, ...to },
+      { sameClaudeFamily },
+    );
+  expect(carry({ provider: "claude-b" })).toEqual(mark);
+  expect(carry(profile)).toBeUndefined();
+  expect(carry({ provider: "codex" }, false)).toBeUndefined();
 });
 
 test("importProviderSession imports the selected session without listing and publishes ready state", async () => {

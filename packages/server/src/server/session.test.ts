@@ -9284,6 +9284,76 @@ test("only the owner's own app may name a folder from outside Vorteo, bring it i
   expect(codeOf("agent.import.host_source.find_conversations.response")).toBe("owner_only");
 });
 
+test("only the owner's own app may turn a thread's delete check off", async () => {
+  const request = {
+    type: "agent.delete_check.set.request",
+    requestId: "delete-check",
+    agentId: "agent-1",
+    off: true,
+    acknowledged: true,
+  } as const;
+  const send = async (
+    connection: {
+      clientType?: "browser" | "mobile" | "cli";
+      principalId?: string;
+      credential?: "password" | "local";
+      routed?: boolean;
+    },
+    msg: SessionInboundMessage = request,
+  ) => {
+    const messages: SessionOutboundMessage[] = [];
+    const setDeleteCheck = vi.fn(async () => {});
+    const session = createSessionForTest({
+      messages,
+      principalId: connection.principalId ?? "owner",
+      clientType: connection.clientType ?? "browser",
+      agentManager: {
+        setDeleteCheck,
+        getAgent: () => ({ id: "agent-1" }),
+        needsTimelineHydration: () => false,
+        waitForAgentClose: async () => {},
+      },
+      agentStorage: { get: async () => null },
+    });
+    const source = {};
+    session.updateClientCapabilities(null, source);
+    if (connection.credential) session.setSourceCredential(source, connection.credential);
+    if (connection.routed) session.setSourceRouted(source, true);
+    await session.handleMessage(msg, source);
+    const reply = messages.find(({ type }) => type === "agent.delete_check.set.response");
+    return {
+      code: reply && "payload" in reply ? (reply.payload as { code?: unknown }).code : undefined,
+      set: setDeleteCheck.mock.calls,
+    };
+  };
+
+  // Every way an agent, a script or another computer reaches the daemon.
+  for (const connection of [
+    { credential: "local" },
+    { clientType: "cli", credential: "local" },
+    { clientType: "cli", credential: "password" },
+    { credential: "password", routed: true },
+    { credential: "password", principalId: "service:worker" },
+    {},
+  ] as const) {
+    for (const off of [true, false]) {
+      const refused = await send(connection, { ...request, off });
+      expect(refused.set, JSON.stringify(connection)).toEqual([]);
+      expect(refused.code, JSON.stringify(connection)).not.toBeNull();
+    }
+  }
+
+  const { acknowledged: _, ...unconfirmed } = request;
+  expect(await send({ credential: "password" }, unconfirmed)).toEqual({
+    code: "needs_acknowledgement",
+    set: [],
+  });
+  expect(await send({ credential: "password" })).toEqual({
+    code: null,
+    set: [["agent-1", { off: true }]],
+  });
+});
+
 test("folder import refuses an installation it cannot read, or one with a Dev container", async () => {
   const rows = [
     {

@@ -134,6 +134,19 @@ export const SessionCallSchema = z.discriminatedUnion("method", [
   z
     .object({ method: z.literal("refreshSkills"), selection: SkillSnapshotSchema.nullable() })
     .strict(),
+  /**
+   * The owner's mark that turns Claude's delete check off for this thread, or null for on. Sent
+   * only to a host that advertises the deleteCheck capability.
+   */
+  z
+    .object({
+      method: z.literal("setDeleteCheckOff"),
+      mark: z
+        .object({ threadId: IdSchema, at: z.string().max(100) })
+        .strict()
+        .nullable(),
+    })
+    .strict(),
   z.object({ method: z.literal("close") }).strict(),
   z.object({ method: z.literal("closeIfIdle") }).strict(),
 ]);
@@ -209,6 +222,7 @@ export const SessionCallResultSchemas = {
     })
     .strict(),
   refreshSkills: z.null(),
+  setDeleteCheckOff: z.null(),
   close: z.null(),
   closeIfIdle: z.null(),
 } satisfies Record<SessionHostMethod, z.ZodType>;

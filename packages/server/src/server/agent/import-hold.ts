@@ -158,6 +158,7 @@ export const HELD_REQUEST_CLASSES = {
     "update_agent_request",
     "agent.config.apply.request",
     "set_agent_mode_request",
+    "agent.delete_check.set.request",
     "set_agent_model_request",
     "set_agent_thinking_request",
     "set_agent_feature_request",

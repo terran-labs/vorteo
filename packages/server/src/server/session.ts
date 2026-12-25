@@ -4208,6 +4208,8 @@ export class Session {
         return this.handleAgentForkContextRequest(msg);
       case "agent.import.lift_hold.request":
         return this.handleImportLiftHoldRequest(msg);
+      case "agent.delete_check.set.request":
+        return this.handleDeleteCheckSetRequest(msg);
       case "agent.import.host_source.find_conversations.request":
         return this.handleHostSourceFindRequest(msg);
       case "agent.import.host_source.import_conversations.request":
@@ -9899,6 +9901,43 @@ export class Session {
     }
     try {
       await this.agentManager.liftImportHold(msg.agentId, { acknowledged: true });
+      reply(true, null, null);
+    } catch (error) {
+      reply(false, "failed", getErrorMessage(error));
+    }
+  }
+
+  /**
+   * The owner turns a thread's delete check off or on. Only his own app may, either way: the check
+   * runs before anything else, so an agent's tools, the command line, a linked host or a session
+   * without the password learns nothing about the thread and changes nothing.
+   */
+  private async handleDeleteCheckSetRequest(
+    msg: Extract<SessionInboundMessage, { type: "agent.delete_check.set.request" }>,
+  ): Promise<void> {
+    const { agentId, requestId, off } = msg;
+    const reply = (accepted: boolean, code: string | null, error: string | null): void => {
+      this.delivery.reply({
+        type: "agent.delete_check.set.response",
+        payload: { requestId, agentId, accepted, code, error },
+      });
+    };
+    if (!this.isOwnerApp(this.delivery.currentSource)) {
+      this.sessionLogger.warn({ agentId, off }, "Refused a change of a thread's delete check");
+      reply(false, "owner_only", "Only your own app, signed in directly, can change this.");
+      return;
+    }
+    if (off && msg.acknowledged !== true) {
+      reply(false, "needs_acknowledgement", "Confirm this in the app first.");
+      return;
+    }
+    try {
+      await ensureUnarchivedAgentLoaded(agentId, {
+        agentManager: this.agentManager,
+        agentStorage: this.agentStorage,
+        logger: this.sessionLogger,
+      });
+      await this.agentManager.setDeleteCheck(agentId, { off });
       reply(true, null, null);
     } catch (error) {
       reply(false, "failed", getErrorMessage(error));

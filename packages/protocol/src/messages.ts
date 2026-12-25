@@ -1425,6 +1425,11 @@ const agentSnapshotPayloadShape = {
   // Vorteo's accounts. Until `liftedAt` is set it is held: it keeps asking before it acts and
   // only the owner can lift that.
   importHold: AgentImportHoldSnapshotSchema.optional(),
+  // COMPAT(agentDeleteCheck): added 2026-12-24, advertised by server_info.features.agentDeleteCheck;
+  // remove the gate after 2027-06-24. True while the owner has the delete check of Claude's Bypass
+  // mode off for this thread. An older client shows ordinary Bypass, and an older daemon omits it
+  // and drops the stored mark, so the check is on.
+  deleteCheckOff: z.boolean().optional(),
   provider: AgentProviderSchema,
   cwd: z.string(),
   workspaceId: z.string().optional(),
@@ -3178,6 +3183,17 @@ export const AgentImportLiftHoldRequestMessageSchema = z.object({
   agentId: z.string(),
   /** The owner saw and accepted that earlier messages in the thread were not written in Vorteo. */
   acknowledged: z.boolean(),
+});
+
+// COMPAT(agentDeleteCheck): added 2026-12-24; sent only to daemons advertising agentDeleteCheck.
+export const AgentDeleteCheckSetRequestMessageSchema = z.object({
+  type: z.literal("agent.delete_check.set.request"),
+  requestId: z.string(),
+  agentId: z.string(),
+  /** True turns the check off, and puts the thread in Bypass mode; false turns it on again. */
+  off: z.boolean(),
+  /** The owner saw and accepted what a thread without the check may delete. Needed for `off`. */
+  acknowledged: z.boolean().optional(),
 });
 
 export const SetAgentModeRequestMessageSchema = z.object({
@@ -4977,6 +4993,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   SetAgentTimelineSubscriptionRequestMessageSchema,
   AgentForkContextRequestMessageSchema,
   AgentImportLiftHoldRequestMessageSchema,
+  AgentDeleteCheckSetRequestMessageSchema,
   SetAgentModeRequestMessageSchema,
   SetAgentModelRequestMessageSchema,
   SetAgentThinkingRequestMessageSchema,
@@ -5712,6 +5729,8 @@ export const ServerInfoStatusPayloadSchema = z
         agentDefaultModel: z.boolean().optional(),
         // COMPAT(agentImportHold): added 2026-12-19; remove the gate after 2027-06-19.
         agentImportHold: z.boolean().optional(),
+        // COMPAT(agentDeleteCheck): added 2026-12-24; remove the gate after 2027-06-24.
+        agentDeleteCheck: z.boolean().optional(),
         // COMPAT(hostConversationSources): added 2026-12-19; remove the gate after 2027-06-19.
         hostConversationSources: z.boolean().optional(),
         // COMPAT(heldRefusalNotice): added 2026-12-19; remove the gate after 2027-06-19.
@@ -7582,6 +7601,18 @@ export const AgentImportLiftHoldResponseMessageSchema = z.object({
     requestId: z.string(),
     agentId: z.string(),
     lifted: z.boolean(),
+    /** A fixed refusal code, such as "owner_only" or "needs_acknowledgement". */
+    code: z.string().nullable(),
+    error: z.string().nullable(),
+  }),
+});
+
+export const AgentDeleteCheckSetResponseMessageSchema = z.object({
+  type: z.literal("agent.delete_check.set.response"),
+  payload: z.object({
+    requestId: z.string(),
+    agentId: z.string(),
+    accepted: z.boolean(),
     /** A fixed refusal code, such as "owner_only" or "needs_acknowledgement". */
     code: z.string().nullable(),
     error: z.string().nullable(),
@@ -9954,6 +9985,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   AgentAttentionRequiredMessageSchema,
   AgentForkContextResponseMessageSchema,
   AgentImportLiftHoldResponseMessageSchema,
+  AgentDeleteCheckSetResponseMessageSchema,
   CancelAgentResponseMessageSchema,
   ClearAgentAttentionResponseMessageSchema,
   WorkspaceCreateResponseSchema,

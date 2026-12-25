@@ -231,6 +231,7 @@ import {
   type AgentRuntimeInfo,
   type ImportedTimelineEntry,
   type ImportableProviderSession,
+  type DeleteCheckOff,
   type ImportHoldLifted,
   type ImportHoldRefusal,
   type ListImportableSessionsOptions,
@@ -274,6 +275,12 @@ import {
   restoreStoredUsage,
   toStoredAgentRecord,
 } from "./agent-projections.js";
+import {
+  carryDeleteCheckOff,
+  DELETE_CHECK_BACK_ON,
+  DELETE_CHECK_MODE,
+  DeleteCheckError,
+} from "./delete-check.js";
 import {
   assertImportHoldMode,
   carryImportHold,
@@ -841,6 +848,7 @@ function buildStoredAgentConfig(record: StoredAgentRecord): AgentSessionConfig {
   restoreNodeBinding(config, record.config);
   config.importHold = record.config.importHold;
   config.importHoldLifted = record.config.importHoldLifted;
+  config.deleteCheckOff = record.config.deleteCheckOff;
   return stripInternalPaseoMcpServer(config);
 }
 
@@ -6974,6 +6982,11 @@ export class AgentManager {
     mode?: { restoringRecord: boolean },
   ): Promise<ManagedAgent> {
     const restoringRecord = mode?.restoringRecord === true;
+    // The owner turns the delete check off in a thread that exists; no new one starts without it.
+    if (!restoringRecord && config.deleteCheckOff) {
+      config = { ...config };
+      delete config.deleteCheckOff;
+    }
     this.assertAcceptingAgentRegistrations();
     if (!restoringRecord) {
       await this.assertCreateWorkspaceActive(config, options);
@@ -7243,6 +7256,9 @@ export class AgentManager {
       ...overrides,
       provider: handle.provider,
     } as AgentSessionConfig;
+    // Only the thread's own record says that the owner turned its delete check off. The metadata is
+    // free-form, and may hold a mark that has ended since.
+    mergedConfig.deleteCheckOff = record?.config?.deleteCheckOff;
     const parentId = options?.labels?.[PARENT_AGENT_ID_LABEL];
     await this.applyInheritedParentQuotaPause(mergedConfig, handle.provider, options?.labels);
     // Decide residency before preparing config: an archived agent's working directory may be gone.
@@ -7883,6 +7899,11 @@ export class AgentManager {
     if (config.importHold) await this.assertHeldSwitchTarget(client, config);
     const targetConfig: AgentSessionConfig = { ...config };
     if (targetConfig.provider !== source.config.provider) delete targetConfig.defaultModelId;
+    targetConfig.deleteCheckOff = carryDeleteCheckOff(source.config, targetConfig, {
+      sameClaudeFamily: [source.config.provider, targetConfig.provider].every(
+        (provider) => this.resolveProviderFamily(provider) === CLAUDE_PROVIDER_FAMILY,
+      ),
+    });
     this.applyInteractiveMigratedDevMode(targetConfig, "interactive", source.labels);
     const prepared = await this.prepareSessionConfig(targetConfig, agentId);
     if (input.preservedSettings) {
@@ -8683,6 +8704,7 @@ export class AgentManager {
       carriedFeatures: input.carriedFeatures,
     });
     await this.finalizeProfileSwitch(agentId, record, earlierSwitches);
+    this.noteDeleteCheckEndedBySwitch(agentId, source.config);
     return this.requireAgent(agentId);
   }
 
@@ -10561,25 +10583,109 @@ export class AgentManager {
       this.withLiveInteractiveSessionUnlocked(agentId, async (agent) => {
         // Every caller reaches the mode through here: requests, config applies, prompts carrying
         // a mode, agent tools, connected hosts, schedules and queued messages.
-        assertImportHoldMode(agent.config, modeId);
-        const factoryRunner = this.factoryProjects.has(agentId)
-          ? await this.factoryHostRunner(agentId, agent.workspaceId)
-          : null;
-        if (factoryRunner) this.assertFactoryHostRunner(factoryRunner, agent.config, modeId);
-        const notice = (await agent.session.setMode(modeId)) ?? null;
-        await this.drainSessionEvents(agentId);
-        const currentMode = (await agent.session.getCurrentMode()) ?? modeId;
-        agent.config.modeId = currentMode ?? undefined;
-        agent.currentModeId = currentMode;
-        detachOrdinaryProfileAfterEdit(agent, options);
-        // Update runtimeInfo to reflect the new mode
-        if (agent.runtimeInfo) {
-          agent.runtimeInfo = { ...agent.runtimeInfo, modeId: currentMode };
-        }
-        this.touchUpdatedAt(agent);
+        const notice = await this.applyAgentMode(agent, modeId, options);
         this.emitState(agent);
         return notice;
       }),
+    );
+  }
+
+  private async applyAgentMode(
+    agent: ActiveManagedAgent,
+    modeId: string,
+    options: AgentConfigEditOptions | undefined,
+  ): Promise<AgentProviderNotice | null> {
+    const agentId = agent.id;
+    assertImportHoldMode(agent.config, modeId);
+    const factoryRunner = this.factoryProjects.has(agentId)
+      ? await this.factoryHostRunner(agentId, agent.workspaceId)
+      : null;
+    if (factoryRunner) this.assertFactoryHostRunner(factoryRunner, agent.config, modeId);
+    const notice = (await agent.session.setMode(modeId)) ?? null;
+    await this.drainSessionEvents(agentId);
+    const currentMode = (await agent.session.getCurrentMode()) ?? modeId;
+    agent.config.modeId = currentMode ?? undefined;
+    agent.currentModeId = currentMode;
+    this.endDeleteCheckOffOutsideBypass(agent, { byOwner: options?.ownerManualEdit === true });
+    detachOrdinaryProfileAfterEdit(agent, options);
+    // Update runtimeInfo to reflect the new mode
+    if (agent.runtimeInfo) {
+      agent.runtimeInfo = { ...agent.runtimeInfo, modeId: currentMode };
+    }
+    this.touchUpdatedAt(agent);
+    return notice;
+  }
+
+  /**
+   * Turns Claude's check for deletes off, or on again, in one existing thread. Off also puts the
+   * thread in Bypass mode. It grants everything Bypass still asks about, so its one caller first
+   * checks that the request comes from the owner's own app; no agent tool, command line or schedule
+   * reaches it. See delete-check.ts.
+   */
+  async setDeleteCheck(agentId: string, input: { off: boolean }): Promise<void> {
+    return this.runLifecycleMutation(agentId, () =>
+      this.withLiveInteractiveSessionUnlocked(agentId, async (agent) => {
+        const { session } = agent;
+        if (!input.off) {
+          await session.setDeleteCheckOff?.(null);
+          delete agent.config.deleteCheckOff;
+        } else {
+          const modes = await session.getAvailableModes();
+          if (!modes.some(({ id }) => id === DELETE_CHECK_MODE)) {
+            throw new DeleteCheckError("This thread cannot run in Bypass mode.");
+          }
+          if (!session.setDeleteCheckOff) {
+            throw new DeleteCheckError(
+              "This thread's session started before this option existed, or its provider has no delete check. Reload the thread and try again.",
+            );
+          }
+          if ((await session.getCurrentMode()) !== DELETE_CHECK_MODE) {
+            await this.applyAgentMode(agent, DELETE_CHECK_MODE, { ownerManualEdit: true });
+          }
+          const mark: DeleteCheckOff = { threadId: agentId, at: new Date().toISOString() };
+          // Saved before it counts: a restart in between must not leave the session running
+          // without a check that the thread shows as on.
+          await this.persistSnapshot({
+            ...agent,
+            config: { ...agent.config, deleteCheckOff: mark },
+            updatedAt: this.nextAgentUpdatedAt(agent.updatedAt),
+          });
+          await session.setDeleteCheckOff(mark);
+          agent.config.deleteCheckOff = mark;
+        }
+        this.logger.info({ agentId, off: input.off }, "The owner set the delete check of a thread");
+        this.touchUpdatedAt(agent);
+        this.emitState(agent);
+      }),
+    );
+  }
+
+  /** Any other mode ends the owner's mark. The provider session ends its own copy the same way. */
+  private endDeleteCheckOffOutsideBypass(
+    agent: ActiveManagedAgent,
+    { byOwner }: { byOwner: boolean },
+  ): void {
+    if (!agent.config.deleteCheckOff || agent.currentModeId === DELETE_CHECK_MODE) return;
+    delete agent.config.deleteCheckOff;
+    if (!byOwner) this.noteDeleteCheckBackOn(agent.id);
+  }
+
+  private noteDeleteCheckEndedBySwitch(agentId: string, before: AgentSessionConfig): void {
+    if (!before.deleteCheckOff || this.agents.get(agentId)?.config.deleteCheckOff) return;
+    this.noteDeleteCheckBackOn(agentId);
+  }
+
+  private noteDeleteCheckBackOn(agentId: string): void {
+    this.trackBackgroundTask(
+      this.appendTimelineItem(agentId, {
+        type: "notification",
+        level: "info",
+        message: DELETE_CHECK_BACK_ON,
+      }).then(
+        () => undefined,
+        (error: unknown) =>
+          this.logger.warn({ err: error, agentId }, "Could not note that the delete check is on"),
+      ),
     );
   }
 
@@ -14374,6 +14480,7 @@ export class AgentManager {
     if (currentMode !== effortUpdate.modeId) return false;
     live.config.modeId = currentMode;
     live.currentModeId = currentMode;
+    this.endDeleteCheckOffOutsideBypass(live, { byOwner: false });
     if (live.runtimeInfo) live.runtimeInfo = { ...live.runtimeInfo, modeId: currentMode };
     return true;
   }
@@ -17177,6 +17284,7 @@ export class AgentManager {
     agent.currentModeId = modeId;
     if (modeId != null) {
       agent.config.modeId = modeId;
+      this.endDeleteCheckOffOutsideBypass(agent, { byOwner: false });
     }
   }
 

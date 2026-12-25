@@ -159,7 +159,8 @@ const MODE_RULES: readonly ModeRule[] = [
     kind: "shield-alert",
     tone: "danger",
     fallbackLabel: "Full access",
-    shortLabel: () => "Full",
+    // The entry in delete-check.tsx, so a closed picker shows which Bypass is on.
+    shortLabel: (id) => (id.includes("deletecheckoff") ? "No delete check" : "Full"),
   },
   {
     tiers: ["planning", "info", "blue"],

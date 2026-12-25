@@ -1060,6 +1060,10 @@ export type ImportLiftHoldResult = Extract<
   SessionOutboundMessage,
   { type: "agent.import.lift_hold.response" }
 >["payload"];
+export type DeleteCheckSetResult = Extract<
+  SessionOutboundMessage,
+  { type: "agent.delete_check.set.response" }
+>["payload"];
 type FetchWorkspacesPayload = Extract<
   SessionOutboundMessage,
   { type: "fetch_workspaces_response" }
@@ -3740,6 +3744,35 @@ export class DaemonClient {
           ? msg.payload
           : null,
     });
+  }
+
+  supportsDeleteCheck(): boolean {
+    return this.lastServerInfoMessage?.features?.agentDeleteCheck === true;
+  }
+
+  /**
+   * The owner turns the delete check of Claude's Bypass mode off for one thread, having confirmed
+   * what that allows, or on again. Rejects when the host refuses.
+   */
+  async setAgentDeleteCheck(agentId: string, off: boolean): Promise<void> {
+    if (!this.supportsDeleteCheck()) throw new Error("Update the host to change this setting.");
+    const requestId = this.createRequestId();
+    const result = await this.sendRequest<DeleteCheckSetResult>({
+      requestId,
+      message: SessionInboundMessageSchema.parse({
+        type: "agent.delete_check.set.request",
+        requestId,
+        agentId,
+        off,
+        ...(off ? { acknowledged: true } : {}),
+      }),
+      options: { skipQueue: true },
+      select: (msg) =>
+        msg.type === "agent.delete_check.set.response" && msg.payload.requestId === requestId
+          ? msg.payload
+          : null,
+    });
+    if (!result.accepted) throw new Error(result.error ?? "The host refused this change.");
   }
 
   /** Asks a running batch to stop before its next conversation. False if the host has no such run. */

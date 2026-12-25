@@ -106,6 +106,7 @@ export async function createAgentSessionPort(session: AgentSession): Promise<Hos
         runtimeStopCheck: true,
         backgroundWorkList: typeof session.getBackgroundWork === "function",
         skillRefresh: session.refreshSkills !== undefined,
+        deleteCheck: session.setDeleteCheckOff !== undefined,
       },
     };
   }
@@ -224,6 +225,10 @@ export async function createAgentSessionPort(session: AgentSession): Promise<Hos
     async refreshSkills(call) {
       const refresh = requireMember(session.refreshSkills, call.method);
       await refresh.call(session, call.selection);
+      return null;
+    },
+    async setDeleteCheckOff(call) {
+      await requireMember(session.setDeleteCheckOff, call.method).call(session, call.mark);
       return null;
     },
     async streamHistory(call) {

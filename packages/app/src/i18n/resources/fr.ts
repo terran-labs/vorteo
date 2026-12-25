@@ -295,6 +295,24 @@ export const fr: TranslationResources = {
       searchPlaceholder: "Rechercher un mode…",
       selectWithValue: "Choisir le mode de l’agent ({{value}})",
     },
+    deleteCheck: {
+      bypass:
+        "Exécute les commandes sans demander. S’arrête encore devant les suppressions qui semblent risquées.",
+      label: "Bypass, sans contrôle des suppressions",
+      description:
+        "Exécute toutes les commandes sans demander, même celles qui suppriment des dossiers entiers ou votre dossier personnel.",
+      disconnected: "Cet hôte n’est pas connecté. Réessayez quand il le sera.",
+      confirm: {
+        title: "Désactiver le contrôle des suppressions ?",
+        risk: "Ce fil exécutera toutes les commandes sans demander. Cela comprend celles qui suppriment des dossiers entiers, y compris votre dossier personnel. Ce qu’elles suppriment peut être perdu pour toujours.",
+        questions:
+          "Les questions, les approbations de plans et les commandes que vous avez réglées pour toujours demander vous parviennent encore.",
+        scope: "Seul ce fil change. Les agents qu’il lance utilisent le mode Bypass ordinaire.",
+        until:
+          "Le contrôle reste désactivé, même après un redémarrage, jusqu’à ce que vous changiez le mode, le profil ou le fournisseur de ce fil.",
+        action: "Désactiver le contrôle",
+      },
+    },
     hints: {
       thinking: "Mode de réflexion",
       model: "Changer de modèle",
