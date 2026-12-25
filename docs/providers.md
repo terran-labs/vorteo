@@ -247,6 +247,17 @@ daemons can omit it. This check describes known model compatibility, not whether
 CLI matches its vendor's latest release. An unreadable version does not establish that a CLI is
 outdated. Providers with replacement model catalogs retain their existing discovery behavior.
 
+A separate check compares the installed CLI with its latest release and reports a newer one in
+the same field. It is optional, so it never holds an account back: a refresh waits at most one
+second for it, then publishes the account as ready and adds the notice when the answer arrives.
+A newer refresh discards that late answer. Until it arrives, an earlier notice is not shown.
+
+Every `--version` run has a time limit, five seconds unless the caller sets its own. At the limit
+the daemon kills the CLI and every process it started, because npm launchers and wrapper scripts
+run the real tool as their own child. The search for an installed CLI stops a silent one the same
+way after two seconds and still counts it as installed. Use `readVersionOutput` for new version
+checks; it applies the limit.
+
 ## Claude instructions across resumes
 
 Claude Code records a thread's system prompt and tool descriptions on the thread's first request

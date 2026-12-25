@@ -10,7 +10,7 @@ import pLimit, { type LimitFunction } from "p-limit";
 
 import { expandTilde } from "../../utils/path.js";
 import { withFreshExecutableProbes } from "../../executable-resolution/executable-resolution.js";
-import { withTimeout } from "../../utils/promise-timeout.js";
+import { settledWithin, withTimeout } from "../../utils/promise-timeout.js";
 import {
   filterSelectableAgentModels,
   type AgentClient,
@@ -67,6 +67,8 @@ import { providerFailureDetail } from "../gateway/gateway-provider.js";
 import type { GatewaySource } from "../gateway/gateway-source.js";
 
 const DEFAULT_REFRESH_TIMEOUT_MS = 120_000;
+/** How long a provider that is otherwise ready waits for the optional check for a newer CLI. */
+const CLI_UPDATE_GRACE_MS = 1_000;
 /** How soon a found sign-in's availability check that could not finish is tried again. */
 const AVAILABILITY_RETRY_MS = [60_000, 5 * 60_000, 15 * 60_000] as const;
 
@@ -282,6 +284,7 @@ export class ProviderSnapshotManager {
   private readonly targets = new Map<string, Target>();
   private readonly events = new EventEmitter();
   private destroyed = false;
+  private readonly cliUpdateChecks = new AbortController();
   private refreshTimeoutMs: number;
   private diagnosticTimeoutMs: number;
   private readonly logger: Logger;
@@ -882,6 +885,7 @@ export class ProviderSnapshotManager {
 
   async shutdown(): Promise<void> {
     this.destroyed = true;
+    this.cliUpdateChecks.abort();
     for (const state of this.generation.providerStates.values()) state.discoveryLimit.clearQueue();
     // Materialize a client per enabled provider so provider-owned resources
     // (background processes, sockets, etc.) get a chance to release even when
@@ -892,6 +896,7 @@ export class ProviderSnapshotManager {
 
   destroy(): void {
     this.destroyed = true;
+    this.cliUpdateChecks.abort();
     for (const state of this.generation.providerStates.values()) state.discoveryLimit.clearQueue();
     this.catalogs.clear();
     this.targets.clear();
@@ -1379,6 +1384,16 @@ export class ProviderSnapshotManager {
     const current = catalog;
     const isCurrent = (): boolean =>
       !this.destroyed && this.catalogs.get(key)?.get(provider) === current && current.load === load;
+    const show = (entry: ProviderSnapshotEntry): ProviderSnapshotRecord => {
+      const record = identifyEntry(structuredClone(entry));
+      current.result = record;
+      const boundTargets = [...this.targets].flatMap(([cwd, target]) =>
+        target.bindings.get(provider)?.key === key ? [cwd] : [],
+      );
+      this.publishTargets(boundTargets);
+      return record;
+    };
+    let shown: ProviderSnapshotRecord | undefined;
     const load = this.generation.providerStates
       .get(provider)!
       .discoveryLimit(() => {
@@ -1391,12 +1406,12 @@ export class ProviderSnapshotManager {
           client,
           publish: (entry) => {
             if (!isCurrent()) return false;
-            current.result = identifyEntry(structuredClone(entry));
-            const boundTargets = [...this.targets].flatMap(([cwd, target]) =>
-              target.bindings.get(provider)?.key === key ? [cwd] : [],
-            );
-            this.publishTargets(boundTargets);
+            shown = show(entry);
             return true;
+          },
+          // The load has ended by now, so only a result nothing has replaced may still change.
+          addCliUpdate: (cliUpdate) => {
+            if (shown && current.result === shown) shown = show({ ...shown.entry, cliUpdate });
           },
         });
       })
@@ -1414,6 +1429,7 @@ export class ProviderSnapshotManager {
     initial: ProviderSnapshotEntry;
     client: AgentClient;
     publish: (entry: ProviderSnapshotEntry) => boolean;
+    addCliUpdate: (cliUpdate: NonNullable<ProviderSnapshotEntry["cliUpdate"]>) => void;
   }): Promise<void> {
     const {
       catalogOptions,
@@ -1422,6 +1438,7 @@ export class ProviderSnapshotManager {
       initial: base,
       client,
       publish: setEntry,
+      addCliUpdate,
     } = options;
 
     const found = this.foundKind(provider);
@@ -1468,12 +1485,17 @@ export class ProviderSnapshotManager {
           "Provider catalog contains repeated model IDs; retaining the first definition",
         );
       }
-      const cliUpdate = await this.resolveHarnessUpdate(
+      // The account works without this answer, so a slow or hanging CLI may delay it only briefly.
+      const updateCheck = this.resolveHarnessUpdate(
         provider,
         definition.label,
         catalog.cliUpdate,
         catalogOptions.force,
-      );
+      ).catch((error: unknown) => {
+        this.logger.debug({ err: error, provider }, "Failed to check for a newer provider CLI");
+        return undefined;
+      });
+      const checked = await settledWithin(updateCheck, CLI_UPDATE_GRACE_MS);
       setEntry({
         ...base,
         defaultModeId:
@@ -1482,9 +1504,12 @@ export class ProviderSnapshotManager {
         enabled: true,
         models,
         modes: catalog.modes,
-        cliUpdate,
+        cliUpdate: checked?.value,
         fetchedAt: new Date().toISOString(),
       });
+      if (!checked) {
+        void updateCheck.then((cliUpdate) => cliUpdate && addCliUpdate(cliUpdate));
+      }
     } catch (error) {
       // Kept on a found sign-in too, so the grant's expiry rechecks it (resolveCatalog).
       const host = hostCredentialFields(error);
@@ -1541,6 +1566,7 @@ export class ProviderSnapshotManager {
       commandArgs,
       env,
       force,
+      signal: this.cliUpdateChecks.signal,
     });
   }
 
