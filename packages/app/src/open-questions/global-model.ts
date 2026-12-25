@@ -228,12 +228,12 @@ export function countOtherWaitingGlobalItems(
 
 /**
  * Something waiting for the owner that no thread asked as a question: the installation's update,
- * a System item, a tool approval. It stands in the same list as thread questions.
+ * a System item, a prompt, a tool approval. It stands in the same list as thread questions.
  */
 export interface StandaloneQuestionItem {
   /** Unique across the whole list and stable while the item lasts. */
   key: string;
-  kind: "update" | "system" | "approval";
+  kind: "update" | "system" | "prompt" | "approval";
   /** The item in one line, as its row and its thumbnail show it. */
   title: string;
   /** Something is broken: it leads the list and gives the count its warning tone. */
@@ -255,8 +255,8 @@ export type GlobalListItem =
  * all of them; nothing may be listed beside this list instead of in it.
  *
  * Order: faults first, then the installation's update and System decisions as given, then tool
- * approvals, since each is a thread stopped mid-work, then thread questions oldest first. What the
- * owner put off comes after all of that, in the same order.
+ * approvals, since each is a thread stopped mid-work, then thread questions oldest first, then
+ * prompts, which hold nothing up. What the owner put off comes after all of that, in the same order.
  */
 export function buildGlobalQuestionList(input: {
   questions: readonly GlobalOpenQuestion[];
@@ -268,7 +268,10 @@ export function buildGlobalQuestionList(input: {
     item,
   });
   const approvals = input.standalone.filter((item) => item.kind === "approval");
-  const others = input.standalone.filter((item) => item.kind !== "approval");
+  const prompts = input.standalone.filter((item) => item.kind === "prompt");
+  const others = input.standalone.filter(
+    (item) => item.kind !== "approval" && item.kind !== "prompt",
+  );
   const list = [
     ...others.filter((item) => item.fault).map(member),
     ...others.filter((item) => !item.fault).map(member),
@@ -276,6 +279,7 @@ export function buildGlobalQuestionList(input: {
     ...input.questions.map(
       (entry): GlobalListItem => ({ key: entry.key, source: "question", entry }),
     ),
+    ...prompts.map(member),
   ];
   return [
     ...list.filter((item) => !isPostponedMember(item)),
