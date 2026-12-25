@@ -1103,18 +1103,22 @@ test("a prompt waits behind every question and stays listed until its last sourc
   const questions = collectGlobalOpenQuestions(
     collectThreadQuestions([host("host", [{ ...lead, questions: [question("ask")] }] as never)]),
   );
-  const item = (key: string, kind: "prompt" | "approval") => ({
+  const item = (key: string, kind: "prompt" | "approval", fault = false) => ({
     key,
     kind,
     title: key,
-    fault: false,
+    fault,
     counts: true,
   });
   const list = buildGlobalQuestionList({
     questions,
-    standalone: [item("tidy", "prompt"), item("stopped", "approval")],
+    standalone: [
+      item("tidy", "prompt"),
+      item("stopped", "approval"),
+      item("broken", "prompt", true),
+    ],
   });
-  expect(list.map((member) => member.key)).toEqual(["stopped", "host:lead:ask", "tidy"]);
+  expect(list.map((member) => member.key)).toEqual(["broken", "stopped", "host:lead:ask", "tidy"]);
 
   // Settings shows the same prompt over the workspace sidebar, which stays mounted behind it.
   const dismissed: string[] = [];
@@ -1131,7 +1135,8 @@ test("a prompt waits behind every question and stays listed until its last sourc
   const closeSidebar = publishPromptRow(source("sidebar"));
   const closeSettings = publishPromptRow(source("settings"));
   expect(listedPromptRows().map((row) => row.line)).toEqual(["settings"]);
-  listedPromptRows()[0]?.onDismiss();
+  const [shown] = listedPromptRows();
+  if (shown && !shown.card) shown.onDismiss();
   expect(dismissed).toEqual(["sidebar", "settings"]);
   closeSettings();
   expect(listedPromptRows().map((row) => row.line)).toEqual(["sidebar"]);
