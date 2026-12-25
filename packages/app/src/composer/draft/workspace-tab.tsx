@@ -35,9 +35,10 @@ import { LaunchMessageEntrance } from "@/composer/draft/launch-transition";
 import { composerWorkspaceAttachment } from "@/composer/attachments/workspace";
 import { useAgentInputDraft } from "@/composer/draft/input-draft";
 import type { CreateAgentInitialValues } from "@/hooks/use-agent-form-state";
-import { useDraftAgentCreateFlow, type DraftCreateAttempt } from "@/composer/draft/create-flow";
-import type { MessagePayload } from "@/composer/types";
-import { useSubmitWhenReady } from "@/composer/draft/submit-when-ready";
+import type { DraftCreateAttempt } from "@/composer/draft/create-flow";
+import { useHeldDraftCreateFlow } from "@/composer/draft/held-create-flow";
+import { useDaemonConfig } from "@/hooks/use-daemon-config";
+import type { TaskEnvironmentState } from "@/task-environments/model";
 import { useLastUsedProfile } from "@/create-agent-preferences/last-used-profile";
 import { useLibraryStartState } from "@/execution-installation/library-start";
 import { resolveTurnPresentation, TURN_LIVENESS_IDLE } from "@/timeline/turn-liveness";
@@ -55,6 +56,7 @@ import type { WorkspaceFileOpenRequest } from "@/workspace/file-open";
 import { shouldAutoFocusWorkspaceDraftComposer } from "@/screens/workspace/workspace-draft-pane-focus";
 import {
   shouldAllowEmptyDraftText,
+  validateAttachmentsForEnvironment,
   validateDraftSubmission,
 } from "@/composer/draft/workspace-tab-core";
 import type { AgentCapabilityFlags } from "@getpaseo/protocol/agent-types";
@@ -396,25 +398,37 @@ function resolveImportPillPress(
   return onOpenImportSheet ?? null;
 }
 
-function useSubmitWhenModelsLoad(input: {
+/** Whether a message must wait for the models, and what it would start with once it can go. */
+function useModelsReadiness(input: {
   isConnected: boolean;
+  environment: TaskEnvironmentState;
   composerState: NonNullable<ReturnType<typeof useAgentInputDraft>["composerState"]>;
-  selectionKey: string;
-  submit: (message: MessagePayload) => Promise<void>;
 }) {
-  const { isConnected, composerState, selectionKey, submit } = input;
+  const { isConnected, environment, composerState } = input;
   const { isLoading: lastUsedLoading } = useLastUsedProfile();
   const { isLoading: libraryLoading } = useLibraryStartState();
-  const { isModelLoading, providerDefinitions, selectedProfileId, selectedProvider } =
-    composerState;
-  const loading = isModelLoading || lastUsedLoading || libraryLoading;
+  // Saved profiles come with the Host's settings; without them no default profile can apply.
+  const { config } = useDaemonConfig(environment.serverId);
+  const { isModelLoading, providerDefinitions, selectedProvider } = composerState;
+  const loading =
+    isModelLoading ||
+    lastUsedLoading ||
+    libraryLoading ||
+    config === null ||
+    environment.status === "resolving";
   const hasChoice = selectedProvider !== null || providerDefinitions.length === 0;
-  return useSubmitWhenReady({
+  return {
     mustWait: isConnected && isModelLoading,
     ready: !isConnected || (!loading && hasChoice),
-    selectionKey: `${selectionKey}|${selectedProfileId ?? ""}`,
-    submit,
-  });
+    selectionKey: [
+      environment.status,
+      environment.serverId,
+      environment.directory,
+      selectedProvider,
+      composerState.effectiveModelId,
+      composerState.selectedProfileId,
+    ].join("|"),
+  };
 }
 
 function DraftFormNotice(props: { isWaitingForModels: boolean; error: string }) {
@@ -569,13 +583,11 @@ export function WorkspaceDraftAgentTab({
   );
 
   const reportActionError = useReportActionError();
-  const formInputsKey = [
-    environment.state.status,
-    executionServerId,
-    composerState.selectedProvider,
-    composerState.effectiveModelId,
-    draftInput.attachments.length,
-  ].join("|");
+  const modelsReadiness = useModelsReadiness({
+    isConnected,
+    environment: environment.state,
+    composerState,
+  });
   const {
     formErrorMessage,
     isSubmitting,
@@ -584,10 +596,14 @@ export function WorkspaceDraftAgentTab({
     draftAgent,
     handleCreateFromInput,
     continueCreateFromAttempt,
-  } = useDraftAgentCreateFlow<Agent, AgentSnapshotPayload>({
+    submitWhenReady,
+    isWaiting: isWaitingForModels,
+  } = useHeldDraftCreateFlow<Agent, AgentSnapshotPayload>({
+    ...modelsReadiness,
+    workingDir: composerState.workingDir,
+    attachmentCount: draftInput.attachments.length,
     draftId,
     getPendingServerId: () => serverId,
-    formInputsKey,
     initialAttempt: initialCreateAttempt,
     allowEmptyText: allowsEmptyAutoSubmit,
     validateBeforeSubmit: ({ text, attachments }) => {
@@ -597,14 +613,11 @@ export function WorkspaceDraftAgentTab({
       });
       if (environment.state.status !== "ready")
         return "Choose the thread folder in the selected environment before starting.";
-      if (
-        executionServerId !== serverId &&
-        draftInput.attachments.some(
-          (attachment) =>
-            attachment.kind === "plugin_resource" || attachment.kind === "workspace_file",
-        )
-      )
-        return "Thread file references and plugin attachments belong to the original environment. Remove those attachments or switch back before starting. Images and uploaded files can transfer.";
+      const attachmentError = validateAttachmentsForEnvironment({
+        attachments,
+        leavesEnvironment: executionServerId !== serverId,
+      });
+      if (attachmentError) return attachmentError;
       return validateDraftSubmission({
         text,
         allowsEmptyAutoSubmit: allowsEmptyDraftText,
@@ -682,12 +695,6 @@ export function WorkspaceDraftAgentTab({
         workspaceId: result.workspaceId ?? workspaceId,
       });
     },
-  });
-  const { submitWhenReady, isWaiting: isWaitingForModels } = useSubmitWhenModelsLoad({
-    isConnected,
-    composerState,
-    selectionKey: formInputsKey,
-    submit: handleCreateFromInput,
   });
   const turnPresentation = useMemo(
     () => resolveTurnPresentation(TURN_LIVENESS_IDLE, pendingMessageSubmissions.length > 0),

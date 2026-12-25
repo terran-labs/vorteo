@@ -43,7 +43,7 @@ describe("useSubmitWhenReady", () => {
       second = outcome(result.current.submitWhenReady("hello"));
     });
     expect(await second).not.toBe("sent");
-    expect(result.current.isWaiting).toBe(true);
+    expect(result.current.held).toBe("hello");
 
     rerender({ loading: false, model: "account-default" });
     await settle(SUBMIT_SETTLE_MS - 1);
@@ -55,7 +55,7 @@ describe("useSubmitWhenReady", () => {
     expect(await first).toBe("sent");
     await settle(SUBMIT_READY_TIMEOUT_MS);
     expect(sent).toEqual(["hello on profile-model"]);
-    expect(result.current.isWaiting).toBe(false);
+    expect(result.current.held).toBeNull();
   });
 
   it("gives up with the usual reason when the models never load", async () => {
@@ -67,7 +67,7 @@ describe("useSubmitWhenReady", () => {
     await settle(SUBMIT_READY_TIMEOUT_MS);
     expect(await attempt).toBe("Model defaults are still loading");
     expect(sent).toEqual([]);
-    expect(result.current.isWaiting).toBe(false);
+    expect(result.current.held).toBeNull();
   });
 
   it("fails a held prompt when its draft closes, so the text is put back", async () => {

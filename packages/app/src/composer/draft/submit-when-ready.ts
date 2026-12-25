@@ -83,5 +83,5 @@ export function useSubmitWhenReady<TInput>({
     [mustWait, submit],
   );
 
-  return { submitWhenReady, isWaiting: held !== null };
+  return { submitWhenReady, held: held?.input ?? null };
 }
