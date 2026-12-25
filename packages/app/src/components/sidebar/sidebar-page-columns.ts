@@ -53,6 +53,34 @@ export function sidebarPageCountsFit({ width, inset, fontSize, titles }: PageLin
 }
 
 /**
+ * Chrome for a collapsed Questions tile: left inset + icon + tight gap (28px at `inset: 2`) plus
+ * the two full-height inline buttons with zero wasted right padding (`paddingRight: 0`).
+ */
+const QUESTIONS_CELL_CHROME = 28;
+const QUESTIONS_ACTIONS_DESKTOP = 40;
+const QUESTIONS_ACTIONS_TOUCH = 88;
+
+/**
+ * Whether a collapsed Questions cell fits its title and both inline buttons inside one column of
+ * `columns`. When false, Questions takes a full row in the grid so its title is never clipped.
+ */
+export function sidebarQuestionsFitsCell(input: {
+  width: number;
+  inset: number;
+  fontSize: number;
+  columns: 1 | 2 | 3;
+  touch: boolean;
+  title: string;
+}): boolean {
+  if (input.columns <= 1 || !Number.isFinite(input.width)) return false;
+  const room = input.width - 2 * input.inset;
+  const cellWidth = (room - (input.columns - 1) * SIDEBAR_PAGE_GUTTER) / input.columns;
+  const titleWidth = longestTitle([input.title]) * input.fontSize;
+  const actionsWidth = input.touch ? QUESTIONS_ACTIONS_TOUCH : QUESTIONS_ACTIONS_DESKTOP;
+  return QUESTIONS_CELL_CHROME + titleWidth + actionsWidth <= cellWidth;
+}
+
+/**
  * How many columns the page links stand in: as many, up to three, as leave every title whole.
  * Every link's title decides, shown or not, and counts and states sit on the icons, so nothing
  * moves when a build starts or a Factory appears. An unmeasured sidebar keeps the list.

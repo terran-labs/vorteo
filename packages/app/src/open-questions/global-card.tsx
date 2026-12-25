@@ -4,10 +4,14 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { Text, View, type GestureResponderEvent } from "react-native";
 import { useVortonTouch } from "@/vorton-touch";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import { useIsDockedChrome } from "@/appearance/shape";
 import { TaskCardIcon } from "@/agent-stream/task-card-icon";
 import { OwnerUnlockDialog } from "@/components/settings/owner-lock";
-import { GlobalCard } from "@/components/sidebar/global-card-shell";
-import { useSidebarActionSize } from "@/components/sidebar/use-sidebar-action-size";
+import {
+  GlobalCard,
+  QUESTIONS_DISCRETE_HOVER_GROUP,
+  questionsDefaultExpandHoverStyle,
+} from "@/components/sidebar/global-card-shell";
 import { Button } from "@/components/ui/button";
 import { FadeText } from "@/components/ui/fade-text";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
@@ -25,7 +29,8 @@ import { SUPPORTING_CARD_DEFAULTS } from "@/stores/panel-store/state";
 import { ThreadProjectBadge } from "@/projects/thread-project-badge";
 import { useSessionStore } from "@/stores/session-store";
 import { ArtifactLinkProvider } from "@/previews/inline-artifact";
-import { filledHoverStyle, hoverStyle } from "@/styles/hover";
+import { filledHoverStyle, hoverGroup, hoverStyle } from "@/styles/hover";
+import { LIST_ROW_HEIGHT, LIST_ROW_TOUCH_HEIGHT } from "@/styles/list-row-metrics";
 import type { Theme } from "@/styles/theme";
 import { navigateToAgent } from "@/utils/navigate-to-agent";
 import { onOneLine } from "@/utils/one-line";
@@ -62,7 +67,9 @@ import {
   setQuestionPostponed,
   toggleItemPostponed,
   useForgetGonePostponed,
+  useToggleQuestionPostponed,
 } from "./postpone";
+import { isPostponed } from "./model";
 import { isKeptPostponed, isPostponedRequest, usePostponedStore } from "./postponed-store";
 import {
   PostponableRow,
@@ -96,7 +103,10 @@ function SidebarNextQuestionPill({ target, onPress }: { target: NextTarget; onPr
     [onPress],
   );
   const { label } = target;
-  const pillStyle = useMemo(() => [styles.nextQuestionPill, styles.nextQuestionPillHoverable], []);
+  const pillStyle = useMemo(
+    () => [styles.nextQuestionPill, styles.nextQuestionPillHoverable, styles.discreteActionGroup],
+    [],
+  );
   return (
     <Tooltip enabledOnDesktop enabledOnMobile={false}>
       <TooltipTrigger asChild>
@@ -124,9 +134,9 @@ function SidebarNextQuestionPill({ target, onPress }: { target: NextTarget; onPr
   );
 }
 
-/** Compact sidebar-row icon action matching the New Workspace / Focus buttons above. */
+/** Full-height sidebar-row icon action for opening all questions in focus view. */
 function SidebarExpandQuestionsButton({ onPress }: { onPress: () => void }) {
-  const actionSize = useSidebarActionSize();
+  const touch = useVortonTouch();
   const handlePress = useCallback(
     (event: GestureResponderEvent) => {
       event.stopPropagation?.();
@@ -135,8 +145,12 @@ function SidebarExpandQuestionsButton({ onPress }: { onPress: () => void }) {
     [onPress],
   );
   const buttonStyle = useMemo(
-    () => [styles.expandActionButton, actionSize, styles.expandActionButtonHoverable],
-    [actionSize],
+    () => [
+      styles.expandActionButton,
+      touch ? styles.expandActionButtonTouch : styles.expandActionButtonDesktop,
+      styles.expandActionButtonHoverable,
+    ],
+    [touch],
   );
   return (
     <Tooltip enabledOnDesktop enabledOnMobile={false}>
@@ -265,6 +279,18 @@ function ModalQuestionContext({
     },
     [onBeforeNavigate, thread.agentId, thread.serverId],
   );
+  const togglePostponed = useToggleQuestionPostponed(thread.serverId, thread.agentId, question);
+  const postponeButton = useMemo(
+    () => (
+      <PostponeButton
+        postponed={isPostponed(question)}
+        onPress={togglePostponed}
+        size="md"
+        testID={`modal-open-question-postpone-${question.id}`}
+      />
+    ),
+    [question, togglePostponed],
+  );
   return (
     <QuestionContext
       question={question}
@@ -272,6 +298,7 @@ function ModalQuestionContext({
       origin={origin}
       thread={thread}
       onOpen={openInThread}
+      postpone={postponeButton}
     />
   );
 }
@@ -584,6 +611,7 @@ function useGlobalQuestionList(
               onBeforeNavigate={beforeNavigate}
             />
           ),
+          contextIncludesPostpone: true,
           searchContext: `${thread.threadTitle} ${origin}`,
           railSubtitle: [thread.threadTitle, thread.projectLabel].filter(Boolean).join(" · "),
         };
@@ -721,6 +749,7 @@ export function GlobalOpenQuestionsCard({ onBeforeNavigate }: { onBeforeNavigate
     openModalAt,
   );
   const isCompact = useIsCompactFormFactor();
+  const docked = useIsDockedChrome();
   const globalExpanded = usePanelStore(
     (state) =>
       state.supportingCardExpanded.globalQuestions ?? SUPPORTING_CARD_DEFAULTS.globalQuestions,
@@ -738,15 +767,26 @@ export function GlobalOpenQuestionsCard({ onBeforeNavigate }: { onBeforeNavigate
   const active = list.filter((member) => !isPostponedMember(member));
   const putOff = list.filter(isPostponedMember);
   const openNext = next?.open;
-  const headerActions = useMemo(
+  // Standard themes omit the Next pill so the Questions row stays clean; Strata (docked) keeps it.
+  const fullRowActions = useMemo(
     () => (
       <>
         <PostponedCount count={postponed} />
-        {next && openNext ? <SidebarNextQuestionPill target={next} onPress={openNext} /> : null}
+        {docked && next && openNext ? (
+          <SidebarNextQuestionPill target={next} onPress={openNext} />
+        ) : null}
+      </>
+    ),
+    [docked, next, openNext, postponed],
+  );
+  const headerActions = useMemo(
+    () => (
+      <>
+        {fullRowActions}
         {hasMembers ? <SidebarExpandQuestionsButton onPress={openModal} /> : null}
       </>
     ),
-    [hasMembers, next, openNext, openModal, postponed],
+    [fullRowActions, hasMembers, openModal],
   );
   // The last item leaving takes the full view with it; without this it would open again by itself
   // when something else is asked.
@@ -764,6 +804,10 @@ export function GlobalOpenQuestionsCard({ onBeforeNavigate }: { onBeforeNavigate
         countLabel={questionsCountLabel(count, active)}
         countTone={fault ? "attention" : undefined}
         actions={headerActions}
+        onRowPress={openModal}
+        gridStackable
+        gridState={fault ? "error" : null}
+        gridFullRowActions={fullRowActions}
         testID="global-open-questions-card"
       >
         {active.map((member) => (
@@ -1139,7 +1183,10 @@ function GlobalQuestionRow({
     ],
     [touch],
   );
-  const pillStyle = useMemo(() => [styles.nextQuestionPill, styles.nextQuestionPillHoverable], []);
+  const pillStyle = useMemo(
+    () => [styles.nextQuestionPill, styles.nextQuestionPillHoverable, styles.discreteActionGroup],
+    [],
+  );
   return (
     // The row and its pill are siblings, so one button never sits inside another.
     <View style={rowStyle} testID={`global-open-question-row-${question.id}`}>
@@ -1189,6 +1236,7 @@ function QuestionContext({
   origin,
   thread,
   onOpen,
+  postpone,
 }: {
   question: AgentQuestion;
   threadTitle: string;
@@ -1196,10 +1244,13 @@ function QuestionContext({
   /** The thread that asked, where its Project's badge stands before the origin. */
   thread: ThreadQuestions;
   onOpen: (question: AgentQuestion) => void;
+  /** Optional Postpone / Bring back button rendered directly to the left of Open. */
+  postpone?: ReactNode;
 }) {
+  const isCompact = useIsCompactFormFactor();
   const open = useCallback(() => onOpen(question), [onOpen, question]);
   return (
-    <View style={styles.origin}>
+    <View style={isCompact ? styles.originCompact : styles.origin}>
       <View style={styles.originText}>
         <FadeText selectable={isNative || undefined} style={styles.thread}>
           {threadTitle}
@@ -1217,16 +1268,19 @@ function QuestionContext({
           </View>
         ) : null}
       </View>
-      <Button
-        variant="ghost"
-        size="md"
-        leftIcon={ArrowUpRight}
-        onPress={open}
-        accessibilityLabel={`Open this question in ${threadTitle}`}
-        testID={`global-open-question-open-${question.id}`}
-      >
-        Open
-      </Button>
+      <View style={[styles.originActions, isCompact && styles.originActionsCompact]}>
+        {postpone}
+        <Button
+          variant="ghost"
+          size="md"
+          leftIcon={ArrowUpRight}
+          onPress={open}
+          accessibilityLabel={`Open this question in ${threadTitle}`}
+          testID={`global-open-question-open-${question.id}`}
+        >
+          Open
+        </Button>
+      </View>
     </View>
   );
 }
@@ -1252,8 +1306,18 @@ const styles = StyleSheet.create((theme) => ({
     fontSize: 11,
     fontWeight: theme.fontWeight.medium,
   },
-  origin: { flexDirection: "row", alignItems: "center", gap: theme.spacing[1] },
+  origin: { flexDirection: "row", alignItems: "center", gap: theme.spacing[2] },
+  originCompact: { flexDirection: "column", alignItems: "stretch", gap: theme.spacing[1.5] },
   originText: { flex: 1, minWidth: 0 },
+  originActions: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[1],
+    flexShrink: 0,
+  },
+  originActionsCompact: {
+    justifyContent: "flex-end",
+  },
   thread: {
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.base,
@@ -1296,17 +1360,14 @@ const styles = StyleSheet.create((theme) => ({
   promptCardText: { color: theme.colors.foreground, fontSize: theme.fontSize.base },
   promptCardActions: { flexDirection: "row", alignItems: "center", gap: theme.spacing[2] },
   // Matches `projectIconActionButton` in sidebar-workspace-list.tsx (24x24 desktop, 44x44 touch).
+  discreteActionGroup: hoverGroup(QUESTIONS_DISCRETE_HOVER_GROUP),
   expandActionButton: {
     borderRadius: theme.borderRadius.md,
     alignItems: "center",
     justifyContent: "center",
     flexShrink: 0,
   },
-  expandActionButtonHoverable: hoverStyle(
-    {
-      backgroundColor: theme.colors.hoverFill,
-      color: theme.colors.foreground,
-    },
-    { color: theme.colors.foregroundMuted },
-  ),
+  expandActionButtonDesktop: { width: 32, height: LIST_ROW_HEIGHT },
+  expandActionButtonTouch: { width: 44, height: LIST_ROW_TOUCH_HEIGHT },
+  expandActionButtonHoverable: questionsDefaultExpandHoverStyle(theme),
 }));

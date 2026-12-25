@@ -16,9 +16,7 @@ export interface SidebarScrollableTarget {
 interface SidebarScrollTopState {
   scrolled: boolean;
   scrollToTop: (() => void) | null;
-  /** Brings the threads heading to the top; null where nothing offers it. */
-  scrollToThreads: (() => void) | null;
-  /** True once the list has scrolled past its top block of page rows and global sections. */
+  /** True once the list has scrolled past its top block of page rows, global sections and Threads heading. */
   pastTopBlock: boolean;
   setScrolled: (scrolled: boolean) => void;
   setScrollToTop: (fn: (() => void) | null) => void;
@@ -40,6 +38,25 @@ export function reportSidebarTopBlockEnd(end: number): void {
   syncPastTopBlock();
 }
 
+/** Reads the top block's live layout boundary from a cached DOM node (used on mount and resize). */
+export function syncSidebarTopBlockFromElement(panel: HTMLElement | null): void {
+  if (!panel || !panel.isConnected) return;
+  topBlock.end = Math.max(0, panel.offsetTop + panel.offsetHeight);
+  syncPastTopBlock();
+}
+
+/** Fast scroll-offset update without any DOM measurement; falls back to measuring only if end was 0. */
+export function reportSidebarScrollOffsetFromNode(
+  scroller: HTMLElement,
+  panel: HTMLElement | null,
+): void {
+  if (topBlock.end === 0 && panel?.isConnected) {
+    topBlock.end = Math.max(0, panel.offsetTop + panel.offsetHeight);
+  }
+  topBlock.offset = scroller.scrollTop;
+  syncPastTopBlock();
+}
+
 function reportSidebarScrollOffset(offset: number): void {
   topBlock.offset = offset;
   syncPastTopBlock();
@@ -52,7 +69,6 @@ function reportSidebarScrollOffset(offset: number): void {
 export const useSidebarScrollTop = create<SidebarScrollTopState>((set) => ({
   scrolled: false,
   scrollToTop: null,
-  scrollToThreads: null,
   pastTopBlock: false,
   setScrolled: (scrolled) => set((state) => (state.scrolled === scrolled ? state : { scrolled })),
   setScrollToTop: (scrollToTop) =>
