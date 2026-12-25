@@ -3,7 +3,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import AsyncStorage from "@/storage/app-storage";
 import type { SavedGraph } from "../model/engine";
 import { flowStoreFor, readFlowDraft } from "../model/flow-store";
@@ -25,6 +25,22 @@ async function changedFlow(id: string) {
   });
   act(() => page.result.current.change({ ...saved, name: "Mine" }));
   return { page, saved, store, stored: () => readFlowDraft("host", id) };
+}
+
+afterEach(() => vi.restoreAllMocks());
+
+/** Holds the next write to the device back until `open` is called. */
+function holdNextWrite() {
+  const write = AsyncStorage.setItem.bind(AsyncStorage);
+  let open = () => undefined as void;
+  const gate = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  const held = vi.spyOn(AsyncStorage, "setItem").mockImplementationOnce(async (key, value) => {
+    await gate;
+    await write(key, value);
+  });
+  return { held, open: () => open() };
 }
 
 describe("leaving the page just after a change and a Save", () => {
@@ -52,15 +68,7 @@ describe("leaving the page just after a change and a Save", () => {
 
   it("keeps what was typed while the Save was still on its way", async () => {
     const { page, saved, store, stored } = await changedFlow("later");
-    const write = AsyncStorage.setItem.bind(AsyncStorage);
-    let open = () => undefined as void;
-    const gate = new Promise<void>((resolve) => {
-      open = resolve;
-    });
-    vi.spyOn(AsyncStorage, "setItem").mockImplementationOnce(async (key, value) => {
-      await gate;
-      await write(key, value);
-    });
+    const { open } = holdNextWrite();
     const save = page.result.current.save();
     act(() => page.result.current.change({ ...saved, name: "Mine, newer" }));
     page.unmount();
@@ -69,6 +77,30 @@ describe("leaving the page just after a change and a Save", () => {
     expect(await store.versions("later")).toEqual([1, 2]);
     // A draft of the version just saved, so nothing says that somebody else saved meanwhile.
     expect(await stored()).toMatchObject({ basedOn: 2, graph: { name: "Mine, newer" } });
+  });
+
+  it("keeps an Undo to what was stored before, made while the Save was on its way", async () => {
+    const { page, stored } = await changedFlow("undone");
+    const { open } = holdNextWrite();
+    const save = page.result.current.save();
+    act(() => page.result.current.undo());
+    page.unmount();
+    open();
+    expect(await save).toMatchObject({ kind: "saved", graph: { version: 2, name: "Mine" } });
+    expect(await stored()).toMatchObject({ basedOn: 2, graph: { name: "Saved" } });
+  });
+
+  it("keeps an Undo made while the change before it was being stored", async () => {
+    const { page, stored } = await changedFlow("rewritten");
+    const { held, open } = holdNextWrite();
+    await vi.waitFor(() => expect(held).toHaveBeenCalled());
+    act(() => page.result.current.undo());
+    page.unmount();
+    open();
+    // Every write takes a few turns at most. Back at the saved version, no draft is left.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(held).toHaveBeenCalledTimes(1);
+    expect(await stored()).toBeNull();
   });
 
   it("leaves no draft behind when the Save succeeds after the page is gone", async () => {

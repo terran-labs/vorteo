@@ -71,13 +71,7 @@ export function useFlowEditor(serverId: string, open: OpenFlow, graph: SavedGrap
   const [state, setState] = useState(() => openState(open, graph));
   const { history, basedOn, saved } = state;
   const current = history.graph;
-  const changed = useMemo(
-    () =>
-      !saved ||
-      JSON.stringify(saved.items) !== JSON.stringify(current.items) ||
-      differs(saved, current),
-    [current, saved],
-  );
+  const changed = useMemo(() => !saved || differs(saved, current), [current, saved]);
 
   const {
     elsewhere,
@@ -86,30 +80,41 @@ export function useFlowEditor(serverId: string, open: OpenFlow, graph: SavedGrap
     settle,
   } = useStoredDraft(serverId, open.draft, current);
   /** The change the delay still holds. Only a write of it, or a save that took it, ends it. */
-  const pending = useRef<{ graph: SavedGraph; write(): void } | null>(null);
-  /** What the device holds: the flow as it was opened, saved or last stored. */
-  const kept = useRef<FlowDraft>({ basedOn, graph: current });
-  /** The last change that went to the device, stored or still on its way there. */
-  const sent = useRef<FlowDraft | null>(null);
-  const keep = useCallback(async () => {
-    const draft = { basedOn, graph: current };
-    sent.current = draft;
-    if (await writeDraft(changed ? draft : null)) kept.current = draft;
-  }, [basedOn, changed, current, writeDraft]);
+  const pending = useRef<(() => void) | null>(null);
+  /** What is on screen, or was when the page was left. */
+  const latest = useRef(current);
+  useEffect(() => {
+    latest.current = current;
+  }, [current]);
+  /** What the device holds, or will once the last write is through. Null when a write failed. */
+  const kept = useRef<FlowDraft | null>({ basedOn, graph: current });
+  const send = useCallback(
+    async (next: FlowDraft, isDraft: boolean) => {
+      // Known before it is written, or an Undo to what was held until now would not be stored.
+      kept.current = next;
+      const written = await writeDraft(isDraft ? next : null);
+      if (!written && kept.current === next) kept.current = null;
+    },
+    [writeDraft],
+  );
+  const keep = useCallback(
+    () => send({ basedOn, graph: current }, changed),
+    [basedOn, changed, current, send],
+  );
   useEffect(() => {
     pending.current = null;
-    if (kept.current.graph === current && kept.current.basedOn === basedOn) return undefined;
+    if (kept.current?.graph === current && kept.current.basedOn === basedOn) return undefined;
     const write = () => {
-      if (pending.current?.write !== write) return;
+      if (pending.current !== write) return;
       pending.current = null;
       void keep();
     };
-    pending.current = { graph: current, write };
+    pending.current = write;
     const timer = setTimeout(write, DRAFT_DELAY_MS);
     return () => clearTimeout(timer);
   }, [basedOn, current, keep]);
   // Leaving the page writes what the delay still holds.
-  useEffect(() => () => pending.current?.write(), []);
+  useEffect(() => () => pending.current?.(), []);
 
   const select = useCallback(
     (path: FlowPath | null) => setState((before) => ({ ...before, selected: path })),
@@ -153,20 +158,18 @@ export function useFlowEditor(serverId: string, open: OpenFlow, graph: SavedGrap
     [],
   );
   const save = useCallback(async () => {
-    const sentBefore = sent.current;
     // A save can be refused or fail, so until it is done the delayed draft stays on its way.
     const result = await store.save(current, basedOn);
     if (result.kind === "saved") {
-      // It would land after the write that clears the draft. A change made meanwhile still counts.
-      if (pending.current?.graph === current) pending.current = null;
       const { version } = result.graph;
-      const later = sent.current === sentBefore ? null : sent.current;
-      // One sent while saving, as when the page was left, is now a draft of the new version.
-      const draft =
-        later && later.graph !== current ? { basedOn: version, graph: later.graph } : null;
-      if (await writeDraft(draft)) {
-        kept.current = draft ?? { basedOn: version, graph: result.graph };
-      }
+      // What was typed or undone while saving is now a draft of the new version. It is stored from
+      // the screen, since an Undo to what the device held already is not on its way there.
+      const later = latest.current;
+      const isDraft = later !== current && differs(result.graph, later);
+      // The delayed draft is part of that, and would otherwise land after it.
+      pending.current = null;
+      const settled = send({ basedOn: version, graph: isDraft ? later : result.graph }, isDraft);
+      // At once, so that a change made during that write counts from the new version too.
       setState((before) => ({
         ...before,
         // What was typed while saving stays; it is then a draft of the new version.
@@ -177,10 +180,11 @@ export function useFlowEditor(serverId: string, open: OpenFlow, graph: SavedGrap
         basedOn: version,
         saved: result.graph,
       }));
+      await settled;
       refresh();
     }
     return result;
-  }, [basedOn, current, refresh, store, writeDraft]);
+  }, [basedOn, current, refresh, send, store]);
   const takeOther = useCallback(() => {
     if (!elsewhere) return;
     settle();
@@ -213,9 +217,10 @@ export function useFlowEditor(serverId: string, open: OpenFlow, graph: SavedGrap
   };
 }
 
-/** Everything but the version number, which a save sets, and the items. */
+/** Everything but the version number, which a save sets. */
 function differs(a: SavedGraph, b: SavedGraph): boolean {
   return (
+    JSON.stringify(a.items) !== JSON.stringify(b.items) ||
     a.name !== b.name ||
     a.changesFiles !== b.changesFiles ||
     a.spendingLimitTokens !== b.spendingLimitTokens
