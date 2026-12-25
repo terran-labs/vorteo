@@ -12980,12 +12980,12 @@ export class AgentManager {
   }
 
   /**
-   * Whether the thread's queue still holds something Vorteo wrote, such as another thread's
-   * message saved at an account floor. A paused queue counts: its message has not gone out either.
+   * What Vorteo wrote into the thread's queue and has not sent, such as another thread's message
+   * saved at an account floor. A paused queue counts: its messages have not gone out either.
    */
-  async hasUnsentAutomaticMessage(agentId: string): Promise<boolean> {
+  async unsentAutomaticMessages(agentId: string): Promise<QueueItem[]> {
     const snapshot = await this.messageQueueControl?.read?.(agentId);
-    return (snapshot?.items ?? []).some(
+    return (snapshot?.items ?? []).filter(
       (item) =>
         isAutomaticQueueItem(item) &&
         (item.delivery.status === "queued" || item.delivery.status === "dispatching"),
