@@ -2015,6 +2015,11 @@ function turnOriginOf(options: AgentRunOptions | undefined): string {
   return "daemon";
 }
 
+/** One press of Stop, with the turn it was ending, if any. Compared by identity. */
+interface ManualStop {
+  readonly turnId: string | null;
+}
+
 export class AgentManager {
   private creatorWatchProbe?: (creatorAgentId: string, childAgentId: string) => boolean;
   private parentWatches?: ParentWatches;
@@ -3621,8 +3626,11 @@ export class AgentManager {
   private readonly holdProviderStart?: AgentManagerOptions["holdProviderStart"];
   private acceptingAgentRegistrations = true;
   private readonly stoppedRestartContinuations = new Set<string>();
-  /** The stored Stop mark as last requested, because saving it takes a moment. */
-  private readonly manualStopMarks = new Map<string, boolean>();
+  /**
+   * The stored Stop mark as last requested, because saving it takes a moment. Each Stop has its own
+   * object, so whatever ends one can tell that a newer Stop arrived meanwhile.
+   */
+  private readonly manualStopMarks = new Map<string, ManualStop | false>();
   private readonly releasedRestartContinuations = new Set<string>();
   private readonly ownedRestartContinuations = new Set<string>();
   private readonly restartContinuationCaptures = new Map<
@@ -4161,7 +4169,7 @@ export class AgentManager {
   private blockedWorkRecordEligible(record: StoredAgentRecord): boolean {
     return !(
       record.archivedAt ||
-      // A Stop holds until the thread's next turn or until its goal is resumed.
+      // A Stop holds until the thread's next message or until its goal is resumed.
       (this.manualStopMarks.get(record.id) ?? record.manuallyStoppedAt) ||
       // A held thread is never woken by the daemon; only the owner's own app starts its turns.
       record.config?.importHold ||
@@ -11341,6 +11349,7 @@ export class AgentManager {
       input.status === "active" || (input.objective !== undefined && input.status === undefined);
     if (this.isRestartDraining() && activates)
       throw new Error("Goal continuation is held until the installation restart finishes.");
+    const seenStop = this.manualStopMarks.get(agentId);
     const state = await this.withQueueGoalMutation(agentId, () =>
       setGoalWithQueueOwnership(
         input,
@@ -11348,9 +11357,8 @@ export class AgentManager {
         (next) => this.setAgentGoalUnlocked(agentId, next, options),
       ),
     );
-    // The provider starts a resumed goal's turns itself, so the stored Stop ends here. A Stop that
-    // lands meanwhile pauses the goal, which holds the daemon's turns by itself.
-    if (activates && state.status === "ready") this.saveManualStop(agentId, false);
+    // The provider starts a resumed goal's turns itself, so the stored Stop ends here.
+    if (activates && state.status === "ready") this.endStoredStop(agentId, seenStop);
     return state;
   }
 
@@ -15634,6 +15642,7 @@ export class AgentManager {
     options?: AgentSteerOptions,
     fallback: "replace" | "defer" = "replace",
   ): Promise<ActiveTurnSteerDispatchResult> {
+    const seenStop = this.manualStopMarks.get(agentId);
     // During a restart hold a message may still join a turn that is already running: that adds
     // no new work, and it lets a coordinator waiting on a child's reply finish its turn. Starting
     // or replacing a turn stays held.
@@ -15649,6 +15658,10 @@ export class AgentManager {
       this.assertAcceptingAgentRegistrations();
       return { status: "inactive" };
     }
+    // A Stop takes a moment to cancel its turn, and a message can still join that turn. Starting a
+    // foreground turn ends any older Stop, so one that is still set belongs to that turn.
+    const joinsLaterTurn =
+      agent.activeForegroundTurnId === null && !(seenStop && seenStop.turnId === expectedTurnId);
     // A refused steer would otherwise fall back to replacing the running turn.
     agent.session.assertPromptFits?.(prompt);
 
@@ -15678,6 +15691,9 @@ export class AgentManager {
         })
       : { status: "unavailable" as const };
     if (result.status === "accepted") {
+      // The provider can start a turn after a Stop. A message that joins it puts the thread to work
+      // again, so wakes and reviews may start it. Restart recovery still counts it as stopped.
+      if (joinsLaterTurn) this.endStoredStop(agentId, seenStop);
       return { status: "steered" };
     }
     if (result.status === "busy") {
@@ -16052,6 +16068,16 @@ export class AgentManager {
     this.saveManualStop(agentId, stopped);
   }
 
+  /** Lets a caller that waits for other work tell whether a newer Stop arrived meanwhile. */
+  currentManualStop(agentId: string): ManualStop | null {
+    return this.manualStopMarks.get(agentId) || null;
+  }
+
+  /** Ends the Stop that was in force when the caller began, never one that came after. */
+  private endStoredStop(agentId: string, seenStop: ManualStop | false | undefined): void {
+    if (this.manualStopMarks.get(agentId) === seenStop) this.saveManualStop(agentId, false);
+  }
+
   /** The stored mark outlives a restart. Saving it never delays the Stop or the next turn. */
   private saveManualStop(agentId: string, stopped: boolean): void {
     const registry = this.registry;
@@ -16061,7 +16087,9 @@ export class AgentManager {
       !registry?.getLoadedRecord(agentId)?.manuallyStoppedAt
     )
       return;
-    this.manualStopMarks.set(agentId, stopped);
+    const agent = this.agents.get(agentId);
+    const turnId = agent?.activeForegroundTurnId ?? agent?.activeTurnId ?? null;
+    this.manualStopMarks.set(agentId, stopped ? { turnId } : false);
     void registry
       ?.setManuallyStopped(agentId, stopped ? new Date(this.now()).toISOString() : null)
       .catch((error: unknown) => {

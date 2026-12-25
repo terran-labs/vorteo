@@ -2526,7 +2526,8 @@ test("steers a tracked autonomous turn without creating a replacement run", asyn
       return session;
     }
   })();
-  const manager = new AgentManager({ clients: { claude: client }, logger });
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const manager = new AgentManager({ clients: { claude: client }, registry: storage, logger });
   let agentId: string | null = null;
 
   try {
@@ -2534,6 +2535,9 @@ test("steers a tracked autonomous turn without creating a replacement run", asyn
       workspaceId: undefined,
     });
     agentId = agent.id;
+    const storedStop = async () => (await storage.get(agent.id))?.manuallyStoppedAt;
+    await manager.cancelAgentRun(agent.id, { reason: "manual" });
+    await expect.poll(storedStop).toBeDefined();
     session.pushEvent({ type: "turn_started", provider: "claude", turnId: "active-turn-0" });
     await vi.waitFor(() => expect(manager.getAgent(agent.id)?.activeTurnId).toBe("active-turn-0"));
 
@@ -2554,8 +2558,26 @@ test("steers a tracked autonomous turn without creating a replacement run", asyn
         clientMessageId: "autonomous-follow-up-client",
       }),
     );
+    // The provider started this turn after a Stop; the message puts the thread to work again.
+    await expect.poll(storedStop).toBeUndefined();
+
+    // A message can still join a turn while a Stop is ending it. That Stop stays.
+    const pausing = deferred<void>();
+    vi.spyOn(storage, "updateQueueGoalHold").mockImplementationOnce(() => pausing.promise);
+    const stopping = manager.cancelAgentRun(agent.id, { reason: "manual" });
+    const late = await startAgentRun(manager, agent.id, "too late", logger, {
+      activeTurnBehavior: "steer",
+      runOptions: { clientMessageId: "late-client" },
+    });
+    expect(late).toEqual({ disposition: "steered" });
+    pausing.resolve();
+    await stopping;
+    await storage.flush();
+    expect(session.interruptCount).toBe(1);
+    expect(await storedStop()).toBeDefined();
   } finally {
     if (agentId) await manager.closeAgent(agentId).catch(() => undefined);
+    await manager.flush();
     rmSync(workdir, { recursive: true, force: true });
   }
 });
@@ -26227,6 +26249,12 @@ test("automatic recovery preserves a manual stop marker while ordinary manual pr
     await f.manager.setAgentGoal(f.agent.id, { status: "active" });
     // It does end the stored Stop, which holds back wakes and reviews.
     await expect.poll(storedStop).toBeUndefined();
+    // A Stop that lands while a resume is still being saved is newer, so it stays.
+    const resuming = f.manager.setAgentGoal(f.agent.id, { status: "active" });
+    await f.manager.cancelAgentRun(f.agent.id, { reason: "manual" });
+    await resuming;
+    await f.storage.flush();
+    expect(await storedStop()).toBeDefined();
     expect(await f.manager.startRestartRecovery(f.agent.id, "Continue")).toBeNull();
     expect(f.session.nativeDispatches).toBe(0);
     f.session.supportsAutomaticRecoveryDispatch = false;
