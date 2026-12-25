@@ -5,6 +5,7 @@ import { parseHostWorkspaceRouteFromPathname } from "@/utils/host-routes";
 import {
   navigateToLastWorkspace,
   navigateToWorkspace,
+  openWorkspaceTabWithoutNavigating,
   parseActiveWorkspaceSelection,
   type NavigateToLastWorkspaceDeps,
   type NavigateToWorkspaceDeps,
@@ -211,6 +212,34 @@ describe("workspace navigation", () => {
     expect(navigations).toEqual(["/h/server-1/workspace/workspace-a"]);
     expect(deferredTabs).toHaveLength(1);
   });
+
+  // A terminal started from New thread kept running with no tab when the user moved on first.
+  it.each([
+    { hydrated: true, opened: 1, deferred: 0 },
+    { hydrated: false, opened: 0, deferred: 1 },
+  ])(
+    "opens a tab for a workspace the user has left without taking them there (layout hydrated: $hydrated)",
+    ({ hydrated, opened, deferred }) => {
+      const workspace = { id: "workspace-a" } as WorkspaceDescriptor;
+      const { deps, navigations, remembered, revealed, openedTabs, deferredTabs } = createFakeDeps({
+        getSessionWorkspaces: () => new Map([[workspace.id, workspace]]),
+        isWorkspaceLayoutHydrated: () => hydrated,
+      });
+
+      openWorkspaceTabWithoutNavigating(
+        {
+          serverId: "server-1",
+          workspaceId: "workspace-a",
+          target: { kind: "terminal", terminalId: "terminal-1" },
+        },
+        deps,
+      );
+
+      expect(openedTabs).toHaveLength(opened);
+      expect(deferredTabs).toHaveLength(deferred);
+      expect([navigations, remembered, revealed]).toEqual([[], [], []]);
+    },
+  );
 
   it("reads the active workspace from the current route", () => {
     const selection = parseActiveWorkspaceSelection({

@@ -36,6 +36,8 @@ interface AppearancePreviewProps {
   // themed styles (the while-typing path). Absent/empty fields fall back to the
   // theme value; an explicitly-empty family resolves to the default stack.
   overrides?: PreviewOverrides;
+  /** The active theme's text scale; draft sizes are shown at the size they will be saved as. */
+  fontScale: number;
 }
 
 function resolveFamilyOverride(value: string | undefined, fallback: string): string | undefined {
@@ -44,16 +46,18 @@ function resolveFamilyOverride(value: string | undefined, fallback: string): str
   return trimmed.length === 0 ? fallback : trimmed;
 }
 
-function resolveSizeOverride(value: number | undefined): number | undefined {
-  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+function resolveSizeOverride(value: number | undefined, fontScale: number): number | undefined {
+  return typeof value === "number" && Number.isFinite(value)
+    ? Math.round(value * fontScale)
+    : undefined;
 }
 
-function buildCodeOverride(overrides: PreviewOverrides | undefined): TextStyle {
+function buildCodeOverride(overrides: PreviewOverrides | undefined, fontScale: number): TextStyle {
   if (!overrides) return {};
   const style: TextStyle = {};
   const fontFamily = resolveFamilyOverride(overrides.monoFontFamily, DEFAULT_MONO_FONT_STACK);
   if (fontFamily !== undefined) style.fontFamily = fontFamily;
-  const fontSize = resolveSizeOverride(overrides.codeFontSize);
+  const fontSize = resolveSizeOverride(overrides.codeFontSize, fontScale);
   if (fontSize !== undefined) {
     style.fontSize = fontSize;
     // Mirror applyAppearance's code line-height coupling so a larger draft size
@@ -64,8 +68,11 @@ function buildCodeOverride(overrides: PreviewOverrides | undefined): TextStyle {
   return inlineUnistylesStyle(style);
 }
 
-function buildContentOverride(overrides: PreviewOverrides | undefined): TextStyle {
-  const fontSize = resolveSizeOverride(overrides?.contentFontSize);
+function buildContentOverride(
+  overrides: PreviewOverrides | undefined,
+  fontScale: number,
+): TextStyle {
+  const fontSize = resolveSizeOverride(overrides?.contentFontSize, fontScale);
   if (fontSize === undefined) return {};
   return inlineUnistylesStyle({ fontSize, lineHeight: Math.round(fontSize * 1.4) });
 }
@@ -141,11 +148,17 @@ function markerStyle(type: RowType) {
 // through StyleSheet.create((theme) => …) so it repaints when
 // UnistylesRuntime.updateTheme commits a setting; the optional `overrides` layer
 // inline styles for live-while-typing feedback on the code font.
-export function AppearancePreview({ overrides }: AppearancePreviewProps) {
+export function AppearancePreview({ overrides, fontScale }: AppearancePreviewProps) {
   const { t } = useTranslation();
   const rows = useMemo(() => buildUnifiedRows(), []);
-  const contentOverride = useMemo(() => buildContentOverride(overrides), [overrides]);
-  const codeOverride = useMemo(() => buildCodeOverride(overrides), [overrides]);
+  const contentOverride = useMemo(
+    () => buildContentOverride(overrides, fontScale),
+    [overrides, fontScale],
+  );
+  const codeOverride = useMemo(
+    () => buildCodeOverride(overrides, fontScale),
+    [overrides, fontScale],
+  );
   const contentStyle = useMemo(() => [styles.contentSample, contentOverride], [contentOverride]);
   const codeStyle = useMemo(() => [styles.codeLine, codeOverride], [codeOverride]);
   const addRowStyle = useMemo(() => [styles.row, styles.addRow], []);

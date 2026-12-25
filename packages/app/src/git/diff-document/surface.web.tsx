@@ -131,10 +131,10 @@ export function DiffSurface(props: DiffSurfaceProps) {
   const desiredTypography = useMemo<DiffTypography>(
     () => ({
       family,
-      size: props.displayPreferences.codeFontSize,
-      lineHeight: Math.round(props.displayPreferences.codeFontSize * 1.5),
+      size: props.codeFontSize,
+      lineHeight: Math.round(props.codeFontSize * 1.5),
     }),
-    [family, props.displayPreferences.codeFontSize],
+    [family, props.codeFontSize],
   );
   const typographyResource = useMemo(
     () =>
