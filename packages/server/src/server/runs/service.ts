@@ -24,6 +24,7 @@ import {
 } from "./graph/store.js";
 import {
   isPaused,
+  pausedMsBetween,
   plannedFileSchema,
   threadOfLink,
   whyTooManyPlannedFiles,
@@ -94,6 +95,8 @@ export interface RunFacts {
   schedule: RunClock["schedule"];
   /** Tells work that a timer led to when the run is paused. */
   whileGoing: RunClock["whileGoing"];
+  /** For how long the run has been paused since then, as its record says. */
+  pausedMs(runId: string, since: number): Promise<number>;
   /** Resolves once no other open step of any run has the turn this step needs. */
   waitForTurn(start: StepToStart, signal: AbortSignal): Promise<void>;
 }
@@ -454,6 +457,10 @@ export function createRunService(options: RunServiceOptions): RunService {
     shownDifferently: changed,
     schedule: clock.schedule,
     whileGoing: clock.whileGoing,
+    async pausedMs(runId, since) {
+      const { moves } = await records.read(runId);
+      return pausedMsBetween(moves, since, now().getTime());
+    },
     async waitForTurn({ run, ticket, step }, signal) {
       const turn = turnNeededBy(step);
       if (turn) await queue.waitForTurn(stepKey(run.runId, ticket), turn, signal);
@@ -505,7 +512,11 @@ export function createRunService(options: RunServiceOptions): RunService {
       const claim = claimOf(run);
       return !claim || (holding.has(run.runId) && locks.isSure(claim));
     },
-    onPauseChange: clock.setPaused,
+    onPauseChange(runId, paused) {
+      clock.setPaused(runId, paused);
+      // Others may go before a run that is paused, and one that goes on may have its turn.
+      queue.recheck();
+    },
   });
   const runs = driver;
 
@@ -600,7 +611,8 @@ export function createRunService(options: RunServiceOptions): RunService {
       );
       if (!turn || !begun) return [];
       const isBegun = stopping.includes(ticket) || linkOf(moves, ticket) !== null;
-      return [{ key: stepKey(runId, ticket), turn, since: begun.at, begun: isBegun }];
+      const key = stepKey(runId, ticket);
+      return [{ key, turn, since: begun.at, begun: isBegun, paused: isPaused(moves) }];
     });
   }
 

@@ -92,12 +92,14 @@ export function openGraphRuns({
         waitForTurn: facts.waitForTurn,
         onError: onProblem,
         schedule: facts.schedule,
+        whileGoing: facts.whileGoing,
       });
       const checks = createCheckRunner({ stepDirectory, report, onProblem });
       const waits = createSignalWaits({
         stepDirectory,
         report,
         host: createSignalHost(),
+        pausedMs: facts.pausedMs,
         onProblem,
       });
       const questions = createOwnerQuestions({

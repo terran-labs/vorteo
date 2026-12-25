@@ -487,10 +487,17 @@ it("lets one step at a time use a profile, across runs, a restart and a stop", a
   await expect.poll(() => waitsBehind(second, last)).toBe(1);
   expect(second.starts).toEqual([]);
 
+  // A turn that comes free is not for a paused run. It has it as soon as it goes on.
+  const starter = { kind: "thread", agentId: STARTER.agentId } as const;
+  await second.service.pauseRun(last, starter);
   const thread = threadOf(first.starts[0]);
   expect(await second.service.finishStep(thread, DONE)).toEqual({ kind: "accepted" });
+  await expect
+    .poll(async () => (await second.service.viewRun(working, STARTER))?.ended)
+    .toBe("Done");
+  expect(second.starts).toEqual([]);
+  await second.service.resumeRun(last, starter);
   await expect.poll(() => second.starts.map((step) => step.run.runId)).toEqual([last]);
-  expect((await second.service.viewRun(working, STARTER))?.ended).toBe("Done");
   expect((await second.service.viewRun(stopped, STARTER))?.ended).toBe("Stopped");
   expect([...first.problems, ...second.problems]).toEqual([]);
 });

@@ -130,6 +130,22 @@ export function isPaused(moves: readonly Move[]): boolean {
   return moves.findLast(({ move }) => move === "paused" || move === "resumed")?.move === "paused";
 }
 
+/** For how long the run was paused between the two times, counting a pause that has not ended. */
+export function pausedMsBetween(moves: readonly Move[], from: number, until: number): number {
+  let total = 0;
+  let pausedAt: number | null = null;
+  const add = (end: number): void => {
+    if (pausedAt !== null) total += Math.max(0, end - Math.max(pausedAt, from));
+    pausedAt = null;
+  };
+  for (const { move, at } of moves) {
+    if (move === "resumed") add(Date.parse(at));
+    if (move === "paused") pausedAt = Date.parse(at);
+  }
+  add(until);
+  return total;
+}
+
 /** What a run holds a lock on: an issue, or a job only one Host may do at a time. */
 export const workItemSchema = z.discriminatedUnion("kind", [
   z.strictObject({

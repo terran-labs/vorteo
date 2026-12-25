@@ -63,11 +63,13 @@ function boot() {
     looks: [] as (string | null)[],
     answer: (): SignalLook => ({ kind: "not-yet" }),
     commit: "commit-at-first",
+    pausedMs: 0,
     timers: [] as { delayMs: number; work: () => void }[],
   };
   const waits = createSignalWaits({
     stepDirectory: createRunRecordStore({ home, now: () => new Date(clock) }).stepDirectory,
     now: () => clock,
+    pausedMs: async () => daemon.pausedMs,
     onProblem: () => {},
     schedule(delayMs, work) {
       const timer = { delayMs, work };
@@ -127,6 +129,21 @@ it("carries on the same wait after a restart, for the commit it began with", asy
   expect(await second.nextLook()).toBe(MINUTE);
   expect(second.daemon.reports).toEqual(["timed out"]);
   expect(second.daemon.timers).toEqual([]);
+});
+
+it("does not count time the run was paused toward the limit, and goes on looking", async () => {
+  const { daemon, waits, nextLook } = boot();
+  await waits.start(waitFor("pull-request-merged", "#12", 2));
+  await nextLook();
+  for (let look = 0; look < 5; look += 1) {
+    daemon.pausedMs += MINUTE;
+    await nextLook();
+  }
+  expect(daemon.looks).toHaveLength(6);
+  await nextLook();
+  expect(daemon.reports).toEqual([]);
+  await nextLook();
+  expect(daemon.reports).toEqual(["timed out"]);
 });
 
 it("passes when the time comes, or as soon as the signal arrives", async () => {

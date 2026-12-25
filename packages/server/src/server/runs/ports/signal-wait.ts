@@ -33,6 +33,8 @@ export interface SignalWaitOptions {
   stepDirectory: RunRecordStore["stepDirectory"];
   report: Pick<RunDriver, "finish" | "trouble">;
   host: SignalHost;
+  /** For how long the run has been paused since then, by the clock `now` reads. */
+  pausedMs(runId: string, since: number): Promise<number>;
   now?: () => number;
   schedule?: Schedule;
   /** Something went wrong that no caller is waiting to hear about. */
@@ -98,6 +100,7 @@ export function createSignalWaits({
   stepDirectory,
   report,
   host,
+  pausedMs,
   now = Date.now,
   schedule = scheduleTimeout,
   onProblem,
@@ -167,16 +170,20 @@ export function createSignalWaits({
       release(wait);
       return;
     }
-    // Real time, from when the wait began: time the daemon was down counts too.
+    // Real time, from when the wait began: time the daemon was down counts too. Only time the run
+    // was paused does not, so a pause never runs a wait out of time. It goes on looking meanwhile.
     const minutes = step.timeLimitMinutes;
-    const endsAt = minutes === null ? Infinity : Date.parse(beginning.since) + minutes * 60_000;
+    const since = Date.parse(beginning.since);
+    const endsAt =
+      minutes === null ? Infinity : since + minutes * 60_000 + (await pausedMs(run.runId, since));
+    if (!isWaiting(wait)) return;
     if (now() >= endsAt) {
       const summary = `The signal did not arrive in ${minutes} minutes.`;
       await report.trouble(run.runId, ticket, "timed out", summary);
       release(wait);
       return;
     }
-    const arrivesAt = momentOf(wait.signal, Date.parse(beginning.since)) ?? Infinity;
+    const arrivesAt = momentOf(wait.signal, since) ?? Infinity;
     lookIn(wait, beginning, Math.min(LOOK_AGAIN_MS, endsAt - now(), arrivesAt - now()));
   }
 

@@ -4,8 +4,8 @@ import { createStepQueue, type PlaceInQueue } from "./step-queue.js";
 
 const TURN = "profile:database";
 
-function place(key: string, since: string, begun = false): PlaceInQueue {
-  return { key, turn: TURN, since, begun };
+function place(key: string, since: string, paused = false): PlaceInQueue {
+  return { key, turn: TURN, since, begun: false, paused };
 }
 
 it("does not give a turn away again before the step that has it is tied to its thread", async () => {
@@ -41,4 +41,26 @@ it("does not give a turn away again before the step that has it is tied to its t
   queue.recheck();
   await first;
   expect(hasTurn).toBe(true);
+});
+
+it("passes over a paused run, and gives it its place back when it goes on", async () => {
+  const older = "2026-01-02T03:04:05.000Z";
+  const newer = "2026-01-02T03:04:06.000Z";
+  let places = [place("paused", older, true), place("next", newer), place("last", newer)];
+  const queue = createStepQueue({
+    places: async () => places,
+    onProblem: () => {},
+    schedule: () => () => {},
+  });
+  const { signal } = new AbortController();
+  const turns: string[] = [];
+  for (const { key } of places) {
+    void queue.waitForTurn(key, TURN, signal).then(() => turns.push(key));
+  }
+  await expect.poll(() => turns).toEqual(["last"]);
+
+  // The one that had the turn is done, and the paused run goes on.
+  places = [place("paused", older), place("next", newer)];
+  queue.recheck();
+  await expect.poll(() => turns).toEqual(["last", "paused"]);
 });

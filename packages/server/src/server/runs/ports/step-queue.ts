@@ -24,6 +24,8 @@ export interface PlaceInQueue {
   since: string;
   /** Tied to a thread, or still to be stopped. It has the turn, whatever the order says. */
   begun: boolean;
+  /** Its run is paused. Until that ends it takes no turn, and others that wait go before it. */
+  paused: boolean;
 }
 
 export interface StepQueue {
@@ -55,7 +57,9 @@ export function placesAhead(places: PlaceInQueue[], key: string): PlaceInQueue[]
   if (!own) return [];
   return places.filter(
     (place) =>
-      place.key !== key && place.turn === own.turn && (place.begun || isBefore(place, own)),
+      place.key !== key &&
+      place.turn === own.turn &&
+      (place.begun || (!place.paused && isBefore(place, own))),
   );
 }
 
@@ -74,8 +78,9 @@ export function createStepQueue({
 
   async function takeTurn(key: string, turn: string): Promise<boolean> {
     const queue = await places();
-    // Closed meanwhile. The stop that closed it also calls off the wait.
-    if (!queue.some((place) => place.key === key)) return false;
+    const own = queue.find((place) => place.key === key);
+    // Closed meanwhile, and the stop that closed it also calls off the wait. Or its run is paused.
+    if (!own || own.paused) return false;
     const holder = given.get(turn);
     const isHeld = holder !== key && queue.some((place) => place.key === holder);
     if (isHeld || placesAhead(queue, key).length) return false;

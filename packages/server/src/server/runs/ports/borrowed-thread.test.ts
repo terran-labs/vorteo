@@ -7,6 +7,7 @@ import {
   type BorrowedThreadHost,
   type MessagePlace,
 } from "./borrowed-thread.js";
+import { createRunClock } from "./run-clock.js";
 
 const ticket = { place: "0", try: 1, attempt: 1 };
 const link = { kind: "queue" as const, agentId: "installer" };
@@ -44,6 +45,8 @@ class FakeThread implements BorrowedThreadHost {
   readonly told: string[] = [];
   state: ThreadState = { kind: "idle" };
   refusal: string | null = null;
+  /** The next look waits here. */
+  looking: Promise<void> = Promise.resolve();
   changed: (what: "queue" | "turn ended") => void = () => {};
 
   /** The thread's turn is over, and it takes the next message. */
@@ -73,6 +76,7 @@ class FakeThread implements BorrowedThreadHost {
     this.told.push(text);
   }
   async look() {
+    await this.looking;
     return this.state;
   }
   watch(_agentId: string, onChange: (what: "queue" | "turn ended") => void) {
@@ -91,6 +95,14 @@ function settle(): Promise<void> {
 function boot(host: FakeThread) {
   const timers = new Set<{ delayMs: number; work: () => void }>();
   const reports: string[] = [];
+  const clock = createRunClock({
+    nowMs: () => 0,
+    schedule(delayMs, work) {
+      const timer = { delayMs, work };
+      timers.add(timer);
+      return () => timers.delete(timer);
+    },
+  });
   const port = createBorrowedThreadPort({
     host,
     report: {
@@ -106,11 +118,8 @@ function boot(host: FakeThread) {
     onError(_runId, error) {
       throw error;
     },
-    schedule(delayMs, work) {
-      const timer = { delayMs, work };
-      timers.add(timer);
-      return () => timers.delete(timer);
-    },
+    schedule: clock.schedule,
+    whileGoing: clock.whileGoing,
   });
   async function endTurn(): Promise<void> {
     host.changed("turn ended");
@@ -119,7 +128,7 @@ function boot(host: FakeThread) {
     next.work();
     await settle();
   }
-  return { port, reports, timers, endTurn };
+  return { port, reports, timers, clock, endTurn };
 }
 
 it("gives a thread one brief across a restart, and reminds it twice before the step fails", async () => {
@@ -152,6 +161,30 @@ it("gives a thread one brief across a restart, and reminds it twice before the s
   ]);
   expect(second.reports.at(-1)).toContain("failed: The thread kept ending its turn");
   expect(second.timers.size).toBe(0);
+});
+
+it("holds back a reminder when the run is paused while the thread is looked at", async () => {
+  const thread = new FakeThread();
+  const { port, reports, timers, clock, endTurn } = boot(thread);
+  await port.start(install);
+  thread.take("brief");
+  await settle();
+  const looked = Promise.withResolvers<void>();
+  thread.looking = looked.promise;
+  await endTurn();
+  clock.setPaused(install.run.runId, true);
+  looked.resolve();
+  await settle();
+  expect(thread.queued).toHaveLength(1);
+  expect(timers.size).toBe(0);
+
+  // The look carries on by itself after Resume.
+  clock.setPaused(install.run.runId, false);
+  const next = [...timers].find(({ delayMs }) => delayMs === 5_000);
+  next?.work();
+  await settle();
+  expect(thread.queued.at(-1)?.messageId).toContain("reminder-1");
+  expect(reports).toEqual(["brief received"]);
 });
 
 it("takes back a brief that still waits, and only tells a thread that already has it", async () => {

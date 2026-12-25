@@ -3,7 +3,7 @@ import type { RunDriver, StepToCheck, StepToStart, StepToStop } from "../engine/
 import type { StepLink, Ticket } from "../record/moves.js";
 import { borrowedBrief, borrowedStopNotice, stepReminder } from "./agent-step-brief.js";
 import type { ThreadMessage, ThreadState } from "./agent-step.js";
-import { scheduleTimeout } from "./schedule.js";
+import type { RunClock } from "./run-clock.js";
 
 /**
  * Has a step done by a thread that was there before the run and stays after it. The run only
@@ -40,8 +40,10 @@ export interface BorrowedThreadOptions {
   /** Resolves once no other step has the thread. */
   waitForTurn(input: StepToStart, signal: AbortSignal): Promise<void>;
   onError(runId: string, error: unknown): void;
-  /** Runs `work` after the delay. Told the run, so a timer can follow what the run does. */
-  schedule?: (delayMs: number, work: () => void, runId: string) => () => void;
+  /** Stands still while the run is paused, and so do the looks and the limit below. */
+  schedule: RunClock["schedule"];
+  /** Holds back a reminder that was on its way when the run was paused. */
+  whileGoing: RunClock["whileGoing"];
 }
 
 export interface BorrowedThreadPort {
@@ -96,7 +98,8 @@ export function createBorrowedThreadPort({
   isOpen,
   waitForTurn,
   onError,
-  schedule = scheduleTimeout,
+  schedule,
+  whileGoing,
 }: BorrowedThreadOptions): BorrowedThreadPort {
   const beginnings = new Map<string, AbortController>();
   const lent = new Map<string, LentThread>();
@@ -163,8 +166,9 @@ export function createBorrowedThreadPort({
   }
 
   /** Every reminder is in the thread's queue or was, so a restart does not send it twice. */
-  async function remind(entry: LentThread): Promise<void> {
+  async function remind(entry: LentThread, paused: AbortSignal): Promise<void> {
     for (const part of REMINDERS) {
+      if (paused.aborted) break;
       const isWaiting = await host.queue({
         agentId: entry.agentId,
         fromAgentId: entry.input.run.startedBy.agentId,
@@ -177,10 +181,16 @@ export function createBorrowedThreadPort({
         return;
       }
     }
+    if (paused.aborted) {
+      // Nothing is asked of the thread during a pause. This look waits for Resume, and a reminder
+      // that is in the queue by then is found by its id.
+      lookIn(entry, AFTER_TURN_MS);
+      return;
+    }
     await giveUp(entry, "The thread kept ending its turn without finishing the step.");
   }
 
-  async function lookAt(entry: LentThread): Promise<void> {
+  async function lookAt(entry: LentThread, paused: AbortSignal): Promise<void> {
     if (!isWatched(entry)) return;
     const { run, ticket } = entry.input;
     if (!(await isOpen(run.runId, ticket))) {
@@ -195,7 +205,7 @@ export function createBorrowedThreadPort({
     if (state.kind === "gone") {
       await giveUp(entry, "The thread was archived or deleted before it finished the step.");
     } else if (state.kind === "idle" && place === "given") {
-      await remind(entry);
+      await remind(entry, paused);
     } else {
       lookIn(entry, LOOK_AGAIN_MS);
     }
@@ -216,8 +226,10 @@ export function createBorrowedThreadPort({
   function lookIn(entry: LentThread, delayMs: number): void {
     if (!isWatched(entry)) return;
     entry.cancelLook();
-    const look = () => void inOrder(entry, () => lookAt(entry));
-    entry.cancelLook = schedule(delayMs, look, entry.input.run.runId);
+    const { runId } = entry.input.run;
+    const look = () =>
+      void inOrder(entry, () => whileGoing(runId, (paused) => lookAt(entry, paused)));
+    entry.cancelLook = schedule(delayMs, look, runId);
   }
 
   function noticeSoon(entry: LentThread): Promise<void> {
