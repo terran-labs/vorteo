@@ -1,4 +1,4 @@
-import { expect, type Page } from "@playwright/test";
+import { expect, type Locator, type Page } from "@playwright/test";
 import type { SharedProviderPreferences } from "@getpaseo/protocol/messages";
 import { connectDaemonClient } from "./daemon-client-loader";
 
@@ -11,8 +11,6 @@ interface ProfileConfigClient {
     expectedProviderPreferencesRevision: number | null;
   }): Promise<unknown>;
 }
-
-const TRANSPARENT = "rgba(0, 0, 0, 0)";
 
 /** Mock catalog ids are the labels in kebab case, so tests may name a model either way. */
 function mockModelId(model: string): string {
@@ -64,48 +62,68 @@ async function ensureMockModelProfile(model: string): Promise<string> {
 }
 
 /**
- * The composer has no model control: a profile decides the model. Choosing a model means
- * choosing a profile that pins it, inline on New workspace or from the toolbar's profile
- * selector in a workspace draft.
+ * Chooses a model by choosing a profile that pins it, from the composer's profile selector.
  */
 export async function chooseMockModelProfile(page: Page, model: string): Promise<void> {
   await chooseProfile(page, { provider: "mock", profileId: await ensureMockModelProfile(model) });
 }
 
-/** Open the composer's Choose profile dialog, unless New workspace already shows it inline. */
+/** The composer's open selector, with its Profiles and Manual tabs. */
+function profilePicker(page: Page) {
+  return page.getByTestId("unified-composer-popover").filter({ visible: true });
+}
+
+/** Opens the composer's selector, which holds its hosts, profiles and manual choices. */
+export async function openComposerPicker(page: Page): Promise<Locator> {
+  const picker = profilePicker(page);
+  if (!(await picker.isVisible())) {
+    await page.getByTestId("agent-preset-selector").filter({ visible: true }).first().click();
+    await expect(picker).toBeVisible({ timeout: 30_000 });
+  }
+  return picker;
+}
+
+/** Closes the composer's selector if a choice in it has not already done so. */
+export async function closeComposerPicker(page: Page): Promise<void> {
+  const picker = profilePicker(page);
+  await expect(async () => {
+    if (await picker.isVisible()) await page.keyboard.press("Escape");
+    await expect(picker).toHaveCount(0, { timeout: 2000 });
+  }).toPass({ timeout: 30_000 });
+}
+
+/** Opens the composer's selector on its saved profiles. */
 export async function openProfilePicker(page: Page): Promise<void> {
-  if (await page.getByTestId("new-workspace-profile-selector").isVisible()) return;
-  await page.getByTestId("agent-preset-selector").filter({ visible: true }).first().click();
-  await expect(page.getByTestId("account-preset-menu").filter({ visible: true })).toBeVisible({
-    timeout: 30_000,
-  });
+  const picker = await openComposerPicker(page);
+  await picker.getByTestId("unified-tab-profiles").click();
+  await expect(picker.getByTestId("unified-panel-profiles")).toBeVisible();
+}
+
+/** A shared profile's row in the open selector. */
+export function profilePickerRow(page: Page, input: { provider: string; profileId: string }) {
+  return profilePicker(page).getByTestId(
+    `unified-profile-row-shared-profile/${input.provider}/${input.profileId}`,
+  );
 }
 
 /**
- * Choose a shared profile by id, from the inline picker or the Choose profile dialog. Shared
- * profiles name a provider type; `account` picks which enabled provider of that type runs it and
- * defaults to the type's own provider.
+ * Chooses a shared profile by id. Shared profiles name a provider type and the account order picks
+ * who runs it; `account` pins one account first, from the Manual tab.
  */
 export async function chooseProfile(
   page: Page,
   input: { provider: string; profileId: string; account?: string },
 ): Promise<void> {
-  const row = page.getByTestId(`preset-row-shared-profile/${input.provider}/${input.profileId}`);
   await openProfilePicker(page);
-  // Profile rows list under their account, so reveal that account's profiles first.
-  const account = page.getByTestId(`preset-account-${input.account ?? input.provider}`);
-  await expect(account.filter({ visible: true })).toBeVisible({ timeout: 30_000 });
-  await account.click();
-  await expect(row).toBeVisible({ timeout: 30_000 });
-  await row.click();
-  const useProfile = page.getByTestId("preset-use-profile");
-  if (await useProfile.isVisible()) {
-    await useProfile.click();
-    await expect(useProfile).toHaveCount(0);
-    return;
+  const picker = profilePicker(page);
+  if (input.account) {
+    await picker.getByTestId("unified-tab-manual").click();
+    await picker.getByTestId("unified-manual-account-trigger").click();
+    await picker.getByTestId(`unified-manual-account-option-${input.account}`).click();
+    await picker.getByTestId("unified-tab-profiles").click();
   }
-  // Inline rows apply on click; the selected row gets an accent border.
-  await expect(row).not.toHaveCSS("border-top-color", TRANSPARENT);
+  await profilePickerRow(page, input).click({ timeout: 30_000 });
+  await expect(picker).toHaveCount(0);
 }
 
 /**
@@ -115,4 +133,17 @@ export async function chooseProfile(
 export async function chooseNewTaskForProfile(page: Page): Promise<void> {
   await page.getByTestId("profile-switch-new-task").click();
   await expect(page.getByTestId("preset-handoff-modal")).toBeVisible({ timeout: 30_000 });
+}
+
+/** Opens an account's Profiles. Leaving a profile page can return to its still open details. */
+export async function openProviderProfiles(page: Page, label: string) {
+  const tabs = page.getByTestId("provider-settings-tabs");
+  await expect(async () => {
+    if (!(await tabs.isVisible()))
+      await page
+        .getByRole("button", { name: `${label} provider details`, exact: true })
+        .click({ timeout: 2000 });
+    await expect(tabs).toBeVisible({ timeout: 2000 });
+  }).toPass({ timeout: 30_000 });
+  await tabs.getByText("Profiles", { exact: true }).click();
 }

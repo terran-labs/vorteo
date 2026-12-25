@@ -1,5 +1,6 @@
 import { expect, test } from "../support/fixtures";
 import { clickNewChat } from "../support/helpers/launcher";
+import { expectMenuHasFocus } from "../support/helpers/menus";
 import { expectComposerVisible } from "../support/helpers/composer";
 import type { Page } from "@playwright/test";
 import { expectAgentIdle } from "../support/helpers/agent-stream";
@@ -161,9 +162,10 @@ test.describe("Composer attachments", () => {
     await expectComposerVisible(page);
 
     await test.step("open the available attachment choices", async () => {
-      await openAttachmentMenu(page);
+      const menu = await openAttachmentMenu(page);
       await expect(page.getByTestId("message-input-attachment-menu-item-image")).toBeVisible();
       await expect(page.getByTestId("message-input-attachment-menu-item-github")).toBeVisible();
+      await expectMenuHasFocus(menu);
       await page.keyboard.press("Escape");
     });
 
@@ -263,6 +265,7 @@ test.describe("Composer attachments", () => {
       await nameInput.press("Escape");
 
       await expect(nameInput).toBeHidden();
+      await page.locator('[data-testid^="workspace-tab-agent_"]:visible').first().click();
       await expect(page.getByRole("button", { name: /stop|cancel/i }).first()).toBeVisible();
     } finally {
       await agent.cleanup();

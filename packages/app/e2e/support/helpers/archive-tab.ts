@@ -40,7 +40,6 @@ export interface IdleAgentSeedClient {
     provider: string;
     model: string;
     modeId: string;
-    featureValues?: Record<string, unknown>;
     cwd: string;
     workspaceId: string;
     title: string;
@@ -59,7 +58,6 @@ async function seedIdleAgent(
     provider: string;
     model: string;
     modeId: string;
-    featureValues?: Record<string, unknown>;
   },
 ): Promise<ArchiveTabAgent> {
   const created = await client.createAgent({
@@ -84,22 +82,11 @@ async function seedIdleAgent(
   };
 }
 
+/**
+ * These tests cover archiving, restoring and history, not a provider. The mock starts at once, where
+ * OpenCode took over two minutes on GitHub's runners and is missing on most computers.
+ */
 export async function createIdleAgent(
-  client: IdleAgentSeedClient,
-  input: { cwd: string; workspaceId: string; title: string },
-): Promise<ArchiveTabAgent> {
-  return seedIdleAgent(client, input, {
-    provider: "opencode",
-    model: "opencode/gpt-5-nano",
-    // OpenCode has no "bypassPermissions" mode (that's Claude's). Use build with
-    // auto_accept for unattended full access — mode validation now rejects modes
-    // the provider doesn't define.
-    modeId: "build",
-    featureValues: { auto_accept: true },
-  });
-}
-
-export async function createMockIdleAgent(
   client: IdleAgentSeedClient,
   input: { cwd: string; workspaceId: string; title: string },
 ): Promise<ArchiveTabAgent> {
@@ -109,6 +96,8 @@ export async function createMockIdleAgent(
     modeId: "load-test",
   });
 }
+
+export const createMockIdleAgent = createIdleAgent;
 
 export async function archiveAgentFromDaemon(
   client: { archiveAgent(agentId: string): Promise<{ archivedAt: string }> },
@@ -244,7 +233,8 @@ export async function reloadWorkspace(page: Page, workspaceId: string): Promise<
 }
 
 export async function openSessions(page: Page): Promise<void> {
-  const sessionsButton = page.getByTestId("sidebar-sessions");
+  // The phone sidebar stays mounted beside the desktop one, so take the visible History row.
+  const sessionsButton = page.getByTestId("sidebar-sessions").filter({ visible: true }).first();
   await expect(sessionsButton).toBeVisible({ timeout: 30_000 });
   await sessionsButton.click();
   await expectAppRoute(page, buildSessionsRoute(), { timeout: 30_000 });

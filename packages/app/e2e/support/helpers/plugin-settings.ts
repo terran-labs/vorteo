@@ -55,7 +55,7 @@ async function openPluginScreen(page: Page) {
 }
 export async function groupByWorkspace(page: Page) {
   await page.getByRole("button", { name: /^Group agents by:/ }).click();
-  await page.getByRole("menuitem", { name: "Top-level thread", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Workspace", exact: true }).click();
   await expect(page.getByText("Grouped by workspace", { exact: true })).toBeVisible();
 }
 export async function hideMetadata(page: Page) {

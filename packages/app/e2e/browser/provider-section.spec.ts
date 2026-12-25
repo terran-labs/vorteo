@@ -54,7 +54,8 @@ test("old Claude CLI explains missing models and clears the warning after upgrad
       const warning = page.getByTestId("provider-cli-update");
       await expect(warning).toContainText("2.1.267");
       await expect(warning).toContainText("2.1.293");
-      await expect(warning).toContainText("claude update");
+      // The command follows how the computer installed the program.
+      await expect(warning).toContainText(/claude update|brew upgrade/);
       await expect(warning).toBeVisible();
       expect(await warning.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(
         true,

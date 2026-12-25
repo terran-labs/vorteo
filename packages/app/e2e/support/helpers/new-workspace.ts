@@ -4,6 +4,7 @@ import type { DaemonClient as InternalDaemonClient } from "@getpaseo/client/inte
 import { decodeWorkspaceIdFromPathSegment } from "@/utils/host-routes";
 import { connectDaemonClient, loadProtocolSchemas } from "./daemon-client-loader";
 import { daemonWsRoutePattern } from "./daemon-port";
+import { closeComposerPicker, openComposerPicker } from "./model-profile";
 import { projectEquivalenceViewKey } from "./project-view-key";
 import { expectWorkspaceHeader } from "./workspace-ui";
 import { withProjectOwnership } from "./project-ownership";
@@ -225,19 +226,29 @@ export async function openMissingProjectNewWorkspaceComposer(
   await expect(page).toHaveURL(/\/new\?.*projectId=/u, { timeout: 30_000 });
 }
 
+/**
+ * New thread's directory control. A thread starts in a directory, and its project is whichever is
+ * rooted there (309a16562); the control names the directory, which is also a seeded project's name.
+ */
+export function newWorkspaceStartPicker(page: Page): Locator {
+  return page.getByRole("button", { name: "Starts in", exact: true });
+}
+
 export async function expectNewWorkspaceControlsEnabled(page: Page): Promise<void> {
-  await expect(page.getByRole("button", { name: "Thread project" })).toBeEnabled({
-    timeout: 30_000,
-  });
+  await expect(newWorkspaceStartPicker(page)).toBeEnabled({ timeout: 30_000 });
   await expect(page.getByRole("textbox", { name: "Message agent..." })).toBeEditable({
     timeout: 30_000,
   });
 }
 
-export async function openNewWorkspaceProjectPickerWithShortcut(page: Page): Promise<void> {
-  await page.keyboard.press("Control+P");
+/** The shortcut opens the first place control: the folder where one is offered, else the directory. */
+export async function openNewWorkspacePlacePickerWithShortcut(page: Page): Promise<void> {
+  const folder = page.getByRole("button", { name: "Folder", exact: true });
+  await expect(newWorkspaceStartPicker(page)).toBeEnabled({ timeout: 30_000 });
+  const placeholder = (await folder.isVisible()) ? "Search folders" : "Search directories";
+  await page.keyboard.press("ControlOrMeta+P");
 
-  const searchInput = page.getByPlaceholder("Search projects");
+  const searchInput = page.getByPlaceholder(placeholder);
   await expect(searchInput).toBeVisible({ timeout: 30_000 });
   await expect(searchInput).toBeFocused();
 }
@@ -246,9 +257,51 @@ export async function expectNewWorkspaceProjectSelected(
   page: Page,
   projectDisplayName: string,
 ): Promise<void> {
-  const projectPicker = page.getByRole("button", { name: "Thread project" });
-  await expect(projectPicker).toBeVisible({ timeout: 30_000 });
-  await expect(projectPicker).toContainText(projectDisplayName);
+  const start = newWorkspaceStartPicker(page);
+  await expect(start).toBeVisible({ timeout: 30_000 });
+  await expect(start).toContainText(projectDisplayName);
+}
+
+/**
+ * Turns on "Show project screens" (Settings, Threads) for this device, which gives New thread its
+ * project picker back. Call it before the page's first visit.
+ */
+export async function showProjectScreens(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    const key = "@paseo:app-settings";
+    const stored = JSON.parse(localStorage.getItem(key) ?? "{}");
+    const settings = { chatDisplay: "full", ...stored, showProjectScreens: true };
+    localStorage.setItem(key, JSON.stringify(settings));
+  });
+}
+
+/** New thread's project picker, shown only with {@link showProjectScreens}. */
+export function newWorkspaceProjectPicker(page: Page): Locator {
+  return page.getByRole("button", { name: "Thread project", exact: true });
+}
+
+export async function expectNewWorkspacePickedProject(
+  page: Page,
+  projectDisplayName: string,
+): Promise<void> {
+  const picker = newWorkspaceProjectPicker(page);
+  await expect(picker).toBeVisible({ timeout: 30_000 });
+  await expect(picker).toContainText(projectDisplayName);
+}
+
+/** Picks a project in New thread's project picker, shown only with {@link showProjectScreens}. */
+export async function pickNewWorkspaceProject(
+  page: Page,
+  input: { projectKey: string; projectDisplayName: string; projectViewKey?: string },
+): Promise<void> {
+  await newWorkspaceProjectPicker(page).click({ timeout: 30_000 });
+
+  const projectViewKey = input.projectViewKey ?? projectEquivalenceViewKey(input.projectKey);
+  const option = page.getByTestId(`new-workspace-project-picker-option-${projectViewKey}`);
+  await expect(option).toBeVisible({ timeout: 30_000 });
+  await option.click();
+
+  await expectNewWorkspacePickedProject(page, input.projectDisplayName);
 }
 
 export async function fillNewWorkspaceDraft(page: Page, draft: string): Promise<void> {
@@ -261,34 +314,39 @@ export async function expectNewWorkspaceDraft(page: Page, draft: string): Promis
   await expect(page.getByRole("textbox", { name: "Message agent..." })).toHaveValue(draft);
 }
 
-const TRANSPARENT = "rgba(0, 0, 0, 0)";
-
-/**
- * The New Workspace screen chooses its host in the Environment step of the
- * inline profile card. Each environment tile is named by its host label.
- */
-export function newWorkspaceEnvironmentTile(page: Page, hostLabel: string): Locator {
+/** Every host New thread offers, in the open composer picker's Nodes column. */
+export function newWorkspaceHostTiles(page: Page): Locator {
   return page
-    .getByTestId("new-workspace-profile-selector")
-    .getByRole("button", { name: hostLabel, exact: true });
+    .getByTestId("unified-nodes-column")
+    .locator('[data-testid^="preset-environment-"]')
+    .filter({ has: page.getByRole("button") });
 }
 
+/** One host in the open composer picker's Nodes column, named by its label. */
+export function newWorkspaceHostTile(page: Page, hostLabel: string): Locator {
+  return newWorkspaceHostTiles(page).filter({
+    has: page.getByRole("button", { name: hostLabel, exact: true }),
+  });
+}
+
+/** Checks which host New thread will use; the composer picker marks it. */
 export async function expectNewWorkspaceHost(
   page: Page,
   hostLabel: string,
   options: { timeout?: number } = {},
 ): Promise<void> {
-  // react-native-web drops the tile's accessibilityState, so selection shows only as styling:
-  // the selected tile gets an accent border, the others keep a transparent one.
-  await expect(newWorkspaceEnvironmentTile(page, hostLabel)).not.toHaveCSS(
-    "border-top-color",
-    TRANSPARENT,
-    { timeout: options.timeout ?? 30_000 },
-  );
+  await openComposerPicker(page);
+  await expect(
+    newWorkspaceHostTile(page, hostLabel).getByTestId(/^preset-environment-check-/u),
+  ).toBeVisible({ timeout: options.timeout ?? 30_000 });
+  await closeComposerPicker(page);
 }
 
 export async function selectNewWorkspaceHost(page: Page, hostLabel: string): Promise<void> {
-  await newWorkspaceEnvironmentTile(page, hostLabel).click();
+  await openComposerPicker(page);
+  await newWorkspaceHostTile(page, hostLabel)
+    .getByRole("button", { name: hostLabel, exact: true })
+    .click();
   await expectNewWorkspaceHost(page, hostLabel);
 }
 
@@ -314,19 +372,23 @@ export async function clickNewWorkspaceButton(
   await submitNewWorkspacePrompt(page, input.prompt);
 }
 
+/** Starts the thread in a project's directory, chosen by name from the directories the host knows. */
 export async function selectNewWorkspaceProject(
   page: Page,
-  input: { projectKey: string; projectDisplayName: string; projectViewKey?: string },
+  input: { projectDisplayName: string },
 ): Promise<void> {
-  const trigger = page.getByTestId("new-workspace-project-picker-trigger");
-  await expect(trigger).toBeVisible({ timeout: 30_000 });
-  await trigger.click();
-
-  const projectViewKey = input.projectViewKey ?? projectEquivalenceViewKey(input.projectKey);
-  const option = page.getByTestId(`new-workspace-project-picker-option-${projectViewKey}`);
-  await expect(option).toBeVisible({ timeout: 30_000 });
+  await newWorkspaceStartPicker(page).click({ timeout: 30_000 });
+  const search = page.getByPlaceholder("Search directories");
+  await expect(search).toBeVisible({ timeout: 30_000 });
+  await search.fill(input.projectDisplayName);
+  const option = page
+    .getByTestId("combobox-desktop-container")
+    .filter({ visible: true })
+    .getByRole("button", { name: input.projectDisplayName, exact: true });
+  await expect(option).toHaveCount(1, { timeout: 30_000 });
   await option.click();
 
+  await expect(search).toHaveCount(0);
   await expectNewWorkspaceProjectSelected(page, input.projectDisplayName);
 }
 
@@ -429,11 +491,13 @@ export async function openBranchPicker(page: Page): Promise<void> {
 
 export async function selectPickerOptionByKeyboard(page: Page, label: string): Promise<void> {
   const searchInput = page.getByPlaceholder("Search branches and PRs");
-  await expect(searchInput).toBeVisible({ timeout: 30_000 });
+  await expect(searchInput).toBeFocused({ timeout: 30_000 });
   await page.keyboard.type(label);
-  await expect(page.getByTestId(`new-workspace-ref-picker-branch-${label}`)).toBeVisible({
-    timeout: 10_000,
-  });
+  await expect(searchInput).toHaveValue(label);
+  // The unfiltered list already shows this branch, so wait until the filter leaves only it.
+  const branches = page.getByTestId(/^new-workspace-ref-picker-branch-/).filter({ visible: true });
+  await expect(branches).toHaveCount(1, { timeout: 10_000 });
+  await expect(page.getByTestId(`new-workspace-ref-picker-branch-${label}`)).toBeVisible();
   await page.keyboard.press("Enter");
 }
 

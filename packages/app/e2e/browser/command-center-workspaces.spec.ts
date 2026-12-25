@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { expect } from "@playwright/test";
+import { expect, type Locator } from "@playwright/test";
 import { test } from "../support/fixtures";
 import { gotoAppShell } from "../support/helpers/app";
 import { createIdleAgent } from "../support/helpers/archive-tab";
@@ -9,6 +9,7 @@ import { addOfflineHostAndReload } from "../support/helpers/hosts";
 import { expectAppRoute } from "../support/helpers/route-assertions";
 import { seedWorkspace } from "../support/helpers/seed-client";
 import { getServerId } from "../support/helpers/server-id";
+import { openMobileAgentSidebar } from "../support/helpers/sidebar";
 import { seedRunningMockAgentWorkspace, openAgentRoute } from "../support/helpers/mock-agent";
 import { buildHostWorkspaceRoute } from "@/utils/host-routes";
 
@@ -100,13 +101,10 @@ test.describe("Command center workspaces", () => {
       await expect(agentRow).toContainText(WORKSPACE_TITLE);
       await expect(agentRow).not.toContainText(seeded.repoPath);
 
-      const workspaceSectionTop = await panel
-        .getByText("Threads", { exact: true })
-        .evaluate((element) => element.getBoundingClientRect().top);
-      const agentSectionTop = await panel
-        .getByText("Threads", { exact: true })
-        .evaluate((element) => element.getBoundingClientRect().top);
-      expect(workspaceSectionTop).toBeLessThan(agentSectionTop);
+      // One Threads section holds both, places first.
+      const top = (locator: Locator) =>
+        locator.evaluate((element) => element.getBoundingClientRect().top);
+      expect(await top(row)).toBeLessThan(await top(agentRow));
 
       const input = panel.getByTestId("command-center-input");
       await input.fill(PRIMARY_HOST_LABEL);
@@ -190,7 +188,7 @@ test.describe("Compact sidebar inspection", () => {
   test.use({ viewport: { width: 390, height: 844 } });
 
   async function openSidebar(page: import("@playwright/test").Page) {
-    await page.getByRole("button", { name: "Open menu", exact: true }).click();
+    await openMobileAgentSidebar(page);
     await expect(page.getByTestId("sidebar-search")).toBeVisible();
   }
 
@@ -241,13 +239,13 @@ test.describe("Compact sidebar inspection", () => {
       await search
         .getByTestId(`command-center-workspace-${getServerId()}:${seeded.workspaceId}`)
         .click();
-      await expect(page.getByRole("button", { name: "Open menu", exact: true })).toBeVisible();
+      await expect(page.getByTestId("menu-button").filter({ visible: true })).toBeVisible();
       await expectAppRoute(page, buildHostWorkspaceRoute(getServerId(), seeded.workspaceId));
       await openSidebar(page);
       const agentSearch = await openCommandCenter(page);
       await agentSearch.getByTestId("command-center-input").fill("Compact root agent");
       await agentSearch.getByTestId(`command-center-agent-${getServerId()}:${agent.id}`).click();
-      await expect(page.getByRole("button", { name: "Open menu", exact: true })).toBeVisible();
+      await expect(page.getByTestId("menu-button").filter({ visible: true })).toBeVisible();
       await expect(
         page.getByRole("textbox", { name: "Message agent...", exact: true }),
       ).toBeVisible();

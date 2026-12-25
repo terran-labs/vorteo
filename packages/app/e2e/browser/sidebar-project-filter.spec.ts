@@ -35,8 +35,9 @@ test.describe("Sidebar project filter", () => {
       // View preferences are a group in the sidebar's main menu.
       await page.locator('[data-testid="sidebar-footer-overflow"]:visible').first().click();
       await expect(
-        page.getByRole("menuitem").filter({ hasText: /^(Grouping|Sort|Title|Show|Project)/ }),
-      ).toHaveText([/^Grouping/, /^Sort/, /^Title/, "Show", "Project", "Show background"]);
+        // Grouping is the sidebar's own Active and All heading.
+        page.getByRole("menuitem").filter({ hasText: /^(Sort|Title|Show|Project)/ }),
+      ).toHaveText([/^Sort/, /^Title/, "Show", "Project", "Show background"]);
       await closeSidebarDisplayPreferences(page);
 
       await openSidebarProjectFilter(page);

@@ -10,9 +10,8 @@ test("persists demo edits across reload, updates Changes live and resets only de
   await page.getByTestId("sidebar-workspace-thread-demo-agent-1").click();
   const mac = await page.evaluate(() => /Mac/.test(navigator.platform));
   await page.keyboard.press(mac ? "Meta+Shift+E" : "Control+Shift+E");
-  const files = page.getByTestId("supporting-card-files");
+  const files = page.getByTestId("file-explorer-tree-scroll").filter({ visible: true });
   await files.getByText("README.md", { exact: true }).click();
-  await page.keyboard.press(mac ? "Meta+Shift+G" : "Control+Shift+G");
   const pane = page.getByTestId("workspace-file-pane").filter({ visible: true });
   await pane.getByRole("radio", { name: "Source", exact: true }).click();
   const editor = pane.locator(".cm-content");
@@ -21,21 +20,21 @@ test("persists demo edits across reload, updates Changes live and resets only de
   await page.keyboard.press(mac ? "Meta+s" : "Control+s");
   await pane.getByRole("radio", { name: "Preview", exact: true }).click();
   await expect(pane.getByText("Simulated editor verification.", { exact: true })).toBeVisible();
+  await page.keyboard.press(mac ? "Meta+Shift+G" : "Control+Shift+G");
   await expect(
-    page.getByTestId("supporting-card-changes_tree").getByText("README.md", { exact: true }),
+    page
+      .getByTestId("working-diff-panel")
+      .filter({ visible: true })
+      .getByTestId("changes-file-tree")
+      .getByText("README.md", { exact: true }),
   ).toBeVisible();
+  await page.keyboard.press(mac ? "Meta+Shift+E" : "Control+Shift+E");
   await files.getByText("package.json", { exact: true }).click();
   await files.getByText("README.md", { exact: true }).click();
   await expect(pane.getByText("Simulated editor verification.", { exact: true })).toBeVisible();
   await page.reload();
+  await files.getByText("README.md", { exact: true }).click();
   await expect(pane.getByText("Simulated editor verification.", { exact: true })).toBeVisible();
-  await expect
-    .poll(
-      async () =>
-        (await files.getByRole("button", { name: "Files", exact: true }).boundingBox())?.height ??
-        0,
-    )
-    .toBeGreaterThanOrEqual(32);
   await page.getByTestId("demo-reset").click();
   await page.getByTestId("sidebar-workspace-thread-demo-agent-1").click();
   await page.keyboard.press(mac ? "Meta+Shift+E" : "Control+Shift+E");

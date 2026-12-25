@@ -173,7 +173,8 @@ test.describe("Schedules project target", () => {
     await gotoAppShell(page);
     await waitForSidebarHydration(page);
 
-    await page.getByRole("button", { name: "Schedules" }).click();
+    // While the loaded sidebar fades in, its outgoing placeholder briefly repeats this button.
+    await page.getByRole("button", { name: "Schedules" }).first().click();
     await expect(page).toHaveURL(/\/schedules$/);
     await expect(page).not.toHaveURL(/\/h\//);
     await expect(page.getByTestId("schedules-empty")).toBeVisible();

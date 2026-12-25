@@ -561,11 +561,11 @@ test.describe("Workspace model regressions", () => {
         rowTestId: childRowTestId,
         indicator: "running",
       });
-      // Delegated agents stay under their originating task since 471d7f22a, so the parent's
-      // workspace shows its running child.
+      // A directory workspace owns its threads (cd92c5952), so its running thread is not counted in
+      // the workspace of the thread that started it.
       await expectWorkspaceRowHasOnlyIndicator(page, {
         rowTestId: parentRowTestId,
-        indicator: "running",
+        indicator: "done",
       });
 
       await gotoWorkspace(page, agents.parent.workspaceId);

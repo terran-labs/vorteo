@@ -4,6 +4,7 @@ import { waitForSidebarHydration } from "../support/helpers/workspace-ui";
 import {
   expectNewWorkspaceDraft,
   fillNewWorkspaceDraft,
+  newWorkspaceStartPicker,
   openNewWorkspaceComposer,
 } from "../support/helpers/new-workspace";
 import {
@@ -11,6 +12,7 @@ import {
   enterComposerFullscreen,
   exitComposerFullscreen,
   expectComposerFullscreenControls,
+  placeCaretAtEnd,
   resizeComposerViewport,
 } from "../support/helpers/composer";
 import { seedWorkspace, type SeededWorkspace } from "../support/helpers/seed-client";
@@ -119,7 +121,7 @@ test.describe("New workspace: launching a terminal", () => {
       projectDisplayName: workspace.projectDisplayName,
     });
     await page.setViewportSize({ width: 390, height: 844 });
-    const prompt = "First replacement line\nSecond replacement line\nThird replacement line";
+    const prompt = tallText("replacement");
     const selectProfile = async (profile: TerminalProfile) => {
       await launchTrigger(page).click();
       const option = page.getByRole("menuitem").filter({ hasText: profile.name });
@@ -146,16 +148,22 @@ test.describe("New workspace: launching a terminal", () => {
       await selectProfile(PROMPT_PROFILE);
       await expect(terminalPromptInput(page)).toHaveValue("Short draft");
       await expect(fullscreen).toHaveCount(0);
-      await terminalPromptInput(page).press("End");
-      await terminalPromptInput(page).press("Shift+Enter");
-      await terminalPromptInput(page).pressSequentially("Second");
-      await terminalPromptInput(page).press("Shift+Enter");
-      await terminalPromptInput(page).pressSequentially("Third");
-      await expect(terminalPromptInput(page)).toHaveValue("Short draft\nSecond\nThird");
+      await placeCaretAtEnd(terminalPromptInput(page));
+      const typed = ["Second", "Third", "Fourth", "Fifth", "Sixth"];
+      for (const line of typed) {
+        await terminalPromptInput(page).press("Shift+Enter");
+        await terminalPromptInput(page).pressSequentially(line);
+      }
+      await expect(terminalPromptInput(page)).toHaveValue(["Short draft", ...typed].join("\n"));
       await expect(fullscreen).toBeVisible();
     });
   });
 });
+
+/** Text tall enough for a phone to offer Fullscreen, which waits until the field is full. */
+function tallText(subject: string): string {
+  return Array.from({ length: 6 }, (_, index) => `${subject} line ${index + 1}`).join("\n");
+}
 
 async function expectNewWorkspaceHeaderHidden(page: Page): Promise<void> {
   await expect(page.getByTestId("menu-button").filter({ visible: true })).toHaveCount(0);
@@ -183,7 +191,7 @@ async function expectNewWorkspaceFullscreen(page: Page, submitLabel: string): Pr
   ).toHaveCount(2);
   await expect(frame.getByRole("button", { name: submitLabel })).toBeVisible();
   await expectNewWorkspaceHeaderHidden(page);
-  const picker = (await page.getByRole("button", { name: "Thread project" }).boundingBox())!;
+  const picker = (await newWorkspaceStartPicker(page).boundingBox())!;
   await expect
     .poll(() =>
       frame.evaluate(
@@ -228,23 +236,23 @@ test.describe("New workspace: fullscreen composer across the compact breakpoint"
       projectKey: workspace.projectKey,
       projectDisplayName: workspace.projectDisplayName,
     });
-    const projectPicker = page.getByRole("button", { name: "Thread project" });
+    const projectPicker = newWorkspaceStartPicker(page);
 
     await test.step("chat: fullscreen covers the centered form and exits back into it", async () => {
       await resizeComposerViewport(page, "portrait");
-      const draft = "Chat first line\nChat second line\nChat third line";
+      const draft = tallText("Chat");
       await fillNewWorkspaceDraft(page, draft);
       await enterComposerFullscreen(page);
-      await expectComposerFullscreenControls(page);
+      await expectComposerFullscreenControls(page, { queue: false });
       await expectNewWorkspaceHeaderHidden(page);
       await resizeComposerViewport(page, "landscape");
-      await expectComposerFullscreenControls(page);
+      await expectComposerFullscreenControls(page, { queue: false });
       await expectNewWorkspaceFullscreen(page, "Create");
       // The desktop form's own import button is dropped from the fullscreen slot.
       await expect(
         page.getByTestId("new-workspace-import-session").filter({ visible: true }),
       ).toHaveCount(0);
-      await composerLocator(page).press("End");
+      await placeCaretAtEnd(composerLocator(page));
       await composerLocator(page).pressSequentially(" wide");
       await exitComposerFullscreen(page);
       await expectNewWorkspaceHeaderVisible(page);
@@ -264,7 +272,7 @@ test.describe("New workspace: fullscreen composer across the compact breakpoint"
       await option.click();
       await expect(option).not.toBeVisible();
       await expectTerminalLaunchSelected(page, PROMPT_PROFILE.name);
-      const prompt = "Prompt first line\nPrompt second line\nPrompt third line";
+      const prompt = tallText("Prompt");
       await fillTerminalPrompt(page, prompt);
       await enterComposerFullscreen(page);
       await expect(terminalPromptInput(page)).toBeVisible();

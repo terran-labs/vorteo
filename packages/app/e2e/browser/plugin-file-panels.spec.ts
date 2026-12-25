@@ -7,11 +7,7 @@ import { pluginRequirements } from "../support/helpers/plugin-fixture";
 import { connectNewWorkspaceDaemonClient } from "../support/helpers/new-workspace";
 import { seedWorkspace } from "../support/helpers/seed-client";
 import { gotoWorkspace } from "../support/helpers/launcher";
-import {
-  openFileExplorer,
-  openFileFromExplorer,
-  expectFileTabOpen,
-} from "../support/helpers/file-explorer";
+import { openFileExplorer, openFileTab } from "../support/helpers/file-explorer";
 
 const PLUGIN_ID = "file-panel-e2e";
 const PDF = Buffer.from("%PDF-1.4\n%\x00\xff\n1 0 obj<</Type/Catalog>>endobj\n%%EOF", "binary");
@@ -75,10 +71,6 @@ export default function contribute(client) {
   return () => {};
 }`;
 
-async function openWorkspaceFile(page: Page, name: string) {
-  await openFileFromExplorer(page, name);
-  await expectFileTabOpen(page, name);
-}
 async function associateMarkdownWithPlugin(page: Page) {
   await page.evaluate(() => {
     const key = "@paseo:app-settings";
@@ -101,6 +93,11 @@ async function openBuiltinMarkdownSource(page: Page, name: string) {
     .filter({ visible: true })
     .getByRole("radio", { name: "Source", exact: true })
     .click();
+}
+
+/** The preview on screen; tabs in the background keep theirs mounted. */
+function documentPreview(page: Page) {
+  return page.getByTitle("Document preview", { exact: true }).filter({ visible: true });
 }
 
 test("directory plugins render PDF bytes and write Markdown through the file handle", async ({
@@ -132,7 +129,7 @@ test("directory plugins render PDF bytes and write Markdown through the file han
     const gate = await installDaemonWebSocketGate(page);
     await gotoWorkspace(page, workspace.workspaceId);
     await openFileExplorer(page);
-    await openWorkspaceFile(page, "report.pdf");
+    await openFileTab(page, "report.pdf");
     await expect(page.getByText("PDF plugin: report.pdf", { exact: true })).toBeVisible();
     await expect(
       page.getByText(`Bytes ${PDF.length}; URL bytes ${PDF.length}`, { exact: true }),
@@ -140,10 +137,7 @@ test("directory plugins render PDF bytes and write Markdown through the file han
     await expect(
       page.getByText(`Workspace ${workspace.workspaceId}`, { exact: true }),
     ).toBeVisible();
-    await expect(page.getByTitle("Document preview", { exact: true })).toHaveAttribute(
-      "src",
-      /^blob:/,
-    );
+    await expect(documentPreview(page)).toHaveAttribute("src", /^blob:/);
     await expect(
       page.getByText(`Path ${path.join(workspace.repoPath, "report.pdf")}`, { exact: true }),
     ).toBeVisible();
@@ -152,23 +146,18 @@ test("directory plugins render PDF bytes and write Markdown through the file han
     await testInfo.attach("plugin-pdf-web", { path: pdfScreenshot, contentType: "image/png" });
 
     // A plugin panel claiming a text file competes with Source, so Paseo asks over the plugin.
-    await openWorkspaceFile(page, "bytes.txt");
+    await openFileTab(page, "bytes.txt");
     await expect(page.getByText("Open .txt files with", { exact: true })).toBeVisible();
     await page.keyboard.press("Escape");
     await expect(page.getByText("Open .txt files with", { exact: true })).toBeHidden();
     await expect(page.getByText("PDF plugin: bytes.txt", { exact: true })).toBeVisible();
-    await expect(page.getByTitle("Document preview", { exact: true })).toBeVisible();
-    await expect(page.getByTitle("Document preview", { exact: true })).toHaveAttribute(
-      "sandbox",
-      "",
-    );
+    await expect(documentPreview(page)).toBeVisible();
+    await expect(documentPreview(page)).toHaveAttribute("sandbox", "");
     await expect(
-      page
-        .frameLocator('[title="Document preview"]')
-        .getByText("Bytes panel text document", { exact: true }),
+      documentPreview(page).contentFrame().getByText("Bytes panel text document", { exact: true }),
     ).toBeVisible();
 
-    await openWorkspaceFile(page, "notes.md");
+    await openFileTab(page, "notes.md");
     await expect(page.getByText("Open .md files with", { exact: true })).toBeVisible();
     await page.keyboard.press("Escape");
     await expect(page.getByText("Open .md files with", { exact: true })).toBeHidden();

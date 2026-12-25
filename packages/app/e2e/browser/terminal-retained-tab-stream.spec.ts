@@ -52,7 +52,11 @@ test.describe("retained terminal tab streams", () => {
     const first = await harness.createTerminal({ name: "retained-first" });
     const second = await harness.createTerminal({ name: "retained-second" });
 
+    // Terminals open only when asked, so open both and mount them in this page.
     await harness.openTerminal(page, { terminalId: first.id });
+    await harness.openTerminal(page, { terminalId: second.id });
+    await page.getByTestId(`workspace-tab-terminal_${first.id}`).first().click();
+    await expect(page.getByTestId("terminal-attach-loading")).toBeHidden({ timeout: 10_000 });
     const secondTab = page.getByTestId(`workspace-tab-terminal_${second.id}`).first();
     await secondTab.click();
     await expect(page.getByTestId("terminal-attach-loading")).toBeHidden({ timeout: 10_000 });

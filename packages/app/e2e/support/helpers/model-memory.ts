@@ -1,6 +1,7 @@
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { expect, type Page } from "../fixtures";
 import { drillIntoProvider, openModelPicker } from "./agent-profiles";
+import { openProfilePicker, profilePickerRow } from "./model-profile";
 
 export async function startWithoutRememberedModel(page: Page) {
   await page.addInitScript(() =>
@@ -72,15 +73,17 @@ export async function expectRememberedModel(page: Page, label: string) {
   ).toBeVisible();
 }
 
-/**
- * New workspace remembers the chosen profile rather than a model since 471d7f22a. The profile's
- * row is shown under its account with the selected accent border.
- */
+/** New threads remember the chosen profile: the selector marks its row as the active one. */
 export async function expectRememberedProfile(
   page: Page,
   input: { provider: string; profileId: string },
 ) {
-  const row = page.getByTestId(`preset-row-shared-profile/${input.provider}/${input.profileId}`);
-  await expect(row).toBeVisible({ timeout: 30_000 });
-  await expect(row).not.toHaveCSS("border-top-color", "rgba(0, 0, 0, 0)");
+  await openProfilePicker(page);
+  await expect(
+    profilePickerRow(page, input).getByTestId("unified-profile-active-check"),
+  ).toBeVisible({ timeout: 30_000 });
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("unified-composer-popover").filter({ visible: true })).toHaveCount(
+    0,
+  );
 }

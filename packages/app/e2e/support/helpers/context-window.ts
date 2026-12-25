@@ -32,6 +32,32 @@ export async function reloadAgent(page: Page): Promise<void> {
   await expectComposerVisible(page);
 }
 
+/**
+ * The thread's Context window card, which replaced the composer meter and its hover card and sheet
+ * (docs/vorteo-customizations.md, "Context window details card").
+ */
+export function contextWindowCard(page: Page): Locator {
+  return page.getByTestId("agent-context-card").filter({ visible: true }).first();
+}
+
+/** Unfolds the card, which remembers across reloads whether it was open, and returns it. */
+export async function openContextWindowCard(page: Page, percentage = "25%"): Promise<Locator> {
+  const card = contextWindowCard(page);
+  await expect(card).toContainText(percentage, { timeout: 30_000 });
+  const toggle = card.getByTestId("agent-context-toggle");
+  if ((await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  return card;
+}
+
+export async function closeContextWindowCard(page: Page): Promise<void> {
+  const toggle = contextWindowCard(page).getByTestId("agent-context-toggle");
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+}
+
+// The meter helpers below serve only the retired upstream tests (playwright.config.ts).
+
 /** Wide screens show the meter's details in a hover card while the pointer is on it. */
 export async function hoverContextWindowMeter(page: Page, name = METER_NAME): Promise<Locator> {
   const meter = page.getByTestId("context-window-meter").filter({ visible: true }).first();

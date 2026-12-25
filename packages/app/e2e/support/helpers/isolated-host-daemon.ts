@@ -197,20 +197,29 @@ export async function startIsolatedHostDaemon(
   const stopDaemon = async (): Promise<void> => {
     // The CLI owns graceful shutdown, forced cleanup and detached terminal
     // reaping. Keep its ESM graph out of Playwright's transforming loader.
-    await execFileAsync(
-      process.execPath,
-      [
-        path.resolve(__dirname, "../../../../cli/dist/index.js"),
-        "daemon",
-        "stop",
-        "--home",
-        paseoHome,
-        "--force",
-      ],
-      { timeout: 30_000 },
-    );
-    await killProcessTree(child);
+    try {
+      await execFileAsync(
+        process.execPath,
+        [
+          path.resolve(__dirname, "../../../../cli/dist/index.js"),
+          "daemon",
+          "stop",
+          "--home",
+          paseoHome,
+          "--force",
+        ],
+        { timeout: 30_000 },
+      );
+    } finally {
+      // A stalled machine can run the CLI past its limit, and the daemon must still stop.
+      await killProcessTree(child);
+    }
   };
+  // Playwright ends a worker whose teardown overruns, which would orphan the daemon.
+  const stopOnWorkerExit = () => {
+    if (child?.exitCode === null && child.signalCode === null) child.kill("SIGTERM");
+  };
+  process.once("exit", stopOnWorkerExit);
   const spawnDaemon = async (): Promise<ChildProcess> => {
     const spawnOptions: SpawnOptions = {
       cwd: serverDir,
@@ -290,6 +299,7 @@ export async function startIsolatedHostDaemon(
         await rm(publishedPackageRoot, { recursive: true, force: true });
       }
       closed = true;
+      process.removeListener("exit", stopOnWorkerExit);
     },
   };
 }

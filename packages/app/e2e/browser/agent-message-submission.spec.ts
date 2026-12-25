@@ -60,6 +60,7 @@ import {
 } from "../support/helpers/timeline-pagination";
 import {
   appendSettledTimelineTurns,
+  assistantImage,
   createSettledMockAgent,
   createSmallAssistantPng,
   emitSettledAssistantImage,
@@ -122,7 +123,7 @@ const test = baseTest.extend<{
       await expect
         .poll(async () => {
           await scrollTimelineToNewestLoadedEdge(page);
-          return page.getByRole("button", { name: image.alt }).count();
+          return assistantImage(page, image).count();
         })
         .toBeGreaterThan(0);
       await expectAssistantImageRendered(page, image);

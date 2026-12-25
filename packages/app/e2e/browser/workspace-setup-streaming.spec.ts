@@ -312,7 +312,7 @@ test.describe("Workspace setup streaming", () => {
     }
   });
 
-  test("launches a script terminal from the workspace scripts button", async ({ page }) => {
+  test("launches a script terminal from the workspace menu", async ({ page }) => {
     test.setTimeout(90_000);
     const client = await connectWorkspaceSetupClient();
     const repo = await createTempGitRepo("setup-svc-ui-", {

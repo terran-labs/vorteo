@@ -7,12 +7,12 @@ import { startIsolatedHostDaemon } from "../support/helpers/isolated-host-daemon
 import { connectDaemonClient } from "../support/helpers/daemon-client-loader";
 import { buildSeededHost } from "../support/helpers/daemon-registry";
 import { buildHostAgentDetailRoute } from "../../src/utils/host-routes";
-import { expect, test } from "../support/fixtures";
+import { expect, test, type Page } from "../support/fixtures";
 import { seedAgentProfiles } from "../support/helpers/agent-profiles";
 import { expectWorkspaceAgentConfiguration } from "../support/helpers/command-center-agent-controls";
 import { expectComposerVisible } from "../support/helpers/composer";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
-import { openProfilePicker } from "../support/helpers/model-profile";
+import { openProfilePicker, profilePickerRow } from "../support/helpers/model-profile";
 
 const PROFILE = {
   id: "agent_profile_e2e_ui_work",
@@ -67,15 +67,8 @@ test.describe("Agent profiles in the profile picker", () => {
     try {
       await openAgentRoute(page, workspace);
       await expectComposerVisible(page);
-      const trigger = page.getByRole("button", {
-        name: /^Current settings:.*Ten second stream/i,
-      });
-      await expect(trigger).toContainText("Ten second stream");
-      await trigger.tap();
-      await page.getByTestId("preset-section-account").tap();
-      await page.getByTestId("preset-account-mock").tap();
-      await page.getByTestId(`preset-row-shared-profile/mock/${PROFILE.id}`).tap();
-      await page.getByTestId("preset-use-profile").tap();
+      await openProfilePicker(page);
+      await profilePickerRow(page, { provider: "mock", profileId: PROFILE.id }).tap();
       // A running thread switches profile only after confirming in the switch sheet.
       await page.getByTestId("profile-switch-confirm").click();
       await expect(page.getByTestId("profile-switch-sheet")).toHaveCount(0, { timeout: 30_000 });
@@ -85,13 +78,19 @@ test.describe("Agent profiles in the profile picker", () => {
         model: "one-minute-stream",
         modeId: "approval-test",
       });
-      await expect(page.getByRole("button", { name: /Profile \(UI work,/ })).toBeVisible();
+      await expect(page.getByTestId("agent-preset-selector")).toHaveAccessibleName(/UI work/);
     } finally {
       await workspace.cleanup();
       await seed.restore();
     }
   });
 });
+
+/** Recovery keeps its own Choose profile dialog, separate from the composer's selector. */
+async function openRecoveryPicker(page: Page): Promise<void> {
+  await page.getByTestId("agent-preset-selector").filter({ visible: true }).first().click();
+  await expect(page.getByTestId("account-preset-menu").filter({ visible: true })).toBeVisible();
+}
 
 test("an unavailable account can recover in place, with a visible failure and retry", async ({
   page,
@@ -201,7 +200,7 @@ test("an unavailable account can recover in place, with a visible failure and re
       await expect(page.getByTestId("agent-provider-recovery")).toBeVisible();
       await page.screenshot({ path: test.info().outputPath(`recovery-${width}.png`) });
     }
-    await openProfilePicker(page);
+    await openRecoveryPicker(page);
     await page.getByTestId("preset-section-account").click();
     await page.getByTestId("preset-account-mock").click();
     await page.getByTestId(`preset-row-shared-profile/mock/${PROFILE.id}`).click();
@@ -250,7 +249,7 @@ test("an unavailable account can recover in place, with a visible failure and re
       providerUnavailable: true,
       workspaceId,
     });
-    await openProfilePicker(page);
+    await openRecoveryPicker(page);
     await page.getByTestId("preset-section-account").click();
     await page.getByTestId("preset-account-mock").click();
     await page.getByTestId(`preset-row-shared-profile/mock/${PROFILE.id}`).click();

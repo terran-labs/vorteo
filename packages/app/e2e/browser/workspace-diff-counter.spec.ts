@@ -65,7 +65,7 @@ async function openChangedWorkspace(page: Page) {
   return workspace;
 }
 
-test("diff counter sits before the scripts button and opens Changes", async ({ page }) => {
+test("diff counter sits before the panel toggle and opens Changes", async ({ page }) => {
   await page.setViewportSize({ width: 1400, height: 900 });
   const workspace = await openChangedWorkspace(page);
   try {
@@ -74,15 +74,19 @@ test("diff counter sits before the scripts button and opens Changes", async ({ p
     await expect(counter).toBeVisible({ timeout: 30_000 });
     await expect(counter).toContainText("+2");
     await expect(counter).toContainText("-1");
-    const runner = page.getByTestId("workspace-scripts-button").filter({ visible: true });
-    await expect(runner).toBeVisible();
+    // Scripts moved from the toolbar to the ⋮ menu in c0639680b.
+    const toggle = page.getByTestId("workspace-explorer-toggle").filter({ visible: true });
+    await expect(toggle).toBeVisible();
     const diffBox = (await counter.boundingBox())!;
-    const runnerBox = (await runner.boundingBox())!;
-    expect(diffBox.x + diffBox.width).toBeLessThanOrEqual(runnerBox.x);
+    const toggleBox = (await toggle.boundingBox())!;
+    expect(diffBox.x + diffBox.width).toBeLessThanOrEqual(toggleBox.x);
 
     await counter.click();
     await expect(
-      page.getByTestId("changes-header").filter({ visible: true }).first(),
+      page
+        .getByTestId("working-diff-panel")
+        .filter({ visible: true })
+        .getByTestId("changes-header"),
     ).toBeVisible();
 
     await writeFile(path.join(workspace.repoPath, "counter.txt"), "before\n");

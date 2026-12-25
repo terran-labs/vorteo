@@ -31,10 +31,13 @@ test("retired focus mode cannot hide workspace controls or split panes", async (
   await menu.click();
   await page.getByTestId("workspace-split-pane-right").click();
   const panes = page.locator('[data-testid^="workspace-pane-"]').filter({ visible: true });
+  await expect.poll(() => panes.count()).toBeGreaterThanOrEqual(2);
   const paneCount = await panes.count();
-  expect(paneCount).toBeGreaterThanOrEqual(2);
   // A new split opens an empty tab; select the agent before checking its cards.
-  await page.getByRole("button", { name: "Review accessible navigation", exact: true }).click();
+  await page
+    .locator('[data-testid^="workspace-tab-agent_"]')
+    .and(page.getByRole("button", { name: "Review accessible navigation", exact: true }))
+    .click();
   await expect(cards).toBeVisible();
   const before = await cards.boundingBox();
   for (const shortcut of ["Meta+Shift+F", "Control+Shift+F"]) {
@@ -64,7 +67,7 @@ test("retired focus mode cannot hide workspace controls or split panes", async (
     .poll(() =>
       page.evaluate(() => JSON.parse(sessionStorage.getItem("vorteo:demo:panel-state")!).version),
     )
-    .toBe(20);
+    .toBe(21);
   const stored = await page.evaluate(
     () => JSON.parse(sessionStorage.getItem("vorteo:demo:panel-state")!).state,
   );

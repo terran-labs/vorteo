@@ -201,6 +201,22 @@ export async function holdRewindCompletion(
   const delayedResponse = new Promise<void>((resolve) => {
     resolveDelayedResponse = resolve;
   });
+  let rewindSeen = false;
+
+  /** The thread's own state also says the rewind is over, so it waits with the reply. */
+  function reportsRewindOver(type: unknown, payload: Record<string, unknown> | null): boolean {
+    const agent = payload?.agent as { id?: unknown; rewind?: unknown } | undefined;
+    if (type !== "agent_update" || agent?.id !== agentId) return false;
+    if (agent.rewind) rewindSeen = true;
+    return rewindSeen && !agent.rewind;
+  }
+
+  function completesRewind(type: unknown, payload: Record<string, unknown> | null): boolean {
+    if (type === "agent.rewind.response" || type === "agent.timeline.replacement") {
+      return payload?.agentId === agentId;
+    }
+    return reportsRewindOver(type, payload);
+  }
 
   function recordAcceptance(
     sessionMessage: Record<string, unknown> | null,
@@ -245,16 +261,11 @@ export async function holdRewindCompletion(
       ) {
         timelineStreamCount += 1;
       }
-      if (
-        !released &&
-        (sessionMessage?.type === "agent.rewind.response" ||
-          sessionMessage?.type === "agent.timeline.replacement") &&
-        payload?.agentId === agentId
-      ) {
+      if (completesRewind(sessionMessage?.type, payload) && !released) {
         // The replacement also signals completion and removes the rewound row/menu.
         // Hold it with the response so the pending-state assertion observes a pending rewind.
         delayedForwards.push(() => ws.send(message));
-        if (sessionMessage.type === "agent.rewind.response") resolveDelayedResponse?.();
+        if (sessionMessage?.type === "agent.rewind.response") resolveDelayedResponse?.();
         return;
       }
       ws.send(message);

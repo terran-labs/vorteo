@@ -70,7 +70,7 @@ export async function connectDaemonWebAppOnlyThroughRelay(
   });
   await page.goto(daemon.origin);
   await relaySocketOpened;
-  await expect(page.getByTestId("sidebar-settings")).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByTestId("sidebar-footer-overflow")).toBeVisible({ timeout: 30_000 });
 }
 
 async function latestAssistantText(page: Page): Promise<string> {

@@ -6,6 +6,7 @@ import {
   expandFolder,
   openFileExplorer,
   openFileFromExplorer,
+  openFileTab,
   expectFileTabOpen,
 } from "../support/helpers/file-explorer";
 import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-gate";
@@ -47,13 +48,6 @@ function fitsViewportWidth(element: HTMLElement): boolean {
 
 async function replaceEditorText(page: Page, content: string): Promise<void> {
   await editor(page).fill(content);
-}
-
-async function openWorkspaceFile(page: Page, filename: string): Promise<void> {
-  const tree = page.getByTestId("file-explorer-tree-scroll");
-  if (!(await tree.isVisible())) await openFileExplorer(page);
-  await openFileFromExplorer(page, filename);
-  await expectFileTabOpen(page, filename);
 }
 
 function htmlPreview(page: Page) {
@@ -107,9 +101,18 @@ function fileReadCount(
     .filter((request) => request.mode === "file" && String(request.path).endsWith(fileName)).length;
 }
 
-async function expectMarkdownImageLoaded(page: Page, name: string): Promise<void> {
-  const image = page.getByRole("button", { name, exact: true });
-  await expect(image).toBeVisible();
+/** Several pictures share one gallery, which shows the selected one large. */
+async function expectMarkdownImageLoaded(
+  page: Page,
+  picture: { position: number; caption: string; fileName: string },
+): Promise<void> {
+  const gallery = page.getByRole("group", { name: "Image gallery", exact: true });
+  await gallery
+    .getByRole("button", { name: `Show image ${picture.position}: ${picture.caption}` })
+    .click();
+  const image = gallery
+    .getByRole("button", { name: `Expand ${picture.fileName}`, exact: true })
+    .locator("img");
   await expect
     .poll(() => image.evaluate((element: HTMLImageElement) => element.naturalWidth))
     .toBeGreaterThan(0);
@@ -155,14 +158,18 @@ test.describe("CodeMirror workspace file editing", () => {
       await mkdir(path.join(session.cwd, ".dev/tablet-review"), { recursive: true });
       await writeFile(path.join(session.cwd, ".dev/tablet-review/capture.png"), RED_PIXEL);
       await openAgentRoute(page, session);
-      await test.step("Open the linked screenshot", async () => {
-        await openAssistantMarkdownLink(page, "Capture");
-        await expectFileTabOpen(page, ".dev/tablet-review/capture.png");
-        await expect(page.getByTestId("image-file-preview-canvas")).toBeVisible();
+      const gallery = page.getByRole("group", { name: "Image gallery", exact: true });
+      await test.step("Show the linked screenshot in the conversation", async () => {
+        await expectMarkdownImageLoaded(page, {
+          position: 1,
+          caption: "Capture",
+          fileName: "capture.png",
+        });
       });
       await test.step("Explain why the missing screenshot cannot open", async () => {
-        await returnToAssistant(page, session.agentId);
-        await openAssistantMarkdownLink(page, "Missing capture");
+        await gallery.getByRole("button", { name: "Show image 2: Missing capture" }).click();
+        await expect(gallery.getByText("Image unavailable", { exact: true })).toBeVisible();
+        await gallery.getByRole("link", { name: "Open original link", exact: true }).click();
         await expectFileTabOpen(page, ".dev/tablet-review/missing.png");
         await expect(page.getByText("File not found", { exact: true })).toBeVisible();
         await expect(page.getByRole("button", { name: "Retry", exact: true })).toBeVisible();
@@ -307,7 +314,7 @@ test.describe("CodeMirror workspace file editing", () => {
 
     try {
       await openAgentRoute(page, session);
-      await openWorkspaceFile(page, "package-lock.json");
+      await openFileTab(page, "package-lock.json");
 
       await expect(page.getByTestId("file-source-editor")).toBeVisible();
       await expect(editor(page)).toContainText('"package-0"');
@@ -331,7 +338,7 @@ test.describe("CodeMirror workspace file editing", () => {
 
     try {
       await openAgentRoute(page, session);
-      await openWorkspaceFile(page, "plain.txt");
+      await openFileTab(page, "plain.txt");
       await expect(page.getByTestId("file-source-editor")).toBeVisible();
       await expect(editor(page)).toContainText("plain source");
       await expect.poll(() => page.locator(".cm-line").count()).toBeLessThan(200);
@@ -357,7 +364,7 @@ test.describe("CodeMirror workspace file editing", () => {
 
     try {
       await openAgentRoute(page, session);
-      await openWorkspaceFile(page, "too-large.txt");
+      await openFileTab(page, "too-large.txt");
       await expect(page.getByTestId("file-source-too-large")).toContainText(
         "This file is too large to display",
       );
@@ -438,7 +445,7 @@ test.describe("CodeMirror workspace file editing", () => {
       await page.setViewportSize({ width: 1280, height: 900 });
       await openAgentRoute(page, session);
 
-      await openWorkspaceFile(page, "target.ts");
+      await openFileTab(page, "target.ts");
       await expect(
         page
           .locator('[data-testid^="workspace-pane-"]')
@@ -504,11 +511,7 @@ test.describe("CodeMirror workspace file editing", () => {
       "utf8",
     );
     await workspace.navigateTo();
-    await openFileExplorer(page);
-    await page.getByTestId("file-explorer-tree-scroll").getByText("src", { exact: true }).click();
-    await page.getByTestId("file-explorer-tree-scroll").getByText("deep", { exact: true }).click();
-    await openFileFromExplorer(page, "visuals.md");
-    await expectFileTabOpen(page, relativePath);
+    await openFileTab(page, relativePath);
 
     const fileTab = page.getByTestId(`workspace-tab-file_${relativePath}`).first();
     await fileTab.hover();
@@ -557,9 +560,7 @@ test.describe("CodeMirror workspace file editing", () => {
     const relativePath = "tooltip-font.txt";
     await writeFile(path.join(workspace.repoPath, relativePath), "tooltip font\n", "utf8");
     await workspace.navigateTo();
-    await openFileExplorer(page);
-    await openFileFromExplorer(page, relativePath);
-    await expectFileTabOpen(page, relativePath);
+    await openFileTab(page, relativePath);
 
     await page.getByTestId(`workspace-tab-file_${relativePath}`).first().hover();
 
@@ -583,7 +584,7 @@ test.describe("CodeMirror workspace file editing", () => {
       "utf8",
     );
     await workspace.navigateTo();
-    await openWorkspaceFile(page, "notes.md");
+    await openFileTab(page, "notes.md");
     await selectFileView(page, "Source");
 
     const markdownScroller = page
@@ -592,7 +593,7 @@ test.describe("CodeMirror workspace file editing", () => {
       .locator(".cm-scroller");
     await expect.poll(() => markdownScroller.evaluate(fitsViewportWidth)).toBe(true);
 
-    await openWorkspaceFile(page, "source.ts");
+    await openFileTab(page, "source.ts");
     const sourceScroller = page
       .getByTestId("file-source-editor")
       .filter({ visible: true })
@@ -615,7 +616,7 @@ test.describe("CodeMirror workspace file editing", () => {
       ),
     );
     await workspace.navigateTo();
-    await openWorkspaceFile(page, "source.ts");
+    await openFileTab(page, "source.ts");
 
     await expect(page.getByTestId("file-source-editor")).toBeVisible();
     await expect(page.getByLabel(/File size/)).toBeVisible();
@@ -647,9 +648,9 @@ test.describe("CodeMirror workspace file editing", () => {
     await page.getByRole("button", { name: "Overwrite", exact: true }).click();
     await expect.poll(() => readFile(sourcePath, "utf8")).toBe("const localWins = 5;\n");
     for (const fileName of ["one.ts", "two.ts", "three.ts", "four.ts"]) {
-      await openWorkspaceFile(page, fileName);
+      await openFileTab(page, fileName);
     }
-    await openWorkspaceFile(page, "source.ts");
+    await openFileTab(page, "source.ts");
     await expect(editor(page)).toContainText("const localWins = 5;");
 
     await replaceEditorText(page, "const discarded = 7;\n");
@@ -680,7 +681,7 @@ test.describe("CodeMirror workspace file editing", () => {
       Buffer.from("\uFEFFconst initial = true;\r\nconst mixed = true;\n", "utf8"),
     );
     await workspace.navigateTo();
-    await openWorkspaceFile(page, "windows.ts");
+    await openFileTab(page, "windows.ts");
 
     await replaceEditorText(page, "const saved = true;\nconst normalized = true;\n");
     await editor(page).press("Control+s");
@@ -697,7 +698,7 @@ test.describe("CodeMirror workspace file editing", () => {
     const sourcePath = path.join(workspace.repoPath, "draft.ts");
     await writeFile(sourcePath, "const initial = 1;\n", "utf8");
     await workspace.navigateTo();
-    await openWorkspaceFile(page, "draft.ts");
+    await openFileTab(page, "draft.ts");
 
     await replaceEditorText(page, "const local = 2;\n");
     await writeFile(sourcePath, "const external = 3;\n", "utf8");
@@ -733,7 +734,7 @@ test.describe("CodeMirror workspace file editing", () => {
     await writeFile(markdownPath, "# First heading\n", "utf8");
     await writeFile(imagePath, RED_PIXEL);
     await workspace.navigateTo();
-    await openWorkspaceFile(page, "notes.md");
+    await openFileTab(page, "notes.md");
 
     const visibleFilePane = page.getByTestId("workspace-file-pane").filter({ visible: true });
     const toolbar = page.getByTestId("file-panel-bar").filter({ visible: true });
@@ -761,7 +762,7 @@ test.describe("CodeMirror workspace file editing", () => {
     await expect.poll(() => readFile(markdownPath, "utf8")).toBe("# Saved from source\n");
     await expect(page.getByTestId("workspace-tab-modified-file_notes.md")).not.toBeVisible();
 
-    await openWorkspaceFile(page, "pixel.png");
+    await openFileTab(page, "pixel.png");
     const image = visibleFilePane.locator("img");
     await expect(image).toBeVisible();
     const imageCanvas = page.getByTestId("image-file-preview-canvas");
@@ -802,12 +803,15 @@ test.describe("CodeMirror workspace file editing", () => {
     await openFileExplorer(page);
     await expandFolder(page, "docs");
     await openFileFromExplorer(page, "guide.md");
-    await expectFileTabOpen(page, "docs/guide.md");
 
     const visibleFilePane = page.getByTestId("workspace-file-pane").filter({ visible: true });
     await expect(visibleFilePane.getByText("Guide", { exact: true })).toBeVisible();
-    await expectMarkdownImageLoaded(page, "sibling");
-    await expectMarkdownImageLoaded(page, "hero");
+    await expectMarkdownImageLoaded(page, {
+      position: 1,
+      caption: "sibling",
+      fileName: "sibling.png",
+    });
+    await expectMarkdownImageLoaded(page, { position: 2, caption: "hero", fileName: "hero.png" });
     await visibleFilePane.screenshot({
       path: test.info().outputPath("markdown-relative-images.png"),
     });
@@ -826,7 +830,7 @@ test.describe("CodeMirror workspace file editing", () => {
       "utf8",
     );
     await workspace.navigateTo();
-    await openWorkspaceFile(page, "plan.html");
+    await openFileTab(page, "plan.html");
 
     const preview = htmlPreview(page);
     await expect(preview.host).toBeVisible();
@@ -863,7 +867,7 @@ test.describe("CodeMirror workspace file editing", () => {
       "utf8",
     );
     await workspace.navigateTo();
-    await openWorkspaceFile(page, "fragments.html");
+    await openFileTab(page, "fragments.html");
 
     const preview = htmlPreview(page);
     await expect(preview.document.getByRole("link", { name: "Jump to section" })).toBeVisible();
@@ -892,7 +896,7 @@ test.describe("CodeMirror workspace file editing", () => {
       "utf8",
     );
     await workspace.navigateTo();
-    await openWorkspaceFile(page, "handled.html");
+    await openFileTab(page, "handled.html");
 
     const preview = htmlPreview(page);
     await preview.document.getByRole("link", { name: "Handled jump" }).click();
@@ -937,7 +941,7 @@ window.addEventListener('click', function(event) {
       "utf8",
     );
     await workspace.navigateTo();
-    await openWorkspaceFile(page, "defaults.html");
+    await openFileTab(page, "defaults.html");
 
     const preview = htmlPreview(page);
     await expectPageHandlesFragment(page, "Document");
@@ -988,7 +992,7 @@ window.addEventListener('contextmenu', modifiedClick);
       "utf8",
     );
     await workspace.navigateTo();
-    await openWorkspaceFile(page, "targets.html");
+    await openFileTab(page, "targets.html");
 
     const preview = htmlPreview(page);
     const body = preview.document.locator("body");
@@ -1060,7 +1064,7 @@ window.addEventListener('contextmenu', modifiedClick);
 
     const blockedRequests = watchRequestsTo(page, BLOCKED_PREVIEW_URL);
 
-    await openWorkspaceFile(page, "probe.html");
+    await openFileTab(page, "probe.html");
 
     const preview = htmlPreview(page);
     await expect(
@@ -1095,7 +1099,7 @@ window.addEventListener('contextmenu', modifiedClick);
       "utf8",
     );
     await workspace.navigateTo();
-    await openWorkspaceFile(page, "origin.html");
+    await openFileTab(page, "origin.html");
 
     const preview = htmlPreview(page);
     await expect(preview.document.getByText("Parent DOM blocked", { exact: true })).toBeVisible();
@@ -1120,7 +1124,7 @@ window.addEventListener('contextmenu', modifiedClick);
     await expect(page.getByRole("switch", { name: "Vim keybindings" })).toBeChecked();
 
     await workspace.navigateTo();
-    await openWorkspaceFile(page, "vim.ts");
+    await openFileTab(page, "vim.ts");
     await expect(page.getByLabel("Vim mode NORMAL")).toBeVisible();
     await expect(page.getByLabel("Line 1, column 1")).toBeVisible();
     await editor(page).click();

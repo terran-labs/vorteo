@@ -35,6 +35,11 @@ export async function waitForNoProjectsInSidebar(page: Page, timeout = 60_000): 
   await page.getByTestId("sidebar-project-empty-state").waitFor({ state: "visible", timeout });
 }
 
+/** The button that opens a sidebar row's thread. It carries the row's name and selected state. */
+export function sidebarRowButton(row: Locator): Locator {
+  return row.getByTestId("sidebar-workspace-navigation");
+}
+
 function workspaceRowLocator(page: Page, serverId: string, workspaceId: string) {
   return page.getByTestId(`sidebar-workspace-row-${serverId}:${workspaceId}`).first();
 }
@@ -47,19 +52,11 @@ export async function expectSidebarWorkspaceSelected(input: {
 }): Promise<void> {
   const row = workspaceRowLocator(input.page, input.serverId, input.workspaceId);
   await expect(row).toBeVisible({ timeout: 30_000 });
-  const expected = input.selected === false ? "false" : "true";
-
-  const hasDataSelected = await row.getAttribute("data-selected");
-  if (hasDataSelected !== null) {
-    await expect(row).toHaveAttribute("data-selected", expected, {
-      timeout: 30_000,
-    });
-    return;
-  }
-
-  await expect(row).toHaveAttribute("aria-selected", expected, {
-    timeout: 30_000,
-  });
+  await expect(sidebarRowButton(row)).toHaveAttribute(
+    "aria-selected",
+    input.selected === false ? "false" : "true",
+    { timeout: 30_000 },
+  );
 }
 
 export async function switchWorkspaceViaSidebar(input: {
@@ -136,11 +133,16 @@ export async function expectWorkspaceHeader(
   ).toBeVisible();
 }
 
+// Only errors interrupt as alerts. Connection progress is announced politely, as a status.
+export function connectionToast(page: Page, message: "Reconnecting host" | "Updating messages") {
+  return page.getByRole("status").filter({ hasText: message });
+}
+
 export async function expectReconnectingToastVisible(
   page: Page,
   options?: { timeout?: number },
 ): Promise<void> {
-  const toast = page.getByRole("alert").filter({ hasText: "Reconnecting host" });
+  const toast = connectionToast(page, "Reconnecting host");
   await expect(toast).toBeVisible({
     timeout: options?.timeout ?? 30_000,
   });
@@ -151,7 +153,7 @@ export async function expectReconnectingToastGone(
   page: Page,
   options?: { timeout?: number },
 ): Promise<void> {
-  await expect(page.getByRole("alert").filter({ hasText: "Reconnecting host" })).toHaveCount(0, {
+  await expect(connectionToast(page, "Reconnecting host")).toHaveCount(0, {
     timeout: options?.timeout ?? 30_000,
   });
 }
@@ -223,7 +225,10 @@ export function workspaceTitleLocator(page: Page): Locator {
     .filter({ visible: true })
     .or(
       page
-        .locator('[data-testid^="sidebar-workspace-row-"][aria-selected="true"]')
+        .locator('[data-testid^="sidebar-workspace-row-"]')
+        .filter({
+          has: page.locator('[data-testid="sidebar-workspace-navigation"][aria-selected="true"]'),
+        })
         .filter({ visible: true }),
     )
     .first();

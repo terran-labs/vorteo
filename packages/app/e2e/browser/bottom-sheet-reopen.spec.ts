@@ -83,7 +83,7 @@ async function openTabSwitcher(page: Page) {
 async function openProfileSelector(page: Page) {
   await page.getByTestId("agent-preset-selector").filter({ visible: true }).first().click();
   await expectBottomSheetOpen(page);
-  await expect(page.getByTestId("account-preset-menu")).toBeVisible({ timeout: 10_000 });
+  await expect(page.getByTestId("unified-composer-tabs")).toBeVisible({ timeout: 10_000 });
 }
 
 async function openAndCloseTabSwitcherTwice(page: Page) {
@@ -114,17 +114,15 @@ test.describe("mobile bottom sheet reopen", () => {
 
       await test.step("profile sections remain usable after reopening", async () => {
         await openProfileSelector(page);
-        const menu = page.getByTestId("account-preset-menu");
-        for (const section of ["environment", "account"]) {
-          const trigger = menu.getByTestId(`preset-section-${section}`);
-          await trigger.click();
-          await expect(trigger).toHaveAttribute("aria-expanded", "true");
-        }
-        await menu.getByTestId("preset-section-profile").click();
-        await expect(menu.getByTestId("preset-profile-card")).toBeVisible();
+        const picker = page.getByTestId("unified-composer-popover").filter({ visible: true });
+        await picker.getByTestId("unified-tab-manual").click();
+        await picker.getByTestId("unified-manual-account-trigger").click();
+        await expect(picker.getByTestId("unified-manual-account-list")).toBeVisible();
+        await picker.getByTestId("unified-tab-profiles").click();
+        await expect(picker.getByTestId("unified-panel-profiles")).toBeVisible();
         await closeBottomSheetWithBackdrop(page);
         await openProfileSelector(page);
-        await expect(menu.getByTestId("preset-section-account")).toBeVisible();
+        await expect(picker.getByTestId("unified-tab-manual")).toBeVisible();
         await closeBottomSheetWithBackdrop(page);
       });
     } finally {
