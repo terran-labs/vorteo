@@ -205,6 +205,7 @@ export interface DraftAgentControlsProps {
   isRetryingModelProvider?: boolean;
   disabled?: boolean;
   modelSelectorServerId?: string | null;
+  workingDir?: string;
   isCompactLayout?: boolean;
 }
 
@@ -2085,6 +2086,7 @@ export function DraftAgentControls({
   isRetryingModelProvider = false,
   disabled = false,
   modelSelectorServerId = null,
+  workingDir,
   isCompactLayout,
 }: DraftAgentControlsProps) {
   const useUnifiedSelector = useHostFeature(modelSelectorServerId, "agentProfileSwitchRoute");
@@ -2132,6 +2134,7 @@ export function DraftAgentControls({
     serverId: modelSelectorServerId,
     availableProviders: profileProviders,
     target: profileTarget,
+    draftWorkingDir: workingDir,
   });
   const handleEditAgentProfiles = useEditAgentProfilesNavigation(
     modelSelectorServerId,

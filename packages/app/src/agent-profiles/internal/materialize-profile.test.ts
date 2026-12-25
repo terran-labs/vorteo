@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { AgentProfile } from "@getpaseo/protocol/messages";
 import {
   materializeAgentProfile,
+  profileCanRun,
   profilePickerAccounts,
   reconcileMaterializedProfileMode,
   toAgentConfigApply,
@@ -34,6 +35,54 @@ it("offers a later model line when the routed profile has no primary-family acco
     profilePickerAccounts({ ...input, available: ["codex-work", "claude"], useAccountOrder: true }),
   ).toEqual(["claude"]);
   expect(profilePickerAccounts({ ...input, available: ["codex-work"] })).toEqual([]);
+});
+
+describe("profileCanRun", () => {
+  const model = (id: string, levels: string[] = []) => ({
+    provider: "codex",
+    id,
+    label: id,
+    thinkingOptions: levels.map((level) => ({ id: level, label: level })),
+  });
+  const account = (
+    provider: string,
+    models: ReturnType<typeof model>[],
+    status: "ready" | "loading" = "ready",
+  ) => ({ provider, status, enabled: true, models });
+  const full = account("codex-full", [model("astra", ["high"])]);
+  const limited = account("codex-limited", [model("astra")]);
+  const saved = (overrides: Partial<AgentProfile> = {}) =>
+    profile({ id: "shared-profile/codex/review", provider: "codex", model: "astra", ...overrides });
+  const canRun = (candidate: AgentProfile, entries: ReturnType<typeof account>[]) =>
+    profileCanRun({
+      profile: candidate,
+      available: entries.map((entry) => entry.provider),
+      providers: { "codex-full": { extends: "codex" }, "codex-limited": { extends: "codex" } },
+      entries,
+    });
+
+  it("needs one account that offers the model and the reasoning level", () => {
+    expect(canRun(saved(), [limited])).toBe(true);
+    expect(canRun(saved({ model: "gone" }), [full, limited])).toBe(false);
+    expect(canRun(saved({ thinkingOptionId: "high" }), [limited, full])).toBe(true);
+    expect(canRun(saved({ thinkingOptionId: "high" }), [limited])).toBe(false);
+  });
+
+  it("counts every model line, including one for another provider", () => {
+    const lines = saved({
+      model: "gone",
+      models: [
+        { provider: "codex", model: "gone" },
+        { provider: "claude", model: "opus" },
+      ],
+    });
+    expect(canRun(lines, [full])).toBe(false);
+    expect(canRun(lines, [full, account("claude", [model("opus")])])).toBe(true);
+  });
+
+  it("does not rule out an account whose models are still loading", () => {
+    expect(canRun(saved({ model: "gone" }), [account("codex-full", [], "loading")])).toBe(true);
+  });
 });
 
 describe("materializeAgentProfile", () => {
