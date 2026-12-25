@@ -1,7 +1,9 @@
 import { defineConfig, devices } from "@playwright/test";
 import { stripHostEnvironment } from "./e2e/support/host-environment";
+import { isolateProvidersForRun } from "./e2e/support/provider-isolation";
 
 stripHostEnvironment();
+isolateProvidersForRun();
 
 // E2E_METRO_PORT is set dynamically by global-setup.ts after finding a free port
 // This allows multiple test runs in parallel across different worktrees

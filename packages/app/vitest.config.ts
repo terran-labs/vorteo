@@ -25,6 +25,7 @@ const unitTestRootFiles = [
   "vitest-environment.test.ts",
   // Upstream Node test of a Playwright helper; specs stay excluded under e2e/browser.
   "e2e/support/helpers/stream-smoothness.test.ts",
+  "e2e/support/provider-isolation.test.ts",
 ];
 const unitTestInclude = [
   "src/**/*.{test,spec}.{ts,tsx}",
