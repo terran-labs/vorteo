@@ -163,6 +163,7 @@ function TidyDraft({
 
   return (
     <AdaptiveModalSheet
+      compactFullScreen
       visible
       header={HEADER}
       footer={footer}

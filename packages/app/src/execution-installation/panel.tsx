@@ -116,10 +116,7 @@ import { confirmDialog } from "@/utils/confirm-dialog";
 import { JoinedField } from "@/components/settings/joined-field";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Button } from "@/components/ui/button";
-import { CountBadge } from "@/components/ui/count-badge";
 import { Alert } from "@/components/ui/alert";
-import { SidebarSectionButton } from "@/agent-stream/card-disclosure";
-import { TaskCardIcon } from "@/agent-stream/task-card-icon";
 import { useTranslation } from "react-i18next";
 
 import { getHostRuntimeStore, useHostRegistryLoaded } from "@/runtime/host-runtime";
@@ -3496,13 +3493,6 @@ export function useRestartsAwaitingApproval(): number {
   return state.unlocked ? state.pendingJobs.length : (state.restartSummary?.requested ?? 0);
 }
 
-/** The warning icon of the "System needs attention" sidebar button. */
-const SYSTEM_ATTENTION_ICON = <TaskCardIcon kind="systemAttention" size={14} />;
-const ThemedCircleDot = withUnistyles(CircleDot, (theme) => ({
-  color: theme.colors.foregroundMuted,
-}));
-const CALM_SYSTEM_ICON = <ThemedCircleDot size={14} testID="system-attention-calm-icon" />;
-
 export function InstallationRestartBanner({
   placement = "sidebar",
   onBeforeNavigate,
@@ -3511,53 +3501,10 @@ export function InstallationRestartBanner({
   onBeforeNavigate?: () => void;
 }) {
   const model = useInstallationSystemModel();
-  // The wide sidebar shows a button that opens the System health list; the collapsed rail
-  // shows only its icon. The floating placement renders nothing.
-  if (!model || placement === "floating") return null;
-  return placement === "rail" ? (
-    <SystemAttentionNoticeBody model={model} onBeforeNavigate={onBeforeNavigate} />
-  ) : (
-    <SystemAttentionButton model={model} onBeforeNavigate={onBeforeNavigate} />
-  );
-}
-
-/**
- * The System button in the wide sidebar: one button, with its count, to System health. "System"
- * with a calm mark while only decisions wait; "System needs attention" with the warning icon when
- * something is a fault.
- */
-function SystemAttentionButton({
-  model,
-  onBeforeNavigate,
-}: {
-  model: InstallationPanelModel;
-  onBeforeNavigate?: () => void;
-}) {
-  const open = useOpenSystemHealth(onBeforeNavigate);
-  const { count, fault, title, label } = useSystemAttention(model);
-  const badge = useMemo(
-    () => (
-      <CountBadge
-        count={count}
-        label={String(count)}
-        accessibilityLabel={label}
-        testID="installation-restart-banner-count"
-      />
-    ),
-    [count, label],
-  );
-  if (!count) return null;
-  return (
-    <SidebarSectionButton
-      icon={fault ? SYSTEM_ATTENTION_ICON : CALM_SYSTEM_ICON}
-      title={title}
-      count={badge}
-      accessibilityLabel={label}
-      accessibilityHint="Opens the System health list"
-      onPress={open}
-      testID="installation-restart-banner"
-    />
-  );
+  // The collapsed rail shows the System icon. The wide sidebar lists every System item as a row
+  // of its Questions list instead, and the floating placement renders nothing.
+  if (!model || placement !== "rail") return null;
+  return <SystemAttentionNoticeBody model={model} onBeforeNavigate={onBeforeNavigate} />;
 }
 
 /**
@@ -3573,7 +3520,9 @@ export function useSystemAttention(model: InstallationPanelModel | null) {
   const extras = useHealthExtrasCount();
   const items = systemHealthItems(state, upgradesStillOpen(upgrades.data), upgrades.data);
   const { count, fault, title, label } = systemAttentionSummary(items, extras);
-  return { items, count, fault, title, label, locked: !state?.unlocked };
+  // Access unlocks before the first refresh fills the lists; until then a missing item says nothing.
+  const loaded = Boolean(state?.unlocked && state.lastUpdatedAt);
+  return { items, count, fault, title, label, locked: !state?.unlocked, loaded };
 }
 
 /** Opens the System health list: an open settings page jumps there, else it is navigated to. */

@@ -106,6 +106,11 @@ import type { MessageReceipts } from "./message-receipts/index.js";
 import equal from "fast-deep-equal";
 import { WorkspaceSetupObservation } from "./workspace-setup-observation.js";
 import { SessionDelivery, type OwnedSubscription } from "./session/owned-subscriptions/index.js";
+import { GraphRunSession, type SessionGraphRuns } from "./session/graph-runs/graph-run-session.js";
+import {
+  SavedGraphSession,
+  type SessionSavedGraphs,
+} from "./session/graph-runs/saved-graph-session.js";
 import { v4 as uuidv4 } from "uuid";
 import { lstat, mkdir, mkdtemp, readFile, rename, rm, stat } from "node:fs/promises";
 import { basename, join, resolve, sep } from "path";
@@ -127,8 +132,6 @@ import {
   type WorkspaceScriptStopRequest,
   type WorkspaceScriptRestartPreviewRequest,
   type AgentOwnerCommandRunRequest,
-  type AgentLaunchCheckRequest,
-  type AgentLaunchCheckResult,
   type AgentOwnerCommandCancelRequest,
   type CloseItemsRequest,
   type DirectorySuggestionsRequest,
@@ -247,6 +250,7 @@ import {
 import {
   AgentManager,
   AgentRunCancellationError,
+  isRunQuestion,
   RewindStoppedError,
   type ProviderSubagentHistoryEvent,
 } from "./agent/agent-manager.js";
@@ -266,7 +270,6 @@ import type {
 } from "./agent/agent-manager.js";
 import { createAgentCommand } from "./agent/create-agent/create.js";
 import { logLaunchFailure } from "./agent/create-agent/launch-log.js";
-import { runLaunchCheck } from "./agent/create-agent/launch-check.js";
 import {
   resolveThreadExecutionNodeBinding,
   validateAndPinCreateNodes,
@@ -310,11 +313,13 @@ import {
   cancelAgentRunCommand,
   closeAgentCommand,
   detachAgentCommand,
+  attachAgentCommand,
   setAgentModeCommand,
   updateAgentCommand,
 } from "./agent/lifecycle-command.js";
 import { moveAgentCommand } from "./agent/move/command.js";
 import { AgentMoveRefusal } from "./agent/move/refusal.js";
+import { AgentAttachRefusal } from "./agent/agent-attach-refusal.js";
 import {
   projectAgentSnapshotSummary,
   storedStopFacts,
@@ -443,6 +448,7 @@ import {
   matchesAgentUpdatesFilter,
   type AgentUpdatesService,
 } from "./session/agent-updates/agent-updates-service.js";
+import { NovaBridgeListing } from "./session/agent-updates/nova-bridge-listing.js";
 import { areEquivalentPaths, expandTilde } from "../utils/path.js";
 import {
   searchDirectoryEntries,
@@ -503,7 +509,7 @@ import { NAMES_SHOWN } from "./worktree-loss.js";
 import { WorkspaceSetupRuntime } from "./workspace-setup-runtime.js";
 import { readWorkspacePreviewOrigin } from "./workspace-preview-origin.js";
 import {
-  previewBrokerSupportsRetire,
+  previewBrokerRetireSupport,
   previewServiceKey,
   readPreviewBrokerStatus,
 } from "./preview-broker-status.js";
@@ -617,6 +623,14 @@ type FetchAgentHistoryRequestMessage = Extract<
   { type: "fetch_agent_history_request" }
 >;
 type AgentDirectoryRequestMessage = FetchAgentsRequestMessage | FetchAgentHistoryRequestMessage;
+
+/** A copy the caller may sort, narrowed when it wants only some of the threads. */
+function selectAgents(
+  agents: AgentSnapshotPayload[],
+  only: ((agent: AgentSnapshotPayload) => boolean) | undefined,
+): AgentSnapshotPayload[] {
+  return only ? agents.filter(only) : [...agents];
+}
 
 /**
  * Only history carries a query. The active-agents directory filters on
@@ -806,6 +820,10 @@ export interface SessionOptions {
   workspaceLabelService?: WorkspaceLabelService;
   filesystem?: SessionFileSystem;
   scheduleService: ScheduleService;
+  /** Runs of saved graphs. Null while the Host's configuration leaves them off. */
+  graphRuns?: SessionGraphRuns | null;
+  /** The saved graphs themselves, and null at the same time. */
+  savedGraphs?: SessionSavedGraphs | null;
   checkoutDiffManager: CheckoutDiffManager;
   github?: ForgeService;
   createAgentMcpTransport?: AgentMcpTransportFactory;
@@ -1057,6 +1075,9 @@ interface ClientActivity {
   lastActivityAt: Date;
   appVisible: boolean;
   appVisibilityChangedAt: Date;
+  windowFocused: boolean;
+  /** When this Host last received a report of new use, on its own clock. */
+  usedAtMs: number | null;
 }
 
 /** Whether a rollover change turns paid moves (next model and listed gateways) on. */
@@ -1232,6 +1253,7 @@ export class Session {
   >();
   private unsubscribeTerminalWorkspaceContributionEvents: (() => void) | null = null;
   private readonly agentUpdates: AgentUpdatesService;
+  private readonly novaBridgeListing: NovaBridgeListing;
   private readonly workspaceUpdatesSubscriptions = new Map<
     string,
     WorkspaceUpdatesSubscriptionState
@@ -1268,6 +1290,8 @@ export class Session {
   private readonly speechModelsSession: SpeechModelsSession;
   private readonly workspaceFilesSession: WorkspaceFilesSession;
   private readonly agentConfigSession: AgentConfigSession;
+  private readonly graphRunSession: GraphRunSession;
+  private readonly savedGraphSession: SavedGraphSession;
   private readonly projectConfigSession: ProjectConfigSession;
   private readonly daemonSession: DaemonSession;
   private readonly hubExecutionController: HubExecutionController | null;
@@ -1594,6 +1618,18 @@ export class Session {
       emit: (msg) => this.emit(msg),
       runtime: speechModels,
     });
+    this.graphRunSession = new GraphRunSession({
+      runs: options.graphRuns,
+      reply: (message) => this.delivery.reply(message),
+      isOwnerApp: () => this.canUseGraphRuns(this.delivery.currentSource),
+      logger: this.sessionLogger,
+    });
+    this.savedGraphSession = new SavedGraphSession({
+      runs: options.savedGraphs,
+      reply: (message) => this.delivery.reply(message),
+      isOwnerApp: () => this.canUseGraphRuns(this.delivery.currentSource),
+      logger: this.sessionLogger,
+    });
     this.agentConfigSession = new AgentConfigSession({
       host: {
         emit: (msg) => this.emit(msg),
@@ -1695,6 +1731,7 @@ export class Session {
           new Set(this.providerSnapshotManager.listRegisteredProviderIds()),
         ),
     });
+    this.novaBridgeListing = new NovaBridgeListing(this.clientId);
     this.agentUpdates = createAgentUpdatesService({
       includesWorkspace: (agent, includeBackground) =>
         this.agentDirectory.includes(agent, includeBackground),
@@ -3619,6 +3656,7 @@ export class Session {
     return (
       this.dispatchTerminalMessage(msg, source) ??
       this.dispatchScheduleMessage(msg) ??
+      this.dispatchGraphRunMessage(msg) ??
       this.dispatchServicePrincipalMessage(msg) ??
       this.speechModelsSession.dispatch(msg)
     );
@@ -4142,6 +4180,8 @@ export class Session {
     switch (msg.type) {
       case "agent.detach.request":
         return this.handleDetachAgentRequest(msg.agentId, msg.requestId);
+      case "agent.attach.request":
+        return this.handleAttachAgentRequest(msg);
       case "agent.native_session.continue_in_copy.request":
         return this.handleContinueInNativeCopyRequest(msg);
       case "agent.move.request":
@@ -4977,8 +5017,6 @@ export class Session {
         return this.handleOwnerCommandRunRequest(msg, source);
       case "agent.owner_command.cancel.request":
         return this.handleOwnerCommandCancelRequest(msg, source);
-      case "agent.launch.check.request":
-        return this.handleAgentLaunchCheckRequest(msg, source);
       default:
         return this.terminalController.dispatch(msg, this.delivery);
     }
@@ -5004,6 +5042,23 @@ export class Session {
         return this.scheduleSession.handleScheduleRunOnceRequest(msg);
       case "schedule/update":
         return this.scheduleSession.handleScheduleUpdateRequest(msg);
+      default:
+        return undefined;
+    }
+  }
+
+  private dispatchGraphRunMessage(msg: SessionInboundMessage): Promise<void> | undefined {
+    switch (msg.type) {
+      case "graph.run.list.request":
+      case "graph.run.get.request":
+      case "graph.run.stop.request":
+        return this.graphRunSession.handle(msg);
+      case "graph.list.request":
+      case "graph.get.request":
+      case "graph.check.request":
+      case "graph.save.request":
+      case "graph.get_statistics.request":
+        return this.savedGraphSession.handle(msg);
       default:
         return undefined;
     }
@@ -5042,6 +5097,19 @@ export class Session {
     }
   }
 
+  private async dispatchQuestionMessage(msg: SessionInboundMessage): Promise<void> {
+    switch (msg.type) {
+      case "agent.questions.answer.request":
+        return this.handleQuestionAnswerRequest(msg);
+      case "agent.questions.withdraw.request":
+        return this.handleQuestionWithdrawRequest(msg);
+      case "agent.questions.set_postponed.request":
+        return this.handleQuestionSetPostponedRequest(msg);
+      default:
+        return this.dispatchBootstrapMessage(msg);
+    }
+  }
+
   private async dispatchMiscMessage(msg: SessionInboundMessage, source?: object): Promise<void> {
     switch (msg.type) {
       case "agent.queue.attachment.get.request":
@@ -5053,9 +5121,6 @@ export class Session {
       case "agent.checklist.get.request":
       case "agent.checklist.mutate.request":
         return this.handleChecklistRequest(msg);
-      case "agent.questions.answer.request":
-      case "agent.questions.withdraw.request":
-        return this.handleQuestionRequest(msg);
       case "previews.list.request":
       case "previews.action.request":
         return this.handlePreviewsRequest(msg, source);
@@ -5079,7 +5144,7 @@ export class Session {
         this.handlePushUnregisterRequest(msg);
         return;
       default:
-        return this.dispatchBootstrapMessage(msg);
+        return this.dispatchQuestionMessage(msg);
     }
   }
 
@@ -5616,6 +5681,8 @@ export class Session {
           agentId,
           accepted: true,
           error: null,
+          previousParentAgentId: result.previousParentAgentId,
+          removedParentSubscription: result.removedParentSubscription,
         },
       });
     } catch (error) {
@@ -5628,6 +5695,54 @@ export class Session {
           agentId,
           accepted: false,
           error: message,
+        },
+      });
+    }
+  }
+
+  private async handleAttachAgentRequest(
+    msg: Extract<SessionInboundMessage, { type: "agent.attach.request" }>,
+  ): Promise<void> {
+    const { agentId, parentAgentId, requestId } = msg;
+    this.sessionLogger.info({ agentId, parentAgentId, requestId }, "Attaching agent to parent");
+    try {
+      const result = await attachAgentCommand(
+        { agentManager: this.agentManager, agentStorage: this.agentStorage },
+        { agentId, parentAgentId, subscribe: msg.subscribe, serverId: this.serverId },
+      );
+      if (msg.subscribe && !result.subscribed)
+        this.sessionLogger.warn(
+          { agentId, parentAgentId, requestId },
+          "Thread attached but its parent's finish watch was not restored",
+        );
+      // The same views a detach refreshes: the thread's workspace and its parent's root.
+      const affectedWorkspaceIds = new Set<string>();
+      if (!result.live) {
+        const payload = await this.agentUpdates.emitStoredRecord(result.record);
+        if (payload.workspaceId) affectedWorkspaceIds.add(payload.workspaceId);
+      } else if (result.record.workspaceId) {
+        affectedWorkspaceIds.add(result.record.workspaceId);
+      }
+      const rootWorkspaceId = await this.resolveDelegationRootWorkspaceId(parentAgentId);
+      if (rootWorkspaceId) affectedWorkspaceIds.add(rootWorkspaceId);
+      await this.emitWorkspaceUpdatesForWorkspaceIds(affectedWorkspaceIds);
+
+      this.emit({
+        type: "agent.attach.response",
+        payload: { requestId, agentId, accepted: true, error: null },
+      });
+    } catch (error) {
+      const refused = error instanceof AgentAttachRefusal;
+      if (!refused)
+        this.sessionLogger.error({ err: error, agentId, requestId }, "Failed to attach agent");
+      this.emit({
+        type: "agent.attach.response",
+        payload: {
+          requestId,
+          agentId,
+          accepted: false,
+          error: getErrorMessageOr(error, "Failed to put this thread back"),
+          ...(refused ? { refusal: error.code } : {}),
         },
       });
     }
@@ -8778,19 +8893,32 @@ export class Session {
     lastActivityAt: string;
     appVisible: boolean;
     appVisibilityChangedAt?: string;
+    windowFocused?: boolean;
   }): void {
     const focusedTerminalId = msg.focusedTerminalId?.trim() || null;
     const appVisibilityChangedAt = msg.appVisibilityChangedAt
       ? new Date(msg.appVisibilityChangedAt)
       : new Date(msg.lastActivityAt);
+    const lastActivityAt = new Date(msg.lastActivityAt);
     const metadata = this.currentClientMetadata();
+    const previous = metadata.activity;
+    // Apps also report on a timer, so only a changed report means new use, and the first report on
+    // a connection proves none. An idle desktop app's time still creeps by up to a second, because
+    // the system reports idle time in whole seconds.
+    const hasNewUse =
+      previous !== null &&
+      (previous.focusedAgentId !== msg.focusedAgentId ||
+        Math.abs(lastActivityAt.getTime() - previous.lastActivityAt.getTime()) > 1_000);
     metadata.activity = {
       deviceType: msg.deviceType,
       focusedAgentId: msg.focusedAgentId,
       focusedTerminalId,
-      lastActivityAt: new Date(msg.lastActivityAt),
+      lastActivityAt,
       appVisible: msg.appVisible,
       appVisibilityChangedAt,
+      // COMPAT(heartbeatWindowFocus): added 2026-12-24, drop the fallback after 2027-06-24 once supported apps report window focus.
+      windowFocused: msg.windowFocused ?? true,
+      usedAtMs: hasNewUse ? Date.now() : (previous?.usedAtMs ?? null),
     };
     if (msg.appVisible && focusedTerminalId) {
       void this.clearFocusedTerminalAttention(focusedTerminalId);
@@ -9051,8 +9179,10 @@ export class Session {
     orphanedReservations?: import("@getpaseo/protocol/previews").OrphanedPreviewReservation[];
   }> {
     const brokerStatus = await readPreviewBrokerStatus().catch(() => null);
-    if (!brokerStatus) return { brokerSupportsRetire: false };
-    const brokerSupportsRetire = previewBrokerSupportsRetire(brokerStatus, Date.now() / 1000);
+    // Clients remember a false, so it is sent only when the broker itself says so. Without a
+    // usable status the field is left out and the restart handler gives the reason.
+    if (!brokerStatus) return {};
+    const retireSupport = previewBrokerRetireSupport(brokerStatus);
     const activeWorkspaces = new Set(
       (await this.listActiveWorkspaceRefs()).map((workspace) => workspace.workspaceId),
     );
@@ -9076,7 +9206,9 @@ export class Session {
       });
     }
     return {
-      brokerSupportsRetire,
+      ...(retireSupport === "unknown"
+        ? {}
+        : { brokerSupportsRetire: retireSupport === "supported" }),
       ...(brokerStatus.capacity ? { brokerCapacity: brokerStatus.capacity } : {}),
       orphanedReservations,
     };
@@ -9156,18 +9288,6 @@ export class Session {
     }
   }
 
-  private async handleQuestionRequest(
-    msg: Extract<
-      SessionInboundMessage,
-      { type: "agent.questions.answer.request" | "agent.questions.withdraw.request" }
-    >,
-  ): Promise<void> {
-    if (msg.type === "agent.questions.withdraw.request") {
-      return this.handleQuestionWithdrawRequest(msg);
-    }
-    return this.handleQuestionAnswerRequest(msg);
-  }
-
   private async handleQuestionAnswerRequest(
     msg: Extract<SessionInboundMessage, { type: "agent.questions.answer.request" }>,
   ): Promise<void> {
@@ -9183,6 +9303,7 @@ export class Session {
       // Agent bridges, tools and hubs share the daemon credential but never speak for the owner.
       if (!isOwnerAppClient(this.currentClientType()))
         throw new Error("Answer open questions from the Vorteo app.");
+      await this.assertMaySettleRunQuestion(msg);
       // The reply goes out as soon as the answer is saved. Loading the thread and queueing the
       // answer for it follow; the owner does not wait for either.
       const questions = await this.agentManager.answerQuestion(
@@ -9226,6 +9347,22 @@ export class Session {
     }
   }
 
+  /**
+   * What is answered to a graph run's question decides what the run does next, and may stop it. The
+   * record says the owner decided, so it takes the same connection as Stop does.
+   */
+  private async assertMaySettleRunQuestion(msg: {
+    agentId: string;
+    questionId: string;
+  }): Promise<void> {
+    if (this.canUseGraphRuns(this.delivery.currentSource)) return;
+    const questions = await this.agentManager.readQuestions(msg.agentId);
+    if (!isRunQuestion(questions.find(({ id }) => id === msg.questionId))) return;
+    throw new Error(
+      "Only your own app, signed in with this Host's password, can answer a run's question.",
+    );
+  }
+
   private async handleQuestionWithdrawRequest(
     msg: Extract<SessionInboundMessage, { type: "agent.questions.withdraw.request" }>,
   ): Promise<void> {
@@ -9238,6 +9375,7 @@ export class Session {
       // Agent bridges, tools and hubs share the daemon credential but never speak for the owner.
       if (!isOwnerAppClient(this.currentClientType()))
         throw new Error("Delete open questions from the Vorteo app.");
+      await this.assertMaySettleRunQuestion(msg);
       await ensureUnarchivedAgentLoaded(msg.agentId, {
         agentManager: this.agentManager,
         agentStorage: this.agentStorage,
@@ -9246,6 +9384,36 @@ export class Session {
       reply(await this.agentManager.dismissQuestion(msg.agentId, msg.questionId), null);
     } catch (error) {
       reply(null, error instanceof Error ? error.message : "The question could not be deleted.");
+    }
+  }
+
+  /** Every client learns of the change from the thread's state; nothing is pushed or announced. */
+  private async handleQuestionSetPostponedRequest(
+    msg: Extract<SessionInboundMessage, { type: "agent.questions.set_postponed.request" }>,
+  ): Promise<void> {
+    const { agentId, questionId, postponed, requestId } = msg;
+    const reply = (question: AgentQuestion | null, error: string | null) =>
+      this.emit({
+        type: "agent.questions.set_postponed.response",
+        payload: {
+          agentId,
+          questionId,
+          postponed,
+          postponedAt: question?.postponedAt ?? null,
+          ...(question ? { question } : {}),
+          success: question !== null,
+          error,
+          requestId,
+        },
+      });
+    try {
+      // Hiding a question from the owner's list is the owner's choice alone. An agent, a tool or a
+      // bridge that could make it would silence its own question or another thread's.
+      if (!this.isOwnerAppAsOwner())
+        throw new Error("Postpone open questions from the Vorteo app.");
+      reply(await this.agentManager.setQuestionPostponed(agentId, { questionId, postponed }), null);
+    } catch (error) {
+      reply(null, error instanceof Error ? error.message : "The question could not be postponed.");
     }
   }
 
@@ -9884,6 +10052,16 @@ export class Session {
   }
 
   /**
+   * Who may see runs of graphs, stop one and settle its questions: the owner's own app, signed in
+   * with the daemon password, on any network and through the relay. A command-line tool, a local
+   * credential, a service, a plugin, a connection passed on by another daemon, and any connection
+   * to a daemon without a password may not.
+   */
+  canUseGraphRuns(source: object | undefined): boolean {
+    return this.isOwnerApp(source);
+  }
+
+  /**
    * The owner lifts the trust hold on a thread brought in from a folder. Only his own app may: the
    * check runs before anything else, and the reply goes only to the connection that asked.
    */
@@ -10368,7 +10546,10 @@ export class Session {
     return { query: search, index: this.transcriptTextIndex };
   }
 
-  private async listFetchAgentsEntries(request: AgentDirectoryRequestMessage): Promise<{
+  private async listFetchAgentsEntries(
+    request: AgentDirectoryRequestMessage,
+    only?: (agent: AgentSnapshotPayload) => boolean,
+  ): Promise<{
     entries: FetchAgentsResponseEntry[];
     pageInfo: FetchAgentsResponsePageInfo;
     searchTruncated?: boolean;
@@ -10422,7 +10603,7 @@ export class Session {
 
     const search = agentDirectorySearchQuery(request);
     const messageSearch = this.resolveMessageSearch(request, search);
-    let candidates = [...agents];
+    let candidates = selectAgents(agents, only);
     candidates.sort((left, right) => this.agentsPager.compare(left, right, sort));
     const cursorToken = request.page?.cursor;
     if (cursorToken) {
@@ -11173,7 +11354,16 @@ export class Session {
       const rawPayload =
         request.sync || isDirectorySyncPageCursor(request.page?.cursor)
           ? await this.readAgentDirectorySync(request)
-          : await this.listFetchAgentsEntries(request);
+          : // COMPAT(novaBridgeListing): added 2026-12-24, remove after 2027-06-24 once supported
+            // Nova bridges ask for changes themselves, in a request field or by capability.
+            // Installed bridges advertise nothing and send the same request as other callers, so
+            // their client name is the only signal. Every other caller gets the full list.
+            await this.novaBridgeListing.answer({
+              request,
+              clientType: this.currentClientType(),
+              source: this.delivery.currentSource,
+              list: (only) => this.listFetchAgentsEntries(request, only),
+            });
       const payload =
         request.projection === "summary"
           ? {
@@ -12556,12 +12746,11 @@ export class Session {
       }
       const restarter = previewBrokerRestarter();
       const brokerStatus = await readPreviewBrokerStatus();
-      const brokerSupportsRetire = previewBrokerSupportsRetire(brokerStatus, Date.now() / 1000);
       const refusal = admitPreviewRestart({
         credential: this.credentialFor(source),
         restarter,
         brokerAvailable: (await restarter?.available()) ?? false,
-        brokerSupportsRetire,
+        brokerRetireSupport: previewBrokerRetireSupport(brokerStatus),
         workspace: (await this.workspaceRegistry.get(workspaceId)) ?? null,
         hasReservation: (await readWorkspacePreviewOrigin(workspaceId, scriptName)) !== null,
         broker: brokerStatus?.services.get(previewServiceKey(workspaceId, scriptName)) ?? null,
@@ -12602,97 +12791,6 @@ export class Session {
       credential: this.credentialFor(source),
       routed: this.hostLinkFor(source) !== null,
     });
-  }
-
-  /**
-   * The owner's launch self-test. Admitted like an owner command: only the owner's app, signed
-   * in with the daemon password and connected directly. With `start` it creates and prompts a
-   * real thread, so no agent, service or plugin session may reach it; the same rule covers the
-   * dry run, which would otherwise tell any session what a thread may launch.
-   */
-  private async handleAgentLaunchCheckRequest(
-    request: AgentLaunchCheckRequest,
-    source?: object,
-  ): Promise<void> {
-    const respond = (
-      result: Partial<AgentLaunchCheckResult>,
-      callerAgentId = request.callerAgentId,
-    ) =>
-      this.emit({
-        type: "agent.launch.check.response",
-        payload: {
-          requestId: request.requestId,
-          callerAgentId,
-          ok: false,
-          stage: null,
-          code: null,
-          message: null,
-          notCovered: [],
-          refusalCode: null,
-          error: null,
-          ...result,
-        },
-      });
-    // Checked before the thread is looked up, so a refused caller learns nothing about it.
-    const refusal = this.ownerCommandRefusal(source);
-    if (refusal || !this.authorization.allowsPermission("workspace.write")) {
-      respond({
-        refusalCode: refusal?.code ?? "owner_app_only",
-        error:
-          refusal?.code === "direct_connection_only"
-            ? "Launches can only be tested from a direct connection to this Host, not through another one."
-            : "Only the owner's app, signed in with the Host password, can test launches.",
-      });
-      return;
-    }
-    try {
-      const resolved = await this.resolveAgentIdentifier(request.callerAgentId);
-      if (!resolved.ok) {
-        respond({ error: resolved.error });
-        return;
-      }
-      const outcome = await runLaunchCheck(
-        {
-          catalogFor: (agentId) => this.agentManager.paseoToolCatalogForThread(agentId),
-          waitForFirstTurn: (agentId, signal) => this.waitForLaunchCheckTurn(agentId, signal),
-          archive: async (agentId) => {
-            await this.archiveAgentForClose(agentId);
-          },
-        },
-        {
-          callerAgentId: resolved.agentId,
-          profileId: request.profileId,
-          provider: request.provider,
-          start: request.start === true,
-        },
-      );
-      respond(outcome, resolved.agentId);
-    } catch (error) {
-      respond({ error: error instanceof Error ? error.message : "The launch test failed" });
-    }
-  }
-
-  private async waitForLaunchCheckTurn(
-    agentId: string,
-    signal: AbortSignal,
-  ): Promise<{ outcome: string; error: string | null }> {
-    try {
-      const result = await this.agentManager.waitForAgentEvent(agentId, {
-        signal,
-        waitForActive: true,
-      });
-      if (result.permission) return { outcome: "needs-permission", error: null };
-      if (result.status === "error")
-        return {
-          outcome: "failed",
-          error:
-            this.agentManager.getAgent(agentId)?.lastError ?? "The worker's first turn failed.",
-        };
-      return { outcome: "completed", error: null };
-    } catch (error) {
-      if (signal.aborted) return { outcome: "timeout", error: null };
-      throw error;
-    }
   }
 
   private async handleOwnerCommandRunRequest(
@@ -14398,6 +14496,11 @@ export class Session {
     if (shouldNotify) notified.add(subscription.owner.source);
   }
 
+  /** One session can hold several connections, and not each of them may see graph runs. */
+  private mayHearEvent(event: SessionEventSubscription, source: object): boolean {
+    return !OWNER_APP_EVENTS.has(event) || this.canUseGraphRuns(source);
+  }
+
   private emitSubscribedEvent(message: SessionOutboundMessage, onlySource?: object): boolean {
     const event = sessionEventCategory(message);
     if (!event) return false;
@@ -14412,13 +14515,26 @@ export class Session {
             CLIENT_CAPS.workspaceSetupObservation,
             subscription.owner.source,
           )) ||
-        (onlySource && subscription.owner.source !== onlySource)
+        (onlySource && subscription.owner.source !== onlySource) ||
+        !this.mayHearEvent(event, subscription.owner.source)
       )
         continue;
       this.emitEventToOwner(subscription, message, notified);
       delivered.add(subscription.owner.source);
     }
-    // COMPAT(ownedSubscriptions): added in v0.8.0, remove implicit event delivery after 2027-03-09.
+    this.emitToOlderClients(message, event, delivered, onlySource);
+    return true;
+  }
+
+  // COMPAT(ownedSubscriptions): added in v0.8.0, remove implicit event delivery after 2027-03-09.
+  private emitToOlderClients(
+    message: SessionOutboundMessage,
+    event: SessionEventSubscription,
+    delivered: ReadonlySet<object>,
+    onlySource?: object,
+  ): void {
+    // Nothing here asks who may hear these, and no older client knows of them.
+    if (OWNER_APP_EVENTS.has(event)) return;
     if (this.onMessageToSource && this.clientSources.size > 0) {
       for (const source of this.clientSources.keys()) {
         if (
@@ -14430,7 +14546,6 @@ export class Session {
           this.onMessageToSource(source, this.workspaceSetupMessageForClient(message, source));
       }
     } else if (delivered.size === 0 && this.wantsEvent(event)) this.onMessage(message);
-    return true;
   }
 
   private emit(msg: SessionOutboundMessage): void {
@@ -14639,6 +14754,15 @@ const DIRECT_SESSION_EVENT_CATEGORIES = new Set<SessionEventSubscription>([
   "sidebar.state.changed",
   "schedule.changed",
   "previews.changed",
+  "provider.usage.changed",
+  "graph.run.changed",
+  "graph.changed",
+]);
+
+/** Told only to a connection that `canUseGraphRuns` admits. */
+const OWNER_APP_EVENTS: ReadonlySet<SessionEventSubscription> = new Set([
+  "graph.run.changed",
+  "graph.changed",
 ]);
 
 const STATUS_SESSION_EVENT_CATEGORIES: Readonly<Record<string, SessionEventSubscription>> = {
@@ -14674,6 +14798,9 @@ function legacyWantsEvent(
       return capabilities.has(CLIENT_CAPS.providerSubagents);
     case "sidebar.state.changed":
     case "schedule.changed":
+    case "provider.usage.changed":
+    case "graph.run.changed":
+    case "graph.changed":
       return false;
     default:
       return true;

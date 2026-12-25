@@ -4,6 +4,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -15,7 +16,7 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import { admitPreviewRestart, PreviewBrokerRestarter } from "./preview-broker-restart.js";
 import {
   previewBrokerIsStale,
-  previewBrokerSupportsRetire,
+  previewBrokerRetireSupport,
   projectWorkspaceScriptPreview,
   readPreviewBrokerStatus,
   type PreviewBrokerService,
@@ -105,10 +106,21 @@ describe("preview restart admission", () => {
   });
 
   test("retire requires positive consumer support and admits orphaned/archived reservations when supported", () => {
-    const retire = { ...allowed, mode: "retire" as const, brokerSupportsRetire: true };
-    expect(admitPreviewRestart({ ...retire, brokerSupportsRetire: false })?.code).toBe(
-      "broker_unavailable",
-    );
+    const retire = {
+      ...allowed,
+      mode: "retire" as const,
+      brokerRetireSupport: "supported" as const,
+    };
+    const unsupported = admitPreviewRestart({ ...retire, brokerRetireSupport: "unsupported" });
+    const unknown = admitPreviewRestart({
+      ...retire,
+      brokerRetireSupport: "unknown",
+      broker: null,
+    });
+    expect(unsupported?.code).toBe("broker_unavailable");
+    expect(unknown?.code).toBe("broker_unavailable");
+    // A broker that has not reported must not be described as one that lacks the feature.
+    expect(unknown?.message).not.toBe(unsupported?.message);
     expect(admitPreviewRestart({ ...allowed, mode: "retire" as const })?.code).toBe(
       "broker_unavailable",
     );
@@ -429,7 +441,7 @@ describe("preview broker status file", () => {
     const read = await readPreviewBrokerStatus(file);
     expect(read && previewBrokerIsStale(read, now)).toBe(false);
     expect(read && previewBrokerIsStale(read, now + 120)).toBe(true);
-    expect(previewBrokerSupportsRetire(read, now)).toBe(false);
+    expect(previewBrokerRetireSupport(read, now)).toBe("unsupported");
 
     writeFileSync(
       file,
@@ -441,7 +453,27 @@ describe("preview broker status file", () => {
       }),
     );
     const withRetire = await readPreviewBrokerStatus(file);
-    expect(previewBrokerSupportsRetire(withRetire, now)).toBe(true);
-    expect(previewBrokerSupportsRetire(withRetire, now + 120)).toBe(false);
+    // A loaded Host publishes late; the broker still supports retire. A silent one is unknown.
+    expect(previewBrokerRetireSupport(withRetire, now + 120)).toBe("supported");
+    expect(previewBrokerRetireSupport(withRetire, now + 3_600)).toBe("unknown");
+  });
+
+  test("a status replaced during the read is still returned, and outlives a failed read", async () => {
+    const directory = makeChannel();
+    const file = join(directory, "preview-status.json");
+    const next = join(directory, "next.json");
+    const web = [{ workspaceId: "wks_a", service: "web", desired: "stopped" }];
+    writeFileSync(file, status([]));
+    writeFileSync(next, status(web));
+    const read = readPreviewBrokerStatus(file);
+    // Hold the event loop, as a loaded Host does, so the replacement lands after the read
+    // checked the file and before it opens it.
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+    renameSync(next, file);
+    expect((await read)?.services.size).toBe(1);
+
+    rmSync(file);
+    mkdirSync(file);
+    expect((await readPreviewBrokerStatus(file))?.services.size).toBe(1);
   });
 });

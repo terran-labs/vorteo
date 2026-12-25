@@ -790,6 +790,9 @@ async function spawnRootTransferHelper(
   }
   const stdin = proc.stdin;
   const stdout = proc.stdout;
+  // A helper that closed its input makes the stream emit "error" as well as failing the write.
+  // The write callback tells the caller; without a listener the event would end the Host.
+  stdin.on("error", () => undefined);
   proc.stderr.on("data", (chunk: Buffer) => {
     if (stderrRef.text.length < 4096) {
       stderrRef.text += chunk.toString("utf8");

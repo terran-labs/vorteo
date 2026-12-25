@@ -293,7 +293,10 @@ export function tidyReportLines(kept: number, namesFailed: boolean): string | nu
   return detail === "" ? null : detail;
 }
 
-export function showMoveUndo(toast: ToastApi, { undo }: { undo: () => Promise<boolean> }): void {
+export function showMoveUndo(
+  toast: ToastApi,
+  { undo, message = MOVE_DONE }: { undo: () => Promise<boolean>; message?: string },
+): void {
   let dismiss = () => {};
   async function onUndo(): Promise<void> {
     const undone = undo();
@@ -304,7 +307,7 @@ export function showMoveUndo(toast: ToastApi, { undo }: { undo: () => Promise<bo
     void onUndo();
   }
   dismiss = showAfterPendingArchives(() =>
-    toast.show(createElement(UndoToast, { message: MOVE_DONE, onUndo: pressUndo }), {
+    toast.show(createElement(UndoToast, { message, onUndo: pressUndo }), {
       durationMs: MOVE_UNDO_MS,
     }),
   );

@@ -16,6 +16,7 @@ function dimensions() {
   probe.remove();
   return JSON.stringify({
     standalone: matchMedia("(display-mode: standalone)").matches,
+    fullscreen: matchMedia("(display-mode: fullscreen)").matches,
     screen: [screen.width, screen.height],
     inner: [innerWidth, innerHeight],
     root: root ? [root.x, root.y, root.width, root.height] : null,

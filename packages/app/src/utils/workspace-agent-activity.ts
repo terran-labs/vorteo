@@ -1,4 +1,5 @@
 import { isMigratedFromDevAgent } from "@getpaseo/protocol/agent-labels";
+import type { GraphRunSummary } from "@getpaseo/protocol/graph-runs";
 import { hasActiveUsageLimitHold } from "@getpaseo/protocol/usage-limit";
 import type { Agent, WorkspaceDescriptor } from "@/stores/session-store";
 import { isWorkspaceRootAgent } from "@/subagents/policies";
@@ -102,6 +103,8 @@ export interface WorkspaceThreadRow {
   quotaResetsAt?: string | null;
   /** The account a `quota_held` thread waits on. */
   quotaProvider?: string | null;
+  /** Set on the row of a graph's run; `agentId` is then the run's id. */
+  run?: GraphRunSummary;
 }
 
 /** Holds each thread line in its place within its state while the thread works. */

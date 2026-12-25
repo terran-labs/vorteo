@@ -458,6 +458,18 @@ test("detached child suppresses a parent-owned creation subscription", async () 
   expect(state.delivery.prompts).toHaveLength(0);
 });
 
+test("detaching a child removes its parent-owned watch at once", async () => {
+  const state = await scenario();
+  await state.service.register({ ...intent, requireParentOwnership: true });
+  await until(() => state.observation.waits.length === 1);
+
+  await expect(state.service.removeParentOwned("child")).resolves.toBe(true);
+
+  expect(await state.store.list()).toHaveLength(0);
+  expect(state.service.isWatchedBy("parent", "child")).toBe(false);
+  await expect(state.service.removeParentOwned("child")).resolves.toBe(false);
+});
+
 test("dispatch failure retains intent and retries the ordinary finish notification", async () => {
   const state = await scenario();
   await state.service.register(intent);
@@ -867,6 +879,22 @@ test("a subscription armed before a restart delivers the adopted child's complet
   expect(daemon.delivery.prompts[0]).toContain("finished");
   daemon.delivery.acknowledgments[0]!.resolve("steered");
   await expect.poll(async () => (await daemon.store.list()).length).toBe(0);
+  await daemon.settle();
+  expect(daemon.delivery.prompts).toHaveLength(1);
+});
+
+test("a watch registered for a child already at rest reports it once", async () => {
+  // A re-attach restores the parent's watch this way: a child that finished while detached
+  // has no one left to report it, so the new watch must.
+  const daemon = await restartedDaemon("close", false);
+  await daemon.store.remove("durable");
+  const service = await daemon.start();
+  await daemon.settle();
+  expect(daemon.delivery.prompts).toHaveLength(0);
+  await service.register({ callerAgentId: "parent", childAgentId: daemon.child.id });
+  await until(() => daemon.delivery.prompts.length === 1);
+  expect(daemon.delivery.prompts[0]).toContain("is not running");
+  daemon.delivery.acknowledgments[0]!.resolve("steered");
   await daemon.settle();
   expect(daemon.delivery.prompts).toHaveLength(1);
 });

@@ -18,6 +18,7 @@ import { createProseQuestionExtractor } from "./agent/questions/prose-extractor.
 import { readQuestionExtractionFile } from "./agent/questions/extraction-file.js";
 import { readBypassApprovalsFile } from "./agent/providers/claude/bypass-approvals.js";
 import { BlockedTaskReviewService } from "./agent/task-checklist/review-service.js";
+import { QuestionDefaultTimes } from "./agent/questions/default-time.js";
 import { ChecklistWakeService } from "./agent/task-checklist/wake-service.js";
 import { AccountQuotaGate } from "./agent/usage-limit/account-quota-gate.js";
 import { SignedOutAccounts, SignedOutAlerts } from "./agent/sign-in/signed-out-accounts.js";
@@ -206,6 +207,7 @@ import { applyPendingDevRegistryImportOnHostStartup } from "./migrations/dev-reg
 import { reconcileQuotaReserveStartup } from "./agent/quota-reserve/reconcile-startup.js";
 import { QuotaReservePolling } from "./agent/quota-reserve/polling.js";
 import { ProviderUsageService } from "../services/quota-fetcher/service.js";
+import { ResetCreditStore } from "../services/quota-fetcher/reset-store.js";
 import { withProvidersOff } from "../services/quota-fetcher/manifest.js";
 import { attachAgentStoragePersistence } from "./persistence-hooks.js";
 import { createAgentMcpServer, serveStatelessAgentMcpRequest } from "./agent/mcp-server.js";
@@ -1646,8 +1648,18 @@ export async function createPaseoDaemon(
   });
   const providerUsageService = new ProviderUsageService({
     logger,
-    onReadings: (readings) => signedOutAccounts.observeUsage(readings),
+    onReadings: (readings) => {
+      signedOutAccounts.observeUsage(readings);
+      void agentManager.recoverFromEarlyResets(readings).catch((error: unknown) => {
+        logger.warn({ err: error }, "Could not end usage stops after an early reset");
+      });
+    },
     overlay: (reading) => signedOutAccounts.overlay(reading),
+    onChanged: () =>
+      wsServer?.broadcast({
+        type: "session",
+        message: { type: "provider.usage.changed", payload: {} },
+      }),
     // A provider out of use gets no built-in reader, so its account is never read.
     getProviderConfigs: () =>
       withProvidersOff(
@@ -1655,13 +1667,20 @@ export async function createPaseoDaemon(
         providerSnapshotManager.providersOutOfUse(),
       ),
     historyFile: path.join(config.paseoHome, "provider-usage-history.json"),
+    lastGoodFile: path.join(config.paseoHome, "provider-usage-last-good.json"),
   });
   providerUsageService.startHistorySampling();
   let notifyScheduleQuotaRecovered: ((provider: string) => void) | null = null;
   // The owner's one account order: the Settings order and the shared "Move threads in this
   // order" setting.
   const accountOrderStore = createSharedAccountOrder(() => daemonConfigStore.get());
+  // Read before any thread is judged, so a restart right after a reset still counts it.
+  const resetCredits = new ResetCreditStore(
+    path.join(config.paseoHome, "provider-reset-operations"),
+  );
+  await resetCredits.load();
   const accountQuotaGate = new AccountQuotaGate({
+    knownResetAt: (provider) => resetCredits.knownResetAt(provider),
     readCachedUsage: async (options) => {
       if (options?.forceRefresh) {
         return providerUsageService.listUsage({ forceRefresh: true });
@@ -1698,7 +1717,7 @@ export async function createPaseoDaemon(
   agentManager.setSignedOutAccounts(signedOutAccounts);
   agentManager.setUsageLimitObserver((provider, stop, model) => {
     providerUsageService.recordUsageLimitStop(provider, stop);
-    providerUsageService.invalidate(provider);
+    providerUsageService.checkAgain(provider);
     accountQuotaGate.recordLiveStop(provider, stop, model);
   });
   const quotaReservePolling = new QuotaReservePolling({
@@ -2141,6 +2160,7 @@ export async function createPaseoDaemon(
     readUsage: () => providerUsageService.peekCachedUsage(),
     readProviders: (cwd: string) => providerSnapshotManager.listProviders({ cwd, wait: false }),
     switchDependencies: { ...createAgentCommandDependencies, providerSnapshotManager },
+    knownResetAt: (provider) => resetCredits.knownResetAt(provider),
   };
   // New threads on a saved profile (session create requests, agents' helpers and scheduled runs)
   // start where the profile's model order and the owner's account order say; the facts are read
@@ -2456,6 +2476,10 @@ export async function createPaseoDaemon(
   notifyScheduleQuotaRecovered = (provider) => scheduleService.notifyQuotaRecovered(provider);
   let checklistMonitoring = false;
   const checklistReady = () => checklistMonitoring && !agentManager.isRestartDraining();
+  const captureFactoryAuthority = async () => {
+    if (!projectFactoryService) throw new Error("Factory pause authority is unavailable");
+    return projectFactoryService.captureWakeAuthority();
+  };
   const checklistWakes = new ChecklistWakeService({
     agentManager,
     agentStorage,
@@ -2478,14 +2502,18 @@ export async function createPaseoDaemon(
         };
       },
     },
-    captureFactoryAuthority: async () => {
-      if (!projectFactoryService) throw new Error("Factory pause authority is unavailable");
-      return projectFactoryService.captureWakeAuthority();
-    },
+    captureFactoryAuthority,
   });
   agentManager.setChecklistWakeConditionsReadiness(checklistReady);
   const monitorAvailable = checklistWakes.isMonitoring.bind(checklistWakes);
   agentManager.setChecklistWakeMonitorAvailability(monitorAvailable);
+  const questionDefaultTimes = new QuestionDefaultTimes({
+    agentManager,
+    agentStorage,
+    logger,
+    serverId,
+    captureFactoryAuthority,
+  });
   const blockedTaskReviews = new BlockedTaskReviewService({
     monitorAvailable,
     agentManager,
@@ -2537,11 +2565,12 @@ export async function createPaseoDaemon(
       if (recordsRecoveryCompletion(agentManager.resolveProviderType(provider))) {
         accountQuotaGate.clearLiveStop(provider, model, { recordCompletion: true });
       }
-      providerUsageService.invalidate(provider);
+      providerUsageService.checkAgain(provider);
       void accountQuotaGate.recheckWaitingAgents(provider);
       notifyScheduleQuotaRecovered?.(provider);
     },
     recheckWaitingQueues: () => accountQuotaGate.recheckWaitingAgents(),
+    knownResetAt: (provider) => resetCredits.knownResetAt(provider),
   });
   quotaReservePolling.start();
   // Hosted sessions still running a turn are attached and registered for adoption before any
@@ -3028,6 +3057,22 @@ export async function createPaseoDaemon(
   agentManager.setCreatorWatchProbe((creatorAgentId, childAgentId) =>
     finishSubscriptions.isWatchedBy(creatorAgentId, childAgentId),
   );
+  agentManager.setParentWatches({
+    remove: (childAgentId) => finishSubscriptions.removeParentOwned(childAgentId),
+    // The record a create registers for its child, so it ends again if the thread is detached.
+    restore: async (callerAgentId, childAgentId) => {
+      // A watch the parent asked for itself, or one holding an outcome for it, is left as it is.
+      if (finishSubscriptions.holdsWatch(callerAgentId, childAgentId)) return;
+      await finishSubscriptions.register({
+        callerAgentId,
+        childAgentId,
+        requireParentOwnership: true,
+        // No notice is marked as sent: a detach removed the watch that would have reported a
+        // thread that finished meanwhile, so the parent hears once that it is at rest. The cost
+        // is an occasional repeat for a thread it was already told about.
+      });
+    },
+  });
 
   const idleRuntimeCleanup = createIdleRuntimeCleanup({
     enabled: daemonConfigStore.get().idleRuntimeCleanup !== false,
@@ -3377,8 +3422,10 @@ export async function createPaseoDaemon(
                   readAccountOrderStatus(accountOrderTurns, model),
                 // The owner's app launches route through the session's own create path.
                 readProfileRouteFacts: createAgentCommandDependencies.readProfileRouteFacts,
+                graphRuns,
                 onAccountConnected: (providerId) =>
                   signedOutAccounts.confirmSignedIn(providerId, "sign-in"),
+                resetCredits,
               },
               workspaceAutoName,
               workspaceRuntimeStore,
@@ -3608,6 +3655,7 @@ export async function createPaseoDaemon(
       scriptHealthMonitor.start();
       if (!dashboardStopRequested) dashboard.start();
       blockedTaskReviews.start();
+      questionDefaultTimes.start();
       usageLimitResumes.start();
       // After listening, so the first system agents never delay startup.
       void systemSeeded.then(activateSystemAgents);
@@ -3617,6 +3665,7 @@ export async function createPaseoDaemon(
       checklistWakes.stop();
       await closeGraphRuns();
       blockedTaskReviews.stop();
+      questionDefaultTimes.stop();
       usageLimitResumes.stop();
       idleSessionRelease.stop();
       localCredential = null;
@@ -3680,6 +3729,7 @@ export async function createPaseoDaemon(
     checklistWakes.stop();
     await closeGraphRuns();
     blockedTaskReviews.stop();
+    questionDefaultTimes.stop();
     usageLimitResumes.stop();
     quotaPreflight.stop();
     // Close ingress before waiting for metadata processes or other teardown.

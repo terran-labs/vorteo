@@ -1,13 +1,15 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import type { Logger } from "pino";
 import { z } from "zod";
 import {
   ProviderResetAttemptSchema,
   type ProviderResetAttempt,
+  type ProviderResetCredit,
   type ProviderResetOutcome,
   type ProviderResetSnapshot,
 } from "@getpaseo/protocol/provider-reset";
-import type { ProviderResetCreditSession } from "../../agent-sdk-types.js";
+import type { ProviderResetCreditSession, ResetClears } from "../../agent-sdk-types.js";
 
 /**
  * Claude subscription limit resets ("cedar_ember" in Claude Code 2.1.316).
@@ -42,8 +44,11 @@ export function claudeCodeUserAgent(): string {
 }
 const GRANT_ID = /^[a-z0-9_-]{1,40}$/;
 const REQUEST_ID = /^[A-Za-z0-9_-]{1,64}$/;
-/** Usage polls refresh the shared reading every couple of minutes; reuse it within this window. */
-const RESET_STATUS_FRESH_MS = 3 * 60_000;
+/**
+ * Usage polls refresh the shared reading every three minutes, or later while Claude refuses them.
+ * Reading it here instead costs a check from the same allowance, so reuse it well past one poll.
+ */
+const RESET_STATUS_FRESH_MS = 10 * 60_000;
 const CLAIM_TIMEOUT_MS = 25_000;
 const READ_TIMEOUT_MS = 15_000;
 
@@ -111,6 +116,8 @@ export function parseClaudeResetStatus(value: unknown): ClaudeResetStatus | null
 interface CachedStatus {
   status: ClaudeResetStatus | null;
   fetchedAt: number;
+  /** When a grant was last spent here. A check that began before then still counts it. */
+  spentAt?: number;
 }
 
 /**
@@ -120,8 +127,43 @@ interface CachedStatus {
  */
 const statusByConfigDir = new Map<string, CachedStatus>();
 
-export function recordClaudeResetStatus(configDir: string, block: unknown, now = Date.now()) {
-  statusByConfigDir.set(configDir, { status: parseClaudeResetStatus(block), fetchedAt: now });
+export function recordClaudeResetStatus(
+  configDir: string,
+  block: unknown,
+  now = Date.now(),
+  startedAt = now,
+) {
+  const spentAt = statusByConfigDir.get(configDir)?.spentAt;
+  if (spentAt !== undefined && startedAt < spentAt) return;
+  statusByConfigDir.set(configDir, {
+    status: parseClaudeResetStatus(block),
+    fetchedAt: now,
+    ...(spentAt === undefined ? {} : { spentAt }),
+  });
+}
+
+/** Counts a grant as used until the next poll says so, instead of forgetting the whole reading. */
+function noteGrantSpent(configDir: string, grantId: string, now: number) {
+  const cached = statusByConfigDir.get(configDir);
+  if (!cached?.status) return;
+  const grants = [...cached.status.grants];
+  const index = grants.findIndex((grant) => grant.id === grantId);
+  const spent = grants[index];
+  if (spent) {
+    const left = Math.max(0, spent.resets_left - 1);
+    grants[index] = { ...spent, resets_left: left, usable_now: false };
+  }
+  statusByConfigDir.set(configDir, {
+    status: { ...cached.status, atLimit: false, grants },
+    fetchedAt: now,
+    spentAt: now,
+  });
+}
+
+/** Claude's answer contradicts the reading: ask again next time, keeping it if Claude refuses. */
+function expireClaudeResetStatus(configDir: string) {
+  const cached = statusByConfigDir.get(configDir);
+  if (cached) statusByConfigDir.set(configDir, { ...cached, fetchedAt: -Infinity });
 }
 
 /** What Claude said about resets, without grant IDs or labels, for the daemon log. */
@@ -208,9 +250,31 @@ export function claudeGrantResetType(grant: ClaudeResetGrant): ClaudeResetType |
   return weekly ? "weekly" : "session";
 }
 
+/**
+ * Claude titles its complete reset "One full limit reset (December 2026)" while its machine
+ * fields name only the weekly limit. All three seen on 2026-12-24 also cleared the Fable weekly
+ * limit, so Claude's title decides. Any other grant is taken only at its machine fields.
+ */
+const FULL_LIMIT_RESET_TITLE = /\bfull limit reset\b/i;
+
+const RESET_TYPE_WINDOWS: Record<string, readonly string[]> = {
+  session: ["five_hour"],
+  weekly: ["weekly"],
+  full: ["five_hour", "weekly"],
+};
+
+export function claudeResetClears(credit: ProviderResetCredit | null): ResetClears {
+  if (credit?.title && FULL_LIMIT_RESET_TITLE.test(credit.title)) return { scope: "account" };
+  return { scope: "windows", windowIds: RESET_TYPE_WINDOWS[credit?.resetType ?? ""] ?? [] };
+}
+
 function grantDescription(grant: ClaudeResetGrant): string | null {
   const type = claudeGrantResetType(grant);
-  const parts = [type ? RESET_TYPE_DESCRIPTIONS[type] : undefined];
+  const parts = [
+    FULL_LIMIT_RESET_TITLE.test(grant.label)
+      ? "A full limit reset: clears the account's usage limits, including model limits."
+      : type && RESET_TYPE_DESCRIPTIONS[type],
+  ];
   if (grant.paused) parts.push("Paused by Claude.");
   else if (!grant.usable_now && grant.use_requires_limit) {
     parts.push("Usable once this account reaches a usage limit.");
@@ -252,6 +316,20 @@ export function claudeResetSnapshot(
   };
 }
 
+/**
+ * The names of the fields Claude sent, one level deep, never their values. Vorteo reads only two
+ * of them; the rest may carry the new balances.
+ */
+function fieldNames(body: unknown): string[] {
+  const names = (value: unknown) =>
+    value && typeof value === "object" && !Array.isArray(value)
+      ? Object.entries(value).filter(([name]) => /^[a-z0-9_]{1,40}$/.test(name))
+      : [];
+  return names(body).flatMap(([name, value]) =>
+    [name].concat(names(value).map(([inner]) => `${name}.${inner}`)),
+  );
+}
+
 const CLAIM_OUTCOMES: Record<z.infer<typeof ClaimResponseSchema>["result"], ProviderResetOutcome> =
   {
     reset: "reset",
@@ -277,6 +355,7 @@ export interface ClaudeResetCreditSessionOptions {
   configDir: string | null;
   /** The account's current claude.ai access token, or null when it has none. */
   readAccessToken(): Promise<string | null>;
+  logger?: Pick<Logger, "info">;
   fetch?: typeof fetch;
   now?: () => number;
 }
@@ -342,7 +421,6 @@ export class ClaudeResetCreditSession implements ProviderResetCreditSession {
         signal: AbortSignal.timeout(CLAIM_TIMEOUT_MS),
       },
     );
-    forgetClaudeResetStatus(configDir);
     if (response.status === 401 || response.status === 403) {
       throw new ClaudeResetCreditError("unavailable", "Claude rejected this account's sign-in.");
     }
@@ -355,11 +433,21 @@ export class ClaudeResetCreditSession implements ProviderResetCreditSession {
     if (!response.ok) {
       throw new ClaudeResetCreditError("unavailable", `Claude returned ${response.status}.`);
     }
-    const parsed = ClaimResponseSchema.safeParse(await response.json());
+    const body: unknown = await response.json();
+    const parsed = ClaimResponseSchema.safeParse(body);
     if (!parsed.success) {
       throw new ClaudeResetCreditError("unavailable", "Claude's reset response was unreadable.");
     }
-    return CLAIM_OUTCOMES[parsed.data.result];
+    const { result } = parsed.data;
+    this.options.logger?.info({ result, fields: fieldNames(body) }, "Claude answered a reset");
+    if (result === "reset" || result === "already_used")
+      noteGrantSpent(configDir, grantId, this.now());
+    else expireClaudeResetStatus(configDir);
+    return CLAIM_OUTCOMES[result];
+  }
+
+  clears(credit: ProviderResetCredit | null): ResetClears {
+    return claudeResetClears(credit);
   }
 
   dispose(): Promise<void> {
@@ -374,6 +462,7 @@ export class ClaudeResetCreditSession implements ProviderResetCreditSession {
       return cached.status;
     }
     const token = await this.requireToken();
+    const startedAt = this.now();
     const response = await this.fetchApi(`${CLAUDE_API_ORIGIN}${CLAUDE_USAGE_WITH_RESETS_PATH}`, {
       headers: this.headers(token, { Accept: "application/json" }),
       signal: AbortSignal.timeout(READ_TIMEOUT_MS),
@@ -392,7 +481,7 @@ export class ClaudeResetCreditSession implements ProviderResetCreditSession {
       throw new ClaudeResetCreditError("unavailable", `Claude returned ${response.status}.`);
     }
     const body = (await response.json()) as { cedar_ember?: unknown } | null;
-    recordClaudeResetStatus(configDir, body?.cedar_ember, this.now());
+    recordClaudeResetStatus(configDir, body?.cedar_ember, this.now(), startedAt);
     return statusByConfigDir.get(configDir)?.status ?? null;
   }
 

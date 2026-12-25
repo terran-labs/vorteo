@@ -77,6 +77,7 @@ function ThreadCardsDialog({
   const contextBridge = useSheetPaneBridge();
   return (
     <AdaptiveModalSheet
+      compactFullScreen
       visible={visible}
       onClose={onClose}
       header={header}

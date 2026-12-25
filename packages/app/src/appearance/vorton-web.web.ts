@@ -7,7 +7,7 @@ const CSS = `
 }
 /* Standalone Android windows change size when folding and when the gesture bar moves.
    Anchor to the window edges, including at non-default interface zoom. */
-@media (display-mode: standalone) {
+@media (display-mode: standalone), (display-mode: fullscreen) {
   html[data-vorton-android="true"]:not([data-vorton-keyboard="true"]) #root {
     position: fixed;
     inset: 0;
@@ -117,7 +117,10 @@ html[data-vorton-touch="true"] [data-vorton-inline-pill]::after {
 export function applyVortonWeb(touch: boolean): () => void {
   const root = document.documentElement;
   root.dataset.vortonTouch = String(touch);
-  root.dataset.vortonAndroid = String(/Android/i.test(navigator.userAgent));
+  // The page's test also covers Chrome asking for the desktop site on a large Android screen.
+  root.dataset.vortonAndroid = String(
+    window.__vorteoCanInstallFullScreen?.() ?? /Android/i.test(navigator.userAgent),
+  );
   root.dataset.vortonIosStandalone = String(
     "standalone" in navigator &&
       navigator.standalone === true &&

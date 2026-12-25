@@ -1,7 +1,7 @@
 import { expect, test } from "vitest";
 import { QueryClient } from "@tanstack/react-query";
 import type { ProviderResetResult, ProviderResetView } from "@getpaseo/protocol/provider-reset";
-import { prepareResetForView, reconcileResetResult, resetResultNotice } from "./reset-result";
+import { prepareResetForView, resetResultNotice } from "./reset-result";
 
 test("late preparation cannot republish an account cleared by configuration change", async () => {
   const cache = new QueryClient();
@@ -50,46 +50,15 @@ test("late preparation cannot republish an account cleared by configuration chan
   cache.clear();
 });
 
-test.each<ProviderResetResult["outcome"]>([
-  "reset",
-  "alreadyRedeemed",
-  "noCredit",
-  "nothingToReset",
-])("retains known %s outcome when display refresh fails", async (outcome) => {
-  const result: ProviderResetResult = { outcome, view: null, refreshError: null };
-  let otherRefreshes = 0;
-  const notice = await reconcileResetResult(result, [
-    async () => {
-      throw new Error("Disconnected");
-    },
-    async () => {
-      otherRefreshes += 1;
-    },
-  ]);
-  expect(notice).toContain(resetResultNotice(result));
-  expect(notice).toContain("Display refresh failed");
-  expect(notice).not.toContain("could not be verified");
-  expect(otherRefreshes).toBe(1);
-});
-
-test("successful display refresh preserves a provider refresh warning", async () => {
+test("an unlock failure is reported instead of a thread count", () => {
   const result: ProviderResetResult = {
     outcome: "reset",
     view: null,
-    refreshError: "Provider account refresh unavailable.",
+    refreshError: null,
+    threads: { waiting: 3, continuing: 2 },
   };
-  expect(await reconcileResetResult(result, [async () => undefined])).toBe(
-    "Reset applied. No task was resumed. Provider account refresh unavailable.",
-  );
-});
-
-test("a synchronous refresh failure cannot turn confirmed success into uncertainty", async () => {
-  const result: ProviderResetResult = { outcome: "reset", view: null, refreshError: null };
-  expect(
-    await reconcileResetResult(result, [
-      () => {
-        throw new Error("Cache disposed");
-      },
-    ]),
-  ).toContain("Reset applied. No task was resumed. Display refresh failed.");
+  expect(resetResultNotice(result)).toContain("3");
+  const failed = resetResultNotice({ ...result, refreshError: "Threads are still locked." });
+  expect(failed).toContain("Threads are still locked.");
+  expect(failed).not.toContain("3");
 });

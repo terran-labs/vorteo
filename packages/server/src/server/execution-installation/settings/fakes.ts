@@ -54,6 +54,8 @@ export class SettingsEnvironmentFake implements SettingsEnvironment {
   accountCreations: string[] = [];
   loseAccountReply = false;
   rejectAccountSetup = false;
+  /** Definition ids whose preparation fails while the others are prepared. */
+  rejectAccountSetupFor: string[] = [];
   accountSetupAttempts = 0;
   accountSetupGate: Promise<void> | null = null;
   async prepareProviderAccounts(definitions: readonly InstallationProvider[]) {
@@ -61,7 +63,11 @@ export class SettingsEnvironmentFake implements SettingsEnvironment {
     if (this.accountSetupGate) await this.accountSetupGate;
     if (this.offline) throw new Error("environment offline");
     if (this.rejectAccountSetup) throw new Error("account binding unavailable");
+    const failed = definitions
+      .filter((definition) => this.rejectAccountSetupFor.includes(definition.id))
+      .map((definition) => definition.id);
     for (const definition of definitions) {
+      if (failed.includes(definition.id)) continue;
       const id = definition.bindings[this.serverId];
       if (!id || !definition.accountSetup || this.config.providers[id]) continue;
       this.accountCreations.push(id);
@@ -72,6 +78,7 @@ export class SettingsEnvironmentFake implements SettingsEnvironment {
       };
       if (this.loseAccountReply) throw new Error("account response lost after persistence");
     }
+    return failed.length ? failed : undefined;
   }
 
   skillCatalog: InstallationSkill[] = [];

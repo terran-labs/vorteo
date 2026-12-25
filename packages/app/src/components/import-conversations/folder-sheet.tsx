@@ -289,9 +289,10 @@ export function FolderImportSheet({
     () => ({
       title: t("title", { step: number }),
       progress: number / 4,
+      closeBusy: busy,
       ...(canGoBack ? { back: { onPress: goBack } } : {}),
     }),
-    [canGoBack, goBack, number, t],
+    [busy, canGoBack, goBack, number, t],
   );
   const footer = useMemo(
     () => (
@@ -325,6 +326,7 @@ export function FolderImportSheet({
 
   return (
     <AdaptiveModalSheet
+      compactFullScreen
       visible={visible}
       onClose={close}
       header={header}

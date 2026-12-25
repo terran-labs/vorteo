@@ -428,6 +428,7 @@ export function WorkspaceSetupDialog() {
 
   return (
     <AdaptiveModalSheet
+      compactFullScreen
       header={sheetHeader}
       visible={true}
       onClose={handleClose}

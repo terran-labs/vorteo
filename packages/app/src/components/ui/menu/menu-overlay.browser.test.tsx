@@ -143,6 +143,24 @@ describe("anchored menu surface on web", () => {
     expect(panel.getBoundingClientRect().left).toBeGreaterThanOrEqual(0);
   });
 
+  // Menus scrolled only where a caller asked for it, so most ran off a phone's screen.
+  it("reaches the last row of a menu with more rows than the window has room for", async () => {
+    const chosen = vi.fn();
+    const rows = Array.from({ length: 60 }, (_, index) => `row-${index}`);
+    mountMenuAbovePill(
+      rows.map((row) => (
+        <MenuItem key={row} testID={row} onSelect={row === "row-59" ? chosen : undefined}>
+          {row}
+        </MenuItem>
+      )),
+    );
+
+    // The browser clicks only what it can scroll into the window.
+    await page.getByTestId("row-59").click();
+
+    expect(chosen).toHaveBeenCalledOnce();
+  });
+
   it("widens when its content widens after the entering animation", async () => {
     mountMenuAbovePill(<GrowsAfterOpen afterMs={GROWS_BEFORE_CLEANUP_MS} from={SHORT} to={WIDE} />);
 

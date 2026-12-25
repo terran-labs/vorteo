@@ -24,17 +24,27 @@ export function drawnRowTop(key: string): number | null {
   return box.height > 0 && box.top >= view.top && box.bottom <= view.bottom ? box.top : null;
 }
 
-/** The thread's row in the Pinned section shows, as when it was pressed there. Web only. */
+/**
+ * The thread's row in the Pinned section shows, as when it was pressed there: neither folded nor
+ * scrolled away, also not in Pinned's own box. Web only.
+ */
 function showsAmongPins(key: string, scroller: HTMLElement): boolean {
   const threadId = parseTreeThreadEntry(key)?.threadId;
   if (threadId === undefined) return false;
-  const box = scroller
-    .querySelector(
-      `[data-testid="global-pinned-list"] [data-testid="sidebar-workspace-thread-${CSS.escape(threadId)}"]`,
-    )
-    ?.getBoundingClientRect();
-  const view = scroller.getBoundingClientRect();
-  return !!box && box.height > 0 && box.top >= view.top && box.bottom <= view.bottom;
+  const pin = scroller.querySelector<HTMLElement>(
+    `[data-testid="global-pinned-list"] [data-testid="sidebar-workspace-thread-${CSS.escape(threadId)}"]`,
+  );
+  if (pin === null) return false;
+  const box = pin.getBoundingClientRect();
+  const middle = (box.top + box.bottom) / 2;
+  for (let around = pin.parentElement; around !== null; around = around.parentElement) {
+    if (around === scroller || getComputedStyle(around).overflowY !== "visible") {
+      const view = around.getBoundingClientRect();
+      if (middle <= view.top || middle >= view.bottom) return false;
+    }
+    if (around === scroller) return true;
+  }
+  return false;
 }
 
 /**

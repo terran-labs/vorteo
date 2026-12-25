@@ -57,6 +57,7 @@ export function KeyboardShortcutsDialog() {
 
   return (
     <AdaptiveModalSheet
+      compactFullScreen
       header={header}
       visible={open}
       onClose={handleClose}

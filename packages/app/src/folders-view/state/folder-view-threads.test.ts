@@ -2,6 +2,10 @@ import { expect, it } from "vitest";
 import type { SidebarWorkspaceEntry } from "@/hooks/sidebar-workspaces-view-model";
 import type { Agent } from "@/stores/session-store";
 import { THREAD_PINNED_AT_LABEL } from "@/hooks/use-sidebar-thread-pins";
+import { seenRunKey } from "@/graph-runs/model";
+import { buildFolderTree, flattenFolderTree } from "../model/rows";
+import { EMPTY_TREE_STATE } from "../model/tree-wire";
+import { withGraphRuns } from "./folder-view-runs";
 import { folderPinnedThreads, toFolderSidebarThreads } from "./folder-view-threads";
 import { selectThreadChecklistProgress } from "./thread-checklist-progress";
 
@@ -194,4 +198,50 @@ it("passes a thread's own checklist progress to its line, and none for a thread 
     total: 2,
   });
   expect(selectThreadChecklistProgress(state, "host", "sketch", none)).toBeNull();
+});
+
+it("puts a graph's run under the thread that started it, and the threads doing its steps under the run", () => {
+  const entry = space("host-a", "checkout");
+  const agents = [
+    { ...thread(entry.serverId), id: "starter" },
+    { ...thread(entry.serverId), id: "step", parentAgentId: "starter" },
+    { ...thread(entry.serverId), id: "helper", parentAgentId: "starter" },
+  ];
+  const threads = toFolderSidebarThreads({
+    agentsByServer: new Map([[entry.serverId, new Map(agents.map((agent) => [agent.id, agent]))]]),
+    workspaceEntries: new Map([[entry.workspaceKey, entry]]),
+  });
+  const run = { name: "Plan, build, review", startedByAgentId: "starter" };
+  const runs = [
+    { ...run, runId: "asks", state: "needs-input", threadIds: ["step"] },
+    { ...run, runId: "broken", state: "ended", endKind: "failed" },
+    { ...run, runId: "over", state: "ended", endKind: "done", startedByAgentId: "gone" },
+    { runId: "unreadable", state: "damaged" },
+  ];
+  const outline = (seen: string[]) =>
+    flattenFolderTree(
+      buildFolderTree({
+        tree: EMPTY_TREE_STATE,
+        threads: withGraphRuns({
+          threads,
+          runsByServer: new Map([[entry.serverId, runs]]),
+          seen: new Set(seen),
+        }),
+      }),
+    ).flatMap(({ depth, node }) =>
+      node.kind === "thread" ? [`${depth} ${node.thread.id} ${node.thread.row.state}`] : [],
+    );
+
+  const drawn = outline([]);
+  expect([...drawn].sort()).toEqual([
+    "0 starter done",
+    "0 unreadable failed",
+    "1 asks needs_input",
+    "1 broken failed",
+    "1 helper done",
+    "2 step done",
+  ]);
+  expect(drawn.indexOf("2 step done")).toBe(drawn.indexOf("1 asks needs_input") + 1);
+  // A run that went wrong stops asking for a look once its page was opened.
+  expect(outline([seenRunKey(entry.serverId, "broken")])).toContain("1 broken done");
 });

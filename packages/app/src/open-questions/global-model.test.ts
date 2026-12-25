@@ -6,6 +6,9 @@ import { blockersLine } from "@/execution-installation/maintenance-progress";
 import { sessionHostUpgradeHolderLines } from "@/execution-installation/session-host-review";
 import {
   MAX_ACCEPT_LINES,
+  buildGlobalQuestionList,
+  globalListSummary,
+  nextGlobalMember,
   SHORT_COMMAND_MAX_CHARS,
   SHORT_COMMAND_MAX_LINES,
   classifyApprovalCommand,
@@ -27,7 +30,19 @@ import {
   supervisorAnswerLabel,
   triageReviewerLabel,
 } from "./model";
-import { buildOwnerWaitIndex, isWaitingForOwner, ownerWaitTotal } from "./owner-wait";
+import {
+  applyPostponed,
+  dropPostponed,
+  isKeptPostponed,
+  keepPostponed,
+  usePostponedStore,
+} from "./postponed-store";
+import {
+  buildOwnerWaitIndex,
+  isWaitingForOwner,
+  ownerWaitTotal,
+  ownerWaitUnderThreads,
+} from "./owner-wait";
 
 function question(id: string, overrides: Partial<AgentQuestion> = {}): AgentQuestion {
   return {
@@ -948,6 +963,12 @@ test("a parent row counts what waits for the owner beneath it, exactly as the gl
   expect(isWaitingForOwner(index.get("leaving"))).toBe(false);
   expect(isWaitingForOwner(index.get("stranger"))).toBe(false);
 
+  // An archive warns with the same number: a chosen thread beneath another is not counted twice.
+  const underThreads = (threadIds: string[]) =>
+    ownerWaitUnderThreads({ agents: agents as never, threadIds });
+  expect(underThreads(["parent", "child"])).toBe(4);
+  expect(underThreads(["grandchild", "stranger"])).toBe(2);
+
   // The same threads through the global list: the provider's prompt is listed, and the total
   // equals what the top-level rows add up to.
   const hosts = [{ ...host("host", agents as never, pendingArchive), approvalsSupported: true }];
@@ -962,4 +983,116 @@ test("a parent row counts what waits for the owner beneath it, exactly as the gl
       0,
     ),
   );
+
+  // Everything else that waits stands in the one list every Questions surface reads: a fault
+  // first, where Next lands, then the installation's own decisions, approvals, questions.
+  const standalone = (key: string, kind: "update" | "system" | "approval", extra = {}) => ({
+    key,
+    kind,
+    title: key,
+    fault: false,
+    counts: true,
+    ...extra,
+  });
+  const questions = collectGlobalOpenQuestions(collectThreadQuestions(hosts));
+  const list = buildGlobalQuestionList({
+    questions,
+    standalone: [
+      standalone("install", "update"),
+      standalone("installing", "update", { counts: false }),
+      standalone("broken", "system", { fault: true }),
+      ...approvals.map((item) => standalone(item.key, "approval")),
+    ],
+  });
+  expect(list.map((member) => member.key)).toEqual([
+    "broken",
+    "install",
+    "installing",
+    ...approvals.map((item) => item.key),
+    ...questions.map((entry) => entry.key),
+  ]);
+  expect(globalListSummary(list)).toEqual({
+    count: globalOpenQuestionCount(collectThreadQuestions(hosts), approvals) + 2,
+    fault: true,
+    postponed: 0,
+  });
+});
+
+test("a postponed member leaves every waiting count and Next, stays listed, and returns when it changes", () => {
+  const later = question("later");
+  const now = question("now", { askedAt: "2026-10-18T11:00:00.000Z" });
+  const thread = (questions: AgentQuestion[]) => ({
+    id: "lead",
+    title: "Lead",
+    workspaceId: "w1",
+    archivedAt: null,
+    questions,
+  });
+  const load = (questions: AgentQuestion[]) =>
+    applyPostponed("host", new Map([["lead", thread(questions)]]) as never);
+  const key = "host:lead:later";
+  const put = () =>
+    keepPostponed(key, {
+      at: "2026-10-18T12:00:00.000Z",
+      stamp: later.askedAt,
+      question: { serverId: "host", agentId: "lead", questionId: "later" },
+    });
+  const item = (itemKey: string, extra = {}) => ({
+    key: itemKey,
+    kind: "system" as const,
+    title: itemKey,
+    fault: false,
+    counts: true,
+    ...extra,
+  });
+  put();
+
+  // The Host's list knows nothing of the mark; the loaded one carries it.
+  const agents = load([later, now]);
+  const list = buildGlobalQuestionList({
+    questions: collectGlobalOpenQuestions(
+      collectThreadQuestions([host("host", agents.values() as never)]),
+    ),
+    standalone: [
+      item("broken", { fault: true, postponed: true }),
+      item("installing", { counts: false }),
+    ],
+  });
+  expect(list.map((member) => member.key)).toEqual(["installing", "host:lead:now", "broken", key]);
+  expect(globalListSummary(list)).toEqual({ count: 1, fault: false, postponed: 2 });
+  expect(nextGlobalMember(list)?.key).toBe("host:lead:now");
+
+  // A thread's own count agrees, but an archive still says everything it would take along.
+  const input = { agents: agents.values() as never };
+  expect(ownerWaitTotal(buildOwnerWaitIndex(input).get("lead")?.own)).toBe(1);
+  expect(ownerWaitUnderThreads({ agents: agents.values() as never, threadIds: ["lead"] })).toBe(2);
+
+  // A postponed approval leaves its thread's count too, which every row above it adds up.
+  keepPostponed("approval:host:lead:ask", {
+    at: "2026-10-18T12:00:00.000Z",
+    stamp: "ask",
+    approval: { serverId: "host", agentId: "lead", requestId: "ask" },
+  });
+  const stopped = applyPostponed(
+    "host",
+    new Map([["lead", { ...thread([]), pendingPermissions: [{ id: "ask" }] }]]) as never,
+  );
+  expect(isWaitingForOwner(buildOwnerWaitIndex({ agents: stopped.values() }).get("lead"))).toBe(
+    false,
+  );
+  expect(ownerWaitUnderThreads({ agents: stopped.values(), threadIds: ["lead"] })).toBe(1);
+
+  // Answered: the mark goes with it. Another question under the same id is new to the owner.
+  load([{ ...later, status: "answered" }]);
+  expect(usePostponedStore.getState().entries[key]).toBeUndefined();
+  put();
+  const asked = load([question("later", { askedAt: "2026-10-19T10:00:00.000Z" })]);
+  expect(ownerWaitTotal(buildOwnerWaitIndex({ agents: asked.values() }).get("lead")?.own)).toBe(1);
+
+  // An item that now says something else is not the one put off.
+  keepPostponed("installation:update", { at: "2026-10-18T12:00:00.000Z", stamp: "upgrade-1" });
+  const { entries } = usePostponedStore.getState();
+  expect(isKeptPostponed(entries, "installation:update", "upgrade-1")).toBe(true);
+  expect(isKeptPostponed(entries, "installation:update", "upgrade-2")).toBe(false);
+  dropPostponed(["installation:update", "approval:host:lead:ask"]);
 });

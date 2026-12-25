@@ -34,6 +34,8 @@ export function useBuildQueueLink({ onBeforeNavigate }: { onBeforeNavigate?: () 
   label: string;
   /** The running and waiting pills; null without jobs. */
   counts: ReactNode;
+  /** Both together, for the icon of a link among others in a row. */
+  total: number;
   open: () => void;
 } {
   const { t } = useTranslation();
@@ -42,7 +44,8 @@ export function useBuildQueueLink({ onBeforeNavigate }: { onBeforeNavigate?: () 
   // A link shows no timeline, so it reads at the folded card's pace.
   const view = useBuildQueue({ viewerServerId: "", viewerAgentId: "", active, expanded: false });
   const { runningCount, waitingCount } = currentJobCounts(view);
-  const hasJobs = runningCount + waitingCount > 0;
+  const total = runningCount + waitingCount;
+  const hasJobs = total > 0;
   const refused = view?.environments.some((environment) => environment.error !== null) ?? false;
   const open = useCallback(() => {
     onBeforeNavigate?.();
@@ -66,13 +69,16 @@ export function useBuildQueueLink({ onBeforeNavigate }: { onBeforeNavigate?: () 
     title,
     label: hasJobs ? `${title} (${countsText})` : title,
     counts,
+    total,
     open,
   };
 }
 
-/** The build queue as a page row, under Schedules. */
+/** The build queue as a page row, after Schedules. */
 export function SidebarBuildQueuePageRow({ onBeforeNavigate }: { onBeforeNavigate?: () => void }) {
-  const { shown, selected, title, label, counts, open } = useBuildQueueLink({ onBeforeNavigate });
+  const { shown, selected, title, label, counts, total, open } = useBuildQueueLink({
+    onBeforeNavigate,
+  });
   if (!shown) return null;
   return (
     <SidebarPageRow
@@ -83,6 +89,7 @@ export function SidebarBuildQueuePageRow({ onBeforeNavigate }: { onBeforeNavigat
       testID={TEST_ID}
       icon={selected ? selectedIcon : calmIcon}
       trailing={counts}
+      total={total}
     />
   );
 }

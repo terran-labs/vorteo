@@ -13,7 +13,7 @@ import { useToast } from "@/contexts/toast-context";
 import type { ToastApi } from "@/components/toast-host";
 import { useIsDockedChrome } from "@/appearance/shape";
 import { useSidebarModel } from "@/components/sidebar/sidebar-model";
-import { FolderMenu } from "@/folders-view/dialogs/folder-menu";
+import { FolderMenu, type FolderMenuState } from "@/folders-view/dialogs/folder-menu";
 import { spacesByFolderId } from "@/folders-view/dialogs/folder-menu-model";
 import { NewButton } from "@/folders-view/dialogs/new-button";
 import { tidyBlockedReason } from "@/folders-view/dialogs/tidy-dialog-model";
@@ -26,6 +26,7 @@ import {
   type FolderSidebarActions,
 } from "@/folders-view/model/actions";
 import { threadsWithHelpers, type FolderTree } from "@/folders-view/model/rows";
+import { canStopRun } from "@/graph-runs/model";
 import { findTidyCandidates, type TidyPlan } from "@/folders-view/model/tidy";
 import {
   readTreeState,
@@ -89,6 +90,7 @@ import {
   type FolderThreadFamily,
 } from "./folder-thread-menu";
 import type { FolderThreadMenuState } from "./folder-thread-line";
+import { GraphRunContextMenuBody, GraphRunMenu } from "./graph-run-menu";
 import { MoveThreadButton } from "./move-thread-button";
 import { archiveAwareToasts, liveArchiveToasts, showHeld } from "./toast-wait";
 import { undoLastTidy as runUndoLastTidy, type UndoLastTidyPorts } from "./undo-last-tidy";
@@ -201,7 +203,7 @@ function useTidyBlock(setupInFlight: boolean): TidyBlock | null {
 }
 
 /** The sidebar's New > Thread: the start sheet as the existing New control opens it, in a folder. */
-function useStartThreadInFolder(onBeforeNavigate?: () => void) {
+export function useStartThreadInFolder(onBeforeNavigate?: () => void) {
   const selection = useActiveWorkspaceSelection();
   const serverId = selection?.serverId ?? null;
   const workspace = useWorkspace(serverId, selection?.workspaceId ?? null);
@@ -410,12 +412,7 @@ export interface FolderRowControls {
   isPlacedByHand: (thread: FolderSidebarThread) => boolean;
   /** The title of the thread a row is drawn under, or null for a row of its own. */
   starterTitleOf: (threadKey: string) => string | null;
-  renderFolderMenu: (
-    row: FolderMenuRow,
-    state?: { open: boolean; onOpenChange: (open: boolean) => void },
-    /** What Unpin does where something other than the folder is pinned. */
-    onUnpin?: () => void,
-  ) => ReactNode;
+  renderFolderMenu: (row: FolderMenuRow, state?: FolderMenuState) => ReactNode;
   renderNewButton: (parentId: string | null) => ReactNode;
   renderThreadMenu: (row: DrawnThreadRow, title: string, state: FolderThreadMenuState) => ReactNode;
   renderThreadContextMenu: (
@@ -588,8 +585,7 @@ export function useFolderRowControls({
   const renderFolderMenu = useCallback(
     (
       { project, space, hasPlace, folder, pinned, hasChildren, collapsed }: FolderMenuRow,
-      state?: { open: boolean; onOpenChange: (open: boolean) => void },
-      onUnpin?: () => void,
+      state?: FolderMenuState,
     ) => (
       <FolderMenu
         folder={folder}
@@ -600,11 +596,9 @@ export function useFolderRowControls({
         actions={menuActions}
         onRequest={handlers.onMenuRequest}
         onFailed={onFailed}
-        onUnpin={onUnpin}
         project={project}
         space={space}
-        open={state?.open}
-        onOpenChange={state?.onOpenChange}
+        state={state}
       />
     ),
     [handlers, menuActions, onFailed],
@@ -640,6 +634,12 @@ export function useFolderRowControls({
     (row: DrawnThreadRow, title: string, state: FolderThreadMenuState) => {
       const { thread } = row;
       if (thread.archived) return null;
+      if (thread.isRun) {
+        const { serverId, id: runId } = thread;
+        // A docked frame shows no ⋮ on a row; its right click and long press offer the same.
+        if (docked || !canStopRun(thread.row.run?.state ?? "")) return null;
+        return <GraphRunMenu serverId={serverId} runId={runId} title={title} {...state} />;
+      }
       if (docked) {
         return threadFoldersSupported ? (
           <MoveThreadButton
@@ -673,6 +673,11 @@ export function useFolderRowControls({
   const renderThreadContextMenu = useCallback(
     (row: DrawnThreadRow, title: string) => {
       const { thread, workspace } = row;
+      if (thread.isRun) {
+        const { serverId, id: runId } = thread;
+        const body = <GraphRunContextMenuBody serverId={serverId} runId={runId} title={title} />;
+        return { width: 200, content: canStopRun(thread.row.run?.state ?? "") ? body : null };
+      }
       const family = threadFamily(row);
       return {
         width: workspace ? 260 : 220,
