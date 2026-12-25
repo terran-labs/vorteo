@@ -2703,7 +2703,7 @@ function createToolCatalog(
     {
       title: "Create agent",
       description:
-        "Launch a subagent from a thread or a root agent from the top level. Unless your profile links worker profiles, choose the worker yourself for each task: pass profileId for any saved profile (list_profiles gives each one's notes on when to use it), or pass provider as account/model to name a model directly. Match the model to how hard the task is. Inspect unfamiliar providers for required modeId.",
+        "Launch a subagent from a thread or a root agent from the top level. Unless your profile links worker profiles, choose the worker yourself for each task: pass profileId for any saved profile (list_profiles gives each one's notes on when to use it), or pass provider as account/model to name a model directly. Match the model to how hard the task is. Inspect unfamiliar providers for required settings.modeId.",
       inputSchema: createAgentInputSchema,
       outputSchema: {
         agentId: z.string(),
