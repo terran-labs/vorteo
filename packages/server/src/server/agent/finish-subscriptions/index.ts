@@ -312,8 +312,10 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
    * started a turn both halves are needed. The dispatch says the starter's thread took the report:
    * the receipt also resolves for a report an archived recipient skipped. The acknowledgment says
    * delivery went through: the dispatch is announced before the provider is asked to start the
-   * turn, and the receipt resolves only once that turn has started. A permission request is not a
-   * stop. Nothing here waits for `taken`: a report the model never takes leaves the starter not told.
+   * turn, and the receipt resolves only once that turn has started. A report saved in the starter's
+   * queue has them the other way round: its receipt resolves on saving, and the dispatch follows
+   * when a turn takes it. A permission request is not a stop. Nothing here waits for `taken`: a
+   * report the model never takes leaves the starter not told.
    */
   function stopNotice(
     record: FinishSubscription,
@@ -326,6 +328,7 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
   } {
     const observedAt = result.final?.updatedAt;
     let startedTurn = false;
+    let acknowledged = false;
     const taken = () => {
       if (forPermission || !observedAt || !stoppedChildOfCaller(record, result)) return;
       deps.onStopNoticeTaken?.(record.childAgentId, record.callerAgentId, observedAt);
@@ -333,8 +336,10 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
     return {
       dispatched(disposition) {
         startedTurn = disposition === "turn_started";
+        if (startedTurn && acknowledged) taken();
       },
       acknowledged() {
+        acknowledged = true;
         if (startedTurn) taken();
       },
       taken,
