@@ -39,9 +39,12 @@ export interface InstallationUpdateState {
 export function useInstallationUpdate(): InstallationUpdateState | null {
   const client = useInstallationOwnerClient();
   const status = useInstallationUpgradeStatus(client);
-  const entry = installationUpdateEntry(status.data);
-  if (!client || !status.data || !entry) return null;
-  return { client, status: status.data, entry };
+  const data = status.data;
+  // Kept while nothing changed, so the Questions list is not rebuilt on every render.
+  return useMemo(() => {
+    const entry = installationUpdateEntry(data);
+    return client && data && entry ? { client, status: data, entry } : null;
+  }, [client, data]);
 }
 
 const ThemedSpinner = withUnistyles(LoadingSpinner);

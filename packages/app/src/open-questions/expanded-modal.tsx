@@ -93,6 +93,8 @@ export interface ExpandedQuestionEntry {
   standalone?: {
     body: ReactNode;
     tag: string;
+    /** The mark its own row carries, so a fault looks like one in the outline too. */
+    icon?: ReactNode;
     counts: boolean;
     /** The owner put it off. A thread's question says so itself. */
     postponed?: boolean;
@@ -337,6 +339,11 @@ function RailItem({
         </Text>
       </View>
       <View style={[styles.railMeta, index === null && styles.railFlush]}>
+        {entry.standalone?.icon ? (
+          <View aria-hidden importantForAccessibility="no-hide-descendants">
+            {entry.standalone.icon}
+          </View>
+        ) : null}
         <View style={styles.kindTag}>
           <Text style={styles.kindTagText}>
             {entry.standalone ? entry.standalone.tag : questionKindLabel(kind)}
