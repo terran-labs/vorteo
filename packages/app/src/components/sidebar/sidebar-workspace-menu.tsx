@@ -886,6 +886,8 @@ export function SidebarWorkspaceContextMenu({
               accessibilityRole="button"
               accessibilityLabel={accessibilityLabel ?? rowAccessibilityLabel}
               accessibilityState={triggerProps.accessibilityState}
+              // React Native Web drops `accessibilityState.selected` on a button.
+              aria-selected={triggerProps["aria-selected"]}
               disabled={triggerProps.disabled}
               onPressIn={triggerProps.onPressIn}
               onPressOut={triggerProps.onPressOut}
