@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -319,6 +320,9 @@ func (m *Manager) StageFromManifest(ctx context.Context, sm SignedManifest, plat
 	if err := m.downloadAndVerify(ctx, art, destBin); err != nil {
 		return ApplyResult{}, err
 	}
+	if err := checkOwnAuditLog(ctx, destBin, filepath.Dir(m.ReleasesDir)); err != nil {
+		return ApplyResult{}, err
+	}
 
 	// Best-effort: stage the menu bar or tray app that matches this release. A failure is
 	// recorded and never fails the update, and the wait is bounded (companionDownloadTimeout).
@@ -332,6 +336,38 @@ func (m *Manager) StageFromManifest(ctx context.Context, sm SignedManifest, plat
 		NewPublishedAt: payload.PublishedAt,
 		NewTarget:      destBin,
 	}, nil
+}
+
+// checkOwnAuditLog has the new program verify this Node's own audit log. A Node refuses to start
+// on a log it cannot verify, and the version before it may refuse the same log, so a rollback
+// would not bring the Node back.
+func checkOwnAuditLog(ctx context.Context, newBin, stateDir string) error {
+	cert := filepath.Join(stateDir, "node.crt")
+	log := filepath.Join(stateDir, "audit", "events.jsonl")
+	head := filepath.Join(stateDir, "audit", "head.json")
+	recorded, logErr := os.Stat(log)
+	_, headErr := os.Stat(head)
+	if errors.Is(headErr, os.ErrNotExist) &&
+		(errors.Is(logErr, os.ErrNotExist) || (logErr == nil && recorded.Size() == 0)) {
+		return nil // Nothing has been recorded yet.
+	}
+	var out []byte
+	var err error
+	// The running Node may add a record between the reads of its log and its checkpoint.
+	for attempt := 0; attempt < 3; attempt++ {
+		if attempt > 0 {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(time.Second):
+			}
+		}
+		out, err = exec.CommandContext(ctx, newBin, "audit", "verify", "--cert", cert, "--log", log, "--checkpoint", head).CombinedOutput()
+		if err == nil {
+			return nil
+		}
+	}
+	return fmt.Errorf("the new version does not accept this node's audit log, so it was not installed: %w (%s)", err, strings.TrimSpace(string(out)))
 }
 
 // ApplyFromManifest verifies a signed manifest, enforces channel, URL, and anti-downgrade rules,
