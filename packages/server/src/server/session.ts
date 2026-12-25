@@ -2874,7 +2874,10 @@ export class Session {
       payload.questions = withAnswerDelivery(payload.questions, {
         status: payload.status,
         archived: Boolean(payload.archivedAt),
-        usageLimited: Boolean(payload.usageLimitHold && !payload.usageLimitHold.releasedAt),
+        // A thread paused with its team is held by quotaPausedAt alone.
+        usageLimited: Boolean(
+          payload.quotaPausedAt || (payload.usageLimitHold && !payload.usageLimitHold.releasedAt),
+        ),
         queue: this.messageQueue?.queuedAnswersSync?.(payload.id) ?? null,
       });
     if (typeof this.agentManager.countActiveProviderSubagents === "function") {
