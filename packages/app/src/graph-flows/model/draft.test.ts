@@ -16,6 +16,7 @@ import {
   type FlowEdit,
   type FlowPath,
 } from "./draft";
+import { layoutFlow } from "../editor/diagram-layout";
 import { graphSchema, type GraphItem, type SavedGraph } from "./engine";
 import { flowStorage, type KeyedStorage } from "./flow-storage";
 import { deviceFlowStore } from "./flow-store";
@@ -146,6 +147,34 @@ describe("flow draft", () => {
     expect(itemAt(graph, ["items", 1, "items", 2])).toMatchObject({
       doer: { otherAccountThan: reference },
     });
+  });
+
+  it("draws the entries of a run at the places the Host names", () => {
+    const [plan] = FACTORY_ONE_ISSUE.items;
+    const each: GraphItem = {
+      kind: "for-each",
+      over: "parts",
+      as: "part",
+      stopOthers: "never",
+      items: [plan!],
+    };
+    const graph = { ...FACTORY_ONE_ISSUE, items: [plan!, each] };
+    const places = (entries?: Parameters<typeof layoutFlow>[1]) =>
+      layoutFlow(graph, entries).boxes.map(({ place }) => place);
+    expect(places()).toEqual(["0", "1", "1.0"]);
+    const run = [
+      { place: "1.e:0", name: "app" },
+      { place: "1.e:1", name: "server" },
+    ];
+    expect(places({ entries: new Map([["1", run]]) })).toEqual([
+      "0",
+      "1",
+      "1.e:0",
+      "1.e:0.0",
+      "1.e:1",
+      "1.e:1.0",
+    ]);
+    expect(places({ entries: new Map([["1", []]]) })).toEqual(["0", "1"]);
   });
 
   it("says which item has an unfinished field", () => {

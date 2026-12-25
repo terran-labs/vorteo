@@ -108,6 +108,9 @@ export const graphFlows: GraphFlowsWords = {
     outcomes: "Resultados: {{outcomes}}",
     again: "Repite con: {{outcomes}}",
   },
+  run: {
+    timesStarted: "Veces iniciado: {{number}}",
+  },
   move: {
     up: "Subir",
     down: "Bajar",
