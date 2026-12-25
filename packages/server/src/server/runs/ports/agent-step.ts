@@ -1,4 +1,4 @@
-import { stepKey, stepLabels } from "../daemon/labels.js";
+import { stepKey, stepLabels, stepMessageId } from "../daemon/labels.js";
 import type { RunDriver, StepToCheck, StepToStart, StepToStop } from "../engine/driver.js";
 import type { StepDoer } from "../graph/schema.js";
 import type { StepLink, Ticket } from "../record/moves.js";
@@ -179,7 +179,7 @@ const MOST_REMINDERS = 2;
 const LONGEST_WAIT_MINUTES = 60;
 
 function messageId({ run, ticket }: StepToStart, part: string): string {
-  return `graph-run:${stepKey(run.runId, ticket)}:${part}`;
+  return stepMessageId(run.runId, ticket, part);
 }
 
 function linkTo(agentId: string): StepLink {

@@ -100,6 +100,7 @@ function boot(claims?: WorkClaims): Daemon {
       daemon.report = report;
       daemon.schedule = facts.schedule;
       const agent = doer((start) => ({ kind: "thread", agentId: `thread-${start.step.name}` }));
+      const borrowed = doer(() => ({ kind: "queue", agentId: "installer" }));
       const beginning = new Map<string, AbortController>();
       return {
         doers: {
@@ -113,6 +114,13 @@ function boot(claims?: WorkClaims): Daemon {
             },
             async stop({ run, ticket }) {
               beginning.get(stepKey(run.runId, ticket))?.abort();
+            },
+          },
+          borrowed: {
+            ...borrowed,
+            async start(start) {
+              await facts.waitForTurn(start, new AbortController().signal);
+              return borrowed.start(start);
             },
           },
           check: doer(() => ({ kind: "command" })),
@@ -129,6 +137,7 @@ function boot(claims?: WorkClaims): Daemon {
           },
           async runEnded() {},
         },
+        async noticeBriefs() {},
         async close() {
           daemon.closed += 1;
         },
@@ -251,12 +260,13 @@ it("keeps a run paused through a restart, and says who paused it and let it go o
 
 it("refuses to start a graph with a step nothing here can do yet", async () => {
   const { service } = boot();
+  await service.saveGraph(DRAFT);
   await service.saveGraph({
     ...DRAFT,
     id: "with-merge",
     items: [
       ...DRAFT.items,
-      { kind: "step", name: "Carry over", doer: { by: "existing-thread", thread: "builds" } },
+      { kind: "step", name: "Carry over", doer: { by: "graph", graph: "small-change" } },
     ],
   });
   const verdict = await service.startRun({ ...START, graphId: "with-merge" });
@@ -276,7 +286,6 @@ it("refuses to start a graph with a step nothing here can do yet", async () => {
     kind: "refused",
   });
   // A version nobody saved: the caller runs what it read, never "whatever is latest".
-  await service.saveGraph(DRAFT);
   expect(await service.startRun({ ...START, graphVersion: 2 })).toMatchObject({ kind: "refused" });
 });
 
@@ -483,6 +492,45 @@ it("lets one step at a time use a profile, across runs, a restart and a stop", a
   await expect.poll(() => second.starts.map((step) => step.run.runId)).toEqual([last]);
   expect((await second.service.viewRun(working, STARTER))?.ended).toBe("Done");
   expect((await second.service.viewRun(stopped, STARTER))?.ended).toBe("Stopped");
+  expect([...first.problems, ...second.problems]).toEqual([]);
+});
+
+it("ties an existing thread to its step by the record, and lends it to one step at a time", async () => {
+  const installer: StepThread = { agentId: "installer", labels: {} };
+  const items = [
+    { kind: "step", name: "Install", doer: { by: "existing-thread", thread: "installer" } },
+  ];
+  const first = boot();
+  await first.service.saveGraph({ ...DRAFT, id: "install", items });
+  for (const runKey of ["one", "two"]) {
+    clock += 1;
+    await first.service.startRun({ ...START, graphId: "install", runKey });
+    await started(first, "Install");
+  }
+  const one = first.starts[0];
+  expect(first.starts).toHaveLength(1);
+  // Its brief still waits behind the thread's other work, so nothing it says is about the step.
+  expect((await first.service.finishStep(installer, DONE)).kind).toBe("refused");
+  await first.report.briefReceived(one.run.runId, one.ticket);
+  await first.service.close();
+
+  const second = boot();
+  await second.service.recover();
+  expect(second.checks).toEqual(["Install"]);
+  expect(await second.service.finishStep(installer, DONE)).toEqual({ kind: "accepted" });
+  const two = await started(second, "Install");
+  expect(two.run.runId).not.toBe(one.run.runId);
+  // Said twice in the same turn, while the next brief waits: the next step is not finished by it.
+  expect(await second.service.finishStep(installer, DONE)).toEqual({
+    kind: "already",
+    outcome: "done",
+  });
+  clock += 1;
+  await second.report.briefReceived(two.run.runId, two.ticket);
+  expect(await second.service.finishStep(installer, DONE)).toEqual({ kind: "accepted" });
+  await expect
+    .poll(async () => (await second.service.viewRun(two.run.runId, installer))?.ended)
+    .toBe("Done");
   expect([...first.problems, ...second.problems]).toEqual([]);
 });
 

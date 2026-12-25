@@ -25,6 +25,7 @@ import {
 import {
   isPaused,
   plannedFileSchema,
+  threadOfLink,
   whyTooManyPlannedFiles,
   type Move,
   type PressedBy,
@@ -79,7 +80,7 @@ import {
  */
 
 /** What a run reports to: the calls a port makes when a step ends by itself. */
-export type RunReport = Pick<RunDriver, "finish" | "trouble" | "answer" | "stop">;
+export type RunReport = Pick<RunDriver, "finish" | "trouble" | "briefReceived" | "answer" | "stop">;
 
 /** What a port may ask about a run. */
 export interface RunFacts {
@@ -102,6 +103,8 @@ export interface RunOutside {
   questions: RunQuestions;
   /** Left out, a run shows what its record says and no more. */
   live?: RunLive;
+  /** Has every brief that the borrowed thread was given by now written down. */
+  noticeBriefs(agentId: string): Promise<void>;
   /** Stops watching and waiting, and reports nothing more. Called before the daemon shuts down. */
   close(): Promise<void>;
 }
@@ -192,6 +195,8 @@ export interface RunView {
     link: StepLink | null;
     /** How many steps have or get the turn this one waits for before it does. */
     waitsBehind: number;
+    /** The step's brief is in the queue of an existing thread, which has not taken it yet. */
+    isQueued: boolean;
   }[];
   /** Places where the run waits for Your answer. */
   waitingForYou: { place: string; step: string | null }[];
@@ -352,6 +357,10 @@ function linkOf(moves: Move[], ticket: Ticket): StepLink | null {
   return null;
 }
 
+function isBriefed(moves: Move[], ticket: Ticket): boolean {
+  return moves.some((move) => move.move === "brief-received" && sameTicket(move.ticket, ticket));
+}
+
 function openQuestionPlaces(moves: Move[]): string[] {
   const open = new Set<string>();
   for (const move of moves) {
@@ -423,6 +432,7 @@ export function createRunService(options: RunServiceOptions): RunService {
   const report: RunReport = {
     finish: (...args) => built().finish(...args),
     trouble: (...args) => built().trouble(...args),
+    briefReceived: (...args) => built().briefReceived(...args),
     answer: (...args) => built().answer(...args),
     stop: (...args) => built().stop(...args),
   };
@@ -436,14 +446,10 @@ export function createRunService(options: RunServiceOptions): RunService {
     async threadOfStep(runId, stepName) {
       const { start, moves } = await records.read(runId);
       const graph = await graphs.load(start.graph.id, start.graph.version);
-      const threads = moves.flatMap((move) =>
-        move.move === "started" &&
-        move.link.kind === "thread" &&
-        stepAt(graph, move.ticket.place)?.name === stepName
-          ? [move.link.agentId]
-          : [],
+      const started = moves.findLast(
+        (move) => move.move === "started" && stepAt(graph, move.ticket.place)?.name === stepName,
       );
-      return threads.at(-1) ?? null;
+      return started?.move === "started" ? threadOfLink(started.link) : null;
     },
     shownDifferently: changed,
     schedule: clock.schedule,
@@ -563,19 +569,22 @@ export function createRunService(options: RunServiceOptions): RunService {
     return places.flat();
   }
 
-  async function placesOf(runId: string): Promise<PlaceInQueue[]> {
-    let graph: SavedGraph;
-    let moves: Move[];
+  /** Null for a run that can never carry on. It is reported when the daemon starts. */
+  async function readKnown(runId: string): Promise<{ graph: SavedGraph; moves: Move[] } | null> {
     try {
-      const record = await records.read(runId);
-      moves = record.moves;
-      graph = await graphs.load(record.start.graph.id, record.start.graph.version);
+      const { start, moves } = await records.read(runId);
+      return { graph: await graphs.load(start.graph.id, start.graph.version), moves };
     } catch (error) {
-      // Such a run can never carry on, and is reported when the daemon starts. A turn that it
-      // kept would never be free again.
-      if (CANNOT_CARRY_ON.some((kind) => error instanceof kind)) return [];
+      if (CANNOT_CARRY_ON.some((kind) => error instanceof kind)) return null;
       throw error;
     }
+  }
+
+  async function placesOf(runId: string): Promise<PlaceInQueue[]> {
+    const found = await readKnown(runId);
+    // A turn that such a run kept would never be free again.
+    if (!found) return [];
+    const { graph, moves } = found;
     const { open, ended } = decide(graph, moves);
     // A thread whose stop is not made yet may still be at work.
     const stopping = stopsOwed(moves).map(({ ticket }) => ticket);
@@ -593,6 +602,27 @@ export function createRunService(options: RunServiceOptions): RunService {
       const isBegun = stopping.includes(ticket) || linkOf(moves, ticket) !== null;
       return [{ key: stepKey(runId, ticket), turn, since: begun.at, begun: isBegun }];
     });
+  }
+
+  /**
+   * The step whose brief a borrowed thread was given last. Its labels say nothing about the run:
+   * it was there before, and may be lent to another run next. A brief that still waits in its
+   * queue does not count, so a step finished twice does not finish the next one.
+   */
+  async function lastBriefOf(agentId: string): Promise<{ runId: string; ticket: Ticket } | null> {
+    await outside.noticeBriefs(agentId);
+    let last: { runId: string; ticket: Ticket; at: string } | null = null;
+    for (const runId of (await records.list()).runs) {
+      const found = await readKnown(runId);
+      for (const move of found?.moves ?? []) {
+        if (move.move !== "brief-received" || (last && move.at < last.at)) continue;
+        const { ticket, at } = move;
+        // The graph and not the link: after a crash the tie may not be written down yet.
+        const doer = found && stepAt(found.graph, ticket.place)?.doer;
+        if (doer?.by === "existing-thread" && doer.thread === agentId) last = { runId, ticket, at };
+      }
+    }
+    return last;
   }
 
   async function readRun(runId: string) {
@@ -843,10 +873,7 @@ export function createRunService(options: RunServiceOptions): RunService {
       const startedIt = record.start.startedBy.agentId === caller.agentId;
       // The record must know the thread. A label alone is not enough to look at a run.
       const doesAStep = record.moves.some(
-        (move) =>
-          move.move === "started" &&
-          move.link.kind === "thread" &&
-          move.link.agentId === caller.agentId,
+        (move) => move.move === "started" && threadOfLink(move.link) === caller.agentId,
       );
       if (!startedIt && !doesAStep) return null;
       const { start, moves } = record;
@@ -860,14 +887,16 @@ export function createRunService(options: RunServiceOptions): RunService {
         ended,
         paused: isPaused(moves),
         stopPressed: moves.some((move) => move.move === "stop-pressed"),
-        atWork: open.map((ticket) => ({
-          step: stepAt(graph, ticket.place)?.name ?? ticket.place,
-          ticket,
-          link: linkOf(moves, ticket),
-          waitsBehind: linkOf(moves, ticket)
-            ? 0
-            : placesAhead(places, stepKey(runId, ticket)).length,
-        })),
+        atWork: open.map((ticket) => {
+          const link = linkOf(moves, ticket);
+          return {
+            step: stepAt(graph, ticket.place)?.name ?? ticket.place,
+            ticket,
+            link,
+            waitsBehind: link ? 0 : placesAhead(places, stepKey(runId, ticket)).length,
+            isQueued: link?.kind === "queue" && !isBriefed(moves, ticket),
+          };
+        }),
         waitingForYou: openQuestionPlaces(moves).map((place) => ({
           place,
           step: stepAt(graph, place)?.name ?? null,
@@ -935,8 +964,13 @@ export function createRunService(options: RunServiceOptions): RunService {
 
     async finishStep(thread, finish) {
       if (closed) return { kind: "refused", reason: SHUTTING_DOWN };
-      const runId = thread.labels[GRAPH_RUN_LABEL];
-      const ticket = ticketOfLabel(thread.labels[GRAPH_TICKET_LABEL]);
+      const labelled = {
+        runId: thread.labels[GRAPH_RUN_LABEL],
+        ticket: ticketOfLabel(thread.labels[GRAPH_TICKET_LABEL]),
+      };
+      const { runId, ticket } = labelled.runId
+        ? labelled
+        : ((await lastBriefOf(thread.agentId)) ?? labelled);
       if (!runId || !ticket) {
         return { kind: "refused", reason: "This thread is not doing a step of a run." };
       }
@@ -944,7 +978,7 @@ export function createRunService(options: RunServiceOptions): RunService {
       if (!record) return { kind: "refused", reason: "The run of this step no longer exists." };
       // The labels are the daemon's own. The record must agree with them once it knows the thread.
       const link = linkOf(record.moves, ticket);
-      if (link && !(link.kind === "thread" && link.agentId === thread.agentId)) {
+      if (link && threadOfLink(link) !== thread.agentId) {
         return { kind: "refused", reason: "Another thread is doing this step." };
       }
       const verdict: FinishVerdict = await runs.finish(runId, {

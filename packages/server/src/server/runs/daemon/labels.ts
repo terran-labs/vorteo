@@ -19,6 +19,11 @@ export function stepKey(runId: string, ticket: Ticket): string {
   return `${runId}/${ticketLabel(ticket)}`;
 }
 
+/** The id of a message about a step. The same message made again after a crash has the same id. */
+export function stepMessageId(runId: string, ticket: Ticket, part: string): string {
+  return `graph-run:${stepKey(runId, ticket)}:${part}`;
+}
+
 export function ticketOfLabel(value: string | undefined): Ticket | null {
   const groups = value ? TICKET_LABEL.exec(value)?.groups : undefined;
   if (!groups) return null;

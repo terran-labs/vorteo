@@ -1,5 +1,5 @@
 import type { SideWithoutResult } from "../engine/decide.js";
-import type { StepToStart } from "../engine/driver.js";
+import type { StepToStart, StopReason } from "../engine/driver.js";
 import type { StepResult } from "../record/moves.js";
 
 /**
@@ -62,8 +62,11 @@ function howToFinish({ step, given }: StepToStart): string {
   if (step.gives.length) {
     lines.push(`- values: a JSON object that holds ${quotedList(step.gives)}.`);
   }
+  // A borrowed thread works in its own directory, so its commits are not the run's.
+  if (step.doer.by !== "existing-thread") {
+    lines.push("- commit: the full id of your commit, if you made one.");
+  }
   lines.push(
-    "- commit: the full id of your commit, if you made one.",
     "",
     "If finish_step refuses, read the reason, put it right and call it again. Once it accepts, end your turn.",
     "",
@@ -73,9 +76,24 @@ function howToFinish({ step, given }: StepToStart): string {
 }
 
 export function stepBrief(start: StepToStart): string {
+  return briefOpening(
+    start,
+    `You are doing one step of a run. The step is called ${JSON.stringify(start.step.name)}. Do only this step. Other steps do the rest.`,
+  );
+}
+
+/** For a thread that has work and a directory of its own. */
+export function borrowedBrief(start: StepToStart): string {
+  return briefOpening(
+    start,
+    `A run asks you to do one of its steps. The step is called ${JSON.stringify(start.step.name)}. Do only this step. Other steps do the rest. You stay in your own directory. The run works in ${start.run.directory}.`,
+  );
+}
+
+function briefOpening(start: StepToStart, opening: string): string {
   const { run, step } = start;
   const sections = [
-    `You are doing one step of a run. The step is called ${JSON.stringify(step.name)}. Do only this step. Other steps do the rest.`,
+    opening,
     `# What the run is for\n\n${run.request.trim() || "The run was started without a request."}`,
     `# Your step\n\n${step.brief.trim() || "There are no further instructions. Do what the name of the step says."}`,
   ];
@@ -83,6 +101,20 @@ export function stepBrief(start: StepToStart): string {
   if (earlier.length) sections.push(`# What came before\n\n${earlier.join("\n\n")}`);
   sections.push(`# How to finish\n\n${howToFinish(start)}`);
   return sections.join("\n\n");
+}
+
+const WHY_STOPPED: Record<StopReason, string> = {
+  stop: "The run was stopped.",
+  "stop-others": "Another part of the run was done first.",
+  "timed out": "The step ran out of time, and the run goes on without it.",
+};
+
+/** For a borrowed thread, which nothing interrupts when its step is called off. */
+export function borrowedStopNotice(stepName: string, why: StopReason): string {
+  return [
+    `Your step ${JSON.stringify(stepName)} is no longer needed. ${WHY_STOPPED[why]}`,
+    "Bring what you began for it to a safe point, and say what you left. Do not call finish_step for it.",
+  ].join("\n");
 }
 
 export function stepReminder({ step, given }: StepToStart, isLast: boolean): string {

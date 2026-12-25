@@ -9,10 +9,15 @@ import type { AgentSessionConfig } from "../../agent/agent-sdk-types.js";
 import { AgentStorage } from "../../agent/agent-storage.js";
 import { StaleProviderSessionError } from "../../agent/stale-provider-session-error.js";
 import { createTestAgentClient } from "../../test-utils/fake-agent-client.js";
+import { createAgentQueueDelivery } from "../../message-queue/agent-delivery.js";
+import { QueueAttachmentStore } from "../../message-queue/attachments.js";
+import { MessageQueueService } from "../../message-queue/service.js";
+import { MessageQueueStore } from "../../message-queue/store.js";
 import { createProviderSnapshotManagerStub } from "../../test-utils/session-stubs.js";
 import type { StepToStart } from "../engine/driver.js";
 import { createAgentStepPort, type Delivery } from "../ports/agent-step.js";
 import { createRunClock } from "../ports/run-clock.js";
+import { createBorrowedThreadHost } from "./borrowed-thread-host.js";
 import { createThreadHost, type ThreadHostOptions } from "./thread-host.js";
 
 const logger = createTestLogger();
@@ -66,7 +71,7 @@ async function setup(options: {
     waitForResume: options.waitForResume ?? (() => Promise.resolve()),
   });
   const message = { agentId: agent.id, fromAgentId: "parent", messageId: "brief", text: "Do it." };
-  return { agentManager, agentId: agent.id, host, message, prompts };
+  return { agentManager, agentStorage, agentId: agent.id, host, message, prompts, root };
 }
 
 it("gives nothing to a thread that restart recovery is still resuming", async () => {
@@ -285,4 +290,38 @@ it("still sees a manual stop the daemon wrote down once the thread is unloaded",
   await agentManager.cancelAgentRun(agentId, { reason: "manual" });
   await agentManager.closeAgent(agentId);
   expect(await host.look(agentId)).toEqual({ kind: "held", why: "stopped" });
+});
+
+it("puts a brief in an existing thread's own queue once, and takes it out while it waits", async () => {
+  const { agentManager, agentStorage, agentId, host, message, prompts, root } = await setup({});
+  const attachments = new QueueAttachmentStore(root);
+  const queue = new MessageQueueService(new MessageQueueStore(join(root, "queues")), attachments);
+  agentManager.setMessageQueueControl(queue);
+  onTestFinished(() => queue.close());
+  const borrowed = createBorrowedThreadHost({
+    threads: host,
+    agentManager,
+    agentStorage,
+    logger,
+    serverId: "server",
+  });
+  expect(await borrowed.whyNot(agentId)).toBeNull();
+  expect(await borrowed.whyNot("elsewhere")).toContain("no thread");
+
+  expect(await borrowed.queue(message)).toBe(true);
+  expect(await borrowed.queue(message)).toBe(true);
+  expect((await queue.read(agentId)).items).toHaveLength(1);
+  expect(await borrowed.withdraw(agentId, message.messageId)).toBe(true);
+  expect(await borrowed.placeOf(agentId, message.messageId)).toBe("absent");
+
+  await queue.startDelivery(
+    createAgentQueueDelivery({ attachments, agentManager, agentStorage, logger }),
+  );
+  await borrowed.queue({ ...message, messageId: "next" });
+  await vi.waitFor(async () => expect(await borrowed.placeOf(agentId, "next")).toBe("given"));
+  expect(await borrowed.withdraw(agentId, "next")).toBe(false);
+  // Only the second brief reached the thread, and as another agent's words, not the owner's.
+  expect(prompts).toHaveLength(1);
+  expect(JSON.stringify(prompts[0])).toContain("agent-message");
+  await vi.waitFor(() => expect(agentManager.hasInFlightRun(agentId)).toBe(false));
 });

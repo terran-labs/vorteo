@@ -12,6 +12,7 @@ import {
   MAX_PLANNED_FILES_KB,
   plannedFileSchema,
   stepResultSchema,
+  threadOfLink,
   workItemSchema,
 } from "../record/moves.js";
 import type { PauseVerdict } from "../engine/driver.js";
@@ -137,12 +138,13 @@ function compactRun(view: RunView): Record<string, unknown> {
     graph: `${view.graph.id} version ${view.graph.version}`,
     ended: view.ended !== null,
     state: stateOf(view),
-    openSteps: view.atWork.map(({ step, ticket, link, waitsBehind }) => ({
+    openSteps: view.atWork.map(({ step, ticket, link, waitsBehind, isQueued }) => ({
       step,
       try: ticket.try,
       attempt: ticket.attempt,
-      threadId: link?.kind === "thread" ? link.agentId : null,
+      threadId: threadOfLink(link),
       ...(waitsBehind ? { waitsBehind } : {}),
+      ...(isQueued ? { waitsInThreadQueue: true } : {}),
     })),
     openQuestions: view.waitingForYou.map(({ place, step }) => step ?? place),
   };

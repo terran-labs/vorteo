@@ -10,29 +10,30 @@ Ideas set aside for later live in [graph engine ideas](graph-engine-ideas.md). A
 
 All of it is under `packages/server/src/server/runs/`.
 
-| Part                     | File                                               | What it does                                                                                 |
-| ------------------------ | -------------------------------------------------- | -------------------------------------------------------------------------------------------- |
-| Saved-graph format       | `graph/schema.ts`                                  | The versioned format of a saved graph: steps, ends and the four shapes                       |
-| Save checks              | `graph/checks.ts`                                  | Refuses a graph that breaks a rule, before it can be saved or run                            |
-| Saved-graph store        | `graph/store.ts`                                   | `$PASEO_HOME/graphs/<graphId>/v<N>.json`. Checks a graph, then saves it as the next version  |
-| Record format            | `record/moves.ts`                                  | The start of a run and every kind of move a run can make                                     |
-| Record store             | `record/store.ts`                                  | One directory per run under `$PASEO_HOME/runs/`, with an append-only list of moves           |
-| Engine core              | `engine/decide.ts`                                 | Reads a graph and a record, and returns what to do next. No input or output of its own       |
-| Run driver               | `engine/driver.ts`                                 | Writes each move, then makes it through ports for threads, commands and questions.           |
-| Port router              | `ports/router.ts`                                  | Sends each step to the port for its doer, and names the steps of a graph nothing can do yet  |
-| Thread labels            | `daemon/labels.ts`                                 | The two labels that tie a thread to one start of one step                                    |
-| Run service              | `service.ts`                                       | Puts the stores, the driver and the ports together for the daemon and the agent tools        |
-| Command checks           | `ports/command-check.ts`                           | Runs a check command, keeps its output, and runs it again after a daemon restart             |
-| Waits                    | `ports/signal-wait.ts`, `daemon/signal-host.ts`    | Waits for a time or something on GitHub, across a daemon restart                             |
-| Agent steps              | `ports/agent-step.ts`                              | Starts a thread for a step through delegation, sends its brief, reminds it, and times it out |
-| Your steps and questions | `ports/owner-questions.ts`                         | Asks you through the thread that started the run, and turns your answer into a move          |
-| Daemon adapters          | `daemon/thread-host.ts`, `daemon/question-host.ts` | The two ports' view of the daemon's threads and questions                                    |
-| Pausable timers          | `ports/run-clock.ts`                               | Timers for a step that stand still while its run is paused                                   |
-| Agent tools              | `daemon/tools.ts`                                  | `save_graph`, `start_graph_run`, `get_graph_run`, `control_graph_run` and `finish_step`      |
-| Locks                    | `locks/`                                           | The claim on a work item, shared with Lean Factory. No run uses it yet: see [Locks](#locks)  |
-| Run view                 | `view/run-view.ts`                                 | Works out what an app shows of a run from its graph and record                               |
-| Run changes              | `view/run-feed.ts`                                 | Tells apps that a run changed, once for the moves of one moment                              |
-| Opening                  | `daemon/open.ts`                                   | Builds all of the above for the daemon, or nothing when the setting is off                   |
+| Part                       | File                                                         | What it does                                                                                         |
+| -------------------------- | ------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------- |
+| Saved-graph format         | `graph/schema.ts`                                            | The versioned format of a saved graph: steps, ends and the four shapes                               |
+| Save checks                | `graph/checks.ts`                                            | Refuses a graph that breaks a rule, before it can be saved or run                                    |
+| Saved-graph store          | `graph/store.ts`                                             | `$PASEO_HOME/graphs/<graphId>/v<N>.json`. Checks a graph, then saves it as the next version          |
+| Record format              | `record/moves.ts`                                            | The start of a run and every kind of move a run can make                                             |
+| Record store               | `record/store.ts`                                            | One directory per run under `$PASEO_HOME/runs/`, with an append-only list of moves                   |
+| Engine core                | `engine/decide.ts`                                           | Reads a graph and a record, and returns what to do next. No input or output of its own               |
+| Run driver                 | `engine/driver.ts`                                           | Writes each move, then makes it through ports for threads, commands and questions.                   |
+| Port router                | `ports/router.ts`                                            | Sends each step to the port for its doer, and names the steps of a graph nothing can do yet          |
+| Thread labels              | `daemon/labels.ts`                                           | The two labels that tie a thread to one start of one step                                            |
+| Run service                | `service.ts`                                                 | Puts the stores, the driver and the ports together for the daemon and the agent tools                |
+| Command checks             | `ports/command-check.ts`                                     | Runs a check command, keeps its output, and runs it again after a daemon restart                     |
+| Waits                      | `ports/signal-wait.ts`, `daemon/signal-host.ts`              | Waits for a time or something on GitHub, across a daemon restart                                     |
+| Agent steps                | `ports/agent-step.ts`                                        | Starts a thread for a step through delegation, sends its brief, reminds it, and times it out         |
+| Steps by a thread you have | `ports/borrowed-thread.ts`, `daemon/borrowed-thread-host.ts` | Puts a step's brief in the queue of an existing thread, reminds it, and takes the brief back on Stop |
+| Your steps and questions   | `ports/owner-questions.ts`                                   | Asks you through the thread that started the run, and turns your answer into a move                  |
+| Daemon adapters            | `daemon/thread-host.ts`, `daemon/question-host.ts`           | The two ports' view of the daemon's threads and questions                                            |
+| Pausable timers            | `ports/run-clock.ts`                                         | Timers for a step that stand still while its run is paused                                           |
+| Agent tools                | `daemon/tools.ts`                                            | `save_graph`, `start_graph_run`, `get_graph_run`, `control_graph_run` and `finish_step`              |
+| Locks                      | `locks/`                                                     | The claim on a work item, shared with Lean Factory. No run uses it yet: see [Locks](#locks)          |
+| Run view                   | `view/run-view.ts`                                           | Works out what an app shows of a run from its graph and record                                       |
+| Run changes                | `view/run-feed.ts`                                           | Tells apps that a run changed, once for the moves of one moment                                      |
+| Opening                    | `daemon/open.ts`                                             | Builds all of the above for the daemon, or nothing when the setting is off                           |
 
 ## How a run works
 
@@ -69,11 +70,11 @@ A run never stores where it stands. `decide(graph, moves)` walks the graph again
 `createRunService` is the one thing the daemon and the agent tools talk to. It opens both stores, builds the driver, and hands the ports a way to report back.
 
 - **The same thread and key always name the same run.** A start call that is repeated starts nothing new.
-- **A graph with a step nothing can do yet is refused at the start**, not at that step. Today that is a step done by an existing thread or by another graph, a built-in action, and a [change command](#change-commands).
+- **A graph with a step nothing can do yet is refused at the start**, not at that step. Today that is a step done by another graph, a built-in action, and a [change command](#change-commands).
 - **A run gets no more than the thread that starts it already has.** A graph with a command step starts only for a thread whose current mode already runs any command without asking, with no tools taken away on the thread, its account, or the provider that account is made from. The run's directory must be inside that thread's own, after links are followed, and the run keeps the path the disk gave. The path is not looked at again before each step. The fuller answer, where you approve a graph's commands yourself, waits for the graph editor.
 - **A run names the graph version it runs.** Saved graphs are shared by every thread on the Host, so "the latest" could be one another thread saved a moment ago.
 - **These checks trust the thread id a tool call declares**, as every Vorteo agent tool does today. An agent that lied about its id could act as another thread here as elsewhere.
-- **A thread finishes only its own step.** The run and ticket come from the thread's labels, which only the daemon sets, and the record must agree once it knows the thread.
+- **A thread finishes only its own step.** The run and ticket come from the thread's labels, which only the daemon sets, and the record must agree once it knows the thread. An existing thread has no such labels: [its step](#a-step-done-by-an-existing-thread) is the one whose brief it was given last.
 - **Among threads, only the one that started a run can pause, resume or stop it.** That thread, and the threads doing its steps, can look at it. You can stop any run from the app. The record keeps who pressed Stop, Pause or Resume.
 - **What could not be made is made again**, after five seconds, then at longer waits, five times in a row. Once it is made, the next failure starts from five seconds again. A stop that failed after a step ran out of time is made again the same way. A question that could not be asked would otherwise leave a run waiting for an answer nobody was asked for.
 - **After a daemon start, `recover` carries on every run that has not ended.** A run that ended within the last day is closed again, in case the daemon stopped before it finished closing. Damaged runs are reported, not passed over.
@@ -196,6 +197,20 @@ $PASEO_HOME/runs/<runId>/steps/<place>/<attempt>/   files a step leaves behind
 - **A stop reaches the step's thread, not one turn of it.** A step's thread is made for the step, so this is the step's own work unless somebody gave the thread other work meanwhile. For the drills, leave step threads alone.
 - **The command check reads the account's settings as they are now**, not as they were when the starting thread's session began. A thread whose tools were taken away, then given back in settings without the thread being started again, counts as free to run commands while its session may still be narrowed. For the drills, start from a fresh thread.
 - **A shutdown in the middle of a stop leaves that stop to the next daemon.** The start it waits for never answers once the ports are closed, so the stop is made again from the record after the restart.
+
+### A step done by an existing thread
+
+The step names a thread by its id. The run borrows that thread and never owns it: nothing archives, interrupts or re-labels it.
+
+- **The brief waits in the thread's own message queue**, behind its present turn and everything already there. That queue is on disk, so a restart neither loses the brief nor sends it twice. It arrives as a message from the thread that started the run, never as your words.
+- **A thread does one step at a time.** The steps of other runs wait in the order they were started, as for "one at a time".
+- **The record ties the thread to its step.** The brief's id names the run and the ticket, and the record says when the thread took it. `finish_step` finishes the step whose brief the thread was given last, so a second call in the same turn never finishes the next step.
+- **The time limit starts when the thread takes the brief.** `get_graph_run` says while a brief still waits. At the limit the step ends as "timed out", and the thread is told, not stopped.
+- **Stop takes back a brief that still waits.** A thread that has it is told to bring the work to a safe point, within its turn when the provider takes messages then, and after it when not.
+- **The step fails, with the reason,** when the thread is archived, is not on this Host, is held after being brought in from outside Vorteo, or was itself made for a step. It also fails when somebody removes the brief from the queue, or when the thread ends its turn without finishing after two reminders.
+- **Any thread that may start a run may borrow any thread it could send a message to.** The rules are those of `send_agent_prompt` without a mode change.
+
+Limits: a thread whose queue is paused never gets the brief, and the step waits with it. A thread that starts a run and borrows itself must end its turn first. The step's commit is not asked for, because the thread works in its own directory.
 
 ### What a wait can wait for
 
@@ -378,6 +393,7 @@ The specification this work started from is a reference, not a contract. These a
 - Runs do not cross machines, and no step is placed on another machine.
 - For each, `stopOthers`, named values and command retries are additions.
 - GitHub not answering fails a wait only after an hour. The specification fails it at once.
+- A borrowed thread that runs out of time, or goes quiet, ends its step as "timed out" or "failed". The specification asks you first, with "Wait longer" and "Release anyway".
 - A place is a path of positions. The specification names steps.
 - Merge reuses Lean's merge gate.
 - After a restart, a start that was never made is started again under the same ticket. The specification uses the next attempt, which leaves the first ticket open with nothing to close it.

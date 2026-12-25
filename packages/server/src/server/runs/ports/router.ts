@@ -8,7 +8,7 @@ import type {
 import type { GraphStep, SavedGraph } from "../graph/schema.js";
 import type { RunStart, StepLink } from "../record/moves.js";
 
-/** One way of doing a step: a thread, a command, a wait or a question for You. */
+/** One way of doing a step: a new or an existing thread, a command, a wait or a question for You. */
 export interface DoerPort {
   /** Called again with the same ticket after a crash, and must not begin the step twice. */
   start(start: StepToStart): Promise<StepLink> | StepLink;
@@ -21,7 +21,7 @@ export interface RunQuestions {
   runEnded(run: RunStart, end: string): Promise<void>;
 }
 
-export type DoerName = "agent" | "check" | "wait" | "you";
+export type DoerName = "agent" | "borrowed" | "check" | "wait" | "you";
 
 export interface RunPortsOptions {
   loadGraph(id: string, version: number): Promise<SavedGraph>;
@@ -33,6 +33,7 @@ export interface RunPortsOptions {
 export function doerNameOf(step: GraphStep): DoerName | null {
   const { doer } = step;
   if (doer.by === "agent-profile") return "agent";
+  if (doer.by === "existing-thread") return "borrowed";
   if (doer.by === "you") return "you";
   if (doer.by === "command" && doer.command.kind === "check") return "check";
   if (doer.by === "command" && doer.command.kind === "wait") return "wait";
@@ -42,6 +43,7 @@ export function doerNameOf(step: GraphStep): DoerName | null {
 /** A step whose place no longer holds a step is told apart by what its start was tied to. */
 function doerNameOfLink(link: StepLink | null): DoerName | null {
   if (link?.kind === "thread") return "agent";
+  if (link?.kind === "queue") return "borrowed";
   if (link?.kind === "question") return "you";
   if (link?.kind === "command") return "check";
   return null;

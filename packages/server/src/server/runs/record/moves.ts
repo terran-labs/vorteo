@@ -37,6 +37,11 @@ const stepLink = z.discriminatedUnion("kind", [
 ]);
 export type StepLink = z.infer<typeof stepLink>;
 
+/** The thread that does or did the step. Null when no thread does. */
+export function threadOfLink(link: StepLink | null): string | null {
+  return link?.kind === "thread" || link?.kind === "queue" ? link.agentId : null;
+}
+
 /** What You chose when a run waited on trouble nothing in the graph took care of. */
 const troubleAnswer = z.discriminatedUnion("choice", [
   z.strictObject({ choice: z.literal("redo") }),

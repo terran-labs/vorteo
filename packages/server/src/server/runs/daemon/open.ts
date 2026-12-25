@@ -1,9 +1,11 @@
 import type { CreateAgentCommandDependencies } from "../../agent/create-agent/create.js";
 import { createAgentStepPort } from "../ports/agent-step.js";
+import { createBorrowedThreadPort } from "../ports/borrowed-thread.js";
 import { createCheckRunner } from "../ports/command-check.js";
 import { createOwnerQuestions } from "../ports/owner-questions.js";
 import { createSignalWaits } from "../ports/signal-wait.js";
 import { createRunService, type RunService } from "../service.js";
+import { createBorrowedThreadHost } from "./borrowed-thread-host.js";
 import { createQuestionHost } from "./question-host.js";
 import { createSignalHost } from "./signal-host.js";
 import { createThreadHost } from "./thread-host.js";
@@ -59,12 +61,13 @@ export function openGraphRuns({
       const onProblem = (runId: string, error: unknown) =>
         logger.warn({ err: error, runId }, "A graph run step had a problem");
 
+      const threads = createThreadHost({
+        create: { ...create, serverId },
+        pendingAdoption: (agentId) => adoptions.has(agentId),
+        waitForResume,
+      });
       const agent = createAgentStepPort({
-        host: createThreadHost({
-          create: { ...create, serverId },
-          pendingAdoption: (agentId) => adoptions.has(agentId),
-          waitForResume,
-        }),
+        host: threads,
         report,
         isOpen: facts.isOpen,
         waitForTurn: facts.waitForTurn,
@@ -81,6 +84,14 @@ export function openGraphRuns({
         onWaiting: facts.shownDifferently,
         schedule: facts.schedule,
         whileGoing: facts.whileGoing,
+      });
+      const borrowed = createBorrowedThreadPort({
+        host: createBorrowedThreadHost({ threads, agentManager, agentStorage, logger, serverId }),
+        report,
+        isOpen: facts.isOpen,
+        waitForTurn: facts.waitForTurn,
+        onError: onProblem,
+        schedule: facts.schedule,
       });
       const checks = createCheckRunner({ stepDirectory, report, onProblem });
       const waits = createSignalWaits({
@@ -105,6 +116,7 @@ export function openGraphRuns({
       return {
         doers: {
           agent,
+          borrowed,
           check: {
             start: checks.start,
             check: checks.check,
@@ -119,8 +131,10 @@ export function openGraphRuns({
           openStepQuestion: questions.openStepQuestion,
           openTroubleQuestion: questions.openTroubleQuestion,
         },
+        noticeBriefs: borrowed.noticeBriefs,
         async close() {
           agent.close();
+          borrowed.close();
           waits.close();
           await Promise.all([questions.close(), checks.close()]);
         },

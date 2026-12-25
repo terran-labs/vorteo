@@ -1316,6 +1316,11 @@ export interface AgentManagerOptions {
   logger: Logger;
 }
 
+export type ThreadQueue = Pick<
+  MessageQueueService,
+  "read" | "mutate" | "acceptedHistory" | "subscribe"
+>;
+
 export type ActiveTurnSteerDispatchResult =
   | { status: "inactive" | "steered" }
   // Only with fallback "defer": the turn is running and could not take the message.
@@ -3656,6 +3661,8 @@ export class AgentManager {
             | "read"
             | "hasPendingItems"
             | "steerSettled"
+            | "mutate"
+            | "subscribe"
           >
         >)
     | null = null;
@@ -4117,6 +4124,8 @@ export class AgentManager {
           | "read"
           | "hasPendingItems"
           | "steerSettled"
+          | "mutate"
+          | "subscribe"
         >
       >,
   ): void {
@@ -12931,6 +12940,14 @@ export class AgentManager {
     await this.persistSnapshot(agent);
     if (item.type === "todo") this.emitState(agent, { persist: false });
     return { seq: row.seq, epoch: this.timelineStore.getEpoch(agentId) };
+  }
+
+  /** The messages that wait for a thread's turn to end, on disk. Throws before it is opened. */
+  threadQueue(): ThreadQueue {
+    const queue = this.messageQueueControl;
+    if (!queue?.read || !queue.mutate || !queue.subscribe)
+      throw new Error("This daemon cannot queue messages for a thread.");
+    return queue as ThreadQueue;
   }
 
   /** Queue an owner message for a thread; it is delivered now or when the active turn ends. */

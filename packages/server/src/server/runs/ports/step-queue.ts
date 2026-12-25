@@ -9,6 +9,8 @@ import { scheduleTimeout, type Schedule } from "./schedule.js";
 
 /** What the step takes a turn at, or null when it needs none. */
 export function turnNeededBy({ doer }: GraphStep): string | null {
+  // One thread does one thing at a time, so two steps never have the same thread at once.
+  if (doer.by === "existing-thread") return `thread:${doer.thread}`;
   return doer.by === "agent-profile" && doer.oneAtATime ? `profile:${doer.profile}` : null;
 }
 
