@@ -505,7 +505,7 @@ import { NAMES_SHOWN } from "./worktree-loss.js";
 import { WorkspaceSetupRuntime } from "./workspace-setup-runtime.js";
 import { readWorkspacePreviewOrigin } from "./workspace-preview-origin.js";
 import {
-  previewBrokerSupportsRetire,
+  previewBrokerRetireSupport,
   previewServiceKey,
   readPreviewBrokerStatus,
 } from "./preview-broker-status.js";
@@ -9171,8 +9171,10 @@ export class Session {
     orphanedReservations?: import("@getpaseo/protocol/previews").OrphanedPreviewReservation[];
   }> {
     const brokerStatus = await readPreviewBrokerStatus().catch(() => null);
-    if (!brokerStatus) return { brokerSupportsRetire: false };
-    const brokerSupportsRetire = previewBrokerSupportsRetire(brokerStatus, Date.now() / 1000);
+    // Clients remember a false, so it is sent only when the broker itself says so. Without a
+    // usable status the field is left out and the restart handler gives the reason.
+    if (!brokerStatus) return {};
+    const retireSupport = previewBrokerRetireSupport(brokerStatus);
     const activeWorkspaces = new Set(
       (await this.listActiveWorkspaceRefs()).map((workspace) => workspace.workspaceId),
     );
@@ -9196,7 +9198,9 @@ export class Session {
       });
     }
     return {
-      brokerSupportsRetire,
+      ...(retireSupport === "unknown"
+        ? {}
+        : { brokerSupportsRetire: retireSupport === "supported" }),
       ...(brokerStatus.capacity ? { brokerCapacity: brokerStatus.capacity } : {}),
       orphanedReservations,
     };
@@ -12734,12 +12738,11 @@ export class Session {
       }
       const restarter = previewBrokerRestarter();
       const brokerStatus = await readPreviewBrokerStatus();
-      const brokerSupportsRetire = previewBrokerSupportsRetire(brokerStatus, Date.now() / 1000);
       const refusal = admitPreviewRestart({
         credential: this.credentialFor(source),
         restarter,
         brokerAvailable: (await restarter?.available()) ?? false,
-        brokerSupportsRetire,
+        brokerRetireSupport: previewBrokerRetireSupport(brokerStatus),
         workspace: (await this.workspaceRegistry.get(workspaceId)) ?? null,
         hasReservation: (await readWorkspacePreviewOrigin(workspaceId, scriptName)) !== null,
         broker: brokerStatus?.services.get(previewServiceKey(workspaceId, scriptName)) ?? null,
