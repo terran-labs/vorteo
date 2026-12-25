@@ -25,6 +25,8 @@ out of sight until it saves, so its autosave still runs and a failed save or dis
 there on return; the tab counts as modified while any of its files is. `changes_tree` remains for compact inline/sheet layouts and persisted layout
 compatibility. Other compatible tabs, including agents, terminals, files, and diffs,
 can move between Explorer and main panes.
+Opening Files, Diff or a New tab page over a chat records that chat as the tab's parent, so Add to
+chat attaches to it and closing the view returns to it. The link ends when the chat's tab closes.
 Keep panel implementations independent of either shell. `WorkspacePanelHost` owns mounting and
 retention. The shared Explorer owns its tab rail; its shared frame owns visibility, activity and
 close-gesture lifetime. Platform adapters own resizing and inset geometry.

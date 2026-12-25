@@ -20,6 +20,7 @@ import {
   collectAllPanes,
   collectAllTabs,
   convertDraftToAgentInLayout,
+  findOriginChatTabId,
   createTabInLayout,
   createDefaultLayout,
   DEFAULT_PANE_ID,
@@ -726,6 +727,23 @@ function attachParentTab(input: {
   });
 }
 
+/** Links an opened tab to the tab that asked for it, else a chat view to the chat it covers. */
+function linkOpenedTab(input: {
+  before: WorkspaceLayout;
+  layout: WorkspaceLayout;
+  tabId: string;
+  target: WorkspaceTabTarget;
+  intent: WorkspaceTabOpenIntent;
+  parentTabId: string | null;
+}): WorkspaceLayout {
+  const { before, layout, tabId, target } = input;
+  let parentTabId = input.parentTabId;
+  if (!parentTabId && input.intent !== "background") {
+    parentTabId = findOriginChatTabId({ before, after: layout, tabId, target });
+  }
+  return parentTabId ? attachParentTab({ layout, childTabId: tabId, parentTabId }) : layout;
+}
+
 const NO_SHEETS: readonly SheetTab[] = [];
 
 function getSheets(
@@ -1305,13 +1323,14 @@ export function createWorkspaceLayoutStore(
               : state.pinnedAgentIdsByWorkspace,
             layoutByWorkspace: {
               ...state.layoutByWorkspace,
-              [normalizedWorkspaceKey]: parentTabId
-                ? attachParentTab({
-                    layout: nextLayout,
-                    childTabId: result.tabId,
-                    parentTabId,
-                  })
-                : nextLayout,
+              [normalizedWorkspaceKey]: linkOpenedTab({
+                before: placement.layout,
+                layout: nextLayout,
+                tabId: result.tabId,
+                target: normalizedTarget,
+                intent: input.intent,
+                parentTabId,
+              }),
             },
           }));
           return result.tabId;

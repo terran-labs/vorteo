@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import type { WorkspaceLayout } from "@/stores/workspace-layout-store";
+import { beforeEach, describe, expect, it } from "vitest";
+import { useWorkspaceLayoutStore, type WorkspaceLayout } from "@/stores/workspace-layout-store";
 import { resolveFocusedChatTarget } from "./focused-chat-target";
 
 function layoutWithTarget(
@@ -117,5 +117,77 @@ describe("focused chat target", () => {
       tabId: "agent-tab",
       draftKey: "agent:server-1:agent-1",
     });
+  });
+});
+
+describe("chat target of a view opened over a chat", () => {
+  const WORKSPACE = "server-1:workspace-1";
+  const OTHER_WORKSPACE = "server-1:workspace-2";
+  const store = () => useWorkspaceLayoutStore.getState();
+  const target = (workspaceKey = WORKSPACE) =>
+    resolveFocusedChatTarget({
+      serverId: "server-1",
+      layout: store().layoutByWorkspace[workspaceKey],
+    });
+  const openChat = (agentId: string, workspaceKey = WORKSPACE) =>
+    store().openTab({ workspaceKey, target: { kind: "agent", agentId }, intent: "reveal" })!;
+  // What the + menu does: a new tab in the pane that shows the chat.
+  const openFromMenu = (kind: "working_diff" | "files", workspaceKey = WORKSPACE) =>
+    store().openTab({
+      workspaceKey,
+      target: { kind },
+      intent: "new",
+      placement: { mode: "pane", paneId: "main" },
+    })!;
+
+  beforeEach(() => {
+    useWorkspaceLayoutStore.setState({
+      layoutMode: "split-panes",
+      sheetsByWorkspace: {},
+      layoutByWorkspace: {},
+      explorerSidebarPaneIdByWorkspace: {},
+      sidePaneIdByWorkspace: {},
+    });
+  });
+
+  it("is the chat that was showing, also through a second view", () => {
+    openChat("agent-1");
+    openChat("agent-2");
+    openFromMenu("working_diff");
+    expect(target()?.draftKey).toBe("agent:server-1:agent-2");
+    openFromMenu("files");
+    expect(target()?.draftKey).toBe("agent:server-1:agent-2");
+  });
+
+  it("is the chat behind a New tab page that became the view", () => {
+    openChat("agent-1");
+    const newTabId = store().openTab({
+      workspaceKey: WORKSPACE,
+      target: { kind: "new_tab" },
+      intent: "new",
+    })!;
+    store().replaceTab(WORKSPACE, newTabId, { kind: "working_diff" });
+    expect(target()?.draftKey).toBe("agent:server-1:agent-1");
+  });
+
+  it("follows an unsent chat once it is sent", () => {
+    const draftTabId = store().openTab({
+      workspaceKey: WORKSPACE,
+      target: { kind: "draft", draftId: "draft-1" },
+      intent: "new",
+    })!;
+    openFromMenu("working_diff");
+    expect(target()?.tabId).toBe(draftTabId);
+    store().convertDraftToAgent(WORKSPACE, draftTabId, "agent-1");
+    expect(target()?.draftKey).toBe("agent:server-1:agent-1");
+  });
+
+  it("is none once that chat closes, or when only another workspace has a chat", () => {
+    const chatTabId = openChat("agent-1");
+    openFromMenu("working_diff");
+    openFromMenu("working_diff", OTHER_WORKSPACE);
+    expect(target(OTHER_WORKSPACE)).toBeNull();
+    store().closeTab(WORKSPACE, chatTabId);
+    expect(target()).toBeNull();
   });
 });
