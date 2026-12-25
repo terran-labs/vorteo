@@ -164,8 +164,8 @@ test("keeps the selected workspace visible in Starship", async ({ page }, testIn
     await row.click();
 
     await expect(workspaceRowButton(page, workspace.workspaceId)).toHaveAttribute(
-      "aria-selected",
-      "true",
+      "aria-current",
+      "page",
     );
     await expect(row).toHaveCSS("background-color", "rgb(214, 214, 220)");
     await page.screenshot({
@@ -194,8 +194,8 @@ test("keeps the selected workspace visible in Dark Star", async ({ page }, testI
     await row.click();
 
     await expect(workspaceRowButton(page, workspace.workspaceId)).toHaveAttribute(
-      "aria-selected",
-      "true",
+      "aria-current",
+      "page",
     );
     await expect(row).toHaveCSS("background-color", "rgb(54, 54, 57)");
     await page.screenshot({

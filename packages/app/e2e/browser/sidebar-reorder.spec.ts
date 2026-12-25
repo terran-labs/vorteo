@@ -833,13 +833,13 @@ test("collapsed groups lead with the open workspace instead of hiding it behind 
     await expectWorkspaceOrder(rows, ids);
     await revealWorkspaces(group, "Show less");
     await expectWorkspaceOrder(rows, [ids[9]!, ...ids.slice(0, 7)]);
-    await expect(workspaceRowButton(page, ids[9]!)).toHaveAttribute("aria-selected", "true");
+    await expect(workspaceRowButton(page, ids[9]!)).toHaveAttribute("aria-current", "page");
     await reconnectSidebar(page);
     await expectWorkspaceOrder(rows, [ids[9]!, ...ids.slice(0, 7)]);
-    await expect(workspaceRowButton(page, ids[9]!)).toHaveAttribute("aria-selected", "true");
+    await expect(workspaceRowButton(page, ids[9]!)).toHaveAttribute("aria-current", "page");
     await openWorkspaceRow(page, ids[2]!);
     await expectWorkspaceOrder(rows, ids.slice(0, 7));
-    await expect(workspaceRowButton(page, ids[2]!)).toHaveAttribute("aria-selected", "true");
+    await expect(workspaceRowButton(page, ids[2]!)).toHaveAttribute("aria-current", "page");
   } finally {
     await seed.cleanup();
   }

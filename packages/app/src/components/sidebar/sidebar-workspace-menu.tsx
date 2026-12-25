@@ -94,6 +94,12 @@ import {
 } from "@/workspace-labels/picker";
 import { useWorkspaceNamedState } from "@/workspace-status/use-workspace-status-state";
 
+// Assistive technology ignores a selected state on a button, so the web announces the open thread
+// with `aria-current`, as SidebarPageRow does.
+function currentPageProps(selected: boolean | undefined) {
+  return selected ? { "aria-current": "page" as const } : null;
+}
+
 const foregroundMutedColorMapping = (theme: Theme) => ({
   color: theme.colors.foregroundMuted,
 });
@@ -886,8 +892,7 @@ export function SidebarWorkspaceContextMenu({
               accessibilityRole="button"
               accessibilityLabel={accessibilityLabel ?? rowAccessibilityLabel}
               accessibilityState={triggerProps.accessibilityState}
-              // React Native Web drops `accessibilityState.selected` on a button.
-              aria-selected={triggerProps["aria-selected"]}
+              {...currentPageProps(triggerProps["aria-selected"])}
               disabled={triggerProps.disabled}
               onPressIn={triggerProps.onPressIn}
               onPressOut={triggerProps.onPressOut}

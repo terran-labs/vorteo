@@ -1,7 +1,7 @@
 ### Fixes
 
-- Screen readers announce the selected thread in the sidebar again.
+- Screen readers announce which thread is open in the sidebar.
 
 ## Maintenance review
 
-Scope: the web sidebar rows. The selected state moved to the outer row when the rows gained a separate focusable button, so the button that takes focus no longer reported it. It does again, in both sidebar groupings. Nothing changes visually; no wire, storage or upstream change. README overview and onboarding are unchanged.
+Scope: the web sidebar rows, in both groupings. The open thread was marked as selected on a button, which screen readers ignore. The button that takes focus now marks it as the current page, as the sidebar's page rows do. Nothing changes visually; no wire, storage or upstream change. README overview and onboarding are unchanged.
