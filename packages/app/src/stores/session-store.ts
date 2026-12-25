@@ -186,6 +186,8 @@ export interface WorkspaceDescriptor {
   statusEnteredAt: Date | null;
   /** COMPAT(workspaceQuotaHold): an idle workspace whose root thread waits on a usage limit. */
   quotaHold?: WorkspaceDescriptorPayload["quotaHold"];
+  /** COMPAT(workspaceTerminalFinished): a terminal here finished and nobody has looked at it. */
+  terminalFinished?: boolean;
   archivingAt: string | null;
   diffStat: { additions: number; deletions: number } | null;
   scripts: WorkspaceDescriptorPayload["scripts"];
@@ -236,6 +238,7 @@ export function normalizeWorkspaceDescriptor(
     status: payload.status,
     statusEnteredAt: parseIsoDateOrNull(payload.statusEnteredAt),
     quotaHold: payload.quotaHold ?? null,
+    ...(payload.terminalFinished ? { terminalFinished: true } : {}),
     archivingAt: payload.archivingAt ?? null,
     diffStat: payload.diffStat ?? null,
     scripts: (payload.scripts ?? []).map((s) => Object.assign({}, s)),

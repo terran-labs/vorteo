@@ -341,7 +341,7 @@ describe("ReplicaCache", () => {
     expect((await reader.readWorkspace(SERVER_ID, workspace.id))?.workspace).toEqual(workspace);
   });
 
-  it.each(["createdAt", "lastUserMessageAt"])(
+  it.each(["createdAt", "lastUserMessageAt", "terminalFinished"])(
     "refetches workspaces cached without %s",
     async (field) => {
       const cached = await cacheWithoutBackgroundVisibility();

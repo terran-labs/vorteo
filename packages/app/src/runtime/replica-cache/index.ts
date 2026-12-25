@@ -439,6 +439,9 @@ const StoredWorkspaceSchema = z.strictObject({
   // current on reconnect, so the daemon has nothing newer to send back.
   labels: z.array(z.string()).optional(),
   quotaHold: WorkspaceQuotaHoldSchema.nullable().optional(),
+  // Require the flag so older rows, which lost it, are fetched once more. Without it a workspace with
+  // a finished terminal could read Idle.
+  terminalFinished: z.boolean(),
   status: z.enum(["needs_input", "failed", "running", "attention", "done"]),
   statusEnteredAt: IsoDateSchema.nullable(),
   activityAt: z.null(),
@@ -942,6 +945,7 @@ function serializeWorkspace(workspace: WorkspaceDescriptor): StoredWorkspace {
     pinnedAt: workspace.pinnedAt ?? null,
     labels: workspace.labels,
     quotaHold: workspace.quotaHold ?? undefined,
+    terminalFinished: workspace.terminalFinished ?? false,
     status: workspace.status,
     statusEnteredAt: workspace.statusEnteredAt?.toISOString() ?? null,
     activityAt: null,

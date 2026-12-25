@@ -21,6 +21,8 @@ export interface WorkspaceAgentActivity {
   enteredAt: Date | null;
   /** Set when every unarchived agent in the workspace works one Factory issue. */
   factoryIssue?: WorkspaceFactoryIssue;
+  /** Every finished thread here that the owner has not read was started by one that reads it. */
+  finishedForStarters?: boolean;
 }
 
 /** A Factory issue workspace: its issue and the Factory that owns it, from its agents' labels. */
@@ -53,6 +55,32 @@ function factoryIssuesByWorkspace(agents: ReadonlyMap<string, Agent>) {
     }
   }
   return issues;
+}
+
+/** Whether the thread that started this one is still there to read what it did. */
+function hasLiveStarter(agent: Agent, agents: ReadonlyMap<string, Agent>): boolean {
+  const starter = agent.parentAgentId ? agents.get(agent.parentAgentId) : undefined;
+  return starter !== undefined && !starter.archivedAt;
+}
+
+/**
+ * Per workspace with a finished, unread thread of its own: whether every such thread has a live
+ * starter. One thread the owner started themselves makes it false.
+ */
+function finishedForStartersByWorkspace(
+  agents: ReadonlyMap<string, Agent>,
+): ReadonlyMap<string, boolean> {
+  const finished = new Map<string, boolean>();
+  for (const agent of agents.values()) {
+    if (agent.archivedAt || !agent.workspaceId || finished.get(agent.workspaceId) === false) {
+      continue;
+    }
+    if (deriveThreadStateBucket(agent) !== "attention") continue;
+    const parent = agent.parentAgentId ? agents.get(agent.parentAgentId) : undefined;
+    if (!isWorkspaceRootAgent(agent, parent)) continue;
+    finished.set(agent.workspaceId, hasLiveStarter(agent, agents));
+  }
+  return finished;
 }
 
 function workspaceAgentStatus(agent: Agent): Agent["status"] {
@@ -190,6 +218,16 @@ function threadRow(agent: Agent, state: SidebarStatusKeyState): WorkspaceThreadR
   };
 }
 
+/** A finished thread whose starter is still there to read it has nothing for the owner to review. */
+export function rowForStarted(
+  row: WorkspaceThreadRow,
+  agent: Agent,
+  agents: ReadonlyMap<string, Agent>,
+): WorkspaceThreadRow {
+  if (row.state !== "attention" && row.state !== "done") return row;
+  return hasLiveStarter(agent, agents) ? { ...row, state: "done", finishedForStarter: true } : row;
+}
+
 function compareThreadRows(left: WorkspaceThreadRow, right: WorkspaceThreadRow): number {
   return (
     STATUS_KEY_ORDER.indexOf(left.state) - STATUS_KEY_ORDER.indexOf(right.state) ||
@@ -200,6 +238,8 @@ function compareThreadRows(left: WorkspaceThreadRow, right: WorkspaceThreadRow):
 
 interface ThreadIndex {
   rowsByWorkspace: ReadonlyMap<string, readonly WorkspaceThreadRow[]>;
+  /** `rowsByWorkspace` as `buildOwnerThreadRows` reads it, filled in as workspaces ask for it. */
+  ownerRowsByWorkspace: Map<string, readonly WorkspaceThreadRow[]>;
   /** The threads started by another thread of their own workspace, which have no row of their own. */
   helpersByWorkspace: ReadonlyMap<string, readonly WorkspaceThreadRow[]>;
   /** The state of every thread in `rowsByWorkspace`. */
@@ -294,7 +334,13 @@ function threadIndexOf(agents: ReadonlyMap<string, Agent>): ThreadIndex {
     );
     helpersByWorkspace.set(workspaceId, rows.sort(compareThreadRows));
   }
-  const index = { rowsByWorkspace, helpersByWorkspace, stateByThread, waitingCreators };
+  const index = {
+    rowsByWorkspace,
+    ownerRowsByWorkspace: new Map(),
+    helpersByWorkspace,
+    stateByThread,
+    waitingCreators,
+  };
   threadIndexes.set(agents, index);
   return index;
 }
@@ -339,6 +385,35 @@ export function buildWorkspaceThreadRows(
 }
 
 /**
+ * The same threads, by what each has for the owner: one another thread started reads Done once it
+ * finished, because its starter reads the result.
+ */
+function buildOwnerThreadRows(
+  agents: ReadonlyMap<string, Agent>,
+  workspaceId: string,
+  pendingArchive: ReadonlySet<string> = NO_PENDING_ARCHIVE,
+): readonly WorkspaceThreadRow[] {
+  const { rowsByWorkspace, ownerRowsByWorkspace } = threadIndexOf(agents);
+  let rows = ownerRowsByWorkspace.get(workspaceId);
+  if (!rows) {
+    rows = (rowsByWorkspace.get(workspaceId) ?? NO_THREAD_ROWS)
+      .map((row) => {
+        const agent = agents.get(row.agentId);
+        return agent ? rowForStarted(row, agent, agents) : row;
+      })
+      .sort(compareThreadRows);
+    ownerRowsByWorkspace.set(workspaceId, rows);
+  }
+  if (pendingArchive.size === 0) return rows;
+  return rows.filter((row) => !pendingArchive.has(row.agentId));
+}
+
+/** The rows a list draws: by what each thread has for the owner, or by its own state alone. */
+export function threadRowBuilder(startedThreadsReadDone: boolean | undefined) {
+  return startedThreadsReadDone ? buildOwnerThreadRows : buildWorkspaceThreadRows;
+}
+
+/**
  * The threads of a workspace that another thread of the same workspace started, each in its own
  * state. They are not the workspace's own threads; a list that draws them puts each under the
  * thread that started it. Read-only, from the same walk as `buildWorkspaceThreadRows`.
@@ -371,6 +446,7 @@ export function sameWorkspaceThreadRows(
       row.agentId === other.agentId &&
       row.title === other.title &&
       row.state === other.state &&
+      Boolean(row.finishedForStarter) === Boolean(other.finishedForStarter) &&
       row.openQuestions === other.openQuestions &&
       row.questionsSince === other.questionsSince &&
       Boolean(row.migratedFromDev) === Boolean(other.migratedFromDev) &&
@@ -390,6 +466,7 @@ function workspaceActivityCandidate(
   agent: Agent,
   agents: ReadonlyMap<string, Agent>,
   factoryIssues: ReadonlyMap<string, WorkspaceFactoryIssue | null>,
+  finishedForStarters: ReadonlyMap<string, boolean>,
 ): WorkspaceActivityCandidate | null {
   if (agent.archivedAt || !agent.workspaceId) return null;
   const parentAgent = agent.parentAgentId ? agents.get(agent.parentAgentId) : undefined;
@@ -407,6 +484,7 @@ function workspaceActivityCandidate(
       status,
       enteredAt,
       ...(factoryIssue ? { factoryIssue } : {}),
+      ...(finishedForStarters.get(agent.workspaceId) ? { finishedForStarters: true } : {}),
     },
   };
 }
@@ -444,9 +522,10 @@ export function buildWorkspaceAgentActivityIndex(
   const latestActivityAtByWorkspaceId = new Map<string, Date>();
   const needsInputAtByWorkspaceId = new Map<string, Date>();
   const factoryIssues = factoryIssuesByWorkspace(agents);
+  const finishedForStarters = finishedForStartersByWorkspace(agents);
 
   for (const agent of agents.values()) {
-    const candidate = workspaceActivityCandidate(agent, agents, factoryIssues);
+    const candidate = workspaceActivityCandidate(agent, agents, factoryIssues, finishedForStarters);
     if (!candidate) continue;
     recordWorkspaceActivityCandidate(
       candidate,
@@ -469,11 +548,12 @@ export function buildWorkspaceAgentActivityIndex(
   return activityByWorkspaceId;
 }
 
-/** Same agent, status and Factory issue: the previous object can be kept for identity. */
+/** Same agent, status, Factory issue and readers: the previous object can be kept for identity. */
 function isSameActivity(previous: WorkspaceAgentActivity, next: WorkspaceAgentActivity): boolean {
   return (
     previous.agentId === next.agentId &&
     previous.status === next.status &&
+    previous.finishedForStarters === next.finishedForStarters &&
     previous.factoryIssue?.issue === next.factoryIssue?.issue &&
     previous.factoryIssue?.installation === next.factoryIssue?.installation
   );

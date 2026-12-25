@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
+import { useIsDockedChrome } from "@/appearance/shape";
 import { useHostFeatureMap } from "@/runtime/host-features";
 import { useStoreWithEqualityFn } from "zustand/traditional";
 import { useCreateFlowStore } from "@/stores/create-flow-store";
@@ -29,6 +30,7 @@ import { commitSidebarPatch } from "@/sidebar-state/local";
 import { computeSidebarPlacement, sidebarPlacementPatch } from "@/sidebar-state/placement";
 import { useSidebarSyncStatus } from "@/sidebar-state/use-sidebar-sync";
 import { useSidebarFolderStore } from "@/sidebar-folders/store";
+import { reportsFinishedTerminals } from "@/workspace-status";
 
 export {
   appendMissingOrderKeys,
@@ -67,6 +69,7 @@ export function useSidebarProjectStatusBucket(input: {
   enabled: boolean;
 }): SidebarStatusKeyState | null {
   const { workspaces, enabled } = input;
+  const startedThreadsReadDone = !useIsDockedChrome();
   const pendingCreateAttempts = useStoreWithEqualityFn(
     useCreateFlowStore,
     (state) => state.pendingByDraftId,
@@ -74,7 +77,8 @@ export function useSidebarProjectStatusBucket(input: {
   );
 
   // The store runs this on every write, including each streamed update, and the status reads
-  // only these three maps per host. Reuse the last answer until one of them is replaced.
+  // only these three maps and one capability per host. Reuse the last answer until one of them
+  // is replaced.
   const selector = useMemo(() => {
     let lastInputs: readonly unknown[] | null = null;
     let lastBucket: SidebarStatusKeyState | null = null;
@@ -83,7 +87,13 @@ export function useSidebarProjectStatusBucket(input: {
       const inputs: unknown[] = [];
       for (const [serverId, session] of Object.entries(state.sessions)) {
         if (!session) continue;
-        inputs.push(serverId, session.workspaces, session.workspaceAgentActivity, session.agents);
+        inputs.push(
+          serverId,
+          session.workspaces,
+          session.workspaceAgentActivity,
+          session.agents,
+          reportsFinishedTerminals(session),
+        );
       }
       if (
         lastInputs &&
@@ -97,10 +107,11 @@ export function useSidebarProjectStatusBucket(input: {
         workspaces,
         sessions: state.sessions,
         pendingCreateAttempts,
+        startedThreadsReadDone,
       });
       return lastBucket;
     };
-  }, [enabled, pendingCreateAttempts, workspaces]);
+  }, [enabled, pendingCreateAttempts, startedThreadsReadDone, workspaces]);
 
   return useStoreWithEqualityFn(useSessionStore, selector, Object.is);
 }
