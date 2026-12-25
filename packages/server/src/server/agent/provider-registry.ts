@@ -1,4 +1,4 @@
-import { bypassApprovalSetting } from "./providers/claude/bypass-approvals.js";
+import { bypassApprovalSetting } from "./bypass-approvals.js";
 import path from "node:path";
 import { getProviderProbeCwd } from "../../utils/provider-probe-cwd.js";
 import type { Logger } from "pino";
