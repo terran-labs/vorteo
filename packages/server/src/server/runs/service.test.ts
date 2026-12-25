@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
 
+import { FACTORY_ACTIONS, ONE_ISSUE_GRAPH } from "../factory/lean/practice/one-issue.js";
 import { stepLabels } from "./daemon/labels.js";
 import type { StepToStart } from "./engine/driver.js";
 import type { WorkClaims } from "./locks/work-claims.js";
@@ -86,7 +87,7 @@ function boot(claims?: WorkClaims): Daemon {
     home,
     now: () => new Date(clock),
     elapsedMs: () => elapsed,
-    actions: new Set(),
+    actions: new Set(FACTORY_ACTIONS),
     claimsFor: claims ? () => claims : undefined,
     onProblem: (problem) => daemon.problems.push(problem),
     schedule(delayMs, work) {
@@ -216,6 +217,11 @@ it("refuses to start a graph with a step nothing here can do yet", async () => {
   expect(await service.startRun({ ...START, graphId: "missing" })).toMatchObject({
     kind: "refused",
   });
+  // Factory's path can be saved and read, and stays out of reach of a run.
+  expect(await service.saveGraph(ONE_ISSUE_GRAPH)).toMatchObject({ kind: "saved" });
+  const oneIssue = await service.startRun({ ...START, graphId: ONE_ISSUE_GRAPH.id });
+  expect(oneIssue).toMatchObject({ kind: "refused" });
+  expect(JSON.stringify(oneIssue)).toContain("Merge");
   // A version nobody saved: the caller runs what it read, never "whatever is latest".
   await service.saveGraph(DRAFT);
   expect(await service.startRun({ ...START, graphVersion: 2 })).toMatchObject({ kind: "refused" });

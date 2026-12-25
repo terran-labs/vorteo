@@ -245,6 +245,7 @@ import {
 } from "./factory/lean/runner-provenance.js";
 import { createFactoryOrphanRetention } from "./factory/lean/pause.js";
 import { createLeanBootstrap, type LeanBootstrapDependencies } from "./factory/lean/bootstrap.js";
+import { FACTORY_ACTIONS } from "./factory/lean/practice/one-issue.js";
 import { openGraphRuns } from "./runs/daemon/open.js";
 import { startManagedLeanOwnerBridge } from "./factory/lean/owner-ingress.js";
 import { readProjectPreviews } from "./factory/lean/project-previews.js";
@@ -2757,6 +2758,7 @@ export async function createPaseoDaemon(
     enabled: config.graphRuns,
     paseoHome: config.paseoHome,
     serverId,
+    actions: FACTORY_ACTIONS,
     create: createAgentCommandDependencies,
     adoptions: sessionHostRouting.adoptions,
     waitForResume: restartRecovery.waitForResume,
