@@ -4101,13 +4101,13 @@ export const ar: TranslationResources = {
           "هذا المشروع مخصص لتطوير تثبيت Vorteo هذا. يعتمد على النسخة المصدرية التي بُني منها التثبيت، ويحتوي أيضًا على مساحات عمل الصيانة التي يديرها البرنامج الخفي، مثل Vorteo :: Mechanic. يعيد البرنامج الخفي إنشاءه ويعتمد عليه، لذا لا يمكن إزالته أو إعادة تسميته.",
       },
       readFailures: {
-        invalidTitle: "تعذر تحليل vorteo.json",
+        invalidTitle: "تعذر تحليل {{file}}",
         invalidDescription: "قم بإصلاح الملف على القرص، ثم أعد تحميله.",
         missingTitle: "هذا المضيف ليس لديه هذا المشروع",
         missingSingleHost: "المضيف المحدد ليس لديه سجل لهذا المشروع.",
-        transportTitle: "تعذر تحميل vorteo.json",
+        transportTitle: "تعذر تحميل {{file}}",
         transportFallback: "المضيف لم يستجب.",
-        failedTitle: "تعذر تحميل vorteo.json",
+        failedTitle: "تعذر تحميل {{file}}",
         failedDescription: "أعد التحميل للمحاولة مرة أخرى.",
       },
       worktree: {
@@ -4117,7 +4117,7 @@ export const ar: TranslationResources = {
         docsTooltip: "راجع المستندات لمزيد من التفاصيل ومتغيرات البيئة المتاحة لهذه الأوامر",
         setup: "يثبت",
         setupAccessibility: "أوامر إعداد شجرة العمل",
-        uncommittedTitle: "ثبّت تغييرات vorteo.json",
+        uncommittedTitle: "ثبّت تغييرات {{file}}",
         uncommittedDescription:
           "تستخدم أشجار العمل الجديدة نص الإعداد البرمجي من الفرع الأساسي الذي تحدده.",
         teardown: "هدم",
@@ -4161,8 +4161,8 @@ export const ar: TranslationResources = {
       },
       writeFailures: {
         staleTitle: "تم تغيير التكوين على القرص",
-        staleDescription: "أعد التحميل لجلب أحدث ملف vorteo.json قبل الحفظ.",
-        failedTitle: "تعذر حفظ vorteo.json",
+        staleDescription: "أعد التحميل لجلب أحدث ملف {{file}} قبل الحفظ.",
+        failedTitle: "تعذر حفظ {{file}}",
         failedDescription: "حاول مرة أخرى، أو أعد تحميل الإصدار الأحدث من القرص.",
       },
       actions: {

@@ -4152,13 +4152,13 @@ export const ru: TranslationResources = {
           "Этот проект нужен для развития этой установки Vorteo. Он основан на копии исходного кода, из которой собрана установка, и также содержит служебные рабочие пространства, которыми управляет демон, например Vorteo :: Mechanic. Демон пересоздаёт его и полагается на него, поэтому проект нельзя удалить или переименовать.",
       },
       readFailures: {
-        invalidTitle: "Не удалось разобрать vorteo.json",
+        invalidTitle: "Не удалось разобрать {{file}}",
         invalidDescription: "Исправьте файл на диске, затем загрузите его заново.",
         missingTitle: "У этого хоста нет этого проекта",
         missingSingleHost: "У выбранного хоста нет записей об этом проекте.",
-        transportTitle: "Не удалось загрузить vorteo.json.",
+        transportTitle: "Не удалось загрузить {{file}}.",
         transportFallback: "Хост не ответил.",
-        failedTitle: "Не удалось загрузить vorteo.json.",
+        failedTitle: "Не удалось загрузить {{file}}.",
         failedDescription: "Загрузите данные заново, чтобы повторить попытку.",
       },
       worktree: {
@@ -4169,7 +4169,7 @@ export const ru: TranslationResources = {
           "Дополнительную информацию и переменные среды, доступные для этих команд, см. в документации.",
         setup: "Настройка",
         setupAccessibility: "Команды настройки worktree",
-        uncommittedTitle: "Закоммитьте изменения в vorteo.json",
+        uncommittedTitle: "Закоммитьте изменения в {{file}}",
         uncommittedDescription:
           "Новые worktree используют скрипт настройки из выбранной базовой ветки.",
         teardown: "Удаление",
@@ -4215,9 +4215,9 @@ export const ru: TranslationResources = {
       },
       writeFailures: {
         staleTitle: "Конфигурация изменена на диске",
-        staleDescription: "Перед сохранением загрузите с диска последнюю версию vorteo.json.",
-        failedTitle: "Не удалось сохранить vorteo.json.",
-        failedDescription: "Повторите попытку или загрузите с диска последнюю версию vorteo.json.",
+        staleDescription: "Перед сохранением загрузите с диска последнюю версию {{file}}.",
+        failedTitle: "Не удалось сохранить {{file}}.",
+        failedDescription: "Повторите попытку или загрузите с диска последнюю версию файла.",
       },
       actions: {
         reload: "Загрузить заново",
