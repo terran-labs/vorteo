@@ -75,6 +75,8 @@ const patchedPackages = [
   // enableDismissOnClose=false that unmounts while presented still leaves the portal.
   // On web it also clips the sheet's container with `clip`, which focus cannot scroll, so a control
   // focused while the sheet slides in leaves the sheet at the bottom of the screen.
+  // A modal whose owner unmounts before its opening animation starts also leaves the portal. The
+  // library kept it, so it opened with nothing left to close it.
   // Also on web, a list the sheet holds keeps its place when a finger lifts, as it does on native.
   // The library sent it to its top, and the tap opened the row that landed under the finger.
   // Dimensions subscription cleanup: https://github.com/gorhom/react-native-bottom-sheet/issues/2734
