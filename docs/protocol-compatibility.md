@@ -101,8 +101,9 @@ request does not carry it.
 Listing summaries include such questions beside the open ones only for clients that declare
 `waiting_question_answers`. That declaration promises the client stops showing an answered
 question it kept as waiting once a summary from a Host with the flag omits it: the answer was
-delivered, or is not waiting any more. It may keep showing the question itself. Other clients get only open questions in summaries, as from older
-daemons. Remove the gates after 2027-06-24 once the supported floors advertise both.
+delivered, or is not waiting any more. It may keep showing the question itself. Other clients get
+only open questions in summaries, as from older daemons. Remove the gates after 2027-06-24 once
+the supported floors advertise both.
 
 ### Lean Factory discovery and owner actions
 

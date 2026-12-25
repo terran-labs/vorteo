@@ -840,7 +840,7 @@ describe("projectAgentSnapshotSummary", () => {
 
     // Input snapshot remains untouched.
     expect(full.journal).toHaveLength(1);
-    expect(full.questions).toHaveLength(3);
+    expect(full.questions).toHaveLength(4);
     expect(full.tasks?.[0]?.description).toContain("Long description");
     expect(full.persistence?.metadata).toMatchObject({
       systemPrompt: "Huge system prompt",
