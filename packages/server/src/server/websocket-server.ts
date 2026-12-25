@@ -4145,7 +4145,8 @@ export class VoiceAssistantWebSocketServer {
         activity.windowFocused &&
         activity.focusedAgentId === agentId &&
         activity.usedAtMs !== null &&
-        nowMs - activity.usedAtMs <= PRESENCE_THRESHOLD_MS
+        // Absolute, so setting the Host's clock back cannot stretch the window either.
+        Math.abs(nowMs - activity.usedAtMs) <= PRESENCE_THRESHOLD_MS
       )
         return true;
     }

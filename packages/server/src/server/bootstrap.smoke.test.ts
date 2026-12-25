@@ -1683,6 +1683,7 @@ test("a new question is pushed once to every subscribed browser unless its threa
   await expect.poll(() => posted.length).toBe(6);
   await showOnLaptop(agent.id, true);
   await daemon.daemon.agentManager.mutateQuestions(agent.id, { ...ask, id: randomUUID() });
+  await laptop.ping();
   // Four minutes later the laptop still reports, without new use, so the quiet has ended.
   const hostNow = Date.now.bind(Date);
   const clock = vi.spyOn(Date, "now").mockImplementation(() => hostNow() + 4 * 60_000);
