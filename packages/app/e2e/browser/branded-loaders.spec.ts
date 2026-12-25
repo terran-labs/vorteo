@@ -1,7 +1,7 @@
 import type { Locator } from "@playwright/test";
 import { test, expect } from "../support/fixtures";
-import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
-import { delayAgentBootstrapTailResponse } from "../support/helpers/agent-timeline-gate";
+import { gotoAppShell } from "../support/helpers/app";
+import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-gate";
 
 // Sample the rendered pixels on either side of the ribbon crossing.
 async function expectLoopShading(mark: Locator): Promise<void> {
@@ -31,53 +31,45 @@ async function expectLoopShading(mark: Locator): Promise<void> {
   }).toPass({ timeout: 10_000 });
 }
 
-// One theme per cached boot-brand mode: rainbow, white and gradient.
-for (const theme of ["starship-light", "starship-dark", "neon"]) {
+// One theme per cached boot-brand mode: rainbow, white and gradient. An opening thread shows its
+// own skeleton (10ce3b884), so the embedded logo is read from a settings page waiting for its host.
+for (const theme of ["starship-light", "starship-dark", "ember"]) {
   test(`embedded and startup logos follow ${theme}`, async ({ page }, info) => {
     await page.setViewportSize({ width: 1133, height: 744 });
     await page.addInitScript((selected) => {
       localStorage.setItem("@paseo:app-settings", JSON.stringify({ theme: selected }));
     }, theme);
-    const session = await seedMockAgentWorkspace({
-      repoPrefix: "logo-palette-",
-      title: "Logo palette",
-      initialPrompt: "Hello",
-    });
-    const gate = await delayAgentBootstrapTailResponse(page, session.agentId);
-    try {
-      await openAgentRoute(page, session);
-      await expect(page.locator("html")).toHaveAttribute("data-vorteo-appearance", theme);
-      const mark = page.getByTestId("loading-brand-mark").first();
-      await expect(mark).toBeVisible();
-      expect((await mark.boundingBox())!.width).toBeCloseTo(43.2, 1);
-      await page.screenshot({ path: info.outputPath(`logo-${theme}.png`) });
-      // Every palette tints the same master, so the loop is shaded everywhere.
-      await expectLoopShading(mark);
-      expect(await mark.locator("stop").count()).toBe(2);
-      await expect(mark.locator("img")).toHaveCount(0);
-      const brand = await page.evaluate(() =>
-        JSON.parse(localStorage.getItem("vorteo-boot-brand-v1")!),
-      );
-      let expectedMode = "gradient";
-      if (theme === "starship-light") expectedMode = "rainbow";
-      if (theme === "starship-dark") expectedMode = "white";
-      expect(brand.mode).toBe(expectedMode);
-      // Exported builds load _expo/static/js/web/*.js; the Metro dev server loads *.bundle. Block
-      // both so the app cannot boot and replace the startup logo before the checks below run.
-      await page.route(/\/_expo\/static\/js\/web\/[^/]+\.js(\?|$)|\.bundle(\?|$)/, (route) =>
-        route.abort(),
-      );
-      await page.reload({ waitUntil: "domcontentloaded" });
-      await expect(page.locator("#boot-status")).toBeVisible();
-      await expect(page.locator("#boot-tinted-mark")).toBeVisible();
-      await expectLoopShading(page.locator("#boot-tinted-mark"));
-      await expect(page.locator("img.boot-mark")).toHaveCount(0);
-      await page.screenshot({ path: info.outputPath(`startup-logo-${theme}.png`) });
-    } finally {
-      gate.release();
-      gate.releaseCatchUp();
-      await session.cleanup();
-    }
+    const gate = await installDaemonWebSocketGate(page);
+    gate.setServerMessageSuppressed("get_daemon_config_response", true);
+    await gotoAppShell(page);
+    await page.goto("/settings/voice");
+    await expect(page.locator("html")).toHaveAttribute("data-vorteo-appearance", theme);
+    const mark = page.getByTestId("loading-brand-mark").first();
+    await expect(mark).toBeVisible();
+    expect((await mark.boundingBox())!.width).toBeCloseTo(43.2, 1);
+    await page.screenshot({ path: info.outputPath(`logo-${theme}.png`) });
+    // Every palette tints the same master, so the loop is shaded everywhere.
+    await expectLoopShading(mark);
+    expect(await mark.locator("stop").count()).toBe(2);
+    await expect(mark.locator("img")).toHaveCount(0);
+    const brand = await page.evaluate(() =>
+      JSON.parse(localStorage.getItem("vorteo-boot-brand-v1")!),
+    );
+    let expectedMode = "gradient";
+    if (theme === "starship-light") expectedMode = "rainbow";
+    if (theme === "starship-dark") expectedMode = "white";
+    expect(brand.mode).toBe(expectedMode);
+    // Exported builds load _expo/static/js/web/*.js; the Metro dev server loads *.bundle. Block
+    // both so the app cannot boot and replace the startup logo before the checks below run.
+    await page.route(/\/_expo\/static\/js\/web\/[^/]+\.js(\?|$)|\.bundle(\?|$)/, (route) =>
+      route.abort(),
+    );
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await expect(page.locator("#boot-status")).toBeVisible();
+    await expect(page.locator("#boot-tinted-mark")).toBeVisible();
+    await expectLoopShading(page.locator("#boot-tinted-mark"));
+    await expect(page.locator("img.boot-mark")).toHaveCount(0);
+    await page.screenshot({ path: info.outputPath(`startup-logo-${theme}.png`) });
   });
 }
 

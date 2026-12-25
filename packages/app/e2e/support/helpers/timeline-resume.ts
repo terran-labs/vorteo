@@ -1,7 +1,11 @@
 import { expect, type Page } from "@playwright/test";
 import type { installDaemonWebSocketGate } from "./daemon-websocket-gate";
 import type { LongTimelineAgent } from "./timeline-pagination";
-import { expectReconnectingToastGone, expectReconnectingToastVisible } from "./workspace-ui";
+import {
+  connectionToast,
+  expectReconnectingToastGone,
+  expectReconnectingToastVisible,
+} from "./workspace-ui";
 
 type DaemonWebSocketGate = Awaited<ReturnType<typeof installDaemonWebSocketGate>>;
 
@@ -77,7 +81,7 @@ export async function restoreViewedTimelineWithHeldResponse(
   gate.restore();
   await gate.waitForHeldServerMessage();
   await expectReconnectingToastGone(page);
-  await expect(page.getByRole("alert").filter({ hasText: "Updating messages" })).toBeVisible();
+  await expect(connectionToast(page, "Updating messages")).toBeVisible();
   gate.releaseHeldServerMessage();
-  await expect(page.getByRole("alert").filter({ hasText: "Updating messages" })).toHaveCount(0);
+  await expect(connectionToast(page, "Updating messages")).toHaveCount(0);
 }

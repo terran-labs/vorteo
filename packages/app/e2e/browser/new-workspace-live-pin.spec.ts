@@ -8,6 +8,7 @@ import {
 } from "../support/helpers/new-workspace";
 import { seedWorkspace, type SeededWorkspace } from "../support/helpers/seed-client";
 import { getServerId } from "../support/helpers/server-id";
+import { pinnedWorkspaceRow } from "../support/helpers/sidebar";
 import { waitForSidebarHydration } from "../support/helpers/workspace-ui";
 
 // The creation response carries the descriptor captured when the workspace was provisioned. With an
@@ -16,7 +17,7 @@ import { waitForSidebarHydration } from "../support/helpers/workspace-ui";
 // late response must not put the old, unpinned row back.
 
 function pinnedRowTestId(workspaceId: string): string {
-  return `sidebar-workspace-row-${getServerId()}:${workspaceId}`;
+  return `global-pinned-workspace-${getServerId()}:${workspaceId}`;
 }
 
 async function findCreatedWorkspaceId(seeded: SeededWorkspace): Promise<string> {
@@ -43,7 +44,7 @@ async function watchPinnedRow(page: Page, testId: string): Promise<() => Promise
     (window as unknown as { __pinnedRowWatch: typeof state }).__pinnedRowWatch = state;
     const sample = () => {
       if (state.stopped) return;
-      const section = document.querySelector('[data-testid="sidebar-pinned-section"]');
+      const section = document.querySelector('[data-testid="global-pinned-card"]');
       if (!section?.querySelector(`[data-testid="${rowTestId}"]`)) state.missingFrames += 1;
       requestAnimationFrame(sample);
     };
@@ -78,7 +79,7 @@ test.describe("New workspace live pin", () => {
       const rowTestId = pinnedRowTestId(workspaceId);
 
       await seeded.client.setWorkspacePinned(workspaceId, true);
-      const pinnedRow = page.getByTestId("sidebar-pinned-section").getByTestId(rowTestId);
+      const pinnedRow = pinnedWorkspaceRow(page, workspaceId);
       await expect(pinnedRow).toBeVisible({ timeout: 10_000 });
 
       const stopWatching = await watchPinnedRow(page, rowTestId);

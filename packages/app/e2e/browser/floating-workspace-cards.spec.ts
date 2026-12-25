@@ -53,7 +53,9 @@ for (const width of [1900, 390]) {
   });
 }
 
-test("Files and Changes share the floating conversation card group", async ({ page }) => {
+test("Files and Diff open as tabs beside the floating conversation card group", async ({
+  page,
+}) => {
   test.setTimeout(120_000);
   await page.setViewportSize({ width: 1900, height: 1000 });
   await page.emulateMedia({ reducedMotion: "reduce" });
@@ -67,24 +69,18 @@ test("Files and Changes share the floating conversation card group", async ({ pa
     const group = page.getByTestId("workspace-supporting-cards");
     await expect(group).toBeVisible();
     await expect(group.getByTestId("agent-task-progress-card")).toBeVisible();
-    const files = group.getByTestId("supporting-card-files");
-    const mac = await page.evaluate(() => /Mac/.test(navigator.platform));
-    if (!(await files.isVisible())) {
-      // The sidebar toggle controls the whole group; Files/Changes commands reveal cards.
-      await page.keyboard.press(mac ? "Meta+Shift+E" : "Control+Shift+E");
-    }
-    await expect(files).toBeVisible();
-    await page.keyboard.press(mac ? "Meta+Shift+G" : "Control+Shift+G");
-    await expect(group.getByTestId("supporting-card-changes_tree")).toBeVisible();
-    await expect(page.getByTestId("workspace-explorer-sidebar")).toHaveCount(0);
-    const toggle = files.getByTestId("supporting-card-files-toggle");
-    if ((await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click();
-    const tree = files.getByTestId("file-explorer-tree-scroll");
+    // Files and Changes left this group for ordinary tabs in 311058fb3; it keeps the thread's cards.
+    await page.keyboard.press("ControlOrMeta+Shift+E");
+    const tree = page.getByTestId("file-explorer-tree-scroll").filter({ visible: true });
     await expect(tree).toBeVisible();
+    await expect(group.getByTestId("agent-task-progress-card")).toBeVisible();
+    await expect(page.getByTestId("workspace-explorer-sidebar")).toHaveCount(0);
     await tree.evaluate((element) => element.setAttribute("data-retention-probe", "retained"));
-    await toggle.click();
-    await expect(tree).toBeHidden();
-    await toggle.click();
+    await page.keyboard.press("ControlOrMeta+Shift+G");
+    await expect(page.getByTestId("working-diff-panel").filter({ visible: true })).toBeVisible();
+    await expect(group.getByTestId("agent-task-progress-card")).toBeVisible();
+    await expect(tree).toHaveCount(0);
+    await page.keyboard.press("ControlOrMeta+Shift+E");
     await expect(tree).toHaveAttribute("data-retention-probe", "retained");
   } finally {
     await agent.cleanup();

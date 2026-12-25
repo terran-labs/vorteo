@@ -253,13 +253,12 @@ touchTest(
       await resizeComposerViewport(page, "portrait");
       await enterComposerFullscreen(page);
       await resizeComposerViewport(page, "landscape");
+      // Realtime voice that cannot start says why and leaves the draft open as it was.
       await composerLocator(page).press("ControlOrMeta+Shift+d");
-      await expect(page.getByRole("button", { name: "Exit fullscreen", exact: true })).toHaveCount(
-        0,
-      );
       await expect(
         page.getByText("Realtime voice is disabled in this test.", { exact: true }),
       ).toBeVisible();
+      await expectComposerFullscreenControls(page);
       await expect(composerLocator(page)).toHaveValue(draft);
     } finally {
       await agent.cleanup();

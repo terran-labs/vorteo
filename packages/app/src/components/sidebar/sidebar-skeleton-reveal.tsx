@@ -108,6 +108,9 @@ function prefersReducedMotion(): boolean {
   return window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
 }
 
+/** The outgoing skeleton repeats the sidebar's own buttons, so only the loaded ones may be reached. */
+const OUTGOING_LAYER = { inert: true, "aria-hidden": true } as const;
+
 interface SidebarSkeletonRevealProps {
   /** True while the sidebar is showing its loading skeleton instead of loaded content. */
   loading: boolean;
@@ -181,6 +184,7 @@ export function SidebarSkeletonReveal({ loading, skeleton, children }: SidebarSk
         </View>
         {revealing ? (
           <View
+            {...OUTGOING_LAYER}
             style={styles.skeletonOverlay}
             dataSet={SKELETON_REVEAL_DATASET}
             testID="sidebar-reveal-skeleton"
@@ -201,7 +205,11 @@ export function SidebarSkeletonReveal({ loading, skeleton, children }: SidebarSk
     <View style={styles.container} testID="sidebar-skeleton-reveal">
       <Animated.View style={[styles.layer, { opacity: nativeProgress }]}>{children}</Animated.View>
       {revealing ? (
-        <Animated.View style={[styles.skeletonOverlay, { opacity: skeletonOpacity }]}>
+        <Animated.View
+          style={[styles.skeletonOverlay, { opacity: skeletonOpacity }]}
+          accessibilityElementsHidden
+          importantForAccessibility="no-hide-descendants"
+        >
           {skeleton}
         </Animated.View>
       ) : null}

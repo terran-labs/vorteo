@@ -36,10 +36,9 @@ function useDiffPanelPreferences() {
     () => ({
       layout: effectiveLayout,
       wrapLines: preferences.wrapLines,
-      codeFontSize: settings.codeFontSize,
       monoFontFamily: settings.monoFontFamily,
     }),
-    [effectiveLayout, preferences.wrapLines, settings.codeFontSize, settings.monoFontFamily],
+    [effectiveLayout, preferences.wrapLines, settings.monoFontFamily],
   );
   const toggleLayout = useCallback(() => {
     void updatePreferences({ layout: preferences.layout === "unified" ? "split" : "unified" });

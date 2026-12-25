@@ -1,13 +1,18 @@
 import { Text, View } from "react-native";
 import { Files } from "lucide-react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useState } from "react";
 import { useTranslation } from "react-i18next";
 import invariant from "tiny-invariant";
 import { FileExplorerPane } from "@/components/file-explorer-pane";
 import { TreeRail } from "@/components/tree-rail";
 import { useIsCompactFormFactor } from "@/constants/layout";
-import { FilePane } from "@/file-pane/pane";
+import { FilePreviews } from "@/file-pane/previews";
+import {
+  NO_FILE_PREVIEWS,
+  selectFilePreview,
+  setFilePreviewModified,
+} from "@/file-pane/open-files";
 import { usePaneContext } from "@/panels/pane-context";
 import { definePanel, type PanelPresentation } from "@/panels/panel-registry";
 import { useAddFileToChat } from "@/panels/use-add-file-to-chat";
@@ -30,7 +35,7 @@ function FilesPanel() {
   const { serverId, workspaceId, target, openPreferredTarget, openTargetToSide } = usePaneContext();
   const workspaceRoot = useWorkspaceDirectory(serverId, workspaceId);
   const { addFile, canAddToChat } = useAddFileToChat({ serverId, workspaceId });
-  const [selectedFile, setSelectedFile] = useState<{ path: string; revision: number } | null>(null);
+  const [previews, setPreviews] = useState(NO_FILE_PREVIEWS);
   invariant(target.kind === "files", "FilesPanel requires files target");
 
   const onOpenFileCompact = useCallback(
@@ -38,15 +43,14 @@ function FilesPanel() {
     [openPreferredTarget],
   );
   const onSelectDesktopFile = useCallback((path: string) => {
-    setSelectedFile((current) => ({ path, revision: (current?.revision ?? 0) + 1 }));
+    setPreviews((current) => selectFilePreview(current, path));
+  }, []);
+  const onModifiedChange = useCallback((path: string, modified: boolean) => {
+    setPreviews((current) => setFilePreviewModified(current, path, modified));
   }, []);
   const onOpenFileToSide = useCallback(
     (path: string) => openTargetToSide?.({ kind: "file", path }),
     [openTargetToSide],
-  );
-  const selectedLocation = useMemo(
-    () => (selectedFile ? { path: selectedFile.path } : null),
-    [selectedFile],
   );
 
   if (!workspaceRoot) {
@@ -73,13 +77,12 @@ function FilesPanel() {
   return (
     <TreeRail testID="files-tree-rail">
       <View style={styles.previewPane} testID="files-preview-pane">
-        {selectedLocation && selectedFile ? (
-          <FilePane
-            key={selectedLocation.path}
+        {previews.selectedPath ? (
+          <FilePreviews
             serverId={serverId}
             workspaceRoot={workspaceRoot}
-            location={selectedLocation}
-            navigationRevision={selectedFile.revision}
+            previews={previews}
+            onModifiedChange={onModifiedChange}
           />
         ) : (
           <View style={styles.centerState} testID="files-preview-empty">

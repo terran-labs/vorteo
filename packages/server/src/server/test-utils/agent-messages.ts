@@ -28,6 +28,7 @@ export function createTestAgentMessages(params: {
         activeTurnBehavior: request.activeTurnBehavior,
         clearPendingPermissions: request.clearPendingPermissions,
         onDispatch: request.onDispatch,
+        onSteerTaken: request.onSteerTaken,
         runOptions: { clientMessageId: request.messageIds[0] },
       });
       if (result.disposition === "turn_started")

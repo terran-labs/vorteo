@@ -51,7 +51,6 @@ test.describe("New workspace composer draft", () => {
       await fillNewWorkspaceDraft(page, DRAFT);
 
       await selectNewWorkspaceProject(page, {
-        projectKey: secondProject.projectKey,
         projectDisplayName: secondProject.projectDisplayName,
       });
 

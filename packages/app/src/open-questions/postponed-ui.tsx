@@ -30,16 +30,18 @@ export function postponedCountLabel(count: number): string {
 export function PostponeButton({
   postponed,
   onPress,
+  size = "sm",
   testID,
 }: {
   postponed: boolean;
   onPress: () => void;
+  size?: "sm" | "md";
   testID?: string;
 }) {
   return (
     <Button
       variant="ghost"
-      size="sm"
+      size={size}
       leftIcon={postponed ? Undo2 : CalendarClock}
       onPress={onPress}
       testID={testID}

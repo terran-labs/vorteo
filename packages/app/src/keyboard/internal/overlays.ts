@@ -8,6 +8,7 @@ export interface KeyboardInputEvent extends KeyboardShortcutInput {
 export interface OverlayEntry {
   getLayer(): number;
   getFocusBehavior?(): "trap" | "none";
+  isWithinPanel?(): boolean;
   getKeys(): readonly string[];
   onKeyDown(event: KeyboardInputEvent): boolean;
 }
@@ -33,6 +34,9 @@ export function createOverlayRegistry() {
       return [...new Set([...(top?.getKeys() ?? []), ...(interactive?.getKeys() ?? [])])];
     },
     hasActive: () => getTop(true) !== undefined,
+    /** Whether anything covers the app's panels, leaving out surfaces drawn inside one. */
+    hasActiveOverPanels: () =>
+      entries.some((entry) => entry.getFocusBehavior?.() !== "none" && !entry.isWithinPanel?.()),
     subscribe(listener: () => void) {
       listeners.add(listener);
       return () => {

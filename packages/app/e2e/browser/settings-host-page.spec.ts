@@ -372,7 +372,10 @@ test("sidebar Add host preserves the New workspace prompt after connecting", asy
 
 async function connectToTestHost(page: import("@playwright/test").Page) {
   await page.getByRole("button", { name: "Direct connection", exact: true }).click();
-  await page.getByRole("textbox", { name: "Host", exact: true }).fill("127.0.0.1");
+  const host = page.getByRole("textbox", { name: "Host", exact: true });
+  // The form starts from the connected host's address just after it opens.
+  await expect(host).not.toHaveValue("");
+  await host.fill("127.0.0.1");
   await page.getByRole("textbox", { name: "Port", exact: true }).fill(String(getE2EDaemonPort()));
   await page.getByRole("button", { name: "Connect", exact: true }).click();
   await expect(page.getByTestId("add-host-modal")).toBeHidden({ timeout: 30_000 });

@@ -80,6 +80,8 @@ export interface ExpandedQuestionEntry {
   onShowTasks?: () => void;
   /** Rendered above the question body inside the decision card (e.g. thread origin + Open). */
   context?: ReactNode;
+  /** True when `context` already renders the Postpone button alongside Open. */
+  contextIncludesPostpone?: boolean;
   /** Extra text matched by the header search filter (e.g. thread title / project label). */
   searchContext?: string;
   /** Secondary line shown under the question title in the desktop outline rail. */
@@ -439,6 +441,7 @@ function ModalQuestionCard({
               <PostponeButton
                 postponed={entry.standalone.postponed === true}
                 onPress={entry.standalone.onTogglePostponed}
+                size="md"
               />
             </View>
           ) : null}
@@ -459,6 +462,7 @@ function ModalQuestionCard({
               onDismiss={dismissSupported && !entry.readOnly ? onDismiss : undefined}
               onShowTasks={entry.onShowTasks}
               context={entry.context}
+              hidePostpone={entry.contextIncludesPostpone}
               forgeContext={entry.forgeContext}
               position={position}
               highlighted={false}

@@ -73,6 +73,9 @@ describe("SidebarSkeletonReveal", () => {
     const skeletonLayer = container.querySelector('[data-sidebar-reveal="skeleton"]');
     expect(contentLayer).not.toBeNull();
     expect(skeletonLayer).not.toBeNull();
+    // Both layers hold the sidebar's buttons; screen readers and Tab may reach only the loaded ones.
+    expect((contentLayer as HTMLElement).inert).toBe(false);
+    expect((skeletonLayer as HTMLElement).inert).toBe(true);
     const content = container.querySelector('[data-testid="mock-content"]');
     expect(getComputedStyle(contentLayer as HTMLElement).animationName).toBe(
       "vorteo-sidebar-mask-sweep",

@@ -13,9 +13,9 @@ import { useThreadReveal } from "@/folders-view/state/reveal-on-open";
 import { FOLDER_LIST_SCROLL_ID } from "@/folders-view/state/row-position";
 import { SidebarListHostedContext } from "./list-host";
 import {
-  animateElementScroll,
+  reportSidebarScrollOffsetFromNode,
+  syncSidebarTopBlockFromElement,
   useSidebarListReachReporter,
-  useSidebarScrollTop,
   useSidebarScrollTopController,
 } from "./list-reach";
 import {
@@ -101,22 +101,27 @@ function SharedScroller({ top, children }: { top: ReactNode; children: ReactNode
 
   useEffect(() => {
     const node = scroller.current;
+    const panel = node?.querySelector<HTMLElement>('[data-testid="home-globals-panel"]') ?? null;
     // The scroll event of a cut comes after the switch, so this still knows the place before it.
     const remember = () => {
-      if (node) place.current = node.scrollTop;
+      if (!node) return;
+      place.current = node.scrollTop;
+      reportSidebarScrollOffsetFromNode(node, panel);
     };
     node?.addEventListener("scroll", remember, { passive: true });
-    const scrollToThreads = () => {
-      const offset = node ? headingOffset(node) : null;
-      if (!node || offset === null) return;
-      moving.current?.();
-      moving.current = animateElementScroll(node, offset);
-    };
-    useSidebarScrollTop.setState({ scrollToThreads });
+    let resizeObserver: ResizeObserver | null = null;
+    if (panel && typeof ResizeObserver !== "undefined") {
+      resizeObserver = new ResizeObserver(() => syncSidebarTopBlockFromElement(panel));
+      resizeObserver.observe(panel);
+    }
+    if (node) {
+      syncSidebarTopBlockFromElement(panel);
+      reportSidebarScrollOffsetFromNode(node, panel);
+    }
     return () => {
       node?.removeEventListener("scroll", remember);
+      resizeObserver?.disconnect();
       moving.current?.();
-      useSidebarScrollTop.setState({ scrollToThreads: null });
     };
   }, []);
 

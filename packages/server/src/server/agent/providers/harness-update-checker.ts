@@ -189,8 +189,9 @@ async function defaultReadInstalledVersion(
   executable: string,
   env?: ProcessEnvRecord,
   extraArgs: readonly string[] = [],
+  signal?: AbortSignal,
 ): Promise<string | null> {
-  const output = await readVersionOutput(executable, [...extraArgs, "--version"], { env });
+  const output = await readVersionOutput(executable, [...extraArgs, "--version"], { env, signal });
   const combined = `${output.stdout}\n${output.stderr}`;
   const parsed = parseSemver(combined);
   return parsed ? formatSemver(parsed) : null;
@@ -261,6 +262,8 @@ async function getLatestNpmVersionCached(
   }
 
   const version = await options.fetcher(packageName, options.signal);
+  // A stopped lookup says nothing about the registry, so it must not count as a failed one.
+  if (options.signal?.aborted) return null;
   const checkedAtMs = options.now();
   upstreamCache.set(packageName, {
     version,
@@ -303,7 +306,7 @@ function resolveHarnessDeps(options: CheckProviderHarnessUpdateOptions) {
     readInstalledVersion:
       options.readInstalledVersion ??
       ((executable: string, env?: ProcessEnvRecord) =>
-        defaultReadInstalledVersion(executable, env, options.commandArgs)),
+        defaultReadInstalledVersion(executable, env, options.commandArgs, options.signal)),
     readNpmPackageName: options.readNpmPackageName ?? detectNpmPackageFromBinaryPath,
     fetchLatest: options.fetchLatestNpmVersion ?? defaultFetchLatestNpmVersion,
   };

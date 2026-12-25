@@ -14,6 +14,7 @@ type WorkspaceSetupDaemonClient = Pick<
   | "close"
   | "addProject"
   | "connect"
+  | "createAgent"
   | "createPaseoWorktree"
   | "createWorkspace"
   | "fetchAgent"
@@ -217,7 +218,7 @@ export async function expectNoSetupMessage(page: Page): Promise<void> {
 export async function createWorkspaceThroughDaemon(
   client: WorkspaceSetupDaemonClient,
   input: { cwd: string; worktreeSlug: string },
-): Promise<{ id: string; name: string }> {
+): Promise<{ id: string; name: string; workspaceDirectory: string }> {
   const result = await client.createPaseoWorktree(input);
   if (!result.workspace || result.error) {
     throw new Error(result.error ?? `Failed to create workspace for ${input.cwd}`);
@@ -225,6 +226,7 @@ export async function createWorkspaceThroughDaemon(
   return {
     id: result.workspace.id,
     name: result.workspace.name,
+    workspaceDirectory: result.workspace.workspaceDirectory,
   };
 }
 
@@ -289,31 +291,16 @@ export async function leaveWorkspaceViaHistory(page: Page): Promise<void> {
   await expect(page).toHaveURL(/\/sessions$/, { timeout: 30_000 });
 }
 
-/** On desktop the scripts button sits with the Explorer's toolbar actions, shown while it is open. */
-async function revealWorkspaceScriptsButton(page: Page) {
-  const button = page.getByTestId("workspace-scripts-button").filter({ visible: true });
-  const toggle = page.getByTestId("workspace-explorer-toggle").first();
-  await expect(button.or(toggle).first()).toBeVisible({ timeout: 30_000 });
-  if ((await button.count()) === 0) await toggle.click();
-  return button.first();
+/** Open Scripts in the workspace's ⋮ menu, which lists them with or without an open thread. */
+export async function openScriptsInWorkspaceMenu(page: Page, menuTestId: string): Promise<void> {
+  await page.getByTestId(menuTestId).filter({ visible: true }).first().click();
+  await page.getByTestId("workspace-header-scripts").filter({ visible: true }).click();
 }
 
-/** With one script the toolbar shows a single play button that starts it (fa9a1859d). */
+/** Start the workspace's only script from the ⋮ menu. */
 export async function startOnlyWorkspaceScript(page: Page): Promise<void> {
-  await (await revealWorkspaceScriptsButton(page)).click();
-}
-
-export async function openWorkspaceScriptsMenu(page: Page): Promise<void> {
-  await (await revealWorkspaceScriptsButton(page)).click();
-  await expect(page.getByTestId("workspace-scripts-menu")).toBeVisible({ timeout: 10_000 });
-}
-
-export async function startWorkspaceScriptFromMenu(page: Page, scriptName: string): Promise<void> {
-  await page.getByTestId(`workspace-scripts-start-${scriptName}`).click();
-}
-
-export async function closeWorkspaceScriptsMenu(page: Page): Promise<void> {
-  await page.getByTestId("workspace-scripts-menu-backdrop").click();
+  await openScriptsInWorkspaceMenu(page, "workspace-split-pane-menu");
+  await page.locator('[data-testid^="workspace-scripts-row-"]').filter({ visible: true }).click();
 }
 
 export async function waitForWorkspaceSetupProgress(

@@ -67,7 +67,9 @@ for (const width of [1600, 390]) {
           await expect(row.getByTestId("queue-edit-loading")).toBeVisible();
           await expect(card).toBeVisible();
           await expect(card.getByTestId("queue-message-extra-36")).toBeVisible();
-          await expect(card.getByTestId("message-queue-card-count")).toHaveText(String(backlog));
+          await expect(card.getByTestId("message-queue-card-count")).toHaveText(
+            `${backlog} paused`,
+          );
           await expect(row).toContainText("First queued message");
           await expect(card.getByTestId("message-queue-pause-resume")).toBeEnabled();
         } finally {
@@ -122,7 +124,7 @@ for (const width of [1600, 390]) {
         .filter({ hasText: "Saving this queued message" });
       await expect(saving.getByTestId("queue-local-indicator")).toBeVisible();
       const count = card.getByTestId("message-queue-card-count");
-      await expect(count).toHaveText(String(backlog + 1));
+      await expect(count).toHaveText(`${backlog + 1} paused`);
       // The outbox commits locally before it sends, so the indicator can show before the request
       // leaves. Release only once it is actually held.
       await expect
@@ -137,7 +139,7 @@ for (const width of [1600, 390]) {
         .poll(async () => (await client.readMessageQueue(agent.agentId)).snapshot?.items.length)
         .toBe(backlog + 1);
       await expect(saving.getByTestId("queue-local-indicator")).toHaveCount(0);
-      await expect(count).toHaveText(String(backlog + 1));
+      await expect(count).toHaveText(`${backlog + 1} paused`);
       const first = page.getByTestId("queue-message-first");
       const before = (await first.boundingBox())!;
       const countBefore = await first.getByRole("button").count();
@@ -150,7 +152,7 @@ for (const width of [1600, 390]) {
       expect((await first.boundingBox())!.height).toBeCloseTo(before.height, 0);
       await expect(first.getByRole("button")).toHaveCount(countBefore);
       await expect(card).not.toContainText("Sending...");
-      await expect(page.getByTestId("message-queue-header-status")).toHaveText("Paused");
+      await expect(count).toHaveText(`${backlog + 1} paused`);
       await page.screenshot({ path: info.outputPath(`queue-inline-${width}.png`) });
     } finally {
       await page.close();

@@ -1,5 +1,6 @@
 import { expect, test } from "../support/fixtures";
 import { gotoAppShell } from "../support/helpers/app";
+import { newWorkspaceStartPicker } from "../support/helpers/new-workspace";
 import { waitForWorkspaceInReplicaCache } from "../support/helpers/replica-cache-storage";
 import { seedWorkspace, type SeededWorkspace } from "../support/helpers/seed-client";
 import {
@@ -66,7 +67,7 @@ test.describe("Workspace archive cache coherence", () => {
       await expectWorkspaceAbsentFromSidebar(page, workspace.workspaceId);
       await expect(page).toHaveURL(/\/new\?/, { timeout: 30_000 });
       await expect(page.getByText("Thread unavailable", { exact: true })).toHaveCount(0);
-      await expect(page.getByTestId("new-workspace-project-picker-trigger")).toBeVisible();
+      await expect(newWorkspaceStartPicker(page)).toBeVisible();
       await test.info().attach("after-archive", {
         body: await page.screenshot(),
         contentType: "image/png",
@@ -74,7 +75,7 @@ test.describe("Workspace archive cache coherence", () => {
       await page.reload();
       await waitForSidebarHydration(page);
       await expectWorkspaceAbsentFromSidebar(page, workspace.workspaceId);
-      await expect(page.getByTestId("new-workspace-project-picker-trigger")).toBeVisible();
+      await expect(newWorkspaceStartPicker(page)).toBeVisible();
     } finally {
       await workspace.cleanup();
     }

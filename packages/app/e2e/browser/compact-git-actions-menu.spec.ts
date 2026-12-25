@@ -6,6 +6,7 @@ import { test, expect, type Page } from "../support/fixtures";
 import { getServerId } from "../support/helpers/server-id";
 import { connectSeedClient } from "../support/helpers/seed-client";
 import { createTempGitRepo, resolveTempRoot } from "../support/helpers/workspace";
+import { compactChanges, openChangesTreePanel } from "../support/helpers/workspace-tabs";
 import { buildHostWorkspaceRoute } from "../../src/utils/host-routes";
 
 // The compact toolbar flattens every git action into one menu, and the policy keeps the actions
@@ -45,11 +46,8 @@ async function openCompactActionsMenu(page: Page, workspaceId: string) {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(buildHostWorkspaceRoute(getServerId(), workspaceId));
   await page.reload();
-  await page.getByTestId("workspace-explorer-toggle").first().click();
-  const changesTab = page.getByTestId("explorer-tab-changes").filter({ visible: true });
-  await expect(changesTab).toBeVisible({ timeout: 30_000 });
-  if ((await changesTab.getAttribute("aria-expanded")) !== "true") await changesTab.click();
-  const explorer = page.getByTestId("explorer-content-area").filter({ visible: true });
+  await openChangesTreePanel(page);
+  const explorer = compactChanges(page);
   await expect(explorer.getByTestId("changes-header")).toBeVisible({ timeout: 30_000 });
 
   const trigger = explorer.getByTestId("changes-actions-menu-trigger");

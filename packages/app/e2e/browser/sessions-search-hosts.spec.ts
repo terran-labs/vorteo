@@ -22,13 +22,18 @@ async function search(page: Page, query: string): Promise<void> {
   await page.getByTestId("sessions-search-input").fill(query);
 }
 
+/** History rows only: the sidebar beside History lists the same threads. */
+function historyRows(page: Page) {
+  return page.getByTestId(/^agent-row-/).and(page.getByRole("button"));
+}
+
 async function selectHost(page: Page, serverId: string): Promise<void> {
   await page.getByTestId("sessions-host-filter-trigger").click();
   await page.getByTestId(`sessions-host-filter-item-${serverId}`).click();
 }
 
 async function expectChronologicalTitles(page: Page, titles: string[]): Promise<void> {
-  const rows = page.getByRole("button").filter({ hasText: NONCE });
+  const rows = historyRows(page).filter({ hasText: NONCE });
   await expect(rows).toHaveCount(titles.length, { timeout: 30_000 });
   for (const [index, title] of titles.entries()) {
     await expect(rows.nth(index)).toContainText(title, { timeout: 30_000 });
@@ -97,7 +102,7 @@ test.describe("History search across hosts", () => {
       // Back to all hosts, and clearing the query returns every seeded session.
       await selectHost(page, ALL_HOSTS_OPTION_ID);
       await page.getByTestId("sessions-search-clear").click();
-      const rows = page.getByRole("button").filter({ hasText: NONCE });
+      const rows = historyRows(page).filter({ hasText: NONCE });
       await expect(rows).toHaveCount(3, { timeout: 30_000 });
     } finally {
       await primaryWorkspace?.cleanup().catch(() => undefined);

@@ -108,7 +108,10 @@ async function recordSetAgentModeRequests(page: Page): Promise<{
       ) {
         // Exercise a legacy host's live mode control. Modern hosts replace it with
         // the profile picker after configuration loads, making that control transient.
-        Object.assign(payload.features, { agentProfileLaunch: false });
+        Object.assign(payload.features, {
+          agentProfileLaunch: false,
+          agentProfileSwitchRoute: false,
+        });
         ws.send(JSON.stringify({ type: "session", message: sessionMessage }));
         return;
       }
@@ -185,7 +188,6 @@ test.describe("New Workspace mode cycle safety on legacy hosts", () => {
       // so its handler is still registered when we cycle here.
       await openGlobalNewWorkspaceComposer(page);
       await selectNewWorkspaceProject(page, {
-        projectKey: seeded.projectKey,
         projectDisplayName: seeded.projectDisplayName,
       });
 

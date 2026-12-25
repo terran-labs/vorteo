@@ -952,6 +952,7 @@ function StatusWorkspaceRowInnerContent({
               onTogglePin={onTogglePin}
               openInFileManagerPath={workspace.workspaceDirectory}
               disabled={isArchiving}
+              aria-selected={selected}
               accessibilityRole="button"
               accessibilityState={accessibilityState}
               style={[workspaceRowStyle, sidebarIndentStyle(indentLevel, rowInset)]}

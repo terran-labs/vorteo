@@ -5,6 +5,7 @@ import {
   useEffect,
   useMemo,
   useRef,
+  useState,
   type ReactElement,
   type ReactNode,
 } from "react";
@@ -235,6 +236,13 @@ function MenuPopoverSurface({
 
   const handleClose = useCallback(() => menu.setOpen(false), [menu]);
 
+  // The side each open flyout took, by depth. A submenu of a submenu starts from its parent's
+  // side, so a chain that opened to the left keeps going left instead of covering the root menu.
+  const [flyoutSides, setFlyoutSides] = useState<readonly Placement[]>([]);
+  const handleFlyoutPlaced = useCallback((depth: number, taken: Placement) => {
+    setFlyoutSides((sides) => (sides[depth] === taken ? sides : [...sides.slice(0, depth), taken]));
+  }, []);
+
   // Every open page in the path gets its own flyout, so a submenu of a submenu simply stacks.
   const openPages = useMemo(
     () =>
@@ -298,6 +306,8 @@ function MenuPopoverSurface({
               key={page.id}
               page={page}
               depth={depth}
+              side={flyoutSides[depth - 1] ?? "right"}
+              onPlaced={handleFlyoutPlaced}
               anchorRef={getAnchor(page.id)}
               minWidth={minWidth}
               maxHeight={maxHeight}
@@ -318,6 +328,8 @@ function MenuPopoverSurface({
 function MenuFlyout({
   page,
   depth,
+  side,
+  onPlaced,
   anchorRef,
   minWidth,
   maxHeight,
@@ -325,6 +337,9 @@ function MenuFlyout({
 }: {
   page: MenuPageDefinition;
   depth: number;
+  /** The side to try first; the flyout takes the other one when only that has room. */
+  side: Placement;
+  onPlaced: (depth: number, side: Placement) => void;
   anchorRef: React.RefObject<View | null> | null;
   minWidth?: number;
   maxHeight?: number;
@@ -346,6 +361,10 @@ function MenuFlyout({
     },
     [hoverClose, depth],
   );
+  const handlePlaced = useCallback(
+    (placement: Placement) => onPlaced(depth, placement),
+    [onPlaced, depth],
+  );
 
   if (!anchorRef) return null;
 
@@ -355,9 +374,11 @@ function MenuFlyout({
       onClose={handleClose}
       anchorRect={null}
       anchorRef={anchorRef}
-      side="right"
+      side={side}
       align="start"
       offset={-SUBMENU_OVERLAP}
+      keepAnchorClear
+      onPlaced={handlePlaced}
       minWidth={minWidth}
       maxHeight={maxHeight}
       backdrop={false}

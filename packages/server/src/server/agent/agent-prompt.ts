@@ -39,6 +39,12 @@ export type AgentRunController = Pick<
 export interface StartAgentRunOptions {
   /** Called after selecting the run, before consuming its events. */
   onDispatch?: (disposition: PromptDispatchDisposition) => void;
+  /**
+   * The model took a prompt that joined a running turn: when its provider says so, or as soon as
+   * the provider accepts it if it cannot say. Not called for a prompt that starts a turn, one the
+   * provider gave back unread, or one still unread when a turn of the thread is canceled.
+   */
+  onSteerTaken?: () => void;
   replaceRunning?: boolean;
   /** Set only for an owner send that can follow the account order. */
   applyAccountOrder?: boolean;
@@ -101,6 +107,15 @@ async function holdForAccountOrder(
   return { disposition: "queued" };
 }
 
+/** The replacing default keeps upstream's three-argument call. */
+function furtherSteerArguments({
+  deferWhenBusy,
+  onSteerTaken,
+}: StartAgentRunOptions): [fallback?: "replace" | "defer", onTaken?: () => void] {
+  if (onSteerTaken) return [deferWhenBusy ? "defer" : "replace", onSteerTaken];
+  return deferWhenBusy ? ["defer"] : [];
+}
+
 async function steerOrReplaceActiveRun(
   agentManager: AgentRunController,
   agentId: string,
@@ -121,10 +136,12 @@ async function steerOrReplaceActiveRun(
   const steerOptions = options.clearPendingPermissions
     ? { ...options.runOptions, clearPendingPermissions: true }
     : options.runOptions;
-  // The replacing default keeps upstream's three-argument call.
-  const result = options.deferWhenBusy
-    ? await agentManager.steerOrReplaceActiveTurn(agentId, prompt, steerOptions, "defer")
-    : await agentManager.steerOrReplaceActiveTurn(agentId, prompt, steerOptions);
+  const result = await agentManager.steerOrReplaceActiveTurn(
+    agentId,
+    prompt,
+    steerOptions,
+    ...furtherSteerArguments(options),
+  );
   if (result.status === "steered") {
     return { disposition: "steered" };
   }
@@ -405,6 +422,7 @@ export async function unarchiveAgentState(
 
 export interface SendPromptToAgentParams {
   onDispatch?: StartAgentRunOptions["onDispatch"];
+  onSteerTaken?: StartAgentRunOptions["onSteerTaken"];
   agentManager: AgentManager;
   agentStorage: AgentStorage;
   agentId: string;
@@ -568,6 +586,7 @@ export async function sendPreparedPromptToAgent(
     replaceRunning: true,
     applyAccountOrder: params.applyAccountOrder,
     onDispatch: params.onDispatch,
+    onSteerTaken: params.onSteerTaken,
     activeTurnBehavior: params.activeTurnBehavior,
     clearPendingPermissions: params.clearPendingPermissions,
     deferWhenBusy: params.deferWhenBusy,

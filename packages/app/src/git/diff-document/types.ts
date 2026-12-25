@@ -9,7 +9,6 @@ interface DiffDocumentBaseProps {
   displayPreferences: {
     layout: "unified" | "split";
     wrapLines: boolean;
-    codeFontSize: number;
     monoFontFamily: string;
   };
 }
@@ -227,6 +226,8 @@ export type DiffScrollAnchor =
 
 export type DiffSurfaceProps = DiffDocumentProps & {
   palette: DiffPalette;
+  /** The theme's code size, which already includes the theme's own text scale. */
+  codeFontSize: number;
   headerTypography: DiffHeaderTypography;
   collapsedFilePaths: ReadonlySet<string>;
   onToggleFile: (path: string) => void;

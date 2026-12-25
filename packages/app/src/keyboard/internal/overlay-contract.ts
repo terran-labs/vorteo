@@ -9,4 +9,9 @@ export interface OverlayRegistration {
   restoreFocusRef?: RefObject<unknown> | null;
   manageFocus?: boolean;
   focusBehavior?: "trap" | "none";
+  /**
+   * Set for a surface that fills its panel rather than covering the app, such as the full-screen
+   * editor. It claims keys like any overlay, and swipes between the phone's panels still work.
+   */
+  withinPanel?: boolean;
 }

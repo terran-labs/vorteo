@@ -88,10 +88,24 @@ export function parseActiveWorkspaceSelection(
   return parseWorkspaceSelectionFromRouteParams(input.params);
 }
 
-export function navigateToWorkspace(
-  input: NavigateToWorkspaceInput,
-  deps: NavigateToWorkspaceDeps,
-): string {
+type ResolveWorkspaceDeps = Pick<
+  NavigateToWorkspaceDeps,
+  "getSessionWorkspaces" | "isWorkspaceLayoutHydrated"
+>;
+
+/**
+ * Where the input's tab belongs: another environment's workspace keeps its tabs in the workspace
+ * that owns it. The open has to wait while the workspace or the saved layout is still loading.
+ */
+function resolveWorkspaceInput(
+  requested: NavigateToWorkspaceInput,
+  deps: ResolveWorkspaceDeps,
+): {
+  input: NavigateToWorkspaceInput;
+  resolvedWorkspaceId: string | null;
+  shouldDeferOpen: boolean;
+} {
+  let input = requested;
   const originalWorkspace = deps.getSessionWorkspaces(input.serverId)?.get(input.workspaceId);
   const owner = originalWorkspace?.projectMembership?.environmentOwner;
   if (owner && deps.getSessionWorkspaces(owner.serverId)?.has(owner.workspaceId)) {
@@ -103,12 +117,37 @@ export function navigateToWorkspace(
       : undefined;
     input = { ...input, ...owner, target };
   }
-  const workspaces = deps.getSessionWorkspaces(input.serverId);
   const resolvedWorkspaceId = resolveWorkspaceMapKeyByIdentity({
-    workspaces,
+    workspaces: deps.getSessionWorkspaces(input.serverId),
     workspaceId: input.workspaceId,
   });
-  const shouldDeferOpen = !resolvedWorkspaceId || !deps.isWorkspaceLayoutHydrated();
+  return {
+    input,
+    resolvedWorkspaceId,
+    shouldDeferOpen: !resolvedWorkspaceId || !deps.isWorkspaceLayoutHydrated(),
+  };
+}
+
+/**
+ * Opens a tab in a workspace the user is not looking at, for work that finished after they moved
+ * on. The workspace shows it on their next visit; the route and the phone's panels stay put.
+ */
+export function openWorkspaceTabWithoutNavigating(
+  requested: NavigateToWorkspaceInput & { target: WorkspaceTabTarget },
+  deps: ResolveWorkspaceDeps & Pick<NavigateToWorkspaceDeps, "openTab" | "deferOpenTab">,
+): void {
+  const { input, shouldDeferOpen } = resolveWorkspaceInput(requested, deps);
+  prepareWorkspaceTab(
+    { ...input, target: input.target ?? requested.target },
+    { openTab: shouldDeferOpen ? deps.deferOpenTab : deps.openTab },
+  );
+}
+
+export function navigateToWorkspace(
+  requested: NavigateToWorkspaceInput,
+  deps: NavigateToWorkspaceDeps,
+): string {
+  const { input, resolvedWorkspaceId, shouldDeferOpen } = resolveWorkspaceInput(requested, deps);
   const openTab: NavigateToWorkspaceDeps["openTab"] = (request) => {
     if (shouldDeferOpen) return deps.deferOpenTab(request);
     const tabId = deps.openTab(request);

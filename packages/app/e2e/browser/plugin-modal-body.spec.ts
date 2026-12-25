@@ -151,6 +151,8 @@ async function expectDeniedCopyFeedback(page: Page) {
 test("plugin bodies support padding, scroll ownership, horizontal tabs and clipboard on wide and compact layouts", async ({
   modalExample: page,
 }) => {
+  // Every example opens twice, once per layout.
+  test.setTimeout(120_000);
   await openWideExamples(page);
   await test.step("wide dialogs", () => exerciseBodies(page));
   await openCompactExamples(page);

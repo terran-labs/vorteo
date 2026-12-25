@@ -1,8 +1,12 @@
 import { getServerId } from "../support/helpers/server-id";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { SharedProviderPreferences } from "@getpaseo/protocol/messages";
-import { expect, test, type Page } from "../support/fixtures";
-import { chooseNewTaskForProfile } from "../support/helpers/model-profile";
+import { expect, test } from "../support/fixtures";
+import {
+  chooseNewTaskForProfile,
+  openProfilePicker,
+  openProviderProfiles,
+} from "../support/helpers/model-profile";
 import { expectRememberedProfile } from "../support/helpers/model-memory";
 import { connectDaemonClient } from "../support/helpers/daemon-client-loader";
 import { gotoWorkspace } from "../support/helpers/launcher";
@@ -14,12 +18,6 @@ import {
 } from "../support/helpers/command-center-agent-controls";
 import { expectComposerVisible } from "../support/helpers/composer";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
-
-/** Page saves return to the provider address; reopen its profile controls. */
-async function openProviderProfiles(page: Page, label: string) {
-  await page.getByRole("button", { name: `${label} provider details`, exact: true }).click();
-  await page.getByTestId("provider-settings-tabs").getByText("Profiles", { exact: true }).click();
-}
 
 test("shared choices survive account changes and protect an open editor", async ({ page }) => {
   const client = await connectDaemonClient<DaemonClient>({ clientIdPrefix: "shared-preferences" });
@@ -85,9 +83,9 @@ test("shared choices survive account changes and protect an open editor", async 
 
     // Retired 2026-10-25: d6cbd181c removed the picker's per-account reasoning choice and its
     // unavailable-reasoning message; the picker shows each saved profile's own reasoning.
-    await page.getByTestId("agent-preset-selector").click();
-    await page.getByTestId("preset-account-shared-one").click();
+    await openProfilePicker(page);
     await page.getByTestId("preset-manage-profiles").click();
+    await openProviderProfiles(page, "Shared account one");
     await expect(page.getByTestId("shared-provider-settings")).toBeVisible();
     // Preferred choices use the defaults page and its explicit save bar. The Model defaults row's
     // text is passive; its Edit defaults button opens the page.
@@ -292,8 +290,6 @@ test("a new draft keeps the remembered account when another account owns the def
     await gotoWorkspace(page, workspace.workspaceId);
     await runWorkspaceActionFromCommandCenter(page, "New thread");
     await waitForDraftComposer(page);
-    // Workspace drafts show the profile cards inline; the remembered account's workflow is the
-    // selected row.
     await expectRememberedProfile(page, { provider: "mock", profileId: "everyday" });
     await submitDraftAgent(page, "Launch with the remembered account workflow");
     await expect
@@ -387,9 +383,9 @@ for (const viewport of [
           .getByText("Profiles", { exact: true })
           .click();
       } else {
-        await page.getByTestId("agent-preset-selector").click();
-        await page.getByTestId("preset-account-workers-one").click();
+        await openProfilePicker(page);
         await page.getByTestId("preset-manage-profiles").click();
+        await openProviderProfiles(page, "Worker account one");
       }
       await page.getByRole("button", { name: "Edit defaults", exact: true }).click();
       await expect(page.getByTestId("agent-profile-page")).toBeVisible();
@@ -402,7 +398,8 @@ for (const viewport of [
       await page.getByRole("switch", { name: "Enable workers", exact: true }).click();
       // #1122 removed the choice of a worker's account: a worker gets its account like any thread.
       await page.getByTestId("agent-profile-worker-field").getByRole("button").click();
-      await page.getByText("Worker", { exact: true }).last().click();
+      // Each account that can run the worker offers it, and the first is the one being edited.
+      await page.getByRole("button", { name: "Worker", exact: true }).first().click();
       await expect(page.getByTestId("agent-profile-worker-field")).toContainText("Worker");
       await page.getByTestId("agent-profile-save-button").click();
       await expect

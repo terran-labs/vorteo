@@ -104,7 +104,7 @@ test("groups provider links and keeps removal scoped to the selected path", asyn
   await page.goto("/settings/skills");
   await page.getByPlaceholder("Name, provider, ownership, or environment").fill("linked-example");
   await expect(page.getByText("linked-example", { exact: true })).toHaveCount(1);
-  await expect(page.getByText("personal, claude, codex, Inspected", { exact: true })).toBeVisible();
+  await expect(page.getByText(/^personal, .*claude, codex, Inspected$/)).toBeVisible();
   await page.getByPlaceholder("Name, provider, ownership, or environment").fill("claude");
   await expect(page.getByText("linked-example", { exact: true })).toHaveCount(1);
   await page

@@ -400,18 +400,18 @@ test("renders Pinned as a collapsible top section matching History, Schedules, a
     ),
   ).toBeLessThanOrEqual(1);
 
-  // Collapsing Pinned hides its body; clicking again re-expands it.
+  // Collapsing Pinned stacks it into the top page grid; clicking its grid cell re-expands it below.
   const toggle = page.getByTestId("global-pinned-card-toggle");
   await expect.element(toggle).toHaveAttribute("aria-expanded", "true");
   await toggle.click();
-  await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
+  const gridRow = page.getByTestId("global-pinned-card-grid-row");
+  await expect.element(gridRow).toBeVisible();
+  await expect.element(gridRow).toHaveAttribute("aria-expanded", "false");
+  expect(page.getByTestId("global-pinned-card-body").query()).toBeNull();
+  await gridRow.click();
   await expect
-    .poll(
-      () => page.getByTestId("global-pinned-card-body").element().getBoundingClientRect().height,
-    )
-    .toBeLessThanOrEqual(1);
-  await toggle.click();
-  await expect.element(toggle).toHaveAttribute("aria-expanded", "true");
+    .element(page.getByTestId("global-pinned-card-toggle"))
+    .toHaveAttribute("aria-expanded", "true");
   await expect
     .poll(
       () => page.getByTestId("global-pinned-card-body").element().getBoundingClientRect().height,

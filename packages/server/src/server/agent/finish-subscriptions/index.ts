@@ -285,6 +285,7 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
           // The saved subscription notifies again after a restart.
           replayedAfterRestart: true,
           onDispatch: notice.dispatched,
+          onSteerTaken: notice.taken,
         });
         acknowledgments.push(
           receipt.dispatched.then(() => {
@@ -307,26 +308,36 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
   }
   /**
    * Reports that the notice of a sub-thread's stop was delivered into a turn of its starter.
-   * Both halves are needed. The dispatch says the starter's thread took the report: the receipt
-   * also resolves for a report an archived recipient skipped. The acknowledgment says delivery
-   * went through: the dispatch is announced before the provider is asked to start the turn, and
-   * the receipt resolves only once that turn has started. A permission request is not a stop.
+   * One that joined a running turn says so itself, once the model takes it (`taken`). For one that
+   * started a turn both halves are needed. The dispatch says the starter's thread took the report:
+   * the receipt also resolves for a report an archived recipient skipped. The acknowledgment says
+   * delivery went through: the dispatch is announced before the provider is asked to start the
+   * turn, and the receipt resolves only once that turn has started. A permission request is not a
+   * stop. Nothing here waits for `taken`: a report the model never takes leaves the starter not told.
    */
   function stopNotice(
     record: FinishSubscription,
     result: FinishObservationResult,
     forPermission: boolean,
-  ): { dispatched(disposition: PromptDispatchDisposition): void; acknowledged(): void } {
+  ): {
+    dispatched(disposition: PromptDispatchDisposition): void;
+    acknowledged(): void;
+    taken(): void;
+  } {
     const observedAt = result.final?.updatedAt;
-    let taken = false;
+    let startedTurn = false;
+    const taken = () => {
+      if (forPermission || !observedAt || !stoppedChildOfCaller(record, result)) return;
+      deps.onStopNoticeTaken?.(record.childAgentId, record.callerAgentId, observedAt);
+    };
     return {
       dispatched(disposition) {
-        taken = disposition === "steered" || disposition === "turn_started";
+        startedTurn = disposition === "turn_started";
       },
       acknowledged() {
-        if (!taken || forPermission || !observedAt || !stoppedChildOfCaller(record, result)) return;
-        deps.onStopNoticeTaken?.(record.childAgentId, record.callerAgentId, observedAt);
+        if (startedTurn) taken();
       },
+      taken,
     };
   }
   /** The child lives on this Host and the caller, also here, is the thread that started it. */

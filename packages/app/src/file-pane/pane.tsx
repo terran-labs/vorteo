@@ -1,7 +1,7 @@
 import { clipMime } from "@getpaseo/protocol/agent-questions";
 import { WorkspaceClip } from "@/components/workspace-clip";
 import { usePaneContext } from "@/panels/pane-context";
-import { useCallback, useMemo } from "react";
+import { useCallback, useEffect, useMemo } from "react";
 import type { PluginFile, PluginTab } from "@getpaseo/plugin/client";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
@@ -30,11 +30,14 @@ export function FilePane({
   workspaceRoot,
   location,
   navigationRevision,
+  onModifiedChange,
 }: {
   serverId: string;
   workspaceRoot: string;
   location: WorkspaceFileLocation;
   navigationRevision: number;
+  /** Reports unsaved changes as they come and go, for a tab that shows one file after another. */
+  onModifiedChange?: (modified: boolean) => void;
 }) {
   const { t } = useTranslation();
   const connected = useSessionStore((state) => Boolean(state.sessions[serverId]?.client));
@@ -133,6 +136,7 @@ export function FilePane({
           params={panelLocation}
           revision={navigationRevision}
           suspendPendingSave={handle.holdWrites}
+          onModifiedChange={onModifiedChange}
         />
       </View>
     );
@@ -151,15 +155,25 @@ function MountedFilePanel({
   params,
   revision,
   suspendPendingSave,
+  onModifiedChange,
 }: {
   panel: FilePanel;
   file: PluginFile;
   params: { path: string; lineStart?: number; lineEnd?: number };
   revision: number;
   suspendPendingSave: () => () => void;
+  onModifiedChange?: (modified: boolean) => void;
 }) {
   const { state, setCurrentTabState } = usePaneContext();
-  const setModified = useSetPanelModified(suspendPendingSave);
+  const setTabModified = useSetPanelModified(suspendPendingSave);
+  const setModified = useCallback(
+    (modified: boolean) => {
+      setTabModified(modified);
+      onModifiedChange?.(modified);
+    },
+    [onModifiedChange, setTabModified],
+  );
+  useEffect(() => () => onModifiedChange?.(false), [onModifiedChange]);
   const tab = useMemo<PluginTab>(
     () => ({
       setModified,

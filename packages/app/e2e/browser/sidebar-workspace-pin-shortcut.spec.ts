@@ -8,6 +8,8 @@ import {
 import { seedWorkspace, type SeededWorkspace } from "../support/helpers/seed-client";
 import { getServerId } from "../support/helpers/server-id";
 import {
+  expectSidebarRowFoldedAway,
+  pinnedWorkspaceRow,
   selectSidebarStatusGrouping,
   selectSidebarProjectGrouping,
 } from "../support/helpers/sidebar";
@@ -22,7 +24,7 @@ function workspaceRow(page: Page, workspaceId: string) {
 }
 
 function pinnedSection(page: Page) {
-  return page.getByTestId("sidebar-pinned-section");
+  return page.getByTestId("global-pinned-card");
 }
 
 // Opens the workspace so it becomes the active route selection, which is what the shortcut acts on.
@@ -35,7 +37,7 @@ async function openWorkspace(page: Page, workspaceId: string) {
 
 // The project key is host-scoped and not exposed by the seed helper, so the header is addressed by
 // its display name, scoped to project rows so a workspace row can never match. Pressing the header
-// toggles the section, which unmounts every workspace row under it.
+// toggles the section, which folds away every workspace row under it.
 async function collapseProjectSection(page: Page, project: SeededWorkspace): Promise<void> {
   const header = page
     .locator('[data-testid^="sidebar-project-row-"]')
@@ -43,7 +45,7 @@ async function collapseProjectSection(page: Page, project: SeededWorkspace): Pro
   await expect(header).toHaveCount(1, { timeout: 30_000 });
 
   await header.click();
-  await expect(workspaceRow(page, project.workspaceId)).toHaveCount(0, { timeout: 10_000 });
+  await expectSidebarRowFoldedAway(workspaceRow(page, project.workspaceId));
 }
 
 async function switchToStatusGrouping(page: Page): Promise<void> {
@@ -64,7 +66,7 @@ async function collapseStatusGroupContaining(page: Page, workspaceId: string): P
   expect(bucket).toBeTruthy();
 
   await page.getByTestId(`sidebar-status-group-${bucket}`).click();
-  await expect(workspaceRow(page, workspaceId)).toHaveCount(0, { timeout: 10_000 });
+  await expectSidebarRowFoldedAway(workspaceRow(page, workspaceId));
 }
 
 function readSessionMessage(
@@ -196,11 +198,7 @@ test.describe("Pin workspace shortcut", () => {
       await page.keyboard.press(PIN_SHORTCUT);
 
       await expect(pinnedSection(page)).toBeVisible({ timeout: 10_000 });
-      await expect(
-        pinnedSection(page).getByTestId(
-          `sidebar-workspace-row-${getServerId()}:${workspace.workspaceId}`,
-        ),
-      ).toBeVisible();
+      await expect(pinnedWorkspaceRow(page, workspace.workspaceId)).toBeInViewport();
     } finally {
       await workspace.cleanup();
     }
@@ -217,12 +215,8 @@ test.describe("Pin workspace shortcut", () => {
       await expect(pinnedSection(page)).toBeVisible({ timeout: 10_000 });
 
       // Collapsing Pinned hides its copy; the row stays in its project since 8c1575df3.
-      await page.getByTestId("sidebar-pinned-section-header").click();
-      await expect(
-        pinnedSection(page).getByTestId(
-          `sidebar-workspace-row-${getServerId()}:${workspace.workspaceId}`,
-        ),
-      ).toHaveCount(0, { timeout: 10_000 });
+      await page.getByTestId("global-pinned-card-toggle").click();
+      await expectSidebarRowFoldedAway(pinnedWorkspaceRow(page, workspace.workspaceId));
       await expect(workspaceRow(page, workspace.workspaceId)).toHaveCount(1);
 
       await page.keyboard.press(PIN_SHORTCUT);
@@ -245,21 +239,7 @@ test.describe("Pin workspace shortcut", () => {
       await page.keyboard.press(PIN_SHORTCUT);
 
       await expect(pinnedSection(page)).toBeVisible({ timeout: 10_000 });
-      // Section collapse state syncs through the host, so a Pinned section collapsed by an
-      // earlier test can arrive collapsed here; this test is about the status group.
-      const pinnedRow = pinnedSection(page).getByTestId(
-        `sidebar-workspace-row-${getServerId()}:${workspace.workspaceId}`,
-      );
-      const shown = await pinnedRow
-        .waitFor({ state: "visible", timeout: 3_000 })
-        .then(() => true)
-        .catch(() => false);
-      if (!shown) await page.getByTestId("sidebar-pinned-section-header").click();
-      await expect(
-        pinnedSection(page).getByTestId(
-          `sidebar-workspace-row-${getServerId()}:${workspace.workspaceId}`,
-        ),
-      ).toBeVisible();
+      await expect(pinnedWorkspaceRow(page, workspace.workspaceId)).toBeInViewport();
     } finally {
       // Sidebar grouping syncs through the host; restore project grouping for later tests.
       await page.keyboard.press("Escape").catch(() => undefined);

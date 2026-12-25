@@ -77,7 +77,10 @@ export async function leaveSettings(page: Page): Promise<void> {
 }
 
 export async function moveSidebarNavItemUp(page: Page, key: SidebarNavKey): Promise<void> {
+  const top = async () => (await page.getByTestId(`sidebar-nav-item-${key}`).boundingBox())?.y;
+  const before = (await top()) ?? 0;
   await page.getByTestId(`sidebar-nav-move-up-${key}`).click();
+  await expect.poll(top).toBeLessThan(before);
 }
 
 export async function setSidebarNavItemVisible(
