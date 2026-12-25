@@ -6,6 +6,10 @@ export interface SidebarCalloutOptions {
   id: string;
   dismissalKey?: string;
   title: string;
+  /** Its line in the Questions list, when the title alone does not say what it is about. */
+  line?: string;
+  /** False while it waits for nothing, such as an install in progress. */
+  counts?: boolean;
   description?: ReactNode;
   icon?: ReactNode;
   variant?: SidebarCalloutVariant;
@@ -129,9 +133,10 @@ export function clearSidebarCallouts(state: SidebarCalloutState): SidebarCallout
   return { ...state, callouts: [] };
 }
 
-export function selectActiveSidebarCallout(
+/** Every callout the owner has not dismissed, most important first. */
+export function selectVisibleSidebarCallouts(
   state: Pick<SidebarCalloutState, "callouts" | "dismissedKeys" | "dismissalStorageLoaded">,
-): SidebarCalloutEntry | null {
+): SidebarCalloutEntry[] {
   const visibleCallouts = state.callouts.filter((entry) => {
     const dismissalKey = normalizeDismissalKey(entry.dismissalKey);
     if (!dismissalKey) {
@@ -140,10 +145,11 @@ export function selectActiveSidebarCallout(
     return state.dismissalStorageLoaded && !state.dismissedKeys.has(dismissalKey);
   });
 
-  if (visibleCallouts.length === 0) {
-    return null;
-  }
-  return (
-    [...visibleCallouts].sort((a, b) => b.priority - a.priority || a.order - b.order)[0] ?? null
-  );
+  return visibleCallouts.sort((a, b) => b.priority - a.priority || a.order - b.order);
+}
+
+export function selectActiveSidebarCallout(
+  state: Parameters<typeof selectVisibleSidebarCallouts>[0],
+): SidebarCalloutEntry | null {
+  return selectVisibleSidebarCallouts(state)[0] ?? null;
 }

@@ -1,5 +1,5 @@
 diff --git a/node_modules/react-native-unistyles/lib/commonjs/web/registry.js b/node_modules/react-native-unistyles/lib/commonjs/web/registry.js
-index 120ff60..741e174 100644
+index 120ff60..e9b032c 100644
 --- a/node_modules/react-native-unistyles/lib/commonjs/web/registry.js
 +++ b/node_modules/react-native-unistyles/lib/commonjs/web/registry.js
 @@ -10,6 +10,17 @@ class UnistylesRegistry {
@@ -20,7 +20,7 @@ index 120ff60..741e174 100644
    disposeListenersMap = new Map();
    dependenciesMap = new Map();
    constructor(services) {
-@@ -49,27 +60,50 @@ class UnistylesRegistry {
+@@ -49,30 +60,53 @@ class UnistylesRegistry {
      this.dependenciesMap.set(stylesheet, dependenciesMap);
      this.disposeListenersMap.set(stylesheet, dispose);
    };
@@ -86,8 +86,13 @@ index 120ff60..741e174 100644
 +      return true;
 +    });
    };
-   add = (value, forChild) => {
-     const generatedHash = (0, _utils.generateHash)(value);
+-  add = (value, forChild) => {
+-    const generatedHash = (0, _utils.generateHash)(value);
++  add = (value, forChild, source) => {
++    const generatedHash = (0, _utils.generateHash)(source ? [value, source] : value);
+     const hash = forChild ? `${generatedHash} > *` : generatedHash;
+     if (!this.stylesCache.has(hash)) {
+       this.applyStyles(hash, value);
 @@ -91,7 +125,10 @@ class UnistylesRegistry {
      this.css.add(hash, value);
    };
@@ -100,7 +105,7 @@ index 120ff60..741e174 100644
      this.dependenciesMap.clear();
      this.disposeListenersMap.clear();
 diff --git a/node_modules/react-native-unistyles/lib/module/web/registry.js b/node_modules/react-native-unistyles/lib/module/web/registry.js
-index 6362f43..cf47249 100644
+index 6362f43..b324289 100644
 --- a/node_modules/react-native-unistyles/lib/module/web/registry.js
 +++ b/node_modules/react-native-unistyles/lib/module/web/registry.js
 @@ -6,6 +6,17 @@ export class UnistylesRegistry {
@@ -121,7 +126,7 @@ index 6362f43..cf47249 100644
    disposeListenersMap = new Map();
    dependenciesMap = new Map();
    constructor(services) {
-@@ -45,27 +56,50 @@ export class UnistylesRegistry {
+@@ -45,30 +56,53 @@ export class UnistylesRegistry {
      this.dependenciesMap.set(stylesheet, dependenciesMap);
      this.disposeListenersMap.set(stylesheet, dispose);
    };
@@ -187,8 +192,13 @@ index 6362f43..cf47249 100644
 +      return true;
 +    });
    };
-   add = (value, forChild) => {
-     const generatedHash = generateHash(value);
+-  add = (value, forChild) => {
+-    const generatedHash = generateHash(value);
++  add = (value, forChild, source) => {
++    const generatedHash = generateHash(source ? [value, source] : value);
+     const hash = forChild ? `${generatedHash} > *` : generatedHash;
+     if (!this.stylesCache.has(hash)) {
+       this.applyStyles(hash, value);
 @@ -87,7 +121,10 @@ export class UnistylesRegistry {
      this.css.add(hash, value);
    };
@@ -201,7 +211,7 @@ index 6362f43..cf47249 100644
      this.dependenciesMap.clear();
      this.disposeListenersMap.clear();
 diff --git a/node_modules/react-native-unistyles/src/web/registry.ts b/node_modules/react-native-unistyles/src/web/registry.ts
-index 39e0d9d..bb3b57e 100644
+index 39e0d9d..bdcce4e 100644
 --- a/node_modules/react-native-unistyles/src/web/registry.ts
 +++ b/node_modules/react-native-unistyles/src/web/registry.ts
 @@ -9,7 +9,24 @@ import { error, extractUnistyleDependencies, generateHash } from './utils'
@@ -230,7 +240,7 @@ index 39e0d9d..bb3b57e 100644
      private readonly disposeListenersMap = new Map<object, VoidFunction>()
      private readonly dependenciesMap = new Map<StyleSheetWithSuperPowers<StyleSheet>, Set<UnistyleDependency>>()
      readonly css: CSSState
-@@ -77,34 +94,64 @@ export class UnistylesRegistry {
+@@ -77,38 +94,68 @@ export class UnistylesRegistry {
          this.disposeListenersMap.set(stylesheet, dispose)
      }
  
@@ -311,7 +321,13 @@ index 39e0d9d..bb3b57e 100644
 +        })
      }
  
-     add = (value: UnistylesValues, forChild?: boolean) => {
+-    add = (value: UnistylesValues, forChild?: boolean) => {
+-        const generatedHash = generateHash(value)
++    add = (value: UnistylesValues, forChild?: boolean, source?: string) => {
++        const generatedHash = generateHash(source ? [value, source] : value)
+         const hash = forChild ? `${generatedHash} > *` : generatedHash
+ 
+         if (!this.stylesCache.has(hash)) {
 @@ -126,7 +173,11 @@ export class UnistylesRegistry {
      }
  
@@ -325,35 +341,84 @@ index 39e0d9d..bb3b57e 100644
          this.dependenciesMap.clear()
          this.disposeListenersMap.clear()
 diff --git a/node_modules/react-native-unistyles/src/web/shadowRegistry.ts b/node_modules/react-native-unistyles/src/web/shadowRegistry.ts
+index 5ec13be..c43fd61 100644
 --- a/node_modules/react-native-unistyles/src/web/shadowRegistry.ts
 +++ b/node_modules/react-native-unistyles/src/web/shadowRegistry.ts
 @@ -1,7 +1,6 @@
  import type { UnistylesTheme, UnistylesValues } from '../types'
  import type { UniGeneratedStyle, UnistylesServices } from './types'
-
+ 
 -import { UnistyleDependency } from '../specs/NativePlatform/NativePlatform.nitro'
  import { deepMergeObjects } from '../utils'
  import { extractSecrets, extractUnistyleDependencies, isGeneratedUnistyle, isServer } from './utils'
  import { getVariants } from './variants'
-@@ -16,6 +15,7 @@
+@@ -16,7 +15,10 @@ export class UnistylesShadowRegistry {
      // END MOCKS
-
+ 
      private scopedTheme: UnistylesTheme | undefined = undefined
 +    private scopedThemes = new Set<UnistylesTheme>()
      private disposeMap = new Map<string, VoidFunction>()
-
++    private stylesheetIds = new WeakMap<object, number>()
++    private stylesheetCount = 0
+ 
      constructor(private services: UnistylesServices) {}
-@@ -82,15 +82,18 @@
+ 
+@@ -28,6 +30,34 @@ export class UnistylesShadowRegistry {
+         this.services.registry.connect(ref, hash)
+     }
+ 
++    // Vorteo: two styles can hold equal values under one theme and different values under the next, so
++    // a themed class belongs to one source. Stylesheets have no name of their own, so they are numbered.
++    private getSource = (unistyles: Array<UnistylesValues>) => {
++        const sources = unistyles.map((unistyle) => {
++            const secrets = extractSecrets(unistyle)
++
++            if (!secrets?.__uni__stylesheet) {
++                return secrets ? null : unistyle
++            }
++
++            const { __uni__key, __uni__stylesheet, __uni__args, __stylesheetVariants } = secrets
++
++            if (!this.stylesheetIds.has(__uni__stylesheet)) {
++                this.stylesheetCount += 1
++                this.stylesheetIds.set(__uni__stylesheet, this.stylesheetCount)
++            }
++
++            return [this.stylesheetIds.get(__uni__stylesheet), __uni__key, __uni__args, __stylesheetVariants]
++        })
++
++        try {
++            return JSON.stringify([this.scopedTheme, sources])
++        } catch {
++            // A style argument can refer to itself; its class is then named by values alone.
++            return undefined
++        }
++    }
++
+     addStyles = (unistyles: Array<UnistylesValues>, forChild?: boolean) => {
+         const [firstStyle] = unistyles
+ 
+@@ -78,19 +108,26 @@ export class UnistylesShadowRegistry {
+         // Copy scoped theme to not use referenced value
+         const scopedTheme = this.scopedTheme
+         const parsedStyles = getParsedStyles()
+-        const { hash, existingHash } = this.services.registry.add(parsedStyles, forChild)
++        const dependencies = extractUnistyleDependencies(parsedStyles)
++        const { hash, existingHash } = this.services.registry.add(
++            parsedStyles,
++            forChild,
++            dependencies.length ? this.getSource(unistyles) : undefined,
++        )
          const injectedClassNames = parsedStyles?._web?._classNames ?? []
          const injectedClassName = Array.isArray(injectedClassNames) ? injectedClassNames.join(' ') : injectedClassNames
-         const dependencies = extractUnistyleDependencies(parsedStyles)
+-        const dependencies = extractUnistyleDependencies(parsedStyles)
 -        const filteredDependencies = this.services.state.CSSVars
 -            ? dependencies.filter((dependency) => dependency !== UnistyleDependency.Theme)
 -            : dependencies
 +        // Numeric theme tokens are not CSS variables. Keep theme subscriptions so
 +        // existing rules update without remounting stateful React screens.
 +        const filteredDependencies = dependencies
-
+ 
          if (!existingHash) {
              this.disposeMap.set(
                  hash,
@@ -366,30 +431,30 @@ diff --git a/node_modules/react-native-unistyles/src/web/shadowRegistry.ts b/nod
                  }),
              )
          }
-@@ -102,22 +105,31 @@
-
+@@ -102,22 +139,31 @@ export class UnistylesShadowRegistry {
+ 
      setScopedTheme = (theme?: UnistylesTheme) => {
          this.scopedTheme = theme
 +        if (theme !== undefined) {
 +            this.scopedThemes.add(theme)
 +        }
      }
-
+ 
      getScopedTheme = () => this.scopedTheme
-
+ 
 +    hasScopedTheme = (theme: UnistylesTheme) => this.scopedTheme === theme || this.scopedThemes.has(theme)
 +
      remove = (ref: any, hash?: string) => {
          if (isServer() || !(ref instanceof HTMLElement) || !hash) {
              return
          }
-
+ 
 +        const dispose = this.disposeMap.get(hash)
          this.services.registry.remove(ref, hash).then((removed) => {
              if (!removed) {
                  return
              }
-
+ 
 -            this.disposeMap.get(hash)?.()
 -            this.disposeMap.delete(hash)
 +            dispose?.()
@@ -399,29 +464,76 @@ diff --git a/node_modules/react-native-unistyles/src/web/shadowRegistry.ts b/nod
 +            }
          })
      }
-
+ 
 diff --git a/node_modules/react-native-unistyles/lib/module/web/shadowRegistry.js b/node_modules/react-native-unistyles/lib/module/web/shadowRegistry.js
+index 6d34952..935cd8e 100644
 --- a/node_modules/react-native-unistyles/lib/module/web/shadowRegistry.js
 +++ b/node_modules/react-native-unistyles/lib/module/web/shadowRegistry.js
 @@ -1,6 +1,5 @@
  "use strict";
-
+ 
 -import { UnistyleDependency } from '../specs/NativePlatform/NativePlatform.nitro';
  import { deepMergeObjects } from '../utils';
  import { extractSecrets, extractUnistyleDependencies, isGeneratedUnistyle, isServer } from './utils';
  import { getVariants } from './variants';
-@@ -14,6 +13,7 @@
+@@ -14,7 +13,10 @@ export class UnistylesShadowRegistry {
    // END MOCKS
-
+ 
    scopedTheme = undefined;
 +  scopedThemes = new Set();
    disposeMap = new Map();
++  stylesheetIds = new WeakMap();
++  stylesheetCount = 0;
    constructor(services) {
      this.services = services;
-@@ -78,10 +78,14 @@
+   }
+@@ -24,6 +26,33 @@ export class UnistylesShadowRegistry {
+     }
+     this.services.registry.connect(ref, hash);
+   };
++  // Vorteo: two styles can hold equal values under one theme and different values under the next, so
++  // a themed class belongs to one source. Stylesheets have no name of their own, so they are numbered.
++  getSource = unistyles => {
++    const sources = unistyles.map(unistyle => {
++      const secrets = extractSecrets(unistyle);
++      if (!secrets?.__uni__stylesheet) {
++        return secrets ? null : unistyle;
++      }
++      const {
++        __uni__key,
++        __uni__stylesheet,
++        __uni__args,
++        __stylesheetVariants
++      } = secrets;
++      if (!this.stylesheetIds.has(__uni__stylesheet)) {
++        this.stylesheetCount += 1;
++        this.stylesheetIds.set(__uni__stylesheet, this.stylesheetCount);
++      }
++      return [this.stylesheetIds.get(__uni__stylesheet), __uni__key, __uni__args, __stylesheetVariants];
++    });
++    try {
++      return JSON.stringify([this.scopedTheme, sources]);
++    } catch {
++      // A style argument can refer to itself; its class is then named by values alone.
++      return undefined;
++    }
++  };
+   addStyles = (unistyles, forChild) => {
+     const [firstStyle] = unistyles;
+ 
+@@ -71,17 +100,21 @@ export class UnistylesShadowRegistry {
+     // Copy scoped theme to not use referenced value
+     const scopedTheme = this.scopedTheme;
+     const parsedStyles = getParsedStyles();
++    const dependencies = extractUnistyleDependencies(parsedStyles);
+     const {
+       hash,
+       existingHash
+-    } = this.services.registry.add(parsedStyles, forChild);
++    } = this.services.registry.add(parsedStyles, forChild, dependencies.length ? this.getSource(unistyles) : undefined);
      const injectedClassNames = parsedStyles?._web?._classNames ?? [];
      const injectedClassName = Array.isArray(injectedClassNames) ? injectedClassNames.join(' ') : injectedClassNames;
-     const dependencies = extractUnistyleDependencies(parsedStyles);
+-    const dependencies = extractUnistyleDependencies(parsedStyles);
 -    const filteredDependencies = this.services.state.CSSVars ? dependencies.filter(dependency => dependency !== UnistyleDependency.Theme) : dependencies;
 +    // Numeric theme tokens need rule updates even when colors use CSS variables.
 +    const filteredDependencies = dependencies;
@@ -435,7 +547,7 @@ diff --git a/node_modules/react-native-unistyles/lib/module/web/shadowRegistry.j
        }));
      }
      const hashClassname = forChild ? hash.replace(' > *', '') : hash;
-@@ -93,18 +97,26 @@
+@@ -93,18 +126,26 @@ export class UnistylesShadowRegistry {
    };
    setScopedTheme = theme => {
      this.scopedTheme = theme;
@@ -465,9 +577,10 @@ diff --git a/node_modules/react-native-unistyles/lib/module/web/shadowRegistry.j
    };
    flush = () => {};
 diff --git a/node_modules/react-native-unistyles/lib/commonjs/web/shadowRegistry.js b/node_modules/react-native-unistyles/lib/commonjs/web/shadowRegistry.js
+index cbb0e1c..84d1480 100644
 --- a/node_modules/react-native-unistyles/lib/commonjs/web/shadowRegistry.js
 +++ b/node_modules/react-native-unistyles/lib/commonjs/web/shadowRegistry.js
-@@ -4,7 +4,6 @@
+@@ -4,7 +4,6 @@ Object.defineProperty(exports, "__esModule", {
    value: true
  });
  exports.UnistylesShadowRegistry = void 0;
@@ -475,18 +588,64 @@ diff --git a/node_modules/react-native-unistyles/lib/commonjs/web/shadowRegistry
  var _utils = require("../utils");
  var _utils2 = require("./utils");
  var _variants = require("./variants");
-@@ -18,6 +17,7 @@
+@@ -18,7 +17,10 @@ class UnistylesShadowRegistry {
    // END MOCKS
-
+ 
    scopedTheme = undefined;
 +  scopedThemes = new Set();
    disposeMap = new Map();
++  stylesheetIds = new WeakMap();
++  stylesheetCount = 0;
    constructor(services) {
      this.services = services;
-@@ -82,10 +82,14 @@
+   }
+@@ -28,6 +30,33 @@ class UnistylesShadowRegistry {
+     }
+     this.services.registry.connect(ref, hash);
+   };
++  // Vorteo: two styles can hold equal values under one theme and different values under the next, so
++  // a themed class belongs to one source. Stylesheets have no name of their own, so they are numbered.
++  getSource = unistyles => {
++    const sources = unistyles.map(unistyle => {
++      const secrets = (0, _utils2.extractSecrets)(unistyle);
++      if (!secrets?.__uni__stylesheet) {
++        return secrets ? null : unistyle;
++      }
++      const {
++        __uni__key,
++        __uni__stylesheet,
++        __uni__args,
++        __stylesheetVariants
++      } = secrets;
++      if (!this.stylesheetIds.has(__uni__stylesheet)) {
++        this.stylesheetCount += 1;
++        this.stylesheetIds.set(__uni__stylesheet, this.stylesheetCount);
++      }
++      return [this.stylesheetIds.get(__uni__stylesheet), __uni__key, __uni__args, __stylesheetVariants];
++    });
++    try {
++      return JSON.stringify([this.scopedTheme, sources]);
++    } catch {
++      // A style argument can refer to itself; its class is then named by values alone.
++      return undefined;
++    }
++  };
+   addStyles = (unistyles, forChild) => {
+     const [firstStyle] = unistyles;
+ 
+@@ -75,17 +104,21 @@ class UnistylesShadowRegistry {
+     // Copy scoped theme to not use referenced value
+     const scopedTheme = this.scopedTheme;
+     const parsedStyles = getParsedStyles();
++    const dependencies = (0, _utils2.extractUnistyleDependencies)(parsedStyles);
+     const {
+       hash,
+       existingHash
+-    } = this.services.registry.add(parsedStyles, forChild);
++    } = this.services.registry.add(parsedStyles, forChild, dependencies.length ? this.getSource(unistyles) : undefined);
      const injectedClassNames = parsedStyles?._web?._classNames ?? [];
      const injectedClassName = Array.isArray(injectedClassNames) ? injectedClassNames.join(' ') : injectedClassNames;
-     const dependencies = (0, _utils2.extractUnistyleDependencies)(parsedStyles);
+-    const dependencies = (0, _utils2.extractUnistyleDependencies)(parsedStyles);
 -    const filteredDependencies = this.services.state.CSSVars ? dependencies.filter(dependency => dependency !== _NativePlatform.UnistyleDependency.Theme) : dependencies;
 +    // Numeric theme tokens need rule updates even when colors use CSS variables.
 +    const filteredDependencies = dependencies;
@@ -500,7 +659,7 @@ diff --git a/node_modules/react-native-unistyles/lib/commonjs/web/shadowRegistry
        }));
      }
      const hashClassname = forChild ? hash.replace(' > *', '') : hash;
-@@ -97,18 +101,26 @@
+@@ -97,18 +130,26 @@ class UnistylesShadowRegistry {
    };
    setScopedTheme = theme => {
      this.scopedTheme = theme;
@@ -2410,3 +2569,58 @@ diff --git a/node_modules/react-native-unistyles/src/web/runtime.ts b/node_modul
      }
 
      getTheme = (themeName = this.themeName, CSSVars = false) => {
+diff --git a/node_modules/react-native-unistyles/lib/commonjs/utils.js b/node_modules/react-native-unistyles/lib/commonjs/utils.js
+index 2add1a7..40c4cb0 100644
+--- a/node_modules/react-native-unistyles/lib/commonjs/utils.js
++++ b/node_modules/react-native-unistyles/lib/commonjs/utils.js
+@@ -12,6 +12,13 @@ const deepMergeObjects = (...sources) => {
+     Object.keys(source).forEach(key => {
+       const sourceValue = source[key];
+       const targetValue = target[key];
++
++      // Two dependency lists merged by index stop being a list, so the element never updates.
++      if (key === 'uni__dependencies' && Array.isArray(sourceValue) && Array.isArray(targetValue)) {
++        // @ts-expect-error - can't assign to generic
++        target[key] = Array.from(new Set([...targetValue, ...sourceValue]));
++        return;
++      }
+       if (Object(sourceValue) === sourceValue && Object(targetValue) === targetValue) {
+         // @ts-expect-error - can't assign to generic
+         target[key] = deepMergeObjects(targetValue, sourceValue);
+diff --git a/node_modules/react-native-unistyles/lib/module/utils.js b/node_modules/react-native-unistyles/lib/module/utils.js
+index 3897356..0098b26 100644
+--- a/node_modules/react-native-unistyles/lib/module/utils.js
++++ b/node_modules/react-native-unistyles/lib/module/utils.js
+@@ -7,6 +7,13 @@ export const deepMergeObjects = (...sources) => {
+     Object.keys(source).forEach(key => {
+       const sourceValue = source[key];
+       const targetValue = target[key];
++
++      // Two dependency lists merged by index stop being a list, so the element never updates.
++      if (key === 'uni__dependencies' && Array.isArray(sourceValue) && Array.isArray(targetValue)) {
++        // @ts-expect-error - can't assign to generic
++        target[key] = Array.from(new Set([...targetValue, ...sourceValue]));
++        return;
++      }
+       if (Object(sourceValue) === sourceValue && Object(targetValue) === targetValue) {
+         // @ts-expect-error - can't assign to generic
+         target[key] = deepMergeObjects(targetValue, sourceValue);
+diff --git a/node_modules/react-native-unistyles/src/utils.ts b/node_modules/react-native-unistyles/src/utils.ts
+index 3e2b45b..b744474 100644
+--- a/node_modules/react-native-unistyles/src/utils.ts
++++ b/node_modules/react-native-unistyles/src/utils.ts
+@@ -8,6 +8,14 @@ export const deepMergeObjects = <T extends Record<PropertyKey, any>>(...sources:
+             const sourceValue = source[key]
+             const targetValue = target[key]
+ 
++            // Two dependency lists merged by index stop being a list, so the element never updates.
++            if (key === 'uni__dependencies' && Array.isArray(sourceValue) && Array.isArray(targetValue)) {
++                // @ts-expect-error - can't assign to generic
++                target[key] = Array.from(new Set([...targetValue, ...sourceValue]))
++
++                return
++            }
++
+             if (Object(sourceValue) === sourceValue && Object(targetValue) === targetValue) {
+                 // @ts-expect-error - can't assign to generic
+                 target[key] = deepMergeObjects(targetValue, sourceValue)

@@ -1,5 +1,11 @@
-import { NodePowerSchema } from "@getpaseo/protocol/nodes";
-import { HOST_NODE_RELEASE, pinnedUpdate } from "./host-release.js";
+import { NodePowerSchema, ShellStartSchema } from "@getpaseo/protocol/nodes";
+import {
+  HOST_NODE_RELEASE,
+  describeHostUpdate,
+  isDeferredUpdate,
+  planHostUpdate,
+  type HostUpdateRecord,
+} from "./host-release.js";
 import { randomBytes } from "node:crypto";
 import { access, readFile } from "node:fs/promises";
 import path from "node:path";
@@ -41,6 +47,8 @@ interface StoredNodeRecord {
   lastStatus?: NodeWireStatus;
   lastSeenAt?: string | null;
   lastError?: string | null;
+  /** Kept across restarts, so a Host update does not start the wait over. */
+  hostUpdate?: HostUpdateRecord;
 }
 
 function buildStatusOptionalFields(st: NodeWireStatus): Partial<NodeSummary> {
@@ -51,6 +59,8 @@ function buildStatusOptionalFields(st: NodeWireStatus): Partial<NodeSummary> {
   if (st.updateState) fields.updateState = st.updateState;
   if (st.updateError) fields.updateError = st.updateError;
   if (st.tailscaleKey?.warning) fields.tailscaleWarning = st.tailscaleKey.warning;
+  const shellStart = ShellStartSchema.safeParse(st.shellStart);
+  if (shellStart.success) fields.shellStart = shellStart.data;
   if (st.desktop) fields.desktop = st.desktop;
   return fields;
 }
@@ -67,6 +77,8 @@ function buildOptionalNodeFields(
   if (allowedRoots) extra.allowedRoots = allowedRoots;
   if (defaultRoot) extra.defaultRoot = defaultRoot;
   if (auditHeadId) extra.auditHeadId = auditHeadId;
+  const hostUpdate = st ? describeHostUpdate(st, rec.hostUpdate) : undefined;
+  if (hostUpdate) extra.hostUpdate = hostUpdate;
   return extra;
 }
 
@@ -141,7 +153,7 @@ export class ExecutionNodeRegistry {
   private heartbeatIntervalMs = DEFAULT_HEARTBEAT_INTERVAL_MS;
   private readonly heartbeatNodes = new Map<string, HeartbeatNodeState>();
   private closed = false;
-  private readonly nextPinCheck = new Map<string, number>();
+  private readonly updateRequests = new Set<string>();
 
   constructor(
     private readonly paseoHome: string,
@@ -560,18 +572,46 @@ export class ExecutionNodeRegistry {
   }
 
   // A failed release check must not mark a healthy Node offline or stall
-  // other heartbeats. Keep its cooldown independent of manual refreshes.
-  private followHostRelease(rec: StoredNodeRecord, status: NodeWireStatus): void {
-    if (this.closed || this.records.get(rec.nodeId) !== rec || status.nodeId !== rec.nodeId) return;
-    const request = pinnedUpdate(status, HOST_NODE_RELEASE);
-    if (!request || Date.now() < (this.nextPinCheck.get(rec.nodeId) ?? 0)) return;
-    this.nextPinCheck.set(rec.nodeId, Date.now() + 15 * 60_000);
-    void this.client.requestUpdate(this.targetFor(rec), request).catch((error: unknown) => {
-      this.logger?.warn(
-        { nodeId: rec.nodeId, tag: request.tag, error },
-        "Node release check deferred",
-      );
-    });
+  // other heartbeats. Returns whether what this Host remembers changed.
+  private followHostRelease(rec: StoredNodeRecord, status: NodeWireStatus): boolean {
+    if (this.closed || this.records.get(rec.nodeId) !== rec || status.nodeId !== rec.nodeId)
+      return false;
+    if (this.updateRequests.has(rec.nodeId)) return false;
+    const { record, request } = planHostUpdate(
+      status,
+      HOST_NODE_RELEASE,
+      rec.hostUpdate,
+      Date.now(),
+    );
+    const changed = record?.version !== rec.hostUpdate?.version || request !== null;
+    rec.hostUpdate = record;
+    if (record && request) void this.askForHostUpdate(rec, record, request);
+    return changed;
+  }
+
+  private async askForHostUpdate(
+    rec: StoredNodeRecord,
+    record: HostUpdateRecord,
+    request: NonNullable<ReturnType<typeof planHostUpdate>["request"]>,
+  ): Promise<void> {
+    this.updateRequests.add(rec.nodeId);
+    const before = record.error;
+    try {
+      await this.client.requestUpdate(this.targetFor(rec), request);
+      delete record.error;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (isDeferredUpdate(message)) {
+        delete record.error;
+        // Asking a Node that turned out to be busy is not a failed attempt.
+        if (!request.dryRun && !request.drainSeconds) record.attempts -= 1;
+      } else record.error = message;
+      this.logger?.warn({ nodeId: rec.nodeId, tag: request.tag, error }, "Node update deferred");
+    } finally {
+      this.updateRequests.delete(rec.nodeId);
+    }
+    if (!this.closed && record.error !== before && this.records.get(rec.nodeId) === rec)
+      await this.save().catch(() => undefined);
   }
 
   /**
@@ -594,6 +634,7 @@ export class ExecutionNodeRegistry {
     const prevError = rec.lastError ?? null;
     const prevProfile = rec.profile;
     const prevDefaultRoot = rec.defaultRoot;
+    let updateChanged = false;
     try {
       const status = await this.client.getStatus(this.targetFor(rec));
       rec.lastStatus = status;
@@ -604,7 +645,7 @@ export class ExecutionNodeRegistry {
       rec.lastError = null;
       state.failures = 0;
       state.nextAttemptAt = 0;
-      this.followHostRelease(rec, status);
+      updateChanged = this.followHostRelease(rec, status);
       const cachedHead = this.witness.getCachedHead(rec.nodeId, rec.fingerprint);
       if (status.auditHeadSeq > cachedHead.seq && !state.auditSyncInFlight) {
         state.auditSyncInFlight = true;
@@ -635,7 +676,10 @@ export class ExecutionNodeRegistry {
       );
     }
     return (
-      prevError !== nextError || prevProfile !== rec.profile || prevDefaultRoot !== rec.defaultRoot
+      updateChanged ||
+      prevError !== nextError ||
+      prevProfile !== rec.profile ||
+      prevDefaultRoot !== rec.defaultRoot
     );
   }
 

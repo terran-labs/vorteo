@@ -1,4 +1,5 @@
 import { SidebarBuildQueuePageRow } from "@/build-queue/sidebar-row";
+import { SidebarGraphsPageRow } from "@/graph-flows/sidebar-row";
 import { useOpenNewWorkspace } from "@/hooks/use-open-new-workspace";
 import { useLayoutSetting } from "@/layout-settings/use-layout-setting";
 import { resolveHomeLinksParts } from "@/components/sidebar/home-links";
@@ -107,6 +108,7 @@ export function SidebarNavRows({ style, onBeforeNavigate }: SidebarNavRowsProps)
   ) : (
     <SidebarPageGrid>
       {pageLinks}
+      <SidebarGraphsPageRow onBeforeNavigate={onBeforeNavigate} />
       <SidebarBuildQueuePageRow onBeforeNavigate={onBeforeNavigate} />
       <SidebarAllFactoriesPageRow onBeforeNavigate={onBeforeNavigate} />
     </SidebarPageGrid>

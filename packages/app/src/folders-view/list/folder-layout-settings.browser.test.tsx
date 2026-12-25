@@ -240,6 +240,8 @@ function mountSidebar(
 
 function drawnThreads(container: HTMLDivElement): string[] {
   return [...container.querySelectorAll('[role="button"][data-testid]')].flatMap((element) => {
+    // A pointer resting on the folder opens its hover preview, which draws the same rows again.
+    if (element.closest('[data-testid^="folder-row-preview-"]')) return [];
     const id = /^sidebar-workspace-thread-([a-z]+)$/.exec(element.getAttribute("data-testid")!);
     return id ? [id[1]!] : [];
   });

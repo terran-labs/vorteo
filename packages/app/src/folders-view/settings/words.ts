@@ -1,4 +1,5 @@
 export const FOLDER_SETTINGS_LABEL = "Folder settings";
+export const FOLDER_SETTINGS_MACHINE = "Machine";
 export const FOLDER_SETTINGS_DIRECTORY = "{path} on {host}";
 export const FOLDER_SETTINGS_OWNED =
   "These settings belong to the folder's directory. The same settings show under Projects.";

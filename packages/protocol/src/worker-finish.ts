@@ -29,8 +29,13 @@ export interface WorkerFinishFacts {
   lastError?: string | null;
   /** Provider permission prompts and retained async questions waiting for an answer. */
   pendingPermissionCount: number;
-  /** The question box: open owner questions need the owner; answered ones wait to be delivered. */
-  questions?: readonly Pick<AgentQuestion, "status" | "answerDeliveredAt" | "audience">[] | null;
+  /**
+   * The question box: open owner questions need the owner unless postponed; answered ones
+   * wait to be delivered.
+   */
+  questions?:
+    | readonly Pick<AgentQuestion, "status" | "answerDeliveredAt" | "audience" | "postponedAt">[]
+    | null;
   /** Open questions under quiet supervisor review; the supervisor's reply or promotion will wake the thread. */
   triageQuestions?: readonly Pick<AgentQuestion, "status">[] | null;
   /** Checklist items: a blocked or review item waits on something that will wake the thread. */
@@ -40,11 +45,16 @@ export interface WorkerFinishFacts {
   goalState?: AgentGoalState | null;
 }
 
+/** Open questions that ask for the owner now. One the owner postponed is open but not counted. */
 export function countOpenQuestions(
-  questions: readonly Pick<AgentQuestion, "status" | "audience">[] | null | undefined,
+  questions:
+    | readonly Pick<AgentQuestion, "status" | "audience" | "postponedAt">[]
+    | null
+    | undefined,
 ): number {
   return (questions ?? []).filter(
-    (question) => question.status === "open" && question.audience !== "supervisor",
+    (question) =>
+      question.status === "open" && question.audience !== "supervisor" && !question.postponedAt,
   ).length;
 }
 
@@ -60,12 +70,17 @@ export function hasRecordedWait(facts: WorkerFinishFacts): boolean {
     (facts.questions ?? []).some(
       (question) => question.status === "open" && question.audience === "supervisor",
     ) || (facts.triageQuestions ?? []).some((question) => question.status === "open");
+  // The owner's later answer wakes the thread, so a postponed question keeps it from being cleared.
+  const postponedQuestion = (facts.questions ?? []).some(
+    (question) => question.status === "open" && Boolean(question.postponedAt),
+  );
   const usageHeld = hasActiveUsageLimitHold(facts);
   const goal = facts.goalState?.goal?.status;
   return (
     waitingTask ||
     undeliveredAnswer ||
     supervisorQuestion ||
+    postponedQuestion ||
     usageHeld ||
     goal === "active" ||
     goal === "usageLimited"
@@ -113,4 +128,58 @@ export function workerHold(facts: WorkerFinishFacts): WorkerHold | null {
     recordedWait: hasRecordedWait(facts),
     usageLimitHeld: hasActiveUsageLimitHold(facts),
   });
+}
+
+/**
+ * Why the thread that started a sub-thread cannot act on its result, most decisive first:
+ * - `gone`: its own Host has no record of it.
+ * - `archived`: the Host drops a stop notice addressed to an archived thread.
+ * - `held`: an imported thread still held refuses messages from other threads.
+ * - `out_of_usage`: waiting on a usage limit or paused with its team.
+ * - `provider_unavailable`: its provider is turned off or missing, so it cannot start a turn.
+ * - `failed`: its last turn failed and nothing has run since.
+ */
+export type StarterUnableReason =
+  | "gone"
+  | "archived"
+  | "held"
+  | "out_of_usage"
+  | "provider_unavailable"
+  | "failed";
+
+/** What a starter's own snapshot says about it; an agent snapshot satisfies this as it is. */
+export interface StarterFacts {
+  status: AgentLifecycleStatus;
+  archivedAt?: string | null;
+  lastError?: string | null;
+  importHold?: { liftedAt?: string | null } | null;
+  usageLimitHold?: Pick<UsageLimitHold, "releasedAt" | "optOut" | "gaveUp"> | null;
+  quotaPausedAt?: string | null;
+  providerUnavailable?: boolean | null;
+}
+
+/** Says a starter has no record on its own Host. See `starterUnableToAct`. */
+export const STARTER_HAS_NO_RECORD = "no_record";
+
+/**
+ * The one rule for "this sub-thread's starter cannot act on its result", read the same way
+ * wherever a list shows a stopped sub-thread. Null means nothing known stops the starter; it
+ * does not mean the starter has read the result (`stopSeenByParentAt` says that).
+ *
+ * Pass null or undefined when the starter is simply not at hand: it lives on another Host, or
+ * the list is still loading. That says nothing, so no reason is returned. Pass
+ * `STARTER_HAS_NO_RECORD` only when the starter belongs to this Host and the list of this Host's
+ * threads is complete; only then is it gone.
+ */
+export function starterUnableToAct(
+  starter: StarterFacts | typeof STARTER_HAS_NO_RECORD | null | undefined,
+): StarterUnableReason | null {
+  if (!starter) return null;
+  if (starter === STARTER_HAS_NO_RECORD) return "gone";
+  if (starter.archivedAt) return "archived";
+  if (starter.importHold && !starter.importHold.liftedAt) return "held";
+  if (hasActiveUsageLimitHold(starter)) return "out_of_usage";
+  if (starter.providerUnavailable) return "provider_unavailable";
+  if (starter.status === "error" || starter.lastError) return "failed";
+  return null;
 }

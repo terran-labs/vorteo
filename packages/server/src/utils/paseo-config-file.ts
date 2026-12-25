@@ -21,6 +21,12 @@ export {
 } from "@getpaseo/protocol/paseo-config-schema";
 
 export const PASEO_CONFIG_FILE_NAME = "paseo.json";
+// Vorteo's name for the same file. A directory's vorteo.json is used whole when it exists,
+// otherwise its paseo.json, so a repository shared with Paseo users keeps working. The two are
+// never merged, and a new file is created under the first name.
+export const VORTEO_CONFIG_FILE_NAME = "vorteo.json";
+/** In order of preference. */
+export const PASEO_CONFIG_FILE_NAMES = [VORTEO_CONFIG_FILE_NAME, PASEO_CONFIG_FILE_NAME] as const;
 // Configuration is deliberately small. Bound both IO and main-thread JSON/schema work.
 export const MAX_PASEO_CONFIG_BYTES = 256 * 1024;
 
@@ -39,8 +45,54 @@ export interface WritePaseoConfigForEditInput {
   expectedRevision: PaseoConfigRevision | null;
 }
 
+interface ConfigFile {
+  path: string;
+  name: string;
+  stats: Stats | null;
+}
+
+/**
+ * The one place that decides which file is in use: the first name that exists, or the first
+ * name with no stats when none does. Every reader and writer resolves through here or its
+ * synchronous twin below.
+ */
+async function locate(root: string, names: readonly string[]): Promise<ConfigFile> {
+  for (const name of names) {
+    const path = join(root, name);
+    try {
+      return { path, name, stats: await stat(path) };
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+  }
+  return { path: join(root, names[0]), name: names[0], stats: null };
+}
+
+function locateSync(root: string, names: readonly string[]): string {
+  return join(root, names.find((name) => existsSync(join(root, name))) ?? names[0]);
+}
+
 export function resolvePaseoConfigPath(repoRoot: string): string {
-  return join(repoRoot, PASEO_CONFIG_FILE_NAME);
+  return locateSync(repoRoot, PASEO_CONFIG_FILE_NAMES);
+}
+
+/** The name of the file in use in this directory, or the name a first save would create. */
+export async function resolvePaseoConfigFileName(repoRoot: string): Promise<string> {
+  return (await locate(repoRoot, PASEO_CONFIG_FILE_NAMES)).name;
+}
+
+export async function hasPaseoConfigFile(directory: string): Promise<boolean> {
+  return (await locate(directory, PASEO_CONFIG_FILE_NAMES)).stats !== null;
+}
+
+/** Carries the file that could not be read, so a failure never names the other one. */
+class ConfigFileError extends Error {
+  constructor(
+    readonly configPath: string,
+    readonly original: unknown,
+  ) {
+    super(original instanceof Error ? original.message : String(original));
+  }
 }
 
 function revision(stats: Stats): PaseoConfigRevision {
@@ -58,15 +110,21 @@ export function readPaseoConfigJson(repoRoot: string): unknown {
 // Untracked, machine-local overrides for script entries. Tools such as the preview helper write
 // here so launching a service never dirties the committed paseo.json of a shared checkout.
 export const PASEO_LOCAL_CONFIG_FILE_NAME = "paseo.local.json";
+export const VORTEO_LOCAL_CONFIG_FILE_NAME = "vorteo.local.json";
+const LOCAL_CONFIG_FILE_NAMES = [
+  VORTEO_LOCAL_CONFIG_FILE_NAME,
+  PASEO_LOCAL_CONFIG_FILE_NAME,
+] as const;
 
 /**
- * The configuration the daemon runs: paseo.json with each `scripts` entry of paseo.local.json
- * merged over the same-named committed entry. Only scripts are overridable. Editing reads and
- * writes paseo.json alone so local overrides are never baked into the committed file.
+ * The configuration the daemon runs: the config file in use with each `scripts` entry of the
+ * local file in use (vorteo.local.json, else paseo.local.json) merged over the same-named
+ * committed entry. Only scripts are overridable. Editing reads and writes the committed file
+ * alone so local overrides are never baked into it.
  */
 export function readEffectivePaseoConfigJson(repoRoot: string): unknown {
   const base = readPaseoConfigJson(repoRoot);
-  const localPath = join(repoRoot, PASEO_LOCAL_CONFIG_FILE_NAME);
+  const localPath = locateSync(repoRoot, LOCAL_CONFIG_FILE_NAMES);
   if (!existsSync(localPath)) {
     return base;
   }
@@ -90,23 +148,14 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-async function inspect(repoRoot: string): Promise<Stats | null> {
-  try {
-    return await stat(resolvePaseoConfigPath(repoRoot));
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
-    throw error;
-  }
-}
-
 export async function statPaseoConfigPath(repoRoot: string): Promise<PaseoConfigRevision | null> {
-  const stats = await inspect(repoRoot);
+  const { stats } = await locate(repoRoot, PASEO_CONFIG_FILE_NAMES);
   return stats ? revision(stats) : null;
 }
 
-function admit(stats: Stats): void {
+function admit(stats: Stats, name: string): void {
   if (!stats.isFile() || stats.size > MAX_PASEO_CONFIG_BYTES) {
-    throw new Error(`paseo.json must be a regular file of at most ${MAX_PASEO_CONFIG_BYTES} bytes`);
+    throw new Error(`${name} must be a regular file of at most ${MAX_PASEO_CONFIG_BYTES} bytes`);
   }
 }
 
@@ -153,6 +202,7 @@ async function validateConfig(json: unknown): Promise<{
 
 interface Snapshot {
   fingerprint: string;
+  configPath: string;
   edit: ReadPaseoConfigForEditResult;
   runtime: ReadPaseoConfigResult;
 }
@@ -223,22 +273,29 @@ class ProjectConfigOwner {
   }
 
   private async load(root: string): Promise<Snapshot> {
-    const stats = await inspect(root);
-    if (stats) admit(stats);
-    const key = fingerprint(stats);
+    const file = await locate(root, PASEO_CONFIG_FILE_NAMES);
+    try {
+      return await this.loadFile(root, file);
+    } catch (error) {
+      throw new ConfigFileError(file.path, error);
+    }
+  }
+
+  private async loadFile(root: string, file: ConfigFile): Promise<Snapshot> {
+    const { path: configPath, name, stats } = file;
+    if (stats) admit(stats, name);
+    // The name is part of the key: a vorteo.json appearing beside paseo.json changes the answer.
+    const key = `${name}:${fingerprint(stats)}`;
     const cached = this.snapshots.get(root);
     if (cached?.fingerprint === key) return this.remember(root, cached);
     let json: unknown = null;
     if (stats) {
       // O_NONBLOCK prevents a regular-file -> FIFO replacement between stat and open
       // from waiting for a writer. Check the opened descriptor again before any read.
-      const handle = await open(
-        resolvePaseoConfigPath(root),
-        constants.O_RDONLY | constants.O_NONBLOCK,
-      );
+      const handle = await open(configPath, constants.O_RDONLY | constants.O_NONBLOCK);
       try {
         const openedStats = await handle.stat();
-        admit(openedStats);
+        admit(openedStats, name);
         const bytes = Buffer.alloc(MAX_PASEO_CONFIG_BYTES + 1);
         let length = 0;
         while (length < bytes.length) {
@@ -246,22 +303,23 @@ class ProjectConfigOwner {
           if (bytesRead === 0) break;
           length += bytesRead;
         }
-        if (length > MAX_PASEO_CONFIG_BYTES) throw new Error("paseo.json exceeds byte limit");
+        if (length > MAX_PASEO_CONFIG_BYTES) throw new Error(`${name} exceeds byte limit`);
         // Never publish bytes under a revision that did not describe the opened file.
         if (fingerprint(await handle.stat()) !== fingerprint(openedStats)) {
-          throw new Error("paseo.json changed while reading; retry the operation");
+          throw new Error(`${name} changed while reading; retry the operation`);
         }
         try {
           json = JSON.parse(bytes.toString("utf8", 0, length));
         } catch (error) {
           return this.remember(root, {
             fingerprint: key,
+            configPath,
             edit: { ok: false, error: { code: "invalid_project_config" } },
-            runtime: { ok: false, configPath: resolvePaseoConfigPath(root), error },
+            runtime: { ok: false, configPath, error },
           });
         }
-        if (fingerprint(openedStats) !== key) {
-          throw new Error("paseo.json was replaced while reading; retry the operation");
+        if (fingerprint(openedStats) !== fingerprint(stats)) {
+          throw new Error(`${name} was replaced while reading; retry the operation`);
         }
       } finally {
         await handle.close();
@@ -277,6 +335,7 @@ class ProjectConfigOwner {
     }
     return this.remember(root, {
       fingerprint: key,
+      configPath,
       edit,
       runtime: { ok: true, config: validated?.runtime ?? null },
     });
@@ -295,15 +354,19 @@ class ProjectConfigOwner {
       try {
         await writeFile(tempPath, content, { flag: "wx" });
         const savedRevision = revision(await stat(tempPath));
-        const currentStats = await inspect(root);
-        if (currentStats) admit(currentStats);
+        // Save to the file in use; with neither present this creates vorteo.json. An existing
+        // paseo.json is never renamed, and a vorteo.json that appeared since the read fails
+        // the revision check below.
+        const file = await locate(root, PASEO_CONFIG_FILE_NAMES);
+        const { path: configPath, stats: currentStats } = file;
+        if (currentStats) admit(currentStats, file.name);
         const currentRevision = currentStats ? revision(currentStats) : null;
         if (!paseoConfigRevisionsEqual(currentRevision, input.expectedRevision)) {
           return { ok: false, error: { code: "stale_project_config", currentRevision } };
         }
         // Serialized against daemon edits. External writers still have the existing
         // optimistic stat/rename race; revision tokens remain mtime + size.
-        await rename(tempPath, resolvePaseoConfigPath(root));
+        await rename(tempPath, configPath);
         this.snapshots.delete(root);
         return { ok: true, config: parsed.data, revision: savedRevision };
       } catch {
@@ -325,17 +388,17 @@ export function resolveProjectConfigRoot(
 }
 
 export async function readPaseoConfig(repoRoot: string): Promise<ReadPaseoConfigResult> {
+  // Named without touching the disk: a failed read may mean the directory is not answering.
+  let configPath = join(repoRoot, VORTEO_CONFIG_FILE_NAME);
   try {
-    const runtime = (await projectConfig.read(repoRoot)).runtime;
+    const snapshot = await projectConfig.read(repoRoot);
+    configPath = snapshot.configPath;
+    const runtime = snapshot.runtime;
     if (!runtime.ok) return runtime;
-    const localPath = join(repoRoot, PASEO_LOCAL_CONFIG_FILE_NAME);
-    const info = await stat(localPath).catch((error: NodeJS.ErrnoException) => {
-      if (error.code === "ENOENT") return null;
-      throw error;
-    });
-    if (!info) return runtime;
-    admit(info);
-    const local: unknown = JSON.parse(await readFile(localPath, "utf8"));
+    const localFile = await locate(repoRoot, LOCAL_CONFIG_FILE_NAMES);
+    if (!localFile.stats) return runtime;
+    admit(localFile.stats, localFile.name);
+    const local: unknown = JSON.parse(await readFile(localFile.path, "utf8"));
     if (!isRecord(local) || !isRecord(local.scripts)) return runtime;
     const scripts: Record<string, unknown> = { ...runtime.config?.scripts };
     for (const [name, override] of Object.entries(local.scripts)) {
@@ -345,7 +408,10 @@ export async function readPaseoConfig(repoRoot: string): Promise<ReadPaseoConfig
     }
     return { ok: true, config: PaseoConfigSchema.parse({ ...runtime.config, scripts }) };
   } catch (error) {
-    return { ok: false, configPath: resolvePaseoConfigPath(repoRoot), error };
+    if (error instanceof ConfigFileError) {
+      return { ok: false, configPath: error.configPath, error: error.original };
+    }
+    return { ok: false, configPath, error };
   }
 }
 

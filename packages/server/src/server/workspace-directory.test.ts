@@ -522,6 +522,12 @@ describe("WorkspaceDirectory", () => {
     workspace.hasFinishedTerminal(changedAt);
 
     await expect(workspace.workspaceStatus()).resolves.toBe("attention");
+    // It stays reported when something else decides the status.
+    workspace.hasWorkingTerminal(changedAt);
+    await expect(workspace.workspaceDescriptor()).resolves.toMatchObject({
+      status: "running",
+      terminalFinished: true,
+    });
   });
 
   test("idle terminal contributes nothing to workspace status", async () => {

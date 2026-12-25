@@ -16,6 +16,7 @@ export const SidebarFolderStateSchema = z.object({
   // one read by an older app, stay valid without a version step. Each uses the wire's own
   // schema, and a record that fails it is dropped alone instead of costing the whole cache.
   folderPlaces: wire.folderPlaces.catch(undefined).optional(),
+  folderPlacesByServer: wire.folderPlacesByServer.catch(undefined).optional(),
   startingPlaces: wire.startingPlaces.catch(undefined).optional(),
   folderForward: wire.folderForward.catch(undefined).optional(),
   // The folder sidebar's own tree, beside the scoped folders above.

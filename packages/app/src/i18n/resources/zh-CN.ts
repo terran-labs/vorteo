@@ -1,9 +1,15 @@
+import { flowBoard } from "./flow-board/zh-CN";
+import { flowChat } from "./flow-chat/zh-CN";
+import { graphFlows } from "./graph-flows/zh-CN";
 import { previewStatus } from "./preview-status";
 import { en, type TranslationResources } from "./en";
 import { pluginSettings } from "./plugin-settings";
 
 export const zhCN: TranslationResources = {
   previewStatus: previewStatus["zh-CN"],
+  flowBoard,
+  flowChat,
+  graphFlows,
   projectFactory: {
     ...en.projectFactory,
     releases: {
@@ -384,6 +390,20 @@ export const zhCN: TranslationResources = {
       title: "Mode",
       searchPlaceholder: "搜索 modes...",
       selectWithValue: "选择 Agent mode（{{value}}）",
+    },
+    deleteCheck: {
+      bypass: "运行命令时不询问，但遇到看起来有风险的删除仍会停下。",
+      label: "Bypass，不检查删除",
+      description: "运行所有命令都不询问，包括删除整个文件夹甚至主文件夹的命令。",
+      disconnected: "此主机未连接。请在连接后重试。",
+      confirm: {
+        title: "要关闭删除检查吗？",
+        risk: "此线程将不经询问运行所有命令，包括删除整个文件夹（包括主文件夹）的命令。被删除的内容可能无法恢复。",
+        questions: "问题、计划批准以及你设为始终询问的命令仍会交给你处理。",
+        scope: "只更改此线程。它启动的 Agent 使用普通的 Bypass。",
+        until: "在你更改此线程的模式、配置或提供商之前，检查会一直关闭，重启后也是如此。",
+        action: "关闭删除检查",
+      },
     },
     hints: {
       thinking: "Thinking mode",
@@ -1859,10 +1879,13 @@ export const zhCN: TranslationResources = {
   },
   sidebar: {
     factoryCard: en.sidebar.factoryCard,
+    questions: en.sidebar.questions,
     threadFamily: en.sidebar.threadFamily,
     statusGroupAccessibility: "{{label}} 分组",
     statusBucket: {
       unfinished: "未完成",
+      stalled: "停滞",
+      failedSeen: "失败，已告知",
       needsInput: "需要输入",
       failed: "失败",
       readyToReview: "待查看",
@@ -4056,13 +4079,13 @@ export const zhCN: TranslationResources = {
           "此项目用于改进此 Vorteo 安装。它基于构建此安装所用的检出代码，同时包含由守护进程管理的维护工作区，例如 Vorteo :: Mechanic。守护进程会重新创建并依赖它，因此无法移除或重命名。",
       },
       readFailures: {
-        invalidTitle: "无法解析 paseo.json",
+        invalidTitle: "无法解析 {{file}}",
         invalidDescription: "修复磁盘上的文件，然后重新加载。",
         missingTitle: "这个 Host 没有这个 Project",
         missingSingleHost: "所选 Host 没有这个 Project 的记录。",
-        transportTitle: "无法加载 paseo.json",
+        transportTitle: "无法加载 {{file}}",
         transportFallback: "Host 没有响应。",
-        failedTitle: "无法加载 paseo.json",
+        failedTitle: "无法加载 {{file}}",
         failedDescription: "重新加载以重试。",
       },
       worktree: {
@@ -4072,7 +4095,7 @@ export const zhCN: TranslationResources = {
         docsTooltip: "查看命令可用的环境变量和更多细节",
         setup: "Setup",
         setupAccessibility: "Worktree setup 命令",
-        uncommittedTitle: "提交 paseo.json 更改",
+        uncommittedTitle: "提交 {{file}} 更改",
         uncommittedDescription: "新工作树使用所选基础分支中的设置脚本。",
         teardown: "Teardown",
         teardownAccessibility: "Worktree teardown 命令",
@@ -4115,8 +4138,8 @@ export const zhCN: TranslationResources = {
       },
       writeFailures: {
         staleTitle: "磁盘上的配置已变更",
-        staleDescription: "保存前请重新加载最新的 paseo.json。",
-        failedTitle: "无法保存 paseo.json",
+        staleDescription: "保存前请重新加载最新的 {{file}}。",
+        failedTitle: "无法保存 {{file}}",
         failedDescription: "重试，或从磁盘重新加载最新版本。",
       },
       actions: {

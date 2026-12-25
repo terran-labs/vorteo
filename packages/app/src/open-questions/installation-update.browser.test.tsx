@@ -46,7 +46,7 @@ vi.mock("./expanded-modal", () => ({
 vi.mock("@/build-queue/sidebar-row", () => ({ SidebarBuildQueueRow: () => null }));
 vi.mock("@/previews/global-live-previews-card", () => ({ GlobalLivePreviewsCard: () => null }));
 vi.mock("@/components/sidebar/global-pinned-card", () => ({ GlobalPinnedCard: () => null }));
-vi.mock("@/agent-profiles/model-release-notices", () => ({ ModelReleaseNotices: () => null }));
+vi.mock("@/hooks/use-action-error", () => ({ useReportActionError: () => () => undefined }));
 vi.mock("./approval-item", () => ({ ApprovalItem: () => null }));
 vi.mock("expo-router", () => ({
   router: { push: mocks.push },

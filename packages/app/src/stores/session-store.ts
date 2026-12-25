@@ -54,6 +54,7 @@ import {
   type WorkspaceAgentActivity,
 } from "@/utils/workspace-agent-activity";
 import { applyHeldAnswers } from "@/open-questions/held-answers";
+import { applyPostponed } from "@/open-questions/postponed-store";
 import {
   resolveTurnPresentation,
   TURN_LIVENESS_IDLE,
@@ -90,6 +91,8 @@ export interface Agent {
   usageLimitHold?: import("@getpaseo/protocol/usage-limit").UsageLimitHold;
   /** Brought in from a folder outside Vorteo; held in Always Ask while `liftedAt` is absent. */
   importHold?: { since: string; liftedAt?: string; source?: string };
+  /** The owner let this thread's Bypass mode run deletes without asking. */
+  deleteCheckOff?: boolean;
   /** The carried switch whose session had a turn fail before any turn completed on it. */
   failedCarrySwitchId?: string;
   /** What the session started by the latest switch may look up: all, this-provider or off. */
@@ -107,6 +110,14 @@ export interface Agent {
   createdByAgentId?: string | null;
   /** The creator still holds a finish subscription for this thread, so it hears its approvals. */
   permissionWatchedByCreator?: boolean;
+  /** COMPAT(agentStopSeen): when its starter took the notice of its latest stop into a turn. */
+  stopSeenByParentAt?: string;
+  /** COMPAT(agentStopSeen): when that starter next finished a turn. */
+  stopHandledByParentAt?: string;
+  /** COMPAT(agentResultSummary): the opening sentence of its last reply, once its turn ended. */
+  resultSummary?: string;
+  /** COMPAT(agentQuietSince): its turn is open but nothing has come from it since then. */
+  quietSince?: string;
   /** Only the direct owner app can grant independence or share Nodes with workers. */
   nodePolicy?: { independent: boolean; shareWithWorkers: boolean };
   /** Linked Execution Node IDs scoped to this thread. */
@@ -185,6 +196,8 @@ export interface WorkspaceDescriptor {
   statusEnteredAt: Date | null;
   /** COMPAT(workspaceQuotaHold): an idle workspace whose root thread waits on a usage limit. */
   quotaHold?: WorkspaceDescriptorPayload["quotaHold"];
+  /** COMPAT(workspaceTerminalFinished): a terminal here finished and nobody has looked at it. */
+  terminalFinished?: boolean;
   archivingAt: string | null;
   diffStat: { additions: number; deletions: number } | null;
   scripts: WorkspaceDescriptorPayload["scripts"];
@@ -235,6 +248,7 @@ export function normalizeWorkspaceDescriptor(
     status: payload.status,
     statusEnteredAt: parseIsoDateOrNull(payload.statusEnteredAt),
     quotaHold: payload.quotaHold ?? null,
+    ...(payload.terminalFinished ? { terminalFinished: true } : {}),
     archivingAt: payload.archivingAt ?? null,
     diffStat: payload.diffStat ?? null,
     scripts: (payload.scripts ?? []).map((s) => Object.assign({}, s)),
@@ -1624,7 +1638,7 @@ export const useSessionStore = create<SessionStore>()(
           if (session.agents === updated) {
             return prev;
           }
-          const nextAgents = applyHeldAnswers(serverId, updated);
+          const nextAgents = applyPostponed(serverId, applyHeldAnswers(serverId, updated));
           return {
             ...prev,
             sessions: {
@@ -1652,7 +1666,7 @@ export const useSessionStore = create<SessionStore>()(
           if (session.agentDetails === updated) {
             return prev;
           }
-          const nextAgents = applyHeldAnswers(serverId, updated);
+          const nextAgents = applyPostponed(serverId, applyHeldAnswers(serverId, updated));
           return {
             ...prev,
             sessions: {

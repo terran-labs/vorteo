@@ -1,4 +1,4 @@
-import { pinnedUpdate } from "./host-release.js";
+import { describeHostUpdate, pinnedUpdate, planHostUpdate } from "./host-release.js";
 import { createHash, createPrivateKey, createSign, X509Certificate } from "node:crypto";
 import {
   chmod,
@@ -39,6 +39,7 @@ import {
   type HostNodeIdentity,
 } from "./identity.js";
 import { ExecutionNodeRegistry } from "./registry.js";
+import { openRootPushSession } from "./root-transfer-fs.js";
 import { requiredPermissionForInbound } from "../authorization/operation-permissions.js";
 import {
   canonicalReceiptJson,
@@ -186,6 +187,7 @@ function startPagedAuditServer(
               batteryPercent: 85,
               batteryPaused: false,
             },
+            shellStart: { shell: "zsh", startMs: 1900, warning: "slow", measuredAt: 1 },
             auditHeadSeq: totalEvents,
             draining: false,
             observedAt: Date.now(),
@@ -1211,6 +1213,31 @@ describe("Execution Node security hardening", () => {
     }
   });
 
+  it("a transfer whose helper closed its input rejects without an uncaught exception", async () => {
+    const root = await makeTempDir("vorteo-closed-input-");
+    await writeFile(path.join(root, "ok.txt"), "abc");
+    const helper = path.join(root, "helper.sh");
+    await writeFile(
+      helper,
+      `#!/bin/sh\nexec 0<&-\necho '{"ok":true,"size":3,"sha256":"x"}'\nexec sleep 5\n`,
+      { mode: 0o755 },
+    );
+    const uncaught: Error[] = [];
+    const record = (error: Error) => uncaught.push(error);
+    process.on("uncaughtException", record);
+    try {
+      const session = await openRootPushSession(root, path.join(root, "ok.txt"), {
+        pythonExecutable: helper,
+      });
+      await expect(session.readChunk(0, 3)).rejects.toThrow("EPIPE");
+      await session.close();
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(uncaught).toEqual([]);
+    } finally {
+      process.off("uncaughtException", record);
+    }
+  });
+
   it("M8: parseNodeTarget handles IPv4, hostname, default port, and bracketed IPv6 endpoints", () => {
     expect(parseNodeTarget("[fd7a:115c:a1e0::1]:9443")).toEqual({
       host: "fd7a:115c:a1e0::1",
@@ -1580,6 +1607,47 @@ describe("Execution Node security hardening", () => {
     }
   });
 
+  it("a busy Node waits, is then asked to drain once, and an idle one is asked with growing gaps", () => {
+    const pin = "26.12.24-beta.27";
+    const minute = 60_000;
+    const idle = {
+      version: "26.12.24-beta.26",
+      channel: "beta",
+      os: "darwin",
+      followHostRelease: true,
+      draining: false,
+      telemetry: { activeJobs: 0, queuedJobs: 0 },
+    };
+    const busy = { ...idle, telemetry: { activeJobs: 1, queuedJobs: 2 } };
+
+    const first = planHostUpdate(busy, pin, undefined, 0);
+    expect(first.request).toBeNull();
+    expect(describeHostUpdate(busy, first.record)).toMatchObject({
+      version: pin,
+      state: "waiting_for_jobs",
+    });
+    // What was saved before a Host restart still counts towards the wait.
+    const saved = JSON.parse(JSON.stringify(first.record));
+    const drain = planHostUpdate(busy, pin, saved, 31 * minute);
+    expect(drain.request).toMatchObject({ followHostRelease: true, drainSeconds: 900 });
+    expect(planHostUpdate(busy, pin, drain.record, 60 * minute).request).toBeNull();
+
+    const attempt = planHostUpdate(idle, pin, drain.record, 61 * minute);
+    expect(attempt.request).not.toHaveProperty("drainSeconds");
+    expect(planHostUpdate(idle, pin, attempt.record, 62 * minute).request).toBeNull();
+    const second = planHostUpdate(idle, pin, attempt.record, 77 * minute);
+    expect(second.request).not.toBeNull();
+    expect(planHostUpdate(idle, pin, second.record, 93 * minute).request).toBeNull();
+
+    // Another Host may already have moved it further: never back.
+    const ahead = { ...idle, version: "26.12.24-beta.28" };
+    expect(planHostUpdate(ahead, pin, second.record, 999 * minute)).toEqual({
+      record: undefined,
+      request: null,
+    });
+    expect(describeHostUpdate(ahead, second.record)).toBeUndefined();
+  });
+
   it("heartbeat tick skips empty home without creating identity and pings registered nodes cleanly", async () => {
     const emptyHome = await makeTempDir("vorteo-heartbeat-empty-");
     const emptyReg = new ExecutionNodeRegistry(emptyHome, {
@@ -1616,6 +1684,7 @@ describe("Execution Node security hardening", () => {
         batteryPercent: 85,
         batteryPaused: false,
       });
+      expect((await registry.getNode("heartbeat-node"))?.shellStart?.warning).toBe("slow");
       // One missed heartbeat is not an outage; the second marks the node unreachable.
       await srv.close();
       await registry.runHeartbeatTick();

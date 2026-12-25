@@ -778,6 +778,8 @@ export function setupFinishNotification(params: SetupFinishNotificationParams): 
             notifiedPermissionRequestIds.delete(requestId);
           }
         }
+        // A re-send of the thread's facts is not a change of its lifecycle.
+        if (event.factsOnly) return;
         if (event.agent.lifecycle === "running") {
           if (event.agent.pendingPermissions.size === 0) {
             hasSeenRunning = true;

@@ -63,6 +63,11 @@ import type {
 import { isQuotaAdmissionRefusal } from "./agent/agent-manager.js";
 import { HELD_MESSAGE_REFUSAL, ImportHoldError } from "./agent/import-hold.js";
 import { assertQuestionReviewDelivered } from "./agent/questions/escalation.js";
+import {
+  loadQuestionReminderSetting,
+  reminderThreadsLine,
+  remindWaitingQuestions,
+} from "./agent/questions/reminder.js";
 import { TranscriptTextIndex } from "./agent/transcript-search/transcript-text-index.js";
 import { createTranscriptFileResolver } from "./agent/transcript-search/transcript-file-resolver.js";
 import { isRestartHoldError } from "./agent/restart-hold.js";
@@ -79,6 +84,7 @@ import { treeFolderIdForSpace } from "@getpaseo/protocol/sidebar-tree";
 import type { ProjectUpdate } from "./workspace-reconciliation-service.js";
 import type { ScheduleService } from "./schedule/service.js";
 import type { GraphRunSummary } from "@getpaseo/protocol/graph-runs";
+import type { GraphSummary } from "@getpaseo/protocol/graphs";
 import type { RunService } from "./runs/service.js";
 import { openRunFeed } from "./runs/view/run-feed.js";
 import type { ScheduleChangeEvent } from "./schedule/store.js";
@@ -661,6 +667,8 @@ const WS_CLOSE_SERVER_SHUTDOWN = 1001;
 export const WS_SHUTDOWN_CLOSE_TIMEOUT_MS = 1_000;
 const WS_PROTOCOL_VERSION = 1;
 const WS_RUNTIME_METRICS_FLUSH_MS = 30_000;
+/** How often stored questions are checked for the 30-minute reminder. */
+const QUESTION_REMINDER_CHECK_MS = 60_000;
 const OWNER_SESSION_ADMISSION: SessionAdmission = {
   principalId: "owner",
   permissions: OWNER_PERMISSIONS,
@@ -815,6 +823,9 @@ export class VoiceAssistantWebSocketServer {
   private lastRuntimeMetricsSnapshot: WebSocketRuntimeDiagnosticPayload | null = null;
   private runtimeMetricsInterval: ReturnType<typeof setInterval> | null = null;
   private applicationSocketLeaseInterval: ReturnType<typeof setInterval> | null = null;
+  private questionReminderInterval: ReturnType<typeof setInterval> | null = null;
+  private questionReminderPass: Promise<void> | null = null;
+  private questionReminderUnreadable = false;
   private readonly applicationSocketLease = new ApplicationSocketLease<WebSocketLike>();
   private eventLoopDelayMonitor: ReturnType<typeof monitorEventLoopDelay> | null = null;
   private unsubscribeSpeechReadiness: (() => void) | null = null;
@@ -1276,6 +1287,7 @@ export class VoiceAssistantWebSocketServer {
     this.subscribeCapabilityAvailability();
     this.startRuntimeMetricsInterval();
     this.startApplicationSocketLeaseInterval();
+    this.startQuestionReminderInterval();
 
     this.logger.info("WebSocket server initialized on /ws");
   }
@@ -1569,15 +1581,20 @@ export class VoiceAssistantWebSocketServer {
     }
   }
 
-  /** Tells every session about each change to a run. Returns what ends that. */
+  /** Tells every session about each change to a run or a saved graph. Returns what ends that. */
   private followGraphRuns(): (() => void) | undefined {
     if (!this.graphRuns) return undefined;
-    return openRunFeed({
+    const stopGraphs = this.graphRuns.onGraphSaved((graph) => this.publishGraphChanged(graph));
+    const stopRuns = openRunFeed({
       runs: this.graphRuns,
       publish: (run) => this.publishGraphRunChanged(run),
       onProblem: (runId, error) =>
         this.logger.warn({ err: error, runId }, "A change to a graph run could not be told"),
     });
+    return () => {
+      stopGraphs();
+      stopRuns();
+    };
   }
 
   /** Only while the Host's configuration has graph runs on, to a connection that may use them. */
@@ -1588,6 +1605,12 @@ export class VoiceAssistantWebSocketServer {
   private publishGraphRunChanged(run: GraphRunSummary): void {
     for (const session of this.listSessions()) {
       session.emitServerMessage({ type: "graph.run.changed", payload: { run } });
+    }
+  }
+
+  private publishGraphChanged(graph: GraphSummary): void {
+    for (const session of this.listSessions()) {
+      session.emitServerMessage({ type: "graph.changed", payload: { graph } });
     }
   }
 
@@ -1813,6 +1836,10 @@ export class VoiceAssistantWebSocketServer {
     if (this.applicationSocketLeaseInterval) {
       clearInterval(this.applicationSocketLeaseInterval);
       this.applicationSocketLeaseInterval = null;
+    }
+    if (this.questionReminderInterval) {
+      clearInterval(this.questionReminderInterval);
+      this.questionReminderInterval = null;
     }
     this.applicationSocketLease.clear();
     this.flushRuntimeMetrics({ final: true });
@@ -2523,6 +2550,7 @@ export class VoiceAssistantWebSocketServer {
       readAccountOrderStatus: this.readAccountOrderStatus,
       readProfileRouteFacts: this.readProfileRouteFacts,
       graphRuns: this.graphRuns,
+      savedGraphs: this.graphRuns,
       hubExecutionAgents: options.hubExecutionAgents,
       hubRelationships: options.hubRelationships,
       servicePrincipals: options.servicePrincipals,
@@ -3235,6 +3263,8 @@ export class VoiceAssistantWebSocketServer {
         graphRuns: this.offersGraphRuns(session, socket),
         usageLimitResume: true,
         signedOutAccountHold: true,
+        // COMPAT(savedGraphs): added 2026-12-24; retain gate through 2027-06-24.
+        savedGraphs: this.offersGraphRuns(session, socket),
         // COMPAT(providerUsageForecast): added 2026-12-06, remove gate after 2027-06-06.
         providerUsageForecast: true,
         // COMPAT(providerUsageRecentHistory): added 2026-12-23, remove gate after 2027-06-23.
@@ -3264,6 +3294,16 @@ export class VoiceAssistantWebSocketServer {
         // COMPAT(agentSnapshotBadgeCounts): added 2026-12-15; agent snapshots carry
         // queuedMessageCount and activeProviderSubagentCount.
         agentSnapshotBadgeCounts: true,
+        // COMPAT(agentStopSeen): added 2026-12-24; agent snapshots carry stopSeenByParentAt and
+        // stopHandledByParentAt.
+        agentStopSeen: true,
+        // COMPAT(agentResultSummary): added 2026-12-24; agent snapshots carry resultSummary.
+        agentResultSummary: true,
+        // COMPAT(agentQuietSince): added 2026-12-24; agent snapshots carry quietSince.
+        agentQuietSince: true,
+        // COMPAT(workspaceTerminalFinished): added 2026-12-24; workspace descriptors carry
+        // terminalFinished.
+        workspaceTerminalFinished: true,
         agentChecklistMutations: true,
         checklistBlockedStatus: true,
         sidebarState: this.supportsSidebarState(),
@@ -3278,6 +3318,8 @@ export class VoiceAssistantWebSocketServer {
         threadFolders: this.filesThreadsInFolders(),
         // COMPAT(threadSpots): added 2026-12-22; retain until the client floor includes it.
         threadSpots: this.filesThreadsInFolders(),
+        // COMPAT(folderPlacesPerMachine): added 2026-12-23; retain until the client floor includes it; drop after 2027-06-23.
+        folderPlacesPerMachine: this.filesThreadsInFolders(),
         // COMPAT(archiveLossCheck): added 2026-12-22; retain until the client floor includes it.
         archiveLossCheck: true,
         // COMPAT(scheduleEvents): added 2026-11-30; retain until the client floor includes it.
@@ -3292,6 +3334,8 @@ export class VoiceAssistantWebSocketServer {
         agentDefaultModel: true,
         // COMPAT(agentImportHold): added 2026-12-19; retain until the client floor includes it, after 2027-06-19.
         agentImportHold: true,
+        // COMPAT(agentDeleteCheck): added 2026-12-24; retain until the client floor includes it, after 2027-06-24.
+        agentDeleteCheck: true,
         // COMPAT(hostConversationSources): added 2026-12-19; retain until the client floor includes it, after 2027-06-19.
         hostConversationSources: true,
         // COMPAT(heldRefusalNotice): added 2026-12-19; retain until the client floor includes it, after 2027-06-19.
@@ -3302,12 +3346,20 @@ export class VoiceAssistantWebSocketServer {
         agentQuestionInputs: true,
         // COMPAT(agentQuestionMedia): added December 2026; retain until the client floor includes it.
         agentQuestionMedia: true,
+        // COMPAT(agentQuestionReopen): added December 2026; retain until the client floor includes it.
+        agentQuestionReopen: true,
         // COMPAT(agentQuestionAnswerMedia): added December 2026; retain until the client floor includes it.
         agentQuestionAnswerMedia: this.agentManager.previews !== null,
         // COMPAT(agentQuestionDismiss): added December 2026; retain until the client floor includes it.
         agentQuestionDismiss: true,
+        // COMPAT(agentQuestionPostpone): added 2026-12-24; retain until the client floor includes it, after 2027-06-24.
+        agentQuestionPostpone: true,
         // COMPAT(agentQuestionEscalation): added December 2026; retain until the client floor includes it.
         agentQuestionEscalation: true,
+        // COMPAT(agentQuestionDefaultWake): added 2026-12-24; retain until the client floor includes it, after 2027-06-24.
+        agentQuestionDefaultWake: true,
+        // COMPAT(agentQuestionDelivery): added December 2026; retain until the client floor includes it.
+        agentQuestionDelivery: true,
         // COMPAT(agentCreatedBy): added November 2026; retain until the client floor includes it.
         agentCreatedBy: true,
         // COMPAT(previews): added November 2026; retain until the client floor includes it.
@@ -4173,8 +4225,9 @@ export class VoiceAssistantWebSocketServer {
   }
 
   /**
-   * Whether the owner has this thread on screen on any connected device: the app is visible, the
-   * thread is the focused one, and the device was used within the presence window.
+   * Whether the owner has this thread on screen on any connected device: the app is visible and
+   * has focus, the thread is the focused one, and the device was used within the presence window.
+   * The Host times that window itself, so a wrong device clock cannot move or stretch it.
    */
   private isThreadOnOwnerScreen(agentId: string): boolean {
     const nowMs = Date.now();
@@ -4182,13 +4235,14 @@ export class VoiceAssistantWebSocketServer {
       // Presence is the client's own claim, so only a socket that could subscribe to question
       // notifications may silence them.
       if (!connection.session.canManageWebPush(ws)) continue;
-      const state = this.getClientActivityState(connection.session, ws);
+      const activity = connection.session.getClientActivity(ws);
       if (
-        state.appVisible &&
-        state.focusedAgentId === agentId &&
-        state.lastActivityAtMs !== null &&
-        // The time comes from the device's own clock, so one far ahead must not count as recent use.
-        Math.abs(nowMs - state.lastActivityAtMs) <= PRESENCE_THRESHOLD_MS
+        activity?.appVisible &&
+        activity.windowFocused &&
+        activity.focusedAgentId === agentId &&
+        activity.usedAtMs !== null &&
+        // Absolute, so setting the Host's clock back cannot stretch the window either.
+        Math.abs(nowMs - activity.usedAtMs) <= PRESENCE_THRESHOLD_MS
       )
         return true;
     }
@@ -4216,6 +4270,79 @@ export class VoiceAssistantWebSocketServer {
       },
       { topic: params.question.id.replaceAll("-", "") },
     );
+  }
+
+  private startQuestionReminderInterval(): void {
+    // Without browser push there is nowhere to send a reminder, and nothing is marked reminded.
+    if (!this.webPush) return;
+    const interval = setInterval(() => {
+      // One pass at a time: a slow pass is not joined by the next tick.
+      this.questionReminderPass ??= this.remindOwnerOfWaitingQuestions()
+        .catch((err) => {
+          this.logger.warn({ err }, "Failed to check for questions that need a reminder");
+        })
+        .finally(() => {
+          this.questionReminderPass = null;
+        });
+    }, QUESTION_REMINDER_CHECK_MS);
+    this.questionReminderInterval = interval;
+    (interval as unknown as { unref?: () => void }).unref?.();
+  }
+
+  /** Sends the owner the one reminder for each stored question that has waited long enough. */
+  private remindOwnerOfWaitingQuestions(): Promise<void> {
+    return remindWaitingQuestions({
+      setting: () =>
+        loadQuestionReminderSetting(this.paseoHome, Date.now(), (message) => {
+          if (!this.questionReminderUnreadable) this.logger.warn(message);
+          this.questionReminderUnreadable = true;
+        }),
+      records: () => this.agentStorage.list(),
+      threadOnScreen: (agentId) => this.isThreadOnOwnerScreen(agentId),
+      claim: (agentId, questionId, now, since) =>
+        this.agentStorage.claimQuestionReminder(agentId, questionId, now, since),
+      send: async ({ agentId, threadTitle, question }) => {
+        await this.webPush?.send(
+          {
+            title: clipNotificationText(threadTitle ?? "Vorteo question", 120),
+            body: clipNotificationText(question.question, 300),
+            // Its own tag, so a device still showing the first notice alerts again; the app
+            // closes every notice whose tag starts with "question:" once the question is seen.
+            tag: `question:${question.id}:reminder`,
+            data: { serverId: this.serverId, agentId, questionId: question.id },
+          },
+          // The first notice's topic: a device that never received it gets the reminder only.
+          { topic: question.id.replaceAll("-", "") },
+        );
+      },
+      sendTogether: async (reminders) => {
+        const longestWaiting = reminders[0]!;
+        // Its own tag and topic, like a single reminder's: a device still showing an earlier
+        // combined notice alerts again, and one that was offline gets both. The app clears it,
+        // because the tag starts with "question:".
+        const tag = `question:reminders:${longestWaiting.question.id}`;
+        await this.webPush?.send(
+          {
+            title: `${reminders.length} questions are waiting`,
+            body: clipNotificationText(reminderThreadsLine(reminders), 300),
+            tag,
+            // A tap opens All open questions on the one that has waited longest.
+            data: {
+              serverId: this.serverId,
+              agentId: longestWaiting.agentId,
+              questionId: longestWaiting.question.id,
+            },
+          },
+          { topic: pushTopicFor(tag) },
+        );
+      },
+      now: () => Date.now(),
+      warn: (err, agentId) => {
+        this.logger.warn({ err, agentId }, "Failed to remind the owner of a waiting question");
+      },
+      // Closing clears the timer; a pass still running then stops before its next question.
+      stopped: () => this.questionReminderInterval === null,
+    });
   }
 
   private async broadcastAgentAttention(params: {

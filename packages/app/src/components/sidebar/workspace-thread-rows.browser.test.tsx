@@ -18,8 +18,11 @@ import { useSidebarThreadOrderStore } from "@/stores/sidebar-thread-order-store"
 import { useSidebarThreadFoldStore } from "@/stores/sidebar-thread-fold-store";
 import {
   WorkspaceThreadFoldToggle,
+  WorkspaceThreadLine,
   WorkspaceThreadLines,
 } from "@/components/sidebar/workspace-thread-rows";
+import { activeRelativeTimeTickerCount } from "@/utils/relative-time-ticker";
+import { describeStartTime, formatMessageTimestamp } from "@/utils/time";
 
 const navigation = vi.hoisted(() => ({ opened: [] as string[] }));
 
@@ -159,8 +162,10 @@ const STATE_WORDS: Record<string, string> = {
 vi.mock("react-i18next", () => ({
   initReactI18next: { type: "3rdParty", init: () => undefined },
   useTranslation: () => ({
-    t: (key: string, params?: Record<string, unknown>) =>
-      STATE_WORDS[key] ?? (params?.count === undefined ? key : `${key}:${String(params.count)}`),
+    t: (key: string, params?: Record<string, unknown>) => {
+      const value = params?.count ?? params?.time;
+      return STATE_WORDS[key] ?? (value === undefined ? key : `${key}:${String(value)}`);
+    },
   }),
 }));
 
@@ -726,5 +731,48 @@ describe("production workspace row thread fold interaction", () => {
       toggleRect.top + toggleRect.height / 2,
     );
     expect(hit && toggle.contains(hit)).toBe(true);
+  });
+});
+
+const RUN_STARTED = new Date(2026, 4, 13, 20, 5);
+const RUN_ROW = {
+  agentId: "run",
+  title: "Nightly",
+  state: "running" as const,
+  openQuestions: 0,
+  enteredAt: RUN_STARTED,
+  run: { runId: "run", state: "working", startedAt: RUN_STARTED.toISOString() },
+};
+
+describe("when a run in the sidebar started", () => {
+  afterEach(() => vi.useRealTimers());
+
+  it("says the same day on the line, in its tooltip and aloud after midnight", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout", "setInterval"] });
+    vi.setSystemTime(new Date(2026, 4, 13, 23, 30));
+    mountRows(
+      <PortalProvider>
+        <WorkspaceThreadLine serverId="srv" row={RUN_ROW} indentLevel={0} />
+      </PortalProvider>,
+    );
+    const line = page.getByTestId("sidebar-workspace-thread-run");
+    await userEvent.hover(line);
+    const said = () => ({
+      line: page.getByTestId("sidebar-run-start-run").element().textContent,
+      aloud: line.element().getAttribute("aria-label")?.split("startedAt:")[1],
+      tooltip: page.getByRole("tooltip").element().textContent?.split("startedAt:")[1],
+    });
+    const now = () => ({
+      line: describeStartTime(RUN_STARTED).label,
+      aloud: formatMessageTimestamp(RUN_STARTED),
+      tooltip: formatMessageTimestamp(RUN_STARTED),
+    });
+    const today = now();
+    expect(said()).toEqual(today);
+
+    act(() => vi.advanceTimersByTime(60 * 60_000));
+    expect(now()).not.toEqual(today);
+    expect(said()).toEqual(now());
+    expect(activeRelativeTimeTickerCount()).toBe(1);
   });
 });

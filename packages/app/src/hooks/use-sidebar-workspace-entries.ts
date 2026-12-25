@@ -1,5 +1,6 @@
 import { useMemo, useRef } from "react";
 import { useStoreWithEqualityFn } from "zustand/traditional";
+import { useIsDockedChrome } from "@/appearance/shape";
 import { useCheckoutGitActionsStore, isCheckoutPrMergePending } from "@/git/actions-store";
 import { useCreateFlowStore } from "@/stores/create-flow-store";
 import { useSessionStore } from "@/stores/session-store";
@@ -24,10 +25,13 @@ export function useSidebarWorkspaceEntries(
     () => Array.from(new Set(placements.map((placement) => placement.serverId))),
     [placements],
   );
+  const startedThreadsReadDone = !useIsDockedChrome();
   const sessions = useStoreWithEqualityFn(
     useSessionStore,
     (state) =>
-      enabled ? selectSidebarWorkspaceSessions(state.sessions, serverIds) : EMPTY_SESSIONS,
+      enabled
+        ? selectSidebarWorkspaceSessions(state.sessions, serverIds, startedThreadsReadDone)
+        : EMPTY_SESSIONS,
     areSidebarWorkspaceSessionsEqual,
   );
   const pendingCreateAttempts = useCreateFlowStore((state) =>

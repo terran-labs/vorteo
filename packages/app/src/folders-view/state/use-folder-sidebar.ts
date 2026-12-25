@@ -8,6 +8,7 @@ import {
 import { markDirectories, type DirectoryMarks } from "@/folders-view/model/directory-mark";
 import { threadWantsYou } from "@/components/sidebar/thread-outline-model";
 import { rollUpFolders, type FolderRollup } from "@/folders-view/model/rollup";
+import { folderPlacesOf } from "@/folders-view/model/folder-places";
 import {
   buildFolderTree,
   finishedHelperFolds,
@@ -207,6 +208,7 @@ export function useBuiltFolderSidebar({
       treeSpots: state.treeSpots,
       treeSetup: state.treeSetup,
       folderPlaces: state.folderPlaces,
+      folderPlacesByServer: state.folderPlacesByServer,
       startingPlaces: state.startingPlaces,
       folderForward: state.folderForward,
     })),
@@ -327,14 +329,17 @@ export function useBuiltFolderSidebar({
       presentFolderSidebar(
         tree,
         (folderId) => {
-          const place = treeState.folderPlaces[folderId];
-          if (!place) return null;
-          return projectKeysByPlace.get(place.serverId)?.get(place.path) ?? null;
+          // The first machine whose directory is known here; one repository looks the same on each.
+          for (const place of folderPlacesOf(treeState, folderId)) {
+            const key = projectKeysByPlace.get(place.serverId)?.get(place.path);
+            if (key !== undefined) return key;
+          }
+          return null;
         },
         // Grouped by need, every done thread goes behind the line, however few.
         groupsByNeed ? 1 : undefined,
       ),
-    [groupsByNeed, tree, treeState.folderPlaces, projectKeysByPlace],
+    [groupsByNeed, tree, treeState, projectKeysByPlace],
   );
 
   const summaries = useFolderSummaries({

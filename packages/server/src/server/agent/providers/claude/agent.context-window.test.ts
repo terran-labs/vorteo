@@ -1,8 +1,14 @@
-import { expect, test } from "vitest";
+import { beforeEach, expect, test } from "vitest";
 import { createTestLogger } from "../../../../test-utils/test-logger.js";
 import { collectSessionTurnEvents } from "../test-utils/session-stream-adapter.js";
 import { ClaudeAgentClient } from "./agent.js";
+import { recordObservedClaudeContextWindow, resetClaudeDiscoveryCache } from "./discovery-cache.js";
 import type { ClaudeQueryFactory } from "./query.js";
+
+// Windows the daemon observes are remembered per model for the whole process.
+beforeEach(() => {
+  resetClaudeDiscoveryCache();
+});
 
 // A query dependency that speaks the same stream interface as Claude Code.
 // Each request repeats init so a second turn exercises runtime-limit retention.
@@ -130,6 +136,9 @@ test.each([
 test("completed turns use the active model's window after switching both ways", async () => {
   const haiku = "claude-haiku-4-5";
   const opus = "claude-opus-5-5";
+  // A window is known before a turn completes only once the daemon has observed it. Haiku's is
+  // learned from the first turn's result and must be remembered for the third.
+  recordObservedClaudeContextWindow(opus, 1_000_000);
   const client = new ClaudeAgentClient({
     logger: createTestLogger(),
     resolveBinary: async () => process.execPath,
@@ -149,19 +158,18 @@ test("completed turns use the active model's window after switching both ways", 
     model: haiku,
   });
   try {
-    for (const [model, limit] of [
-      [haiku, 200_000],
-      [opus, 1_000_000],
-      [haiku, 200_000],
+    for (const [model, liveLimit, limit] of [
+      [haiku, undefined, 200_000],
+      [opus, 1_000_000, 1_000_000],
+      [haiku, 200_000, 200_000],
     ] as const) {
       await session.setModel(model);
       const events = await collectSessionTurnEvents(session, "OK");
-      expect(events).toContainEqual(
-        expect.objectContaining({
-          type: "usage_updated",
-          usage: expect.objectContaining({ contextWindowMaxTokens: limit }),
-        }),
-      );
+      expect(
+        events
+          .filter((event) => event.type === "usage_updated")
+          .map((event) => event.usage.contextWindowMaxTokens),
+      ).toEqual([liveLimit, liveLimit]);
       expect(events).toContainEqual(
         expect.objectContaining({
           type: "turn_completed",
@@ -178,22 +186,28 @@ test.each([
   {
     name: "runtime-reported custom limit",
     model: "custom-model",
+    remembered: undefined,
     windows: { "custom-model": 400_000, "prior-model": 1_000_000 },
     expected: 400_000,
   },
   {
     name: "missing active model entry",
     model: "claude-haiku-4-5",
+    remembered: 200_000,
     windows: { "prior-model": 1_000_000 },
     expected: 200_000,
   },
   {
     name: "invalid active model limit",
     model: "claude-haiku-4-5",
+    remembered: 200_000,
     windows: { "claude-haiku-4-5": -1, "prior-model": 1_000_000 },
     expected: 200_000,
   },
-])("preserves $name without using another model's window", async ({ model, windows, expected }) => {
+])("preserves $name without using another model's window", async (testCase) => {
+  const { model, remembered, windows, expected } = testCase;
+  // The fallback is the window this daemon last observed for the active model.
+  recordObservedClaudeContextWindow(model, remembered);
   const client = new ClaudeAgentClient({
     logger: createTestLogger(),
     resolveBinary: async () => process.execPath,

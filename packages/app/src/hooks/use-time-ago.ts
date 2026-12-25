@@ -1,6 +1,12 @@
 import { useEffect, useState } from "react";
 import { subscribeToRelativeTimeTick, type TickResolution } from "@/utils/relative-time-ticker";
-import { describeCompactTimeAgo, describeTimeAgo, type RelativeTimeLabel } from "@/utils/time";
+import {
+  describeCompactTimeAgo,
+  describeFullStartTime,
+  describeStartTime,
+  describeTimeAgo,
+  type RelativeTimeLabel,
+} from "@/utils/time";
 
 /** A prose relative timestamp ("5m ago") that keeps itself current. See `useCompactTimeAgo`. */
 export function useTimeAgo(date: Date | null): string {
@@ -25,6 +31,16 @@ export function useTimeAgo(date: Date | null): string {
  */
 export function useCompactTimeAgo(date: Date | null): string {
   return useRelativeTimeLabel(date, describeCompactTimeAgo);
+}
+
+/**
+ * A start time that keeps itself current as the days pass, short and in full. Both follow the same
+ * tick, so what a line shows, its tooltip and what is read aloud never name different days.
+ */
+export function useStartTime(date: Date | null): { short: string; full: string } {
+  const short = useRelativeTimeLabel(date, describeStartTime);
+  const full = useRelativeTimeLabel(date, describeFullStartTime);
+  return { short, full };
 }
 
 function useRelativeTimeLabel(

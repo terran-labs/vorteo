@@ -43,3 +43,8 @@ export const VORTON_ACTION_SLOT = { vortonActionSlot: "true" };
  * visual size and give it a transparent 44px hit area instead of the 44px control height.
  */
 export const VORTON_INLINE_PILL = { vortonInlinePill: "true" };
+/**
+ * The same pill on the last line of a row that is a target itself. Its hit area grows down to the
+ * row's edge and never up, where it would take presses meant for the row's first line.
+ */
+export const VORTON_LAST_LINE_PILL = { vortonInlinePill: "last-line" };

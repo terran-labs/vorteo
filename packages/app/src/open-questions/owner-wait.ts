@@ -1,7 +1,10 @@
+import type { AgentQuestion } from "@getpaseo/protocol/agent-questions";
+import type { AgentPermissionRequest } from "@getpaseo/protocol/agent-types";
 import type { Agent } from "@/stores/session-store";
+import { isPostponedRequest } from "./postponed-store";
 import { ownerPendingRequests } from "./global-model";
 import { ownerWaitingSince } from "./long-wait";
-import { isOwnerOpenQuestion } from "./model";
+import { isOwnerOpenQuestion, isWaitingQuestion } from "./model";
 
 /** What is waiting for the owner, counted the way the global Questions list counts it. */
 export interface OwnerWait {
@@ -42,6 +45,24 @@ function add(total: OwnerWait, wait: OwnerWait): OwnerWait {
   };
 }
 
+function countedApprovals(
+  requests: readonly AgentPermissionRequest[],
+  includePostponed: boolean | undefined,
+): number {
+  if (includePostponed) return requests.length;
+  return requests.filter((request) => !isPostponedRequest(request)).length;
+}
+
+function countedQuestions(
+  agent: OwnerWaitAgent,
+  input: { questionsSupported?: boolean; includePostponed?: boolean },
+): AgentQuestion[] {
+  if (input.questionsSupported === false) return [];
+  return (agent.questions ?? []).filter(
+    input.includePostponed ? isOwnerOpenQuestion : isWaitingQuestion,
+  );
+}
+
 /**
  * For one host, every thread with something waiting for the owner at or beneath it. A thread
  * with nothing waiting has no entry. Threads count exactly what the global Questions list shows
@@ -59,16 +80,19 @@ export function buildOwnerWaitIndex(input: {
   questionsSupported?: boolean;
   /** The host records who created each thread (features.agentCreatedBy). Defaults to true. */
   approvalsSupported?: boolean;
+  /** Counts what the owner put off too, for what an archive would lose. */
+  includePostponed?: boolean;
 }): ReadonlyMap<string, ThreadOwnerWait> {
   const agents = [...input.agents];
   const byId = new Map(agents.map((agent) => [agent.id, agent]));
   const index = new Map<string, ThreadOwnerWait>();
   for (const agent of agents) {
     if (agent.archivedAt || input.pendingArchive?.has(agent.id)) continue;
-    const open =
-      input.questionsSupported === false ? [] : (agent.questions ?? []).filter(isOwnerOpenQuestion);
+    const open = countedQuestions(agent, input);
     const approvals =
-      input.approvalsSupported === false ? 0 : ownerPendingRequests(agent, byId).length;
+      input.approvalsSupported === false
+        ? 0
+        : countedApprovals(ownerPendingRequests(agent, byId), input.includePostponed);
     if (open.length === 0 && approvals === 0) continue;
     const own: OwnerWait = {
       questions: open.length,
@@ -109,8 +133,8 @@ export function isWaitingForOwner(wait: ThreadOwnerWait | undefined): boolean {
 
 /**
  * How many questions and approvals wait for the owner on these threads and every thread started
- * beneath them, counted as the global Questions list counts them. An archive takes the threads
- * beneath with it, so what waits there leaves the list too.
+ * beneath them, including what the owner put off. An archive takes the threads beneath with it,
+ * so what waits there leaves the list too, postponed or not.
  */
 export function ownerWaitUnderThreads(input: {
   agents: Iterable<OwnerWaitAgent>;
@@ -123,6 +147,7 @@ export function ownerWaitUnderThreads(input: {
   const chosen = new Set(input.threadIds);
   const index = buildOwnerWaitIndex({
     agents,
+    includePostponed: true,
     questionsSupported: input.questionsSupported,
     approvalsSupported: input.approvalsSupported,
   });

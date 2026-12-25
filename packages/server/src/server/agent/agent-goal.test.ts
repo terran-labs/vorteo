@@ -14,12 +14,14 @@ function fixture() {
     updatedAt: 1,
   };
   const writes: AgentGoalSetInput[] = [];
+  let stop: { finished: boolean } | null = null;
   const state = (): AgentGoalState => ({
     status: "ready",
     goal,
     observedAt: new Date().toISOString(),
   });
   const manager = {
+    currentManualStop: () => stop,
     readAgentGoal: async () => state(),
     setAgentGoal: async (_id: string, input: AgentGoalSetInput) => {
       writes.push(input);
@@ -31,6 +33,9 @@ function fixture() {
     manager,
     writes,
     state,
+    pressStop: () => {
+      stop = { finished: false };
+    },
     change: (next: AgentGoal | null) => {
       goal = next;
     },
@@ -61,6 +66,18 @@ it("does not reactivate a goal completed during the context turn", async () => {
     },
   });
   expect(result.goal?.status).toBe("complete");
+  expect(f.writes).toHaveLength(1);
+});
+
+it("does not activate a goal after a Stop whose pause has not landed yet", async () => {
+  const f = fixture();
+  const result = await setAgentGoalWithContext({
+    manager: f.manager,
+    agentId: "agent",
+    goal: { objective: "Work" },
+    sendContext: async () => f.pressStop(),
+  });
+  expect(result.goal?.status).toBe("blocked");
   expect(f.writes).toHaveLength(1);
 });
 

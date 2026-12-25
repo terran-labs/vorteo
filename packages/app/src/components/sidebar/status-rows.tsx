@@ -1,4 +1,3 @@
-import { ModelReleaseNotices } from "@/agent-profiles/model-release-notices";
 import type { ReactNode } from "react";
 import { InstallationRestartBanner } from "@/execution-installation/panel";
 import { MaintenanceSidebarRow } from "@/execution-installation/maintenance-status";
@@ -32,7 +31,6 @@ export function SidebarStatusRows({
       {rail || !includeGlobalCards ? null : (
         <SidebarGlobalCards onBeforeNavigate={onBeforeNavigate} />
       )}
-      {rail ? null : <ModelReleaseNotices />}
       {!rail && includeFolderMaintenance ? <FolderTidyMaintenanceNotice /> : null}
       <SidebarSyncNotice compact={rail} />
       {children}

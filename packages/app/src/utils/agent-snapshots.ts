@@ -144,6 +144,20 @@ function projectAgentQuestionFields(
   };
 }
 
+/**
+ * What the Host says about a thread for the one that started it. It can change without a new
+ * activity time.
+ */
+export function starterFacts(
+  agent: Pick<
+    AgentSnapshotPayload,
+    "stopSeenByParentAt" | "stopHandledByParentAt" | "resultSummary" | "quietSince"
+  >,
+) {
+  const { stopSeenByParentAt, stopHandledByParentAt, resultSummary, quietSince } = agent;
+  return { stopSeenByParentAt, stopHandledByParentAt, resultSummary, quietSince };
+}
+
 export function projectAgentSnapshot(agent: Agent): AgentSnapshotPayload {
   return {
     id: agent.id,
@@ -179,11 +193,13 @@ export function projectAgentSnapshot(agent: Agent): AgentSnapshotPayload {
     ...(agent.quotaPausedAt ? { quotaPausedAt: agent.quotaPausedAt } : {}),
     ...(agent.usageLimitHold ? { usageLimitHold: agent.usageLimitHold } : {}),
     ...importHoldField(agent),
+    ...(agent.deleteCheckOff ? { deleteCheckOff: true } : {}),
     ...(agent.hosted ? { hosted: true } : {}),
     ...projectAgentNodeFields(agent),
     ...creatorField(agent),
     ...failedCarryField(agent),
     ...historyLookupField(agent),
+    ...starterFacts(agent),
     title: agent.title,
     labels: agent.labels,
     requiresAttention: agent.requiresAttention ?? false,
@@ -251,11 +267,14 @@ export function normalizeAgentSnapshot(
     quotaPausedAt: snapshot.quotaPausedAt,
     usageLimitHold: snapshot.usageLimitHold,
     importHold: snapshot.importHold,
+    deleteCheckOff: snapshot.deleteCheckOff,
     failedCarrySwitchId: snapshot.failedCarrySwitchId,
     historyLookup: snapshot.historyLookup,
     hosted: snapshot.hosted,
     createdByAgentId: snapshot.createdByAgentId,
     permissionWatchedByCreator: snapshot.permissionWatchedByCreator,
+    // Always set, so a value the Host has cleared does not outlive the update that cleared it.
+    ...starterFacts(snapshot),
     nodePolicy: snapshot.nodePolicy,
     attachedNodeIds: snapshot.attachedNodeIds,
     primaryNodeId: snapshot.primaryNodeId,
@@ -281,13 +300,19 @@ export function normalizeAgentSnapshot(
 function mergeSummaryQuestions(
   existingQuestions: Agent["questions"],
   incomingQuestions: Agent["questions"],
+  listsWaitingAnswers: boolean,
 ): Agent["questions"] {
   if (!existingQuestions) return incomingQuestions;
   const incomingList = incomingQuestions ?? [];
   const incomingIds = new Set(incomingList.map((question) => question.id));
-  const preservedClosed = existingQuestions.filter(
-    (question) => question.status !== "open" && !incomingIds.has(question.id),
-  );
+  const preservedClosed = existingQuestions
+    .filter((question) => question.status !== "open" && !incomingIds.has(question.id))
+    .map((question) => {
+      // Omitted by a Host that lists waiting answers: this one no longer waits. The row stays.
+      if (!listsWaitingAnswers || !question.answerDelivery) return question;
+      const { answerDelivery: _waited, ...settled } = question;
+      return settled;
+    });
   if (preservedClosed.length === 0) return incomingQuestions;
   return [...incomingList, ...preservedClosed];
 }
@@ -337,7 +362,12 @@ function mergeSummaryTasks(
  * summaryRevision because server journal and question mutations do not always
  * advance agent.updatedAt.
  */
-export function mergeSummaryAgentDetail(existing: Agent | undefined, incoming: Agent): Agent {
+export function mergeSummaryAgentDetail(
+  existing: Agent | undefined,
+  incoming: Agent,
+  /** The Host advertises agentQuestionDelivery, so its summaries list every answer still queued. */
+  listsWaitingAnswers: boolean,
+): Agent {
   if (!incoming.isSummary || !existing) {
     return incoming;
   }
@@ -345,7 +375,11 @@ export function mergeSummaryAgentDetail(existing: Agent | undefined, incoming: A
     incoming.journal === undefined && existing.journal !== undefined
       ? existing.journal
       : incoming.journal;
-  const questions = mergeSummaryQuestions(existing.questions, incoming.questions);
+  const questions = mergeSummaryQuestions(
+    existing.questions,
+    incoming.questions,
+    listsWaitingAnswers,
+  );
   const tasks = mergeSummaryTasks(existing.tasks, incoming.tasks);
 
   return {
