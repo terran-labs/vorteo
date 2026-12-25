@@ -33,6 +33,7 @@ export function createMeasure(stop: AbortSignal) {
   const installs = new Map<string, Promise<DiskUse | null>>();
 
   async function installed(worktree: string): Promise<DiskUse | null> {
+    if (stop.aborted) return null;
     const folders = [join(worktree, "node_modules")];
     const record = await readFile(join(worktree, INSTALL_RECORD), "utf8").catch(() => null);
     if (record === null) return diskUse(folders, stop);
@@ -85,7 +86,7 @@ async function diskUse(
   const roots = new Set(present);
   const use = { bytes: 0, files: 0 };
   // One line for each entry, "<kilobytes>\t<path>"; the line of a folder adds up what is in it.
-  for await (const line of createInterface({ input: child.stdout })) {
+  for await (const line of createInterface({ input: child.stdout, signal: stop })) {
     use.files += 1;
     if (roots.has(line.slice(line.indexOf("\t") + 1))) {
       use.bytes += Number.parseInt(line, 10) * 1024;
@@ -108,6 +109,7 @@ export async function listFileSizes(folder: string, stop: AbortSignal): Promise<
     if (stop.aborted) break;
     const entries = await readdir(join(folder, current), { withFileTypes: true }).catch(() => []);
     for (const entry of entries) {
+      if (stop.aborted) break;
       const path = join(current, entry.name);
       if (entry.isDirectory()) pending.push(path);
       else if (entry.isFile()) {

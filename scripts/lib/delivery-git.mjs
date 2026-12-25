@@ -2,10 +2,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import {
-  findUnpublishedCommits,
-  parseWorktreeList,
-} from "../../packages/server/src/utils/published-work.ts";
+import { parseWorktreeList } from "../../packages/server/src/utils/worktree-listing.ts";
 
 // Shared Git checks for the agent lifecycle scripts: task worktrees,
 // publication, archive readiness, cleanup and Host delivery. Each check reads
@@ -48,19 +45,28 @@ export function workingTreeChanges(cwd) {
   return { tracked, untracked };
 }
 
-/** Runs the Git commands a shared check asks for. */
-function answer(cwd, steps) {
-  let step = steps.next();
-  while (!step.done) {
-    const { args, mayFail } = step.value;
-    step = steps.next(git(cwd, args, { allowFailure: mayFail }));
-  }
-  return step.value;
-}
-
-/** Commits on `head` whose changes are not on `target`, however they would have arrived. */
+/**
+ * Commits on `head` whose changes are not on `target`. `git cherry` compares
+ * patch IDs, so a commit that reached the target by cherry-pick or rebase
+ * counts as published. A squashed commit does not match by patch ID, so a
+ * branch whose combined diff is already on the target also counts.
+ */
 export function unpublishedCommits(cwd, target, head = "HEAD") {
-  return answer(cwd, findUnpublishedCommits(target, head));
+  const output = git(cwd, ["cherry", target, head]);
+  const pending = output
+    .split("\n")
+    .filter((line) => line.startsWith("+ "))
+    .map((line) => line.slice(2).trim());
+  if (pending.length === 0) return [];
+  // Squash or merge equivalence: merging the branch into the target changes nothing.
+  const merged = git(cwd, ["merge-tree", "--write-tree", target, head], { allowFailure: true });
+  const mergedTree = merged?.split("\n")[0];
+  const targetTree = git(cwd, ["rev-parse", `${target}^{tree}`]);
+  if (mergedTree && mergedTree === targetTree) return [];
+  return pending.map((sha) => ({
+    sha,
+    subject: git(cwd, ["log", "-1", "--format=%s", sha]),
+  }));
 }
 
 export function isAncestor(cwd, ancestor, descendant) {

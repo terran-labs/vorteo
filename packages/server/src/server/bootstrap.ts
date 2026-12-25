@@ -2027,9 +2027,8 @@ export async function createPaseoDaemon(
   const mergedWorktrees = openMergedWorktrees({
     idleDays: config.mergedWorktreeIdleDays,
     paseoHome: config.paseoHome,
-    worktreesRoot: config.worktreesRoot,
     projects: projectRegistry,
-    workspaces: workspaceRegistry,
+    workspaces: archiveWorkspaceRegistry,
     workspaceLock,
     agentStorage,
     agentManager,

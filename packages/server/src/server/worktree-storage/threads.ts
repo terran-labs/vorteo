@@ -15,7 +15,7 @@ export interface ThreadPlace {
   /** Listed, and it works, failed or waits for somebody, by the rule Clear finished uses. */
   unfinished: boolean;
   factory: boolean;
-  /** Null when the record's time cannot be read. */
+  /** Its last activity, or when it was archived. Null when the record's time cannot be read. */
   lastUsedAt: number | null;
 }
 
@@ -28,7 +28,10 @@ export interface DamagedRecord {
 
 export function placeOfThread(record: StoredAgentRecord): ThreadPlace {
   const listed = !record.archivedAt;
-  const lastUsedAt = Date.parse(record.lastActivityAt ?? record.updatedAt);
+  const lastUsedAt = Math.max(
+    Date.parse(record.lastActivityAt ?? record.updatedAt),
+    Date.parse(record.archivedAt ?? record.updatedAt),
+  );
   return {
     id: record.id,
     title: record.title ?? null,
@@ -65,9 +68,13 @@ export interface SavedThreads {
  * Reads every saved thread record from disk, and names the ones that cannot be read. The daemon's
  * own storage leaves those out, so whoever deletes folders has to ask here.
  */
-export async function readSavedThreads(agentsFolder: string): Promise<SavedThreads> {
+export async function readSavedThreads(
+  agentsFolder: string,
+  stop?: AbortSignal,
+): Promise<SavedThreads> {
   const saved: SavedThreads = { records: [], damaged: [] };
   for (const entry of await readdir(agentsFolder, { withFileTypes: true })) {
+    stop?.throwIfAborted();
     if (entry.isDirectory()) {
       await readFolder(join(agentsFolder, entry.name), entry.name, saved);
     } else if (entry.name.endsWith(".json")) {

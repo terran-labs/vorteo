@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { lstat, open, readdir, realpath } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
-import { UNFINISHED_GIT_FILES } from "../../../../utils/published-work.js";
+import { UNFINISHED_GIT_FILES } from "../../../../utils/worktree-listing.js";
 import { createEvidenceGit } from "../gate-bootstrap.js";
 
 export class PausedBuilderRefusal extends Error {}

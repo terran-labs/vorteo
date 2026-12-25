@@ -1,30 +1,27 @@
-import { readdir, realpath, stat } from "node:fs/promises";
+import { readdir, readFile, realpath, stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
 
+import { runGitCommand } from "../../utils/run-git-command.js";
 import {
-  findUnpublishedCommits,
-  hasReached,
+  MADE_BY_THREAD_FILE,
   parseWorktreeList,
   PROTECTED_BRANCHES,
   UNFINISHED_GIT_FILES,
-  type GitSteps,
   type ListedWorktree,
-} from "../../utils/published-work.js";
-import { runGitCommand } from "../../utils/run-git-command.js";
-import {
-  getGitCommonDir,
-  isPaseoOwnedWorktreeCwd,
-  VORTEO_WORKTREE_LOCK_REASON,
-  worktreeAdminDir,
-} from "../../utils/worktree.js";
+} from "../../utils/worktree-listing.js";
+import { hasPaseoWorktreeMetadata } from "../../utils/worktree-metadata.js";
+import { VORTEO_WORKTREE_LOCK_REASON, worktreeAdminDir } from "../../utils/worktree.js";
 import { projectDirNameFromCwd } from "../agent/agent-storage.js";
 import { isSameOrInside, realPathOfDeepestExisting } from "../thread-worktree-release/release.js";
 import { findWorktreeLoss, type WorktreeLoss } from "../worktree-loss.js";
 import type { PersistedWorkspaceRecord } from "../workspace-registry.js";
+import { TERMINAL_USE_FILE } from "./terminal-use.js";
 import type { DamagedRecord, ThreadPlace } from "./threads.js";
 
 // Decides whether a worktree could be removed without losing anything, and if not, the one reason
-// it stays. Reads only. Whatever is unknown or cannot be read is a reason to stay.
+// it stays. Reads only, and has Git write nothing. Whatever is unknown or cannot be read is a
+// reason to stay. Nobody is asked before a removal, so this is stricter than the cleanup script a
+// person runs: every commit itself has to be on the remote main branch, not only its changes.
 
 export type KeepReason =
   | "primary"
@@ -61,10 +58,10 @@ export const KEEP_REASON_TEXT: Readonly<Record<KeepReason, string>> = {
   "recently-used": "It was used recently",
   "unsaved-files": "It has uncommitted or untracked files",
   unmerged: "It has commits that are not on the remote main branch",
-  "ignored-files": "It has files Git ignores that exist nowhere else",
+  "ignored-files": "It has files Git ignores, such as build output, that may exist nowhere else",
   "git-busy": "A Git operation in it is unfinished",
   unknown: "It could not be checked completely",
-  "not-vorteo-made": "Nothing proves that Vorteo made it",
+  "not-vorteo-made": "Nothing proves that Vorteo made it here",
 };
 
 export type WorkspacePlace = Pick<
@@ -72,6 +69,8 @@ export type WorkspacePlace = Pick<
   | "workspaceId"
   | "cwd"
   | "worktreeRoot"
+  | "isPaseoOwnedWorktree"
+  | "updatedAt"
   | "archivedAt"
   | "protected"
   | "factoryMembership"
@@ -80,7 +79,6 @@ export type WorkspacePlace = Pick<
 
 export interface SurroundingsInput {
   paseoHome: string;
-  worktreesRoot?: string;
   projectRoots: readonly string[];
   threads: readonly ThreadPlace[];
   damaged: readonly DamagedRecord[];
@@ -95,7 +93,10 @@ export interface Surroundings extends SurroundingsInput {
   realPaths: ReadonlyMap<string, string | null>;
 }
 
-export async function readSurroundings(input: SurroundingsInput): Promise<Surroundings> {
+export async function readSurroundings(
+  input: SurroundingsInput,
+  stop?: Stop,
+): Promise<Surroundings> {
   const folders = new Set([
     ...input.projectRoots,
     ...input.foldersInUse,
@@ -108,6 +109,7 @@ export async function readSurroundings(input: SurroundingsInput): Promise<Surrou
   ]);
   const realPaths = new Map<string, string | null>();
   for (const folder of folders) {
+    stop?.throwIfAborted();
     realPaths.set(folder, await realPathOfDeepestExisting(folder, (path) => realpath(path)));
   }
   return { ...input, realPaths };
@@ -127,53 +129,47 @@ const READ_ONLY = { GIT_OPTIONAL_LOCKS: "0" } as const;
 /** Generous: a cold checkout on a busy machine takes long, and a timeout keeps the worktree. */
 const GIT_TIMEOUT_MS = 120_000;
 
-async function git(cwd: string, args: string[]): Promise<string> {
+type Stop = AbortSignal | undefined;
+
+async function git(cwd: string, args: string[], stop: Stop): Promise<string> {
   const result = await runGitCommand(args, {
     cwd,
     envOverlay: READ_ONLY,
     timeout: GIT_TIMEOUT_MS,
+    stop,
   });
   if (result.truncated) throw new Error(`git ${args[0]} gave more output than could be read`);
   return result.stdout.trimEnd();
 }
 
-/** Runs the Git commands a shared check asks for, without blocking the daemon. */
-async function answer<T>(cwd: string, steps: GitSteps<T>): Promise<T> {
-  let step = steps.next();
-  while (!step.done) {
-    const { args, mayFail } = step.value;
-    const output = git(cwd, args);
-    step = steps.next(await (mayFail ? output.catch(() => null) : output));
-  }
-  return step.value;
-}
-
-export async function readRepository(root: string): Promise<RepositoryWorktrees> {
-  const worktrees = parseWorktreeList(await git(root, ["worktree", "list", "--porcelain"]));
+export async function readRepository(root: string, stop?: Stop): Promise<RepositoryWorktrees> {
+  const worktrees = parseWorktreeList(await git(root, ["worktree", "list", "--porcelain"], stop));
   const [primary] = worktrees;
   if (!primary) throw new Error("Git listed no worktree");
   return {
     primary: primary.path,
     mainCheckout: primary.bare ? null : primary.path,
-    commonDir: resolve(root, await getGitCommonDir(root)),
-    remoteMain: await findRemoteMain(root),
+    commonDir: resolve(root, await git(root, ["rev-parse", "--git-common-dir"], stop)),
+    remoteMain: await findRemoteMain(root, stop),
     worktrees,
   };
 }
 
-async function findRemoteMain(root: string): Promise<string | null> {
-  const named = await git(root, ["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"]).catch(
-    () => null,
-  );
+async function findRemoteMain(root: string, stop: Stop): Promise<string | null> {
+  const ask = (args: string[]) => git(root, args, stop).catch(() => null);
+  const named = await ask(["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"]);
   const ref = named || "refs/remotes/origin/main";
-  const commit = await git(root, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]).catch(
-    () => null,
-  );
-  return commit ? ref : null;
+  return (await ask(["rev-parse", "--verify", "--quiet", `${ref}^{commit}`])) ? ref : null;
+}
+
+/** A worktree as Git lists it. */
+export interface ExaminedWorktree extends ListedWorktree {
+  /** The folder it was in until it was set aside for its last check. Its users still know that one. */
+  movedFrom?: string;
 }
 
 export interface WorktreeWork {
-  /** Null when only the quick comparison ran and it could not tell. */
+  /** Every commit is on the remote main branch. Null when there is none to compare with. */
   merged: boolean | null;
   loss: WorktreeLoss | null;
   gitBusy: boolean;
@@ -193,7 +189,7 @@ export interface WorktreeFacts {
   damagedRecords: number;
   workspaces: WorkspacePlace[];
   inUse: boolean;
-  /** The later of Git's last write here and the last activity of a thread in it. */
+  /** The last time Git wrote here, or a thread, a workspace or a terminal was active in it. */
   lastUsedAt: number | null;
   /** "unreadable" when Git or a file could not answer; null when it was not looked at. */
   work: WorktreeWork | "unreadable" | null;
@@ -202,6 +198,10 @@ export interface WorktreeFacts {
 export interface KeepRules {
   now: number;
   idleMs: number;
+  /** Reads a worktree's files and commits only when nothing else keeps it already. */
+  onlyIfItCouldGo?: boolean;
+  /** Ends the look early. The answer is then worth nothing. */
+  stop?: AbortSignal;
 }
 
 export interface Examined {
@@ -212,7 +212,7 @@ export interface Examined {
 
 /** The quick part of a look: who made the worktree, who uses it and since when nobody did. */
 export async function examinePlace(
-  worktree: ListedWorktree,
+  worktree: ExaminedWorktree,
   repository: RepositoryWorktrees,
   surroundings: Surroundings,
   rules: KeepRules,
@@ -222,50 +222,49 @@ export async function examinePlace(
   return { facts, reason: reasonFromPlace(facts, rules) ?? madeByOthers };
 }
 
-/**
- * Looks at one worktree. With `onlyIfItCouldGo`, its files and commits are read only when nothing
- * else keeps it already. The slow commit comparison always waits for that.
- */
+/** Looks at one worktree: its place, its files and its commits. */
 export async function examineWorktree(
-  worktree: ListedWorktree,
+  worktree: ExaminedWorktree,
   repository: RepositoryWorktrees,
   surroundings: Surroundings,
-  rules: KeepRules & { onlyIfItCouldGo?: boolean },
+  rules: KeepRules,
 ): Promise<Examined> {
   const place = await examinePlace(worktree, repository, surroundings, rules);
   const { facts } = place;
   if (!facts.visible || (rules.onlyIfItCouldGo && place.reason !== null)) return place;
   // Who made it comes last, so that reason names the worktrees that are free otherwise.
   const placeReason = place.reason === "not-vorteo-made" ? null : place.reason;
-  facts.work = await readWork(worktree, repository, { compareCommits: placeReason === null }).catch(
+  facts.work = await readWork(worktree.path, repository, rules.stop).catch(
     () => "unreadable" as const,
   );
   return { facts, reason: placeReason ?? reasonFromWork(facts.work) ?? place.reason };
 }
 
 async function readPlace(
-  worktree: ListedWorktree,
+  worktree: ExaminedWorktree,
   repository: RepositoryWorktrees,
   surroundings: Surroundings,
 ): Promise<WorktreeFacts> {
   const { path, branch, head } = worktree;
-  const real = await realpath(path).catch(() => null);
+  const visible = !worktree.prunable && (await realpath(path).catch(() => null)) !== null;
+  const usual = worktree.movedFrom ?? path;
+  const realUsual = await realPathOfDeepestExisting(usual, (folder) => realpath(folder));
   const holds = (folder: string) => {
-    if (isSameOrInside(folder, path)) return true;
-    // A worktree that is not visible stays anyway, whoever works in it.
-    if (real === null) return false;
+    if (isSameOrInside(folder, usual) || isSameOrInside(folder, path)) return true;
     const realFolder = surroundings.realPaths.get(folder) ?? null;
-    return realFolder === null || isSameOrInside(realFolder, real);
+    return realFolder === null || realUsual === null || isSameOrInside(realFolder, realUsual);
   };
   const workspaces = surroundings.workspaces.filter((workspace) =>
     holds(workspace.worktreeRoot ?? workspace.cwd),
   );
   const workspaceIds = new Set(workspaces.map((workspace) => workspace.workspaceId));
+  const maker = await readMaker(path);
   const threads = surroundings.threads.filter(
-    (thread) => holds(thread.cwd) || workspaceIds.has(thread.workspaceId ?? ""),
+    (thread) =>
+      holds(thread.cwd) || workspaceIds.has(thread.workspaceId ?? "") || thread.id === maker,
   );
   const isRoot = (root: string) =>
-    resolve(root) === resolve(path) || (real !== null && surroundings.realPaths.get(root) === real);
+    resolve(root) === resolve(usual) || surroundings.realPaths.get(root) === realUsual;
   const holdsWorktree = repository.worktrees.some(
     (other) => other.path !== path && isSameOrInside(other.path, path),
   );
@@ -273,40 +272,38 @@ async function readPlace(
     path,
     branch,
     head,
-    primary: path === repository.primary || surroundings.projectRoots.some(isRoot),
-    visible: real !== null && !worktree.prunable,
+    primary: usual === repository.primary || surroundings.projectRoots.some(isRoot),
+    visible,
     lockedByOthers: worktree.locked && worktree.lockReason !== VORTEO_WORKTREE_LOCK_REASON,
     protectedBranch:
       branch !== null &&
       (PROTECTED_BRANCHES.has(branch) || repository.remoteMain?.endsWith(`/${branch}`) === true),
-    madeByVorteo: await isMadeByVorteo(worktree, repository, surroundings),
+    // Vorteo's lock is no proof, because a script also puts it on worktrees made by hand. Its
+    // marker alone is none either: another installation that shares the repository writes the same.
+    madeByVorteo:
+      threads.some((thread) => thread.id === maker) ||
+      (workspaces.some((workspace) => workspace.isPaseoOwnedWorktree) &&
+        (await hasPaseoWorktreeMetadata(path))),
     factory:
-      isSameOrInside(path, join(surroundings.paseoHome, "factory")) ||
+      isSameOrInside(usual, join(surroundings.paseoHome, "factory")) ||
       branch?.startsWith("factory/") === true ||
       workspaces.some((workspace) => workspace.factoryMembership !== undefined) ||
       threads.some((thread) => thread.factory),
     threads,
-    damagedRecords: surroundings.damaged.filter((record) => mayBelong(record, path, holds)).length,
+    damagedRecords: surroundings.damaged.filter((record) => mayBelong(record, usual, holds)).length,
     workspaces,
     inUse: holdsWorktree || surroundings.foldersInUse.some(holds),
-    lastUsedAt: await readLastUse(path, threads),
+    lastUsedAt: await readLastUse(path, threads, workspaces),
     work: null,
   };
 }
 
-/** Vorteo's lock is one it writes itself; otherwise the ownership proof every deletion needs. */
-async function isMadeByVorteo(
-  worktree: ListedWorktree,
-  repository: RepositoryWorktrees,
-  surroundings: Surroundings,
-): Promise<boolean> {
-  if (worktree.locked && worktree.lockReason === VORTEO_WORKTREE_LOCK_REASON) return true;
-  const ownership = await isPaseoOwnedWorktreeCwd(worktree.path, {
-    paseoHome: surroundings.paseoHome,
-    worktreesRoot: surroundings.worktreesRoot,
-    knownGitCommonDir: repository.commonDir,
-  });
-  return ownership.allowed;
+/** The thread that had the task script make this worktree, or null when nothing says so. */
+async function readMaker(path: string): Promise<string | null> {
+  const adminDir = await worktreeAdminDir(path);
+  if (!adminDir) return null;
+  const maker = await readFile(join(adminDir, MADE_BY_THREAD_FILE), "utf8").catch(() => "");
+  return maker.trim() || null;
 }
 
 /**
@@ -325,14 +322,25 @@ function mayBelong(
 }
 
 /** Git writes the index on every add, commit and checkout, and HEAD on every switch. */
-async function readLastUse(path: string, threads: readonly ThreadPlace[]): Promise<number | null> {
+async function readLastUse(
+  path: string,
+  threads: readonly ThreadPlace[],
+  workspaces: readonly WorkspacePlace[],
+): Promise<number | null> {
   try {
     const adminDir = await worktreeAdminDir(path);
     if (!adminDir) return null;
+    const written = async (name: string) => (await stat(join(adminDir, name))).mtimeMs;
+    const noTerminalYet = !(await readdir(adminDir)).includes(TERMINAL_USE_FILE);
     const times = [
-      (await stat(join(adminDir, "index"))).mtimeMs,
-      (await stat(join(adminDir, "HEAD"))).mtimeMs,
+      await written("index"),
+      await written("HEAD"),
+      noTerminalYet ? 0 : await written(TERMINAL_USE_FILE),
       ...threads.map((thread) => thread.lastUsedAt ?? Number.NaN),
+      ...workspaces.flatMap(({ updatedAt, archivedAt }) => [
+        Date.parse(updatedAt),
+        Date.parse(archivedAt ?? updatedAt),
+      ]),
     ];
     const last = Math.max(...times);
     return Number.isNaN(last) ? null : last;
@@ -362,22 +370,32 @@ function reasonFromPlace(facts: WorktreeFacts, { now, idleMs }: KeepRules): Keep
 }
 
 async function readWork(
-  { path }: ListedWorktree,
+  path: string,
   { mainCheckout, remoteMain }: RepositoryWorktrees,
-  { compareCommits }: { compareCommits: boolean },
+  stop: Stop,
 ): Promise<WorktreeWork> {
   const adminDir = await worktreeAdminDir(path);
   if (!adminDir) throw new Error("Git's folder for this worktree was not found");
-  return {
-    merged: remoteMain === null ? null : await isMerged(path, remoteMain, compareCommits),
-    loss: await findWorktreeLoss({ worktree: path, mainCheckout }),
-    gitBusy: (await readdir(adminDir)).some((name) => UNFINISHED_GIT_FILES.has(name)),
-  };
+  const loss = await findWorktreeLoss({ worktree: path, mainCheckout, unattended: true, stop });
+  const gitBusy = (await readdir(adminDir)).some((name) => UNFINISHED_GIT_FILES.has(name));
+  // Read last, so that a commit made during the rest still counts.
+  const merged = remoteMain === null ? null : await isOnRemoteMain(path, remoteMain, stop);
+  return { merged, loss, gitBusy };
 }
 
-async function isMerged(path: string, target: string, compareCommits: boolean) {
-  if (!compareCommits) return (await answer(path, hasReached(target))) || null;
-  return (await answer(path, findUnpublishedCommits(target))).length === 0;
+/**
+ * Comparing changes instead of commits also recognises work that was squashed or picked, but it
+ * overlooks what a merge commit changed by itself, and it has Git write objects.
+ */
+async function isOnRemoteMain(path: string, remoteMain: string, stop: Stop): Promise<boolean> {
+  const { exitCode } = await runGitCommand(["merge-base", "--is-ancestor", "HEAD", remoteMain], {
+    cwd: path,
+    envOverlay: READ_ONLY,
+    timeout: GIT_TIMEOUT_MS,
+    acceptExitCodes: [0, 1],
+    stop,
+  });
+  return exitCode === 0;
 }
 
 function reasonFromWork(work: WorktreeFacts["work"]): KeepReason | null {

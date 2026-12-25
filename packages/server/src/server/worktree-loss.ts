@@ -42,6 +42,29 @@ const TOOL_OUTPUT_DIRECTORIES: ReadonlySet<string> = new Set([
 const TOOL_OUTPUT_FILE =
   /(?:^|\/)(?:\.DS_Store|\.eslintcache|(?:expo|next)-env\.d\.ts|[^/]+\.(?:tsbuildinfo|log|pyc))$/;
 
+/** What a tool can make again, so that losing it loses nothing. */
+interface Rebuildable {
+  directories: ReadonlySet<string>;
+  /** An ignored file anywhere below one of these is the tool's too. */
+  outputDirectories: ReadonlySet<string>;
+  files: RegExp;
+}
+
+const REBUILDABLE: Rebuildable = {
+  directories: new Set([...GENERATED_DIRECTORIES, ...TOOL_OUTPUT_DIRECTORIES]),
+  outputDirectories: TOOL_OUTPUT_DIRECTORIES,
+  files: TOOL_OUTPUT_FILE,
+};
+
+// When nobody is asked before a worktree goes, only names count that a single tool fills. People
+// keep files of their own in a "build" or a "dist", and a log may be the only record of something.
+const REBUILDABLE_UNATTENDED: Rebuildable = {
+  directories: new Set(["node_modules", ".next", ".turbo", ".expo", "__pycache__"]),
+  outputDirectories: new Set(),
+  files:
+    /(?:^|\/)(?:\.DS_Store|\.eslintcache|(?:expo|next)-env\.d\.ts|[^/]+\.(?:tsbuildinfo|pyc))$/,
+};
+
 const MAX_ENTRIES = 10_000;
 const MAX_COMPARED_BYTES = 32 * 1024 * 1024;
 const MAX_LIST_BYTES = 4 * 1024 * 1024;
@@ -60,17 +83,25 @@ interface Comparison {
   worktree: string;
   /** The main checkout's real path; null when there is none to compare with. */
   mainCheckout: string | null;
+  rebuildable: Rebuildable;
+  stop: AbortSignal | undefined;
   entriesLeft: number;
   bytesLeft: number;
 }
 
-/** What deleting this worktree would lose, or null when everything in it can be had again. */
-export async function findWorktreeLoss(input: {
+interface LossInput {
   worktree: string;
   mainCheckout: string | null;
+  /** Nobody is asked before the worktree goes: build output and logs count as a loss too. */
+  unattended?: boolean;
+  /** Ends the check early. What it did not reach counts as a loss. */
+  stop?: AbortSignal;
   /** Told why the check is incomplete. The error may name a file. */
   onError?: (error: unknown) => void;
-}): Promise<WorktreeLoss | null> {
+}
+
+/** What deleting this worktree would lose, or null when everything in it can be had again. */
+export async function findWorktreeLoss(input: LossInput): Promise<WorktreeLoss | null> {
   const loss: WorktreeLoss = {
     changedFiles: [],
     ignoredFiles: [],
@@ -108,15 +139,14 @@ export async function findWorktreeLoss(input: {
 
 type Attempt = (step: () => Promise<void>) => Promise<void>;
 
-async function collectLoss(
-  input: { worktree: string; mainCheckout: string | null },
-  loss: WorktreeLoss,
-  attempt: Attempt,
-): Promise<void> {
+async function collectLoss(input: LossInput, loss: WorktreeLoss, attempt: Attempt): Promise<void> {
+  const { stop } = input;
   const worktree = await realpath(input.worktree);
   const comparison: Comparison = {
     worktree,
     mainCheckout: input.mainCheckout === null ? null : await realpath(input.mainCheckout),
+    rebuildable: input.unattended ? REBUILDABLE_UNATTENDED : REBUILDABLE,
+    stop,
     entriesLeft: MAX_ENTRIES,
     bytesLeft: MAX_COMPARED_BYTES,
   };
@@ -128,16 +158,16 @@ async function collectLoss(
   if ((await lstat(join(worktree, ".git"))).isDirectory()) {
     loss.ignoredFiles.push(".git/");
   }
-  const { hasSubmoduleData, hasAutostash } = await readGitFolder(worktree);
+  const { hasSubmoduleData, hasAutostash } = await readGitFolder(worktree, stop);
   if (hasAutostash) {
     loss.changedFiles.push("autostash");
   }
   await attempt(async () => {
-    loss.detachedCommits = await countDetachedCommits(worktree);
+    loss.detachedCommits = await countDetachedCommits(worktree, stop);
   });
-  await attempt(() => addTrackedLosses(worktree, loss));
+  await attempt(() => addTrackedLosses(worktree, loss, stop));
   await attempt(async () => {
-    for (const entry of await listStatus(worktree)) {
+    for (const entry of await listStatus(worktree, stop)) {
       await attempt(() => addStatusLoss(entry, comparison, loss));
     }
   });
@@ -153,7 +183,7 @@ async function addStatusLoss(
   if (state === "!!") {
     const lost = path.endsWith("/")
       ? await losesDirectory(path.slice(0, -1), comparison)
-      : !isToolOutput(path) && (await losesFile(path, comparison));
+      : !isToolOutput(path, comparison) && (await losesFile(path, comparison));
     if (lost) {
       loss.ignoredFiles.push(path);
     }
@@ -217,19 +247,20 @@ async function listLostEntries(comparison: Comparison): Promise<string[]> {
   return lost;
 }
 
-function isToolOutput(path: string): boolean {
+function isToolOutput(path: string, { rebuildable }: Comparison): boolean {
   return (
-    TOOL_OUTPUT_FILE.test(path) ||
+    rebuildable.files.test(path) ||
     path
       .split("/")
       .slice(0, -1)
-      .some((directory) => TOOL_OUTPUT_DIRECTORIES.has(directory))
+      .some((directory) => rebuildable.outputDirectories.has(directory))
   );
 }
 
 // Also makes sure Git speaks about this folder, not about a repository around it.
 async function readGitFolder(
   worktree: string,
+  stop: AbortSignal | undefined,
 ): Promise<{ hasSubmoduleData: boolean; hasAutostash: boolean }> {
   const { stdout } = await runGitCommand(
     [
@@ -244,7 +275,7 @@ async function readGitFolder(
       "--git-path",
       "MERGE_AUTOSTASH",
     ],
-    { cwd: worktree },
+    { cwd: worktree, stop },
   );
   const [topLevel, ...paths] = stdout.trimEnd().split(/\r?\n/);
   if (!topLevel || paths.length !== 4 || (await realpath(topLevel)) !== worktree) {
@@ -256,10 +287,13 @@ async function readGitFolder(
   return { hasSubmoduleData, hasAutostash: autostashes.includes(true) };
 }
 
-async function countDetachedCommits(worktree: string): Promise<number> {
+async function countDetachedCommits(
+  worktree: string,
+  stop: AbortSignal | undefined,
+): Promise<number> {
   const { stdout } = await runGitCommand(
     ["rev-list", "--count", "HEAD", "--not", "--branches", "--tags", "--remotes"],
-    { cwd: worktree },
+    { cwd: worktree, stop },
   );
   return Number.parseInt(stdout, 10);
 }
@@ -268,10 +302,15 @@ async function countDetachedCommits(worktree: string): Promise<number> {
 // - repositories committed as a link: a submodule, or one that keeps its own .git and may exist
 //   nowhere else. The folder of a submodule that was never filled is empty or absent.
 // - edits to files marked skip-worktree or assume-unchanged.
-async function addTrackedLosses(worktree: string, loss: WorktreeLoss): Promise<void> {
+async function addTrackedLosses(
+  worktree: string,
+  loss: WorktreeLoss,
+  stop: AbortSignal | undefined,
+): Promise<void> {
   const { stdout, truncated } = await runGitCommand(["ls-files", "-v", "--stage", "-z"], {
     cwd: worktree,
     envOverlay: { GIT_OPTIONAL_LOCKS: "0" },
+    stop,
   });
   if (truncated) {
     throw new Error("Git could not list every tracked file");
@@ -286,7 +325,7 @@ async function addTrackedLosses(worktree: string, loss: WorktreeLoss): Promise<v
         loss.ignoredFiles.push(path);
       }
     } else if (tag && (tag === "S" || tag !== tag.toUpperCase())) {
-      if (await differsFromIndex(worktree, path, object)) {
+      if (await differsFromIndex(worktree, path, object, stop)) {
         loss.changedFiles.push(path);
       }
     }
@@ -297,13 +336,17 @@ async function differsFromIndex(
   worktree: string,
   path: string,
   object: string | undefined,
+  stop: AbortSignal | undefined,
 ): Promise<boolean> {
   const stats = await lstatOrNull(join(worktree, path));
   // Absent in a sparse checkout, and a link's target stays.
   if (!stats?.isFile()) {
     return false;
   }
-  const { stdout } = await runGitCommand(["hash-object", "--", path], { cwd: worktree });
+  const { stdout } = await runGitCommand(["hash-object", "--", path], {
+    cwd: worktree,
+    stop,
+  });
   return stdout.trim() !== object;
 }
 
@@ -314,7 +357,7 @@ interface StatusEntry {
 
 // A directory is listed as one entry only when everything in it is ignored, so a directory that
 // also holds tracked files is never taken for a generated one.
-async function listStatus(worktree: string): Promise<StatusEntry[]> {
+async function listStatus(worktree: string, stop: AbortSignal | undefined): Promise<StatusEntry[]> {
   const { stdout, stderr, truncated } = await runGitCommand(
     [
       "status",
@@ -324,7 +367,12 @@ async function listStatus(worktree: string): Promise<StatusEntry[]> {
       "--untracked-files=normal",
       "--ignored=traditional",
     ],
-    { cwd: worktree, envOverlay: { GIT_OPTIONAL_LOCKS: "0" }, maxOutputBytes: MAX_LIST_BYTES },
+    {
+      cwd: worktree,
+      envOverlay: { GIT_OPTIONAL_LOCKS: "0" },
+      maxOutputBytes: MAX_LIST_BYTES,
+      stop,
+    },
   );
   // Git reports a directory it cannot open on stderr and still succeeds.
   if (truncated || stderr.trim() !== "") {
@@ -341,8 +389,7 @@ async function losesDirectory(path: string, comparison: Comparison): Promise<boo
   for (let current = pending.pop(); current !== undefined; current = pending.pop()) {
     const name = current.slice(current.lastIndexOf("/") + 1);
     if (
-      GENERATED_DIRECTORIES.has(name) ||
-      TOOL_OUTPUT_DIRECTORIES.has(name) ||
+      comparison.rebuildable.directories.has(name) ||
       (await hasRebuildableMark(join(comparison.worktree, current)))
     ) {
       continue;
@@ -352,7 +399,7 @@ async function losesDirectory(path: string, comparison: Comparison): Promise<boo
       if (entry.isDirectory()) {
         countEntry(comparison);
         pending.push(child);
-      } else if (!isToolOutput(child) && (await losesFile(child, comparison))) {
+      } else if (!isToolOutput(child, comparison) && (await losesFile(child, comparison))) {
         return true;
       }
     }
@@ -401,6 +448,7 @@ async function losesFile(path: string, comparison: Comparison): Promise<boolean>
 }
 
 function countEntry(comparison: Comparison): void {
+  comparison.stop?.throwIfAborted();
   comparison.entriesLeft -= 1;
   if (comparison.entriesLeft < 0) {
     throw new Error("Too many ignored files to compare");

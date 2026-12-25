@@ -20,7 +20,7 @@ import {
   repositoryRoot,
   unpublishedCommits,
 } from "./lib/delivery-git.mjs";
-import { PROTECTED_BRANCHES } from "../packages/server/src/utils/published-work.ts";
+import { PROTECTED_BRANCHES } from "../packages/server/src/utils/worktree-listing.ts";
 import { isMainModule } from "./is-main-module.mjs";
 
 function lastActivity(worktreePath) {

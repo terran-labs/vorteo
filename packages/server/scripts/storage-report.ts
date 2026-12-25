@@ -12,9 +12,7 @@ import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { z } from "zod";
 
-import { resolveConfigFromPersisted } from "../src/server/config.js";
 import { resolvePaseoHome } from "../src/server/paseo-home.js";
-import { PersistedConfigSchema } from "../src/server/persisted-config.js";
 import {
   PersistedProjectRecordSchema,
   PersistedWorkspaceRecordSchema,
@@ -95,12 +93,13 @@ function print(report: StorageReport): void {
       `Conversations of no thread here: ${amount(conversations.noThread)}.`,
       `Saved step output of runs: ${amount(runOutput)}.`,
     );
-  } else lines.push("Add --measure for sizes and file counts.");
+  } else if (!values.measure) lines.push("Add --measure for sizes and file counts.");
   if (report.damagedThreadRecords > 0)
     lines.push(`Thread records that cannot be read: ${report.damagedThreadRecords}.`);
   if (report.stoppedEarly)
     lines.push(
-      `Stopped early, so numbers are missing or too low. Worktrees not looked at: ${report.notLookedAt.length}.`,
+      `Stopped early, so numbers are missing or too low. Not looked at: ${report.notLookedAt.length}.`,
+      ...report.notLookedAt.map((path) => `  ${path}`),
     );
   for (const root of report.unreadableRepositories)
     lines.push(`Not looked at, because Git could not read it: ${root}`);
@@ -119,7 +118,6 @@ async function main(): Promise<void> {
   // npm runs this in the package's folder; relative paths mean the caller's.
   const from = process.env.INIT_CWD ?? process.cwd();
   const paseoHome = values.home ? resolve(from, values.home) : resolvePaseoHome();
-  const config = PersistedConfigSchema.parse(await readJson(join(paseoHome, "config.json")));
   const [projects, workspaces] = await Promise.all([
     readJson(join(paseoHome, "projects", "projects.json")),
     readJson(join(paseoHome, "projects", "workspaces.json")),
@@ -131,9 +129,6 @@ async function main(): Promise<void> {
     .map((project) => project.rootPath);
   const report = await readStorageReport({
     paseoHome,
-    // Only the folder matters here, so the providers' settings stay out of it.
-    worktreesRoot: resolveConfigFromPersisted(paseoHome, { ...config, agents: undefined })
-      .worktreesRoot,
     projectRoots: values.repo?.map((repo) => resolve(from, repo)) ?? roots,
     workspaces: z.array(PersistedWorkspaceRecordSchema).parse(workspaces),
     foldersInUse: [],

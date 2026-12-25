@@ -12,6 +12,7 @@ import {
   readSurroundings,
   type Examined,
   type KeepReason,
+  type KeepRules,
   type RepositoryWorktrees,
   type SurroundingsInput,
 } from "./examine.js";
@@ -19,8 +20,7 @@ import { createMeasure, listFileSizes, type DiskUse, type WorktreeSize } from ".
 import { placeOfThread, readSavedThreads } from "./threads.js";
 
 // What could be reclaimed on this machine, how big it is, and why the rest must stay. It changes
-// no file, branch or record, takes no Git lock and does not fetch. Comparing commits can leave
-// unused objects in Git's store, which Git clears by itself.
+// no file, branch or record, has Git write nothing, takes no Git lock and does not fetch.
 
 export interface WorktreeEntry extends WorktreeSize {
   path: string;
@@ -28,7 +28,10 @@ export interface WorktreeEntry extends WorktreeSize {
   branch: string | null;
   /** Null when it could not be read. */
   clean: boolean | null;
-  /** Null when only the quick comparison ran: it does not see commits that were picked one by one. */
+  /**
+   * Every commit is on the remote main branch. Work that was squashed or picked is not merged in
+   * this sense. Null when there is no such branch here, or it could not be read.
+   */
   merged: boolean | null;
   lastUsedAt: string | null;
   threads: { id: string; title: string | null; listed: boolean; unfinished: boolean }[];
@@ -62,7 +65,7 @@ export interface StorageReport {
   /** The stop or the time limit came first: numbers are missing or too low. */
   stoppedEarly: boolean;
   worktrees: WorktreeEntry[];
-  /** Worktrees the stop or the time limit came before. */
+  /** Worktrees, and whole repositories, that the stop or the time limit came before. */
   notLookedAt: string[];
   /** Repositories that could not be read, so nothing in them is listed. */
   unreadableRepositories: string[];
@@ -74,7 +77,7 @@ export interface StorageReport {
 
 export interface StorageReportInput extends Pick<
   SurroundingsInput,
-  "paseoHome" | "worktreesRoot" | "workspaces" | "foldersInUse"
+  "paseoHome" | "workspaces" | "foldersInUse"
 > {
   /** One folder in each repository to look at. */
   projectRoots: readonly string[];
@@ -95,46 +98,71 @@ const WALKS_AT_ONCE = 2;
 
 export async function readStorageReport(input: StorageReportInput): Promise<StorageReport> {
   const { stop, idleDays, now = Date.now() } = input;
-  const saved = await readSavedThreads(join(input.paseoHome, "agents"));
-  const surroundings = await readSurroundings({
-    ...input,
-    threads: saved.records.map(placeOfThread),
-    damaged: saved.damaged,
-  });
-  const { repositories, unreadable } = await readRepositories(input.projectRoots);
-  const all = repositories.flatMap((repository) =>
-    repository.worktrees.map((worktree) => ({ repository, worktree })),
-  );
-  const worktrees: WorktreeEntry[] = [];
-  const notLookedAt: string[] = [];
-  const rules = { now, idleMs: idleDays * DAY_MS };
-  await each(all, LOOKS_AT_ONCE, async ({ repository, worktree }) => {
-    if (stop.aborted) {
-      notLookedAt.push(worktree.path);
-      return;
-    }
-    const examined = await examineWorktree(worktree, repository, surroundings, rules);
-    worktrees.push(entryFor(examined, repository));
-  });
-  if (input.measure) {
-    const measure = createMeasure(stop);
-    const visible = worktrees.filter((entry) => entry.keptBecause !== "not-visible");
-    await each(visible, WALKS_AT_ONCE, async (entry) => {
-      Object.assign(entry, await measure(entry.path));
-    });
-  }
-  const savedFiles = input.measure ? await readSavedFiles(input, saved.records) : null;
-  return {
+  const report: StorageReport = {
     madeAt: new Date(now).toISOString(),
     idleDays,
-    stoppedEarly: stop.aborted,
-    worktrees,
-    notLookedAt,
-    unreadableRepositories: unreadable,
-    damagedThreadRecords: saved.damaged.length,
-    sizes: input.measure ? totalSizes(worktrees) : null,
-    savedFiles,
+    stoppedEarly: false,
+    worktrees: [],
+    notLookedAt: [],
+    unreadableRepositories: [],
+    damagedThreadRecords: 0,
+    sizes: null,
+    savedFiles: null,
   };
+  try {
+    await fillReport(report, input, { now, idleMs: idleDays * DAY_MS, stop });
+  } catch (error) {
+    // Whatever fails once it was stopped fails because of that.
+    if (!stop.aborted) throw error;
+  }
+  report.stoppedEarly = stop.aborted;
+  return report;
+}
+
+async function fillReport(
+  report: StorageReport,
+  input: StorageReportInput,
+  rules: KeepRules,
+): Promise<void> {
+  const { stop } = input;
+  const all = (await readRepositories(input.projectRoots, report, stop)).flatMap((repository) =>
+    repository.worktrees.map((worktree) => ({ repository, worktree })),
+  );
+  const waiting = new Set(all.map(({ worktree }) => worktree.path));
+  try {
+    const saved = await readSavedThreads(join(input.paseoHome, "agents"), stop);
+    report.damagedThreadRecords = saved.damaged.length;
+    const threads = saved.records.map(placeOfThread);
+    const surroundings = await readSurroundings(
+      { ...input, threads, damaged: saved.damaged },
+      stop,
+    );
+    await each(all, LOOKS_AT_ONCE, async ({ repository, worktree }) => {
+      if (stop.aborted) return;
+      const examined = await examineWorktree(worktree, repository, surroundings, rules);
+      // An answer the stop cut short is none.
+      if (stop.aborted) return;
+      waiting.delete(worktree.path);
+      report.worktrees.push(entryFor(examined, repository));
+    });
+    if (input.measure) await measureAll(report, input, saved.records);
+  } finally {
+    report.notLookedAt.push(...waiting);
+  }
+}
+
+async function measureAll(
+  report: StorageReport,
+  input: StorageReportInput,
+  records: readonly StoredAgentRecord[],
+): Promise<void> {
+  const measure = createMeasure(input.stop);
+  const visible = report.worktrees.filter((entry) => entry.keptBecause !== "not-visible");
+  await each(visible, WALKS_AT_ONCE, async (entry) => {
+    Object.assign(entry, await measure(entry.path));
+  });
+  report.sizes = totalSizes(report.worktrees);
+  report.savedFiles = await readSavedFiles(input, records);
 }
 
 async function each<T>(items: readonly T[], atOnce: number, work: (item: T) => Promise<void>) {
@@ -142,15 +170,20 @@ async function each<T>(items: readonly T[], atOnce: number, work: (item: T) => P
   await Promise.all(items.map((item) => limit(work, item)));
 }
 
-async function readRepositories(roots: readonly string[]) {
+/** Every repository once. The report names the folders that Git could not read. */
+async function readRepositories(
+  roots: readonly string[],
+  report: StorageReport,
+  stop: AbortSignal,
+): Promise<RepositoryWorktrees[]> {
   const repositories = new Map<string, RepositoryWorktrees>();
-  const unreadable: string[] = [];
   for (const root of roots) {
-    const repository = await readRepository(root).catch(() => null);
-    if (repository) repositories.set(repository.commonDir, repository);
-    else unreadable.push(root);
+    const repository = await readRepository(root, stop).catch(() => null);
+    if (stop.aborted) report.notLookedAt.push(root);
+    else if (repository) repositories.set(repository.commonDir, repository);
+    else report.unreadableRepositories.push(root);
   }
-  return { repositories: [...repositories.values()], unreadable };
+  return [...repositories.values()];
 }
 
 function entryFor({ facts, reason }: Examined, repository: RepositoryWorktrees): WorktreeEntry {
