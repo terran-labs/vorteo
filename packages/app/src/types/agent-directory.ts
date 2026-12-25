@@ -15,6 +15,7 @@ export type AgentDirectoryEntry = Pick<
   | "attentionReason"
   | "attentionTimestamp"
   | "archivedAt"
+  | "finishedHelperSince"
   | "createdAt"
   | "labels"
   | "projectPlacement"

@@ -1,11 +1,15 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { DaemonClient, FetchAgentsEntry } from "@getpaseo/client/internal/daemon-client";
+import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
 import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
 import {
   selectAgentTimelineState,
   selectAgentTurnPresentation,
   useSessionStore,
 } from "@/stores/session-store";
+import { buildDraftStoreKey } from "@/stores/draft-keys";
+import { useDraftStore } from "@/stores/draft-store";
+import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import { normalizeAgentSnapshot } from "@/utils/agent-snapshots";
 import type { DirectoryReplicaMutation } from "@/runtime/replica-cache";
 import { AgentDirectoryReplica } from "./agent-replica";
@@ -456,6 +460,86 @@ describe("AgentDirectoryReplica", () => {
       useSessionStore.getState().sessions[serverId]?.agents.get("agent")?.projectPlacement,
     ).toEqual(directoryPlacement);
     store.clearSession(serverId);
+  });
+
+  it.each(["update", "refresh"] as const)(
+    "a finished helper hidden by %s keeps its draft and its place in the directory",
+    (hiddenBy) => {
+      const serverId = `agent-replica-hidden-${hiddenBy}`;
+      const store = useSessionStore.getState();
+      store.initializeSession(serverId, null as unknown as DaemonClient);
+      const replica = new AgentDirectoryReplica(
+        serverId,
+        () => undefined,
+        () => undefined,
+      );
+      replica.commitSnapshot([entry(payload("helper"))], []);
+      const draftKey = buildDraftStoreKey({ serverId, agentId: "agent" });
+      useDraftStore
+        .getState()
+        .saveDraftInput({ draftKey, draft: { text: "Not sent yet", attachments: [] } });
+
+      const hidden = { ...payload("helper"), finishedHelperSince: "2026-12-24T00:00:00.000Z" };
+      if (hiddenBy === "refresh") replica.commitSnapshot([entry(hidden)], []);
+      else {
+        const { project } = entry(hidden);
+        replica.applyDelta({ kind: "upsert", agent: hidden, project });
+      }
+
+      const agent = store.getSession(serverId)?.agents.get("agent");
+      expect(agent?.finishedHelperSince).toBe(hidden.finishedHelperSince);
+      expect(useDraftStore.getState().getDraftInput(draftKey)?.text).toBe("Not sent yet");
+      store.clearSession(serverId);
+    },
+  );
+
+  it("keeps what was typed in a sub-agent that left with its parent while open in a tab here", () => {
+    const [hostId, devId] = ["agent-replica-owner", "agent-replica-runs-it"];
+    const store = useSessionStore.getState();
+    store.initializeSession(devId, null as unknown as DaemonClient);
+    const hydrated = vi.spyOn(useWorkspaceLayoutStore.persist, "hasHydrated");
+    hydrated.mockReturnValue(true);
+    const replica = new AgentDirectoryReplica(
+      devId,
+      () => undefined,
+      () => undefined,
+    );
+    const child = {
+      ...payload("child"),
+      labels: { [PARENT_AGENT_ID_LABEL]: "parent" },
+    };
+    const draftKey = buildDraftStoreKey({ serverId: devId, agentId: "agent" });
+    const draftAfter = (leaves: () => void) => {
+      replica.commitSnapshot([entry(child)], []);
+      useDraftStore
+        .getState()
+        .saveDraftInput({ draftKey, draft: { text: "Not sent yet", attachments: [] } });
+      leaves();
+      return useDraftStore.getState().getDraftInput(draftKey)?.text;
+    };
+    const archived = () => replica.applyDelta({ kind: "remove", agentId: "agent" });
+
+    expect(draftAfter(archived)).toBeUndefined();
+    // Its tab is in a workspace of the other server, which only shows it.
+    useWorkspaceLayoutStore.getState().openTab({
+      workspaceKey: `${hostId}:workspace`,
+      intent: "new",
+      target: {
+        kind: "agent",
+        agentId: "agent",
+        environment: { serverId: devId, workspaceId: "work" },
+      },
+    });
+    expect(draftAfter(archived)).toBe("Not sent yet");
+    // The server says it again once it rechecked its hidden helpers.
+    const archivedTwice = () => {
+      archived();
+      archived();
+    };
+    expect(draftAfter(archivedTwice)).toBe("Not sent yet");
+    expect(draftAfter(() => replica.remove("agent"))).toBeUndefined();
+    hydrated.mockRestore();
+    store.clearSession(devId);
   });
 
   it("keeps a timeline-hydrated agent when a sequenced catch-up carries no entries", () => {

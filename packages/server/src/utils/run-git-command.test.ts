@@ -284,6 +284,22 @@ describe("runGitCommand", () => {
     });
   });
 
+  it("kills a stopped process, and starts none once it was stopped", async () => {
+    const { runGitCommand } = await loadRunGitCommand(1);
+
+    enqueueSpawnBehaviors({ delayMs: 5_000 });
+    const stopped = new AbortController();
+    const options = { cwd: process.cwd(), stop: stopped.signal };
+    const running = expect(runGitCommand(["status"], options)).rejects.toThrow("was stopped");
+    await vi.waitFor(() => expect(fakeSpawnController.processes).toHaveLength(1));
+    stopped.abort();
+    await running;
+    expect(fakeSpawnController.processes[0]?.killSignals).toEqual(["SIGKILL"]);
+
+    await expect(runGitCommand(["status"], options)).rejects.toThrow("was stopped");
+    expect(fakeSpawnController.processes).toHaveLength(1);
+  });
+
   it("holds the limiter slot until a timed out process exits without waiting for close", async () => {
     const { runGitCommand } = await loadRunGitCommand(1);
 

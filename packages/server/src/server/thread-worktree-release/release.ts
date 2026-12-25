@@ -65,7 +65,7 @@ const defaultDependencies: ReleaseDependencies = {
 
 const REQUEST_ID = "last-thread-archived";
 
-function isSameOrInside(child: string, parent: string): boolean {
+export function isSameOrInside(child: string, parent: string): boolean {
   const resolvedChild = resolve(child);
   const resolvedParent = resolve(parent);
   const prefix = resolvedParent.endsWith(sep) ? resolvedParent : resolvedParent + sep;
@@ -184,7 +184,7 @@ async function worksInsideByRealPath(
 // A folder that no longer exists cannot be a link, but a folder above it can: resolve the
 // deepest folder that still exists and append the rest. Null when that fails too, or on any
 // error other than "not found"; the caller then counts the thread as inside.
-async function realPathOfDeepestExisting(
+export async function realPathOfDeepestExisting(
   path: string,
   realpathOf: ReleaseDependencies["realpath"],
 ): Promise<string | null> {

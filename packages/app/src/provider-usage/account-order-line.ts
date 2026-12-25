@@ -199,6 +199,8 @@ export function accountOrderSettingsReason(input: {
 }): string | null {
   if (input.setupToken)
     return "Threads don't move here until you sign in again, so Vorteo can read its usage.";
+  if (input.row?.reason === "floor")
+    return "Threads don't move here: it is at the floor you set, and the rest is kept for your own messages.";
   if (input.row?.reason !== "route") return null;
   const cause = causeOf(input.row);
   if (cause === "extra-usage") return "Threads don't move here while its extra usage is on.";

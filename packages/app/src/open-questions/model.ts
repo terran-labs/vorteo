@@ -206,28 +206,54 @@ export function supervisorAnswerLabel(
 
 /** Footer metadata for an answered question, distinguishing supervisor answers from owner answers. */
 export function answeredMetaText(
-  question: Pick<
-    AgentQuestion,
-    "answeredBy" | "answeredByRole" | "answeredByTitle" | "answerDeliveredAt" | "answerDelivery"
-  >,
+  question: Pick<AgentQuestion, "answeredBy" | "answeredByRole" | "answeredByTitle">,
   relativeTime: string,
-  /** The Host advertises agentQuestionDelivery, so it marks every answer still queued. */
-  marksWaitingAnswers: boolean,
 ): string {
   const when = `Answered ${relativeTime}`;
   const supervisor = supervisorAnswerLabel(question);
-  let answered: string;
-  if (supervisor) {
-    answered = `${when} by ${supervisor}`;
-  } else {
-    const source = answeredFrom(question.answeredBy);
-    answered = source ? `${when} from ${source}` : when;
-  }
+  if (supervisor) return `${when} by ${supervisor}`;
+  const source = answeredFrom(question.answeredBy);
+  return source ? `${when} from ${source}` : when;
+}
+
+type DeliveryFacts = Pick<AgentQuestion, "answerDeliveredAt" | "answerDelivery">;
+
+export interface AnswerWhereabouts {
+  text: string;
+  /** When the answer was given; set only while its thread is not running. */
+  heldSince?: string;
+}
+
+/** Open strings on the wire: a newer Host can name a hold this app does not know. */
+const HOLD_TEXT: ReadonlyMap<string, string> = new Map([
+  ["queue_paused", "Waiting: the thread’s queue is paused"],
+  ["delivery_failed", "Waiting: a message in the thread’s queue failed"],
+  ["delivery_unconfirmed", "Waiting: a message in the thread’s queue was not confirmed"],
+  ["usage_limit", "Waiting: the thread reached its usage limit"],
+  ["turn_failed", "Waiting: the thread’s last turn failed"],
+]);
+
+/** Where a saved answer is, as far as the Host says; null when it does not say. */
+export function answerWhereabouts(
+  question: DeliveryFacts,
+  /**
+   * True when the Host advertises agentQuestionDelivery, so it marks every answer still queued.
+   * Null while its details are not loaded: a question kept from an earlier visit proves nothing.
+   */
+  marksWaitingAnswers: boolean | null,
+): AnswerWhereabouts | null {
+  if (marksWaitingAnswers === null) return null;
+  const { answerDeliveredAt, answerDelivery } = question;
   // Delivery is recorded when the thread receives the answer, not when it is saved.
+  if (answerDeliveredAt) return marksWaitingAnswers ? { text: "Delivered" } : null;
+  if (answerDelivery?.state === "not_running") {
+    const text = HOLD_TEXT.get(answerDelivery.reason ?? "") ?? "Waiting: the thread is not running";
+    return { text, heldSince: answerDelivery.since };
+  }
+  // Unmarked, the answer may have been discarded or delivered unseen, so nothing is claimed.
   // COMPAT(agentQuestionDelivery): added December 2026; older Hosts mark only a delivered answer.
-  const waiting =
-    !question.answerDeliveredAt && (!marksWaitingAnswers || question.answerDelivery !== undefined);
-  return waiting ? `${answered}. Queued for the thread` : answered;
+  if (!answerDelivery && marksWaitingAnswers) return null;
+  return { text: "Saved, waiting for the thread" };
 }
 
 /** Single-line summary used by collapsed inline answered-question rows. */

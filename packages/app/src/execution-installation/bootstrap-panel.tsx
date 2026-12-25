@@ -219,6 +219,8 @@ export function BootstrapReview({ model }: { model: BootstrapPanelModel }) {
   const refresh = useCallback(() => {
     void model.refresh();
   }, [model]);
+  // The model outlives this review, so a password typed here and not used must not.
+  useEffect(() => () => model.setPassword(""), [model]);
   const { state, current } = useBootstrapRequests(model);
   // The unavailable state is told once, plainly, in the Maintenance section instead.
   const error = isCoordinatorUnavailable(state.error) ? null : state.error;

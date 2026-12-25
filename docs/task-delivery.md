@@ -196,3 +196,35 @@ node scripts/worktree-cleanup.mjs [--apply] [--idle-hours 24] [--prune-missing]
 ```
 
 Without `--apply` it only reports. It removes a worktree only when the archive check passes and its index has been idle for the window, then deletes the branch if all its work is on `origin/main`. It keeps dirty, unpublished, recently used and protected-branch worktrees, and those locked for any reason other than Vorteo's own task lock, which it lifts only to remove the worktree and restores if Git refuses. Worktrees from other environments, such as Dev, look missing from here and stay unless you pass `--prune-missing`; a locked worktree whose directory is missing stays even then. Run `--apply` only on worktrees your task owns or with the owner's approval.
+
+To see what could be freed, run the storage report. It removes and changes nothing, has Git write nothing and does not fetch, so "merged" means merged as this machine last fetched it:
+
+```sh
+npm run storage:report -- [--measure] [--minutes 10] [--idle-days 7] [--repo <dir>] [--home <dir>] [--json]
+```
+
+For each worktree of the Host's projects it says whether it is clean and merged, when it was last used, which threads worked in it and the one reason it must stay. It reads saved records, so it cannot see open terminals, or a thread that works in a worktree from another folder unless that thread made the worktree.
+
+The report is stricter than the cleanup script, because it also decides what the Host may remove without asking anybody:
+
+- **Merged** means that every commit is on the remote main branch. Work that arrived by squash or cherry-pick stays here; the cleanup script still recognises it.
+- **Clean** also means no build output (`build`, `dist`) and no logs, because people keep files of their own there. Installed packages and tool caches do not count. A folder with a `CACHEDIR.TAG` does not count either.
+- **Made by Vorteo** needs a record from when the worktree was made: Vorteo's marker with the server ID of this installation, or the ID of one of its threads, which `scripts/task-worktree.mjs` writes. Vorteo's lock is no proof, because `scripts/worktree-locks.mjs` also puts it on worktrees made by hand. A marker without this installation's ID is none either, because every installation that shares the repository can read it. Worktrees made before both IDs were written, on 2026-12-24, stay.
+
+`--measure` also counts files and adds up sizes, with `node_modules` apart, and totals conversation files and saved step output of runs. That walks the disk, so nothing runs it by itself. It runs at low priority, two walks at a time. The whole report ends after `--minutes` or on Ctrl-C with what it has by then, and names what it did not look at. Worktrees with the same installed packages share one walk. Their file count is real, because every copy has all its files. Their size is an upper bound: Vorteo clones installs on macOS, so several worktrees can use the same disk blocks, and local Time Machine snapshots hold deleted files until they expire.
+
+The Host can remove merged worktrees by itself. This is off unless its configuration file says so, and is read at startup:
+
+```json
+{ "daemon": { "removeMergedWorktrees": { "enabled": true, "idleDays": 7 } } }
+```
+
+Once an hour it removes the worktrees the report lists as removable, and keeps their branches. It also keeps a worktree with an open terminal or a loaded thread in it, or with a terminal that was closed within the idle days. It knows only of terminals it saw while the setting was on. A thread that is only hidden still counts as listed; archive it to release its worktree. It removes nothing while its list of projects or workspaces, or its terminals, could not be read.
+
+A removal holds the lifecycle lock of every workspace that was opened on the folder. The folder first moves to `<folder>.vorteo-removing`, where everything is checked again from the start, twice, and Git deletes it right after the second time. If anything speaks against it, or Git refuses, the folder moves back. Vorteo's lock stays on until the folder is gone.
+
+If the Host stops in between, it brings the worktree back when it starts again, from its notes in `worktree-removals/` in its home. Nothing is deleted by that; the next look decides anew, with every check. If the deletion had begun, missing tracked files are restored first, and only with the setting on. With the setting off that folder stays as it is and the log names it; turning the setting on brings it back at the next start. Before it changes anything, the Host checks that the folder is the one it set aside and that Git still has it there. If anything does not fit, for example because another folder or a link is in either place or Git no longer knows the worktree, the folders, Git's entry and the note all stay as they are and the log names them.
+
+The Host's log names each removed worktree with its branch, commit and what was checked. To bring one back, run `git worktree add <dir> <branch>`.
+
+An older daemon does not start with this setting in its configuration, so remove it before going back to an earlier version. If a `.vorteo-removing` folder is left then, move it back and run `git worktree repair <folder>`.

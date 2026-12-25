@@ -214,7 +214,8 @@ test("focused contracts stay inside existing required checks", () => {
   assert.doesNotMatch(changes, /Install dependencies|npm run build/);
 
   assert.match(server, /test:hub-cli-contract/);
-  assert.match(server, /npm run test --workspace=@getpaseo\/server/);
+  assert.match(server, /npm run test:unit --workspace=@getpaseo\/server/);
+  assert.match(server, /npm run test:integration --workspace=@getpaseo\/server/);
   assert.ok(!jobs.has("hub-cli-contract"));
 
   assert.match(desktop, /test:e2e:renderer/);
@@ -1071,7 +1072,11 @@ test("Windows units and integration run independently with complete routed cover
   const ubuntu = jobs.get("server-tests-ubuntu").join("\n");
   const windows = jobs.get("server-tests-windows").join("\n");
   const integration = jobs.get("server-integration-windows").join("\n");
-  assert.match(ubuntu, /run: npm run test --workspace=@getpaseo\/server/);
+  // A failing unit test must not hide the integration tests.
+  assert.match(
+    ubuntu,
+    /id: server_tests\n[^\n]*\n        run: npm run test:unit [\s\S]*- name: Run server integration tests\n        if: \$\{\{ !cancelled\(\) && [^\n]*steps\.server_tests\.outcome[^\n]*\n        run: npm run test:integration --workspace=@getpaseo\/server/,
+  );
   assert.match(windows, /run: npm run test:unit --workspace=@getpaseo\/server/);
   assert.doesNotMatch(windows, /run: npm run test(?: |:integration)/);
   assert.match(integration, /run: npm run test:integration --workspace=@getpaseo\/server/);

@@ -24,6 +24,8 @@ function finishStepTool(finishes: [StepThread, StepFinish][]) {
       saveGraph: notUsed,
       startRun: notUsed,
       viewRun: notUsed,
+      pauseRun: notUsed,
+      resumeRun: notUsed,
       stopRun: notUsed,
       async finishStep(thread, finish) {
         finishes.push([thread, finish]);

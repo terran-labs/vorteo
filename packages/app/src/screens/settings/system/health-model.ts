@@ -44,7 +44,7 @@ export interface SystemHealthItem {
   needsUnlock?: boolean;
   /** The card opens as a sheet, such as restart approvals, so Fix does not scroll the page. */
   cardInSheet?: boolean;
-  /** An update item: at least one of its updates failed. */
+  /** An update item: at least one of its updates failed. A coordinator item: it is broken. */
   failed?: boolean;
 }
 
@@ -361,7 +361,7 @@ function lockedItems(summary: PublicSummary | null | undefined): SystemHealthIte
  */
 export function isSystemHealthFault(item: SystemHealthItem): boolean {
   if (item.jobCounts) return item.jobCounts.failed > 0 || item.jobCounts.recovery > 0;
-  if (item.id === "upgrades") return item.failed === true;
+  if (item.id === "upgrades" || item.card === "coordinator") return item.failed === true;
   return item.id !== "instructions" && item.id !== "restarts";
 }
 

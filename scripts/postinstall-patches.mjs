@@ -45,6 +45,10 @@ const patchedPackages = [
   // Web stylesheet batching (#609): the web/css/state and web/listener hunks rebuild the
   // stylesheet once per emitted change instead of once per restyled component. Drop them
   // at >= 3.8.0, which syncs changed classes instead of rebuilding the whole sheet.
+  // Text size changes on web: the utils hunks keep the update subscription of an element that
+  // combines two themed styles; 3.9.1 still drops it. The web/registry and web/shadowRegistry
+  // `source` hunks name a themed class by its style, so styles that only happen to hold equal
+  // values under one theme do not share a class. Keep them until upstream does the same.
   {
     nodeModulesPath: "node_modules/react-native-unistyles",
     patchPrefix: "react-native-unistyles+",

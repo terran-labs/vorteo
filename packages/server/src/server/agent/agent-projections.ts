@@ -80,6 +80,23 @@ export function resolveEffectiveThinkingOptionId(options: {
   return normalizeThinkingOptionId(options.configuredThinkingOptionId);
 }
 
+/** What is not known is left out, so the record goes on saying nothing about it. */
+function storedAttention(
+  attention: ManagedAgent["attention"],
+): Pick<StoredAgentRecord, "requiresAttention" | "attentionReason" | "attentionTimestamp"> {
+  if (attention.requiresAttention)
+    return {
+      requiresAttention: true,
+      attentionReason: attention.attentionReason,
+      attentionTimestamp: attention.attentionTimestamp.toISOString(),
+    };
+  return {
+    requiresAttention: attention.unknown ? undefined : false,
+    attentionReason: null,
+    attentionTimestamp: null,
+  };
+}
+
 export function toStoredAgentRecord(
   agent: ManagedAgent,
   options?: ProjectionOptions,
@@ -94,6 +111,7 @@ export function toStoredAgentRecord(
     ...(agent.journal === undefined ? {} : { journal: agent.journal }),
     ...(agent.questions === undefined ? {} : { questions: agent.questions }),
     goalSubmissions: agent.goalSubmissions,
+    ownerAnsweredPermissionAt: agent.ownerAnsweredPermissionAt,
     profileSwitches: agent.profileSwitches,
     blockedGoalReviewNeeded: agent.blockedGoalReviewNeeded,
     queueGoalHold: agent.queueGoalHold,
@@ -116,11 +134,7 @@ export function toStoredAgentRecord(
     persistence,
     lastError: agent.lastError ?? undefined,
     ...(agent.lastUsage ? { lastUsage: storedUsage(agent.lastUsage) } : {}),
-    requiresAttention: agent.attention.requiresAttention,
-    attentionReason: agent.attention.requiresAttention ? agent.attention.attentionReason : null,
-    attentionTimestamp: agent.attention.requiresAttention
-      ? agent.attention.attentionTimestamp.toISOString()
-      : null,
+    ...storedAttention(agent.attention),
     internal: options?.internal,
     owner: agent.owner,
     ...(agent.createdByAgentId !== undefined ? { createdByAgentId: agent.createdByAgentId } : {}),

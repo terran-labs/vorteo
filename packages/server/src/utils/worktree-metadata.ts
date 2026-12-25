@@ -14,6 +14,10 @@ const ChangeRequestLookupTargetSchema = z.object({
   localBranchName: z.string().min(1).optional(),
 });
 
+// The server ID of the installation that made the worktree. Several can share a repository, and each
+// can read this file. Worktrees made before 2026-12-24 do not have it.
+const MadeBySchema = z.string().min(1).optional();
+
 // baseRefName is the display name; baseRef is the exact ref the worktree was cut from
 // ("refs/remotes/upstream/main"). baseRef is optional because worktrees written before it
 // existed only have the name — there are no migrations, so readers fall back.
@@ -22,6 +26,7 @@ const PaseoWorktreeMetadataV1Schema = z.object({
   baseRefName: z.string().min(1),
   baseRef: z.string().min(1).optional(),
   changeRequestLookupTarget: ChangeRequestLookupTargetSchema.optional(),
+  madeBy: MadeBySchema,
 });
 
 const PaseoWorktreeMetadataV2Schema = z.object({
@@ -29,6 +34,7 @@ const PaseoWorktreeMetadataV2Schema = z.object({
   baseRefName: z.string().min(1),
   baseRef: z.string().min(1).optional(),
   changeRequestLookupTarget: ChangeRequestLookupTargetSchema.optional(),
+  madeBy: MadeBySchema,
   firstAgentBranchAutoName: z
     .discriminatedUnion("status", [
       z.object({
@@ -227,6 +233,7 @@ export async function writePaseoWorktreeMetadata(
     baseRefName: string;
     baseRef?: string;
     changeRequestLookupTarget?: PaseoWorktreeChangeRequestHint;
+    madeBy?: string | null;
   },
 ): Promise<void> {
   return mutateMetadata(worktreeRoot, async (root) => {
@@ -244,6 +251,7 @@ export async function writePaseoWorktreeMetadata(
       ...(options.changeRequestLookupTarget
         ? { changeRequestLookupTarget: options.changeRequestLookupTarget }
         : {}),
+      ...(options.madeBy ? { madeBy: options.madeBy } : {}),
     };
     await writePaseoWorktreeMetadataFile(root, metadata);
   });

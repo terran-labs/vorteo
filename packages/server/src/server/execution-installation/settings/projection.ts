@@ -131,10 +131,15 @@ function daemonDefinitions(
   definitions: InstallationProvider[],
   localConfig: MutableDaemonConfig,
 ): InstallationProvider[] {
-  if (automaticAware(localConfig)) return definitions;
+  const automatic = automaticAware(localConfig);
+  // COMPAT(accountOrderFloor): added 2026-12-24, remove after 2027-06-24. The same strict
+  // daemons reject an account's floor, so it goes only to daemons that report they read it.
+  const floor = localConfig.accountOrderFloor === true;
+  if (automatic && floor) return definitions;
   return definitions.map((definition) => {
-    if (definition.policy.automaticPrimary === undefined) return definition;
-    const { automaticPrimary: _automatic, ...policy } = definition.policy;
+    const policy = { ...definition.policy };
+    if (!automatic) delete policy.automaticPrimary;
+    if (!floor) delete policy.moveOnAtPct;
     return { ...definition, policy };
   });
 }

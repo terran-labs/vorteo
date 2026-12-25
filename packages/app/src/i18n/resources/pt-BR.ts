@@ -71,6 +71,7 @@ export const ptBR: TranslationResources = {
   vorteoSetup: en.vorteoSetup,
   // Draft English until the wording is approved, then translated.
   automaticPrimary: en.automaticPrimary,
+  accountOrderFloor: en.accountOrderFloor,
   paneFind: {
     connectionFailure:
       "Não foi possível pesquisar nesta conversa. Verifique a conexão com o host e tente novamente.",
@@ -444,6 +445,7 @@ export const ptBR: TranslationResources = {
     },
     badges: {
       archived: "Arquivado",
+      finishedHelper: "Ajudante concluído",
       pending: "{{count}} pendente(s)",
       attention: "Atenção",
       hosted: "Sobrevive a reinícios",
@@ -3035,8 +3037,6 @@ export const ptBR: TranslationResources = {
   },
   staleInterface: {
     title: "Esta aba está desatualizada",
-    description:
-      "O Vorteo mudou desde que esta aba foi carregada, então alguns botões podem não funcionar. Recarregue quando quiser.",
     reload: "Recarregar",
   },
   buildQueue: {

@@ -381,3 +381,36 @@ it("never collapses a distinct native-ID user message when falling back to unide
     item: { clientMessageId: "queued-1", messageId: "native-missing" },
   });
 });
+
+it("puts a message the agent took mid-turn where it was taken, beside the turn's own prompt", () => {
+  const taken = {
+    turnId: "turn",
+    acceptedAt: "2026-12-24T00:00:05Z",
+    takenInTurn: true,
+    item: {
+      id: "taken",
+      text: "Use the staging database",
+      attachments: [],
+      revision: 0,
+      createdAt: "2026-12-24T00:00:02Z",
+      delivery: { status: "pending" as const },
+    },
+  };
+  const at = (timestamp: string, item: Record<string, unknown>) =>
+    ({ type: "timeline", provider: "claude", turnId: "turn", timestamp, item }) as never;
+  const merged = mergeQueueHistory(
+    [
+      at("2026-12-24T00:00:01Z", { type: "user_message", text: "Start", messageId: "native" }),
+      at("2026-12-24T00:00:04Z", { type: "assistant_message", text: "Checking the queue" }),
+      at("2026-12-24T00:00:09Z", { type: "assistant_message", text: "Done" }),
+    ],
+    [taken],
+    "claude",
+  );
+  expect(
+    merged.map((event) =>
+      event.type === "timeline" && "text" in event.item ? event.item.text : "",
+    ),
+  ).toEqual(["Start", "Checking the queue", "Use the staging database", "Done"]);
+  expect(merged[2]).toMatchObject({ item: { clientMessageId: "taken", messageId: "taken" } });
+});

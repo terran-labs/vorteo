@@ -37,6 +37,7 @@ import {
   waitForChecks,
 } from "./publish-main.mjs";
 import { createTaskWorktree, planTaskWorktree } from "./task-worktree.mjs";
+import { MADE_BY_THREAD_FILE } from "../packages/server/src/utils/worktree-listing.ts";
 import { applyCleanup, classifyWorktrees } from "./worktree-cleanup.mjs";
 
 const roots = [];
@@ -371,6 +372,27 @@ test("work that reached origin/main by cherry-pick or squash counts as published
   run(clone, "fetch", "--quiet", "origin");
   assert.deepEqual(unpublishedCommits(clone, "origin/main"), []);
   assert.equal(checkArchiveReadiness({ cwd: clone, fetch: false }).ready, true);
+});
+
+test("a picked commit counts as published without Git writing a merge to compare", () => {
+  const { clone, root } = fixture();
+  run(clone, "switch", "--quiet", "-c", "feat/z");
+  commit(clone, "z.txt", "z\n", "Add z");
+  // Another checkout picks the commit onto main and changes the file again.
+  const other = path.join(root, "other");
+  run(root, "clone", "--quiet", path.join(root, "origin.git"), other);
+  run(other, "config", "user.name", "Test");
+  run(other, "config", "user.email", "test@example.invalid");
+  run(other, "config", "core.hooksPath", "/dev/null");
+  run(other, "fetch", "--quiet", clone, "feat/z");
+  commit(other, "before.txt", "before\n", "Unrelated");
+  run(other, "cherry-pick", "FETCH_HEAD");
+  commit(other, "z.txt", "z again\n", "Change z");
+  run(other, "push", "--quiet", "origin", "HEAD:main");
+  run(clone, "fetch", "--quiet", "origin");
+  const objects = run(clone, "count-objects", "-v");
+  assert.deepEqual(unpublishedCommits(clone, "origin/main"), []);
+  assert.equal(run(clone, "count-objects", "-v"), objects);
 });
 
 test("an installed release that lacks the work blocks archiving when requested", () => {
@@ -905,11 +927,14 @@ test("task worktrees are siblings from the fetched base with validated names", (
   assert.throws(() => planTaskWorktree({ cwd: clone, slug: "x", branch: "x" }), /Branch names/);
   const plan = planTaskWorktree({ cwd: clone, slug: "folder-browser", env: {} });
   assert.equal(plan.location, path.join(path.dirname(clone), "clone-folder-browser"));
-  createTaskWorktree(plan, { install: false });
+  createTaskWorktree(plan, { install: false, env: { PASEO_AGENT_ID: "thread-1" } });
   assert.equal(
     run(plan.location, "rev-parse", "--abbrev-ref", "HEAD").trim(),
     "feat/folder-browser",
   );
+  // Proof for the Host that a thread of its own made this worktree.
+  const gitDir = run(plan.location, "rev-parse", "--absolute-git-dir").trim();
+  assert.equal(readFileSync(path.join(gitDir, MADE_BY_THREAD_FILE), "utf8"), "thread-1\n");
   assert.throws(() => createTaskWorktree(plan, { install: false }), /already exists/);
   // Planning from inside a linked worktree still names siblings after the primary checkout.
   const nested = planTaskWorktree({ cwd: plan.location, slug: "second", env: {} });

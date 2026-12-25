@@ -44,6 +44,33 @@ test("state.json never holds the setting, so an older coordinator can still read
     );
 });
 
+// A connection's floor is a policy key an older coordinator's strict parser refuses, so it is
+// kept beside state.json in the same way and a rolled-back coordinator still starts.
+test("a connection's floor never reaches state.json or a backup, and survives a restart", async () => {
+  const directory = mkdtempSync(path.join(os.tmpdir(), "installation-settings-floors-"));
+  directories.push(directory);
+  const host = new SettingsEnvironmentFake("host");
+  host.config.providers = {
+    "claude-account": { extends: "claude", label: "Claude 1", enabled: true },
+  };
+  host.config.accountOrderFloor = true;
+  const service = new InstallationSettingsService(createSettingsJournal(directory), [host]);
+  const initial = await service.reconcile();
+  const definitions = structuredClone(initial.settings?.providerDefinitions ?? []);
+  definitions[0]!.policy.moveOnAtPct = 15;
+  await service.update({
+    expectedRevision: initial.revision,
+    settings: { providerDefinitions: definitions },
+  });
+  expect(readFileSync(path.join(directory, "state.json"), "utf8")).not.toContain("moveOnAtPct");
+  for (const file of readdirSync(path.join(directory, "backups")))
+    expect(readFileSync(path.join(directory, "backups", file), "utf8")).not.toContain(
+      "moveOnAtPct",
+    );
+  const restarted = new InstallationSettingsService(createSettingsJournal(directory), [host]);
+  expect(restarted.snapshot().settings?.providerDefinitions?.[0]?.policy.moveOnAtPct).toBe(15);
+});
+
 test("a restarted coordinator reads the setting back from its own file", async () => {
   const { directory, host, service } = await savedWithMoves();
   const restarted = new InstallationSettingsService(createSettingsJournal(directory), [host]);
