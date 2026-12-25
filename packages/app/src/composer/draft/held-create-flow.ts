@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef } from "react";
 import type { ComposerAttachment } from "@/attachments/types";
+import { retainAttachmentForGarbageCollection } from "@/attachments/gc-retention";
 import { userAttachmentsOnly } from "@/attachments/workspace-attachment-utils";
+import { splitComposerAttachmentsForSubmit } from "@/composer/attachments/submit";
 import type { MessagePayload } from "@/composer/types";
 import { useDraftAgentCreateFlow } from "./create-flow";
 import { useSubmitWhenReady } from "./submit-when-ready";
@@ -50,5 +52,19 @@ export function useHeldDraftCreateFlow<TDraftAgent, TCreateResult>({
   useEffect(() => {
     createRef.current = handleCreateFromInput;
   }, [handleCreateFromInput]);
-  return { ...flow, submitWhenReady, isWaiting: held !== null };
+  // Send empties the draft, which starts a cleanup of images no draft refers to. Keep this
+  // message's images until it has started, or the composer has put them back in the draft.
+  const submitKeepingImages = useCallback(
+    async (message: DraftMessage) => {
+      const { images } = splitComposerAttachmentsForSubmit(message.attachments);
+      const releases = images.map(({ id }) => retainAttachmentForGarbageCollection(id));
+      try {
+        await submitWhenReady(message);
+      } finally {
+        setTimeout(() => releases.forEach((release) => release()), 0);
+      }
+    },
+    [submitWhenReady],
+  );
+  return { ...flow, submitWhenReady: submitKeepingImages, isWaiting: held !== null };
 }

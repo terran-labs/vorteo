@@ -3,6 +3,7 @@
  */
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { collectRetainedAttachmentIds } from "@/attachments/gc-retention";
 import type { UserComposerAttachment } from "@/attachments/types";
 import { useCreateFlowStore } from "@/stores/create-flow-store";
 import { useHeldDraftCreateFlow } from "./held-create-flow";
@@ -13,6 +14,17 @@ const file: UserComposerAttachment = {
   kind: "workspace_file",
   path: "src/index.ts",
   selection: { kind: "whole_file" },
+};
+
+const image: UserComposerAttachment = {
+  kind: "image",
+  metadata: {
+    id: "held-image",
+    mimeType: "image/png",
+    storageType: "web-indexeddb",
+    storageKey: "held-image",
+    createdAt: 1,
+  },
 };
 
 describe("useHeldDraftCreateFlow", () => {
@@ -63,15 +75,24 @@ describe("useHeldDraftCreateFlow", () => {
     });
     // The composer empties its attachments on Send.
     view.rerender({ environment: "first", loading: true, attachmentCount: 0 });
+    const keptWhileHeld = [...collectRetainedAttachmentIds()];
     view.rerender({ environment: "second", loading: false, attachmentCount: 0 });
     await act(async () => void (await vi.advanceTimersByTimeAsync(SUBMIT_SETTLE_MS)));
-    return { ...view, started, outcome: await outcome };
+    return { ...view, started, keptWhileHeld, outcome: await outcome };
   }
 
   it("starts a held message in the folder selected when it is released", async () => {
     const { started, outcome } = await switchEnvironmentWhileHeld([]);
     expect(outcome).toBe("sent");
     expect(started).toEqual(["second in /second/repo"]);
+  });
+
+  it("keeps a held message's images from cleanup until it starts", async () => {
+    const { keptWhileHeld, outcome } = await switchEnvironmentWhileHeld([image]);
+    expect(outcome).toBe("sent");
+    expect(keptWhileHeld).toEqual(["held-image"]);
+    await act(async () => void (await vi.advanceTimersByTimeAsync(1)));
+    expect([...collectRetainedAttachmentIds()]).toEqual([]);
   });
 
   it("refuses a held file reference that cannot move, and keeps the reason on screen", async () => {
