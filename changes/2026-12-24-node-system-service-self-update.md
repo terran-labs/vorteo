@@ -1,0 +1,7 @@
+### Fixes
+
+- A Node installed as a system service that runs as an ordinary user, the documented headless install, can now update itself. Before, it refused every update with "registered service executable path could not be read", and the only way forward was a command typed on that machine.
+
+## Maintenance review
+
+The Studio Node ("nexus") is installed with `vorteo-node service --system --user`, and no released Node version through 26.12.24-beta.26 could update itself in that shape: the unit in `/Library/LaunchDaemons` was looked for only when running as root, and the restart asked launchd to restart a system service, which an ordinary user may not do. The Node now reads that unit as an ordinary user, restarts by stopping its own service process so `KeepAlive` starts the new version, registers the per-attempt rollback helper in the user's background domain, and refuses beforehand when the unit has no `KeepAlive`. A per-user LaunchAgent still wins when both exist, and root keeps the existing launchd restart. One Go test covers finding the unit, the helper domain, the `KeepAlive` refusal and both unchanged shapes. Not tested: a real update on a system service, which needs administrator rights to install; a rehearsal on a separate launchd-run Node and the Studio's own preflight cover that before it is used there. This needs a new Node release to reach any Node. README overview is unchanged.

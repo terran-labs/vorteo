@@ -390,6 +390,16 @@ func ServiceExecutablePath() string {
 	}
 	b, err := os.ReadFile(plistPath)
 	if err != nil {
+		if !unprivilegedSystemService() {
+			return ""
+		}
+		out, pErr := launchctlPrint(launchdTarget())
+		if pErr != nil {
+			return ""
+		}
+		if m := launchctlProgramRE.FindSubmatch(out); len(m) == 2 {
+			return strings.TrimSpace(string(m[1]))
+		}
 		return ""
 	}
 	m := plistFirstArgRE.FindSubmatch(b)
@@ -469,7 +479,7 @@ func LaunchDetachedConfirm(prevBin, stateDir, attemptID string) error {
 	if err := os.WriteFile(plistPath, []byte(plist), 0600); err != nil {
 		return fmt.Errorf("write confirm plist: %w", err)
 	}
-	domain := launchdDomain()
+	domain := confirmDomain()
 	ctx, cancel := context.WithTimeout(context.Background(), launchctlCommandTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "/bin/launchctl", "bootstrap", domain, plistPath)
@@ -524,7 +534,7 @@ func CleanupDetachedConfirm(stateDir, attemptID string) {
 			}
 		}
 	}
-	target := launchdDomain() + "/" + label
+	target := confirmDomain() + "/" + label
 	// Boot out asynchronously after a brief pause so when called from inside the confirm job
 	// itself, RunDetachedUpdateConfirm finishes returning cleanly before launchd unloads the job.
 	cmd := exec.Command("/bin/sh", "-c", `sleep 1; /bin/launchctl bootout "$1" >/dev/null 2>&1 || true`, "vorteo-confirm-cleanup", target)
@@ -540,6 +550,9 @@ func RestartRegisteredService() (restarted bool, err error) {
 	target := launchdTarget()
 	if target == "" {
 		return false, nil
+	}
+	if unprivilegedSystemService() {
+		return true, restartByExit(target)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), launchctlCommandTimeout)
 	defer cancel()
@@ -586,34 +599,154 @@ func launchdLabel() string {
 
 func launchdDomain() string {
 	plist := launchdPlistPath()
-	if strings.HasPrefix(plist, "/Library/LaunchDaemons/") {
+	if isSystemPlist(plist) {
 		return "system"
 	}
 	if plist != "" {
 		return fmt.Sprintf("gui/%d", os.Getuid())
 	}
-	if os.Geteuid() == 0 {
+	if effectiveUID() == 0 {
 		return "system"
 	}
 	return fmt.Sprintf("gui/%d", os.Getuid())
 }
 
+// Overridable in tests.
+var (
+	launchDaemonsDir = "/Library/LaunchDaemons"
+	effectiveUID     = os.Geteuid
+)
+
+func systemPlistPath() string {
+	return filepath.Join(launchDaemonsDir, launchdLabel()+".plist")
+}
+
+func isSystemPlist(plist string) bool {
+	return plist != "" && filepath.Dir(plist) == filepath.Clean(launchDaemonsDir)
+}
+
+// launchdPlistPath finds the unit that runs this Node. Root looks in the system directory first.
+// An ordinary user looks in its own LaunchAgents first and then in the system directory: an
+// administrator may install a system service that runs the Node as that user (UserName in the
+// unit), and that unit is readable though only root may change it.
 func launchdPlistPath() string {
-	label := launchdLabel()
-	if os.Geteuid() == 0 {
-		sysPath := "/Library/LaunchDaemons/" + label + ".plist"
-		if _, err := os.Stat(sysPath); err == nil {
-			return sysPath
-		}
+	sysPath := systemPlistPath()
+	sysExists := func() bool {
+		_, err := os.Stat(sysPath)
+		return err == nil
+	}
+	if effectiveUID() == 0 && sysExists() {
+		return sysPath
 	}
 	home, _ := os.UserHomeDir()
 	if home != "" {
-		userPath := filepath.Join(home, "Library", "LaunchAgents", label+".plist")
+		userPath := filepath.Join(home, "Library", "LaunchAgents", launchdLabel()+".plist")
 		if _, err := os.Stat(userPath); err == nil {
 			return userPath
 		}
 	}
+	if effectiveUID() != 0 && sysExists() {
+		return sysPath
+	}
 	return ""
+}
+
+// launchctlPrint asks launchd to describe a service. Any user may ask about a system service,
+// which matters when its unit is readable only by root. Overridable in tests.
+var launchctlPrint = func(target string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), launchctlCommandTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "/bin/launchctl", "print", target)
+	cmd.WaitDelay = 3 * time.Second
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return nil, fmt.Errorf("launchctl print %s: %w (%s)", target, err, strings.TrimSpace(string(out)))
+	}
+	return out, nil
+}
+
+var (
+	launchctlProgramRE    = regexp.MustCompile(`(?m)^\s*program = (\S.*?)\s*$`)
+	launchctlPropertiesRE = regexp.MustCompile(`(?m)^\s*properties = (.*)$`)
+)
+
+// unprivilegedSystemService reports a system service that runs this Node as an ordinary user.
+// That user may not ask launchd to restart or change the service, so the Node restarts by
+// exiting and relies on the unit's KeepAlive, and its update helper runs in the user's own
+// background domain.
+func unprivilegedSystemService() bool {
+	return effectiveUID() != 0 && isSystemPlist(launchdPlistPath())
+}
+
+var plistKeepAliveRE = regexp.MustCompile(`<key>KeepAlive</key>\s*<true\s*/>`)
+var launchctlPidRE = regexp.MustCompile(`(?m)^\s*pid = (\d+)\s*$`)
+
+// ServiceRestartPrecheck refuses a self-update that could leave the Node stopped: a system
+// service running as an ordinary user comes back only if launchd restarts it by itself.
+func ServiceRestartPrecheck() error {
+	if !unprivilegedSystemService() {
+		return nil
+	}
+	refusal := errors.New("cannot self-update: this system service runs as an ordinary user and is not set to restart itself (KeepAlive), so it would stay stopped after an update")
+	if b, err := os.ReadFile(launchdPlistPath()); err == nil {
+		if !plistKeepAliveRE.Match(b) {
+			return refusal
+		}
+		return nil
+	}
+	out, err := launchctlPrint(launchdTarget())
+	if err != nil {
+		return fmt.Errorf("cannot self-update: the system service file is not readable and launchd would not describe the service: %w", err)
+	}
+	m := launchctlPropertiesRE.FindSubmatch(out)
+	if len(m) < 2 || !strings.Contains(strings.ToLower(string(m[1])), "keepalive") {
+		return refusal
+	}
+	return nil
+}
+
+// confirmDomain is where the per-attempt update helper is registered.
+func confirmDomain() string {
+	if unprivilegedSystemService() {
+		return fmt.Sprintf("user/%d", os.Getuid())
+	}
+	return launchdDomain()
+}
+
+// restartByExit stops the running service process, which belongs to this user, and lets
+// launchd's KeepAlive start it again through <stateDir>/current.
+func restartByExit(target string) error {
+	if err := ServiceRestartPrecheck(); err != nil {
+		return err
+	}
+	out, err := launchctlPrint(target)
+	if err != nil {
+		return err
+	}
+	m := launchctlPidRE.FindSubmatch(out)
+	if len(m) < 2 {
+		// Not running: launchd starts it by itself under KeepAlive.
+		return nil
+	}
+	pid, err := strconv.Atoi(string(m[1]))
+	if err != nil || pid <= 1 || pid == os.Getpid() {
+		return fmt.Errorf("launchd reported an unusable pid %q for %s", m[1], target)
+	}
+	if err := syscall.Kill(pid, syscall.SIGTERM); err != nil && !errors.Is(err, syscall.ESRCH) {
+		return fmt.Errorf("stop service process %d: %w", pid, err)
+	}
+	// A draining Node exits promptly; one that does not is stopped so the new version can start.
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		if err := syscall.Kill(pid, 0); errors.Is(err, syscall.ESRCH) {
+			return nil
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	if err := syscall.Kill(pid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
+		return fmt.Errorf("force stop service process %d: %w", pid, err)
+	}
+	return nil
 }
 
 func launchdTarget() string {
@@ -622,7 +755,7 @@ func launchdTarget() string {
 		return ""
 	}
 	label := launchdLabel()
-	if strings.HasPrefix(plist, "/Library/LaunchDaemons/") {
+	if isSystemPlist(plist) {
 		return "system/" + label
 	}
 	return fmt.Sprintf("gui/%d/%s", os.Getuid(), label)
