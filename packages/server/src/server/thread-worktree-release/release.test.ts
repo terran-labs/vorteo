@@ -607,13 +607,15 @@ afterEach(async () => {
   }
 });
 
+// A merge needs an identity too, and a build machine has none of its own.
+const IDENTITY = ["-c", "user.name=Test", "-c", "user.email=test@example.com"];
+
 function git(cwd: string, ...args: string[]): void {
-  execFileSync("git", args, { cwd, stdio: "pipe" });
+  execFileSync("git", [...IDENTITY, ...args], { cwd, stdio: "pipe" });
 }
 
 function commit(cwd: string): void {
-  const identity = ["-c", "user.name=Test", "-c", "user.email=test@example.com"];
-  git(cwd, ...identity, "-c", "commit.gpgsign=false", "commit", "-m", "change");
+  git(cwd, "-c", "commit.gpgsign=false", "commit", "-m", "change");
 }
 
 async function commitNestedRepository(worktree: string): Promise<void> {
