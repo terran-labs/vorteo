@@ -30,6 +30,8 @@ export function FolderStartLines(props: {
 const styles = StyleSheet.create((theme) => ({
   lines: {
     gap: theme.spacing[1],
+    // The same left edge as the sheet's title and controls.
+    paddingHorizontal: theme.spacing[4],
   },
   line: {
     color: theme.colors.foregroundMuted,

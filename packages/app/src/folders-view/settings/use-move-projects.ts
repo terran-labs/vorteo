@@ -90,9 +90,12 @@ function moveBlocker(input: {
     let reason: string | null = null;
     if (connections.get(serverId) !== "online" || !loaded) reason = MOVE_PROJECTS_CONNECT;
     else if (!supported) reason = MOVE_PROJECTS_UPDATE;
-    else if (!Object.hasOwn(tree.treeSetup, serverId)) reason = MOVE_PROJECTS_SET_UP;
     if (reason !== null) return reason.replace("{host}", () => label);
   }
+  // Asked last: a machine that cannot take part may be the one that keeps the sidebar, and then no
+  // machine's set-up is recorded and opening the sidebar would not help.
+  const waiting = machines.find(({ serverId }) => !Object.hasOwn(tree.treeSetup, serverId));
+  if (waiting) return MOVE_PROJECTS_SET_UP.replace("{host}", () => waiting.label);
   const ready = sync.status === "synced" && canStoreFolders(sync) && sync.serverId !== undefined;
   return ready ? null : MOVE_PROJECTS_NOT_SYNCED;
 }
