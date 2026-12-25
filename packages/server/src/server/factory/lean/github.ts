@@ -40,6 +40,7 @@ import {
   type Lease,
   type LeasePort,
   type PullFacts,
+  type PullFileChange,
   type PullRef,
 } from "./types.js";
 
@@ -262,7 +263,11 @@ const rule = z.object({ type: z.string(), parameters: z.unknown().optional() });
 const requiredRule = z.object({
   required_status_checks: z.array(z.object({ context: z.string() })),
 });
-const file = z.object({ filename: z.string(), previous_filename: z.string().optional() });
+const file = z.object({
+  filename: z.string(),
+  previous_filename: z.string().optional(),
+  status: z.string().optional(),
+});
 const leasePattern =
   /^<!-- factory-lease v1 installation=(\S+) protocol=(\d+) expires=(\S+?)(?: released=(\S+))? -->$/m;
 const gateConfig = z.looseObject({
@@ -571,17 +576,21 @@ export function createLeanGitHub<Approval extends LeanGitHubApproval>(
     return anyContext ? "pending" : "absent";
   }
 
-  async function filePaths(pull: PullDetail): Promise<string[]> {
+  async function changedFiles(pull: PullDetail) {
     const entries = await pages(`pulls/${pull.number}/files`, file, 3000);
     if (entries.length !== pull.changed_files)
       throw new FactoryGitHubError("GitHub did not return the complete pull request diff.");
-    return [
-      ...new Set(
-        entries.flatMap((entry) =>
-          entry.previous_filename ? [entry.filename, entry.previous_filename] : [entry.filename],
-        ),
-      ),
-    ];
+    const paths = entries.flatMap((entry) =>
+      entry.previous_filename ? [entry.filename, entry.previous_filename] : [entry.filename],
+    );
+    const changes = entries.map(
+      (entry): PullFileChange => ({
+        path: entry.filename,
+        previousPath: entry.previous_filename ?? null,
+        status: entry.status ?? null,
+      }),
+    );
+    return { files: [...new Set(paths)], changes };
   }
 
   async function inspectOpen(
@@ -594,8 +603,8 @@ export function createLeanGitHub<Approval extends LeanGitHubApproval>(
     if (threads.state.mergeQueueEntry) {
       return { kind: "queued" as const, pull: pullRef(pull, repo, "pending") };
     }
-    const [files, status] = await Promise.all([
-      filePaths(pull),
+    const [{ files, changes }, status] = await Promise.all([
+      changedFiles(pull),
       hostedChecks(pull, repo, configuredChecks),
     ]);
     const after = await get(`pulls/${pull.number}`, pullDetail);
@@ -617,6 +626,7 @@ export function createLeanGitHub<Approval extends LeanGitHubApproval>(
       hostedChecks: status,
       draft: after.draft,
       files,
+      changes,
       trustedThreadsOpen: threads.open,
       mergeable: after.mergeable === null ? null : after.mergeable && !after.draft && permissible,
       labels: after.labels.map((entry) => entry.name),
@@ -1062,7 +1072,7 @@ export function createLeanGitHub<Approval extends LeanGitHubApproval>(
     }
     const diff = await ownerOnlyChanges(github, repository, issue);
     const pull = findOpen(await candidates(issue, data.repo));
-    const paths = pull ? await filePaths(pull) : [];
+    const paths = pull ? (await changedFiles(pull)).files : [];
     const protectedPaths = [
       ...new Set([...diff.touched, ...protectedChanges(paths, await options.releaseRecipeFiles())]),
     ];
@@ -1590,6 +1600,7 @@ export function createLeanGitHub<Approval extends LeanGitHubApproval>(
           branch: pull.branch,
           sameRepo: pull.sameRepo && pull.targetsDefaultBranch,
           files: pending ? [] : inspected.files,
+          ...(pending ? {} : { changes: inspected.changes }),
           checks: pull.checks,
           mergeable: pending ? null : inspected.mergeable,
           trustedThreadsOpen: pending ? 0 : inspected.trustedThreadsOpen,

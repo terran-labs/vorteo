@@ -55,7 +55,7 @@ export function claimed() {
     },
   };
   const merged = null as { head: string; carriedOver: boolean } | null;
-  return { facts, ledger, changedTests: [] as string[], merged };
+  return { facts, ledger, merged };
 }
 type Issue = ReturnType<typeof claimed>;
 export type Event = (made: Issue) => void;
@@ -88,8 +88,8 @@ export const builds =
   (made) => {
     const pull = { number: 9, head, branch, sameRepo: true, files, checks: "pending" as const };
     const rest = { mergeable: true, trustedThreadsOpen: 0, labels: [] };
-    made.facts.pulls = [{ ...pull, ...rest }];
-    made.changedTests = files.includes(TEST) ? [TEST] : [];
+    const changes = files.map((path) => ({ path, previousPath: null, status: "modified" }));
+    made.facts.pulls = [{ ...pull, ...rest, changes }];
   };
 export const checks =
   (result: PullFacts["checks"]): Event =>
@@ -131,7 +131,9 @@ export const mergesRebased: Event = (made) => {
 };
 /** GitHub's merge queue runs the checks again, and its files are not read meanwhile. */
 export const waitsInMergeQueue: Event = (made) => {
-  Object.assign(pullOf(made), { checks: "pending", reviewEligible: true, files: [] });
+  const pull = pullOf(made);
+  Object.assign(pull, { checks: "pending", reviewEligible: true, files: [] });
+  delete pull.changes;
 };
 
 export const planned = [plans("plan-1"), go];

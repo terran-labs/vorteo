@@ -178,24 +178,26 @@ $PASEO_HOME/runs/<runId>/steps/<place>/<attempt>/   files a step leaves behind
 
 **Status: being built. Nothing is connected to Factory yet.** Practice mode will follow Lean Factory's real issues through a saved graph, and show whether the graph would have taken the same steps. It starts no thread, claims nothing and opens no pull request. Only once 20 issues in a row match does Factory's issue path move onto the engine.
 
-| Part            | File                                 | What it does                                                                     |
-| --------------- | ------------------------------------ | -------------------------------------------------------------------------------- |
-| One-issue graph | `factory/lean/practice/one-issue.ts` | `factory-one-issue`: Factory's path for one issue, from its plan to its merge    |
-| Sighting        | `factory/lean/practice/sighting.ts`  | Copies what Factory had in front of it at one moment                             |
-| Evidence        | `factory/lean/practice/evidence.ts`  | Tells from plans, commits, verdicts and merges which steps Factory did           |
-| Position        | `factory/lean/practice/position.ts`  | Says which steps the graph may be at while Factory has the issue at a stage      |
-| Following       | `runs/practice/follow.ts`            | Takes each step into a run's record, or says where the graph wanted another step |
-| Binding         | `factory/lean/practice/binding.ts`   | Reads which graph a project practices with, and refuses anything unclear         |
-| Rules           | `factory/lean/practice/rules.ts`     | Everything the recorder has to know about Factory, with a version of its own     |
-| Recorder        | `runs/practice/recorder.ts`          | Takes sightings one after another and follows each issue in a run of its own     |
-| Practice log    | `runs/practice/log.ts`               | What was seen and concluded, one line per entry                                  |
-| Report          | `runs/practice/report.ts`            | Counts matches in a row, and which ways the matched issues went                  |
+| Part            | File                                  | What it does                                                                     |
+| --------------- | ------------------------------------- | -------------------------------------------------------------------------------- |
+| One-issue graph | `factory/lean/practice/one-issue.ts`  | `factory-one-issue`: Factory's path for one issue, from its plan to its merge    |
+| Sighting        | `factory/lean/practice/sighting.ts`   | Copies what Factory had in front of it at one moment                             |
+| Evidence        | `factory/lean/practice/evidence.ts`   | Tells from plans, commits, verdicts and merges which steps Factory did           |
+| Test files      | `factory/lean/practice/test-files.ts` | Finds the existing test files that a pull request edits, removes or renames      |
+| Position        | `factory/lean/practice/position.ts`   | Says which steps the graph may be at while Factory has the issue at a stage      |
+| Following       | `runs/practice/follow.ts`             | Takes each step into a run's record, or says where the graph wanted another step |
+| Binding         | `factory/lean/practice/binding.ts`    | Reads which graph a project practices with, and refuses anything unclear         |
+| Rules           | `factory/lean/practice/rules.ts`      | Everything the recorder has to know about Factory, with a version of its own     |
+| Recorder        | `runs/practice/recorder.ts`           | Takes sightings one after another and follows each issue in a run of its own     |
+| Practice log    | `runs/practice/log.ts`                | What was seen and concluded, one line per entry                                  |
+| Report          | `runs/practice/report.ts`             | Counts matches in a row, and which ways the matched issues went                  |
 
 - **The graph can be saved and not started.** The daemon knows its six action names, so the save checks accept them. No doer exists for an action, so starting a run is refused and names the steps.
 - **One Repeat holds every reason to go back** from Build to Merge. A Repeat inside another counts afresh when the outer one starts again, while Factory counts send-backs over the whole life of an issue. "Sent back too often" is therefore an outcome that Factory reports.
 - **Factory's own stage is never evidence.** What was done is read from what it left behind. The stage is used once, for a second comparison: is the graph waiting for the same thing as Factory?
 - **What cannot be seen is marked.** Factory writes down no result for its complete set of checks, so a pass is inferred from the step that needs it. The review of changed tests exists only in the graph, which passes that step by itself.
 - **Factory has no limit on repairs that we found.** The graph asks you after 30 rounds, and that difference is intended.
+- **A new test file is no change to an existing test.** GitHub says of each file whether it was added, edited, removed or renamed, and Factory now keeps that word. A change GitHub does not name counts as an edit.
 
 ### Turning it on
 

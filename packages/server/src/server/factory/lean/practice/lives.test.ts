@@ -40,8 +40,7 @@ function followLife(events: Event[]) {
 
   const sight = (): Sighting => {
     if (made.merged) return { kind: "merge", at, issue, ...made.merged };
-    const seen = takePassSighting({ ...passOf(made), sensitivePaths: ["secrets/**"], at });
-    return { ...seen, pull: seen.pull && { ...seen.pull, changedTests: made.changedTests } };
+    return takePassSighting({ ...passOf(made), sensitivePaths: ["secrets/**"], at });
   };
   const wanted = () => {
     const { standing } = run;

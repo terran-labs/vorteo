@@ -14,6 +14,7 @@ import type {
   Lease,
   PullFacts,
 } from "../types.js";
+import { existingTestsTouched } from "./test-files.js";
 
 /**
  * What Factory had in front of it at one moment, copied so that nothing later can change it or
@@ -139,7 +140,7 @@ function pullSeen({ facts, sensitivePaths }: PassInput, lease: Lease | undefined
     checks: pull.checks,
     reviewable: pull.reviewEligible === true,
     sensitiveFiles: sensitiveFiles(pull.files, sensitivePaths),
-    changedTests: null,
+    changedTests: pull.changes ? existingTestsTouched(pull.changes) : null,
   };
 }
 

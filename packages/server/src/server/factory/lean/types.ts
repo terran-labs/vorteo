@@ -471,6 +471,15 @@ export interface AdmissionFacts {
   sendBacks: { sha: string; improvements: string[]; commentId: number }[];
 }
 
+/** One file of a pull request, as GitHub lists it. */
+export interface PullFileChange {
+  path: string;
+  /** The name it had before, when the pull request renames or copies it. */
+  previousPath: string | null;
+  /** GitHub's word, such as "added", "modified", "removed" or "renamed". Null when it gave none. */
+  status: string | null;
+}
+
 export interface PullFacts {
   /** The primary verified the foreign pull request at this exact head. */
   foreignReviewHead?: string;
@@ -480,7 +489,10 @@ export interface PullFacts {
   head: string;
   branch: string;
   sameRepo: boolean;
+  /** Every path the pull request touches, with the earlier names of renamed files. */
   files: string[];
+  /** The same files with what happened to each. Absent in the merge queue, where none are read. */
+  changes?: PullFileChange[];
   checks: PullRef["checks"];
   mergeable: boolean | null;
   /** Unresolved review threads from trusted accounts. */
