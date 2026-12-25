@@ -973,7 +973,7 @@ export const HELD_TOOL_CLASSES = {
     "factory_lean_call",
     "save_graph",
     "start_graph_run",
-    "stop_graph_run",
+    "control_graph_run",
     "finish_step",
     "update_thread_goal",
     "pause_goal",

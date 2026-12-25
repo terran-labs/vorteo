@@ -76,6 +76,8 @@ export function openGraphRuns({
         },
         onError: onProblem,
         onWaiting: facts.shownDifferently,
+        schedule: facts.schedule,
+        whileGoing: facts.whileGoing,
       });
       const checks = createCheckRunner({ stepDirectory, report, onProblem });
       const questions = createOwnerQuestions({

@@ -26,7 +26,8 @@ All of it is under `packages/server/src/server/runs/`.
 | Agent steps              | `ports/agent-step.ts`                              | Starts a thread for a step through delegation, sends its brief, reminds it, and times it out |
 | Your steps and questions | `ports/owner-questions.ts`                         | Asks you through the thread that started the run, and turns your answer into a move          |
 | Daemon adapters          | `daemon/thread-host.ts`, `daemon/question-host.ts` | The two ports' view of the daemon's threads and questions                                    |
-| Agent tools              | `daemon/tools.ts`                                  | `save_graph`, `start_graph_run`, `get_graph_run`, `stop_graph_run` and `finish_step`         |
+| Pausable timers          | `ports/run-clock.ts`                               | Timers for a step that stand still while its run is paused                                   |
+| Agent tools              | `daemon/tools.ts`                                  | `save_graph`, `start_graph_run`, `get_graph_run`, `control_graph_run` and `finish_step`      |
 | Locks                    | `locks/`                                           | The claim on a work item, shared with Lean Factory. No run uses it yet: see [Locks](#locks)  |
 | Run view                 | `view/run-view.ts`                                 | Works out what an app shows of a run from its graph and record                               |
 | Run changes              | `view/run-feed.ts`                                 | Tells apps that a run changed, once for the moves of one moment                              |
@@ -72,10 +73,25 @@ A run never stores where it stands. `decide(graph, moves)` walks the graph again
 - **A run names the graph version it runs.** Saved graphs are shared by every thread on the Host, so "the latest" could be one another thread saved a moment ago.
 - **These checks trust the thread id a tool call declares**, as every Vorteo agent tool does today. An agent that lied about its id could act as another thread here as elsewhere.
 - **A thread finishes only its own step.** The run and ticket come from the thread's labels, which only the daemon sets, and the record must agree once it knows the thread.
-- **Among threads, only the one that started a run can stop it.** That thread, and the threads doing its steps, can look at it. You can stop any run from the app. The record keeps who pressed Stop.
+- **Among threads, only the one that started a run can pause, resume or stop it.** That thread, and the threads doing its steps, can look at it. You can stop any run from the app. The record keeps who pressed Stop, Pause or Resume.
 - **What could not be made is made again**, after five seconds, then at longer waits, five times in a row. Once it is made, the next failure starts from five seconds again. A stop that failed after a step ran out of time is made again the same way. A question that could not be asked would otherwise leave a run waiting for an answer nobody was asked for.
 - **After a daemon start, `recover` carries on every run that has not ended.** A run that ended within the last day is closed again, in case the daemon stopped before it finished closing. Damaged runs are reported, not passed over.
 - **Before a shutdown, `close` stops the ports watching.** A thread that closes because the daemon is stopping is not a failed step.
+
+## Pause and Resume
+
+A paused run stays where it is until Resume. `control_graph_run` pauses, resumes and stops a run, and `get_graph_run` says that a run is paused.
+
+- **Nothing new begins and nothing follows.** While a run is paused `decide` returns no action: no step starts, no new try begins, no new question is asked and the run does not end.
+- **Steps at work are left to finish.** Their results are written down. What follows from them waits for Resume.
+- **Open questions stay open.** An answer given while paused is written down and acted on at Resume.
+- **Stop works on a paused run.** The run keeps its lock while paused and keeps renewing it.
+- **A start that was written and not yet made waits too.** Resume makes it under the same ticket.
+- **An agent step's time stands still.** While paused its time limit does not run, the wait for room does not run out, no try for room is made and no reminder is sent. Each carries on at Resume with the time it had left. A thread that ends its turn without finishing therefore rests until Resume. A reminder on its way when Pause comes is held back and given after Resume, unless the daemon has already handed it to the thread.
+- **A check keeps its own time limit**, because a pause does not hold back a command that is running. A check cut off by a daemon restart runs again at once, also while the run is paused: it is a step at work.
+- **A step whose thread was just being made when Pause came still gets its brief.**
+- **The record says who did it.** The moves are `paused` and `resumed`, each with `by`: `{ "kind": "thread", "agentId": "…" }` for the thread that started the run, or `{ "kind": "owner" }` for the owner in the app. The last of the two moves says whether the run is paused. No screen offers the buttons yet; `pauseRun` and `resumeRun` on the run service take either.
+- **Pausing a paused run, or resuming one that is not paused, changes nothing** and the reply says so. A run that has ended or is being stopped refuses both.
 
 ## What an app can see
 
@@ -169,7 +185,7 @@ $PASEO_HOME/runs/<runId>/steps/<place>/<attempt>/   files a step leaves behind
 - **A step told to use a different account from another step fails when that cannot be made certain.**
 - **A check's output is cut off at about 100 MB** and the check fails. Nothing watches the size while the daemon is down.
 - **A thread somebody stopped is reminded again after a daemon restart**, unless it runs under a quota reserve. The daemon keeps no record of a manual stop for other threads.
-- **A step's time limit starts again from zero after a daemon restart.**
+- **A step's time limit starts again from zero after a daemon restart**, or at Resume when the run was paused then.
 - **A stop reaches the step's thread, not one turn of it.** A step's thread is made for the step, so this is the step's own work unless somebody gave the thread other work meanwhile. For the drills, leave step threads alone.
 - **The command check reads the account's settings as they are now**, not as they were when the starting thread's session began. A thread whose tools were taken away, then given back in settings without the thread being started again, counts as free to run commands while its session may still be narrowed. For the drills, start from a fresh thread.
 - **A shutdown in the middle of a stop leaves that stop to the next daemon.** The start it waits for never answers once the ports are closed, so the stop is made again from the record after the restart.
@@ -194,12 +210,12 @@ Also unverified: creating, briefing, stopping and watching a real thread; whethe
 
 ## Known gaps in the formats
 
-- **Spending limits are recorded and not enforced.** A run carries its limit, and nothing adds up what its threads spend.
+- **A run's spending limit is stored and not enforced.** The daemon has no token total per thread that can be trusted. It keeps each thread's last usage reading, and what that means differs by provider: for Codex it is a running total for the session, for Claude it is the last turn alone, without helpers inside the thread or cache writes. What must exist first is in [graph engine ideas](graph-engine-ideas.md#from-building-pause-and-resume).
 - **A heavy check is not queued.** It runs at once, like any other check.
 - **A run whose starting thread is archived cannot reach you.** The problem is logged and the run waits.
 
 - **Expected files.** A run can carry the files it plans to change, given when it starts. A step done by a graph cannot, and a step cannot yet supply that list to a later one, so the save check for it is still missing. Nothing writes the list where another Host could read it.
-- **An older daemon cannot read a run that names a work item, or one that lost its claim.** A run that names none is stored exactly as before. The record's format refuses fields and moves it does not know, so such a run is reported as damaged after a rollback. No run can name a work item until a Host supplies claims.
+- **An older daemon cannot read a run that names a work item, one that lost its claim, or one that was ever paused.** A run that names none is stored exactly as before. The record's format refuses fields and moves it does not know, so such a run is reported as damaged after a rollback. No run can name a work item until a Host supplies claims.
 - **An older daemon reports a run you or a thread stopped as damaged.** Stop now records who pressed it, and the older format refuses the field. Nothing in it is started again. If the daemon was replaced after Stop was recorded and before the run's threads were stopped, the older daemon does not stop them either, so let every Stop finish before a rollback. A run stopped before this change reads as before.
 - **A step done by a graph names the graph without a version.** Which version an inner run uses is not decided. Settle it before graphs inside graphs are built.
 - **A For each entry is bound by name only.** No structured field reads it yet, so the save checks have nothing to verify.
@@ -324,6 +340,7 @@ The specification this work started from is a reference, not a contract. These a
 - A place is a path of positions. The specification names steps.
 - Merge reuses Lean's merge gate.
 - After a restart, a start that was never made is started again under the same ticket. The specification uses the next attempt, which leaves the first ticket open with nothing to close it.
+- A check's time limit runs on while its run is paused. The specification stops every step's time.
 
 ## Build order
 

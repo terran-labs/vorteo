@@ -3,7 +3,7 @@ import { PARENT_AGENT_ID_LABEL, PARENT_SERVER_ID_LABEL } from "@getpaseo/protoco
 import { ensureUnarchivedAgentLoaded } from "../../agent/agent-loading.js";
 import type { AgentManagerEvent, ManagedAgent } from "../../agent/agent-manager.js";
 import { prepareAgentMessage, projectAgentMessages } from "../../agent/agent-messages/index.js";
-import { startAgentRun, waitForAgentRunStartWithTimeout } from "../../agent/agent-prompt.js";
+import { startAgentRun } from "../../agent/agent-prompt.js";
 import type { StoredAgentRecord } from "../../agent/agent-storage.js";
 import {
   createAgentCommand,
@@ -43,6 +43,24 @@ async function sayingNoRoom<T>(work: () => Promise<T>): Promise<T> {
     throw new NoRoomYetError(error instanceof Error ? error.message : String(error), {
       cause: error,
     });
+  }
+}
+
+/**
+ * Stops waiting once the signal aborts. A provider may never finish opening a session, and a Stop
+ * must not wait for that. The work itself goes on, so it has to heed the signal too.
+ */
+async function untilAborted<T>(signal: AbortSignal, work: () => Promise<T>): Promise<T> {
+  signal.throwIfAborted();
+  let abort!: () => void;
+  const aborted = new Promise<never>((_resolve, reject) => {
+    abort = () => reject(signal.reason);
+    signal.addEventListener("abort", abort, { once: true });
+  });
+  try {
+    return await Promise.race([work(), aborted]);
+  } finally {
+    signal.removeEventListener("abort", abort);
   }
 }
 
@@ -100,11 +118,10 @@ export function createThreadHost({
     signal.throwIfAborted();
     const { disposition } = await startAgentRun(agentManager, agentId, prompt, logger, {
       deferWhenBusy: true,
-      runOptions: { origin: "agent", clientMessageId: messageId },
+      waitForStart: true,
+      runOptions: { origin: "agent", clientMessageId: messageId, startSignal: signal },
     });
-    if (disposition !== "turn_started") return "busy";
-    await waitForAgentRunStartWithTimeout(agentManager, agentId, signal);
-    return "sent";
+    return disposition === "turn_started" ? "sent" : "busy";
   }
 
   /** Also true when the provider cannot tell right now, as while it is still settling. */
@@ -179,7 +196,10 @@ export function createThreadHost({
       });
     },
 
-    deliver: (message, signal) => sayingNoRoom(() => send(message, signal)),
+    // What is left of a delivery that was called off starts no turn: the reservation checks the
+    // same signal.
+    deliver: (message, signal) =>
+      sayingNoRoom(() => untilAborted(signal, () => send(message, signal))),
 
     async stopTurn(agentId) {
       const record = await agentStorage.get(agentId);
