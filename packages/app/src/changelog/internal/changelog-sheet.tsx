@@ -112,6 +112,7 @@ export function ChangelogSheet({ visible, onClose }: ChangelogSheetProps) {
 
   return (
     <AdaptiveModalSheet
+      compactFullScreen
       header={header}
       visible={visible}
       onClose={onClose}

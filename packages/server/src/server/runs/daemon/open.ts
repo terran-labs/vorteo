@@ -75,6 +75,7 @@ export function openGraphRuns({
           );
         },
         onError: onProblem,
+        onWaiting: facts.shownDifferently,
       });
       const checks = createCheckRunner({ stepDirectory, report, onProblem });
       const questions = createOwnerQuestions({
@@ -101,6 +102,11 @@ export function openGraphRuns({
           you: questions,
         },
         questions,
+        live: {
+          isWaitingForRoom: ({ runId }, ticket) => agent.isWaitingForRoom(runId, ticket),
+          openStepQuestion: questions.openStepQuestion,
+          openTroubleQuestion: questions.openTroubleQuestion,
+        },
         async close() {
           agent.close();
           await Promise.all([questions.close(), checks.close()]);

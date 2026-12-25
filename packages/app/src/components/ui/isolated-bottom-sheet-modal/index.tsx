@@ -12,6 +12,7 @@ import {
   createBottomSheetVisibilityTracker,
 } from "./visibility-tracker";
 import { BottomSheetScope } from "@/components/ui/bottom-sheet-scope";
+import { FULL_SCREEN_SHEET_PROPS, FullScreenSheetBackground } from "./full-screen";
 import { SheetBackdrop } from "./sheet-backdrop";
 
 type GorhomBottomSheetModalMethods = ElementRef<typeof GorhomBottomSheetModal>;
@@ -56,6 +57,13 @@ type IsolatedBottomSheetModalProps = Omit<
   /** Show a dismissible backdrop. Its interaction belongs to the modal stack. */
   backdropOpacity?: number;
   /**
+   * Covers the whole phone screen, with no handle, partial height or drag to close. It overrides
+   * the caller's snap points, handle and gestures. The content must show a Close button, and wrap
+   * itself in `SheetVisibleFrame`, which keeps it clear of the notch and the keyboard. Pass
+   * `useFullScreenSheet()`, which leaves the drawer on the themes that keep it.
+   */
+  fullScreen?: boolean;
+  /**
    * Required, and `null` is a real answer: a sheet that needs nothing from its call site should
    * have to say so. The failure it prevents is invisible until someone adds a `useContext` deep
    * inside the sheet and it throws on device only.
@@ -92,6 +100,7 @@ export const IsolatedBottomSheetModal = forwardRef<
     contextBridge,
     backdropOpacity,
     enableDismissOnClose = true,
+    fullScreen = false,
     ...bottomSheetProps
   } = props;
   const renderBackdrop = useCallback(
@@ -107,12 +116,18 @@ export const IsolatedBottomSheetModal = forwardRef<
   const modal = (
     <GorhomBottomSheetModal
       {...bottomSheetProps}
+      {...(fullScreen ? FULL_SCREEN_SHEET_PROPS : null)}
+      backgroundComponent={
+        fullScreen ? FullScreenSheetBackground : bottomSheetProps.backgroundComponent
+      }
       ref={modalRef}
       enableDismissOnClose={enableDismissOnClose}
       stackBehavior={presentation}
       backdropComponent={backdropOpacity === undefined ? undefined : renderBackdrop}
     >
-      <BottomSheetScope>{contextBridge ? contextBridge(children) : children}</BottomSheetScope>
+      <BottomSheetScope fullScreen={fullScreen}>
+        {contextBridge ? contextBridge(children) : children}
+      </BottomSheetScope>
     </GorhomBottomSheetModal>
   );
 
@@ -172,5 +187,6 @@ export function useIsolatedBottomSheetVisibility({
 }
 
 export { SheetVisibleFrame } from "./visible-frame";
+export { useFullScreenSheetFrame } from "./full-screen";
 export { systemBackPress } from "./back-press";
 export { SheetHostScope } from "./host-scope";

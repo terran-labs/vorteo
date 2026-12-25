@@ -1,4 +1,5 @@
 import { nodeParent, isManagedWorker, sharedWorkerBinding } from "./node-sharing.js";
+import { AgentAttachRefusal } from "./agent-attach-refusal.js";
 import { AccountOrderHoldError, isAccountOrderHoldError } from "./account-order/hold-error.js";
 import { isSameModel, keepsRunningModel } from "./account-order/running-model.js";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -10,7 +11,11 @@ import {
   type WorkerFinishFacts,
 } from "@getpaseo/protocol/worker-finish";
 import { pendingCodexAsyncQuestions } from "./providers/codex/async-questions.js";
-import type { AgentProfileThreadUpdateItem, HeldRestart } from "@getpaseo/protocol/messages";
+import type {
+  AgentProfileThreadUpdateItem,
+  HeldRestart,
+  ProviderUsage,
+} from "@getpaseo/protocol/messages";
 import type { AdmittedProfileConfig } from "../execution-installation/profiles/admission.js";
 import type { InstallationSkillScope } from "../orchestration-skills/internal/policy.js";
 import {
@@ -236,6 +241,7 @@ import {
   type ListImportableSessionsOptions,
   type ConversationSettings,
   type ConversationSettingsReading,
+  type ResetClears,
 } from "./agent-sdk-types.js";
 import type {
   AgentUsageLimitResumeAction,
@@ -245,8 +251,10 @@ import type {
 import {
   AccountQuotaGate,
   USAGE_LIMIT_UNKNOWN_RESET_MS,
+  resetSinceStop,
   type AccountQuotaCheck,
 } from "./usage-limit/account-quota-gate.js";
+import { stopEndedEarly } from "./usage-limit/early-reset.js";
 import { SIGN_IN_REQUIRED_CODE, type SignedOutAccounts } from "./sign-in/signed-out-accounts.js";
 import {
   isAccountHoldError,
@@ -391,7 +399,7 @@ import {
   withRuntimePaseoMcpServer,
 } from "./runtime-mcp-config.js";
 import { resolveCreateAgentTitles } from "./create-agent-title.js";
-import type { PaseoToolCatalog, PaseoToolCatalogFactory } from "./tools/types.js";
+import type { PaseoToolCatalogFactory } from "./tools/types.js";
 import { isPaseoToolPolicyEnabled } from "./paseo-tool-policy.js";
 import {
   ProviderSubagentStore,
@@ -605,7 +613,7 @@ function describeProfileEndpoint(
 /** How a question a graph run asked through its starting thread names its asker. */
 export const RUN_ASKED_BY_PREFIX = `${DAEMON_ASKED_BY_PREFIX}run:`;
 
-function isRunQuestion(question: { askedBy: string } | undefined): boolean {
+export function isRunQuestion(question: { askedBy: string } | undefined): boolean {
   return question?.askedBy.startsWith(RUN_ASKED_BY_PREFIX) === true;
 }
 
@@ -1657,6 +1665,21 @@ function limitAgentStreamEventContent(event: AgentStreamEvent): AgentStreamEvent
     : event;
 }
 
+/** The finish watches a parent holds on the threads it created (finish-subscriptions). */
+export interface ParentWatches {
+  /** Ends the parent-owned watches on a detached child. True when one was removed. */
+  remove(childAgentId: string): Promise<boolean>;
+  /** Registers the parent-owned watch again for a thread put back under its creator. */
+  restore(parentAgentId: string, childAgentId: string): Promise<void>;
+}
+
+export interface AgentAttachResult {
+  record: StoredAgentRecord;
+  live: boolean;
+  /** False when the thread was already under this parent, so nothing was written. */
+  attached: boolean;
+}
+
 interface WriteLabelsResult {
   record: StoredAgentRecord | null;
   live: boolean;
@@ -1880,6 +1903,8 @@ function shouldDetachFromArchivedParent(
   return isCrossWorkspace || hasOpenAgentTab(child.labels);
 }
 
+const ATTACH_CHANGED_MESSAGE = "This thread changed while the request ran. Nothing was changed.";
+
 function detachedAgentLabelPatch(labels: Record<string, string>): AgentLabelPatch {
   const patch: AgentLabelPatch = {
     [PARENT_AGENT_ID_LABEL]: null,
@@ -1964,6 +1989,7 @@ function turnOriginOf(options: AgentRunOptions | undefined): string {
 
 export class AgentManager {
   private creatorWatchProbe?: (creatorAgentId: string, childAgentId: string) => boolean;
+  private parentWatches?: ParentWatches;
   private readonly permissionOwnerEscalationMs: number;
   private readonly escalationTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly questionEscalationConfig: QuestionEscalationConfig;
@@ -2486,9 +2512,88 @@ export class AgentManager {
     }
   }
 
-  async recoverQuotaAfterReset(providerId: string, resetAt: string): Promise<void> {
-    const registry = this.requireRegistry();
-    for (const record of await registry.list()) {
+  /**
+   * Ends the stops from before a reset. A credit that names its limits ends only the stops whose
+   * limits the account now shows with room; the first accepted usage check ends the others
+   * (`recoverFromEarlyResets`). Any other reset ends them all.
+   */
+  async recoverQuotaAfterReset(
+    providerId: string,
+    resetAt: string,
+    clears: ResetClears | null = null,
+  ): Promise<{ waiting: number; continuing: number }> {
+    const partial = clears?.scope === "windows";
+    const usage = partial ? await this.accountQuotaGate?.cachedUsage() : null;
+    const reading = usage?.providers.find((entry) => entry.providerId === providerId);
+    const providerType = this.resolveProviderType(providerId);
+    const ended = (hold: UsageLimitHold) =>
+      !partial ||
+      (reading !== undefined && stopEndedEarly(reading, providerType, hold, Date.parse(resetAt)));
+    // Queues that waited on the account's usage continue by themselves once it has room.
+    const continuing = new Set(this.accountQuotaGate?.waitingAgentIds(providerId) ?? []);
+    const waiting = new Set([
+      ...continuing,
+      ...(await this.clearQuotaPausesBefore(providerId, resetAt)),
+    ]);
+    const autoResumes = this.autoResumeEnabledLookup?.(providerId) ?? true;
+    for (const record of await this.requireRegistry().list()) {
+      if (record.provider !== providerId || record.archivedAt) continue;
+      await this.updateUsageLimitHold(record.id, (hold) => {
+        if (!hold || hold.releasedAt || hold.stoppedAt > resetAt) return undefined;
+        waiting.add(record.id);
+        if (!ended(hold)) return undefined;
+        if (autoResumes && !hold.optOut && !hold.gaveUp) continuing.add(record.id);
+        return { ...hold, resetsAt: resetAt };
+      });
+    }
+    if (!partial) this.accountQuotaGate?.clearLiveStop(providerId);
+    else if (reading) this.accountQuotaGate?.clearStopsEndedEarly(reading);
+    void this.accountQuotaGate?.recheckWaitingAgents(providerId);
+    return { waiting: waiting.size, continuing: continuing.size };
+  }
+
+  /**
+   * An account can get its allowance back before the reset its refused turn announced, when the
+   * owner resets it with the provider. Vorteo hears of it only from the next usage reading. Such
+   * a reading ends the stops it contradicts, so waiting threads continue and other threads may
+   * move to the account again.
+   */
+  async recoverFromEarlyResets(readings: readonly ProviderUsage[]): Promise<void> {
+    const byProvider = new Map(readings.map((reading) => [reading.providerId, reading]));
+    const recovered = new Set<string>();
+    for (const record of await this.requireRegistry().list()) {
+      const reading = byProvider.get(record.provider);
+      if (!reading?.fetchedAt || record.archivedAt) continue;
+      const resetAt = reading.fetchedAt;
+      const providerType = this.resolveProviderType(record.provider);
+      const knownResetAt = this.accountQuotaGate?.knownResetAt(record.provider) ?? null;
+      const endedEarly = (hold: UsageLimitHold | undefined): hold is UsageLimitHold =>
+        hold !== undefined &&
+        !hold.releasedAt &&
+        // One early try per hold: a reading that stays wrong while the account keeps refusing
+        // must not use up the thread's attempts before its announced reset. A known reset since
+        // the stop is new evidence, and allows one more.
+        (hold.attempts === 0 || resetSinceStop(hold, knownResetAt)) &&
+        (hold.resetsAt === undefined || hold.resetsAt > resetAt) &&
+        stopEndedEarly(reading, providerType, hold, knownResetAt);
+      const live = this.agents.get(record.id);
+      if (!endedEarly(live ? live.config.usageLimitHold : record.config?.usageLimitHold)) continue;
+      await this.updateUsageLimitHold(record.id, (hold) =>
+        endedEarly(hold) ? { ...hold, resetsAt: resetAt } : undefined,
+      );
+      recovered.add(record.provider);
+    }
+    for (const reading of readings) {
+      const cleared = this.accountQuotaGate?.clearStopsEndedEarly(reading) === true;
+      if (!cleared && !recovered.has(reading.providerId)) continue;
+      this.logger.info({ provider: reading.providerId }, "Account usage was reset early");
+      await this.accountQuotaGate?.recheckWaitingAgents(reading.providerId);
+    }
+  }
+
+  private async clearQuotaPausesBefore(providerId: string, resetAt: string): Promise<string[]> {
+    const cleared: string[] = [];
+    for (const record of await this.requireRegistry().list()) {
       if (
         record.provider !== providerId ||
         record.archivedAt ||
@@ -2497,18 +2602,9 @@ export class AgentManager {
       )
         continue;
       await this.clearQuotaPause(record.id, resetAt);
+      cleared.push(record.id);
     }
-    // A spent reset credit ends the wait for every thread held on this account.
-    for (const record of await registry.list()) {
-      if (record.provider !== providerId || record.archivedAt) continue;
-      await this.updateUsageLimitHold(record.id, (hold) =>
-        hold && !hold.releasedAt && hold.stoppedAt <= resetAt
-          ? { ...hold, resetsAt: resetAt }
-          : undefined,
-      );
-    }
-    this.accountQuotaGate?.clearLiveStop(providerId);
-    void this.accountQuotaGate?.recheckWaitingAgents(providerId);
+    return cleared;
   }
 
   private async clearQuotaPause(agentId: string, resetAt: string): Promise<void> {
@@ -5209,20 +5305,6 @@ export class AgentManager {
 
   setPaseoToolCatalogFactory(factory: PaseoToolCatalogFactory | null): void {
     this.paseoToolCatalogFactory = factory;
-  }
-
-  /**
-   * The catalog a loaded thread's own Vorteo tools run through, built as its session's is, for
-   * the owner's launch check. Null when the thread is not loaded or no factory is set.
-   */
-  async paseoToolCatalogForThread(agentId: string): Promise<PaseoToolCatalog | null> {
-    const agent = this.getAgent(agentId);
-    if (!agent || !this.paseoToolCatalogFactory) return null;
-    return this.paseoToolCatalogFactory({
-      callerAgentId: agentId,
-      // The policy its open session was given, not one worked out from settings changed since.
-      paseoToolPolicy: this.getPaseoToolPolicy(agentId),
-    });
   }
 
   invalidatePluginSessions(): void {
@@ -11313,6 +11395,68 @@ export class AgentManager {
       throw new Error(`Agent not found in storage after detach: ${agentId}`);
     }
     return { record: result.record, live: false, previousParentAgentId };
+  }
+
+  /**
+   * Writes the parent labels a create writes, for a thread the caller already checked may go
+   * back under this parent. State that moved since that check is refused as `changed`. It never
+   * writes `createdByAgentId`.
+   */
+  async attachAgent(
+    agentId: string,
+    parent: { agentId: string; serverId?: string },
+  ): Promise<AgentAttachResult> {
+    return this.runLifecycleMutation(agentId, async () => {
+      const liveAgent = this.agents.get(agentId);
+      const stored = liveAgent ? null : await this.requireRegistry().get(agentId);
+      const labels = liveAgent?.labels ?? stored?.labels;
+      if (!labels || stored?.archivedAt || liveAgent?.internal || stored?.internal)
+        throw new AgentAttachRefusal("changed", ATTACH_CHANGED_MESSAGE);
+      const currentParentAgentId = getParentAgentIdFromLabels(labels);
+      if (currentParentAgentId && currentParentAgentId !== parent.agentId)
+        throw new AgentAttachRefusal("changed", ATTACH_CHANGED_MESSAGE);
+      if (currentParentAgentId) {
+        if (liveAgent) await this.persistSnapshot(liveAgent);
+        const record = stored ?? (await this.requireRegistry().get(agentId));
+        if (!record) throw new Error(`Agent not found in storage after attach: ${agentId}`);
+        return { record, live: Boolean(liveAgent), attached: false };
+      }
+      const { record } = await this.writeLabels(agentId, {
+        [PARENT_AGENT_ID_LABEL]: parent.agentId,
+        ...(parent.serverId ? { [PARENT_SERVER_ID_LABEL]: parent.serverId } : {}),
+      });
+      if (!record) throw new Error(`Agent not found in storage after attach: ${agentId}`);
+      return { record, live: Boolean(liveAgent), attached: true };
+    });
+  }
+
+  setParentWatches(watches: ParentWatches): void {
+    this.parentWatches = watches;
+  }
+
+  /** The detach stands when this fails; the watch then ends at the child's next outcome. */
+  async removeParentWatch(childAgentId: string): Promise<boolean> {
+    try {
+      return (await this.parentWatches?.remove(childAgentId)) ?? false;
+    } catch (error) {
+      this.logger.warn({ err: error, childAgentId }, "A detached thread's parent watch stayed");
+      return false;
+    }
+  }
+
+  /** True when the watch was registered. The attach stands when this fails. */
+  async restoreParentWatch(parentAgentId: string, childAgentId: string): Promise<boolean> {
+    if (!this.parentWatches) return false;
+    try {
+      await this.parentWatches.restore(parentAgentId, childAgentId);
+      return true;
+    } catch (error) {
+      this.logger.warn(
+        { err: error, parentAgentId, childAgentId },
+        "An attached thread's parent watch was not restored",
+      );
+      return false;
+    }
   }
 
   notifyAgentState(agentId: string): void {

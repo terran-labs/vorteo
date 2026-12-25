@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import {
   ClaudeResetCreditSession,
+  claudeResetClears,
   forgetClaudeResetStatus,
   recordClaudeResetStatus,
 } from "./reset-credits.js";
@@ -92,6 +93,44 @@ describe("ClaudeResetCreditSession", () => {
     expect(headers.Authorization).toBe("Bearer token-1");
     // Claude offers resets to Claude Code, so Vorteo's reads identify as the installed CLI.
     expect(headers["User-Agent"]).toMatch(/^claude-cli\/\d+\.\d+\.\d+ \(external, cli\)$/);
+  });
+
+  test("shows a claimed credit as spent without asking Claude, whatever an older check says", async () => {
+    const fetchApi = vi.fn<typeof fetch>(async () => Response.json({ result: "reset" }));
+    recordClaudeResetStatus(configDir, STATUS);
+    const checkStartedAt = Date.now() - 1;
+    const claude = session(fetchApi);
+    await claude.consume({
+      accountId: ACCOUNT,
+      idempotencyKey: REQUEST_ID,
+      creditId: "weekly_reset",
+    });
+    recordClaudeResetStatus(configDir, STATUS, Date.now(), checkStartedAt);
+    expect(await claude.read()).toMatchObject({ status: "available", availableCount: 0 });
+    expect(fetchApi).toHaveBeenCalledTimes(1);
+  });
+
+  test("takes only Claude's full limit reset as clearing every limit", () => {
+    const credit = {
+      id: "grant",
+      description: null,
+      grantedAt: 1,
+      expiresAt: null,
+      status: "available",
+      resetType: "weekly",
+    };
+    expect(claudeResetClears({ ...credit, title: "One full limit reset (December 2026)" })).toEqual(
+      {
+        scope: "account",
+      },
+    );
+    expect(claudeResetClears({ ...credit, title: "Weekly reset" })).toEqual({
+      scope: "windows",
+      windowIds: ["weekly"],
+    });
+    expect(
+      claudeResetClears({ ...credit, title: "Fable reset", resetType: "model_weekly" }),
+    ).toEqual({ scope: "windows", windowIds: [] });
   });
 
   test("labels grants that name the limits they clear instead of a type", async () => {

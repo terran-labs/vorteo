@@ -503,6 +503,10 @@ export type DaemonEvent =
       type: "schedule.changed";
       payload: Extract<SessionOutboundMessage, { type: "schedule.changed" }>["payload"];
     }
+  | {
+      type: "graph.run.changed";
+      payload: Extract<SessionOutboundMessage, { type: "graph.run.changed" }>["payload"];
+    }
   | { type: "error"; message: string };
 
 export type DaemonEventHandler = (event: DaemonEvent) => void;
@@ -1302,6 +1306,23 @@ export class DaemonConnectionError extends Error {
     this.serverId = metadata?.serverId;
     this.outcome = context === true ? "unknown" : metadata?.outcome;
     this.name = "DaemonConnectionError";
+  }
+}
+
+/** What a detach reported for a later undo. Fields are absent from older daemons. */
+export interface AgentDetachOutcome {
+  previousParentAgentId?: string | null;
+  removedParentSubscription?: boolean;
+}
+
+/** The daemon refused to put a thread back under a parent. `refusal` is an open string. */
+export class AgentAttachRefusedError extends Error {
+  constructor(
+    message: string,
+    readonly refusal?: string,
+  ) {
+    super(message);
+    this.name = "AgentAttachRefusedError";
   }
 }
 
@@ -4174,29 +4195,6 @@ export class DaemonClient {
     }
   }
 
-  /**
-   * Asks whether `callerAgentId` could start a worker on a profile or account, without starting
-   * one. Requires `features.launchCheck`. `start` also runs and archives a real worker.
-   */
-  async checkAgentLaunch(
-    input: { callerAgentId: string; profileId?: string; provider?: string; start?: boolean },
-    requestId?: string,
-  ): Promise<Extract<SessionOutboundMessage, { type: "agent.launch.check.response" }>["payload"]> {
-    return this.sendCorrelatedSessionRequest({
-      requestId,
-      message: {
-        type: "agent.launch.check.request",
-        callerAgentId: input.callerAgentId,
-        ...(input.profileId ? { profileId: input.profileId } : {}),
-        ...(input.provider ? { provider: input.provider } : {}),
-        ...(input.start ? { start: true } : {}),
-      },
-      responseType: "agent.launch.check.response",
-      // A real worker's first turn can take a while; the daemon gives up at two minutes.
-      ...(input.start ? { timeout: 180_000 } : {}),
-    });
-  }
-
   /** Stops a running owner command. The agent is not prompted with a stopped command. */
   async cancelOwnerCommand(
     agentId: string,
@@ -4611,6 +4609,15 @@ export class DaemonClient {
   }
 
   async detachAgent(agentId: string): Promise<void> {
+    await this.detachAgentForUndo(agentId);
+  }
+
+  /**
+   * Detaches a thread and reports what an undo needs: the parent it had and whether that
+   * parent's finish watch was removed. Both are absent from a daemon that predates
+   * `features.agentAttach`.
+   */
+  async detachAgentForUndo(agentId: string): Promise<AgentDetachOutcome> {
     const payload = await this.sendNamespacedCorrelatedSessionRequest<"agent.detach.response">({
       message: {
         type: "agent.detach.request",
@@ -4619,6 +4626,34 @@ export class DaemonClient {
     });
     if (!payload.accepted) {
       throw new Error(payload.error ?? "detachAgent rejected");
+    }
+    return {
+      previousParentAgentId: payload.previousParentAgentId,
+      removedParentSubscription: payload.removedParentSubscription,
+    };
+  }
+
+  /**
+   * Puts a detached thread back under the thread that created it, on the same daemon. Needs
+   * `features.agentAttach`. `subscribe` restores the parent's finish watch.
+   */
+  async attachAgent(
+    agentId: string,
+    parentAgentId: string,
+    options?: { subscribe?: boolean },
+  ): Promise<void> {
+    if (this.lastServerInfoMessage?.features?.agentAttach !== true)
+      throw new Error("Update the host to put a thread back under its parent.");
+    const payload = await this.sendNamespacedCorrelatedSessionRequest<"agent.attach.response">({
+      message: {
+        type: "agent.attach.request",
+        agentId,
+        parentAgentId,
+        ...(options?.subscribe === undefined ? {} : { subscribe: options.subscribe }),
+      },
+    });
+    if (!payload.accepted) {
+      throw new AgentAttachRefusedError(payload.error ?? "attachAgent rejected", payload.refusal);
     }
   }
 
@@ -8342,6 +8377,15 @@ export class DaemonClient {
     ) {
       throw new Error("Update the host to observe artifact changes.");
     }
+    // COMPAT(providerUsageChangedEvents): added 2026-12-24; remove gate after 2027-06-24 once the
+    // supported daemon floor advertises providerUsageChangedEvents.
+    if (
+      events.includes("provider.usage.changed") &&
+      this.lastServerInfoMessage?.features?.providerUsageChangedEvents !== true
+    ) {
+      throw new Error("Update the host to observe usage changes.");
+    }
+    if (events.includes("graph.run.changed")) this.requireGraphRuns();
   }
 
   async changeSidebarState(change: SidebarStateChange) {
@@ -8615,6 +8659,41 @@ export class DaemonClient {
     }
     return this.sendNamespacedCorrelatedSessionRequest<"heavy_jobs.get_status.response">({
       message: { type: "heavy_jobs.get_status.request" },
+    });
+  }
+
+  private requireGraphRuns(): void {
+    // COMPAT(graphRuns): added 2026-12-24. Not only for older hosts: a host whose configuration
+    // leaves graph runs off does not advertise them either, so this gate stays.
+    if (this.lastServerInfoMessage?.features?.graphRuns !== true) {
+      throw new Error("Graph runs are not available on this host.");
+    }
+  }
+
+  /** Runs of saved graphs, newest first. Follow them with `observeEvents(["graph.run.changed"])`. */
+  async listGraphRuns(options?: { limit?: number }) {
+    this.requireGraphRuns();
+    return this.sendNamespacedCorrelatedSessionRequest<"graph.run.list.response">({
+      message: {
+        type: "graph.run.list.request",
+        ...(options?.limit === undefined ? {} : { limit: options.limit }),
+      },
+    });
+  }
+
+  /** One run with every step of its graph. */
+  async getGraphRun(runId: string) {
+    this.requireGraphRuns();
+    return this.sendNamespacedCorrelatedSessionRequest<"graph.run.get.response">({
+      message: { type: "graph.run.get.request", runId },
+    });
+  }
+
+  /** Stops a run and the steps it has at work. The host refuses any app but the owner's own. */
+  async stopGraphRun(runId: string) {
+    this.requireGraphRuns();
+    return this.sendNamespacedCorrelatedSessionRequest<"graph.run.stop.response">({
+      message: { type: "graph.run.stop.request", runId },
     });
   }
 
@@ -10660,6 +10739,8 @@ export class DaemonClient {
           type: "schedule.changed",
           payload: msg.payload,
         };
+      case "graph.run.changed":
+        return { type: "graph.run.changed", payload: msg.payload };
       default:
         return null;
     }

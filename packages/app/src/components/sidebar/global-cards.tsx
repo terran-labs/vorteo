@@ -185,7 +185,7 @@ export function SidebarGlobalCards({ onBeforeNavigate }: { onBeforeNavigate?: ()
           onBeforeNavigate={onBeforeNavigate}
           onShownChange={setBuildQueueShown}
         />
-        {/* A docked frame keeps pins in the list. */}
+        {/* A docked frame keeps pins with the list. */}
         {docked ? null : <GlobalPinnedCard onBeforeNavigate={onBeforeNavigate} />}
         <GlobalLivePreviewsCard onBeforeNavigate={onBeforeNavigate} />
         <GlobalOpenQuestionsCard onBeforeNavigate={onBeforeNavigate} />

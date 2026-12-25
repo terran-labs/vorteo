@@ -617,6 +617,9 @@ export const SETTINGS_PANES: readonly SettingsPaneDefinition[] = [
 const device = "device" as const;
 const installation = "installation" as const;
 const environment = "environment" as const;
+// The page decides where Android's bars can be hidden; see public/index.html.
+const androidBrowser =
+  typeof window !== "undefined" && window.__vorteoCanInstallFullScreen?.() === true;
 
 export const SETTINGS_ENTRIES: readonly SettingsEntryDefinition[] = [
   {
@@ -669,14 +672,6 @@ export const SETTINGS_ENTRIES: readonly SettingsEntryDefinition[] = [
     labelKey: "sidebar.help.diagnostics",
     keywords: ["help", "debug", "support", "logs"],
     scope: device,
-  },
-  {
-    id: "general.help.launchTest",
-    pane: "general.about",
-    label: "Test worker launches",
-    hint: "Opens Profiles, where the test checks each profile and account.",
-    keywords: ["help", "launch", "worker", "self-test", "delegation", "refused", "profiles"],
-    scope: installation,
   },
   {
     id: "general.help.discord",
@@ -1255,6 +1250,19 @@ export const SETTINGS_ENTRIES: readonly SettingsEntryDefinition[] = [
     scope: device,
     webOnly: true,
   },
+  // The row exists only in Android browsers, so search offers it only there.
+  ...(androidBrowser
+    ? [
+        {
+          id: "appearance.fullScreenInstall",
+          pane: "appearance.appearance",
+          label: "Full screen when installed",
+          keywords: ["installed app", "PWA", "status bar", "navigation bar", "clock", "Android"],
+          scope: device,
+          webOnly: true,
+        },
+      ]
+    : []),
   {
     id: "appearance.homeLinks",
     pane: "appearance.appearance",

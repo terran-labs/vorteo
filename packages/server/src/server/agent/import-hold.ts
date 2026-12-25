@@ -115,6 +115,7 @@ export const HELD_REQUEST_CLASSES = {
     "clear_agent_attention",
     "refresh_agent_request",
     "agent.detach.request",
+    "agent.attach.request",
     "agent.move.request",
     "agent.checklist.mutate.request",
     "agent.history_lookup.disable.request",
@@ -130,7 +131,6 @@ export const HELD_REQUEST_CLASSES = {
     // The manager judges each target, including a bulk request selected by profile.
     "agent.profile.apply_updates.request",
     "create_agent_request",
-    "agent.launch.check.request",
     "agent.create.request",
     "workspace.create.request",
   ]),

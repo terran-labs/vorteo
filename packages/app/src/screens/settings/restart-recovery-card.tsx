@@ -143,6 +143,7 @@ function ResumePromptSheet({
 
   return (
     <AdaptiveModalSheet
+      compactFullScreen
       header={header}
       visible
       onClose={onClose}

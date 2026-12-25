@@ -23,7 +23,7 @@ const MESSAGE: WebPushMessage = {
   tag: "question:1",
   data: { serverId: "srv", agentId: "agent", questionId: "1" },
 };
-const SEND = { skipClientIds: new Set<string>(), topic: "topic" };
+const SEND = { topic: "topic" };
 
 interface Browser {
   endpoint: string;
@@ -160,7 +160,7 @@ test("the Host posts only to known push services and refuses unusable keys", () 
   expect(stored.subscriptions).toHaveLength(4);
 });
 
-test("an expired subscription is forgotten, a device on screen is skipped, and keys persist", async () => {
+test("an expired subscription is forgotten, and keys and the others persist", async () => {
   const gone = "https://fcm.googleapis.com/fcm/send/gone";
   const { webPush, posted, open, directory } = harness((url) => (url === gone ? 410 : 500));
   webPush.subscribe({ ...createBrowser(gone), clientId: "old-phone" });
@@ -168,12 +168,8 @@ test("an expired subscription is forgotten, a device on screen is skipped, and k
     ...createBrowser("https://web.push.apple.com/kept"),
     clientId: "tablet",
   });
-  webPush.subscribe({
-    ...createBrowser("https://fcm.googleapis.com/fcm/send/watching"),
-    clientId: "laptop",
-  });
 
-  await webPush.send(MESSAGE, { ...SEND, skipClientIds: new Set(["laptop"]) });
+  await webPush.send(MESSAGE, SEND);
   expect(posted.map((item) => item.url).toSorted()).toEqual([
     gone,
     "https://web.push.apple.com/kept",
@@ -184,10 +180,7 @@ test("an expired subscription is forgotten, a device on screen is skipped, and k
   expect(reopened.publicKey).toBe(webPush.publicKey);
   posted.length = 0;
   await reopened.send(MESSAGE, SEND);
-  expect(posted.map((item) => item.url).toSorted()).toEqual([
-    "https://fcm.googleapis.com/fcm/send/watching",
-    "https://web.push.apple.com/kept",
-  ]);
+  expect(posted.map((item) => item.url)).toEqual(["https://web.push.apple.com/kept"]);
   if (process.platform !== "win32") {
     expect(statSync(join(directory, "web-push-vapid.json")).mode & 0o777).toBe(0o600);
   }

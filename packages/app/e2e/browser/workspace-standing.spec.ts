@@ -226,6 +226,8 @@ for (const state of ["protected", "scheduled", "paused"] as const) {
         await openMenu(page, agent.workspaceId);
       }
       await expect(archive).toBeEnabled({ timeout: 30_000 });
+      // The workspace holds a thread, so Archive asks first.
+      page.once("dialog", (dialog) => void dialog.accept());
       await archive.click();
       await expect(row).toBeHidden();
     } finally {

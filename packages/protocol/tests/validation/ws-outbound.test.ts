@@ -547,6 +547,45 @@ const SourceSchema = z.object({
     ).toBe(true);
   });
 
+  it("accepts graph runs with words and fields this app does not know yet", () => {
+    const run = {
+      runId: "run-1",
+      name: "Build one piece",
+      startedByAgentId: "agent-1",
+      state: "resting",
+      restingUntil: "2027-01-01T00:00:00.000Z",
+    };
+    const nodes = [
+      { id: "0", parentId: null, kind: "step", name: "Plan", doer: { by: "robot" }, state: "odd" },
+      { id: "1", parentId: null, kind: "spiral", turns: 3 },
+      { id: "1.0", parentId: "1", kind: "step", state: "at-work", threadId: "agent-2" },
+    ];
+    for (const message of [
+      { type: "graph.run.changed", payload: { run } },
+      // A run whose record is damaged may say nothing but its id.
+      {
+        type: "graph.run.list.response",
+        payload: { requestId: "r", runs: [run, { runId: "run-2", state: "damaged" }], error: null },
+      },
+      {
+        type: "graph.run.get.response",
+        payload: { requestId: "r", runId: "run-1", run: { ...run, nodes }, error: null },
+      },
+      {
+        type: "graph.run.stop.response",
+        payload: { requestId: "r", runId: "run-1", accepted: false, code: "odd", error: "No." },
+      },
+    ]) {
+      expect(validateWSOutboundMessage({ type: "session", message }).success).toBe(true);
+    }
+    // A daemon that does not run graphs, or has them off, says nothing about them.
+    for (const features of [{}, { graphRuns: false }, { graphRuns: true }]) {
+      const payload = { status: "server_info", serverId: "s", features };
+      const message = { type: "status", payload };
+      expect(validateWSOutboundMessage({ type: "session", message }).success).toBe(true);
+    }
+  });
+
   it("accepts a legacy github_search_response envelope", () => {
     const result = validateWSOutboundMessage({
       type: "session",

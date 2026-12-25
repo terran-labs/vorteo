@@ -26,6 +26,7 @@ import {
   useMenuContext,
   type MenuSurfaceProps,
   type MenuTriggerState,
+  type Rect,
 } from "@/components/ui/menu";
 import { PressHighlight } from "@/components/ui/press-highlight";
 
@@ -85,6 +86,35 @@ function coerceEventPoint(event: unknown): { pageX: number; pageY: number } | nu
   return null;
 }
 
+/** The point of a right click or long press, as the rect a menu anchors to. */
+function menuRectAtEvent(event: unknown): Rect | null {
+  const point = coerceEventPoint(event);
+  if (!point) return null;
+  return {
+    x: point.pageX / getInterfaceScale(),
+    y: point.pageY / getInterfaceScale(),
+    width: 0,
+    height: 0,
+  };
+}
+
+function claimContextMenuEvent(event: unknown): void {
+  if (typeof event !== "object" || event === null) return;
+  const preventDefault = Reflect.get(event, "preventDefault");
+  const stopPropagation = Reflect.get(event, "stopPropagation");
+  if (isCallable(preventDefault)) preventDefault.call(event);
+  if (isCallable(stopPropagation)) stopPropagation.call(event);
+}
+
+/**
+ * Takes a right click over from the browser and answers where a menu should open for it. For a row
+ * whose ⋮ menu also opens at the mouse: hand the answer to that menu's `anchorRect`.
+ */
+export function takeContextMenuEvent(event: unknown): Rect | null {
+  claimContextMenuEvent(event);
+  return menuRectAtEvent(event);
+}
+
 function assignRef<T>(ref: Ref<T> | undefined, value: T): void {
   if (!ref) return;
   if (typeof ref === "function") {
@@ -129,15 +159,10 @@ export function ContextMenuTrigger({
   const openAtEvent = useCallback(
     (event: unknown) => {
       if (!shouldEnableOnThisPlatform || disabled) return;
-      const point = coerceEventPoint(event);
-      if (!point) return;
+      const rect = menuRectAtEvent(event);
+      if (!rect) return;
 
-      ctx.setAnchorRect({
-        x: point.pageX / getInterfaceScale(),
-        y: point.pageY / getInterfaceScale(),
-        width: 0,
-        height: 0,
-      });
+      ctx.setAnchorRect(rect);
       ctx.setOpen(true);
     },
     [ctx, disabled, shouldEnableOnThisPlatform],
@@ -167,12 +192,7 @@ export function ContextMenuTrigger({
   const handleContextMenu = useCallback(
     (event: unknown) => {
       if (isNative) return;
-      if (typeof event === "object" && event !== null) {
-        const preventDefault = Reflect.get(event, "preventDefault");
-        const stopPropagation = Reflect.get(event, "stopPropagation");
-        if (isCallable(preventDefault)) preventDefault.call(event);
-        if (isCallable(stopPropagation)) stopPropagation.call(event);
-      }
+      claimContextMenuEvent(event);
       onContextMenu?.(event);
       openAtEvent(event);
     },

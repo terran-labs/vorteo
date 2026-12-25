@@ -25,6 +25,10 @@ import { ContextMenuItem } from "@/components/ui/context-menu";
 import { useToast } from "@/contexts/toast-context";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { confirmDialog } from "@/utils/confirm-dialog";
+import {
+  waitingQuestionsInWorkspaces,
+  withWaitingQuestionsWarning,
+} from "@/open-questions/archive-questions";
 import { getWorkspaceArchiveBlockReason } from "@/workspace/lifecycle/archive";
 import { archiveWorkspacesOptimistically } from "@/workspace/workspace-archive";
 import { openExternalUrl } from "@/utils/open-external-url";
@@ -149,13 +153,18 @@ function useArchiveFinishedIssueWorkspaces(finished: readonly SidebarWorkspaceEn
   const { t } = useTranslation();
   const toast = useToast();
   return useCallback(async () => {
-    const confirmed = await confirmDialog({
-      title: t("sidebar.factoryCard.archiveFinishedTitle", { count: finished.length }),
-      message: t("sidebar.factoryCard.archiveFinishedBody"),
-      confirmLabel: t("sidebar.factoryCard.archiveFinishedConfirm"),
-      cancelLabel: t("common.actions.cancel"),
-      destructive: true,
-    });
+    const confirmed = await confirmDialog(
+      withWaitingQuestionsWarning(
+        {
+          title: t("sidebar.factoryCard.archiveFinishedTitle", { count: finished.length }),
+          message: t("sidebar.factoryCard.archiveFinishedBody"),
+          confirmLabel: t("sidebar.factoryCard.archiveFinishedConfirm"),
+          cancelLabel: t("common.actions.cancel"),
+          destructive: true,
+        },
+        waitingQuestionsInWorkspaces(finished),
+      ),
+    );
     if (!confirmed) return;
     const clean = finished.filter(
       (workspace) =>

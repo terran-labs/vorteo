@@ -7,6 +7,7 @@ import {
   ClaudeQuotaProvider,
   claudeKeychainAccount,
   claudeKeychainServiceForConfigDir,
+  forgetClaudeUsageReading,
   readClaudeAccountKeychainCredentials,
 } from "./claude.js";
 import { createProviderUsageFetchers } from "../manifest.js";
@@ -314,13 +315,11 @@ it("waits out a rate limit with the last good reading instead of polling again",
   const account = await home();
   await writeFile(join(account, ".credentials.json"), JSON.stringify(credentials("busy-token")));
   let now = 1_000_000;
-  const responses = [
-    usageResponse(),
-    new Response(null, { status: 429, headers: { "retry-after": "600" } }),
-  ];
+  const refusal = () => new Response(null, { status: 429, headers: { "retry-after": "600" } });
+  const responses: Array<Response | Promise<Response>> = [usageResponse(), refusal()];
   const fetch = vi.fn(async () => responses.shift() ?? usageResponse());
   // Fetchers are rebuilt for every list, so each fetch uses a fresh provider.
-  const fetchUsage = () =>
+  const provider = () =>
     new ClaudeQuotaProvider({
       logger,
       providerId: "claude-account-rate-limited",
@@ -330,7 +329,8 @@ it("waits out a rate limit with the last good reading instead of polling again",
       platform: "linux",
       fetch,
       now: () => now,
-    }).fetchUsage();
+    });
+  const fetchUsage = () => provider().fetchUsage();
 
   const firstFetchedAt = new Date(now).toISOString();
   const first = await fetchUsage();
@@ -344,12 +344,28 @@ it("waits out a rate limit with the last good reading instead of polling again",
   expect(limited.details?.find((detail) => detail.id === "claude-rate-limited")?.value).toContain(
     "10m",
   );
+  // The usage service waits as long as Claude asked, not by its own doubling.
+  expect(provider().retryAtMs()).toBe(now + 600_000);
   now += 5 * 60_000;
   expect((await fetchUsage()).fetchedAt).toBe(firstFetchedAt);
+  // A reset drops the saved reading but keeps the wait, so nothing asks Claude again early.
+  forgetClaudeUsageReading("claude-account-rate-limited", now);
+  await expect(fetchUsage()).rejects.toThrow();
   expect(fetch).toHaveBeenCalledTimes(2);
   now += 6 * 60_000;
   expect((await fetchUsage()).fetchedAt).toBe(new Date(now).toISOString());
   expect(fetch).toHaveBeenCalledTimes(3);
+
+  // A check that began before a reset cannot save its reading for a later refusal to show.
+  let finish: (response: Response) => void = () => {};
+  responses.push(new Promise<Response>((resolve) => (finish = resolve)), refusal());
+  const overtaken = fetchUsage();
+  await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(4));
+  now += 1_000;
+  forgetClaudeUsageReading("claude-account-rate-limited", now);
+  finish(usageResponse());
+  await overtaken;
+  await expect(fetchUsage()).rejects.toThrow();
 });
 
 it("never claims a native account has no credentials, since Vorteo does not own its store", async () => {
