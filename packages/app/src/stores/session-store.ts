@@ -108,6 +108,14 @@ export interface Agent {
   createdByAgentId?: string | null;
   /** The creator still holds a finish subscription for this thread, so it hears its approvals. */
   permissionWatchedByCreator?: boolean;
+  /** COMPAT(agentStopSeen): when its starter took the notice of its latest stop into a turn. */
+  stopSeenByParentAt?: string;
+  /** COMPAT(agentStopSeen): when that starter next finished a turn. */
+  stopHandledByParentAt?: string;
+  /** COMPAT(agentResultSummary): the opening sentence of its last reply, once its turn ended. */
+  resultSummary?: string;
+  /** COMPAT(agentQuietSince): its turn is open but nothing has come from it since then. */
+  quietSince?: string;
   /** Only the direct owner app can grant independence or share Nodes with workers. */
   nodePolicy?: { independent: boolean; shareWithWorkers: boolean };
   /** Linked Execution Node IDs scoped to this thread. */

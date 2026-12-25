@@ -335,6 +335,7 @@ export function deriveProjectStatusBucket(input: {
               ).length,
               factoryWorker:
                 session.workspaceAgentActivity.get(workspace.id)?.factoryIssue !== undefined,
+              terminalFinished: workspace.terminalFinished,
             })
           : bucket,
       );

@@ -49,9 +49,19 @@ export const STATUS_BUCKET_ORDER: readonly SidebarStateBucket[] = [
  * Factory role. The five a status mark draws, plus waiting on something that is not you, held
  * at a usage limit until its account resets (it then continues by itself), and stopped with open
  * tasks and no confirmed wait. All three sort with the bucket they belong to (Idle), so none is a
- * bucket of its own.
+ * bucket of its own. Two more only a thread another thread started can be in: it says it is
+ * working but has gone quiet, or it failed and its starter knows.
  */
-export type SidebarStatusKeyState = SidebarStateBucket | "waiting" | "quota_held" | "unfinished";
+export type SidebarStatusKeyState =
+  | SidebarStateBucket
+  | "waiting"
+  | "quota_held"
+  | "unfinished"
+  | "stalled"
+  | "failed_seen";
+
+/** States only some Hosts report and most sidebars never hold: the hover key names one in place. */
+const KEY_WHEN_CURRENT: ReadonlySet<SidebarStatusKeyState> = new Set(["stalled", "failed_seen"]);
 
 /**
  * Every state, in the order the hover key lists them. Waiting (an idle thread held up by a review,
@@ -61,8 +71,10 @@ export type SidebarStatusKeyState = SidebarStateBucket | "waiting" | "quota_held
 export const STATUS_KEY_ORDER: readonly SidebarStatusKeyState[] = [
   "needs_input",
   "failed",
+  "stalled",
   "attention",
   "running",
+  "failed_seen",
   "waiting",
   "quota_held",
   "unfinished",
@@ -77,6 +89,8 @@ export const AGENT_STATE_WORD_KEYS = {
   waiting: "sidebar.statusBucket.waiting",
   quota_held: "sidebar.statusBucket.usageLimit",
   unfinished: "sidebar.statusBucket.unfinished",
+  stalled: "sidebar.statusBucket.stalled",
+  failed_seen: "sidebar.statusBucket.failedSeen",
   done: "sidebar.statusBucket.done",
 } as const satisfies Record<SidebarStatusKeyState, string>;
 
@@ -125,7 +139,15 @@ export function agentStateFromStatus(status: string): SidebarStateBucket | null 
 }
 
 /** What a status mark looks like, without the colours a theme gives it. */
-export type StatusMarkShape = "alert" | "cross" | "dot" | "ring" | "hourglass" | "clock" | "list";
+export type StatusMarkShape =
+  | "alert"
+  | "cross"
+  | "dot"
+  | "ring"
+  | "stopped_ring"
+  | "hourglass"
+  | "clock"
+  | "list";
 
 /**
  * What a mark's colour says. Colour reports an outcome or a request: amber needs the owner, red
@@ -155,6 +177,10 @@ const STATUS_MARKS = {
   quota_held: { shape: "clock", tone: "held", live: false },
   // A short grey list: open tasks are left, but nothing asks the owner and nothing will wake it.
   unfinished: { shape: "list", tone: "quiet", live: false },
+  // Working's ring, broken and standing still, in amber: worth a look, though nothing has failed.
+  stalled: { shape: "stopped_ring", tone: "needs_you", live: false },
+  // Failed's cross without its red: the thread that started it knows.
+  failed_seen: { shape: "cross", tone: "quiet", live: false },
   done: { shape: "dot", tone: "faint", live: false },
 } as const satisfies Record<SidebarStatusKeyState, StatusMark>;
 
@@ -176,11 +202,13 @@ export function cornerStateMark(state: SidebarStatusKeyState | null): StatusMark
   return agentStateMark(state);
 }
 
-/** The hover key's entries: every state once, with the one being pointed at marked current. */
+/** The hover key's entries: every common state once, with the one being pointed at marked current. */
 export function statusKeyEntries(
   current: SidebarStatusKeyState,
 ): { state: SidebarStatusKeyState; current: boolean }[] {
-  return STATUS_KEY_ORDER.map((state) => ({ state, current: state === current }));
+  return STATUS_KEY_ORDER.filter((state) => state === current || !KEY_WHEN_CURRENT.has(state)).map(
+    (state) => ({ state, current: state === current }),
+  );
 }
 
 /**
@@ -206,8 +234,10 @@ export function aggregateSidebarStateBuckets(
 const STATUS_KEY_ROLLUP_PRIORITY: readonly SidebarStatusKeyState[] = [
   "needs_input",
   "failed",
+  "stalled",
   "running",
   "attention",
+  "failed_seen",
   "waiting",
   "quota_held",
   "unfinished",
@@ -226,6 +256,30 @@ export function aggregateSidebarStatusKeyStates(
   return STATUS_KEY_ROLLUP_PRIORITY[bestRank] ?? "done";
 }
 
+/** Thread states an idle workspace shows as its own. */
+const SHOWS_THROUGH_IDLE: ReadonlySet<SidebarStatusKeyState> = new Set([
+  "needs_input",
+  "failed",
+  "stalled",
+  "running",
+  "attention",
+  "failed_seen",
+]);
+
+function resolveBusyStatus(
+  bucket: SidebarStateBucket,
+  threadStates: readonly SidebarStatusKeyState[],
+  terminalFinished: boolean,
+): SidebarStatusKeyState {
+  if (bucket === "running" && threadStates.includes("stalled")) return "stalled";
+  const failuresSeen = threadStates.includes("failed_seen") && !threadStates.includes("failed");
+  if (bucket !== "failed" || !failuresSeen) return bucket;
+  // The workspace's own Failed was covering the terminal, and no thread speaks for it.
+  return aggregateSidebarStatusKeyStates(
+    terminalFinished ? [...threadStates, "attention"] : threadStates,
+  );
+}
+
 /**
  * The state a workspace is shown in: its row, its hover card and its place in a folded project.
  * Working, Needs input and Failed come from the workspace's own status. An idle status (Ready to
@@ -236,6 +290,9 @@ export function aggregateSidebarStatusKeyStates(
  * only wait, nor Idle over work that is running, failed or unfinished.
  *
  * A Factory issue worker's finished turn is not news for the owner, so it counts as Idle.
+ *
+ * Two of the workspace's own statuses give way to its threads: Working to a thread that has gone
+ * quiet, and Failed once every thread that failed was started by one that knows.
  */
 export function resolveWorkspaceStatusState(input: {
   bucket: SidebarStateBucket;
@@ -243,16 +300,19 @@ export function resolveWorkspaceStatusState(input: {
   reviewTaskCount: number;
   /** Every agent in the workspace works one Factory issue. */
   factoryWorker?: boolean;
+  /** A terminal here finished and nobody has looked at it. */
+  terminalFinished?: boolean;
 }): SidebarStatusKeyState {
-  const { bucket, factoryWorker = false } = input;
-  if (bucket !== "attention" && bucket !== "done") return bucket;
+  const { bucket, factoryWorker = false, terminalFinished = false } = input;
+  if (bucket !== "attention" && bucket !== "done") {
+    return resolveBusyStatus(bucket, [...input.threadStates], terminalFinished);
+  }
   const threads = aggregateSidebarStatusKeyStates(
     factoryWorker
       ? Array.from(input.threadStates, (state) => (state === "attention" ? "done" : state))
       : input.threadStates,
   );
-  if (threads === "needs_input" || threads === "failed" || threads === "running") return threads;
-  if (threads === "attention") return "attention";
+  if (SHOWS_THROUGH_IDLE.has(threads)) return threads;
   if (threads === "waiting" || input.reviewTaskCount > 0) return "waiting";
   if (threads === "quota_held") return "quota_held";
   if (threads === "unfinished") return "unfinished";

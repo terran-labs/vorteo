@@ -1864,6 +1864,8 @@ export const zhCN: TranslationResources = {
     statusGroupAccessibility: "{{label}} 分组",
     statusBucket: {
       unfinished: "未完成",
+      stalled: "停滞",
+      failedSeen: "失败，已告知",
       needsInput: "需要输入",
       failed: "失败",
       readyToReview: "待查看",

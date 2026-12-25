@@ -1867,6 +1867,8 @@ export const ru: TranslationResources = {
     statusGroupAccessibility: "Группа «{{label}}»",
     statusBucket: {
       unfinished: "Не завершено",
+      stalled: "Нет активности",
+      failedSeen: "Ошибка, сообщено",
       needsInput: "Ожидает ввода",
       failed: "Ошибка",
       readyToReview: "На проверку",

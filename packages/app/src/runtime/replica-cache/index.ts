@@ -336,6 +336,11 @@ const StoredAgentSnapshotSchema = z.strictObject({
   // approval would be shown as one the owner has to answer.
   createdByAgentId: z.string().nullable(),
   permissionWatchedByCreator: z.boolean().optional(),
+  // `quietSince` is left out: by the time a cache is read, the thread may be working again. See
+  // `wasQuiet`.
+  stopSeenByParentAt: z.string().optional(),
+  stopHandledByParentAt: z.string().optional(),
+  resultSummary: z.string().optional(),
   nodePolicy: z.object({ independent: z.boolean(), shareWithWorkers: z.boolean() }).optional(),
   attachedNodeIds: z.array(z.string()).optional(),
   primaryNodeId: z.string().optional(),
@@ -369,6 +374,9 @@ const StoredAgentSchema = z.strictObject({
   // The requests themselves are not saved: they hold whole commands, and an answered one could be
   // shown again. A thread that had one makes the next load fetch the full list, see readDirectory.
   hasOpenApproval: z.boolean().optional(),
+  // Saved instead of `quietSince`, and leads to a full fetch in the same way. Required so older rows,
+  // which lost what the Host says for a thread's starter, are fetched once more.
+  wasQuiet: z.boolean(),
 });
 
 const WorkspaceScriptSchema = z.strictObject({
@@ -872,6 +880,9 @@ function serializeAgent(agent: Agent): StoredAgent {
     hosted: agent.hosted,
     createdByAgentId: agent.createdByAgentId ?? null,
     permissionWatchedByCreator: agent.permissionWatchedByCreator,
+    stopSeenByParentAt: agent.stopSeenByParentAt,
+    stopHandledByParentAt: agent.stopHandledByParentAt,
+    resultSummary: agent.resultSummary,
     title: agent.title,
     labels: agent.labels,
     requiresAttention: agent.requiresAttention ?? false,
@@ -888,6 +899,7 @@ function serializeAgent(agent: Agent): StoredAgent {
     lastActivityAt: agent.lastActivityAt.toISOString(),
     isSummary: presentOrAbsent(agent.isSummary),
     hasOpenApproval: (agent.pendingPermissions.length > 0 && !agent.archivedAt) || undefined,
+    wasQuiet: Boolean(agent.quietSince) && !agent.archivedAt,
   };
 }
 
@@ -1103,7 +1115,7 @@ function applyDirectoryRow(
       const stored = parseStoredPayload(StoredAgentSchema, row.payload);
       if (stored.snapshot.id !== row.id) throw new Error("Replica agent row id mismatch");
       result.agents.set(row.id, deserializeAgent(serverId, stored));
-      return stored.hasOpenApproval ? "agents" : undefined;
+      return stored.hasOpenApproval || stored.wasQuiet ? "agents" : undefined;
     }
     case "workspace": {
       const stored = parseStoredPayload(StoredWorkspaceSchema, row.payload);

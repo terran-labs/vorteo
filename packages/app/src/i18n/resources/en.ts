@@ -2417,6 +2417,8 @@ export const en = {
     statusGroupAccessibility: "{{label}} group",
     statusBucket: {
       unfinished: "Unfinished",
+      stalled: "Stalled",
+      failedSeen: "Failed, reported",
       needsInput: "Needs input",
       failed: "Failed",
       readyToReview: "Ready to review",

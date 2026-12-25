@@ -144,6 +144,20 @@ function projectAgentQuestionFields(
   };
 }
 
+/**
+ * What the Host says about a thread for the one that started it. It can change without a new
+ * activity time.
+ */
+export function starterFacts(
+  agent: Pick<
+    AgentSnapshotPayload,
+    "stopSeenByParentAt" | "stopHandledByParentAt" | "resultSummary" | "quietSince"
+  >,
+) {
+  const { stopSeenByParentAt, stopHandledByParentAt, resultSummary, quietSince } = agent;
+  return { stopSeenByParentAt, stopHandledByParentAt, resultSummary, quietSince };
+}
+
 export function projectAgentSnapshot(agent: Agent): AgentSnapshotPayload {
   return {
     id: agent.id,
@@ -184,6 +198,7 @@ export function projectAgentSnapshot(agent: Agent): AgentSnapshotPayload {
     ...creatorField(agent),
     ...failedCarryField(agent),
     ...historyLookupField(agent),
+    ...starterFacts(agent),
     title: agent.title,
     labels: agent.labels,
     requiresAttention: agent.requiresAttention ?? false,
@@ -256,6 +271,8 @@ export function normalizeAgentSnapshot(
     hosted: snapshot.hosted,
     createdByAgentId: snapshot.createdByAgentId,
     permissionWatchedByCreator: snapshot.permissionWatchedByCreator,
+    // Always set, so a value the Host has cleared does not outlive the update that cleared it.
+    ...starterFacts(snapshot),
     nodePolicy: snapshot.nodePolicy,
     attachedNodeIds: snapshot.attachedNodeIds,
     primaryNodeId: snapshot.primaryNodeId,

@@ -1,7 +1,7 @@
 import type { WorkspaceQuotaHold } from "@getpaseo/protocol/usage-limit";
 import type { ReactNode } from "react";
 import { useShallow } from "zustand/shallow";
-import { STATUS_EXPLANATION } from "@/components/sidebar/explanations";
+import { startedThreadNote, STATUS_EXPLANATION } from "@/components/sidebar/explanations";
 import { StatusKey } from "@/components/sidebar/status-key";
 import { selectThreadChecklistProgress } from "@/folders-view/state/thread-checklist-progress";
 import { usePendingArchiveAgentIds } from "@/hooks/use-archive-agent";
@@ -53,7 +53,12 @@ import { reviewWaitSummary } from "@/task-checklist/review-wait";
 import { useWorkspaceStatusState } from "@/workspace-status/use-workspace-status-state";
 import { useWorkspaceChecklistProgress } from "@/task-checklist/workspace-progress";
 import { resolveWorkspaceScriptLink } from "@/utils/workspace-script-links";
-import { agentStateWord, type SidebarStatusKeyState } from "@/utils/sidebar-agent-state";
+import {
+  agentStateWord,
+  threadRowStateWord,
+  type SidebarStatusKeyState,
+} from "@/utils/sidebar-agent-state";
+import type { StarterNotice } from "@/utils/workspace-agent-activity";
 import {
   FACTORY_MANAGED_EXPLANATION,
   useFactoryMembership,
@@ -89,6 +94,9 @@ export interface WorkspaceHoverThreadInfo {
   quotaProvider?: string | null;
   migratedFromDev?: boolean;
   isPinned?: boolean;
+  finishedForStarter?: boolean;
+  resultSummary?: string;
+  starterNotice?: StarterNotice;
 }
 
 function IconLegendRow({
@@ -119,12 +127,37 @@ function IconLegendRow({
   );
 }
 
+/** States that explain themselves with a sentence about the thread, when there is one. */
+function NotedStatusRow({
+  state,
+  thread,
+}: {
+  state: SidebarStatusKeyState;
+  thread?: WorkspaceHoverThreadInfo;
+}) {
+  const { t } = useTranslation();
+  const note = startedThreadNote(thread ?? { state });
+  // An idle thread with nothing to report keeps its card without a status line.
+  if (state === "done" && !note) return null;
+  return (
+    <IconLegendRow
+      label={threadRowStateWord({ state, finishedForStarter: thread?.finishedForStarter }, t)}
+      description={note}
+      testID={`hover-card-icon-status-${state}`}
+    >
+      <StatusMark state={state} surface="popover" />
+    </IconLegendRow>
+  );
+}
+
 function StatusIconRow({
   state,
   reviewTasks,
   serverId,
   quotaHold,
+  thread,
 }: {
+  thread?: WorkspaceHoverThreadInfo;
   state: SidebarStatusKeyState;
   reviewTasks: readonly TodoEntry[];
   serverId: string;
@@ -199,14 +232,7 @@ function StatusIconRow({
       </IconLegendRow>
     );
   }
-  if (state === "failed") {
-    return (
-      <IconLegendRow label={label} testID="hover-card-icon-status-failed">
-        <StatusMark state="failed" surface="popover" />
-      </IconLegendRow>
-    );
-  }
-  return null;
+  return <NotedStatusRow state={state} thread={thread} />;
 }
 
 /** Explains the row's thread count ("3 ⌄"), drawn as on the row: the count and a caret. */
@@ -458,6 +484,7 @@ export function WorkspaceHoverIconRows({
         reviewTasks={reviewTasks}
         serverId={workspace.serverId}
         quotaHold={quotaHold}
+        thread={thread}
       />
       {thread?.migratedFromDev ? (
         <IconLegendRow

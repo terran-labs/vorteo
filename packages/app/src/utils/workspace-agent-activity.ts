@@ -1,6 +1,7 @@
 import { isMigratedFromDevAgent } from "@getpaseo/protocol/agent-labels";
 import type { GraphRunSummary } from "@getpaseo/protocol/graph-runs";
 import { hasActiveUsageLimitHold } from "@getpaseo/protocol/usage-limit";
+import { starterUnableToAct } from "@getpaseo/protocol/worker-finish";
 import type { Agent, WorkspaceDescriptor } from "@/stores/session-store";
 import { isWorkspaceRootAgent } from "@/subagents/policies";
 import { isBypassSafetyStop } from "@/open-questions/global-model";
@@ -111,6 +112,9 @@ function isUsageLimitHeld(agent: Agent): boolean {
   });
 }
 
+/** A starter told of a failure: it can act on it, has finished a turn since, or cannot act now. */
+export type StarterNotice = "seen" | "handled" | "unable";
+
 /** One of a workspace's threads, as a line under its sidebar row. */
 export interface WorkspaceThreadRow {
   agentId: string;
@@ -122,6 +126,10 @@ export interface WorkspaceThreadRow {
   migratedFromDev?: boolean;
   /** Done for the thread that started it, which is still there to read the result. */
   finishedForStarter?: boolean;
+  /** The first sentence of what it reported, on a thread that finished for its starter. */
+  resultSummary?: string;
+  /** What its starter did about its failure; absent when the Host has not seen it react. */
+  starterNotice?: StarterNotice;
   /**
    * When it entered its state (`thread-state-entry`): newest first within a state. Work inside a
    * state does not change it, so a working thread keeps its place.
@@ -218,14 +226,47 @@ function threadRow(agent: Agent, state: SidebarStatusKeyState): WorkspaceThreadR
   };
 }
 
-/** A finished thread whose starter is still there to read it has nothing for the owner to review. */
+/**
+ * A failure its starter was told about stays red only while nobody can act on it: a starter that
+ * is archived, out of usage or stopped itself leaves it to the owner. Without the Host's word that
+ * the starter was told, it stays red whatever else the Host says.
+ */
+function failedRowForStarted(
+  row: WorkspaceThreadRow,
+  agent: Agent,
+  starter: Agent,
+): WorkspaceThreadRow {
+  if (!agent.stopSeenByParentAt) return row;
+  if (agent.stopHandledByParentAt) {
+    return { ...row, state: "failed_seen", starterNotice: "handled" };
+  }
+  const archivedAt = starter.archivedAt?.toISOString();
+  return starterUnableToAct({ ...starter, archivedAt })
+    ? { ...row, starterNotice: "unable" }
+    : { ...row, state: "failed_seen", starterNotice: "seen" };
+}
+
+/**
+ * What a thread another thread started has for the owner. A finished one whose starter is still
+ * there to read it has nothing to review, a failure its starter is handling is quiet, and one that
+ * says it is working but has gone quiet stands out.
+ */
 export function rowForStarted(
   row: WorkspaceThreadRow,
   agent: Agent,
   agents: ReadonlyMap<string, Agent>,
 ): WorkspaceThreadRow {
-  if (row.state !== "attention" && row.state !== "done") return row;
-  return hasLiveStarter(agent, agents) ? { ...row, state: "done", finishedForStarter: true } : row;
+  const starter = agent.parentAgentId ? agents.get(agent.parentAgentId) : undefined;
+  if (!starter) return row;
+  if (row.state === "running") return agent.quietSince ? { ...row, state: "stalled" } : row;
+  if (row.state === "failed") return failedRowForStarted(row, agent, starter);
+  if (starter.archivedAt || (row.state !== "attention" && row.state !== "done")) return row;
+  return {
+    ...row,
+    state: "done",
+    finishedForStarter: true,
+    resultSummary: agent.resultSummary,
+  };
 }
 
 function compareThreadRows(left: WorkspaceThreadRow, right: WorkspaceThreadRow): number {
@@ -447,6 +488,8 @@ export function sameWorkspaceThreadRows(
       row.title === other.title &&
       row.state === other.state &&
       Boolean(row.finishedForStarter) === Boolean(other.finishedForStarter) &&
+      row.resultSummary === other.resultSummary &&
+      row.starterNotice === other.starterNotice &&
       row.openQuestions === other.openQuestions &&
       row.questionsSince === other.questionsSince &&
       Boolean(row.migratedFromDev) === Boolean(other.migratedFromDev) &&

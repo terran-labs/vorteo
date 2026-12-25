@@ -53,7 +53,7 @@ import { useIsDockedChrome } from "@/appearance/shape";
 import { hoverSurface, rowSurface } from "@/styles/hover";
 import { navigateToAgent } from "@/utils/navigate-to-agent";
 import { threadRowStateWord } from "@/utils/sidebar-agent-state";
-import { STATUS_EXPLANATION } from "./explanations";
+import { startedThreadNote, STATUS_EXPLANATION } from "./explanations";
 import {
   buildWorkspaceThreadRows,
   sameWorkspaceThreadRows,
@@ -623,6 +623,8 @@ function useThreadLineDescription({
   if (row.openQuestions > 0) {
     tipParts.push(t("sidebar.threads.openQuestions", { count: row.openQuestions }));
   }
+  const note = startedThreadNote(row);
+  if (note) tipParts.push(note);
   const description = tipParts.length > 0 ? tipParts.join(" · ") : undefined;
   return { tooltipLabel, a11yLabel, description };
 }

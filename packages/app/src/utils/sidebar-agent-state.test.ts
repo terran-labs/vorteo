@@ -126,9 +126,12 @@ describe("agentStateFromStatus", () => {
 });
 
 describe("statusKeyEntries", () => {
-  const everyState = Object.keys(AGENT_STATE_WORD_KEYS).sort();
+  const rare = new Set(["stalled", "failed_seen"]);
+  const everyState = Object.keys(AGENT_STATE_WORD_KEYS)
+    .filter((state) => !rare.has(state))
+    .sort();
 
-  it("lists every state exactly once and marks only the current one", () => {
+  it("lists every common state exactly once and marks only the current one", () => {
     for (const current of STATUS_BUCKET_ORDER) {
       const entries = statusKeyEntries(current);
       expect(entries.map((entry) => entry.state).sort()).toEqual(everyState);
@@ -136,6 +139,11 @@ describe("statusKeyEntries", () => {
         current,
       ]);
     }
+  });
+
+  it("names a state only some Hosts report just where it is shown", () => {
+    const shown = statusKeyEntries("stalled").map((entry) => entry.state);
+    expect(shown.filter((state) => rare.has(state))).toEqual(["stalled"]);
   });
 
   it("keeps the states a mark can show in the order the status groups use", () => {
@@ -148,17 +156,35 @@ describe("statusKeyEntries", () => {
 });
 
 describe("resolveWorkspaceStatusState", () => {
-  it.each<{ bucket: SidebarStateBucket; threads: SidebarStatusKeyState[]; state: string }>([
+  it.each<{
+    bucket: SidebarStateBucket;
+    threads: SidebarStatusKeyState[];
+    terminalFinished?: boolean;
+    state: string;
+  }>([
     { bucket: "done", threads: ["unfinished", "done"], state: "unfinished" },
     { bucket: "done", threads: ["unfinished", "quota_held"], state: "quota_held" },
     { bucket: "done", threads: ["unfinished", "waiting"], state: "waiting" },
     { bucket: "attention", threads: ["unfinished", "attention"], state: "attention" },
     { bucket: "running", threads: ["unfinished"], state: "running" },
-  ])("$threads on a $bucket workspace shows $state", ({ bucket, threads, state }) => {
-    expect(resolveWorkspaceStatusState({ bucket, threadStates: threads, reviewTaskCount: 0 })).toBe(
-      state,
-    );
-  });
+    { bucket: "running", threads: ["running", "stalled"], state: "stalled" },
+    { bucket: "failed", threads: ["failed_seen", "failed"], state: "failed" },
+    { bucket: "failed", threads: ["failed_seen", "running"], state: "running" },
+    { bucket: "failed", threads: ["failed_seen"], state: "failed_seen" },
+    { bucket: "failed", threads: ["failed_seen"], terminalFinished: true, state: "attention" },
+  ])(
+    "$threads on a $bucket workspace shows $state",
+    ({ bucket, threads, terminalFinished, state }) => {
+      expect(
+        resolveWorkspaceStatusState({
+          bucket,
+          threadStates: threads,
+          reviewTaskCount: 0,
+          terminalFinished,
+        }),
+      ).toBe(state);
+    },
+  );
 });
 
 describe("agentStateMark", () => {

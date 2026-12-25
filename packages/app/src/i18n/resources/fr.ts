@@ -1860,6 +1860,8 @@ export const fr: TranslationResources = {
     statusGroupAccessibility: "Groupe {{label}}",
     statusBucket: {
       unfinished: "Inachevé",
+      stalled: "Sans activité",
+      failedSeen: "Échec, signalé",
       needsInput: "Attend une réponse",
       failed: "Échec",
       readyToReview: "À relire",

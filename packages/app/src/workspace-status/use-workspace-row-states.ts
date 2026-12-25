@@ -37,15 +37,16 @@ export function useWorkspaceRowStates(
   );
   const states = useSessionStore(
     useShallow((state) =>
-      entries.map((workspace) =>
-        workspaceRowState({
+      entries.map((workspace) => {
+        const session = state.sessions[workspace.serverId];
+        return workspaceRowState({
           workspace,
-          agents: state.sessions[workspace.serverId]?.agents ?? NO_AGENTS,
+          agents: session?.agents ?? NO_AGENTS,
           pendingArchive: pendingByServer.get(workspace.serverId),
-          startedThreadsReadDone:
-            !docked && reportsFinishedTerminals(state.sessions[workspace.serverId]),
-        }),
-      ),
+          startedThreadsReadDone: !docked && reportsFinishedTerminals(session),
+          terminalFinished: session?.workspaces.get(workspace.workspaceId)?.terminalFinished,
+        });
+      }),
     ),
   );
   return useMemo(

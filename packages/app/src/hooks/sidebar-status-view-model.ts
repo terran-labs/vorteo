@@ -28,8 +28,10 @@ export function workspaceRowState(input: {
   pendingArchive?: ReadonlySet<string>;
   /** See `deriveEffectiveWorkspaceStatus`. */
   startedThreadsReadDone?: boolean;
+  /** A terminal here finished and nobody has looked at it. */
+  terminalFinished?: boolean;
 }): SidebarStatusKeyState {
-  const { workspace, agents, pendingArchive, startedThreadsReadDone } = input;
+  const { workspace, agents, pendingArchive, startedThreadsReadDone, terminalFinished } = input;
   if (workspace.usageLimitHeld) return "quota_held";
   return resolveWorkspaceStatusState({
     bucket: workspace.statusBucket,
@@ -44,6 +46,7 @@ export function workspaceRowState(input: {
       pendingArchive ?? new Set(),
     ).length,
     factoryWorker: workspace.factoryIssue !== undefined,
+    terminalFinished,
   });
 }
 

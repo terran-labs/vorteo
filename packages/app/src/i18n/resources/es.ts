@@ -1969,6 +1969,8 @@ export const es: TranslationResources = {
     statusGroupAccessibility: "Grupo {{label}}",
     statusBucket: {
       unfinished: "Sin terminar",
+      stalled: "Sin actividad",
+      failedSeen: "Con error, avisado",
       needsInput: "Necesita datos",
       failed: "Con error",
       readyToReview: "Para revisar",
