@@ -8585,7 +8585,7 @@ test("owner-only requests on a resumed socket follow that socket's own client ty
       appSocket,
     );
     expect(read, JSON.stringify(order)).toHaveBeenCalled();
-    // Postponing also needs the app to be signed in with the password, not just to say it is one.
+    // Postponing takes the owner's app, however it signed in, as answering and deleting do.
     const postpone = {
       type: "agent.questions.set_postponed.request" as const,
       agentId: "agent-1",
@@ -8593,11 +8593,10 @@ test("owner-only requests on a resumed socket follow that socket's own client ty
       postponed: true,
     };
     await session.handleMessage({ ...postpone, requestId: "postpone-cli" }, cliSocket);
+    expect(setQuestionPostponed, JSON.stringify(order)).not.toHaveBeenCalled();
     session.setSourceCredential(appSocket, "local");
     await session.handleMessage({ ...postpone, requestId: "postpone-local" }, appSocket);
-    expect(setQuestionPostponed, JSON.stringify(order)).not.toHaveBeenCalled();
     session.setSourceCredential(appSocket, "password");
-    await session.handleMessage({ ...postpone, requestId: "postpone-app" }, appSocket);
     expect(setQuestionPostponed, JSON.stringify(order)).toHaveBeenCalledExactlyOnceWith("agent-1", {
       questionId,
       postponed: true,
@@ -8611,8 +8610,7 @@ test("owner-only requests on a resumed socket follow that socket's own client ty
       JSON.stringify(order),
     ).toEqual([
       ["postpone-cli", false],
-      ["postpone-local", false],
-      ["postpone-app", true],
+      ["postpone-local", true],
     ]);
     // A folder write (row F12): where new threads start is the owner's app's alone.
     const place = { startingPlaces: { srv: { path: "/work" } } };

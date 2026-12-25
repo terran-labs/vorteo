@@ -5067,17 +5067,14 @@ export class Session {
     }
   }
 
-  private async dispatchQuestionMessage(
-    msg: SessionInboundMessage,
-    source: object | undefined,
-  ): Promise<void> {
+  private async dispatchQuestionMessage(msg: SessionInboundMessage): Promise<void> {
     switch (msg.type) {
       case "agent.questions.answer.request":
         return this.handleQuestionAnswerRequest(msg);
       case "agent.questions.withdraw.request":
         return this.handleQuestionWithdrawRequest(msg);
       case "agent.questions.set_postponed.request":
-        return this.handleQuestionSetPostponedRequest(msg, source);
+        return this.handleQuestionSetPostponedRequest(msg);
       default:
         return this.dispatchBootstrapMessage(msg);
     }
@@ -5117,7 +5114,7 @@ export class Session {
         this.handlePushUnregisterRequest(msg);
         return;
       default:
-        return this.dispatchQuestionMessage(msg, source);
+        return this.dispatchQuestionMessage(msg);
     }
   }
 
@@ -9346,7 +9343,6 @@ export class Session {
   /** Every client learns of the change from the thread's state; nothing is pushed or announced. */
   private async handleQuestionSetPostponedRequest(
     msg: Extract<SessionInboundMessage, { type: "agent.questions.set_postponed.request" }>,
-    source: object | undefined,
   ): Promise<void> {
     const { agentId, questionId, postponed, requestId } = msg;
     const reply = (question: AgentQuestion | null, error: string | null) =>
@@ -9366,10 +9362,8 @@ export class Session {
     try {
       // Hiding a question from the owner's list is the owner's choice alone. An agent, a tool or a
       // bridge that could make it would silence its own question or another thread's.
-      if (!this.isAuthenticatedOwnerRequest(source))
-        throw new Error(
-          "Only your own app, signed in with this Host's password, can postpone a question.",
-        );
+      if (!this.isOwnerAppAsOwner())
+        throw new Error("Postpone open questions from the Vorteo app.");
       reply(await this.agentManager.setQuestionPostponed(agentId, { questionId, postponed }), null);
     } catch (error) {
       reply(null, error instanceof Error ? error.message : "The question could not be postponed.");

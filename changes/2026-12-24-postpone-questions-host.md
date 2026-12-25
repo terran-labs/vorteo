@@ -1,6 +1,6 @@
 ### Features
 
-- The Host can now postpone an open question, such as one about a signing key or an account credential, and bring it back. A postponed question stays open on every device and can still be answered, but no longer counts as needing you, and its thread is not told to go ahead with the recommended default. Only your own app, signed in with the Host's password, can postpone one; agents cannot.
+- The Host can now postpone an open question, such as one about a signing key or an account credential, and bring it back. A postponed question stays open on every device and can still be answered, but no longer counts as needing you, and its thread is not told to go ahead with the recommended default. Only your own app can postpone one; agents cannot.
 
 ## Maintenance review
 
