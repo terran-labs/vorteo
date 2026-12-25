@@ -17,6 +17,18 @@ interface QueueMutationHooks extends Pick<QueueMutationOptions, "afterCommit"> {
   beforeCommit?: () => Promise<void>;
 }
 
+/** A queued answer's delete is recorded, and its ID may be used again for a later answer. */
+function answerQueueOptions(
+  operation: QueueOperation,
+  options: QueueMutationOptions | undefined,
+): QueueMutationOptions | undefined {
+  if (operation.kind !== "delete" && operation.kind !== "enqueue") return options;
+  if (!answeredQuestionId(operation.messageId)) return options;
+  return operation.kind === "delete"
+    ? { ...options, recordRemoval: true }
+    : { ...options, revisionFromQueue: true };
+}
+
 /** One instance belongs to the daemon. Subscriptions never own stored messages. */
 /**
  * It does not say the Host restarted: the installation may have been cancelled after the stop.
@@ -594,7 +606,7 @@ export class MessageQueueService {
         agentId,
         operation,
         beforeCommit,
-        removedQuestionId ? { ...options, recordRemoval: true } : options,
+        answerQueueOptions(operation, options),
       );
     } catch (error) {
       releaseSuspension?.();

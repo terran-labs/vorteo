@@ -3260,6 +3260,8 @@ export class VoiceAssistantWebSocketServer {
         agentQuestionInputs: true,
         // COMPAT(agentQuestionMedia): added December 2026; retain until the client floor includes it.
         agentQuestionMedia: true,
+        // COMPAT(agentQuestionReopen): added December 2026; retain until the client floor includes it.
+        agentQuestionReopen: true,
         // COMPAT(agentQuestionAnswerMedia): added December 2026; retain until the client floor includes it.
         agentQuestionAnswerMedia: this.agentManager.previews !== null,
         // COMPAT(agentQuestionDismiss): added December 2026; retain until the client floor includes it.

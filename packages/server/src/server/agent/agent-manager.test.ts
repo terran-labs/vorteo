@@ -23508,6 +23508,8 @@ test("deleting a queued answer reopens its question and never sends the deleted 
     const reopenedQuestion = (await manager.readQuestions(agent.id))[0];
     expect(reopenedQuestion?.answer).toBeUndefined();
     expect(reopenedQuestion?.answeredAt).toBeUndefined();
+    // The mark that lets the app that sent the answer show the question as open again.
+    expect(reopenedQuestion?.reopenedAt).toBeDefined();
     // Recovery passes find nothing to send: the deleted answer is gone for good.
     await manager.deliverSavedAnswers();
     expect(await queued()).toEqual([]);

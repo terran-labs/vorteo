@@ -53,6 +53,7 @@ import {
   signOutGenericAccount,
 } from "../services/provider-login/removal.js";
 import { QueueStoreError } from "./message-queue/store.js";
+import { answeredQuestionId } from "./agent/questions/model.js";
 import type { MessageQueueService } from "./message-queue/service.js";
 import type { QueueOperation } from "@getpaseo/protocol/message-queue";
 import { setAgentGoalWithContext } from "./agent/agent-goal.js";
@@ -8923,6 +8924,7 @@ export class Session {
         await this.updateQueueSubscription(msg.agentId, msg.subscribed);
       }
       const fromOwnerApp = this.isOwnerApp(this.delivery.currentSource);
+      this.assertMayDeleteQueuedAnswer(msg);
       const snapshot =
         msg.type === "agent.queue.mutate.request"
           ? await this.messageQueue.mutate(msg.agentId, msg.operation, {
@@ -8963,6 +8965,21 @@ export class Session {
         },
       });
     }
+  }
+
+  /**
+   * Deleting a queued answer reopens its question and clears the owner's saved answer, so it
+   * needs what answering needs: agent bridges, tools and hubs share the daemon credential but
+   * never speak for the owner.
+   */
+  private assertMayDeleteQueuedAnswer(msg: { type: string; operation?: QueueOperation }): void {
+    const operation = msg.type === "agent.queue.mutate.request" ? msg.operation : undefined;
+    if (operation?.kind !== "delete" || !answeredQuestionId(operation.messageId)) return;
+    if (isOwnerAppClient(this.currentClientType())) return;
+    throw new QueueStoreError(
+      "delivery_conflict",
+      "Only the owner's app can delete a queued answer to a question.",
+    );
   }
 
   private async readControlChecklist(agentId: string) {

@@ -790,9 +790,20 @@ export function reopenUndeliveredAnswer(
     answerNote: _note,
     answerSource: _source,
     answerMedia: _media,
+    answeredByTitle: _title,
     ...open
   } = question;
-  return replaceQuestion(questions, { ...open, status: "open" });
+  // A supervisor's answer removed its reviewer, so nobody is left to ask but the owner.
+  const toOwner =
+    open.audience === "supervisor" && !open.reviewerAgentId
+      ? { audience: "owner" as const, escalatedToOwnerAt: removedAt }
+      : {};
+  return replaceQuestion(questions, {
+    ...open,
+    ...toOwner,
+    status: "open",
+    reopenedAt: removedAt,
+  });
 }
 
 const ANSWER_MESSAGE_PREFIX = "question-answer-";

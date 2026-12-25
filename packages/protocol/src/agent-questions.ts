@@ -216,6 +216,10 @@ export const AgentQuestionSchema = z.object({
   escalatedToOwnerAt: z.string().datetime().optional(),
   answeredByRole: QuestionAnswerRoleSchema.optional(),
   answeredByTitle: z.string().max(200).optional(),
+  // COMPAT(agentQuestionReopen): added December 2026; when the Host last reopened this question
+  // because its queued answer was deleted before delivery. A client holding that answer as saved
+  // uses it to tell the reopened question from an open copy read before the answer.
+  reopenedAt: z.string().datetime().optional(),
   // COMPAT(agentQuestionAnswerMedia): added December 2026; older clients ignore answerMedia.
   answerMedia: z.array(QuestionAnswerMediaSchema).max(QUESTION_ANSWER_MAX_ATTACHMENTS).optional(),
 });
