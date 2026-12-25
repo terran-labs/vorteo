@@ -81,7 +81,7 @@ export class GraphPracticeSession {
   }
 
   private async set(request: Asked<"graph.practice.set.request">): Promise<void> {
-    const { requestId, projectId, graphId, version, mode } = request;
+    const { requestId, projectId, graphId, version, mode, expected } = request;
     const reply = (project: GraphPracticeProject | null, refusal: Refusal): void =>
       this.options.reply({
         type: "graph.practice.set.response",
@@ -90,9 +90,11 @@ export class GraphPracticeSession {
     const answer = await this.attempt(
       "Practice mode could not be turned on or off",
       (refusal) => reply(null, refusal),
-      (practice) => practice.set({ projectId, graphId, version, mode }),
+      (practice) => practice.set({ projectId, graphId, version, mode, expected }),
     );
     if (answer?.kind === "done") reply(answer.project, ANSWERED);
     if (answer?.kind === "refused") reply(null, { code: "refused", error: answer.reason });
+    if (answer?.kind === "changed")
+      reply(answer.project, { code: "changed", error: answer.reason });
   }
 }

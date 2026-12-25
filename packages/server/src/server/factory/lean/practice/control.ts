@@ -22,10 +22,14 @@ export interface PracticeChange {
   graphId: string;
   version?: number;
   mode: string;
+  /** What whoever asks believes is chosen now, null for nothing. Absent when they do not say. */
+  expected?: { graphId: string; version: number } | null;
 }
 
 export type PracticeAnswer =
   | { kind: "done"; project: GraphPracticeProject }
+  /** Another graph is chosen than was expected. Nothing was changed. */
+  | { kind: "changed"; reason: string; project: GraphPracticeProject }
   | { kind: "refused"; reason: string };
 
 export interface PracticeControlOptions {
@@ -136,12 +140,32 @@ export function createPracticeControl({
     return null;
   }
 
+  /**
+   * A page may be old when its button is pressed. What another app chose since would be replaced
+   * without anybody having been asked about it.
+   */
+  async function whyNotAsExpected(
+    project: BoundProject,
+    expected: Exclude<PracticeChange["expected"], undefined>,
+  ): Promise<{ kind: "refused" | "changed"; reason: string } | null> {
+    const now = await practice.binding(project);
+    // Something is chosen or may be, and nobody can say what.
+    if (now.kind === "refused" && !now.binding) return { kind: "refused", reason: now.reason };
+    const graph = now.kind === "none" ? undefined : now.binding?.graph;
+    if (graph?.id === expected?.graphId && graph?.version === expected?.version) return null;
+    const reason = "Practice mode of this project was changed meanwhile, so nothing was done.";
+    return { kind: "changed", reason };
+  }
+
   async function change(asked: PracticeChange): Promise<PracticeAnswer> {
-    const { projectId, graphId, mode } = asked;
+    const { projectId, graphId, mode, expected } = asked;
     if (mode !== "practice" && mode !== "off") return { kind: "refused", reason: whyNotMode(mode) };
     const project = (await projects()).find((each) => each.projectId === projectId);
     if (!project) return { kind: "refused", reason: "Factory does not work on this project here." };
-    const reason = await (mode === "practice" ? turnOn : turnOff)(project, asked);
+    const other = expected === undefined ? null : await whyNotAsExpected(project, expected);
+    if (other?.kind === "changed") return { ...other, project: await describe(project, graphId) };
+    const reason =
+      other?.reason ?? (await (mode === "practice" ? turnOn : turnOff)(project, asked));
     return reason === null
       ? { kind: "done", project: await describe(project, graphId) }
       : { kind: "refused", reason };

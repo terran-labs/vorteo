@@ -76,7 +76,7 @@ export type GraphPracticeProject = z.infer<typeof GraphPracticeProjectSchema>;
 
 /**
  * Only the owner's own app is answered. `code` is null when the daemon did as asked, and otherwise
- * "owner_only", "refused" or "failed".
+ * "owner_only", "refused" or "failed", or "changed" as `expected` of the set request says.
  */
 const refusal = { code: z.string().nullable(), error: z.string().nullable() };
 
@@ -108,6 +108,12 @@ export const GraphPracticeSetRequestSchema = z.object({
   version: z.number().optional(),
   /** "practice" or "off". Any other mode is refused. */
   mode: z.string(),
+  /**
+   * The graph the app showed as chosen when it asked, or null when it showed none. When another is
+   * chosen by now, nothing is changed and the answer has the code "changed" and the project as it
+   * is. Absent, the daemon does not compare.
+   */
+  expected: z.object({ graphId: z.string(), version: z.number() }).nullable().optional(),
 });
 
 export const GraphPracticeSetResponseSchema = z.object({
@@ -115,7 +121,7 @@ export const GraphPracticeSetResponseSchema = z.object({
   payload: z.object({
     requestId: z.string(),
     projectId: z.string(),
-    /** The project as it stands now. Null when nothing was changed. */
+    /** The project as it stands now. Null when nothing was changed, unless `code` is "changed". */
     project: GraphPracticeProjectSchema.nullable(),
     ...refusal,
   }),

@@ -182,6 +182,39 @@ it.each([
   expect(await readFile(file, "utf8")).toBe(before);
 });
 
+it("turns practice mode on, and to a newer version, when the page showed what is chosen", async () => {
+  const { control } = open();
+  const first = { graphId, version: 1 };
+  const second = { graphId, version: 2 };
+  for (const [expected, graph] of [
+    [null, first],
+    [first, second],
+  ] as const) {
+    const answer = await control.set({ ...ON, version: graph.version, expected });
+    expect(answer).toMatchObject({ kind: "done", project: { state: "practice", graph } });
+  }
+  expect(await control.set({ ...OFF, expected: first })).toMatchObject({ kind: "changed" });
+  expect(await control.set({ ...OFF, expected: second })).toMatchObject({ kind: "done" });
+});
+
+it.each([
+  { shown: "nothing", expected: null, now: { id: "other", version: 1 } },
+  { shown: "version 1", expected: { graphId, version: 1 }, now: { id: "other", version: 1 } },
+  { shown: "version 1", expected: { graphId, version: 1 }, now: { id: graphId, version: 2 } },
+  { shown: "version 1", expected: { graphId, version: 1 }, now: null },
+])("changes nothing when the page showed $shown and $now is chosen", async ({ expected, now }) => {
+  const chosen = { repository: project.repository, graph: now, mode: "practice", setAt: at };
+  const before = JSON.stringify({ version: 1, projects: now ? { [projectId]: chosen } : {} });
+  await writeFile(file, before);
+  const is = now ? { graph: { graphId: now.id, version: now.version } } : { state: "off" };
+  expect(await open().control.set({ ...ON, version: 2, expected })).toMatchObject({
+    kind: "changed",
+    reason: expect.stringContaining("nothing was done"),
+    project: is,
+  });
+  expect(await readFile(file, "utf8")).toBe(before);
+});
+
 it("keeps what other projects chose, makes changes in turn, and never replaces a damaged file", async () => {
   const other = { repository: "a/b", graph: { id: "x", version: 1 }, mode: "live", setAt: at };
   await writeFile(file, JSON.stringify({ version: 1, projects: { other } }));
@@ -204,5 +237,6 @@ it("keeps what other projects chose, makes changes in turn, and never replaces a
     expect(await readFile(file, "utf8")).toBe(text);
   }
   await writeFile(file, "null");
-  expect(await control.set(OFF)).toMatchObject({ kind: "refused" });
+  for (const asked of [OFF, { ...ON, expected: null }])
+    expect(await control.set(asked)).toMatchObject({ kind: "refused" });
 });

@@ -9385,7 +9385,12 @@ test("only the owner's own app may use saved graphs and practice mode, or hear o
   const targetedMessages: Array<{ source: object; message: SessionOutboundMessage }> = [];
   const paseoHome = managedInstallation([{ kind: "host" }]);
   const graphs = createGraphStore({ home: paseoHome, actions: new Set() });
-  const setPractice = vi.fn(async () => ({ kind: "refused" as const, reason: "No." }));
+  const practicing = { projectId: "p", repository: "a/b", state: "practice" };
+  const setPractice = vi.fn(async ({ expected }: { expected?: object | null }) =>
+    expected === null
+      ? { kind: "changed" as const, reason: "Changed.", project: practicing }
+      : { kind: "refused" as const, reason: "No." },
+  );
   const session = createSessionForTest({
     targetedMessages,
     principalId: "owner",
@@ -9436,6 +9441,8 @@ test("only the owner's own app may use saved graphs and practice mode, or hear o
   expect(await graphs.ids()).toEqual([]);
   expect(setPractice).not.toHaveBeenCalled();
   expect(await ask(ownerApp, practice)).toMatchObject({ project: null, code: "refused" });
+  const sent = SessionInboundMessageSchema.parse({ ...practice, expected: null });
+  expect(await ask(ownerApp, sent)).toMatchObject({ project: practicing, code: "changed" });
   for (const request of requests) {
     expect(await ask(ownerApp, request)).toMatchObject({ code: null, error: null });
   }
