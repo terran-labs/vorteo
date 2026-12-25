@@ -1,7 +1,0 @@
-### Fixes
-
-- **A hook that asks now reaches you in Bypass mode.** When one of your Claude Code hooks asks for a person and Claude Code's removal check stops the same command, Vorteo no longer approves the command by itself. The prompt shows the hook's reason. This holds with and without the delete check. It needs a Claude Code version that says a hook asked: 2.1.356 does, 2.1.316 does not. A plugin's `tool.check` hook that passes on the removal check's own ask is not named, so it can still be missed.
-
-## Maintenance review
-
-Scope: the Claude provider's automatic answers and one new listener on the Claude process output (`hook-ask-reader.ts`). Claude Code names a hook that asked on its own prompt line; the SDK drops those fields, also in its newest version (0.3.357). Two smaller ways were considered first. Reading which hooks the settings files name misses those that plugins, skills and agents bring. The SDK's hook messages arrive beside the prompt without a promised order, name no tool call, and would add a message for every hook of every tool. The listener is attached before the SDK reads, never changes or holds back a line, and starts nothing early. A prompt it did not read, cannot parse or cannot find counts as unknown, and an unknown prompt asks. Threads on a connected account do not load the hooks in the home folder's Claude settings; threads without an account folder, threads started in the home folder and projects with their own hooks do. README overview and onboarding are unchanged.

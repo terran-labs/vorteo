@@ -17,6 +17,7 @@ vi.mock("react-i18next", () => ({
 }));
 vi.mock("lucide-react-native", () => ({
   CircleAlert: () => null,
+  CircleDashed: () => null,
   CircleX: () => null,
   Clock: () => null,
   Hourglass: () => null,

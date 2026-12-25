@@ -1,5 +1,72 @@
 # Vorteo changelog
 
+## 26.12.2501 - 2026-12-25
+
+### Fixes
+
+- A Stop also holds when the agent starts a turn by itself while the Stop is still finishing and a message joins that turn. Before, that rare combination cancelled the turn and forgot the Stop.
+- **A hook that asks now reaches you in Bypass mode.** When one of your Claude Code hooks asks for a person and Claude Code's removal check stops the same command, Vorteo no longer approves the command by itself. The prompt shows the hook's reason. This holds with and without the delete check. It needs a Claude Code version that says a hook asked: 2.1.356 does, 2.1.316 does not. A plugin's `tool.check` hook that passes on the removal check's own ask is not named, so it can still be missed.
+- A thread is told again that its question's default time passed when its provider was briefly unavailable the first time. Before, the message counted as delivered and the thread stayed idle. A thread that had already replied or used a tool is not told twice.
+- A question you bring back from Postpone waits another 30 minutes before its reminder. The reminder could arrive within about a minute, while you were looking at the question, and that used up its only one.
+- A Stop now lasts exactly as long as it should. Pressing Stop while a goal is still being resumed no longer loses the Stop, and a message that joins a turn the agent's program started by itself now ends it, so the thread gets its automatic wakes again.
+- On the standard themes, a workspace no longer reads Ready to review because a thread that another thread started has finished. Its row, status group, Active count and hover card now agree with that thread's own line, which reads Done while its starter is there to read the result. A finished terminal, or a finished thread you started yourself, still reads Ready to review.
+
+### Live tweaks
+
+- Desktop app updates, 'This tab is out of date', 'Vorteo is not fully available' and the Rosetta warning are now items in Questions instead of floating notices; opening one shows its details before anything runs.
+- The icon row that stays when you scroll the sidebar now includes Graphs, keeps its Questions, Previews and Pinned icons after loading, and wraps in a narrow sidebar instead of cutting icons off. A thread you open no longer ends up hidden behind those icons, or behind the Threads heading on a phone.
+
+### Maintenance
+
+- Made one Factory delivery test wait for the pass that is still running, so it no longer fails on a busy test machine.
+- Two app test files now provide the icon of the new Stalled mark, and a sidebar test no longer counts a folder's hover preview as part of its list.
+
+### Known limitations
+
+- A question you were already reminded of is not reminded again after you bring it back.
+- A question that is on your list again when this is installed keeps its earlier time, because the time you brought it back was not saved.
+- Bringing back a question that was asked before reminders were switched on makes it due a reminder too.
+- The two starter times stay absent for a starter that polls instead of waiting for the Host's report, and for a starter on another Host.
+- With Claude, a report that arrives while the starter writes the last reply of its turn can be marked told and handled one turn early. Claude now says when the model starts reading a queued message, but the Host does not use that for these times yet.
+- A starter whose turn was canceled after it had in fact read the report stays marked as not told.
+- A starter whose turn fails, that is closed mid-turn or that is lost with the Host stays marked as told, although its provider may have dropped the report unread.
+- `quietSince` can mark a healthy turn whose provider thinks for more than 15 minutes without sending anything, and never marks a provider that hangs while starting a turn, a tool call whose end never arrives, or a stalled thread with a background task still running.
+- `quietSince` is kept in memory and watches only turns the Host started, so a turn picked up after a Host restart is not marked.
+- Threads that stopped before this change have no `resultSummary` until their next turn ends.
+- "Reported" means the Host delivered the report into a turn of the starter, not that the starter read it or dealt with it. A starter whose turn then failed or was cut off can still count as told. Neither time has been tested through a real report from one thread to another.
+- A starter that polls for results, or runs on another Host, is never shown as told, so those failures stay red.
+- With Claude, a failure reported while the starter is writing its last reply can count as told one turn early.
+- Stalled is a hint, not proof. A thread thinking for over 15 minutes can be marked by mistake. One that hangs while starting a turn or inside a tool call, or that has a server running in the background, is never marked.
+- A turn picked up after a Host restart is never marked Stalled, and threads that stopped before the Host update have no summary. An older Host shows none of this.
+- The By directory list keeps its earlier reading, so a stalled thread reads Working there and a reported failure reads Failed.
+- When every failure in a workspace was reported, a terminal still working there is not shown on the workspace's row.
+- On the first open after this update, the saved list of threads is empty until the Host answers. This happens once, and saved conversations are kept.
+- This needs a Host that says when a terminal has finished. On an older Host these workspaces keep reading Ready to review, so a finished terminal is never hidden.
+- The By directory list, the command center and the phone outline keep their earlier reading, so a finished sub-thread can still read Ready to review there.
+- On the first open after this update, the saved list of workspaces is empty until the Host answers. This happens once.
+
+### Improvements
+
+- The notifications guide now names a limit: clicking into a page in the desktop app's built-in browser counts as leaving Vorteo's window, so a question in the thread beside it still notifies you.
+- Stopping a thread now also pauses the repeating check-ins it set for itself. They continue once the Stop ends, usually with your next message, and the missed ones arrive as one. Schedules that start new threads, and schedules you set on a thread, keep running.
+
+### Features
+
+- The Host tells the thread list when the thread that started a sub-thread was told of its latest stop (`stopSeenByParentAt`) and when that starter next finished a turn (`stopHandledByParentAt`). They show the starter was told and got through a turn, not that it read the result. The told time is recorded only once the report's delivery is acknowledged, is taken back when the starter's turn is canceled or stopped before it finishes, and is never recorded for a late report about an earlier stop.
+- Thread rows can carry `resultSummary`, the opening sentence of the reply that ended the latest turn, as plain text of at most 200 characters.
+- An open turn whose provider has sent nothing for 15 minutes, with nothing on record that explains the silence, carries `quietSince`. A turn inside a tool call, waiting for an approval, paused at a usage limit or running a sub-agent is never marked.
+- Workspace descriptors carry `terminalFinished` while a terminal has finished and not been looked at, so an app can tell that from a finished thread.
+- `starterUnableToAct` is the one shared rule for "this sub-thread's starter cannot act on its result". A starter that is not at hand, such as one on another Host, gives no reason.
+- A thread waiting for a sub-thread to finish no longer takes a re-sent state of a stored sub-thread (a changed unread mark, question, hold or profile) for its end.
+- On the standard themes, a thread that another thread started reads Stalled, with an amber broken ring, when it says it is working but nothing has come from it for 15 minutes. It sorts with the stopped threads and shows on its workspace's row.
+- When such a thread fails and its starter has been told, it reads "Failed, reported" with a grey cross and moves below the working threads. It stays red until the Host says the starter was told, and while that starter cannot act, for example because it is out of usage. Hovering says what is known about the starter.
+- Hovering a finished one shows the first sentence of what it reported.
+- Vorteo now times how long the shell takes to open on every linked node and on the Host. When a start-up file makes it slow, Settings and System needs attention show the time and name the line to look at. Agents open a shell for every command, so one slow line there slows all their work.
+- While a shell is slow, each node opens it again every five minutes, and so does the Host when something reads its status, so the warning goes away soon after you fix the file. A quick shell is timed again every six hours.
+- Installing a node ends with the same check, so a slow shell on a new computer is found on the first day.
+- An agent can move its own thread to another account. The switch waits for the current turn to end and applies before the next message. You see it on the thread's queue and can cancel it there. Before, the request was always refused because the thread was busy making it.
+- An agent switching another busy thread can ask for the same wait instead of trying again later.
+
 ## 26.12.2500 - 2026-12-25
 
 ### Maintenance
