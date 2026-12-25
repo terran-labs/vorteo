@@ -1,17 +1,23 @@
 ### Features
 
-- The Host tells the thread list when the thread that started a sub-thread was told of its latest stop (`stopSeenByParentAt`) and when that starter next finished a turn (`stopHandledByParentAt`). They show the starter was told and got through a turn, not that it read the result.
+- The Host tells the thread list when the thread that started a sub-thread was told of its latest stop (`stopSeenByParentAt`) and when that starter next finished a turn (`stopHandledByParentAt`). They show the starter was told and got through a turn, not that it read the result. The told time is recorded only once the report's delivery is acknowledged, is taken back when the starter's turn is canceled before it finishes, and is never recorded for a late report about an earlier stop.
 - Thread rows can carry `resultSummary`, the opening sentence of the reply that ended the latest turn, as plain text of at most 200 characters.
 - An open turn whose provider has sent nothing for 15 minutes, with nothing on record that explains the silence, carries `quietSince`. A turn inside a tool call, waiting for an approval, paused at a usage limit or running a sub-agent is never marked.
 - Workspace descriptors carry `terminalFinished` while a terminal has finished and not been looked at, so an app can tell that from a finished thread.
-- `starterUnableToAct` is the one shared rule for "this sub-thread's starter cannot act on its result".
+- `starterUnableToAct` is the one shared rule for "this sub-thread's starter cannot act on its result". A starter that is not at hand, such as one on another Host, gives no reason.
+- A thread waiting for a sub-thread to finish no longer takes a re-sent state of a stored sub-thread (a changed unread mark, question, hold or profile) for its end.
 
 ### Known limitations
 
 - The two starter times stay absent for a starter that polls instead of waiting for the Host's report, and for a starter on another Host.
+- With Claude, a report that arrives while the starter writes the last reply of its turn can be marked told and handled one turn early. Claude's adapter does not yet say when the model began reading a queued message.
+- A starter whose turn was canceled after it had in fact read the report stays marked as not told.
+- `quietSince` can mark a healthy turn whose provider thinks for more than 15 minutes without sending anything, and never marks a provider that hangs while starting a turn, a tool call whose end never arrives, or a stalled thread with a background task still running.
 - `quietSince` is kept in memory and watches only turns the Host started, so a turn picked up after a Host restart is not marked.
 - Threads that stopped before this change have no `resultSummary` until their next turn ends.
 
 ## Maintenance review
 
 Scope: additive protocol fields on agent snapshots and workspace descriptors with four capability flags (`agentStopSeen`, `agentResultSummary`, `agentQuietSince`, `workspaceTerminalFinished`), the shared `starterUnableToAct` rule, four stored record fields written only by `AgentStorage.updateStopFacts`, the manager's turn hooks and one-minute quiet sweep, and the finish-subscription dispatch callback. Older clients ignore the fields and older daemons omit them; older daemons reading a newer record drop the stored fields, which only loses the facts. No app change is in this commit: the rows that show these facts are separate work. The inventory gains the "Sub-thread list facts" entry and the compatibility guide a section of the same name. README overview and onboarding are unchanged. Rollback: revert this commit; no migration is needed and the stored fields are ignored.
+
+Second commit, after an independent read. Scope: `agent_state` manager events can be marked `factsOnly`, set on every re-send that is not a lifecycle change (the stop facts, the quiet mark, and the seven older re-sends of a stored thread: lifted import hold, held refusal, cleared attention, unread mark, question change, stored profile change, dismissed rewind notice), and the finish observer skips marked events; the two archive paths stay unmarked because archiving is the stored thread's end. A fifth stored field, `stopFactsResetAt`, never sent to clients, lets a late report about an earlier stop be refused. The told time waits for the delivery receipt, a canceled starter turn clears told marks not yet handled, and a failed start and a conversation rewind clear the facts. The summary reads only the first 4,000 characters of a reply. `starterUnableToAct` returns no reason for a starter that is not at hand and takes `STARTER_HAS_NO_RECORD` for one that is gone. `get_agent_status` gives a live thread the same stop facts as a stored one. The Claude adapter, the stream event types and the session-host contract are unchanged; the remaining Claude gap is listed above and waits for the adapter's own event. Result: the inventory entry and the compatibility section are corrected to say what each time proves. Rollback: revert both commits together.

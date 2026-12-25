@@ -271,6 +271,10 @@ const STORED_AGENT_SCHEMA = z.object({
   stopSeenByParentAt: z.string().optional(),
   stopHandledByParentAt: z.string().optional(),
   resultSummary: z.string().optional(),
+  // The thread's `updatedAt` when it last left a stop: a turn began, a start failed, or its
+  // conversation was rewound. A report describing an older state is about an earlier stop.
+  // Never sent to clients.
+  stopFactsResetAt: z.string().optional(),
 });
 
 const STOP_FACT_KEYS = [
@@ -278,6 +282,7 @@ const STOP_FACT_KEYS = [
   "stopSeenByParentAt",
   "stopHandledByParentAt",
   "resultSummary",
+  "stopFactsResetAt",
 ] as const;
 
 /** A thread's stop facts; a null value clears the stored one. */

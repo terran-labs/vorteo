@@ -107,7 +107,8 @@ async function scenario(
   const stopNoticesTaken: string[][] = [];
   const service = createFinishSubscriptions({
     store,
-    onStopNoticeTaken: (child, starter) => stopNoticesTaken.push([child, starter]),
+    onStopNoticeTaken: (child, starter, observedAt) =>
+      stopNoticesTaken.push([child, starter, observedAt]),
     messages: () => lane ?? delivery,
     open: observation.open.bind(observation),
     callerIsActive: async () => active,
@@ -177,14 +178,14 @@ test("retains intent until parent dispatch acknowledgment, then restart sends no
   expect(first.delivery.prompts[0]).toContain("was closed");
   expect(first.delivery.prompts[0]).toContain("Partial work saved");
   expect(await first.store.list()).toHaveLength(1);
-  // The starter counts as told only when the report is taken into one of its turns; a receipt
-  // also resolves for a report the recipient skipped.
-  expect(first.stopNoticesTaken).toEqual([]);
-  first.delivery.dispatches[0]?.("out_of_band");
+  // The starter counts as told only when the report was taken into one of its turns and its
+  // delivery was acknowledged: the dispatch is announced before the provider is asked, and a
+  // receipt also resolves for a report the recipient skipped.
   first.delivery.dispatches[0]?.("steered");
-  expect(first.stopNoticesTaken).toEqual([["child", "parent"]]);
+  expect(first.stopNoticesTaken).toEqual([]);
   first.delivery.acknowledgments[0]!.resolve("steered");
   await expect.poll(async () => (await first.store.list()).length).toBe(0);
+  expect(first.stopNoticesTaken).toEqual([["child", "parent", "2026-01-01T00:00:00.000Z"]]);
   await first.service.close();
   const restarted = await scenario(first.home);
   expect(restarted.observation.waits).toHaveLength(0);
@@ -699,7 +700,7 @@ test("finish recovery protects callers before durable intent has loaded", async 
 async function restartedDaemon(
   shutdown: "close" | "archive",
   adopting: boolean,
-  options: { reopenFails?: boolean } = {},
+  options: { reopenFails?: boolean; startedByCaller?: boolean } = {},
 ) {
   const home = await mkdtemp(join(tmpdir(), "finish-restart-"));
   homes.push(home);
@@ -719,7 +720,10 @@ async function restartedDaemon(
   const child = await before.createAgent(
     { provider: "codex", cwd: home, modeId: "full-access" },
     undefined,
-    { workspaceId: undefined },
+    {
+      workspaceId: undefined,
+      ...(options.startedByCaller ? { labels: { [PARENT_AGENT_ID_LABEL]: "parent" } } : {}),
+    },
   );
   await (shutdown === "archive" ? before.archiveAgent(child.id) : before.closeAgent(child.id));
   const store = createJsonFinishSubscriptionStore(home);
@@ -735,6 +739,8 @@ async function restartedDaemon(
       serverId: "origin",
       logger,
       retryDelayMs: 1,
+      onStopNoticeTaken: (childAgentId, starterAgentId, observedAt) =>
+        void manager.noteStopNoticeTaken(childAgentId, starterAgentId, observedAt),
       ...createFinishObservation({
         agentManager: manager,
         agentStorage: storage,
@@ -778,7 +784,23 @@ async function restartedDaemon(
   const settle = () => new Promise((resolve) => setTimeout(resolve, 50));
   // The adoption load gave up without loading the child.
   const abandonAdoption = () => adoptions.delete(child.id);
-  return { child, store, delivery, start, finishChildTurn, adoptFinished, abandonAdoption, settle };
+  // When a client's copy of the stored child says its starter was told of its latest stop.
+  const starterToldAt = async () => {
+    const record = await storage.get(child.id);
+    return record ? buildStoredAgentPayload(record, ["codex"]).stopSeenByParentAt : undefined;
+  };
+  return {
+    child,
+    manager,
+    store,
+    delivery,
+    start,
+    finishChildTurn,
+    adoptFinished,
+    abandonAdoption,
+    settle,
+    starterToldAt,
+  };
 }
 
 test("guarded archive delivers a terminal close to the worker's finish observer", async () => {
@@ -843,13 +865,22 @@ test("a subscription armed before a restart delivers the adopted child's complet
 });
 
 test("a restart-time close reports the child is not running once and keeps the subscription", async () => {
-  const daemon = await restartedDaemon("close", false);
+  const daemon = await restartedDaemon("close", false, { startedByCaller: true });
   const first = await daemon.start();
   await until(() => daemon.delivery.prompts.length === 1);
   expect(daemon.delivery.prompts[0]).toContain("is not running");
   expect(daemon.delivery.prompts[0]).not.toContain("was closed");
+  daemon.delivery.dispatches[0]?.("steered");
   daemon.delivery.acknowledgments[0]!.resolve("steered");
   await expect.poll(async () => (await daemon.store.list())[0]?.notRunningNoticeSent).toBe(true);
+  // The starter now counts as told, and clients hear of it. Re-sending the stored child's state
+  // for that, or for any other fact such as its unread mark, is not the child's end: the watch
+  // stays and nothing more is reported.
+  await expect.poll(daemon.starterToldAt).toEqual(expect.any(String));
+  await daemon.manager.markAgentUnread(daemon.child.id);
+  await daemon.settle();
+  expect(daemon.delivery.prompts).toHaveLength(1);
+  expect(await daemon.store.list()).toHaveLength(1);
   // Another restart does not repeat the notice.
   await first.close();
   await daemon.start();
@@ -859,8 +890,12 @@ test("a restart-time close reports the child is not running once and keeps the s
   await daemon.finishChildTurn();
   await until(() => daemon.delivery.prompts.length === 2);
   expect(daemon.delivery.prompts[1]).toContain("finished");
+  // Running again took the child past the stop its starter had been told of.
+  expect(await daemon.starterToldAt()).toBeUndefined();
+  daemon.delivery.dispatches[1]?.("steered");
   daemon.delivery.acknowledgments[1]!.resolve("steered");
   await expect.poll(async () => (await daemon.store.list()).length).toBe(0);
+  await expect.poll(daemon.starterToldAt).toEqual(expect.any(String));
 });
 
 test("an archived child still reports closed and ends the subscription", async () => {

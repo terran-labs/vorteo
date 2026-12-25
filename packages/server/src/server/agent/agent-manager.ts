@@ -243,7 +243,7 @@ import {
   type ClaudeModelFamily,
   type UsageLimitHold,
 } from "@getpaseo/protocol/usage-limit";
-import { QuietTurns, summarizeResult } from "./thread-list-facts.js";
+import { describesEarlierStop, QuietTurns, summarizeResult } from "./thread-list-facts.js";
 import {
   AccountQuotaGate,
   USAGE_LIMIT_UNKNOWN_RESET_MS,
@@ -303,6 +303,7 @@ import type {
   StoredAgentRecord,
   AgentStorage,
   ChecklistWakeGeneration,
+  StopFactsPatch,
   WorkerGovernance,
 } from "./agent-storage.js";
 import type { AgentOwner } from "./agent-owner.js";
@@ -993,7 +994,15 @@ export type {
 } from "./agent-timeline-store-types.js";
 
 export type AgentManagerEvent =
-  | { type: "agent_state"; agent: ManagedAgent }
+  | {
+      type: "agent_state";
+      agent: ManagedAgent;
+      /**
+       * A re-send after something other than the thread's lifecycle changed. Whoever waits for
+       * the thread to finish must not read it as the end: a stored thread always reads as closed.
+       */
+      factsOnly?: boolean;
+    }
   | { type: "agent_removed"; agentId: string; workspaceId?: string; internal: boolean }
   | { type: "provider_subagent"; event: ProviderSubagentStoreEvent }
   | { type: "timeline_replacement"; agentId: string; epoch: string }
@@ -1454,8 +1463,10 @@ interface ManagedAgentBase {
    * with nothing recorded that explains it. See `sweepQuietTurns`.
    */
   quietSince?: string;
-  /** Runtime only: turns begun since loading, so a late write about an earlier turn can tell. */
-  turnsBegun?: number;
+  /** Runtime only: stops left since loading, so a late write about an earlier one can tell. */
+  stopsLeft?: number;
+  /** Runtime only: turns canceled since loading. See `noteStopNoticeTaken`. */
+  turnsCanceled?: number;
   capabilities: AgentCapabilityFlags;
   config: AgentSessionConfig;
   /** Explicit launch overrides, before per-opening hooks and daemon-owned variables. */
@@ -10487,11 +10498,20 @@ export class AgentManager {
     }
   }
 
-  private dispatchStoredAgentState(record: StoredAgentRecord): void {
+  /**
+   * Sends a stored thread's state. A stored thread always reads as closed, so a re-send after
+   * something other than its lifecycle changed says `factsOnly`; only archiving, which is the
+   * thread's end, leaves it out.
+   */
+  private dispatchStoredAgentState(
+    record: StoredAgentRecord,
+    options?: { factsOnly?: boolean },
+  ): void {
     const updatedAt = new Date(record.updatedAt);
     const attention = extractAttention(record);
     this.dispatch({
       type: "agent_state",
+      ...(options?.factsOnly ? { factsOnly: true } : {}),
       agent: {
         id: record.id,
         provider: record.provider,
@@ -10642,7 +10662,7 @@ export class AgentManager {
       const registry = this.requireRegistry();
       const updated = await registry.liftImportHold(agentId, lifted);
       this.ownerQueuedMessages.delete(agentId);
-      if (updated) this.dispatchStoredAgentState(updated);
+      if (updated) this.dispatchStoredAgentState(updated, { factsOnly: true });
     });
   }
 
@@ -11338,7 +11358,7 @@ export class AgentManager {
       const registry = this.requireRegistry();
       if (!(await registry.recordHeldRefusal(agentId, sender))) return;
       const record = await registry.get(agentId);
-      if (record) this.dispatchStoredAgentState(record);
+      if (record) this.dispatchStoredAgentState(record, { factsOnly: true });
     });
   }
 
@@ -11362,7 +11382,7 @@ export class AgentManager {
           attentionTimestamp: null,
         };
         await registry.upsert(nextRecord);
-        this.dispatchStoredAgentState(nextRecord);
+        this.dispatchStoredAgentState(nextRecord, { factsOnly: true });
       });
       return;
     }
@@ -11413,7 +11433,7 @@ export class AgentManager {
         attentionTimestamp: updatedAt,
       };
       await registry.upsert(nextRecord);
-      this.dispatchStoredAgentState(nextRecord);
+      this.dispatchStoredAgentState(nextRecord, { factsOnly: true });
     });
   }
 
@@ -12436,7 +12456,7 @@ export class AgentManager {
       return;
     }
     const stored = await this.registry?.get(agentId);
-    if (stored) this.dispatchStoredAgentState(stored);
+    if (stored) this.dispatchStoredAgentState(stored, { factsOnly: true });
   }
 
   private questionTimerKey(agentId: string, questionId: string): string {
@@ -12525,19 +12545,29 @@ export class AgentManager {
   }
 
   /**
-   * A report that `childAgentId` stopped was taken into a turn of the thread that started it.
-   * Kept only while that stop is the child's latest: a child running again has nothing for its
-   * starter to have seen. The first time stands if the starter is told of the same stop again.
+   * A report that `childAgentId` stopped was delivered into a turn of the thread that started it.
+   * `observedAt` is the `updatedAt` of the state the report describes. Recorded only while that
+   * stop is the child's latest: a report about a stop the child has since left says nothing about
+   * the one it rests in now. Not recorded either when a turn of the starter was canceled before
+   * this is saved, since the report may have been dropped with it. The first time stands if the
+   * starter is told of the same stop again.
    */
-  async noteStopNoticeTaken(childAgentId: string, starterAgentId: string): Promise<void> {
+  async noteStopNoticeTaken(
+    childAgentId: string,
+    starterAgentId: string,
+    observedAt: string,
+  ): Promise<void> {
     const registry = this.registry;
     if (!registry) return;
     const child = this.agents.get(childAgentId);
     if (child && (child.activeTurnId || child.lifecycle === "running")) return;
+    const canceled = this.agents.get(starterAgentId)?.turnsCanceled;
     const at = new Date(this.now()).toISOString();
     const saved = await registry.updateStopFacts(childAgentId, (record) =>
       getParentAgentIdFromLabels(record.labels) !== starterAgentId ||
-      (record.stopSeenByParentAt && record.stopSeenByParentId === starterAgentId)
+      (record.stopSeenByParentAt && record.stopSeenByParentId === starterAgentId) ||
+      describesEarlierStop(record.stopFactsResetAt, observedAt) ||
+      this.agents.get(starterAgentId)?.turnsCanceled !== canceled
         ? null
         : {
             stopSeenByParentId: starterAgentId,
@@ -12549,10 +12579,30 @@ export class AgentManager {
   }
 
   /**
-   * A thread finished a turn normally: every stop it had taken notice of counts as handled. This
+   * A thread finished a turn normally: every stop it had been told of counts as handled. This
    * says the starter got through a turn after being told, not that it read or acted on the result.
    */
   private async markStopsHandledBy(starterAgentId: string): Promise<void> {
+    await this.changeStopsToldTo(starterAgentId, {
+      stopHandledByParentAt: new Date(this.now()).toISOString(),
+    });
+  }
+
+  /**
+   * A thread's turn was canceled. A report taken into that turn may have been dropped unread
+   * (Claude withdraws a message it had not started), so the stops it was told of and has not
+   * handled since count as not told. One it had in fact read stays unmarked: nothing tells it
+   * again.
+   */
+  private async forgetUnhandledStopNotices(starterAgentId: string): Promise<void> {
+    await this.changeStopsToldTo(starterAgentId, {
+      stopSeenByParentId: null,
+      stopSeenByParentAt: null,
+    });
+  }
+
+  /** Changes every sub-thread whose stop `starterAgentId` was told of and has not handled. */
+  private async changeStopsToldTo(starterAgentId: string, patch: StopFactsPatch): Promise<void> {
     const registry = this.registry;
     if (!registry) return;
     const waiting = (record: StoredAgentRecord): boolean =>
@@ -12560,11 +12610,10 @@ export class AgentManager {
       Boolean(record.stopSeenByParentAt) &&
       !record.stopHandledByParentAt &&
       getParentAgentIdFromLabels(record.labels) === starterAgentId;
-    const at = new Date(this.now()).toISOString();
     for (const record of await registry.list()) {
       if (!waiting(record)) continue;
       const saved = await registry.updateStopFacts(record.id, (current) =>
-        waiting(current) ? { stopHandledByParentAt: at } : null,
+        waiting(current) ? patch : null,
       );
       if (saved) this.publishStopFacts(saved);
     }
@@ -12574,10 +12623,10 @@ export class AgentManager {
   private async recordResultSummary(agentId: string): Promise<void> {
     const registry = this.registry;
     if (!registry) return;
-    const turnsBegun = this.agents.get(agentId)?.turnsBegun;
+    const stopsLeft = this.agents.get(agentId)?.stopsLeft;
     const summary = summarizeResult(await this.latestReply(agentId));
-    // A turn that began meanwhile cleared the facts; this reply is no longer the latest result.
-    if (this.agents.get(agentId)?.turnsBegun !== turnsBegun) return;
+    // The thread left this stop meanwhile and its facts were cleared: this reply is not its latest.
+    if (this.agents.get(agentId)?.stopsLeft !== stopsLeft) return;
     const saved = await registry.updateStopFacts(agentId, () => ({
       resultSummary: summary ?? null,
     }));
@@ -12596,19 +12645,35 @@ export class AgentManager {
     return live ?? (await this.durableTimelineStore?.getLastAssistantMessage(agentId)) ?? null;
   }
 
-  /** A thread that begins another turn has moved past its latest stop. */
-  private noteTurnBegan(agent: ManagedAgent): void {
-    agent.turnsBegun = (agent.turnsBegun ?? 0) + 1;
-    this.trackStopFactsWrite(agent.id, this.clearStopFacts(agent.id));
+  /**
+   * A thread has left its latest stop: a turn began, a turn failed to start, or its conversation
+   * was rewound. What was recorded about that stop no longer applies.
+   */
+  private leaveLatestStop(agent: ManagedAgent): void {
+    agent.stopsLeft = (agent.stopsLeft ?? 0) + 1;
+    // A thread's `updatedAt` only moves forward, so every state read before this is older than
+    // `resetAt` and every state read from here on is not. That tells a late report about the
+    // stop just left from a report about the next one.
+    const resetAt = this.touchUpdatedAt(agent).toISOString();
+    this.trackStopFactsWrite(agent.id, this.clearStopFacts(agent.id, resetAt));
   }
 
-  private async clearStopFacts(agentId: string): Promise<void> {
-    await this.registry?.updateStopFacts(agentId, () => ({
-      stopSeenByParentId: null,
-      stopSeenByParentAt: null,
-      stopHandledByParentAt: null,
-      resultSummary: null,
-    }));
+  private async clearStopFacts(agentId: string, resetAt: string): Promise<void> {
+    const before = { shown: false };
+    const saved = await this.registry?.updateStopFacts(agentId, (record) => {
+      before.shown = Boolean(record.stopSeenByParentAt || record.resultSummary);
+      return {
+        stopSeenByParentId: null,
+        stopSeenByParentAt: null,
+        stopHandledByParentAt: null,
+        resultSummary: null,
+        stopFactsResetAt: resetAt,
+      };
+    });
+    if (!saved || !before.shown) return;
+    // Facts are left out while a turn is open, so only a thread at rest has a change to send.
+    const live = this.agents.get(agentId);
+    if (!live?.activeTurnId && live?.lifecycle !== "running") this.publishStopFacts(saved);
   }
 
   private trackStopFactsWrite(agentId: string, write: Promise<unknown>): void {
@@ -12622,12 +12687,16 @@ export class AgentManager {
     );
   }
 
-  /** Re-sends a thread's state after its stored stop facts changed. */
+  /**
+   * Re-sends a thread's state after its stored stop facts changed. Marked as facts only: the
+   * thread's lifecycle did not change, and a stored thread's re-send would otherwise read as
+   * closed to whoever waits for it to finish.
+   */
   private publishStopFacts(record: StoredAgentRecord): void {
     if (record.internal) return;
     const live = this.agents.get(record.id);
-    if (live) this.emitState(live, { persist: false });
-    else this.dispatchStoredAgentState(record);
+    if (live) this.emitState(live, { persist: false, factsOnly: true });
+    else this.dispatchStoredAgentState(record, { factsOnly: true });
   }
 
   /** Looks for quiet turns once a minute. */
@@ -12659,7 +12728,7 @@ export class AgentManager {
       const quietSince = since === null ? undefined : new Date(since).toISOString();
       if (quietSince === agent.quietSince) continue;
       agent.quietSince = quietSince;
-      this.emitState(agent, { persist: false });
+      this.emitState(agent, { persist: false, factsOnly: true });
     }
   }
 
@@ -12681,7 +12750,7 @@ export class AgentManager {
     this.quietTurns.event(agent.id, this.now(), event);
     if (!agent.quietSince) return;
     agent.quietSince = undefined;
-    this.emitState(agent, { persist: false });
+    this.emitState(agent, { persist: false, factsOnly: true });
   }
 
   private armQuestionEscalationTimer(
@@ -14667,7 +14736,7 @@ export class AgentManager {
       if (evaluated.item.quotaReserveChanged) {
         this.reserveObservations.delete(record.id);
       }
-      this.dispatchStoredAgentState(nextRecord);
+      this.dispatchStoredAgentState(nextRecord, { factsOnly: true });
       // No timeline notice: a thread that is not loaded has no live timeline to append to, and
       // the change is already saved. The thread shows its new setup when it next loads.
       return updatedItem;
@@ -14738,6 +14807,9 @@ export class AgentManager {
           });
         }
         if (!(error instanceof StartCanceledError)) {
+          // The thread now rests in this failure, which nobody has been told of. As below, a
+          // failure that arrives after its thread was replaced changes nothing.
+          if (this.agents.get(agentId) === agent) this.leaveLatestStop(agent);
           await this.handleStreamEvent(
             agent,
             {
@@ -15065,7 +15137,7 @@ export class AgentManager {
     agent.quietSince = undefined;
     if (startedByHost) this.quietTurns.open(agent.id, this.now());
     else this.quietTurns.close(agent.id);
-    this.noteTurnBegan(agent);
+    this.leaveLatestStop(agent);
   }
 
   private applyActiveTurnTerminal(
@@ -15756,7 +15828,7 @@ export class AgentManager {
     this.rewindNotices.delete(agentId);
     const agent = this.agents.get(agentId);
     if (!agent) {
-      if (stored) this.dispatchStoredAgentState(stored);
+      if (stored) this.dispatchStoredAgentState(stored, { factsOnly: true });
       return;
     }
     agent.rewindNotice = null;
@@ -15950,6 +16022,8 @@ export class AgentManager {
     await revert({ messageId: providerMessageId });
     // Closing or archiving retires this object. The same ID may already be open again.
     if (this.agents.get(agentId) !== agent) return;
+    // The conversation changed: the stop its starter was told of is no longer its latest.
+    if (mode !== "files") this.leaveLatestStop(agent);
     if (control.recovery) return;
     await this.finishRewind(agent, mode, control);
   }
@@ -18300,6 +18374,8 @@ export class AgentManager {
     if (!options?.fromHistory) {
       this.manualQuotaOverrideAgents.delete(agent.id);
       this.carriedTurnOutput.delete(agent.id);
+      agent.turnsCanceled = (agent.turnsCanceled ?? 0) + 1;
+      this.trackStopFactsWrite(agent.id, this.forgetUnhandledStopNotices(agent.id));
     }
     agent.lastError = undefined;
     this.resolvePendingPermissionsForAgent(agent, event.provider, options, "Interrupted");
@@ -18337,7 +18413,7 @@ export class AgentManager {
     if (eventTurnId) {
       this.openActiveTurn(agent, eventTurnId, new Date());
     } else {
-      this.noteTurnBegan(agent);
+      this.leaveLatestStop(agent);
     }
     agent.lastError = undefined;
     agent.attention = { requiresAttention: false };
@@ -18880,7 +18956,10 @@ export class AgentManager {
     return Boolean(creator && this.creatorWatchProbe?.(creator, agent.id));
   }
 
-  private emitState(agent: ManagedAgent, options?: { persist?: boolean }): void {
+  private emitState(
+    agent: ManagedAgent,
+    options?: { persist?: boolean; factsOnly?: boolean },
+  ): void {
     if (agent.createdByAgentId) agent.permissionWatchedByCreator = this.isWatchedByCreator(agent);
     this.markEscalatedPermissions(agent);
     // Keep attention as an edge-triggered unread signal, not a level signal.
@@ -18909,6 +18988,7 @@ export class AgentManager {
     if (this.agents.has(agent.id)) this.broadcastUpdatedAt.set(agent.id, agent.updatedAt);
     this.dispatch({
       type: "agent_state",
+      ...(options?.factsOnly ? { factsOnly: true } : {}),
       agent: { ...agent },
     });
   }

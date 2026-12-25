@@ -1151,17 +1151,49 @@ test("a turn inside one long tool call is never marked quiet", async () => {
 test("a starter's seen and handled times follow its turns and clear when the sub-thread runs again", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-stop-facts-"));
   const storage = new AgentStorage(join(workdir, "agents"), logger);
-  const childSession = new SteeringTestSession({ provider: "codex", cwd: workdir });
+  const starterSession = new SteeringTestSession({ provider: "codex", cwd: workdir });
+  const childSession = new (class extends SteeringTestSession {
+    refuseNextStart = false;
+    override async startTurn(prompt: AgentPromptInput): Promise<{ turnId: string }> {
+      if (this.refuseNextStart) throw new Error("This start fails for the test");
+      return super.startTurn(prompt);
+    }
+  })({ provider: "codex", cwd: workdir });
   let created = 0;
   const client = new (class extends TestAgentClient {
-    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
-      return ++created === 2 ? childSession : super.createSession(config);
+    override async createSession(): Promise<AgentSession> {
+      return ++created === 1 ? starterSession : childSession;
     }
   })();
   const manager = new AgentManager({ clients: { codex: client }, registry: storage, logger });
   const drain = async (agentId: string) => {
     for await (const _event of manager.streamAgent(agentId, "work")) {
     }
+  };
+  // One whole turn of a thread, ended the way `end` says.
+  const turn = async (
+    agentId: string,
+    session: SteeringTestSession,
+    end: "turn_completed" | "turn_canceled",
+    reply?: string,
+  ) => {
+    const run = drain(agentId);
+    await manager.waitForAgentRunStart(agentId);
+    const turnId = `active-turn-${session.startCount}`;
+    if (reply) {
+      session.pushEvent({
+        type: "timeline",
+        provider: "codex",
+        turnId,
+        item: { type: "assistant_message", text: reply },
+      });
+    }
+    session.pushEvent(
+      end === "turn_completed"
+        ? { type: "turn_completed", provider: "codex", turnId }
+        : { type: "turn_canceled", provider: "codex", turnId, reason: "Interrupted" },
+    );
+    await run;
   };
   const stored = async (agentId: string) => {
     await manager.flush();
@@ -1172,6 +1204,8 @@ test("a starter's seen and handled times follow its turns and clear when the sub
       summary: record?.resultSummary,
     };
   };
+  // What a report about the thread's present state carries.
+  const observedNow = (agentId: string) => manager.getAgent(agentId)!.updatedAt.toISOString();
   try {
     const starter = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
       workspaceId: undefined,
@@ -1180,33 +1214,34 @@ test("a starter's seen and handled times follow its turns and clear when the sub
       workspaceId: undefined,
       labels: { [PARENT_AGENT_ID_LABEL]: starter.id },
     });
-    const firstTurn = drain(child.id);
-    await manager.waitForAgentRunStart(child.id);
-    childSession.pushEvent({
-      type: "timeline",
-      provider: "codex",
-      turnId: "active-turn-1",
-      item: {
-        type: "assistant_message",
-        text: "Done. The build passes on main.\n\nDetails follow.",
-      },
-    });
-    childSession.pushEvent({ type: "turn_completed", provider: "codex", turnId: "active-turn-1" });
-    await firstTurn;
+    await turn(
+      child.id,
+      childSession,
+      "turn_completed",
+      "Done. The build passes on main.\n\nDetails follow.",
+    );
     expect(await stored(child.id)).toEqual({
       seen: undefined,
       handled: undefined,
       summary: "Done. The build passes on main.",
     });
+    const firstStop = observedNow(child.id);
 
     // Only the thread that started it counts, and being told is not yet having handled it.
-    await manager.noteStopNoticeTaken(child.id, "another-thread");
+    await manager.noteStopNoticeTaken(child.id, "another-thread", firstStop);
     expect((await stored(child.id)).seen).toBeUndefined();
-    await manager.noteStopNoticeTaken(child.id, starter.id);
+    await manager.noteStopNoticeTaken(child.id, starter.id, firstStop);
     expect(await stored(child.id)).toMatchObject({ seen: expect.any(String), handled: undefined });
 
-    // The starter finishing a turn is what counts as handled.
-    await drain(starter.id);
+    // A canceled turn may have dropped the report unread, so the starter no longer counts as told.
+    await turn(starter.id, starterSession, "turn_canceled");
+    expect((await stored(child.id)).seen).toBeUndefined();
+
+    // Told again, the starter finishing a turn is what counts as handled; a later canceled turn
+    // takes nothing back.
+    await manager.noteStopNoticeTaken(child.id, starter.id, firstStop);
+    await turn(starter.id, starterSession, "turn_completed");
+    await turn(starter.id, starterSession, "turn_canceled");
     expect(await stored(child.id)).toMatchObject({
       seen: expect.any(String),
       handled: expect.any(String),
@@ -1222,6 +1257,21 @@ test("a starter's seen and handled times follow its turns and clear when the sub
     });
     childSession.pushEvent({ type: "turn_completed", provider: "codex", turnId: "active-turn-2" });
     await secondTurn;
+
+    // A late report about the stop it left says nothing about the one it rests in now.
+    await manager.noteStopNoticeTaken(child.id, starter.id, firstStop);
+    expect((await stored(child.id)).seen).toBeUndefined();
+    await manager.noteStopNoticeTaken(child.id, starter.id, observedNow(child.id));
+    expect((await stored(child.id)).seen).toEqual(expect.any(String));
+
+    // A turn that fails to start is a new stop nobody has been told of.
+    childSession.refuseNextStart = true;
+    await expect(drain(child.id)).rejects.toThrow();
+    expect(await stored(child.id)).toEqual({
+      seen: undefined,
+      handled: undefined,
+      summary: undefined,
+    });
   } finally {
     await manager.flush().catch(() => undefined);
     await storage.flush().catch(() => undefined);

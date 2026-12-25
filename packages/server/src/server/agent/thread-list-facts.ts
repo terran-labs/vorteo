@@ -9,6 +9,12 @@ export const QUIET_TURN_AFTER_MS = 15 * 60_000;
 /** A first sentence shorter than this is joined by the next one: "Done." alone says nothing. */
 const RESULT_SUMMARY_MIN = 40;
 
+/**
+ * How much of a reply is read for its opening sentence. The cleaning patterns take time that
+ * grows with the square of a line's length, and a reply can be one line of any size.
+ */
+const RESULT_SUMMARY_SOURCE_LIMIT = 4000;
+
 /** The opening sentence, or sentences while they stay under `RESULT_SUMMARY_MIN` characters. */
 function openingSentences(text: string): string {
   const sentenceEnd = /(?:[.!?](?=["')\]]*(?:\s|$))|[。！？])["')\]」』]*/gu;
@@ -34,13 +40,28 @@ function plainLine(line: string): string {
 }
 
 /**
+ * Whether a report describes a stop the thread has since left. `resetAt` is the thread's
+ * `updatedAt` when it last moved on and `observedAt` is the `updatedAt` of the state the report
+ * describes. Both come from the thread's own clock, which only moves forward. Nothing recorded
+ * means the thread has not moved on since these facts existed.
+ */
+export function describesEarlierStop(resetAt: string | undefined, observedAt: string): boolean {
+  if (!resetAt) return false;
+  return !(Date.parse(observedAt) >= Date.parse(resetAt));
+}
+
+/**
  * The opening sentence of a reply as plain text, at most `RESULT_SUMMARY_LIMIT` characters, or
  * undefined when the reply has no prose. Code blocks, headings, rules and tables are skipped; a
- * reply that is only a heading gives that heading.
+ * reply that is only a heading gives that heading. Only the first
+ * `RESULT_SUMMARY_SOURCE_LIMIT` characters are read, so a reply whose prose starts later has none.
  */
 export function summarizeResult(reply: string | null | undefined): string | undefined {
   if (!reply) return undefined;
-  const lines = reply.replace(/(```|~~~)[\s\S]*?(?:\1|$)/g, "\n").split(/\r?\n/);
+  const lines = reply
+    .slice(0, RESULT_SUMMARY_SOURCE_LIMIT)
+    .replace(/(```|~~~)[\s\S]*?(?:\1|$)/g, "\n")
+    .split(/\r?\n/);
   let prose = "";
   let heading = "";
   for (const raw of lines) {

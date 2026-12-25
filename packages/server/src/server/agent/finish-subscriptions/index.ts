@@ -68,11 +68,13 @@ interface Dependencies extends FinishObservation {
   /** A watch on this child started, ended or captured its outcome (#659 approval routing). */
   onWatchesChanged?(childAgentId: string): void;
   /**
-   * A report that a child on this Host stopped was taken into a turn of the thread that started
-   * it. Not called for a permission request, a child on another Host, a caller that is not the
-   * child's starter, or a report the recipient never took (an archived caller skips it).
+   * A report that a child on this Host stopped was delivered into a turn of the thread that
+   * started it. `observedAt` is the `updatedAt` of the child's state the report describes, so the
+   * receiver can tell a late report about a stop the child has since left. Not called for a
+   * permission request, a child on another Host, a caller that is not the child's starter, a
+   * report the recipient never took (an archived caller skips it), or one whose delivery failed.
    */
-  onStopNoticeTaken?(childAgentId: string, starterAgentId: string): void;
+  onStopNoticeTaken?(childAgentId: string, starterAgentId: string, observedAt: string): void;
 }
 export interface FinishRegistration {
   /** The prompt was accepted. Replaces preceding registrations for this pair. */
@@ -252,6 +254,7 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
         if (request && permissions.has(request.id)) continue;
         const title = result.final?.title ?? record.childAgentId;
         watch.settlingTerminal = !isCheckpoint(reason);
+        const notice = stopNotice(record, result, Boolean(request));
         const receipt = deps.messages().enqueue({
           recipientId: record.callerAgentId,
           prompt: formatFinishNotificationBody({
@@ -273,11 +276,12 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
           unarchive: false,
           // The saved subscription notifies again after a restart.
           replayedAfterRestart: true,
-          onDispatch: stopNoticeTaken(record, result, Boolean(request)),
+          onDispatch: notice.dispatched,
         });
         acknowledgments.push(
           receipt.dispatched.then(() => {
             if (request) permissions.add(request.id);
+            notice.acknowledged();
             return undefined;
           }),
         );
@@ -294,19 +298,27 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
     return !isCheckpoint(reason);
   }
   /**
-   * Reports that the starter took the notice of its sub-thread's stop into a turn. The receipt
-   * also resolves for a report the recipient skipped, so only such a dispatch shows it was told.
-   * A permission request is not a stop.
+   * Reports that the notice of a sub-thread's stop was delivered into a turn of its starter.
+   * Both halves are needed. The dispatch says the starter's thread took the report: the receipt
+   * also resolves for a report an archived recipient skipped. The acknowledgment says delivery
+   * went through: the dispatch is announced before the provider is asked to start the turn, and
+   * the receipt resolves only once that turn has started. A permission request is not a stop.
    */
-  function stopNoticeTaken(
+  function stopNotice(
     record: FinishSubscription,
     result: FinishObservationResult,
     forPermission: boolean,
-  ): ((disposition: PromptDispatchDisposition) => void) | undefined {
-    if (forPermission || !stoppedChildOfCaller(record, result)) return undefined;
-    return (disposition) => {
-      if (disposition === "steered" || disposition === "turn_started")
-        deps.onStopNoticeTaken?.(record.childAgentId, record.callerAgentId);
+  ): { dispatched(disposition: PromptDispatchDisposition): void; acknowledged(): void } {
+    const observedAt = result.final?.updatedAt;
+    let taken = false;
+    return {
+      dispatched(disposition) {
+        taken = disposition === "steered" || disposition === "turn_started";
+      },
+      acknowledged() {
+        if (!taken || forPermission || !observedAt || !stoppedChildOfCaller(record, result)) return;
+        deps.onStopNoticeTaken?.(record.childAgentId, record.callerAgentId, observedAt);
+      },
     };
   }
   /** The child lives on this Host and the caller, also here, is the thread that started it. */

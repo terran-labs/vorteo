@@ -2971,10 +2971,12 @@ export async function createPaseoDaemon(
     waitForRestartHoldRelease: (signal) => agentManager.waitForRestartHoldRelease(signal),
     // A creator that stops watching a child no longer counts as able to answer its approvals.
     onWatchesChanged: (childAgentId) => agentManager.refreshCreatorWatch(childAgentId),
-    onStopNoticeTaken: (childAgentId, starterAgentId) => {
-      void agentManager.noteStopNoticeTaken(childAgentId, starterAgentId).catch((error) => {
-        logger.warn({ err: error, childAgentId }, "Failed to record that a starter saw a stop");
-      });
+    onStopNoticeTaken: (childAgentId, starterAgentId, observedAt) => {
+      void agentManager
+        .noteStopNoticeTaken(childAgentId, starterAgentId, observedAt)
+        .catch((error) => {
+          logger.warn({ err: error, childAgentId }, "Failed to record that a starter saw a stop");
+        });
     },
     messages: () => {
       if (!wsServer) throw new Error("Daemon is not accepting agent messages");

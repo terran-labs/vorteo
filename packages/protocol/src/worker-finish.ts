@@ -117,7 +117,7 @@ export function workerHold(facts: WorkerFinishFacts): WorkerHold | null {
 
 /**
  * Why the thread that started a sub-thread cannot act on its result, most decisive first:
- * - `gone`: no record of it on this Host.
+ * - `gone`: its own Host has no record of it.
  * - `archived`: the Host drops a stop notice addressed to an archived thread.
  * - `held`: an imported thread still held refuses messages from other threads.
  * - `out_of_usage`: waiting on a usage limit or paused with its team.
@@ -143,16 +143,24 @@ export interface StarterFacts {
   providerUnavailable?: boolean | null;
 }
 
+/** Says a starter has no record on its own Host. See `starterUnableToAct`. */
+export const STARTER_HAS_NO_RECORD = "no_record";
+
 /**
  * The one rule for "this sub-thread's starter cannot act on its result", read the same way
- * wherever a list shows a stopped sub-thread. Null means nothing recorded stops the starter; it
- * does not mean the starter has read the result (`stopSeenByParentAt` says that). Pass null when
- * the starter is not in the list.
+ * wherever a list shows a stopped sub-thread. Null means nothing known stops the starter; it
+ * does not mean the starter has read the result (`stopSeenByParentAt` says that).
+ *
+ * Pass null or undefined when the starter is simply not at hand: it lives on another Host, or
+ * the list is still loading. That says nothing, so no reason is returned. Pass
+ * `STARTER_HAS_NO_RECORD` only when the starter belongs to this Host and the list of this Host's
+ * threads is complete; only then is it gone.
  */
 export function starterUnableToAct(
-  starter: StarterFacts | null | undefined,
+  starter: StarterFacts | typeof STARTER_HAS_NO_RECORD | null | undefined,
 ): StarterUnableReason | null {
-  if (!starter) return "gone";
+  if (!starter) return null;
+  if (starter === STARTER_HAS_NO_RECORD) return "gone";
   if (starter.archivedAt) return "archived";
   if (starter.importHold && !starter.importHold.liftedAt) return "held";
   if (hasActiveUsageLimitHold(starter)) return "out_of_usage";

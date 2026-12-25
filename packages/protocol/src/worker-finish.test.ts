@@ -171,7 +171,10 @@ describe("starterUnableToAct", () => {
       Parameters<typeof starterUnableToAct>[0],
       ReturnType<typeof starterUnableToAct>,
     ][] = [
-      [null, "gone"],
+      // Not at hand (another Host, a list still loading) is not the same as gone.
+      [null, null],
+      [undefined, null],
+      ["no_record", "gone"],
       [{ status: "idle" }, null],
       [{ status: "running", importHold: { liftedAt: "2026-12-24T10:00:00.000Z" } }, null],
       [{ status: "error", archivedAt: "2026-12-24T10:00:00.000Z" }, "archived"],
