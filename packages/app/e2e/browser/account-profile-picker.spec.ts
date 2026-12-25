@@ -3,9 +3,15 @@ import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { connectDaemonClient } from "../support/helpers/daemon-client-loader";
 import { daemonWsRoutePattern } from "../support/helpers/daemon-port";
 import { seedWorkspace } from "../support/helpers/seed-client";
-import { waitForSettledPosition } from "../support/helpers/sheet-layout";
 import { expect, test } from "../support/fixtures";
-import { chooseNewTaskForProfile } from "../support/helpers/model-profile";
+import {
+  chooseNewTaskForProfile,
+  chooseProfile,
+  openProfilePicker,
+  openProviderProfiles,
+  profilePickerRow,
+} from "../support/helpers/model-profile";
+import { expectRememberedProfile } from "../support/helpers/model-memory";
 import { seedAgentProfiles } from "../support/helpers/agent-profiles";
 import { expectComposerVisible } from "../support/helpers/composer";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
@@ -21,7 +27,7 @@ const medium = {
 };
 const ultra = { ...medium, id: "account-ultra", name: "Astra Ultra", modeId: "approval-test" };
 
-test("profile cards use pending selection, a separate activation action, and compact sections", async ({
+test("choosing another profile offers a new thread instead, at desktop and phone width", async ({
   page,
 }) => {
   test.setTimeout(120_000);
@@ -40,79 +46,32 @@ test("profile cards use pending selection, a separate activation action, and com
     );
     await openAgentRoute(page, workspace);
     await expectComposerVisible(page);
-
-    await page.getByRole("button", { name: /^Current settings:.*E2E fast stream/i }).click();
-    await expect(
-      page.getByTestId("account-preset-menu").getByText("Choose profile", { exact: true }),
-    ).toBeVisible();
-    await expect(page.getByTestId("preset-environment-card")).toBeVisible();
-    await expect(page.getByTestId("preset-account-mock")).toHaveCount(1);
-    await expect(page.getByTestId("preset-reveal-account-mock")).toHaveCSS("opacity", "1");
-    await expect(page.getByTestId("shared-model-trigger")).toHaveCount(0);
-    await expect(page.getByTestId("shared-thinking-trigger")).toHaveCount(0);
-    await expect(page.getByRole("button", { name: "Connect", exact: true })).toHaveCount(0);
-    await expect(page.getByRole("textbox", { name: "Search accounts" })).toHaveCount(0);
-    await expect(page.getByTestId("preset-use-profile")).toBeDisabled();
-    await page.getByTestId("preset-row-shared-profile/mock/account-ultra").click();
-    await expect(page.getByTestId("profile-customization-details")).toContainText("Approval Test");
-    await expect(page.getByTestId("preset-use-profile")).toBeEnabled();
-    const chosenProfile = page.getByTestId("preset-row-shared-profile/mock/account-ultra");
-    await expect(chosenProfile.getByRole("button")).toHaveAttribute("aria-pressed", "true");
-    await expect(chosenProfile.locator("svg")).toHaveCount(0);
-
-    await expect(page.getByTestId("preset-use-profile")).toHaveText("Apply");
-
-    await expect(page.getByTestId("preset-search-toggle")).toHaveCount(0);
-    await page.getByTestId("preset-manage-profiles").click();
-    await expect(page.getByTestId("provider-settings-sheet")).toBeVisible();
-    await expect(page.getByTestId("agent-profile-row-account-medium")).toBeVisible();
-    await page.keyboard.press("Escape");
-    await resizeAndSettle(page, { width: 390, height: 844 });
-    await page.getByTestId("agent-preset-selector").click();
-    await expect(page.getByTestId("preset-manage-profiles")).toBeVisible();
-    await expect(page.getByTestId("preset-section-environment")).toBeVisible();
-    await expect(page.getByTestId("preset-section-account")).toBeVisible();
-    await expect(page.getByTestId("preset-choices-mock")).toBeVisible();
-    await page.getByTestId("preset-section-account").click();
-    await expect(page.getByTestId("preset-choices-mock")).toHaveCount(0);
-    await expect(page.getByTestId("preset-account-mock")).toBeVisible();
-    await page.getByTestId("preset-account-mock").click();
-    await expect(page.getByTestId("preset-choices-mock")).toBeVisible();
-    await page.getByTestId("preset-row-shared-profile/mock/account-ultra").click();
-    await page.getByTestId("preset-section-environment").click();
-    await expect(page.getByTestId("preset-choices-mock")).toHaveCount(0);
-    await page.getByTestId("preset-section-profile").click();
-    await expect(page.getByTestId("profile-customization-details")).toContainText("Approval Test");
-    await expect(page.getByTestId("preset-search-toggle")).toHaveCount(0);
-    await waitForSettledPosition(page.getByTestId("account-preset-menu"));
-    await expect(page.getByTestId("preset-use-profile")).toBeInViewport();
-    expect(
-      await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
-    ).toBe(true);
-    for (const [section, label] of [
-      ["environment", "Environment:"],
-      ["account", "Account:"],
-      ["profile", "Profile:"],
+    for (const viewport of [
+      { width: 1280, height: 720 },
+      { width: 390, height: 844 },
     ]) {
-      const heading = page.getByTestId(`preset-section-${section}`);
-      await expect(heading.getByText(label, { exact: true })).toBeVisible();
+      await resizeAndSettle(page, viewport);
+      await openProfilePicker(page);
+      await profilePickerRow(page, { provider: "mock", profileId: ultra.id }).click();
+      await chooseNewTaskForProfile(page);
+      // The switch sheet can stay open beneath the handoff and has its own Cancel.
+      // On phones the sheet's buttons sit outside its content, so start from Start successor.
+      const confirm = page.getByTestId("preset-handoff-confirm").filter({ visible: true });
+      await expect(confirm).toBeVisible();
+      await confirm
+        .locator("xpath=ancestor::*[.//*[text()='Cancel']][1]")
+        .getByRole("button", { name: "Cancel", exact: true })
+        .click();
+      await expect(page.getByTestId("preset-handoff-modal")).toHaveCount(0);
+      await expect(page.getByTestId("agent-preset-selector")).toBeVisible();
     }
-    await page.getByTestId("preset-use-profile").click();
-    await chooseNewTaskForProfile(page);
-    // The switch sheet stays open beneath the handoff modal, so cancel the newest one first.
-    await page.getByRole("button", { name: "Cancel", exact: true }).last().click();
-    await expect(page.getByTestId("preset-handoff-modal")).toHaveCount(0);
-    await resizeAndSettle(page, { width: 1280, height: 720 });
-    await expect(page.getByTestId("agent-preset-selector")).toBeVisible();
   } finally {
     await workspace.cleanup();
     await seed.restore();
   }
 });
 
-test("active profile leaves Apply disabled until a different profile is selected", async ({
-  page,
-}) => {
+test("picker marks the thread's active profile", async ({ page }) => {
   test.setTimeout(120_000);
   const seed = await seedAgentProfiles([medium, ultra], true);
   const workspace = await seedWorkspace({ repoPrefix: "active-profile-picker-" });
@@ -125,32 +84,21 @@ test("active profile leaves Apply disabled until a different profile is selected
     });
     await openAgentRoute(page, { ...workspace, agentId: agent.id });
     await expectComposerVisible(page);
-    await expect(page.getByTestId("agent-preset-selector")).toHaveAccessibleName(
-      /Profile \(Astra Medium,/,
-    );
-    const account = (await workspace.client.getProvidersSnapshot()).entries.find(
-      (entry) => entry.provider === "mock",
-    );
-    if (!account?.label) throw new Error("Expected the selected account label");
-    const caption = page.getByTestId("agent-preset-selector");
-    await expect(caption).toContainText(/Ten second stream.*Astra Medium/);
-    await expect(caption).toHaveAttribute("aria-label", new RegExp(`account ${account.label}`));
-    await page.getByTestId("agent-preset-selector").click();
-    await expect(page.getByTestId("preset-row-shared-profile/mock/account-medium")).toBeVisible();
-    await expect(page.getByTestId("preset-use-profile")).toBeDisabled();
-    const apply = page.getByTestId("preset-use-profile");
-    await page.getByTestId("preset-row-shared-profile/mock/account-ultra").click();
-    await expect(apply).toBeEnabled();
-    await expect(caption).toHaveAccessibleName(/Profile \(Astra Medium,/);
-    await page.getByTestId("preset-row-shared-profile/mock/account-medium").click();
-    await expect(apply).toBeDisabled();
+    await expect(page.getByTestId("agent-preset-selector")).toHaveAccessibleName(/Astra Medium/);
+    await openProfilePicker(page);
+    const active = (profileId: string) =>
+      profilePickerRow(page, { provider: "mock", profileId }).getByTestId(
+        "unified-profile-active-check",
+      );
+    await expect(active(medium.id)).toBeVisible();
+    await expect(active(ultra.id)).toHaveCount(0);
   } finally {
     await workspace.cleanup();
     await seed.restore();
   }
 });
 
-test("chooser opens while usage is pending and refreshes in the profile card", async ({ page }) => {
+test("picker opens while usage is still loading and shows it once it arrives", async ({ page }) => {
   test.setTimeout(120_000);
   const seed = await seedAgentProfiles([medium, ultra], true);
   const workspace = await seedMockAgentWorkspace({
@@ -205,19 +153,15 @@ test("chooser opens while usage is pending and refreshes in the profile card", a
     await expectComposerVisible(page);
     await expect.poll(() => pending.length).toBeGreaterThan(0);
     await page.getByTestId("agent-preset-selector").click();
-    await expect(page.getByTestId("account-preset-menu")).toBeVisible({ timeout: 1000 });
-    await expect(page.getByTestId("preset-usage-loading-mock")).toBeVisible();
-    await page.getByTestId("preset-row-shared-profile/mock/account-ultra").click();
-    await expect(page.getByTestId("preset-use-profile")).toHaveText("Apply");
+    await expect(page.getByTestId("unified-composer-popover")).toBeVisible({ timeout: 1000 });
+    await openProfilePicker(page);
+    await expect(profilePickerRow(page, { provider: "mock", profileId: ultra.id })).toBeVisible();
+    expect(pending.length).toBeGreaterThan(0);
+    await expect(page.getByTestId("composer-usage-capsule")).toHaveCount(0);
     hold = false;
     pending.splice(0).forEach((deliver) => deliver());
-    await expect(page.getByTestId("preset-usage-loading-mock")).toHaveCount(0);
-    const card = page.getByTestId("preset-profile-card");
-    const remaining = card.getByText("8% left", { exact: true });
-    const reset = card.getByText("Weekly resets in 3 days", { exact: true });
-    await expect(remaining).toBeVisible();
-    await expect(reset).toBeVisible();
-    await page.screenshot({ path: test.info().outputPath("profile-usage-refreshed.png") });
+    await expect(page.getByTestId("composer-usage-capsule")).toBeVisible();
+    await expect(profilePickerRow(page, { provider: "mock", profileId: ultra.id })).toBeVisible();
   } finally {
     hold = false;
     pending.splice(0).forEach((deliver) => deliver());
@@ -226,70 +170,7 @@ test("chooser opens while usage is pending and refreshes in the profile card", a
   }
 });
 
-test("chooser entrances respect reduced motion preference", async ({ page }) => {
-  test.setTimeout(120_000);
-  await page.emulateMedia({ reducedMotion: "reduce" });
-  const lastProfile = { ...medium, id: "account-last", name: "Last Profile" };
-  const seed = await seedAgentProfiles([medium, ultra, lastProfile], true);
-  const workspace = await seedWorkspace({ repoPrefix: "chooser-motion-" });
-  try {
-    const agent = await workspace.client.createAgent({
-      provider: "mock",
-      cwd: workspace.repoPath,
-      workspaceId: workspace.workspaceId,
-      profileId: "shared-workflow/mock/account-medium",
-    });
-    await openAgentRoute(page, { ...workspace, agentId: agent.id });
-    await expectComposerVisible(page);
-    await expect(page.getByTestId("agent-preset-selector")).toHaveAccessibleName(
-      /Profile \(Astra Medium,/,
-    );
-    const sampleEntrance = () =>
-      page.evaluate(
-        () =>
-          new Promise<Array<[number, number]>>((resolve, reject) => {
-            const frames: Array<[number, number]> = [];
-            const started = performance.now();
-            const sample = () => {
-              const first = document.querySelector(
-                '[data-testid="preset-reveal-profile-shared-profile/mock/account-medium"]',
-              );
-              const last = document.querySelector(
-                '[data-testid="preset-reveal-profile-shared-profile/mock/account-last"]',
-              );
-              if (first && last) {
-                const a = Number(getComputedStyle(first).opacity);
-                const b = Number(getComputedStyle(last).opacity);
-                frames.push([a, b]);
-                if (a === 1 && b === 1) return resolve(frames);
-              }
-              if (performance.now() - started > 10_000)
-                return reject(new Error("Chooser entrance did not settle"));
-              requestAnimationFrame(sample);
-            };
-            requestAnimationFrame(sample);
-          }),
-      );
-    // With reduced motion the rows appear together: no frame shows the first row ahead of the last.
-    const framesPromise = sampleEntrance();
-    await page.getByTestId("agent-preset-selector").click();
-    const frames = await framesPromise;
-    expect(frames.some(([first, last]) => first > last && last < 1)).toBe(false);
-    expect(frames.at(-1)).toEqual([1, 1]);
-    // Selection changes stay usable while the details sweep is running.
-    await page.getByTestId("preset-row-shared-profile/mock/account-ultra").click();
-    await page.getByTestId("preset-row-shared-profile/mock/account-medium").click();
-    await expect(page.getByTestId("preset-use-profile")).toBeDisabled();
-    await expect(
-      page.getByTestId("preset-row-shared-profile/mock/account-medium").getByRole("button"),
-    ).toHaveAttribute("aria-pressed", "true");
-  } finally {
-    await workspace.cleanup();
-    await seed.restore();
-  }
-});
-
-test("picker hides incompatible profiles and preserves them in Manage profiles", async ({
+test("a profile the account cannot run is not selectable, and Manage profiles says why", async ({
   page,
 }) => {
   test.setTimeout(120_000);
@@ -314,18 +195,13 @@ test("picker hides incompatible profiles and preserves them in Manage profiles",
   try {
     await openAgentRoute(page, workspace);
     await expectComposerVisible(page);
-    await page.getByTestId("agent-preset-selector").click();
-    await expect(page.getByTestId("preset-row-shared-profile/mock/account-medium")).toBeVisible();
-    await expect(page.getByTestId("preset-row-shared-profile/mock/unsupported-model")).toHaveCount(
-      0,
-    );
-    await expect(
-      page.getByTestId("preset-row-shared-profile/mock/unsupported-reasoning"),
-    ).toHaveCount(0);
-    await expect(page.getByTestId("preset-use-profile")).toBeDisabled();
-    await page.getByTestId("preset-row-shared-profile/mock/account-medium").click();
-    await expect(page.getByTestId("preset-use-profile")).toBeEnabled();
+    await openProfilePicker(page);
+    const row = (profileId: string) => profilePickerRow(page, { provider: "mock", profileId });
+    await expect(row(medium.id)).toBeEnabled();
+    await expect(row(incompatible.id)).toBeDisabled();
+    await expect(row(reasoning.id)).toBeDisabled();
     await page.getByTestId("preset-manage-profiles").click();
+    await openProviderProfiles(page, "Mock Load Test");
     await expect(page.getByTestId("agent-profile-row-unsupported-model")).toContainText(
       "Model not-in-account-catalog is not offered by this account.",
     );
@@ -338,7 +214,7 @@ test("picker hides incompatible profiles and preserves them in Manage profiles",
   }
 });
 
-test("failed catalog discovery offers retry and restores selectable profiles", async ({ page }) => {
+test("a failed model list makes profiles unselectable until it loads", async ({ page }) => {
   test.setTimeout(120_000);
   const seed = await seedAgentProfiles([medium], true);
   const workspace = await seedMockAgentWorkspace({
@@ -372,25 +248,21 @@ test("failed catalog discovery offers retry and restores selectable profiles", a
   try {
     await openAgentRoute(page, workspace);
     await expectComposerVisible(page);
-    await page.getByTestId("agent-preset-selector").click();
-    await expect(page.getByTestId("preset-catalog-error")).toHaveText("Catalog discovery failed");
-    await expect(page.getByTestId("preset-row-shared-profile/mock/account-medium")).toHaveCount(0);
-    await expect(page.getByTestId("preset-use-profile")).toBeDisabled();
-    await expect(page.getByTestId("preset-provider-settings")).toHaveAccessibleName(
-      "Provider settings",
-    );
+    const row = profilePickerRow(page, { provider: "mock", profileId: medium.id });
+    await openProfilePicker(page);
+    await expect(row).toBeDisabled();
     failCatalog = false;
-    await page.getByTestId("preset-retry-profiles").click();
-    await expect(page.getByTestId("preset-row-shared-profile/mock/account-medium")).toBeVisible();
-    await page.getByTestId("preset-row-shared-profile/mock/account-medium").click();
-    await expect(page.getByTestId("preset-use-profile")).toBeEnabled();
+    await page.reload();
+    await expectComposerVisible(page);
+    await openProfilePicker(page);
+    await expect(row).toBeEnabled({ timeout: 30_000 });
   } finally {
     await workspace.cleanup();
     await seed.restore();
   }
 });
 
-test("one saved profile stays selected across accounts and unavailable choices stay out of the picker", async ({
+test("one saved profile is listed once across accounts and needs one that can run it", async ({
   page,
 }) => {
   test.setTimeout(120_000);
@@ -402,29 +274,18 @@ test("one saved profile stays selected across accounts and unavailable choices s
     label: "Shared model",
     thinkingOptions: [{ id: "high", label: "High" }],
   };
+  const account = (label: string, models: Array<typeof model>) => ({
+    extends: "codex",
+    label,
+    enabled: true,
+    command: ["node"],
+    models,
+  });
   await client.patchDaemonConfig({
     providers: {
-      "profile-one": {
-        extends: "codex",
-        label: "Account one",
-        enabled: true,
-        command: ["node"],
-        models: [model],
-      },
-      "profile-two": {
-        extends: "codex",
-        label: "Account two",
-        enabled: true,
-        command: ["node"],
-        models: [model],
-      },
-      "profile-limited": {
-        extends: "codex",
-        label: "Limited account",
-        enabled: true,
-        command: ["node"],
-        models: [{ ...model, thinkingOptions: [] }],
-      },
+      "profile-one": account("Account one", [model]),
+      "profile-two": account("Account two", [model]),
+      "profile-limited": account("Limited account", [{ ...model, thinkingOptions: [] }]),
     },
   });
   const seed = await seedAgentProfiles(
@@ -446,20 +307,16 @@ test("one saved profile stays selected across accounts and unavailable choices s
   try {
     await openAgentRoute(page, workspace);
     await expectComposerVisible(page);
-    await page.getByTestId("agent-preset-selector").click();
-    await page.getByTestId("preset-account-profile-one").click();
-    const row = page.getByTestId("preset-row-shared-profile/codex/review");
-    await row.click();
-    await expect(page.getByTestId("preset-use-profile")).toBeEnabled();
-    await page.getByTestId("preset-account-profile-two").click();
+    await openProfilePicker(page);
+    const row = profilePickerRow(page, { provider: "codex", profileId: "review" });
     await expect(row).toHaveCount(1);
-    await expect(page.getByTestId("preset-use-profile")).toBeEnabled();
-    await page.getByTestId("preset-account-profile-limited").click();
-    await expect(row).toHaveCount(0);
-    await expect(page.getByTestId("preset-use-profile")).toBeDisabled();
-    await page.getByTestId("preset-account-profile-one").click();
+    await expect(row).toBeEnabled();
+    await client.patchDaemonConfig({ removeProviders: ["profile-one"] });
     await expect(row).toHaveCount(1);
-    await expect(page.getByTestId("preset-use-profile")).toBeEnabled();
+    await expect(row).toBeEnabled();
+    // Only the account without this reasoning level is left.
+    await client.patchDaemonConfig({ removeProviders: ["profile-two"] });
+    await expect(row).toBeDisabled({ timeout: 30_000 });
   } finally {
     await workspace.cleanup();
     await seed.restore();
@@ -470,37 +327,41 @@ test("one saved profile stays selected across accounts and unavailable choices s
   }
 });
 
-test("new workspace shows compact inline profiles and starts with the chosen profile", async ({
-  page,
-}) => {
+test("new workspace starts with the chosen profile", async ({ page }) => {
   test.setTimeout(120_000);
   const seed = await seedAgentProfiles([medium, ultra], true);
   const workspace = await seedWorkspace({ repoPrefix: "inline-profile-picker-" });
+  const existing = new Set(
+    (await workspace.client.fetchWorkspaces()).entries.map((entry) => entry.id),
+  );
   try {
     await page.goto(`/new?serverId=${getServerId()}&projectId=${workspace.projectId}`);
-    const chooser = page.getByTestId("new-workspace-profile-selector");
-    await expect(chooser).toBeVisible();
-    await expect(page.getByTestId("preset-use-profile")).toHaveCount(0);
-    await expect(page.getByTestId("agent-preset-selector")).toHaveCount(0);
-    const ultraRow = page.getByTestId("preset-row-shared-profile/mock/account-ultra");
-    const mediumRow = page.getByTestId("preset-row-shared-profile/mock/account-medium");
-    await expect(chooser.getByText("Choose profile", { exact: true })).toHaveCount(0);
-    await expect(page.getByTestId("preset-manage-profiles")).toHaveCount(0);
-    await ultraRow.click();
-    await expect(ultraRow.getByRole("button")).toHaveAttribute("aria-pressed", "true");
+    await chooseProfile(page, { provider: "mock", profileId: ultra.id });
+    await expectRememberedProfile(page, { provider: "mock", profileId: ultra.id });
     await resizeAndSettle(page, { width: 390, height: 844 });
-    await expect(chooser).toBeVisible();
-    await mediumRow.click();
-    await expect(mediumRow.getByRole("button")).toHaveAttribute("aria-pressed", "true");
+    await chooseProfile(page, { provider: "mock", profileId: medium.id });
     await page
       .getByRole("textbox", { name: "Message agent..." })
       .fill("Verify the selected workspace profile.");
     await page.getByTestId("workspace-create-submit").click();
     await expect(page).toHaveURL(/\/workspace\//, { timeout: 30_000 });
-    await expect(page.getByTestId("agent-preset-selector")).toHaveAccessibleName(
-      /Profile \(Astra Medium,/,
-    );
+    await expect(page.getByTestId("agent-preset-selector")).toHaveAccessibleName(/Astra Medium/);
   } finally {
+    // The new workspace is this test's own. An archive is refused while its thread is busy, so
+    // keep asking until it is gone, then remove the project.
+    await expect
+      .poll(
+        async () => {
+          const { entries } = await workspace.client.fetchWorkspaces();
+          const created = entries.filter((entry) => !existing.has(entry.id));
+          for (const entry of created) {
+            await workspace.client.archiveWorkspace(entry.id).catch(() => undefined);
+          }
+          return created.length;
+        },
+        { timeout: 45_000 },
+      )
+      .toBe(0);
     await workspace.cleanup();
     await seed.restore();
   }

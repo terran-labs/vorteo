@@ -656,7 +656,7 @@ test("copying an assistant selection preserves Markdown structure and links", as
     const typescriptFence = assistantMessage.locator('[data-paseo-markdown-language="typescript"]');
     // The button is opacity 0 / pointerEvents none until the fence is hovered.
     await typescriptFence.hover();
-    await typescriptFence.locator("[data-paseo-markdown-ignore]").click();
+    await typescriptFence.getByRole("button").click();
 
     expect(await readPlainClipboard(page)).toBe('const answer = "yes";\n  return answer;');
 
@@ -664,7 +664,7 @@ test("copying an assistant selection preserves Markdown structure and links", as
     // so stripping only the terminal one still hands the terminal an executable line.
     const bashFence = assistantMessage.locator('[data-paseo-markdown-language="bash"]');
     await bashFence.hover();
-    await bashFence.locator("[data-paseo-markdown-ignore]").click();
+    await bashFence.getByRole("button").click();
 
     expect(await readPlainClipboard(page)).toBe("echo trailing");
   } finally {

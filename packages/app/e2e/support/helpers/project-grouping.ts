@@ -3,6 +3,7 @@ import { DESKTOP_SETTINGS_URL, gotoAppShell } from "./app";
 import { addConnectedHostsAndReload, waitForConnectedHost } from "./hosts";
 import {
   expectNewWorkspaceHost,
+  expectNewWorkspaceProjectSelected,
   selectNewWorkspaceHost,
   submitNewWorkspaceEmpty,
 } from "./new-workspace";
@@ -76,18 +77,20 @@ export async function expectSeparateProjects(
   }
 }
 
-export async function beginWorkspaceFromProject(page: Page, projectName: string): Promise<void> {
+/** Opens New thread from a grouped project's row; it starts in that project's directory. */
+export async function beginWorkspaceFromProject(
+  page: Page,
+  projectName: string,
+  directoryName: string,
+): Promise<void> {
   const group = projectGroup(page, projectName);
   await expect(group).toBeVisible({ timeout: PROJECT_VISIBILITY_TIMEOUT });
   await group.hover();
   await group.getByLabel(`Create a new thread for ${projectName}`).click();
-  await expect(page.getByRole("button", { name: "Thread project", exact: true })).toContainText(
-    projectName,
-    { timeout: PROJECT_VISIBILITY_TIMEOUT },
-  );
+  await expectNewWorkspaceProjectSelected(page, directoryName);
 }
 
-/** New workspace chooses its host in the Environment step. */
+/** New thread chooses its host in the composer picker. */
 export async function selectWorkspaceHost(page: Page, hostName: string): Promise<void> {
   await selectNewWorkspaceHost(page, hostName);
 }
@@ -153,7 +156,6 @@ export async function openGroupedProjectWorkspace(
   await expect(page).toHaveURL(/\/workspace\//);
 }
 
-/** The new workspace form picks its host from the Environment tiles, not a Host button. */
 export async function expectWorkspaceHost(page: Page, hostName: string): Promise<void> {
   await expectNewWorkspaceHost(page, hostName);
 }

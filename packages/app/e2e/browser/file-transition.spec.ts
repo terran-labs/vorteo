@@ -40,7 +40,7 @@ async function assertHeldFileTransition(
   gate: Awaited<ReturnType<typeof delayFileReadResponse>>,
 ) {
   await page.evaluate(() => {
-    const originalChip = document.querySelector('[data-testid="workspace-tab-file_src/a.ts"]');
+    const originalChip = document.querySelector('[data-testid="workspace-tab-files"]');
     (
       window as typeof window & { __fileTransitionOriginalChip?: Element | null }
     ).__fileTransitionOriginalChip = originalChip;
@@ -64,13 +64,12 @@ async function assertHeldFileTransition(
     (
       window as typeof window & { __fileTransitionObserver?: MutationObserver }
     ).__fileTransitionObserver = observer;
-  }, `workspace-tab-file_${targetPath}`);
+  }, "workspace-tab-files");
   await openFileFromExplorer(page, targetPath.split("/").pop() as string);
   await gate.waitUntilHeld();
 
-  const targetChip = page.getByTestId(`workspace-tab-file_${targetPath}`).first();
-  await expect(targetChip).toBeVisible();
-  await expect(targetChip).toContainText(targetPath.split("/").pop() as string);
+  // Choosing another file swaps the preview inside the Files tab, whose chip never changes.
+  await expect(page.getByTestId("workspace-tab-files").first()).toBeVisible();
   await expect(page.getByTestId("file-preview-loading")).toBeVisible();
   await expect(page.getByTestId("file-preview-unsupported")).toHaveCount(0);
   await expect(page.getByText("export const sourceA = true;")).toHaveCount(0);
@@ -85,7 +84,7 @@ async function assertHeldFileTransition(
       originalStillConnected: originalChip?.isConnected ?? false,
       sameNode: originalChip === currentChip,
     };
-  }, `workspace-tab-file_${targetPath}`);
+  }, "workspace-tab-files");
   expect(chipIdentity).toEqual({ originalStillConnected: true, sameNode: true });
 
   const heldTimeline = await page.evaluate(

@@ -70,15 +70,12 @@ async function clickArchiveAndAnswerWarning(
   workspaceId: string,
   answer: "accept" | "dismiss",
 ): Promise<Dialog> {
-  let warning: Dialog | undefined;
-  page.once("dialog", (dialog) => {
-    warning = dialog;
-    void (answer === "accept" ? dialog.accept() : dialog.dismiss());
+  // The host checks the worktree before the question appears, so it can follow the click.
+  const answered = page.waitForEvent("dialog", { timeout: 15_000 }).then(async (dialog) => {
+    await (answer === "accept" ? dialog.accept() : dialog.dismiss());
+    return dialog;
   });
-  await clickArchiveWorkspaceMenuItem(page, workspaceId);
-  if (!warning) {
-    throw new Error("Expected an archive confirmation dialog, but none was shown.");
-  }
+  const [warning] = await Promise.all([answered, clickArchiveWorkspaceMenuItem(page, workspaceId)]);
   return warning;
 }
 

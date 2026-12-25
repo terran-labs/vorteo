@@ -1,7 +1,11 @@
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, test, type Page } from "../support/fixtures";
-import { openFileExplorer, openFileFromExplorer } from "../support/helpers/file-explorer";
+import {
+  openFileExplorer,
+  openFileFromExplorer,
+  openFileTab,
+} from "../support/helpers/file-explorer";
 import { runWorkspaceActionFromCommandCenter } from "../support/helpers/command-center-workspace-actions";
 import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-gate";
 
@@ -188,7 +192,7 @@ test("targets the focused source in split panes and refocuses an open query", as
   await workspace.navigateTo();
   await openSource(page, "left.txt");
   await runWorkspaceActionFromCommandCenter(page, "Split pane right");
-  await openFileFromExplorer(page, "right.txt");
+  await openFileTab(page, "right.txt");
   const left = source(page).filter({ hasText: "left needle" });
   const right = source(page).filter({ hasText: "right needle" });
   await expect(left).toBeVisible();
@@ -218,8 +222,8 @@ test.describe("narrow touch browser", () => {
     const workspace = await withWorkspace({ prefix: "pane-find-touch-" });
     await writeFile(path.join(workspace.repoPath, "touch.txt"), "touch needle\nnext needle\n");
     await workspace.navigateTo();
-    await openSource(page, "touch.txt");
     await page.setViewportSize({ width: 390, height: 844 });
+    await openSource(page, "touch.txt");
     await expect(page.getByRole("button", { name: "Find", exact: true })).toHaveCount(0);
     await page.screenshot({ path: testInfo.outputPath("touch-find-closed.png") });
     await source(page).focus();
@@ -341,8 +345,8 @@ test.describe("the active match stays visible under the floating widget", () => 
       const workspace = await withWorkspace({ prefix: "pane-find-cover-touch-" });
       await writeFile(path.join(workspace.repoPath, "touch.txt"), "touch needle\nnext needle\n");
       await workspace.navigateTo();
-      await openSource(page, "touch.txt");
       await page.setViewportSize({ width: 390, height: 844 });
+      await openSource(page, "touch.txt");
       await source(page).focus();
       await source(page).press("ControlOrMeta+f");
       await expect(query(page)).toBeFocused();
@@ -369,7 +373,7 @@ test.describe("the active match stays visible under the floating widget", () => 
     await workspace.navigateTo();
     await openSource(page, "left.txt");
     await runWorkspaceActionFromCommandCenter(page, "Split pane right");
-    await openFileFromExplorer(page, "right.txt");
+    await openFileTab(page, "right.txt");
     const right = source(page).filter({ hasText: "needle one" });
     await expect(right).toBeVisible();
     await right.click();
@@ -455,6 +459,8 @@ test.describe("macOS", () => {
     await source(page).focus();
     await source(page).press("Control+f");
     await expect(query(page)).toHaveCount(0);
+    // On a real Mac, Control+F has just moved the caret, and Find starts from it.
+    await source(page).press("ControlOrMeta+ArrowUp");
 
     await source(page).press("Meta+f");
     await expect(query(page)).toBeFocused();

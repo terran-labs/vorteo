@@ -90,7 +90,7 @@ test("limited project trees retain twenty rows while shortcuts reach the hidden 
   test.setTimeout(120_000);
   const project = await seedWorkspace({ repoPrefix: "limited-navigation-", title: "Workspace 01" });
   try {
-    for (let index = 2; index <= 21; index += 1) {
+    for (let index = 2; index <= 22; index += 1) {
       const created = await project.client.createWorkspace({
         source: { kind: "directory", path: project.repoPath },
         title: `Workspace ${String(index).padStart(2, "0")}`,
@@ -105,7 +105,7 @@ test("limited project trees retain twenty rows while shortcuts reach the hidden 
       .filter({ visible: true });
     await expect(toggle).toHaveAccessibleName("Show more");
     await toggle.click();
-    const order = await readVisibleWorkspaceOrder(page, project.projectKey, 21);
+    const order = await readVisibleWorkspaceOrder(page, project.projectKey, 22);
     expect(order.slice(0, 20)).toEqual(initial);
     await expect(toggle).toHaveAccessibleName("Show less");
     await toggle.click();
@@ -114,19 +114,20 @@ test("limited project trees retain twenty rows while shortcuts reach the hidden 
     await page.keyboard.press("Alt+]");
     await expect(page).toHaveURL(new RegExp(`/workspace/${order[20]}$`));
     expect(await readVisibleWorkspaceOrder(page, project.projectKey, 20)).toEqual(initial);
+    // The limit would hide the open thread, so it leads the project instead (use-limited-sidebar-group).
     await expect(
       page
         .getByTestId(`sidebar-workspace-row-${getServerId()}:${order[20]}`)
         .filter({ visible: true }),
-    ).toHaveCount(0);
+    ).toHaveCount(1);
     await expect(toggle).toHaveAccessibleName("Show more");
     await navigateWorkspace(page, "previous", order[19]);
     await switchWorkspaceViaSidebar({ page, serverId: getServerId(), workspaceId: order[0] });
     await page.keyboard.press("Alt+[");
-    await expect(page).toHaveURL(new RegExp(`/workspace/${order[20]}$`));
+    await expect(page).toHaveURL(new RegExp(`/workspace/${order[21]}$`));
     expect(await readVisibleWorkspaceOrder(page, project.projectKey, 20)).toEqual(initial);
     await toggle.click();
-    await expectSidebarWorkspaceSelected({ page, serverId: getServerId(), workspaceId: order[20] });
+    await expectSidebarWorkspaceSelected({ page, serverId: getServerId(), workspaceId: order[21] });
     await navigateWorkspace(page, "next", order[0]);
     await page.keyboard.press("Alt+9");
     await expectSidebarWorkspaceSelected({ page, serverId: getServerId(), workspaceId: order[8] });

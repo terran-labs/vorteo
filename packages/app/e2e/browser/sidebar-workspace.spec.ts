@@ -1,7 +1,7 @@
 import path from "node:path";
 import type { Page, TestInfo } from "@playwright/test";
 import { test, expect } from "../support/fixtures";
-import { gotoAppShell } from "../support/helpers/app";
+import { gotoAppShell, openSettings } from "../support/helpers/app";
 import {
   closeMobileAgentSidebar,
   expectMobileAgentSidebarHidden,
@@ -23,7 +23,7 @@ import { getServerId } from "../support/helpers/server-id";
 import { getE2EDaemonPort } from "../support/helpers/daemon-port";
 import { projectEquivalenceViewKey } from "../support/helpers/project-view-key";
 import { escapeRegex } from "../support/helpers/regex";
-import { openFilesPanel } from "../support/helpers/workspace-tabs";
+import { ensureExplorerSidebar } from "../support/helpers/workspace-tabs";
 import { seedMockAgentWorkspace } from "../support/helpers/mock-agent";
 
 const GITHUB_REMOTE_URL = "https://github.com/test-owner/test-repo.git";
@@ -538,7 +538,7 @@ test.describe("Mobile sidebar panelState transition", () => {
       const row = page.getByTestId(getWorkspaceRowTestId(workspace.workspaceId));
       await expect(row).toBeVisible({ timeout: 30_000 });
       await pinWorkspaceFromSidebar(page, workspace.workspaceId);
-      await expect(page.getByTestId("sidebar-pinned-section")).toBeVisible();
+      await expect(page.getByTestId("global-pinned-card")).toBeVisible();
 
       await closeMobileAgentSidebar(page);
       await expectMobileAgentSidebarHidden(page);
@@ -631,31 +631,33 @@ test.describe("Half-screen desktop layout", () => {
 
   test("yields app navigation to the settings split", async ({ page }) => {
     await gotoAppShell(page);
-    await page.getByTestId("sidebar-settings").click();
+    await openSettings(page);
 
-    await expect(page.getByTestId("settings-sidebar")).toBeVisible();
+    // At this width the section list folds behind Back.
     await expect(page.getByTestId("settings-detail-pane")).toBeVisible();
-    await expect(page.getByTestId("sidebar-settings")).not.toBeVisible();
+    await expect(page.getByTestId("sidebar-footer-overflow")).not.toBeVisible();
   });
 
   test("yields app navigation to Explorer and restores it when Explorer closes", async ({
     page,
   }) => {
-    const workspace = await seedWorkspace({ repoPrefix: "sidebar-half-screen-explorer-" });
+    // The side panel holds the open thread's cards, so the workspace needs one.
+    const workspace = await seedMockAgentWorkspace({
+      repoPrefix: "sidebar-half-screen-explorer-",
+      title: "Half-screen Explorer",
+    });
 
     try {
       await gotoAppShell(page);
-      await waitForSidebarProject(page, path.basename(workspace.repoPath));
+      await waitForSidebarProject(page, path.basename(workspace.cwd));
       await openWorkspaceFromSidebar(page, workspace.workspaceId);
 
-      await openFilesPanel(page);
+      const cards = await ensureExplorerSidebar(page);
       const explorerToggle = page.getByTestId("workspace-explorer-toggle").first();
-      const files = page.getByTestId("file-explorer-tree-scroll").filter({ visible: true });
-      await expect(files).toBeVisible();
       await expect(explorerToggle).toHaveAccessibleName("Close Explorer sidebar");
       await expect(page.locator('[data-testid="sidebar-collapse"]:visible')).toHaveCount(1);
       await expect(page.getByTestId("sidebar-global-new-workspace")).not.toBeVisible();
-      await expect(page.getByTestId("workspace-supporting-cards")).toBeVisible();
+      await expect(cards).toBeVisible();
       await expect(
         page
           .locator('[data-testid^="workspace-pane-"]')
@@ -664,7 +666,7 @@ test.describe("Half-screen desktop layout", () => {
       ).toHaveCount(1);
 
       await explorerToggle.click();
-      await expect(files).toHaveCount(0);
+      await expect(page.getByTestId("workspace-supporting-cards")).toBeHidden();
       await expect(explorerToggle).toHaveAccessibleName("Open Explorer sidebar");
       await expect(page.locator('[data-testid="sidebar-collapse"]:visible')).toHaveCount(1);
     } finally {
@@ -739,7 +741,8 @@ test("workspace title and sidebar menus share every workspace action", async ({
     // On desktop the workspace actions share the pane menu with pane splitting (195e1c044).
     const titleMenu = await openWorkspaceActionsMenu(page);
     const titleLabels = (await titleMenu.getByRole("menuitem").allTextContents()).filter(
-      (label) => !label.startsWith("Split "),
+      // The pane menu also splits panes and closes inactive tabs.
+      (label) => !label.startsWith("Split ") && label !== "Close inactive tabs",
     );
     expect(titleLabels).toEqual(sidebarLabels);
     await page.screenshot({

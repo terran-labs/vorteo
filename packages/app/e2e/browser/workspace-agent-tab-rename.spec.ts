@@ -86,7 +86,9 @@ test.describe("Workspace agent tab rename", () => {
       await expect(tab).toHaveCSS("box-shadow", "none");
       await tab.click();
       await page.mouse.move(900, 800);
-      await expect(tab).not.toHaveCSS("box-shadow", "none");
+      // Default themes mark the open tab with its own surface instead of a shadow.
+      await expect(tab).toHaveAttribute("aria-selected", "true");
+      await expect(tab).not.toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
       await page.screenshot({ path: info.outputPath("floating-tabs.png"), fullPage: true });
     } finally {
       await workspace.cleanup();

@@ -46,6 +46,7 @@ import {
   unblockPaseoConfigWrites,
 } from "../support/helpers/project-settings";
 import { gotoAppShell } from "../support/helpers/app";
+import { showProjectScreens } from "../support/helpers/new-workspace";
 import { openCompactSettings, revealSettingsLocation } from "../support/helpers/settings";
 import {
   addProjectFlowInput,
@@ -167,6 +168,11 @@ async function addProjectFromSidebar(page: Page, projectPath: string): Promise<s
 
   const input = addProjectFlowInput(page);
   await input.fill(projectPath);
+  // Enter does nothing until the browser has read the typed folder.
+  await expect(
+    page.getByTestId("add-project-flow-results").getByRole("button", { name: /^Open / }),
+  ).toContainText(path.basename(projectPath));
+  await expect(page.getByTestId("add-project-flow-loading")).toHaveCount(0);
   await page.keyboard.press("Enter");
 
   const projectRow = page
@@ -337,6 +343,7 @@ test.describe("Projects settings — compact navigation", () => {
     page,
     editableProject,
   }) => {
+    await showProjectScreens(page);
     await gotoAppShell(page);
     await openCompactSettings(page, buildOpenProjectRoute());
     await revealSettingsLocation(page, "projects");

@@ -6,7 +6,7 @@ import { seedMockAgentWorkspace } from "../support/helpers/mock-agent";
 import { getServerId } from "../support/helpers/server-id";
 import { projectEquivalenceViewKey } from "../support/helpers/project-view-key";
 import { selectSidebarStatusGrouping } from "../support/helpers/sidebar";
-import { waitForSidebarHydration } from "../support/helpers/workspace-ui";
+import { sidebarRowButton, waitForSidebarHydration } from "../support/helpers/workspace-ui";
 
 // Model B sidebar shape: every project — git or non-git, single- or
 // multi-workspace — renders as the same expandable parent, the deepest sidebar
@@ -151,12 +151,12 @@ test.describe("Model B sidebar shape", () => {
       await expect(workspaceRow(page, activeMock.workspaceId).first()).toBeVisible({
         timeout: 60_000,
       });
-      await expect(workspaceRow(page, idleProject.workspaceId).first()).toHaveAccessibleName(
-        `${idleProject.projectDisplayName}, ${idleProject.workspaceName}`,
-      );
-      await expect(workspaceRow(page, activeMock.workspaceId).first()).toHaveAccessibleName(
-        /Working$/,
-      );
+      await expect(
+        sidebarRowButton(workspaceRow(page, idleProject.workspaceId).first()),
+      ).toHaveAccessibleName(`${idleProject.projectDisplayName}, ${idleProject.workspaceName}`);
+      await expect(
+        sidebarRowButton(workspaceRow(page, activeMock.workspaceId).first()),
+      ).toHaveAccessibleName(/Working$/);
 
       // Only workspace rows are shown — no tab/agent/terminal leaves leak into
       // the status view.

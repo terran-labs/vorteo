@@ -5,12 +5,11 @@
 // The sidebar rendered off a persisted `desktop.fileExplorerOpen` flag that no
 // migration cleared and that the rerouted explorer toggle no longer wrote. The
 // explorer is now one surface per layout, so that flag must not resurrect it.
-// Files and Changes now open as supporting cards beside the conversation
-// (60f4899a6, 2e2921f79, 73be0edc5), so the toggle reveals that card group.
+// The toggle reveals the open thread's card group; Files and Changes left it for ordinary tabs
+// in 311058fb3.
 import { expect, type Locator, type Page } from "@playwright/test";
 import { test } from "../support/fixtures";
-import { gotoWorkspace } from "../support/helpers/launcher";
-import { seedWorkspace } from "../support/helpers/seed-client";
+import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
 import { waitForWorkspaceTabsVisible } from "../support/helpers/workspace-tabs";
 
 function visible(page: Page, testId: string): Locator {
@@ -54,22 +53,24 @@ test.describe("explorer surface after upgrading from the docked sidebar", () => 
   test("a persisted fileExplorerOpen flag no longer renders a second explorer", async ({
     page,
   }) => {
-    const workspace = await seedWorkspace({ repoPrefix: "explorer-surface-upgrade-" });
+    const workspace = await seedMockAgentWorkspace({
+      repoPrefix: "explorer-surface-upgrade-",
+      title: "Explorer upgrade",
+    });
 
     try {
       await seedRetiredSidebarState(page);
-      await gotoWorkspace(page, workspace.workspaceId);
+      await openAgentRoute(page, workspace);
       await waitForWorkspaceTabsVisible(page);
 
-      await test.step("the retired flag does not reveal Explorer", async () => {
-        await expect(explorerSidebar(page)).toHaveCount(0);
+      await test.step("the retired flag does not reveal the column, which opens and closes as one", async () => {
+        // At this width the thread's cards stay in the conversation until the toggle opens the
+        // column, whatever the retired flag says.
         const toggle = visible(page, "workspace-explorer-toggle").first();
+        await expect(toggle).toBeVisible();
+        await expect(explorerSidebar(page)).toHaveCount(0);
         await toggle.click();
         await expect(explorerSidebar(page)).toHaveCount(1, { timeout: 15_000 });
-        await expect(explorerSidebar(page).getByTestId("supporting-card-files")).toBeVisible();
-        await expect(
-          explorerSidebar(page).getByTestId("supporting-card-changes_tree"),
-        ).toBeVisible();
 
         await toggle.click();
         await expect(explorerSidebar(page)).toHaveCount(0, { timeout: 15_000 });
@@ -91,11 +92,14 @@ test.describe("explorer surface after upgrading from the docked sidebar", () => 
   test("toggle-both-sidebars closes and restores the agent list and the explorer", async ({
     page,
   }) => {
-    const workspace = await seedWorkspace({ repoPrefix: "explorer-surface-both-" });
+    const workspace = await seedMockAgentWorkspace({
+      repoPrefix: "explorer-surface-both-",
+      title: "Explorer and sidebar",
+    });
     const modifier = process.platform === "darwin" ? "Meta" : "Control";
 
     try {
-      await gotoWorkspace(page, workspace.workspaceId);
+      await openAgentRoute(page, workspace);
       await waitForWorkspaceTabsVisible(page);
 
       // A collapsed sidebar leaves the icon rail, which keeps its History button (ab60c1e39), so
@@ -107,7 +111,6 @@ test.describe("explorer surface after upgrading from the docked sidebar", () => 
       await test.step("open the explorer so both sides are showing", async () => {
         await toggle.click();
         await expect(explorerSidebar(page)).toHaveCount(1, { timeout: 15_000 });
-        await expect(explorerSidebar(page).getByTestId("supporting-card-files")).toBeVisible();
         await expect(agentList).toHaveCount(1);
       });
 
@@ -122,7 +125,6 @@ test.describe("explorer surface after upgrading from the docked sidebar", () => 
         await page.keyboard.press(`${modifier}+.`);
         await expect(agentList).toHaveCount(1, { timeout: 15_000 });
         await expect(explorerSidebar(page)).toHaveCount(1, { timeout: 15_000 });
-        await expect(explorerSidebar(page).getByTestId("supporting-card-files")).toBeVisible();
       });
     } finally {
       await workspace.cleanup();

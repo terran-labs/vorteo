@@ -3,6 +3,7 @@ import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { connectDaemonClient } from "../support/helpers/daemon-client-loader";
 import { test, expect } from "../support/fixtures";
 import { seedMockAgentWorkspace, openAgentRoute } from "../support/helpers/mock-agent";
+import { openScriptsInWorkspaceMenu } from "../support/helpers/workspace-setup";
 
 for (const width of [390, 680]) {
   test(`mobile workspace keeps Files inline and scripts in its menu at ${width}px`, async ({
@@ -37,14 +38,14 @@ for (const width of [390, 680]) {
       });
       await page.setViewportSize({ width, height: 1000 });
       await openAgentRoute(page, agent);
-      // The phone header keeps upstream's Explorer toggle beside the workspace menu (owner
-      // decision, 2026-11-07); scripts stay in the menu rather than a header button.
+      // Files and Changes open from the thread's own cards on phones, so the header has no Explorer
+      // toggle (docs/explorer-sidebar.md); scripts stay in the menu rather than a header button.
       const visible = (testID: string) => page.getByTestId(testID).filter({ visible: true });
       await expect(
         page.getByRole("button", { name: "Open menu", exact: true }).filter({ visible: true }),
       ).toBeVisible();
       await expect(visible("workspace-header-menu-trigger")).toBeVisible();
-      await expect(visible("workspace-explorer-toggle")).toBeVisible();
+      await expect(visible("workspace-explorer-toggle")).toHaveCount(0);
       await expect(visible("workspace-scripts-button")).toHaveCount(0);
       const files = page.getByTestId("supporting-card-files").filter({ visible: true });
       await files.scrollIntoViewIfNeeded();
@@ -61,9 +62,8 @@ for (const width of [390, 680]) {
       await files.getByTestId("supporting-card-files-toggle").click();
       await expect(files.getByTestId("file-explorer-tree-scroll")).toBeVisible();
       await expect(queue).toBeAttached();
-      await visible("workspace-header-menu-trigger").click();
-      await expect(page.getByTestId("workspace-scripts-item-check")).toBeVisible();
-      await page.getByTestId("workspace-scripts-start-check").click();
+      await openScriptsInWorkspaceMenu(page, "workspace-header-menu-trigger");
+      await visible("workspace-scripts-row-check").click();
       // The script's output proves it ran on any shell.
       await expect
         .poll(
@@ -84,7 +84,8 @@ for (const width of [390, 680]) {
       // Exit codes come from the daemon's zsh shell integration only (packages/server terminal.ts),
       // so Linux CI runners on bash never show the badge.
       if (path.basename(process.env.SHELL ?? "") === "zsh") {
-        await expect(page.getByTestId("workspace-scripts-item-check")).toContainText("exit 0", {
+        await openScriptsInWorkspaceMenu(page, "workspace-header-menu-trigger");
+        await expect(visible("workspace-scripts-row-check")).toContainText("exit 0", {
           timeout: 20_000,
         });
       }

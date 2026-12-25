@@ -18,6 +18,7 @@ import {
   expectPickerSelected,
   expectStartingRefPickerTriggerPr,
   fillNewWorkspaceDraft,
+  newWorkspaceProjectPicker,
   openGlobalNewWorkspaceComposer,
   openBranchPicker,
   openNewWorkspaceComposer,
@@ -34,6 +35,7 @@ import {
   selectNewWorkspaceHost,
   selectPickerOptionByKeyboard,
   selectWorkspaceIsolation,
+  showProjectScreens,
   submitNewWorkspacePrompt,
 } from "../support/helpers/new-workspace";
 import {
@@ -261,6 +263,7 @@ test.describe("New workspace flow", () => {
     try {
       const openedProject = await openProjectViaDaemon(client, repo.path);
       localWorkspaceIds.add(openedProject.workspaceId);
+      await showProjectScreens(page);
       await seedSavedSettingsHosts(page, [
         {
           serverId: primaryServerId,
@@ -278,7 +281,7 @@ test.describe("New workspace flow", () => {
       await waitForSidebarHydration(page);
       await openGlobalNewWorkspaceComposer(page);
 
-      const projectTrigger = page.getByTestId("new-workspace-project-picker-trigger");
+      const projectTrigger = newWorkspaceProjectPicker(page);
       await projectTrigger.click();
       await page.getByPlaceholder("Search projects").fill("no matching project");
       await expect(page.getByTestId("new-workspace-project-picker-add-project")).toBeVisible();

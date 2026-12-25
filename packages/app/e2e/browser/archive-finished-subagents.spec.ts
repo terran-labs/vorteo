@@ -42,8 +42,8 @@ test.describe("Archive finished subagents", () => {
     const workers = page.getByTestId("subagents-group-paseo");
     const providers = page.getByTestId("subagents-group-provider");
     await page.setViewportSize({ width: 1280, height: 844 });
-    // The group headings are Subagents and System sub-agents since 0d18398e7.
-    await expect(workers).toContainText("Subagents");
+    // The first group lists the workspace's threads, this thread's workers among them.
+    await expect(workers).toContainText("Threads");
     await expect(workers).toContainText("Managed review worker");
     const workerToggle = workers.getByTestId("subagents-group-paseo-toggle");
     const providerToggle = providers.getByTestId("subagents-group-provider-toggle");
@@ -106,7 +106,9 @@ test.describe("Archive finished subagents", () => {
     );
     page.once("dialog", (dialog) => dialog.accept());
     await workers.getByTestId("subagents-track-archive-finished").click();
-    await expect(workers).toHaveCount(0);
+    // The Threads card stays: it lists the workspace's other threads too, this one included.
+    for (const child of children)
+      await expect(workers.getByTestId(`subagents-track-row-${child.id}`)).toHaveCount(0);
     await Promise.all(children.map((child) => expectManagedSubagentArchived(workspace, child.id)));
     await expect(providers.getByTestId("subagents-track-row-provider-review")).toBeVisible();
     const parentTab = page.getByTestId(`workspace-tab-agent_${agents.parent.id}`).first();
@@ -118,7 +120,8 @@ test.describe("Archive finished subagents", () => {
     await expect(parentTab).toHaveCount(0);
     await page.reload();
     await expect(page.getByRole("button", { name: "More actions", exact: true })).toBeVisible();
-    await expect(parentTab).toHaveCount(0);
+    // A closed tab is not remembered across a reload: a workspace with no tab opens its thread.
+    await expect(parentTab).toBeVisible();
     await expectManagedSubagentUnarchived(workspace, agents.parent.id);
   });
 
@@ -140,10 +143,12 @@ test.describe("Archive finished subagents", () => {
     await archiveFinishedSubagents(page);
     await archiveGate.waitForRequest();
 
-    await expectSubagentRowGone(page, agents.child.id);
+    // The row stays until the host confirms, so nothing vanishes that was not archived.
     await expectArchiveFinishedInProgress(page, 0, 1);
+    await expectSubagentRowVisible(page, agents.child.id);
     await expectManagedSubagentUnarchived(workspace, agents.child.id);
     archiveGate.release();
+    await expectSubagentRowGone(page, agents.child.id);
     await expectManagedSubagentArchived(workspace, agents.child.id);
   });
 
@@ -166,7 +171,7 @@ test.describe("Archive finished subagents", () => {
     await rejection.waitForRejection();
 
     await expectSubagentRowVisible(page, agents.child.id);
-    await expectArchiveFinishedRetry(page);
+    await expectArchiveFinishedRetry(page, "Archive rejected for test");
     await archiveFinishedSubagents(page);
 
     await expectSubagentRowGone(page, agents.child.id);

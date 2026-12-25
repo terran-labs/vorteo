@@ -2,17 +2,11 @@ import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, test, type Page } from "../support/fixtures";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
-import {
-  expectFileTabOpen,
-  openFileExplorer,
-  openFileFromExplorer,
-} from "../support/helpers/file-explorer";
+import { openFileTab } from "../support/helpers/file-explorer";
 import { ensureWorkspaceAgentPaneVisible } from "../support/helpers/workspace-tabs";
 
 async function openMarkdownPreview(page: Page) {
-  await openFileExplorer(page);
-  await openFileFromExplorer(page, "README.md");
-  await expectFileTabOpen(page, "README.md");
+  await openFileTab(page, "README.md");
   await page
     .getByTestId("file-panel-bar")
     .getByRole("radio", { name: "Preview", exact: true })
