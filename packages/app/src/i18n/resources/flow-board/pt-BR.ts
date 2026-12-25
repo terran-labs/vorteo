@@ -51,7 +51,9 @@ export const flowBoard: FlowBoardStrings = {
     useNewer: "Praticar com a versão {{version}}",
     newerTitle: "Praticar com a versão {{version}}?",
     newerMessage:
-      "A contagem de issues iguais recomeça em 0, porque os acertos com uma versão anterior não provam nada sobre uma mais nova. As issues em andamento não são comparadas.",
+      "A contagem até {{needed}} issues iguais recomeça em 0, porque os acertos com uma versão anterior não provam nada sobre uma mais nova. As issues em andamento não são comparadas.",
+    changedMeanwhile:
+      "O projeto ou o fluxo mudou nesse meio-tempo, então nada foi feito. Confira e decida de novo.",
     keepVersion: "Manter a versão {{version}}",
     replaceTitle: "Substituir o outro fluxo?",
     replaceMessage:

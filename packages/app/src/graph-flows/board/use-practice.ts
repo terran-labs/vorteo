@@ -6,7 +6,7 @@ import { useFetchQuery } from "@/data/query";
 import { i18n } from "@/i18n/i18next";
 import { useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { clientOf } from "../use-flows";
-import type { PracticeChoice } from "./practice-model";
+import { standsAsAsked, type PracticeChoice } from "./practice-model";
 
 /** Every step of an issue is a change, and Factory's look at a project finds several at once. */
 const GATHER_MS = 500;
@@ -24,6 +24,9 @@ class PracticeRefusedError extends Error {
 /** Throws unless the Host did as asked. */
 function checkAnswer({ code, error }: { code: string | null; error: string | null }): void {
   if (code === null && error === null) return;
+  if (code === "changed") {
+    throw new PracticeRefusedError(i18n.t("flowBoard.practice.changedMeanwhile"));
+  }
   const reason = error || i18n.t("graphRuns.stop.noReason");
   throw code === "failed" ? new Error(reason) : new PracticeRefusedError(reason);
 }
@@ -96,14 +99,17 @@ export function useSetPractice(serverId: string, projectId: string) {
   return useMutation({
     mutationFn: async (choice: PracticeChoice) => {
       const answer = await clientOf(serverId).setGraphPractice(projectId, choice);
+      const { project } = answer;
+      // A Host that refuses may say as well how the project stands now.
+      if (project) {
+        queryClient.setQueryData<GraphPracticeProject[]>(
+          practiceKey(serverId, choice.graphId),
+          (before) =>
+            before?.map((each) => (each.projectId === project.projectId ? project : each)),
+        );
+      }
+      if (answer.code === "changed" && project && standsAsAsked(project, choice)) return;
       checkAnswer(answer);
-      return answer.project;
-    },
-    onSuccess: (project, { graphId }) => {
-      if (!project) return;
-      queryClient.setQueryData<GraphPracticeProject[]>(practiceKey(serverId, graphId), (before) =>
-        before?.map((each) => (each.projectId === project.projectId ? project : each)),
-      );
     },
     // After a refusal too: the page may have been older than what the Host has.
     onSettled: () => refetchAfterPush(queryClient, practiceKey(serverId)),

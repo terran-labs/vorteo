@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { FACTORY_ONE_ISSUE } from "../model/starters";
 import { flowSteps } from "../model/steps";
 import { queueIsKnown } from "./factory-tasks";
-import { boardColumns, placeFactoryStage } from "./placement";
+import { boardColumns, placeFactoryStage, reportedSteps } from "./placement";
 import { placeRun, runTasks } from "./run-tasks";
 import { sampleTaskList } from "./sample-tasks";
 import type { FlowTask } from "./tasks";
@@ -48,6 +48,11 @@ describe("placing Factory's issues on the board of its flow", () => {
     ["blocked", "needs-input"],
   ])("puts %s in %s", (stage, column) => {
     expect(columnOf(stage)).toBe(column);
+  });
+
+  it("shows no column that no issue could ever be in", () => {
+    const names = reportedSteps(steps).map(({ name }) => name);
+    expect(names).toEqual(["Plan", "Build", "Checks", "Review", "Accept", "Merge"]);
   });
 
   it("keeps a task whose step the flow no longer has", () => {

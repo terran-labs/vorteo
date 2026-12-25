@@ -8,35 +8,34 @@ import { Button } from "@/components/ui/button";
 import { SkeletonRows } from "@/components/ui/skeleton-rows";
 import { Switch } from "@/components/ui/switch";
 import { useStartTime } from "@/hooks/use-time-ago";
-import { confirmDialog } from "@/utils/confirm-dialog";
 import { useGraphPracticeOffered } from "../availability";
-import { useFlows, useFlowVersions } from "../use-flows";
-import { practiceStanding, type PracticeChoice, type PracticeStanding } from "./practice-model";
+import { useFlows } from "../use-flows";
+import { practiceStanding } from "./practice-model";
 import { PracticeReport } from "./practice-report";
 import { refusalWords, standingWords } from "./practice-words";
-import { usePractice, useSetPractice } from "./use-practice";
+import { usePractice } from "./use-practice";
+import { usePracticeChange } from "./use-practice-change";
 import type { FlowSectionProps } from "./work-section";
 
-/** Which Factory projects a flow looks on at, and whether it would have done their work the same. */
-export function FlowPracticeSection(props: FlowSectionProps) {
-  const offered = useGraphPracticeOffered(props.serverId);
-  return offered ? <Practice key={props.flow.id} {...props} /> : null;
+interface PracticeSectionProps extends FlowSectionProps {
+  /** The newest version the Host holds, which is the one to practice with. Null when never saved. */
+  newest: number | null;
 }
 
-function Practice({ serverId, flow, active }: FlowSectionProps) {
+/** Which Factory projects a flow looks on at, and whether it would have done their work the same. */
+export function FlowPracticeSection(props: PracticeSectionProps) {
+  const offered = useGraphPracticeOffered(props.serverId);
+  return offered ? <Practice key={`${props.serverId}:${props.flow.id}`} {...props} /> : null;
+}
+
+function Practice({ serverId, flow, newest, active }: PracticeSectionProps) {
   const { t } = useTranslation();
   const { projects, connected, message, retry } = usePractice(serverId, flow.id, active);
-  const { newest, neverSaved, notRead, readAgain } = useNewestVersion(serverId, flow.id);
-  const problem = message ?? notRead;
-  const tryAgain = useCallback(() => {
-    retry();
-    readAgain();
-  }, [readAgain, retry]);
   let content = null;
   if (projects && projects.length > 0) {
     content = (
       <>
-        {neverSaved ? (
+        {newest === null ? (
           <Text style={styles.text} testID="flow-practice-save-first">
             {t("flowBoard.practice.saveFirst")}
           </Text>
@@ -50,7 +49,7 @@ function Practice({ serverId, flow, active }: FlowSectionProps) {
         />
       </>
     );
-  } else if (connected && !problem) {
+  } else if (connected && !message) {
     content = projects ? (
       <Text style={styles.text}>{t("flowBoard.practice.noProjects")}</Text>
     ) : (
@@ -61,12 +60,12 @@ function Practice({ serverId, flow, active }: FlowSectionProps) {
     <SettingsSection title={t("flowBoard.practice.title")} testID="flow-practice" flush>
       <View style={styles.block}>
         <Text style={styles.text}>{t("flowBoard.practice.intro")}</Text>
-        {problem ? (
+        {message ? (
           <View style={styles.failed} testID="flow-practice-problem">
             <Text style={styles.error} accessibilityRole="alert">
-              {problem}
+              {message}
             </Text>
-            <Button variant="outline" size="sm" onPress={tryAgain}>
+            <Button variant="outline" size="sm" onPress={retry}>
               {t("common.actions.retry")}
             </Button>
           </View>
@@ -78,18 +77,6 @@ function Practice({ serverId, flow, active }: FlowSectionProps) {
       </View>
     </SettingsSection>
   );
-}
-
-/** The newest version the Host holds, which is the one a project can start to practice with. */
-function useNewestVersion(serverId: string, flowId: string) {
-  const { data, error, refetch } = useFlowVersions(serverId, flowId);
-  const readAgain = useCallback(() => void refetch(), [refetch]);
-  return {
-    newest: data?.at(-1) ?? null,
-    neverSaved: data?.length === 0,
-    notRead: error?.message ?? null,
-    readAgain,
-  };
 }
 
 /** Every project with its switch, then a report for each that practices with this flow. */
@@ -141,7 +128,6 @@ function Projects({
 interface ProjectRowProps {
   serverId: string;
   flowId: string;
-  /** The newest version the Host holds. Null for a flow that was never saved, or not read yet. */
   newest: number | null;
   project: GraphPracticeProject;
   connected: boolean;
@@ -153,18 +139,17 @@ function ProjectRow({ serverId, flowId, newest, project, connected, nameOf }: Pr
   const { t } = useTranslation();
   const { projectId, repository } = project;
   const standing = practiceStanding(project, { id: flowId, newest });
-  const { mutate, isPending, variables, error } = useSetPractice(serverId, projectId);
-  const turnOn = useTurnOn({ flowId, newest, repository, standing, nameOf, mutate });
-  const change = useCallback(
-    (on: boolean) => (on ? turnOn() : mutate({ mode: "off", graphId: flowId })),
-    [flowId, mutate, turnOn],
-  );
+  const { turnOn, turnOff, busy, wanted, error } = usePracticeChange({
+    serverId,
+    flowId,
+    newest,
+    project,
+    nameOf,
+  });
+  const change = useCallback((on: boolean) => (on ? turnOn() : turnOff()), [turnOff, turnOn]);
   const chosen = standing.kind === "here";
-  const isOn = isPending ? variables.mode === "practice" : chosen;
-  // What was wrong with one version says nothing about the next.
-  const outdated = variables?.mode === "practice" && variables.version !== newest;
-  const blocked =
-    !connected || isPending || standing.kind === "unknown" || (!chosen && newest === null);
+  const isOn = wanted ? wanted === "on" : chosen;
+  const blocked = !connected || busy || standing.kind === "unknown" || (!chosen && newest === null);
   const hint = useMemo(
     () => <Standing project={project} flowId={flowId} newest={newest} nameOf={nameOf} />,
     [flowId, nameOf, newest, project],
@@ -173,7 +158,7 @@ function ProjectRow({ serverId, flowId, newest, project, connected, nameOf }: Pr
     <SettingsRow
       label={repository}
       hint={hint}
-      error={error && !outdated ? error.message : undefined}
+      error={error ?? undefined}
       testID={`flow-practice-project-${projectId}`}
     >
       <View style={styles.controls}>
@@ -192,49 +177,13 @@ function ProjectRow({ serverId, flowId, newest, project, connected, nameOf }: Pr
           value={isOn}
           onValueChange={change}
           disabled={blocked}
-          aria-busy={isPending}
+          aria-busy={busy}
           accessibilityLabel={t("flowBoard.practice.switch", { project: repository })}
           testID={`flow-practice-switch-${projectId}`}
         />
       </View>
     </SettingsRow>
   );
-}
-
-/** Turns practice mode on, and asks first when that ends what the project practices with now. */
-function useTurnOn(input: {
-  flowId: string;
-  newest: number | null;
-  repository: string;
-  standing: PracticeStanding;
-  nameOf: (graphId: string) => string;
-  mutate: (choice: PracticeChoice) => void;
-}): () => void {
-  const { flowId, newest: version, repository: project, standing, nameOf, mutate } = input;
-  const { t } = useTranslation();
-  const other = standing.kind === "elsewhere" ? nameOf(standing.graphId) : null;
-  const present = standing.kind === "here" ? standing.version : null;
-  return useCallback(() => {
-    if (version === null) return;
-    const choose = () => mutate({ mode: "practice", graphId: flowId, version });
-    const chooseAfter = (question: Parameters<typeof confirmDialog>[0]) =>
-      void confirmDialog(question).then((yes) => (yes ? choose() : undefined));
-    if (other !== null) {
-      chooseAfter({
-        title: t("flowBoard.practice.replaceTitle"),
-        message: t("flowBoard.practice.replaceMessage", { project, flow: other }),
-        confirmLabel: t("flowBoard.practice.replaceConfirm"),
-        cancelLabel: t("flowBoard.practice.keepOther"),
-      });
-    } else if (present !== null) {
-      chooseAfter({
-        title: t("flowBoard.practice.newerTitle", { version }),
-        message: t("flowBoard.practice.newerMessage"),
-        confirmLabel: t("flowBoard.practice.useNewer", { version }),
-        cancelLabel: t("flowBoard.practice.keepVersion", { version: present }),
-      });
-    } else choose();
-  }, [flowId, mutate, other, present, project, t, version]);
 }
 
 function Standing({

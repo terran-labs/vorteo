@@ -10,6 +10,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { i18n } from "@/i18n/i18next";
 import { useSessionStore } from "@/stores/session-store";
 import type { SavedGraph } from "../model/engine";
+import { FACTORY_ONE_ISSUE } from "../model/starters";
+import { useFlowProblems, useFlowVersions, useNewestFlow } from "../use-flows";
 import { FlowPracticeSection } from "./practice-section";
 
 const host = vi.hoisted(() => ({
@@ -17,6 +19,7 @@ const host = vi.hoisted(() => ({
   setGraphPractice: vi.fn(),
   getGraph: vi.fn(),
   listGraphs: vi.fn(),
+  checkGraph: vi.fn(),
   observeEvents: vi.fn(),
 }));
 const confirmDialog = vi.hoisted(() => vi.fn<(question: unknown) => Promise<boolean>>());
@@ -28,14 +31,7 @@ vi.mock("@/runtime/host-runtime", () => ({
 }));
 vi.mock("@/utils/confirm-dialog", () => ({ confirmDialog }));
 
-const FLOW: SavedGraph = {
-  id: "mine",
-  version: 2,
-  name: "Mine",
-  entry: "done",
-  nodes: [],
-  edges: [],
-} as never;
+const FLOW: SavedGraph = { ...FACTORY_ONE_ISSUE, id: "mine", version: 2, name: "Mine" };
 
 const OFF: GraphPracticeProject = { projectId: "p1", repository: "acme/shop", state: "off" };
 const REPORT: GraphPracticeReport = {
@@ -78,7 +74,8 @@ function hostHas(...projects: GraphPracticeProject[]) {
 
 let root: Root | undefined;
 let container: HTMLDivElement;
-let practiceChanged: (() => void) | undefined;
+/** Who follows what the Host tells of, by the name of the event. */
+const followers = new Map<string, Set<(message: unknown) => void>>();
 
 beforeEach(async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -86,18 +83,17 @@ beforeEach(async () => {
   await i18n.changeLanguage("en");
   for (const call of Object.values(host)) call.mockReset();
   confirmDialog.mockReset();
-  practiceChanged = undefined;
-  host.getGraph.mockResolvedValue({ graph: null, versions: [1, 2], code: null, error: null });
+  host.getGraph.mockResolvedValue({ graph: FLOW, versions: [1, 2], code: null, error: null });
+  host.checkGraph.mockResolvedValue({ problems: [], code: null, error: null });
   host.listGraphs.mockResolvedValue({
     graphs: [{ graphId: "theirs", name: "Theirs", version: 4, updatedAt: null }],
     error: null,
   });
   host.observeEvents.mockImplementation(([event]: string[]) => ({
     subscribe: ({ update }: { update: (message: unknown) => void }) => {
-      if (event === "graph.practice.changed") {
-        practiceChanged = () => update({ type: event, payload: { projectId: "p1" } });
-      }
-      return () => undefined;
+      const all = followers.get(event!) ?? new Set();
+      followers.set(event!, all.add(update));
+      return () => all.delete(update);
     },
     release: () => Promise.resolve(),
   }));
@@ -108,9 +104,19 @@ afterEach(() => {
   root = undefined;
   container.remove();
   useSessionStore.setState({ sessions: {} });
+  followers.clear();
 });
 
-function open(features: Record<string, boolean> = { graphPractice: true }) {
+const tell = (type: string, payload: unknown) =>
+  act(() => followers.get(type)?.forEach((update) => update({ type, payload })));
+const practiceChanged = () => tell("graph.practice.changed", { projectId: "p1" });
+
+const section = (flow = FLOW, newest: number | null = flow.version) => (
+  <FlowPracticeSection serverId="host" flow={flow} newest={newest} active />
+);
+
+/** Opens a page, and gives what draws it anew with something else on it. */
+function open(page = section(), features: Record<string, boolean> = { graphPractice: true }) {
   useSessionStore.setState({
     sessions: { host: { serverInfo: { features: { savedGraphs: true, ...features } } } },
   } as never);
@@ -118,13 +124,10 @@ function open(features: Record<string, boolean> = { graphPractice: true }) {
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
-  act(() =>
-    root!.render(
-      <QueryClientProvider client={queries}>
-        <FlowPracticeSection serverId="host" flow={FLOW} active />
-      </QueryClientProvider>,
-    ),
-  );
+  const show = (what: typeof page) =>
+    act(() => root!.render(<QueryClientProvider client={queries}>{what}</QueryClientProvider>));
+  show(page);
+  return show;
 }
 
 const find = (testId: string) => container.querySelector(`[data-testid="${testId}"]`);
@@ -148,7 +151,7 @@ const press = (element: Element | null) =>
 
 describe("practice mode on a flow's page", () => {
   it("is not there, and asks nothing, without the Host's word that this app may use it", () => {
-    open({});
+    open(section(), {});
     expect(container.textContent).toBe("");
     expect(host.getGraphPractice).not.toHaveBeenCalled();
   });
@@ -168,6 +171,7 @@ describe("practice mode on a flow's page", () => {
       mode: "practice",
       graphId: "mine",
       version: 2,
+      expected: null,
     });
 
     await untilRead();
@@ -175,13 +179,16 @@ describe("practice mode on a flow's page", () => {
     hostHas(OFF);
     await press(theSwitch());
     await until(() => expect(isOn()).toBe(false));
-    expect(host.setGraphPractice).toHaveBeenLastCalledWith("p1", { mode: "off", graphId: "mine" });
+    expect(host.setGraphPractice).toHaveBeenLastCalledWith("p1", {
+      mode: "off",
+      graphId: "mine",
+      expected: ON.graph,
+    });
   });
 
   it("cannot be turned on for a flow the Host has no version of", async () => {
-    host.getGraph.mockResolvedValue({ graph: null, versions: [], code: null, error: null });
     hostHas(OFF);
-    open();
+    open(section(FLOW, null));
     await until(() => expect(find("flow-practice-save-first")).not.toBeNull());
     expect(isDisabled()).toBe(true);
   });
@@ -214,8 +221,106 @@ describe("practice mode on a flow's page", () => {
         mode: "practice",
         graphId: "mine",
         version: 2,
+        expected: project.graph,
       }),
     );
+  });
+
+  it.each<[string, (show: ReturnType<typeof open>) => unknown]>([
+    [
+      "another flow was chosen",
+      () => {
+        hostHas({ ...OTHER, graph: { graphId: "third", version: 1 } });
+        practiceChanged();
+        return until(() => expect(container.textContent).toContain("third"));
+      },
+    ],
+    ["a newer version was saved", (show) => show(section(FLOW, 3))],
+    ["the page went on to another flow", (show) => show(section({ ...FLOW, id: "next" }))],
+  ])("does nothing on a yes when meanwhile %s", async (_, change) => {
+    hostHas(OTHER);
+    const show = open();
+    await until(() => expect(container.textContent).toContain("Theirs"));
+    let answer = (_yes: boolean) => undefined as void;
+    confirmDialog.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    await press(theSwitch());
+    expect(isDisabled()).toBe(true);
+    await change(show);
+    await act(async () => answer(true));
+    await untilRead();
+    expect(host.setGraphPractice).not.toHaveBeenCalled();
+  });
+
+  it("shows how the project stands when the Host found another choice than the page", async () => {
+    hostHas(OFF);
+    open();
+    await untilRead();
+    const changed = { code: "changed", error: "Changed meanwhile" };
+    hostHas(OTHER);
+    host.setGraphPractice.mockResolvedValueOnce({ project: OTHER, ...changed });
+    await press(theSwitch());
+    await until(() => expect(container.textContent).toContain("Theirs"));
+    expect(isOn()).toBe(false);
+    expect(container.querySelector('[role="alert"]')).not.toBeNull();
+
+    // The same request a second time: what was asked for is so already.
+    hostHas(ON);
+    confirmDialog.mockResolvedValueOnce(true);
+    host.setGraphPractice.mockResolvedValueOnce({ project: ON, ...changed });
+    await press(theSwitch());
+    await until(() => expect(isOn()).toBe(true));
+    await untilRead();
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+  });
+
+  it("takes a second press for the first, until that one is over", async () => {
+    const twice = () =>
+      act(async () => {
+        for (let presses = 0; presses < 2; presses += 1) (theSwitch() as HTMLElement).click();
+      });
+    hostHas(OTHER);
+    open();
+    await untilRead();
+    confirmDialog.mockResolvedValueOnce(false);
+    await twice();
+    expect(confirmDialog).toHaveBeenCalledTimes(1);
+
+    hostHas(OFF);
+    practiceChanged();
+    await until(() => expect(container.textContent).not.toContain("Theirs"));
+    host.setGraphPractice.mockRejectedValueOnce(new Error("Lost"));
+    await twice();
+    await until(() => expect(container.textContent).toContain("Lost"));
+    expect(host.setGraphPractice).toHaveBeenCalledTimes(1);
+
+    await untilRead();
+    host.setGraphPractice.mockResolvedValueOnce({ project: ON, code: null, error: null });
+    await press(theSwitch());
+    expect(host.setGraphPractice).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    ["its board", BoardLike],
+    ["its editor", EditorLike],
+  ])("asks nothing more about a changed flow when it is on %s", async (_, Page) => {
+    hostHas(OTHER);
+    const readsOfOneChange = async (practice: boolean) => {
+      open(<Page practice={practice} />);
+      if (practice) await until(() => expect(container.textContent).toContain("Theirs"));
+      await until(() => expect(followers.get("graph.changed")?.size).toBeGreaterThan(0));
+      await settled();
+      for (const call of [host.getGraph, host.checkGraph]) call.mockClear();
+      tell("graph.changed", { graph: { graphId: "mine", version: 3 } });
+      await until(() => expect(host.getGraph).toHaveBeenCalled());
+      await settled();
+      const reads = [host.getGraph.mock.calls.length, host.checkGraph.mock.calls.length];
+      act(() => root?.unmount());
+      container.remove();
+      return reads;
+    };
+    const without = await readsOfOneChange(false);
+    expect(await readsOfOneChange(true)).toEqual(without);
+    expect(followers.get("graph.changed")?.size).toBe(0);
   });
 
   it.each(["owner_only", "refused", "failed"])(
@@ -237,7 +342,7 @@ describe("practice mode on a flow's page", () => {
     await untilRead();
     host.getGraphPractice.mockClear();
     host.getGraphPractice.mockResolvedValue({ projects: [], code: "owner_only", error: "No" });
-    act(() => practiceChanged!());
+    practiceChanged();
     await until(() => expect(find("flow-practice-problem")?.textContent).toContain("No"));
     expect(theSwitch()).toBeNull();
     expect(host.getGraphPractice).toHaveBeenCalledTimes(1);
@@ -250,9 +355,7 @@ describe("practice mode on a flow's page", () => {
     await until(() => expect(filledDots()).toBe(7));
     host.getGraphPractice.mockClear();
     hostHas({ ...ON, report: { ...REPORT, matchedInARow: 8 } });
-    act(() => {
-      for (let change = 0; change < 5; change += 1) practiceChanged!();
-    });
+    for (let change = 0; change < 5; change += 1) practiceChanged();
     await until(() => expect(filledDots()).toBe(8));
     expect(host.getGraphPractice).toHaveBeenCalledTimes(1);
   });
@@ -291,6 +394,22 @@ describe("practice mode on a flow's page", () => {
     expect(words("unknown")).not.toContain("Merge");
   });
 });
+
+/** Longer than a check of a flow waits for the next key. */
+const settled = () => act(() => new Promise((resolve) => setTimeout(resolve, 400)));
+
+/** What the board's page reads about a flow, with and without the section. */
+function BoardLike({ practice }: { practice: boolean }) {
+  const { data } = useNewestFlow("host", FLOW.id, true);
+  return practice && data ? section(FLOW, data.version) : null;
+}
+
+/** What the editor's page reads about a flow that is open. */
+function EditorLike({ practice }: { practice: boolean }) {
+  const versions = useFlowVersions("host", FLOW.id).data;
+  useFlowProblems("host", FLOW);
+  return practice && versions ? section(FLOW, versions.at(-1)) : null;
+}
 
 /** Dots of issues that matched. They alone have a fill. */
 function filledDots(): number {

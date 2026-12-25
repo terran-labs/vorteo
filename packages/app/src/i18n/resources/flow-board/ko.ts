@@ -50,7 +50,9 @@ export const flowBoard: FlowBoardStrings = {
     useNewer: "버전 {{version}}(으)로 연습",
     newerTitle: "버전 {{version}}(으)로 연습할까요?",
     newerMessage:
-      "일치한 이슈 수가 0부터 다시 시작됩니다. 이전 버전에서의 일치는 새 버전에 대해 아무것도 증명하지 않기 때문입니다. 진행 중인 이슈는 비교하지 않습니다.",
+      "일치하는 이슈 {{needed}}개를 향한 집계가 0부터 다시 시작됩니다. 이전 버전에서의 일치는 새 버전에 대해 아무것도 증명하지 않기 때문입니다. 진행 중인 이슈는 비교하지 않습니다.",
+    changedMeanwhile:
+      "그사이 프로젝트나 플로가 변경되어 아무것도 하지 않았습니다. 다시 살펴보고 결정하세요.",
     keepVersion: "버전 {{version}} 유지",
     replaceTitle: "다른 플로를 바꿀까요?",
     replaceMessage:

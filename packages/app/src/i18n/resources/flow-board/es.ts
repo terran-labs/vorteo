@@ -52,7 +52,9 @@ export const flowBoard: FlowBoardStrings = {
     useNewer: "Practicar con la versión {{version}}",
     newerTitle: "¿Practicar con la versión {{version}}?",
     newerMessage:
-      "La cuenta de incidencias coincidentes vuelve a empezar en 0, porque las coincidencias con una versión anterior no prueban nada sobre una más reciente. Las incidencias en curso no se comparan.",
+      "La cuenta hasta {{needed}} incidencias coincidentes vuelve a empezar en 0, porque las coincidencias con una versión anterior no prueban nada sobre una más reciente. Las incidencias en curso no se comparan.",
+    changedMeanwhile:
+      "El proyecto o el flujo cambió mientras tanto, así que no se hizo nada. Revísalo y decide de nuevo.",
     keepVersion: "Mantener la versión {{version}}",
     replaceTitle: "¿Sustituir el otro flujo?",
     replaceMessage:

@@ -50,7 +50,9 @@ export const flowBoard: FlowBoardStrings = {
     useNewer: "バージョン {{version}} で練習",
     newerTitle: "バージョン {{version}} で練習しますか？",
     newerMessage:
-      "一致した Issue の数は 0 からやり直しになります。以前のバージョンでの一致は、新しいバージョンについて何も証明しないためです。進行中の Issue は比較されません。",
+      "{{needed}}件の一致に向けた Issue の数は 0 からやり直しになります。以前のバージョンでの一致は、新しいバージョンについて何も証明しないためです。進行中の Issue は比較されません。",
+    changedMeanwhile:
+      "その間にプロジェクトまたはフローが変更されたため、何も行いませんでした。内容を確認して、もう一度決めてください。",
     keepVersion: "バージョン {{version}} のままにする",
     replaceTitle: "別のフローを置き換えますか？",
     replaceMessage:

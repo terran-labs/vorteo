@@ -4,10 +4,23 @@ import type {
   GraphPracticeReport,
 } from "@getpaseo/protocol/graph-practice";
 
-/** What may be asked of the Host for one project. */
-export type PracticeChoice =
-  | { mode: "practice"; graphId: string; version: number }
-  | { mode: "off"; graphId: string };
+/** One version of a flow, as a project is told to practice with it. */
+export type ChosenGraph = NonNullable<GraphPracticeProject["graph"]>;
+
+/**
+ * What may be asked of the Host for one project. `expected` is what the page showed as chosen, or
+ * null for nothing. The Host changes nothing when something else is chosen by then.
+ */
+export type PracticeChoice = { graphId: string; expected: ChosenGraph | null } & (
+  | { mode: "practice"; version: number }
+  | { mode: "off" }
+);
+
+/** Whether a project already stands as it was asked to, as after the same request sent twice. */
+export function standsAsAsked({ graph }: GraphPracticeProject, choice: PracticeChoice): boolean {
+  if (choice.mode === "off") return !graph;
+  return graph?.graphId === choice.graphId && graph.version === choice.version;
+}
 
 export type PracticeStanding =
   /** `behind`: a newer version of the flow is saved than the one it practices with. */
@@ -16,6 +29,22 @@ export type PracticeStanding =
   | { kind: "off"; refused: boolean }
   /** A state from a newer Host. What turning it on or off would do is not known here. */
   | { kind: "unknown" };
+
+/** How the page showed a project: the flow chosen for it, and the newest version it could choose. */
+export interface PracticeView {
+  graph: ChosenGraph | null;
+  newest: number | null;
+}
+
+/** Whether a yes still means what it was said to. */
+export function sameView(now: PracticeView | null, then: PracticeView): boolean {
+  return (
+    now !== null &&
+    now.newest === then.newest &&
+    now.graph?.graphId === then.graph?.graphId &&
+    now.graph?.version === then.graph?.version
+  );
+}
 
 const KNOWN_STATES: ReadonlySet<string> = new Set(["practice", "off", "refused"]);
 
@@ -36,6 +65,9 @@ export function practiceStanding(
     behind: flow.newest !== null && version < flow.newest,
   };
 }
+
+/** What a Host asks for. Its report says so too, and there is none for a flow it refused. */
+export const MATCHES_NEEDED = 20;
 
 /** More dots than this would say no more than the words beside them. */
 const MOST_DOTS = 50;

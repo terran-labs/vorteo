@@ -33,7 +33,8 @@ function BoardPage({ serverId, flowId }: { serverId: string; flowId: string }) {
     () => router.navigate(flowRoute(serverId, flowId)),
     [flowId, serverId],
   );
-  const graph = flow.data;
+  const graph = flow.data?.graph;
+  const version = flow.data?.version ?? null;
   const actions = useMemo(
     () =>
       graph ? (
@@ -58,7 +59,7 @@ function BoardPage({ serverId, flowId }: { serverId: string; flowId: string }) {
       {graph ? (
         <View style={styles.sections}>
           <FlowWorkSection serverId={serverId} flow={graph} active={focused} />
-          <FlowPracticeSection serverId={serverId} flow={graph} active={focused} />
+          <FlowPracticeSection serverId={serverId} flow={graph} newest={version} active={focused} />
           <FlowStatisticsSection serverId={serverId} flow={graph} active={focused} />
         </View>
       ) : null}

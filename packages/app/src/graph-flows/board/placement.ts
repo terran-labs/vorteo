@@ -46,6 +46,18 @@ const FACTORY_STAGE_PLACES = new Map<string, TaskPlace>([
   ["blocked", "needs-input"],
 ]);
 
+const REPORTED_STEPS: ReadonlySet<string> = new Set(
+  [...FACTORY_STAGE_PLACES.values()].flatMap((at) => (typeof at === "string" ? [] : [at.step])),
+);
+
+/**
+ * The steps Factory can say an issue is at. A column for any other would always be empty, as if
+ * no issue ever got there.
+ */
+export function reportedSteps(steps: readonly FlowStep[]): FlowStep[] {
+  return steps.filter(({ name }) => REPORTED_STEPS.has(name));
+}
+
 /** Null for a stage this app does not know, or one that says only who holds the issue. */
 export function placeFactoryStage(stage: string): TaskPlace | null {
   return FACTORY_STAGE_PLACES.get(stage) ?? null;

@@ -28,9 +28,22 @@ function check(name: string, text: string, again: string[] = []): GraphStep {
   return step(name, { by: "command", command, retries: 0 }, { again });
 }
 
+function action(name: string, builtIn: string, rest: Partial<GraphStep>): GraphStep {
+  const command = { kind: "action" as const, action: builtIn };
+  return step(name, { by: "command", command, retries: 0 }, rest);
+}
+
+/** Every review reads one exact commit, so each can also find that the commit is no longer the one. */
+const REVIEW: Partial<GraphStep> = {
+  outcomes: ["approved", "changes needed", "out of date"],
+  again: ["changes needed", "out of date"],
+};
+const reviewer: StepDoer = { ...agent, otherAccountThan: "Build" };
+
 /**
  * The fixed order Lean Factory takes one issue through, drawn as a flow. Factory does not read
- * it. The task board places Factory's issues by these step names, so keep them.
+ * it. The task board places Factory's issues by these step names, and practice mode recognizes
+ * Factory's work by the names and the outcomes, so keep both as in the Host's `ONE_ISSUE_GRAPH`.
  */
 export const FACTORY_ONE_ISSUE: SavedGraph = {
   format: 1,
@@ -40,50 +53,124 @@ export const FACTORY_ONE_ISSUE: SavedGraph = {
   changesFiles: true,
   spendingLimitTokens: null,
   items: [
-    step("Plan", agent, {
-      brief:
-        "Read the issue and the code it touches. Write a short plan: what changes, how it is tested, and what is left out.",
-    }),
     {
       kind: "repeat",
-      tryLimit: 3,
+      tryLimit: 5,
       items: [
-        step("Build", agent, {
+        step("Plan", agent, {
           brief:
-            "Follow the plan and open a pull request. If the checks, the reviewer or the acceptance sent it back, repair what they found on the same pull request.",
+            "Read the issue and the code it touches. Write a short plan: what changes, how it is tested, and what is left out. Name the files it will change.",
+          outcomes: ["ready", "needs judgment"],
+          gives: ["files"],
         }),
-        step(
-          "Checks",
-          {
-            by: "command",
-            command: {
-              kind: "wait",
-              signal: "named-checks",
-              target: "Required checks on the pull request",
+        {
+          kind: "choose",
+          paths: [
+            { outcome: "ready", items: [] },
+            {
+              outcome: "needs judgment",
+              items: [
+                step("Judge the plan", agent, {
+                  brief: "Decide whether this plan may go ahead as it is.",
+                  outcomes: ["go", "change"],
+                  again: ["change"],
+                }),
+              ],
             },
-            retries: 0,
-          },
-          { again: ["failed"] },
-        ),
-        step(
-          "Review",
-          { ...agent, otherAccountThan: "Build" },
-          {
-            brief:
-              "Read the pull request as somebody who did not write it. Approve it, or say what has to change.",
-            outcomes: ["approved", "changes needed"],
-            again: ["changes needed"],
-          },
-        ),
-        step("Accept", agent, {
-          brief:
-            "Compare the reviewed pull request with the issue. Accept it when it does what was asked, or send it back with what is missing.",
-          outcomes: ["accepted", "sent back"],
-          again: ["sent back"],
+          ],
+        },
+        action("Clear to build", "factory-clear-to-build", {
+          outcomes: ["clear", "plan again"],
+          again: ["plan again"],
         }),
       ],
     },
-    step("Merge", { by: "command", command: { kind: "action", action: "merge" }, retries: 0 }),
+    {
+      kind: "repeat",
+      tryLimit: 30,
+      items: [
+        step("Build", agent, {
+          brief:
+            "Follow the plan and open a pull request. If the checks, a reviewer or the acceptance sent it back, repair what they found on the same pull request.",
+        }),
+        action("Checks", "factory-checks-before-review", {
+          outcomes: ["passed", "out of date"],
+          again: ["failed", "out of date"],
+        }),
+        step("Review", reviewer, {
+          brief:
+            "Read this exact commit as somebody who did not write it. Approve it, or say what has to change.",
+          ...REVIEW,
+        }),
+        action("Checks after review", "factory-checks-complete", {
+          outcomes: ["passed", "out of date"],
+          again: ["failed", "out of date"],
+        }),
+        action("Sensitive files", "factory-sensitive-files", { outcomes: ["none", "some"] }),
+        {
+          kind: "choose",
+          paths: [
+            { outcome: "none", items: [] },
+            {
+              outcome: "some",
+              items: [
+                step("Security review", reviewer, {
+                  brief: "Review the changes to sensitive files in this exact commit.",
+                  ...REVIEW,
+                }),
+              ],
+            },
+          ],
+        },
+        action("Existing tests", "factory-existing-tests", { outcomes: ["unchanged", "changed"] }),
+        {
+          kind: "choose",
+          paths: [
+            { outcome: "unchanged", items: [] },
+            {
+              outcome: "changed",
+              items: [
+                step("Test-change review", reviewer, {
+                  brief: "Say whether each change to an existing test is justified.",
+                  ...REVIEW,
+                }),
+              ],
+            },
+          ],
+        },
+        step("Accept", agent, {
+          brief:
+            "Compare this exact commit with what the issue asked for. Accept it when it does that, or send it back with what is missing.",
+          outcomes: ["accepted", "sent back", "sent back too often", "out of date"],
+          again: ["sent back", "out of date"],
+        }),
+        {
+          kind: "choose",
+          paths: [
+            { outcome: "accepted", items: [] },
+            {
+              outcome: "sent back too often",
+              items: [
+                step(
+                  "Your decision",
+                  { by: "you" },
+                  {
+                    brief: "The work was sent back too often. Decide whether to try again.",
+                    outcomes: ["try again", "drop it"],
+                    again: ["try again"],
+                  },
+                ),
+                {
+                  kind: "choose",
+                  paths: [{ outcome: "drop it", items: [{ kind: "end", name: "Dropped by you" }] }],
+                },
+              ],
+            },
+          ],
+        },
+        action("Merge", "merge", { outcomes: ["merged", "out of date"], again: ["out of date"] }),
+      ],
+    },
   ],
 };
 

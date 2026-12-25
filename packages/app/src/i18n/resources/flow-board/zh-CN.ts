@@ -49,7 +49,8 @@ export const flowBoard: FlowBoardStrings = {
     useNewer: "使用版本 {{version}} 练习",
     newerTitle: "使用版本 {{version}} 练习？",
     newerMessage:
-      "匹配议题的计数将从 0 重新开始，因为与早期版本的匹配不能证明新版本的任何情况。进行中的议题不会参与比较。",
+      "达到 {{needed}} 个匹配议题的计数将从 0 重新开始，因为与早期版本的匹配不能证明新版本的任何情况。进行中的议题不会参与比较。",
+    changedMeanwhile: "在此期间，项目或流程发生了变化，因此未执行任何操作。请重新查看后再决定。",
     keepVersion: "保留版本 {{version}}",
     replaceTitle: "替换另一个流程？",
     replaceMessage:

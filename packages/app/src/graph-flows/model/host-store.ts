@@ -104,7 +104,7 @@ export function hostFlowStore(client: () => SavedGraphClient, device: DeviceDraf
       if (draft && newest && sameFlow(newest, draft.graph)) {
         return { newest, draft: { ...draft, basedOn: newest.version } };
       }
-      if (draft) return { newest, draft };
+      if (draft) return { newest, draft, unread: newest ? undefined : answer.versions.at(-1) };
       const { graph } = answered(answer);
       if (graph !== null) return { newest: flowOf(graph), draft: null };
       const starter = STARTER_FLOWS.find((flow) => flow.id === id);

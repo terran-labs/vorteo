@@ -52,7 +52,9 @@ export const flowBoard = {
     useNewer: "Practice with version {{version}}",
     newerTitle: "Practice with version {{version}}?",
     newerMessage:
-      "The count of matching issues starts again at 0, because matches with an earlier version prove nothing about a newer one. Issues under way are not compared.",
+      "The count toward {{needed}} matching issues starts again at 0, because matches with an earlier version prove nothing about a newer one. Issues under way are not compared.",
+    changedMeanwhile:
+      "This project or this flow was changed meanwhile, so nothing was done. Look again and decide.",
     keepVersion: "Keep version {{version}}",
     replaceTitle: "Replace the other flow?",
     replaceMessage:

@@ -52,7 +52,9 @@ export const flowBoard: FlowBoardStrings = {
     useNewer: "S'entraîner avec la version {{version}}",
     newerTitle: "S'entraîner avec la version {{version}} ?",
     newerMessage:
-      "Le décompte des tickets concordants repart de 0, car des concordances avec une version antérieure ne prouvent rien sur une version plus récente. Les tickets en cours ne sont pas comparés.",
+      "Le décompte vers {{needed}} tickets concordants repart de 0, car des concordances avec une version antérieure ne prouvent rien sur une version plus récente. Les tickets en cours ne sont pas comparés.",
+    changedMeanwhile:
+      "Le projet ou le flux a changé entre-temps, donc rien n'a été fait. Vérifiez et décidez à nouveau.",
     keepVersion: "Garder la version {{version}}",
     replaceTitle: "Remplacer l'autre flux ?",
     replaceMessage:
