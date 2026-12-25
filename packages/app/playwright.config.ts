@@ -33,6 +33,11 @@ const retiredUpstreamTests = [
   /context-window-meter\.spec\.ts.* the context window hover card shows the agent's usage \((light|dark)\)/,
   /context-window-meter\.spec\.ts.* context details support keyboard entry and dismiss when the viewport moves/,
   /context-window-meter\.spec\.ts.* Find remains available after dismissing context details/,
+  // The Context window card has since replaced the meter, so no hover opens these details.
+  /context-window-meter\.spec\.ts.* pointer hovering context details preserves composer focus/,
+  // Opening the details reads the shared usage cache on purpose: each forced read polled every
+  // Claude login's usage endpoint and ran into its rate limit (changed 2026-11-03).
+  /provider-usage-tooltip\.spec\.ts.* refreshes usage again each time the tooltip is shown/,
   // Its setup waits for "Select agent mode", but the composer shows the profile picker since
   // 471d7f22a. The file's other tests on that helper are already fixme'd for the same commit.
   /command-center-agent-controls\.spec\.ts.* keeps an action first when the action is the best match/,
