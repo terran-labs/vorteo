@@ -108,6 +108,9 @@ export const graphFlows: GraphFlowsWords = {
     outcomes: "結果: {{outcomes}}",
     again: "やり直す結果: {{outcomes}}",
   },
+  run: {
+    timesStarted: "開始回数: {{number}}",
+  },
   move: {
     up: "上へ移動",
     down: "下へ移動",

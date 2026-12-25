@@ -108,6 +108,9 @@ export const graphFlows = {
     outcomes: "Outcomes: {{outcomes}}",
     again: "Again on: {{outcomes}}",
   },
+  run: {
+    timesStarted: "Times started: {{number}}",
+  },
   move: {
     up: "Move up",
     down: "Move down",

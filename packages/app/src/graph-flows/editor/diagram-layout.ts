@@ -1,4 +1,4 @@
-import { ROOT_LIST, listAt, placeOf, type FlowPath } from "../model/draft";
+import { ROOT_LIST, listAt, type FlowPath } from "../model/draft";
 import type { GraphItem, SavedGraph } from "../model/engine";
 
 export const NODE = { width: 190, height: 54 };
@@ -13,6 +13,8 @@ export interface DiagramBox {
   key: string;
   /** What a press on it selects. */
   path: FlowPath;
+  /** Where it is in the run record's notation. In a run, an entry of a For each has its own. */
+  place: string;
   /** A step or an end; the small box of a Choose; the frame of another shape; a path's or side's name. */
   look: "node" | "pill" | "frame" | "label";
   item: GraphItem;
@@ -29,6 +31,8 @@ export interface DiagramLine {
   arrow: boolean;
   /** A line back to the top of a Repeat. */
   back: boolean;
+  /** The path, side or entry it belongs to: the innermost one around it. */
+  branch?: string;
 }
 
 export interface Diagram {
@@ -53,11 +57,7 @@ function shift(block: Block, dx: number, dy: number): Block {
   return {
     ...block,
     boxes: block.boxes.map((part) => Object.assign({}, part, { x: part.x + dx, y: part.y + dy })),
-    lines: block.lines.map((line) => ({
-      points: line.points.map(move),
-      arrow: line.arrow,
-      back: line.back,
-    })),
+    lines: block.lines.map((line) => Object.assign({}, line, { points: line.points.map(move) })),
     again: block.again.map(move),
     axis: block.axis + dx,
   };
@@ -67,10 +67,22 @@ function flowLine(points: DiagramLine["points"], arrow = false): DiagramLine {
   return { points, arrow, back: false };
 }
 
+function inBranch(lines: readonly DiagramLine[], branch: string): DiagramLine[] {
+  return lines.map((line) =>
+    line.branch === undefined ? Object.assign({}, line, { branch }) : line,
+  );
+}
+
+/** Where something is: the item in the flow, and its place, which in a run may be one of many. */
+interface At {
+  path: FlowPath;
+  place: string;
+}
+
 function box(
   look: DiagramBox["look"],
   item: GraphItem,
-  path: FlowPath,
+  { path, place }: At,
   size: { width: number; height: number },
 ): Block {
   const goesAgain = item.kind === "step" && item.again.length > 0;
@@ -78,7 +90,7 @@ function box(
     ...size,
     axis: size.width / 2,
     open: item.kind !== "end",
-    boxes: [{ key: `${look}:${placeOf(path)}`, path, look, item, x: 0, y: 0, ...size }],
+    boxes: [{ key: `${look}:${place}`, path, place, look, item, x: 0, y: 0, ...size }],
     lines: [],
     again: goesAgain ? [[size.width, size.height / 2]] : [],
   };
@@ -141,7 +153,7 @@ function fan(blocks: readonly Block[]): Block {
   for (const block of blocks) {
     const placed = shift(block, left, GAP.bend * 2);
     const x = placed.axis;
-    result.lines.push(
+    const own = [
       flowLine(
         [
           [axis, 0],
@@ -151,10 +163,10 @@ function fan(blocks: readonly Block[]): Block {
         ],
         true,
       ),
-    );
+    ];
     if (block.open) {
       const meet = bottom + GAP.bend;
-      result.lines.push(
+      own.push(
         flowLine([
           [x, GAP.bend * 2 + block.height],
           [x, meet],
@@ -164,7 +176,7 @@ function fan(blocks: readonly Block[]): Block {
       );
     }
     result.boxes.push(...placed.boxes);
-    result.lines.push(...placed.lines);
+    result.lines.push(...inBranch([...own, ...placed.lines], placed.boxes[0]?.place ?? ""));
     result.again = [...result.again, ...placed.again];
     left += block.width + GAP.across;
   }
@@ -201,7 +213,7 @@ function loopLines(
 }
 
 /** A shape as a frame with its heading at the top. A Repeat also draws its lines back up. */
-function frame(item: GraphItem, path: FlowPath, inner: Block): Block {
+function frame(item: GraphItem, at: At, inner: Block): Block {
   const loops = item.kind === "repeat";
   const width = Math.max(
     inner.width + FRAME.padding * 2 + (loops ? LOOP : 0),
@@ -211,7 +223,7 @@ function frame(item: GraphItem, path: FlowPath, inner: Block): Block {
   const top = FRAME.header + GAP.bend * 2;
   const placed = shift(inner, spare / 2, top);
   const height = top + inner.height + GAP.bend;
-  const outside = box("frame", item, path, { width, height });
+  const outside = box("frame", item, at, { width, height });
   const rail = width - FRAME.padding;
   const back = FRAME.header + GAP.bend / 2;
   const { axis } = placed;
@@ -244,47 +256,92 @@ function frame(item: GraphItem, path: FlowPath, inner: Block): Block {
   };
 }
 
-export function layoutFlow(graph: SavedGraph): Diagram {
-  const list = (path: FlowPath): Block[] =>
-    listAt(graph, path).map((item, index) => draw(item, [...path, index]));
+/** One entry of a For each in a run: its place there, and its name when the list is known. */
+export interface DiagramEntry {
+  place: string;
+  name?: string;
+}
 
-  const branch = (item: GraphItem, shape: FlowPath, path: FlowPath, name: string): Block => {
-    const label = box("label", item, shape, LABEL);
+export interface LayoutOptions {
+  /** How high a step and how wide a name on a line is, for a drawing that says more about them. */
+  stepHeight?: number;
+  labelWidth?: number;
+  /** The entries a run goes through, by the place of their For each. One left out is drawn once. */
+  entries?: ReadonlyMap<string, readonly DiagramEntry[]>;
+}
+
+export function layoutFlow(
+  graph: SavedGraph,
+  { stepHeight = NODE.height, labelWidth = LABEL.width, entries }: LayoutOptions = {},
+): Diagram {
+  const list = ({ path, place }: At): Block[] =>
+    listAt(graph, path).map((item, index) =>
+      draw(item, { path: [...path, index], place: place ? `${place}.${index}` : `${index}` }),
+    );
+
+  /** A path, side or entry: its name, then its items, which stand in the flow at `items`. */
+  const branch = (item: GraphItem, shape: At, own: At, name: string | undefined): Block => {
+    const label = box(
+      "label",
+      item,
+      { path: shape.path, place: own.place },
+      {
+        width: labelWidth,
+        height: LABEL.height,
+      },
+    );
     const named = {
       ...label,
       open: true,
       again: [],
-      boxes: label.boxes.map((entry) =>
-        Object.assign({}, entry, { key: `label:${placeOf(path)}`, name }),
-      ),
+      boxes: label.boxes.map((entry) => Object.assign({}, entry, { name })),
     };
-    return stack([named, ...list([...path, "items"])], GAP.bend * 2);
+    return stack([named, ...list(own)], GAP.bend * 2);
   };
 
-  const draw = (item: GraphItem, path: FlowPath): Block => {
+  const draw = (item: GraphItem, at: At): Block => {
+    const { path, place } = at;
     switch (item.kind) {
       case "step":
-        return box("node", item, path, NODE);
+        return box("node", item, at, { width: NODE.width, height: stepHeight });
       case "end":
-        return box("node", item, path, { width: PILL.width, height: PILL.height });
+        return box("node", item, at, { width: PILL.width, height: PILL.height });
       case "choose": {
-        const paths = item.paths.map((entry, index) =>
-          branch(item, path, [...path, "paths", index], entry.outcome),
+        const paths = item.paths.map(({ outcome }, index) =>
+          branch(
+            item,
+            at,
+            { path: [...path, "paths", index, "items"], place: `${place}.p:${index}` },
+            outcome,
+          ),
         );
-        return stack([box("pill", item, path, PILL), fan(paths)], 0);
+        return stack([box("pill", item, at, PILL), fan(paths)], 0);
       }
       case "together": {
-        const sides = item.sides.map((entry, index) =>
-          branch(item, path, [...path, "sides", index], entry.name),
+        const sides = item.sides.map(({ name }, index) =>
+          branch(
+            item,
+            at,
+            { path: [...path, "sides", index, "items"], place: `${place}.s:${index}` },
+            name,
+          ),
         );
-        return frame(item, path, fan(sides));
+        return frame(item, at, fan(sides));
       }
       case "repeat":
-      case "for-each":
-        return frame(item, path, stack(list([...path, "items"])));
+        return frame(item, at, stack(list({ path: [...path, "items"], place })));
+      case "for-each": {
+        const items = [...path, "items"];
+        const known = entries?.get(place);
+        if (!known) return frame(item, at, stack(list({ path: items, place })));
+        const each = known.map((entry) =>
+          branch(item, at, { path: items, place: entry.place }, entry.name),
+        );
+        return frame(item, at, each.length ? fan(each) : stack(each));
+      }
     }
   };
 
-  const { width, height, boxes, lines } = stack(list(ROOT_LIST));
+  const { width, height, boxes, lines } = stack(list({ path: ROOT_LIST, place: "" }));
   return { width, height, boxes, lines };
 }

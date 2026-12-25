@@ -1,21 +1,17 @@
-import { useCallback, useMemo } from "react";
-import { Text, View } from "react-native";
+import { useCallback, useMemo, useRef, type ReactNode } from "react";
+import { Text, View, type LayoutChangeEvent } from "react-native";
 import Svg, { Path } from "react-native-svg";
 import { useTranslation } from "react-i18next";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import type { AgentProfile } from "@/agent-profiles";
-import { StatusMark } from "@/components/status-mark";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { ScrollView } from "@/components/ui/scroll-view";
 import { hoverStyle } from "@/styles/hover";
 import type { Theme } from "@/styles/theme";
-import { placeOf, samePath, type FlowPath } from "../model/draft";
+import { samePath, type FlowPath } from "../model/draft";
 import type { SavedGraph } from "../model/engine";
 import { itemDetail, itemTitle } from "../words";
-import { layoutFlow, type DiagramBox, type DiagramLine } from "./diagram-layout";
-
-/** How far a run has come at one place. A place that is left out has not started. */
-export type PlaceState = "working" | "needs_input" | "done" | "stopped" | "failed";
+import { layoutFlow, type Diagram, type DiagramBox, type DiagramLine } from "./diagram-layout";
 
 export interface FlowDiagramProps {
   graph: SavedGraph;
@@ -26,14 +22,9 @@ export interface FlowDiagramProps {
   marked?: ReadonlyMap<string, string>;
   /** Places to mark as changed, such as by a proposal. */
   changed?: ReadonlySet<string>;
-  /** Where a run stands, by place. */
-  states?: ReadonlyMap<string, PlaceState>;
 }
 
-/**
- * A flow as a drawing: steps from top to bottom, the paths of a Choose and the sides of a
- * Together side by side, and a line back to the top for what a Repeat goes round again on.
- */
+/** A flow as the editor draws it: a press on something selects it. */
 export function FlowDiagram({
   graph,
   profiles,
@@ -41,36 +32,75 @@ export function FlowDiagram({
   onSelect,
   marked,
   changed,
-  states,
 }: FlowDiagramProps) {
   const diagram = useMemo(() => layoutFlow(graph), [graph]);
-  const size = useMemo(
-    () => ({ width: diagram.width, height: diagram.height }),
-    [diagram.height, diagram.width],
-  );
-  const frames = diagram.boxes.filter((box) => box.look === "frame");
-  const others = diagram.boxes.filter((box) => box.look !== "frame");
-  const drawBox = (box: DiagramBox) => {
-    const place = placeOf(box.path);
-    return (
+  const drawBox = useCallback(
+    (box: DiagramBox) => (
       <DiagramBoxView
         key={box.key}
         box={box}
         profiles={profiles}
         selected={samePath(selected, box.path)}
-        problem={marked?.get(place)}
-        changed={changed?.has(place) ?? false}
-        state={states?.get(place)}
+        problem={marked?.get(box.place)}
+        changed={changed?.has(box.place) ?? false}
         onSelect={onSelect}
       />
-    );
-  };
+    ),
+    [changed, marked, onSelect, profiles, selected],
+  );
+  return <DiagramCanvas diagram={diagram} drawBox={drawBox} testID="flow-diagram" />;
+}
+
+/**
+ * A flow as a drawing: steps from top to bottom, the paths of a Choose and the sides of a
+ * Together side by side, and a line back to the top for what a Repeat goes round again on.
+ * The caller draws each box.
+ */
+export function DiagramCanvas({
+  diagram,
+  drawBox,
+  isFaint,
+  openAt,
+  testID,
+}: {
+  diagram: Diagram;
+  drawBox: (box: DiagramBox) => ReactNode;
+  /** Whether the lines of this path, side or entry step back. */
+  isFaint?: (branch: string) => boolean;
+  /** The place to have in view at first, when the drawing is wider than its page. */
+  openAt?: string;
+  testID: string;
+}) {
+  const size = useMemo(
+    () => ({ width: diagram.width, height: diagram.height }),
+    [diagram.height, diagram.width],
+  );
+  const scroll = useRef<ScrollView>(null);
+  const opened = useRef(false);
+  const showFirst = useCallback(
+    ({ nativeEvent }: LayoutChangeEvent) => {
+      const box = diagram.boxes.find(({ place }) => place === openAt);
+      if (opened.current || !box) return;
+      opened.current = true;
+      const x = PADDING + box.x + (box.width - nativeEvent.layout.width) / 2;
+      if (x > 0) scroll.current?.scrollTo({ x, animated: false });
+    },
+    [diagram, openAt],
+  );
+  const frames = diagram.boxes.filter((box) => box.look === "frame");
+  const others = diagram.boxes.filter((box) => box.look !== "frame");
   return (
-    <ScrollView horizontal contentContainerStyle={scrollContent.content} testID="flow-diagram">
+    <ScrollView
+      ref={scroll}
+      horizontal
+      contentContainerStyle={scrollContent.content}
+      onLayout={showFirst}
+      testID={testID}
+    >
       <View style={size}>
         {frames.map(drawBox)}
-        <View style={styles.lines}>
-          <ThemedLines lines={diagram.lines} {...size} uniProps={lineColors} />
+        <View style={diagramStyles.lines}>
+          <ThemedLines lines={diagram.lines} isFaint={isFaint} {...size} uniProps={lineColors} />
         </View>
         {others.map(drawBox)}
       </View>
@@ -78,9 +108,10 @@ export function FlowDiagram({
   );
 }
 
+const PADDING = 16;
 // `contentContainerStyle` is not a style Unistyles follows, so it holds plain numbers only.
 const scrollContent = {
-  content: { flexGrow: 1, justifyContent: "center", padding: 16 } as const,
+  content: { flexGrow: 1, justifyContent: "center", padding: PADDING } as const,
 };
 
 const lineColors = (theme: Theme) => ({
@@ -90,12 +121,14 @@ const lineColors = (theme: Theme) => ({
 
 function Lines({
   lines,
+  isFaint,
   width,
   height,
   flowColor,
   backColor,
 }: {
   lines: readonly DiagramLine[];
+  isFaint?: (branch: string) => boolean;
   width: number;
   height: number;
   flowColor: string;
@@ -111,6 +144,7 @@ function Lines({
             d={d}
             stroke={line.back ? backColor : flowColor}
             strokeWidth={1.5}
+            opacity={line.branch !== undefined && isFaint?.(line.branch) ? FAINT : 1}
             strokeDasharray={line.back ? "5 4" : undefined}
             fill="none"
           />
@@ -122,6 +156,8 @@ function Lines({
 const ThemedLines = withUnistyles(Lines);
 
 const ARROW = 5;
+/** How much is left of what a run passed by. */
+export const FAINT = 0.4;
 
 /** The line, and an open arrowhead along its last stretch. */
 function lineShape({ points, arrow }: DiagramLine): string {
@@ -141,29 +177,26 @@ function lineShape({ points, arrow }: DiagramLine): string {
 const SELECTED = { selected: true };
 const NOT_SELECTED = { selected: false };
 
-/** The state words of the app's shared status mark. */
-const STATE_MARKS = {
-  working: "running",
-  needs_input: "needs_input",
-  done: "done",
-  stopped: "done",
-  failed: "failed",
-} as const;
-
 interface BoxProps {
   box: DiagramBox;
   profiles: readonly AgentProfile[] | null;
   selected: boolean;
   problem: string | undefined;
   changed: boolean;
-  state: PlaceState | undefined;
   onSelect: (path: FlowPath) => void;
+}
+
+export function useBoxPosition({ x, y, width, height }: DiagramBox) {
+  return useMemo(
+    () => ({ position: "absolute" as const, left: x, top: y, width, height }),
+    [height, width, x, y],
+  );
 }
 
 function DiagramBoxView(props: BoxProps) {
   const { t } = useTranslation();
-  const { box, problem, profiles, onSelect, selected, state } = props;
-  const { item, look, x, y, width, height, path } = box;
+  const { box, problem, profiles, onSelect, selected } = props;
+  const { item, look, path } = box;
   const press = useCallback(() => onSelect(path), [onSelect, path]);
   const title = look === "label" ? box.name || t("graphFlows.unnamed") : itemTitle(item, t);
   const says = look === "frame" || (look === "node" && item.kind === "step");
@@ -171,10 +204,7 @@ function DiagramBoxView(props: BoxProps) {
   const detail = says && problem ? problem : about;
   // A name on a line belongs to its shape, which says what is wrong with it.
   const spoken = [title, about, look === "label" ? "" : problem].filter(Boolean).join(", ");
-  const position = useMemo(
-    () => ({ position: "absolute" as const, left: x, top: y, width, height }),
-    [height, width, x, y],
-  );
+  const position = useBoxPosition(box);
   return (
     <PressHighlight
       accessibilityRole="button"
@@ -182,18 +212,15 @@ function DiagramBoxView(props: BoxProps) {
       accessibilityState={selected ? SELECTED : NOT_SELECTED}
       onPress={press}
       style={[position, ...boxStyles(props)]}
-      highlightStyle={styles.pressed}
+      highlightStyle={diagramStyles.pressed}
       testID={`flow-box-${box.key}`}
     >
-      {state && look === "node" ? (
-        <StatusMark state={STATE_MARKS[state]} surface="surface1" />
-      ) : null}
-      <View style={look === "frame" ? styles.frameWords : styles.words}>
+      <View style={look === "frame" ? diagramStyles.frameWords : diagramStyles.words}>
         <Text style={titleStyle(look)} numberOfLines={1}>
           {title}
         </Text>
         {detail ? (
-          <Text style={problem ? styles.problem : styles.detail} numberOfLines={1}>
+          <Text style={problem ? diagramStyles.problem : diagramStyles.detail} numberOfLines={1}>
             {detail}
           </Text>
         ) : null}
@@ -203,24 +230,25 @@ function DiagramBoxView(props: BoxProps) {
 }
 
 function titleStyle(look: DiagramBox["look"]) {
-  if (look === "label") return styles.labelText;
-  return look === "frame" ? styles.frameTitle : styles.title;
+  if (look === "label") return diagramStyles.labelText;
+  return look === "frame" ? diagramStyles.frameTitle : diagramStyles.title;
 }
 
 /** A name on a line stays quiet; every other box shows a change, a problem and the selection. */
 function boxStyles({ box, selected, problem, changed }: BoxProps) {
-  if (box.look === "label") return [styles.label];
+  if (box.look === "label") return [diagramStyles.label];
   return [
-    styles[box.look],
-    styles.hover,
-    box.item.kind === "end" && styles.end,
-    changed && styles.changed,
-    problem !== undefined && styles.marked,
-    selected && styles.selected,
+    diagramStyles[box.look],
+    diagramStyles.hover,
+    box.item.kind === "end" && diagramStyles.end,
+    changed && diagramStyles.changed,
+    problem !== undefined && diagramStyles.marked,
+    selected && diagramStyles.selected,
   ];
 }
 
-const styles = StyleSheet.create((theme) => ({
+/** Shared with a run, whose boxes say how it stands instead of what can be changed. */
+export const diagramStyles = StyleSheet.create((theme) => ({
   lines: { position: "absolute", left: 0, top: 0, pointerEvents: "none" },
   node: {
     flexDirection: "row",
