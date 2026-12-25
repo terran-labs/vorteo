@@ -1,12 +1,15 @@
 import { expect, it } from "vitest";
 
-import type { StepFinish, StepThread } from "../service.js";
+import type { StepFinish, StepFinishVerdict, StepThread } from "../service.js";
 import { stepLabels } from "./labels.js";
 import { createGraphRunTools } from "./tools.js";
 
 const labels = stepLabels("run-1", { place: "0", try: 1, attempt: 1 });
 
-function finishStepTool(finishes: [StepThread, StepFinish][]) {
+function finishStepTool(
+  finishes: [StepThread, StepFinish][],
+  verdict: StepFinishVerdict = { kind: "accepted" },
+) {
   function notUsed(): never {
     throw new Error("Not used here.");
   }
@@ -29,7 +32,7 @@ function finishStepTool(finishes: [StepThread, StepFinish][]) {
       stopRun: notUsed,
       async finishStep(thread, finish) {
         finishes.push([thread, finish]);
-        return { kind: "accepted" };
+        return verdict;
       },
     },
   });
@@ -55,4 +58,14 @@ it("finishes only the step the caller's own labels name", async () => {
       { outcome: "done", summary: "Built it", values: { files: ["a.ts"] }, commit: null },
     ],
   ]);
+});
+
+it("says which outcome stands when a step is finished again with another one", async () => {
+  const tool = finishStepTool([], { kind: "already", outcome: "approved" });
+  const repeated = await tool.handler({ outcome: "approved", summary: "Fine" }, {});
+  const changed = await tool.handler({ outcome: "changes", summary: "Not fine" }, {});
+  expect(repeated.structuredContent).toMatchObject({ status: "already recorded" });
+  expect(JSON.stringify(repeated.structuredContent)).not.toContain("not recorded");
+  expect(changed.structuredContent).toMatchObject({ status: "already recorded" });
+  expect(changed.structuredContent?.message).toContain('"changes" was not recorded');
 });

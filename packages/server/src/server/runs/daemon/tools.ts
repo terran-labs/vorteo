@@ -147,15 +147,20 @@ function compactRun(view: RunView): Record<string, unknown> {
   };
 }
 
-function finishReply(verdict: StepFinishVerdict): Record<string, unknown> {
+function finishReply(verdict: StepFinishVerdict, asked: string): Record<string, unknown> {
   switch (verdict.kind) {
     case "accepted":
       return { status: "accepted", message: "The step is finished. End your turn now." };
-    case "already":
+    case "already": {
+      const nothingNew =
+        verdict.outcome === asked
+          ? "Nothing changed."
+          : `That outcome stands, and "${asked}" was not recorded.`;
       return {
         status: "already recorded",
-        message: `This step already finished with "${verdict.outcome}". Nothing changed. End your turn now.`,
+        message: `This step already finished with "${verdict.outcome}". ${nothingNew} End your turn now.`,
       };
+    }
     case "refused":
       return { status: "refused", message: verdict.reason };
   }
@@ -286,7 +291,7 @@ export function createGraphRunTools({
           { agentId: caller.id, labels: caller.labels },
           { outcome, summary, values: parseValues(values), commit: commit ?? null },
         );
-        return result(finishReply(verdict));
+        return result(finishReply(verdict, outcome));
       },
     },
   ];
