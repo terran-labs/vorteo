@@ -181,6 +181,22 @@ export function questionAllowsOther(input: QuestionInput | undefined): boolean {
   return input.allowOther !== false;
 }
 
+/**
+ * Where a saved answer that the thread has not received yet is waiting. `state` and `reason` are
+ * open strings so a newer Host can add values; a client shows an unknown one as plain waiting.
+ * Known states: "next_turn" (delivered when the thread's turn ends or it next runs) and
+ * "not_running" (held). Known reasons for a hold: "queue_paused"; "delivery_failed" and
+ * "delivery_unconfirmed" (this answer or a message ahead of it needs the owner's Retry or Discard,
+ * though an unconfirmed one may still settle by itself); "usage_limit" (delivered when the limit
+ * allows); "turn_failed". `since` is when the answer was given, not when the hold began.
+ */
+export const QuestionAnswerDeliverySchema = z.object({
+  state: z.string().min(1).max(40),
+  since: z.string().datetime(),
+  reason: z.string().min(1).max(40).optional(),
+});
+export type QuestionAnswerDelivery = z.infer<typeof QuestionAnswerDeliverySchema>;
+
 export const AgentQuestionSchema = z.object({
   id: z.string().uuid(),
   question: z.string().min(1).max(500),
@@ -204,6 +220,9 @@ export const AgentQuestionSchema = z.object({
   answeredAt: z.string().datetime().optional(),
   answeredBy: z.string().optional(),
   answerDeliveredAt: z.string().datetime().optional(),
+  // COMPAT(agentQuestionDelivery): added December 2026; present in thread payloads only, on an
+  // answered question whose answer is in the thread's queue. Computed when sent, never stored.
+  answerDelivery: QuestionAnswerDeliverySchema.optional(),
   answerOptionIds: z.array(z.string()).max(12).optional(),
   answerNote: z.string().optional(),
   answerSource: QuestionAnswerSourceSchema.optional(),
@@ -216,6 +235,10 @@ export const AgentQuestionSchema = z.object({
   escalatedToOwnerAt: z.string().datetime().optional(),
   answeredByRole: QuestionAnswerRoleSchema.optional(),
   answeredByTitle: z.string().max(200).optional(),
+  // COMPAT(agentQuestionReopen): added December 2026; when the Host last reopened this question
+  // because its queued answer was deleted before delivery. A client holding that answer as saved
+  // uses it to tell the reopened question from an open copy read before the answer.
+  reopenedAt: z.string().datetime().optional(),
   // COMPAT(agentQuestionAnswerMedia): added December 2026; older clients ignore answerMedia.
   answerMedia: z.array(QuestionAnswerMediaSchema).max(QUESTION_ANSWER_MAX_ATTACHMENTS).optional(),
   // COMPAT(agentQuestionDefaultWake): added 2026-12-24; when the daemon saw defaultAppliesAfter

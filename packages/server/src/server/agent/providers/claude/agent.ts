@@ -3089,6 +3089,8 @@ class ClaudeContextUsageState {
 
 class ClaudeAgentSession implements AgentSession {
   readonly provider = "claude" as const;
+  /** Claude reports each message it starts or cancels, so an accepted steer can be confirmed. */
+  readonly reportsSteerSettlement = true;
   readonly capabilities = CLAUDE_CAPABILITIES;
 
   private readonly config: ClaudeAgentConfig;
@@ -3126,6 +3128,13 @@ class ClaudeAgentSession implements AgentSession {
    * let them escape the adapter boundary.
    */
   private readonly unstartedMessageUuids = new Set<string>();
+  /**
+   * Steers whose caller asked to hear what became of them, by SDK message UUID. The value is the
+   * caller's own message ID, the only name that leaves the adapter.
+   */
+  private readonly settlementClientIds = new Map<string, string>();
+  /** Set while a close asks Claude to give back the messages it has not read. */
+  private takingBackUnread = false;
   /** Human steers whose text has not reached Claude yet and therefore supersede blocking cards. */
   private readonly permissionClearingSteerUuids = new Set<string>();
   private claudeSessionId: string | null;
@@ -3528,7 +3537,16 @@ class ClaudeAgentSession implements AgentSession {
       return { status: "unavailable" };
     }
     this.enqueueSteer(input, message, options.clearPendingPermissions === true);
+    this.rememberSettlementRequest(message.uuid, options);
     return { status: "accepted", ...(message.uuid ? { providerMessageId: message.uuid } : {}) };
+  }
+
+  private rememberSettlementRequest(
+    uuid: string | undefined,
+    options: SteerActiveTurnOptions,
+  ): void {
+    if (uuid && options.reportSettlement && options.clientMessageId)
+      this.settlementClientIds.set(uuid, options.clientMessageId);
   }
 
   private enqueueSteer(
@@ -4006,6 +4024,7 @@ class ClaudeAgentSession implements AgentSession {
     // Close admission and capture exact ownership before the query pump or SDK
     // callbacks can detach these handles during asynchronous cleanup.
     this.closed = true;
+    this.takingBackUnread = runtime.query !== null && this.unstartedMessageUuids.size > 0;
     this.closePromise = Promise.resolve().then(() => this.closeSession(runtime));
     return this.closePromise;
   }
@@ -4027,6 +4046,15 @@ class ClaudeAgentSession implements AgentSession {
     this.closed = true;
     // Nothing below may end the CLI while its account is mid-renewal.
     await this.waitForRenewalBeforeStop();
+    // Take back messages Claude has not read while it can still answer and the sender still
+    // listens, so a queued answer returns to its queue instead of becoming unconfirmed.
+    if (runtime.query)
+      await this.awaitWithTimeout(
+        this.withdrawUnstartedMessages(runtime.query),
+        "close withdraw unread messages",
+        1_000,
+      );
+    this.takingBackUnread = false;
     // Observe native failure immediately, even when history never settles. History
     // still gates replay-state cleanup, so close can remain pending after child exit.
     await Promise.all([
@@ -4553,6 +4581,7 @@ class ClaudeAgentSession implements AgentSession {
     this.query = null;
     this.reviewHandshake = null;
     this.input = null;
+    this.forgetUnsettledSteers();
     this.queryPumpPromise = null;
     this.queryRestartNeeded = false;
     // Ending the input retires the process on purpose. Detach first so its
@@ -5628,6 +5657,7 @@ class ClaudeAgentSession implements AgentSession {
     // failing against a dead transport forever.
     this.query = null;
     this.input = null;
+    this.forgetUnsettledSteers();
     this.dispatchEvents([
       this.buildTurnFailedEvent(
         `Claude stopped unexpectedly (${signal ? `signal ${signal}` : `exit code ${code ?? "unknown"}`}). Any background shells, monitors or other work it had running were terminated with it.`,
@@ -5730,19 +5760,25 @@ class ClaudeAgentSession implements AgentSession {
       );
     };
     // Leaving the pump makes the SDK end the CLI, so a closed or retired query waits here too.
-    const leavePump = async (): Promise<true> => {
+    const leavePump = async (message: SDKMessage): Promise<boolean> => {
+      // A close still waiting for Claude's answer about unread messages needs the connection, and
+      // Claude's own report of what became of them may arrive first.
+      if (this.takingBackUnread && this.query === activeQuery) {
+        this.forgetStartedMessage(message);
+        return false;
+      }
       await this.waitForRenewalBeforeStop();
       return true;
     };
     const handlePumpedMessage = async (message: SDKMessage): Promise<boolean> => {
-      if (!this.ownsQuery(activeQuery)) return leavePump();
+      if (!this.ownsQuery(activeQuery)) return leavePump(message);
       this.processingSdkMessages++;
       try {
         this.runtimeSafety.observe(message);
         logRawMessage(message);
         consecutiveInterruptAbortRecoveries = 0;
         if (await this.handleMissingResumedConversation(message, activeQuery)) return true;
-        if (!this.ownsQuery(activeQuery)) return leavePump();
+        if (!this.ownsQuery(activeQuery)) return leavePump(message);
         await this.routeSdkMessageFromPump(message);
         return false;
       } finally {
@@ -5791,6 +5827,7 @@ class ClaudeAgentSession implements AgentSession {
       if (this.query === activeQuery) {
         this.query = null;
         this.input = null;
+        this.forgetUnsettledSteers();
       }
     }
   }
@@ -6030,6 +6067,7 @@ class ClaudeAgentSession implements AgentSession {
     if (this.query === activeQuery) {
       this.query = null;
       this.input = null;
+      this.forgetUnsettledSteers();
     }
     this.persistence = null;
     this.persistedHistory = [];
@@ -6106,7 +6144,10 @@ class ClaudeAgentSession implements AgentSession {
     let withdrewAll = true;
     for (const uuid of uuids) {
       try {
-        if (!(await cancelAsyncMessage.call(query, uuid))) withdrewAll = false;
+        // A message Claude would not give back was already dequeued; its own lifecycle frame
+        // says what became of it.
+        if (await cancelAsyncMessage.call(query, uuid)) this.settleSteer(uuid, "withdrawn");
+        else withdrewAll = false;
       } catch (error) {
         withdrewAll = false;
         this.logger.warn({ err: error }, "Failed to withdraw a queued Claude message");
@@ -6210,6 +6251,28 @@ class ClaudeAgentSession implements AgentSession {
     if (!lifecycle || lifecycle.state === "queued") return;
     this.unstartedMessageUuids.delete(lifecycle.commandUuid);
     this.permissionClearingSteerUuids.delete(lifecycle.commandUuid);
+    // "completed" without an earlier "started" still means Claude took the message.
+    this.settleSteer(
+      lifecycle.commandUuid,
+      lifecycle.state === "cancelled" ? "withdrawn" : "started",
+    );
+  }
+
+  /**
+   * The CLI that held these steers is gone, so no report can come and nothing is left to
+   * withdraw. Only steers: a new turn may already have added its own prompt.
+   */
+  private forgetUnsettledSteers(): void {
+    for (const uuid of this.settlementClientIds.keys()) this.unstartedMessageUuids.delete(uuid);
+    this.settlementClientIds.clear();
+  }
+
+  /** Tell the caller that asked what became of its steer, once. */
+  private settleSteer(uuid: string, outcome: "started" | "withdrawn"): void {
+    const clientMessageId = this.settlementClientIds.get(uuid);
+    if (!clientMessageId) return;
+    this.settlementClientIds.delete(uuid);
+    this.pushEvent({ type: "steer_settled", provider: "claude", clientMessageId, outcome });
   }
 
   private appendTaskStateEvent(message: SDKMessage, events: AgentStreamEvent[]): void {

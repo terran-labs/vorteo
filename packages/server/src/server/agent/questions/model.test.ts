@@ -11,6 +11,7 @@ import {
   answerMessage,
   answerQuestion,
   dueDefaultNotice,
+  reopenUndeliveredAnswer,
   escalateQuestion,
   markAnswerDelivered,
   markDefaultNotice,
@@ -239,6 +240,12 @@ test("the default needs at least fifteen minutes and an update can clear it", ()
   // A question that reached the owner late still leaves the owner the shortest window.
   const promotedLate = { ...questions[0]!, escalatedToOwnerAt: later };
   expect(dueDefaultNotice(promotedLate, Date.parse(later))).toBeNull();
+  // So does one that reopens, after its default passed, because its queued answer was deleted.
+  const answered = { ...questions[0]!, status: "answered" as const, answeredAt: soon };
+  const [reopened] = reopenUndeliveredAnswer([answered], id, soon, later)!;
+  expect(reopened).toMatchObject({ status: "open", reopenedAt: soon });
+  expect(dueDefaultNotice(reopened!, Date.parse(later))).toBeNull();
+  expect(dueDefaultNotice(reopened!, Date.parse(later) + 15 * 60_000)).not.toBeNull();
   expect(
     QuestionMutationSchema.safeParse({ operation: "update", id, defaultAppliesAfter: null })
       .success,

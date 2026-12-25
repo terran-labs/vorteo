@@ -670,6 +670,12 @@ export class RestartInterruptionError extends Error {
   }
 }
 
+export type SteerSettledListener = (
+  agentId: string,
+  clientMessageId: string,
+  outcome: "started" | "withdrawn",
+) => void;
+
 /** The steer was refused before the provider could hold the message. */
 export class SteerNotAdmittedError extends Error {
   constructor() {
@@ -3447,6 +3453,7 @@ export class AgentManager {
   private ownerCommandRecords: OwnerCommandRecords | null = null;
   private onAgentArchived?: AgentArchivedCallback;
   private onWorkspaceStateMayHaveChanged?: (params: { cwd: string }) => void;
+  private readonly steerSettledListeners = new Set<SteerSettledListener>();
   private messageQueueControl:
     | (Pick<
         MessageQueueService,
@@ -3465,6 +3472,9 @@ export class AgentManager {
             | "queueQuestionAnswer"
             | "queueOwnerMessage"
             | "onMessageAccepted"
+            | "onAnswerRemoved"
+            | "removedAnswer"
+            | "clearRemovedAnswer"
             | "captureRestartContinuation"
             | "releaseRestartContinuation"
             | "wakeRestartContinuation"
@@ -3476,10 +3486,12 @@ export class AgentManager {
             | "queueUsageLimitContinuation"
             | "read"
             | "hasPendingItems"
+            | "steerSettled"
           >
         >)
     | null = null;
   private messageQueueAcceptedSubscription: (() => void) | null = null;
+  private messageQueueRemovedSubscription: (() => void) | null = null;
   /**
    * The Previews gallery service. It lives here only so agent tools and client sessions,
    * which already hold the manager, reach it without another constructor parameter.
@@ -3918,6 +3930,9 @@ export class AgentManager {
           | "queueQuestionAnswer"
           | "queueOwnerMessage"
           | "onMessageAccepted"
+          | "onAnswerRemoved"
+          | "removedAnswer"
+          | "clearRemovedAnswer"
           | "captureRestartContinuation"
           | "releaseRestartContinuation"
           | "wakeRestartContinuation"
@@ -3928,11 +3943,22 @@ export class AgentManager {
           | "queueUsageLimitContinuation"
           | "read"
           | "hasPendingItems"
+          | "steerSettled"
         >
       >,
   ): void {
     this.messageQueueAcceptedSubscription?.();
     this.messageQueueControl = control;
+    this.messageQueueRemovedSubscription?.();
+    this.messageQueueRemovedSubscription =
+      control.onAnswerRemoved?.((agentId, questionId) => {
+        void this.reopenRemovedAnswer(agentId, questionId).catch((error: unknown) => {
+          this.logger.warn(
+            { err: error, agentId, questionId },
+            "Question was not reopened after its queued answer was deleted",
+          );
+        });
+      }) ?? null;
     this.messageQueueAcceptedSubscription =
       control.onMessageAccepted?.((agentId, item) => {
         const questionId = answeredQuestionId(item.id);
@@ -13898,6 +13924,50 @@ export class AgentManager {
     }
   }
 
+  /**
+   * A queued answer the owner deleted before delivery reopens its question, so it can be
+   * answered again; the deleted answer is never sent. True when the removal still stands,
+   * false when there was none or the question has since been answered again. A lead launch or
+   * graph run question stays answered, because its answer already took effect, and so does
+   * a question on an archived thread.
+   */
+  private async reopenRemovedAnswer(agentId: string, questionId: string): Promise<boolean> {
+    const queue = this.messageQueueControl;
+    if (!queue?.removedAnswer || !queue.clearRemovedAnswer) return false;
+    const removed = await queue.removedAnswer(agentId, questionId);
+    if (!removed) return false;
+    const registry = this.requireRegistry();
+    const stored = (await this.readQuestions(agentId)).find((item) => item.id === questionId);
+    if (isRunQuestion(stored) || (await registry.readLeadLaunch(agentId, questionId))) return true;
+    // An archived thread is left as it is: nothing reopens and nothing is queued for it.
+    if ((await registry.get(agentId))?.archivedAt) return true;
+    const reopened = await registry.reopenUndeliveredAnswer(agentId, questionId, removed.removedAt);
+    await queue.clearRemovedAnswer(agentId, questionId);
+    if (!reopened) return false;
+    await this.syncQuestionState(agentId, reopened);
+    this.onQuestionChanged?.(agentId, questionId);
+    this.logger.info(
+      { agentId, questionId },
+      "Question reopened: its queued answer was deleted before delivery",
+    );
+    return true;
+  }
+
+  /** The question's list when its answer needs no queueing: already accepted, or deleted. */
+  private async answerSettledWithoutQueueing(
+    agentId: string,
+    questionId: string,
+  ): Promise<import("@getpaseo/protocol/agent-questions").AgentQuestion[] | null> {
+    const messageId = answerMessageId(questionId);
+    const accepted = await this.messageQueueControl?.acceptedHistory(agentId);
+    // An acceptance committed before a crash cut off its record needs only the record.
+    if (accepted?.some((entry) => entry.item.id === messageId))
+      return this.recordAnswerReceived(agentId, questionId);
+    // The owner deleted this answer from the queue: never queue it again by itself.
+    if (await this.reopenRemovedAnswer(agentId, questionId)) return this.readQuestions(agentId);
+    return null;
+  }
+
   /** Queue acceptance, including after recovery, records receipt through onMessageAccepted. */
   private async deliverAnswer(
     agentId: string,
@@ -13909,9 +13979,8 @@ export class AgentManager {
     const enqueueAnswer = queue.queueQuestionAnswer.bind(queue);
     const messageId = answerMessageId(question.id);
     const fromOwnerApp = this.ownerAppTurn.getStore()?.agentId === agentId;
-    // An acceptance committed before a crash cut off its record needs only the record.
-    if ((await queue.acceptedHistory(agentId)).some((entry) => entry.item.id === messageId))
-      return this.recordAnswerReceived(agentId, question.id);
+    const settled = await this.answerSettledWithoutQueueing(agentId, question.id);
+    if (settled) return settled;
     const launch = await this.requireRegistry().readLeadLaunch(agentId, question.id);
     const outcome = leadLaunchOutcomeText(launch ?? undefined);
     // An expired request was closed by the daemon, not answered by the owner.
@@ -13947,13 +14016,43 @@ export class AgentManager {
     const hooks = fromOwnerApp
       ? { afterCommit: () => this.noteOwnerQueuedMessage(agentId, messageId) }
       : undefined;
-    await this.ownerAppTurn.exit(() =>
-      enqueueAnswer(agentId, question.id, message, { ...hooks, attachments: queueAttachments }),
+    await this.enqueueUnlessWithdrawn(agentId, question, (beforeCommit) =>
+      this.ownerAppTurn.exit(() =>
+        enqueueAnswer(agentId, question.id, message, {
+          ...hooks,
+          beforeCommit,
+          attachments: queueAttachments,
+        }),
+      ),
     );
     // A closed thread is not loaded; its saved record holds the answer just queued.
     const live = this.agents.get(agentId);
     if (live) return structuredClone(live.questions ?? []);
     return structuredClone((await this.requireRegistry().get(agentId))?.questions ?? []);
+  }
+
+  /**
+   * The owner may delete an answer, and its question reopen, while the answer is still being
+   * prepared for the queue. The check runs inside the queue's lane, so it only reads what is
+   * already saved and never waits for a question change in progress.
+   */
+  private async enqueueUnlessWithdrawn(
+    agentId: string,
+    answered: import("@getpaseo/protocol/agent-questions").AgentQuestion,
+    enqueue: (beforeCommit: () => Promise<void>) => Promise<void>,
+  ): Promise<void> {
+    let withdrawn = false;
+    try {
+      await enqueue(async () => {
+        const record = await this.registry?.get(agentId);
+        const saved = record?.questions?.find((item) => item.id === answered.id);
+        if (!saved) return;
+        withdrawn = saved.status !== "answered" || saved.answeredAt !== answered.answeredAt;
+        if (withdrawn) throw new QuestionError("conflict", "This answer was withdrawn.");
+      });
+    } catch (error) {
+      if (!withdrawn) throw error;
+    }
   }
 
   /** Mark the answer delivered and journal it once the agent has actually received it. */
@@ -13977,7 +14076,8 @@ export class AgentManager {
         { agentId, questionId, waitedMs: Date.now() - Date.parse(question.answeredAt) },
         "Open question answer delivered",
       );
-    if (!question) return structuredClone(questions);
+    // An open question has no answer to record; its entry ID belongs to the answer still to come.
+    if (!question || question.status === "open") return structuredClone(questions);
     try {
       await registry.appendJournal(agentId, {
         entryId: answerJournalEntryId(question.id),
@@ -15333,6 +15433,79 @@ export class AgentManager {
       status: "replaced",
       iterator: await this.replaceForegroundTurn(agent, prompt, stripSteerOptions(options)),
     };
+  }
+
+  /**
+   * Whether a queued answer may be handed to this thread's running turn. Only a session that
+   * reports what became of a steered message qualifies: its acknowledgement alone proves nothing.
+   */
+  canJoinQueuedAnswer(agentId: string): boolean {
+    const session = this.getAgent(agentId)?.session;
+    return (
+      session?.steerActiveTurn !== undefined &&
+      session.reportsSteerSettlement === true &&
+      session.ambiguousSteerAcknowledgement !== true &&
+      !this.isRestartDraining() &&
+      this.hasInFlightRun(agentId)
+    );
+  }
+
+  /**
+   * Hands a queued answer to the running turn without ending or replacing it. Null means the
+   * provider was never given the message, so the queue may release its claim; a throw means it
+   * may hold it. A result is a hand-over, not delivery: the session's `steer_settled` event
+   * says whether the model started the message or the provider gave it back.
+   */
+  async joinQueuedAnswer(
+    agentId: string,
+    prompt: AgentPromptInput,
+    item: QueueItem,
+    clientMessageId: string,
+    stillAllowed: () => boolean,
+  ): Promise<{ turnId: string } | null> {
+    if (!this.canJoinQueuedAnswer(agentId)) return null;
+    const agent = this.requireSessionAgent(agentId);
+    const turnId = agent.activeForegroundTurnId ?? agent.activeTurnId;
+    if (!turnId) return null;
+    const options = { clientMessageId, queuedMessage: item };
+    let handed = false;
+    try {
+      // Everything ordinary delivery would refuse is refused here, before the provider is asked.
+      this.assertQuotaNotPaused(agentId);
+      this.assertHeldTurnAllowed(agentId, options, "check");
+      agent.session.assertPromptFits?.(prompt, options);
+      const admission = await this.runSteerAdmission(agent, turnId, async () => {
+        // A pause, a restart hold or a Stop can begin while the admission waited its turn.
+        if (!stillAllowed() || this.isRestartDraining()) return { status: "unavailable" as const };
+        const handOff = this.handOff(agentId, prompt, options);
+        handed = true;
+        const result = await agent.session.steerActiveTurn!(handOff.prompt, {
+          ...handOff.options,
+          expectedTurnId: turnId,
+          reportSettlement: true,
+        });
+        if (result.status !== "accepted") {
+          handOff.declined();
+          return result;
+        }
+        handOff.accepted();
+        await this.recordAcceptedSteer(
+          agent,
+          prompt,
+          clientMessageId,
+          turnId,
+          result.providerMessageId,
+          undefined,
+          undefined,
+          handOff.delivered,
+        );
+        return result;
+      });
+      return admission.status === "accepted" ? { turnId } : null;
+    } catch (error) {
+      if (!handed) return null;
+      throw error;
+    }
   }
 
   private assertSteerAdmissionOwnsTurn(agent: ActiveManagedAgent, expectedTurnId: string): void {
@@ -17119,7 +17292,47 @@ export class AgentManager {
     return this.providerSubagents.apply(agent.id, provider, event);
   }
 
+  /**
+   * Observe what became of a steered message whose sender asked for a `steer_settled` report.
+   * Listeners are called as soon as the session reports it, ahead of the turn's own events.
+   */
+  onSteerSettled(listener: SteerSettledListener): () => void {
+    this.steerSettledListeners.add(listener);
+    return () => this.steerSettledListeners.delete(listener);
+  }
+
+  private notifySteerSettled(
+    agentId: string,
+    event: Extract<AgentStreamEvent, { type: "steer_settled" }>,
+  ): void {
+    const saved = this.messageQueueControl?.steerSettled?.(
+      agentId,
+      event.clientMessageId,
+      event.outcome,
+    );
+    // Tracked so a shutdown waits for a returned answer to be saved as queued again.
+    if (saved)
+      this.trackBackgroundTask(
+        saved.catch((error: unknown) => {
+          this.logger.warn({ err: error, agentId }, "A steer settlement was not saved");
+        }),
+      );
+    for (const listener of this.steerSettledListeners) {
+      try {
+        listener(agentId, event.clientMessageId, event.outcome);
+      } catch (error) {
+        this.logger.warn({ err: error, agentId }, "A steer settlement listener failed");
+      }
+    }
+  }
+
   private enqueueSessionEvent(agentId: string, event: AgentStreamEvent): void {
+    // Not held behind a steer admission or a starting turn: the sender must hear this even when
+    // the turn it belongs to has already been finalized, as after Stop.
+    if (event.type === "steer_settled") {
+      this.notifySteerSettled(agentId, event);
+      return;
+    }
     const privateAcceptance = this.isPrivateFactoryAcceptance(agentId);
     this.logger.trace(
       {

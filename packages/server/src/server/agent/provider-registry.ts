@@ -651,6 +651,9 @@ export function wrapSessionProvider(provider: AgentProvider, inner: AgentSession
     get ambiguousSteerAcknowledgement() {
       return inner.ambiguousSteerAcknowledgement;
     },
+    get reportsSteerSettlement() {
+      return inner.reportsSteerSettlement;
+    },
     closeIfIdle: inner.closeIfIdle?.bind(inner),
     isDurablyHosted: inner.isDurablyHosted?.bind(inner),
     get hostedStatus() {

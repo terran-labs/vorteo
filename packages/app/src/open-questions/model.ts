@@ -208,9 +208,11 @@ export function supervisorAnswerLabel(
 export function answeredMetaText(
   question: Pick<
     AgentQuestion,
-    "answeredBy" | "answeredByRole" | "answeredByTitle" | "answerDeliveredAt"
+    "answeredBy" | "answeredByRole" | "answeredByTitle" | "answerDeliveredAt" | "answerDelivery"
   >,
   relativeTime: string,
+  /** The Host advertises agentQuestionDelivery, so it marks every answer still queued. */
+  marksWaitingAnswers: boolean,
 ): string {
   const when = `Answered ${relativeTime}`;
   const supervisor = supervisorAnswerLabel(question);
@@ -222,7 +224,10 @@ export function answeredMetaText(
     answered = source ? `${when} from ${source}` : when;
   }
   // Delivery is recorded when the thread receives the answer, not when it is saved.
-  return question.answerDeliveredAt ? answered : `${answered}. Queued for the thread`;
+  // COMPAT(agentQuestionDelivery): added December 2026; older Hosts mark only a delivered answer.
+  const waiting =
+    !question.answerDeliveredAt && (!marksWaitingAnswers || question.answerDelivery !== undefined);
+  return waiting ? `${answered}. Queued for the thread` : answered;
 }
 
 /** Single-line summary used by collapsed inline answered-question rows. */

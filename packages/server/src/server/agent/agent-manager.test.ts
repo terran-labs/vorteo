@@ -718,6 +718,28 @@ class SteeringTestSession extends TestAgentSession {
   }
 }
 
+/** A session that, like Claude, says whether the model started each steered message. */
+class ReportingSteerSession extends SteeringTestSession {
+  reportsSteerSettlement = true;
+  ambiguousSteerAcknowledgement = false;
+  private reported: string[] = [];
+
+  override async steerActiveTurn(
+    prompt: AgentPromptInput,
+    options: import("./agent-sdk-types.js").SteerActiveTurnOptions,
+  ): Promise<import("./agent-sdk-types.js").SteerResult> {
+    if (options.reportSettlement && options.clientMessageId)
+      this.reported.push(options.clientMessageId);
+    return super.steerActiveTurn(prompt, options);
+  }
+
+  settleLastSteer(outcome: "started" | "withdrawn"): void {
+    const clientMessageId = this.reported.at(-1);
+    if (!clientMessageId) throw new Error("No steer asked for a report");
+    this.pushEvent({ type: "steer_settled", provider: this.provider, clientMessageId, outcome });
+  }
+}
+
 class UnsupportedSteeringSession extends TestAgentSession {
   interruptCount = 0;
   startCount = 0;
@@ -23562,6 +23584,85 @@ test("an answer saved before a failed delivery is delivered once when its thread
   }
 });
 
+test("deleting a queued answer reopens its question and never sends the deleted answer", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "question-answer-deleted-"));
+  const queuePath = join(workdir, "queue");
+  const manager = new AgentManager({
+    clients: { codex: new TestAgentClient() },
+    registry: new AgentStorage(join(workdir, "agents"), logger),
+    logger,
+  });
+  const queue = new MessageQueueService(
+    new MessageQueueStore(queuePath),
+    new QueueAttachmentStore(queuePath),
+  );
+  manager.setMessageQueueControl(queue);
+  let agentId: string | undefined;
+  try {
+    const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    agentId = agent.id;
+    const questionId = randomUUID();
+    await manager.mutateQuestions(agent.id, {
+      operation: "ask",
+      id: questionId,
+      question: "Ship the beta tonight?",
+      why: "Release notes wait for this decision.",
+      recommendedDefault: "Ship tomorrow",
+    });
+    const answer = (text: string) =>
+      manager.answerQuestion(agent.id, {
+        questionId,
+        answer: text,
+        answeredBy: "mobile:owner-app",
+      });
+    const queued = async () => (await queue.read(agent.id)).items.map((item) => item.text);
+    // Delivery is not started, so the answer stays queued for the owner to delete.
+    await answer("Ship tonight");
+    // The delete and the reopen both finish while a recovery pass is about to queue the answer.
+    const enqueue = queue.queueQuestionAnswer.bind(queue);
+    let passes = 0;
+    queue.queueQuestionAnswer = async (...args) => {
+      passes += 1;
+      const [item] = (await queue.read(agent.id)).items;
+      await queue.mutate(agent.id, {
+        kind: "delete",
+        operationId: randomUUID(),
+        messageId: item!.id,
+        expectedRevision: item!.revision,
+      });
+      await expect.poll(() => queue.removedAnswer(agent.id, questionId)).toBeNull();
+      await enqueue(...args);
+    };
+    await manager.deliverSavedAnswers();
+    queue.queueQuestionAnswer = enqueue;
+    expect(passes).toBe(1);
+    expect((await manager.readQuestions(agent.id))[0]?.status).toBe("open");
+    expect(await queued()).toEqual([]);
+    const reopenedQuestion = (await manager.readQuestions(agent.id))[0];
+    expect(reopenedQuestion?.answer).toBeUndefined();
+    expect(reopenedQuestion?.answeredAt).toBeUndefined();
+    // The mark that lets the app that sent the answer show the question as open again.
+    expect(reopenedQuestion?.reopenedAt).toBeDefined();
+    // Recovery passes find nothing to send: the deleted answer is gone for good.
+    await manager.deliverSavedAnswers();
+    expect(await queued()).toEqual([]);
+    // The owner can answer again, and only the new answer is queued.
+    await answer("Ship tomorrow");
+    expect(await queued()).toEqual([expect.stringContaining("Ship tomorrow")]);
+    expect((await manager.readQuestions(agent.id))[0]).toMatchObject({
+      status: "answered",
+      answer: "Ship tomorrow",
+    });
+  } finally {
+    queue.close();
+    if (agentId) await manager.closeAgent(agentId);
+    await manager.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
 test("a postponed question reaches clients without loading its thread and survives a restart", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "question-postpone-"));
   const storagePath = join(workdir, "agents");
@@ -23922,6 +24023,96 @@ test("a busy thread waits for its turn and queue resume before receiving answers
     expect((await queue.read(agent.id)).items.map((item) => item.id)).toEqual([
       `question-answer-${second.questionId}`,
     ]);
+    await queue.pause(agent.id);
+  } finally {
+    queue.close();
+    await manager.closeAgent(agent.id);
+    await manager.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test("an answer joins a running turn only on a session that reports whether the model read it", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "question-join-"));
+  const session = new ReportingSteerSession({ provider: "codex", cwd: workdir });
+  const client = new (class extends TestAgentClient {
+    override async createSession(): Promise<AgentSession> {
+      return session;
+    }
+  })();
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const manager = new AgentManager({ clients: { codex: client }, registry: storage, logger });
+  const queuePath = join(workdir, "queue");
+  const attachments = new QueueAttachmentStore(queuePath);
+  const queue = new MessageQueueService(new MessageQueueStore(queuePath), attachments);
+  manager.setMessageQueueControl(queue);
+  const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    workspaceId: undefined,
+  });
+  try {
+    const ask = async (question: string) => {
+      const id = randomUUID();
+      await manager.mutateQuestions(agent.id, {
+        operation: "ask",
+        id,
+        question,
+        why: "Release notes wait for this decision.",
+        recommendedDefault: "Ship tomorrow",
+      });
+      return { questionId: id, answer: "Ship tomorrow", answeredBy: "mobile:owner-app" };
+    };
+    const statuses = async () =>
+      (await queue.read(agent.id)).items.map((item) => item.delivery.status);
+    const deliveredAt = async (index: number) =>
+      (await manager.readQuestions(agent.id))[index]?.answerDeliveredAt;
+    const first = await ask("Ship the beta tonight?");
+    const second = await ask("Ship the stable tonight?");
+    const run = drainAsyncGenerator(manager.streamAgent(agent.id, "long work"));
+    await manager.waitForAgentRunStart(agent.id);
+    await queue.startDelivery(
+      createAgentQueueDelivery({
+        attachments,
+        agentManager: manager,
+        agentStorage: storage,
+        logger,
+      }),
+    );
+    // An acknowledgement that cannot prove delivery never qualifies, whatever else it reports.
+    session.ambiguousSteerAcknowledgement = true;
+    expect(manager.canJoinQueuedAnswer(agent.id)).toBe(false);
+    session.ambiguousSteerAcknowledgement = false;
+    expect(manager.canJoinQueuedAnswer(agent.id)).toBe(true);
+
+    // Handed to the running turn without interrupting it, and not yet counted as delivered.
+    await manager.answerQuestion(agent.id, first);
+    await expect.poll(() => session.steerCount).toBe(1);
+    await expect.poll(statuses).toEqual(["dispatching"]);
+    expect(session.interruptCount).toBe(0);
+    expect(await deliveredAt(0)).toBeUndefined();
+
+    // The provider takes it back unread, as on Stop: the answer is queued again, not lost.
+    session.settleLastSteer("withdrawn");
+    await expect.poll(statuses).toEqual(["queued"]);
+    expect(await deliveredAt(0)).toBeUndefined();
+
+    // It then goes out the ordinary way, once, as the next turn.
+    session.pushEvent({ type: "turn_completed", provider: "codex", turnId: "active-turn-1" });
+    await run;
+    await expect.poll(() => deliveredAt(0), { timeout: 10_000 }).toBeDefined();
+    expect(session.startCount).toBe(2);
+    expect(session.steerCount).toBe(1);
+
+    // During that turn the second answer is handed over, and is delivered when the model
+    // starts it.
+    await expect.poll(() => manager.canJoinQueuedAnswer(agent.id)).toBe(true);
+    await manager.answerQuestion(agent.id, second);
+    await expect.poll(() => session.steerCount).toBe(2);
+    expect(await deliveredAt(1)).toBeUndefined();
+    session.settleLastSteer("started");
+    await expect.poll(() => deliveredAt(1), { timeout: 10_000 }).toBeDefined();
+    expect(await statuses()).toEqual([]);
+    expect(session.startCount).toBe(2);
+    expect(session.interruptCount).toBe(0);
     await queue.pause(agent.id);
   } finally {
     queue.close();

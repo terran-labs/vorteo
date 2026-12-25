@@ -87,6 +87,24 @@ switch, and describe an empty list as free choice, only when the flag is present
 with an empty list before the change choose freely on an updated daemon without re-applying their
 profile. Remove the gate after 2027-06-23 once the supported daemon floor advertises the flag.
 
+### Where a saved answer is waiting
+
+`COMPAT(agentQuestionDelivery)`, added 2026-12-24: the optional
+`server_info.features.agentQuestionDelivery` flag means that, in thread payloads, an answered
+question whose answer is still in its thread's queue carries the optional `answerDelivery` field
+(`state`, `since` and an optional `reason`). `state` and `reason` are open strings: clients show an
+unknown value as plain waiting. `since` is when the answer was given. An answer that is no longer
+queued, or whose thread is archived, carries no field, because it will not be delivered as things
+stand. The field is computed when a payload is sent and is never stored; the reply to an answer
+request does not carry it.
+
+Listing summaries include such questions beside the open ones only for clients that declare
+`waiting_question_answers`. That declaration promises the client stops showing an answered
+question it kept as waiting once a summary from a Host with the flag omits it: the answer was
+delivered, or is not waiting any more. It may keep showing the question itself. Other clients get
+only open questions in summaries, as from older daemons. Remove the gates after 2027-06-24 once
+the supported floors advertise both.
+
 ### Lean Factory discovery and owner actions
 
 The optional `server_info.features.factoryLean` flag means the daemon has native Lean read handlers
@@ -1204,6 +1222,10 @@ Optional fields arrive with it: `updating` on a usage window, `resetAppliedAt` o
 ## Files an archive would lose
 
 `COMPAT(archiveLossCheck)`, added 2026-12-22: daemons advertise `features.archiveLossCheck` when they check a worktree for files that exist nowhere else before deleting it. It gates `workspace.archive.inspect.request`, a read-only question that answers with file names and counts, never contents, and the optional `worktreeFiles` on `archive_workspace_request` and `paseo_worktree_archive_request`: `keep` leaves the directory, `require_safe` refuses the archive when something would be lost, and `discard` deletes it anyway. Without the field, a daemon archives the record and leaves the directory on disk when something would be lost, so older clients cannot delete such files. Older daemons ignore the field and delete the directory as before; newer clients then warn only about uncommitted changes and unpushed commits. Remove the compatibility note after 2027-06-22.
+
+## Reopened questions
+
+A Host that advertises `agentQuestionReopen` reopens a question when its queued answer is deleted before delivery, and sets the optional `reopenedAt` on it. The field stays on the question after it is answered again. A client that holds the deleted answer as saved compares `reopenedAt` with the open version it answered: a later value means the Host reopened the question, and anything else is an open copy read before the answer. Older clients ignore the field and show the question as answered until they reload. Older Hosts never send it. Tagged `COMPAT(agentQuestionReopen)`.
 
 ## Runs of saved graphs
 
