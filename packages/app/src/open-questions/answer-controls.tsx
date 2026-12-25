@@ -489,7 +489,7 @@ function TextAnswer({
       disabled={busy}
       onError={photos.reportError}
     >
-      <View style={styles.stack}>
+      <View style={styles.stack} dataSet={KEYBOARD_REVEAL}>
         <FormTextInput
           size="md"
           initialValue={draft}
@@ -603,6 +603,8 @@ function AnswerComposerFooter({
   );
 }
 
+/** A full-screen sheet keeps this whole box, Send included, above the on-screen keyboard. */
+const KEYBOARD_REVEAL = { keyboardReveal: "true" };
 const NOOP_ADD = (_images: PickedImageAttachmentInput[]) => {};
 const NOOP_ERROR = (_message: string) => {};
 
@@ -672,7 +674,7 @@ function AnswerComposer({
       disabled={busy}
       onError={media.onError}
     >
-      <View style={styles.composer}>
+      <View style={styles.composer} dataSet={KEYBOARD_REVEAL}>
         <FormTextInput
           size="md"
           initialValue={value}

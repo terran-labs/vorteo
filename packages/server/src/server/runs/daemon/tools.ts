@@ -7,7 +7,13 @@ import {
   type PaseoToolDefinition,
   type PaseoToolResult,
 } from "../../agent/tools/types.js";
-import { plannedFileSchema, stepResultSchema, workItemSchema } from "../record/moves.js";
+import {
+  MAX_PLANNED_FILES,
+  MAX_PLANNED_FILES_KB,
+  plannedFileSchema,
+  stepResultSchema,
+  workItemSchema,
+} from "../record/moves.js";
 import type { RunService, RunView, StepFinishVerdict } from "../service.js";
 
 /**
@@ -57,10 +63,10 @@ const startRunInput = z.strictObject({
     ),
   expectedFiles: z
     .array(plannedFileSchema)
-    .max(200)
+    .max(MAX_PLANNED_FILES, `Name at most ${MAX_PLANNED_FILES} planned files, or directories.`)
     .optional()
     .describe(
-      "Paths from the repository's root that the run plans to change, when you know. Kept only with a workItem.",
+      `Paths from the repository's root that the run plans to change, when you know. At most ${MAX_PLANNED_FILES}, and ${MAX_PLANNED_FILES_KB} KB together. Kept only with a workItem.`,
     ),
 });
 
@@ -229,7 +235,10 @@ export function createGraphRunTools({
       inputSchema: runInput,
       handler: async (input) => {
         const caller = requireCaller();
-        const verdict = await runs.stopRun(runInput.parse(input).runId, caller.id);
+        const verdict = await runs.stopRun(runInput.parse(input).runId, {
+          kind: "thread",
+          agentId: caller.id,
+        });
         if (verdict.kind === "refused") {
           return result({ status: "refused", message: verdict.reason });
         }

@@ -1,4 +1,5 @@
 import { nodeParent, isManagedWorker, sharedWorkerBinding } from "./node-sharing.js";
+import { AgentAttachRefusal } from "./agent-attach-refusal.js";
 import { AccountOrderHoldError, isAccountOrderHoldError } from "./account-order/hold-error.js";
 import { isSameModel, keepsRunningModel } from "./account-order/running-model.js";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -10,7 +11,11 @@ import {
   type WorkerFinishFacts,
 } from "@getpaseo/protocol/worker-finish";
 import { pendingCodexAsyncQuestions } from "./providers/codex/async-questions.js";
-import type { AgentProfileThreadUpdateItem, HeldRestart } from "@getpaseo/protocol/messages";
+import type {
+  AgentProfileThreadUpdateItem,
+  HeldRestart,
+  ProviderUsage,
+} from "@getpaseo/protocol/messages";
 import type { AdmittedProfileConfig } from "../execution-installation/profiles/admission.js";
 import type { InstallationSkillScope } from "../orchestration-skills/internal/policy.js";
 import {
@@ -35,6 +40,7 @@ import {
   answerMessageId,
   answeredQuestionId,
   AUTO_EXTRACT_ASKED_BY,
+  awaitsDefaultNotice,
   DAEMON_ASKED_BY_PREFIX,
   OpenQuestionArchiveBlockedError,
   pendingQuestionBlockReason,
@@ -42,6 +48,8 @@ import {
   questionHasOptionMedia,
   sameAnswerAttachments,
   snapshotQuestions,
+  type DefaultNotice,
+  type DefaultNoticeMark,
   type InitialQuestionRouting,
 } from "./questions/model.js";
 import { freezeUploadedAnswerMedia } from "./questions/answer-media.js";
@@ -236,6 +244,7 @@ import {
   type ListImportableSessionsOptions,
   type ConversationSettings,
   type ConversationSettingsReading,
+  type ResetClears,
 } from "./agent-sdk-types.js";
 import type {
   AgentUsageLimitResumeAction,
@@ -245,8 +254,10 @@ import type {
 import {
   AccountQuotaGate,
   USAGE_LIMIT_UNKNOWN_RESET_MS,
+  resetSinceStop,
   type AccountQuotaCheck,
 } from "./usage-limit/account-quota-gate.js";
+import { stopEndedEarly } from "./usage-limit/early-reset.js";
 import { SIGN_IN_REQUIRED_CODE, type SignedOutAccounts } from "./sign-in/signed-out-accounts.js";
 import {
   isAccountHoldError,
@@ -391,7 +402,7 @@ import {
   withRuntimePaseoMcpServer,
 } from "./runtime-mcp-config.js";
 import { resolveCreateAgentTitles } from "./create-agent-title.js";
-import type { PaseoToolCatalog, PaseoToolCatalogFactory } from "./tools/types.js";
+import type { PaseoToolCatalogFactory } from "./tools/types.js";
 import { isPaseoToolPolicyEnabled } from "./paseo-tool-policy.js";
 import {
   ProviderSubagentStore,
@@ -605,7 +616,7 @@ function describeProfileEndpoint(
 /** How a question a graph run asked through its starting thread names its asker. */
 export const RUN_ASKED_BY_PREFIX = `${DAEMON_ASKED_BY_PREFIX}run:`;
 
-function isRunQuestion(question: { askedBy: string } | undefined): boolean {
+export function isRunQuestion(question: { askedBy: string } | undefined): boolean {
   return question?.askedBy.startsWith(RUN_ASKED_BY_PREFIX) === true;
 }
 
@@ -1663,6 +1674,21 @@ function limitAgentStreamEventContent(event: AgentStreamEvent): AgentStreamEvent
     : event;
 }
 
+/** The finish watches a parent holds on the threads it created (finish-subscriptions). */
+export interface ParentWatches {
+  /** Ends the parent-owned watches on a detached child. True when one was removed. */
+  remove(childAgentId: string): Promise<boolean>;
+  /** Registers the parent-owned watch again for a thread put back under its creator. */
+  restore(parentAgentId: string, childAgentId: string): Promise<void>;
+}
+
+export interface AgentAttachResult {
+  record: StoredAgentRecord;
+  live: boolean;
+  /** False when the thread was already under this parent, so nothing was written. */
+  attached: boolean;
+}
+
 interface WriteLabelsResult {
   record: StoredAgentRecord | null;
   live: boolean;
@@ -1886,6 +1912,8 @@ function shouldDetachFromArchivedParent(
   return isCrossWorkspace || hasOpenAgentTab(child.labels);
 }
 
+const ATTACH_CHANGED_MESSAGE = "This thread changed while the request ran. Nothing was changed.";
+
 function detachedAgentLabelPatch(labels: Record<string, string>): AgentLabelPatch {
   const patch: AgentLabelPatch = {
     [PARENT_AGENT_ID_LABEL]: null,
@@ -1970,6 +1998,7 @@ function turnOriginOf(options: AgentRunOptions | undefined): string {
 
 export class AgentManager {
   private creatorWatchProbe?: (creatorAgentId: string, childAgentId: string) => boolean;
+  private parentWatches?: ParentWatches;
   private readonly permissionOwnerEscalationMs: number;
   private readonly escalationTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly questionEscalationConfig: QuestionEscalationConfig;
@@ -2492,9 +2521,88 @@ export class AgentManager {
     }
   }
 
-  async recoverQuotaAfterReset(providerId: string, resetAt: string): Promise<void> {
-    const registry = this.requireRegistry();
-    for (const record of await registry.list()) {
+  /**
+   * Ends the stops from before a reset. A credit that names its limits ends only the stops whose
+   * limits the account now shows with room; the first accepted usage check ends the others
+   * (`recoverFromEarlyResets`). Any other reset ends them all.
+   */
+  async recoverQuotaAfterReset(
+    providerId: string,
+    resetAt: string,
+    clears: ResetClears | null = null,
+  ): Promise<{ waiting: number; continuing: number }> {
+    const partial = clears?.scope === "windows";
+    const usage = partial ? await this.accountQuotaGate?.cachedUsage() : null;
+    const reading = usage?.providers.find((entry) => entry.providerId === providerId);
+    const providerType = this.resolveProviderType(providerId);
+    const ended = (hold: UsageLimitHold) =>
+      !partial ||
+      (reading !== undefined && stopEndedEarly(reading, providerType, hold, Date.parse(resetAt)));
+    // Queues that waited on the account's usage continue by themselves once it has room.
+    const continuing = new Set(this.accountQuotaGate?.waitingAgentIds(providerId) ?? []);
+    const waiting = new Set([
+      ...continuing,
+      ...(await this.clearQuotaPausesBefore(providerId, resetAt)),
+    ]);
+    const autoResumes = this.autoResumeEnabledLookup?.(providerId) ?? true;
+    for (const record of await this.requireRegistry().list()) {
+      if (record.provider !== providerId || record.archivedAt) continue;
+      await this.updateUsageLimitHold(record.id, (hold) => {
+        if (!hold || hold.releasedAt || hold.stoppedAt > resetAt) return undefined;
+        waiting.add(record.id);
+        if (!ended(hold)) return undefined;
+        if (autoResumes && !hold.optOut && !hold.gaveUp) continuing.add(record.id);
+        return { ...hold, resetsAt: resetAt };
+      });
+    }
+    if (!partial) this.accountQuotaGate?.clearLiveStop(providerId);
+    else if (reading) this.accountQuotaGate?.clearStopsEndedEarly(reading);
+    void this.accountQuotaGate?.recheckWaitingAgents(providerId);
+    return { waiting: waiting.size, continuing: continuing.size };
+  }
+
+  /**
+   * An account can get its allowance back before the reset its refused turn announced, when the
+   * owner resets it with the provider. Vorteo hears of it only from the next usage reading. Such
+   * a reading ends the stops it contradicts, so waiting threads continue and other threads may
+   * move to the account again.
+   */
+  async recoverFromEarlyResets(readings: readonly ProviderUsage[]): Promise<void> {
+    const byProvider = new Map(readings.map((reading) => [reading.providerId, reading]));
+    const recovered = new Set<string>();
+    for (const record of await this.requireRegistry().list()) {
+      const reading = byProvider.get(record.provider);
+      if (!reading?.fetchedAt || record.archivedAt) continue;
+      const resetAt = reading.fetchedAt;
+      const providerType = this.resolveProviderType(record.provider);
+      const knownResetAt = this.accountQuotaGate?.knownResetAt(record.provider) ?? null;
+      const endedEarly = (hold: UsageLimitHold | undefined): hold is UsageLimitHold =>
+        hold !== undefined &&
+        !hold.releasedAt &&
+        // One early try per hold: a reading that stays wrong while the account keeps refusing
+        // must not use up the thread's attempts before its announced reset. A known reset since
+        // the stop is new evidence, and allows one more.
+        (hold.attempts === 0 || resetSinceStop(hold, knownResetAt)) &&
+        (hold.resetsAt === undefined || hold.resetsAt > resetAt) &&
+        stopEndedEarly(reading, providerType, hold, knownResetAt);
+      const live = this.agents.get(record.id);
+      if (!endedEarly(live ? live.config.usageLimitHold : record.config?.usageLimitHold)) continue;
+      await this.updateUsageLimitHold(record.id, (hold) =>
+        endedEarly(hold) ? { ...hold, resetsAt: resetAt } : undefined,
+      );
+      recovered.add(record.provider);
+    }
+    for (const reading of readings) {
+      const cleared = this.accountQuotaGate?.clearStopsEndedEarly(reading) === true;
+      if (!cleared && !recovered.has(reading.providerId)) continue;
+      this.logger.info({ provider: reading.providerId }, "Account usage was reset early");
+      await this.accountQuotaGate?.recheckWaitingAgents(reading.providerId);
+    }
+  }
+
+  private async clearQuotaPausesBefore(providerId: string, resetAt: string): Promise<string[]> {
+    const cleared: string[] = [];
+    for (const record of await this.requireRegistry().list()) {
       if (
         record.provider !== providerId ||
         record.archivedAt ||
@@ -2503,18 +2611,9 @@ export class AgentManager {
       )
         continue;
       await this.clearQuotaPause(record.id, resetAt);
+      cleared.push(record.id);
     }
-    // A spent reset credit ends the wait for every thread held on this account.
-    for (const record of await registry.list()) {
-      if (record.provider !== providerId || record.archivedAt) continue;
-      await this.updateUsageLimitHold(record.id, (hold) =>
-        hold && !hold.releasedAt && hold.stoppedAt <= resetAt
-          ? { ...hold, resetsAt: resetAt }
-          : undefined,
-      );
-    }
-    this.accountQuotaGate?.clearLiveStop(providerId);
-    void this.accountQuotaGate?.recheckWaitingAgents(providerId);
+    return cleared;
   }
 
   private async clearQuotaPause(agentId: string, resetAt: string): Promise<void> {
@@ -3373,6 +3472,9 @@ export class AgentManager {
             | "queueQuestionAnswer"
             | "queueOwnerMessage"
             | "onMessageAccepted"
+            | "onAnswerRemoved"
+            | "removedAnswer"
+            | "clearRemovedAnswer"
             | "captureRestartContinuation"
             | "releaseRestartContinuation"
             | "wakeRestartContinuation"
@@ -3389,6 +3491,7 @@ export class AgentManager {
         >)
     | null = null;
   private messageQueueAcceptedSubscription: (() => void) | null = null;
+  private messageQueueRemovedSubscription: (() => void) | null = null;
   /**
    * The Previews gallery service. It lives here only so agent tools and client sessions,
    * which already hold the manager, reach it without another constructor parameter.
@@ -3401,6 +3504,8 @@ export class AgentManager {
   private readonly holdProviderStart?: AgentManagerOptions["holdProviderStart"];
   private acceptingAgentRegistrations = true;
   private readonly stoppedRestartContinuations = new Set<string>();
+  /** The stored Stop mark as last requested, because saving it takes a moment. */
+  private readonly manualStopMarks = new Map<string, boolean>();
   private readonly releasedRestartContinuations = new Set<string>();
   private readonly ownedRestartContinuations = new Set<string>();
   private readonly restartContinuationCaptures = new Map<
@@ -3825,6 +3930,9 @@ export class AgentManager {
           | "queueQuestionAnswer"
           | "queueOwnerMessage"
           | "onMessageAccepted"
+          | "onAnswerRemoved"
+          | "removedAnswer"
+          | "clearRemovedAnswer"
           | "captureRestartContinuation"
           | "releaseRestartContinuation"
           | "wakeRestartContinuation"
@@ -3841,6 +3949,16 @@ export class AgentManager {
   ): void {
     this.messageQueueAcceptedSubscription?.();
     this.messageQueueControl = control;
+    this.messageQueueRemovedSubscription?.();
+    this.messageQueueRemovedSubscription =
+      control.onAnswerRemoved?.((agentId, questionId) => {
+        void this.reopenRemovedAnswer(agentId, questionId).catch((error: unknown) => {
+          this.logger.warn(
+            { err: error, agentId, questionId },
+            "Question was not reopened after its queued answer was deleted",
+          );
+        });
+      }) ?? null;
     this.messageQueueAcceptedSubscription =
       control.onMessageAccepted?.((agentId, item) => {
         const questionId = answeredQuestionId(item.id);
@@ -3925,6 +4043,8 @@ export class AgentManager {
   private blockedWorkRecordEligible(record: StoredAgentRecord): boolean {
     return !(
       record.archivedAt ||
+      // A Stop holds until the thread's next turn or until its goal is resumed.
+      (this.manualStopMarks.get(record.id) ?? record.manuallyStoppedAt) ||
       // A held thread is never woken by the daemon; only the owner's own app starts its turns.
       record.config?.importHold ||
       record.internal ||
@@ -3963,6 +4083,110 @@ export class AgentManager {
       return false;
     }
     return true;
+  }
+
+  /**
+   * Whether the daemon may start a turn here on its own account: the thread is idle, and no Stop,
+   * error, hold, pause, spent budget, usage stop, account order or signed-out account stands in
+   * the way. A closed thread is judged by its record, which does not show its goal.
+   */
+  private daemonNoticeAllowed(agentId: string): boolean {
+    const record = this.registry?.getLoadedRecord(agentId);
+    if (!record || !this.blockedWorkRecordEligible(record)) return false;
+    if (!this.acceptingAgentRegistrations || this.isRestartDraining()) return false;
+    if (this.isAccountSignedOut(record.provider)) return false;
+    if (this.accountOrderWouldHold(agentId, record)) return false;
+    const agent = this.agents.get(agentId);
+    if (!agent) return record.lastStatus === "idle" || record.lastStatus === "closed";
+    return (
+      agent.session !== null &&
+      this.blockedWorkRuntimeEligible(agent) &&
+      this.goalAllowsDaemonNotice(agent)
+    );
+  }
+
+  /** An active goal continues by itself. An owner's pause and a spent budget stop daemon turns. */
+  private goalAllowsDaemonNotice(agent: ActiveManagedAgent): boolean {
+    const state = agent.session.goals?.state;
+    if (!state) return true;
+    if (state.status === "ready" && (state.queueContinuationHeld || state.restartContinuationHeld))
+      return false;
+    const { goal } = state;
+    if (!goal) return true;
+    if (goal.status !== "blocked" && goal.status !== "complete") return false;
+    return goal.tokenBudget === null || goal.tokensUsed < goal.tokenBudget;
+  }
+
+  /** Asked before a closed thread is opened, which loads its provider, only to be refused. */
+  async canOpenForDaemonNotice(agentId: string): Promise<boolean> {
+    if (!this.daemonNoticeAllowed(agentId)) return false;
+    // Null while the queue is paused, holds work or could not deliver.
+    if (!(await this.messageQueueControl?.withIdleQueue?.(agentId, async () => true))) return false;
+    const record = this.registry?.getLoadedRecord(agentId);
+    if (!record) return false;
+    return (await this.isThreadQuotaAllowed(agentId, record.provider, this.usageLimitModel(record)))
+      .allowed;
+  }
+
+  /**
+   * Starts the one turn that tells a loaded, idle thread its question's default time passed. It is
+   * admitted like a checklist wake and never waits in the queue, so a Stop, a pause or an answer
+   * that comes first wins. Null when the thread may not start now; the notice is then still due.
+   */
+  async startQuestionDefaultNotice(
+    agentId: string,
+    notice: DefaultNotice,
+    text: string,
+    canContinue: () => boolean,
+  ): Promise<AsyncGenerator<AgentStreamEvent> | null> {
+    const queue = this.messageQueueControl;
+    if (!queue?.withIdleQueue || !this.daemonNoticeAllowed(agentId)) return null;
+    return this.runForegroundMutation(agentId, (foregroundAllowsStart) =>
+      this.withQueueGoalMutation(agentId, (goalAllowsStart) =>
+        queue.withIdleQueue!(agentId, async (queueAllowsStart) => {
+          const mayStart = () =>
+            foregroundAllowsStart() &&
+            goalAllowsStart() &&
+            queueAllowsStart() &&
+            canContinue() &&
+            this.daemonNoticeAllowed(agentId) &&
+            awaitsDefaultNotice(this.registry?.getLoadedRecord(agentId)?.questions, notice);
+          if (!mayStart() || !(await this.refreshDaemonNoticeAuthority(agentId)) || !mayStart())
+            return null;
+          // Recorded before the start: a crash in between loses the message instead of repeating it.
+          const now = new Date(this.now()).toISOString();
+          if (!(await this.recordQuestionDefault(agentId, notice, "defaultNoticeDeliveredAt", now)))
+            return null;
+          // A recorded line without a started or taken-back line after it is a lost message.
+          this.logger.info({ agentId, ...notice }, "Question default time notice recorded");
+          let stream: AsyncGenerator<AgentStreamEvent> | null = null;
+          try {
+            // Saving yielded, so ask again. Nothing may wait between the last check and the start.
+            if ((await this.refreshDaemonNoticeAuthority(agentId)) && mayStart())
+              stream = this.streamUnlessHeld(agentId, text, { origin: "agent" });
+            return stream;
+          } finally {
+            if (!stream) await this.takeBackQuestionDefaultNotice(agentId, notice);
+          }
+        }),
+      ),
+    );
+  }
+
+  /** The turn never started, so the notice is due again. */
+  async takeBackQuestionDefaultNotice(agentId: string, notice: DefaultNotice): Promise<void> {
+    await this.recordQuestionDefault(agentId, notice, "defaultNoticeDeliveredAt", null);
+    this.logger.info({ agentId, ...notice }, "Question default time notice taken back");
+  }
+
+  /** Rereads the goal and the usage limits, which can change without the daemon being told. */
+  private async refreshDaemonNoticeAuthority(agentId: string): Promise<boolean> {
+    const agent = this.agents.get(agentId);
+    if (!agent) return false;
+    if (agent.session?.goals && (await this.readAgentGoal(agentId)).status !== "ready")
+      return false;
+    return (await this.isThreadQuotaAllowed(agentId, agent.provider, this.usageLimitModel(agent)))
+      .allowed;
   }
 
   private async startBlockedWork(
@@ -5201,20 +5425,6 @@ export class AgentManager {
 
   setPaseoToolCatalogFactory(factory: PaseoToolCatalogFactory | null): void {
     this.paseoToolCatalogFactory = factory;
-  }
-
-  /**
-   * The catalog a loaded thread's own Vorteo tools run through, built as its session's is, for
-   * the owner's launch check. Null when the thread is not loaded or no factory is set.
-   */
-  async paseoToolCatalogForThread(agentId: string): Promise<PaseoToolCatalog | null> {
-    const agent = this.getAgent(agentId);
-    if (!agent || !this.paseoToolCatalogFactory) return null;
-    return this.paseoToolCatalogFactory({
-      callerAgentId: agentId,
-      // The policy its open session was given, not one worked out from settings changed since.
-      paseoToolPolicy: this.getPaseoToolPolicy(agentId),
-    });
   }
 
   invalidatePluginSessions(): void {
@@ -10861,13 +11071,17 @@ export class AgentManager {
       input.status === "active" || (input.objective !== undefined && input.status === undefined);
     if (this.isRestartDraining() && activates)
       throw new Error("Goal continuation is held until the installation restart finishes.");
-    return this.withQueueGoalMutation(agentId, () =>
+    const state = await this.withQueueGoalMutation(agentId, () =>
       setGoalWithQueueOwnership(
         input,
         this.queueGoalPort(agentId, async () => false),
         (next) => this.setAgentGoalUnlocked(agentId, next, options),
       ),
     );
+    // The provider starts a resumed goal's turns itself, so the stored Stop ends here. A Stop that
+    // lands meanwhile pauses the goal, which holds the daemon's turns by itself.
+    if (activates && state.status === "ready") this.saveManualStop(agentId, false);
+    return state;
   }
 
   private async setAgentGoalUnlocked(
@@ -11305,6 +11519,68 @@ export class AgentManager {
       throw new Error(`Agent not found in storage after detach: ${agentId}`);
     }
     return { record: result.record, live: false, previousParentAgentId };
+  }
+
+  /**
+   * Writes the parent labels a create writes, for a thread the caller already checked may go
+   * back under this parent. State that moved since that check is refused as `changed`. It never
+   * writes `createdByAgentId`.
+   */
+  async attachAgent(
+    agentId: string,
+    parent: { agentId: string; serverId?: string },
+  ): Promise<AgentAttachResult> {
+    return this.runLifecycleMutation(agentId, async () => {
+      const liveAgent = this.agents.get(agentId);
+      const stored = liveAgent ? null : await this.requireRegistry().get(agentId);
+      const labels = liveAgent?.labels ?? stored?.labels;
+      if (!labels || stored?.archivedAt || liveAgent?.internal || stored?.internal)
+        throw new AgentAttachRefusal("changed", ATTACH_CHANGED_MESSAGE);
+      const currentParentAgentId = getParentAgentIdFromLabels(labels);
+      if (currentParentAgentId && currentParentAgentId !== parent.agentId)
+        throw new AgentAttachRefusal("changed", ATTACH_CHANGED_MESSAGE);
+      if (currentParentAgentId) {
+        if (liveAgent) await this.persistSnapshot(liveAgent);
+        const record = stored ?? (await this.requireRegistry().get(agentId));
+        if (!record) throw new Error(`Agent not found in storage after attach: ${agentId}`);
+        return { record, live: Boolean(liveAgent), attached: false };
+      }
+      const { record } = await this.writeLabels(agentId, {
+        [PARENT_AGENT_ID_LABEL]: parent.agentId,
+        ...(parent.serverId ? { [PARENT_SERVER_ID_LABEL]: parent.serverId } : {}),
+      });
+      if (!record) throw new Error(`Agent not found in storage after attach: ${agentId}`);
+      return { record, live: Boolean(liveAgent), attached: true };
+    });
+  }
+
+  setParentWatches(watches: ParentWatches): void {
+    this.parentWatches = watches;
+  }
+
+  /** The detach stands when this fails; the watch then ends at the child's next outcome. */
+  async removeParentWatch(childAgentId: string): Promise<boolean> {
+    try {
+      return (await this.parentWatches?.remove(childAgentId)) ?? false;
+    } catch (error) {
+      this.logger.warn({ err: error, childAgentId }, "A detached thread's parent watch stayed");
+      return false;
+    }
+  }
+
+  /** True when the watch was registered. The attach stands when this fails. */
+  async restoreParentWatch(parentAgentId: string, childAgentId: string): Promise<boolean> {
+    if (!this.parentWatches) return false;
+    try {
+      await this.parentWatches.restore(parentAgentId, childAgentId);
+      return true;
+    } catch (error) {
+      this.logger.warn(
+        { err: error, parentAgentId, childAgentId },
+        "An attached thread's parent watch was not restored",
+      );
+      return false;
+    }
   }
 
   notifyAgentState(agentId: string): void {
@@ -12435,6 +12711,21 @@ export class AgentManager {
     if (stored) this.dispatchStoredAgentState(stored);
   }
 
+  /**
+   * Records that a default time passed or that its thread was told, or takes that back when `at`
+   * is null, and shows it to open apps. False when there was nothing to change.
+   */
+  async recordQuestionDefault(
+    agentId: string,
+    notice: DefaultNotice,
+    mark: DefaultNoticeMark,
+    at: string | null,
+  ): Promise<boolean> {
+    const questions = await this.requireRegistry().markDefaultNotice(agentId, notice, mark, at);
+    if (questions) await this.syncQuestionState(agentId, questions);
+    return questions !== null;
+  }
+
   private questionTimerKey(agentId: string, questionId: string): string {
     return `${agentId}:${questionId}`;
   }
@@ -13281,6 +13572,22 @@ export class AgentManager {
     return structuredClone(snapshotQuestions(questions) ?? []);
   }
 
+  /**
+   * The owner puts an open question off or brings it back. The thread is neither loaded nor told,
+   * and nobody is notified; clients see the change in the thread's state.
+   */
+  async setQuestionPostponed(
+    agentId: string,
+    input: import("./questions/model.js").PostponeQuestionInput,
+  ): Promise<import("@getpaseo/protocol/agent-questions").AgentQuestion> {
+    const { questions, question } = await this.requireRegistry().setQuestionPostponed(
+      agentId,
+      input,
+    );
+    await this.syncQuestionState(agentId, questions);
+    return question;
+  }
+
   private async reuseIfByteIdentical(
     saved: { id: string; mimeType: string; sha256: string },
     caption: string | undefined,
@@ -13617,6 +13924,50 @@ export class AgentManager {
     }
   }
 
+  /**
+   * A queued answer the owner deleted before delivery reopens its question, so it can be
+   * answered again; the deleted answer is never sent. True when the removal still stands,
+   * false when there was none or the question has since been answered again. A lead launch or
+   * graph run question stays answered, because its answer already took effect, and so does
+   * a question on an archived thread.
+   */
+  private async reopenRemovedAnswer(agentId: string, questionId: string): Promise<boolean> {
+    const queue = this.messageQueueControl;
+    if (!queue?.removedAnswer || !queue.clearRemovedAnswer) return false;
+    const removed = await queue.removedAnswer(agentId, questionId);
+    if (!removed) return false;
+    const registry = this.requireRegistry();
+    const stored = (await this.readQuestions(agentId)).find((item) => item.id === questionId);
+    if (isRunQuestion(stored) || (await registry.readLeadLaunch(agentId, questionId))) return true;
+    // An archived thread is left as it is: nothing reopens and nothing is queued for it.
+    if ((await registry.get(agentId))?.archivedAt) return true;
+    const reopened = await registry.reopenUndeliveredAnswer(agentId, questionId, removed.removedAt);
+    await queue.clearRemovedAnswer(agentId, questionId);
+    if (!reopened) return false;
+    await this.syncQuestionState(agentId, reopened);
+    this.onQuestionChanged?.(agentId, questionId);
+    this.logger.info(
+      { agentId, questionId },
+      "Question reopened: its queued answer was deleted before delivery",
+    );
+    return true;
+  }
+
+  /** The question's list when its answer needs no queueing: already accepted, or deleted. */
+  private async answerSettledWithoutQueueing(
+    agentId: string,
+    questionId: string,
+  ): Promise<import("@getpaseo/protocol/agent-questions").AgentQuestion[] | null> {
+    const messageId = answerMessageId(questionId);
+    const accepted = await this.messageQueueControl?.acceptedHistory(agentId);
+    // An acceptance committed before a crash cut off its record needs only the record.
+    if (accepted?.some((entry) => entry.item.id === messageId))
+      return this.recordAnswerReceived(agentId, questionId);
+    // The owner deleted this answer from the queue: never queue it again by itself.
+    if (await this.reopenRemovedAnswer(agentId, questionId)) return this.readQuestions(agentId);
+    return null;
+  }
+
   /** Queue acceptance, including after recovery, records receipt through onMessageAccepted. */
   private async deliverAnswer(
     agentId: string,
@@ -13628,9 +13979,8 @@ export class AgentManager {
     const enqueueAnswer = queue.queueQuestionAnswer.bind(queue);
     const messageId = answerMessageId(question.id);
     const fromOwnerApp = this.ownerAppTurn.getStore()?.agentId === agentId;
-    // An acceptance committed before a crash cut off its record needs only the record.
-    if ((await queue.acceptedHistory(agentId)).some((entry) => entry.item.id === messageId))
-      return this.recordAnswerReceived(agentId, question.id);
+    const settled = await this.answerSettledWithoutQueueing(agentId, question.id);
+    if (settled) return settled;
     const launch = await this.requireRegistry().readLeadLaunch(agentId, question.id);
     const outcome = leadLaunchOutcomeText(launch ?? undefined);
     // An expired request was closed by the daemon, not answered by the owner.
@@ -13666,13 +14016,43 @@ export class AgentManager {
     const hooks = fromOwnerApp
       ? { afterCommit: () => this.noteOwnerQueuedMessage(agentId, messageId) }
       : undefined;
-    await this.ownerAppTurn.exit(() =>
-      enqueueAnswer(agentId, question.id, message, { ...hooks, attachments: queueAttachments }),
+    await this.enqueueUnlessWithdrawn(agentId, question, (beforeCommit) =>
+      this.ownerAppTurn.exit(() =>
+        enqueueAnswer(agentId, question.id, message, {
+          ...hooks,
+          beforeCommit,
+          attachments: queueAttachments,
+        }),
+      ),
     );
     // A closed thread is not loaded; its saved record holds the answer just queued.
     const live = this.agents.get(agentId);
     if (live) return structuredClone(live.questions ?? []);
     return structuredClone((await this.requireRegistry().get(agentId))?.questions ?? []);
+  }
+
+  /**
+   * The owner may delete an answer, and its question reopen, while the answer is still being
+   * prepared for the queue. The check runs inside the queue's lane, so it only reads what is
+   * already saved and never waits for a question change in progress.
+   */
+  private async enqueueUnlessWithdrawn(
+    agentId: string,
+    answered: import("@getpaseo/protocol/agent-questions").AgentQuestion,
+    enqueue: (beforeCommit: () => Promise<void>) => Promise<void>,
+  ): Promise<void> {
+    let withdrawn = false;
+    try {
+      await enqueue(async () => {
+        const record = await this.registry?.get(agentId);
+        const saved = record?.questions?.find((item) => item.id === answered.id);
+        if (!saved) return;
+        withdrawn = saved.status !== "answered" || saved.answeredAt !== answered.answeredAt;
+        if (withdrawn) throw new QuestionError("conflict", "This answer was withdrawn.");
+      });
+    } catch (error) {
+      if (!withdrawn) throw error;
+    }
   }
 
   /** Mark the answer delivered and journal it once the agent has actually received it. */
@@ -13696,7 +14076,8 @@ export class AgentManager {
         { agentId, questionId, waitedMs: Date.now() - Date.parse(question.answeredAt) },
         "Open question answer delivered",
       );
-    if (!question) return structuredClone(questions);
+    // An open question has no answer to record; its entry ID belongs to the answer still to come.
+    if (!question || question.status === "open") return structuredClone(questions);
     try {
       await registry.appendJournal(agentId, {
         entryId: answerJournalEntryId(question.id),
@@ -14718,7 +15099,7 @@ export class AgentManager {
     hold?.bind(pendingRun);
     const agent = existingAgent;
     agent.lastError = undefined;
-    if (!options?.automaticRecoveryPermit) this.stoppedRestartContinuations.delete(agentId);
+    if (!options?.automaticRecoveryPermit) this.recordManualStop(agentId, false);
 
     const streamForwarder = async function* streamForwarder(this: AgentManager) {
       let turnId: string;
@@ -15362,7 +15743,7 @@ export class AgentManager {
         this.releaseHold(controlled, hold);
         this.settleLifecycle(controlled);
       }
-      this.stoppedRestartContinuations.add(agentId);
+      this.recordManualStop(agentId, true);
       try {
         await this.messageQueueControl?.abandonRestartContinuation?.(agentId);
         // Revoke automatic goal resumption without changing queue delivery.
@@ -15391,6 +15772,29 @@ export class AgentManager {
         this.pendingCancellations.delete(agentId);
       }
     }
+  }
+
+  private recordManualStop(agentId: string, stopped: boolean): void {
+    if (stopped) this.stoppedRestartContinuations.add(agentId);
+    else this.stoppedRestartContinuations.delete(agentId);
+    this.saveManualStop(agentId, stopped);
+  }
+
+  /** The stored mark outlives a restart. Saving it never delays the Stop or the next turn. */
+  private saveManualStop(agentId: string, stopped: boolean): void {
+    const registry = this.registry;
+    if (
+      !stopped &&
+      !this.manualStopMarks.get(agentId) &&
+      !registry?.getLoadedRecord(agentId)?.manuallyStoppedAt
+    )
+      return;
+    this.manualStopMarks.set(agentId, stopped);
+    void registry
+      ?.setManuallyStopped(agentId, stopped ? new Date(this.now()).toISOString() : null)
+      .catch((error: unknown) => {
+        this.logger.warn({ err: error, agentId, stopped }, "A manual stop was not recorded");
+      });
   }
 
   private async pauseGoalForManualStop(agentId: string): Promise<void> {

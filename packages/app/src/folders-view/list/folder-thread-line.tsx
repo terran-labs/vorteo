@@ -204,10 +204,12 @@ function useThreadContextMenu({
 
 /** A thread in the folder sidebar, drawn for the active theme's frame. */
 export function FolderThreadLine(props: FolderThreadLineProps) {
+  // The card describes a conversation in its Space, and a run has none; its line has a tooltip.
+  const workspace = props.row.run === undefined ? props.workspace : undefined;
   return useIsDockedChrome() ? (
-    <DockedFolderThreadLine {...props} />
+    <DockedFolderThreadLine {...props} workspace={workspace} />
   ) : (
-    <FloatingFolderThreadLine {...props} />
+    <FloatingFolderThreadLine {...props} workspace={workspace} />
   );
 }
 
@@ -466,6 +468,7 @@ function FloatingFolderThreadLine({
     serverId,
     agentId: row.agentId,
     title: resolveAgentLabel(row.title) ?? "",
+    enabled: row.run === undefined,
   });
   const overlayMenu = useMemo(() => {
     if (inlineMenu || !menuNode) return null;

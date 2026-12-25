@@ -2,23 +2,29 @@ import { createHash } from "node:crypto";
 import { realpath } from "node:fs/promises";
 import path from "node:path";
 
+import type { GraphRunDetail, GraphRunSummary } from "@getpaseo/protocol/graph-runs";
+import type { GraphStatistics, GraphSummary } from "@getpaseo/protocol/graphs";
+
 import { GRAPH_RUN_LABEL, GRAPH_TICKET_LABEL, ticketOfLabel } from "./daemon/labels.js";
 import { decide, stepAt, type FinishVerdict } from "./engine/decide.js";
 import { createRunDriver, stopsOwed, type RunDriver } from "./engine/driver.js";
 import type { SavedGraph } from "./graph/schema.js";
-import { createGraphStore, type SaveVerdict } from "./graph/store.js";
+import { createGraphStore, type GraphStore, type SaveVerdict } from "./graph/store.js";
 import {
   plannedFileSchema,
+  whyTooManyPlannedFiles,
   type Move,
   type RunStart,
   type StepLink,
   type StepResult,
+  type StoppedBy,
   type Ticket,
 } from "./record/moves.js";
 import {
   createRunRecordStore,
   RunAlreadyExistsError,
   RunNotFoundError,
+  RunRecordDamagedError,
   type RunRecordProblem,
   type RunRecordStore,
 } from "./record/store.js";
@@ -31,10 +37,20 @@ import {
 } from "./ports/router.js";
 import type { RunQuestions } from "./ports/router.js";
 import { CLAIM_TTL_MS } from "./locks/claim-lock.js";
+import { elapsedMs } from "./locks/elapsed-clock.js";
 import { createRunLocks, type RunClaim } from "./locks/run-locks.js";
 import { createNoOverlapCheck, type OverlapCheck } from "./locks/overlap.js";
 import type { WorkClaims } from "./locks/work-claims.js";
 import type { WorkItem } from "./locks/work-item.js";
+import { countRuns } from "./view/graph-statistics.js";
+import {
+  damagedRun,
+  detailOfRun,
+  NOTHING_LIVE,
+  summaryOfRun,
+  type RunLive,
+  type RunToShow,
+} from "./view/run-view.js";
 
 /**
  * Everything a daemon needs to run saved graphs: the two stores, the driver and its ports, put
@@ -50,11 +66,15 @@ export interface RunFacts {
   isOpen(runId: string, ticket: Ticket): Promise<boolean>;
   /** The thread that last did the step of that name. Null when none did. */
   threadOfStep(runId: string, stepName: string): Promise<string | null>;
+  /** Something that shows, and that no move is written for, changed about the run. */
+  shownDifferently(runId: string): void;
 }
 
 export interface RunOutside {
   doers: Record<DoerName, DoerPort>;
   questions: RunQuestions;
+  /** Left out, a run shows what its record says and no more. */
+  live?: RunLive;
   /** Stops watching and waiting, and reports nothing more. Called before the daemon shuts down. */
   close(): Promise<void>;
 }
@@ -62,6 +82,8 @@ export interface RunOutside {
 export interface RunServiceOptions {
   home: string;
   now: () => Date;
+  /** A clock nobody can set, for how long a lock may be believed in. Left out, the real one. */
+  elapsedMs?: () => number;
   /** Built-in actions a step may name. */
   actions: ReadonlySet<string>;
   /** Builds the ports. `stepDirectory` is where a step keeps its files. */
@@ -117,7 +139,10 @@ export interface StartRunInput {
    * starts and gives it back when it ends.
    */
   workItem?: WorkItem;
-  /** Paths from the repository's root that the run plans to change. */
+  /**
+   * Paths from the repository's root that the run plans to change. Kept only with a work item, and
+   * then more than `whyTooManyPlannedFiles` allows is refused, never cut short.
+   */
   expectedFiles?: string[];
 }
 
@@ -138,6 +163,13 @@ export interface RunView {
   /** Places where the run waits for Your answer. */
   waitingForYou: { place: string; step: string | null }[];
   moves: number;
+}
+
+export interface RunListing {
+  /** Newest first. */
+  runs: GraphRunSummary[];
+  /** Older runs that ended were left out. */
+  truncated: boolean;
 }
 
 export type StopRunVerdict = { kind: "stopping" } | { kind: "refused"; reason: string };
@@ -161,10 +193,25 @@ export type StepFinishVerdict =
 
 export interface RunService {
   saveGraph(draft: unknown): Promise<SaveVerdict>;
+  /** The saved graphs themselves, for the owner's app. */
+  readonly graphs: GraphStore;
+  /** Told of every new version of a graph, whoever saved it. Returns a way to stop listening. */
+  onGraphSaved(listener: (graph: GraphSummary) => void): () => void;
+  /** Counted from the records of its runs each time. Nothing about it is stored. */
+  graphStatistics(graphId: string): Promise<GraphStatistics>;
   startRun(input: StartRunInput): Promise<StartRunVerdict>;
   /** Null when the caller did not start the run and does no step of it. */
   viewRun(runId: string, caller: StepThread): Promise<RunView | null>;
-  stopRun(runId: string, callerAgentId: string): Promise<StopRunVerdict>;
+  /** The owner may stop any run, and a thread only the runs it started. */
+  stopRun(runId: string, by: StoppedBy): Promise<StopRunVerdict>;
+  /** For the owner's app. Runs at work, waiting or damaged are never left out for the limit. */
+  listRuns(limit: number): Promise<RunListing>;
+  /** Null when there is no such run. A damaged run has no items to show. */
+  showRun(runId: string): Promise<GraphRunDetail | null>;
+  /** The run as `listRuns` gives it. Null when there is no such run. */
+  summarizeRun(runId: string): Promise<GraphRunSummary | null>;
+  /** Told after every change to a run, and when one starts. Returns a way to stop listening. */
+  onChange(listener: (runId: string) => void): () => void;
   finishStep(thread: StepThread, finish: StepFinish): Promise<StepFinishVerdict>;
   /** After a daemon start: carries on every run that had not ended. Never throws. */
   recover(): Promise<void>;
@@ -192,10 +239,11 @@ const ASK_CLAIM_AGAIN_MS = 5 * 60_000;
 
 /** Why this caller may not start this graph as asked. Null when it may. */
 function whyNotStart(graph: SavedGraph, input: StartRunInput): string | null {
-  const unplanned = (input.expectedFiles ?? []).find(
-    (file) => !plannedFileSchema.safeParse(file).success,
-  );
+  const { workItem, expectedFiles = [] } = input;
+  const unplanned = expectedFiles.find((file) => !plannedFileSchema.safeParse(file).success);
   if (unplanned !== undefined) return `"${unplanned}" is not a path from the repository's root.`;
+  const tooMany = workItem ? whyTooManyPlannedFiles(expectedFiles) : null;
+  if (tooMany) return tooMany;
   const commands = commandSteps(graph);
   if (commands.length && !input.callerRunsCommandsFreely) {
     return `These steps run commands, which this thread may not do without being asked: ${commands.join(", ")}.`;
@@ -273,11 +321,12 @@ function isPaused(moves: Move[]): boolean {
 export function createRunService(options: RunServiceOptions): RunService {
   const { home, now, onProblem, schedule = scheduleTimer } = options;
   const overlap = options.overlap ?? createNoOverlapCheck();
+  const elapsed = options.elapsedMs ?? elapsedMs;
   const tries = new Map<string, number>();
   const waiting = new Map<string, () => void>();
   /** Runs whose lock could not be read, and the way to call off asking again. */
   const unsure = new Map<string, () => void>();
-  /** When a run's lock first could not be read, by this daemon's clock. */
+  /** When a run's lock first could not be read, by a clock nobody can set. */
   const unsureSince = new Map<string, number>();
   /**
    * Runs known, by this daemon, to hold their lock now. A run that names a work item begins and
@@ -286,8 +335,32 @@ export function createRunService(options: RunServiceOptions): RunService {
   const holding = new Set<string>();
   /** Start calls under way for a run that takes a lock, so the same call made twice is one. */
   const startingRuns = new Map<string, Promise<StartRunVerdict>>();
-  const graphs = createGraphStore({ home, actions: options.actions });
-  const records = createRunRecordStore({ home, now });
+  const listeners = new Set<(runId: string) => void>();
+  const changed = (runId: string): void => {
+    for (const listener of listeners) listener(runId);
+  };
+  const graphListeners = new Set<(graph: GraphSummary) => void>();
+  const graphs = createGraphStore({
+    home,
+    actions: options.actions,
+    onSaved(graph) {
+      for (const listener of graphListeners) listener(graph);
+    },
+  });
+  const recordStore = createRunRecordStore({ home, now });
+  /** Every move goes through here, so whoever shows a run hears of each one. */
+  const records: RunRecordStore = {
+    ...recordStore,
+    async create(start) {
+      await recordStore.create(start);
+      changed(start.runId);
+    },
+    async append(runId, body) {
+      const move = await recordStore.append(runId, body);
+      changed(runId);
+      return move;
+    },
+  };
   let closed = false;
 
   // The ports report to the driver, and the driver is built from the ports.
@@ -321,11 +394,13 @@ export function createRunService(options: RunServiceOptions): RunService {
       );
       return threads.at(-1) ?? null;
     },
+    shownDifferently: changed,
   };
   const outside = options.outside(report, records.stepDirectory, facts);
   const locks = createRunLocks({
     claimsFor: options.claimsFor ?? (() => null),
     now,
+    elapsedMs: elapsed,
     onLost(claim) {
       holding.delete(claim.runId);
       // The move is what ends the run. Should it not be written, the next recovery reads the
@@ -333,6 +408,10 @@ export function createRunService(options: RunServiceOptions): RunService {
       built()
         .loseClaim(claim.runId)
         .catch((error: unknown) => failed(claim.runId, error));
+    },
+    onSureAgain({ runId }) {
+      if (closed || !holding.has(runId)) return;
+      recoverRun(runId).catch((error: unknown) => failed(runId, error));
     },
     onProblem: (claim, error) => onProblem({ kind: "claim-problem", runId: claim.runId, error }),
   });
@@ -358,7 +437,10 @@ export function createRunService(options: RunServiceOptions): RunService {
       },
     },
     onError: (runId, error) => failed(runId, error),
-    mayWork: (run) => !run.workItem || holding.has(run.runId),
+    mayWork(run) {
+      const claim = claimOf(run);
+      return !claim || (holding.has(run.runId) && locks.isSure(claim));
+    },
   });
   const runs = driver;
 
@@ -455,9 +537,9 @@ export function createRunService(options: RunServiceOptions): RunService {
       held = await locks.resume(claim);
     } catch (error) {
       onProblem({ kind: "claim-problem", runId, error });
-      const since = unsureSince.get(runId) ?? now().getTime();
+      const since = unsureSince.get(runId) ?? elapsed();
       unsureSince.set(runId, since);
-      if (now().getTime() - since >= CLAIM_TTL_MS) {
+      if (elapsed() - since >= CLAIM_TTL_MS) {
         unsureSince.delete(runId);
         await runs.loseClaim(runId);
         return;
@@ -530,6 +612,41 @@ export function createRunService(options: RunServiceOptions): RunService {
     }
   }
 
+  /** What there is to show of a run, or its summary when it is damaged. */
+  async function openToShow(start: RunStart): Promise<RunToShow | GraphRunSummary> {
+    const { runId } = start;
+    let moves: Move[];
+    try {
+      ({ moves } = await records.read(runId));
+    } catch (error) {
+      if (!(error instanceof RunRecordDamagedError)) throw error;
+      return damagedRun({ runId, start }, error.problem);
+    }
+    try {
+      const graph = await graphs.load(start.graph.id, start.graph.version);
+      const run = { graph, start, moves, live: outside.live ?? NOTHING_LIVE };
+      // A record that does not fit its graph fails here, and must not take the list with it.
+      summaryOfRun(run);
+      return run;
+    } catch (error) {
+      onProblem({ kind: "run-failed", runId, error });
+      return damagedRun({ runId, start }, "graph-unreadable");
+    }
+  }
+
+  /** The same, by the run's id. Null when there is no such run. */
+  async function openRun(runId: string): Promise<RunToShow | GraphRunSummary | null> {
+    let start: RunStart;
+    try {
+      start = await records.readStart(runId);
+    } catch (error) {
+      if (error instanceof RunNotFoundError) return null;
+      if (!(error instanceof RunRecordDamagedError)) throw error;
+      return damagedRun({ runId, start: null }, error.problem);
+    }
+    return openToShow(start);
+  }
+
   /** Whether the run can be read and has not ended. */
   async function isAtWork(runId: string): Promise<boolean> {
     try {
@@ -543,6 +660,25 @@ export function createRunService(options: RunServiceOptions): RunService {
   return {
     async saveGraph(draft) {
       return graphs.save(draft);
+    },
+
+    graphs,
+
+    onGraphSaved(listener) {
+      graphListeners.add(listener);
+      return () => graphListeners.delete(listener);
+    },
+
+    async graphStatistics(graphId) {
+      // Without a newest version that can be read, the steps come in the order they ran.
+      const newest = await graphs.latest(graphId).catch(() => null);
+      const count = countRuns(newest);
+      const { starts } = await records.listStarts();
+      // One at a time, as in the list, and none is kept once it is counted.
+      for (const start of starts) {
+        if (start.graph.id === graphId) count.add(await openToShow(start));
+      }
+      return count.total();
     },
 
     async startRun(input) {
@@ -628,14 +764,51 @@ export function createRunService(options: RunServiceOptions): RunService {
       };
     },
 
-    async stopRun(runId, callerAgentId) {
+    async stopRun(runId, by) {
       if (closed) return { kind: "refused", reason: SHUTTING_DOWN };
       const record = await readRun(runId);
-      if (!record || record.start.startedBy.agentId !== callerAgentId) {
+      if (by.kind === "thread" && record?.start.startedBy.agentId !== by.agentId) {
         return { kind: "refused", reason: "Only the thread that started a run can stop it." };
       }
-      await runs.stop(runId);
+      if (!record) return { kind: "refused", reason: "This run no longer exists." };
+      await runs.stop(runId, by);
       return { kind: "stopping" };
+    },
+
+    async listRuns(limit) {
+      const { starts, damaged } = await records.listStarts();
+      const newestFirst = starts.toSorted((left, right) =>
+        right.startedAt.localeCompare(left.startedAt),
+      );
+      const listed: GraphRunSummary[] = [];
+      let truncated = false;
+      // One at a time: a long list of records must not take every file handle of the daemon.
+      for (const start of newestFirst) {
+        const shown = await openToShow(start);
+        const summary = "state" in shown ? shown : summaryOfRun(shown);
+        if (summary.state === "ended" && listed.length >= limit) truncated = true;
+        else listed.push(summary);
+      }
+      const unreadable = damaged.map(({ runId, problem }) =>
+        damagedRun({ runId, start: null }, problem),
+      );
+      return { runs: [...listed, ...unreadable], truncated };
+    },
+
+    async showRun(runId) {
+      const shown = await openRun(runId);
+      if (!shown) return null;
+      return "state" in shown ? { ...shown, nodes: [] } : detailOfRun(shown);
+    },
+
+    async summarizeRun(runId) {
+      const shown = await openRun(runId);
+      return shown && !("state" in shown) ? summaryOfRun(shown) : shown;
+    },
+
+    onChange(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
     },
 
     async finishStep(thread, finish) {

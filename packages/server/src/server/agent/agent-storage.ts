@@ -20,13 +20,20 @@ import {
   answerQuestion,
   escalateQuestion,
   markAnswerDelivered,
+  reopenUndeliveredAnswer,
+  markDefaultNotice,
   mutateQuestions,
   QuestionError,
   resolveQuestionBySupervisor,
+  setQuestionPostponed,
   type AnsweredQuestions,
+  type DefaultNotice,
+  type DefaultNoticeMark,
   type EscalateQuestionInput,
   type EscalatedQuestions,
   type InitialQuestionRouting,
+  type PostponeQuestionInput,
+  type PostponedQuestions,
   type OwnerAnswerInput,
   type SupervisorAnswerInput,
 } from "./questions/model.js";
@@ -217,6 +224,8 @@ const STORED_AGENT_SCHEMA = z.object({
   // Discovery hint only. Admission always re-reads the native goal.
   blockedGoalReviewNeeded: z.boolean().optional(),
   queueGoalHold: QueueGoalHoldSchema.optional(),
+  // When someone stopped this thread. The next turn clears it.
+  manuallyStoppedAt: z.string().datetime().optional(),
   id: z.string(),
   provider: z.string(),
   cwd: z.string(),
@@ -698,6 +707,19 @@ export class AgentStorage {
     );
   }
 
+  /** Kept across restarts, so a restart cannot undo a Stop. Null once the thread runs again. */
+  async setManuallyStopped(agentId: string, at: string | null): Promise<void> {
+    await this.load();
+    await this.queueRecordMutation(
+      agentId,
+      (record) =>
+        record && Boolean(record.manuallyStoppedAt) !== (at !== null)
+          ? { ...record, manuallyStoppedAt: at ?? undefined }
+          : null,
+      { manualStopWrite: true },
+    );
+  }
+
   async claimBlockedReview(agentId: string, now: number): Promise<boolean> {
     await this.load();
     let claimed = false;
@@ -925,6 +947,30 @@ export class AgentStorage {
     return structuredClone(committed);
   }
 
+  async setQuestionPostponed(
+    agentId: string,
+    input: PostponeQuestionInput,
+  ): Promise<PostponedQuestions> {
+    await this.load();
+    let committed: PostponedQuestions | null = null;
+    await this.queueRecordMutation(
+      agentId,
+      (record) => {
+        if (!record || record.archivedAt)
+          throw new QuestionError("not_found", "Only an active thread's questions can change.");
+        const questions = record.questions ?? [];
+        committed = setQuestionPostponed(questions, { ...input, now: new Date().toISOString() });
+        return committed.questions === questions
+          ? null
+          : { ...record, questions: committed.questions };
+      },
+      { questionsWrite: true },
+    );
+    if (committed === null)
+      throw new QuestionError("not_found", "The thread was deleted before the change was saved.");
+    return structuredClone(committed);
+  }
+
   /**
    * Records the governance a Host forwarded with this thread's creation (#360 C2). Write-once:
    * returns false, changing nothing, when the thread is gone or already has a value.
@@ -1090,8 +1136,9 @@ export class AgentStorage {
           failureCode: "expired",
           decidedAt: at,
         };
+        const { postponedAt: _postponed, ...asked } = question;
         closed = {
-          ...question,
+          ...asked,
           status: "answered",
           answer: LEAD_LAUNCH_EXPIRED_ANSWER,
           answeredAt: at,
@@ -1184,6 +1231,31 @@ export class AgentStorage {
     return structuredClone(committed);
   }
 
+  /** Null when the question is not waiting on the removed answer; see the model function. */
+  async reopenUndeliveredAnswer(
+    agentId: string,
+    questionId: string,
+    removedAt: string,
+  ): Promise<AgentQuestion[] | null> {
+    await this.load();
+    let committed: AgentQuestion[] | null = null;
+    await this.queueRecordMutation(
+      agentId,
+      (record) => {
+        if (!record) return null;
+        committed = reopenUndeliveredAnswer(
+          record.questions ?? [],
+          questionId,
+          removedAt,
+          new Date().toISOString(),
+        );
+        return committed ? { ...record, questions: committed } : null;
+      },
+      { questionsWrite: true },
+    );
+    return committed === null ? null : structuredClone(committed);
+  }
+
   async markAnswerDelivered(agentId: string, questionId: string): Promise<AgentQuestion[]> {
     await this.load();
     let committed: AgentQuestion[] | null = null;
@@ -1200,6 +1272,29 @@ export class AgentStorage {
     if (committed === null)
       throw new QuestionError("not_found", "The thread was deleted before delivery was saved.");
     return structuredClone(committed);
+  }
+
+  /** The saved questions, or null when there was nothing to change. A null time takes it back. */
+  async markDefaultNotice(
+    agentId: string,
+    notice: DefaultNotice,
+    mark: DefaultNoticeMark,
+    at: string | null,
+  ): Promise<AgentQuestion[] | null> {
+    await this.load();
+    let committed: AgentQuestion[] | null = null;
+    await this.queueRecordMutation(
+      agentId,
+      (record) => {
+        const questions = record?.questions ?? [];
+        const marked = markDefaultNotice(questions, notice, mark, at);
+        if (!record || marked === questions) return null;
+        committed = marked;
+        return { ...record, questions: marked };
+      },
+      { questionsWrite: true },
+    );
+    return committed ? structuredClone(committed) : null;
   }
 
   async mutateChecklist(
@@ -1931,6 +2026,7 @@ interface RecordMutationOptions {
   journalWrite?: boolean;
   questionsWrite?: boolean;
   blockedReviewWrite?: boolean;
+  manualStopWrite?: boolean;
   forwardedGovernanceWrite?: boolean;
   factoryRunnerWrite?: boolean;
   workerGovernanceWrite?: boolean;
@@ -1974,6 +2070,7 @@ function preserveOwnedRecordFields({ record, existing, options }: OwnedRecordFie
   }
   // The creator is recorded with the thread's first write and never changes afterwards (#659).
   if (existing.createdByAgentId !== undefined) record.createdByAgentId = existing.createdByAgentId;
+  if (!options.manualStopWrite) record.manuallyStoppedAt = existing.manuallyStoppedAt;
   if (!options.blockedReviewWrite) {
     record.providerLimitReviewAt = existing.providerLimitReviewAt;
     record.lastBlockedReviewAt = existing.lastBlockedReviewAt;

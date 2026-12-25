@@ -91,6 +91,7 @@ export function JumpToFile({ files, mode, onSelectFile }: JumpToFileProps) {
         testID="changes-jump-to-file"
       />
       <AdaptiveModalSheet
+        compactFullScreen
         header={header}
         visible={isOpen}
         onClose={close}

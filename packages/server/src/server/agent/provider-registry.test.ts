@@ -535,11 +535,16 @@ import {
 import { PluginAgentClientRegistry } from "./plugin-provider.js";
 import type { HostedSessionRouting } from "../session-host/hosted-agent-client.js";
 import { FakeOmp } from "./providers/omp/test-utils/fake-omp.js";
+import {
+  indexDiscoveredClaudeModels,
+  resetClaudeDiscoveryCache,
+} from "./providers/claude/discovery-cache.js";
 
 const logger = createTestLogger();
 
 beforeEach(() => {
   mockState.reset();
+  resetClaudeDiscoveryCache();
 });
 
 test("builds registry with no overrides — same as built-in count", () => {
@@ -1609,6 +1614,17 @@ describe("model merging", () => {
   });
 
   test("Claude configured models can override or disable inferred thinking options", async () => {
+    // Known models take their thinking options from what Claude Code advertises.
+    indexDiscoveredClaudeModels([
+      {
+        value: "claude-sonnet-5",
+        displayName: "Sonnet 5",
+        description: "Everyday tasks",
+        supportsEffort: true,
+        supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"],
+        supportsThinkingOff: true,
+      },
+    ]);
     const registry = buildProviderRegistry(logger, {
       providerOverrides: {
         claude: {

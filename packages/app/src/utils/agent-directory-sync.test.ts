@@ -283,6 +283,24 @@ describe("replaceFetchedAgentDirectory", () => {
     const session = useSessionStore.getState().sessions[serverId];
     expect(session?.agentDetails.has("opened-early")).toBe(false);
     expect(session?.agents.get("opened-early")?.questions).toEqual([answered]);
+
+    // A Host that lists waiting answers and omits this one has delivered it, so the copy goes.
+    store.updateSessionServerInfo(serverId, {
+      serverId,
+      hostname: "host",
+      version: "1.0.0",
+      features: { agentQuestionDelivery: true },
+    });
+    new AgentStoreProjection(serverId).applyDelta(
+      {
+        kind: "upsert",
+        agent: { ...opened, updatedAt: "2026-04-20T00:03:00.000Z", questions: [] },
+        project: createEntry(opened).project,
+      },
+      { summary: true },
+    );
+    const updated = useSessionStore.getState().sessions[serverId]?.agents.get("opened-early");
+    expect(updated?.questions ?? []).toEqual([]);
     store.clearSession(serverId);
   });
 

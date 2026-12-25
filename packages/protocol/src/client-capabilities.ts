@@ -66,6 +66,10 @@ export const CLIENT_CAPS = {
   // cancels and then sends a plain switch, so the daemon answers its busy refusal with a prompt to
   // reload instead of a wait that never ends.
   profileSwitchStopTurn: "profile_switch_stop_turn",
+  // COMPAT(agentQuestionDelivery): added 2026-12-24; retain through 2027-06-24. The client drops an
+  // answered question it kept once a listing omits it. Only such clients get answers that are
+  // still queued in listing summaries; another would go on showing a delivered one as waiting.
+  waitingQuestionAnswers: "waiting_question_answers",
 } as const;
 
 export type ClientCapability = (typeof CLIENT_CAPS)[keyof typeof CLIENT_CAPS];

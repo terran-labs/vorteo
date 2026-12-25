@@ -10,6 +10,7 @@ import {
   USAGE_LIMIT_GRACE_MS,
   USAGE_LIMIT_UNKNOWN_RESET_MS,
 } from "./account-quota-gate.js";
+import { modelRecoveredSince } from "./early-reset.js";
 
 const MINUTE = 60_000;
 const T0 = Date.parse("2026-11-30T10:00:00.000Z");
@@ -101,6 +102,181 @@ describe("AccountQuotaGate", () => {
     });
   });
 
+  it.each<{
+    reading: string;
+    /** Minutes from the stop to the reading. */
+    after: number;
+    weekly: number;
+    fable: number | null;
+    clears: boolean;
+  }>([
+    { reading: "shows the account was reset", after: 50, weekly: 0, fable: 0, clears: true },
+    { reading: "is too close to the stop", after: 9, weekly: 0, fable: 0, clears: false },
+    { reading: "only lags the refusal", after: 50, weekly: 70, fable: 97, clears: false },
+    { reading: "leaves out the refused window", after: 50, weekly: 0, fable: null, clears: false },
+  ])("a later reading that $reading ends a live stop: $clears", async (row) => {
+    let now = T0;
+    const resetsAt = new Date(T0 + 4 * 24 * 60 * MINUTE).toISOString();
+    const gate = new AccountQuotaGate({
+      readCachedUsage: async () => ({ fetchedAt: new Date(now).toISOString(), providers: [] }),
+      readHeldThreads: async () => [],
+      resolveProviderType: () => "claude",
+      now: () => now,
+    });
+    gate.recordLiveStop(
+      "claude-work",
+      {
+        usageLimit: {
+          resetsAt,
+          window: "seven_day_overage_included",
+          claudeModelFamily: "fable",
+        },
+      },
+      "claude-fable-5-2",
+    );
+    now += row.after * MINUTE;
+    const reading = {
+      ...makeUsage("claude-work", [
+        { id: "weekly", label: "Weekly", usedPct: row.weekly, resetsAt },
+        ...(row.fable === null
+          ? []
+          : [
+              {
+                id: "weekly_model_fable",
+                label: "Fable",
+                usedPct: row.fable,
+                resetsAt,
+                claudeModelFamily: "fable" as const,
+              },
+            ]),
+      ]),
+      fetchedAt: new Date(now).toISOString(),
+    };
+    expect(gate.clearStopsEndedEarly({ ...reading, providerId: "claude-other" })).toBe(false);
+    expect(gate.clearStopsEndedEarly(reading)).toBe(row.clears);
+    expect((await gate.check("claude-work", "claude-fable-5-2")).allowed).toBe(row.clears);
+  });
+
+  // A turn already running can be refused on the session after the weekly stop was recorded.
+  it("keeps a weekly stop when a later session stop on the same account ends early", async () => {
+    let now = T0;
+    const gate = new AccountQuotaGate({
+      readCachedUsage: async () => ({ fetchedAt: new Date(now).toISOString(), providers: [] }),
+      readHeldThreads: async () => [],
+      resolveProviderType: () => "claude",
+      now: () => now,
+    });
+    const stop = (window: string, minutes: number) =>
+      gate.recordLiveStop(
+        "claude-work",
+        { usageLimit: { resetsAt: new Date(T0 + minutes * MINUTE).toISOString(), window } },
+        "claude-opus-5-6",
+      );
+    stop("seven_day", 4 * 24 * 60);
+    // Repeats of the session stop must not push the weekly one out.
+    for (let repeat = 0; repeat < 8; repeat += 1) stop("five_hour", 3 * 60);
+    now += 15 * MINUTE;
+    const reading = (ids: string[]) => ({
+      ...makeUsage(
+        "claude-work",
+        ids.map((id) => ({ id, label: id, usedPct: 0 })),
+      ),
+      fetchedAt: new Date(now).toISOString(),
+    });
+    expect(gate.clearStopsEndedEarly(reading(["five_hour"]))).toBe(false);
+    expect((await gate.check("claude-work", "claude-opus-5-6")).allowed).toBe(false);
+    expect(gate.clearStopsEndedEarly(reading(["five_hour", "weekly"]))).toBe(true);
+
+    // A stop that names no limit is never shown to end early, so it counts only for its own hour.
+    // A weekly repeat without a reset time keeps the wait the first one announced.
+    stop("seven_day", 4 * 24 * 60);
+    gate.recordLiveStop("claude-work", { usageLimit: { window: "seven_day" } }, "claude-opus-5-6");
+    gate.recordLiveStop("claude-work", { usageLimit: {} }, "claude-opus-5-6");
+    now += 15 * MINUTE;
+    expect(gate.clearStopsEndedEarly(reading(["five_hour", "weekly"]))).toBe(false);
+    now += 50 * MINUTE;
+    expect(gate.clearStopsEndedEarly(reading(["five_hour"]))).toBe(false);
+    expect(gate.clearStopsEndedEarly(reading(["five_hour", "weekly"]))).toBe(true);
+  });
+
+  // The one rule's remaining terms, for a thread's return to an account it left.
+  it("asks a return for both of Claude's windows, room in each, and ten minutes unless a reset is known", () => {
+    const leftAt = T0;
+    const reading = (minutesAfter: number, session: number | null, weekly = 0) => ({
+      ...makeUsage("claude-work", [
+        { id: "weekly", label: "Weekly", usedPct: weekly },
+        ...(session === null ? [] : [{ id: "five_hour", label: "Session", usedPct: session }]),
+      ]),
+      fetchedAt: new Date(leftAt + minutesAfter * MINUTE).toISOString(),
+    });
+    const returns = (usage: ProviderUsage, knownResetAtMs: number | null = null) =>
+      modelRecoveredSince(usage, {
+        providerType: "claude",
+        model: "claude-opus-5-6",
+        sinceMs: leftAt,
+        knownResetAtMs,
+      });
+    expect(returns(reading(11, 0))).toBe(true);
+    // Under ten minutes proves nothing, unless Vorteo knows of a reset between the two.
+    expect(returns(reading(3, 0))).toBe(false);
+    expect(returns(reading(3, 0), leftAt + 2 * MINUTE)).toBe(true);
+    // A reset from before the thread left, or a reading from before the reset, waives nothing.
+    expect(returns(reading(3, 0), leftAt - MINUTE)).toBe(false);
+    expect(returns(reading(3, 0), leftAt + 5 * MINUTE)).toBe(false);
+    // A reading without the session window, or with under 10 percent left in either, is no proof.
+    expect(returns(reading(11, null))).toBe(false);
+    expect(returns(reading(11, 91))).toBe(false);
+    expect(returns(reading(11, 0, 91))).toBe(false);
+    expect(returns(reading(0, 0), leftAt)).toBe(false);
+    // Standing in after a reset of the weekly limit alone, the session value is still the old one.
+    const [weekly, session] = reading(3, 0).windows;
+    const marked = (window: ProviderUsage["windows"][number]) => ({ ...window, updating: true });
+    const standIn = (windows: ProviderUsage["windows"]) =>
+      returns(
+        { ...reading(3, 0), resetAppliedAt: reading(3, 0).fetchedAt, windows },
+        leftAt + 2 * MINUTE,
+      );
+    expect(standIn([session, marked(weekly)])).toBe(false);
+    expect(standIn([marked(session), marked(weekly)])).toBe(true);
+    const cap = { id: "opus", label: "Opus", usedPct: 95, claudeModelFamily: "opus" as const };
+    expect(standIn([marked(session), marked(weekly), cap])).toBe(false);
+    // A plan that lists its windows must show each: session room says nothing about the week.
+    const codex = (windows: string[]) =>
+      modelRecoveredSince(
+        {
+          ...makeUsage(
+            "codex-work",
+            windows.map((id) => ({ id, label: id, usedPct: 0 })),
+          ),
+          reserveWindowIds: ["session", "weekly"],
+          fetchedAt: new Date(leftAt + 11 * MINUTE).toISOString(),
+        },
+        { providerType: "codex", model: "gpt-test", sinceMs: leftAt },
+      );
+    expect(codex(["session", "weekly"])).toBe(true);
+    expect(codex(["session"])).toBe(false);
+  });
+
+  it("ends a hold at once after a known reset, and keeps the grace for a later stop", async () => {
+    const resetAt = T0 - 5_000;
+    const stoppedAt = (ms: number) => new Date(ms).toISOString();
+    let hold: UsageLimitHold = {
+      stoppedAt: stoppedAt(T0 - 5 * MINUTE),
+      resetsAt: stoppedAt(resetAt),
+      attempts: 0,
+    };
+    const gate = new AccountQuotaGate({
+      readCachedUsage: async () => ({ fetchedAt: stoppedAt(T0), providers: [] }),
+      readHeldThreads: async () => [{ hold }],
+      resolveProviderType: () => "claude",
+      knownResetAt: () => resetAt,
+      now: () => T0,
+    });
+    expect(await gate.check("claude")).toEqual({ allowed: true });
+    hold = { ...hold, stoppedAt: stoppedAt(T0 - 1_000) };
+    expect(await gate.check("claude")).toMatchObject({ allowed: false, source: "usage_hold" });
+  });
+
   it("blocks on exhausted 0% telemetry windows including missing resetsAt and allows past resetsAt", async () => {
     const now = T0;
     const futureReset = new Date(T0 + 20 * MINUTE).toISOString();
@@ -134,6 +310,13 @@ describe("AccountQuotaGate", () => {
     // Past resetsAt is treated as stale/recovered even if cached remainingPct is 0.
     usage = makeUsage("codex", [{ id: "5h", label: "5h", remainingPct: 0, resetsAt: pastReset }]);
     expect(await gate.check("codex")).toEqual({ allowed: true });
+
+    // After a reset, a limit it cleared admits work and one it may not have cleared does not.
+    const updating = { id: "5h", label: "5h", resetsAt: futureReset, updating: true };
+    usage = makeUsage("codex", [{ ...updating, usedPct: 0, remainingPct: 100 }]);
+    expect(await gate.check("codex")).toEqual({ allowed: true });
+    usage = makeUsage("codex", [{ ...updating, usedPct: null, remainingPct: null }]);
+    expect(await gate.check("codex")).toMatchObject({ allowed: false });
   });
 
   it("scopes Antigravity gemini vs third_party buckets while holding orchestrator conservatively", async () => {

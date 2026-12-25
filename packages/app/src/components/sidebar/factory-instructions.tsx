@@ -154,7 +154,7 @@ function Panel({ target }: { target: Target }) {
   const header = useMemo(() => ({ title: t("projectFactory.instructions") }), [t]);
   if (target.modelsOnly)
     return (
-      <AdaptiveModalSheet visible onClose={close} header={header}>
+      <AdaptiveModalSheet compactFullScreen visible onClose={close} header={header}>
         <FactoryModelControls serverId={target.serverId} projectId={target.projectId} />
       </AdaptiveModalSheet>
     );
@@ -169,7 +169,7 @@ function Panel({ target }: { target: Target }) {
       />
     );
   return (
-    <AdaptiveModalSheet visible onClose={close} header={header}>
+    <AdaptiveModalSheet compactFullScreen visible onClose={close} header={header}>
       {roles}
       <Text style={textStyles.text}>
         {query.error?.message ?? factory.error?.message ?? t("projectFactory.loading")}
@@ -213,7 +213,10 @@ function Editor({
   const close = useCallback(() => {
     if (!pending) panel.setState({ target: null });
   }, [pending]);
-  const header = useMemo(() => ({ title: t("projectFactory.instructions") }), [t]);
+  const header = useMemo(
+    () => ({ title: t("projectFactory.instructions"), closeBusy: pending }),
+    [pending, t],
+  );
   const save = useCallback(() => void model.write({ additions: draft }), [model, draft]);
   const accept = useCallback(() => void model.write({ accept: true }), [model]);
   const dismiss = useCallback(() => void model.write({ accept: false }), [model]);
@@ -239,7 +242,7 @@ function Editor({
     [proposal, pending, dismiss, accept, draft, state.additions, save, t],
   );
   return (
-    <AdaptiveModalSheet visible onClose={close} header={header} footer={footer}>
+    <AdaptiveModalSheet compactFullScreen visible onClose={close} header={header} footer={footer}>
       {roles}
       <FactoryModelControls
         serverId={target.serverId}

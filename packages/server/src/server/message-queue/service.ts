@@ -1,13 +1,18 @@
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import type { QueueItem, QueueOperation, QueueSnapshot } from "@getpaseo/protocol/message-queue";
 import { QueueAttachmentStore, type CapturedAttachmentSource } from "./attachments.js";
 import { MessageQueueStore, QueueStoreError, type QueueMutationOptions } from "./store.js";
 import { QueueDeliveryWorker, type QueueDeliveryPort } from "./delivery.js";
 import type { AgentStreamEvent } from "../agent/agent-sdk-types.js";
-import { answerMessageId } from "../agent/questions/model.js";
+import {
+  answerMessageId,
+  answeredQuestionId,
+  type QueuedAnswers,
+} from "../agent/questions/model.js";
 import { allSettledOrThrow } from "../../utils/cancellable-work.js";
 
-interface QuestionAnswerQueueOptions extends Pick<QueueMutationHooks, "afterCommit"> {
+interface QuestionAnswerQueueOptions extends QueueMutationHooks {
   attachments?: readonly CapturedAttachmentSource[];
 }
 
@@ -15,6 +20,36 @@ type QueueListener = (snapshot: QueueSnapshot) => void;
 
 interface QueueMutationHooks extends Pick<QueueMutationOptions, "afterCommit"> {
   beforeCommit?: () => Promise<void>;
+}
+
+/** Null when the queue holds no answer, which is nearly always. */
+function summarizeQueuedAnswers({ items, paused }: QueueSnapshot): QueuedAnswers | null {
+  const answers = new Map<string, { sending: boolean }>();
+  for (const item of items) {
+    const questionId = answeredQuestionId(item.id);
+    if (questionId)
+      answers.set(questionId, {
+        sending: item.sendNow !== undefined || item.delivery.status === "dispatching",
+      });
+  }
+  if (answers.size === 0) return null;
+  const head = items[0]?.delivery.status;
+  let blocked: QueuedAnswers["blocked"];
+  if (head === "failed") blocked = "delivery_failed";
+  else if (head === "uncertain") blocked = "delivery_unconfirmed";
+  return { paused, ...(blocked ? { blocked } : {}), answers };
+}
+
+/** A queued answer's delete is recorded, and its ID may be used again for a later answer. */
+function answerQueueOptions(
+  operation: QueueOperation,
+  options: QueueMutationOptions | undefined,
+): QueueMutationOptions | undefined {
+  if (operation.kind !== "delete" && operation.kind !== "enqueue") return options;
+  if (!answeredQuestionId(operation.messageId)) return options;
+  return operation.kind === "delete"
+    ? { ...options, recordRemoval: true }
+    : { ...options, revisionFromQueue: true };
 }
 
 /** One instance belongs to the daemon. Subscriptions never own stored messages. */
@@ -29,6 +64,7 @@ export class MessageQueueService {
   private readonly listeners = new Map<string, Set<QueueListener>>();
   private readonly queuedAgents = new Set<string>();
   private readonly queuedCounts = new Map<string, number>();
+  private readonly queuedAnswers = new Map<string, QueuedAnswers>();
   private readonly countListeners = new Set<(agentId: string, count: number) => void>();
   private closed = false;
   private readonly automaticAdmissionEpoch = new Map<string, number>();
@@ -38,6 +74,7 @@ export class MessageQueueService {
   private deliveryPort: Omit<QueueDeliveryPort, "changed"> | null = null;
   private readonly stopGenerations = new Map<string, number>();
   private readonly acceptedListeners = new Set<(agentId: string, item: QueueItem) => void>();
+  private readonly removedListeners = new Set<(agentId: string, questionId: string) => void>();
   constructor(
     private readonly store: MessageQueueStore,
     private readonly attachments: QueueAttachmentStore,
@@ -45,6 +82,23 @@ export class MessageQueueService {
     store.onAccepted = (agentId, item) => {
       for (const listener of this.acceptedListeners) listener(agentId, item);
     };
+  }
+
+  /** Observe a queued answer that was deleted before it was delivered. */
+  onAnswerRemoved(listener: (agentId: string, questionId: string) => void): () => void {
+    this.removedListeners.add(listener);
+    return () => this.removedListeners.delete(listener);
+  }
+
+  /** When the answer to a question was deleted from the queue before delivery, if it was. */
+  async removedAnswer(agentId: string, questionId: string): Promise<{ removedAt: string } | null> {
+    await this.initialize();
+    return this.store.removedMessage(agentId, answerMessageId(questionId));
+  }
+
+  /** The question has been dealt with; a new answer may use the same message ID. */
+  async clearRemovedAnswer(agentId: string, questionId: string): Promise<void> {
+    await this.store.clearRemovedMessage(agentId, answerMessageId(questionId));
   }
 
   /** Observe every committed acceptance, including steered items and repaired restarts. */
@@ -159,7 +213,7 @@ export class MessageQueueService {
           attachments: attachments.map((entry) => entry.attachment),
           text,
         },
-        undefined,
+        options?.beforeCommit,
         options,
       );
     });
@@ -191,7 +245,7 @@ export class MessageQueueService {
     agentId: string,
     messageId: string,
     text: string,
-    hooks?: Pick<QueueMutationHooks, "afterCommit">,
+    hooks?: QueueMutationHooks,
   ): Promise<void> {
     await this.mutate(
       agentId,
@@ -477,6 +531,11 @@ export class MessageQueueService {
     return snapshot;
   }
 
+  /** The answers in the agent's queue when it last changed; null when it holds none. */
+  queuedAnswersSync(agentId: string): QueuedAnswers | null {
+    return this.queuedAnswers.get(agentId) ?? null;
+  }
+
   /** Synchronously returns the cached count of durable queued items for an agent. */
   queuedCountSync(agentId: string): number {
     return this.queuedCounts.get(agentId) ?? 0;
@@ -585,11 +644,19 @@ export class MessageQueueService {
     const generation = this.stopGenerations.get(agentId) ?? 0;
     const pauseRequested = operation.kind === "pause" && operation.paused;
     const releaseSuspension = pauseRequested ? this.delivery?.suspend(agentId) : undefined;
+    // Deleting a queued answer leaves its question without one, so the asker's side must hear.
+    const removedQuestionId =
+      operation.kind === "delete" ? answeredQuestionId(operation.messageId) : null;
     let snapshot: QueueSnapshot;
     try {
       if (operation.kind === "enqueue" || operation.kind === "edit")
         await this.attachments.capture(operation.attachments);
-      snapshot = await this.store.mutate(agentId, operation, beforeCommit, options);
+      snapshot = await this.store.mutate(
+        agentId,
+        operation,
+        beforeCommit,
+        answerQueueOptions(operation, options),
+      );
     } catch (error) {
       releaseSuspension?.();
       this.wake(agentId);
@@ -597,6 +664,8 @@ export class MessageQueueService {
     }
     releaseSuspension?.();
     this.publish(snapshot);
+    if (removedQuestionId)
+      for (const listener of this.removedListeners) listener(agentId, removedQuestionId);
     this.resumeAfterMutation(agentId, operation, snapshot, generation);
     this.wake(agentId);
     return snapshot;
@@ -638,7 +707,16 @@ export class MessageQueueService {
 
   private publish(snapshot: QueueSnapshot): void {
     const count = snapshot.items.length;
+    const previousAnswers = this.queuedAnswersSync(snapshot.agentId);
+    const answers = summarizeQueuedAnswers(snapshot);
+    if (answers) this.queuedAnswers.set(snapshot.agentId, answers);
+    else this.queuedAnswers.delete(snapshot.agentId);
+    const previousCount = this.queuedCountSync(snapshot.agentId);
     this.setQueuedCount(snapshot.agentId, count);
+    // A pause, or a failure at the front, changes where an answer is waiting without changing
+    // the count, so listeners hear of that too.
+    if (count === previousCount && !isDeepStrictEqual(previousAnswers, answers))
+      for (const listener of this.countListeners) listener(snapshot.agentId, count);
     if (count > 0 || snapshot.deliveryError) this.queuedAgents.add(snapshot.agentId);
     else this.queuedAgents.delete(snapshot.agentId);
     const listeners = this.listeners.get(snapshot.agentId);

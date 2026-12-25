@@ -70,6 +70,10 @@ import { useSheetPanePage } from "@/screens/workspace/sheet-pane";
 import type { SheetTab } from "@/stores/workspace-layout-store";
 import { type SubagentRow } from "./select";
 import { confirmDialog } from "@/utils/confirm-dialog";
+import {
+  waitingQuestionsUnderAddresses,
+  withWaitingQuestionsWarning,
+} from "@/open-questions/archive-questions";
 import { useProviderSubagentStore } from "./provider-store";
 import {
   isBulkArchivableFailedSubagent,
@@ -268,14 +272,24 @@ function useClearFinishedSubagents({
       const addresses = clearable.flatMap((row) =>
         row.kind === "paseo" ? [{ ...row.address }] : [],
       );
+      // One finished thread goes without asking, unless questions still wait on it.
+      const waiting = waitingQuestionsUnderAddresses(addresses);
       if (
-        addresses.length > 1 &&
-        !(await confirmDialog({
-          title: `Archive ${addresses.length} finished subagents?`,
-          message: "This archives the finished threads belonging to this parent.",
-          confirmLabel: "Archive finished",
-          cancelLabel,
-        }))
+        (addresses.length > 1 || waiting > 0) &&
+        !(await confirmDialog(
+          withWaitingQuestionsWarning(
+            {
+              title:
+                addresses.length === 1
+                  ? "Archive this finished subagent?"
+                  : `Archive ${addresses.length} finished subagents?`,
+              message: "This archives the finished threads belonging to this parent.",
+              confirmLabel: "Archive finished",
+              cancelLabel,
+            },
+            waiting,
+          ),
+        ))
       )
         return;
       onArchiveFinished?.(addresses);

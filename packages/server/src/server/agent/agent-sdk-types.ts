@@ -28,6 +28,7 @@ import type {
 } from "@getpaseo/protocol/quota-reserve";
 import type {
   ProviderResetAttempt,
+  ProviderResetCredit,
   ProviderResetOutcome,
   ProviderResetSnapshot,
 } from "@getpaseo/protocol/provider-reset";
@@ -587,11 +588,12 @@ export type AgentStreamEvent =
   | { type: "turn_canceled"; provider: AgentProvider; reason: string; turnId?: string }
   /**
    * What became of an accepted steer whose caller asked with `reportSettlement`. `started`: the
-   * provider took the message into a turn, though that request can still fail; it is sent before the `turn_completed` of the turn that
-   * read it. `withdrawn`: the message was taken back or cancelled unread, and the model will
-   * never see it. A message still unread when its turn ends is neither: it stays with the
-   * provider and settles later, normally as `started` when it opens the next turn. A session
-   * that ends first sends nothing. Internal to the Host; never sent to clients.
+   * provider took the message into a turn, though that request can still fail; it is sent before
+   * the `turn_completed` of the turn that read it. `withdrawn`: the message was taken back or
+   * cancelled unread, and the model will never see it. A message still unread when its turn ends
+   * is neither: it stays with the provider and settles later, normally as `started` when it opens
+   * the next turn. Closing a session withdraws what it can; one that dies sends nothing. Internal
+   * to the Host; never sent to clients.
    */
   | {
       type: "steer_settled";
@@ -1204,11 +1206,22 @@ export class QuotaObserverDisposedError extends Error {
   }
 }
 
+/** What a spent reset credit clears, as far as the provider's own fields say. */
+export type ResetClears =
+  | { scope: "account" }
+  /** Usage window IDs. Whether other used-up windows were cleared is not known. */
+  | { scope: "windows"; windowIds: readonly string[] };
+
 export interface ProviderResetCreditSession {
   readonly canRedeem: boolean;
   readonly canSelectCredit?: boolean;
   read(): Promise<ProviderResetSnapshot>;
   consume(attempt: ProviderResetAttempt): Promise<ProviderResetOutcome>;
+  /**
+   * Present when the provider can refuse a usage check right after a reset, so the reset itself
+   * has to say what changed. Without it, usage is read again before the reset is reported.
+   */
+  clears?(credit: ProviderResetCredit | null): ResetClears;
   dispose(): Promise<void>;
 }
 

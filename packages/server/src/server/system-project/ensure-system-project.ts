@@ -49,6 +49,8 @@ export interface EnsureSystemProjectResult {
   /** Role workspaces whose title was brought back to the manifest's. */
   retitled: string[];
   retired: string[];
+  /** Factory's Builds workspaces this daemon left alone instead of filling the Builds role. */
+  leftToFactory: string[];
   absorbed: string[];
   archivedProjects: string[];
 }
@@ -161,6 +163,7 @@ async function ensureUnlocked(input: EnsureSystemProjectInput): Promise<EnsureSy
     adopted: [],
     retitled: [],
     retired: [],
+    leftToFactory: [],
     absorbed: [],
     archivedProjects: [],
   };
@@ -179,30 +182,7 @@ async function ensureUnlocked(input: EnsureSystemProjectInput): Promise<EnsureSy
       await reconcileMember(input, member, role, cwd, result, now);
       continue;
     }
-    const adoptId = config.adopt?.[role.role];
-    const candidate = adoptId
-      ? workspaces.find((w) => w.workspaceId === adoptId)
-      : findExistingBuildsWorkspace(workspaces, project, role);
-    const refusal = candidate || adoptId ? adoptionRefusal(candidate, role) : null;
-    if (adoptId && refusal) {
-      input.logger.warn(
-        { role: role.role, workspaceId: adoptId, reason: refusal },
-        "Vorteo System did not adopt the configured workspace; creating a new one",
-      );
-    }
-    if (candidate && !refusal) {
-      const adoptedWorkspace = adopt(candidate, project, role, cwd, now());
-      await input.workspaceRegistry.writeSystemWorkspace(adoptedWorkspace);
-      const index = workspaces.findIndex((w) => w.workspaceId === adoptedWorkspace.workspaceId);
-      if (index >= 0) workspaces[index] = adoptedWorkspace;
-      else workspaces.push(adoptedWorkspace);
-      result.adopted.push(candidate.workspaceId);
-    } else {
-      const workspace = createRoleWorkspace(project, role, cwd, now(), workspaces);
-      await input.workspaceRegistry.writeSystemWorkspace(workspace);
-      workspaces.push(workspace);
-      result.created.push(workspace.workspaceId);
-    }
+    await fillRole({ input, config, project, workspaces, role, cwd, result, now });
   }
 
   // A role that leaves the manifest keeps its workspace and history, but the owner
@@ -228,6 +208,58 @@ async function ensureUnlocked(input: EnsureSystemProjectInput): Promise<EnsureSy
 
   if (changedAnything(result)) input.logger.info(result, "Vorteo System project reconciled");
   return result;
+}
+
+/** Fills a role that has no member: adopts the eligible workspace, or creates one. */
+async function fillRole(context: {
+  input: EnsureSystemProjectInput;
+  config: SystemProjectConfig;
+  project: PersistedProjectRecord;
+  workspaces: PersistedWorkspaceRecord[];
+  role: SystemRole;
+  cwd: string;
+  result: EnsureSystemProjectResult;
+  now: () => string;
+}): Promise<void> {
+  const { input, config, project, workspaces, role, cwd, result, now } = context;
+  const adoptId = config.adopt?.[role.role];
+  const candidate = adoptId
+    ? workspaces.find((w) => w.workspaceId === adoptId)
+    : findExistingBuildsWorkspace(workspaces, project, role);
+  const refusal = candidate || adoptId ? adoptionRefusal(candidate) : null;
+  // Only a usable workspace named in the settings outranks Factory's: a lookalike found
+  // by title must not become a second Builds workspace beside it.
+  const factoryBuilds =
+    adoptId && !refusal ? undefined : findFactoryBuildsWorkspace(workspaces, project, role);
+  if (factoryBuilds) {
+    // The registry refuses any system write to a Factory workspace, and a second
+    // Builds workspace beside Factory's would split the role. Checked every start.
+    input.logger.info(
+      { role: role.role, workspaceId: factoryBuilds.workspaceId },
+      "Vorteo System left Factory's Builds workspace alone on this Host",
+    );
+    result.leftToFactory.push(factoryBuilds.workspaceId);
+    return;
+  }
+  if (adoptId && refusal) {
+    input.logger.warn(
+      { role: role.role, workspaceId: adoptId, reason: refusal },
+      "Vorteo System did not adopt the configured workspace; creating a new one",
+    );
+  }
+  if (candidate && !refusal) {
+    const adoptedWorkspace = adopt(candidate, project, role, cwd, now());
+    await input.workspaceRegistry.writeSystemWorkspace(adoptedWorkspace);
+    const index = workspaces.findIndex((w) => w.workspaceId === adoptedWorkspace.workspaceId);
+    if (index >= 0) workspaces[index] = adoptedWorkspace;
+    else workspaces.push(adoptedWorkspace);
+    result.adopted.push(candidate.workspaceId);
+  } else {
+    const workspace = createRoleWorkspace(project, role, cwd, now(), workspaces);
+    await input.workspaceRegistry.writeSystemWorkspace(workspace);
+    workspaces.push(workspace);
+    result.created.push(workspace.workspaceId);
+  }
 }
 
 interface SystemProjectRoot {
@@ -426,26 +458,35 @@ function findExistingBuildsWorkspace(
       workspace.projectId === project.projectId &&
       !workspace.archivedAt &&
       !workspace.systemMembership &&
-      (!activeFactoryMembership(workspace) || workspace.factoryMembership?.role === "builds"),
+      !activeFactoryMembership(workspace),
   );
+  // Only a retired Factory membership remains here; `adopt` drops it.
   const byFactory = eligible.filter((workspace) => workspace.factoryMembership?.role === "builds");
   if (byFactory.length === 1) return byFactory[0];
   const byTitle = eligible.filter((workspace) => workspace.title === role.title);
   return byTitle.length === 1 ? byTitle[0] : undefined;
 }
 
-function adoptionRefusal(
-  candidate: PersistedWorkspaceRecord | undefined,
+/** The live Builds workspace Factory runs in the System project, which this daemon never takes over. */
+function findFactoryBuildsWorkspace(
+  workspaces: readonly PersistedWorkspaceRecord[],
+  project: PersistedProjectRecord,
   role: SystemRole,
-): string | null {
+): PersistedWorkspaceRecord | undefined {
+  if (role.role !== BUILDS_ROLE) return undefined;
+  return workspaces.find(
+    (workspace) =>
+      workspace.projectId === project.projectId &&
+      !workspace.archivedAt &&
+      !workspace.systemMembership &&
+      activeFactoryMembership(workspace)?.role === "builds",
+  );
+}
+
+function adoptionRefusal(candidate: PersistedWorkspaceRecord | undefined): string | null {
   if (!candidate) return "workspace not found";
   if (candidate.archivedAt) return "workspace is archived";
-  if (
-    activeFactoryMembership(candidate) &&
-    !(role.role === BUILDS_ROLE && candidate.factoryMembership?.role === "builds")
-  ) {
-    return "workspace belongs to Factory";
-  }
+  if (activeFactoryMembership(candidate)) return "workspace belongs to Factory";
   if (candidate.systemMembership) return "workspace already has a system role";
   return null;
 }

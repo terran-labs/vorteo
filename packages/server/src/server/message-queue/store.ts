@@ -50,6 +50,13 @@ const RecordSchema = z.object({
       }),
     )
     .optional(),
+  /** Messages deleted before any delivery whose sender still has to be told. */
+  removed: z.array(z.object({ messageId: IdSchema, removedAt: z.string() })).optional(),
+  /**
+   * Messages whose failed or unconfirmed attempt the owner retried or discarded. Such a message
+   * may have reached its thread, so its later absence is never read as "deleted before delivery".
+   */
+  resolved: z.array(IdSchema).optional(),
 });
 const OutcomeSchema = z.discriminatedUnion("status", [
   z.object({ status: z.literal("accepted"), turnId: z.string().nullable() }),
@@ -95,6 +102,17 @@ export interface QueueMutationOptions {
   insertAtFront?: boolean;
   /** Runs in the queue lane after a new mutation is saved and before delivery can read it. */
   afterCommit?: () => void;
+  /**
+   * For a delete: record the removal, so the message's sender can act on it. The ID stays used
+   * until the sender calls `clearRemovedMessage`, so nothing can queue the deleted message again
+   * in between.
+   */
+  recordRemoval?: boolean;
+  /**
+   * For an enqueue: start the item's revision at the queue's revision, which only grows. An ID
+   * that is used again then never matches a saved operation on its earlier message.
+   */
+  revisionFromQueue?: boolean;
 }
 
 // The daemon is the single writer. Each task's read/modify/commit belongs in this
@@ -173,6 +191,9 @@ export class MessageQueueStore {
   private notifyAccepted(agentId: string, items: readonly QueueItem[]): void {
     for (const item of items) this.onAccepted?.(agentId, item);
   }
+
+  /** Absent messages whose receipts did not prove a delete; the receipts never change. */
+  private readonly unprovenRemovals = new Set<string>();
 
   private serial<T>(agentId: string, action: () => Promise<T>): Promise<T> {
     IdSchema.parse(agentId);
@@ -514,6 +535,53 @@ export class MessageQueueStore {
       record.snapshot.revision += 1;
       await this.commit(record);
       return record.snapshot;
+    });
+  }
+
+  /**
+   * When a message was deleted before any delivery, if it was. A file written before removals
+   * were recorded holds no such note: there, a message whose ID is used but that is neither
+   * queued nor accepted counts as deleted only when its saved operation receipts prove a plain
+   * delete and no retry or discard. That removal is saved before it is reported, so its time
+   * never moves. Anything less certain reports nothing: a question left answered is better
+   * than an answer erased after its thread acted on it.
+   */
+  removedMessage(agentId: string, messageId: string): Promise<{ removedAt: string } | null> {
+    return this.serial(agentId, async () => {
+      const record = await this.load(agentId);
+      const recorded = record.removed?.find((entry) => entry.messageId === messageId);
+      if (recorded) return { removedAt: recorded.removedAt };
+      const key = `${agentId}\n${messageId}`;
+      if (this.unprovenRemovals.has(key)) return null;
+      const gone =
+        record.messageIds.includes(messageId) &&
+        !record.snapshot.items.some((item) => item.id === messageId) &&
+        !record.accepted.some((receipt) => receipt.messageId === messageId);
+      if (!gone) return null;
+      if (!provesPlainDelete(record, messageId)) {
+        this.unprovenRemovals.add(key);
+        return null;
+      }
+      const removedAt = new Date(this.now()).toISOString();
+      record.removed = [...(record.removed ?? []), { messageId, removedAt }];
+      await this.commit(record);
+      return { removedAt };
+    });
+  }
+
+  /** The sender has acted on the removal; the ID is free for a replacement. */
+  clearRemovedMessage(agentId: string, messageId: string): Promise<void> {
+    return this.serial(agentId, async () => {
+      const record = await this.load(agentId);
+      if (record.snapshot.items.some((item) => item.id === messageId)) return;
+      if (record.accepted.some((receipt) => receipt.messageId === messageId)) return;
+      const recorded = record.removed?.some((entry) => entry.messageId === messageId);
+      if (!recorded) return;
+      forgetMessage(record, messageId);
+      const remaining = record.removed?.filter((entry) => entry.messageId !== messageId);
+      if (remaining?.length) record.removed = remaining;
+      else delete record.removed;
+      await this.commit(record);
     });
   }
 
@@ -946,19 +1014,7 @@ function apply(
       "The queued message changed. Review the current version.",
     );
   if (operation.kind === "resolve") {
-    const resolvable = item.delivery.status === "uncertain" || item.delivery.status === "failed";
-    if (!resolvable)
-      throw new QueueStoreError(
-        "delivery_conflict",
-        "Only failed or uncertain attempts can be resolved.",
-      );
-    if (operation.action === "discard") {
-      snapshot.items = snapshot.items.filter((candidate) => candidate.id !== item.id);
-    } else {
-      item.delivery = { status: "queued" };
-      delete item.sendNow;
-      item.revision += 1;
-    }
+    resolveAttempt(record, item, operation.action);
     return;
   }
   if (item.delivery.status !== "queued")
@@ -967,7 +1023,7 @@ function apply(
       "Delivery has already been attempted. Resolve its outcome before changing the message.",
     );
   if (operation.kind === "delete") {
-    snapshot.items = snapshot.items.filter((candidate) => candidate.id !== operation.messageId);
+    removeQueued(record, item, now, options?.recordRemoval === true);
     return;
   }
   if (operation.kind === "send_now") {
@@ -993,6 +1049,72 @@ function apply(
   item.revision += 1;
 }
 
+/** The owner's Retry or Discard on a failed or unconfirmed attempt. */
+function resolveAttempt(record: QueueRecord, item: QueueItem, action: "retry" | "discard"): void {
+  const resolvable = item.delivery.status === "uncertain" || item.delivery.status === "failed";
+  if (!resolvable)
+    throw new QueueStoreError(
+      "delivery_conflict",
+      "Only failed or uncertain attempts can be resolved.",
+    );
+  if (!record.resolved?.includes(item.id)) record.resolved = [...(record.resolved ?? []), item.id];
+  if (action === "discard") {
+    record.snapshot.items = record.snapshot.items.filter((candidate) => candidate.id !== item.id);
+    return;
+  }
+  item.delivery = { status: "queued" };
+  delete item.sendNow;
+  item.revision += 1;
+}
+
+function removeQueued(record: QueueRecord, item: QueueItem, now: number, note: boolean): void {
+  record.snapshot.items = record.snapshot.items.filter((candidate) => candidate.id !== item.id);
+  // After a retry the message may already be with its thread, so this is not a clean removal.
+  if (!note || record.resolved?.includes(item.id)) return;
+  record.removed = [
+    ...(record.removed ?? []).filter((entry) => entry.messageId !== item.id),
+    { messageId: item.id, removedAt: new Date(now).toISOString() },
+  ];
+}
+
+const OPERATION_PROOF_LIMIT = 500_000;
+
+/**
+ * Whether the saved receipts prove that `messageId` left the queue by a plain delete, with no
+ * retry or discard of an attempt before it. A receipt keeps only its operation's hash, so each
+ * candidate operation is rebuilt and compared. Only receipts after the message's own enqueue can
+ * name it. Too many candidates proves nothing.
+ */
+function provesPlainDelete(record: QueueRecord, messageId: string): boolean {
+  if (record.resolved?.includes(messageId)) return false;
+  // An answer is queued under its own message ID; without that receipt, every one is searched.
+  const queuedAt = record.receipts.findIndex((receipt) => receipt.operationId === messageId);
+  const receipts = record.receipts.slice(queuedAt + 1);
+  // An operation names a message revision below the queue revision its receipt recorded.
+  const candidates = receipts.reduce((sum, receipt) => sum + receipt.revision * 3, 0);
+  if (candidates > OPERATION_PROOF_LIMIT) return false;
+  const hash = (operation: QueueOperation) =>
+    createHash("sha256")
+      .update(JSON.stringify(OperationSchema.parse(operation)))
+      .digest("hex");
+  let deleted = false;
+  for (const { operationId, fingerprint, revision } of receipts) {
+    for (let expectedRevision = 0; expectedRevision < revision; expectedRevision += 1) {
+      const target = { operationId, messageId, expectedRevision };
+      if (hash({ kind: "resolve", ...target, action: "retry" }) === fingerprint) return false;
+      if (hash({ kind: "resolve", ...target, action: "discard" }) === fingerprint) return false;
+      if (hash({ kind: "delete", ...target }) === fingerprint) deleted = true;
+    }
+  }
+  return deleted;
+}
+
+/** Only for a message that was never handed to a provider. */
+function forgetMessage(record: QueueRecord, messageId: string): void {
+  record.messageIds = record.messageIds.filter((id) => id !== messageId);
+  record.receipts = record.receipts.filter((receipt) => receipt.operationId !== messageId);
+}
+
 function enqueue(
   record: QueueRecord,
   operation: Extract<QueueOperation, { kind: "enqueue" }>,
@@ -1008,7 +1130,7 @@ function enqueue(
     text: operation.text,
     attachments: operation.attachments,
     ...(operation.context ? { context: operation.context } : {}),
-    revision: 0,
+    revision: options?.revisionFromQueue ? snapshot.revision : 0,
     createdAt: new Date().toISOString(),
     delivery: { status: "queued" },
   };

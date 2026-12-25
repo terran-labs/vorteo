@@ -22,6 +22,7 @@ import {
 import { useWorkspaceShellMeasurement } from "@/hooks/use-responsive-sidebar";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { View, type LayoutChangeEvent } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Animated, {
   useAnimatedStyle,
   useSharedValue,
@@ -347,17 +348,29 @@ export function SplitContainer({
   const mainColumnWindowChromeCorners = renderExplorerSidebarDock
     ? removeWindowChromeCorner(inheritedWindowChromeCorners, "top-right")
     : inheritedWindowChromeCorners;
-  const mainColumnStyle = docked ? [styles.mainColumn, styles.mainColumnDocked] : styles.mainColumn;
+  // A camera cutout or status strip can cover the top of the window; the sidebar pads itself.
+  const { top: topInset } = useSafeAreaInsets();
+  const mainColumnStyle = useMemo(
+    () => [
+      styles.mainColumn,
+      docked && styles.mainColumnDocked,
+      topInset > 0 && { paddingTop: topInset + (docked ? 0 : FLOATING_PANEL_INSET + 1) },
+    ],
+    [docked, topInset],
+  );
   const explorerSidebarDockStyle = useMemo(
     () => [
       styles.explorerSidebarDock,
       docked && styles.explorerSidebarDockDocked,
+      // Docked, the column's own tone reaches the window's edge.
+      topInset > 0 &&
+        (docked ? { paddingTop: topInset } : { marginTop: topInset + FLOATING_PANEL_INSET + 1 }),
       // The width changes on every drag frame; keep it out of the shared stylesheet.
       inlineUnistylesStyle({
         width: docked ? explorerSidebarWidth : explorerSidebarWidth - FLOATING_PANEL_INSET * 2,
       }),
     ],
-    [docked, explorerSidebarWidth],
+    [docked, explorerSidebarWidth, topInset],
   );
   const previewExplorerSidebarResize = useCallback(
     (_groupId: string, sizes: number[]) => {
@@ -1091,6 +1104,7 @@ function useSharedToolbarGeometry(
     ],
   );
   const headerHeight = useThemeDimension("headerHeight");
+  const { top: topInset } = useSafeAreaInsets();
   const sharedToolbarStyle = useMemo(
     () => [
       styles.sharedToolbar,
@@ -1101,8 +1115,9 @@ function useSharedToolbarGeometry(
       },
       // Docked: flush in the header row, above its 1px rule, in the tab row's tone.
       docked && [styles.sharedToolbarDocked, { right: windowInset, height: headerHeight - 1 }],
+      topInset > 0 && { top: topInset + (docked ? 0 : FLOATING_PANEL_INSET) },
     ],
-    [docked, headerHeight, workspaceShellWidth, toolbarWidth, windowInset],
+    [docked, headerHeight, workspaceShellWidth, toolbarWidth, windowInset, topInset],
   );
   return { toolbarMenuHost, toolbarContext, sharedToolbarStyle, measureToolbar };
 }

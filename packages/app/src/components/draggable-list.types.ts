@@ -68,6 +68,8 @@ export interface DraggableListTreeDrop<T, P extends DraggableTreePlacement> {
   /** "cancel" ends drops released above or below the list without moving anything. */
   outside: "clamp" | "cancel";
   resolve: (input: DraggableTreeDropInput) => P | null;
+  /** Where the dragged row would land now, on every move; null while it lands nowhere. */
+  onOver?: (placement: P | null) => void;
   onDrop: (activeKey: string, placement: P) => void;
   onDragStart: (activeKey: string) => void;
   /** Called after a drop or a cancel. */
