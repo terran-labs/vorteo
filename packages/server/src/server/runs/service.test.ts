@@ -1,4 +1,4 @@
-import { appendFile, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { appendFile, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
@@ -343,13 +343,28 @@ it("counts how the runs of a graph have gone", async () => {
   await appendFile(path.join(home, "runs", damaged.runId, "moves.jsonl"), "not a move\n");
   await start("other", "another");
 
+  const rewrite = async (runId: string, change: (lines: string[]) => string[]) => {
+    const file = path.join(home, "runs", runId, "moves.jsonl");
+    const lines = change((await readFile(file, "utf8")).trimEnd().split("\n"));
+    const numbered = lines.map((line, at) => JSON.stringify({ ...JSON.parse(line), n: at + 1 }));
+    await writeFile(file, `${numbered.join("\n")}\n`);
+  };
+  // The same start written twice is one try. A time nobody can read makes the run a damaged one.
+  await rewrite(done.runId, (lines) =>
+    lines.flatMap((line) => (line.includes('"move":"started"') ? [line, line] : [line])),
+  );
+  const timeless = await start("timeless");
+  await rewrite(timeless.runId, (lines) =>
+    lines.map((line) => JSON.stringify({ ...JSON.parse(line), at: "invalid" })),
+  );
+
   expect(await daemon.service.graphStatistics(DRAFT.id)).toEqual({
     runs: {
-      started: 4,
+      started: 5,
       underWay: 2,
       needsInput: 1,
       ended: [{ end: "Done", kind: "done", runs: 1 }],
-      damaged: 1,
+      damaged: 2,
     },
     steps: [
       {

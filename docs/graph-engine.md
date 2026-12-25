@@ -95,14 +95,20 @@ A run is shown from its graph and its record, worked out each time with the walk
 
 An app lists, checks and saves graphs with requests of their own. They need `features.savedGraphs`, which the daemon advertises whenever it advertises `features.graphRuns`. Every one of them is answered only for a connection that may see graph runs: your own app, signed in with the Host's password. Any other gets the code `owner_only`, is not told of the capability and does not hear the event.
 
-- **`graph.list.request`** returns the newest version of every graph, with its name and when it was saved. "When saved" is the time of its file. A graph whose newest version cannot be read is listed as damaged and does not spoil the list.
+- **`graph.list.request`** returns the newest version of every graph, with its name and when it was saved. "When saved" is the time of its file. A graph that cannot be read is listed as damaged and does not spoil the list. Its version is 0 when not even its versions can be read, for example because a link stands in place of its directory.
 - **`graph.get.request`** returns one version, or the newest, and the numbers of all versions.
 - **`graph.check.request`** checks a draft as a save would and saves nothing.
-- **`graph.save.request`** saves a draft as the next version when every check passes. It names the version the draft was started from, and is refused with `newer_version` when a later one exists, so nobody's change is lost. The agent tool `save_graph` has no such guard.
+- **`graph.save.request`** saves a draft as the next version when every check passes. It names the version the draft was started from, and is refused with `newer_version` when a later one exists, so nobody's change is lost. A version this Host never had is refused with `refused`. The agent tool `save_graph` has no such guard.
 - **`graph.get_statistics.request`** counts how the runs of a graph have gone, in every version, from their records each time.
 - **`graph.changed`** tells apps that asked for the event about every new version, whoever saved it.
 
 A graph and a draft travel as plain JSON. The format is `graphSchema` in `packages/protocol/src/saved-graph.ts`, and the app and the daemon both read graphs with it. A typed draft would be refused by the app's own validator before the daemon could say what is wrong.
+
+**A graph has a largest size**: 200,000 characters of JSON and 64 levels of nesting, where a Repeat is two levels and a Choose four. The format, the save checks and a run all follow the items down, and a deeper graph would overflow them. A larger draft is refused with one `format` problem about the graph itself, and a larger file counts as damaged. `whyGraphTooLarge` beside the format decides it, and an app can ask it before it sends a draft.
+
+**A save is all or nothing.** Saves run one at a time across all graphs, because the checks read the graphs a draft calls. A version is written in full under another name and then given its own, so a full disk or a crash leaves no version behind and the save can be made again.
+
+**A graph called from many steps is checked once** for each chain of graphs that leads to it. Its problems are told at the first of those steps.
 
 **Problems have one shape**: the `rule` that failed, a `reason`, and the `place`. The place is written as in a run's record, `1.p:0.2` for item 2 of path 0 of item 1, and is null for the graph itself. A draft has no entries, so an item in a For each is `3.0` and not `3.e:0.0`. A problem with the format has the rule `format` and names the `field`. Those come alone, because the save checks need a graph that can be read. A problem inside a graph that a step calls is placed at that step, with the other graph named in `inGraph`.
 
@@ -113,6 +119,7 @@ A graph and a draft travel as plain JSON. The format is `graphSchema` in `packag
 - What a run spent.
 - Which of two steps with the same name is which. They are counted together.
 - To which graph a run belongs when its `run.json` is damaged. It is left out of every count.
+- Anything about a run with a time that cannot be read. It is counted as damaged.
 
 ### In the app
 

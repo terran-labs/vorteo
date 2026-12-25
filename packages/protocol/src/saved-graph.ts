@@ -183,6 +183,34 @@ export const graphSchema = z.strictObject({
 });
 export type SavedGraph = z.infer<typeof graphSchema>;
 
+/**
+ * Far above any real graph, and below what overflows the stack of whatever reads one: the format,
+ * the save checks and a run all follow the items down. A Repeat is two levels, a Choose four.
+ */
+export const MAX_GRAPH_CHARACTERS = 200_000;
+export const MAX_GRAPH_NESTING = 64;
+
+function holds(value: unknown): value is object {
+  return typeof value === "object" && value !== null;
+}
+
+/**
+ * Why JSON is too large to be read as a graph, or null. Ask before `graphSchema` reads anything
+ * that somebody else wrote. The nesting is counted level by level, without recursion.
+ */
+export function whyGraphTooLarge(json: unknown): string | null {
+  let level = [json].filter(holds);
+  for (let nesting = 1; level.length; nesting += 1) {
+    if (nesting > MAX_GRAPH_NESTING) {
+      return `A graph may nest at most ${MAX_GRAPH_NESTING} levels of JSON.`;
+    }
+    level = level.flatMap((each) => Object.values(each).filter(holds));
+  }
+  const characters = JSON.stringify(json)?.length ?? 0;
+  if (characters <= MAX_GRAPH_CHARACTERS) return null;
+  return `A graph may take at most ${MAX_GRAPH_CHARACTERS} characters of JSON. This one takes ${characters}.`;
+}
+
 /** Every step among the items, at any depth, in the order they are read. */
 export function stepsOf(among: GraphItem[]): GraphStep[] {
   return among.flatMap((each) => {

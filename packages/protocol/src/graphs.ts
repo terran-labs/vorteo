@@ -11,7 +11,7 @@ import { z } from "zod";
 
 export const GraphSummarySchema = z.object({
   graphId: z.string(),
-  /** The newest version. */
+  /** The newest version. 0 when not even its versions can be read; `damage` then says why. */
   version: z.number(),
   /** Absent when the newest version cannot be read. */
   name: z.string().optional(),
@@ -140,7 +140,10 @@ export const GraphSaveRequestSchema = z.object({
   type: z.literal("graph.save.request"),
   requestId: z.string(),
   draft: z.unknown(),
-  /** The version the draft was started from. Null for a new graph. */
+  /**
+   * The version the draft was started from, which must be the newest. Null for a new graph. With
+   * an older one the code is "newer_version", and with one this Host never had it is "refused".
+   */
   basedOn: z.number().nullable(),
 });
 

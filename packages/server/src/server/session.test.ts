@@ -9397,6 +9397,7 @@ test("only the owner's own app may open, check and save saved graphs, or hear of
 
   // Version 1 exists now, so the same draft was not started from the newest.
   expect(await ask(ownerApp, save)).toMatchObject({ code: "newer_version", newestVersion: 1 });
+  expect(await ask(ownerApp, { ...save, basedOn: 7 })).toMatchObject({ code: "refused" });
   const unfinished = { ...draft, items: [{ ...step, name: "" }] };
   expect(await ask(ownerApp, { ...save, basedOn: 1, draft: unfinished })).toMatchObject({
     code: "problems",

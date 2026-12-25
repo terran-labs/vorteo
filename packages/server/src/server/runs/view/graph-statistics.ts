@@ -24,6 +24,11 @@ function middleOf(sorted: number[]): number {
   return sorted.length % 2 ? sorted[half] : Math.round((sorted[half - 1] + sorted[half]) / 2);
 }
 
+/** The time each move was written. A time nobody can read would make every total it is in unreadable. */
+function hasReadableTimes({ moves }: RunToShow): boolean {
+  return moves.every((move) => Number.isFinite(Date.parse(move.at)));
+}
+
 /** How the runs of one graph have gone. `newest` gives the steps their order. */
 export function countRuns(newest: SavedGraph | null): RunCount {
   const runs = { started: 0, underWay: 0, needsInput: 0, damaged: 0 };
@@ -53,7 +58,8 @@ export function countRuns(newest: SavedGraph | null): RunCount {
 
   function countSteps({ graph, moves }: RunToShow): void {
     const triesAt = new Map<string, number>();
-    const beganAt = new Map<string, number>();
+    /** Null once it finished. The record may hold the same start or finish twice. */
+    const beganAt = new Map<string, number | null>();
     for (const move of moves) {
       if (move.move === "asked-you") questionsAsked += 1;
       if (move.move !== "started" && move.move !== "finished") continue;
@@ -64,10 +70,12 @@ export function countRuns(newest: SavedGraph | null): RunCount {
       const ticket = ticketLabel(move.ticket);
       if (move.move === "finished") {
         // A step that could not begin finishes too, and took no time.
-        const began = beganAt.get(ticket);
-        if (began !== undefined) count.tookMs.push(Math.max(0, Date.parse(move.at) - began));
+        const began = beganAt.get(ticket) ?? null;
+        if (began !== null) count.tookMs.push(Math.max(0, Date.parse(move.at) - began));
+        beganAt.set(ticket, null);
         continue;
       }
+      if (beganAt.has(ticket)) continue;
       if (move.link.kind === "question") questionsAsked += 1;
       const tries = (triesAt.get(place) ?? 0) + 1;
       triesAt.set(place, tries);
@@ -81,7 +89,7 @@ export function countRuns(newest: SavedGraph | null): RunCount {
   return {
     add(run) {
       runs.started += 1;
-      if ("state" in run) {
+      if ("state" in run || !hasReadableTimes(run)) {
         runs.damaged += 1;
         return;
       }

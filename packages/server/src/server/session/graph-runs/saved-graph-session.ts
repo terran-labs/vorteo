@@ -166,7 +166,11 @@ export class SavedGraphSession {
         const verdict = await graphs.saveOver(basedOn, draft);
         if (verdict.kind === "saved") reply({ graph: verdict.graph });
         else if (verdict.kind === "refused") refuseFor(verdict.problems.map(problemOfCheck));
-        else {
+        else if (verdict.kind === "unknown-base") {
+          const has = verdict.newest === null ? "no version of it" : `version ${verdict.newest}`;
+          const error = `This draft was started from version ${basedOn}, and this Host has ${has}.`;
+          reply({ code: "refused", error });
+        } else {
           const { version } = verdict;
           const error = `Version ${version} was saved after this draft was started.`;
           reply({ code: "newer_version", newestVersion: version, error });
