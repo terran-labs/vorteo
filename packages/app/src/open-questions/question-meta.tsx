@@ -81,6 +81,23 @@ export function QuestionAskedTime({
   );
 }
 
+function timeOf(date: string | undefined): string | null {
+  const parsed = parseAskedDate(date);
+  return parsed ? formatMessageTimestamp(parsed) : null;
+}
+
+/** The thread decides whether to use its default, so this only says when it was free to. */
+function defaultTimeText(question: AgentQuestion): string | null {
+  const at = timeOf(question.defaultAppliesAfter);
+  if (!at) return null;
+  // COMPAT(agentQuestionDefaultWake): added December 2026; older Hosts never say it passed.
+  // `defaultPassedAt` is when the Host noticed, which is late if it was off at the time.
+  // It can tell the thread without having recorded that, so either stamp counts.
+  const told = timeOf(question.defaultNoticeDeliveredAt);
+  if (!question.defaultPassedAt && !told) return `Default after ${at}`;
+  return `Default time passed at ${at}${told ? `, thread told at ${told}` : ""}`;
+}
+
 /**
  * Unified question metadata header shared across Global "All open questions", Thread "This
  * thread's questions" / inline cards, and Expanded focus modals so every view of the same
@@ -97,10 +114,7 @@ export function QuestionMetaStrip({
 }) {
   const kind = questionInputKind(question.input);
   const mediaCount = useMemo(() => questionMediaCount(question), [question]);
-  const defaultAt = useMemo(() => {
-    const parsed = parseAskedDate(question.defaultAppliesAfter);
-    return parsed ? formatMessageTimestamp(parsed) : null;
-  }, [question.defaultAppliesAfter]);
+  const defaultText = useMemo(() => defaultTimeText(question), [question]);
 
   return (
     <View style={styles.strip} testID={`${testIDPrefix}-meta-${question.id}`}>
@@ -127,10 +141,10 @@ export function QuestionMetaStrip({
         waitingSince={openOwnerWaitSince(question)}
         testID={`${testIDPrefix}-asked-${question.id}`}
       />
-      {defaultAt ? (
+      {defaultText ? (
         <View style={styles.metaChip} testID={`${testIDPrefix}-default-after-${question.id}`}>
           <ThemedClockIcon size={12} uniProps={mutedIcon} />
-          <Text style={styles.metaChipText}>{`Default after ${defaultAt}`}</Text>
+          <Text style={styles.metaChipText}>{defaultText}</Text>
         </View>
       ) : null}
     </View>
