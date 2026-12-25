@@ -92,6 +92,11 @@ export const ProviderOverrideSchema = z.object({
   // threads on this account; absent means it may. Older daemons strip the key.
   automaticPrimary: z.boolean().optional(),
   order: z.number().optional(),
+  // COMPAT(accountOrderFloor): added 2026-12-24. The percent left at or below which threads that
+  // move automatically leave this account and nothing is placed on it automatically; absent
+  // means it is used until it is about to run out. Older daemons strip the key and keep today's
+  // rule.
+  moveOnAtPct: z.number().int().min(0).max(90).optional(),
   // Suppress a plugin registration after the user deletes its provider connection.
   removed: z.boolean().optional(),
   // COMPAT(providerGateway): added 2026-12-08, retain until 2027-06-08. Marks an account that

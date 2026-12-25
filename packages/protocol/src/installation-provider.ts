@@ -8,6 +8,10 @@ import { JsonValueSchema } from "./provider-login.js";
  * `automaticPrimary`, so coordinators send it only to owner clients that ask with the
  * X-Vorteo-Automatic-Primary header, admission readers that ask with `automaticPrimary=1`, and
  * daemons that report `installationPrimaryConnectionAutomatic`.
+ * COMPAT(accountOrderFloor): added 2026-12-24. Older strict readers reject `moveOnAtPct` too, so
+ * coordinators send it only to owner clients that ask with the X-Vorteo-Account-Order-Floor
+ * header, admission readers that ask with `accountOrderFloor=1`, and daemons that report
+ * `accountOrderFloor`.
  */
 export const InstallationProviderPolicySchema = ProviderOverrideSchema.pick({
   label: true,
@@ -19,6 +23,7 @@ export const InstallationProviderPolicySchema = ProviderOverrideSchema.pick({
   enabled: true,
   automaticPrimary: true,
   order: true,
+  moveOnAtPct: true,
 }).strict();
 export const InstallationProviderSchema = z.strictObject({
   id: z.string().min(1),

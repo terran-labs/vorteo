@@ -1,5 +1,80 @@
 # Vorteo changelog
 
+## 26.12.2502 - 2026-12-25
+
+### Maintenance
+
+- After a crash during the automatic removal of a merged worktree, which stays off, the Host does not follow links when it looks for the folder, and keeps its note as long as the folder may still be there.
+- After a crash during the automatic removal of a merged worktree, which stays off, the Host changes nothing unless it can prove which folder it has. The storage report no longer waits for a server ID file that cannot be read.
+- The storage report starts with its full command in this release. Its `npm run` shortcut follows separately, because the live page treats any change to a package file as a dependency change.
+- The test that shuts the Host down while Claude's start is stuck runs again. It waited forever for output that nothing read.
+- With graph runs switched on, stopping a step ends at once while its thread's session is being reopened, even when the provider never finishes that.
+- With graph runs switched on, a step no longer fails when its thread's session has gone stale. The session is reopened and the step gets its message, or gets it after Resume when the run was paused meanwhile.
+- GitHub's full run now runs the Linux server integration tests even when a unit test fails. Before, one failing unit test hid them.
+- The automatic removal of merged worktrees, which stays off, no longer deletes anything after a crash. It brings the worktree back and checks it like any other. It also needs proof that this installation made the worktree, and reads every file once more right before it deletes.
+- The storage report and the automatic removal of merged worktrees, which stays off, are stricter after an independent review: proof of who made a worktree, plain commit ancestry, build output and logs kept, and a removal that survives a crash.
+- The storage report's command passes the type check when it is run on that file.
+- Brought the queue review branch up to date with main.
+- The agent tool `stop_graph_run` is now `control_graph_run`, with an action of pause, resume or stop.
+- A run's spending limit is still stored and not enforced. The graph engine guide now says why and what is missing.
+- With graph runs switched on, a message to a step's thread no longer starts a turn when its run is paused or its step is stopped while the thread's session is being reopened.
+- With graph runs switched on, a reminder that was on its way to a step's thread when its run was paused is now given after Resume, and not during the pause.
+
+### Fixes
+
+- Changing the interface text size now resizes every label straight away. Some sidebar labels, such as Dashboard and History, kept their old size, and other labels could take the size of a different one.
+- With queue review on, an agent can no longer take a waiting message in the moment after Stop is pressed. Before, that message could leave the queue with the turn that was being stopped. The same holds while Send now, a usage limit or a restart interrupts the turn.
+- A queued message that another client edits is no longer shown to the agent, or handed over, as the owner's words.
+- An agent cannot take a queued command such as `/compact`, which only works when it is sent, or a message above 8,000 bytes. It can read the start of a long message and is told why it cannot take it. Both stay queued and are sent as usual.
+- The timeline names the queue tool "Review queue", and shows the agent's reason when it asks to take a message.
+- A helper that runs in another environment is protected like any other while its tab is open. If its parent is archived before the server heard of the tab, the text you had not sent is kept.
+- Rolling back to an older version no longer leaves the open tabs of finished helpers unprotected.
+- Closing a helper's tab offline works when its label never left this device.
+- A thread is not created on another machine when this Host cannot write down who started it. The agent is told why.
+- A finished helper stays listed when nobody knows whether its result was read, also after its session was loaded, and in a background workspace, which History does not show.
+- After a crash, the 24 quiet hours of every finished helper start again.
+- Text you had not sent to a helper now also stays when the server reports twice that the helper was archived with its parent.
+- A queued message the agent takes into its turn now appears in the conversation straight away, once, and in the same place after a reload.
+- The Queue card says nothing about agent review while it is off. The switch moved to an options menu in the card's heading, and while review is on the card shows one short line.
+- A message kept from the agent now says "Hidden from the agent until sent", in the same words as its menu, and sits closer to its own message than to the next one.
+- The menu says the agent can also take a message into its current turn, and the card no longer says the agent can read ahead while the queue is paused or an account switch waits.
+- An imported thread that is still held can no longer read ahead in its queue or take a message.
+- A finished helper that you open from History is no longer archived with its parent while its tab is open. Closing a helper's tab that was never marked as open also works offline.
+- A finished helper's 24 quiet hours start again after every pin, queued message or schedule, even one that was taken back a few minutes later.
+- A finished helper stays listed when you answered one of its approvals, when nobody can say that its result was read, or when it started a thread on another machine just before a crash.
+- A hidden thread that starts a graph run is back in the sidebar within seconds, not up to 15 minutes later.
+
+### Live tweaks
+
+- Coordinator approvals, recoveries and setup steps that wait for you now appear in Questions, and an outdated tab reloads in one press.
+- In a narrow sidebar, Build queue and All Factories hide their counts before their names would be cut, also with larger text and in other languages.
+- On touch layouts, the sub-thread count pill keeps its size and stays centered on its row with a 44px touch area.
+- An answered question now says whether its thread has the answer, will take it on its next turn, or is stopped and why; an answer held for 15 minutes stands out. A question whose default time has passed says so and when its thread was told. While an answer is sending, its status comes first, so a phone no longer cuts it off.
+
+### Improvements
+
+- The Host offers Node release 26.12.25-beta.30. With it, a linked Node reports how long its shell takes to open, so a slow start-up file on that computer shows in Settings and System needs attention.
+- `npx tsx --conditions=source packages/server/scripts/storage-report.ts` lists every worktree with its threads and the one reason it must stay, and says which could be freed. With `--measure` it also adds up sizes and counts files, dependency folders apart. It removes nothing, and a time limit or Ctrl-C ends it early.
+- The Host can remove worktrees it made once every commit in them is on the remote main branch, nothing in them is unsaved, no listed thread or open workspace uses them and nobody used them for seven days. Branches and threads stay. It is off unless `daemon.removeMergedWorktrees` turns it on in the Host's configuration file.
+- The sidebar no longer fills up with finished helpers. A thread that another thread started leaves the live list once it is finished, you have read its result and it has been quiet for 24 hours. It stays in History, marked as a finished helper, and opens as before. Nothing is archived or deleted, and any new activity lists it again. Helpers from before this update stay listed.
+
+### Features
+
+- With graph runs switched on, a thread can pause a run it started and resume it later. Steps already at work finish and their results are kept, and nothing new starts until Resume. A paused run stays paused through a daemon restart, and Stop works on it.
+- The time limit of an agent step, its wait for a free account and its reminders stand still while the run is paused.
+- Each connection in "Move threads in this order" can have a floor: the percent left at which threads that move by themselves move on to the next connection, so the rest is kept back from work Vorteo starts by itself. Set it in Settings › Accounts, in the connection's menu under Environment access ("Move threads on at … % left"); empty means the connection is used until it runs out, as before. A connection at its floor takes no moved or newly placed thread while another has room. Only the last connection of its provider in your order keeps its floor back: once no connection has room, what earlier connections have left under their floors is used up first, in order. The order therefore decides which floor is kept: put the connection you want to keep something in last among its provider's connections. Then turns that Vorteo or another agent starts wait at the last connection's floor and the thread says so: messages from other threads, finish notices, scheduled runs and heartbeats on the thread, work continued after a restart, blocked-work reviews, checklist wakes and queued continuations. A message you send or queue, and an answer you give, still goes out, with anything waiting ahead of it in the thread's queue.
+- A floor also moves threads of providers whose move starts a new session with a summary, such as Codex, on a usage reading instead of waiting for the provider to refuse. Without a floor those providers behave as before.
+- A floor holds through a failed or missing usage check: the connection is read as it last was until its limit resets or a newer reading shows room.
+- A Host agent can ask for one connection's floor with the tracked change `account-order-floor`; it changes nothing else, shows the floor it replaces, and is approved like other installation changes.
+- Known limits. A connection can still go below its floor through your own messages and anything queued ahead of them, a turn already running or a goal that continues by itself, a new thread that names the connection, threads the order does not move (leads with workers, workers, system threads, threads with a quota reserve, threads you put there by hand), the last 15 minutes before its limit resets, and the first minutes after a restart when no usage reading arrives. A thread on a connection that is completely used up does not move to one at its floor for your message; switch it by hand. Threads of providers such as Codex start a new session on each move, so floors make more of those moves.
+- Known limits for a message from another thread that waits in a queue at a floor. If the Host restarts meanwhile and the receiving thread is idle with background work still running, its sender can be told it finished, with an earlier reply; the message is still sent. If the receiving thread is archived first, its sender is told only after the next Host restart.
+- The owner can let an agent read ahead in one thread's queue. During a long turn the agent sees short excerpts of waiting messages and can take one that bears on the work in hand, giving a reason the owner sees. Every other message keeps its place.
+- It is off until turned on in the Queue card, and applies only to the account running at that time. Any message can be kept private, and messages with files, messages being edited and messages from other sources are never shown.
+
+### Internal
+
+- One place in the code now decides when a finished helper's 24 quiet hours start. Nothing changes yet: they still start once its result was read.
+
 ## 26.12.2501 - 2026-12-25
 
 ### Fixes

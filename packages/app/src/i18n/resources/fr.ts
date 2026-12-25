@@ -43,6 +43,7 @@ export const fr: TranslationResources = {
   vorteoSetup: en.vorteoSetup,
   // Draft English until the wording is approved, then translated.
   automaticPrimary: en.automaticPrimary,
+  accountOrderFloor: en.accountOrderFloor,
   paneFind: {
     connectionFailure:
       "Impossible de rechercher dans cette conversation. Vérifiez la connexion à l’hôte et réessayez.",
@@ -418,6 +419,7 @@ export const fr: TranslationResources = {
     },
     badges: {
       archived: "Archivé",
+      finishedHelper: "Assistant terminé",
       pending: "{{count}} en attente",
       attention: "Attention",
       hosted: "Survit aux redémarrages",

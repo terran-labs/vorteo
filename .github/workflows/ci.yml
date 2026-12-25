@@ -579,12 +579,19 @@ jobs:
         run: npm run build:server
 
       - name: Run server tests
+        id: server_tests
         if: ${{ (needs.changes.outputs.full != 'false' || needs.changes.outputs.server != 'false') && needs.changes.outputs.heavy != 'false' }}
-        run: npm run test --workspace=@getpaseo/server
+        run: npm run test:unit --workspace=@getpaseo/server
         env: &server_test_env
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+
+      # Vorteo: its own step, so one failing unit test does not hide it. The job still fails.
+      - name: Run server integration tests
+        if: ${{ !cancelled() && contains(fromJSON('["success","failure"]'), steps.server_tests.outcome) }}
+        run: npm run test:integration --workspace=@getpaseo/server
+        env: *server_test_env
 
       # Pull requests and main pushes skip the serial integration chain.
       - name: Run server unit tests

@@ -12,7 +12,14 @@ import {
   type SavedGraph,
   type StopOthers,
 } from "../graph/schema.js";
-import type { Move, MoveBody, StepResult, Ticket, TroubleAnswer } from "../record/moves.js";
+import {
+  isPaused,
+  type Move,
+  type MoveBody,
+  type StepResult,
+  type Ticket,
+  type TroubleAnswer,
+} from "../record/moves.js";
 
 /**
  * Where a run stands is never stored. It is worked out each time by walking the graph from the
@@ -99,7 +106,6 @@ interface RecordIndex {
   answers: Map<string, Answer[]>;
   entries: Map<string, Extract<Move, { move: "entries-fixed" }>[]>;
   sideStopped: Map<string, number[]>;
-  paused: boolean;
   stopPressed: boolean;
   claimLost: boolean;
   ended: string | null;
@@ -124,7 +130,6 @@ function indexRecord(moves: Move[]): RecordIndex {
     answers: new Map(),
     entries: new Map(),
     sideStopped: new Map(),
-    paused: false,
     stopPressed: false,
     claimLost: false,
     ended: null,
@@ -166,12 +171,6 @@ function indexRecord(moves: Move[]): RecordIndex {
       case "you-answered":
         pushTo(index.answers, move.place, { n: move.n, answer: move.answer });
         break;
-      case "paused":
-        index.paused = true;
-        break;
-      case "resumed":
-        index.paused = false;
-        break;
       case "stop-pressed":
         index.stopPressed = true;
         break;
@@ -184,6 +183,8 @@ function indexRecord(moves: Move[]): RecordIndex {
       case "started":
       case "brief-received":
       case "stop-made":
+      case "paused":
+      case "resumed":
         break;
     }
   }
@@ -789,11 +790,13 @@ export function decide(graph: SavedGraph, moves: Move[]): Decision {
       open,
     };
   }
+  // Nothing at all follows while paused: no start, no question, no new try and no end. The walk
+  // finds the same things due once the run goes on.
+  if (isPaused(moves)) return { ended: null, actions: [], open };
   const flow = walk(graph, index);
   if (flow.kind === "ended") return { ended: null, actions: [recordEnd(flow.end)], open };
   if (flow.kind === "through") return { ended: null, actions: [recordEnd(DONE_END)], open };
-  const actions = actionsOf(flow).filter((action) => !index.paused || action.kind !== "start-step");
-  return { ended: null, actions, open };
+  return { ended: null, actions: actionsOf(flow), open };
 }
 
 /**

@@ -113,6 +113,16 @@ function viewportContext(): PaseoToolContext {
       : undefined;
 }
 
+/** The label covers looking; an ID means the call asks to take that message, which may be refused. */
+function queueReviewContext(): PaseoToolContext {
+  return (input) => {
+    if (!isPresent(input.id)) return undefined;
+    return typeof input.reason === "string" && isPresent(input.reason)
+      ? `Take a message now: ${input.reason}`
+      : "Take a message now";
+  };
+}
+
 function isPresent(value: unknown): boolean {
   if (typeof value === "string") return value.trim().length > 0;
   if (Array.isArray(value)) return value.length > 0;
@@ -144,6 +154,11 @@ export const PASEO_TOOL_CATALOG = {
   update_checklist: { label: "Update checklist", completedLabel: "Updated checklist" },
   get_questions: { label: "Read questions", completedLabel: "Read questions" },
   update_questions: { label: "Update questions", completedLabel: "Updated questions" },
+  queue_review: {
+    label: "Review queue",
+    completedLabel: "Reviewed queue",
+    context: queueReviewContext(),
+  },
   publish_artifact: { label: "Publish artifact", completedLabel: "Published artifact" },
   remove_artifact: { label: "Remove artifact", completedLabel: "Removed artifact" },
   clear_artifacts: { label: "Clear artifacts", completedLabel: "Cleared artifacts" },

@@ -45,6 +45,12 @@ const PINNED_QUEUED = {
     "settings.update(",
     "ports.settings.update(",
   ],
+  // One connection's floor, through the same settings write the owner's own control makes.
+  "account-order-floor": [
+    "/api/installation/owner/settings",
+    "settings.update(",
+    "ports.settings.update(",
+  ],
   "custom-domain": [
     "/api/installation/owner/custom-domain/change",
     "customDomain.change(",
@@ -293,6 +299,48 @@ test("an approved settings request cannot carry an account's Automatic switch", 
   // The request schema is strict, so applying it is refused and nothing is written.
   await expect(settings.apply(request as never)).rejects.toThrow();
   expect(written).toEqual([]);
+});
+
+// An agent may queue one connection's floor and nothing else: the connection is named exactly,
+// and the approved request changes that connection's floor alone.
+test("a queued floor names one connection exactly and changes only its floor", async () => {
+  const connection = (suffix: string, label: string, policy: object = {}) => ({
+    id: `account/5b8d3f2a-1c4e-4f6a-8b9d-2e7c0a1f3d${suffix}`,
+    providerType: "codex",
+    accountId: `5b8d3f2a-1c4e-4f6a-8b9d-2e7c0a1f3d${suffix}`,
+    bindings: { host: `codex-${suffix}` },
+    policy: { label, ...policy },
+  });
+  const providerDefinitions = [
+    connection("21", "Codex 1", { automaticPrimary: false }),
+    connection("22", "Codex 3"),
+    connection("23", "Twin"),
+    connection("24", "Twin"),
+  ];
+  const written: { settings: { providerDefinitions: typeof providerDefinitions } }[] = [];
+  const floor = installationChangeDefinitions({
+    settings: {
+      snapshot: () => ({ revision: 3, settings: { providerDefinitions } }),
+      update: async (update: (typeof written)[number]) => {
+        written.push(update);
+        return { revision: 4, settings: {} };
+      },
+    },
+  } as never).find((definition) => definition.name === "account-order-floor")!;
+  const asked = (request: object) => floor.schema.safeParse(request).success;
+  expect(asked({ connection: "Codex 1", percent: 15 })).toBe(true);
+  expect(asked({ connection: "Codex", percent: 15 })).toBe(false);
+  expect(asked({ connection: "Twin", percent: 15 })).toBe(false);
+  expect(asked({ connection: "Codex 1", percent: 95 })).toBe(false);
+  expect(asked({ connection: "Codex 1", percent: 15, label: "Mine" })).toBe(false);
+
+  await floor.apply({ connection: "Codex 1", percent: 15 } as never);
+  expect(written).toHaveLength(1);
+  expect(Object.keys(written[0]!.settings)).toEqual(["providerDefinitions"]);
+  expect(written[0]!.settings.providerDefinitions).toEqual([
+    connection("21", "Codex 1", { automaticPrimary: false, moveOnAtPct: 15 }),
+    ...providerDefinitions.slice(1),
+  ]);
 });
 
 test("an immediate agent action needs the full grant and leaves a receipt either way", async () => {

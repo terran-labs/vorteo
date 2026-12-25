@@ -571,6 +571,10 @@ export const MutableDaemonConfigSchema = z
     // COMPAT(accountOrderMoves): added 2026-12-09. Whether threads move along the account order.
     // Daemons that know the setting always report the key, so a coordinator projects it only to them.
     accountOrderMoves: InstallationAccountOrderMovesSchema.optional(),
+    // COMPAT(accountOrderFloor): added 2026-12-24. True on daemons that read an account's floor
+    // (`moveOnAtPct` on a provider entry), so a coordinator projects the floor only to them.
+    // Read-only: a patch never changes it and it is never stored.
+    accountOrderFloor: z.boolean().optional(),
     // COMPAT(paidUsage): added 2026-12-11. "When a plan runs out", with the per-account choices
     // keyed by this daemon's local account ids. Daemons that know the setting always report the
     // key, so a coordinator projects it only to them. Stored beside config.json, never in it.
@@ -1525,6 +1529,10 @@ const agentSnapshotPayloadShape = {
   hostExcluded: z.boolean().optional(),
   // COMPAT(executionNodesLiveAttach): added in 26.12.1500, remove after 2027-06-15 once daemon floor >= 26.12.1500. Attached node IDs whose registered certificate fingerprint changed since pinning.
   mismatchedNodeIds: z.array(z.string()).optional(),
+  // COMPAT(finishedHelpers): added 2026-12-24, advertised by server_info.features.finishedHelpers;
+  // remove the gate after 2027-06-24. When a finished helper thread's last turn ended. Present
+  // while the live list leaves the thread out; the daemon works it out anew for every snapshot.
+  finishedHelperSince: z.string().optional(),
 };
 
 /**
@@ -5660,6 +5668,9 @@ export const ServerInfoStatusPayloadSchema = z
         // COMPAT(accountOrderStatus): added 2026-12-09, remove gate after 2027-06-09. The daemon
         // reports what its move rule sees for each row (usage.account_order.status).
         accountOrderStatus: z.boolean().optional(),
+        // COMPAT(accountOrderFloor): added 2026-12-24, remove gate after 2027-06-24. The daemon
+        // follows a per-account floor and reports it in the order status (reason `floor`).
+        accountOrderFloor: z.boolean().optional(),
         providerAccountLogin: z.boolean().optional(),
         /** Default provider ids accepting Host device login over provider.login.*. */
         pluginDeviceLogin: z.array(z.string()).optional(),
@@ -5783,6 +5794,8 @@ export const ServerInfoStatusPayloadSchema = z
         sidebarPlacement: z.boolean().optional(),
         // COMPAT(threadFolders): added 2026-12-19; gate filing a thread in a folder and the place writes until the daemon floor includes them.
         threadFolders: z.boolean().optional(),
+        // COMPAT(finishedHelpers): added 2026-12-24; snapshots may carry finishedHelperSince.
+        finishedHelpers: z.boolean().optional(),
         // COMPAT(threadSpots): added 2026-12-22; gate the spots of dragged threads until the daemon floor includes them.
         threadSpots: z.boolean().optional(),
         // COMPAT(folderPlacesPerMachine): added 2026-12-23; gate `folderPlacesByServer` writes until the daemon floor includes them; drop after 2027-06-23.
@@ -5924,6 +5937,9 @@ export const ServerInfoStatusPayloadSchema = z
         // COMPAT(messageQueueEditHold): added 2026-11-27, remove gate after 2027-05-27. The daemon
         // accepts hold_edit and release_edit queue operations and does not deliver a held item.
         messageQueueEditHold: z.boolean().optional(),
+        // COMPAT(messageQueueReview): added 2026-12-23, remove gate after 2027-06-23. The daemon
+        // accepts set_review and set_private queue operations and reports review state.
+        messageQueueReview: z.boolean().optional(),
         agentMessageProvenance: z.boolean().optional(),
         agentMessageBatching: z.boolean().optional(),
         // COMPAT(agentTurnIdentity): accept peers that observed pre-release v0.2.6 through 2027-01-31.

@@ -68,6 +68,7 @@ export const ar: TranslationResources = {
   vorteoSetup: en.vorteoSetup,
   // Draft English until the wording is approved, then translated.
   automaticPrimary: en.automaticPrimary,
+  accountOrderFloor: en.accountOrderFloor,
   paneFind: {
     connectionFailure: "تعذر البحث في هذه المحادثة. تحقق من الاتصال بالمضيف وأعد المحاولة.",
     historyChangedFailure: "تغيّرت المحادثة أثناء البحث. أعد البحث.",
@@ -433,6 +434,7 @@ export const ar: TranslationResources = {
     },
     badges: {
       archived: "مؤرشف",
+      finishedHelper: "مساعد أنهى عمله",
       pending: "{{count}}معلق",
       attention: "انتباه",
       hosted: "يستمر بعد إعادة التشغيل",

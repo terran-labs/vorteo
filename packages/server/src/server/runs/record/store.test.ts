@@ -11,8 +11,9 @@ import {
 } from "./store.js";
 
 const AT = "2026-01-02T03:04:05.000Z";
-const paused: MoveBody = { move: "paused" };
-const resumed: MoveBody = { move: "resumed" };
+const by = { kind: "owner" } as const;
+const paused: MoveBody = { move: "paused", by };
+const resumed: MoveBody = { move: "resumed", by };
 
 let home: string;
 let store: RunRecordStore;
@@ -41,7 +42,7 @@ function movesFile(runId: string): string {
 }
 
 function line(n: number): string {
-  return `${JSON.stringify({ n, at: AT, move: "paused" })}\n`;
+  return `${JSON.stringify({ n, at: AT, move: "paused", by })}\n`;
 }
 
 beforeEach(async () => {
@@ -102,7 +103,12 @@ describe("run record store", () => {
     await Promise.all(bodies.map((body) => store.append("run-a", body)));
 
     const restarted = openStore();
-    expect(await restarted.append("run-a", resumed)).toEqual({ n: 21, at: AT, move: "resumed" });
+    expect(await restarted.append("run-a", resumed)).toEqual({
+      n: 21,
+      at: AT,
+      move: "resumed",
+      by,
+    });
     expect((await restarted.read("run-a")).moves).toEqual(
       [...bodies, resumed].map((body, index) => Object.assign({ n: index + 1, at: AT }, body)),
     );
@@ -113,11 +119,11 @@ describe("run record store", () => {
     await store.append("run-a", paused);
     await appendFile(movesFile("run-a"), '{"n":2,"at":"2026');
 
-    const first = { n: 1, at: AT, move: "paused" };
+    const first = { n: 1, at: AT, move: "paused", by };
     expect(await store.read("run-a")).toMatchObject({ moves: [first], tornTail: true });
 
     await store.append("run-a", resumed);
-    const second = { n: 2, at: AT, move: "resumed" };
+    const second = { n: 2, at: AT, move: "resumed", by };
     expect(await readFile(movesFile("run-a"), "utf8")).toBe(
       `${JSON.stringify(first)}\n${JSON.stringify(second)}\n`,
     );

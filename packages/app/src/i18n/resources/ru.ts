@@ -44,6 +44,7 @@ export const ru: TranslationResources = {
   vorteoSetup: en.vorteoSetup,
   // Draft English until the wording is approved, then translated.
   automaticPrimary: en.automaticPrimary,
+  accountOrderFloor: en.accountOrderFloor,
   paneFind: {
     connectionFailure:
       "Не удалось выполнить поиск в чате. Проверьте подключение к хосту и повторите попытку.",
@@ -418,6 +419,7 @@ export const ru: TranslationResources = {
     },
     badges: {
       archived: "В архиве",
+      finishedHelper: "Помощник завершил работу",
       pending: "На рассмотрении: {{count}}",
       attention: "Внимание",
       hosted: "Переживает перезапуски",

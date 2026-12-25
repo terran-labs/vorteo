@@ -24,11 +24,14 @@ export interface CoordinatorDispatchNotifierPorts {
   now(): number;
 }
 
-/** A deterministic UUID-shaped identity, so a retry after a lost record reuses it. */
+/**
+ * A deterministic identity, so a retry after a lost record reuses it. The prefix marks an item
+ * Vorteo wrote (message-queue/automatic-items.ts), which a connection's floor may hold.
+ */
 function noticeMessageId(key: string): string {
   const hex = createHash("sha256").update(`coordinator-dispatch-notice:${key}`).digest("hex");
   const variant = ((parseInt(hex[16]!, 16) & 0x3) | 0x8).toString(16);
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-${variant}${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+  return `auto-${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-${variant}${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
 }
 
 /**
